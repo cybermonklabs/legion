@@ -5,17 +5,14 @@ import {
 } from "@legion/contracts/dispatch-api-constants";
 import { snippetSegments } from "@legion/contracts/dispatch-snippet";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
+import { Button, Kbd } from "@legion/design/ui";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  Fragment,
   type KeyboardEvent,
   lazy,
   type ReactNode,
-  type Ref,
-  type RefObject,
   Suspense,
   useEffect,
-  useImperativeHandle,
   useLayoutEffect,
   useRef,
   useState,
@@ -24,15 +21,15 @@ import { useNavigate } from "react-router-dom";
 
 import { goingCapabilityQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
 import type { Project, SearchResult } from "../../api/types";
-import { ControlRow, type FilterTriggerProps } from "../../components/list/ControlRow";
-import { StatusBadge } from "../../components/list/status";
+import type { FilterTriggerProps } from "../../components/list/ControlRow";
+import { StatusBadge, StatusGlyph } from "../../components/list/status";
+import { statusTone } from "../../components/list/status-glyph";
 import { MultiSelect } from "../../components/MultiSelect";
+import { PeoplePicker } from "../../components/PeoplePicker";
 import { QueryError } from "../../components/QueryError";
-import { SearchBox } from "../../components/SearchBox";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
-  badgeLow,
   searchHitBg,
   searchHitText,
   selectedCardBg,
@@ -44,16 +41,18 @@ import {
 import {
   backdrop50,
   borderDefault,
+  borderTransparent,
   card,
   inputClasses,
-  kbdHint,
   surfaceMutedBg,
   textMutedOnSurface,
-  textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { placeInView } from "../doc/readers-place";
 import { NO_MODEL_WORDS } from "../going/answer-status";
+import { StepWords } from "../going/plan-card/DoRow";
+import { KeptRunLine, RunHead } from "../going/plan-card/PlanCard";
+import { ASK_OPTION_ID, DO_OPTION_ID, usePlanBar } from "../going/plan-card/usePlanBar";
 import { issueStatuses, statusText } from "../project/board-model";
 import { RefKindIcon } from "../refs/kind-icons";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
@@ -67,16 +66,27 @@ import { cutScope } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { appKeymap, DIALOG_SCOPE, type KeymapAction, useKeymap } from "../shell/keymap";
 import { KeyHints } from "../shell/ShortcutHelp";
-import { useCloseOnNavigation, useDialog } from "../shell/useDialog";
+import {
+  PHONE_VIEWPORT_QUERY,
+  useCloseOnNavigation,
+  useDialog,
+  useMediaQuery,
+} from "../shell/useDialog";
 import { signedInLogin } from "../writes/write-store";
 import { useAnswerCardPreview } from "./AnswerCardPreference";
 import { AskHitStatus } from "./AskHitStatus";
-import { NEW_ISSUE_GROUP_ID, useNewIssueOffer } from "./NewIssueOffer";
+import { BarBox } from "./BarBox";
+import { NEW_ISSUE_GROUP_ID, NEW_ISSUE_OPTION_ID, useNewIssueOffer } from "./NewIssueOffer";
+import { nextStep } from "./next-step";
 import { barNoteClassName, type Offer, type OfferRow } from "./offer";
 import { reportOpenedHit } from "./opened-hits";
 import { type RecentItem, readRecents } from "./recents";
 import { SearchOperators } from "./SearchOperators";
-import { SEND_TO_AGENT_GROUP_ID, useSendToAgentOffer } from "./SendToAgentOffer";
+import {
+  SEND_TO_AGENT_GROUP_ID,
+  SEND_TO_AGENT_OPTION_ID,
+  useSendToAgentOffer,
+} from "./SendToAgentOffer";
 import {
   type SearchBarFilters,
   type SearchFilterName,
@@ -104,6 +114,17 @@ const ACTIONS_GROUP_ID = "search-group-actions";
 const MORE_ACTIONS_GROUP_ID = "search-group-more-actions";
 const PROJECTS_GROUP_ID = "search-group-projects";
 const RECENT_GROUP_ID = "search-group-recent";
+const RESULTS_ID = "search-results";
+const ALL_HITS_ID = "search-option-all-hits";
+function boxPlaceholder(asks: boolean, changes: boolean): string {
+  if (asks && changes) return "Search, ask, or say what to change";
+  if (changes) return "Search, or say what to change";
+  return asks ? "Search, or ask" : "Search";
+}
+const NEXT_STEP_ID = "search-next-step";
+const OPERATOR_WORDS = /"|(?:^|\s)-\S|\sOR\s/u;
+const ISSUE_KEY_LEAD = /^([A-Z][A-Z0-9]*-[1-9][0-9]*) (.+)$/u;
+const BAND = `flex min-w-0 items-center border-y px-3 py-1 text-xs font-semibold first:border-t-0 ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnSurfaceMuted}`;
 
 interface ActionRow {
   action: KeymapAction;
@@ -131,30 +152,65 @@ interface RecentRow {
   kind: "recent";
 }
 
-type PaletteRow = ActionRow | OfferRow | ProjectRow | RecentRow | ResultRow;
+interface AllHitsRow {
+  id: string;
+  kind: "all-hits";
+}
+
+type PaletteRow = ActionRow | AllHitsRow | OfferRow | ProjectRow | RecentRow | ResultRow;
+
+const STEP_DOING: Readonly<Record<string, string>> = {
+  [ASK_OPTION_ID]: "to ask",
+  [DO_OPTION_ID]: "to plan the change",
+  [NEW_ISSUE_OPTION_ID]: "to file it",
+  [SEND_TO_AGENT_OPTION_ID]: "to send it",
+};
+
+function doingOf(row: PaletteRow): string {
+  if (row.kind === "action") return "to run";
+  if (row.kind === "all-hits") return "to show them";
+  if (row.kind === "offer") return STEP_DOING[row.id] ?? "to open";
+  return "to open";
+}
+
+function answersQuestions(capability: object | undefined): boolean {
+  return capability !== undefined && "can_answer" in capability && capability.can_answer === true;
+}
+
+function answersRefused(capability: object | undefined): boolean {
+  return capability !== undefined && "can_answer" in capability && capability.can_answer === false;
+}
+
+const OPTION_SPACING = {
+  head: "pt-2 pb-1 pointer-fine:min-h-0",
+  line: "flex flex-col justify-center pt-0 pb-1 pointer-fine:min-h-0 touch-floor:pb-0",
+  row: "py-2 pointer-fine:min-h-9",
+} as const;
 
 function PaletteOption({
   active,
   children,
   id,
   layout = "",
+  marked = true,
   onSelect,
   reference,
+  spacing = OPTION_SPACING.row,
 }: {
   active: boolean;
   children: ReactNode;
   id: string;
   layout?: string;
+  marked?: boolean;
   onSelect: () => void;
   reference?: DispatchReferenceRoute;
+  spacing?: string;
 }): ReactNode {
   return (
     <ReferenceHostIs host="control">
       <div
         aria-selected={active}
-        className={`relative isolate min-h-11 cursor-pointer border-b px-3 py-2 last:border-b-0 ${layout} ${
-          active ? selectedCardBorder : borderDefault
-        }`}
+        className={`relative isolate min-h-11 cursor-pointer px-3 ${spacing} ${layout}`}
         id={id}
         onClick={onSelect}
         onKeyDown={(event) => {
@@ -168,26 +224,87 @@ function PaletteOption({
         tabIndex={-1}
         {...(reference === undefined ? undefined : referenceTriggerProps(reference))}
       >
-        {active ? (
+        {active && marked ? (
           <div
             aria-hidden="true"
             className={`pointer-events-none absolute inset-0 -z-10 ${selectedCardBg}`}
           />
         ) : null}
         {children}
+        {active && marked ? (
+          <div
+            aria-hidden="true"
+            className={`pointer-events-none absolute inset-0 border ${selectedCardBorder}`}
+          />
+        ) : null}
       </div>
     </ReferenceHostIs>
   );
 }
 
-function ResultOption({
+interface HitHead {
+  readonly id: string;
+  readonly key: string | undefined;
+  readonly name: string | undefined;
+  readonly status: string | undefined;
+}
+
+function plainWords(text: string): string {
+  return text
+    .replace(/[…*_`\\]/gu, "")
+    .replace(/\s+/gu, " ")
+    .trim()
+    .toLowerCase();
+}
+
+function HitHeadLine({ head, muted }: { head: HitHead; muted: boolean }): ReactNode {
+  return (
+    <div
+      aria-hidden="true"
+      aria-label={`${head.key}: ${head.name}`}
+      className="flex min-w-0 items-center gap-2 text-sm"
+      data-status={head.status}
+      id={`search-group-${head.id}`}
+      role="presentation"
+    >
+      {head.status === undefined ? (
+        <span className={textMutedOnSurface}>
+          <RefKindIcon kind="document" />
+        </span>
+      ) : (
+        <span className={`inline-flex shrink-0 ${statusTone(head.status)}`}>
+          <StatusGlyph decorative status={head.status} testId={false} />
+        </span>
+      )}
+      <span
+        className={`shrink-0 text-xs font-semibold ${muted ? textMutedOnSelectedCard : textSecondaryOnSurface}`}
+      >
+        {head.key}
+      </span>
+      <span
+        className={`min-w-0 flex-1 truncate ${muted ? textMutedOnSelectedCard : textPrimaryOnSurface}`}
+      >
+        {head.name}
+      </span>
+      {head.status === undefined ? null : (
+        <span className="shrink-0 text-xs">
+          <StatusBadge status={head.status} />
+        </span>
+      )}
+    </div>
+  );
+}
+
+function HitOption({
   active,
+  head,
   muted,
   onSelect,
   preview,
   result,
 }: {
   active: boolean;
+  head: HitHead | undefined;
   muted: boolean;
   onSelect: () => void;
   preview: boolean;
@@ -205,6 +322,13 @@ function ResultOption({
   );
   const deleted = postDeletion(result);
   const cut = snippetCut(result.snippet_tree);
+  const said = plainWords(source);
+  const repeats =
+    head !== undefined &&
+    deleted === null &&
+    result.ask === undefined &&
+    result.artifact === undefined &&
+    (said === "" || plainWords(head.name ?? "").includes(said));
 
   return (
     <PaletteOption
@@ -212,49 +336,68 @@ function ResultOption({
       id={optionId(result)}
       onSelect={onSelect}
       reference={nodeRouteFromHref(result.href)}
+      spacing={head === undefined ? OPTION_SPACING.line : OPTION_SPACING.head}
     >
+      {head === undefined ? null : <HitHeadLine head={head} muted={muted} />}
       <div
-        className={`flex min-w-0 items-center gap-2 text-xs ${
-          muted ? textMutedOnSelectedCard : textSecondaryOnSurface
-        }`}
+        className={
+          repeats
+            ? "sr-only"
+            : `flex min-w-0 items-baseline gap-2 pl-6 text-xs ${head === undefined ? "" : "mt-1"} ${
+                muted ? textMutedOnSelectedCard : textSecondaryOnSurface
+              }`
+        }
       >
-        {kind === undefined ? null : <RefKindIcon kind={kind} />}
-        <span className={`rounded-full px-2 py-0.5 font-medium ${badgeLow.bg} ${badgeLow.text}`}>
+        <span className="shrink-0 font-medium">
           {kind === undefined ? result.kind : kindLabel(kind)}
         </span>
         {result.artifact === undefined ? null : (
-          <span className="truncate">{result.artifact.name}</span>
+          <span className="max-w-40 shrink-0 truncate">{result.artifact.name}</span>
         )}
-        {}
         <EditedMark at={result.edited_at} className="shrink-0" deleted={deleted} />
+        {deleted === null ? (
+          <MarkdownPreview
+            className={`min-w-0 flex-1 text-xs ${muted ? textMutedOnSelectedCard : textSecondaryOnSurface}`}
+            highlightClassName={`rounded px-0.5 ${searchHitBg} ${searchHitText}`}
+            lead={preview && cut.start ? "…" : undefined}
+            lines={1}
+            linkLook={preview ? "text" : undefined}
+            markdown={source}
+            source={record}
+            surface="search-result"
+            taskComments={cutScope(result.snippet_tree_task_comments ?? [])}
+            trail={preview && cut.end ? "…" : undefined}
+            tree={result.snippet_tree}
+            wholeText
+          />
+        ) : (
+          <DeletedBody className="block min-w-0 flex-1 text-xs" deleted={deleted} />
+        )}
       </div>
-      {deleted === null ? (
-        <MarkdownPreview
-          className={`mt-1 text-sm ${muted ? textMutedOnSelectedCard : textPrimaryOnSurface}`}
-          highlightClassName={`rounded px-0.5 ${searchHitBg} ${searchHitText}`}
-          lead={preview && cut.start ? "…" : undefined}
-          lines={2}
-          linkLook={preview ? "text" : undefined}
-          markdown={source}
-          source={record}
-          surface="search-result"
-          taskComments={cutScope(result.snippet_tree_task_comments ?? [])}
-          trail={preview && cut.end ? "…" : undefined}
-          tree={result.snippet_tree}
-          wholeText
-        />
-      ) : (
-        <DeletedBody className="mt-1 block text-sm" deleted={deleted} />
-      )}
       {result.ask === undefined ? null : (
-        <AskHitStatus
-          ask={result.ask}
-          linkLook={preview ? "text" : undefined}
-          muted={muted}
-          source={record}
-        />
+        <div className="pl-6">
+          <AskHitStatus
+            ask={result.ask}
+            linkLook={preview ? "text" : undefined}
+            muted={muted}
+            source={record}
+          />
+        </div>
       )}
     </PaletteOption>
+  );
+}
+
+function CommandLabel({ label }: { label: string }): ReactNode {
+  const keyed = ISSUE_KEY_LEAD.exec(label);
+  if (keyed === null) {
+    return <span className={`min-w-0 truncate text-sm ${textPrimaryOnSurface}`}>{label}</span>;
+  }
+  return (
+    <span className={`flex min-w-0 items-baseline gap-2 text-sm ${textPrimaryOnSurface}`}>
+      <span className={`shrink-0 text-xs font-semibold ${textSecondaryOnSurface}`}>{keyed[1]}</span>
+      <span className="min-w-0 truncate">{keyed[2]}</span>
+    </span>
   );
 }
 
@@ -264,12 +407,14 @@ function CommandOption({
   id,
   label,
   onSelect,
+  step,
 }: {
   active: boolean;
   hint: ReactNode;
   id: string;
   label: string;
   onSelect: () => void;
+  step: OfferRow["step"];
 }): ReactNode {
   return (
     <PaletteOption
@@ -278,13 +423,22 @@ function CommandOption({
       layout="flex items-center justify-between gap-4"
       onSelect={onSelect}
     >
-      <span className={`min-w-0 truncate text-sm ${textPrimaryOnSurface}`}>{label}</span>
-      {hint}
+      {step === undefined ? (
+        <>
+          <CommandLabel label={label} />
+          {hint}
+        </>
+      ) : (
+        <span className="flex min-w-0 flex-1 items-center gap-2">
+          <StepWords active={active} verb={step.verb} words={step.words} />
+        </span>
+      )}
     </PaletteOption>
   );
 }
 
 interface CommandSection {
+  bare?: boolean;
   id: string;
   label: string;
   options: readonly {
@@ -297,6 +451,7 @@ interface CommandSection {
 function offerSection(id: string, label: string, offer: Offer | undefined): CommandSection {
   const row = offer?.row;
   return {
+    bare: row?.step !== undefined,
     id,
     label,
     options: row === undefined ? [] : [{ hint: null, label: row.label, row }],
@@ -315,29 +470,44 @@ function CommandGroup({
   if (section.options.length === 0) {
     return null;
   }
+  const options = section.options.map(({ hint, label, row }) => (
+    <CommandOption
+      active={row.id === activeId}
+      hint={hint}
+      id={row.id}
+      key={row.id}
+      label={label}
+      onSelect={() => onSelect(row)}
+      step={row.kind === "offer" ? row.step : undefined}
+    />
+  ));
+  if (section.bare === true) {
+    return (
+      <fieldset aria-label={section.label} className="min-w-0">
+        {options}
+      </fieldset>
+    );
+  }
   return (
     <>
-      <div
-        aria-hidden="true"
-        className={`flex min-w-0 items-center border-b px-3 py-1.5 text-xs font-semibold ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnSurfaceMuted}`}
-        id={section.id}
-        role="presentation"
-      >
+      <div aria-hidden="true" className={BAND} id={section.id} role="presentation">
         {section.label}
       </div>
       <fieldset aria-labelledby={section.id} className="min-w-0">
-        {section.options.map(({ hint, label, row }) => (
-          <CommandOption
-            active={row.id === activeId}
-            hint={hint}
-            id={row.id}
-            key={row.id}
-            label={label}
-            onSelect={() => onSelect(row)}
-          />
-        ))}
+        {options}
       </fieldset>
     </>
+  );
+}
+
+function Hint({ keys, words }: { keys: readonly string[]; words: string }): ReactNode {
+  return (
+    <span className="inline-flex items-center gap-1">
+      {keys.map((key) => (
+        <Kbd key={key}>{key}</Kbd>
+      ))}
+      {words}
+    </span>
   );
 }
 
@@ -348,61 +518,7 @@ const FILTER_REMOVALS: Record<SearchFilterName, SearchBarFilters> = {
   updatedSince: { updatedSince: undefined },
 };
 
-type FilterListName = "project" | "status";
-
-function AuthorFilter({
-  clearRef,
-  keptText,
-  takeAuthor,
-}: {
-  clearRef: Ref<() => void>;
-  keptText: RefObject<string>;
-  takeAuthor: () => void;
-}): ReactNode {
-  const [author, setAuthor] = useState(() => keptText.current);
-  const authorBox = useRef<HTMLInputElement>(null);
-  useImperativeHandle(clearRef, () => () => setAuthor(""), []);
-
-  useEffect(() => {
-    const listening = new AbortController();
-    window.addEventListener(
-      "keydown",
-      (event) => {
-        if (
-          event.key === "Escape" &&
-          !inputMethodKey(event) &&
-          event.target === authorBox.current
-        ) {
-          keptText.current = "";
-          setAuthor("");
-        }
-      },
-      { capture: true, signal: listening.signal }
-    );
-    return () => listening.abort();
-  }, [keptText]);
-
-  return (
-    <SearchBox
-      className="w-full"
-      label="Author"
-      onBlur={takeAuthor}
-      onChange={(text) => {
-        keptText.current = text;
-        setAuthor(text);
-      }}
-      onKeyDown={(event) => {
-        if (event.key === "Enter" && !inputMethodKey(event)) {
-          event.preventDefault();
-          takeAuthor();
-        }
-      }}
-      placeholder="Author"
-      ref={authorBox}
-      value={author}
-    />
-  );
-}
+type FilterListName = "author" | "project" | "status";
 
 function useSearchNarrowing({
   filters,
@@ -416,22 +532,9 @@ function useSearchNarrowing({
   const projectList = projects.data ?? emptyProjects;
   const [open, setOpen] = useState(false);
   const filterList = useNestedPanels<FilterListName>(open);
-  const typedAuthor = useRef("");
-  const clearAuthor = useRef<(() => void) | null>(null);
   const set = (patch: SearchBarFilters) => onFilters({ ...filters, ...patch });
-  const takeAuthor = () => {
-    const typed = typedAuthor.current.trim();
-    if (typed !== "") {
-      typedAuthor.current = "";
-      clearAuthor.current?.();
-      set({ author: typed });
-    }
-  };
   return {
-    onOpenChange: (next) => {
-      if (!next) takeAuthor();
-      setOpen(next);
-    },
+    onOpenChange: setOpen,
     open,
     stacked: true,
     children: () => (
@@ -467,7 +570,13 @@ function useSearchNarrowing({
           />
         ) : null}
         {filters.author === undefined ? (
-          <AuthorFilter clearRef={clearAuthor} keptText={typedAuthor} takeAuthor={takeAuthor} />
+          <PeoplePicker
+            {...filterList("author")}
+            label="Author"
+            mode="single"
+            onPick={(author) => set({ author })}
+            typed={{ accepts: "text", label: (text) => `Use ${text}` }}
+          />
         ) : null}
         {}
         {filters.updatedSince === undefined ? (
@@ -528,20 +637,24 @@ function PaletteDialog({
   onClose: () => void;
 }): ReactNode {
   const [query, setQuery] = useState("");
-  const [active, setActive] = useState<{ readonly hits: string; readonly id: string | null }>({
-    hits: "",
-    id: null,
-  });
-  const inputRef = useRef<HTMLInputElement>(null);
+  const [active, setActive] = useState<{
+    readonly hits: string;
+    readonly id: string | null;
+    readonly picked: boolean;
+  }>({ hits: "", id: null, picked: false });
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [filters, setFilters] = useState<SearchBarFilters>({});
-  const scope = useBarScope(query);
+  const scope = useBarScope();
   const whoAmI = useQuery(whoAmIQuery());
   const [recents] = useState(() => readRecents(whoAmI.data?.login));
   const [actions] = useState(() => appKeymap.actions());
   const dialog = useDialog<HTMLDivElement>({ initialFocusRef: inputRef, onClose, open: true });
+  const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
+  const [allHits, setAllHits] = useState(false);
+  const compact = phone && !allHits;
   useKeymap(DIALOG_SCOPE, [
     {
       effect: "moves the reader",
@@ -572,20 +685,18 @@ function PaletteDialog({
   const broadened = search.data?.query?.broadened === true;
   const operators = broadened ? [] : searchOperators(search.data?.query?.operators);
   const degraded = search.data?.degraded;
-  const groups = groupResults(results);
-  const keyOrTitle =
-    /^[a-z][a-z0-9]{1,9}-[1-9][0-9]*$/iu.test(searchText) ||
-    results.some((result) => searchResultTitle(result)?.toLowerCase() === needle);
+  const titled = results.find((result) => searchResultTitle(result)?.toLowerCase() === needle);
+  const groups = groupResults(
+    titled === undefined ? results : [titled, ...results.filter((result) => result !== titled)]
+  );
+  const keyOrTitle = /^[a-z][a-z0-9]{1,9}-[1-9][0-9]*$/iu.test(searchText) || titled !== undefined;
   const [answerCard] = useAnswerCardPreview();
-  const configured = useQuery({ ...goingCapabilityQuery(), enabled: answerCard }).data?.answer
-    .configured;
-  const answerAllowed = answerCard && queryEnabled && !keyOrTitle;
   const login = whoAmI.data?.login;
-  const project = filters.project ?? "";
-  const [cardInput] = useState(() => ({ current: { context: scope.context, words: searchText } }));
-  cardInput.current.context = scope.context;
-  cardInput.current.words = searchText;
-  const stopAnswer = useRef<() => boolean>(undefined);
+  const capability = useQuery({
+    ...goingCapabilityQuery(),
+    enabled: answerCard || login !== undefined,
+  }).data;
+  const configured = capability?.answer.configured;
   const actionOptions = actions
     .filter((action) => action.label.toLowerCase().includes(needle))
     .map((action) => {
@@ -601,6 +712,32 @@ function PaletteDialog({
         row,
       };
     });
+  const actionNamed = actionOptions.some((option) => option.leads);
+  const canAnswer = answersQuestions(capability);
+  const asks =
+    canAnswer && capability?.can_change === true && configured === true && login !== undefined;
+  const question = nextStep(searchText, keyOrTitle) === "ask";
+  const changeBar = usePlanBar({
+    asks,
+    canChange: capability?.can_change === true,
+    context: scope.context,
+    inputRef,
+    keyOrTitle: keyOrTitle || actionNamed,
+    login,
+    onReturn: setQuery,
+    typed: query,
+    words: searchText,
+  });
+  const listed = changeBar.view === undefined;
+  const lead = changeBar.lead;
+  const leadRows = lead === undefined ? [] : [lead];
+  const footDoRows = changeBar.foot === undefined ? [] : [changeBar.foot];
+  const answerAllowed = answerCard && queryEnabled && !keyOrTitle && listed && lead?.line !== "do";
+  const project = filters.project ?? "";
+  const [cardInput] = useState(() => ({ current: { context: scope.context, words: searchText } }));
+  cardInput.current.context = scope.context;
+  cardInput.current.words = searchText;
+  const stopAnswer = useRef<() => boolean>(undefined);
   const projectRows: ProjectRow[] =
     needle === ""
       ? []
@@ -627,8 +764,21 @@ function PaletteDialog({
     shown === undefined
       ? []
       : groups.map(({ owner, results: ownerResults }) => ({
-          owner,
-          rows: ownerResults.map(
+          head:
+            owner.kind === "issue"
+              ? {
+                  id: `issue:${owner.key}`,
+                  key: owner.key,
+                  name: owner.title,
+                  status: owner.status,
+                }
+              : {
+                  id: `document:${owner.artifact_id}`,
+                  key: owner.project,
+                  name: owner.name,
+                  status: undefined,
+                },
+          rows: (compact ? ownerResults.slice(0, 1) : ownerResults).map(
             (result): ResultRow => ({
               id: optionId(result),
               kind: "result",
@@ -638,9 +788,15 @@ function PaletteDialog({
             })
           ),
         }));
+  const firstHidden =
+    shown === undefined || !compact
+      ? undefined
+      : groups.find((group) => group.results.length > 1)?.results[1];
+  const allHitsRows: AllHitsRow[] =
+    firstHidden === undefined ? [] : [{ id: ALL_HITS_ID, kind: "all-hits" }];
   const newIssue = useNewIssueOffer({
     firstMessage: !answerCard,
-    offered: showHits && results.length === 0,
+    offered: showHits && results.length === 0 && !question,
     onOpen: (key) => {
       navigate(buildIssuePath({ key, kind: "issue" }));
       onClose();
@@ -674,7 +830,7 @@ function PaletteDialog({
       label: "Projects",
       options: projectRows.map((row) => ({
         hint: (
-          <span className={`shrink-0 font-mono text-xs ${textMutedOnSurface}`}>
+          <span className={`shrink-0 text-xs font-semibold ${textMutedOnSurface}`}>
             {row.project.key}
           </span>
         ),
@@ -699,21 +855,47 @@ function PaletteDialog({
     sendToAgentSection,
     newIssueSection,
   ];
-  const footRows = footSections.reduce((count, section) => count + section.options.length, 0);
+  const footRows =
+    footSections.reduce((count, section) => count + section.options.length, 0) + footDoRows.length;
   const rows: PaletteRow[] = [
+    ...leadRows,
     ...commandSections.flatMap((section) => section.options.map((option) => option.row)),
     ...hitGroups.flatMap((group) => group.rows),
+    ...allHitsRows,
     ...footSections.flatMap((section) => section.options.map((option) => option.row)),
+    ...footDoRows,
   ];
   const listedQuery = showHits ? asked : "";
   const chosen = rows.findIndex((row) => row.id === active.id);
   const reranked = listedQuery !== "" && listedQuery === active.hits;
-  const activeIndex = chosen === -1 && !reranked && rows.length > footRows ? 0 : chosen;
+  const exact =
+    titled === undefined
+      ? -1
+      : rows.findIndex((row) => row.kind === "result" && row.result === titled);
+  const firstPick =
+    exact !== -1
+      ? exact
+      : lead === undefined || changeBar.marked
+        ? 0
+        : rows.length - footRows > 1
+          ? 1
+          : -1;
+  const outranked =
+    !active.picked &&
+    chosen !== -1 &&
+    chosen !== exact &&
+    (exact !== -1 || rows[chosen]?.id === changeBar.foot?.id);
+  const activeIndex =
+    (chosen === -1 && !reranked) || outranked ? (rows.length > footRows ? firstPick : -1) : chosen;
   const activeRow = rows[activeIndex];
   const shownId = activeRow?.id ?? null;
   const highlightedQuery = !answerCard || shownId !== null || reranked ? listedQuery : "";
   if (shownId !== active.id || highlightedQuery !== active.hits) {
-    setActive({ hits: highlightedQuery, id: shownId });
+    setActive({
+      hits: highlightedQuery,
+      id: shownId,
+      picked: active.picked && shownId === active.id,
+    });
   }
   useLayoutEffect(() => {
     if (shownId === null) {
@@ -738,6 +920,13 @@ function PaletteDialog({
   const selectRow = (row: PaletteRow) => {
     if (row.kind === "offer") {
       row.select();
+      return;
+    }
+    if (row.kind === "all-hits") {
+      setAllHits(true);
+      if (firstHidden !== undefined) {
+        setActive({ hits: listedQuery, id: optionId(firstHidden), picked: true });
+      }
       return;
     }
     if (row.kind === "action") {
@@ -765,8 +954,12 @@ function PaletteDialog({
   const searchOut = waitingForQuery || (queryEnabled && search.isFetching);
   const firstMore = rows.length - footRows;
   const walkable = searchOut && activeIndex < firstMore ? firstMore : rows.length;
-  const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (inputMethodKey(event)) {
+      return;
+    }
+    const opensRow = listed && event.key === "Enter" && (event.metaKey || event.ctrlKey);
+    if (!opensRow && changeBar.onKeyDown(event)) {
       return;
     }
     if (event.key === "Escape" && stopAnswer.current?.()) {
@@ -776,7 +969,15 @@ function PaletteDialog({
     }
     if (scope.handleKey(event)) {
       event.preventDefault();
-    } else if ((event.key === "ArrowDown" || event.key === "ArrowUp") && walkable > 0) {
+      return;
+    }
+    const box = event.currentTarget;
+    const lineAbove = box.value.slice(0, box.selectionStart).includes("\n");
+    const lineBelow = box.value.slice(box.selectionEnd).includes("\n");
+    if (
+      ((event.key === "ArrowDown" && !lineBelow) || (event.key === "ArrowUp" && !lineAbove)) &&
+      walkable > 0
+    ) {
       event.preventDefault();
       const delta = event.key === "ArrowDown" ? 1 : -1;
       const next =
@@ -785,13 +986,106 @@ function PaletteDialog({
             ? 0
             : walkable - 1
           : stepActive(activeIndex, delta, walkable);
-      setActive({ hits: listedQuery, id: rows[next]?.id ?? null });
-    } else if (event.key === "Enter" && activeRow !== undefined) {
+      setActive({ hits: listedQuery, id: rows[next]?.id ?? null, picked: true });
+    } else if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
-      selectRow(activeRow);
+      if (activeRow !== undefined) selectRow(activeRow);
     }
   };
-
+  const stepOption = (row: (typeof leadRows)[number], marked: boolean) => (
+    <PaletteOption
+      active={activeRow?.id === row.id}
+      id={row.id}
+      layout="flex items-center gap-2"
+      marked={marked}
+      onSelect={() => selectRow(row)}
+    >
+      <StepWords
+        active={activeRow?.id === row.id}
+        verb={row.line === "ask" ? "Ask" : "Do"}
+        words={row.words}
+      />
+    </PaletteOption>
+  );
+  const leadActive = lead !== undefined && activeRow?.id === lead.id;
+  const answerCardShown =
+    answerAllowed &&
+    !answersRefused(capability) &&
+    configured === true &&
+    login !== undefined &&
+    pausedAt !== undefined;
+  const answer = answerCardShown ? (
+    <Suspense
+      fallback={
+        <p className={barNoteClassName} role="status">
+          Answering…
+        </p>
+      }
+    >
+      <GoingCard
+        input={cardInput}
+        inputRef={inputRef}
+        key={`${project}\0${login}\0${searchText}`}
+        login={login}
+        project={project}
+        started={pausedAt}
+        stopRef={stopAnswer}
+        words={searchText}
+      />
+    </Suspense>
+  ) : null;
+  const restRows = rows.length - leadRows.length;
+  const runOpen = changeBar.box !== undefined;
+  const listShown = listed && (rows.length > 0 || answer !== null);
+  const leadMarked = lead !== undefined && changeBar.marked;
+  const showOperators =
+    listed && !leadMarked && (operators.length > 0 || OPERATOR_WORDS.test(searchText));
+  const hitsHead = hitGroups.every((group) => group.head.status !== undefined)
+    ? "Issues"
+    : "Issues and documents";
+  const boxBlock = (
+    <div className={`shrink-0 p-3 ${runOpen ? `border-t ${borderDefault}` : ""}`}>
+      <BarBox
+        chips={
+          runOpen
+            ? []
+            : narrowings.map(({ label, name }) => ({
+                key: name,
+                label,
+                remove: () => setFilters({ ...filters, ...FILTER_REMOVALS[name] }),
+              }))
+        }
+        combobox={{
+          activeId: listed ? activeRow?.id : undefined,
+          controls: leadActive ? NEXT_STEP_ID : RESULTS_ID,
+          expanded: listed && rows.length > 0,
+        }}
+        filter={runOpen ? undefined : { ...narrowing, count: narrowings.length }}
+        inputRef={inputRef}
+        label={changeBar.box?.label ?? "Search"}
+        onChange={
+          changeBar.box?.onChange ??
+          ((value) => {
+            setQuery(value);
+            setAllHits(false);
+            setActive({ hits: "", id: null, picked: false });
+          })
+        }
+        onKeyDown={handleKeyDown}
+        onStop={changeBar.stop}
+        placeholder={
+          changeBar.box?.placeholder ?? boxPlaceholder(asks, capability?.can_change === true)
+        }
+        scope={scope.chip}
+        value={changeBar.box?.value ?? query}
+      />
+      {runOpen ? (
+        <p className={`mt-1 text-right text-xs ${textMutedOnSurface}`}>
+          <Kbd>Enter</Kbd> to send
+        </p>
+      ) : null}
+    </div>
+  );
   return (
     <>
       <div aria-hidden="true" className={`fixed inset-0 z-40 ${backdrop50}`} onClick={onClose} />
@@ -800,240 +1094,221 @@ function PaletteDialog({
         <div
           aria-label="Search"
           aria-modal="true"
-          className={`pointer-events-auto flex max-h-full w-full flex-col overflow-hidden rounded-b-lg border shadow-2xl xl:max-w-2xl xl:rounded-lg ${card} ${borderDefault}`}
+          className={`pointer-events-auto flex max-h-full w-full flex-col overflow-hidden rounded-b-lg border shadow-2xl md:max-w-180 md:rounded-lg ${card} ${borderDefault}`}
           ref={dialog.containerRef}
           role="dialog"
         >
-          {scope.header}
-          {}
-          <div className={`shrink-0 border-b p-3 ${borderDefault}`}>
-            <ControlRow
-              chips={narrowings.map(({ label, name }) => ({
-                key: name,
-                label,
-                remove: () => setFilters({ ...filters, ...FILTER_REMOVALS[name] }),
-              }))}
-              search={{
-                combobox: {
-                  activeId: activeRow?.id,
-                  controls: "search-results",
-                  expanded: rows.length > 0,
-                },
-                label: "Search",
-                maxLength: null,
-                onChange: (value) => {
-                  setQuery(value);
-                  setActive({ hits: "", id: null });
-                },
-                onKeyDown: handleKeyDown,
-                placeholder: "Search Dispatch",
-                ref: inputRef,
-                value: query,
-              }}
-              trigger={{ ...narrowing, count: narrowings.length }}
-            />
-          </div>
-          {}
-          <div className={`shrink-0 border-b ${borderDefault}`}>
-            <SearchOperators inUse={operators} />
-          </div>
+          {changeBar.head === undefined ? (
+            <div
+              className={`hidden shrink-0 items-center justify-end border-b px-3 py-2 touch-floor:flex ${borderDefault}`}
+              data-bar-close=""
+            >
+              <Button onClick={onClose} variant="secondary-compact">
+                Close
+              </Button>
+            </div>
+          ) : (
+            <RunHead issue={changeBar.head.issue} onClose={onClose} title={changeBar.head.title} />
+          )}
+          {runOpen ? null : boxBlock}
+          {changeBar.view}
+          {runOpen ? boxBlock : null}
+          {changeBar.kept === undefined ? null : <KeptRunLine {...changeBar.kept} />}
+          {showOperators ? (
+            <div className="shrink-0">
+              <SearchOperators inUse={operators} />
+            </div>
+          ) : null}
           {answerAllowed && configured === false ? (
             <p className={barNoteClassName} data-testid="going-cannot-answer" role="status">
               {NO_MODEL_WORDS}
             </p>
           ) : null}
-          {answerAllowed && configured && login !== undefined && pausedAt !== undefined ? (
-            <Suspense
-              fallback={
-                <p className={barNoteClassName} role="status">
-                  Answering…
-                </p>
-              }
-            >
-              <GoingCard
-                input={cardInput}
-                inputRef={inputRef}
-                key={`${project}\0${login}\0${searchText}`}
-                login={login}
-                project={project}
-                started={pausedAt}
-                stopRef={stopAnswer}
-                words={searchText}
-              />
-            </Suspense>
-          ) : null}
-          {rows.length === 0 ? null : (
+          {listShown ? (
             <div
-              aria-label="Search results"
-              className="max-h-[60vh] min-h-20 flex-1 overflow-y-auto"
-              id="search-results"
+              className={`max-h-[60vh] min-h-20 flex-1 overflow-y-auto border-t ${borderDefault}`}
               ref={listRef}
-              role="listbox"
             >
-              {commandSections.map((section) => (
-                <CommandGroup
-                  activeId={activeRow?.id}
-                  key={section.id}
-                  onSelect={selectRow}
-                  section={section}
-                />
-              ))}
-              {hitGroups.map(({ owner, rows: hitRows }) => {
-                const header =
-                  owner.kind === "issue"
-                    ? {
-                        id: `issue:${owner.key}`,
-                        key: owner.key,
-                        name: owner.title,
-                        status: owner.status,
-                      }
-                    : {
-                        id: `document:${owner.artifact_id}`,
-                        key: owner.project,
-                        name: owner.name,
-                        status: undefined,
-                      };
-                const muted = header.status === "done";
-                return (
-                  <Fragment key={header.id}>
-                    {}
-                    {}
-                    <div
-                      aria-hidden="true"
-                      aria-label={`${header.key}: ${header.name}`}
-                      className={`flex min-w-0 items-center gap-2 border-b px-3 py-1.5 text-xs ${borderDefault} ${surfaceMutedBg} ${
-                        muted ? textMutedOnSurfaceMuted : ""
-                      }`}
-                      data-status={header.status}
-                      id={`search-group-${header.id}`}
-                      role="presentation"
-                    >
-                      <span className="font-semibold">{header.key}</span>
-                      <span
-                        className={`min-w-0 flex-1 truncate ${
-                          muted ? textMutedOnSurfaceMuted : textSecondaryOnSurfaceMuted
-                        }`}
-                      >
-                        {header.name}
-                      </span>
-                      {header.status === undefined ? null : <StatusBadge status={header.status} />}
-                    </div>
-                    {}
-                    <fieldset aria-labelledby={`search-group-${header.id}`} className="min-w-0">
-                      {hitRows.map((row) => (
-                        <ResultOption
-                          active={activeRow?.id === row.id}
-                          muted={muted}
-                          key={row.id}
-                          onSelect={() => selectRow(row)}
-                          preview={answerCard}
-                          result={row.result}
-                        />
-                      ))}
-                    </fieldset>
-                  </Fragment>
-                );
-              })}
-              {footSections.map((section) => (
-                <CommandGroup
-                  activeId={activeRow?.id}
-                  key={section.id}
-                  onSelect={selectRow}
-                  section={section}
-                />
-              ))}
-            </div>
-          )}
-          {}
-          {sendToAgent?.said}
-          {newIssue?.said}
-          {tooShort ? (
-            <p className={`shrink-0 px-3 py-3 text-sm ${textMutedOnSurface}`}>
-              Type at least 2 characters
-            </p>
-          ) : tooLong ? (
-            <p className={`shrink-0 px-3 py-3 text-sm ${textMutedOnSurface}`}>
-              Search with a short phrase: {searchText.length} characters is over the{" "}
-              {SEARCH_QUERY_MAX}-character limit
-            </p>
-          ) : waitingForQuery || search.isPending ? (
-            <p className={`shrink-0 px-3 py-3 text-sm ${textMutedOnSurface}`}>Searching…</p>
-          ) : search.isError && search.data === undefined ? (
-            <div className="shrink-0 p-3">
-              <QueryError
-                message="Search failed."
-                onRetry={() => {
-                  void search.refetch();
-                }}
-                retrying={search.isFetching}
-              />
-            </div>
-          ) : results.length === 0 ? (
-            <p className={`shrink-0 px-3 py-3 text-sm ${textMutedOnSurface}`}>
-              No results for &quot;{searchText}&quot;
-            </p>
-          ) : search.data?.total !== undefined &&
-            (search.data.total > results.length || search.data.total_capped === true) ? (
-            <p className={barNoteClassName}>
-              Showing the best {results.length} of {search.data.total}
-              {search.data.total_capped === true ? "+" : ""} matches
-            </p>
-          ) : projects.isError && needle !== "" ? (
-            <div className="shrink-0 p-3">
-              <QueryError
-                message="Could not load projects."
-                onRetry={() => {
-                  void projects.refetch();
-                }}
-                retrying={projects.isFetching}
-              />
-            </div>
-          ) : null}
-          {}
-          {degraded ? (
-            <p
-              className={`shrink-0 px-3 pb-2 text-xs ${textMutedOnSurface}`}
-              data-testid="search-degraded"
-              role="status"
-            >
-              {degraded === SEARCH_DEGRADED_INDEXES_BUILDING ? (
-                "The search indexes are still being built after a deploy, so a hit may be missing or ranked lower."
+              {lead === undefined ? (
+                answer === null ? null : (
+                  <div className="p-3" data-testid="going-answer-slot">
+                    {answer}
+                  </div>
+                )
               ) : (
-                <>
-                  Searching words only: meaning search{" "}
-                  {degraded === SEARCH_DEGRADED_MEANING_TIMEOUT ? "timed out" : "is not running"},
-                  so a hit that uses other words may be missing.
-                </>
+                <div
+                  className={`border ${leadActive ? `${selectedCardBg} ${selectedCardBorder}` : borderTransparent}`}
+                >
+                  {/* biome-ignore lint/plugin/native-control: the line on top is a one-option list the bar's combobox points into; the shared lists draw no combobox popup. */}
+                  <div aria-label="Next step" id={NEXT_STEP_ID} role="listbox">
+                    {stepOption(lead, false)}
+                  </div>
+                  {answer === null ? null : (
+                    <div className="px-3 pb-3" data-testid="going-answer-slot">
+                      {answer}
+                    </div>
+                  )}
+                </div>
               )}
-            </p>
+              {restRows === 0 ? null : (
+                // biome-ignore lint/plugin/native-control: the hits are the list the bar's combobox points into; the shared lists draw no combobox popup.
+                <div aria-label="Search results" id={RESULTS_ID} role="listbox">
+                  {commandSections.map((section) => (
+                    <CommandGroup
+                      activeId={activeRow?.id}
+                      key={section.id}
+                      onSelect={selectRow}
+                      section={section}
+                    />
+                  ))}
+                  {hitGroups.length === 0 ? null : (
+                    <div aria-hidden="true" className={BAND}>
+                      {hitsHead}
+                    </div>
+                  )}
+                  {hitGroups.map(({ head, rows: hitRows }, place) => {
+                    const muted = head.status === "done";
+                    return (
+                      <fieldset
+                        aria-labelledby={`search-group-${head.id}`}
+                        className={`min-w-0 pb-1 ${place === 0 ? "" : `border-t ${borderDefault}`}`}
+                        key={head.id}
+                      >
+                        {hitRows.map((row, place) => (
+                          <HitOption
+                            active={activeRow?.id === row.id}
+                            head={place === 0 ? head : undefined}
+                            key={row.id}
+                            muted={muted}
+                            onSelect={() => selectRow(row)}
+                            preview={answerCard}
+                            result={row.result}
+                          />
+                        ))}
+                      </fieldset>
+                    );
+                  })}
+                  {allHitsRows.map((row) => (
+                    <fieldset
+                      aria-label="All hits"
+                      className={`min-w-0 border-t ${borderDefault}`}
+                      key={row.id}
+                    >
+                      <PaletteOption
+                        active={activeRow?.id === row.id}
+                        id={row.id}
+                        layout="flex items-center"
+                        onSelect={() => selectRow(row)}
+                      >
+                        <span className={`text-sm ${textPrimaryOnSurface}`}>
+                          Show all {results.length} hits
+                        </span>
+                      </PaletteOption>
+                    </fieldset>
+                  ))}
+                  {footSections.map((section) => (
+                    <CommandGroup
+                      activeId={activeRow?.id}
+                      key={section.id}
+                      onSelect={selectRow}
+                      section={section}
+                    />
+                  ))}
+                  {footDoRows.map((row) => (
+                    <fieldset
+                      aria-label="Change"
+                      className={`min-w-0 border-t ${borderDefault}`}
+                      key={row.id}
+                    >
+                      {stepOption(row, true)}
+                    </fieldset>
+                  ))}
+                </div>
+              )}
+            </div>
           ) : null}
-          {broadened ? (
-            <p
-              className={`shrink-0 px-3 pb-2 text-xs ${textMutedOnSurface}`}
-              data-testid="search-broadened"
-              role="status"
-            >
-              {SEARCH_BROADENED_NOTICE}
-            </p>
-          ) : null}
-          {}
+          <div className={`shrink-0 border-t empty:hidden ${borderDefault}`}>
+            {listed ? sendToAgent?.said : null}
+            {listed ? newIssue?.said : null}
+            {!listed || searchText === "" ? null : tooShort ? (
+              <p className={barNoteClassName}>Type at least 2 characters</p>
+            ) : tooLong ? (
+              <p className={barNoteClassName}>
+                Search with a short phrase: {searchText.length} characters is over the{" "}
+                {SEARCH_QUERY_MAX}-character limit
+              </p>
+            ) : waitingForQuery || search.isPending ? (
+              <p className={barNoteClassName}>Searching…</p>
+            ) : search.isError && search.data === undefined ? (
+              <div className="shrink-0 p-3">
+                <QueryError
+                  message="Search failed."
+                  onRetry={() => {
+                    void search.refetch();
+                  }}
+                  retrying={search.isFetching}
+                />
+              </div>
+            ) : results.length === 0 ? (
+              <p className={barNoteClassName}>No results for &quot;{searchText}&quot;</p>
+            ) : search.data?.total !== undefined &&
+              (search.data.total > results.length || search.data.total_capped === true) ? (
+              <p className={barNoteClassName}>
+                Showing the best {results.length} of {search.data.total}
+                {search.data.total_capped === true ? "+" : ""} matches
+              </p>
+            ) : projects.isError && needle !== "" ? (
+              <div className="shrink-0 p-3">
+                <QueryError
+                  message="Could not load projects."
+                  onRetry={() => {
+                    void projects.refetch();
+                  }}
+                  retrying={projects.isFetching}
+                />
+              </div>
+            ) : null}
+            {degraded && listed ? (
+              <p
+                className={`shrink-0 px-3 py-2 text-xs not-first:pt-0 ${textMutedOnSurface}`}
+                data-testid="search-degraded"
+                role="status"
+              >
+                {degraded === SEARCH_DEGRADED_INDEXES_BUILDING ? (
+                  "The search indexes are still being built after a deploy, so a hit may be missing or ranked lower."
+                ) : (
+                  <>
+                    Searching words only: meaning search{" "}
+                    {degraded === SEARCH_DEGRADED_MEANING_TIMEOUT ? "timed out" : "is not running"},
+                    so a hit that uses other words may be missing.
+                  </>
+                )}
+              </p>
+            ) : null}
+            {broadened && listed && !leadMarked ? (
+              <p
+                className={`shrink-0 px-3 py-2 text-xs not-first:pt-0 ${textMutedOnSurface}`}
+                data-testid="search-broadened"
+                role="status"
+              >
+                {SEARCH_BROADENED_NOTICE}
+              </p>
+            ) : null}
+          </div>
           <div
-            className={`hidden shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-t px-3 py-2 text-xs pointer-fine:flex ${borderDefault} ${textMutedOnSurface}`}
+            className={`hidden shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-t px-3 py-2 text-xs ${listed ? "pointer-fine:flex" : ""} ${borderDefault} ${textMutedOnSurface}`}
             data-testid="search-keyboard-hints"
           >
-            <span className="inline-flex items-center gap-1">
-              <kbd className={`rounded px-1 py-0.5 font-medium ${kbdHint}`}>↑</kbd>
-              <kbd className={`rounded px-1 py-0.5 font-medium ${kbdHint}`}>↓</kbd>
-              to move
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <kbd className={`rounded px-1 py-0.5 font-medium ${kbdHint}`}>Enter</kbd>
-              to open
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <kbd className={`rounded px-1 py-0.5 font-medium ${kbdHint}`}>Esc</kbd>
-              to close
-            </span>
+            {activeRow === undefined ? null : <Hint keys={["Enter"]} words={doingOf(activeRow)} />}
+            {walkable > 0 ? <Hint keys={["↑", "↓"]} words="to move" /> : null}
+            {query === "" ? null : <Hint keys={["Shift", "Enter"]} words="for a new line" />}
+            {scope.narrows ? (
+              <Hint keys={["Tab"]} words="for the block you are writing in" />
+            ) : null}
+            {scope.widens && query === "" ? (
+              <Hint keys={["Backspace"]} words="for the whole project" />
+            ) : null}
+            <Hint keys={["Esc"]} words="to close" />
           </div>
         </div>
       </div>

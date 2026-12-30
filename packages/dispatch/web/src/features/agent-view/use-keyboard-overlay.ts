@@ -11,7 +11,7 @@ export const KEYBOARD_VIEW_CLASSES =
 
 export const HIDDEN_WITH_KEYBOARD = "group-data-[keyboard=up]/live:hidden";
 
-export const BOX_WITH_KEYBOARD = "group-data-[keyboard=up]/live:max-h-24";
+export const BOX_LIMIT_WITH_KEYBOARD = "group-data-[keyboard=up]/live:[--growing-limit:6rem]";
 
 export function useKeyboardOverlay(ref: RefObject<HTMLElement | null>, enabled: boolean): void {
   useKeyboardFrame(ref, enabled, layOverVisualViewport);

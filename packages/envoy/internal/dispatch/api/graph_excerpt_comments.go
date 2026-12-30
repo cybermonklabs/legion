@@ -34,9 +34,8 @@ var graphExcerptMissCauses = []string{graphExcerptMissNoProof, graphExcerptMissG
 const graphExcerptTextsTimeout = time.Second
 
 type graphEdgeList struct {
-	edges              []refs.Edge
-	texts              graphExcerptTexts
-	statusCommentTexts map[string]string
+	edges []refs.Edge
+	texts graphExcerptTexts
 }
 
 type graphExcerptTexts struct {

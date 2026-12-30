@@ -36,7 +36,7 @@ function bar(page: Page): Locator {
 }
 
 function offer(page: Page): Locator {
-  return bar(page).getByRole("option", { name: `Make a new issue from “${words}”` });
+  return bar(page).getByRole("option", { name: `File as a new issue in CORE: ${words}` });
 }
 
 async function typeWords(page: Page): Promise<void> {

@@ -1,0 +1,218 @@
+import { sleep } from "@legion/contracts/dispatch-api-constants";
+import type {
+  GoingPlan,
+  GoingPlanRow,
+  GoingReviewInput,
+  GoingRunWithPlan,
+  Undo,
+} from "@legion/contracts/dispatch-api-v2";
+
+import { ApiError, api, isRefusal, type WriteMethod, writeRequest } from "../../../api/client";
+import { readEventStream, type StreamEvent } from "../../../api/event-stream";
+import { ACTION_BOUND_MS } from "../../../components/focus-place";
+import { WriteBoundError } from "../../writes/keyed-write";
+import { type Attempt, plainWrite, type Writes } from "../../writes/write-store";
+import { goingBounds } from "../going-store";
+
+export type PlanRow = Omit<GoingPlanRow, "class"> & {
+  readonly class: GoingPlanRow["class"] | "send" | "text";
+};
+export type ChangePlan = Omit<GoingPlan, "rows"> & { readonly rows: PlanRow[] | null };
+export type ChangeRun = Omit<GoingRunWithPlan, "plan"> & { readonly plan?: ChangePlan };
+export type PlanReview = GoingReviewInput;
+export type UndoAnswer = Undo;
+
+export interface RunContext {
+  readonly block: string;
+  readonly issue: string;
+  readonly issues: readonly string[];
+  readonly path: string;
+  readonly project: string;
+  readonly session: string;
+}
+
+export interface NewRun {
+  readonly context: RunContext;
+  readonly continues?: string;
+  readonly key: string;
+  readonly line: "ask" | "do";
+  readonly words: string;
+}
+
+export type RunEvent =
+  | { readonly kind: "call"; readonly label: string }
+  | { readonly kind: "reply"; readonly text: string }
+  | { readonly kind: "plan" }
+  | { readonly kind: "row" }
+  | { readonly kind: "end"; readonly reason: string; readonly state: string };
+
+const ENDED_STATES: Readonly<Record<string, true>> = { done: true, failed: true, stopped: true };
+
+const NOT_LATEST = "GOING_RUN_NOT_LATEST";
+
+export function runNotLatest(error: unknown): boolean {
+  return error instanceof ApiError && error.code === NOT_LATEST;
+}
+
+export function runEnded(state: string | undefined): boolean {
+  return state !== undefined && ENDED_STATES[state] === true;
+}
+
+export function startChangeRun(
+  { context, continues, key, line, words }: NewRun,
+  login: string | undefined
+): Promise<{ readonly id: string }> {
+  return api.send(
+    writeRequest(
+      "post",
+      "/api/v2/going-runs",
+      {},
+      { context, line, words, ...(continues === undefined ? {} : { continues }) }
+    ),
+    { ...goingBounds(login), key }
+  );
+}
+
+export function readChangeRun(id: string, signal?: AbortSignal): Promise<ChangeRun> {
+  return api.get(
+    "/api/v2/going-runs/{id}",
+    { id },
+    undefined,
+    signal === undefined ? undefined : { signal }
+  );
+}
+
+export async function stopChangeRun(id: string, login: string | undefined): Promise<void> {
+  const stop = () =>
+    api.send(
+      writeRequest("put", "/api/v2/going-runs/{id}/state", { id }, { state: "stopped" }),
+      goingBounds(login)
+    );
+  try {
+    await stop();
+  } catch (error) {
+    if (isRefusal(error)) throw error;
+    await stop();
+  }
+}
+
+function boundedPress<T>(
+  writes: Writes,
+  label: string,
+  method: WriteMethod,
+  write: Attempt<T>
+): Promise<T | null> {
+  return writes.run({
+    detail: null,
+    endsAfterMs: ACTION_BOUND_MS,
+    inline: true,
+    kind: plainWrite,
+    label,
+    method,
+    presentation: "quiet",
+    write,
+  });
+}
+
+export function unanswered(error: unknown): boolean {
+  return error instanceof WriteBoundError;
+}
+
+export function runGone(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 404;
+}
+
+export function reviewChangePlan(
+  writes: Writes,
+  id: string,
+  review: PlanReview
+): Promise<ChangePlan | null> {
+  return boundedPress(
+    writes,
+    review.decision === "approve" ? "Approve the plan" : "Reject the plan",
+    "PUT",
+    (bounds) =>
+      api.send(writeRequest("put", "/api/v2/going-runs/{id}/plan-review", { id }, review), bounds)
+  );
+}
+
+export function undoChangeRun(writes: Writes, id: string): Promise<UndoAnswer | null> {
+  return boundedPress(writes, "Undo the changes", "PUT", (bounds) =>
+    api.send(writeRequest("put", "/api/v2/going-runs/{id}/reversal", { id }), bounds)
+  );
+}
+
+export function planMovedOn(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 409;
+}
+
+function textOf(data: unknown, name: string): string {
+  const value = typeof data === "object" && data !== null ? Reflect.get(data, name) : undefined;
+  return typeof value === "string" ? value : "";
+}
+
+export function runEvent(event: StreamEvent): RunEvent | undefined {
+  let data: unknown;
+  try {
+    data = JSON.parse(event.data);
+  } catch {
+    return undefined;
+  }
+  switch (event.name) {
+    case "call":
+      return { kind: "call", label: textOf(data, "label") };
+    case "reply":
+      return { kind: "reply", text: textOf(data, "text") };
+    case "plan":
+      return { kind: "plan" };
+    case "row":
+      return { kind: "row" };
+    case "end":
+      return { kind: "end", reason: textOf(data, "reason"), state: textOf(data, "state") };
+    default:
+      return undefined;
+  }
+}
+
+export const RUN_STREAM_REOPEN_MS = 500;
+
+const RUN_STREAM_REOPEN_MAX_MS = 30_000;
+
+export function reopenDelay(attempt: number): number {
+  return Math.min(RUN_STREAM_REOPEN_MS * 2 ** attempt, RUN_STREAM_REOPEN_MAX_MS);
+}
+
+export async function followChangeRun(
+  id: string,
+  onEvent: (event: RunEvent) => void,
+  signal: AbortSignal,
+  ended: () => Promise<boolean>
+): Promise<void> {
+  const path = `/api/v2/going-runs/${encodeURIComponent(id)}/events`;
+  let after: string | undefined;
+  let fruitless = 0;
+  let last = false;
+  while (!signal.aborted) {
+    const before = after;
+    let finished = false;
+    await readEventStream(
+      path,
+      (event) => {
+        if (event.id !== undefined) after = event.id;
+        const read = runEvent(event);
+        if (read === undefined) return;
+        finished ||= read.kind === "end";
+        onEvent(read);
+      },
+      signal,
+      after
+    );
+    if (finished || signal.aborted || last) return;
+    if (await ended()) {
+      last = true;
+      continue;
+    }
+    fruitless = after === before ? fruitless + 1 : 0;
+    await sleep(reopenDelay(fruitless), signal).catch(() => undefined);
+  }
+}
