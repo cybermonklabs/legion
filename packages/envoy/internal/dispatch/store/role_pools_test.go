@@ -410,7 +410,6 @@ func TestEachSeparatePoolNamesItsConnections(t *testing.T) {
 				{RelayListenerApplicationName, prefixed("dispatch-event-relay")},
 				{DeliveryHubListenerApplicationName, prefixed("dispatch-delivery-hub")},
 				{OutboxListenerApplicationName, prefixed("dispatch-outbox-listen")},
-				{TestHooksListenerApplicationName, prefixed("dispatch-test-hooks")},
 				{"dispatch-listener test", SessionName("dispatch-listener test", row.identity)},
 				{"dispatch-sender test", SessionName("dispatch-sender test", row.identity)},
 				{"custom test", SessionName("custom test", row.identity)},
