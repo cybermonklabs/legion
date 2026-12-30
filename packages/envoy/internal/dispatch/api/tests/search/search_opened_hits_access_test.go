@@ -475,13 +475,14 @@ func TestAnAskHitsSnippetOriginKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 		}
 	}
 	requests := servedOnRequestRole(t, database, served, "GET /api/v1/search/results")
+	searchesJudgedByTheSearchTests, searchStatements := storetest.WithOwnRequestStatements(t.Context())
 	pools := []struct {
 		name string
 		on   http.Handler
 	}{{"the owner's pool", handler}, {"the request pool", requests}}
 	for _, pool := range pools {
 		for _, login := range []string{"alice", "bob"} {
-			if got, want := encodedJSON(t, searchAnswerOf(t, pool.on, t.Context(), login)), encodedJSON(t, public[login]); got != want {
+			if got, want := encodedJSON(t, searchAnswerOf(t, pool.on, searchesJudgedByTheSearchTests, login)), encodedJSON(t, public[login]); got != want {
 				t.Errorf("every project public, the policies on, on %s: %s's search answers %s, want what it answered with them off, %s", pool.name, login, got, want)
 			}
 		}
@@ -489,13 +490,12 @@ func TestAnAskHitsSnippetOriginKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 	requests.require(t, "every project public", store.RequestRole)
 	testserver.MakeProjectPrivate(t, database, deps, "HIDDEN")
 	for _, pool := range pools {
-		if got, want := encodedJSON(t, searchAnswerOf(t, pool.on, t.Context(), "alice")), encodedJSON(t, public["alice"]); got != want {
+		if got, want := encodedJSON(t, searchAnswerOf(t, pool.on, searchesJudgedByTheSearchTests, "alice")), encodedJSON(t, public["alice"]); got != want {
 			t.Errorf("HIDDEN private, on %s: alice, who sees every project, answers %s, want what she answered while every project was public, %s", pool.name, got, want)
 		}
 	}
 
-	recorded, sent := storetest.WithOwnRequestStatements(t.Context())
-	bobs := searchAnswerOf(t, requests, recorded, "bob")
+	bobs := searchAnswerOf(t, requests, searchesJudgedByTheSearchTests, "bob")
 	requests.require(t, "HIDDEN private", store.RequestRole)
 	withoutRank := func(hit map[string]json.RawMessage) string {
 		kept := map[string]json.RawMessage{}
@@ -571,17 +571,7 @@ func TestAnAskHitsSnippetOriginKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 		t.Errorf("the origin lookup as the search builds it loses an index on asks (PostgreSQL %s): %v", server, lost)
 	}
 
-	var searches []string
-	for _, text := range sent.Texts() {
-		if strings.Contains(text, "origin_hit") {
-			searches = append(searches, text)
-		}
-	}
-	if len(searches) == 0 {
-		t.Fatalf("bob's search sent no statement with the snippet origins as %s, so there is none to judge: %d statements", store.RequestRole, len(sent.Texts()))
-	}
-	whole := sent.LostIndexes(t)
-	for _, search := range searches {
-		t.Logf("bob's search, with the wording check of asks at a cut, finds on asks (PostgreSQL %s): %v", server, onAsks(whole, search))
+	if !slices.ContainsFunc(searchStatements.Texts(), func(text string) bool { return strings.Contains(text, "origin_hit") }) {
+		t.Fatalf("the searches sent no statement with the snippet origins as %s: %d statements", store.RequestRole, len(searchStatements.Texts()))
 	}
 }
