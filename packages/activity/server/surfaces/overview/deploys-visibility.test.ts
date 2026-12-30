@@ -187,7 +187,7 @@ const mergedKeys = (rows: unknown[]) =>
 const mergeReads = (reads: { sql: string; params: Params }[]) =>
   reads
     .filter(({ sql }) => sql === mergeCommitsSql)
-    .map(({ params }) => [params.repositories, params.lower === 0 ? "whole" : "since"])
+    .map(({ params }) => [params.repositories, params.lower])
     .sort();
 const keyedReads = (reads: DeployRead[]) =>
   reads
@@ -201,7 +201,10 @@ test("a repository made private, with nothing else changing, loses its kept merg
   );
   expect(mergedKeys(full.merged)).toEqual([`${widgets}#1`]);
   expect(incremental).toEqual(full);
-  expect(mergeReads(reads)).toEqual([[[hidden, widgets], "since"]]);
+  expect(mergeReads(reads)).toEqual([
+    [[hidden], at("23:30:00")],
+    [[widgets], at("23:15:00")],
+  ]);
   expect(keyedReads(reads)).toEqual([]);
 });
 
@@ -212,7 +215,10 @@ test("a repository made public, with nothing else changing, gains the merges it 
   );
   expect(mergedKeys(full.merged)).toEqual([`${hidden}#11`, `${widgets}#1`]);
   expect(incremental).toEqual(full);
-  expect(mergeReads(reads)).toEqual([[[hidden, widgets], "since"]]);
+  expect(mergeReads(reads)).toEqual([
+    [[hidden], at("23:30:00")],
+    [[widgets], at("23:15:00")],
+  ]);
   expect(keyedReads(reads)).toEqual([[hidden, [11], [`${hidden}#11`]]]);
 });
 
@@ -221,14 +227,17 @@ test("a merge written between two refreshes of shown repositories is read since 
   const { incremental, full, reads } = await twoRefreshes(world, world);
   expect(mergedKeys(full.merged)).toEqual([`${hidden}#11`, `${widgets}#1`, `${widgets}#2`]);
   expect(incremental).toEqual(full);
-  expect(mergeReads(reads)).toEqual([[[hidden, widgets], "since"]]);
+  expect(mergeReads(reads)).toEqual([[[hidden, widgets], at("23:15:00")]]);
 });
 
 test("a repository with no visibility hint reads only the missing credited numbers on refresh", async () => {
   const world = { runs: [widgets], merges, hidden: new Set<string>() };
   const { incremental, full, reads } = await twoRefreshes(world, world);
   expect(incremental).toEqual(full);
-  expect(mergeReads(reads)).toEqual([[[hidden, widgets], "since"]]);
+  expect(mergeReads(reads)).toEqual([
+    [[hidden], at("23:30:00")],
+    [[widgets], at("23:15:00")],
+  ]);
   expect(keyedReads(reads)).toEqual([[hidden, [11], [`${hidden}#11`]]]);
 });
 

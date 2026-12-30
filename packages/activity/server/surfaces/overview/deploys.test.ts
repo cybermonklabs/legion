@@ -1086,12 +1086,220 @@ test("a known delivery gap retries only its repository and reads no unrelated hi
       retry
         .filter(({ sql, params }) => sql === mergeCommitsSql && params.lower !== 0)
         .map(({ params, merges }) => [params.repositories, params.lower, merges])
-    ).toEqual([[[oneApp], at("23:15:00"), []]]);
+    ).toEqual([[[oneApp], at("23:30:00"), []]]);
     expect(retry.flatMap(({ merges }) => merges ?? []).filter((number) => number >= 100)).toEqual(
       []
     );
     expect(readProduction(db, [key])?.rows.get(`${widgets}#2`)?.deployed).toBe(1);
     expect(db.query("SELECT observed FROM overview_deploy_read").get()).toEqual({ observed: kept });
+  } finally {
+    db.close();
+  }
+});
+
+const afterKept = (minutes: number) => {
+  const observedAt = kept + minutes * minute;
+  return { ...cut, to: observedAt - minute, observedAt };
+};
+
+async function warmDeliveryCache(db: Database) {
+  const { mirrors, commits } = widgetsMirror;
+  const otherCommit = oneAppMirror.commits.alphaOnly ?? "";
+  const missing = {
+    ...merge(widgets, 2, commits.betaOnly ?? ""),
+    receivedAt: at("23:24:00"),
+    written: at("23:25:00"),
+    visible: kept + 60 * minute,
+  };
+  const history = Array.from({ length: 10 }, (_, index) => ({
+    ...merge(oneApp, 100 + index, otherCommit),
+    receivedAt: at("23:48:00"),
+    written: at("23:49:00"),
+  }));
+  const options = {
+    mirrors,
+    deploys: [
+      { repo: widgets, program: "app", commit: commits.both ?? "", deployedAt: at("09:00:00") },
+      {
+        repo: oneApp,
+        program: "app",
+        commit: oneAppMirror.commits.both ?? "",
+        deployedAt: at("09:00:00"),
+      },
+    ],
+    merges: [
+      merge(widgets, 1, commits.alphaOnly ?? ""),
+      missing,
+      merge(oneApp, 99, otherCommit),
+      ...history,
+    ],
+    repository: reader([], {}),
+    uncredited: history.map(({ number }) => number),
+  };
+  await refresh(db, { ...options, uncredited: [2, ...options.uncredited] });
+  db.run("DELETE FROM overview_deploy_read");
+  db.run("INSERT INTO overview_deploy_read VALUES (?, ?)", [
+    kept,
+    JSON.stringify([oneApp, widgets]),
+  ]);
+  const reads: Read[] = [];
+  await refresh(db, {
+    ...options,
+    at: afterKept(40),
+    last: kept,
+    uncredited: [2, ...options.uncredited],
+    reads,
+  });
+  expect(reads.flatMap(({ merges }) => merges ?? [])).toEqual([
+    100, 101, 102, 103, 104, 105, 106, 107, 108, 109,
+  ]);
+  return { options, missing, otherCommit };
+}
+
+test("an aged checkpoint cannot replay unrelated deliveries on three consecutive gap retries", async () => {
+  const db = model();
+  try {
+    const { options, missing } = await warmDeliveryCache(db);
+    let previous = afterKept(65);
+    await refresh(db, {
+      ...options,
+      at: previous,
+      last: kept + 40 * minute,
+      omittedDelivery: missing,
+    });
+    const unrelatedReads: number[][] = [];
+    for (const minutes of [80, 95, 110]) {
+      const next = afterKept(minutes);
+      const reads: Read[] = [];
+      await refresh(db, {
+        ...options,
+        at: next,
+        last: previous.observedAt,
+        omittedDelivery: missing,
+        reads,
+      });
+      previous = next;
+      expect(mergesRead(reads.filter(({ params }) => params.lower === 0))).toEqual([
+        [[widgets], [1]],
+      ]);
+      unrelatedReads.push(
+        reads.flatMap(({ merges }) => merges ?? []).filter((number) => number >= 99)
+      );
+    }
+    expect(unrelatedReads).toEqual([[], [], []]);
+    const recovery: Read[] = [];
+    await refresh(db, {
+      ...options,
+      at: afterKept(125),
+      last: previous.observedAt,
+      reads: recovery,
+    });
+    expect(mergesRead(recovery.filter(({ params }) => params.lower === 0))).toEqual([
+      [[widgets], [1, 2]],
+    ]);
+    expect(recovery.flatMap(({ merges }) => merges ?? []).filter((number) => number >= 99)).toEqual(
+      []
+    );
+    expect(
+      readProduction(db, [{ repository: widgets, number: 2 }])?.rows.get(`${widgets}#2`)
+    ).toMatchObject({ deployed: 1, affected: 1 });
+    expect(db.query("SELECT observed FROM overview_deploy_read").get()).toEqual({ observed: kept });
+  } finally {
+    db.close();
+  }
+});
+
+test("a repository returning during another repository's retry starts with recent discovery and exact keys", async () => {
+  const db = model();
+  try {
+    const { options, missing } = await warmDeliveryCache(db);
+    const withoutOther = options.deploys.filter(({ repo }) => repo !== oneApp);
+    const scopedOptions = { ...options, deploys: withoutOther };
+    await refresh(db, {
+      ...scopedOptions,
+      at: afterKept(55),
+      last: kept + 40 * minute,
+      uncredited: [2, ...options.uncredited],
+    });
+    expect(
+      db.query("SELECT number FROM overview_deploy_merged WHERE repo = ?").all(oneApp)
+    ).toEqual([]);
+    await refresh(db, {
+      ...scopedOptions,
+      at: afterKept(65),
+      last: kept + 55 * minute,
+      omittedDelivery: missing,
+    });
+    const reads: Read[] = [];
+    await refresh(db, {
+      ...options,
+      at: afterKept(80),
+      last: kept + 65 * minute,
+      uncredited: [99, ...options.uncredited.filter((number) => number !== 100)],
+      reads,
+    });
+    expect(mergesRead(reads.filter(({ params }) => params.lower === 0))).toEqual([
+      [[widgets], [1, 2]],
+    ]);
+    expect(reads.flatMap(({ merges }) => merges ?? []).filter((number) => number >= 99)).toEqual([
+      100,
+    ]);
+    expect(mergeLookups(reads)).toEqual([[oneApp, [100], [100]]]);
+    expect(
+      reads
+        .filter(({ sql, params }) => sql === mergeCommitsSql && params.lower !== 0)
+        .map(({ params }) => [params.repositories, params.lower])
+    ).toEqual([[[oneApp], kept + 65 * minute]]);
+    expect(
+      readProduction(db, [{ repository: oneApp, number: 100 }])?.rows.get(`${oneApp}#100`)
+    ).toMatchObject({ deployed: 1, affected: 1 });
+  } finally {
+    db.close();
+  }
+});
+
+test("ordinary discovery continues for an unaffected repository during a persistent gap", async () => {
+  const db = model();
+  try {
+    const { options, missing, otherCommit } = await warmDeliveryCache(db);
+    for (const [previous, next] of [
+      [40, 65],
+      [65, 80],
+    ] as const)
+      await refresh(db, {
+        ...options,
+        at: afterKept(next),
+        last: kept + previous * minute,
+        omittedDelivery: missing,
+      });
+    const arriving = {
+      ...merge(oneApp, 110, otherCommit),
+      receivedAt: kept + 81 * minute,
+      written: kept + 82 * minute,
+    };
+    const reads: Read[] = [];
+    await refresh(db, {
+      ...options,
+      at: afterKept(95),
+      last: kept + 80 * minute,
+      omittedDelivery: missing,
+      merges: [...options.merges, arriving],
+      reads,
+    });
+    expect(reads.flatMap(({ merges }) => merges ?? []).filter((number) => number >= 99)).toEqual([
+      110,
+    ]);
+    expect(mergeLookups(reads)).toEqual([]);
+    const production = readProduction(db, [
+      { repository: widgets, number: 2 },
+      { repository: oneApp, number: 110 },
+    ]);
+    expect(production?.rows.get(`${widgets}#2`)?.reason).toMatch(/merge delivery/i);
+    expect(production?.rows.get(`${oneApp}#110`)).toEqual({
+      deployed: 1,
+      affected: 1,
+      reason: null,
+    });
   } finally {
     db.close();
   }
@@ -1476,7 +1684,7 @@ test("an empty cache and a newly followed repository look up only their credited
     first
       .filter(({ sql }) => sql === mergeCommitsSql)
       .map(({ params }) => [params.repositories, params.lower])
-  ).toEqual([[[widgets], at("23:00:00")]]);
+  ).toEqual([[[widgets], at("23:15:00")]]);
   expect(mergeLookups(first)).toEqual([[widgets, [1], [1]]]);
   const deploys = [
     ...widgetsBuilds,
@@ -1492,7 +1700,19 @@ test("an empty cache and a newly followed repository look up only their credited
     last: cut.observedAt,
     reads,
   });
-  expect(mergesRead(reads)).toEqual([[[oneApp, widgets], [6]]]);
+  expect(mergesRead(reads)).toEqual([
+    [[oneApp], []],
+    [[widgets], [6]],
+  ]);
+  expect(
+    reads
+      .filter(({ sql }) => sql === mergeCommitsSql)
+      .map(({ params }) => [params.repositories, params.lower])
+      .sort()
+  ).toEqual([
+    [[oneApp], at("23:30:00")],
+    [[widgets], at("23:15:00")],
+  ]);
   expect(mergeLookups(reads)).toEqual([[oneApp, [11], [11]]]);
   expect(
     readProduction(db, [{ repository: widgets, number: 6 }])?.rows.get(`${widgets}#6`)

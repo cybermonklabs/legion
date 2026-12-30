@@ -74,6 +74,12 @@ export const deploysMigrations: readonly Migration[] = [
     id: "overview.deploys.004",
     sql: "CREATE TABLE overview_deploy_retry (repo TEXT PRIMARY KEY) STRICT;",
   },
+  {
+    id: "overview.deploys.005",
+    sql: `CREATE TABLE overview_deploy_discovery (
+      repo TEXT PRIMARY KEY, observed INTEGER NOT NULL, generation TEXT NOT NULL
+    ) STRICT;`,
+  },
 ];
 
 /**
@@ -313,9 +319,10 @@ export const pathReadMarginMs = 20_000;
  * The cache holds observed deliveries. The stock views cannot verify that the credit census or
  * the set of current builds is complete, so the step does not advance `overview_deploy_read`.
  * Recent discovery fills the cache, and credited numbers still missing get a direct read.
- * Only a repository with a known missing delivery can need a whole read on retry. A retry may
- * return an incomplete set, so observed deliveries stay cached while the repository is followed
- * and visible. Other visible repositories can reuse any held bound.
+ * Only a repository with a known missing delivery and a reusable cache needs a whole retry.
+ * A retry can return an incomplete set, so observed deliveries stay cached while the repository
+ * is followed and visible. Each repository resumes recent discovery from its own saved position
+ * while it can reuse that cache. A cold or returning repository starts at the current observation.
  */
 export function deploysStep({
   store,
@@ -352,26 +359,32 @@ export function deploysStep({
           .all()
           .map(({ repo }) => repo)
       );
-      const whole = repositories.filter(
-        (repo) => previousGaps.has(repo) && creditedRepositories.has(repo)
-      );
-      const wholeSet = new Set(whole);
-      const incremental = repositories.filter((repo) => !wholeSet.has(repo));
       const keptRepositories =
         last === null ? [] : repositories.filter((repo) => visible.has(repo));
-      const read =
-        whole.length > 0
-          ? db
-              .query<{ observed: number; repositories: string }, []>(
-                "SELECT observed, repositories FROM overview_deploy_read"
-              )
-              .get()
-          : null;
-      const held = new Set<string>(read === null ? [] : JSON.parse(read.repositories));
-      const fromHeld = keptRepositories.filter((repo) => !wholeSet.has(repo) && held.has(repo));
-      const fromHeldSet = new Set(fromHeld);
-      const recent = incremental.filter((repo) => !fromHeldSet.has(repo));
-      const since = visibleSince(last?.observedAt ?? observedAt);
+      const merged = keptMerges(db, keptRepositories);
+      const cached = new Set(Array.from(merged.values(), ({ repo }) => repo));
+      const whole = repositories.filter(
+        (repo) => cached.has(repo) && previousGaps.has(repo) && creditedRepositories.has(repo)
+      );
+      const wholeSet = new Set(whole);
+      const previousReads = new Map(
+        db
+          .query<{ repo: string; observed: number }, []>(
+            `SELECT d.repo, d.observed FROM overview_deploy_discovery d
+             JOIN overview_deploy_publication p ON p.generation = d.generation`
+          )
+          .all()
+          .map(({ repo, observed }) => [repo, observed])
+      );
+      const recent = new Map<number, string[]>();
+      for (const repo of repositories) {
+        if (wholeSet.has(repo)) continue;
+        const position = cached.has(repo) ? previousReads.get(repo) : undefined;
+        const lower = visibleSince(Math.min(position ?? observedAt, observedAt));
+        const group = recent.get(lower) ?? [];
+        group.push(repo);
+        recent.set(lower, group);
+      }
       const readMerges = (sql: string, params: Params) =>
         collect(store(sql, params, (raw) => mergeRow.parse(raw), signal, 30));
       const discover = (repositories: string[], lower: number) =>
@@ -381,11 +394,9 @@ export function deploysStep({
       const freshMerges = (
         await Promise.all([
           discover(whole, 0),
-          discover(fromHeld, read === null ? since : visibleSince(read.observed)),
-          discover(recent, since),
+          ...Array.from(recent, ([lower, repositories]) => discover(repositories, lower)),
         ])
       ).flat();
-      const merged = keptMerges(db, keptRepositories);
       const keep = (merge: MergeCommit) => {
         const key = `${merge.repo}#${merge.number}`;
         if (merge.receivedAt >= (merged.get(key)?.receivedAt ?? 0)) merged.set(key, merge);
@@ -559,7 +570,14 @@ export function deploysStep({
            WHERE excluded.received_at >= overview_deploy_merged.received_at`
         );
         for (const merge of freshMerges)
-          writeMerged.run(merge.repo, merge.number, merge.commit, merge.receivedAt);
+          if (visible.has(merge.repo))
+            writeMerged.run(merge.repo, merge.number, merge.commit, merge.receivedAt);
+        db.run("DELETE FROM overview_deploy_discovery");
+        db.run(
+          `INSERT INTO overview_deploy_discovery (repo, observed, generation)
+           SELECT DISTINCT repo, ?, ? FROM overview_deploy_merged`,
+          [observedAt, generation]
+        );
         db.run("DELETE FROM overview_deploy_retry");
         const retry = db.query("INSERT INTO overview_deploy_retry VALUES (?)");
         for (const repo of deliveryGaps) retry.run(repo);

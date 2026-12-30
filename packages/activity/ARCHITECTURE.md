@@ -125,8 +125,10 @@ Each write runs in a savepoint of its own, so a write that fails half way leaves
 Overview prepares deployment placement from the Pulls credits for the same refresh.
 When both steps run, the writer keeps that placement only if it keeps the Pulls write.
 The stock deployment and credit reads support observations of the rows they returned, so they leave any saved merge checkpoint fixed.
-Overview finds older deliveries by the credited pull request numbers missing from its cache.
-Only a repository with a missing credited delivery gets a whole-repository retry.
+Each followed, visible repository keeps its recent delivery read position with its cached deliveries.
+When that cache is evicted, the repository starts from the current recent window and looks up missing credited pull requests by number.
+A whole-repository retry is limited to a cached repository with a missing credited delivery.
+Other repositories continue their recent reads from their own saved positions.
 The steps of one surface are kept or dropped together: when one fails, the others are stopped.
 `surface_preparations` keeps, for each surface, the generation of its last kept write, the exact time from which its data is complete, and its last failure.
 A first fill larger than the budget goes in parts, newest first.
