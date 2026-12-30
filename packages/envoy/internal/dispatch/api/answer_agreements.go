@@ -176,7 +176,7 @@ func (s *server) writeAnswerAgreement(ctx context.Context, login string, act *mo
 	}
 	eventID = equivalent[0]
 	result := answerAgreement{AskID: askID, AnswerEventID: eventID, Agreed: agreed}
-	tokenID, session := agreementMaker(act)
+	tokenID, session, sessionProven := agreementMaker(act)
 	if agreed {
 		if len(equivalent) > 1 {
 			if err := foldAgreementAliases(ctx, tx, login, askID, equivalent, *originalAt); err != nil {
@@ -185,32 +185,37 @@ func (s *server) writeAnswerAgreement(ctx context.Context, login string, act *mo
 		}
 		var agreedAt time.Time
 		var storedToken, storedSession, tokenName *string
+		var storedProof bool
 		if err := tx.QueryRow(ctx, `
 			with marked as (
-				insert into answer_agreements as g (login, ask_id, answer_event_id, answer_at, token_id, session)
-				values ($1, $2, $3, $4::timestamptz, $5::text, $6::text)
+				insert into answer_agreements as g (login, ask_id, answer_event_id, answer_at, token_id, session, proved_maker)
+				values ($1, $2, $3, $4::timestamptz, $5::text, $6::text,
+				        case when $7::boolean then array[$5::text, $6::text] end)
 				on conflict (login, answer_event_id) do update
 					set token_id = excluded.token_id,
 					    session = excluded.session,
+					    proved_maker = excluded.proved_maker,
 					    agreed_at = case when excluded.token_id is null and excluded.session is null
 					                     then excluded.agreed_at else g.agreed_at end
 					where (g.token_id is not null or g.session is not null)
-					  and (g.token_id, g.session) is distinct from (excluded.token_id, excluded.session)
-				returning g.agreed_at, g.token_id, g.session
+					  and (g.token_id, g.session, g.proved_maker)
+					      is distinct from (excluded.token_id, excluded.session, excluded.proved_maker)
+				returning g.agreed_at, g.token_id, g.session, g.proved_maker
 			), mark as (
-				select agreed_at, token_id, session from marked
+				select agreed_at, token_id, session, proved_maker from marked
 				union all
-				select agreed_at, token_id, session from answer_agreements where login = $1 and answer_event_id = $3
+				select agreed_at, token_id, session, proved_maker from answer_agreements where login = $1 and answer_event_id = $3
 				limit 1
 			)
-			select m.agreed_at, m.token_id, m.session, t.name
+			select m.agreed_at, m.token_id, m.session, t.name, m.proved_maker is not null
 			from mark m
 			left join agent_tokens t on t.id::text = m.token_id
-		`, login, askID, eventID, *originalAt, tokenID, session).Scan(&agreedAt, &storedToken, &storedSession, &tokenName); err != nil {
+		`, login, askID, eventID, *originalAt, tokenID, session, sessionProven).
+			Scan(&agreedAt, &storedToken, &storedSession, &tokenName, &storedProof); err != nil {
 			return answerAgreement{}, fmt.Errorf("mark the answer event %d records: %w", eventID, err)
 		}
 		result.AgreedAt = new(core.TimestampValue(agreedAt))
-		result.ThroughToken = core.AgreementToken(storedToken, storedSession, tokenName)
+		result.ThroughToken = core.AgreementToken(storedToken, storedSession, tokenName, storedProof)
 	} else {
 		var kept time.Time
 		err := tx.QueryRow(ctx, `
@@ -245,23 +250,23 @@ func foldAgreementAliases(ctx context.Context, tx pgx.Tx, login, askID string, e
 		with aliases as (
 			delete from answer_agreements
 			where login = $1 and ask_id = $2 and answer_event_id = any($3::bigint[]) and answer_event_id <> $4
-			returning token_id, session, agreed_at
+			returning token_id, session, agreed_at, proved_maker
 		)
-		insert into answer_agreements as g (login, ask_id, answer_event_id, answer_at, token_id, session, agreed_at)
-		select $1, $2, $4, $5, token_id, session, agreed_at from aliases
+		insert into answer_agreements as g (login, ask_id, answer_event_id, answer_at, token_id, session, agreed_at, proved_maker)
+		select $1, $2, $4, $5, token_id, session, agreed_at, proved_maker from aliases
 		order by (token_id is not null or session is not null), agreed_at
 		limit 1
 		on conflict (login, answer_event_id) do update
-		set token_id = excluded.token_id, session = excluded.session, agreed_at = excluded.agreed_at
+		set token_id = excluded.token_id, session = excluded.session, agreed_at = excluded.agreed_at, proved_maker = excluded.proved_maker
 		where ((excluded.token_id is not null or excluded.session is not null), excluded.agreed_at)
 		    < ((g.token_id is not null or g.session is not null), g.agreed_at)
 	`, login, askID, equivalent, equivalent[0], originalAt)
 	return err
 }
 
-func agreementMaker(act *model.ActorAct) (tokenID, session *string) {
+func agreementMaker(act *model.ActorAct) (tokenID, session *string, sessionProven bool) {
 	if act == nil {
-		return nil, nil
+		return nil, nil, false
 	}
 	if act.TokenID != "" {
 		tokenID = &act.TokenID
@@ -269,7 +274,7 @@ func agreementMaker(act *model.ActorAct) (tokenID, session *string) {
 	if act.Session != "" {
 		session = &act.Session
 	}
-	return tokenID, session
+	return tokenID, session, session != nil && act.SessionProven
 }
 
 const myAgreementsMaxAsks = core.MyAnswersMaxLimit
@@ -340,7 +345,7 @@ func (s *server) readMyAgreements(r *http.Request, login string, askIDs []string
 		), canonical as (
 			select distinct on (m.ask_id, coalesce(l.original_event_id, m.answer_event_id))
 			       m.ask_id, coalesce(l.original_event_id, m.answer_event_id) as answer_event_id,
-			       coalesce(l.original_at, m.answer_at) as answer_at, m.agreed_at, m.token_id, m.session,
+			       coalesce(l.original_at, m.answer_at) as answer_at, m.agreed_at, m.token_id, m.session, m.proved_maker,
 			       l.change_id, l.change_at, l.change_actor
 			from marks m
 			left join lineage l on l.ask_id = m.ask_id::text and l.event_id = m.answer_event_id
@@ -353,7 +358,7 @@ func (s *server) readMyAgreements(r *http.Request, login string, askIDs []string
 		)
 		select g.ask_id::text, g.answer_event_id, g.answer_at, g.agreed_at, marked.payload->'answer',
 		       a.state, a.answer, `+asks.NodeAnswerColumn("a")+`,
-		       g.change_id, g.change_at, g.change_actor, g.token_id, g.session, token.name, g.total
+		       g.change_id, g.change_at, g.change_actor, g.token_id, g.session, token.name, g.proved_maker is not null, g.total
 		from page g
 		join asks a on a.id = g.ask_id
 		left join events marked on marked.id = g.answer_event_id
@@ -372,12 +377,13 @@ func (s *server) readMyAgreements(r *http.Request, login string, askIDs []string
 		var changeID *int64
 		var changeAt *time.Time
 		var tokenID, session, tokenName *string
+		var sessionProven bool
 		var total int64
 		if err := rows.Scan(&row.AskID, &row.AnswerEventID, &row.AnswerAt, &row.AgreedAt, &markedAnswer,
-			&askState, &askAnswer, &nodeAnswer, &changeID, &changeAt, &changedBy, &tokenID, &session, &tokenName, &total); err != nil {
+			&askState, &askAnswer, &nodeAnswer, &changeID, &changeAt, &changedBy, &tokenID, &session, &tokenName, &sessionProven, &total); err != nil {
 			return model.MyAgreementsResponse{}, fmt.Errorf("scan my agreement: %w", err)
 		}
-		row.ThroughToken = core.AgreementToken(tokenID, session, tokenName)
+		row.ThroughToken = core.AgreementToken(tokenID, session, tokenName, sessionProven)
 		markedAt := row.AnswerAt
 		if markedAnswer != nil {
 			var marked model.AskAnswer

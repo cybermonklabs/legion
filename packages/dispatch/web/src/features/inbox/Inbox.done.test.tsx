@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
+import { onlineManager, QueryClient } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: Back must change the query without moving the pointer resting over the row, which user-event's click would move.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -7,14 +7,16 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { keptBeforeReload, reloadWith } from "../../__tests__/reloaded-write";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
   answerAgreements,
   answerAskAnswers,
   answerIssueComments,
+  answerRoute,
   answerThreadReads,
 } from "../../__tests__/send-answers";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, correctApprovalReviewRequest } from "../../api/client";
 import type {
   AnswerAskInput,
   ArtifactReview,
@@ -33,6 +35,7 @@ import { pressMadeIn } from "../../components/focus-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { appKeymap } from "../shell/keymap";
 import { replyRow } from "../threads/replies-fixture";
+import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import {
   answerEntry,
   answersPage,
@@ -559,20 +562,34 @@ test("Change answer opens the seeded form in the column; after Save the row keep
   }
 });
 
-test("Change answer on a delegated approval sends one correction for all its settled reviews", async () => {
+test.each([
+  "save",
+  "stale receipt",
+  "stale receipt after reload",
+  "retained receipt",
+  "pending receipt",
+  "fresh receipt after a paused read",
+  "superseded review",
+] as const)("Change answer on a sessionless delegated approval handles %s", async (outcome) => {
   const widthWas = widenToReadingPane();
   const user = userEvent.setup();
+  const online = onlineManager.isOnline();
+  const retained = outcome === "retained receipt" || outcome === "pending receipt";
+  const reload = outcome === "stale receipt after reload";
+  const refresh = outcome === "fresh receipt after a paused read";
+  const heldRefusal = Promise.withResolvers<never>();
   const delegated: AskAnswer = {
     ...SHIP_ANSWER,
     selected: ["Approve"],
     text: null,
-    act: { token_id: "owner-proxy-token", session: "proxy-session" },
+    act: { token_id: "owner-proxy-token" },
   };
   const spec = { artifact_id: "spec-1", name: "Spec", requested_version: 1, version: 2 };
   const plan = { artifact_id: "plan-1", name: "Plan", requested_version: 2, version: 3 };
   const documents = [spec, plan];
   const original = answeredQuestion(delegated, {
     approval: { ...spec, documents },
+    author: { id: "bob", kind: "user" },
     kind: "approval",
     options: [{ label: "Approve" }, { label: "Request changes" }],
   });
@@ -582,7 +599,23 @@ test("Change answer on a delegated approval sends one correction for all its set
     text: "The plan needs a rollback step.",
     user: "alice",
   };
+  const correction = {
+    documents: documents.map(({ artifact_id, version }) => ({
+      artifact_id,
+      expected_review_id: `review-${artifact_id}`,
+      version,
+    })),
+    expected_answer_at: delegated.at,
+    expected_edited_at: null,
+    reason: corrected.text,
+    state: "changes_requested" as const,
+  };
+  const movedError = new ApiError(409, { code: "REVIEW_VERSION_MOVED", error: "A review moved." });
   let saved = false;
+  let reviewReads = 0;
+  let refreshed = false;
+  const reviewID = (id: string) => `${refreshed ? "new-review" : "review"}-${id}`;
+  const reviewAt = () => (refreshed ? corrected.at : delegated.at);
   doneReads({
     answers: () =>
       answersPage([
@@ -605,9 +638,38 @@ test("Change answer on a delegated approval sends one correction for all its set
         ? askRead({ ...original, answer: corrected }, [delegated, corrected])
         : askRead(original, [delegated])
     ),
+    spyOn(api, "getArtifact").mockImplementation(async (id) => {
+      const document = documents.find((document) => document.artifact_id === id);
+      if (document === undefined) throw new Error(`Unexpected artifact ${id}`);
+      return {
+        approval: {
+          at: reviewAt(),
+          ask_id: original.id,
+          carries_version: null,
+          kind:
+            outcome === "superseded review" && id === plan.artifact_id ? "plan_review" : "person",
+          latest_version: document.version,
+          state: "approved",
+          version: document.version,
+        },
+        created_at: original.created_at,
+        created_by: original.author,
+        id,
+        issue_key: "CORE-1",
+        kind: "doc",
+        name: document.name,
+        primary: false,
+        project: "CORE",
+        ref_key: `CORE-1/${id}`,
+        session_id: null,
+        slug: id,
+        versions: [],
+      };
+    }),
     spyOn(api, "listArtifactReviews").mockImplementation(async (id) => {
       const document = documents.find((document) => document.artifact_id === id);
       if (document === undefined) return [];
+      reviewReads += 1;
       const review: ArtifactReview = {
         actor: { id: "alice", kind: "user" },
         artifact_id: id,
@@ -615,25 +677,59 @@ test("Change answer on a delegated approval sends one correction for all its set
         carries_version: null,
         content_sha256: null,
         content_sha256_source: null,
-        created_at: delegated.at,
-        id: `review-${id}`,
+        created_at: reviewAt(),
+        id: reviewID(id),
         kind: "person",
         reason: null,
         state: "approved",
         version: document.version,
       };
+      if (outcome === "superseded review" && id === plan.artifact_id) {
+        return [{ ...review, ask_id: null, id: "newer-plan-review", kind: "plan_review" }, review];
+      }
       return [review];
     })
   );
-  const sendApproval = spyOn(api, "correctApprovalReview").mockImplementation(async () => {
+  const sendApproval = answerRoute<typeof api.correctApprovalReview>(
+    "POST",
+    "/api/v2/asks/*/approval-review-corrections"
+  ).mockImplementation(async () => {
+    if (refresh && !refreshed) return heldRefusal.promise;
+    if (outcome === "stale receipt" || reload) {
+      throw movedError;
+    }
     saved = true;
     return { ask: { ...original, answer: corrected }, reviews: [] };
   });
   const sendAnswer = answerAskAnswers();
   restores.push(sendApproval, sendAnswer);
-  const { unmount } = renderInbox("/?show=done");
+  if (retained) sendApproval.mockImplementation(() => new Promise<never>(() => {}));
+  const kept = retained
+    ? await keptBeforeReload({
+        label: "Correct the delegated approval",
+        request: correctApprovalReviewRequest(original.id, correction),
+        subject: `answer:${original.id}`,
+      })
+    : undefined;
+  const resumed = kept === undefined ? undefined : reloadWith(kept.key, kept.kept);
+  if (resumed !== undefined) sendApproval.mockClear().mockRejectedValue(movedError);
+  let page = renderInbox("/?show=done", {
+    client: resumed?.client,
+    beside: outcome === "pending receipt" ? <PendingWritesIndicator /> : undefined,
+  });
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-1"]));
+    if (outcome === "pending receipt" && resumed !== undefined) {
+      const pending = within(screen.getByRole("region", { name: "Pending changes" }));
+      await user.click(pending.getByRole("button", { name: "Retry" }));
+      await waitFor(() =>
+        expect(resumed.writes.rows()[0]).toMatchObject({ status: "refused", refusal: movedError })
+      );
+      expect(pending.queryByRole("button", { name: "Retry" })).toBeNull();
+      const [refused] = resumed.writes.rows();
+      if (refused === undefined) throw new Error("Missing retained correction");
+      act(() => resumed.writes.retry(refused.id));
+    }
     await user.click(within(row("ask-1")).getByRole("button", { name: "Change answer" }));
     const pane = await screen.findByTestId("inbox-pane");
     expect(await within(pane).findByRole("radio", { name: "Approve" })).toBeChecked();
@@ -642,26 +738,95 @@ test("Change answer on a delegated approval sends one correction for all its set
       within(pane).getByRole("textbox", { name: "Reason (required)" }),
       "The plan needs a rollback step."
     );
-    await user.click(within(pane).getByRole("button", { name: "Save answer" }));
+    const save = within(pane).getByRole("button", { name: "Save answer" });
+    const moved = /The approval or its document reviews changed/;
+    if (outcome === "retained receipt") {
+      await user.click(await within(pane).findByRole("button", { name: "Retry" }));
+    }
+    if (outcome === "superseded review") {
+      await waitFor(() => expect(save).toHaveAttribute("aria-disabled", "true"));
+      await user.click(save);
+      expect(await within(pane).findAllByText(moved)).not.toHaveLength(0);
+      expect(sendApproval).not.toHaveBeenCalled();
+      expect(sendAnswer).not.toHaveBeenCalled();
+      return;
+    }
+    if (resumed === undefined) {
+      await waitFor(() => expect(save).not.toHaveAttribute("aria-disabled", "true"));
+      await user.click(save);
+    }
     await waitFor(() => expect(sendApproval).toHaveBeenCalledTimes(1));
-    expect(sendApproval.mock.calls[0]?.slice(0, 2)).toEqual([
-      "ask-1",
-      {
-        actor: { kind: "session", id: "proxy-session" },
-        documents: [
-          { artifact_id: "spec-1", expected_review_id: "review-spec-1", version: 2 },
-          { artifact_id: "plan-1", expected_review_id: "review-plan-1", version: 3 },
-        ],
-        expected_answer_at: delegated.at,
-        expected_edited_at: null,
-        reason: corrected.text,
-        state: "changes_requested",
-      },
-    ]);
+    if (refresh) {
+      await act(async () => {
+        onlineManager.setOnline(false);
+        heldRefusal.reject(movedError);
+      });
+    }
+    if (outcome !== "save") {
+      expect(await within(pane).findAllByText(moved)).not.toHaveLength(0);
+      expect(within(pane).queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(save).toHaveAttribute("aria-disabled", "true");
+      await user.click(save);
+      expect(sendApproval).toHaveBeenCalledTimes(1);
+      const readBeforeReopening = reviewReads;
+      await user.click(within(pane).getByRole("button", { name: "Cancel" }));
+      if (refresh) refreshed = true;
+      if (reload) {
+        page.unmount();
+        page = renderInbox("/?show=done");
+        await waitFor(() => expect(rowIds()).toEqual(["ask-1"]));
+      }
+      await user.click(within(row("ask-1")).getByRole("button", { name: "Change answer" }));
+      const reopened = within(await screen.findByTestId("inbox-pane"));
+      await user.click(await reopened.findByRole("radio", { name: "Request changes" }));
+      await user.type(
+        reopened.getByRole("textbox", { name: "Reason (required)" }),
+        "The plan needs a rollback step."
+      );
+      const reopenedSave = reopened.getByRole("button", { name: "Save answer" });
+      if (refresh) {
+        expect(
+          page.queryClient.getQueryState([
+            "approval-correction-reviews",
+            "ask-1",
+            delegated.at,
+            null,
+          ])
+        ).toMatchObject({ status: "success", fetchStatus: "paused" });
+        expect(reviewReads).toBe(readBeforeReopening);
+        expect(reopenedSave).toHaveAttribute("aria-disabled", "true");
+        await user.click(reopenedSave);
+        expect(sendApproval).toHaveBeenCalledTimes(1);
+        act(() => onlineManager.setOnline(true));
+      }
+      await waitFor(() => expect(reviewReads).toBeGreaterThanOrEqual(readBeforeReopening + 2));
+      if (refresh) {
+        await waitFor(() => expect(reopenedSave).not.toHaveAttribute("aria-disabled", "true"));
+        await user.click(reopenedSave);
+        await waitFor(() => expect(sendApproval).toHaveBeenCalledTimes(2));
+        expect(sendApproval.mock.calls[1]?.[1]).toEqual({
+          ...correction,
+          documents: correction.documents.map((document) => ({
+            ...document,
+            expected_review_id: reviewID(document.artifact_id),
+          })),
+        });
+      } else {
+        expect(await reopened.findAllByText(moved)).not.toHaveLength(0);
+        await user.click(reopenedSave);
+        expect(sendApproval).toHaveBeenCalledTimes(1);
+      }
+      expect(sendAnswer).not.toHaveBeenCalled();
+      return;
+    }
+    expect(sendApproval.mock.calls[0]?.slice(0, 2)).toEqual(["ask-1", correction]);
     expect(sendAnswer).not.toHaveBeenCalled();
     await waitFor(() => expect(ask1Answers(pane)).toHaveLength(2));
   } finally {
-    unmount();
+    page.unmount();
+    resumed?.writes.clear();
+    act(() => onlineManager.setOnline(online));
+    window.sessionStorage.removeItem("dispatch.approval-refusal:ask-1");
     widthWas();
   }
 });

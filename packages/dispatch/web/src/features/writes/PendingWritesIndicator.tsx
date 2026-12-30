@@ -211,6 +211,11 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
 export function PendingWritesIndicator(): ReactNode {
   const writes = useWrites();
   const rows = useWriteSelection("indicator", [EVERY_WRITE], shown);
+  const blockedApprovals = useWriteSelection("pending-approval-retries", [EVERY_WRITE], (rows) =>
+    rows
+      .filter((row) => row.status === "refused" && writes.needsFreshApprovalReviews(row.id))
+      .map((row) => row.id)
+  );
   const panel = usePanelFocusReturn();
   if (rows.length === 0) return null;
   const out = rows.filter(
@@ -256,6 +261,7 @@ export function PendingWritesIndicator(): ReactNode {
             {named.map((row) => {
               const uploaded = uploadedPercent(row);
               const conflict = row.status === "refused" ? conflictWords(row.refusal) : undefined;
+              const needsFreshReviews = blockedApprovals.includes(row.id);
               const checking = checkingEdit(row);
               const notHeld =
                 checking !== undefined &&
@@ -275,12 +281,14 @@ export function PendingWritesIndicator(): ReactNode {
                           ? notHeld
                             ? KEPT_EDIT_WORDS.notHeldInPending
                             : checkFailure(row.refusal)
-                          : conflict === undefined
-                            ? refusedLine(row, row.refusal)
-                            : `${conflict}: ${row.label}`}
+                          : conflict !== undefined
+                            ? `${conflict}: ${row.label}`
+                            : needsFreshReviews
+                              ? `${row.sent ? "Dispatch has not confirmed this correction. " : ""}Read the current approval before sending another correction.`
+                              : refusedLine(row, row.refusal)}
                       </span>
                       {draft === undefined ? null : <DraftToCopy text={draft} />}
-                      {conflict === undefined && !notHeld ? (
+                      {conflict === undefined && !notHeld && !needsFreshReviews ? (
                         <Button onClick={() => writes.retry(row.id)} variant="secondary-compact">
                           {checking === undefined ? "Retry" : KEPT_EDIT_WORDS.checkAgain}
                         </Button>

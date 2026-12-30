@@ -4,7 +4,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func AgreementToken(tokenID, session, tokenName *string) *model.MyAgreementToken {
+func AgreementToken(tokenID, session, tokenName *string, sessionProven bool) *model.MyAgreementToken {
 	if tokenID == nil && session == nil {
 		return nil
 	}
@@ -14,6 +14,7 @@ func AgreementToken(tokenID, session, tokenName *string) *model.MyAgreementToken
 	}
 	if session != nil {
 		token.Session = *session
+		token.SessionProven = sessionProven
 	}
 	if tokenName != nil {
 		token.TokenName = *tokenName

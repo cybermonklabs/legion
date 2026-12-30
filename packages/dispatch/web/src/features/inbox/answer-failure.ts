@@ -1,5 +1,6 @@
 import { ApiError, apiErrorMessage, type WriteMethod } from "../../api/client";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
+import { isApprovalReviewMoved } from "../writes/conflicts";
 import { stoppedNote } from "../writes/useKeyedWrite";
 
 export interface AskAnswerFailure {
@@ -18,6 +19,9 @@ export function answerFailure(answer: {
   readonly error: Error;
   readonly method: WriteMethod | undefined;
 }): AskAnswerFailure {
+  if (isApprovalReviewMoved(answer.error)) {
+    return { message: ASK_FORM_WORDS.approval_reviews_moved, retryable: false };
+  }
   const stopped = stoppedNote(answer, "your answer", "saved");
   if (stopped !== undefined) {
     return { message: stopped, retryable: true };

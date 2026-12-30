@@ -307,6 +307,26 @@ test.each([
   }
 });
 
+test.each([false, true])(
+  "a cover agreement uses the recorded session proof (%p)",
+  async (proven) => {
+    const read = reader({
+      answers: [answerRow(11, answer(1, proxyAct))],
+      agreements: [
+        {
+          ask_id: askId,
+          answer_event_id: 11,
+          agreed_at: at(2),
+          through_token: { session: "cover-session", session_proven: proven },
+        },
+      ],
+    });
+    const expected = [{ kind: "agreement", actor: proven ? "cover" : "other" }];
+    expect(await readDispatchFeedback(read, sources)).toMatchObject(expected);
+    expect(await readDispatchAskFeedback(read, sources, [askId])).toMatchObject(expected);
+  }
+);
+
 test("an answer from a different session sharing the proxy token gives no owner credit", async () => {
   const original = answer(1, proxyAct);
   const otherAct = { token_id: proxyAct.token_id, session: "another-session" };

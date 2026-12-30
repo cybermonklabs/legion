@@ -150,9 +150,10 @@ type MyAgreementRow struct {
 // MyAgreementToken records the session and stable personal token ID that made an agree mark,
 // with the token's current name for display. The fields are absent when the act did not use them.
 type MyAgreementToken struct {
-	Session   string `json:"session,omitempty"`
-	TokenID   string `json:"token_id,omitempty"`
-	TokenName string `json:"token_name,omitempty"`
+	Session       string `json:"session,omitempty"`
+	SessionProven bool   `json:"session_proven,omitempty"`
+	TokenID       string `json:"token_id,omitempty"`
+	TokenName     string `json:"token_name,omitempty"`
 }
 
 // MyAgreementChange identifies the answer that superseded a marked answer.

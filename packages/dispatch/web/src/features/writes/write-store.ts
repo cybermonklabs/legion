@@ -23,8 +23,12 @@ import {
 } from "../../components/focus-place";
 import { endNamedWrite } from "../../lib/browser-timings";
 import { newSendKey } from "../../lib/send-key";
+import {
+  needsFreshApprovalReviews,
+  recordMovedApprovalReviews,
+} from "../inbox/approval-answer-change";
 import { watchClarificationLandings } from "../inbox/clarification-write";
-import { isConflict } from "./conflicts";
+import { isApprovalReviewMoved, isConflict } from "./conflicts";
 import { indexedDbFiles, type KeptFiles } from "./kept-files";
 import {
   endedWithoutVerdict,
@@ -33,7 +37,9 @@ import {
   type RetryWords,
   retriesUnderItsKey,
   SEND_DEADLINE_MS,
+  SendInterruptedError,
   SendStoppedError,
+  stoppedErrorFor,
   type Unseen,
   unseenUnderANewKey,
   WriteBoundError,
@@ -585,6 +591,9 @@ export class Writes {
     return true;
   }
 
+  readonly needsFreshApprovalReviews = (id: number): boolean =>
+    needsFreshApprovalReviews(this.#client, this.requestOf(id));
+
   retry(id: number, press?: WritePress): void {
     this.#pressAgain(id, press, false);
   }
@@ -597,7 +606,13 @@ export class Writes {
     const pressed = pressAtStart(press);
     const entry = this.#entries.get(id);
     if (entry?.write.status !== "refused" || entry.keeping !== undefined) return;
-    if (isConflict(entry.write.refusal)) return;
+    if (
+      isConflict(entry.write.refusal) ||
+      isApprovalReviewMoved(entry.write.refusal) ||
+      this.needsFreshApprovalReviews(id)
+    ) {
+      return;
+    }
     if (entry.outdated) {
       this.#remove(entry);
       return;
@@ -905,7 +920,22 @@ export class Writes {
     this.#resumed = true;
     const now = Date.now();
     const held = new Set([...this.#entries.values()].map((entry) => entry.write.key));
-    for (const loaded of this.#kept.load(login)) {
+    const loadedWrites = this.#kept.load(login);
+    for (const { key, request, state } of loadedWrites) {
+      if (
+        state.status === "refused" &&
+        state.refusal.kind === "api" &&
+        request !== null &&
+        !("form" in request)
+      ) {
+        recordMovedApprovalReviews(
+          this.#client,
+          request,
+          refusalFrom(state.refusal, key, null, now)
+        );
+      }
+    }
+    for (const loaded of loadedWrites) {
       if (held.has(loaded.key)) continue;
       const kept = adoptedByItsKind(loaded);
       if (kept.carried !== null) this.#carried.set(kept.key, kept.carried);
@@ -1104,10 +1134,16 @@ export class Writes {
           }, SEND_DEADLINE_MS)
         : undefined;
     const alreadyDone = kinds.get(entry.write.kind)?.alreadyDone;
-    const attempt: Attempt<unknown> = (bounds) =>
-      alreadyDone === undefined
+    const attempt: Attempt<unknown> = (bounds) => {
+      if (needsFreshApprovalReviews(this.#client, entry.request)) {
+        return Promise.reject(
+          entry.write.sent ? stoppedErrorFor(entry.request) : new SendInterruptedError()
+        );
+      }
+      return alreadyDone === undefined
         ? entry.attempt(bounds)
         : removedEvenIfGone(entry.attempt(bounds), alreadyDone);
+    };
     const decided = (): Promise<void> =>
       writeUnderKey(attempt, entry.write.key, {
         carried: this.#carried.get(entry.write.key) ?? null,
@@ -1270,6 +1306,7 @@ export class Writes {
       void askSignInAgain(this.#client);
       return;
     }
+    recordMovedApprovalReviews(this.#client, entry.request, refusal);
     const inline = typeof entry.inline === "function" ? entry.inline(refusal) : entry.inline;
     const stays = inline !== true && entry.write.presentation !== "quiet";
     const unseen = endedWithoutVerdict(refusal) ? entry.write.unseen : undefined;

@@ -70,6 +70,7 @@ import {
 import { isViewer } from "../refs/actor";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { ownWords } from "../threads/quote-reply";
+import { isApprovalReviewMoved } from "../writes/conflicts";
 import { answerAskInput, keptAnswerPick, keptAnswerText } from "./answer-ask";
 import { markAnswerChange, recordChangeEnd } from "./answer-changes";
 import {
@@ -89,7 +90,8 @@ import {
 import { type AskAnswerFailure, answerFailure, withRefusalReason } from "./answer-failure";
 import { formPlaceAtPress } from "./answer-form-press";
 import {
-  approvalCorrectionSession,
+  approvalCorrectionReviewsKey,
+  approvalReviewsWereRejected,
   readApprovalCorrectionDocuments,
 } from "./approval-answer-change";
 import { askCommentRequest } from "./ask-comment";
@@ -274,6 +276,7 @@ export function useAskAnswerForm({
     readonly askId: string;
     readonly error: Error;
   } | null>(null);
+  const approvalReviewsKey = approvalCorrectionReviewsKey(ask.id);
   const [askChanged, setAskChanged] = useState(false);
   const [changing, setChanging] = useState(false);
   const [cancelled, setCancelled] = useState(false);
@@ -377,6 +380,11 @@ export function useAskAnswerForm({
       }
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", targetAsk.id] });
       settlePress(at);
+    }
+    if (isApprovalReviewMoved(error)) {
+      settlePress(at);
+      if (isCurrent) setKeptRefusal({ askId: targetAsk.id, error });
+      return true;
     }
     if (
       error instanceof ApiError &&
@@ -645,21 +653,29 @@ export function useAskAnswerForm({
     setAnswerText((note) => withRefusalReason(reason, note));
   }, [formRefusal, formRefusalKey, setAnswerText]);
   const recordedAsk = justAnswered ?? (displayedAsk.state === "open" ? null : displayedAsk);
-  const approvalSession = recordedAsk === null ? undefined : approvalCorrectionSession(recordedAsk);
+  const canCorrectApproval = recordedAsk?.kind === "approval" && recordedAsk.answer?.act != null;
   const approvalReviews = useQuery({
-    enabled: changing && approvalSession !== undefined,
-    queryFn: () => readApprovalCorrectionDocuments(displayedAsk),
-    queryKey: [
-      "approval-correction-reviews",
-      ask.id,
-      recordedAsk?.answer?.at,
-      displayedAsk.edited_at,
-    ],
+    enabled: changing && canCorrectApproval,
+    queryFn: async () => {
+      const documents = await readApprovalCorrectionDocuments(displayedAsk);
+      if (
+        approvalReviewsWereRejected(
+          queryClient,
+          displayedAsk.id,
+          documents.map(({ expected_review_id }) => expected_review_id)
+        )
+      ) {
+        throw new Error(ASK_FORM_WORDS.approval_reviews_moved);
+      }
+      return documents;
+    },
+    queryKey: [...approvalReviewsKey, recordedAsk?.answer?.at, displayedAsk.edited_at],
+    staleTime: 0,
     retry: false,
   });
   const canChangeAnswer =
     recordedAsk !== null &&
-    (recordedAsk.kind !== "approval" || approvalSession !== undefined) &&
+    (recordedAsk.kind !== "approval" || canCorrectApproval) &&
     recordedAsk.state === "answered" &&
     recordedAsk.answer !== null &&
     isViewer({ id: recordedAsk.answer.user, kind: "user" }, viewer);
@@ -672,6 +688,7 @@ export function useAskAnswerForm({
     );
     replacing.current = current;
     mutation.reset();
+    setKeptRefusal(null);
     setChangePick({
       held: false,
       other: realSelected.length === 0 && current.text !== null && current.text !== "",
@@ -775,10 +792,14 @@ export function useAskAnswerForm({
       text.trim() === draftQuestionBack.trim()
   );
   const correctingApproval = isApproval && changing;
-  const reviewRefusal =
-    !correctingApproval || (approvalReviews.isSuccess && !approvalReviews.isFetching)
-      ? null
-      : (approvalReviews.error?.message ?? ASK_FORM_WORDS.approval_reviews_loading);
+  let reviewRefusal = null;
+  if (correctingApproval) {
+    if (keptRefusal?.askId === ask.id && isApprovalReviewMoved(keptRefusal.error)) {
+      reviewRefusal = ASK_FORM_WORDS.approval_reviews_moved;
+    } else if (!approvalReviews.isSuccess || approvalReviews.fetchStatus !== "idle") {
+      reviewRefusal = approvalReviews.error?.message ?? ASK_FORM_WORDS.approval_reviews_loading;
+    }
+  }
   const answerRefusal = holdsFailedQuestionBack
     ? ASK_FORM_WORDS.refused.question_back
     : holdsDraftQuestionBack
@@ -814,14 +835,12 @@ export function useAskAnswerForm({
       const choice = answerSelection[0];
       if (
         previous === undefined ||
-        approvalSession === undefined ||
         documents === undefined ||
         (choice !== "Approve" && choice !== REQUEST_CHANGES)
       ) {
         return;
       }
       approvalCorrection = {
-        actor: { kind: "session", id: approvalSession },
         documents,
         expected_answer_at: previous.at,
         expected_edited_at: displayedAsk.edited_at,

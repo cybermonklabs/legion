@@ -261,9 +261,10 @@ func TestTheAnswersReadNamesThePersonalTokenAnAnswerWasMadeThrough(t *testing.T)
 }
 
 type markToken struct {
-	Session   string `json:"session"`
-	TokenID   string `json:"token_id"`
-	TokenName string `json:"token_name"`
+	Session       string `json:"session"`
+	TokenID       string `json:"token_id"`
+	SessionProven bool   `json:"session_proven"`
+	TokenName     string `json:"token_name"`
 }
 
 type agreementWrite struct {
@@ -510,7 +511,7 @@ func (m *markToken) String() string {
 
 type agentAgreement func(what string, agreed bool) agreementWrite
 
-func requireTheBrowserMarkWins(t *testing.T, handler http.Handler, login, askID string, event int64, agent agentAgreement, session, name string) {
+func requireTheBrowserMarkWins(t *testing.T, handler http.Handler, login, askID string, event int64, agent agentAgreement, session, name string, proved bool) {
 	stored := func() *agreementRow {
 		t.Helper()
 		for _, row := range agreementsOf(t, handler, login, "?ask="+askID).Rows {
@@ -531,6 +532,10 @@ func requireTheBrowserMarkWins(t *testing.T, handler http.Handler, login, askID 
 			t.Fatalf("after %s the read holds no mark on answer event %d, want the agent's", what, event)
 		}
 		requireMadeThrough(t, what+", in the read", mark.ThroughToken, session, name)
+		if written.ThroughToken.SessionProven != proved || mark.ThroughToken.SessionProven != proved {
+			t.Fatalf("%s: wrote session_proven=%t and read session_proven=%t, want %t",
+				what, written.ThroughToken.SessionProven, mark.ThroughToken.SessionProven, proved)
+		}
 	}
 	requireBrowserMark := func(what string, written agreementWrite, agreedAt string) {
 		t.Helper()
@@ -625,21 +630,15 @@ func TestAnAgreeMarkRecordsWhetherAPersonalTokenMadeIt(t *testing.T) {
 	requireTheBrowserMarkWins(t, handler, "alice", proxyAsk, proxyEvent, func(what string, agreed bool) agreementWrite {
 		t.Helper()
 		return tokenMarks(t, handler, proxy.Token, proxySession, proxyAsk, proxyEvent, agreed)
-	}, proxySession, "owner-proxy")
+	}, proxySession, "owner-proxy", false)
 }
 
-func TestAnAgreeMarkASignedInSessionMadeNamesThatSession(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewBrokerTokenRig(t)
+func signedSessionAgreement(t *testing.T, rig *testserver.BrokerTokenRig, askID string, event int64) agentAgreement {
+	t.Helper()
 	caller := testserver.NewBrokerCaller(t)
 	const token = "a-signed-in-session-token"
 	rig.Broker.Says(token, apitest.PersonScopedTokenAnswer(caller.Jkt))
-	issue := apitest.CreateInteractionIssue(t, rig.Handler, "SIGNED", "Agreed by a signed-in session", "A spec")
-	askID := testserver.OpenAskAs(t, rig.Handler, issue.Key, "session-asking", "Which transport?")
-	browserAnswer(t, rig.Handler, askID, apitest.BrokerTestPerson, "Yes", nil)
-	event := apitest.AnswerEventIDsOf(t, rig.Database, askID)[0]
-
-	requireTheBrowserMarkWins(t, rig.Handler, apitest.BrokerTestPerson, askID, event, func(what string, agreed bool) agreementWrite {
+	return func(what string, agreed bool) agreementWrite {
 		t.Helper()
 		response := rig.Serve(caller.Presenting(t, http.MethodPut, "/api/v1/asks/"+askID+"/agreement", token,
 			map[string]any{"answer_event_id": event, "agreed": agreed}))
@@ -651,7 +650,63 @@ func TestAnAgreeMarkASignedInSessionMadeNamesThatSession(t *testing.T) {
 			t.Fatalf("%s answered %+v, want the answer on answer event %d of ask %s", what, written, event, askID)
 		}
 		return written
-	}, apitest.BrokerTestSession, "")
+	}
+}
+
+func TestAnAgreeMarkASignedInSessionMadeNamesThatSession(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRig(t)
+	issue := apitest.CreateInteractionIssue(t, rig.Handler, "SIGNED", "Agreed by a signed-in session", "A spec")
+	askID := testserver.OpenAskAs(t, rig.Handler, issue.Key, "session-asking", "Which transport?")
+	browserAnswer(t, rig.Handler, askID, apitest.BrokerTestPerson, "Yes", nil)
+	event := apitest.AnswerEventIDsOf(t, rig.Database, askID)[0]
+
+	requireTheBrowserMarkWins(t, rig.Handler, apitest.BrokerTestPerson, askID, event,
+		signedSessionAgreement(t, rig, askID, event), apitest.BrokerTestSession, "", true)
+}
+
+func TestLegacyAgreementWriterCannotRestoreSessionProof(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRig(t)
+	issue := apitest.CreateInteractionIssue(t, rig.Handler, "LEGACY", "An older writer changes the mark", "A spec")
+	askID := testserver.OpenAskAs(t, rig.Handler, issue.Key, "session-asking", "Which transport?")
+	const login, session = apitest.BrokerTestPerson, apitest.BrokerTestSession
+	browserAnswer(t, rig.Handler, askID, login, "Yes", nil)
+	event := apitest.AnswerEventIDsOf(t, rig.Database, askID)[0]
+	signedSessionAgreement(t, rig, askID, event)("the signed-in session marks the answer", true)
+
+	before := markOf(t, agreementsOf(t, rig.Handler, login, "?ask="+askID), event).ThroughToken
+	requireMadeThrough(t, "before the older writer", before, session, "")
+	if !before.SessionProven || before.TokenID != "" {
+		t.Fatalf("the signed-in session's stored mark has session_proven=%t and token_id=%q, want true and no token ID",
+			before.SessionProven, before.TokenID)
+	}
+
+	const legacyUpdate = `
+		update answer_agreements set token_id = $4, session = $5
+		where login = $1 and ask_id = $2 and answer_event_id = $3
+	`
+	apitest.SeedExec(t, rig.Database, "the older writer changes the maker", legacyUpdate,
+		login, askID, event, "older-token", "older-session")
+	apitest.SeedExec(t, rig.Database, "the older writer restores the original maker", legacyUpdate,
+		login, askID, event, nil, session)
+
+	var hasProof bool
+	if err := rig.Database.Pool.QueryRow(t.Context(), `
+		select proved_maker is not null from answer_agreements
+		where login = $1 and ask_id = $2 and answer_event_id = $3
+	`, login, askID, event).Scan(&hasProof); err != nil {
+		t.Fatalf("read the agreement after both legacy updates: %v", err)
+	}
+	if hasProof {
+		t.Fatal("the older writer restored the original maker and the stored proof reattached")
+	}
+	after := markOf(t, agreementsOf(t, rig.Handler, login, "?ask="+askID), event).ThroughToken
+	requireMadeThrough(t, "after the older writer restored the maker", after, session, "")
+	if after.SessionProven || after.TokenID != "" {
+		t.Fatalf("the restored maker has session_proven=%t and token_id=%q, want false and no token ID",
+			after.SessionProven, after.TokenID)
+	}
 }
 
 func TestAnAgreeMarkStaysOnTheAnswerItEndorsedWhenTheAnswerChanges(t *testing.T) {
@@ -789,6 +844,59 @@ func TestAgreementFollowsSameValueWritesToTheOriginalReceipt(t *testing.T) {
 	browserAnswer(t, handler, askID, "alice", "Yes", &changedAnswer.Answer.At)
 	requireAgreementRefusal(t, "mark after changing back to the original value", putAgreement(t, handler, "alice", askID, original, true),
 		http.StatusConflict, "ANSWER_NOT_CURRENT")
+}
+
+func TestFoldingAnAgreementAliasCopiesSessionProof(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "FOLD", "A proved mark on a repeated answer", "A spec")
+	askID := testserver.OpenAskAs(t, handler, issue.Key, "session-asking", "Which transport?")
+	const login, session = apitest.BrokerTestPerson, apitest.BrokerTestSession
+	browserAnswer(t, handler, askID, login, "Yes", nil)
+	first := doneRowOf(t, doneAnswers(t, handler, login), askID, "answer")
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
+		"selected": []string{"Yes"}, "text": "\uFEFF", "expected_answer_at": first.Answer.At,
+	}, login)
+	if response.Code != http.StatusOK {
+		t.Fatalf("repeat the same answer: status=%d body=%s", response.Code, response.Body.String())
+	}
+	repeated := apitest.DecodeBody[model.Ask](t, response)
+	events := apitest.AnswerEventIDsOf(t, database, askID)
+	if len(events) != 2 || repeated.Answer == nil {
+		t.Fatalf("the repeated answer was %+v with answer events %v, want a distinct same-value answer event", repeated.Answer, events)
+	}
+	original, alias := events[0], events[1]
+	apitest.SeedExec(t, database, "an older proved alias and a later unproved original mark", `
+		insert into answer_agreements (login, ask_id, answer_event_id, answer_at, agreed_at, session, proved_maker)
+		values ($1, $2, $3, $4, now(), 'unproved-session', null),
+		       ($1, $2, $5, $6, now() - interval '1 second', $7::text, array[null::text, $7::text])
+	`, login, askID, original, first.Answer.At, alias, repeated.Answer.At, session)
+	apitest.SeedExec(t, database, "record the folded maker before the browser upsert replaces it", `
+		create table folded_agreement_makers (answer_event_id bigint, session text, proved_maker text[]);
+		create function record_folded_agreement_maker() returns trigger language plpgsql as $$
+		begin
+			insert into folded_agreement_makers values (new.answer_event_id, new.session, new.proved_maker);
+			return null;
+		end $$;
+		create trigger record_folded_agreement_maker after update on answer_agreements
+		for each row when (new.session is not null) execute function record_folded_agreement_maker();
+	`)
+
+	written := agreeWith(t, handler, login, askID, original, true)
+	requireMadeInBrowser(t, "the browser's mark after folding", written.ThroughToken)
+
+	var copiedProof, aliasRemains bool
+	if err := database.Pool.QueryRow(t.Context(), `
+		select proved_maker is not distinct from array[null::text, $2::text],
+		       exists (select from answer_agreements where login = $3 and answer_event_id = $4)
+		from folded_agreement_makers where answer_event_id = $1 and session = $2
+	`, original, session, login, alias).Scan(&copiedProof, &aliasRemains); err != nil {
+		t.Fatalf("read the maker folded from alias event %d to original event %d: %v", alias, original, err)
+	}
+	if !copiedProof || aliasRemains {
+		t.Fatalf("folding alias event %d into event %d copied the proof=%t and left the alias=%t, want true and false",
+			alias, original, copiedProof, aliasRemains)
+	}
 }
 
 var myAnswersHeadFixture = filepath.Join("../../..", "..", "..", "..", "contracts", "fixtures", "dispatch-api", "my-answers-head.json")
