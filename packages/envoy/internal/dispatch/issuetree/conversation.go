@@ -233,7 +233,7 @@ var conversationBodies = `select k.position, k.kind, k.id,
 	coalesce(c.created_at, m.created_at, a.created_at, n.made_at),
 	coalesce(c.author, m.author, a.author, n.made_by), coalesce(c.edited_at, m.edited_at),
 	coalesce(n.attributes, '{}'::jsonb), coalesce(held.stated, '{}'::jsonb),
-	a.row_state, a.row_answer, a.node_answer, a.resolution,
+	a.row_state, a.row_answer, a.node_answer, a.first_answered_at_text, a.resolution,
 	served.addresses,
 	case when k.kind in ('` + kindRequirement + `', '` + kindCheck + `') then ` + graphstore.NodeRevisionSQL("k.kind", "k.id") + ` end,
 	coalesce(above.words, ''), above.author,
@@ -247,7 +247,7 @@ var conversationBodies = `select k.position, k.kind, k.id,
 	left join comments c on c.id = (case when k.kind = 'comment' then k.id end)::uuid
 	left join messages m on m.id = (case when k.kind = 'message' then k.id end)::uuid
 	left join ` + askrows.Judged(askrows.ID, askrows.Question, askrows.Author, askrows.CreatedAt,
-	askrows.RowState, askrows.RowAnswer, askrows.NodeAnswer, askrows.Resolution) + ` a on a.id = (case when k.kind = 'ask' then k.id end)::uuid
+	askrows.RowState, askrows.RowAnswer, askrows.NodeAnswer, askrows.FirstAnsweredAtText, askrows.Resolution) + ` a on a.id = (case when k.kind = 'ask' then k.id end)::uuid
 	left join lateral (
 		select s.who, s.at from graph_tuples s
 		where n.state = '` + graphstore.StateGone + `' and s.from_kind = n.kind and s.from_id = n.id
@@ -509,11 +509,11 @@ func (s *StoreSource) conversationNodes(ctx context.Context, listed []conversati
 		var madeAt *time.Time
 		var editedAt, removedAt, deletedAt *time.Time
 		var author, aboveAuthor, attributes, values, answer, nodeAnswer, resolution, removedBy, deletedBy []byte
-		var askState, revision, respondsKind, respondsID *string
+		var askState, firstAnswered, revision, respondsKind, respondsID *string
 		var serves []string
 		var on conversationAnchor
 		if err := rows.Scan(&position, &kind, &id, &text, &supertag, &state, &visibility, &madeAt, &author, &editedAt,
-			&attributes, &values, &askState, &answer, &nodeAnswer, &resolution, &serves, &revision, &aboveWords, &aboveAuthor,
+			&attributes, &values, &askState, &answer, &nodeAnswer, &firstAnswered, &resolution, &serves, &revision, &aboveWords, &aboveAuthor,
 			&on.anchored, &on.quote, &on.issue, &on.project, &on.session, &on.slug, &on.kind, &on.primary, &on.seen, &on.gone,
 			&removedBy, &removedAt, &deletedAt, &deletedBy, &respondsKind, &respondsID); err != nil {
 			return nil, fmt.Errorf("read a conversation node of %s: %w", s.issue, err)
@@ -582,9 +582,15 @@ func (s *StoreSource) conversationNodes(ctx context.Context, listed []conversati
 				if selected == nil {
 					selected = []string{}
 				}
+				first := current.At
+				if firstAnswered != nil {
+					if first, err = time.Parse(time.RFC3339Nano, *firstAnswered); err != nil {
+						return nil, fmt.Errorf("read when ask %s was first answered: %w", id, err)
+					}
+				}
 				n.Answer = &displaymodel.IssueTreeAnswer{
 					By: model.Actor{Kind: "user", ID: current.User, Act: current.Act},
-					At: current.At, Selected: selected, Text: current.Text,
+					At: current.At, FirstAt: first, Selected: selected, Text: current.Text,
 				}
 			}
 			if len(resolution) > 0 {
