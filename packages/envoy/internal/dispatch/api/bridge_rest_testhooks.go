@@ -386,3 +386,5 @@ const VerdictAtCallForTest = verdictAtCall
 const VerdictDeniedForTest = verdictDenied
 
 var WithSweepCutoffForTest = withSweepCutoff
+
+var CollectMyReviewsForTest = collectMyReviews
