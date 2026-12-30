@@ -1061,15 +1061,6 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 			return
 		}
 		if err != nil {
-			var notStored DispatchEventNotStored
-			if errors.As(err, &notStored) && notStored.Issue == hint.Issue && notStored.Event == hint.Event {
-				logMessage(c.spec.Logger, slog.LevelWarn, DispatchEventNotStoredLine, message,
-					"event_id", DispatchEventID(hint.Event), "issue", hint.Issue, "project", c.spec.Project, "seq", hint.Revision)
-				if run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{}) {
-					progress.settle(metadata, c.spec.Clock.Now())
-				}
-				return
-			}
 			logMessage(c.spec.Logger, slog.LevelWarn, "intake: the issue worker could not settle the notification", message,
 				"issue", hint.Issue, "revision", hint.Revision, "event", hint.Event, "error", err)
 			c.returnDispatchMessage(message, metadata)
