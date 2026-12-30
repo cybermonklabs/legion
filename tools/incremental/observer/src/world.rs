@@ -2543,6 +2543,10 @@ mod tests {
     /// Where the clock of the stamps is coarse, a file can change right after it was read and keep its stamp. By the end of a long
     /// read it is old, and it was not when that began.
     #[test]
+    #[cfg_attr(
+        not(a_change_can_keep_its_stamp),
+        ignore = "not checked on this kernel: a change always moves the stamp here"
+    )]
     fn no_digest_is_kept_of_a_file_that_was_young_when_the_read_began() {
         use std::os::unix::fs::FileExt;
         let world = World::new(Settings::default(), &[], String::new());
@@ -2552,16 +2556,19 @@ mod tests {
         let begins_with = |byte: u8| {
             std::fs::File::options().write(true).open(&at).unwrap().write_all_at(&[byte], 0).unwrap();
         };
-        let mut kept_its_stamp = 0;
-        for time in 0..40 {
-            begins_with(time * 2);
+        // Few changes keep the stamp, so it goes on until some did.
+        let (mut kept_its_stamp, mut tries) = (0, 0_u32);
+        while kept_its_stamp < 12 && tries < 2000 {
+            let byte = (tries * 2) as u8;
+            tries += 1;
+            begins_with(byte);
             let there = answer::stat(path, true).unwrap();
             let stamp = answer::stamp(&there);
             let mut had = Answers { path: path.to_vec(), stamp: Some((stamp, there.st_mode)), ..Answers::default() };
             std::thread::scope(|scope| {
                 scope.spawn(|| {
                     std::thread::sleep(std::time::Duration::from_micros(300));
-                    begins_with(time * 2 + 1);
+                    begins_with(byte + 1);
                 });
                 world.settle(&mut had);
             });
@@ -2572,15 +2579,20 @@ mod tests {
             let known = world.digests().get(&stamp).cloned();
             assert!(
                 known.is_none_or(|sum| Ok(sum) == answer::hash(path)),
-                "time {time}: the digest of what it held before"
+                "try {tries}: the digest of what it held before"
             );
         }
         std::fs::remove_file(&at).unwrap();
-        println!("it changed and kept its stamp {kept_its_stamp} times of 40");
+        println!("it changed and kept its stamp {kept_its_stamp} times of {tries}");
+        assert!(kept_its_stamp > 0, "not checked: no change kept its stamp");
     }
 
     /// The same for a directory: a name that comes behind who lists it, in the tick of the last change, leaves the stamp as it was.
     #[test]
+    #[cfg_attr(
+        not(a_change_can_keep_its_stamp),
+        ignore = "not checked on this kernel: a change always moves the stamp here"
+    )]
     fn no_stamp_is_kept_for_a_listing_of_a_directory_that_was_young_when_it_began() {
         let at = std::env::temp_dir().join(format!("observer-young-names-{}", std::process::id()));
         std::fs::create_dir(&at).unwrap();
@@ -2607,6 +2619,7 @@ mod tests {
         }
         std::fs::remove_dir_all(&at).unwrap();
         println!("a name came behind the listing and left the stamp as it was {missed} times of 40");
+        assert!(missed > 0, "not checked: no new name left the stamp as it was");
         assert_eq!(wrong, 0, "of {missed}: the stamp stands for a listing without that name");
     }
 
