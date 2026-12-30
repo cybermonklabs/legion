@@ -14,12 +14,14 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -87,6 +89,15 @@ type laterConnection struct {
 
 func laterConnections(state *startupState) []laterConnection {
 	return []laterConnection{
+		{roleServiceConnection, func() (func(), error) {
+			caller, err := dispatchenvoy.NewRoleCaller("host")
+			if err != nil {
+				return nil, err
+			}
+			state.boot.RoleCaller = caller
+			client, err := state.openRoleService(state.natsClient)
+			return closing(client, err)
+		}},
 		{"dispatch-agent-stream", func() (func(), error) {
 			_, closeConnection, err := state.openAgentStream(state.natsClient)
 			return closeConnection, err
@@ -142,8 +153,13 @@ func startWithOutbox(t *testing.T, urls ...string) (state *startupState, exit fu
 
 func startWithOutboxOn(t *testing.T, startClock clock.Clock, urls ...string) (state *startupState, exit func()) {
 	t.Helper()
+	return startWithBoot(t, bootConfig{MachineID: "host.example"}, startClock, urls...)
+}
+
+func startWithBoot(t *testing.T, boot bootConfig, startClock clock.Clock, urls ...string) (state *startupState, exit func()) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
-	state = &startupState{ctx: ctx, cancel: cancel, runner: jobRunner{roles: workerRole}, env: envGetter(nil), boot: bootConfig{MachineID: "host.example"}, met: metrics.New(),
+	state = &startupState{ctx: ctx, cancel: cancel, runner: jobRunner{roles: workerRole}, env: envGetter(nil), boot: boot, met: metrics.New(),
 		natsTries:   bus.StartTries{Clock: startClock},
 		envoyConfig: &config.EnvoyConfig{Envoy: config.EnvoySection{NatsURLs: urls}}}
 	closeNATS := state.connectMessageBus()
@@ -258,4 +274,28 @@ func TestASilentNATSHoldsNoLaterConnectionOfTheStart(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestASilentNATSHoldsTheStartOnceAtService(t *testing.T) {
+	t.Parallel()
+	const try = 5 * time.Second
+	srv, url := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	thaw := srv.Freeze(t)
+	t.Cleanup(thaw)
+	caller, err := dispatchenvoy.NewRoleCaller("host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	state, _ := startWithBoot(t, bootConfig{MachineID: "host", RoleDelivery: roleDeliveryService, RoleCaller: caller}, clock.Real(), url)
+	if took := time.Since(began); took >= 5*try/2 {
+		t.Errorf("the start at %s=%s returned after %s, want less than %s: the publisher's first try and its read of the stream last %s each, and nothing may wait for the role service beside them",
+			roleDeliverySetting, roleDeliveryService, took, 5*try/2, try)
+	}
+	thaw()
+	testwait.Until(t, "the replies of the role service to be confirmed once the server answers", func() (envoybus.ReplyState, bool) {
+		reached := *state.natsAccess.stateOf(roleServiceReplies)
+		return reached, reached == envoybus.RepliesConfirmed
+	})
 }

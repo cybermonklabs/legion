@@ -40,6 +40,7 @@ type RoleServiceOption func(*roleServiceOptions)
 type roleServiceOptions struct {
 	clock      clock.Clock
 	credential *natscred.Credential
+	dial       []bus.DialOption
 }
 
 // WithRoleServiceClock times two waits on c in place of the machine's clock: the one before a
@@ -54,6 +55,12 @@ func WithRoleServiceClock(c clock.Clock) RoleServiceOption {
 // handed over once is gone by then, and a changed file is another user than the process's own.
 func WithRoleServiceCredential(credential natscred.Credential) RoleServiceOption {
 	return func(o *roleServiceOptions) { o.credential = &credential }
+}
+
+// WithRoleServiceDial adds option to each dial of the connection. One of bus.StartTries has the connections of
+// one start share their wait for a server that answers nothing.
+func WithRoleServiceDial(option bus.DialOption) RoleServiceOption {
+	return func(o *roleServiceOptions) { o.dial = append(o.dial, option) }
 }
 
 // ReplyState says whether the answers to a RoleService's requests can arrive.
@@ -77,13 +84,14 @@ const (
 // credentials in environment. It refuses every subject but the two endpoints with
 // ErrNotRoleServiceEndpoint, and an empty inboxPrefix, before it connects: the role service answers
 // under Dispatch's own prefix alone, so a request under the NATS library's would look unanswered. It
-// blocks for up to 5 seconds where the server takes the first connection and holds its handshake.
+// blocks for up to 5 seconds where the server takes the first connection and holds its handshake. An option of
+// bus.StartTries changes that (WithRoleServiceDial).
 func ConnectRoleService(name string, urls []string, environment func(string) (string, bool), inboxPrefix, subject string, options ...RoleServiceOption) (*RoleService, error) {
 	var opts roleServiceOptions
 	for _, option := range options {
 		option(&opts)
 	}
-	dial := []bus.DialOption{bus.WithClock(opts.clock)}
+	dial := append([]bus.DialOption{bus.WithClock(opts.clock)}, opts.dial...)
 	if opts.credential != nil {
 		credential, err := bus.WithProcessCredential(*opts.credential)
 		if err != nil {

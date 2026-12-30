@@ -111,7 +111,7 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 	}
 
 	if boot.RoleDelivery == roleDeliveryService && runner.allows(jobOutboxPublisher) {
-		client, err := connectRoleService(boot.RoleCaller, envoyConfig.Envoy.NatsURLs, env.lookup, boot.NATSCredential)
+		client, err := state.openRoleService(natsClient)
 		if err != nil {
 			slog.Error("dispatch: connect the role service", "error", err)
 			state.exitBoot()
@@ -119,7 +119,9 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 		clients = append(clients, natsExitClient{"role-service", client.Close})
 		clk, logger := clock.Real(), slog.Default()
 		access := natsAccesses{{name: roleServiceReplies, right: client}}
-		access.awaitStart(state.ctx, clk)
+		if natsClient.Connected() {
+			access.awaitStart(state.ctx, clk)
+		}
 		runner.startJob(jobNATSAccess, func() { access.follow(state.ctx, clk, logger) })
 		state.natsAccess = access
 		state.roleSender = dispatchenvoy.NewRoleSender(boot.RoleCaller, client, clk, logger)

@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/internal/bus"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/natscred"
 )
@@ -79,6 +80,11 @@ func (a natsAccesses) follow(ctx context.Context, clk clock.Clock, log *slog.Log
 	}
 }
 
-func connectRoleService(caller dispatchenvoy.RoleCaller, urls []string, lookup func(string) (string, bool), credential natscred.Credential) (*envoybus.RoleService, error) {
-	return envoybus.ConnectRoleService(roleServiceConnection, urls, lookup, caller.ReplyPrefix, caller.Subject, envoybus.WithRoleServiceCredential(credential))
+func connectRoleService(caller dispatchenvoy.RoleCaller, urls []string, lookup func(string) (string, bool), credential natscred.Credential, options ...envoybus.RoleServiceOption) (*envoybus.RoleService, error) {
+	return envoybus.ConnectRoleService(roleServiceConnection, urls, lookup, caller.ReplyPrefix, caller.Subject, append(options, envoybus.WithRoleServiceCredential(credential))...)
+}
+
+func (state *startupState) openRoleService(publisher *bus.Client) (*envoybus.RoleService, error) {
+	return connectRoleService(state.boot.RoleCaller, state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential,
+		envoybus.WithRoleServiceDial(state.natsTries.After(publisher)))
 }
