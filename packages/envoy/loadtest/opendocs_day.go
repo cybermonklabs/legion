@@ -24,19 +24,6 @@ type openDocsDayDeps struct {
 	loggingPace time.Duration
 }
 
-const openDocsDayHelp = `series.json is described by loadgen open-docs-series --help. peak.json holds the peak of the day's
-open documents, read each 15 s from -from:
-  documents, at, sockets  the highest reading (the first on a tie), its time and its open sockets
-  by_process              count and at: the highest reading when a document counts once for each
-                          process that holds a socket to it
-  instant_max             documents and at: the highest count at any time, between readings too
-  quietest_hour           from and peak: the hour, counted from -from, whose highest reading is the
-                          lowest (the first on a tie), and that reading
-  open                    each document open at the peak: room (its id) and sockets, most first
-The reading file of -mix-out holds day, rule (when a document counts as open), source, readings_s
-(the seconds between the readings), peak, rows (bytes and sockets of each document open at the peak,
-the largest first), bands (the rows by size and by sockets) and reading (-reading-link).`
-
 func openDocsDayRun(args []string) error {
 	return openDocsDayRunWith(context.Background(), args, openDocsDayDeps{
 		stdout:      os.Stdout,
@@ -45,7 +32,11 @@ func openDocsDayRun(args []string) error {
 }
 
 func openDocsDayRunWith(ctx context.Context, args []string, deps openDocsDayDeps) error {
-	fs := newCommandFlagSet("open-docs-day", flag.ExitOnError)
+	fs := flag.NewFlagSet("open-docs-day", flag.ExitOnError)
+	fs.Usage = func() {
+		fmt.Fprintln(fs.Output(), "usage: loadgen open-docs-day -from <t> -to <t> -out DIR [flags]")
+		fs.PrintDefaults()
+	}
 
 	project := fs.String("project", "", "GCP project id (required when calling Cloud Logging without -view, or Cloud Monitoring)")
 	fromStr := fs.String("from", "", "day start timestamp (RFC 3339, required)")
@@ -65,9 +56,7 @@ func openDocsDayRunWith(ctx context.Context, args []string, deps openDocsDayDeps
 	memoryOut := fs.String("memory-out", "", "write the memory extract read to this file")
 	outDir := fs.String("out", "", "output directory for series.json and peak.json (required)")
 
-	if err := parseCommandFlags(fs, args); err != nil {
-		return err
-	}
+	_ = fs.Parse(args)
 
 	if *fromStr == "" || *toStr == "" {
 		return fmt.Errorf("-from and -to are required")
