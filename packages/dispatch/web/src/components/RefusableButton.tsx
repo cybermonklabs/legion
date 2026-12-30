@@ -1,4 +1,4 @@
-import { type MouseEventHandler, type ReactNode, useId } from "react";
+import { type MouseEventHandler, type ReactNode, type Ref, useId } from "react";
 
 import {
   cardHoverBorder,
@@ -53,6 +53,7 @@ export function RefusableButton({
   onMouseDown,
   onPress,
   onRefusedPress,
+  ref,
   refusal,
   refusalShownBy,
   type = "button",
@@ -67,6 +68,7 @@ export function RefusableButton({
   readonly onMouseDown?: MouseEventHandler<HTMLButtonElement>;
   readonly onPress?: MouseEventHandler<HTMLButtonElement>;
   readonly onRefusedPress?: () => void;
+  readonly ref?: Ref<HTMLButtonElement>;
   readonly refusal: string | null;
   readonly refusalShownBy?: string;
   readonly type?: "button" | "submit";
@@ -100,6 +102,7 @@ export function RefusableButton({
           onPress?.(event);
         }}
         onMouseDown={onMouseDown}
+        ref={ref}
         title={tooltips ? (refusal ?? undefined) : undefined}
         type={type}
         {...wordsMark}

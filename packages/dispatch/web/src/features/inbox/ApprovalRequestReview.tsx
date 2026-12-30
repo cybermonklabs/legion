@@ -6,9 +6,9 @@ import { ApiError, answerAskRequest, isSpecFormRefusal } from "../../api/client"
 import { artifactQueryOptions } from "../../api/queries";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
 import { dsControlBox } from "../../components/design-controls";
-import { heldPress } from "../../components/held-press";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
+import { RefusableButton } from "../../components/RefusableButton";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { primaryButtonDisabled, successText, textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -245,14 +245,20 @@ export function ApprovalRequestReview({
   documents,
   held = false,
   note,
+  noteRefusal = null,
   onAnswered,
+  onRefusedPress,
+  refusalShownBy,
 }: {
   artifact: Artifact;
   ask: InboxRow;
   documents: readonly RequestDocument[];
   held?: boolean;
   note?: () => string;
+  noteRefusal?: string | null;
   onAnswered: (askId: string) => void;
+  onRefusedPress?: () => void;
+  refusalShownBy?: string | undefined;
 }): ReactNode {
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
@@ -335,11 +341,11 @@ export function ApprovalRequestReview({
       {documents.some(({ state }) => state === "pending") ? (
         <HeldApprove />
       ) : awaitsReview(documents) ? (
-        <button
-          className={APPROVE_LOOK}
-          data-approval-request-approve=""
-          ref={approveButton}
-          {...heldPress(pending || held, () =>
+        <RefusableButton
+          busy={pending ? APPROVAL_REQUEST_WORDS.approving : undefined}
+          held={held}
+          look="card"
+          onPress={() =>
             submitGuard.guard(() => {
               setKeptRefusal(null);
               setFormRefusal(formRefusalKey, undefined);
@@ -357,11 +363,15 @@ export function ApprovalRequestReview({
                 note: note?.().trim() ?? "",
               });
             })
-          )}
-          type="button"
+          }
+          onRefusedPress={onRefusedPress}
+          ref={approveButton}
+          refusal={noteRefusal}
+          refusalShownBy={refusalShownBy}
+          wordsMark={{ "data-approval-request-approve": "" }}
         >
-          {pending ? APPROVAL_REQUEST_WORDS.approving : APPROVAL_REQUEST_WORDS.approve}
-        </button>
+          {APPROVAL_REQUEST_WORDS.approve}
+        </RefusableButton>
       ) : null}
       {approve.late === undefined ? null : (
         <LateStatus

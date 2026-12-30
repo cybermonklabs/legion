@@ -17,7 +17,12 @@ import { pickIn } from "../../__tests__/issue-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
-import { answerAskAnswers, answerAskHandOns, answerAskSnoozes } from "../../__tests__/send-answers";
+import {
+  answerAskAnswers,
+  answerAskHandOns,
+  answerAskSnoozes,
+  answerIssueComments,
+} from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { ApiError, api } from "../../api/client";
 import { issueDocumentAsksQuery, myAsksKey } from "../../api/queries";
@@ -2170,6 +2175,85 @@ test("Approve sends the note typed in the card's foot", async () => {
     answerAsk.mockRestore();
   }
 });
+
+const NOT_SENT =
+  "Your question back was not sent, or Dispatch has not confirmed it. Retry it, or change the words to send them as your answer.";
+const MAYBE_NOT_SENT =
+  "Your question back may not have been sent. Ask back to send it again, or change the words to send them as your answer.";
+
+for (const { error, leaves, name, why } of [
+  {
+    error: new ApiError(403, { code: "FORBIDDEN", error: "Not a member." }),
+    leaves: false,
+    name: "Dispatch refused",
+    why: NOT_SENT,
+  },
+  {
+    error: new SendStoppedError(),
+    leaves: false,
+    name: "Dispatch has not confirmed",
+    why: NOT_SENT,
+  },
+  {
+    error: new ApiError(403, { code: "FORBIDDEN", error: "Not a member." }),
+    leaves: true,
+    name: "Dispatch refused before the reader left the item and came back",
+    why: MAYBE_NOT_SENT,
+  },
+]) {
+  test(`Approve refuses the words of a Reply that ${name}, says why, and sends them once they change`, async () => {
+    await warmMarkdownRenderer();
+    const user = userEvent.setup();
+    const posted = answerIssueComments().mockRejectedValue(error);
+    const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);
+    const ask = withSpecGate(approvalAsk(EARLIER_APPROVAL, APPROVAL_OPTIONS));
+    const { answered, client, rerender, view } = renderPane({
+      ask,
+      seed: (seeded) => seedPhoneSpec(seeded, "awaiting"),
+    });
+    const foot = () => within(heldFoot());
+    const box = () => foot().getByRole("textbox", { name: "Note (optional)" });
+    const approve = () => foot().getByRole("button", { name: "Approve" });
+    const said = () => foot().queryByText(why, { ignore: ".sr-only" });
+    try {
+      await screen.findByLabelText("Document version 4");
+      await user.type(box(), "Which release does it name?");
+      expect(approve()).not.toHaveAttribute("aria-disabled");
+      await user.click(foot().getByRole("button", { name: "Reply" }));
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(box()).not.toHaveAttribute("readonly"));
+      if (leaves) {
+        rerender(issueAsk({ id: "ask-z" }));
+        await screen.findByTestId("ask-ask-z");
+        rerender(ask);
+        await screen.findByLabelText("Document version 4");
+      }
+      expect(box()).toHaveValue("Which release does it name?");
+      await waitFor(() => expect(approve()).toHaveAttribute("aria-disabled", "true"));
+      expect(said()).toBeNull();
+      await user.click(approve());
+      expect(said()).toBeInTheDocument();
+      expect(approve()).toHaveAccessibleDescription(why);
+      expect(answerAsk).not.toHaveBeenCalled();
+
+      await user.type(box(), " Ship it.");
+      expect(said()).toBeNull();
+      expect(approve()).not.toHaveAttribute("aria-disabled");
+      await user.click(approve());
+      await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+      expect(answerAsk.mock.calls[0]?.[1]).toMatchObject({
+        selected: ["Approve"],
+        text: "Which release does it name? Ship it.",
+      });
+      await waitFor(() => expect(answered).toEqual([ask.id]));
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+    } finally {
+      view.unmount();
+      posted.mockRestore();
+      answerAsk.mockRestore();
+    }
+  });
+}
 
 test("an approved document whose later read fails keeps its approval, with no Approve or Request changes to press", async () => {
   await warmMarkdownRenderer();

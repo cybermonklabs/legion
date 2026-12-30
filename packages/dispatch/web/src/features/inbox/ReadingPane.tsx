@@ -20,6 +20,7 @@ import { QueryError } from "../../components/QueryError";
 import { pagePaneBg } from "../../theme/classes";
 import { pageMutedText } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
+import type { ApprovalFootPress } from "../ask-body/AskBody";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { CHANGED_BLOCK_CLASS, changeCount, REMOVED_BLOCK_CLASS } from "../doc/change-marks";
 import { documentPlace } from "../doc/document-define";
@@ -97,14 +98,12 @@ function columnHead({ ask, viewer }: Pick<PaneFlowProps, "ask" | "viewer">): Ask
 function ApprovalFoot({
   artifact,
   ask,
-  held,
-  note,
   onAnswered,
-}: {
+  refusal,
+  ...press
+}: ApprovalFootPress & {
   artifact: Artifact;
   ask: InboxRow;
-  held: boolean;
-  note: () => string;
   onAnswered: AskAnswered;
 }): ReactNode {
   const documents = useRequestDocuments(ask.approval, true);
@@ -113,9 +112,9 @@ function ApprovalFoot({
       artifact={artifact}
       ask={ask}
       documents={documents}
-      held={held}
-      note={note}
+      noteRefusal={refusal}
       onAnswered={onAnswered}
+      {...press}
     />
   );
 }
@@ -128,10 +127,10 @@ function approvalFoot({
   artifact: Artifact | undefined;
   ask: InboxRow;
   onAnswered: AskAnswered;
-}): ((foot: { held: boolean; note: () => string }) => ReactNode) | undefined {
+}): ((press: ApprovalFootPress) => ReactNode) | undefined {
   if (artifact === undefined || ask.approval === undefined) return undefined;
-  return ({ held, note }) => (
-    <ApprovalFoot artifact={artifact} ask={ask} held={held} note={note} onAnswered={onAnswered} />
+  return (press) => (
+    <ApprovalFoot artifact={artifact} ask={ask} onAnswered={onAnswered} {...press} />
   );
 }
 
