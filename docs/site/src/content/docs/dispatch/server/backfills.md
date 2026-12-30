@@ -8,8 +8,11 @@ That analysis has the migration runner's bound, not the role's default: nothing 
 A block-reference batch's read again under its locks checks each row's block node by that node's key, a subquery Postgres runs for each row (`TestTheHeldBlockRefReadProbesEachRowsBlockNode`): as a join, right after the block pass wrote the block nodes and before any analysis counted them, the plan read every block node once per batch.
 Without the four indexes that the command requires, a seeded block pass took 43.9 minutes over 270,529 blocks and 64,460 events, against 20.7 seconds over a tenth of that: repeated full scans made the cost grow with the square of the data.
 The block and block-reference walks need ordered indexes because their hash indexes cannot support a key-ordered batch.
-If `envoy-dispatch backfill-graph-store` refuses an absent or invalid index, run the statements it prints in one `psql` session with `PGOPTIONS='-c statement_timeout=0'` and no `options` parameter in the URL, which would replace it, one at a time outside a transaction, then run the backfill again.
-The command migrates the database before it runs, so by then each index's version is recorded, and the runner applies a recorded version no more: an index the refusal names went missing or invalid after its migration ran (its down file run by hand, or a concurrent build by hand that failed), and no boot builds it again.
+If `envoy-dispatch backfill-graph-store` refuses an absent or invalid index, it prints `backfill-graph-store: refused: the index(es) … are absent or invalid` and its remedy, and exits 1 before it writes any node or tuple.
+The command migrates the database and raises event ids before it runs, so by then each index's version is recorded: an index the refusal names is owed, its marked build recorded without its build on a table above 64 MiB, cut short, failed, or dropped since its migration ran (its down file run by hand).
+The remedy is the background index build of a serving Dispatch process, which drops an INVALID index of the owed name and builds the index by its migration's own statement ([Background index builds](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/background-index-builds.md)); run the backfill again once the catalog reads the index valid.
+No statement is run by hand, which would race that build.
+An index owed for more than six hours writes `dispatch: an index build is overdue` in every process, and a build that fails for good writes `dispatch: an index build failed`.
 
 A block's parent comes from the document's rendered nesting, which its stored markdown cannot identify for an untyped paragraph.
 The backfill therefore leaves placement to block-index reconciliation.
@@ -58,6 +61,9 @@ The orphan sweep leaves a document's block descendants alone because physical re
 ### Backfilling the file text of uploaded files
 
 The file text extractor claims the latest owed version first, so that a version inserted during the backfill does not wait for every older file.
+A version that the release before inserts during a roll has a lane of its own, so it is read at once.
+Where a search items worker of the release before takes that version's queue row first, search finds the file only after the roll.
+The backlog lane, which reads the files stored before this server started, pauses 30 s for each MiB of text so that it does not hold up other search writes; with thousands of files it takes days.
 
 ### The version pass
 
@@ -73,6 +79,7 @@ The pass works from owed marks, one row of `artifact_version_pass_owed` for each
 A call claims up to 16 owed documents, the oldest mark first, for 5 minutes, and plans at most 64 changes and reads at most 32 MiB of version text to compute deltas.
 A change is one version turned into a delta, or the repoint of one run, which counts as one change and updates every member of the run; each document the call reaches gets its first change even where that change passes what is left of either budget.
 It writes each document in one transaction under the document's room lock, reads the changed versions back in that transaction, and deletes the mark once the document has no change left; a document whose room another transaction holds, or that a save reached after the call read it, keeps its mark for a later call.
+Where it turns a version into a delta, it takes the search upkeep's slot of the document's issue before that lock.
 A document whose work an error rolls back is logged by its id and keeps its mark, and its claim lapses after its 5 minutes.
 
 The pass takes no lease and no connection of the lease pool: the claims keep two processes off the same document, so each such process makes its own calls and two of them share the work.
@@ -121,7 +128,8 @@ Of those documents it copies each one whose text fits within `--max-text-bytes` 
 It resolves `$TMPDIR` once to an absolute path, following symbolic links before each `..`, and uses that physical directory both to find earlier runs and to make its new cluster.
 At its start it names on standard error directories that a killed run of the same user may have left: `versions-repack-check-` followed by one or more decimal digits under that directory, and `/tmp/vrc-` followed by the same digits where that run had its socket there.
 The first can hold document text; inspect each named directory before deleting anything.
-If it cannot search the temporary directory or one of its own earlier-run directories, it refuses with that path and error before making its new cluster.
+It leaves unnamed only an empty directory and one that a running command holds locked; where the server of a named directory may still run, the line says so and gives the reason.
+If it cannot search the temporary directory, list one of the same user's earlier-run directories, or look under `/tmp` for the socket of such a run, it refuses with that path and error before making its new cluster.
 It reads the source database's URL only from the file `--source-url-file` names, and prints how many documents it copied and how many it left out for size, counts, byte totals, the time to read the oldest version of the longest run of equal versions, and digests, never a version's text.
 It reads the source on one connection, in short `SELECT` statements outside any transaction, each read whole before the copy is written: the choice of documents, then each document's versions up to the highest the choice read, in batches of at most `--batch-bytes` of stored bytes.
 The stored-byte total includes every variable-size column of the copied version rows, including summaries, authors and task-run maps when the source schema holds them; a row larger than the batch limit is read alone.

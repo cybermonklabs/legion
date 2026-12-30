@@ -1,49 +1,42 @@
-import { type PreviewCardProps, usePopupLayer } from "@legion/design/ui";
-import { type CSSProperties, type ReactNode, type Ref, useEffect } from "react";
-import { createPortal } from "react-dom";
+import type { PreviewCardProps } from "@legion/design/ui";
+import {
+  type CSSProperties,
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useState,
+} from "react";
 
-import { card } from "../theme/shell-classes";
 import { loadPanelParts, usePanelParts } from "./panel-parts-store";
-import { waitingPlace } from "./waiting-place";
+import { WaitingBox } from "./waiting-box";
+import { placeWaiting } from "./waiting-place";
 
 export interface PanelCardProps
   extends Required<Pick<PreviewCardProps, "aria-label" | "className" | "layer" | "role">> {
   readonly anchor: { readonly getBoundingClientRect: () => DOMRect };
   readonly children: ReactNode;
   readonly "data-define-popover"?: "";
-  readonly "data-palette"?: "page";
-  readonly ref: Ref<HTMLDivElement>;
+  readonly ref: RefObject<HTMLDivElement | null>;
   readonly sideOffset: number;
 }
 
 export function PanelCard(props: PanelCardProps): ReactNode {
   const parts = usePanelParts();
-  return parts === undefined ? <WaitingCard {...props} /> : <parts.PreviewCard {...props} />;
+  const [OpenedAs] = useState(() => parts?.PreviewCard ?? WaitingCard);
+  return <OpenedAs {...props} />;
 }
 
-function WaitingCard({
-  anchor,
-  className,
-  layer,
-  sideOffset,
-  ...props
-}: PanelCardProps): ReactNode {
-  const { container } = usePopupLayer();
-  const parent = container != null && "current" in container ? container.current : container;
+function WaitingCard({ anchor, ref, sideOffset, ...props }: PanelCardProps): ReactNode {
   useEffect(() => {
     loadPanelParts().catch(() => {});
   }, []);
   const at = anchor.getBoundingClientRect();
   const style: CSSProperties & { readonly "--anchor-width": string } = {
     "--anchor-width": `${at.width}px`,
-    ...waitingPlace(at, { gap: sideOffset, width: at.width }),
   };
-  return createPortal(
-    <div
-      {...props}
-      className={`fixed overflow-y-auto rounded-lg border shadow-lg ${layer} ${card} ${className}`}
-      style={style}
-    />,
-    parent ?? document.body
-  );
+  useLayoutEffect(() => {
+    if (ref.current !== null) placeWaiting(ref.current, at, { gap: sideOffset });
+  });
+  return <WaitingBox {...props} ref={ref} style={style} />;
 }

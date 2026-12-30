@@ -7,7 +7,7 @@ import {
 import { type ReactNode, type RefObject, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { dialogOpenWithin } from "../features/shell/useDialog";
-import { firstFocusableIn } from "./focus-place";
+import { firstFocusableIn, focusPanelOnPress } from "./focus-place";
 import { EnclosingPanel, usePanelNesting } from "./panel-nesting";
 import { useRoomToOpen } from "./panel-room";
 
@@ -22,12 +22,12 @@ export interface PanelPopoverProps
   readonly anchorRef: RefObject<HTMLElement | null>;
   readonly children: ReactNode;
   readonly className: string;
-  readonly "data-palette"?: "page";
   readonly "data-testid"?: string;
   readonly dialog?: boolean;
   readonly escapeAnywhere?: boolean;
   readonly focusOnOpen?: boolean;
   readonly giveBack?: () => void;
+  readonly heldFocus?: RefObject<boolean>;
   readonly label: string | undefined;
   readonly makesRoom?: boolean;
   readonly onOpenChange: (open: boolean, how: PanelDismissal) => void;
@@ -45,6 +45,7 @@ export function PanelPopoverBody({
   escapeAnywhere = false,
   focusOnOpen = true,
   giveBack,
+  heldFocus,
   label,
   makesRoom = true,
   onOpenChange,
@@ -57,8 +58,8 @@ export function PanelPopoverBody({
   const [popup, setPopup] = useState<HTMLDivElement | null>(null);
   const { hold, inner } = usePanelNesting(popup, anchorRef, () => onOpenChange(false, "dialog"));
   const putAt = useRef<DOMRect | null>(null);
-  const place = useMemo(
-    () => ({
+  const place = useMemo(() => {
+    const kept = {
       get contextElement() {
         return anchorRef.current ?? undefined;
       },
@@ -66,9 +67,9 @@ export function PanelPopoverBody({
         putAt.current ??= anchorRef.current?.getBoundingClientRect() ?? new DOMRect();
         return putAt.current;
       },
-    }),
-    [anchorRef]
-  );
+    };
+    return () => (anchorRef.current === null ? null : kept);
+  }, [anchorRef]);
   useLayoutEffect(() => {
     if (popup === null || !staysPut) return;
     const letGo = ({ target }: Event) => {
@@ -88,15 +89,16 @@ export function PanelPopoverBody({
   const takesFocus = useRef(focusOnOpen);
   takesFocus.current = focusOnOpen;
   useLayoutEffect(() => {
-    if (popup === null || !takesFocus.current || popup.contains(document.activeElement)) return;
+    if (popup === null || popup.contains(document.activeElement)) return;
+    if (!takesFocus.current && heldFocus?.current !== true) return;
     const first = firstFocusableIn(popup, () => true) ?? popup;
     const chosen = first
       .closest("[role='radiogroup']")
       ?.querySelector<HTMLElement>("[role='radio'][aria-checked='true']");
     (chosen ?? first).focus({ preventScroll: true });
-  }, [popup]);
+  }, [heldFocus, popup]);
   const change: PopoverProps["onOpenChange"] = (next, details) => {
-    const { event, reason } = details;
+    const { anchorGone, event, reason } = details;
     const { target } = event;
     const holds = (box: RefObject<HTMLElement | null>) =>
       target instanceof Node && box.current?.contains(target) === true;
@@ -119,10 +121,9 @@ export function PanelPopoverBody({
       if (giveBack === undefined) returnFocusRef.current?.focus();
       else giveBack();
     }
-    const gone = (anchorRef.current?.getClientRects().length ?? 0) === 0;
     onOpenChange(
       next,
-      escaped ? "escape" : reason === "outside-press" ? "press" : gone ? "gone" : "tab"
+      escaped ? "escape" : reason === "outside-press" ? "press" : anchorGone ? "gone" : "tab"
     );
   };
   return (
@@ -143,11 +144,7 @@ export function PanelPopoverBody({
           collisionAvoidance={COLLISION}
           keepFocus
           lettersReachPage
-          onPointerDown={({ target }) => {
-            if (popup === null || popup.contains(document.activeElement)) return;
-            if (target instanceof Node && popup.contains(target))
-              popup.focus({ preventScroll: true });
-          }}
+          onPointerDown={({ target }) => focusPanelOnPress(popup, target)}
           ref={setPopup}
           staysInWindow
         >

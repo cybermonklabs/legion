@@ -54,12 +54,13 @@ const TrailingLineEndingRemovedMessage = "broker: a stored value's trailing line
 // NarrowingRefusedMessage is logged, at WARN, each time a GitHub profile's scope is refused for
 // what it names (secrets.ErrMintNarrowingRefused: its permissions cut to what an installation
 // holds leave none, or GitHub's 422 to its token request), which happens in two places. A
-// release's refusal is one (422 PROFILE_MINT_REFUSED), which carries grant=, enrollment=,
-// name=<the profile's name> and error=. Create's check before an approval is the other
-// (profile_check.go): every refusal it makes before anybody is asked to approve the request,
-// which carries enrollment=, name= and error= and no grant= key at all, since no grant exists and
-// the refusal is why none will. Neither case holds a value or a token in any key. A refused
-// scope the profiles file or the caller fixes, not a mint failure the operator acts on in the App.
+// release's refusal is one, which the session is answered 422 PROFILE_MINT_REFUSED and a call
+// through the airlock's proxy 403 PROFILE_MINT_REFUSED: it carries grant=, enrollment=, name=<the
+// profile's name> and error=. Create's check before an approval is the other (profile_check.go):
+// every refusal it makes before anybody is asked to approve the request, which carries
+// enrollment=, name= and error= and no grant= key at all, since no grant exists and the refusal is
+// why none will. Neither case holds a value or a token in any key. A refused scope the profiles
+// file or the caller fixes, not a mint failure the operator acts on in the App.
 const NarrowingRefusedMessage = "broker: narrowing refused"
 
 // ProfilePermissionLeftOutMessage is logged, at WARN, when a release of a GitHub profile starts
@@ -169,14 +170,19 @@ func (m *Machine) noteLapsedApprover(grantID, recordID, at string, granted []req
 // and the target the grant's request signed, as record.Target.Locations builds it back from what
 // request_secrets recorded.
 type Release struct {
-	Values        map[string]string
-	Expires       *time.Time
+	Values  map[string]string
+	Expires *time.Time
+	// ValueExpires is the end each minted value's minter gives it (secrets.Minted.Expires), for each
+	// whose minter knows. The grant's end (Expires) revokes no value already released.
+	ValueExpires  map[string]time.Time
 	Airlock       *AirlockRelease                // nil when no granted name is behind the airlock
 	GitHubLeftOut map[string]map[string][]string // nil when no cut left anything out
 	// Locations is the grant's target as its request signed it, nil for a grant with no target.
 	// A request that signs a target names one secret alone (record.validateDetails), so one
 	// granted name holds it.
 	Locations []string
+	// GoogleAccountHolds gives Google's token expiry for each account held by this release.
+	GoogleAccountHolds map[string]time.Time `json:"-"`
 }
 
 // grantRelease is a live grant as checkRelease found it: the enrollment that holds it, the
@@ -212,7 +218,8 @@ type grantRelease struct {
 // judge the name's tags still give it (stillAllowed), and that no granted name's max-grant is now
 // shorter than the lifetime the grant's request signed (overMaxGrant). On every release, whatever
 // the version says, no granted name's profile may differ from the one its request recorded as
-// decided under, which ends the grant for good.
+// decided under, and no granted name's secret may have had its one-live-token tag changed since
+// that decision (checkOneLiveTokenTag), either of which ends the grant for good.
 //
 // For a person's pod, the session is the pod as requester reads it now (unmappedPersonPod). When
 // it no longer acts for its person (BROKER_POD_OPERATORS no longer maps its account to them, or
@@ -335,6 +342,15 @@ func (m *Machine) checkRelease(ctx context.Context, tx *fencedTx, set *policy.Se
 		if lost := kindLost(set.ProxyRules(), g.name, g.kind); lost != nil {
 			return grantRelease{}, m.endGrant(ctx, tx, grantID, kindNarrowed(g.name, lost))
 		}
+		// Nor does a name whose secret's one-live-token tag changed after the grant was
+		// decided: a change that a later one restores leaves the policy, and so both
+		// comparisons above, as the request recorded them.
+		switch err := checkOneLiveTokenTag(ctx, tx, g.name, set.Secrets[g.name], read.decidedRevision); {
+		case errors.Is(err, ErrGrantNotLive):
+			return grantRelease{}, m.endGrant(ctx, tx, grantID, err)
+		case err != nil:
+			return grantRelease{}, err
+		}
 	}
 	checked := read.grantRelease
 	checked.set = set
@@ -349,9 +365,11 @@ type releaseReads struct {
 	// with the captured set once every check passed.
 	grantRelease
 	// policyVersion, decidedBy and lifetime are the grant's request's rules_version, decider and
-	// lifetime, which no later write changes.
+	// lifetime, and decidedRevision the policy revision it was decided under (0 where the row has
+	// none), none of which a write after the grant changes.
 	policyVersion, decidedBy string
 	lifetime                 *int
+	decidedRevision          int64
 	// chain is what the chain check read (verifyChain): the record the grant rests on and its
 	// refusal, nil when the chain verifies. A refusal asks Dispatch nothing more.
 	chain chainRead
@@ -379,10 +397,10 @@ func (m *Machine) releaseFacts(ctx context.Context, set *policy.Set, grantID, ow
 	var live bool
 	enr := &r.enr
 	err := m.Store.Pool.QueryRow(ctx, `select g.enrollment_id, g.expires_at, `+grantAndEnrollmentLive("g", "e")+`,
-		g.request_id, r.reason, r.rules_version, coalesce(r.decided_by, ''), r.lifetime_seconds, e.kind, e.operator, e.subject, e.issuer, c.service, c.host, e.projects
+		g.request_id, r.reason, r.rules_version, coalesce(r.decided_by, ''), r.lifetime_seconds, coalesce(r.policy_revision, 0), e.kind, e.operator, e.subject, e.issuer, c.service, c.host, e.projects
 		from grants g join enrollments e on e.id=g.enrollment_id join requests r on r.id=g.request_id
 		left join launcher_credentials c on c.id = e.launcher_credential_id where g.id=$1`, grantID).
-		Scan(&r.enrollmentID, &r.expires, &live, &r.requestID, &r.reason, &r.policyVersion, &r.decidedBy, &r.lifetime, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Service, &enr.Host, &enr.Projects)
+		Scan(&r.enrollmentID, &r.expires, &live, &r.requestID, &r.reason, &r.policyVersion, &r.decidedBy, &r.lifetime, &r.decidedRevision, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Service, &enr.Host, &enr.Projects)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return releaseReads{}, ErrGrantNotLive
 	}
@@ -425,7 +443,7 @@ func (m *Machine) releaseFacts(ctx context.Context, set *policy.Set, grantID, ow
 		// The session's own rows are read before Dispatch is asked, so that nothing stands between
 		// Dispatch's answers and the rule that decides on them: projectFacts answers facts younger
 		// than projectaccess.CacheTTL as it returns (atDecision), and they are decided on then.
-		own, err := m.requester(ctx, m.Store.Pool, *enr, projectFacts{})
+		own, err := m.requesterForNames(ctx, m.Store.Pool, m.principalOf(*enr), *enr, projectFacts{}, set, names)
 		if err != nil {
 			return releaseReads{}, err
 		}
@@ -536,22 +554,17 @@ func (m *Machine) endJudgedGrant(ctx context.Context, tx *fencedTx, grantID stri
 // stored secret releases the source the policy serves its name from, which is its frozen source
 // or one its frozen source counts as (readSource). A type secret reads that same stored source
 // and passes its value to the type's minter, with the scope of the profile it is served as
-// (mintRequest). It holds no pooled connection across a Secrets Manager read: the grant's names
-// are read into memory before the first value is fetched.
+// (mintRequest). Account reservations and the release audit use short database transactions.
+// Neither holds a connection across the secret-store read or the upstream mint.
 //
 // A granted name the airlock's rules name is released as placeholders instead of as its value. A
 // stored one is read as every other name's is, which is what says the value exists and which of
 // its document's fields fill slots. A minted one calls no minter: its slots come from its type and
 // the non-secret metadata its type's reader answers (airlockSlots, Machine.Minters), and the
-// proxy mints the value itself when it first carries a call of the grant (AirlockValues). The one
-// minted name a release mints is one whose provider check its metadata cannot answer
-// (secrets.Metadata.CheckMints), which for a value-token GitHub profile is its scope's token,
-// minted or served (mintBehindAirlock, scope_tokens.go); that value is handed to this pod's proxy
-// as the grant's first value generation there once the release is recorded (handOff), rather than
-// discarded, so the grant costs no second mint on this pod. Such a name is left out of Values
-// altogether — a CLI from before the airlock finds it missing and runs nothing, rather than
-// running the command with a placeholder it does not understand — and what the session needs to
-// reach it is Release.Airlock.
+// proxy mints the value itself when it first carries a call of the grant (AirlockValues). Such a
+// name is left out of Values altogether — a CLI from before the airlock finds it missing and runs
+// nothing, rather than running the command with a placeholder it does not understand — and what
+// the session needs to reach it is Release.Airlock.
 //
 // call is what the session says of this release: the command it starts and the reason its own
 // call gave. The release records both, with the reason of the grant's request, in its grant.used
@@ -609,8 +622,10 @@ func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enr
 		return Release{}, err
 	}
 	values := map[string]string{}
+	valueExpires := map[string]time.Time{}
 	splits := map[string]airlockSplit{}
 	var leftOut map[string]map[string][]string
+	var accountHolds map[string]time.Time
 	for _, released := range read {
 		if released.leftOut != nil {
 			if leftOut == nil {
@@ -628,13 +643,22 @@ func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enr
 			m.giveBack(ctx, read)
 			return Release{}, fmt.Errorf("release %s: only Cipher's proxy puts the App's JSON Web Token into a call", released.name)
 		}
-		if narrowing != nil {
-			values[asked] = released.value
-			continue
+		if reservation := released.reservation; reservation.id != "" {
+			if accountHolds == nil {
+				accountHolds = make(map[string]time.Time)
+			}
+			accountHolds[reservation.account] = released.expires
 		}
-		values[released.name] = released.value
+		name := released.name
+		if narrowing != nil {
+			name = asked
+		}
+		values[name] = released.value
+		if !released.expires.IsZero() {
+			valueExpires[name] = released.expires.UTC()
+		}
 	}
-	release := Release{Values: values, Expires: checked.expires, GitHubLeftOut: leftOut, Locations: grantLocations(checked.granted)}
+	release := Release{Values: values, Expires: checked.expires, ValueExpires: valueExpires, GitHubLeftOut: leftOut, Locations: grantLocations(checked.granted), GoogleAccountHolds: accountHolds}
 	if len(splits) > 0 {
 		if release.Airlock, err = m.airlockRelease(ctx, grantID, checked.expires, splits, checked.set.ProxyRules()); err != nil {
 			m.giveBack(ctx, read)
@@ -648,15 +672,10 @@ func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enr
 		command = loggedCommand(call.Command, handedOut(read, release.Airlock))
 	}
 	use := grantUse{names: releasedNames(read), command: command, callReason: callReasonOf(call.Reason, checked.reason)}
-	if err := m.auditGrantUsed(ctx, grantID, checked, use); err != nil {
-		// The row is what says the values left the broker, and a release whose row failed hands
-		// nothing over, so what it minted is given back.
+	if err := m.auditGrantUsed(ctx, grantID, checked, use, read); err != nil {
 		m.giveBack(ctx, read)
 		return Release{}, err
 	}
-	// A value the release minted for a check that must mint goes to this pod's proxy as the
-	// grant's next value generation, and back to its upstream where no proxy takes it.
-	m.handOff(grantID, checked, read)
 	if narrowing != nil {
 		m.logGitHubAppAnswer(ctx, "release", asked, checked.granted[0].name, m.principalOf(checked.enr), checked.enr, *narrowing, "grant", grantID)
 	}
@@ -872,6 +891,24 @@ func profileChanged(set *policy.Set, name, decidedBy string) error {
 	return fmt.Errorf(changed+": its entry in the profiles file, or the %s tag of its source key %s", ErrGrantNotLive, name, strings.Join(tags, " or "), served.Profile.Source)
 }
 
+// checkOneLiveTokenTag answers ErrGrantNotLive where the one-live-token tag of the stored secret
+// name is served from (mintSource) changed after policy revision decided, the one its grant was
+// decided under, which ends the grant for good: at its release (checkRelease) and at Create's
+// reuse of it (reuseUnder). The commit of each revision that changes a tag records it
+// (store.CommitPolicyRevision), and tx holds the head for share, so no revision up to the one the
+// caller decides under is still to be recorded.
+func checkOneLiveTokenTag(ctx context.Context, tx pgx.Tx, name string, served policy.Secret, decided int64) error {
+	secret := mintSource(name, served)
+	var changed bool
+	if err := tx.QueryRow(ctx, `select exists(select from one_live_token_tags where secret=$1 and revision > $2)`, secret, decided).Scan(&changed); err != nil {
+		return fmt.Errorf("read the last change of %s's %s tag: %w", secret, policy.TagOneLiveToken, err)
+	}
+	if changed {
+		return fmt.Errorf("%w: %s's %s tag changed since this grant was decided", ErrGrantNotLive, secret, policy.TagOneLiveToken)
+	}
+	return nil
+}
+
 // requesterNotListed is the refusal of a granted name whose requesters tag no longer names the
 // session's person or its pod's service, which ends the grant for good (errRequesterNotListed).
 func requesterNotListed(name string) error {
@@ -957,9 +994,9 @@ func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.
 	if err := m.azureApproval(g, served, secretType); err != nil {
 		return secrets.Minted{}, mintedFrom{}, err
 	}
-	mint, err := m.minterOf(g.name, secretType)
-	if err != nil {
-		return secrets.Minted{}, mintedFrom{}, err
+	mint := m.Minters[secretType].Mint
+	if mint == nil {
+		return secrets.Minted{}, mintedFrom{}, fmt.Errorf("secret %s is a minted type %q, but this broker has no token minter for it", g.name, secretType)
 	}
 	request, scope, version, err := m.typeRequest(ctx, g, served, secretType, source, person)
 	if err != nil {
@@ -968,29 +1005,19 @@ func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.
 	return m.mintWith(ctx, mint, g.name, request, scope, version, airlock)
 }
 
-// minterOf is this broker's minter of secretType, for a release of name, and an error naming both
-// where it has none.
-func (m *Machine) minterOf(name, secretType string) (Minter, error) {
-	mint := m.Minters[secretType].Mint
-	if mint == nil {
-		return nil, fmt.Errorf("secret %s is a minted type %q, but this broker has no token minter for it", name, secretType)
-	}
-	return mint, nil
-}
-
 // mintWith is one release's mint of name with mint, the minter of request's type: the token it
 // answered and what it was minted from (mintedFromOf), with each entry the cut of scope left out
 // noted (noteLeftOut), or the minter's failure as a release answers it (typeRefused), version being
 // the value version request's stored value was read at (typeRequest).
 //
-// airlock says the airlock holds name back, its value going to the proxy or to nobody. Such a
-// release of a github-app or github-app-kms secret's value-token profile (scopeKeyOf) is served the
-// token of its scope that an earlier release minted, while at least MintAgainBefore of it is
-// left, and else mints the token later releases of the scope are served (scopeTokens.serve),
-// counted by ScopeTokenReleases: the release's own checks have all run by now, and only its mint
-// is shared.
+// airlock says the airlock holds name back, so its value goes to the airlock's proxy alone
+// (AirlockValues). Such a read of a github-app or github-app-kms secret's value-token profile
+// (scopeKeyOf) is served the token of its scope that an earlier read minted, while at least
+// MintAgainBefore of it is left, and else mints the token later reads of the scope are served
+// (scopeTokens.serve), counted by ScopeTokenReleases: the read's own checks have all run by now, and
+// only its mint is shared.
 // The token is held for name and for the stored secret request reads (request.Source), a reread
-// of either of which drops it. Its mintedFrom says whether other releases hold its token
+// of either of which drops it. Its mintedFrom says whether other reads hold its token
 // (mintedFrom.scope), and such a token is never given back. Every other release mints a value of
 // its own.
 func (m *Machine) mintWith(ctx context.Context, mint Minter, name string, request secrets.MintRequest, scope *secrets.GitHubScope, version string, airlock bool) (secrets.Minted, mintedFrom, error) {
@@ -1009,7 +1036,7 @@ func (m *Machine) mintWith(ctx context.Context, mint Minter, name string, reques
 		case shared:
 			from.scope, outcome = scopeMinted, "miss"
 		default:
-			// Minted for the scope, but neither held for it nor waited for: this release's
+			// Minted for the scope, but neither held for it nor waited for: this read's
 			// alone, which it gives back as any value it minted.
 			outcome = "miss"
 		}
@@ -1517,7 +1544,7 @@ func (m *Machine) JudgePolicy(ctx context.Context, enrollmentID, name string) (p
 	set := m.Policy.Get()
 	// The session's own rows first, so nothing stands between Dispatch's answers and the
 	// evaluation that decides on them (projectFacts, atDecision).
-	own, err := m.requester(ctx, m.Store.Pool, enr, projectFacts{})
+	own, err := m.requesterForNames(ctx, m.Store.Pool, m.principalOf(enr), enr, projectFacts{}, set, []string{name})
 	if err != nil {
 		return policy.Decision{}, false, false, err
 	}
@@ -2108,6 +2135,8 @@ func liveGrantsLookup(more string) string {
 // grant (checkRelease, profileChanged). It was decided under the old entry, and handing it back
 // would answer Create with a grant whose first release fails. Create goes on to ask for the names
 // afresh under the entry served now, and putting the old entry back does not revive the grant.
+// So is a grant of which a granted name's secret has had its one-live-token tag changed since the
+// grant was decided (checkOneLiveTokenTag), as its release ends it.
 // No live grant holds a withheld name, or a profile of a withheld source, nobody approved: the
 // withhold ended each one (withhold).
 // The lookup (reuseLookupQuery) keeps a grant only where both its grants row and its requests row
@@ -2221,7 +2250,8 @@ candidates:
 		// its release does (checkRelease): the asked lifetime is only what the grant covers.
 		var rulesVersion, decidedBy string
 		var grantLifetime *int
-		if err := tx.QueryRow(ctx, `select rules_version, coalesce(decided_by, ''), lifetime_seconds from requests where id=$1`, match.requestID).Scan(&rulesVersion, &decidedBy, &grantLifetime); err != nil {
+		var decidedRevision int64
+		if err := tx.QueryRow(ctx, `select rules_version, coalesce(decided_by, ''), lifetime_seconds, coalesce(policy_revision, 0) from requests where id=$1`, match.requestID).Scan(&rulesVersion, &decidedBy, &grantLifetime, &decidedRevision); err != nil {
 			return "", err
 		}
 		// The chain first, as a release checks it: one that fails, or a group approval that has
@@ -2237,7 +2267,7 @@ candidates:
 		recheck := rulesVersion != set.Version || anyServiceOwned(set, granted) || anyListed(set, granted) || anyGroupOwned(set, granted) || anyProjectTagged(set, granted) || personPodGrant(enr)
 		var requester policy.Requester
 		if recheck {
-			if requester, err = m.requesterFor(ctx, tx, principal, enr, facts); err != nil {
+			if requester, err = m.requesterForNames(ctx, tx, principal, enr, facts, set, sorted); err != nil {
 				return "", err
 			}
 			// Create read Dispatch's project answers before this transaction: past their bound
@@ -2278,15 +2308,19 @@ candidates:
 					return "", nil
 				}
 			}
-			// The entry this name was granted under is not the one served now, or its kind has
-			// lost a host or a header it was granted under, which every release of the grant
-			// would end it for (checkRelease): end it here, as that release would, and answer
-			// no reusable grant.
+			// The entry this name was granted under is not the one served now, its kind has lost
+			// a host or a header it was granted under, or its secret's one-live-token tag has
+			// changed since, any of which every release of the grant would end it for
+			// (checkRelease): end it here, as that release would, and answer no reusable grant.
 			var why error
 			if set.Secrets[g.name].ProfileDigest != g.profileDigest {
 				why = profileChanged(set, g.name, decidedBy)
 			} else if lost := kindLost(set.ProxyRules(), g.name, g.kind); lost != nil {
 				why = kindNarrowed(g.name, lost)
+			} else if err := checkOneLiveTokenTag(ctx, tx, g.name, set.Secrets[g.name], decidedRevision); errors.Is(err, ErrGrantNotLive) {
+				why = err
+			} else if err != nil {
+				return "", err
 			}
 			if why != nil {
 				if ended := m.endGrant(ctx, tx, match.grantID, why); !errors.Is(ended, ErrGrantNotLive) {
@@ -2375,9 +2409,9 @@ func checkReplaced(ctx context.Context, q rowQuerier, enrollmentID, replaces str
 // Create is exempt from the age bound alone). It then takes the request's locks: the names'
 // (lockPendingNames), then the live enrollment's (lockLiveEnrollment). For a successor request it
 // then reads, on that transaction alone, whether replaces is still a live grant of the caller's
-// own (ErrReplacedGrantUnknown where it is not). For every request it then looks for a grant of
-// the same session that the earlier reuse read missed, such as an approval while a profile check
-// was running. It releases its locks before checking the candidate's chain.
+// own (ErrReplacedGrantUnknown where it is not). For a request that can reuse a grant it then
+// looks for a grant of the same session that the earlier reuse read missed, such as an approval
+// while a profile check was running. It releases its locks before checking the candidate's chain.
 func (m *Machine) lockForInsert(ctx context.Context, set *policy.Set, scope requestScope, sorted []string, lifetime *int, named bool, target record.Target, narrowing *GitHubAppNarrowing, replaces string, read []liveMatch) (*fencedTx, error) {
 	tx, err := m.beginFenced(ctx, set, false)
 	if err != nil {
@@ -2406,6 +2440,9 @@ func lockedForInsert(ctx context.Context, tx pgx.Tx, scope requestScope, sorted 
 		if _, _, err := replacedGrant(ctx, tx, enrollmentID, replaces); err != nil {
 			return false, err
 		}
+	}
+	if scope.freshGrant {
+		return true, nil
 	}
 	query, args := scope.grantLookup(lifetime, named, replaces)
 	matches, err := matchingRequests(ctx, tx, query, sorted, args...)

@@ -1,5 +1,5 @@
 export { Badge } from "./Badge";
-export { Button, type ButtonProps, type ButtonVariant } from "./Button";
+export { Button, type ButtonProps, type ButtonVariant, type InlineButtonProps } from "./Button";
 export { Checkbox, type CheckboxProps } from "./Checkbox";
 export { Collapsible, type CollapsibleProps } from "./Collapsible";
 export {
@@ -32,8 +32,17 @@ export {
   type ComboboxTriggerProps,
 } from "./Combobox";
 export { CopyButton, type CopyButtonProps } from "./CopyButton";
+export { CopyWordsButton, type CopyWordsButtonProps } from "./CopyWordsButton";
 export { Count } from "./Count";
-export { CONTROL_GAP, CONTROL_ROW } from "./control-size";
+export {
+  CHOICE,
+  CHOICE_ROW,
+  CONTROL_CLEARANCE,
+  CONTROL_GAP,
+  CONTROL_ROW,
+  CONTROL_TARGET,
+  CONTROL_WRAP,
+} from "./control-size";
 export {
   AlertDialog,
   AlertDialogPopup,
@@ -86,7 +95,14 @@ export {
   ListboxSearch,
   type ListboxSearchProps,
 } from "./Listbox";
-export { type RestoreFocus, usePopupLayer } from "./layers";
+export {
+  isPopupStop,
+  NOTICE_LAYER,
+  POPUP_IN_MODAL,
+  type RestoreFocus,
+  usePopupLayer,
+} from "./layers";
+export { POPUP_SURFACE } from "./list-row";
 export {
   Menu,
   MenuCheckboxItem,
@@ -113,7 +129,8 @@ export {
   MenuTrigger,
   type MenuTriggerProps,
 } from "./Menu";
-export { PaletteScope, type PaletteScopeProps } from "./PaletteScope";
+export { holdModal, innermostModal, moveAcrossModal, watchModals } from "./modals";
+export { PaletteEnd, PaletteScope, type PaletteScopeProps, usePaletteMark } from "./PaletteScope";
 export {
   Popover,
   type PopoverChangeEventDetails,
@@ -133,6 +150,7 @@ export {
   stuckSide,
   uncoveredSpan,
 } from "./panel-scroll";
+export { useAnchorWatch, useFocusShown } from "./popup-rules";
 export { hearPresses } from "./presses";
 export { Radio, RadioGroup, type RadioGroupProps, type RadioProps } from "./Radio";
 export {

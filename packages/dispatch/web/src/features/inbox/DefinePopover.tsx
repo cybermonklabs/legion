@@ -1,3 +1,4 @@
+import { PaletteScope } from "@legion/design/ui";
 import { rangeBoxOutsideFolds } from "@legion/proof-editor/fold-anchor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
@@ -10,6 +11,7 @@ import { boxInSight } from "../../components/focus-place";
 import { PanelCard } from "../../components/PanelCard";
 import { useTooltips } from "../../components/tooltips";
 import { type ModelAidPress, useModelAidMark } from "../../lib/model-aid-mark";
+import { occurrenceKeys } from "../../lib/occurrence-keys";
 import { pageHairBg, pageHairBorder } from "../../theme/classes";
 import {
   borderDefault,
@@ -29,6 +31,7 @@ import {
   buildReferencePath,
   type DispatchReferenceRoute,
   type PagedReferenceRoute,
+  pagedRoute,
   parseNodeReference,
   shortForm,
 } from "../refs/routes";
@@ -133,10 +136,11 @@ function useCitationName(route: PagedReferenceRoute): string {
 
 function DefinitionLink({ href, onFollow }: { href: string; onFollow: () => void }): ReactNode {
   const route = parseNodeReference(href);
-  return route === undefined || route.kind === "person" ? (
+  const paged = route === undefined ? undefined : pagedRoute(route);
+  return paged === undefined ? (
     <WebDefinitionLink href={href} />
   ) : (
-    <ReferenceDefinitionLink onFollow={onFollow} route={route} />
+    <ReferenceDefinitionLink onFollow={onFollow} route={paged} />
   );
 }
 
@@ -228,6 +232,7 @@ export function DefinePopover({
   const answer = answered?.press === rect ? answered : undefined;
   const draft = useRunningDefineDraft(pending?.press === rect ? pending.run : undefined);
   const shownDraft = draft?.filter(({ meaning }) => meaning.trim() !== "");
+  const draftKeys = occurrenceKeys(shownDraft ?? [], ({ words }) => words);
   const first = answer?.definition;
   const later = useQuery({
     enabled: first !== undefined && agentAnswerDue(first, pressedAt),
@@ -266,7 +271,7 @@ export function DefinePopover({
   close.current = onClose;
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.defaultPrevented) return;
       event.preventDefault();
       event.stopPropagation();
       close.current();
@@ -283,14 +288,18 @@ export function DefinePopover({
     };
   }, []);
   useEffect(() => {
-    const onScroll = (event: Event) => {
+    const follow = (event: Event) => {
       if (event.target instanceof Node && panelRef.current?.contains(event.target)) return;
       const box = shownBox(range);
       if (box === null) close.current();
       else setScrolled({ box, press: rect });
     };
-    window.addEventListener("scroll", onScroll, true);
-    return () => window.removeEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", follow);
+    window.addEventListener("scroll", follow, true);
+    return () => {
+      window.removeEventListener("resize", follow);
+      window.removeEventListener("scroll", follow, true);
+    };
   }, [range, rect]);
 
   const tooltips = useTooltips();
@@ -315,13 +324,12 @@ export function DefinePopover({
         : "words"
   );
   const defining = `Defining “${words}”…`;
-  return (
+  const popup = (
     <PanelCard
       aria-label={`What “${words}” means`}
       anchor={anchor}
       className={`w-(--anchor-width) p-3 ${tooltips ? "" : ON_PAGE.frame}`}
       data-define-popover=""
-      data-palette={tooltips ? undefined : "page"}
       layer={layer}
       ref={panelRef}
       role="dialog"
@@ -334,8 +342,8 @@ export function DefinePopover({
           </p>
         ) : shownDraft?.length ? (
           <div aria-label={defining} className="space-y-1.5 py-0.5" role="status">
-            {shownDraft.map(({ meaning: text, words: selection }, index) => (
-              <p className={prose} data-definition-meaning="" key={`${index}:${selection}`}>
+            {shownDraft.map(({ meaning: text }, index) => (
+              <p className={prose} data-definition-meaning="" key={draftKeys[index]}>
                 {text}
               </p>
             ))}
@@ -408,4 +416,5 @@ export function DefinePopover({
       )}
     </PanelCard>
   );
+  return <PaletteScope name={tooltips ? null : "page"}>{popup}</PaletteScope>;
 }

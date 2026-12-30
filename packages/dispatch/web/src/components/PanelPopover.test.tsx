@@ -32,6 +32,14 @@ function List({
         </div>
       ) : null}
       <button type="button">Elsewhere</button>
+      <button
+        onClick={(event) => event.stopPropagation()}
+        onMouseDown={(event) => event.stopPropagation()}
+        onPointerDown={(event) => event.stopPropagation()}
+        type="button"
+      >
+        Stopped
+      </button>
       <PanelPopover
         anchorRef={row}
         className=""
@@ -91,6 +99,20 @@ test("a panel tells its host what closes it: Escape, Tab past its end, a press o
   } finally {
     view.unmount();
     resizes.restore();
+  }
+});
+
+test("a press of a control that keeps its press to itself closes the panel, and the panel says so", async () => {
+  const user = userEvent.setup();
+  const closings: PanelDismissal[] = [];
+  const view = render(<List closings={closings} />);
+  try {
+    await user.click(screen.getByRole("button", { name: "Hand on" }));
+    await user.click(screen.getByRole("button", { name: "Stopped" }));
+    expect(closings).toEqual(["press"]);
+    expect(screen.queryByTestId("panel")).toBeNull();
+  } finally {
+    view.unmount();
   }
 });
 

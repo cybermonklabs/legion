@@ -222,6 +222,9 @@ export async function answerDecision(issue: Tracked, example: Example): Promise<
 
 export async function requestSpecApproval(issue: Tracked, example: Example): Promise<string> {
   const api = await dispatchApi();
+  await expect
+    .poll(async () => (await api.getArtifactText(issue.spec)).unsettled)
+    .toBe(false);
   const requested = await api.requestApproval(
     issue.spec,
     { summary: example.approvalSummary },

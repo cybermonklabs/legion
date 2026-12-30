@@ -19,7 +19,8 @@ permissions: {}
 cache-mode: read
 
 concurrency:
-  group: release-packages-${{ github.event_name == 'push' && 'main' || github.run_id }}
+  group: >-
+    release-packages-${{ github.event_name == 'push' && ((endsWith(github.event.head_commit.message, fromJSON('"\nRelease-Lane: urgent"')) || endsWith(github.event.head_commit.message, fromJSON('"\nRelease-Lane: urgent\n"')) || endsWith(github.event.head_commit.message, fromJSON('"\nRelease-Lane: urgent\r"')) || endsWith(github.event.head_commit.message, fromJSON('"\nRelease-Lane: urgent\r\n"'))) && 'main-urgent' || 'main') || github.run_id }}
   cancel-in-progress: false
 
 env:
@@ -70,10 +71,64 @@ jobs:
           printf 'commit=%s\n' "$SOURCE_COMMIT" >> "$GITHUB_OUTPUT"
           printf "Workflow revision: \`%s\`\n\nImage source: \`%s\`\n" "$GITHUB_WORKFLOW_SHA" "$SOURCE_COMMIT" >> "$GITHUB_STEP_SUMMARY"
 
+  daemon_rollback:
+    name: daemon_rollback
+    needs: [plan_and_reserve, image_source]
+    if: >-
+      always() && !cancelled() && needs.image_source.result == 'success' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && needs.plan_and_reserve.result == 'success' &&
+      (needs.plan_and_reserve.outputs.legion_state == 'reserved' || needs.plan_and_reserve.outputs.legion_state == 'skipped') &&
+      fromJSON(needs.plan_and_reserve.outputs.plan).legion_embed_ready))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    cache-mode: read
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Select the published rollback target for the test image
+        id: previous
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(.github/scripts/release-plan.sh --previous-only legion-v)
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.image_source.outputs.commit }}
+          path: .rollback-source
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Check daemon migration rollback compatibility
+        working-directory: .rollback-source
+        env:
+          PREVIOUS_VERSION: ${{ github.event_name == 'workflow_dispatch' && steps.previous.outputs.version || fromJSON(needs.plan_and_reserve.outputs.plan).legion.previous }}
+          CANDIDATE: ${{ needs.image_source.outputs.commit }}
+          RESERVED_TAG: ${{ needs.plan_and_reserve.outputs.legion_state == 'reserved' && fromJSON(needs.plan_and_reserve.outputs.plan).legion.tag || '' }}
+          TMPDIR: ${{ runner.temp }}
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-check-daemon-rollback.sh" "$PREVIOUS_VERSION" "$CANDIDATE" "$RESERVED_TAG"'
+      - name: Check this job holds no credential
+        run: .github/scripts/release-push.sh no-credential
+
   legion_build:
-    needs: plan_and_reserve
+    needs: [plan_and_reserve, daemon_rollback]
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
+      needs.daemon_rollback.result == 'success' &&
       needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.legion_state == 'reserved' &&
       fromJSON(needs.plan_and_reserve.outputs.plan).legion_embed_ready
     strategy:
@@ -90,14 +145,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 0
-          filter: blob:none
           persist-credentials: false
-      - name: Read the contract entries' merge order
-        id: contract_order
-        run: |
-          stamp=$(bash scripts/daemon-contract-order.sh --stamp HEAD)
-          echo "stamp=$stamp" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: packages/daemon/go.mod
@@ -109,7 +157,7 @@ jobs:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).legion.version }}
           PI_LEGION_VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_legion.resolved_version }}
           PI_ENVOY_VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_envoy.resolved_version }}
-          LEGION_CONTRACT_ORDER: ${{ steps.contract_order.outputs.stamp }}
+          LEGION_CONTRACT_ORDER: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).contract_order }}
           TARGET: ${{ matrix.target }}
         run: .github/scripts/release-build-legion.sh build "$TARGET"
 
@@ -119,7 +167,7 @@ jobs:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).legion.version }}
           PI_LEGION_VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_legion.resolved_version }}
           PI_ENVOY_VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_envoy.resolved_version }}
-          LEGION_CONTRACT_ORDER: ${{ steps.contract_order.outputs.stamp }}
+          LEGION_CONTRACT_ORDER: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).contract_order }}
         run: .github/scripts/release-smoke-legion.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -346,10 +394,11 @@ jobs:
 
 
   worker_image:
-    needs: [plan_and_reserve, image_source]
+    needs: [plan_and_reserve, image_source, daemon_rollback]
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
       needs.image_source.result == 'success' && needs.plan_and_reserve.result == 'success' &&
+      needs.daemon_rollback.result == 'success' &&
       (needs.plan_and_reserve.outputs.legion_state == 'reserved' || needs.plan_and_reserve.outputs.legion_state == 'skipped') &&
       fromJSON(needs.plan_and_reserve.outputs.plan).legion_embed_ready
     runs-on: ubuntu-24.04
@@ -390,8 +439,8 @@ jobs:
         with:
           ref: ${{ env.RELEASE_SHA }}
           path: .release-source
-          fetch-depth: 0
-          filter: blob:none
+          fetch-depth: ${{ github.event_name == 'push' && 1 || 0 }}
+          filter: ${{ github.event_name == 'workflow_dispatch' && 'blob:none' || '' }}
           persist-credentials: false
       - uses: ./.github/actions/install-changie
         if: github.event_name == 'workflow_dispatch'
@@ -439,11 +488,13 @@ jobs:
           printf 'pi_legion=%s\npi_envoy=%s\n' "$PI_LEGION" "$PI_ENVOY" >> "$GITHUB_OUTPUT"
       - name: Read the contract rank
         id: contract_order
+        if: github.event_name == 'workflow_dispatch'
         run: |
           stamp=$(bash scripts/daemon-contract-order.sh --stamp "$RELEASE_SHA")
           printf 'stamp=%s\n' "$stamp" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
+          cleanup: false
           driver-opts: |
             provenance-add-gha=false
             image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
@@ -463,7 +514,7 @@ jobs:
             dev.legion.omp-version=${{ steps.image.outputs.omp_version }}
           build-args: |
             LEGION_REVISION=${{ env.RELEASE_SHA }}
-            LEGION_CONTRACT_ORDER=${{ steps.contract_order.outputs.stamp }}
+            LEGION_CONTRACT_ORDER=${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).contract_order || steps.contract_order.outputs.stamp }}
             PI_LEGION_VERSION=${{ steps.image.outputs.pi_legion }}
             PI_ENVOY_VERSION=${{ steps.image.outputs.pi_envoy }}
       - id: archive
@@ -480,8 +531,10 @@ jobs:
         run: .github/scripts/release-push.sh no-credential
 
   worker_image_test:
-    if: always() && !cancelled() && github.event_name == 'workflow_dispatch' && needs.image_source.result == 'success'
-    needs: image_source
+    if: >-
+      always() && !cancelled() && github.event_name == 'workflow_dispatch' &&
+      needs.image_source.result == 'success' && needs.daemon_rollback.result == 'success'
+    needs: [image_source, daemon_rollback]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     cache-mode: read
@@ -498,9 +551,10 @@ jobs:
     steps: *worker_image_steps
 
   dist_build:
-    needs: [plan_and_reserve, image_source, worker_image_test]
+    needs: [plan_and_reserve, image_source, worker_image_test, daemon_rollback]
     if: >-
       always() && !cancelled() && needs.image_source.result == 'success' &&
+      needs.daemon_rollback.result == 'success' &&
       ((github.event_name == 'workflow_dispatch' && needs.worker_image_test.result == 'success') ||
       (github.event_name == 'push' && needs.plan_and_reserve.result == 'success' &&
       needs.plan_and_reserve.outputs.legion_state == 'reserved' &&
@@ -539,7 +593,7 @@ jobs:
           source-directory: .release-source
           save-repository-cache: 'false'
       - name: Read the contract rank
-        if: *has_dist_recipe
+        if: github.event_name == 'workflow_dispatch' && steps.dist_recipe.outputs.present == 'true'
         id: contract_order
         run: |
           stamp=$(bash scripts/daemon-contract-order.sh --stamp "$RELEASE_SHA")
@@ -565,7 +619,7 @@ jobs:
           outputs: type=local,dest=${{ runner.temp }}/dist-input
           build-args: |
             LEGION_REVISION=${{ env.RELEASE_SHA }}
-            LEGION_CONTRACT_ORDER=${{ steps.contract_order.outputs.stamp }}
+            LEGION_CONTRACT_ORDER=${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).contract_order || steps.contract_order.outputs.stamp }}
             PI_LEGION_VERSION=${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).pi_legion.resolved_version || needs.worker_image_test.outputs.pi_legion }}
             PI_ENVOY_VERSION=${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).pi_envoy.resolved_version || needs.worker_image_test.outputs.pi_envoy }}
       - name: Build and check the distribution image
@@ -647,7 +701,12 @@ jobs:
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile --ignore-scripts
       - name: Generate Go contracts
-        run: bun run gen:go
+        run: |
+          generation=$(bun -e '
+            const { scripts } = await Bun.file("package.json").json();
+            process.stdout.write("gen:go:envoy-web" in scripts ? "gen:go:envoy-web" : "gen:go");
+          ')
+          bun run "$generation"
         working-directory: packages/contracts
       - name: Build the Listener archive
         if: github.event_name == 'push'
@@ -893,7 +952,7 @@ jobs:
           ci_tools_fetch "$CRANE_ROW" "$work/crane.tar.gz"
           tar -xzf "$work/crane.tar.gz" -C "$work" crane
           docker image save --output "$work/receiver.tar" "$INTAKE_RECEIVER_IMAGE"
-          PATH="$work:$PATH" GOWORK=off GOPROXY=off GOTOOLCHAIN=local go -C packages/envoy test -v -count=1 \
+          PATH="$work:$PATH" GOWORK=off GOPROXY=off GOTOOLCHAIN=local go -C packages/envoy test -tags intake_image,testhooks -v -count=1 \
             -run '^TestIntakeImageInventory$' ./intake_inventory_test.go \
             -args -intake-image-archive "$work/receiver.tar"
           docker run --rm "$INTAKE_RECEIVER_IMAGE" --help
@@ -955,7 +1014,7 @@ jobs:
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
-  infra_build:
+  infra_check:
     needs: plan_and_reserve
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
@@ -986,14 +1045,49 @@ jobs:
         run: go -C packages/envoy/infra vet -tags natslive ./...
       - name: Unit test envoy-infra
         run: go -C packages/envoy/infra test ./...
+      - name: Check this job holds no credential (tripwire)
+        run: .github/scripts/release-push.sh no-credential
+
+  infra_build:
+    needs: plan_and_reserve
+    if: >-
+      always() && !cancelled() && github.event_name == 'push' &&
+      needs.plan_and_reserve.result == 'success' &&
+      needs.plan_and_reserve.outputs.envoy_infra_state == 'reserved'
+    strategy:
+      fail-fast: true
+      matrix:
+        target: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).infra_targets }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.RELEASE_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: packages/envoy/infra/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
       - uses: ./.github/actions/install-pulumi
-      - name: Build and smoke-test the infrastructure archives
+        if: matrix.target == 'linux/amd64'
+      - name: Build the infrastructure archives
         env:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).envoy_infra.version }}
-        run: .github/scripts/release-build-envoy-infra.sh
+          TARGET: ${{ matrix.target }}
+        run: .github/scripts/release-build-envoy-infra.sh "$TARGET"
+      - name: Smoke test
+        if: matrix.target == 'linux/amd64'
+        env:
+          VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).envoy_infra.version }}
+        run: .github/scripts/release-smoke-envoy-infra.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: envoy-infra-assets
+          name: envoy-infra-assets-${{ strategy.job-index }}
           path: assets/
           if-no-files-found: error
           compression-level: 0
@@ -1231,13 +1325,13 @@ jobs:
 
 
   infra_publish:
-    needs: [plan_and_reserve, infra_build, nats_hub_build, postgres_fixture_build]
+    needs: [plan_and_reserve, infra_check, infra_build, nats_hub_build, postgres_fixture_build]
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
       needs.plan_and_reserve.result == 'success' &&
       (needs.nats_hub_build.result == 'success' ||
       needs.postgres_fixture_build.result == 'success' ||
-      (needs.plan_and_reserve.outputs.envoy_infra_state == 'reserved' && needs.infra_build.result == 'success'))
+      (needs.infra_check.result == 'success' && needs.infra_build.result == 'success'))
     uses: ./.github/workflows/release-envoy-infra.yaml
     permissions:
       contents: write
@@ -1245,9 +1339,9 @@ jobs:
       attestations: write
       id-token: write
     with:
-      infra_version: ${{ needs.plan_and_reserve.outputs.envoy_infra_state == 'reserved' && needs.infra_build.result == 'success' && fromJSON(needs.plan_and_reserve.outputs.plan).envoy_infra.version || '' }}
-      infra_notes: ${{ needs.plan_and_reserve.outputs.envoy_infra_state == 'reserved' && needs.infra_build.result == 'success' && fromJSON(needs.plan_and_reserve.outputs.plan).envoy_infra.notes == 'true' }}
-      provider_version: ${{ needs.infra_build.outputs.provider_version }}
+      infra_version: ${{ needs.infra_check.result == 'success' && needs.infra_build.result == 'success' && fromJSON(needs.plan_and_reserve.outputs.plan).envoy_infra.version || '' }}
+      infra_notes: ${{ needs.infra_check.result == 'success' && needs.infra_build.result == 'success' && fromJSON(needs.plan_and_reserve.outputs.plan).envoy_infra.notes == 'true' }}
+      provider_version: ${{ needs.infra_check.outputs.provider_version }}
       nats_digest: ${{ needs.nats_hub_build.result == 'success' && needs.nats_hub_build.outputs.digest || '' }}
       postgres_digest: ${{ needs.postgres_fixture_build.result == 'success' && needs.postgres_fixture_build.outputs.digest || '' }}
 

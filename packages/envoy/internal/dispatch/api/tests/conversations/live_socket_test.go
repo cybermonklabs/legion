@@ -18,6 +18,7 @@ import (
 	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -485,10 +486,10 @@ func TestHubFramesAreWrittenAheadOfAFullStreamQueue(t *testing.T) {
 
 	held.Release()
 	client.Read()
-	var first core.LiveError
+	var first dispatchwire.LiveError
 	for {
 		frame := testserver.DecodeSocketFrame(t, client.Take(t, "the first hub frame"))
-		if refusal, ok := frame.(core.LiveError); ok {
+		if refusal, ok := frame.(dispatchwire.LiveError); ok {
 			first = refusal
 			break
 		}
