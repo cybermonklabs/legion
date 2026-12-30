@@ -93,8 +93,8 @@ func TestAHeldMessageBlockIsNamedOnceUntilItsClaimStateChanges(t *testing.T) {
 func TestAStartThatKeepsAHeldMessageNamesTheLegacyProcessOnce(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.m.deps.TaskByCommand = func(c Claim) bool { return TaskByCommand(c, true, false) }
 	h.must(RequestDeliver{Claim: testToken, ID: "held-message", Task: "private operator words", Reason: "the operator supplied this task"})
+	h.m.deps.TaskByCommand = func(c Claim) bool { return TaskByCommand(c, true, false) }
 	for range 2 {
 		if _, err := h.m.spawnSpec(h.ctx, "boot", false, nil); err != nil {
 			t.Fatal(err)
