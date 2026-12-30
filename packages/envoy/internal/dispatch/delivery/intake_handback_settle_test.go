@@ -41,7 +41,7 @@ func callbackHandBackAsTheStopEnds(t *testing.T, heldPastTheStop bool) {
 	releaseKeying := sync.OnceFunc(func() { close(letKeyingGo) })
 	t.Cleanup(releaseKeying)
 	tuning := tuningFor(t)
-	wanted := deliveryConsumerConfig(tuning)
+	wanted := atFreshInbox(deliveryConsumerConfig(tuning))
 	durable := newHeldDurable(tuning, client, dayLongHoldRows{deliveryTestLeases(t, pool)}, func(*intakeTuning) natsgo.ConsumerConfig { return wanted },
 		func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
 			entered.Do(func() { close(keying) })

@@ -1,0 +1,18 @@
+# nats-store-replies-move-unchecked: UpdateExistingConsumer moves a consumer to any address, whether or not it names the account of the stream.
+# package: ./internal/bus/
+# must fail: TestAReaderIsRefusedAtAnAddressThatDoesNotNameItsStreamsAccount/UpdateExistingConsumer/another-streams-account
+# must fail: TestAReaderIsRefusedAtAnAddressThatDoesNotNameItsStreamsAccount/UpdateExistingConsumer/nothing-declared
+--- a/packages/envoy/internal/bus/refusal_reads.go
++++ b/packages/envoy/internal/bus/refusal_reads.go
+@@ -330,11 +330,6 @@
+ 	if name == "" {
+ 		return nil, nats.ErrConsumerNameRequired
+ 	}
+-	if config.DeliverSubject != "" {
+-		if err := c.refusesReader(stream, config.DeliverSubject); err != nil {
+-			return nil, err
+-		}
+-	}
+ 	data, err := consumerActionBody(stream, &config, "update")
+ 	if err != nil {
+ 		return nil, err

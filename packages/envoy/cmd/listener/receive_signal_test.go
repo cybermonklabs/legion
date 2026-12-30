@@ -320,7 +320,7 @@ func refusedReceiverLeaseTiming() leaseConfig {
 }
 
 func TestARefusedResubscriptionKeepsTheLeaseUntilTheGrantReturns(t *testing.T) {
-	const subject = "refused.rebind.delivery"
+	const subject = "_INBOX.refused"
 	seed, public := testnats.User(t)
 	allowed := testnats.GrantedUser{Public: public, Grant: testnats.Grant{
 		Publish:   testnats.GrantRules{Allow: []string{">"}},
@@ -471,7 +471,7 @@ func TestARefusedResubscriptionKeepsTheLeaseUntilTheGrantReturns(t *testing.T) {
 
 func TestARefusedDurableReadAfterReplacementKeepsTheLeaseUntilTheGrantReturns(t *testing.T) {
 	t.Parallel()
-	const subject = "refused.read.delivery"
+	const subject = "_INBOX.refused"
 	seed, public := testnats.User(t)
 	allowed := testnats.GrantedUser{Public: public, Grant: testnats.Grant{
 		Publish:   testnats.GrantRules{Allow: []string{">"}},
