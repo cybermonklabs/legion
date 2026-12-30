@@ -17,8 +17,10 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/push/pushstore"
@@ -579,7 +581,7 @@ func TestSenderMeetsItsDelayUnderLoad(t *testing.T) {
 	f.pass()
 	hub, listen := f.hub()
 	cfg := f.config()
-	cfg.Events = hub.Wake(api.EventsChannel)
+	cfg.Events = hub.Wake(core.EventsChannel)
 	cfg.Clock = clocktest.TimeoutsAtGiveUp(t, f.clock)
 	type receipt struct {
 		ask string
