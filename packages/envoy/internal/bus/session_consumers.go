@@ -1554,7 +1554,6 @@ func (s *SessionConsumers) firstOwnMessage(ctx context.Context, sessionID string
 	}
 	wg.Wait()
 
-	// Collect subjects that have messages and check for errors.
 	var present []string
 	for _, r := range infos {
 		if r.err != nil {

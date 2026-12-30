@@ -26,11 +26,9 @@ func TestFirstOwnMessageReturnsTheEarliestSequenceAcrossSubjects(t *testing.T) {
 
 	session := "ses_first_own_concurrent"
 
-	// Store a message on the agent subject first.
 	agentSubject := contracts.LegacyAgentSubject(session)
 	firstSeq := storeOwnCopy(t, owner, agentSubject, "earliest, on the agent subject")
 
-	// Store a later message on a dispatch form.
 	dispatchSubject, err := native.DispatchAgentSubject("TEST", session)
 	if err != nil {
 		t.Fatalf("dispatch subject: %v", err)
@@ -40,8 +38,6 @@ func TestFirstOwnMessageReturnsTheEarliestSequenceAcrossSubjects(t *testing.T) {
 		t.Fatalf("later sequence %d is not after %d", laterSeq, firstSeq)
 	}
 
-	// firstOwnMessage must return the earliest, regardless of which concurrent goroutine
-	// finishes first.
 	var got uint64
 	if err := madeAgainOnceBack(ctx, func() (err error) {
 		got, err = consumers.firstOwnMessage(ctx, session, laterSeq+100)
@@ -110,7 +106,6 @@ func TestASessionWithAResumeRecordDoesNotReadOwnSubjects(t *testing.T) {
 	session := "ses_resume_skips_own"
 	agentSubject := contracts.LegacyAgentSubject(session)
 
-	// Store a message on the agent subject at a known sequence.
 	ownSeq := storeOwnCopy(t, owner, agentSubject, "stored before the resume record")
 
 	// Store several more messages to advance the stream past the own-subject message.
@@ -174,7 +169,6 @@ func TestASessionWithAResumeRecordDoesNotReadOwnSubjects(t *testing.T) {
 		t.Fatalf("planCreate: %v", err)
 	}
 
-	// Wait for sniffer callbacks to settle.
 	if err := consumers.client.Connection().FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush delivery: %v", err)
 	}

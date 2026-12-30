@@ -128,7 +128,6 @@ test("when stdout write fails (/dev/full), the hook parks the notice at the retr
     const file = sessionNoticeFile(scratch, SESSION)
     await writeSessionNotice(file, noticeText)
 
-    // First prompt: stdout goes to /dev/full, write fails
     const failed = await runHook(payload(), { CLAUDE_PLUGIN_DATA: scratch }, { path: "/dev/full" })
 
     expect(failed.exitCode).toBe(0)
@@ -139,7 +138,6 @@ test("when stdout write fails (/dev/full), the hook parks the notice at the retr
     expect(files[0]).toContain(".retry")
     expect(readSessionNoticeSync(file)).toBe(noticeText)
 
-    // Second prompt: retry path is claimed first, notice delivered visibly
     const retried = await runHook(payload(), { CLAUDE_PLUGIN_DATA: scratch })
 
     expect(retried.exitCode).toBe(0)
@@ -222,7 +220,6 @@ test("a later episode with identical text is delivered as a separate notice", as
     const noticeText = "repositories_unknown: same text both times"
     const file = sessionNoticeFile(scratch, SESSION)
 
-    // First episode
     await writeSessionNotice(file, noticeText)
     const first = await runHook(payload(), { CLAUDE_PLUGIN_DATA: scratch })
 
@@ -230,7 +227,6 @@ test("a later episode with identical text is delivered as a separate notice", as
     expect(parsedOutput(first.stdout).systemMessage).toBe(noticeText)
     expect(await noticeFiles(scratch)).toEqual([])
 
-    // Second episode with identical bytes
     await writeSessionNotice(file, noticeText)
     expect(readSessionNoticeSync(file)).toBe(noticeText)
     const second = await runHook(payload(), { CLAUDE_PLUGIN_DATA: scratch })
@@ -256,20 +252,17 @@ test("exactly one of two concurrent hooks emits the notice; the other emits noth
       runHook(payload(), { CLAUDE_PLUGIN_DATA: scratch }),
     ])
 
-    // Both must exit 0 without errors
     expect(first.exitCode).toBe(0)
     expect(first.stderr).toBe("")
     expect(second.exitCode).toBe(0)
     expect(second.stderr).toBe("")
 
-    // Exactly one of the two must have emitted the notice
     const outputs = [first.stdout, second.stdout].filter((s) => s.length > 0)
     expect(outputs).toHaveLength(1)
     const output = parsedOutput(outputs[0] as string)
     expect(output.systemMessage).toBe(noticeText)
     expect(output.hookSpecificOutput?.hookEventName).toBe("UserPromptSubmit")
 
-    // No notice or claimed files remain
     expect(await noticeFiles(scratch)).toEqual([])
   } finally {
     await rm(scratch, { recursive: true, force: true })
@@ -316,7 +309,6 @@ test("the hook rejects a hook_event_name that is not UserPromptSubmit", async ()
     expect(result.stdout).toBe("")
     expect(result.stderr).toContain("envoy: could not read a pending notice")
     expect(result.stderr).toContain("UserPromptSubmit")
-    // The notice file must still be pending — the hook did not claim it
     expect(readSessionNoticeSync(file)).toBe("should not be delivered")
   } finally {
     await rm(scratch, { recursive: true, force: true })
@@ -333,7 +325,6 @@ test("exits 0 on a malformed payload and with no CLAUDE_PLUGIN_DATA, since exit 
     expect(malformed.exitCode).toBe(0)
     expect(malformed.stdout).toBe("")
     expect(malformed.stderr).toContain("envoy: could not read a pending notice")
-    // The raw malformed input must not appear in the error output
     expect(malformed.stderr).not.toContain("not json at all")
 
     for (const wrong of [
@@ -346,7 +337,6 @@ test("exits 0 on a malformed payload and with no CLAUDE_PLUGIN_DATA, since exit 
       expect(refused.exitCode).toBe(0)
       expect(refused.stdout).toBe("")
       expect(refused.stderr).toContain("envoy: could not read a pending notice")
-      // No raw payload echoed in stderr
       expect(refused.stderr).not.toContain(wrong)
     }
 
@@ -404,33 +394,27 @@ test("claimSessionNotice and releaseSessionNotice: interleaved write-claim-write
   try {
     const file = sessionNoticeFile(scratch, SESSION)
 
-    // Write first notice, claim it
     await writeSessionNotice(file, "notice-A")
     const claimA = claimSessionNotice(file)
     expect(claimA).toBeDefined()
     if (claimA === undefined) throw new Error("claimA must be defined")
     expect(claimA.text).toBe("notice-A")
 
-    // Write second notice at the same original path, claim it
     await writeSessionNotice(file, "notice-B")
     const claimB = claimSessionNotice(file)
     expect(claimB).toBeDefined()
     if (claimB === undefined) throw new Error("claimB must be defined")
     expect(claimB.text).toBe("notice-B")
 
-    // The two claimed paths must be different
     expect(claimA.claimed).not.toBe(claimB.claimed)
 
-    // Release both — simulating two failed stdout writes
     releaseSessionNotice(claimA.claimed, claimA.original)
     releaseSessionNotice(claimB.claimed, claimB.original)
 
-    // Two distinct retry files
     const retryFiles = (await noticeFiles(scratch)).filter((f) => f.endsWith(".retry"))
     expect(retryFiles).toHaveLength(2)
     expect(retryFiles[0]).not.toBe(retryFiles[1])
 
-    // Three successive claims: the two retries then nothing
     const texts: string[] = []
     for (let i = 0; i < 3; i++) {
       const claim = claimSessionNotice(file)
@@ -440,7 +424,6 @@ test("claimSessionNotice and releaseSessionNotice: interleaved write-claim-write
     }
     expect(texts.sort()).toEqual(["notice-A", "notice-B"].sort())
 
-    // Nothing remains
     expect(await noticeFiles(scratch)).toEqual([])
   } finally {
     await rm(scratch, { recursive: true, force: true })
@@ -455,7 +438,6 @@ test("retry files for one session do not interfere with another session", async 
     const file1 = sessionNoticeFile(scratch, session1)
     const file2 = sessionNoticeFile(scratch, session2)
 
-    // Session 1: write and fail
     await writeSessionNotice(file1, "s1-notice")
     const fail1 = await runHook(
       payload(session1),
@@ -464,7 +446,6 @@ test("retry files for one session do not interfere with another session", async 
     )
     expect(fail1.exitCode).toBe(0)
 
-    // Session 2: write and succeed
     await writeSessionNotice(file2, "s2-notice")
     const success2 = await runHook(payload(session2), {
       CLAUDE_PLUGIN_DATA: scratch,
@@ -472,20 +453,17 @@ test("retry files for one session do not interfere with another session", async 
     expect(success2.exitCode).toBe(0)
     expect(parsedOutput(success2.stdout).systemMessage).toBe("s2-notice")
 
-    // Session 1's retry is still pending — session 2's delivery did not consume it
     const files = await noticeFiles(scratch)
     const s1Files = files.filter((f) => f.includes("session-one"))
     expect(s1Files).toHaveLength(1)
     expect(s1Files[0]).toContain(".retry")
 
-    // Session 1 retries and delivers
     const retry1 = await runHook(payload(session1), {
       CLAUDE_PLUGIN_DATA: scratch,
     })
     expect(retry1.exitCode).toBe(0)
     expect(parsedOutput(retry1.stdout).systemMessage).toBe("s1-notice")
 
-    // All consumed
     expect(await noticeFiles(scratch)).toEqual([])
   } finally {
     await rm(scratch, { recursive: true, force: true })

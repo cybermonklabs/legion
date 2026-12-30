@@ -1325,7 +1325,6 @@ test("sendGithubWithheldOnce writes the withheld notice to a file, recovery is s
       )
     }, "the stderr recovery log")
 
-    // Simulate the hook claiming and removing the notice file
     const claim = claimSessionNotice(noticeFile)
     if (claim !== undefined) await removeSessionNotice(claim.claimed)
 

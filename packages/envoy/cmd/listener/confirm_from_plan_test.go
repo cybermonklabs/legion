@@ -29,7 +29,6 @@ func TestConfirmFromPlanSettlesWhenNoWriterRaces(t *testing.T) {
 	const topic = "notifications.dispatch.issue.PLANNORMAL.>"
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", topic))
 
-	// A second registration with the same topics. Its confirmRegisteredFromPlan must settle.
 	answer := rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", topic))
 	if answer.Delivery == nil || answer.Delivery.Mode != "consumer" {
 		t.Fatalf("answer %s, want delivery mode consumer", answer.raw)

@@ -1065,7 +1065,6 @@ describe("display failure re-arm", () => {
 			{ now: () => clock, firstOpenBoundMs: 0 },
 		);
 
-		// First refusal: tell is called with writes: true.
 		outage.refused(repositoriesUnknown());
 		expect(told).toHaveLength(1);
 		expect(told[0]!.writes).toBe(true);
@@ -1104,11 +1103,9 @@ describe("display failure re-arm", () => {
 		expect(told).toHaveLength(1);
 		const rearm = lastRearm!;
 
-		// Recovery clears current.
 		outage.accepted();
 		expect(restored).toEqual(["github_withheld"]);
 
-		// Late rearm after recovery must not break anything.
 		rearm();
 
 		// A fresh refusal starts a new episode.  Advance clock past the hourly
@@ -1130,8 +1127,6 @@ describe("display failure re-arm", () => {
 		outage.refused(repositoriesUnknown());
 		expect(told).toEqual(["github_withheld"]);
 
-		// Same-depth refusal without rearm: tell is NOT called again
-		// (this is the existing behavior and the red control).
 		clock += 1;
 		outage.refused(repositoriesUnknown());
 		expect(told).toEqual(["github_withheld"]);
@@ -1154,7 +1149,6 @@ describe("display failure re-arm", () => {
 		outage.refused(repositoriesUnknown());
 		expect(told).toHaveLength(1);
 		outage.accepted();
-		// The restored callback should fire with the written status.
 		expect(restored).toHaveLength(1);
 		expect(restored[0]!.kind).toBe("github_withheld");
 		// The consumer decides whether to show a notice; the tracker does not.
@@ -1245,7 +1239,6 @@ describe("display failure re-arm", () => {
 			{ now: () => clock, firstOpenBoundMs: 0 },
 		);
 
-		// First refusal: display attempted.
 		outage.refused(repositoriesUnknown());
 		expect(toldHistory).toHaveLength(1);
 		expect(toldHistory[0]!.writes).toBe(true);
