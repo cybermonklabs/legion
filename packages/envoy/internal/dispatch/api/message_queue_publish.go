@@ -87,7 +87,7 @@ func (s *server) takesSessionCopyForm(ctx context.Context, project string) bool 
 		return false
 	}
 	projects, err := access.ReadPrivacy(ctx, s.Deps.Store.Pool, map[string]int64{project: 0})
-	return err == nil && projects[project].PublicFor(nil)
+	return err == nil && projects[project].PublicFor(new(false))
 }
 
 func (s *server) publishQueuedMessage(ctx context.Context, subject string, envelope contracts.Envelope, msgID string) (bool, error) {
