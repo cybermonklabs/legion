@@ -380,6 +380,7 @@ go_test(
         "session_pull_reconnect_drain_test.go",
         "session_reply_test.go",
         "session_resume_closed_test.go",
+        "session_resume_floor_miss_test.go",
         "session_resume_resend_test.go",
         "session_resume_restart_test.go",
         "settings_test.go",
