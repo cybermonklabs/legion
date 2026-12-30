@@ -9,6 +9,7 @@ go_library(
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/runlimit",
         "@org_golang_x_sync//singleflight",
     ],
 )
@@ -23,8 +24,10 @@ go_test(
     embed = [":cipher"],
     deps = [
         "//packages/envoy/cipherwire",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/wire",
+        "//packages/envoy/internal/runlimit",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
     ],

@@ -45,7 +45,9 @@ var (
 )
 
 var (
-	PrivateSwitchUnavailable = both("PRIVATE_SWITCH_UNAVAILABLE", http.StatusConflict)
+	PrivateSwitchUnavailable  = both("PRIVATE_SWITCH_UNAVAILABLE", http.StatusConflict)
+	PrivateSwitchRowRules     = both("PRIVATE_SWITCH_ROW_RULES", http.StatusConflict)
+	PrivateSwitchSlackChannel = both("PRIVATE_SWITCH_SLACK_CHANNEL", http.StatusConflict)
 
 	RestrictedMemberUnavailable = both("RESTRICTED_MEMBER_UNAVAILABLE", http.StatusConflict)
 )

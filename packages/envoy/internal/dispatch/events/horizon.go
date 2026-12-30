@@ -309,6 +309,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 const (
@@ -689,8 +690,8 @@ func (h *Horizon) Persisted(ctx context.Context) (int64, error) {
 // the call discards an observation that started before it, and the H of 0 the Reset leaves has no
 // gap above it, so Safe returns no H from that observation: it takes another, numbered above the
 // one discarded, until it takes one that no Reset has discarded. An observation that failed
-// answers its error, whichever generation it started in. Once ctx ends, Safe returns ctx's error
-// at once, and the observation it waited on runs on to its end for the other callers (observe).
+// answers its error, whichever generation it started in. Client cancellation ends this wait
+// without ending the shared observation; the original request limit still bounds work it started.
 func (h *Horizon) Safe(ctx context.Context) (int64, error) {
 	return h.safeOf(ctx, &ownRuns{})
 }
@@ -737,8 +738,8 @@ func (h *Horizon) safeOf(ctx context.Context, own *ownRuns) (int64, error) {
 // returned; if ctx ends first, the last one is reported with ctx's error. An observation passed
 // over after horizonObservationBound counts as neither a success nor a failure, even if it later
 // fails: its error is logged but does not reach Await. If every observation is passed over,
-// Await waits until ctx ends. No observation fails because ctx ended: the error observe returns
-// then is ctx's own, which counts for neither, and the observation runs on to its end (observe).
+// Await waits until ctx ends. Client cancellation ends this wait without ending a shared
+// observation; the original request limit still bounds work it started.
 func (h *Horizon) Await(ctx context.Context) (int64, error) {
 	return h.awaitOf(ctx, &ownRuns{})
 }
@@ -945,10 +946,8 @@ const markSQL = `
 // tells the two logs apart (WriterFloor).
 //
 // It waits for its connection on ctx, so a caller that leaves first has sent nothing and leaves
-// no wait for a connection behind. Its batch then runs on a goroutine of its own, on ctx's values
-// without its cancellation or deadline, as an observation's does (observe), so no caller's
-// cancellation reaches markSQL: once ctx ends, Mark returns ctx's error at once, and the batch
-// runs on to its end, closes its results, releases its connection and drops its answer.
+// no wait for a connection behind. Its batch outlives client cancellation so the caller can
+// leave without interrupting the database read. The original request limit still bounds it.
 func (h *Horizon) Mark(ctx context.Context) (Mark, error) {
 	conn, err := h.acquire(ctx)
 	if err != nil {
@@ -960,7 +959,9 @@ func (h *Horizon) Mark(ctx context.Context) (Mark, error) {
 	}
 	answered := make(chan answer, 1)
 	go func() {
-		mark, err := h.mark(context.WithoutCancel(ctx), conn)
+		work, end := runlimit.Outliving(ctx)
+		defer end()
+		mark, err := h.mark(work, conn)
 		answered <- answer{mark, err}
 	}()
 	select {
@@ -1161,9 +1162,8 @@ func (h *Horizon) Reset() {
 // not. It runs on a goroutine of its own (observe) and waits for its connection on ctx, its
 // starter's: a starter that leaves first ends that wait, and flight is then abandoned, with
 // nothing sent, logged or recorded, so that no caller takes that cancellation for its answer.
-// Its statements run on ctx's values without its cancellation or deadline, so they always run to
-// their own end: a caller that stops waiting leaves them running, and their failure is never a
-// caller's leaving.
+// Client cancellation must not interrupt a shared observation; the original request limit
+// still bounds request-owned work.
 //
 // As it sends them it arms a timer on the Horizon's clock that marks flight overdue once they
 // have run horizonObservationBound and not ended (expire), and a caller then passes it over and
@@ -1199,7 +1199,9 @@ func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
 		flight.sentAt = h.clock.Now()
 		h.mu.Unlock()
 		bound := h.clock.AfterFunc(horizonObservationBound, func() { h.expire(flight) })
-		observation, oldest, err = h.take(context.WithoutCancel(ctx), conn)
+		work, end := runlimit.Outliving(ctx)
+		observation, oldest, err = h.take(work, conn)
+		end()
 		bound.Stop()
 	}
 	h.mu.Lock()

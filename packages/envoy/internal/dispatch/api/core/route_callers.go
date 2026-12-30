@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -141,8 +142,8 @@ func CallerKindFactsOf(kind CallerKind) CallerKindFacts {
 			Message:  "a session may follow or unfollow only itself; acting for another session needs the person scope",
 			LateGate: (*Server).gatePathSession}
 	case CallerAccessAccountForAPI:
-		return CallerKindFacts{Name: "callerAccessAccount", Auth: "bearer", code: apicode.AccessAccountRequired, BrowserLate: true,
-			Services: serviceListAccessAccounts, LateRefusesUnlisted: true,
+		return CallerKindFacts{Name: "callerAccessAccount", Auth: "bearer", code: apicode.AccessAccountRequired,
+			Services: serviceListAccessAccounts, RefusesUnlisted: true,
 			Message: "only a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names reads the access answers"}
 	case CallerProjectRepositoryReaderForAPI:
 		return CallerKindFacts{Name: "callerProjectRepositoryReader", Auth: "any", code: apicode.ProjectRepositoryReaderRequired,
@@ -180,7 +181,7 @@ func CallerKindFactsOf(kind CallerKind) CallerKindFacts {
 			Message: DocSocketCredentialRefusal, SocketGate: (*Server).refuseDocumentSocketCredential}
 	case CallerThePersonForAPI:
 		return CallerKindFacts{Name: "callerThePerson", Auth: "any", Scopes: V2PersonScope, IntoAnotherSession: true, code: apicode.PersonPodToken,
-			Message: PersonPodDecisionRefusal("this route makes the person's own decision"),
+			Message: apiform.PersonPodRefusal("this route makes the person's own decision"),
 			Refuses: refusesAPersonsPod}
 	case CallerPersonalCredentialForAPI:
 		return CallerKindFacts{Name: "callerPersonalCredential", Auth: "any", code: apicode.RunNeedsPersonCredential,
@@ -236,8 +237,8 @@ func CallerKindFactsOf(kind CallerKind) CallerKindFacts {
 			}}
 	case CallerPrivacyStoreForAPI:
 		return CallerKindFacts{Name: "callerPrivacyStore", Auth: "any", code: apicode.PrivacyStoreRequired, Message: privacyStoreMessage,
-			Services: serviceListPrivacyStores, LateRefusesUnlisted: true,
-			LateRefuses: func(s *Server, r *http.Request, actor model.Actor, _ bool) bool {
+			Services: serviceListPrivacyStores, RefusesUnlisted: true,
+			Refuses: func(s *Server, r *http.Request, actor model.Actor, _ bool) bool {
 				named := r.PathValue(ProjectPrivacyStorePath)
 				return named != "" && named != s.PrivacyStoreOf(actor)
 			}}

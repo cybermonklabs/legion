@@ -17,6 +17,7 @@ go_library(
         "lanes.go",
         "level.go",
         "natsgrant.go",
+        "private_projects_copies.go",
         "privatehub.go",
         "protected.go",
         "role_leases.go",

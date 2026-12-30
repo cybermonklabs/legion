@@ -11,11 +11,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -41,7 +43,10 @@ const (
 	tryWait       = 10 * time.Millisecond
 )
 
-var errLocked = errors.New("another transaction holds a lock that the repair needs")
+var (
+	errLocked     = errors.New("another transaction holds a lock that the repair needs")
+	errUnprepared = errors.New("the database did not store the project's new preparation")
+)
 
 // Writer compares the private-projects bucket with the database: every Dispatch process runs one,
 // with no lease, since each pass is cheap, writes a key only where nothing was written or deleted
@@ -63,6 +68,8 @@ type Writer struct {
 	Bucket   *envoybus.PrivateProjects
 	DB       *store.Pool
 	Events   *events.Broker
+	Count    *Count
+	Clock    clock.Clock
 	Admins   []string
 	Wake     <-chan struct{}
 	Compared chan<- error
@@ -74,6 +81,12 @@ type Writer struct {
 	unowned     map[string]bool
 	locked      bool
 	lockWait    time.Duration
+	retryWait   time.Duration
+	again       bool
+	pending     []envoybus.MissingProject
+	seen        map[string]int64
+	lostEntries map[string]bool
+	privacy     map[string]access.ProjectPrivacy
 }
 
 type outcome int
@@ -91,22 +104,35 @@ const (
 // wake, never two within MinGap of each other (duty.RunWoken). A pass waits for the connection, so
 // one that finds NATS away runs as soon as it is back.
 func (w *Writer) Run(ctx context.Context) {
+	ctx, cancel := context.WithCancel(ctx)
+	var loops sync.WaitGroup
+	if w.Count != nil {
+		loops.Go(func() { w.Count.Run(ctx) })
+	}
+	defer loops.Wait()
+	defer cancel()
+	timers := cmp.Or(w.Clock, clock.Real())
 	interval := cmp.Or(w.Interval, Interval)
 	duty.RunWoken(ctx, duty.WokenLoop{
+		Clock:  timers,
 		Wake:   w.Wake,
 		MinGap: min(MinGap, interval),
 		Pass: func(ctx context.Context) time.Time {
 			w.pass(ctx)
-			if !w.Bucket.Connected() || w.locked {
-				return time.Now()
+			if !w.Bucket.Connected() || w.locked || w.again {
+				return timers.Now()
 			}
-			return time.Now().Add(interval)
+			return timers.Now().Add(interval)
 		},
 	})
 }
 
 func (w *Writer) pass(ctx context.Context) {
 	w.locked = false
+	w.again = false
+	w.pending = nil
+	w.retryWait = 0
+	ctx = envoybus.WithPrivateProjectsWriteBudget(ctx)
 	if !w.Bucket.Connected() {
 		w.report(waitingForNATS, nil)
 		if !w.Bucket.AwaitConnected(ctx) {
@@ -116,21 +142,36 @@ func (w *Writer) pass(ctx context.Context) {
 	synced, err := w.sync(ctx)
 	var repaired bool
 	var unrepaired error
-	if synced.Compared {
+	if synced.Compared || len(synced.Unexplained) != 0 {
 		repaired, unrepaired = w.repair(ctx, synced.Unexplained)
+		hadPending := len(w.pending) > 0
+		pendingErr := w.preparePending(ctx)
+		unrepaired = errors.Join(unrepaired, pendingErr)
+		repaired = repaired || hadPending
 	}
 	if ctx.Err() != nil {
 		return
 	}
 	switch {
-	case synced.Compared && unrepaired == nil:
+	case synced.Compared && unrepaired == nil && !errors.Is(err, errUnprepared):
 		w.tellCompared(nil)
+		if w.Count != nil {
+			w.Count.NoteCompared()
+		}
 	case !synced.Compared && (errors.Is(err, envoybus.ErrRefused) || envoybus.BucketMissing(err)):
 		w.tellCompared(err)
 	}
+	syncErr := err
 	err = errors.Join(err, unrepaired)
 	if repaired && err == nil {
-		_, err = w.sync(ctx)
+		synced, err = w.sync(ctx)
+		syncErr = err
+	}
+	if w.Count != nil && ctx.Err() == nil {
+		if syncErr != nil {
+			synced.Compared = false
+		}
+		w.Count.Pass(ctx, synced, w.privacy)
 	}
 	if ctx.Err() == nil {
 		w.report(outcomeOf(err), err)
@@ -140,17 +181,37 @@ func (w *Writer) pass(ctx context.Context) {
 func (w *Writer) sync(ctx context.Context) (envoybus.PrivateProjectsSync, error) {
 	ctx, cancel := context.WithTimeout(ctx, syncTimeout)
 	defer cancel()
+	w.privacy = nil
+	if w.seen == nil {
+		w.seen = map[string]int64{}
+		w.lostEntries = map[string]bool{}
+	}
 	result, err := w.Bucket.Sync(ctx, func(ctx context.Context, named map[string]int64) (map[string]envoybus.ProjectPrivacy, error) {
 		read, err := access.ReadPrivacy(ctx, w.DB, named)
 		if err != nil {
 			return nil, err
 		}
+		w.privacy = read
 		projects := make(map[string]envoybus.ProjectPrivacy, len(read))
 		for project, privacy := range read {
-			projects[project] = envoybus.ProjectPrivacy{Explained: privacy.Explained(), Newest: privacy.Newest, NewestState: privacy.NewestState}
+			projects[project] = privacyOf(privacy)
 		}
 		return projects, nil
-	})
+	}, w.prepare)
+	w.again = w.again || result.Again
+	for key, revision := range result.MissingRows {
+		if w.seen[key] == revision && revision != 0 {
+			w.lostEntry(key)
+		}
+	}
+	for key, entry := range result.Entries {
+		w.seen[key] = entry.Entry.Revision
+		delete(w.lostEntries, key)
+	}
+	for _, key := range result.Deleted {
+		delete(w.seen, key)
+		delete(w.lostEntries, key)
+	}
 	for _, key := range result.Put {
 		w.logger().Info("dispatch: marked a private project in the private-projects bucket", "project", key)
 	}
@@ -185,8 +246,12 @@ func (w *Writer) repair(ctx context.Context, unexplained []envoybus.UnexplainedP
 			failures = append(failures, err)
 		}
 	}
+	waiting := len(locked) + len(w.pending)
+	if waiting > 0 {
+		w.retryWait = cmp.Or(w.lockWait, lockWait) / time.Duration(waiting)
+	}
 	for _, project := range locked {
-		if err := attempt(project, cmp.Or(w.lockWait, lockWait)/time.Duration(len(locked))); err != nil {
+		if err := attempt(project, w.retryWait); err != nil {
 			w.locked = w.locked || errors.Is(err, errLocked)
 			failures = append(failures, err)
 		}

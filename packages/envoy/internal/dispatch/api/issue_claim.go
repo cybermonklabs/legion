@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 func takeRule(force bool) core.PersonRule {
@@ -98,7 +99,8 @@ func (s *server) boundClaimWalk() string {
 }
 
 func (s *server) claimLegionManagedStatus(ctx context.Context, tx pgx.Tx, key string) *bool {
-	walkCtx := context.WithoutCancel(ctx)
+	walkCtx, endWalk := runlimit.Outliving(ctx)
+	defer endWalk()
 	var managed bool
 	readErr, lostErr := core.ReadOnSavepoint(walkCtx, tx, core.ReadUnderBound(walkCtx, s.boundClaimWalk(), func(walk pgx.Tx) error {
 		var err error

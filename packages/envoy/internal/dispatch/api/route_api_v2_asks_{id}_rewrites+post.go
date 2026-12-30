@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 )
 
 var plainRewriteBodyRefusal = apicode.Refusal{Condition: apicode.RewriteBodyGiven, Code: apicode.InvalidJSON}
@@ -24,7 +25,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the question since, and a later answer or a refused refine changes nothing. A rewrite that " +
 			"changes an option's label, their number or order, the choice, a short first line, a `Ref: ` line, a picture " +
 			"line, a link or a decision block's option line is not applied, nor one written over a wording the asking agent " +
-			"changed meanwhile; the ask then stays as it was, and ask.rewrite_failed carries why. An applied rewrite keeps " +
+			"changed meanwhile; the ask then stays as it was, and ask.rewrite_failed carries why. A rewrite that its " +
+			"request's limit of ten minutes ends fails with no ask.rewrite_failed: the ask's next read carries it, with the " +
+			"reason `the rewrite did not finish`. An applied rewrite keeps " +
 			"each option's id, and is a quiet ask.edited from Dispatch holding the old wording, who asked, and whether the " +
 			"agent's answer was read; a refine's ask.edited also holds the agent's own wording as rewrite.original. A " +
 			"refine is an edit: an answer to the wording before it is 409 ASK_EDITED. ask.rewriting, " +
@@ -38,10 +41,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"who deleted it and when, before any model call. It needs the person scope, and with no model group for Rewrite and Define " +
 			"(DISPATCH_REWRITE_DEFINE_MODEL_*) it is 503 REWRITE_NO_MODEL. A Dispatch-Test-Model header is 400 " +
 			"TEST_MODEL_REFUSED but on a server with its test hooks that lists the model it names (DISPATCH_TEST_MODELS).",
-		Handler:     (&server{Server: s}).rewriteAsk,
+		Handler:     func(w http.ResponseWriter, r *http.Request) { (&server{Server: s}).askRoutes().Rewrite(w, r) },
 		GoingExempt: core.GoingWriteNoToolYet,
 		Resource:    "rewrites", Kind: core.KindCollectionForAPI,
-		Shape: core.RouteShape{Status: http.StatusAccepted, Response: askRewriteAnswer{}},
+		Shape: core.RouteShape{Status: http.StatusAccepted, Response: askroutes.AskRewriteAnswer{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathAskForAPI,
 		IDs: &core.IdRoute{Kind: "ask", NotFound: apicode.NotFound},
 		Refusals: []apicode.Refusal{

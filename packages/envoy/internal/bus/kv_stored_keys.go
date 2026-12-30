@@ -31,13 +31,22 @@ type subjectsPage struct {
 // HeldEntries reads live values in stored-key order. It reads a key from the
 // stream leader if the watch missed it or saw its deletion after the listing.
 func (kv KeyValue) HeldEntries(ctx context.Context, keys string) (StreamState, []nats.KeyValueEntry, error) {
+	return kv.listEntries(ctx, keys, false)
+}
+
+// ListedEntries reads each key's newest stored value or delete marker.
+func (kv KeyValue) ListedEntries(ctx context.Context, keys string) (StreamState, []nats.KeyValueEntry, error) {
+	return kv.listEntries(ctx, keys, true)
+}
+
+func (kv KeyValue) listEntries(ctx context.Context, keys string, markers bool) (StreamState, []nats.KeyValueEntry, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = clock.WithShownTimeout(kv.owner.ownClock(), ctx, kv.owner.ownBucketReadTimeout())
 		defer cancel()
 	}
 	state, err := kv.ReadStreamState(ctx)
-	eventline.APIError("KeyValue.HeldEntries", "STREAM.INFO", err)
+	eventline.APIError("KeyValue.listEntries", "STREAM.INFO", err)
 	if err != nil {
 		return StreamState{}, nil, err
 	}
@@ -52,9 +61,27 @@ func (kv KeyValue) HeldEntries(ctx context.Context, keys string) (StreamState, [
 	if err != nil {
 		return StreamState{}, nil, err
 	}
-	entries, err := heldInListOrder(listed, state.LastSeq, watched, func(key string) (nats.KeyValueEntry, error) {
-		return kv.GetFromLeader(ctx, key)
-	})
+	var entries []nats.KeyValueEntry
+	if markers {
+		for _, key := range listed {
+			if entry, ok := watched[key]; ok {
+				entries = append(entries, jetstreamEntry{entry})
+				continue
+			}
+			entry, readErr := kv.NewestFromLeader(ctx, key)
+			if errors.Is(readErr, nats.ErrKeyNotFound) {
+				continue
+			}
+			if readErr != nil {
+				return StreamState{}, nil, readErr
+			}
+			entries = append(entries, entry)
+		}
+	} else {
+		entries, err = heldInListOrder(listed, state.LastSeq, watched, func(key string) (nats.KeyValueEntry, error) {
+			return kv.GetFromLeader(ctx, key)
+		})
+	}
 	if err != nil {
 		return StreamState{}, nil, err
 	}

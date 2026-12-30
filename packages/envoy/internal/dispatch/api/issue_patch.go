@@ -12,6 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 func (s *server) patchIssue(w http.ResponseWriter, r *http.Request) {
@@ -30,18 +34,20 @@ func (s *server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call c
 		return
 	}
 	if call.Fields.Labels != nil {
-		core.WarnOfALoneCR(r, "labels", (*call.Fields.Labels)...)
+		apiform.WarnLoneCR(r.Context(), "labels", (*call.Fields.Labels)...)
 	}
 	if call.Fields.LabelsAdd != nil {
-		core.WarnOfALoneCR(r, "labels_add", (*call.Fields.LabelsAdd)...)
+		apiform.WarnLoneCR(r.Context(), "labels_add", (*call.Fields.LabelsAdd)...)
 	}
 	if call.Fields.ExternalLinks != nil {
 		for _, link := range *call.Fields.ExternalLinks {
-			core.WarnOfALoneCR(r, "external_links.url", link.URL)
+			apiform.WarnLoneCR(r.Context(), "external_links.url", link.URL)
 		}
 	}
 	call.Writer, call.Key = writer, r.PathValue("key")
-	call.Outliving, call.AdviceRoute = core.OutlivingTheClient(r), core.RouteName(r.Context())
+	outlived, endOutliving := core.OutlivingTheClient(r)
+	defer endOutliving()
+	call.Outliving, call.AdviceRoute = outlived, core.RouteName(r.Context())
 	written, err := s.WriteIssue(r.Context(), call)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -52,7 +58,7 @@ func (s *server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call c
 		return
 	}
 	core.ProjectWrittenIssue(r.Context(), s.Deps.Store.Pool, &written.Issue)
-	core.WriteJSON(w, http.StatusOK, core.WithAdvice(core.IssuePatchAnswer{Issue: written.Issue, NeedsChange: written.NeedsChange,
+	core.WriteJSON(w, http.StatusOK, displaymodel.WithAdvice(core.IssuePatchAnswer{Issue: written.Issue, NeedsChange: written.NeedsChange,
 		AdmissionChecked: call.Fields.CheckAdmission}, written.Advice))
 }
 

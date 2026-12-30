@@ -405,6 +405,18 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{name: invalid}, fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
 		}
 	},
+	"DISPATCH_TEST_NATS_CONNECT_TIMEOUT": func(t *testing.T) {
+		const name = "DISPATCH_TEST_NATS_CONNECT_TIMEOUT"
+		if boot := resolveWith(t, map[string]string{}); boot.NATSConnectTimeout != 0 {
+			t.Errorf("unset %s = %s, want 0 to keep the production wait", name, boot.NATSConnectTimeout)
+		}
+		if boot := resolveWith(t, map[string]string{name: "1s"}); boot.NATSConnectTimeout != time.Second {
+			t.Errorf("%s: timeout = %s, want 1s", name, boot.NATSConnectTimeout)
+		}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{name: invalid}, fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+		}
+	},
 	"DISPATCH_TEST_BLOCK_INDEX_WAKE": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{}); boot.BlockIndexTestWake {
 			t.Error("the block-index wake is enabled without a test setting")

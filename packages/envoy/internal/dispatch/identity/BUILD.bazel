@@ -21,6 +21,7 @@ go_library(
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/runlimit",
         "@org_golang_x_sync//singleflight",
     ],
 )
@@ -52,6 +53,7 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/runlimit",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],

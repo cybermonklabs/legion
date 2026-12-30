@@ -33,7 +33,7 @@ type CreatedProject struct {
 // CreateProject creates a project of the default visibility under its owner lock and appends
 // project.created in tx.
 func CreateProject(ctx context.Context, tx pgx.Tx, ev *events.Broker, project NewProject, by model.Actor) (CreatedProject, model.Event, error) {
-	return createProject(ctx, tx, ev, project, false, by)
+	return createProject(ctx, tx, ev, project, false, "", by)
 }
 
 // ProjectRefusal is the error that CreateProject would refuse project with, read with no lock, and
@@ -46,7 +46,7 @@ func ProjectRefusal(ctx context.Context, q store.Queryer, project NewProject) er
 	return err
 }
 
-func keyRefusal(ctx context.Context, q store.Queryer, key string, again bool) error {
+func keyRefusal(ctx context.Context, q store.Queryer, key string, reuseRank bool) error {
 	var exists, ranked bool
 	if err := q.QueryRow(ctx, `
 		select exists (select 1 from projects where key = $1), exists (select 1 from project_rank_orders where project_key = $1)
@@ -56,18 +56,18 @@ func keyRefusal(ctx context.Context, q store.Queryer, key string, again bool) er
 	switch {
 	case exists:
 		return fmt.Errorf("%w: %s", ErrProjectExists, key)
-	case ranked && !again:
+	case ranked && !reuseRank:
 		return fmt.Errorf("%w: %s", ErrRankOrderHeld, key)
 	}
 	return nil
 }
 
-func createProject(ctx context.Context, tx pgx.Tx, ev *events.Broker, project NewProject, again bool, by model.Actor) (CreatedProject, model.Event, error) {
+func createProject(ctx context.Context, tx pgx.Tx, ev *events.Broker, project NewProject, reuseRank bool, initialVisibility string, by model.Actor) (CreatedProject, model.Event, error) {
 	refused := func(err error) (CreatedProject, model.Event, error) { return CreatedProject{}, model.Event{}, err }
 	if err := lockProject(ctx, tx, project.Key); err != nil {
 		return refused(err)
 	}
-	if err := keyRefusal(ctx, tx, project.Key, again); err != nil {
+	if err := keyRefusal(ctx, tx, project.Key, reuseRank); err != nil {
 		return refused(err)
 	}
 	owner, err := OwnerAllowed(ctx, tx, project.DefaultAssignee)
@@ -75,7 +75,7 @@ func createProject(ctx context.Context, tx pgx.Tx, ev *events.Broker, project Ne
 		return refused(err)
 	}
 	insert := `insert into projects (key, name, default_assignee) values ($1, $2, $3)`
-	if again {
+	if initialVisibility == model.ProjectPrivate {
 		insert = `insert into projects (key, name, default_assignee, visibility) values ($1, $2, $3, 'private')`
 	}
 	var created CreatedProject

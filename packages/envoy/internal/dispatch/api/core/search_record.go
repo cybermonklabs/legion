@@ -429,9 +429,11 @@ func (s *Server) StoreSearchRecord(ctx context.Context, trace *SearchTrace) {
 	if trace.degraded != "" && trace.status == SearchOutcomeOK {
 		s.SearchDegraded.Inc(SearchDegradedLabels(trace.degraded, trace.degradedCause)...)
 	}
-	storing := poolguard.ForConcurrentWorker(DetachedFrom(asof.WithoutCut(ctx)))
+	detached, endDetached := DetachedFrom(asof.WithoutCut(ctx))
+	storing := poolguard.ForConcurrentWorker(detached)
 	pipeline := s.SearchPipeline
 	s.Detached.Go(func() {
+		defer endDetached()
 		ctx, cancel := context.WithTimeout(storing, SearchRecordStoreTimeout)
 		defer cancel()
 		if err := s.insertSearchRecord(ctx, trace, pipeline); err != nil {

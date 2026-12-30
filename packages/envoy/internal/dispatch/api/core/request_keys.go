@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 const (
@@ -383,11 +384,11 @@ func (s *Server) refuseAnswerNotKept(w http.ResponseWriter, r *http.Request, rou
 	s.RefuseKeyed(w, r, route, err, held.Recovery)
 }
 
-func OutlivingTheClient(r *http.Request) context.Context {
+func OutlivingTheClient(r *http.Request) (context.Context, context.CancelFunc) {
 	if _, keyed := r.Context().Value(RequestKeyClaimKey{}).(RequestKeyClaim); keyed {
-		return r.Context()
+		return r.Context(), func() {}
 	}
-	return context.WithoutCancel(r.Context())
+	return runlimit.Outliving(r.Context())
 }
 
 type RecoveryPoint interface {

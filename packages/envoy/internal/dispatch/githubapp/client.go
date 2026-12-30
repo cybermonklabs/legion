@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/githubappjwt"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 // Typed access-check failures. Handlers surface these verbatim to the human
@@ -105,7 +106,7 @@ var RequestTimeout = 20 * time.Second
 const LimitRecordTimeout = 5 * time.Second
 
 func (c *Client) limitRecordContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	return c.limitClock.WithTimeout(context.WithoutCancel(ctx), LimitRecordTimeout)
+	return runlimit.OutlivingFor(ctx, c.limitClock, LimitRecordTimeout)
 }
 
 func (c *Client) limitWait(ctx context.Context, scope string, read limitRead) (time.Duration, time.Time, error) {
@@ -229,7 +230,9 @@ func (c *ttlCache[K, V]) get(ctx context.Context, key K, calls int, fetch func(c
 			if value, ok := c.fresh(key); ok {
 				return value, nil
 			}
-			shared, cancel := c.bound(context.WithoutCancel(ctx), calls)
+			outlived, endOutliving := runlimit.Outliving(ctx)
+			defer endOutliving()
+			shared, cancel := c.bound(outlived, calls)
 			defer cancel()
 			fetched, err := fetch(shared)
 			if err != nil {

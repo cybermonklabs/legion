@@ -50,7 +50,7 @@ func sightWalkWant(route core.ApiRouteForTest, login string, hiddenPrivate bool)
 func refusesEveryBrowser(rule core.CallerRuleForTest) bool {
 	switch rule.Kind {
 	case core.CallerBearerForTest, core.CallerLegionDaemonForTest, core.CallerRoleHolderDaemonForTest, core.CallerProjectRepositoryReaderForTest, core.CallerServiceAloneForTest,
-		core.CallerIssuePlanForTest, core.CallerNoticeDaemonForTest:
+		core.CallerIssuePlanForTest, core.CallerNoticeDaemonForTest, core.CallerAccessAccountForTest, core.CallerPrivacyStoreForTest:
 		return true
 	}
 	return false
@@ -62,8 +62,8 @@ func answersEveryBrowserItsRule(route core.ApiRouteForTest) bool {
 
 func refusesEveryBrowserLate(rule core.CallerRuleForTest) bool {
 	switch rule.Kind {
-	case core.CallerExclusionRosterReaderForTest, core.CallerAccessAccountForTest, core.CallerAdminForTest, core.CallerAdminApproveForTest, core.CallerSessionMoveConsumerForTest, core.CallerBoxSessionForTest,
-		core.CallerProvenSessionForTest, core.CallerPrivacyStoreForTest, core.CallerNamedSessionForTest, core.CallerWorkflowWaitSessionForTest:
+	case core.CallerExclusionRosterReaderForTest, core.CallerAdminForTest, core.CallerAdminApproveForTest, core.CallerSessionMoveConsumerForTest, core.CallerBoxSessionForTest,
+		core.CallerProvenSessionForTest, core.CallerNamedSessionForTest, core.CallerWorkflowWaitSessionForTest:
 		return true
 	}
 	return false
@@ -111,7 +111,7 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 						if addressed {
 							handed = r.PathValue(core.SightRowValueForTest(&row))
 						}
-						marked = core.HidesPathTargetForTest(r.Context(), r)
+						marked = access.HidesTarget(r.Context(), r.PathValue("id"), r.PathValue("key"))
 						w.WriteHeader(http.StatusNoContent)
 					}
 					mux := http.NewServeMux()

@@ -42,6 +42,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -435,6 +436,7 @@ func (s *server) background() Background {
 		QueueUndelivered:          s.queueUndelivered,
 		RelayIntent:               s.relayIntent,
 		TimeAuth:                  s.timeAuth,
+		LimitRun:                  s.limitRequest,
 		RunGitHubSnippetEvictions: (&github.Server{Server: s.Server}).RunGitHubSnippetEvictions,
 		PrepareOpenAPI:            s.openAPI.load,
 		WarmCommentLists: func() {
@@ -510,6 +512,7 @@ type Background struct {
 	// returns, on the server's envoy_dispatch_auth_duration_seconds histogram (timeAuth). A
 	// request whose handler resolves no credential (TimeSignIn) records nothing.
 	TimeAuth func(http.HandlerFunc) http.HandlerFunc
+	LimitRun func(http.HandlerFunc) http.HandlerFunc
 	// RunGitHubSnippetEvictions removes the GitHub snippet route's hot copies of each repository
 	// whose durable invalidation generation moved, on each signal of wake, until ctx ends
 	// (runGitHubSnippetEvictions). cmd/dispatch gives it the shared listener's wake on
@@ -716,7 +719,7 @@ func (s *server) routeHandler(route core.ApiRoute) http.HandlerFunc {
 	handler := s.routeLayers(route)
 	// The row's request context is made once, with its transaction tracking and its calls to
 	// GitHub tagged as the API's (routeContext).
-	handler = s.decideServiceToken(s.decideBrokerToken(routeContext(handler)))
+	handler = s.limitRun(route, s.decideServiceToken(s.decideBrokerToken(routeContext(handler))))
 	if route.StatusChangeForm {
 		handler = addChangedToRefusals(handler)
 	}
@@ -1332,6 +1335,11 @@ func (s *server) startBoundedCheck(r *http.Request, check func(*http.Request) er
 // checks, which judge the credential every CredentialCheck from memory.
 const roomReadInterval = 15 * time.Second
 
+func refusedStatus(refused *apicode.Refused, r *http.Request) int {
+	_, status, _ := core.CodePair(core.RequestAPIVersion(r), refused.Code)
+	return status
+}
+
 func (s *server) refuseChangedLogin(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		pressed := r.Header.Values(contracts.DispatchLoginHeader)
@@ -1561,7 +1569,7 @@ func (s *server) settingsWriter(w http.ResponseWriter, r *http.Request, supplied
 	}
 	if !core.ActorNamesWriter(supplied) {
 		sent := core.RequestSessionSent(r)
-		core.WarnOfALoneCR(r, "session", sent)
+		apiform.WarnLoneCR(r.Context(), "session", sent)
 		if session := strings.TrimSpace(sent); session != "" {
 			supplied = &model.Actor{Kind: "session", ID: session}
 		}
@@ -1598,12 +1606,12 @@ func fieldScopeRefusal(credential *model.Credential, scope string) error {
 // The ask writes are left alone by one decision: the same card is drawn for an ask block written
 // in an ask's question, an option's label, an answer's text or a resolution's reason, and none of
 // those writes is refused, because an ask already reaches a person, so a block inside one is ugly
-// rather than silent; because that wording is held by the ask's own check (validateAskWording,
-// asks.go) and not by the body bound the rule sits beside; and because refusing a person's answer
-// text would stop the person answering the ask, which the rule exists to keep possible. Each
-// /api/v2 route of the same writes is left alone for its /api/v1 route's reason.
+// rather than silent; because that wording is held by the ask's own check
+// (asking.RefuseLongWording) and not by the body bound the rule sits beside; and because refusing a
+// person's answer text would stop the person answering the ask, which the rule exists to keep
+// possible. Each /api/v2 route of the same writes is left alone for its /api/v1 route's reason.
 const (
-	askEditExemption = "an edit's question and options are held by validateAskWording against the ask as it will be stored, and an ask block in an ask is left alone, as an ask's own wording is"
-	reviewExemption  = "while an approval request is open this route answers it, closing the ask with answerTransition, and the decision that leaves an ask's own wording alone leaves an answer's text alone too; the same reason text reaches the stored review unchecked through POST /api/v1/asks/{id}/answer (ask_transitions.go), so refusing one side would be inconsistent rather than protective. An ask block written there still draws a card nobody can answer on the approval chip"
+	askEditExemption = "an edit's question and options are held by asking.RefuseLongWording against the ask as it will be stored, and an ask block in an ask is left alone, as an ask's own wording is"
+	reviewExemption  = "while an approval request is open this route answers it, closing the ask with asking.Asks.AnswerRequest, and the decision that leaves an ask's own wording alone leaves an answer's text alone too; the same reason text reaches the stored review unchecked through POST /api/v1/asks/{id}/answer (asks/routes/end.go), so refusing one side would be inconsistent rather than protective. An ask block written there still draws a card nobody can answer on the approval chip"
 	handoffExemption = "the body is one JSON object, held to contracts.DispatchHandoffBodyMax and stored as sent with each CR LF and lone CR of its whitespace written as a line feed (handoffs.go); every reader is given its fields as JSON and none of it as Markdown, so no decision card is ever drawn from it"
 )

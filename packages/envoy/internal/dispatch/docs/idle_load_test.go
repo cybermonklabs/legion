@@ -17,9 +17,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/runlimit"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -357,6 +359,56 @@ func TestALoadPastItsLimitIsServiceUnavailableAndFailsNoRoom(t *testing.T) {
 	}
 	if reported := linesHolding(logs.String(), "reached its own limit"); !strings.Contains(reported, "docs.(*PgVersioned).loadStored (persistence.go:") {
 		t.Errorf("the loads that passed their limit logged %q, want a line with the place", reported)
+	}
+}
+
+func TestALoadEndsAtItsRequestsLimitAndFailsNoRoom(t *testing.T) {
+	t.Parallel()
+	const remaining = time.Minute
+	database := storetest.Open(t)
+	gate := storetest.NewStatementGate()
+	versioned := NewPgVersioned(storetest.TracedStore(t, database, gate))
+	service := newReadCacheService(t, database, versioned)
+	artifactID := createDocument(t, database, "limited")
+	writer := newProofHistory(t, 101)
+	appendUpdates(t, versioned, artifactID, writer.write("First.\n"), writer.write("First.\n\nSecond.\n"))
+	release := versioned.HoldFoldsForTest()
+	testcleanup.Add(t, release)
+	runs := clocktest.New(time.Now())
+	request, end := (runlimit.Limit{Clock: runs, Until: runs.Now().Add(remaining)}).End(t.Context())
+	defer end()
+	reader := context.WithoutCancel(request)
+	began := make(chan context.Context, 1)
+	gate.Arm(func(query pgx.TraceQueryStartData) bool {
+		return query.SQL == beginStoredRead+store.AllowIdleSetting(coldReadTimeout)
+	}, func(ctx context.Context, _ *pgx.Conn) { began <- ctx })
+	read := make(chan error, 1)
+	go func() {
+		_, err := service.Text(reader, artifactID)
+		read <- err
+	}()
+	loading := testwait.Receive(t, "the load to begin its read transaction", began)
+	testwait.Until(t, "the load to wait for a fold slot inside its read transaction", func() (int, bool) {
+		sessions := idleInTransaction(t, database)
+		return sessions, sessions == 1
+	})
+	runs.Advance(remaining - time.Nanosecond)
+	if err := loading.Err(); err != nil {
+		t.Fatalf("the load's context ended before its request's limit: %v", err)
+	}
+	runs.Advance(time.Nanosecond)
+	if err := loading.Err(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the load's context at its request's limit = %v, want context.DeadlineExceeded", err)
+	}
+	if err := testwait.Receive(t, "the load to end at its request's limit", read); !errors.Is(err, ErrServiceUnavailable) || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the load past its request's limit = %v, want ErrServiceUnavailable and not the request's deadline", err)
+	}
+	if failures := requireRoomCounters(t, service, artifactID).RoomFailures; failures != 0 {
+		t.Fatalf("the load past its request's limit failed the document's room %d times", failures)
+	}
+	release()
+	if text, err := service.Text(t.Context(), artifactID); err != nil || text != "First.\n\nSecond.\n" {
+		t.Fatalf("the next request's load = %q (%v), want the stored document", text, err)
 	}
 }
 

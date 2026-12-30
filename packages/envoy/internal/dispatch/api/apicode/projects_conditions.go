@@ -78,8 +78,14 @@ var (
 )
 
 var (
-	// PrivateSwitchOff is a switch of a project to private, refused in every release before E6b's.
-	PrivateSwitchOff = Condition{"switch to private not available"}
+	// PrivateSwitchOff is a switch of a project to private where DISPATCH_PRIVATE_SWITCH is not on.
+	PrivateSwitchOff = Condition{"switch to private not turned on"}
+	// PrivateSwitchRules is a switch of a project to private while the database's row rules are off
+	// or cannot judge each table.
+	PrivateSwitchRules = Condition{"switch to private without the row rules"}
+	// PrivateSwitchChannel is a switch to private of a project one of whose Slack channels another
+	// private project lists.
+	PrivateSwitchChannel = Condition{"switch to private with another private project's Slack channel"}
 	// RestrictedMemberOff is a person made a restricted member, refused in every release before
 	// E6b's.
 	RestrictedMemberOff = Condition{"restricted member not available"}

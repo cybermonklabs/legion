@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -190,7 +191,7 @@ func followersAcrossTheBackfill(t *testing.T) {
 	followerRows := func(ask string) []string {
 		t.Helper()
 		var sessions []string
-		for _, row := range apitest.DecodeBody[api.AskFollowersReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+ask+"/followers", nil, "alice")).Followers {
+		for _, row := range apitest.DecodeBody[askroutes.AskFollowersRead](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+ask+"/followers", nil, "alice")).Followers {
 			sessions = append(sessions, "session:"+row.SessionID)
 		}
 		sort.Strings(sessions)
@@ -240,8 +241,10 @@ func threeBadRequests(t *testing.T, table []core.ApiRouteForTest) {
 		CiStamps:                 testserver.StampedCIStamps{},
 		Oidc:                     issuer.Verifier(t),
 		ProjectRepositoryReaders: []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}},
+		AccessAccounts:           []core.ServiceSubject{{Subject: apitest.TourAccessAccount}},
+		PrivacyStores:            testserver.PrivacyTestStores(),
 	})
-	reader := issuer.MintAs(t, apitest.ProjectRepositoryReader)
+	accounts := testserver.ListedAccountTokens(t, issuer)
 	handler, served := broker.Handler, broker.Served
 	rows := routesBeforeThisChild(t, table)
 
@@ -386,8 +389,8 @@ func threeBadRequests(t *testing.T, table []core.ApiRouteForTest) {
 	queries[apitest.TaskLaunchReadRow] = url.Values{"task": {apitest.ReadProbeTask}}.Encode()
 	read := func(route core.ApiRouteForTest, target string) *httptest.ResponseRecorder {
 		switch route.Caller.Kind {
-		case core.CallerProjectRepositoryReaderForTest:
-			return apitest.AgentRequest(t, handler, http.MethodGet, target, nil, reader)
+		case core.CallerProjectRepositoryReaderForTest, core.CallerAccessAccountForTest, core.CallerPrivacyStoreForTest:
+			return apitest.AgentRequest(t, handler, http.MethodGet, target, nil, accounts[route.Caller.Kind])
 		case core.CallerServiceAloneForTest:
 			request := apitest.NewDispatchRequest(t, route.Method, target, nil, "")
 			response := httptest.NewRecorder()

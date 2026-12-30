@@ -86,9 +86,11 @@ func (s *server) closeIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	request.Inclusions = inclusions
 	done := "done"
+	outlived, endOutliving := core.OutlivingTheClient(r)
+	defer endOutliving()
 	if _, err := s.WriteIssue(ctx, core.IssueWriteCall{
 		Writer: admission.Writer, Key: key, Fields: core.UpdateIssueInput{Status: &done},
-		Outliving: core.OutlivingTheClient(r), AdviceRoute: core.RouteName(ctx), Close: request,
+		Outliving: outlived, AdviceRoute: core.RouteName(ctx), Close: request,
 	}); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

@@ -112,7 +112,7 @@ func (s *Server) requireSeenProject(w http.ResponseWriter, r *http.Request, call
 			s.WriteHandlerError(w, r, err)
 			return false
 		}
-		if ViewerReads(viewer, project) {
+		if viewer.Reads(project) {
 			return true
 		}
 	}
@@ -250,8 +250,12 @@ func (s *Server) SubscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 	case CredentialProvesSession(caller) && sessionErr == nil && asTheSession.ID == r.PathValue("session_id"):
 		return asTheSession, true
 	case caller.Credential.Holds(model.ScopePerson):
-		acting, ok := s.actingPersonFrom(w, r, caller)
-		if !ok || !s.pathSessionOfThePerson(w, r, acting, r.PathValue("session_id")) {
+		acting, err := s.actingPersonFrom(r, caller)
+		if err == nil {
+			err = s.mayNameSession(r.Context(), acting, r.PathValue("session_id"))
+		}
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
 			return model.Actor{}, false
 		}
 		return s.ActSessionFromBody(w, r, acting, named)
@@ -324,7 +328,7 @@ func (s *Server) listedTopics(ctx context.Context, sessionID string, bases ...st
 }
 
 func namesNoTopicToRemove(err error) bool {
-	refused, ok := errors.AsType[*ApiError](err)
+	refused, ok := errors.AsType[*apicode.Refused](err)
 	return ok && (refused.Code == apicode.SubscriberNotFound || refused.Code == apicode.NotRemovable)
 }
 
@@ -395,7 +399,8 @@ func (s *Server) UnsubscribeSession(
 		s.WriteEnvoyError(w, r, err)
 		return
 	}
-	ctx := OutlivingTheClient(r)
+	ctx, endOutliving := OutlivingTheClient(r)
+	defer endOutliving()
 	s.Publish(ctx, request)
 	if refusal != nil && !namesNoTopicToRemove(refusal) {
 		s.Log().WarnContext(ctx, "dispatch: the Envoy listener's record of an unsubscribed session could not be read; the request stands",

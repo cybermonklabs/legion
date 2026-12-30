@@ -9,12 +9,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func (*Server) OwnerlessRefusal(ctx context.Context, q Queryer, requested string) error {
-	id, ok := PostgresUUID(requested)
+	id, ok := access.CanonicalID(requested)
 	if !ok {
 		return nil
 	}
@@ -64,7 +65,7 @@ func (s *Server) WriteMissingMessage(w http.ResponseWriter, r *http.Request, err
 }
 
 func namesLaterPost(ctx context.Context, q Queryer, requested string) (bool, error) {
-	id, ok := PostgresUUID(requested)
+	id, ok := access.CanonicalID(requested)
 	if !ok {
 		return false, nil
 	}
@@ -79,7 +80,7 @@ func namesLaterPost(ctx context.Context, q Queryer, requested string) (bool, err
 }
 
 func (s *Server) OwnerlessRefusalAfterBody(r *http.Request, requested string) error {
-	ctx, cancel := s.Clock().WithTimeout(context.WithoutCancel(r.Context()), KeyedBookkeeping)
+	ctx, cancel := s.OutlivingFor(r.Context(), KeyedBookkeeping)
 	defer cancel()
 	var q Queryer
 	if s.Deps.Store != nil {

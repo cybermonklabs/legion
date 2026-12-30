@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 const CallTimeout = 5 * time.Second
@@ -245,7 +246,9 @@ func (c *Client) Capabilities(ctx context.Context) Capabilities {
 		if served, fresh := c.metadata.fresh(); fresh {
 			return served, nil
 		}
-		served, err := c.readMetadata(context.WithoutCancel(ctx))
+		reading, endReading := runlimit.Outliving(ctx)
+		defer endReading()
+		served, err := c.readMetadata(reading)
 		if err != nil {
 			return Capabilities{}, err
 		}

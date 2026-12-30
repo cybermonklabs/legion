@@ -124,13 +124,15 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	broker.Says(daemonToken, testserver.LiveDaemonTokenOf(daemon.Jkt, "TEST"))
 	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		TestHooks: true, Oidc: issuer.Verifier(t), ProjectRepositoryReaders: []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}},
+		AccessAccounts:         []core.ServiceSubject{{Subject: apitest.TourAccessAccount}},
+		PrivacyStores:          core.PrivacyStores{{Subject: apitest.PrivacyTestStoreSubject}: "x"},
 		ExclusionRosterReaders: map[string]string{"x": apitest.ExclusionRosterService},
 		BrokerTokens:           apitest.StubBrokerTokens(t, broker),
 	})
-	reader := issuer.MintAs(t, apitest.ProjectRepositoryReader)
+	accounts := testserver.ListedAccountTokens(t, issuer)
 	probeOf := func(route core.ApiRouteForTest, query string) *http.Request {
 		if route.Caller.Kind != core.CallerNoticeDaemonForTest {
-			return testserver.AsOfProbe(route, query, reader)
+			return testserver.AsOfProbe(route, query, accounts)
 		}
 		request := daemon.Presenting(t, route.Method, testserver.ReadOnlyProbePath(route.Pattern), daemonToken, testserver.RouteProbeBodyValue(route))
 		request.URL.RawQuery = query
@@ -243,7 +245,7 @@ func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 		recorder := &apitest.CutRecorder{}
 		route.Handler = recorder.Handler
 		response := httptest.NewRecorder()
-		api.ServerRouteHandlerForTest(served, route).ServeHTTP(response, testserver.AsOfProbe(route, query, ""))
+		api.ServerRouteHandlerForTest(served, route).ServeHTTP(response, testserver.AsOfProbe(route, query, nil))
 		return response, recorder
 	}
 	requireRefused := func(t *testing.T, query string, response *httptest.ResponseRecorder, recorder *apitest.CutRecorder) {

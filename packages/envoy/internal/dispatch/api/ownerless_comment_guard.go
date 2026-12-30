@@ -10,7 +10,9 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -80,12 +82,12 @@ func (s *server) answerMessageIDAsMissing(route core.ApiRoute, handler http.Hand
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		requested := r.PathValue("id")
-		id, ok := core.PostgresUUID(requested)
+		id, ok := access.CanonicalID(requested)
 		if !ok {
 			handler(w, r)
 			return
 		}
-		ctx, cancel := s.Clock().WithTimeout(context.WithoutCancel(r.Context()), core.KeyedBookkeeping)
+		ctx, cancel := s.OutlivingFor(r.Context(), core.KeyedBookkeeping)
 		defer cancel()
 		var ownerless *bool
 		var message bool
