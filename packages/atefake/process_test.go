@@ -2,6 +2,7 @@ package atefake
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -85,5 +86,40 @@ func TestGroupKillComesBeforeTheLeaderIsReaped(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The process helpers of these tests read /proc only on Linux. exited works
+// everywhere, and processState is what frozen uses where there is no /proc.
+func TestProcessHelpersSeeStoppedAndExitedProcesses(t *testing.T) {
+	cmd := exec.Command("sleep", "60")
+	must(t, cmd.Start())
+	pid := cmd.Process.Pid
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	_, err := exec.LookPath("ps")
+	ps := err == nil
+	if exited(pid) || ps && processState(t, pid) == 'T' || frozen(t, pid) {
+		t.Fatalf("running process %d reads as exited or stopped", pid)
+	}
+	must(t, cmd.Process.Signal(syscall.SIGSTOP))
+	if !eventually(func() bool { return frozen(t, pid) }) {
+		t.Fatalf("stopped process %d does not read as frozen", pid)
+	}
+	if ps && processState(t, pid) != 'T' {
+		t.Fatalf("ps does not report stopped process %d as T", pid)
+	}
+	must(t, cmd.Process.Kill())
+	if !eventually(func() bool { return ps && processState(t, pid) == 'Z' || !ps }) || exited(pid) {
+		t.Fatalf("unreaped process %d reads as exited", pid)
+	}
+	_ = cmd.Wait()
+	if !exited(pid) || ps && processState(t, pid) != 0 {
+		t.Fatalf("reaped process %d does not read as exited", pid)
+	}
+	if !ps {
+		t.Log("ps is not installed, so processState was not checked")
 	}
 }
