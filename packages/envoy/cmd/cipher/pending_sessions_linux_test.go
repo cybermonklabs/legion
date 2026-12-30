@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestTwoSessionsOnOneSignInKeepTheirOwnRequests(t *testing.T) {
@@ -150,5 +151,75 @@ func TestAPendingProfileRequestDoesNotSkipAnotherSessionsCheck(t *testing.T) {
 		strings.Contains(stderr, rig.first.RequestID) || github.tokens.Load()-before != 1 {
 		t.Fatalf("session B ask: exit %d, stdout %q, stderr %q, requests %+v, %d checks; want its own checked request",
 			code, out, stderr, rows, github.tokens.Load()-before)
+	}
+}
+
+// TestSelfAndStatusNameEachRequestsOwnSession: under an enrollment that records a session of its
+// own, as a helper's does, session_id names that one session for every grant and pending request,
+// so self --json and status --json name each request's own session and when it was made beside it.
+func TestSelfAndStatusNameEachRequestsOwnSession(t *testing.T) {
+	t.Parallel()
+	rig := newPendingRigOf(t, "TEST_SECRET", func(rig *renewalRig) {
+		if _, err := rig.broker.Store.Pool.Exec(rig.ctx, `update enrollments set session_id=$2 where id=$1`,
+			rig.enrollmentID, "enrolled-session"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	rig.broker.Decide(t, *rig.first.RecordID, true)
+	grant, _, live := rig.grantOf(rig.first.RequestID)
+	if !live {
+		t.Fatal("session A's approval did not create a live grant")
+	}
+	code, out, stderr := rig.as("session-b", "request", "TEST_SECRET", "--reason", "review the invoices", "--ttl", otherTTL, "--json")
+	var second RequestResult
+	if err := json.Unmarshal([]byte(out), &second); code != exitPending || err != nil || second.RequestID == rig.first.RequestID {
+		t.Fatalf("session B's request: exit %d, stdout %q, stderr %q; want a pending request of its own", code, out, stderr)
+	}
+	made := func(requestID string) time.Time {
+		t.Helper()
+		var at time.Time
+		if err := rig.broker.Store.Pool.QueryRow(rig.ctx, `select created_at from requests where id=$1`, requestID).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+
+	code, out, stderr = rig.as("session-b", "self", "--json")
+	var self struct {
+		Grants          []map[string]any `json:"grants"`
+		PendingRequests []map[string]any `json:"pending_requests"`
+	}
+	if err := json.Unmarshal([]byte(out), &self); code != 0 || err != nil || len(self.Grants) != 1 || len(self.PendingRequests) != 1 || self.Grants[0]["grant_id"] != grant {
+		t.Fatalf("self --json: exit %d, stdout %q, stderr %q; want grant %s and one pending request", code, out, stderr, grant)
+	}
+	requireOwnSession(t, "self --json, the grant", self.Grants[0], rig.first.RequestID, "session-a", made(rig.first.RequestID))
+	requireOwnSession(t, "self --json, the pending request", self.PendingRequests[0], second.RequestID, "session-b", made(second.RequestID))
+
+	for _, row := range []struct{ requestID, session string }{{rig.first.RequestID, "session-a"}, {second.RequestID, "session-b"}} {
+		code, out, stderr := rig.as("session-b", "status", row.requestID, "--json")
+		var status map[string]any
+		if err := json.Unmarshal([]byte(out), &status); code != 0 || err != nil {
+			t.Fatalf("status %s --json: exit %d, stdout %q, stderr %q", row.requestID, code, out, stderr)
+		}
+		requireOwnSession(t, "status "+row.requestID+" --json", status, "", row.session, made(row.requestID))
+	}
+}
+
+// requireOwnSession checks one listed request: the enrollment's session in session_id, as before,
+// the request's own session in request_session_id and when the broker wrote it in created_at.
+func requireOwnSession(t *testing.T, what string, item map[string]any, requestID, session string, created time.Time) {
+	t.Helper()
+	if requestID != "" && item["request_id"] != requestID {
+		t.Errorf("%s: request_id %v; want %s", what, item["request_id"], requestID)
+	}
+	if item["session_id"] != "enrolled-session" {
+		t.Errorf("%s: session_id %v; want the enrollment's own session, enrolled-session", what, item["session_id"])
+	}
+	if item["request_session_id"] != session {
+		t.Errorf("%s: request_session_id %v; want the request's own session, %s", what, item["request_session_id"], session)
+	}
+	text, _ := item["created_at"].(string)
+	if at, err := time.Parse(time.RFC3339Nano, text); err != nil || !at.Equal(created) {
+		t.Errorf("%s: created_at %v; want %s, when the broker wrote the request", what, item["created_at"], created.Format(time.RFC3339Nano))
 	}
 }
