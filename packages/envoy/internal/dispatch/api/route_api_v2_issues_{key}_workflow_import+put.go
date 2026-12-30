@@ -25,7 +25,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape: routeShape{Status: http.StatusOK, Response: workflowstore.TaskWorkflowImportReceipt{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
 		NoCommand: "program-only:workflow-import",
-		Refusals: documentRefusals(undeclaredKeyRefusal, issueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal,
+		Refusals: documentRefusals(ownerBusyRefusal, undeclaredKeyRefusal, issueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal,
 			runReportConflictRefusal, apicode.Refusal{Condition: apicode.PlanInputInvalid, Code: apicode.PlanInput}),
 	}
 })
