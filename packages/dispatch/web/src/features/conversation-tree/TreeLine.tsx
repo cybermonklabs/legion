@@ -2,7 +2,7 @@ import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { Button } from "@legion/design/ui";
 import { type KeyboardEvent, memo, type ReactNode, useLayoutEffect, useRef } from "react";
 
-import { bgTransparent } from "../../theme/classes";
+import { bgTransparent, lineBoxLimit } from "../../theme/classes";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import type { RefPickerDoor, RefPickerRow } from "../refs/ref-picker";
 import {
@@ -23,7 +23,9 @@ const WRITING = dispatchWritingBox("conversation-composer", "comment");
 
 const LINE_DOORS: readonly RefPickerDoor[] = ["all", "parties"];
 
-const LINE_LOOK = `block w-full resize-none border-0 ${bgTransparent} p-0 text-page-ink outline-none placeholder:text-page-quiet`;
+const LINE_LOOK = `-my-px w-full min-w-0 text-page-ink ${lineBoxLimit}`;
+
+const CHECK_LOOK = `block w-full resize-none border-0 ${bgTransparent} p-0 text-page-ink outline-none placeholder:text-page-quiet`;
 
 function endOf(event: KeyboardEvent<HTMLTextAreaElement>): boolean {
   const box = event.currentTarget;
@@ -191,7 +193,7 @@ function TreeLineView({
           // biome-ignore lint/plugin/native-control: the check's Fails-when line written as plain row text; the design field draws a box around it
           <textarea
             aria-label={TREE_WORDS.fields.failsWhen}
-            className={`${LINE_LOOK} basis-full pt-1 text-xs field-sizing-content`}
+            className={`${CHECK_LOOK} basis-full pt-1 text-xs field-sizing-content`}
             data-tree-negative=""
             onBlur={leaveSoon}
             onFocus={stay}
