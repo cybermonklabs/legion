@@ -122,8 +122,9 @@ const movedParents = "block_parent_moved"
 //
 // Every node of an issue, a document, an ask, a message, a comment and a block states its project
 // or its parties beside its visibility and state, written by the create that makes it, but for a
-// block, which leaves out what its document states: each of those kinds' terms counts that tuple,
-// and none has a second term for its node, which its own term counts already.
+// block, which leaves out the project and the visibility that its document states: each of those
+// kinds' terms counts that tuple, and none has a second term for its node, which its own term counts
+// already. The parties of a block of a session's document are in no term.
 func storeKinds() []StoreKind {
 	return []StoreKind{{
 		Name: "comment", MovedBy: movedHere, Nodes: 1, Tuples: 3,
@@ -168,7 +169,7 @@ func storeKinds() []StoreKind {
 	}, {
 		Name: "block", MovedBy: movedHere, Nodes: 1, Tuples: 3,
 		Driver: "document_block_history of the versions written in the window, a block's first row: its node, its state," +
-			" its in_document and its part_of",
+			" its in_document and its part_of, without the parties that a block of a session's document also states",
 		count: `(select count(*) from sized_texts where written and earlier is null)`,
 	}, {
 		Name: "block_restored", MovedBy: movedHere, Tuples: 4,

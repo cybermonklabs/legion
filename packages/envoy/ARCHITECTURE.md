@@ -259,8 +259,9 @@ The three share one module, which pins their dependency versions, and one image;
   The reads guard one other state alone that breaks one of these rules: a comment with no issue and no document, which a later build writes.
   Such a comment resolves to no node, block, block text or short id (`ItemKind.andOwned`).
   A change that breaks one first gives each read of `internal/dispatch/refs` a rule for the state it adds.
-  A block of a document has no `project` row and no `visibility` row of its own in `graph_tuples` where its document's node held the same value when the block was first written.
+  The first write of a document's block leaves out the block's `project` row and its `visibility` row in `graph_tuples` where the document's node already holds the same value.
   The document's rows then give the value, and the block's row of `graph_nodes` always holds both.
+  A block can still have both rows of its own: one that an earlier build wrote, and one that is written together with its document.
   This rests on two of these rules: a document never changes its project, and it cannot be reserved for its author.
   A change that breaks one of the two first writes the rows of that document's blocks.
   `census --store` compares both columns of each such block with the block's own newest row or, where it has none, its document's (`block_visibility_project`).

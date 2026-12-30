@@ -456,9 +456,10 @@ func documentBlockCensus() projection {
 		name:     "block_visibility_project",
 		nodeKind: refs.BlockNodeKind,
 		table:    "graph_tuples",
-		note: "a block of a document states its visibility and its project only where its document states another value," +
-			" so the row side is, for each block node not gone whose id names a document's node before its #, the newest" +
-			" tuple of each that the block states, else the newest its document states, against the graph_nodes columns",
+		note: "a new block of a document states its visibility and its project only where its document's node does not hold" +
+			" the same value already, and an older block can state both, so the row side is, for each block node not gone" +
+			" whose id names a document's node before its #, the newest tuple of each that the block states, else the newest" +
+			" its document states, against the graph_nodes columns",
 		rows: `
 		with document as materialized (
 			select d.id, ` + newest(graphstore.KindArtifact, "d.id", graphstore.AttributeVisibility) + ` as visibility,
