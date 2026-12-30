@@ -178,8 +178,8 @@ var backgroundLoops = []backgroundLoopDef{
 		count: `select count(*) from search_term_queue`,
 		class: classPhase, why: "step 1 waits for a refresh to take every queued change; step 3's writes to searched text queue " +
 			"changes through the server's triggers, and a change queued again would take its old text out twice",
-		drain: &phaseDrain{bound: 11 * time.Minute, period: "internal/dispatch/api.SearchTermStatsInterval",
-			how: "the leased refresh takes every queued change every 10 minutes (api.SearchTermStatsInterval)"},
+		drain: &phaseDrain{bound: 11 * time.Minute, period: "internal/dispatch/api/core.SearchTermStatsInterval",
+			how: "the leased refresh takes every queued change every 10 minutes (core.SearchTermStatsInterval)"},
 	},
 	{
 		name: "Legion facts", unit: "input debts", tables: []string{"events", "issue_facts_cursor", "issue_facts", "workflow_tuples"},

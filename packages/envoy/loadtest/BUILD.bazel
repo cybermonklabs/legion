@@ -793,6 +793,7 @@ go_test(
         "copy_fill_resume_test.go",
         "testmain_test.go",
     ],
+    data = glob(["testdata/fillcompat/**"]),
     embed = [":loadtest_lib"],
     services = ["postgres"],
     deps = [
@@ -882,6 +883,7 @@ go_test(
         "-test.run=^TestCopySearchFillReportsTimesAndRates$$",
         "-test.v",
     ],
+    data = glob(["testdata/fillcompat/**"]),
     embed = [":loadtest_lib"],
     services = ["postgres"],
     deps = [
@@ -1207,7 +1209,6 @@ go_test(
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_reearth_ygo//encoding",
@@ -2174,7 +2175,10 @@ go_test(
         "-test.skip",
         anchored(_PART_CASES),
     ],
-    data = ["//packages/envoy:go_tree"],
+    data = glob([
+        "testdata/answers/*",
+        "testdata/mix/*",
+    ]) + ["//packages/envoy:go_tree"],
     embed = [":loadtest_lib"],
     services = ["postgres"],
     shard_count = 4,
@@ -2630,6 +2634,7 @@ go_test(
         "cluster/shapes.sh",
         "cluster/standins.sh",
         "common.sh",
+        "testdata/production-listener-env.txt",
         "//packages/envoy:go_tree",
         "//packages/envoy/infra/core:go_files",
         "//packages/envoy/infra/gcp:go_files",
@@ -3600,6 +3605,10 @@ go_test(
         "shapes_report_test.go",
         "shown_fixture_test.go",
         "testmain_test.go",
+    ],
+    data = glob(["testdata/catalog/*"]) + [
+        "testdata/mix/copy.json",
+        "testdata/mix/mix-fixture.json",
     ],
     embed = [":loadtest_lib"],
     deps = [
