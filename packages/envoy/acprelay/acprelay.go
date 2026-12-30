@@ -126,6 +126,9 @@ func view(ctx context.Context, nc *nats.Conn, session, up string, dial func(cont
 		return err
 	}
 	defer func() { _ = agent.Close() }()
+	// NATS can hold each call until the viewer is there.
+	opening := context.AfterFunc(ctx, func() { _ = agent.Close() })
+	defer opening()
 	down := Subject(session, "down."+id.New())
 	in, err := nc.SubscribeSync(down)
 	if err != nil {
@@ -135,6 +138,7 @@ func view(ctx context.Context, nc *nats.Conn, session, up string, dial func(cont
 		return errors.Join(err, in.Unsubscribe())
 	}
 	viewer := start(nc, in, up, aliveEvery)
+	opening()
 	defer context.AfterFunc(ctx, func() { _ = viewer.Close() })()
 	go func() {
 		_, _ = io.Copy(viewer, agent)
