@@ -71,7 +71,7 @@ func (s *server) revokePersonSignIn(w http.ResponseWriter, r *http.Request, call
 		return
 	}
 	person := record.CanonicalLogin(body.Person)
-	ended, err := s.deps.Enroll.RevokePersonSignIn(r.Context(), id, person, record.HumanActor(person))
+	revoked, err := s.deps.Enroll.RevokePersonSignIn(r.Context(), id, person, record.HumanActor(person))
 	switch {
 	case errors.Is(err, store.ErrNoSignIn):
 		writeError(w, http.StatusNotFound, "NOT_FOUND", "no sign-in of that person has that id")
@@ -80,8 +80,8 @@ func (s *server) revokePersonSignIn(w http.ResponseWriter, r *http.Request, call
 		writeInternal(w, "revoke person sign-in", err)
 		return
 	}
-	slog.Info("person sign-in revocation relayed", "caller", callerName, "person", person, "signin", id, "tokens_ended", ended)
-	writeJSON(w, http.StatusOK, personSignInRevokedResponse{State: "revoked", TokensEnded: ended})
+	slog.Info("person sign-in revocation relayed", "caller", callerName, "person", person, "signin", id, "thumbprint", revoked.Thumbprint, "tokens_ended", revoked.Tokens)
+	writeJSON(w, http.StatusOK, personSignInRevokedResponse{State: "revoked", TokensEnded: revoked.Tokens})
 }
 
 // revokePersonSignInBody is POST /v1/person-signins/{id}/revoke's body.
