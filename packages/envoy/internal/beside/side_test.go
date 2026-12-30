@@ -1,13 +1,19 @@
 package beside
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -28,7 +34,11 @@ func (d *dispatched) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		d.mu.Lock()
 		defer d.mu.Unlock()
-		d.writes = append(d.writes, r.Method+" "+r.URL.Path+" "+string(body))
+		write := r.Method + " " + r.URL.Path + " " + string(body)
+		if strings.HasSuffix(r.URL.Path, "/replies") && !slices.Contains(d.writes, write) {
+			w.WriteHeader(http.StatusCreated)
+		}
+		d.writes = append(d.writes, write)
 		_, _ = io.WriteString(w, "{}")
 		return
 	}
@@ -124,6 +134,35 @@ func wantWrite(t *testing.T, want, got string) {
 	route, body, _ := strings.Cut(got, " {")
 	require.Equal(t, wantRoute, route)
 	require.JSONEq(t, "{"+wantBody, "{"+body)
+}
+
+func TestTheTimeOfASideQuestionHoldsForAllItsTries(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		dispatch := &dispatched{}
+		l := &link{
+			Settings: Settings{Log: slog.New(slog.DiscardHandler), DispatchURL: "http://dispatch"},
+			session:  hubSession,
+			http:     &http.Client{Transport: served{dispatch}},
+			dial: func(context.Context) (io.ReadWriteCloser, error) {
+				return nil, errors.New("the launcher is away")
+			},
+		}
+		asked := time.Now()
+		require.True(t, l.run(t.Context(), Errand{Text: "Which branch is this?", Reply: "messages/d1/replies", Attempt: 1}))
+		require.Equal(t, questionMost, time.Since(asked))
+		require.Len(t, dispatch.wrote(), 1)
+		wantWrite(t, "POST /api/v2/messages/d1/replies {"+self+`,"attempt":1,"error":"the side question had no answer after 5m0s"}`, dispatch.wrote()[0])
+	})
+}
+
+// served answers each request in place, without a connection.
+type served struct{ http.Handler }
+
+func (s served) RoundTrip(r *http.Request) (*http.Response, error) {
+	answer := httptest.NewRecorder()
+	s.ServeHTTP(answer, r)
+	return answer.Result(), nil
 }
 
 func TestAPersonsCommandRunsOnce(t *testing.T) {

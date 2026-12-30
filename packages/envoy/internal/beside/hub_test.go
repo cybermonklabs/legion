@@ -236,6 +236,7 @@ func (h *hub) question(c *hubClient, id, params json.RawMessage) {
 		return map[string]any{"sessionUpdate": updateMessageChunk, "content": map[string]any{"type": "text", "text": text}}
 	}
 	say(h.session, words("The main conversation goes on."))
+	say("a-subagent", words("The subagent works on."))
 	say(c.copy, words("On branch "))
 	say(c.copy, words("main."))
 	say(c.copy, map[string]any{"sessionUpdate": updateToolCall, "toolCallId": "t1", "title": "look"})

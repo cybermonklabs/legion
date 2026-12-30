@@ -357,7 +357,7 @@ func (l *link) sent(ctx context.Context, method, address string, body any) bool 
 	}
 }
 
-// refusal is an answer that is not 200.
+// refusal is an answer that is no success.
 type refusal struct {
 	status int
 	body   string
@@ -407,7 +407,7 @@ func (l *link) fetch(ctx context.Context, method, address string, body any) ([]b
 	if err != nil {
 		return nil, err
 	}
-	if response.StatusCode != http.StatusOK {
+	if response.StatusCode/100 != 2 {
 		return nil, &refusal{status: response.StatusCode, body: string(raw)}
 	}
 	return raw, nil

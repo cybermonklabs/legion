@@ -86,14 +86,17 @@ var errAgain = errors.New("the agent did not answer")
 // run does an errand and tells Dispatch the result. It answers false when the program ends before that:
 // the next one asks a side question again, and the launcher does not run a command again.
 func (l *link) run(ctx context.Context, errand Errand) bool {
-	do := l.sideQuestion
-	if errand.Command != "" {
-		do = l.command
+	do, most := l.command, ctx
+	if errand.Command == "" {
+		var stop context.CancelFunc
+		most, stop = context.WithTimeout(ctx, questionMost)
+		defer stop()
+		do = l.sideQuestion
 	}
 	var answer string
 	var err error
 	for wait := time.Second; ; wait = min(2*wait, longestAsk) {
-		if answer, err = do(ctx, errand); ctx.Err() != nil {
+		if answer, err = do(most, errand); ctx.Err() != nil {
 			return false
 		}
 		if !errors.Is(err, errAgain) {
@@ -101,8 +104,7 @@ func (l *link) run(ctx context.Context, errand Errand) bool {
 		}
 		l.Log.Warn("a side question or a command is asked again", "reply", errand.Reply, "error", err)
 		select {
-		case <-ctx.Done():
-			return false
+		case <-most.Done():
 		case <-time.After(wait):
 		}
 	}
@@ -139,18 +141,20 @@ func (l *link) join(ctx context.Context, take func(acpclient.Update)) (*acpclien
 	return conn, conn.Session(acp.SessionId(joined.SessionID)), nil
 }
 
+// sideQuestion asks a copy of the conversation. The end of ctx is the end of the question's time.
 func (l *link) sideQuestion(ctx context.Context, errand Errand) (string, error) {
-	ctx, stop := context.WithTimeout(ctx, questionMost)
-	defer stop()
+	tooLate := fmt.Errorf("the side question had no answer after %s", questionMost)
 	var mu sync.Mutex
 	var answer strings.Builder
+	var asked acp.SessionId
 	apart := false
 	conn, session, err := l.join(ctx, func(u acpclient.Update) {
-		if string(u.SessionID) == l.session {
-			return
-		}
 		mu.Lock()
 		defer mu.Unlock()
+		// The lines of the conversation and of its subagents come here too.
+		if asked == "" || u.SessionID != asked {
+			return
+		}
 		switch u.Kind {
 		case updateToolCall:
 			apart = answer.Len() > 0
@@ -172,13 +176,22 @@ func (l *link) sideQuestion(ctx context.Context, errand Errand) (string, error) 
 			answer.WriteString(line.Update.Content.Text)
 		}
 	})
-	if err != nil {
+	switch {
+	case ctx.Err() != nil:
+		if err == nil {
+			_ = conn.Close()
+		}
+		return "", tooLate
+	case err != nil:
 		return "", err
 	}
 	// Its end frees the copy at the launcher.
 	defer func() { _ = conn.Close() }()
 	side, err := session.Fork(ctx, l.Dir)
 	if err == nil {
+		mu.Lock()
+		asked = side.ID()
+		mu.Unlock()
 		request := acp.PromptRequest{Prompt: textBlocks(sideNote + errand.Text)}
 		if errand.Writer != "" {
 			if request.Meta, err = acp.NewMeta(map[string]any{legionacp.KeyActingFor: errand.Writer}); err != nil {
@@ -191,7 +204,7 @@ func (l *link) sideQuestion(ctx context.Context, errand Errand) (string, error) 
 	defer mu.Unlock()
 	switch {
 	case ctx.Err() != nil:
-		return "", fmt.Errorf("the side question had no answer after %s", questionMost)
+		return "", tooLate
 	case errors.Is(err, acpclient.ErrNotOffered):
 		return "", errors.New("this agent cannot answer a side question")
 	case errors.Is(err, acpclient.ErrLost):
