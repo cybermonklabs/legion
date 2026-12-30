@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/checknames"
@@ -16,13 +17,6 @@ import (
 // WindowSourceLane is the Source of a view WindowView took from Dispatch's CI record. A stored view
 // with another Source, or none, was written by an older build from the listener's record.
 const WindowSourceLane = "lane"
-
-// WindowProjection is the Projection of a view WindowView takes: the rules it reads the record by.
-// It grows whenever a rule changes what a view of the same record holds, as when the window stopped
-// reading statuses of the checks Dispatch's and Legion's own processes post (spec R32). The window
-// serves no stored view of another Projection: an older build took it by rules this build does not
-// keep, and the window's repair pass takes it again from the record.
-const WindowProjection = 1
 
 // WindowChecks is the merge window's view of one head's checks (WindowView). Each check name is in
 // at most one of Passed, Failed, Running and NotPassed, with a detail:
@@ -40,8 +34,6 @@ const WindowProjection = 1
 // the base branch's rules pin to an App is judged by (mergewindow.CheckRun); Statuses each
 // context's newest status, in context order. Generation and StreamEpoch describe the newest
 // fact's position, not projection order. Evidence comes from the window reader's database snapshot.
-// Projection is WindowProjection in a view WindowView took, and 0 in one an older build stored
-// before views named their rules.
 type WindowChecks struct {
 	Passed      map[string]string `json:"passed"`
 	Failed      map[string]string `json:"failed"`
@@ -54,7 +46,6 @@ type WindowChecks struct {
 	StreamEpoch int64             `json:"stream_epoch"`
 	Evidence    json.RawMessage   `json:"evidence,omitempty"`
 	Source      string            `json:"source"`
-	Projection  int               `json:"projection"`
 }
 
 // RunRef is one check run as the window keeps it: its id, name, the App that created it (AppID,
@@ -105,7 +96,7 @@ func WindowView(h Head, verdictAppID string) WindowChecks {
 	view := WindowChecks{
 		Passed: map[string]string{}, Failed: map[string]string{}, Running: map[string]string{}, NotPassed: map[string]string{},
 		Runs: newestRuns(h.Runs, h.Missing, verdictAppID, false), AppRuns: newestRuns(h.Runs, h.Missing, verdictAppID, true),
-		Statuses: []WindowStatus{}, Generation: h.Generation, StreamEpoch: h.StreamEpoch, Source: WindowSourceLane, Projection: WindowProjection,
+		Statuses: []WindowStatus{}, Generation: h.Generation, StreamEpoch: h.StreamEpoch, Source: WindowSourceLane,
 	}
 	for start := 0; start < len(view.AppRuns); {
 		end := start + 1
@@ -137,6 +128,43 @@ func WindowView(h Head, verdictAppID string) WindowChecks {
 }
 
 const unreadPrefix = "unread: "
+
+// RedecideSelfPosted takes the decision of each name checknames.DispatchWritten holds that v holds
+// a status of from that name's runs alone (AppRuns), as WindowView now takes it. A view stored before
+// statuses of those names were left out (spec R32) can still hold such a name passed, failed or
+// running by its status; a reader of a stored view calls this before it reads the four sets. A name
+// that a gap left unread stays unread, the safe side, until the record is projected again; a name
+// with no run is in no set.
+func (v *WindowChecks) RedecideSelfPosted() {
+	for _, status := range v.Statuses {
+		name := status.Context
+		if !checknames.DispatchWritten(name) || strings.HasPrefix(v.NotPassed[name], unreadPrefix) {
+			continue
+		}
+		for _, set := range []map[string]string{v.Passed, v.Failed, v.Running, v.NotPassed} {
+			delete(set, name)
+		}
+		var runs []RunRef
+		for _, run := range v.AppRuns {
+			if run.Name == name {
+				runs = append(runs, run)
+			}
+		}
+		if len(runs) == 0 {
+			continue
+		}
+		if v.Passed == nil {
+			v.Passed = map[string]string{}
+		}
+		if v.Failed == nil {
+			v.Failed = map[string]string{}
+		}
+		if v.Running == nil {
+			v.Running = map[string]string{}
+		}
+		v.decide(runs)
+	}
+}
 
 func (v *WindowChecks) decide(runs []RunRef) {
 	var failed, running, passed *RunRef

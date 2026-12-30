@@ -78,7 +78,6 @@ type bootConfig struct {
 	NATSCredential                natscred.Credential
 	NATSReplicas                  int
 	MachineID                     string
-	BlockIndexTestWake            bool
 	SettleDelay                   time.Duration
 	SettlementResumePeriod        time.Duration
 	StreamKeepPeriod              time.Duration
@@ -90,7 +89,6 @@ type bootConfig struct {
 	CredentialCheck               time.Duration
 	ListenerTakeoverWindow        time.Duration
 	DefineBound                   time.Duration
-	GoingFrozenSearch             *core.GoingFrozenSearch
 	HorizonStallAfter             time.Duration
 	HorizonWarnEvery              time.Duration
 	EditNoticeQuiet               time.Duration
@@ -178,6 +176,7 @@ type bootConfig struct {
 	EnvoyCallDeadline         clock.Deadline
 	RoleHolderWindows         roles.Windows
 	SearchFillOff             bool
+	TextFillPauseBackends     int
 	TextTreeFillOff           bool
 	VersionPassOff            bool
 	SearchHedgeAfter          time.Duration

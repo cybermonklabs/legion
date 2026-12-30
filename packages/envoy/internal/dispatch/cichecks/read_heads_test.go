@@ -99,11 +99,12 @@ func TestReadHeadsReadsTheVersionEachHeadRowNames(t *testing.T) {
 
 // A stored version that names a check that Dispatch's or Legion's own processes post, in apps, in a
 // rename or in workflows, which Parse refuses and an importer that did not refuse it stored, fails
-// the whole read, naming the repository and the check, as a version that does not decode does: no
-// map of the read is used, since dropping that version alone would drop the apps pins of its other
-// names too. The same read without that repository answers (the control).
-// Mutant: the version dropped and the read answered, as before (no error; fails).
-func TestReadHeadsFailsOnAStoredVersionNamingASelfPostedCheck(t *testing.T) {
+// that repository's map alone, naming the repository and the check, and the read answers every
+// other repository's map: ErrorOf answers the failure for that repository and nil for the other,
+// and WholeError answers nil. The same read without that repository answers no error (the control).
+// Mutants: the whole read failed, as before (no map of acme/widgets; fails); the version dropped
+// and the read answered with no error (fails).
+func TestReadHeadsFailsOnlyTheRepositoryWhoseStoredVersionNamesASelfPostedCheck(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -117,8 +118,12 @@ func TestReadHeadsFailsOnAStoredVersionNamingASelfPostedCheck(t *testing.T) {
 		{"acme/verdict-workflow", "legion-verdict"},
 	} {
 		got, err := ReadHeads(ctx, database.Pool, []string{"acme/widgets", row.repo})
-		if err == nil || got != nil || !strings.Contains(err.Error(), row.repo) || !strings.Contains(err.Error(), strconv.Quote(row.name)) {
-			t.Errorf("%s: ReadHeads = %#v, %v; want no map and a failure naming %s and %q", row.repo, got, err, row.repo, row.name)
+		own := ErrorOf(err, row.repo)
+		if _, kept := got["acme/widgets"]; !kept || len(got) != 1 || own == nil || !strings.Contains(own.Error(), row.repo) || !strings.Contains(own.Error(), strconv.Quote(row.name)) {
+			t.Errorf("%s: ReadHeads = %#v, %v; want the map of acme/widgets alone and a failure naming %s and %q", row.repo, got, err, row.repo, row.name)
+		}
+		if other := ErrorOf(err, "Acme/Widgets"); other != nil || WholeError(err) != nil {
+			t.Errorf("%s: ErrorOf(acme/widgets) = %v and WholeError = %v, want nil and nil", row.repo, other, WholeError(err))
 		}
 	}
 	if got, err := ReadHeads(ctx, database.Pool, []string{"acme/widgets"}); err != nil || len(got) != 1 {

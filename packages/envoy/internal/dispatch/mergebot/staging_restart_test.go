@@ -1,10 +1,16 @@
 package mergebot_test
 
 import (
+	"encoding/json"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
@@ -151,5 +157,93 @@ func TestStagingMultiUnitCancelHoldDoesNotApplyToALargerCandidate(t *testing.T) 
 	r.step(t)
 	if all := r.all(t); len(all) != 2 || len(all[1].Members) != 3 || all[1].Verdict != mergebot.StagingPassed {
 		t.Fatalf("whole-group hold incorrectly became a prefix hold: %+v", all)
+	}
+}
+
+// A green land staging in flight across a restart concludes and lands on the window's views of
+// its members that the process before the restart stored: the new process serves each stored view
+// as stored, so each member's checks are read at its head, the staging passes with every member
+// ready, and the landing merges each member at its tested head. Mutant: a stored view the new
+// process does not serve until a later pass takes it again (a view with no projection read
+// unread): every member's checks read unread, the staging ends not_ready and nothing lands.
+func TestAGreenStagingInFlightAcrossARestartLandsOnTheStoredWindowViews(t *testing.T) {
+	r := newStagingRig(t)
+	g := wireLandingGitHub(r)
+	r.b.Modes[stagingRepo] = mergebot.ModeLand
+	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+	r.step(t)
+	if st := r.first(t); st.Verdict != "" || len(st.Pushes) != 1 {
+		t.Fatalf("the staging before the restart = %+v, want one in flight", st)
+	}
+
+	ctx := t.Context()
+	cieventstest.ServeForTest(t, r.p)
+	for _, m := range r.group.Members {
+		if err := delivery.UpsertPullRequestHead(ctx, r.p, nil, delivery.PullRequestHead{Repo: stagingRepo, Number: m.Number, HeadSHA: m.Head,
+			HeadRef: fmt.Sprintf("branch-%d", m.Number), BaseRef: botBranch, State: "open"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.p.Exec(ctx, `insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at, write_access)
+			values ($1, $2, 'alice', $4, 'APPROVED', $3, now(), true)`, stagingRepo, m.Number, m.Head, int64(m.Number)); err != nil {
+			t.Fatalf("store alice's approval of #%d at %s: %v", m.Number, m.Head, err)
+		}
+		payload, err := json.Marshal(map[string]any{"kind": "pr", "action": "synchronize", "repo": stagingRepo, "number": fmt.Sprint(m.Number),
+			"head_sha": m.Head, "base_ref": botBranch, "draft": "false"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := delivery.RecordWindowEnvelope(ctx, r.p, []string{stagingRepo}, string(payload)); err != nil {
+			t.Fatalf("record %s: %v", payload, err)
+		}
+		view := cievents.WindowChecks{Passed: map[string]string{}, Failed: map[string]string{}, Running: map[string]string{}, NotPassed: map[string]string{},
+			Statuses: []cievents.WindowStatus{}, Generation: 1, Source: cievents.WindowSourceLane}
+		for index, name := range []string{mergebot.CIOKCheck, "legion-verdict", "pr-title", "private-names"} {
+			run := cievents.RunRef{ID: int64(m.Number*10 + index), Name: name, Status: "completed", Conclusion: "success"}
+			view.Passed[name] = "success"
+			view.Runs = append(view.Runs, run)
+			run.AppID = actionsApp
+			view.AppRuns = append(view.AppRuns, run)
+		}
+		stored, err := json.Marshal(view)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.p.Exec(ctx, `
+			insert into pull_request_event_window_checks (repo, number, head_sha, settlement, failed_checks)
+			select $1, $2, $3, jsonb_set($4::jsonb, '{evidence}', to_jsonb(stamp)), '{}'
+			from ci_window_evidence_stamp($1, $3) stamp`, stagingRepo, m.Number, m.Head, stored); err != nil {
+			t.Fatalf("store the window's view of #%d at %s: %v", m.Number, m.Head, err)
+		}
+	}
+
+	before := r.b
+	r.b = &mergebot.Bot{Modes: before.Modes, Store: before.Store, Stagings: before.Stagings, StagingGitHub: before.StagingGitHub, Builder: before.Builder,
+		Tokens: before.Tokens, Teller: before.Teller, Writes: before.Writes, WindowLease: before.WindowLease, Log: before.Log}
+	read, err := delivery.ReadWindow(ctx, r.p, stagingRepo)
+	if err != nil {
+		t.Fatalf("ReadWindow after the restart: %v", err)
+	}
+	for index := range r.readiness.Snapshot.PullRequests {
+		pr := &r.readiness.Snapshot.PullRequests[index]
+		at := slices.IndexFunc(read.PullRequests, func(p delivery.WindowPullRequest) bool { return p.Head.Number == pr.Number })
+		if at < 0 || read.PullRequests[at].Facts == nil {
+			t.Fatalf("ReadWindow after the restart answered no facts of #%d: %+v", pr.Number, read.PullRequests)
+		}
+		f := read.PullRequests[at].Facts
+		pr.ChecksHead, pr.Unread, pr.CheckRuns = f.ChecksHead, f.Unread, f.CheckRuns
+		pr.FailedChecks, pr.PassedChecks, pr.RunningChecks, pr.SuccessfulChecks = f.FailedChecks, f.PassedChecks, f.RunningChecks, f.SuccessfulChecks
+	}
+
+	r.g.jobs[100] = greenStagingJobs()
+	r.step(t)
+	st := r.first(t)
+	if st.Verdict != mergebot.StagingPassed || len(departures(t, r, st.ID)) != 0 {
+		t.Fatalf("the staging concluded after the restart = %+v, departures %+v; want passed with every member; facts %+v; %s",
+			st, departures(t, r, st.ID), r.readiness.Snapshot.PullRequests, r.logs.String())
+	}
+	r.step(t)
+	want := []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
+	if got := g.merges(); !slices.Equal(got, want) || !landed(t, r) {
+		t.Fatalf("merges after the restart = %v, landed %t, failure %q; want %v; %s", got, landed(t, r), landingFailure(t, r), want, r.logs.String())
 	}
 }

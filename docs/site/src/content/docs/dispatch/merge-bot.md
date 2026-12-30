@@ -249,9 +249,10 @@ By that selection:
 - only a run of the App that the repository's `.dispatch/ci-checks.yaml` gives the name counts
   (else its `app_id`, else GitHub Actions), so a passing run of the same name by another App,
   which the window's own lists show as successful, proves nothing;
-- in event serving, a run Dispatch writes itself proves nothing: the window's own runs
-  (`merge-window`, `Legion merge order` and `merge-bot`), `legion-verdict` by the verdict App, and
-  the window's approval check by its App (`DISPATCH_MERGE_WINDOW_APPROVAL_CHECK` and
+- in event serving, a run Dispatch writes itself proves nothing: a run of any of the six checks
+  that Dispatch's or Legion's own processes post (`Dispatch verification`, `Legion verification`,
+  `legion-verdict`, `Legion merge order`, `merge-window` and `merge-bot`), whichever App posted it,
+  and the window's approval check by its App (`DISPATCH_MERGE_WINDOW_APPROVAL_CHECK` and
   `DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID`);
 - a check that names a renamed job is read through the map's `checks` entry;
 - a failed or running run fails the check, a run that concluded success passes it, and a run
@@ -285,7 +286,8 @@ serving, each read at a head where a check CI proves selected a head logs
 `dispatch: merge gate: read the listener's CI record at a head` with `ci_heads` and the record's
 `listings` and `gets`, counted at each listing of a head's keys and each get of a key that the
 record's reader sends: one listing of the keys of each of the issue's pull requests at the head and
-one get of each key the listings find.
+one get of each key the listings find. What the reader asks again where such a get finds no message
+is not counted.
 
 The bot requires at a pull request only the checks that apply to it. It takes the pull request's
 branch from the issue's stored pull request heads, with no read of GitHub: a check that names

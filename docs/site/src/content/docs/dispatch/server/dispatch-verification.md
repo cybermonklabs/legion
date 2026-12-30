@@ -53,11 +53,9 @@ The issue page's checks chip judges none of them either, and reads `none` for a 
 Every API write that would introduce such a `ci_check` is refused with `400 INVALID_CI_CHECK`, and settlement removes one from a browser's write with a `block.invalid` event.
 No CI run proves a check that an earlier build stored with such a `ci_check`.
 A repository's `.dispatch/ci-checks.yaml` may not name one either, as a mapped name, an `apps` name or a `workflows` name.
-A stored version of the map that names one fails each read of it: the checks it would prove read as unread, naming the failure, and an agent's result write that needs the map fails.
+A stored version of the map that names one fails each read of that repository's map, and of no other repository's: the checks it would prove read as unread, naming the failure, and an agent's result write that needs the map fails.
 The merge window counts a commit status of one of those names in none of its check lists: only the check's run counts.
 A gap in the commit statuses of one of those names hides none of that check's runs, since the window reads no status of it.
 That holds only in a view that the store accepts (`ci_window_evidence_current`): the store refuses a head's whole view while, for example, a receipt of the head has no stored copy.
-The window also serves no view that an older build stored by other rules, such as one that read those statuses: the head's checks read as unread, naming why, until the window takes the view again from Dispatch's CI record.
-It does so in the first repair pass of each process, which runs at the process's start, and on the next CI event that Dispatch applies at the head, even one that changes nothing.
-A delivery that Dispatch already applied is refused as a duplicate and takes nothing again.
+In a view that an older build stored, which may hold such a name decided by its status, the window decides each of those names from its runs alone when it reads the view; a name that a gap left unread stays unread.
 A hold of the head as a whole hides every name, a status made before the CI lane's latest activation its cause or not: such a status proves no check, but its time proves that the head is older than the activation, so a delivery of any run of it may have been lost ([CI backfill](/legion/dispatch/server/ci-backfill/)).

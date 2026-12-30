@@ -11,13 +11,6 @@ func TestParseRepoEntriesReadsEachRepositoryAndItsProject(t *testing.T) {
 	entries, err := ParseRepoEntries(" Acme/Widgets =WIDG, acme/Tools=TOOLS7 ", []string{"acme/tools", "ACME/widgets"})
 	require.NoError(t, err)
 	require.Equal(t, RepoEntries{{Repo: "acme/widgets", Project: "WIDG"}, {Repo: "acme/tools", Project: "TOOLS7"}}, entries)
-
-	project, ok := entries.Project("ACME/Widgets")
-	require.True(t, ok)
-	require.Equal(t, "WIDG", project)
-	project, ok = entries.Project("acme/other")
-	require.False(t, ok)
-	require.Empty(t, project)
 }
 
 func TestParseRepoEntriesRefusesARepositoryOutsideTheWindow(t *testing.T) {
@@ -82,9 +75,6 @@ func TestBlankVerificationReposIsOff(t *testing.T) {
 		entries, err := ParseRepoEntries(value, nil)
 		require.NoError(t, err)
 		require.Empty(t, entries)
-		project, ok := entries.Project("acme/widgets")
-		require.False(t, ok)
-		require.Empty(t, project)
 	}
 }
 

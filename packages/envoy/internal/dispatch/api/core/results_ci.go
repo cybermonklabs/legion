@@ -403,17 +403,13 @@ func (s *Server) ciAtHeadsOf(ctx context.Context, at string, heads []delivery.Ne
 		return atHeads, nil, 0, nil
 	}
 	ciMaps, err := cichecks.ReadHeads(ctx, s.Deps.Store.Pool, repos)
-	if err != nil {
-		for index := range atHeads {
-			if !atHeads[index].skipped {
-				atHeads[index].mapErr = err
-			}
-		}
-	}
 	for index, head := range heads {
+		if !atHeads[index].skipped {
+			atHeads[index].mapErr = cichecks.ErrorOf(err, refs.RepoKey(head.Repo))
+		}
 		atHeads[index].ciMap = ciMaps[refs.RepoKey(head.Repo)]
 	}
-	return atHeads, ciMaps, read, err
+	return atHeads, ciMaps, read, cichecks.WholeError(err)
 }
 
 func (s *Server) readCIRecordAt(ctx context.Context, reader *ComparisonReader, issueKey string, heads []delivery.NewestHead, asked []string, gate *CiGate) ([]ciAtHead, error) {
@@ -431,18 +427,30 @@ func (s *Server) readCIRecordAt(ctx context.Context, reader *ComparisonReader, i
 	if err != nil {
 		return nil, err
 	}
-	evidence := s.Deps.CiEvidence()
+	asks := make([]cievents.HeadRef, 0, read)
+	for index, head := range heads {
+		if !atHeads[index].skipped && atHeads[index].mapErr == nil {
+			asks = append(asks, cievents.HeadRef{Repo: head.Repo, SHA: head.HeadSHA})
+		}
+	}
+	records, err := s.Deps.CiEvidence().ReadHeads(ctx, asks)
 	for index, head := range heads {
 		at := &atHeads[index]
 		if at.skipped {
 			continue
 		}
-		recorded, err := evidence.Read(ctx, head.Repo, head.HeadSHA)
-		switch {
-		case err != nil:
+		if at.mapErr != nil {
+			counts.Failed++
+			continue
+		}
+		if err != nil {
 			at.recordErr = err
 			counts.Failed++
 			continue
+		}
+		recorded := records[0]
+		records = records[1:]
+		switch {
 		case !recorded.Known:
 			counts.Unknown++
 		case recorded.Whole():
@@ -497,7 +505,7 @@ func (s *Server) readCIRecordsAt(ctx context.Context, reader *ComparisonReader, 
 	}
 	for index, head := range heads {
 		at := &atHeads[index]
-		if at.skipped {
+		if at.skipped || at.mapErr != nil {
 			continue
 		}
 		pulls := ciPullsAt(head, attributed)
@@ -582,7 +590,13 @@ func (s *Server) readCIAtHeads(ctx context.Context, reader *ComparisonReader, is
 	if err != nil {
 		return atHeads, nil
 	}
-	reads := s.readCIHeads(ctx, heads, asked, ciMaps, ordinaryHeads)
+	readable := make(map[ciHeadKey]bool, len(ordinaryHeads))
+	for index, head := range heads {
+		if key := ciHeadKeyOf(head.Repo, head.HeadSHA); ordinaryHeads[key] && atHeads[index].mapErr == nil {
+			readable[key] = true
+		}
+	}
+	reads := s.readCIHeads(ctx, heads, asked, ciMaps, readable)
 	attributed, err := reader.attributedHeads(ctx, issueKey)
 	if err != nil {
 		return nil, err
@@ -590,7 +604,7 @@ func (s *Server) readCIAtHeads(ctx context.Context, reader *ComparisonReader, is
 	var wholeReads []delivery.CIWholeRead
 	for index, head := range heads {
 		read := reads[index]
-		if !ordinaryHeads[ciHeadKeyOf(head.Repo, head.HeadSHA)] {
+		if !readable[ciHeadKeyOf(head.Repo, head.HeadSHA)] {
 			continue
 		}
 		atHeads[index].read = read
