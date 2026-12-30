@@ -4,14 +4,15 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPatch, Pattern: "/me/agent-tokens/{id}", Caller: callerRule{Kind: callerPersonApprove}, Versions: onlyV2,
-		Sight:             sightOwn,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPatch, Pattern: "/me/agent-tokens/{id}", Caller: core.CallerRule{Kind: core.CallerPersonApproveForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight:             core.SightOwnForAPI,
 		OwnerRules:        []store.OwnerRule{store.OwnerManagesPersonalTokens},
 		CreatesCredential: true,
 		Description: "Set the scopes of one of the caller's personal agent tokens: the whole set it is to " +
@@ -23,13 +24,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"expires_at. Needs the person and " +
 			"approve scopes. " +
 			"404 AGENT_TOKEN_NOT_FOUND for an id that is no token of the caller's, another person's and one that GET leaves out of this request's list among them.",
-		Handler:                s.updateAgentTokenV2,
-		AuthorizeStoredSuccess: s.authorizeStoredAgentTokenV2,
-		Resource:               "agent-tokens", Kind: kindItem, Key: "{id}",
-		Body:     requestBody{Kind: bodyJSON, Type: updateAgentTokenScopesInput{}},
-		Shape:    routeShape{Status: http.StatusOK, Response: model.AgentToken{}},
-		Scope:    scopeSession,
+		Handler:                (&server{Server: s}).updateAgentTokenV2,
+		AuthorizeStoredSuccess: (&server{Server: s}).authorizeStoredAgentTokenV2,
+		Resource:               "agent-tokens", Kind: core.KindItemForAPI, Key: "{id}",
+		Body:     core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: updateAgentTokenScopesInput{}},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: model.AgentToken{}},
+		Scope:    core.ScopeSessionForAPI,
 		IDs:      v2TokenIDs(),
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, agentTokenMissingRefusal, tokenScopesInvalidRefusal},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, agentTokenMissingRefusal, tokenScopesInvalidRefusal},
 	}
 })
