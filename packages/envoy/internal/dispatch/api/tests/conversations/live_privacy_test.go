@@ -627,15 +627,15 @@ func TestOpenPagesHearThatTheLastRestrictionEnded(t *testing.T) {
 				rig.Sockets(t, 2)
 				tc.restrict(t, rig)
 				rig.passAccessRefresh(t)
+				if fails {
+					gate.Arm(readsRestriction, func(ctx context.Context, conn *pgx.Conn) { _ = conn.Close(ctx) })
+					rig.passAccessRefresh(t)
+				}
 				page.subscribe(t, nil)
 				page.forget()
 				watcher.SubscribeAgent(t, "agent", vaultAgent)
 				if got := watcher.AgentFrame(t, "agent", api.AgentEventResponderForTest); got != noResponder {
 					t.Fatalf("the view opened with %s, want %s", got, noResponder)
-				}
-				if fails {
-					gate.Arm(readsRestriction, func(ctx context.Context, conn *pgx.Conn) { _ = conn.Close(ctx) })
-					rig.passAccessRefresh(t)
 				}
 				tc.free(t, rig)
 				rig.passAccessRefresh(t)
@@ -713,19 +713,21 @@ func TestAPageAsksNothingMoreWhileEverythingIsPublic(t *testing.T) {
 	if got := page.through(t, want[len(want)-1]); !slices.Equal(got, want) {
 		t.Errorf("carol got the events %v, want each of %v", got, want)
 	}
-	rig.openAgentView(t, page.client, vaultAgent)
-	asked := statements.Since(from)
-	if slices.ContainsFunc(asked, func(statement apitest.DrivenStatement) bool { return readsReader(statement.Sql) }) {
-		t.Error("the page read again which projects its reader sees")
-	}
-	if asked = asksOfReaders(asked); len(asked) != 0 {
+	if asked := asksOfReaders(statements.Since(from)); len(asked) != 0 {
 		t.Errorf("the page asked what its reader may see: %+v", asked)
 	}
 	from = statements.Count()
+	rig.append(t, model.Event{Type: model.AccessGroupChangedEventType, Payload: model.AccessGroupEventPayload{Name: "crew", Change: model.AccessGroupCreated}})
+	page.through(t, rig.storeEvent(t, "OPEN", model.ProjectCreatedEventType, `{"visibility": "public"}`))
+	if slices.ContainsFunc(statements.Since(from), func(statement apitest.DrivenStatement) bool { return readsReader(statement.Sql) }) {
+		t.Error("a change of a group or a new public project made the page read again which projects its reader sees")
+	}
+	from = statements.Count()
+	rig.openAgentView(t, page.client, vaultAgent)
 	if response := rig.history(t, carol, "/api/v2", vaultAgent, "cursor"); response.Code != http.StatusOK {
 		t.Errorf("the history answered %d %s, want a page", response.Code, response.Body)
 	}
 	if asked := asksOfReaders(statements.Since(from)); len(asked) != 0 {
-		t.Errorf("the history asked whether its reader may see the agent: %+v", asked)
+		t.Errorf("the agent view and the history asked whether their reader may see the agent: %+v", asked)
 	}
 }
