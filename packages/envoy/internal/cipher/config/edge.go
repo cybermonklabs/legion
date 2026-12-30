@@ -101,6 +101,15 @@ func parseWorkspaceDomains(raw string) ([]string, error) {
 	return domains, nil
 }
 
+func signInDomainOK(domain string) bool {
+	name := strings.TrimSuffix(domain, ".")
+	if !strings.Contains(name, ".") {
+		name = "a." + name
+	}
+	_, ok := oidc.DomainALabels(name)
+	return ok
+}
+
 func (c *Config) WorkspaceDomains() []string {
 	if c.SignIn.Domain == "" {
 		return nil
