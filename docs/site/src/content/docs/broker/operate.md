@@ -388,8 +388,8 @@ without `NATS_SERVICE_TOKEN_FILE`, the file with its pod's own token for the aud
 `BROKER_NATS_K8S_AUDIENCE`, by which it signs in there. The start then logs
 `NATS connection cut state=on`. Without both settings it logs `NATS connection cut state=off`, a
 connection whose right has ended stays until its login ends, and the operator can end no pod and no
-account. Do not take the settings away again once a pod has ended: a broker without them does not ask
-for ended pods and lets it in.
+account.
+Do not take the settings away again once a pod has ended: a broker without them does not ask for ended pods at the hub and lets it in there, while its HTTP routes go on refusing it.
 
 With both, each broker looks every 2 seconds for rights that have ended and has the hub's servers end
 their connections, within 10 seconds of the end. Such an end is a change of a session's mail path, a
@@ -429,9 +429,15 @@ can say too early that the old path has ended.
 The answer has the time from which the end counts (`ended_at`) and the number that the log names under
 `ends` (`cut`). The hub refuses such a token as `service_ended` in
 `broker_nats_callout_decisions_total`, and the routes of the operator and of the move tool answer it
-403 `service_ended`. **The broker's other HTTP routes do not ask that.** They take such a token until
-it runs out, up to an hour, and a pod that still runs gets new ones: delete the pod as well. Before you
-end the last good pod of the broker, start another one: an ended one cuts nothing.
+403 `service_ended`.
+**On the broker's other HTTP routes an ended pod or account gets nothing new, and what it got before the end stops.**
+The token endpoint answers its trade `invalid_grant`.
+Its token login, an enrollment, and its registration of a session, a pane or an actor are answered 403 `service_ended`.
+The access tokens that it traded for before the end are no longer live, and neither are the tokens that a daemon made with them.
+Its machine logins are refused, the pod's own enrollments renew no more, and neither do a machine's own sessions under such a login.
+Other pods that its login enrolled go on, and so does a person's sign-in that was finished on the machine before the end.
+**The broker's other routes take the platform token itself until it runs out**, up to an hour, and a pod that still runs gets new ones: delete the pod as well.
+Before you end the last good pod of the broker, start another one: an ended one cuts nothing.
 A Kubernetes account is refused with `kubernetes_account`: its good pods would stay out with the bad
 one until each has a new token, which takes most of an hour, so end the one pod. While the ends cannot
 be read, every service is refused as `login_database_unread`, but not the operator and not the broker's

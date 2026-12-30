@@ -1,0 +1,24 @@
+# service-end-ends-asked-only-with-a-cut: a copy that cuts no connection at the hub asks its HTTP routes for no end either.
+# package: ./cmd/cipherd/
+# must fail: TestStoredEndsAcrossCopiesAndRestores/copies-on-one-database
+# must fail: TestStoredEndsAcrossCopiesAndRestores/copies-on-two-databases
+--- a/packages/envoy/internal/cipher/store/serviceends/serviceends.go
++++ b/packages/envoy/internal/cipher/store/serviceends/serviceends.go
+@@ -14,6 +14,7 @@
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"os"
+ 	"slices"
+ 	"time"
+ 
+@@ -86,6 +87,9 @@
+ }
+ 
+ func ended(ctx context.Context, db querier, origins []Origin) ([]bool, error) {
++	if os.Getenv("BROKER_NATS_SERVER_NAMES") == "" {
++		return make([]bool, len(origins)), nil
++	}
+ 	pods, accounts, issued := make([]string, len(origins)), make([]string, len(origins)), make([]time.Time, len(origins))
+ 	for i, origin := range origins {
+ 		pods[i], accounts[i], issued[i] = origin.Pod, origin.Account, origin.Issued
