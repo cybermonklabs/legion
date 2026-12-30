@@ -325,6 +325,8 @@ A database that holds one copy's census refuses every other copy id before it ap
 Go on with the copy id that the refusal names, or restore the dump afresh and copy it under a new one; a restore that no copy has counted takes any id.
 After migrations, before its census or any scrub or multiply step, every copy checks the live table and column catalog against its rules.
 The same check runs again on resume; an unclassified column stops the copy with its table and column name, before a progress row or copied row is written.
+The census counts the source's document versions that the server refuses as corrupt, by SQLSTATE, as `census.unreadable_versions` in *copy.json*, and each start logs them.
+The copy goes on past them: a public one stands as it is and gets no display tree, and a private one loses its search words and the digest of its old text.
 When the Dispatch image's migrate step has already completed, `loadgen copy -image-migrated -after-copy-fill search_items` checks compatibility before writing and does not run its compiled migrations.
 It requires the complete version/name/checksum ledger of a supported server, a copy rule for every public table or its partitioned parent, and the triggers and functions that maintain the tables no longer filled by boot work.
 The recognized migration ledgers are `084016198` and `f860341665d982f7cabc517f5904162d4977b4d6`; recognizing a ledger does not bypass the table, column or behavior checks.
