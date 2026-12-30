@@ -51,6 +51,9 @@ func ForgetCaller(ctx context.Context) {
 		held.resolved, held.actor, held.human = false, model.Actor{}, false
 		held.guard.Unlock()
 	}
+	if noted, ok := ctx.Value(RefusalScopeKey{}).(*RefusalScope); ok {
+		noted.Caller, noted.Known = ResolvedCaller{}, false
+	}
 }
 
 // Caller is the caller held kept, and whether it kept one.
