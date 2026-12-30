@@ -138,9 +138,9 @@ func (r *ownerStepsRig) seedAdmitted(rank string, seq int64) {
 	architect := r.token(claim.RoleArchitect)
 	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
 		Token: architect, Project: r.project, Tree: r.key, Issue: r.key, Role: claim.RoleArchitect,
-		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
+		State: supervise.StateQueued,
 	}); err != nil {
-		t.Fatalf("record the architect's unfinished launch on %s: %v", r.key, err)
+		t.Fatalf("record the architect's queued claim on %s: %v", r.key, err)
 	}
 	writePrompt(t, r.cfg, architect)
 }
