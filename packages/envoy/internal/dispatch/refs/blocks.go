@@ -139,8 +139,6 @@ func ReadBlockIndex(ctx context.Context, q store.Queryer, artifactID string) (Bl
 				return fmt.Errorf("scan a block mention of %s: %w", artifactID, err)
 			}
 			link.named = nodeKind != nil && nodeAddress != nil
-			// A row marked with a node other than its block's - an ask block's shaped, on the ask's
-			// node - is stated out of that node, as its retraction is once the row goes.
 			if link.named && *nodeKind != BlockNodeKind {
 				link.nodeKind, link.nodeAddress = *nodeKind, *nodeAddress
 			}
