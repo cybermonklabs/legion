@@ -43,9 +43,11 @@ func (w *turnWriter) loadFirst(ctx context.Context) error {
 		return nil
 	}
 	w.queue.startLoad(w.turn)
+	w.stopAging()
 	began := time.Now()
 	defer func() {
 		w.started = w.started.Add(time.Since(began))
+		w.startAging()
 		w.queue.giveBack(w.turn)
 	}()
 	return w.load.Load(ctx)
