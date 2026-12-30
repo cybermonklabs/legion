@@ -40,10 +40,10 @@ func TestATurnStoppedBeforeItsPromptLeavesTheMessage(t *testing.T) {
 	log := slog.New(slog.DiscardHandler)
 	r := &runner{
 		life: t.Context(), log: log, journal: kept, changed: make(chan struct{}), messages: make(map[string]*message),
-		hub: acphub.New(t.TempDir(), nil, log),
+		hub: acphub.New(t.TempDir(), nil, log), commands: map[string]bool{"compact": true},
 	}
 	r.mu.Lock()
-	if err := r.begin(journal.KindWork, "m-81", nil); err != nil {
+	if err := r.begin(journal.KindWork, "m-81", []acp.ContentBlock{acp.TextBlock("/compact")}); err != nil {
 		t.Fatal(err)
 	}
 	r.messages["m-81"] = &message{turn: r.turn}
@@ -55,6 +55,9 @@ func TestATurnStoppedBeforeItsPromptLeavesTheMessage(t *testing.T) {
 	r.prompts.Wait()
 	if r.turn.sent || r.messages["m-81"] != nil {
 		t.Error("a person stopped a turn before its prompt went out, and its message is still held: nobody can offer it again")
+	}
+	if r.ranCommand(r.turn, false) {
+		t.Error("a person stopped a turn before its prompt went out, and its command counts as run")
 	}
 }
 
