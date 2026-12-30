@@ -269,15 +269,15 @@ async function watchRows(page: Page): Promise<void> {
 }
 
 async function expectNothingMoved(page: Page, what: string): Promise<void> {
+  await page.waitForFunction(() => (window.__treeWatch?.frames ?? 0) > 2);
   const watch = await page.evaluate(() => {
     const held = window.__treeWatch;
     if (held === undefined) return undefined;
     held.stopped = true;
-    return { frames: held.frames, moved: held.moved, rows: Object.keys(held.base).length };
+    return { moved: held.moved, rows: Object.keys(held.base).length };
   });
   expect(watch, `the row watch of ${what} ran`).toBeDefined();
   expect(watch?.rows, `the rows the watch of ${what} measured`).toBe(ALL_ROWS);
-  expect(watch?.frames ?? 0, `the frames the watch of ${what} read`).toBeGreaterThan(2);
   expect(watch?.moved, `rows that moved on ${what}`).toEqual([]);
 }
 
