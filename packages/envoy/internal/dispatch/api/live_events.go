@@ -104,26 +104,25 @@ func (s *server) feedEvents(ctx context.Context, stream core.LiveStreamer, sub s
 		s.endEventsAfterFailure(ctx, stream, sub, since, eventsEnd{reason: "could not read the event log", err: err, through: &through, lag: replay.lag})
 		return
 	}
-	if since != nil && replay.complete {
-		lost, err := s.lostProjectBeforeResume(ctx, readerCtx, *since)
-		if err != nil {
+	viewer, held := socketViewer(readerCtx)
+	var losses []int64
+	if held {
+		if losses, err = s.projectLossesSince(ctx, viewer, replay.start); err != nil {
 			s.endEventsAfterFailure(ctx, stream, sub, since, eventsEnd{reason: "could not read whether the reader lost a project", err: err, lag: replay.lag})
 			return
 		}
-		replay.complete = !lost
+		replay.complete = replay.complete && !viewer.Restricted && len(losses) == 0
 	}
 	if stream.SendWait(ctx, liveEventsStart(sub, replay.start, replay.complete)) != nil {
 		return
 	}
-	viewer, _ := socketViewer(readerCtx)
 	delivery := socketEventDelivery{
 		server: s, stream: stream, sub: sub, start: replay.start, ctx: readerCtx, viewer: viewer, epoch: epoch, ended: subscription.Ended,
-		readsAgain: !replay.complete,
+		toldLosses: losses,
 	}
 	if !delivery.sendPage(ctx, replay.start, replay.events) {
 		return
 	}
-	delivery.readsAgain = false
 
 	after := replay.after
 	for {
@@ -182,7 +181,7 @@ type socketEventDelivery struct {
 	viewer     model.Viewer
 	epoch      <-chan struct{}
 	ended      <-chan struct{}
-	readsAgain bool
+	toldLosses []int64
 }
 
 func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events []core.RelayedEvent) bool {

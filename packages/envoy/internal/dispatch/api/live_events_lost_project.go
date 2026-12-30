@@ -23,31 +23,20 @@ const projectLostSQL = `(e.type = 'project.access_changed' and e.payload->>'proj
 	or e.type = 'access_group.changed' and e.payload->>'change' in ('updated', 'deleted') and not exists (
 		select 1 from access_group_members m where m.group_name = e.payload->>'name' and m.person = $4))`
 
-func (s *server) projectLostSince(ctx context.Context, viewer model.Viewer, since int64) (lost bool, err error) {
+func (s *server) projectLossesSince(ctx context.Context, viewer model.Viewer, since int64) (losses []int64, err error) {
+	if viewer.Restricted || access.SeesEveryRow(viewer) {
+		return nil, nil
+	}
 	sees := viewer.Sees
 	if sees == nil {
 		sees = []string{}
 	}
 	err = s.Deps.Store.Pool.QueryRow(ctx, `
-		select exists (
-			select 1 from events e left join project_access_changes c on c.event_id = e.id
-			where e.id > $1 and `+projectLostSQL+`)
-	`, since, sees, viewer.Open, viewer.Person).Scan(&lost)
-	return lost, err
-}
-
-func (s *server) lostProjectBeforeResume(ctx, readerCtx context.Context, since int64) (bool, error) {
-	viewer, held := socketViewer(readerCtx)
-	if !held {
-		return false, nil
-	}
-	if viewer.Restricted {
-		return true, nil
-	}
-	if access.SeesEveryRow(viewer) {
-		return false, nil
-	}
-	return s.projectLostSince(ctx, viewer, since)
+		select array_agg(e.id)
+		from events e left join project_access_changes c on c.event_id = e.id
+		where e.id > $1 and `+projectLostSQL+`
+	`, since, sees, viewer.Open, viewer.Person).Scan(&losses)
+	return losses, err
 }
 
 func socketViewer(ctx context.Context) (model.Viewer, bool) {
@@ -87,7 +76,7 @@ func (d *socketEventDelivery) followAccessEvent(ctx context.Context, event model
 	switch event.Type {
 	case projectAccessChanged:
 		if change := accessChangeOf(event); change.Change == model.AccessVisibilityChanged && change.Visibility == model.ProjectPrivate {
-			if !d.readsAgain {
+			if !slices.Contains(d.toldLosses, event.ID) {
 				privateNow = &change.Project
 			}
 		} else if access.SeesEveryRow(viewer) {
