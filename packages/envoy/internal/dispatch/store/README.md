@@ -730,3 +730,106 @@ The stored prefix adds 2,052 bytes a row to the 3,076 of the full vector.
 The meaning arm's pull request must demonstrate that the cold path meets the search bound, or keep the meaning half answering by keyword when that path would exceed it.
 In the one-graph measurement, two fully cold meaning-arm queries took 59.2 and 21.8 seconds after a preceding query hit its 60-second statement timeout; warm runs alone do not establish the bound.
 
+## Event delivery state
+
+`event_delivery_state` owns `published_at`, `attempt_count`, `next_attempt_at`, `published_destinations`, `publish_error`, `refused_destinations`, `owed_keys` and `owed_seq`.
+Its primary key is the event id, and no other index depends on those changing values.
+`event_delivery_queue` owns the indexed outstanding schedule, while `event_delivery_publications` owns the publication order of people's words.
+The three `event_delivery*` views expose legacy rows without state during seeding.
+They select by state-row presence, since a null `owed_keys` means that no snapshot is known.
+
+`outbox_task_reconciliation_queue` separately holds unpublished mapped pending target events, keyed by their target event id.
+The mapping insert and every state change refresh its authoritative retry time in the same transaction.
+Fresh, retry, owner-window and oldest reads use its indexes, so completed target history does not enter those reads.
+The task queue's covering schedule index `(next_attempt_at, id) include (owner)` bounds fresh and due ranges even when a completed burst leaves sparse index pages.
+Its covering owner index `(owner, id) include (next_attempt_at)` can avoid heap reads while the queue's pages are all-visible; lower visibility can still make another owner plan cheaper.
+Migrations `20261229165838` and `20261229165922` build these non-unique indexes concurrently; both permit ordinary reads and writes and can wait for older snapshots.
+They leave the original task indexes and ordinary `event_delivery_queue` unchanged; an image rollback needs no schema change, and their down files remove only the added performance indexes outside a transaction.
+The task-table down script also removes both added index versions, so the migration runner rebuilds the indexes after a table rollback and upgrade.
+The queue references the pair mapping, whose source and target references cascade on event deletion and truncation.
+The mapping, queue and source markers remain unreadable to `dispatch_reader`.
+
+Migration `20261229085819` creates the tables and keyed bridge, without rewriting event history.
+The leased boot repair `seed-event-delivery-state` calls `events.SeedDeliveryState` in pages of 500, each transaction below a proven event horizon; `event_delivery_rollout.cursor_id` resumes it.
+The migration's trigger lock waits out earlier event writers and records their highest id as `event_delivery_rollout.through_id`; every later insert gets state through the bridge.
+Seeding completes only after the safe horizon reaches that watermark and every page through it has committed, so its completion check reads no continuously growing tail.
+Each pass runs for at most 30 seconds and pauses 10 milliseconds between pages.
+An unfinished pass resumes after the boot repair's jittered backoff, from 1 minute up to 64 minutes; large histories can therefore take several passes and their intervening backoffs to finish seeding.
+The bridge copies an older build's delivery changes atomically only when at least one of the eight values changes.
+Metadata updates insert missing state, lock the authoritative state row and refresh the pending-payload and owner schedule without replacing newer delivery values.
+The publisher's `event_delivery_record` function keeps settlement, recipients and graph rows atomic, locks event ids in order and writes no unchanged delivery state.
+
+The rollout has three release gates:
+
+1. This release keeps `event_delivery_rollout.legacy_writes = true`, seeds and reads state while mirroring changes into the legacy event columns.
+   Old publishers and image rollback remain valid.
+
+2. A release after the last legacy reader may set `legacy_writes = false` once `seeded` is true and every old writer and old rollback target is gone.
+   Settlement and controller wakes then change state alone.
+   An attempted legacy delivery change fails with SQLSTATE `55000`.
+
+3. At least one release later, remove the old columns, compatibility bridge and fallback view arms, and retire their indexes through `retired_indexes.go`.
+   This change does not perform that removal or activate state-only mode.
+
+Before an image rollback from state-only mode to an old build, stop publishers and controller wakes, set `legacy_writes = true`, then copy the eight state fields into `events` in bounded event-id pages, updating only rows whose values differ.
+The bridge rejects changed legacy fields with `55000` until that flag is restored.
+Compare every state's eight values with the legacy row before starting the old build.
+Keep the state-aware build available until that reconciliation finishes.
+To remove the schema, no process of a release that carries these migrations may be serving.
+Run `20261229093646_outbox_task_reconciliations.down.sql`, then `20261229085820_event_delivery_record.down.sql`, then `20261229085819_event_delivery_state.down.sql`.
+The first file refuses while mapped targets remain owed and permanently deletes pair send-mode evidence once they finish.
+It restores the scheduling function that preceded the target queue.
+The last file locks events, state and rollout in writer order before comparing the eight values.
+It refuses removal while state-only mode is active, any state differs from its legacy event, or the target queue schema still exists.
+Run each down file in one transaction as [Migration guardrails](#migration-guardrails) requires.
+Each down file deletes its `schema_migrations` row so a later upgrade applies it again.
+The last file also clears `20261229191607`, so an upgrade reinstalls the insert-schedule function bodies.
+
+The physical-write harness in `outbox/delivery_write_cost_test.go` runs the actual product entry points with 1,000 and 10,000 completed history events, twenty owners and forty foreground events.
+The same file runs on the pre-State parent `502671e1a6bf9bb653693366f06c10c4dd6f9a17` with its baseline adapter and on the State tree in compatibility and state-only modes.
+The parent and the earlier baseline binding `312291510aae20e18e8c488d9d318a7d070eb9e3` have the identical full tree `23b5c67bf4c702c302e359848945533131a0f433`.
+Compare the logged workload digest across storage modes before comparing their costs.
+The history sizes describe this fixture's populations, not a production population or a shared ten-times load run.
+The history type distribution is skewed: all completed person messages belong to T-10 and T-20, while T-1's holder query sees no completed person-message history.
+All modes use that same distribution; this fixture does not claim balanced person-message history across owners.
+
+`outbox_delivery_cost_current_test` and `outbox_delivery_cost_ten_times_test` each run one history size serially with their own PostgreSQL service.
+The supplemental `outbox_delivery_mapped_cost_current_test` and `outbox_delivery_mapped_cost_ten_times_test` measure ten live mapped targets over 1,000 and 10,000 completed mappings in both State modes.
+The mapped workload has no pre-State counterpart and is reported separately from the identical ordinary workload.
+Every new root keeps the default 60-second case cap, and each new small part has a 60-second deadline.
+
+Each physical interval records every public table's inserts, updates, deletes, HOT and new-page updates, live/dead estimates, heap/index/total bytes and maintenance counters, with aggregate totals.
+It separates history import, bounded seed/activation, broker append/insert bridge, deterministic timestamp setup, catch-up writes and each settlement phase.
+It preserves table reloptions and reports the settings that affect WAL, insert-LSN distance, `pg_stat_wal`, checkpoint counts, autovacuum workers and other active or uninspectable clients.
+Before the initial physical check, a bounded wait lets other clients, including a previous fixture's asynchronous database drop, become idle.
+Each Before snapshot is read inside that bounded wait until the accepted snapshot sees no active or uninspectable client.
+The After snapshot still fails on an active or uninspectable client; the wait does not widen the 60-second case cap.
+WAL is a bounded server aggregate that includes background work; endpoint observations cannot exclude a client or maintenance operation that begins and ends between them.
+Use an isolated server for each selected part, retain that isolation evidence, and read checkpoint and maintenance changes with the result.
+The test server sets `full_page_writes=off`, so these WAL figures exclude full-page images.
+Table counters and dead/live rows are cumulative statistics and estimates, while relation sizes change in page-sized steps.
+One 40-event settlement interval is a fixed workload observation, with no warm/cold or sustained-throughput claim.
+
+The tracer labels calls at their production entry points and captures query and batch statements.
+Custom and generic plans run in separate fresh databases with matching history and replay the captured statements in order, committing their effects there.
+They never replay writes on the physical-measurement database.
+The replay uses named prepared statements, PostgreSQL-inferred parameter OIDs and `EXPLAIN (ANALYZE, BUFFERS, WAL, FORMAT JSON) EXECUTE`.
+It retains one plan per distinct SQL statement per entry-point label and executes repetitions in order.
+Plans include ordinary fresh, future and due retry/owner-window claims, next retry, oldest unsent, the combined mention-copy rule, answers position, published/unpublished recipient catch-up, append and settlement.
+The mapped fixture captures actual pair-plan/source-lock/association/target-append calls and mapped claim/completion.
+Mapped completion uses the `settlement_mapped_complete` family and records a published outcome.
+Nested function and trigger statements are charged to physical intervals but do not receive independent plans from this tracer.
+Other changed entry points require their own measurements; the frozen query inventory lists each missing measurement and its existing assertion/target.
+Core-family capture does not qualify every changed query.
+
+State-only settlement checks committed events' `xmin`, `ctid` and full row values, and all-table counters reject any update to `events` in a settlement phase.
+Compatibility mode directly compares all eight raw `events` mirror fields with state using `IS NOT DISTINCT FROM` after partial, release and completion settlement.
+Unchanged release and owed snapshots must leave all tables write-free and authoritative row versions unchanged in both State modes.
+The baseline retains its actual release behavior as measured output.
+Repeating a completed outcome writes no row in every mode.
+The State-only idle fixture asserts no claim scan and no delivery-table write during twelve seconds at rest, counts the unchanged five-second oldest-unsent reader separately, and proves its counters with a later commit/settlement.
+Expiry passes keep their thirty-second cadence; intent adoption is not wired by that fixture and remains a separate production periodic path.
+The idle fixture never advances its fake hold clock, so lease renewal activity and cost are unmeasured.
+The existing compatibility idle and fault roots stay unchanged; State-only fault extensions hook and read authoritative state while fingerprinting raw committed events.
+
+No application execution or measurement is claimed by this source packet, and it gives no overall State pass.

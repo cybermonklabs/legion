@@ -24,9 +24,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// intentSubjectPrefix prefixes the destination subject of a delivery intent inside an event's
-// destinations list, keeping each intent distinct from the session's other copies in
-// destinations.seen and in events.published_destinations.
 const intentSubjectPrefix = "intent:"
 
 // intentClaimRenewEvery is both the holder's renewal period for the claims of pending delivery
@@ -562,23 +559,11 @@ func (o *Outbox) relayLaneIntent(ctx context.Context, deps Deps, intent model.De
 	return answer
 }
 
-// intentPassEligibleOf keeps the pass off the intents an event's own batch sends, over the
-// delivery_intents row named row: it takes a Retry's intent (attempt > 1) whatever its event's
-// state, an adopted one (no event), and one whose event is published or gone. An attempt-1 intent
-// of an unpublished event is its batch's to send, on the chain that keeps its owner's order. The
-// pass asks it of each intent it reads (intentPassEligibleSQL), and of the earlier pending intents
-// of that intent's lane: an earlier one the rule keeps the pass off leaves the later one unread
-// too (earlierUnreadIntentSQL).
-//
-// The event's state is read as a scalar subquery, one probe of events_pkey per row asked: no
-// event row (gone) reads null, which counts as published. A not-exists test in its place, inside
-// the or, is one the planner may answer from a hashed set of every unpublished event, which it
-// builds by reading the whole events table (a parallel seq scan of 300k events in the pass's read).
 func intentPassEligibleOf(row string) string {
 	return `(
 		      ` + row + `.attempt > 1
 		      or ` + row + `.event_id is null
-		      or coalesce((select e.published_at is not null from events e where e.id = ` + row + `.event_id), true)
+		      or coalesce((select e.published_at is not null from event_delivery e where e.id = ` + row + `.event_id), true)
 		  )`
 }
 

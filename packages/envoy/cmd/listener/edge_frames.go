@@ -79,6 +79,12 @@ func frameAnswerUnknownVerdict() frameVerdict {
 func frameGivesBack() frameVerdict { return frameVerdict{action: frameGiveBack} }
 
 func edgeFrameVerdict(repositories *edgeRepositories, projects []string, scope copyScope) frameVerdict {
+	if verdict, private := privateRecordVerdict(scope, projects); private {
+		if verdict.reason == withheldPrivateProject {
+			verdict.reason = withheldProjectNotHeld
+		}
+		return verdict
+	}
 	canonical := func(subject string) string { return subject }
 	if repositories != nil {
 		canonical = repositories.renames.CanonicalTopic

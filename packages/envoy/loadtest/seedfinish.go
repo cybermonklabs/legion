@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -31,7 +32,7 @@ const (
 const searchCoveragePath = "/api/v1/search/coverage"
 
 const (
-	sqlUnpublishedEvents = "select count(*) from public.events where published_at is null"
+	sqlUnpublishedEvents = "select count(*) from public.event_delivery where published_at is null"
 	sqlBlockIndexTables  = "select to_regclass('public.document_block_versions') is not null and to_regclass('public.block_grammar_owed') is not null"
 	sqlBlockIndexOwed    = "select (select count(*) from public.document_block_versions where version is null) + (select count(*) from public.block_grammar_owed)"
 	sqlVacuumAnalyze     = "vacuum analyze"
@@ -240,6 +241,12 @@ func (f seedFinisher) waitZero(ctx context.Context, db pgSession, query, pending
 func (f seedFinisher) count(bounded context.Context, db pgSession, query, last string) (int64, error) {
 	var n int64
 	err := db.QueryRow(bounded, query).Scan(&n)
+	if query == sqlUnpublishedEvents {
+		var refusal *pgconn.PgError
+		if errors.As(err, &refusal) && refusal.Code == pgerrcode.UndefinedTable {
+			err = db.QueryRow(bounded, "select count(*) from public.events where published_at is null").Scan(&n)
+		}
+	}
 	switch {
 	case err == nil:
 		return n, nil

@@ -215,7 +215,7 @@ func (g *GateReader) recordLandedTaskCarry(ctx context.Context, prior *workflows
 			) factual on factual.seq is not null
 			left join lateral (
 				select min(e.seq) - 1 as sequence
-				from events e
+				from event_delivery e
 				where a.verification_basis is null and e.issue_key = $1 and e.type = $10
 				  and e.actor = '{"kind":"system","id":"dispatch"}'::jsonb and e.payload->>'task' = $11
 				  and e.seq < factual.seq and e.created_at between a.approved_at and a.confirmed_at
