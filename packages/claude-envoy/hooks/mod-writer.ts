@@ -1022,7 +1022,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     if (armed !== undefined) withdrawal = undefined
     const engine = options.engine()
     interrupted = reason === "aborted"
-    leavePrompts(turnId, reason)
+    settlePrompts()
     const leaveTurn = (): Promise<void> => {
       if (reason === "aborted") {
         writingHeld = writingHeld.then(() => keepOrHold(turnId, engine))
