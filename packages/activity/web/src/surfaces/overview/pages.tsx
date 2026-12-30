@@ -23,11 +23,12 @@ export async function readOverviewPage<T>(
   receipt: Receipt,
   query: Record<string, string>,
   signal: AbortSignal,
-  tag: ReadTag
+  tag: ReadTag,
+  headers?: HeadersInit
 ): Promise<T> {
   const params = selectionParams(receipt);
   for (const [key, value] of Object.entries(query)) params.set(key, value);
-  const response = await untilWarm(`${path}?${params}`, { signal }, tag);
+  const response = await untilWarm(`${path}?${params}`, { signal, headers }, tag);
   const json: unknown = await response.json().catch(() => null);
   if (!response.ok) {
     const error = errorSchema.safeParse(json);

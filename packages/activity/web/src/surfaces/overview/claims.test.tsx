@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { type Checkin, checkinSchema } from "../../../../server/surfaces/overview/checkin/contract";
+import {
+  buildObservationHeader,
+  type Checkin,
+  checkinSchema,
+} from "../../../../server/surfaces/overview/checkin/contract";
 import {
   fixtureCut,
   fixtureSince,
@@ -24,9 +28,12 @@ const pages = await (async () => {
     since: string | null = fixtureSince
   ): Promise<Page> => {
     const overview = overviewSchema.parse((await f.get(apiRoutes.overview, query)).body);
-    const checkin = checkinSchema.parse(
-      (await f.get(apiRoutes.overviewCheckin, { ...query, since })).body
+    const response = await f.get(
+      apiRoutes.overviewCheckin,
+      { ...query, since },
+      { [buildObservationHeader]: "1" }
     );
+    const checkin = checkinSchema.parse(response.body);
     return {
       overview,
       checkin,
@@ -50,6 +57,9 @@ const pages = await (async () => {
       overviewBehind: await flipped(() => f.flip.overviewBehind(fixtureCut.to - hour / 2)),
       overviewMissing: await flipped(f.flip.overviewMissing),
       pullsMissing: await flipped(f.flip.pullsMissing),
+      omittedMerge: await flipped(() => f.flip.omitPullCredit(11), { root: "DEMO-3" }),
+      omittedOpen: await flipped(() => f.flip.omitPullCredit(12), { root: "DEMO-2" }),
+      keptMerge: await read({ root: "DEMO-3" }),
       pullsLoading: await flipped(() =>
         f.flip.pullsLoading(Date.parse("2026-12-23T00:00:00.000Z"))
       ),
@@ -140,7 +150,7 @@ const kpi = (container: HTMLElement, label: string) =>
 const times = (node: Element | null | undefined) =>
   [...(node?.querySelectorAll("time") ?? [])].map((time) => time.getAttribute("dateTime"));
 
-test("a ready page renders every figure through its claim, the session count only as data, with no word about certainty", () => {
+test("a ready page renders every figure through its claim and keeps the session count as data", () => {
   const container = show(pages.ready);
   expectClaimed(container, pages.ready);
   for (const figure of Object.keys(claimsOf(pages.ready)))
@@ -150,6 +160,18 @@ test("a ready page renders every figure through its claim, the session count onl
     String(pages.ready.overview.activity.linkedSessions)
   );
   expect(container.querySelector('[data-hold="dependency"]')).not.toBeNull();
+});
+
+test("the production card is unknown and the merge row dates its recorded build evidence", () => {
+  const container = show(pages.ready);
+  const card = kpi(container, "In production");
+  expect(card.querySelector('[data-figure="production"]')?.textContent).toMatch(
+    /Unknown.*current deployments/
+  );
+  expect(times(card)).toEqual([]);
+  const row = container.querySelector("[data-merged-pull]") ?? expect.unreachable();
+  expect(row.textContent).toContain("contain this merge for 2 of 2 affected programs in that read");
+  expect(times(row)).toContain(iso(fixtureCut.observedAt));
 });
 
 test("the state cards come first, whole, then the issue rows, then Done beside Not merged, Open work and the changes", () => {
@@ -413,9 +435,18 @@ test("a partial production claim says in its own card when its data is old and w
   // that would have renewed them failed.
   const detail =
     "The production data is from 26 Dec 01:58 UTC: its refresh failed: the read failed.";
+  const production = {
+    inProduction: 1,
+    partly: 0,
+    waiting: 0,
+    notKnown: 0,
+    reasons: [],
+    repositories: [],
+    newestDeployAt: null,
+  };
   const partial = (claim: typeof checkin.claims.production) => ({
     ...pages.ready,
-    checkin: { ...checkin, claims: { ...checkin.claims, production: claim } },
+    checkin: { ...checkin, production, claims: { ...checkin.claims, production: claim } },
   });
   const container = show(partial({ ...checkin.claims.production, state: "partial", detail }));
   const card = kpi(container, "In production");
@@ -432,6 +463,7 @@ test("a partial production claim says in its own card when its data is old and w
     ...pages.pullsLoading,
     checkin: {
       ...pages.pullsLoading.checkin,
+      production,
       claims: {
         ...pages.pullsLoading.checkin.claims,
         production: {
@@ -608,6 +640,38 @@ test("Pulls missing while the check-in is current: the Done line shows the check
   expect(kpi(container, "Done since the checkpoint").textContent).toContain(reason);
 });
 
+test("an omitted merge credit hides the count but keeps the finished issue row", () => {
+  const control = show(pages.keptMerge);
+  const merged = kpi(control, "Done since the checkpoint").querySelector('[data-figure="merged"]');
+  expect(merged?.getAttribute("data-claim")).toBe("partial");
+  expect(merged?.textContent).toMatch(/\b1\b/);
+  expect(control.querySelector('[data-merged-pull="example/overview#11"]')).not.toBeNull();
+
+  const container = show(pages.omittedMerge);
+  const done = kpi(container, "Done since the checkpoint");
+  expect(done.querySelector('[data-figure="merged"]')?.textContent).toMatch(
+    /Unknown.*every pull request credit/i
+  );
+  expect(done.querySelector('[data-figure="finished"]')?.textContent).toMatch(/\b1\b/);
+  expect(
+    kpi(container, "Not merged").querySelector('[data-figure="openPulls"]')?.textContent
+  ).toMatch(/Unknown.*every pull request credit/i);
+  const issue = container.querySelector('[data-done-issue="DEMO-3"]');
+  expect(issue).not.toBeNull();
+  expect(issue?.querySelector('[data-figure="merged"]')).toBeNull();
+  expect(issue?.querySelector("[data-row-hours]")).not.toBeNull();
+  expect(container.querySelector("#not-merged [data-empty]")).toBeNull();
+});
+
+test("an omitted open credit shows neither an empty Done list nor an empty Not merged list", () => {
+  const container = show(pages.omittedOpen);
+  expect(
+    kpi(container, "Not merged").querySelector('[data-figure="openPulls"]')?.textContent
+  ).toMatch(/Unknown.*every pull request credit/i);
+  expect(container.querySelector("#issue-rows [data-empty]")).toBeNull();
+  expect(container.querySelector("#not-merged [data-empty]")).toBeNull();
+});
+
 test("older check-in and work data: each figure keeps its number, and a pull request with no hold is in the group whose reason is not known, its row with no label", () => {
   const page = pages.overviewBehind;
   const container = show(page);
@@ -651,7 +715,7 @@ test("with the Dispatch data behind, a Pulls hold ages against the Pulls read cu
 test("a failed refresh: every read-through line keeps its time, and the page says once that the refresh failed", () => {
   const container = show(pages.refreshFailed);
   expectClaimed(container, pages.refreshFailed);
-  const detail = pages.refreshFailed.checkin.claims.doneThrough.detail ?? expect.unreachable();
+  const detail = pages.refreshFailed.checkin.claims.recordsThrough.detail ?? expect.unreachable();
   for (const line of ["doneThrough", "notMergedThrough", "recordsThrough", "workThrough"])
     expect([line, times(container.querySelector(`[data-figure="${line}"]`)).length]).toEqual([
       line,
@@ -746,14 +810,22 @@ test("an experiment selection links to Experiment on the same selection", () => 
   expect(pages.experiments.selection.scope.kind).toBe("experiments");
 });
 
-test("a ready cohort with no sessions or pull requests renders its zeros as zeros", () => {
+test("a ready cohort with no pull credits renders known session and finished counts as zero", () => {
   const container = show(pages.empty);
   expectClaimed(container, pages.empty);
   expect(container.querySelector("[data-overview-ready]")?.getAttribute("data-session-count")).toBe(
     "0"
   );
-  expect(container.querySelector('[data-figure="merged"]')?.textContent).toMatch(/\b0\b/);
-  expect(container.querySelectorAll("[data-empty]").length).toBeGreaterThan(0);
+  expect(
+    kpi(container, "Done since the checkpoint").querySelector('[data-figure="finished"]')
+      ?.textContent
+  ).toMatch(/\b0\b/);
+  expect(container.querySelector('[data-figure="merged"]')?.textContent).toMatch(
+    /Unknown.*every pull request credit/i
+  );
+  expect(container.querySelector("#records [data-empty]")).not.toBeNull();
+  expect(container.querySelector("#issue-rows [data-empty]")).toBeNull();
+  expect(container.querySelector("#not-merged [data-empty]")).toBeNull();
 });
 
 test("a host whose agent records stop between the checkpoint and the window start is listed with the hosts that can hide work since the checkpoint", () => {
@@ -1020,6 +1092,6 @@ test("each gap of a partial figure appears once on the page, in the line under t
       detail?.includes(shared)
     )
   ).toEqual([true, true, true]);
-  expect(seen).toContain(shared);
+  for (const gap of shared.split(sentence)) expect(seen).toContain(gap);
   expect(new Set(seen).size).toBeGreaterThan(3);
 });

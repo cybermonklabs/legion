@@ -1103,14 +1103,19 @@ test("credit coverage is partial while a credited pull request in the selection 
       const maple = await credit(apiRoutes.pulls, { project: "MAPLE" });
       expect(maple?.state).toBe("partial");
       expect(maple?.detail).toContain("1 of 1");
-      expect((await credit(apiRoutes.pullsDetail, pullParams(generation)))?.state).toBe("complete");
+      const opened = await credit(apiRoutes.pullsDetail, pullParams(generation));
+      expect(opened?.state).toBe("partial");
+      expect(opened?.detail).not.toContain("Not loaded yet");
     }
   );
   await fixture({ credits: [{}, { number: 42 }] }, async ({ get }) => {
     const list = await listOf(await get(apiRoutes.pulls));
-    expect(
-      list.receipt.coverage.find(({ source }) => source === pullsCoverageSources.credit)?.state
-    ).toBe("complete");
+    const credit = list.receipt.coverage.find(
+      ({ source }) => source === pullsCoverageSources.credit
+    );
+    expect(credit?.state).toBe("partial");
+    expect(credit?.detail).toMatch(/verify.*every pull request credit/);
+    expect(credit?.detail).not.toContain("Not loaded yet");
   });
 });
 
@@ -1125,10 +1130,14 @@ test("scope decides which pull requests a caller can list or open", async () => 
           .status
       ).toBe(404);
       const outside = { ...pullParams(generation), number: "42" };
-      expect(await refusal(await get(apiRoutes.pullsDetail, outside))).toEqual([
-        404,
-        "pull_not_found",
-      ]);
+      const missing = await get(apiRoutes.pullsDetail, outside);
+      expect(missing.status).toBe(404);
+      expect(await missing.json()).toMatchObject({
+        error: {
+          code: "pull_not_found",
+          message: expect.stringMatching(/no saved credit.*verify.*every pull request credit/i),
+        },
+      });
       const project = await listOf(await get(apiRoutes.pulls, { project: "MAPLE" }));
       expect(project.rows.map(({ number }) => number)).toEqual([42]);
       const ancestor = await listOf(await get(apiRoutes.pulls, { root: "STARLING-55" }));

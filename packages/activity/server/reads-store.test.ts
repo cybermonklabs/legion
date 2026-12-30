@@ -7,6 +7,7 @@ import { createSources } from "./sources";
 import { cutHostsSql } from "./sources/cut-guard";
 import { queries } from "./sources/queries";
 import type { Params, StoreReader } from "./sources/store";
+import { readyReplicaProjection } from "./sources/store.fixture";
 import type { Sources } from "./sources/types";
 import { loadSurfaceModules } from "./surface-modules";
 import { registerSurfaces } from "./surface-registry";
@@ -191,6 +192,10 @@ async function* answer<T>(
   } else if (sql === cutHostsSql) {
     if ([params.hosts].flat().includes(host))
       yield decode({ host, state: "committed", loads: 1, batch: 1, at: from, block: 1, hash: "1" });
+  } else if (sql.includes("FROM events.activity_replica_status_v1")) {
+    yield decode(readyReplicaProjection);
+  } else if (sql.startsWith("/* experiment:tool-cut */")) {
+    if ([params.hosts].flat().includes(host)) yield decode({ rows: 0 });
   } else if (sql === queries.transcript) {
     if (!storedSessions.has(String(params.session))) return;
     const after = Number(params.hasAfter) === 1;
@@ -495,8 +500,7 @@ const reviewedRefusals: readonly Refusal[] = [
     scopes: ["all", "project", "roots"],
     status: 400,
     code: "experiment_scope",
-    reason:
-      "it reads only an experiment scope, refuses others before any data read, and its routes take no store reader",
+    reason: "it reads only an experiment scope and refuses others before any data or store read",
   },
   {
     route: `GET ${apiRoutes.timelineMarkers}`,

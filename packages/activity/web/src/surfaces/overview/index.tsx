@@ -6,7 +6,10 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { checkinSchema } from "../../../../server/surfaces/overview/checkin/contract";
+import {
+  buildObservationHeader,
+  checkinSchema,
+} from "../../../../server/surfaces/overview/checkin/contract";
 import {
   type Overview as OverviewAnswer,
   overviewSchema,
@@ -83,7 +86,8 @@ function checkinQuery(
           ...(observedAt === null ? {} : { observedAt }),
         },
         context.signal,
-        { ...readTag(context, answer.receipt), window: answer.readFor }
+        { ...readTag(context, answer.receipt), window: answer.readFor },
+        { [buildObservationHeader]: "1" }
       );
     },
     enabled: receipt !== undefined,

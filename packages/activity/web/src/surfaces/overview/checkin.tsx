@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { z } from "zod";
 import {
+  buildObservationHeader,
   type Checkin,
   type CheckinChange,
   type CheckinDoneIssue,
@@ -100,6 +101,7 @@ function PullTitle({ row }: { row: CheckinMerged | CheckinOpenPull }) {
 
 function MergedRow({ row }: { row: CheckinMerged }) {
   const moved = row.creditAtMerge !== null && !row.issueKeys.includes(row.creditAtMerge);
+  const production = row.production;
   return (
     <li className={overviewItemClass} data-merged-pull={`${row.repository}#${row.number}`}>
       <PullTitle row={row} />
@@ -108,6 +110,15 @@ function MergedRow({ row }: { row: CheckinMerged }) {
         {row.issueKeys.length > 0 && ` · ${row.issueKeys.join(", ")}`}
       </p>
       {moved && <p className="overview-muted">Linked to {row.creditAtMerge} when it merged</p>}
+      {production?.reason && (
+        <p className="overview-muted">Production unknown because {production.reason}.</p>
+      )}
+      {production?.observedAt && production.deployed !== null && production.affected !== null && (
+        <p className="overview-muted">
+          Builds read at <Timestamp at={production.observedAt} /> contain this merge for{" "}
+          {production.deployed} of {production.affected} affected programs in that read.
+        </p>
+      )}
     </li>
   );
 }
@@ -323,7 +334,8 @@ function listReader(
         receipt,
         { ...query, section, cursor, ...(reason ? { reason } : {}) },
         signal,
-        { role: "press", attempt: 1, window: readFor }
+        { role: "press", attempt: 1, window: readFor },
+        section === "doneByIssue" ? { [buildObservationHeader]: "1" } : undefined
       );
       if (result.section !== section)
         throw new Error("The server returned another check-in section.");

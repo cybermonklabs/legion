@@ -181,11 +181,12 @@ export async function fixture(
       ),
     get: (
       route: typeof apiRoutes.overviewCheckin | typeof apiRoutes.overviewCheckinPage,
-      params: URLSearchParams
+      params: URLSearchParams,
+      headers: Record<string, string> = {}
     ) =>
       handle(
         new Request(`http://localhost${route}?${params}`, {
-          headers: { "Tailscale-User-Login": caller },
+          headers: { ...headers, "Tailscale-User-Login": caller },
         })
       ),
   };

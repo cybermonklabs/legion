@@ -1,7 +1,7 @@
 [
   {
-    "fingerprint": "79bb6ef55bde3b4e3882d1870e1e9f0b93ee7ee1e04a7da441e36140858425cb",
-    "params": [["hosts", "['h1']"], ["observed", "1798373700000"], ["since", "1798371900000"]],
-    "ndjson": "{\"host\":\"h1\",\"sessionId\":\"G\",\"days\":[],\"whole\":0}\n{\"host\":\"h1\",\"sessionId\":\"A\",\"days\":[],\"whole\":1}\n{\"host\":\"h1\",\"sessionId\":\"F\",\"days\":[],\"whole\":0}\n{\"host\":\"h1\",\"sessionId\":\"B\",\"days\":[1798329600000],\"whole\":0}\n"
+    "fingerprint": "7c79693bec59b263197f43595688b082734c6d88a321c87f9c41ada199432b87",
+    "params": [["hosts", "['h1']"], ["observed", "1798373700000"], ["since", "1798372800000"]],
+    "ndjson": "{\"host\":\"h1\",\"sessionId\":\"G\",\"days\":[],\"whole\":0}\n{\"host\":\"h1\",\"sessionId\":\"A\",\"days\":[],\"whole\":1}\n{\"host\":\"h1\",\"sessionId\":\"F\",\"days\":[],\"whole\":0}\n{\"host\":\"h1\",\"sessionId\":\"B\",\"days\":[],\"whole\":1}\n"
   }
 ]
