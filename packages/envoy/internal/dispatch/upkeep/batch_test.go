@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -61,6 +62,39 @@ func TestAWriteIsAppliedAfterItsCommit(t *testing.T) {
 			requireNoMarkLeft(t, f)
 		})
 	}
+}
+
+// A committed write wakes the upkeep on its notification. The worker's tick never comes here, and
+// the title is written only once the worker's first batch has read no marks and rolled back, so
+// nothing but the wake brings the batch that applies it.
+func TestACommittedWriteWakesTheUpkeepOnItsNotification(t *testing.T) {
+	t.Parallel()
+	f := openFixture(t, false)
+	f.api(t)
+	gate := storetest.NewStatementGate()
+	through, _ := storetest.LinkedStore(t, f.Store, gate)
+	worker, hold := (&fixture{Store: through}).worker(t)
+	must(t, worker.Activate(t.Context()))
+	issue := f.create(t, "Title before the wake", "")
+	drain(t, worker, f)
+	wake := hubtest.Wakes(t, f.Store, upkeep.Channel)[0]
+	testwait.Receive(t, "the wake that follows the hub's LISTEN", wake)
+
+	gate.Arm(storetest.IsRollback, func(context.Context, *pgx.Conn) {})
+	ctx, cancel := context.WithCancel(t.Context())
+	stopped := async(func() error { return worker.UnderHoldWithNoTick(ctx, hold, wake) })
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "the worker to stop", stopped)
+	})
+	must(t, testwait.Receive(t, "the worker's first batch to roll back with no marks read", gate.RolledBack()))
+
+	f.title(t, issue.Key, "Title after the wake")
+	testwait.Until(t, "the worker to apply the title's marks", func() (int, bool) {
+		n := number(t, f, ownMarks, upkeep.OwnSources)
+		return n, n == 0
+	})
+	requireQueue(t, f, issue.Key, currentText(t, f, issue.Key))
 }
 
 func TestEachOwedWriteIsAppliedOnce(t *testing.T) {
