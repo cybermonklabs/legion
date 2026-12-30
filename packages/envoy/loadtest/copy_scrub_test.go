@@ -353,6 +353,11 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	var channelsBefore []string
+	if err := database.Pool.QueryRow(ctx, `select array_agg(channel) from projects, unnest(slack_channels) channel where key = any($1)`, privateKeys).Scan(&channelsBefore); err != nil {
+		t.Fatal(err)
+	}
+
 	outDir := t.TempDir()
 	copyReservedKinds(t, database, reservedKindsCopy{Multiple: 3, PrivateProjects: []string{"PRIVFLG"}, OutDir: outDir})
 	rec, err := readCopyRecordFile(outDir)
@@ -482,9 +487,9 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 	if hits := linesHolding(keyRE.MatchString); len(hits) > 0 {
 		t.Errorf("the data-only dump still names a private project by its key (%d lines):\n%s", len(hits), strings.Join(hits, "\n"))
 	}
-	for _, token := range []string{proseHex, proseDigits, proseUUID} {
+	for _, token := range append([]string{proseHex, proseDigits, proseUUID}, channelsBefore...) {
 		if hits := linesHolding(func(line string) bool { return strings.Contains(line, token) }); len(hits) > 0 {
-			t.Errorf("the data-only dump still holds %s, which private prose held as its whole value (%d lines):\n%s", token, len(hits), strings.Join(hits, "\n"))
+			t.Errorf("the data-only dump still holds %s, a whole value that only private rows held (%d lines):\n%s", token, len(hits), strings.Join(hits, "\n"))
 		}
 	}
 	if hits := linesHolding(func(line string) bool { return strings.Contains(strings.ToLower(line), markerLower) }); len(hits) > 0 {
@@ -759,7 +764,10 @@ func meaningVectorPartitionOf(t *testing.T, ctx context.Context, database *store
 // case in a name, quoted in a check or a bound), stands in the schema of the copy or in any of its
 // rows; its issues and their replicas take the new key; and its meaning vectors, the replicas'
 // among them, stand in the partition of the new key, whose check names the new key, to which a new
-// row of the key routes and on which the server's build makes the graph of each kind.
+// row of the key routes and on which the server's build makes the graph of each kind. No vector of
+// embeddings or of meaning_vectors is near the source's, which is made from the private text; a
+// replica's vector is its source's with a small change, so an equal vector is not the only leak.
+// PostgreSQL makes the other vector columns of meaning_vectors from its embedding.
 func TestTheCopyRenamesAPrivateProjectsMeaningVectorPartition(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -807,6 +815,16 @@ func TestTheCopyRenamesAPrivateProjectsMeaningVectorPartition(t *testing.T) {
 	}
 	if len(tables) != 1 || tables[0] != partition || copies != 4 {
 		t.Errorf("the copy holds %d copies of %s in %v, want the 2 renamed and their 2 replicas' in %s", copies, key, tables, partition)
+	}
+	var embeddings, meanings int
+	if err := database.Pool.QueryRow(ctx, `
+		select (select count(*) from embeddings e where (e.embedding <=> source.v) < 0.5),
+			(select count(*) from meaning_vectors m where (m.embedding <=> source.v::halfvec(1536)) < 0.5)
+		  from (select array_fill(0.025::real, array[1536])::vector(1536) as v) source`).Scan(&embeddings, &meanings); err != nil {
+		t.Fatal(err)
+	}
+	if embeddings != 0 || meanings != 0 {
+		t.Errorf("%d vectors of embeddings and %d of meaning_vectors are near the private source's, want none", embeddings, meanings)
 	}
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
