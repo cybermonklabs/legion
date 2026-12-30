@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -18,16 +19,30 @@ const (
 	undecidedAlertAfter  = 15 * time.Minute
 )
 
+var (
+	listenerFaults    = []string{record.FaultOverdue}
+	roleServiceFaults = append([]string{record.FaultUndecided}, notify.SetupFaults...)
+)
+
+type overdueSend struct {
+	mark record.SendFault
+	error
+}
+
+func (e *overdueSend) Unwrap() error { return e.error }
+
 func (r *outbox) settleSendFault(ctx context.Context, tx pgx.Tx, row record.OutboxRow, cause error) error {
 	if !row.Kind.WaitsForRole() {
 		return nil
 	}
 	var met *record.SendFault
-	setup, undecided := (*notify.SetupError)(nil), (*notify.UndecidedError)(nil)
+	setup, undecided, overdue := (*notify.SetupError)(nil), (*notify.UndecidedError)(nil), (*overdueSend)(nil)
 	switch {
+	case errors.As(cause, &overdue):
+		met = &overdue.mark
 	case errors.As(cause, &setup):
 		met = &record.SendFault{Fault: setup.Fault, Role: setup.Role, Since: r.now().UTC()}
-	case errors.As(cause, &undecided):
+	case errors.As(cause, &undecided) && r.notices.WaitsForAnswer():
 		met = &record.SendFault{Fault: record.FaultUndecided, Role: undecided.Role, Answer: undecided.Answer, Since: r.now().UTC()}
 		if undecided.AfterMS > 0 {
 			met.NotBefore = undecided.NotBefore(met.Since)
@@ -37,8 +52,11 @@ func (r *outbox) settleSendFault(ctx context.Context, tx pgx.Tx, row record.Outb
 }
 
 func sendFaultAlert(fault string) (fleetalert.Case, time.Duration) {
-	if fault == record.FaultUndecided {
+	switch fault {
+	case record.FaultUndecided:
 		return fleetalert.SendUndecided, undecidedAlertAfter
+	case record.FaultOverdue:
+		return fleetalert.SendOverdue, keptRoleMessageHoldBound
 	}
 	return fleetalert.SendFault(fault), setupFaultAlertAfter
 }
@@ -47,28 +65,29 @@ func (r *outbox) watchSendFaults(ctx context.Context) {
 	if r.sendAlerts == nil {
 		return
 	}
-	var waiting []record.WaitingFault
-	switch {
-	case r.notices.WaitsForAnswer():
-		var err error
-		if waiting, err = store.ReadOnly(ctx, r.pool, "read the faults that role messages wait for", func(ctx context.Context, tx pgx.Tx) ([]record.WaitingFault, error) {
-			return r.records.SendFaults(ctx, tx, r.dispatchProject)
-		}); err != nil {
-			if ctx.Err() == nil {
-				r.log.Error("outbox sweep could not read what role messages wait for; the next sweep tries again", "error", err)
-			}
-			return
+	if !r.sendFaultsDropped {
+		left := roleServiceFaults
+		if r.notices.WaitsForAnswer() {
+			left = listenerFaults
 		}
-	case !r.sendFaultsDropped:
 		if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-			return r.records.DropSendFaults(ctx, tx, r.dispatchProject)
+			return r.records.DropSendFaults(ctx, tx, r.dispatchProject, left)
 		}); err != nil {
 			if ctx.Err() == nil {
-				r.log.Error("outbox sweep could not drop what role messages waited for in the time with the role service; the next sweep tries again", "error", err)
+				r.log.Error("outbox sweep could not drop what role messages waited for in the time with the other side; the next sweep tries again", "error", err)
 			}
 			return
 		}
 		r.sendFaultsDropped = true
+	}
+	waiting, err := store.ReadOnly(ctx, r.pool, "read the faults that role messages wait for", func(ctx context.Context, tx pgx.Tx) ([]record.WaitingFault, error) {
+		return r.records.SendFaults(ctx, tx, r.dispatchProject)
+	})
+	if err != nil {
+		if ctx.Err() == nil {
+			r.log.Error("outbox sweep could not read what role messages wait for; the next sweep tries again", "error", err)
+		}
+		return
 	}
 	holds := map[string]bool{}
 	for _, fault := range waiting {
@@ -83,7 +102,7 @@ func (r *outbox) watchSendFaults(ctx context.Context) {
 		}
 		r.sendAlerts.Open(alert, "", about...)
 	}
-	for _, fault := range append([]string{record.FaultUndecided}, notify.SetupFaults...) {
+	for _, fault := range slices.Concat(roleServiceFaults, listenerFaults) {
 		if !holds[fault] {
 			alert, _ := sendFaultAlert(fault)
 			r.sendAlerts.Close(alert, "")

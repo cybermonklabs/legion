@@ -261,7 +261,7 @@ func (r *outbox) countAttempt(ctx context.Context, row record.OutboxRow) error {
 		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 			return err
 		}
-		return r.records.NoteOutboxRefusal(ctx, tx, row.ID, row.LeaseToken)
+		return r.records.NoteOutboxRefusal(ctx, tx, row.ID, row.LeaseToken, row.FirstPublish != nil && keptForRole(row.Kind))
 	})
 }
 
@@ -658,11 +658,15 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		var posts time.Time
 		follow = func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			posts, err = r.tellHookPromptUndelivered(ctx, tx, row.Issue, value, undelivered.why)
+			posts, err = r.tellHookPromptUndelivered(ctx, tx, row.Issue, value, undelivered.why, undelivered.unknown)
 			return err
 		}
 		told = func() {
-			r.log.Warn("outbox hook prompt finished undelivered; the issue's comment names it", "row", row.ID, "issue", row.Issue,
+			line := "outbox hook prompt finished undelivered; the issue's comment names it"
+			if undelivered.unknown {
+				line = "outbox hook prompt finished with no word whether it was delivered; the issue's comment names it"
+			}
+			r.log.Warn(line, "row", row.ID, "issue", row.Issue,
 				"hook", value.Hook, "role", value.Role, "comment_posts_at", posts, "error", kept)
 		}
 	case record.ControllerNotice:
@@ -2365,6 +2369,12 @@ func (r *outbox) phaseEnded(ctx context.Context, row record.OutboxRow, payload r
 		what: "the phase-ended message", subject: "the end of " + row.Issue + "'s " + string(payload.From) + " phase",
 		who: "the role", after: "the phase ended", took: "the message", role: payload.Role, message: payload.Message(row.Issue),
 		kept: "outbox phase-ended message finished: it is kept for the role's next holder", fields: fields,
+		over: func(_ context.Context, _ pgx.Tx, issue record.Issue) (string, error) {
+			if issue.WaitsOnChildren() {
+				return "", nil
+			}
+			return issue.Key + " no longer waits on its children", nil
+		},
 	})
 	if ended != nil {
 		r.logUndelivered("outbox phase-ended message", ended, fields)
@@ -2425,6 +2435,13 @@ func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, payload r
 		who: "the " + string(payload.Role), after: "the hook fired", took: "it", role: payload.Role, message: payload.Message(row.Issue),
 		kept:   "outbox hook prompt finished: it is kept for the role's next holder",
 		fields: []any{"row", row.ID, "issue", row.Issue, "hook", payload.Hook, "role", payload.Role, "claim", string(token), "count", payload.Count},
+		over: func(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, error) {
+			finished, err := r.finishedStepSince(ctx, tx, issue, token, row.CreatedAt)
+			if err != nil || !finished {
+				return "", err
+			}
+			return fmt.Sprintf("the %s finished a run of its step that started after the hook fired", payload.Role), nil
+		},
 	})
 	if ended != nil {
 		return ended

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -28,6 +29,7 @@ type keptRoleMessage struct {
 	message string
 	kept    string
 	fields  []any
+	over    func(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, error)
 }
 
 type keptRoleMessageUndelivered struct {
@@ -35,25 +37,38 @@ type keptRoleMessageUndelivered struct {
 	why     string
 	cause   error
 	refusal error
+	unknown bool
 }
 
 func (e *keptRoleMessageUndelivered) Error() string {
-	return e.what + " is not delivered, because " + e.why + ": " + e.cause.Error()
-}
-
-func (r *outbox) logUndelivered(message string, ended *keptRoleMessageUndelivered, fields []any) {
-	line, why := "no live session holds the role", ended.why
-	if ended.refusal != nil {
-		line, why = "its last send was refused", why+"; the refusal: "+ended.refusal.Error()
+	outcome := " is not delivered, because "
+	if e.unknown {
+		outcome = " ended with no word whether it was delivered, because "
 	}
-	r.log.Info(message+" finished undelivered: "+line, append(fields, "why", why)...)
+	return e.what + outcome + e.why + ": " + e.cause.Error()
 }
 
 func (e *keptRoleMessageUndelivered) Unwrap() error { return e.cause }
 
+func (r *outbox) logUndelivered(message string, ended *keptRoleMessageUndelivered, fields []any) {
+	line, why := "no live session holds the role", ended.why
+	switch {
+	case ended.refusal != nil:
+		line, why = "its last send was refused", why+"; the refusal: "+ended.refusal.Error()
+	case errors.Is(ended, errKeptRoleMessageWorkOver):
+		line = "the work it is about has ended"
+	}
+	outcome := " finished undelivered: "
+	if ended.unknown {
+		outcome = " finished with no word whether it was delivered: "
+	}
+	r.log.Info(message+outcome+line, append(fields, "why", why)...)
+}
+
 var (
 	errKeptRoleMessagePastItsHour   = errors.New("the message's hour has passed")
 	errKeptRoleMessageRoleNotComing = errors.New("the role's claim failed to start or is over")
+	errKeptRoleMessageWorkOver      = errors.New("the work that the message is about has ended")
 )
 
 type pastItsHour struct{ after string }
@@ -82,25 +97,95 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, token claim.Token, la
 	return nil, nil
 }
 
-func (r *outbox) keptRoleMessagePastItsHour(row record.OutboxRow, launch claimLaunch, m keptRoleMessage) *keptRoleMessageUndelivered {
+func (r *outbox) keptRoleMessageWorkOver(ctx context.Context, row record.OutboxRow, m keptRoleMessage) (*keptRoleMessageUndelivered, error) {
+	why, err := store.ReadOnly(ctx, r.pool, "read whether the work that a kept message is about has ended", func(ctx context.Context, tx pgx.Tx) (string, error) {
+		issue, err := r.records.Issue(ctx, tx, row.Issue)
+		if err != nil || issue == nil {
+			return "", err
+		}
+		if !record.InWorkflow(*issue) {
+			return issue.Key + " left the workflow", nil
+		}
+		root, err := r.records.Issue(ctx, tx, issue.Tree)
+		if err != nil {
+			return "", err
+		}
+		if root != nil && (root.Lingers() || !record.InWorkflow(*root)) {
+			return fmt.Sprintf("%s left the workflow with its root %s", issue.Key, root.Key), nil
+		}
+		run, err := r.records.NewestRunRetro(ctx, tx, issue.Key)
+		if err != nil {
+			return "", err
+		}
+		if run != nil && (run.Generation < issue.Generation || run.StartedAt.After(row.CreatedAt)) {
+			return fmt.Sprintf("a new run of %s started after %s", issue.Key, m.after), nil
+		}
+		if m.over == nil {
+			return "", nil
+		}
+		return m.over(ctx, tx, *issue)
+	})
+	if err != nil || why == "" {
+		return nil, err
+	}
+	return &keptRoleMessageUndelivered{what: m.what, cause: errKeptRoleMessageWorkOver, why: why}, nil
+}
+
+func (r *outbox) finishedStepSince(ctx context.Context, tx pgx.Tx, issue record.Issue, token claim.Token, since time.Time) (bool, error) {
+	runs, err := r.records.Runs(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return false, err
+	}
+	runs = slices.DeleteFunc(runs, func(run record.Run) bool {
+		return run.Claim != token || run.Ref.Generation() != issue.Generation
+	})
+	plan, err := r.records.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return false, err
+	}
+	tasks := map[string]bool{}
+	for _, run := range runs {
+		tasks[run.Ref.Task().String()] = true
+	}
+	if _, agent, named := token.Cut(); named && plan != nil {
+		for task, steps := range plan.Steps {
+			if slices.ContainsFunc(steps, func(step record.PlanStep) bool { return step.AgentName() == agent }) {
+				tasks[task] = true
+			}
+		}
+	}
+	if len(tasks) != 1 {
+		return false, nil
+	}
+	rows, err := r.records.Phases(ctx, tx, issue.Key)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(runs, func(run record.Run) bool {
+		return run.Ref.Kind() == record.PlaceStep && !run.StartedAt.Before(since) && slices.ContainsFunc(rows, func(row record.PhaseRow) bool {
+			return row.Role == run.Role && row.StepTask == run.Ref.Task().String() && row.StepPlace == run.Ref.Position() &&
+				!row.CompletedAt.Before(run.StartedAt)
+		})
+	}), nil
+}
+
+func (r *outbox) keptRoleMessagePastItsHour(row record.OutboxRow, launch claimLaunch) bool {
 	start := row.CreatedAt
 	if launch.machine != nil && launch.view.LastReady.After(start) {
 		start = launch.view.LastReady
 	}
-	if r.now().Sub(start) < keptRoleMessageHoldBound {
-		return nil
-	}
-	return &keptRoleMessageUndelivered{what: m.what, cause: pastItsHour{after: m.after},
-		why: fmt.Sprintf("the hour after %s passed and no session of %s took %s", m.after, m.who, m.took)}
+	return r.now().Sub(start) >= keptRoleMessageHoldBound
+}
+
+func keptForRole(kind record.OutboxKind) bool {
+	return kind == record.OutboxKindHookPrompt || kind == record.OutboxKindPhaseEnded || kind == record.OutboxKindCapPrompt
 }
 
 func refusesMessage(err error) bool {
 	if fault := (*notify.SetupError)(nil); errors.As(err, &fault) {
 		return false
 	}
-	var notDelivered notify.ErrNotDelivered
-	return errors.Is(err, notify.ErrPublishRefused) || errors.Is(err, notify.ErrNoHolder) ||
-		errors.As(err, &notDelivered) && notDelivered.Reason == notify.ReasonReceiptTimeout
+	return errors.Is(err, notify.ErrPublishRefused) || errors.Is(err, notify.ErrNoHolder)
 }
 
 func (r *outbox) claimNotComing(ctx context.Context, view supervise.ClaimView) (string, error) {
@@ -137,11 +222,36 @@ func (r *outbox) overClaimsOf(ctx context.Context, issue string) (map[claim.Toke
 }
 
 func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, token claim.Token, m keptRoleMessage) (*keptRoleMessageUndelivered, error) {
+	if before, sent := r.sentBefore(ctx, row); sent {
+		if before.published.Kept {
+			r.log.Info(m.kept, m.fields...)
+		}
+		return nil, nil
+	}
+	ended, err := r.sendKeptToRole(ctx, row, token, m)
+	if err != nil || ended == nil {
+		return nil, err
+	}
+	ended.unknown = row.FirstPublish != nil
+	if !ended.unknown {
+		if ended.unknown, err = store.ReadOnly(ctx, r.pool, "read whether an attempt of a kept message got no decision", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			return r.records.UndecidedBefore(ctx, tx, row.ID)
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return ended, nil
+}
+
+func (r *outbox) sendKeptToRole(ctx context.Context, row record.OutboxRow, token claim.Token, m keptRoleMessage) (*keptRoleMessageUndelivered, error) {
 	launch, err := r.deliveryLaunchOf(ctx, token)
 	if err != nil {
 		return nil, err
 	}
 	if ended, err := r.keptRoleMessageEnded(ctx, token, launch, m); err != nil || ended != nil {
+		return ended, err
+	}
+	if ended, err := r.keptRoleMessageWorkOver(ctx, row, m); err != nil || ended != nil {
 		return ended, err
 	}
 	if launch.parked {
@@ -152,12 +262,18 @@ func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, to
 		return nil, bootStartWait(m.subject, launch.view, launch.bootUntil)
 	}
 	taken, err := r.publishKept(ctx, row, notify.RoleTopicPrefix+string(token), m.message, m.message, m.role)
-	if refusesMessage(err) {
-		if ended := r.keptRoleMessagePastItsHour(row, launch, m); ended != nil {
+	if r.keptRoleMessagePastItsHour(row, launch) {
+		if refusesMessage(err) {
+			ended := &keptRoleMessageUndelivered{what: m.what, cause: pastItsHour{after: m.after},
+				why: fmt.Sprintf("the hour after %s passed and no session of %s is known to have taken %s", m.after, m.who, m.took)}
 			if !errors.Is(err, notify.ErrNoHolder) && !errors.Is(err, notify.ErrHolderUnresponsive) {
 				ended.refusal = err
 			}
 			return ended, nil
+		}
+		if undecided := (*notify.UndecidedError)(nil); errors.As(err, &undecided) && !r.notices.WaitsForAnswer() {
+			err = &overdueSend{error: err, mark: record.SendFault{Fault: record.FaultOverdue, Role: undecided.Role,
+				Answer: undecided.Answer, Since: row.CreatedAt}}
 		}
 	}
 	switch _, over := unreadEnd(taken, err); {
