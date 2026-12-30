@@ -2256,7 +2256,11 @@ func (m *sessionRelays) probeIncarnationMatches(ctx context.Context, run *relayR
 			slog.String("session_id", run.sessionID), slog.String("read", read), slog.String("error", err.Error()))
 		return nil, nil, probeUnknown
 	}
-	info, err := m.delivery.consumers.Info(ctx, run.sessionID)
+	read, of := m.delivery.consumers.Info, run.sessionID
+	if m.ctx.Err() != nil {
+		read, of = m.delivery.consumers.InfoByName, run.consumerName
+	}
+	info, err := read(ctx, of)
 	switch {
 	case errors.Is(err, bus.ErrSessionConsumerNotFound) || errors.Is(err, bus.ErrNoSessionConsumerName):
 		return nil, nil, probeMismatch

@@ -63,6 +63,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   Silence sends no consumer reset, ACK or NAK, and replies to a retained probe never invoke the old acker directly from the receipt callback.
   Before a full rewind at the acknowledgement floor, the relay honors any recorded NAK delay, retires the probe token, and acknowledges a recorded `done` only when the consumer incarnation, stream identity and exact stored message still match.
   Where a listener's stop itself ends the relay, the relay settles a recorded `done` within that stop, with the same checks (`settleProbe`).
+  Once the stop has begun, these checks read the consumer by its name (`bus.SessionConsumers.InfoByName`), which leaves a replacement that another listener left open for the next restart to finish.
   Where the receive term ends before that, as at the clean stop of the pod that holds the lease, the relay settles nothing, and the next listener sends the host the message again.
   If the message owes a take receipt when the probe settles, whatever the probe's own reply owed, the relay publishes the receipt before acknowledging the matching frame.
   Every acknowledgement of a message that the session answered passes `sessionRelays.acknowledgeAnswered` (`cmd/listener/relay_answered.go`).
