@@ -678,17 +678,23 @@ func (p *admittedParkRig) currentArchitect(t *testing.T, key string) idleRigRole
 	return architect
 }
 
-func (p *admittedParkRig) currentGrant(t *testing.T, key string) func() string {
+func (p *admittedParkRig) currentGrant(t *testing.T, key, tree string) func() string {
 	return func() string {
 		t.Helper()
 		architect := p.currentArchitect(t, key)
-		return sessionGrants(t, p.api, architect.Session, architect.Secret, key)()
+		status, body := p.api.request(http.MethodPost, "/legion/v1/grants", api.GrantRequest{
+			SessionID: architect.Session, Secret: architect.Secret, Tree: tree, Issue: key}, false)
+		var minted api.GrantResponse
+		if status != http.StatusOK || json.Unmarshal(body, &minted) != nil || minted.GrantID == "" {
+			t.Fatalf("the grant of %s's architect session %s on %s in tree %s = %d %s", key, architect.Session, key, tree, status, body)
+		}
+		return minted.GrantID
 	}
 }
 
 func (p *admittedParkRig) takeHeld(t *testing.T, tree admittedParkTree, source string) {
 	t.Helper()
-	architect, grant := p.currentArchitect(t, tree.outside), p.currentGrant(t, tree.outside)
+	architect, grant := p.currentArchitect(t, tree.outside), p.currentGrant(t, tree.outside, tree.outside)
 	var status int
 	var body []byte
 	testwait.Holds(testwait.Bounded(t, admittedParkExit, testwait.Margin()), idleRigPoll, func() bool {
@@ -710,7 +716,7 @@ func (p *admittedParkRig) holdOutside(t *testing.T, tree admittedParkTree) {
 	architect := p.currentArchitect(t, tree.child)
 	plan := p.uploadPlan(t, tree.child, admittedParkHeldTask)
 	p.unseen(t, func() {
-		p.registerPlanAt(t, p.idleWakeRig, tree.child, architect, p.currentGrant(t, tree.child), plan)
+		p.registerPlanAt(t, p.idleWakeRig, tree.child, architect, p.currentGrant(t, tree.child, tree.root), plan)
 		p.takeHeld(t, tree, tree.child)
 	})
 	holds := p.holds[tree.name]
