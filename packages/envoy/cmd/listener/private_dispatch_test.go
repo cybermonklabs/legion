@@ -65,37 +65,35 @@ func TestPrivateDependencyFramesRequireTheirTargetProjectAndExactPayload(t *test
 	}
 }
 
-func TestPrivateIssueFramesRequireTheirStoredProjectOnBothForms(t *testing.T) {
+func TestPrivateIssueFramesRequireTheirStoredProjectOnTheProjectSubject(t *testing.T) {
 	t.Parallel()
 	const payload = `{"id":71,"issue_key":"BB-1","project":"BB","type":"comment.created","actor":{"kind":"user","id":"alice"},"payload":{"id":"c-1"}}`
-	for _, subject := range []string{
-		"private.BB.notifications.dispatch.issue.BB-1.comment.created",
-		"private.BB.notifications.dispatch.issue.BB.BB-1.comment.created",
+	const subject = "private.BB.notifications.dispatch.issue.BB.BB-1.comment.created"
+	for _, row := range []struct {
+		name     string
+		subject  string
+		projects []string
+		payload  string
+		pass     bool
+	}{
+		{"authorized reader", subject, []string{"BB"}, payload, true},
+		{"subject without the project", "private.BB.notifications.dispatch.issue.BB-1.comment.created", []string{"BB"}, payload, false},
+		{"public reader", subject, []string{"AA"}, payload, false},
+		{"mismatched payload project", subject, []string{"BB"}, strings.Replace(payload, `"project":"BB"`, `"project":"AA"`, 1), false},
+		{"mismatched payload issue", subject, []string{"BB"}, strings.Replace(payload, `"issue_key":"BB-1"`, `"issue_key":"BB-2"`, 1), false},
+		{"mismatched payload type", subject, []string{"BB"}, strings.Replace(payload, "comment.created", "comment.updated", 1), false},
 	} {
-		for _, row := range []struct {
-			name     string
-			projects []string
-			payload  string
-			pass     bool
-		}{
-			{"authorized reader", []string{"BB"}, payload, true},
-			{"public reader", []string{"AA"}, payload, false},
-			{"mismatched payload project", []string{"BB"}, strings.Replace(payload, `"project":"BB"`, `"project":"AA"`, 1), false},
-			{"mismatched payload issue", []string{"BB"}, strings.Replace(payload, `"issue_key":"BB-1"`, `"issue_key":"BB-2"`, 1), false},
-			{"mismatched payload type", []string{"BB"}, strings.Replace(payload, "comment.created", "comment.updated", 1), false},
-		} {
-			t.Run(subject+"/"+row.name, func(t *testing.T) {
-				item := contracts.Envelope{EventID: "dispatch-71", Source: "dispatch", SourceEventID: "71",
-					Topic: subject, DedupeKey: "dispatch-71", TraceID: "dispatch-71", Payload: row.payload}
-				data, err := json.Marshal(item)
-				if err != nil {
-					t.Fatal(err)
-				}
-				verdict := edgeFrameVerdict(nil, row.projects, copyScopeOf("reader", subject, subject, data))
-				if (verdict.action == framePass) != row.pass {
-					t.Fatalf("private issue verdict = %d (%s), want pass %t", verdict.action, verdict.reason, row.pass)
-				}
-			})
-		}
+		t.Run(row.name, func(t *testing.T) {
+			item := contracts.Envelope{EventID: "dispatch-71", Source: "dispatch", SourceEventID: "71",
+				Topic: row.subject, DedupeKey: "dispatch-71", TraceID: "dispatch-71", Payload: row.payload}
+			data, err := json.Marshal(item)
+			if err != nil {
+				t.Fatal(err)
+			}
+			verdict := edgeFrameVerdict(nil, row.projects, copyScopeOf("reader", row.subject, row.subject, data))
+			if (verdict.action == framePass) != row.pass {
+				t.Fatalf("private issue verdict = %d (%s), want pass %t", verdict.action, verdict.reason, row.pass)
+			}
+		})
 	}
 }

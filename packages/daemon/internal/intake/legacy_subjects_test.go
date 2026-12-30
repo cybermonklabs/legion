@@ -51,6 +51,24 @@ func TestAnIssueEventDecodesToOneFactInEitherFormOfItsName(t *testing.T) {
 	}
 }
 
+func TestAPrivateIssueEventIsReadOnlyOnTheSubjectThatNamesItsProjectBeforeItsKey(t *testing.T) {
+	t.Parallel()
+	const subject = "notifications.dispatch.issue.CAPTURE.CAPTURE-4.issue.created"
+	data := projectFormIssueCreatedEnvelope(t)
+	public, err := decodeMessage(subject, "CAPTURE", data, nil)
+	if err != nil || public.Fact == nil {
+		t.Fatalf("decode %s = %#v, %v; want a fact", subject, public.Fact, err)
+	}
+	private, err := decodeMessage("private.CAPTURE."+subject, "CAPTURE", data, nil)
+	if err != nil || !reflect.DeepEqual(private, public) {
+		t.Fatalf("decode private.CAPTURE.%s = %#v, %v; want its public form's %#v", subject, private, err, public)
+	}
+	const withoutProject = "private.CAPTURE.notifications.dispatch.issue.CAPTURE-4.issue.created"
+	if decoded, err := decodeMessage(withoutProject, "CAPTURE", data, nil); err == nil {
+		t.Fatalf("decode %s = %#v, want it refused", withoutProject, decoded.Fact)
+	}
+}
+
 func TestAnotherProjectsIssueEventIsNoFactInEitherForm(t *testing.T) {
 	t.Parallel()
 	for subject, legacy := range map[string]bool{

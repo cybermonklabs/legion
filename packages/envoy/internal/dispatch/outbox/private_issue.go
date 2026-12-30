@@ -30,7 +30,7 @@ func scopeEnvelope(event model.Event, slug string, record *recordIssue, visibili
 		if event.Project == "" {
 			return contracts.Envelope{}, fmt.Errorf("private issue %s requires its stored project", *event.IssueKey)
 		}
-		item.Topic = contracts.PrivateSubject(event.Project, item.Topic)
+		item.Topic = contracts.PrivateSubject(event.Project, contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type))
 	default:
 		return contracts.Envelope{}, fmt.Errorf("issue %s requires stored project visibility, got %q", *event.IssueKey, visibility)
 	}

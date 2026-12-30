@@ -22,7 +22,7 @@ func TestPrivateIssueOwnerSubjectsNeverUseThePublicFamily(t *testing.T) {
 		want       []string
 	}{
 		{model.ProjectPublic, []string{"notifications.dispatch.issue.BB-1.issue.updated", "notifications.dispatch.issue.BB.BB-1.issue.updated"}},
-		{model.ProjectPrivate, []string{"private.BB.notifications.dispatch.issue.BB-1.issue.updated", "private.BB.notifications.dispatch.issue.BB.BB-1.issue.updated"}},
+		{model.ProjectPrivate, []string{"private.BB.notifications.dispatch.issue.BB.BB-1.issue.updated"}},
 		{"", nil},
 		{"unknown", nil},
 	} {
@@ -99,18 +99,12 @@ func TestPrivateIssueEventsReachOnlyTheirAuthorizedReaderAfterPublishDenial(t *t
 		}
 		counts[message.Subject]++
 	}
-	want := []string{"private.BB.notifications.dispatch.issue.BB-1.issue.updated", "private.BB.notifications.dispatch.issue.BB.BB-1.issue.updated"}
-	for _, subject := range want {
-		if counts[subject] != 1 {
-			t.Fatalf("private reader received %s %d times, want once", subject, counts[subject])
-		}
-		delete(counts, subject)
+	const want = "private.BB.notifications.dispatch.issue.BB.BB-1.issue.updated"
+	if len(counts) != 1 || counts[want] != 1 {
+		t.Fatalf("private reader received %v, want %s once and nothing else", counts, want)
 	}
-	if len(counts) != 0 {
-		t.Fatalf("private reader received unexpected issue subjects: %v", counts)
-	}
-	if row := readEventRow(t, database, written[1].ID); row.publishedAt == nil || !samePrivateRecordDestinations(row.destinations, want) {
-		t.Fatalf("private issue %d did not retain both private completions: %+v", written[1].ID, row)
+	if row := readEventRow(t, database, written[1].ID); row.publishedAt == nil || !slices.Equal(row.destinations, []string{want}) {
+		t.Fatalf("private issue %d did not retain its private completion: %+v", written[1].ID, row)
 	}
 }
 
@@ -121,29 +115,30 @@ func TestPrivateIssueFastBatchAndSingleRetryKeepOneStoredIdentity(t *testing.T) 
 	written := appendEvents(t, scene.database, scene.broker,
 		model.Event{IssueKey: new("BB-1"), Type: "issue.updated", Actor: model.Actor{Kind: "system", ID: "writer"}, Payload: map[string]any{"changed": []string{"title"}, "title": "first"}},
 		model.Event{IssueKey: new("BB-1"), Type: "issue.updated", Actor: model.Actor{Kind: "system", ID: "writer"}, Payload: map[string]any{"changed": []string{"title"}, "title": "second"}},
+		model.Event{IssueKey: new("BB-1"), Type: "issue.updated", Actor: model.Actor{Kind: "system", ID: "writer"}, Payload: map[string]any{"changed": []string{"title"}, "title": "third"}},
 	)
 	scene.scan(t).await(t)
 	calls, beforeSingles := scene.publisher.snapshot()
-	if len(calls) != 1 || len(calls[0].items) != 4 || calls[0].outcome.Stored != 4 {
-		t.Fatalf("private issue events did not use one four-message batch: %+v", calls)
+	if len(calls) != 1 || len(calls[0].items) != 3 || calls[0].outcome.Stored != 3 {
+		t.Fatalf("private issue events did not use one three-message batch: %+v", calls)
 	}
 	before := streamMessages(t, scene.conn)
-	if len(before) != 4 {
-		t.Fatalf("first batch stored %d messages, want four", len(before))
+	if len(before) != 3 {
+		t.Fatalf("first batch stored %d messages, want one for each event", len(before))
 	}
 	if _, err := scene.database.Pool.Exec(t.Context(), `update events set published_at = null,
-		next_attempt_at = null, published_destinations = '{}' where id = any($1::bigint[])`, []int64{written[0].ID, written[1].ID}); err != nil {
+		next_attempt_at = null, published_destinations = '{}' where id = any($1::bigint[])`, []int64{written[0].ID, written[1].ID, written[2].ID}); err != nil {
 		t.Fatal(err)
 	}
-	scene.outbox.deps.prior.startTurn(written[1].ID)
+	scene.outbox.deps.prior.startTurn(written[2].ID)
 	scene.scan(t).await(t)
 	afterCalls, afterSingles := scene.publisher.snapshot()
-	if len(afterCalls) != len(calls) || len(afterSingles)-len(beforeSingles) != 4 {
-		t.Fatalf("lost completion retry was not four single sends: batches=%d singles=%d", len(afterCalls)-len(calls), len(afterSingles)-len(beforeSingles))
+	if len(afterCalls) != len(calls) || len(afterSingles)-len(beforeSingles) != 3 {
+		t.Fatalf("lost completion retry was not three single sends: batches=%d singles=%d", len(afterCalls)-len(calls), len(afterSingles)-len(beforeSingles))
 	}
 	after := streamMessages(t, scene.conn)
-	if len(after) != 4 {
-		t.Fatalf("single retry after batch stored %d messages, want four", len(after))
+	if len(after) != 3 {
+		t.Fatalf("single retry after batch stored %d messages, want the first batch's three", len(after))
 	}
 	for _, message := range after {
 		item := recordEnvelope(t, message.Data)
@@ -152,5 +147,65 @@ func TestPrivateIssueFastBatchAndSingleRetryKeepOneStoredIdentity(t *testing.T) 
 		if message.Header.Get(natsgo.MsgIdHdr) != wantID || bus.StoredMsgID(item) != wantID {
 			t.Fatalf("private batch/single identity = %q / %q, want %q", message.Header.Get(natsgo.MsgIdHdr), bus.StoredMsgID(item), wantID)
 		}
+	}
+}
+
+func TestAnIssueEventRetriedAfterItsProjectsVisibilityChangesIsStoredOnceMoreOnlyForAFollowerItMissed(t *testing.T) {
+	t.Parallel()
+	const (
+		legacy    = "notifications.dispatch.issue.TT-1.issue.updated"
+		canonical = "notifications.dispatch.issue.TT.TT-1.issue.updated"
+		private   = "private.TT." + canonical
+	)
+	for _, row := range []struct {
+		name             string
+		stored, recorded []string
+		visibility       string
+		want             []string
+	}{
+		{"the copy with no project is recorded and the project turns private", []string{legacy}, []string{legacy}, model.ProjectPrivate, []string{legacy, private}},
+		{"both public copies lost their completion and the project turns private", []string{legacy, canonical}, []string{}, model.ProjectPrivate, []string{legacy, canonical}},
+		{"the private copy is recorded and the project turns public", []string{private}, []string{private}, model.ProjectPublic, []string{private}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			scene := newPrivateRecordScene(t)
+			event := appendEvent(t, scene.database, scene.broker, model.Event{
+				IssueKey: new("TT-1"), Type: "issue.updated", Actor: model.Actor{Kind: "system", ID: "writer"},
+				Payload: map[string]any{"changed": []string{"title"}, "title": "retried"},
+			})
+			event.Project = "TT"
+			item, _, err := Envelope(event, "", model.ProjectPublic)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, subject := range row.stored {
+				item.Topic = subject
+				if err := scene.client.PublishStoredAs(t.Context(), subject, item, bus.StoredMsgID(item)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := scene.database.Pool.Exec(t.Context(), `update events set published_destinations = $2, attempt_count = 1,
+				next_attempt_at = now() - interval '1 second' where id = $1`, event.ID, row.recorded); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := scene.database.Pool.Exec(t.Context(), `update projects set visibility = $1 where key = 'TT'`, row.visibility); err != nil {
+				t.Fatal(err)
+			}
+			scene.scan(t).await(t)
+			var stored []string
+			for _, message := range streamMessages(t, scene.conn) {
+				stored = append(stored, message.Subject)
+				if got, want := message.Header.Get(natsgo.MsgIdHdr), item.EventID+":"+strings.TrimPrefix(message.Subject, "private.TT."); got != want {
+					t.Errorf("the copy on %s is stored under %q, want %q", message.Subject, got, want)
+				}
+			}
+			if !slices.Equal(stored, row.want) {
+				t.Fatalf("after the retry the stream holds %q, want %q", stored, row.want)
+			}
+			if published := readEventRow(t, scene.database, event.ID); published.publishedAt == nil {
+				t.Fatalf("the retry left the event owed: %+v", published)
+			}
+		})
 	}
 }

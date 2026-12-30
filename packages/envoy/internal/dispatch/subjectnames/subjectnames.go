@@ -23,8 +23,9 @@ import (
 // (RoleClaim), which is the old form for every claim keyed by its bare role and the name itself for
 // a free-form role under a project, the listener's claim of that project and another destination;
 // and subject itself for every other name. An issue's two forms are two destinations of its event,
-// each stored under its own name, so neither is the other's old form. A private issue subject has
-// its public form's identity across visibility changes; a private record keeps its private name.
+// each stored under its own name, so neither is the other's old form. The one subject of a private
+// issue event has the identity of its public form under the project across visibility changes; a
+// private record keeps its private name.
 //
 // A copy sent on another form of a session's or a role's name, Dispatch's form included, keeps the
 // old form's publication id, so the stream drops the second of the two copies that two builds send

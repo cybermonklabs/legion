@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natsversion"
+	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -1344,12 +1345,11 @@ func (c *Consumers) wantsDelivery(subject string) bool {
 }
 
 func intakeSubject(project, subject string) string {
-	if private, found := strings.CutPrefix(subject, "private."); found {
-		if key, plain, _ := strings.Cut(private, "."); key == project {
-			return plain
-		}
+	plain, found := strings.CutPrefix(subject, "private."+project+".")
+	if _, legacy, _ := subjectforms.IssueEventKey(plain); !found || legacy {
+		return subject
 	}
-	return subject
+	return plain
 }
 
 type issueNames struct {

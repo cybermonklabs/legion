@@ -88,8 +88,8 @@ func TestIssueSubjectsPublishTheSameStoredEventToBothFilters(t *testing.T) {
 	if got := storedCopies(t, client, "notifications.dispatch.issue.>"); got != 2 {
 		t.Fatalf("the public issue family holds %d copies, want only the other public project's pair", got)
 	}
-	if got := storedCopies(t, client, "private.TT.notifications.dispatch.issue.>"); got != 4 {
-		t.Fatalf("the private issue family holds %d copies, want both private issue events in both forms", got)
+	if got := storedCopies(t, client, "private.TT.notifications.dispatch.issue.>"); got != 2 {
+		t.Fatalf("the private issue family holds %d copies, want one of each private issue event", got)
 	}
 	if row := readEventRow(t, database, orphanID); row.publishedAt != nil || row.attempts != 1 || len(row.destinations) != 0 {
 		t.Fatalf("an orphan without stored project visibility was published: %+v", row)
@@ -103,10 +103,6 @@ func TestIssueSubjectsPublishTheSameStoredEventToBothFilters(t *testing.T) {
 		name, filter string
 		want         []delivery
 	}{
-		{"legacy", "private.TT.notifications.dispatch.issue.T-1.>", []delivery{
-			{"private.TT.notifications.dispatch.issue.T-1.issue.updated", issue.ID},
-			{"private.TT.notifications.dispatch.issue.T-1.artifact.version", document.ID},
-		}},
 		{"project-keyed", "private.TT.notifications.dispatch.issue.TT.>", []delivery{
 			{"private.TT.notifications.dispatch.issue.TT.T-1.issue.updated", issue.ID},
 			{"private.TT.notifications.dispatch.issue.TT.T-1.artifact.version", document.ID},

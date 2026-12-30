@@ -5,16 +5,15 @@ export function privateIssueSubjectParts(
   subject: string
 ): { readonly project: string; readonly issue: string; readonly type: string } | undefined {
   const match =
-    /^private\.([A-Z][A-Z0-9]{1,9})\.notifications\.dispatch\.issue\.(?:([A-Z][A-Z0-9]{1,9})\.)?([A-Z][A-Z0-9]{1,9}-[0-9]+)\.([^\s*>]+)$/.exec(
+    /^private\.([A-Z][A-Z0-9]{1,9})\.notifications\.dispatch\.issue\.\1\.([A-Z][A-Z0-9]{1,9}-[0-9]+)\.([^\s*>]+)$/.exec(
       subject
     );
   if (match === null) return undefined;
-  const [, project, canonical, issue, type] = match;
+  const [, project, issue, type] = match;
   if (
     project === undefined ||
     issue === undefined ||
     type === undefined ||
-    (canonical !== undefined && canonical !== project) ||
     type.startsWith(".") ||
     type.endsWith(".") ||
     type.includes("..")
@@ -62,8 +61,6 @@ export function privateDispatchMatches(
   if (type === "workflow.task.dependency_changed") {
     return (
       issue !== undefined &&
-      subject ===
-        `private.${project}.notifications.dispatch.issue.${project}.${key}.${type}` &&
       Object.keys(fields).length === 4 &&
       typeof fields.id === "number" &&
       Number.isSafeInteger(fields.id) &&

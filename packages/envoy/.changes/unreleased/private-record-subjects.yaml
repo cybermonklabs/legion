@@ -1,8 +1,9 @@
 kind: Fixed
 body: |-
   Dispatch publishes a private project's plan and step records on its private
-  record subject. Both ordinary issue event subjects also stay private.
-  Dependency wakes use the target project's private canonical issue subject when
-  that target is private. Missing stored visibility leaves the event owed for
-  retry. Listeners, clients and daemons receive the private issue family, and
-  ClickHouse keeps those events through its existing durable.
+  record subject. Each ordinary issue event of a private project goes out once,
+  on its private canonical issue subject. Dependency wakes use the target
+  project's private canonical issue subject when that target is private.
+  Missing stored visibility leaves the event owed for retry. Listeners, clients
+  and daemons receive the private issue family, and ClickHouse keeps those
+  events through its existing durable.

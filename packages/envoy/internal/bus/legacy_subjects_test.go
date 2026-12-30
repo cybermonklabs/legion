@@ -2,7 +2,6 @@ package bus
 
 import (
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -32,24 +31,17 @@ func TestASessionConsumerFiltersOnBothFormsOfEachTopic(t *testing.T) {
 		"notifications.envoy.brokerwake.ses_forms",
 		"notifications.envoy.notice.*.ses_forms",
 		"notifications.github._._.merge_state.ses_forms.>",
+		"private.INFRA.notifications.dispatch.issue.INFRA.INFRA-12.>",
 	}
-	var public []string
-	for _, subject := range info.Config.FilterSubjects {
-		if !strings.HasPrefix(subject, contracts.PrivatePrefix) {
-			public = append(public, subject)
-		}
-	}
-	if !slices.Equal(public, want) {
-		t.Fatalf("public filters = %q, want %q", public, want)
-	}
-	if !slices.Contains(info.Config.FilterSubjects, "private.*.notifications.dispatch.issue.INFRA-12.>") {
-		t.Fatalf("filters = %q, want the followed issue's private legacy form", info.Config.FilterSubjects)
+	if !slices.Equal(info.Config.FilterSubjects, want) {
+		t.Fatalf("legacy follow filters = %q, want %q", info.Config.FilterSubjects, want)
 	}
 
 	pull := pullSession(t, consumers, session)
 	publishStored(t, owner, contracts.LegacyAgentSubject("ses_other"), "another session's, old form")
 	publishStored(t, owner, contracts.AgentSubject("INFRA", "ses_other"), "another session's, new form")
-	publishStored(t, owner, "private.INFRA.notifications.dispatch.issue.INFRA-13.comment.created", "another private issue")
+	publishStored(t, owner, "private.INFRA.notifications.dispatch.issue.INFRA.INFRA-13.comment.created", "another private issue")
+	publishStored(t, owner, "private.INFRA.notifications.dispatch.issue.INFRA-12.comment.created", "a private issue's event with no project before its key")
 	publishStored(t, owner, "private.INFRA.notifications.dispatch.record.INFRA.INFRA-12.plan.recorded", "a private record outside the followed issue family")
 	var delivered []uint64
 	for _, subject := range []string{
@@ -58,7 +50,7 @@ func TestASessionConsumerFiltersOnBothFormsOfEachTopic(t *testing.T) {
 		contracts.AgentSubject(contracts.NoProject, session),
 		"notifications.dispatch.issue.INFRA-12.comment.created",
 		contracts.DispatchIssueSubject("INFRA", "INFRA-12", "comment.created"),
-		"private.INFRA.notifications.dispatch.issue.INFRA-12.comment.created",
+		"private.INFRA.notifications.dispatch.issue.INFRA.INFRA-12.comment.created",
 	} {
 		delivered = append(delivered, publishStored(t, owner, subject, subject))
 	}
@@ -106,6 +98,7 @@ func TestANewFormTopicTakesTheOldFormToo(t *testing.T) {
 	if msg := next(t, pull); msg.StreamSeq != private {
 		t.Fatalf("delivered %d on %s, want the private wake %d", msg.StreamSeq, msg.Subject, private)
 	}
+	publishStored(t, owner, "private.INFRA.notifications.dispatch.issue.INFRA-12.issue.updated", "a private issue's event with no project before its key")
 	old := publishStored(t, owner, "notifications.dispatch.issue.INFRA-12.issue.updated", "old form")
 	if msg := next(t, pull); msg.StreamSeq != old {
 		t.Fatalf("delivered %d on %s, want the old form's %d", msg.StreamSeq, msg.Subject, old)
@@ -142,27 +135,92 @@ func TestAWildcardProjectIssueTopicKeepsItsOneFilter(t *testing.T) {
 	if filters := SessionConsumerFilters(nil, []string{wildcard}); !slices.Equal(filters, wantWildcard) {
 		t.Fatalf("filters of %s = %q, want %q", wildcard, filters, wantWildcard)
 	}
-	for _, row := range []struct {
-		topic   string
-		private string
-	}{
-		{"notifications.dispatch.issue.INFRA-12.>", "private.*.notifications.dispatch.issue.INFRA-12.>"},
-		{"notifications.dispatch.issue.INFRA.INFRA-12.>", "private.INFRA.notifications.dispatch.issue.INFRA.INFRA-12.>"},
+	want := []string{
+		"notifications.dispatch.issue.INFRA-12.>",
+		"notifications.dispatch.issue.INFRA.INFRA-12.>",
+		"private.INFRA.notifications.dispatch.issue.INFRA.INFRA-12.>",
+	}
+	for _, follows := range [][]string{
+		{"notifications.dispatch.issue.INFRA-12.>"},
+		{"notifications.dispatch.issue.INFRA.INFRA-12.>"},
+		{"notifications.dispatch.issue.INFRA.INFRA-12.>", "notifications.dispatch.issue.INFRA-12.>"},
 	} {
-		want := []string{"notifications.dispatch.issue.INFRA-12.>", "notifications.dispatch.issue.INFRA.INFRA-12.>", row.private}
-		filters := SessionConsumerFilters(nil, []string{row.topic})
-		if row.topic == "notifications.dispatch.issue.INFRA-12.>" {
-			var public []string
-			for _, subject := range filters {
-				if !strings.HasPrefix(subject, contracts.PrivatePrefix) {
-					public = append(public, subject)
-				}
-			}
-			if !slices.Equal(public, want[:2]) || !slices.Contains(filters, row.private) {
-				t.Fatalf("filters of %s = %q, want both public forms %q and %q", row.topic, filters, want[:2], row.private)
-			}
-		} else if !slices.Equal(filters, want) {
-			t.Fatalf("filters of %s = %q, want %q", row.topic, filters, want)
+		if filters := SessionConsumerFilters(nil, follows); !slices.Equal(filters, want) {
+			t.Fatalf("filters of %q = %q, want %q", follows, filters, want)
 		}
 	}
+}
+
+const (
+	commentsOfAnIssueFollow = "notifications.dispatch.issue.INFRA-12.comment.>"
+	createdOnAnIssueFollow  = "notifications.dispatch.issue.*.INFRA-12.*.created"
+)
+
+func TestFollowsWhosePrivateFormsOverlapInPartKeepThemApart(t *testing.T) {
+	t.Parallel()
+	for _, follows := range [][]string{
+		{commentsOfAnIssueFollow, createdOnAnIssueFollow},
+		{createdOnAnIssueFollow, commentsOfAnIssueFollow},
+	} {
+		want := []ReducedSessionFilter{
+			{Subject: "notifications.dispatch.issue.>", Fed: follows},
+			{Subject: "private.*.notifications.dispatch.issue.*.INFRA-12.*.created", Fed: []string{createdOnAnIssueFollow}},
+			{Subject: "private.INFRA.notifications.dispatch.issue.INFRA.INFRA-12.comment.>", Fed: []string{commentsOfAnIssueFollow}},
+		}
+		if got := SessionConsumerReduction(nil, follows); !equalReductions(got, want) {
+			t.Fatalf("reduction of %q = %q, want %q", follows, got, want)
+		}
+		filters := SessionConsumerFilters(nil, follows)
+		if !slices.EqualFunc(filters, want, func(filter string, reduced ReducedSessionFilter) bool { return filter == reduced.Subject }) {
+			t.Fatalf("filters of %q = %q, want the subjects of %q", follows, filters, want)
+		}
+	}
+}
+
+func equalReductions(a, b []ReducedSessionFilter) bool {
+	return slices.EqualFunc(a, b, func(a, b ReducedSessionFilter) bool {
+		return a.Subject == b.Subject && slices.Equal(a.Fed, b.Fed)
+	})
+}
+
+func TestAPrivateEventTwoFiltersTakeIsDeliveredOnce(t *testing.T) {
+	t.Parallel()
+	owner, consumers := sessionConsumersOnStream(t)
+	ctx := testwait.Context(t)
+	const session = "ses_private_overlap"
+	follows := []string{contracts.LegacyAgentSubject(session), commentsOfAnIssueFollow}
+	if _, err := consumers.Ensure(ctx, session, follows, 0); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	if err := consumers.UpdateFilter(ctx, session, append(follows, createdOnAnIssueFollow)); err != nil {
+		t.Fatalf("update the consumer to filters that overlap in part: %v", err)
+	}
+	requireAckWait(t, consumers, session, consumers.ackWait)
+
+	pull := pullSession(t, consumers, session)
+	for _, subject := range []string{
+		"private.INFRA.notifications.dispatch.issue.INFRA.INFRA-12.issue.updated",
+		"private.INFRA.notifications.dispatch.issue.INFRA.INFRA-13.comment.created",
+		"private.OTHER.notifications.dispatch.issue.OTHER.OTHER-1.issue.created",
+		"private.INFRA.notifications.dispatch.issue.INFRA-12.comment.edited",
+		"private.INFRA.notifications.dispatch.record.INFRA.INFRA-12.plan.recorded",
+		contracts.LegacyAgentSubject("ses_other"),
+	} {
+		publishStored(t, owner, subject, "outside both follows")
+	}
+	var delivered []uint64
+	for _, subject := range []string{
+		"private.INFRA.notifications.dispatch.issue.INFRA.INFRA-12.comment.edited",
+		"private.INFRA.notifications.dispatch.issue.INFRA.INFRA-12.issue.created",
+		"private.INFRA.notifications.dispatch.issue.INFRA.INFRA-12.comment.created",
+	} {
+		delivered = append(delivered, publishStored(t, owner, subject, subject))
+	}
+	for _, seq := range delivered {
+		if msg := next(t, pull); msg.StreamSeq != seq {
+			t.Fatalf("delivered %d on %s, want %d", msg.StreamSeq, msg.Subject, seq)
+		}
+	}
+	requireMarkerNext(t, owner, pull, contracts.LegacyAgentSubject(session))
+	requireDeliveredOnce(t, consumers, session, uint64(len(delivered))+1)
 }
