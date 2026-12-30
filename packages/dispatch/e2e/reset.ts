@@ -1071,32 +1071,55 @@ export interface BlockStates {
 
 /**
  * Where `value` holds a value that JSON would not give back as it is - an instant, a Map or a Set,
- * a class instance, a function, a bigint, a symbol, undefined, NaN or an infinity, or an array's
- * hole - the path to the first such value; undefined where it is plain JSON throughout.
+ * a class instance or an array of a subclass, a function, a bigint, a symbol or a symbol key,
+ * undefined, NaN, an infinity or -0, an array's hole or a property beside its elements, a property
+ * that is not enumerable or is a getter, or a value that holds itself - the path to the first such
+ * value; undefined where it is plain JSON throughout.
  */
-function notPlainJson(value: unknown, path: string): string | undefined {
+function notPlainJson(
+  value: unknown,
+  path: string,
+  within: Set<object> = new Set()
+): string | undefined {
   if (value === null || typeof value === "string" || typeof value === "boolean") return undefined;
-  if (typeof value === "number") return Number.isFinite(value) ? undefined : `${path} is ${value}`;
-  if (typeof value !== "object") return `${path} is of type ${typeof value}`;
-  if (Array.isArray(value)) {
-    for (let index = 0; index < value.length; index++) {
-      const fault =
-        index in value
-          ? notPlainJson(value[index], `${path}[${index}]`)
-          : `${path}[${index}] is a hole`;
-      if (fault !== undefined) return fault;
-    }
-    return undefined;
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) return `${path} is ${value}`;
+    return Object.is(value, -0) ? `${path} is -0` : undefined;
   }
+  if (typeof value !== "object") return `${path} is of type ${typeof value}`;
+  if (within.has(value)) return `${path} holds itself`;
+  const array = Array.isArray(value);
   const prototype: unknown = Object.getPrototypeOf(value);
-  if (prototype !== Object.prototype && prototype !== null) {
+  if (
+    array ? prototype !== Array.prototype : prototype !== Object.prototype && prototype !== null
+  ) {
     const made = typeof value.constructor === "function" ? value.constructor.name : "";
     return `${path} is ${made === "" ? "no plain object" : `a ${made}`}`;
   }
-  if (Object.getOwnPropertySymbols(value).length > 0) return `${path} has a symbol key`;
-  for (const [key, entry] of Object.entries(value)) {
-    const fault = notPlainJson(entry, `${path}.${key}`);
-    if (fault !== undefined) return fault;
+  within.add(value);
+  try {
+    // JSON writes an array's elements alone and an object's enumerable string keys alone, and it
+    // calls a getter each time it writes: any other own property would give two values one text.
+    for (const key of Reflect.ownKeys(value)) {
+      if (typeof key === "symbol") return `${path} has a symbol key`;
+      if (array && key === "length") continue;
+      if (array && !/^(?:0|[1-9][0-9]*)$/u.test(key)) {
+        return `${path} has the property ${JSON.stringify(key)} beside its elements`;
+      }
+      const at = array ? `${path}[${key}]` : `${path}.${key}`;
+      const property = Object.getOwnPropertyDescriptor(value, key);
+      if (property === undefined || !("value" in property)) return `${at} is a getter`;
+      if (!property.enumerable) return `${at} is not enumerable`;
+      const fault = notPlainJson(property.value, at, within);
+      if (fault !== undefined) return fault;
+    }
+  } finally {
+    within.delete(value);
+  }
+  if (array) {
+    for (let index = 0; index < value.length; index++) {
+      if (!(index in value)) return `${path}[${index}] is a hole`;
+    }
   }
   return undefined;
 }

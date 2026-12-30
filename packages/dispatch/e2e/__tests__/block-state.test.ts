@@ -298,6 +298,41 @@ test("a seed's ids must be plain JSON, so no row gets an instant back as a strin
   await expect(states.state(seed)).rejects.toThrow(/not plain JSON/u);
 });
 
+test("an array with a property beside its elements, or another shape JSON drops or changes, is no block parameter", () => {
+  const scoped = (scope: string) => ({
+    name: "corpus",
+    params: { kinds: Object.assign(["a", "b"], { scope }) },
+  });
+  // JSON writes both as {"kinds":["a","b"]}, so both would key one block.
+  expect(() => blockKey(scoped("one"))).toThrow(
+    'params.kinds has the property "scope" beside its elements'
+  );
+  expect(() => blockKey(scoped("two"))).toThrow(/not plain JSON/u);
+  class Kinds extends Array<string> {}
+  const looped: Record<string, unknown> = {};
+  looped.self = looped;
+  for (const [params, fault] of [
+    [{ kinds: Kinds.from(["a"]) }, "params.kinds is a Kinds"],
+    [{ kinds: Object.assign(["a"], { [Symbol("scope")]: 1 }) }, "params.kinds has a symbol key"],
+    [
+      Object.defineProperty({ size: 1 }, "scope", { value: "one" }),
+      "params.scope is not enumerable",
+    ],
+    [
+      {
+        get size() {
+          return 1;
+        },
+      },
+      "params.size is a getter",
+    ],
+    [{ size: -0 }, "params.size is -0"],
+    [looped, "params.self holds itself"],
+  ] as const) {
+    expect(() => blockKey({ name: "corpus", params })).toThrow(fault);
+  }
+});
+
 async function listening(channels: readonly string[]): Promise<{
   readonly heard: () => Promise<{ channel: string; payload: string }[]>;
   readonly close: () => void;
