@@ -11,6 +11,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import { ShortcutHelp } from "../shell/ShortcutHelp";
+import { SelectedWordsBar } from "../threads/SelectedWordsBar";
 import ConversationTreeTab from "./ConversationTreeTab";
 import type {
   ConversationPage,
@@ -144,6 +145,7 @@ async function withTree(
     <QueryClientProvider client={client}>
       <KeymapProvider>
         <ConversationTreeTab isClosed={isClosed} issueKey={KEY} />
+        <SelectedWordsBar />
       </KeymapProvider>
     </QueryClientProvider>
   );
@@ -700,6 +702,38 @@ test("a press on a row's bullet opens its menu: write under it, edit a proposal,
   });
 });
 
+test("words selected in a row are quoted into a new row under it, which q opens", async () => {
+  const given = server();
+  await withTree(given, async ({ row, user }) => {
+    const post = given.page.nodes.find((node) => `comment/${node.id}` === POST);
+    if (post === undefined) throw new Error("the fixture holds no post");
+    const words = within(row(POST)).getByText(post.text);
+    const range = document.createRange();
+    range.selectNodeContents(words);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    act(() => {
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    const bar = await screen.findByRole("toolbar", { name: "Selected words" });
+    expect(within(bar).getByRole("button", { name: /Quote/ })).toBeTruthy();
+
+    await user.keyboard("q");
+    const line = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>("[data-tree-line]");
+      if (found === null) throw new Error("the quote opened no row");
+      return found;
+    });
+    expect(line.getAttribute("data-tree-parent")).toBe(POST);
+    const field = within(line).getByRole<HTMLTextAreaElement>("textbox", {
+      name: TREE_WORDS.fieldLabel,
+    });
+    await waitFor(() => expect(field.value.startsWith("> ")).toBe(true));
+    expect(field.value.trimEnd()).toBe(`> ${post.text}`);
+  });
+});
+
 const HELD_ASK = "a-ask-3";
 const HELD_RULE = "5f0c9b61-3a2d-41e7-9c84-0b7a6d2e51f3";
 
@@ -902,5 +936,65 @@ test("the key help lists the tree's keys: zoom, the next proposal and question, 
     } finally {
       help.unmount();
     }
+  });
+});
+
+test("a stored address of a row of this tree is drawn as the row's words, not as the address", async () => {
+  const given = server();
+  given.page = {
+    ...given.page,
+    nodes: given.page.nodes.map((node) =>
+      node.id === IDS.r3
+        ? { ...node, text: `It follows dispatch://requirement/${IDS.r1}`, text_tree: undefined }
+        : node
+    ),
+  };
+  await withTree(given, async ({ row, user }) => {
+    await pick(user, row(R3));
+    await waitFor(() => {
+      const words = row(R3).textContent ?? "";
+      expect(words).toContain("Each requirement stands under");
+      expect(words).not.toContain(`dispatch://requirement/${IDS.r1}`);
+    });
+  });
+});
+
+test("a row that cites another row of this tree draws the words and the press goes to that row", async () => {
+  const given = server();
+  given.page = {
+    ...given.page,
+    nodes: given.page.nodes.map((node) =>
+      node.id === IDS.r3
+        ? {
+            ...node,
+            text: `It follows [the first rule](dispatch://requirement/${IDS.r1}) above.`,
+            text_tree: undefined,
+          }
+        : node
+    ),
+  };
+  await withTree(given, async ({ row, user }) => {
+    await pick(user, row(R3));
+    const cited = await waitFor(() => {
+      const found = row(R3).querySelector<HTMLElement>(
+        `[data-dispatch-ref="dispatch://requirement/${IDS.r1}"]`
+      );
+      if (found === null) throw new Error("the row drew no link to the other row");
+      return found;
+    });
+    expect(cited.textContent).toContain("the first rule");
+    /** It is drawn as a link, as every other reference in these words is, and the keyboard
+        reaches it: a reader cannot tell a link from plain words otherwise. */
+    expect(cited.tagName).toBe("A");
+    expect(cited.getAttribute("role")).toBe("link");
+    expect(cited.getAttribute("tabindex")).toBe("0");
+    expect(cited.getAttribute("href"), "it opens no page of its own").toBeNull();
+    act(() => cited.focus());
+    expect(document.activeElement).toBe(cited);
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(row(R1).getAttribute("aria-selected")).toBe("true"));
+    await pick(user, row(R3));
+    await user.click(cited);
+    await waitFor(() => expect(row(R1).getAttribute("aria-selected")).toBe("true"));
   });
 });

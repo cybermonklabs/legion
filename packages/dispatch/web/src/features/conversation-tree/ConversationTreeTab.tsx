@@ -21,6 +21,9 @@ import { useNearCards } from "../../lib/near-cards";
 import { whatScrolls } from "../doc/readers-place";
 import { askOptionForKey } from "../inbox/option-digits";
 import { NoTooltips } from "../issue-page/NoTooltips";
+import { REF_PICKER_TEXT_MAX, type RefPickerRow } from "../refs/ref-picker";
+import { TreeRowWordsHeld } from "../refs/tree-row-words";
+import { quoteBlocks } from "../threads/quote-reply";
 import {
   answerRowId,
   askedBy,
@@ -73,7 +76,8 @@ import { type EditSession, type NodePlace, useNodeActs } from "./useNodeActs";
 import { useTreeKeys } from "./useTreeKeys";
 import { useTreeLines } from "./useTreeLines";
 
-const NODE_LINK = /^dispatch:\/\/(requirement|check)\/([^/?#\s]+)$/;
+/** The address of a row of this tree, which stands in no page of its own. */
+const NODE_LINK = /^dispatch:\/\/(requirement|check)\/([^/?#\s]+)$/u;
 
 const TAP_TWICE = "(max-width: 79.99rem)";
 
@@ -684,8 +688,42 @@ export default function ConversationTreeTab({
   const moveNow = useRef(moveRow);
   moveNow.current = moveRow;
 
+  /** The words of each row that stands in no page of its own, so a reference to one is drawn as
+      the row reads, not as its address. */
+  const rowWords = useMemo<ReadonlyMap<string, string>>(() => {
+    const words = new Map<string, string>();
+    for (const id of tree.order) {
+      const row = tree.rows.get(id);
+      if (row?.address === undefined) continue;
+      if (row.kind !== "requirement" && row.kind !== "check") continue;
+      words.set(row.address, firstLineIn(tree, row.text, REF_PICKER_TEXT_MAX));
+    }
+    return words;
+  }, [tree]);
+
+  /** The tree's own requirements and checks, offered by [[ beside what search finds, so a writer
+      can point at a row of this outline. */
+  const pickRows = useMemo<readonly RefPickerRow[]>(
+    () =>
+      tree.order.flatMap((id): RefPickerRow[] => {
+        const row = tree.rows.get(id);
+        if (row === undefined || row.address === undefined || isRemoved(row.state)) return [];
+        if (row.kind !== "requirement" && row.kind !== "check") return [];
+        return [
+          {
+            detail: TREE_WORDS.kinds[row.kind],
+            id: `ref-picker-node-${row.address}`,
+            kind: row.kind,
+            label: firstLineIn(tree, row.text, REF_PICKER_TEXT_MAX),
+            reference: row.address,
+          },
+        ];
+      }),
+    [tree]
+  );
+
   const openUnder = useCallback(
-    (parent: string | null) => {
+    (parent: string | null, words?: string) => {
       if (!mayWrite) return;
       if (kindsAt(parent).length === 0) return;
       const at = placeFor(parent);
@@ -702,6 +740,7 @@ export default function ConversationTreeTab({
       const children = at === null ? [] : (tree.rows.get(at)?.children ?? []);
       const checks = children.filter((id) => tree.rows.get(id)?.kind === "check");
       const key = lines.open({ after: checks.at(-1) ?? null, parent: at });
+      if (words !== undefined && words !== "") lines.type(key, words);
       setSelected(key);
     },
     [kindsAt, lines, mayWrite, placeFor, tree.rows]
@@ -737,6 +776,13 @@ export default function ConversationTreeTab({
 
   const hands = useMemo<RowHands>(
     () => ({
+      /** Words selected in a row are answered under that row, with the quote above the answer. */
+      quote: (id: string, blocks: readonly string[]) => {
+        const row = treeNow.current.rows.get(id);
+        if (row === undefined) return;
+        select(id, false);
+        openUnder(id, `${quoteBlocks(blocks)}\n\n`);
+      },
       act: (id: string, act: RowAct) => {
         const row = treeNow.current.rows.get(id);
         if (row === undefined) return;
@@ -1003,13 +1049,22 @@ export default function ConversationTreeTab({
       select(picked);
       return;
     }
-    const address = link?.getAttribute("href")?.match(NODE_LINK);
+    /** A link to a row of this tree has no page of its own: the press goes to the row, which the
+        tree selects and brings to the middle, as the outline the person chose does. */
+    const cited = target.closest<HTMLElement>("[data-dispatch-ref]");
+    const address = cited?.getAttribute("data-dispatch-ref")?.match(NODE_LINK);
     if (address != null) {
       event.preventDefault();
       const id = tree.byAddress.get(`dispatch://${address[1]}/${address[2]}`);
-      if (id !== undefined) select(id);
+      if (id !== undefined) {
+        select(id);
+        document.getElementById(rowDomId(id))?.scrollIntoView({ block: "center" });
+      }
       return;
     }
+    /** The [[ picker stands inside the row being written: its own rows take the press, and the
+        tree neither selects a row nor leaves the line the writer is still writing. */
+    if (target.closest('[role="option"], [role="listbox"]') !== null) return;
     const rowElement = target.closest<HTMLElement>(`[${ROW_ATTRIBUTE}]`);
     const id = rowElement?.getAttribute(ROW_ATTRIBUTE);
     if (id == null) return;
@@ -1121,139 +1176,142 @@ export default function ConversationTreeTab({
   const map = <TreeMap current={current} entries={entries} onPick={pick} />;
   return (
     <NoTooltips>
-      <TreeTitlesProvider titles={titles}>
-        <div
-          className="@container/tab"
-          data-conversation-tree=""
-          data-testid="tree-tab"
-          ref={setTab}
-        >
-          <div className="flex items-stretch [--tree-cap:3] [--tree-step:8px] @min-[400px]/tab:[--tree-cap:64] @min-[400px]/tab:[--tree-step:14px] @min-[600px]/tab:[--tree-step:22px]">
-            <aside className="hidden w-[240px] shrink-0 border-r border-page-line bg-page-pane @min-[600px]/tab:block @min-[1000px]/tab:w-[320px] @min-[1600px]/tab:w-[400px]">
-              <div
-                className="sticky top-0 max-h-dvh overflow-y-auto px-3 py-3"
-                data-tree-map-pane=""
-              >
-                <h2 className="mb-2 px-2 text-xs font-semibold text-page-quiet">
-                  {TREE_WORDS.contents}
-                </h2>
-                {map}
-              </div>
-            </aside>
-            <div className="@container/tree min-w-0 flex-1">
-              <div className="py-3 @min-[300px]/tab:px-2 @min-[600px]/tab:px-4">
-                {entries.length === 0 ? null : (
-                  <div className="mb-2 @min-[600px]/tab:hidden">
-                    <Collapsible label={TREE_WORDS.contents}>{map}</Collapsible>
-                  </div>
-                )}
-                {crumbs.length === 0 ? null : (
-                  <nav
-                    aria-label={TREE_WORDS.crumbs}
-                    className="mb-1 flex min-w-0 flex-wrap items-baseline gap-x-1 text-xs text-page-quiet"
-                    data-tree-crumbs=""
-                  >
-                    {crumbs.map((crumb) => (
-                      <span className="flex min-w-0 items-baseline gap-1" key={crumb.id ?? ""}>
-                        {/* biome-ignore lint/plugin/native-control: a breadcrumb step drawn as an inline link that takes no focus; the design Button draws a control box */}
-                        <button
-                          className="dispatch-inline-link max-w-[14rem] min-h-0! min-w-0! truncate py-1 text-left underline"
-                          data-tree-crumb={crumb.id ?? ""}
-                          onClick={() => zoomTo(crumb.id)}
-                          onMouseDown={(event) => event.preventDefault()}
-                          tabIndex={-1}
-                          type="button"
-                        >
-                          {crumb.words}
-                        </button>
-                        <span aria-hidden>›</span>
-                      </span>
-                    ))}
-                    <span
-                      aria-current="page"
-                      className="max-w-[14rem] truncate font-semibold text-page-ink"
-                      data-tree-crumb-here=""
-                    >
-                      {zoom === null
-                        ? ""
-                        : firstLineIn(tree, tree.rows.get(zoom)?.text ?? "", 40) ||
-                          TREE_WORDS.kinds[tree.rows.get(zoom)?.kind ?? "post"]}
-                    </span>
-                  </nav>
-                )}
-                {/* biome-ignore lint/a11y/useKeyWithClickEvents: the tree's keys are the keymap's tree scope (useTreeKeys) */}
+      <TreeRowWordsHeld words={rowWords}>
+        <TreeTitlesProvider titles={titles}>
+          <div
+            className="@container/tab"
+            data-conversation-tree=""
+            data-testid="tree-tab"
+            ref={setTab}
+          >
+            <div className="flex items-stretch [--tree-cap:3] [--tree-step:8px] @min-[400px]/tab:[--tree-cap:64] @min-[400px]/tab:[--tree-step:14px] @min-[600px]/tab:[--tree-step:22px]">
+              <aside className="hidden w-[240px] shrink-0 border-r border-page-line bg-page-pane @min-[600px]/tab:block @min-[1000px]/tab:w-[320px] @min-[1600px]/tab:w-[400px]">
                 <div
-                  aria-label={TREE_WORDS.treeLabel}
-                  onBlur={onBlur}
-                  onClick={onClick}
-                  onFocus={onFocus}
-                  onPointerDown={onPointerDown}
-                  className="[overflow-anchor:none]"
-                  ref={setList}
-                  role="tree"
+                  className="sticky top-0 max-h-dvh overflow-y-auto px-3 py-3"
+                  data-tree-map-pane=""
                 >
-                  {items.map((item) => {
-                    const siblings = siblingsOf.get(item.parent) ?? [];
-                    const position = siblings.indexOf(item.id) + 1;
-                    const parentNode = item.parent === null ? null : nodeRowOf(item.parent);
-                    const line = lineOf.get(item.id);
-                    if (line !== undefined) {
+                  <h2 className="mb-2 px-2 text-xs font-semibold text-page-quiet">
+                    {TREE_WORDS.contents}
+                  </h2>
+                  {map}
+                </div>
+              </aside>
+              <div className="@container/tree min-w-0 flex-1">
+                <div className="py-3 @min-[300px]/tab:px-2 @min-[600px]/tab:px-4">
+                  {entries.length === 0 ? null : (
+                    <div className="mb-2 @min-[600px]/tab:hidden">
+                      <Collapsible label={TREE_WORDS.contents}>{map}</Collapsible>
+                    </div>
+                  )}
+                  {crumbs.length === 0 ? null : (
+                    <nav
+                      aria-label={TREE_WORDS.crumbs}
+                      className="mb-1 flex min-w-0 flex-wrap items-baseline gap-x-1 text-xs text-page-quiet"
+                      data-tree-crumbs=""
+                    >
+                      {crumbs.map((crumb) => (
+                        <span className="flex min-w-0 items-baseline gap-1" key={crumb.id ?? ""}>
+                          {/* biome-ignore lint/plugin/native-control: a breadcrumb step drawn as an inline link that takes no focus; the design Button draws a control box */}
+                          <button
+                            className="dispatch-inline-link max-w-[14rem] min-h-0! min-w-0! truncate py-1 text-left underline"
+                            data-tree-crumb={crumb.id ?? ""}
+                            onClick={() => zoomTo(crumb.id)}
+                            onMouseDown={(event) => event.preventDefault()}
+                            tabIndex={-1}
+                            type="button"
+                          >
+                            {crumb.words}
+                          </button>
+                          <span aria-hidden>›</span>
+                        </span>
+                      ))}
+                      <span
+                        aria-current="page"
+                        className="max-w-[14rem] truncate font-semibold text-page-ink"
+                        data-tree-crumb-here=""
+                      >
+                        {zoom === null
+                          ? ""
+                          : firstLineIn(tree, tree.rows.get(zoom)?.text ?? "", 40) ||
+                            TREE_WORDS.kinds[tree.rows.get(zoom)?.kind ?? "post"]}
+                      </span>
+                    </nav>
+                  )}
+                  {/* biome-ignore lint/a11y/useKeyWithClickEvents: the tree's keys are the keymap's tree scope (useTreeKeys) */}
+                  <div
+                    aria-label={TREE_WORDS.treeLabel}
+                    onBlur={onBlur}
+                    onClick={onClick}
+                    onFocus={onFocus}
+                    onPointerDown={onPointerDown}
+                    className="[overflow-anchor:none]"
+                    ref={setList}
+                    role="tree"
+                  >
+                    {items.map((item) => {
+                      const siblings = siblingsOf.get(item.parent) ?? [];
+                      const position = siblings.indexOf(item.id) + 1;
+                      const parentNode = item.parent === null ? null : nodeRowOf(item.parent);
+                      const line = lineOf.get(item.id);
+                      if (line !== undefined) {
+                        return (
+                          <TreeLineItem
+                            depth={item.depth}
+                            hands={lineHands}
+                            here={here === item.id}
+                            issueKey={issueKey}
+                            key={item.id}
+                            kinds={kindsReachable(item.id, (id) => itemOf.get(id)?.parent, kindsAt)}
+                            line={line}
+                            live={lines.live === item.id}
+                            parent={parentNode}
+                            pickRows={pickRows}
+                            position={position}
+                            selected={selected === item.id}
+                            siblings={siblings.length}
+                            tabStop={tabStop === item.id}
+                          />
+                        );
+                      }
+                      const row = tree.rows.get(item.id);
+                      if (row === undefined) return null;
                       return (
-                        <TreeLineItem
+                        <TreeRowItem
+                          answering={answering === row.id}
+                          asked={askedBy(row, reader)}
                           depth={item.depth}
-                          hands={lineHands}
+                          menuItems={menuRow === item.id ? menuItemsFor(row) : NO_MENU}
+                          menuOpen={menuRow === item.id}
+                          draft={editing?.row === item.id ? editing.draft : ""}
+                          editing={editing?.row === item.id}
+                          folded={folded.has(item.id)}
+                          hands={hands}
                           here={here === item.id}
                           issueKey={issueKey}
                           key={item.id}
-                          kinds={kindsReachable(item.id, (id) => itemOf.get(id)?.parent, kindsAt)}
-                          line={line}
-                          live={lines.live === item.id}
-                          parent={parentNode}
+                          maySettle={maySettle}
+                          mayWrite={mayWrite}
+                          near={near}
+                          note={acts.notes.get(item.id)}
+                          parentNode={parentNode}
+                          pending={acts.pending.has(item.id)}
                           position={position}
+                          row={row}
                           selected={selected === item.id}
+                          serves={row.kind === "check" ? servesOf(row) : NO_SERVES}
                           siblings={siblings.length}
                           tabStop={tabStop === item.id}
                         />
                       );
-                    }
-                    const row = tree.rows.get(item.id);
-                    if (row === undefined) return null;
-                    return (
-                      <TreeRowItem
-                        answering={answering === row.id}
-                        asked={askedBy(row, reader)}
-                        depth={item.depth}
-                        menuItems={menuRow === item.id ? menuItemsFor(row) : NO_MENU}
-                        menuOpen={menuRow === item.id}
-                        draft={editing?.row === item.id ? editing.draft : ""}
-                        editing={editing?.row === item.id}
-                        folded={folded.has(item.id)}
-                        hands={hands}
-                        here={here === item.id}
-                        issueKey={issueKey}
-                        key={item.id}
-                        maySettle={maySettle}
-                        mayWrite={mayWrite}
-                        near={near}
-                        note={acts.notes.get(item.id)}
-                        parentNode={parentNode}
-                        pending={acts.pending.has(item.id)}
-                        position={position}
-                        row={row}
-                        selected={selected === item.id}
-                        serves={row.kind === "check" ? servesOf(row) : NO_SERVES}
-                        siblings={siblings.length}
-                        tabStop={tabStop === item.id}
-                      />
-                    );
-                  })}
+                    })}
+                  </div>
+                  <div aria-hidden data-tree-room="" ref={room} />
                 </div>
-                <div aria-hidden data-tree-room="" ref={room} />
               </div>
             </div>
           </div>
-        </div>
-      </TreeTitlesProvider>
+        </TreeTitlesProvider>
+      </TreeRowWordsHeld>
     </NoTooltips>
   );
 }
