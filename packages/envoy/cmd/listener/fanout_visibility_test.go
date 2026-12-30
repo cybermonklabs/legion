@@ -37,8 +37,8 @@ func TestSlackWaitsForAReadablePrivateList(t *testing.T) {
 			const subject = "notifications.slack.G01234567.message"
 			data := []byte(`{"source":"slack","topic":"notifications.slack.G01234567.message","payload":"private channel text"}`)
 			scope := messageScope("ses_reader", bus.SessionMessage{Subject: subject, Data: data})
-			if projects, unread := privateFrameProjects(scope); unread != "" || len(projects) != 0 {
-				t.Fatalf("Slack fixture names projects %v, %q; want no independently permitted project", projects, unread)
+			if projects, _, err := privateFrameProjects(scope); err != nil || len(projects) != 0 {
+				t.Fatalf("Slack fixture names projects %v, %v; want no independently permitted project", projects, err)
 			}
 			got := privateFrameVerdict(sessionScope{known: true, projects: []string{"INFRA"}}, list.current, list.present, scope)
 			if got.action != row.want || got.reason != "" {
