@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -211,12 +210,14 @@ type privateProjects struct {
 	kv            bus.KeyValue
 	kvConn        *nats.Conn
 	listed        bus.StreamState
-	haveListed    bool
+	fullAt        time.Time
+	copies        bus.CopyNote
 	seenSynced    bool
 	leftAbsent    bool
 	refusedOn     *nats.Conn
 	refusedUntil  time.Time
 	failing       bool
+	failedLogged  time.Time
 	none          string
 	lastErr       error
 	unknownLogged time.Time
@@ -293,7 +294,7 @@ func (p *privateProjects) refresh(ctx context.Context) {
 	defer p.mu.Unlock()
 	defer p.reportUnknown()
 	if p.static {
-		p.recordRead(nil, "the listener connects as a static NATS user, whose grant does not read the bucket")
+		p.recordRead(nil, "the listener connects as a static NATS user, whose grant does not read the bucket", p.now())
 		return
 	}
 	conn := p.conn()
@@ -302,25 +303,29 @@ func (p *privateProjects) refresh(ctx context.Context) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
 	defer cancel()
-	projects, err := p.read(ctx, conn)
+	asked := p.now()
+	projects, held, err := p.read(ctx, conn, asked)
 	switch {
 	case err == nil:
 		p.seenSynced = true
-		p.recordRead(projects, "")
+		if held != nil {
+			p.recordRead(projects, "", asked)
+			p.copies.Listed(p.logger.Slog(), bus.PrivateProjectsBucket, *held)
+		}
 	case !p.seenSynced && !p.operatorMade && (bus.BucketMissing(err) || errors.Is(err, errPrivateProjectsUnsynced)):
 		if bus.BucketMissing(err) {
-			p.kv, p.kvConn, p.haveListed = bus.KeyValue{}, nil, false
+			p.kv, p.kvConn, p.listed = bus.KeyValue{}, nil, bus.StreamState{}
 		}
 		p.recordAbsent(err)
 	case bus.BucketMissing(err):
-		p.kv, p.kvConn, p.haveListed = bus.KeyValue{}, nil, false
+		p.kv, p.kvConn, p.listed = bus.KeyValue{}, nil, bus.StreamState{}
 		p.view.Store(nil)
 		p.failed(err)
 	case errors.Is(err, errPrivateProjectsUnsynced):
 		p.view.Store(nil)
 		p.failed(err)
 	case errors.Is(err, bus.ErrPublishDenied):
-		p.kv, p.kvConn, p.haveListed = bus.KeyValue{}, nil, false
+		p.kv, p.kvConn, p.listed = bus.KeyValue{}, nil, bus.StreamState{}
 		p.refusedOn, p.refusedUntil = conn, p.now().Add(privateProjectsRefusalBackoff)
 		if view := p.view.Swap(nil); view != nil && view.absent {
 			p.leftAbsent = true
@@ -338,7 +343,8 @@ func (p *privateProjects) failed(err error) {
 		p.view.Store(nil)
 		p.leftAbsent = true
 	}
-	if !p.failing {
+	if !p.failing || p.now().Sub(p.failedLogged) >= privateProjectsUnknownLogEvery {
+		p.failedLogged = p.now()
 		p.logger.Warn("listener could not read the private projects",
 			slog.String("bucket", bus.PrivateProjectsBucket), slog.Duration("stale_after", p.stale), slog.String("error", err.Error()))
 	}
@@ -377,9 +383,9 @@ func (p *privateProjects) reportUnknown() {
 		slog.String("error", cause))
 }
 
-func (p *privateProjects) recordRead(projects []string, none string) {
+func (p *privateProjects) recordRead(projects []string, none string, asked time.Time) {
 	last := p.view.Load()
-	p.view.Store(&privateProjectsView{projects: projects, readAt: p.now(), known: true})
+	p.view.Store(&privateProjectsView{projects: projects, readAt: asked, known: true})
 	if (p.leftAbsent || (last != nil && last.absent)) && none == "" {
 		p.logger.Warn(privateProjectsFoundLine, slog.String("bucket", bus.PrivateProjectsBucket), slog.Int("private", len(projects)))
 	}
@@ -396,36 +402,39 @@ func (p *privateProjects) recordRead(projects []string, none string) {
 	p.none = none
 }
 
-func (p *privateProjects) read(ctx context.Context, conn *nats.Conn) ([]string, error) {
+func (p *privateProjects) read(ctx context.Context, conn *nats.Conn, asked time.Time) ([]string, *bus.Held, error) {
 	if conn == nil {
-		return nil, errors.New("the listener has no NATS connection")
+		return nil, nil, errors.New("the listener has no NATS connection")
 	}
 	if !p.kv.Opened() || p.kvConn != conn {
 		js, err := bus.JetStreamOn(conn, nats.MaxWait(bus.RequestTimeout))
 		if err != nil {
-			return nil, fmt.Errorf("open the private projects' JetStream: %w", err)
+			return nil, nil, fmt.Errorf("open the private projects' JetStream: %w", err)
 		}
 		kv, err := bus.OpenKeyValue(ctx, conn, js, bus.PrivateProjectsBucket)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		p.kv, p.kvConn, p.haveListed = kv, conn, false
+		p.kv, p.kvConn, p.fullAt = kv, conn, time.Time{}
 	}
-	state, err := p.kv.ReadStreamState(ctx)
-	eventline.APIError("privateProjects.read", "STREAM.INFO", err)
+	state, err := p.kv.ReadLeadersState(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if view := p.view.Load(); p.haveListed && view != nil && state.Unchanged(p.listed) {
-		return view.projects, nil
+	if view := p.view.Load(); view != nil && !view.absent && state.Unchanged(p.listed) {
+		p.view.Store(&privateProjectsView{projects: view.projects, readAt: asked, known: true})
+		if asked.Sub(p.fullAt) < bus.PrivateProjectsListedFor {
+			return view.projects, nil, nil
+		}
 	}
-	listed, entries, err := p.kv.HeldEntries(ctx, ">")
+	p.fullAt = time.Time{}
+	held, err := p.kv.HeldEntriesFrom(ctx, ">", state)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	projects := make([]string, 0, len(entries))
+	projects := make([]string, 0, len(held.Entries))
 	synced := false
-	for _, entry := range entries {
+	for _, entry := range held.Entries {
 		if entry.Key() == bus.PrivateProjectsSyncedKey {
 			synced = true
 			continue
@@ -433,12 +442,11 @@ func (p *privateProjects) read(ctx context.Context, conn *nats.Conn) ([]string, 
 		projects = append(projects, entry.Key())
 	}
 	if !synced {
-		p.haveListed = false
-		return nil, errPrivateProjectsUnsynced
+		return nil, nil, errPrivateProjectsUnsynced
 	}
 	slices.Sort(projects)
-	p.listed, p.haveListed = listed, true
-	return slices.Compact(projects), nil
+	p.listed, p.fullAt = state, asked
+	return slices.Compact(projects), &held, nil
 }
 
 var errPrivateProjectsUnsynced = fmt.Errorf("the bucket holds no %q completion marker", bus.PrivateProjectsSyncedKey)
@@ -863,7 +871,7 @@ func (h *privateHold) hidesHolder(sessions *session.SessionRegistry, known *sess
 	if hidden || err != nil {
 		return hidden, err
 	}
-	if kept, revision, _ := sessions.GetRevision(sessionID); revision != 0 {
+	if kept, revision, readErr := sessions.GetRevision(sessionID); readErr == nil || revision != 0 {
 		return h.hidesEntry(sessions, known, sessionID, kept)
 	}
 	return false, nil

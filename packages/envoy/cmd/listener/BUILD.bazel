@@ -220,6 +220,7 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/cievidence",
+        "//packages/envoy/cipheraddr",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
@@ -228,7 +229,6 @@ go_library(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/netaddr",
         "//packages/envoy/internal/cipher/oauthwire",
-        "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/config",
@@ -1109,6 +1109,7 @@ go_test(
         "private_list_outage_test.go",
         "private_projects_test.go",
         "private_public_test.go",
+        "private_scope_hooks_test.go",
         "private_scope_test.go",
         "production_check_counters_probe_test.go",
         "production_check_counters_repair_rows_test.go",

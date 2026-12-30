@@ -495,7 +495,7 @@ func clientsFamilies() []string {
 			families = append(families, subject)
 		}
 	}
-	return families
+	return append(families, native.NoticePrefix+">")
 }
 
 type writerFamily struct{ account, stream, subject string }

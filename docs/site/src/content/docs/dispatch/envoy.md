@@ -292,6 +292,18 @@ changes any held records, `published` if it publishes another envelope, or `igno
 to `published` only for `workflow_job` and `workflow_run`. A failed delivery logs no outcome, unless only its merge-state record failed, though it may have recorded or published some observations before the failure.
 Fields in these lines are quoted except the numeric `records` and `attempt`.
 
+An unread error returned while recording a CI observation makes the delivery answer `503`
+and publishes no envelope, but its CI copy is stored.
+Other readable records of the commit still take the observation.
+This read error takes precedence over a record-bound refusal, regardless of their order.
+A refusal at an overflow-marked record's own bound permits the delivery to continue; a bare
+size refusal answers `422`, and a storage-size refusal answers retryable `503`.
+A new record is not created while its pending attempts are listed but unread.
+Existing records still take updates without that creation-time read.
+The precheck and post-create application of pending attempts are separate.
+If a new fault interrupts the latter, an ERROR names the pending key; that error does not
+retry the delivery or prove later recovery.
+
 Each CI record has a bound of 384 KiB. A write that would take a record past it first trims the
 record: it drops the runs of each completed GitHub Actions check suite whose jobs later runs
 superseded, keeps the suite and its workflow facts, records in the suite the attempt it trimmed
@@ -908,8 +920,8 @@ A role send the API refuses `404` also raises one exception on
 `notifications.envoy.exceptions.notifications.role.<role>`, naming the reason it refused:
 `unclaimed` when nothing claims the role and nothing was kept, or `holder_lapsed` when the claim's
 holder is no longer live and nothing was kept. A publish the listener hands off is not refused, so
-it raises none. That exception is only a bus signal: nothing re-sends a refused publish except the
-Legion daemon's own outbox notice, whose row retries by itself.
+it raises none. That exception is only a bus signal: no program of Envoy or Legion acts on it. The
+Legion daemon learns the outcome of its own publish from the answer, and its row retries by itself.
 
 Before it sends a comment's mention or a targeted message, Dispatch reads the listener's lookup of
 its target: `GET /v1/registry/<session_id>?include=unresponsive,stopped` for a session, and
@@ -1455,7 +1467,7 @@ the hub's `protectedConsumers` or its `envoy-infra` release changes.
 
 | Publish | Subscribe |
 | --- | --- |
-| `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` | `notifications.envoy.exceptions.notifications.role.>` |
+| `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` | `notifications.github.repository_cache` |
 | `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` | `_INBOX.>` |
 | `$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.>` | |
 | `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>` | |

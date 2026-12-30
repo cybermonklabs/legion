@@ -56,7 +56,7 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
   A wait for a missing answer is in neither bound: both end later by its length (`model.DeliveryIntent.Waited`).
   An answer is missing where the listener answers a 503 coded `authorization_answer_missing`, for which it stored nothing because nobody could say whether the session may have the post.
   The relay then tries the intent again on its back-off for as long as that lasts, and the later deliveries to the same addressee wait with it.
-  They pass it where the answer is missing for this post alone (`delivery_intents.unanswered_since`, `retry_from` and `undecided`, migration `20261230100000_delivery_intents_unanswered`).
+  They pass it where the answer is missing for this post alone (`delivery_intents.unanswered_since`, `retry_from` and `undecided`, migration `20261230120000_delivery_intents_unanswered`).
   Without such a wait, neither bound may pass the duplicate window, after which the stream stores a repeat as a new message.
   A try that gets this answer stored nothing, so only a post with an earlier try that may have been stored can arrive twice after a long wait.
   The log line that ends a publisher's turn carries `stopped` and `stopped_by`, which bound the moment that it stopped; the one that begins a turn (`took the publisher hold`) carries `started`, read before it published.
@@ -143,6 +143,9 @@ A browser's edit from a room behind a compaction is usually still accepted, beca
 
 - **The Postgres channels.**
   The build before hears only Postgres, so this build also sends and hears each room change there, keeps the trigger `issues_open_notify`, and answers the questions that the build before asks on `dispatch_doc_query`.
+  Every login that can connect to the database can `LISTEN` to these channels.
+  So such an answer holds only what the edits that are not stored yet delete, as numbers of a writer, a position and a length, and names who has the document open by kind and id alone.
+  An answer that also said which block has an id now would carry typed words, because a writer can type an id (`:::ask{#some-words}`).
   Only the count of the conditional edits that wait for one document takes the live processes from the named listener connections, not `server_processes`; it drops the rows of a process without such a connection.
 
 Awareness travels on both paths: a process sends each change on the bus and on `dispatch_doc_awareness`, so cursors cross to the build before, and between processes while the bus is down.
