@@ -13,6 +13,7 @@ import {
   type KeptClass,
   readSnapshotCatalog,
   restampedKeys,
+  restampTouch,
   restoreNotices,
   restoreStatements,
   snapshotBlock,
@@ -781,14 +782,16 @@ export async function readSnapshotClasses(): Promise<{
     }
   }
   // A member's keys come back with its rows; the keys of any other table an ordinary trigger
-  // touches come back only where the restore makes the touch again.
+  // touches come back only where the restore makes the same touch again: the same source, column
+  // and join (restampTouch).
+  const makes = (entry: (typeof restampedKeys)[number], writer: string): boolean =>
+    writer.startsWith(`${entry.source}.`) && writer.endsWith(restampTouch(entry));
   for (const [table, writers] of reading.written) {
     if (reading.members.has(table)) continue;
-    for (const by of writers.by.split(" ").filter((writer) => writer.endsWith(":K"))) {
-      const source = by.split(".")[0] ?? "";
-      if (!restampedKeys.some((entry) => entry.table === table && entry.source === source)) {
+    for (const by of writers.by.split(" ").filter((writer) => writer.includes(":K("))) {
+      if (!restampedKeys.some((entry) => entry.table === table && makes(entry, by))) {
         faults.push(
-          `${by} touches the keys of ${table}, and restampedKeys makes no touch of them for ${source}`
+          `${by} touches the keys of ${table}, and restampedKeys makes no such touch of them`
         );
       }
     }
@@ -796,11 +799,13 @@ export async function readSnapshotClasses(): Promise<{
   for (const entry of restampedKeys) {
     const by = (reading.written.get(entry.table)?.by ?? "")
       .split(" ")
-      .filter((writer) => writer.startsWith(`${entry.source}.`) && writer.endsWith(":K"));
-    lines.push(`KEYS ${entry.table} for ${entry.source}: ${by.join(" ") || "no touch"}`);
+      .filter((writer) => makes(entry, writer));
+    lines.push(
+      `KEYS ${entry.table}${restampTouch(entry)} for ${entry.source}: ${by.join(" ") || "no touch"}`
+    );
     if (by.length === 0) {
       faults.push(
-        `restampedKeys touches the keys of ${entry.table} for ${entry.source}, and no ordinary trigger of ${entry.source} touches them`
+        `restampedKeys touches the keys of ${entry.table} for ${entry.source}${restampTouch(entry)}, and no ordinary trigger of ${entry.source} makes that touch`
       );
     }
   }

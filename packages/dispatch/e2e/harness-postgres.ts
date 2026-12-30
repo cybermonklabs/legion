@@ -1060,24 +1060,32 @@ function reachedFunctions(triggerFilter: string): string {
         SELECT r.trigger, c.callee FROM reached r JOIN callees c ON c.caller = r.fn)`;
 }
 
-// An update whose one assignment gives a column its own value (`update t x set c = x.c from ...`),
-// as the row-security propagation triggers of migration 20261229080210 touch each row that takes
-// its project key from a row they wrote: the touch writes no value of its own, and it fires the
-// touched table's ordinary key stamps, which give the row its keys again.
+// An update whose one assignment gives a column its own value (`update t x set c = x.c ...`), as
+// the row-security propagation triggers of migration 20261229080210 touch each row that takes its
+// project key from a row whose keys they changed: the touch writes no value of its own, and it
+// fires the touched table's ordinary key stamps, which give the row its keys again.
 const touchUpdate =
   'update\\s+(?:only\\s+)?(?:public\\.)?"?([a-z_][a-z0-9_]*)"?\\s+(?:as\\s+)?([a-z_][a-z0-9_]*)\\s+set\\s+"?([a-z_][a-z0-9_]*)"?\\s*=\\s*\\2\\."?\\3"?\\s+(?:from|where)\\M';
+// A propagation's touch with its join, `update t x set c = x.c from (select (new).*) p where
+// p.k = x.o`: the touched table, the column, the trigger row's column k and the table's column o.
+const touchJoin =
+  'update\\s+(?:only\\s+)?(?:public\\.)?"?([a-z_][a-z0-9_]*)"?\\s+(?:as\\s+)?([a-z_][a-z0-9_]*)\\s+set\\s+"?([a-z_][a-z0-9_]*)"?\\s*=\\s*\\2\\."?\\3"?\\s+from\\s*\\(\\s*select\\s+\\((?:new|old)\\)\\.\\*\\s*\\)\\s+(?:as\\s+)?([a-z_][a-z0-9_]*)\\s+where\\s+\\4\\."?([a-z_][a-z0-9_]*)"?\\s*=\\s*\\2\\."?([a-z_][a-z0-9_]*)';
 
 /**
  * A table whose row-security keys an ordinary trigger of a table the restore puts back gives
- * again: that trigger touches (touchUpdate) each row of `table` whose `on` column names the
- * `sourceKey` of a row of `source` it inserted or updated, and the touch fires the ordinary key
- * stamps of `table` (store/README.md). The restore runs under session_replication_role = replica,
- * where neither fires, so a row that moved a document to another project would leave the
- * document's marks with that project's key. The restore makes the same touch under the origin
- * role for each row of `source` it put back, with dispatch.key_fill naming `table`, which the
- * guards of these tables ask of a touch no trigger makes. block-state.e2e.ts's first row reads the
- * catalog's touches (readSnapshotCatalog, below) and fails on a touch of a table outside the
- * snapshot set this list misses, and on an entry no ordinary trigger makes.
+ * again: when a row of `source` changes its keys, that trigger touches (touchJoin) `column` of
+ * each row of `table` whose `on` column names the row's `sourceKey`, and the touch fires the
+ * ordinary key stamps of `table` (store/README.md), which keep its keys those its source gives.
+ * The restore puts the rows of `source` back by delete and insert, under
+ * session_replication_role = replica, where neither fires, so a row that moved a document to
+ * another project would leave the document's marks with that project's key. After its loads the
+ * restore makes the touch under the origin role for each row of `source` it put back, with
+ * dispatch.key_fill naming `table`, which the guards of these tables ask of a touch no trigger
+ * makes: each such row of `table` gets the keys its source gives, as it held them when the
+ * snapshot was taken. The restore also locks `table` with the snapshot's tables, so no other
+ * transaction holds a row the touch updates. block-state.e2e.ts's first row reads the catalog's
+ * touches (readSnapshotCatalog, below) and fails on a touch of a table outside the snapshot set
+ * this list does not name with its source, column and join, and on an entry no trigger makes.
  */
 export const restampedKeys: readonly {
   readonly column: string;
@@ -1102,14 +1110,21 @@ export const restampedKeys: readonly {
   },
 ];
 
+// How the catalog's reading (readSnapshotCatalog) names the touch an entry stands for, after the
+// touching trigger's table and name.
+export function restampTouch(entry: (typeof restampedKeys)[number]): string {
+  return `:K(${entry.column}:${entry.sourceKey}=${entry.on})`;
+}
+
 // The touches restampedKeys names, for the rows of each source the snapshot in the schema `at`
-// holds, under the origin role, which the restore takes back to replica after them.
+// holds, under the origin role, which the restore takes back to replica after them. A schema
+// without the table has no keys to give (the harness's own tests restore schemas of their own).
 function restampStatements(at: string): string {
   const touches = restampedKeys.map(
     (
       entry
     ) => `        SELECT copy INTO key_copy FROM ${at}.e2e_tables WHERE name = ${quoted(entry.source)};
-        IF key_copy IS NOT NULL THEN
+        IF key_copy IS NOT NULL AND to_regclass(${quoted(`public.${entry.table}`)}) IS NOT NULL THEN
           PERFORM set_config('dispatch.key_fill', ${quoted(entry.table)}, true);
           EXECUTE format('UPDATE public.%I t SET %I = t.%I FROM %s p WHERE p.%I = t.%I',
             ${quoted(entry.table)}, ${quoted(entry.column)}, ${quoted(entry.column)}, key_copy,
@@ -1122,12 +1137,20 @@ ${touches.join("\n")}
         PERFORM set_config('session_replication_role', 'replica', true);`;
 }
 
+// The tables restampedKeys names that the schema holds, for the restore to lock with the rest.
+function restampedTables(): string {
+  return `array_remove(ARRAY[${restampedKeys
+    .map((entry) => `to_regclass(${quoted(`public.${entry.table}`)})`)
+    .join(", ")}]::regclass[], NULL)`;
+}
+
 /**
  * What the catalog of the migrated schema says of the snapshot set `setQuery` names: each table a
  * trigger of a member writes, with those triggers' enabled states (O fires only under the origin
  * role, A always, R only under replica, D never), read from the trigger functions and the public
- * functions they call by name, where an ordinary trigger's touch (touchUpdate) of a table reads K
- * and is no write of it; the members themselves; and each pg_notify call an ordinary row or
+ * functions they call by name, where an ordinary trigger's touch (touchUpdate) of a table reads K,
+ * with its column and join (column:k=o) where it has the form of touchJoin and (?) where it does
+ * not, and is no write of it; the members themselves; and each pg_notify call an ordinary row or
  * statement trigger of a member makes on an insert or a delete, the restore's two writes.
  */
 export async function readSnapshotCatalog(setQuery: string): Promise<SnapshotCatalog> {
@@ -1135,16 +1158,27 @@ export async function readSnapshotCatalog(setQuery: string): Promise<SnapshotCat
     `WITH RECURSIVE members AS (SELECT DISTINCT rel FROM (${setQuery}) member),
       ${reachedFunctions("")},
       writes AS (
-        SELECT r.trigger, lower(m[1]) AS table_name, t.enabled AS letter
+        SELECT r.trigger, lower(m[1]) AS table_name, t.enabled AS letter, '' AS how
           FROM reached r JOIN triggers t USING (trigger) JOIN pg_proc p ON p.oid = r.fn,
           LATERAL regexp_matches(regexp_replace(p.prosrc, '${touchUpdate}', '', 'gi'),
             '(?:insert\\s+into|update|delete\\s+from)\\s+(?:only\\s+)?(?:public\\.)?"?([a-z_][a-z0-9_]*)', 'gi') AS m
         UNION
-        SELECT r.trigger, lower(m[1]), CASE t.enabled WHEN 'O' THEN 'K' ELSE t.enabled END
+        SELECT r.trigger, lower(j[1]), 'K',
+               '(' || lower(j[3]) || ':' || lower(j[5]) || '=' || lower(j[6]) || ')'
           FROM reached r JOIN triggers t USING (trigger) JOIN pg_proc p ON p.oid = r.fn,
-          LATERAL regexp_matches(p.prosrc, '${touchUpdate}', 'gi') AS m)
+          LATERAL regexp_matches(p.prosrc, '${touchJoin}', 'gi') AS j
+          WHERE t.enabled = 'O'
+        UNION
+        SELECT r.trigger, k.table_name, CASE t.enabled WHEN 'O' THEN 'K' ELSE t.enabled END,
+               CASE t.enabled WHEN 'O' THEN '(?)' ELSE '' END
+          FROM reached r JOIN triggers t USING (trigger) JOIN pg_proc p ON p.oid = r.fn,
+          LATERAL (SELECT lower(m[1]) AS table_name, count(*) AS touches
+                     FROM regexp_matches(p.prosrc, '${touchUpdate}', 'gi') AS m GROUP BY 1) k
+          WHERE t.enabled <> 'O' OR k.touches > (
+            SELECT count(*) FROM regexp_matches(p.prosrc, '${touchJoin}', 'gi') AS j
+              WHERE lower(j[1]) = k.table_name))
     SELECT w.table_name || '|' || string_agg(DISTINCT w.letter, '' ORDER BY w.letter) || '|' ||
-           string_agg(DISTINCT t.on_table || '.' || t.name || ':' || w.letter, ' ')
+           string_agg(DISTINCT t.on_table || '.' || t.name || ':' || w.letter || w.how, ' ')
       FROM writes w JOIN triggers t USING (trigger)
       GROUP BY w.table_name ORDER BY w.table_name`
   );
@@ -1288,16 +1322,17 @@ export function restoreStatements(
         RAISE LOG 'restore: reload % ms, % tables, % rows; slowest: %', ${elapsed}, tables,
           reloaded, coalesce(nullif(array_to_string(slowest, ' '), ''), 'none');
         phase_start := clock_timestamp();
+        -- The touches of the kept tables' keys the ordinary triggers of these tables make when a
+        -- row's keys change (restampedKeys says why), before the sequences, whose setval a
+        -- failure of the block would not take back.
+${restampStatements(at)}
+        RAISE LOG 'restore: keys % ms', ${elapsed};
+        phase_start := clock_timestamp();
         FOR snap_sequence IN SELECT seq, last_value, is_called FROM ${at}.e2e_sequences LOOP
           PERFORM setval(snap_sequence.seq::regclass, snap_sequence.last_value,
             snap_sequence.is_called);
         END LOOP;
         RAISE LOG 'restore: sequences % ms', ${elapsed};
-        phase_start := clock_timestamp();
-        -- The touches of the kept tables' keys the ordinary triggers of these tables would have
-        -- made for the inserts above (restampedKeys says why).
-${restampStatements(at)}
-        RAISE LOG 'restore: keys % ms', ${elapsed};
         phase_start := clock_timestamp();
         -- The notices the ordinary triggers of these tables would have sent for the deletes and
         -- inserts above, for the tables of this snapshot alone (restoreNotices says why); each is
@@ -1315,8 +1350,11 @@ ${restoreNoticeStatements(at)}`,
         key_copy text;`,
     prelude: `
         PERFORM set_config('session_replication_role', 'replica', true);
+        -- The snapshot's tables, and the tables whose keys the restore touches (restampedKeys):
+        -- locked with the rest, no other transaction holds a row the touch updates.
         SELECT array_agg(rel::regclass ORDER BY ord) INTO locked
-          FROM ${at}.e2e_tables WHERE NOT row_locked;`,
+          FROM ${at}.e2e_tables WHERE NOT row_locked;
+        locked := locked || ${restampedTables()};`,
   };
 }
 
