@@ -65,7 +65,7 @@ func (s keptTaskStore) PutClaimAndDelivery(ctx context.Context, c supervise.Clai
 }
 
 func (s keptTaskStore) givenBackByALaunch(ctx context.Context, token claim.Token, d supervise.Delivery) (supervise.Delivery, error) {
-	if d.TaskLaunch == nil || len(d.Kept) == 0 {
+	if d.TaskLaunch == nil || d.Generation != 0 || len(d.Kept) == 0 {
 		return d, nil
 	}
 	err := s.st.TransactTask(ctx, token, d.Kept, func(ctx context.Context, tx pgx.Tx) error {

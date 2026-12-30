@@ -594,8 +594,9 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The claim store owes the decisions again (`putBackARetakenConfirmation` in `internal/store/kept_decisions.go`).
   `keptTaskStore` in `internal/daemon/kept_task_store.go` wraps that store and owes the approval again, because the rules for an approval need the design gates, which neither the claim store nor the supervisor reads.
   An approval comes back only by the rules of a catch-up that nobody read: its gate or a later admission can have spent it during the turn.
-  A task launch that takes over an architect's queued start replaces its text with a brief that tells nothing kept.
-  So the first write of that task gives back what the start held, the decisions included, and queues the catch-up for it.
+  A task launch that takes over an architect's queued start replaces its text with a brief that tells nothing kept, and leaves the task without a run.
+  So the first write of a launched task without a run gives back what the start held, the decisions included, and queues the catch-up for it.
+  The import of a task workflow can write a launch on a queued start too, and that start keeps its text, its run and what it holds.
   A task that is retired before a turn did it leaves what it held with no message, so the transaction that retires it also queues the catch-up for what can be told now: the operator's own task can take its place, and no other event follows that one.
   Each approval that a run owes leaves a record that nothing deletes (`record.MarkApprovalsOwed`), because a rollback to a release that keeps one approval for each root must know of both after their rows are gone.
   At the stored notice of a catch-up, its row and each copy of it lose what they claim, and none of them is sent after the mark: such a send would tell a decision that stays owed.

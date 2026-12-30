@@ -199,6 +199,46 @@ func aTaskLaunchThatTookAStartOverTellsNothingKept(t *testing.T) {
 	r.wantOwed("once the catch-ups were sent")
 }
 
+func aStartThatAnImportMarkedTellsWhatItHolds(t *testing.T) {
+	r := newOwingStart(t)
+	r.admitPass()
+	r.finishes(r.runs(r.startRow()))
+	const importID = "9d774929-dd26-4dee-b6ea-32ea949b3da7"
+	if _, err := r.pool.Exec(r.ctx, `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy)
+		values ($1, 'INFRA', $2, 1, '[]', '{}')`, r.key, importID); err != nil {
+		t.Fatalf("stage the import of the root's tasks: %v", err)
+	}
+	team, err := store.ReserveImportedTaskTeam(r.ctx, r.pool, r.key)
+	if err != nil {
+		t.Fatalf("reserve the team of the imported task: %v", err)
+	}
+	held := r.machine().Claim()
+	if err := store.CompleteTaskWorkflowImport(r.ctx, r.pool, r.key, importID, json.RawMessage(`{}`), []store.ImportedTaskProcess{{
+		TaskLaunch:      claim.TaskLaunch{Issue: r.key, Task: "default", Attempt: "30c9fa7b-d4c0-4d4c-bc14-74650fd39aec", Launch: 1},
+		TaskLaunchProof: claim.TaskLaunchProof{TeamRun: team, BindingID: "295aa217-de4a-4dcc-b399-bbfec8774b3b"},
+		Claim:           string(r.token), Session: held.Session, Generation: held.Generation, DeliveryID: held.Pending.ID,
+	}}); err != nil {
+		t.Fatalf("import the root's tasks: %v", err)
+	}
+	r.restarts()
+	if start := r.machine().Claim().Pending; start == nil || start.TaskLaunch == nil || start.Generation == 0 {
+		t.Fatalf("the architect holds %+v after the import, want its start with the launch and the start's run", start)
+	}
+	r.bringUp()
+	r.wantOwed("once the start was sent", "criteria 7/8 held", "spec 7/8")
+	r.takeTheTask()
+	r.wantOwed("once the start's turn began", "spec 7/8")
+	r.sendsTheCatchUps()
+	r.heard()
+	heard := strings.Join(append(r.told, r.sentCatchUps()...), "\n")
+	for _, words := range []string{toldCriteria, toldSpec} {
+		if times := strings.Count(heard, words); times != 1 {
+			t.Errorf("the architect was told %q %d times, want once, in %q", words, times, heard)
+		}
+	}
+	r.wantOwed("once the catch-ups were sent")
+}
+
 func (r *owingStart) isHeldAsAnEarlierReleaseHolds(owed record.KeptApproval, delivery string) {
 	r.t.Helper()
 	r.write("hold an approval that the start does not name", func(ctx context.Context, tx pgx.Tx) error {

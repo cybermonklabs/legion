@@ -11,7 +11,8 @@
 -- the task, and does not put it back when a provider error takes the task back. This release tells only what a
 -- task holds, so the migration writes the row that each unconfirmed task of a root's architect names, held by
 -- that task. It writes none where the root has a row of that step, or where an admission after the task's run
--- has decided on the step. A task without a run counts as one of the root's present run.
+-- has decided on the step. It writes none for a task without a run: a task launch took that start over, and its
+-- brief tells no approval.
 --
 -- Each approval that a run owes leaves a row of processed_events (source kept-approval-owed,
 -- record.MarkApprovalsOwed), which nothing deletes. The migration writes one for each row that it finds. The
@@ -36,9 +37,11 @@
 -- - A queued or pending message names another step or another document than an approval that is owed as the
 --   first case says, at the same two versions. The release before compares the versions alone, so it would
 --   settle the wrong approval, also where that one comes back only after the way back.
--- - A task holds an approval that it does not name: a newer approval took the place of the one that it named,
---   or the release before moved the hold to it. The release before deletes each row that a task holds once its
---   turn begins, so nobody would hear that approval. This release gives it back then.
+-- - A task holds an approval that it does not tell. It names another one, because a newer approval took the
+--   place of the one that it named, or because the release before moved the hold to it. Or it has no run,
+--   because a task launch took the start over and put a brief in the place of its text. The release before
+--   deletes each row that a task holds once its turn begins, so nobody would hear that approval. This release
+--   gives it back at the first write of such a task.
 -- A root that is done counts too, since it can be opened again.
 --
 -- Run it with every daemon of the database stopped.
@@ -81,7 +84,7 @@
 --       owed.what, owed.artifact, named.message, named.step, named.artifact)
 --     from owed join named on named.root = owed.root and named.versions = owed.versions
 --     where (named.step, named.artifact) <> (owed.step, owed.artifact)
---     union all select held.issue, format('the approval of %s of the document "%s", which the task %s holds and does not name',
+--     union all select held.issue, format('the approval of %s of the document "%s", which the task %s holds and does not tell',
 --       held.step, held.artifact, held.held_by_delivery)
 --     from readmitted_approvals held
 --     where held.held_by_delivery is not null and not exists (select from pending_task_deliveries pending
@@ -89,7 +92,7 @@
 --         and coalesce(nullif(pending.kept_decisions->>'step', ''), 'spec') = held.step
 --         and coalesce(pending.kept_decisions->>'artifact', '') = held.artifact
 --         and pending.kept_decisions->>'approved' = held.approved_version::text
---         and pending.kept_decisions->>'latest' = held.latest_version::text))
+--         and pending.kept_decisions->>'latest' = held.latest_version::text and pending.generation > 0))
 --   select string_agg(format('%s: %s', root, what), '; ' order by root, what) into refused from lost;
 --   if refused is not null then
 --     raise exception 'the release before keeps one approval for a root, tells two apart by their versions alone and deletes all that a task holds once its turn begins, so it could lose one of these: %. Keep this release running. The refusal ends once the messages are delivered, the turn of each task that holds an approval has begun, and one step at most is owed to each root. A told step stays owed for 7 days after its message was sent. Where the key of that message names no creation time, it stays owed until a later admission of the root decides on the step', refused;
@@ -108,12 +111,11 @@ insert into readmitted_approvals (issue, step, artifact, approved_version, lates
   cross join lateral (select coalesce(nullif(pending.kept_decisions->>'step', ''), 'spec') as step,
     coalesce(pending.kept_decisions->>'artifact', '') as artifact, (pending.kept_decisions->>'approved')::integer as approved,
     (pending.kept_decisions->>'latest')::integer as latest) named
-  where pending.confirmed_at is null and named.approved > 0 and named.step in ('criteria', 'spec')
+  where pending.generation > 0 and pending.confirmed_at is null and named.approved > 0 and named.step in ('criteria', 'spec')
     and not exists (select from (select string_to_array(event_id, ' ') as part from processed_events
         where source = 'kept-approval-decided') decided
       where decided.part[1] = root.key and decided.part[2] = named.step
-        and case when decided.part[3] ~ '^[0-9]+$' then decided.part[3]::numeric > coalesce(nullif(pending.generation, 0),
-          nullif(root.tree_generation, 0), root.generation) end)
+        and case when decided.part[3] ~ '^[0-9]+$' then decided.part[3]::numeric > pending.generation end)
   on conflict (issue, step) do nothing;
 insert into processed_events (source, event_id)
   select 'kept-approval-owed', concat_ws(' ', kept.issue, kept.step, case when root.tree_generation > 0 then root.tree_generation else root.generation end)
