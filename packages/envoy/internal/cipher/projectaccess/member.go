@@ -8,7 +8,8 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-// ClassifyMember is a person's kind by Dispatch's answer for their address (Client.MemberKind). Dispatch
+// ClassifyMember is a person's kind by Dispatch's answer for their address (Client.MemberKind), or by
+// the kept one that stands for it at the hub's sign-in (Client.MemberKindOrKept). Dispatch
 // answers MemberNone for everybody it has no row for, so then only an address on one of the configured
 // Workspace domains is a colleague's.
 func ClassifyMember(kind, address string, workspace []string) (rights.Member, error) {

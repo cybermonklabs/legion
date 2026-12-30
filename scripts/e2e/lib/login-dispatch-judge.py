@@ -1,3 +1,4 @@
+import collections
 import json
 import pathlib
 import statistics
@@ -10,11 +11,14 @@ def positive(value):
 
 SECOND = 10**9
 OUTAGE_SERVICES = ("ahead", "behind")
+OUTAGE_LOSSES = ("list", "everything")
 OUTAGE_DEPENDENT = ("private", "preparing", "limited")
-OUTAGE_INDEPENDENT = ("public", "platform")
+OUTAGE_INDEPENDENT = ("public", "colleague", "platform")
 OUTAGE_EVERYBODY = OUTAGE_DEPENDENT + OUTAGE_INDEPENDENT
-OUTAGE_MOMENTS = ("stopped", "minute-1", "minute-9", "minute-10", "minute-11", "back")
-OUTAGE_AGES = {"minute-9": (540, 600), "minute-10": (600, 660), "minute-11": (660, float("inf"))}
+OUTAGE_IN_CONTACT = tuple(f"minute-{minute}" for minute in range(1, 10))
+OUTAGE_OUT_OF_CONTACT = ("minute-10", "minute-11")
+OUTAGE_AGES = {f"minute-{minute}": (60 * minute, 60 * (minute + 1)) for minute in range(1, 11)} | {"minute-11": (660, float("inf"))}
+OUTAGE_MOMENTS = ("stopped", *OUTAGE_AGES, "back")
 
 
 def full_commit(value):
@@ -38,10 +42,6 @@ def judge_outage(config, rows):
     failures = []
     short = config.get("form") == "short"
     clocks = config.get("clocks_ns", {})
-
-    def picked(**fields):
-        return [row for row in rows if all(row.get(name) == value for name, value in fields.items())]
-
     if config.get("form") not in ("full", "short"):
         failures.append("unknown form of the outage")
     if config.get("binding") != "test-process":
@@ -50,22 +50,31 @@ def judge_outage(config, rows):
         failures.append("missing full candidate commit")
     if set(clocks) != set(OUTAGE_SERVICES) or not clocks["ahead"] > 0 > clocks["behind"] or clocks["ahead"] - clocks["behind"] != 120 * SECOND:
         failures.append("the clocks are not two minutes apart, one ahead and one behind")
+    for loss in OUTAGE_LOSSES:
+        failures += [f"with {loss} away, {failure}" for failure in judge_loss(loss, short, [row for row in rows if row.get("loss") == loss])]
+    passed = not failures
+    not_shown = ["the short form moves the stored contact by hand and never qualifies",
+                 "the ends of the wave's logins, which were signed before the contact was moved"] if short else []
+    return dict(passed=passed, qualifying=passed and not short, binding=config.get("binding"), case="dispatch-outage",
+                form=config.get("form"), failures=failures, not_shown=not_shown)
 
-    def verdict():
-        passed = not failures
-        not_shown = ["the short form moves the stored contact by hand and never qualifies",
-                     "the ends of the wave's logins, which were signed before the contact was moved"] if short else []
-        return dict(passed=passed, qualifying=passed and not short, binding=config.get("binding"), case="dispatch-outage",
-                    form=config.get("form"), failures=failures, not_shown=not_shown)
 
-    incomplete = ["missing or repeated moment " + name for name in OUTAGE_MOMENTS if len(picked(kind="moment", name=name)) != 1]
-    sources = picked(kind="source")
+def judge_loss(loss, short, rows):
+    failures = []
+    found = collections.defaultdict(list)
+    for row in rows:
+        found[tuple(row.get(name) for name in ("kind", "name", "who", "service", "opened", "moment"))].append(row)
+
+    def picked(kind, name=None, who=None, service=None, opened=None, moment=None):
+        return found.get((kind, name, who, service, opened, moment), [])
+
+    incomplete = ["missing or repeated moment " + name for name in OUTAGE_MOMENTS if len(picked("moment", name=name)) != 1]
+    sources = picked("source")
     if len(sources) != 1:
         incomplete.append("missing or repeated record of the source")
     if incomplete:
-        failures += incomplete
-        return verdict()
-    moments = {name: picked(kind="moment", name=name)[0] for name in OUTAGE_MOMENTS}
+        return incomplete
+    moments = {name: picked("moment", name=name)[0] for name in OUTAGE_MOMENTS}
     source, contact = sources[0], moments["stopped"]["contact_at_ns"]
 
     if not short and any(moment["aged_ns"] != 0 for moment in moments.values()):
@@ -77,27 +86,37 @@ def judge_outage(config, rows):
     for service in OUTAGE_SERVICES:
         if not positive(source["unanswered"].get(service)):
             failures.append(service + " asked nothing while the source was away")
+        answered, unanswered = source["people_answered"].get(service), source["people_unanswered"].get(service)
+        if loss == "list":
+            if not positive(answered):
+                failures.append(service + " got no answer about a person")
+            if unanswered != 0:
+                failures.append(service + " got no answer to a question about a person")
+        else:
+            if answered != 0:
+                failures.append(service + " got an answer about a person")
+            if not positive(unanswered):
+                failures.append(service + " asked about nobody in vain")
     if contact > source["last_answer_ns"]:
         failures.append("the stored contact is newer than the source's last answer")
-    for name in OUTAGE_MOMENTS[1:-1]:
+    for name in OUTAGE_AGES:
         if moments[name]["contact_at_ns"] + moments[name]["aged_ns"] != contact:
             failures.append("the contact moved before " + name + " while the source was away")
         for service in OUTAGE_SERVICES:
             if moments[name]["exported_contact_s"].get(service) != moments[name]["contact_at_ns"] // SECOND:
                 failures.append(service + " did not export the stored contact at " + name)
-    if not 60 * SECOND < alarm_contact_age(moments["minute-1"]) < 120 * SECOND:
-        failures.append("the alarm's condition did not hold at minute one")
-    for name in OUTAGE_AGES:
         if not at_age(moments[name], name):
             failures.append(name + " came at another age of the contact")
+    if not 60 * SECOND < alarm_contact_age(moments["minute-1"]) < 120 * SECOND:
+        failures.append("the alarm's condition did not hold at minute one")
     if moments["back"]["contact_at_ns"] <= moments["minute-11"]["db_at_ns"]:
         failures.append("the contact did not come back with the source")
 
-    for moment, people in (("wave", OUTAGE_EVERYBODY), ("minute-9", OUTAGE_EVERYBODY),
-                           ("minute-10", OUTAGE_INDEPENDENT), ("back", OUTAGE_DEPENDENT)):
+    for moment, people in (("wave", OUTAGE_EVERYBODY), *((minute, OUTAGE_EVERYBODY) for minute in OUTAGE_IN_CONTACT),
+                           *((minute, OUTAGE_INDEPENDENT) for minute in OUTAGE_OUT_OF_CONTACT), ("back", OUTAGE_DEPENDENT)):
         for who in people:
             for service in OUTAGE_SERVICES:
-                tries = picked(kind="login", who=who, service=service, moment=moment)
+                tries = picked("login", who=who, service=service, moment=moment)
                 refusals = [row["reason"] for row in tries if not row["admitted"] and row["reason"] != "path_try_again"]
                 admitted = [row for row in tries if row["admitted"]]
                 if refusals:
@@ -108,14 +127,15 @@ def judge_outage(config, rows):
                     failures.append(f"{who} signed in at {service} at another age of the contact than {moment}")
     for who in OUTAGE_DEPENDENT:
         for service in OUTAGE_SERVICES:
-            tries = picked(kind="login", who=who, service=service, moment="minute-10")
-            if any(row["admitted"] for row in tries):
-                failures.append(f"{who} signed in at {service} without Dispatch after minute ten")
-            elif not any(row["reason"] == "access_contact_lost" and at_age(row, "minute-10") for row in tries):
-                failures.append(f"{who} was not refused at {service} for the lost contact")
+            for moment in OUTAGE_OUT_OF_CONTACT:
+                tries = picked("login", who=who, service=service, moment=moment)
+                if any(row["admitted"] for row in tries):
+                    failures.append(f"{who} signed in at {service} without Dispatch, {moment}")
+                elif not any(row["reason"] == "access_contact_lost" and at_age(row, moment) for row in tries):
+                    failures.append(f"{who} was not refused at {service} for the lost contact, {moment}")
             for opened in ("minute-9",) if short else ("wave", "minute-9"):
                 login = f"{who} at {service} from {opened}"
-                ends = picked(kind="ended", who=who, service=service, opened=opened)
+                ends = picked("ended", who=who, service=service, opened=opened)
                 if len(ends) != 1:
                     failures.append(login + " did not end")
                 elif ends[0]["reason"] != "Authentication Expired":
@@ -124,14 +144,14 @@ def judge_outage(config, rows):
                     failures.append(login + " outlived the contact's ten minutes")
                 elif opened == "minute-9" and contact_age(ends[0]) < 595 * SECOND:
                     failures.append(login + " ended while its right stood")
-    for moment, opened, people in (("minute-1", "wave", OUTAGE_EVERYBODY), ("minute-9", "wave", OUTAGE_EVERYBODY),
-                                   ("minute-10", "minute-9", OUTAGE_INDEPENDENT)):
-        for who in people:
-            for service in OUTAGE_SERVICES:
-                stands = picked(kind="stands", who=who, service=service, opened=opened, moment=moment)
-                if not any(row["alive"] is True and (moment not in OUTAGE_AGES or at_age(row, moment)) for row in stands):
-                    failures.append(f"{who} at {service} from {opened} did not stand at {moment}")
-    return verdict()
+    for moments_of, opened, people in ((OUTAGE_IN_CONTACT, "wave", OUTAGE_EVERYBODY), (OUTAGE_OUT_OF_CONTACT, "minute-9", OUTAGE_INDEPENDENT)):
+        for moment in moments_of:
+            for who in people:
+                for service in OUTAGE_SERVICES:
+                    stands = picked("stands", who=who, service=service, opened=opened, moment=moment)
+                    if not any(row["alive"] is True and at_age(row, moment) for row in stands):
+                        failures.append(f"{who} at {service} from {opened} did not stand at {moment}")
+    return failures
 
 
 def judge(rows):
@@ -195,6 +215,8 @@ def judge(rows):
             failures.append("unadmitted sessions in " + str(key))
         if not positive(row.get("last_ns")):
             failures.append("missing last-in time in " + str(key))
+        if mode == "wave" and row.get("side") == "candidate" and row.get("refused") != 0:
+            failures.append(f"the candidate refused {row.get('refused')} sign-ins in {row.get('phase')} {row.get('index')}: {row.get('causes')}")
         if row.get("side") != "baseline":
             if not positive(row.get("apply_ns")):
                 failures.append("missing Apply completion time in " + str(key))

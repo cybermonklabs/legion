@@ -529,3 +529,133 @@ func TestEveryOutageStatusIsAnsweredFromTheKeptKind(t *testing.T) {
 		})
 	}
 }
+
+func awayDispatches(t *testing.T) map[string]string {
+	t.Helper()
+	refusing := httptest.NewServer(http.NotFoundHandler())
+	refusing.Close()
+	return map[string]string{"refuses connections": refusing.URL, "never answers": projectaccesstest.NewSilent(t)}
+}
+
+func (r *keptRig) atTheHub(t *testing.T, person string) (string, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	return r.client.MemberKindOrKept(ctx, person)
+}
+
+func TestASignInAtTheHubIsAnsweredFromTheKeptKindWhicheverItIs(t *testing.T) {
+	t.Parallel()
+	const unknown, unnamed = "guest-of-honour", "erin@example.com"
+	st := storetest.Open(t)
+	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{
+		keptAda: projectaccess.MemberFull, keptBob: projectaccess.MemberRestricted, keptDave: unknown, unnamed: "",
+	})
+	answered := keepingClientOf(dispatch, st)
+	var last time.Time
+	for person, kind := range map[string]string{
+		keptAda: projectaccess.MemberFull, keptBob: projectaccess.MemberRestricted, keptCarol: projectaccess.MemberNone,
+	} {
+		if got, err := answered.atTheHub(t, person); err != nil || got != kind {
+			t.Fatalf("MemberKindOrKept(%s) while Dispatch answers = %q, %v; want %q", person, got, err, kind)
+		}
+		if asOf := keptKind(t, st, person, kind, "the hub's read"); asOf.After(last) {
+			last = asOf
+		}
+	}
+	for person, kind := range map[string]string{keptDave: unknown, unnamed: ""} {
+		if got, err := answered.atTheHub(t, person); got != "" || !errors.Is(err, projectaccess.ErrUnknownMemberKind) {
+			t.Fatalf("MemberKindOrKept(%s) while Dispatch answers the kind %q = %q, %v; want ErrUnknownMemberKind", person, kind, got, err)
+		}
+		keptKind(t, st, person, kind, "the hub's read")
+	}
+	const neverAsked = "nobody@example.com"
+	everybody := []string{keptAda, keptBob, keptCarol, keptDave, unnamed, neverAsked}
+	served := map[string]string{keptAda: projectaccess.MemberFull, keptBob: projectaccess.MemberRestricted, keptCarol: projectaccess.MemberNone}
+
+	for how, url := range awayDispatches(t) {
+		t.Run(how, func(t *testing.T) {
+			t.Parallel()
+			r := newKeptRig(url, "token", st)
+			requireServed := func(when string, want map[string]string) {
+				t.Helper()
+				for _, person := range everybody {
+					kind, err := r.atTheHub(t, person)
+					switch want, ok := want[person]; {
+					case ok && (err != nil || kind != want):
+						t.Errorf("MemberKindOrKept(%s) %s = %q, %v; want the kept %q", person, when, kind, err, want)
+					case !ok && (kind != "" || !projectaccess.Unanswered(err)):
+						t.Errorf("MemberKindOrKept(%s) %s = %q, %v; want no kind and the failure of a read Dispatch did not answer", person, when, kind, err)
+					}
+				}
+			}
+			requireServed("while Dispatch is away", served)
+			for person, kind := range served {
+				if warned := r.warned(projectaccess.KeptKindMessage, person); len(warned) != 1 || warned[0]["member_kind"] != kind || warned[0]["as_of"] == "" || warned[0]["error"] == "" {
+					t.Errorf("judging %s at the hub by a kept kind logged %v; want one WARN %q with the kind %q, as_of and the error", person, warned, projectaccess.KeptKindMessage, kind)
+				}
+			}
+			for _, kept := range []string{"full", "restricted", "none", "unreadable", "stale"} {
+				if got := r.unchecked(t, kept); got != 0 {
+					t.Errorf(`broker_member_kind_unchecked_total{kept=%q} after the hub's reads = %d; want 0: it counts the reads that serve a kept full alone`, kept, got)
+				}
+			}
+			r.clock.advance(projectaccess.FailureTTL)
+			r.kindOf(t, keptAda, projectaccess.MemberFull, "beside the hub's reads")
+			for _, person := range everybody[1:] {
+				r.refused(t, person, "beside the hub's reads")
+			}
+			if full, none := r.unchecked(t, "full"), r.unchecked(t, "none"); full != 1 || none != 3 {
+				t.Errorf("Cipher's own reads beside the hub's counted %d full and %d none; want 1 and 3", full, none)
+			}
+
+			r.clock.advance(last.Sub(r.clock.read()) + projectaccess.KeptAnswerTTL)
+			requireServed("an hour after Dispatch's last answer", nil)
+		})
+	}
+}
+
+func TestAnAnswerNoWriteKeptStandsOverTheKeptOneAtTheHub(t *testing.T) {
+	t.Parallel()
+	const unknown = "guest-of-honour"
+	for name, row := range map[string]struct{ kept, unkept, want string }{
+		"a full member who became limited": {projectaccess.MemberFull, projectaccess.MemberRestricted, projectaccess.MemberRestricted},
+		"a limited member who became full": {projectaccess.MemberRestricted, projectaccess.MemberFull, projectaccess.MemberFull},
+		"a person whose row was removed":   {projectaccess.MemberFull, projectaccess.MemberNone, projectaccess.MemberNone},
+		"a kind this broker does not know": {projectaccess.MemberFull, unknown, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			st := storetest.Open(t)
+			dispatch := projectaccesstest.NewServer(t, nil, map[string]string{keptAda: row.kept})
+			r := keepingClientOf(dispatch, st)
+			r.kindOf(t, keptAda, row.kept, "before the change")
+			requireKind := func(when, want string) {
+				t.Helper()
+				if kind, err := r.atTheHub(t, keptAda); kind != want || (err == nil) != (want != "") {
+					t.Fatalf("MemberKindOrKept(%s) %s = %q, %v; want %q", keptAda, when, kind, err, want)
+				}
+			}
+			allow := refuseKeeps(t, st)
+			dispatch.SetMemberKind(keptAda, row.unkept)
+			r.clock.advance(projectaccess.CacheTTL)
+			requireKind("once Dispatch answers the change that the database refuses", row.want)
+			keptKind(t, st, keptAda, row.kept, "the refused write")
+			dispatch.SetDown(true)
+			r.clock.advance(projectaccess.CacheTTL)
+			requireKind("while Dispatch is down after a change no write kept", row.want)
+			if row.unkept == projectaccess.MemberFull {
+				r.refused(t, keptAda, "while Dispatch is down after a promotion no write kept")
+			}
+
+			allow()
+			dispatch.SetDown(false)
+			dispatch.SetMemberKind(keptAda, row.kept)
+			r.clock.advance(projectaccess.CacheTTL)
+			requireKind("once Dispatch answers the first kind again and the write is kept", row.kept)
+			dispatch.SetDown(true)
+			r.clock.advance(projectaccess.CacheTTL)
+			requireKind("while Dispatch is down after the kept write", row.kept)
+		})
+	}
+}

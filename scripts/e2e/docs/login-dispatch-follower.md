@@ -10,7 +10,7 @@ It is the one case that runs as a script step and the one that writes a receipt.
 The native `wave` and `distance` commands compare the checkout with an explicit baseline commit.
 They start real broker processes and a real NATS server, create isolated PostgreSQL databases, and apply lists signed with accesswire's fixture keys.
 They write no script-step receipts.
-They also need `tar`, and `distance` needs `patch`.
+They also need `tar` and `patch`.
 
 ## Run the outage
 
@@ -31,7 +31,7 @@ By hand, `LEGION_TEST_PG_DSN` names the database and `--evidence-dir` the direct
 bash scripts/e2e/login-dispatch-follower.sh --case dispatch-outage --short --evidence-dir <directory>
 ```
 
-`--short` runs the same code in about half a minute after the build, and never qualifies.
+`--short` runs the same code in SHORTFORM after the build, and never qualifies.
 The case takes no baseline and none of the options of a load.
 
 ## Run a load
@@ -63,65 +63,83 @@ The evidence directory must not contain an earlier `events.jsonl`.
 
 ## The outage
 
-Two auth services run in the test's process, on one database and in one queue group of one real NATS server.
+One run decides two losses side by side, each with a database, a NATS server and two auth services of its own:
+
+- With `list` away, only the source of the signed list stops.
+  Questions about people are still answered.
+
+- With `everything` away, all of Dispatch stops: it answers no question at all.
+
+The two auth services of a loss run in the test's process, on one database and in one queue group of one real NATS server.
 The clock of one is a minute ahead and that of the other a minute behind.
 A service that is further off refuses the proof of a client whose clock is right, so that would test another thing.
 Even a minute ahead, a service refuses a proof that was signed at the end of a second, so the clients sign in the first half of one.
 
 The driver stands in for Dispatch.
 It answers signed lists and questions about people.
-Each service asks through the ordinary Dispatch client and follows the list with the production follower.
+Each service asks through the ordinary Dispatch client, which keeps the answers about people in the database, and follows the list with the production follower.
 Both login stores read the applied list through production composition.
 The driver itself answers what a token says and whom a platform token belongs to, so the case shows nothing about those two checks.
+Every session's token is from before the outage and lasts 15 minutes, the default, because nobody gets a new one while all of Dispatch is away.
 The hub ends the logins by itself: no part of the case closes one.
 The setting that cuts a login as soon as its right is gone is off.
 
-Five clients sign in:
+Six clients sign in:
 
 - `private` is a session of a full member with a private project that names the person.
 
 - `preparing` is a session of the same person with a project on its way to private.
 
-- `limited` is a session of a limited member with a public project that names the person.
+- `limited` is a session of a limited member, whom Dispatch answers as `restricted`, with a public project that names the person.
 
 - `public` is a session of the full member with a public project alone.
 
+- `colleague` is a session with a public project alone, of a person for whom Dispatch has no row and whose address is on the Workspace domain.
+
 - `platform` is a platform service.
 
-The first three depend on the contact with Dispatch, and the last two do not.
+The first three depend on the contact with Dispatch, and the last three do not.
+What each may do is the same in both losses:
+
+| Minute since the contact | `private`, `preparing`, `limited` | `public`, `colleague`, `platform` |
+| --- | --- | --- |
+| 1 to 9 | keep their logins, and sign in again | keep their logins, and sign in again |
+| 10 and 11 | are off, and refused as `access_contact_lost` | keep their logins, and sign in again |
+
 At each point a client signs in until both services have decided about it.
 The decision's service and reason come from that service's own `broker_nats_callout_decisions_total`.
 
-1. Everybody signs in while the source answers.
+1. Everybody signs in while Dispatch answers.
 
-2. The source of the signed list stops.
-   Questions about people are still answered.
+2. The source of the signed list stops, or all of Dispatch does.
 
 3. At minute one, the contact that both services export is older than 60 seconds, which is the condition of the alarm.
-   Every login stands.
 
-4. At minute nine, every login still stands, and everybody signs in again.
+4. In each minute from one to nine, every login of the first wave stands, and everybody signs in again at both services.
 
 5. By minute ten, the hub has ended every login of the first three.
 
-6. After minute ten, both services refuse the first three with `access_contact_lost`.
-   The other two still have their logins of minute nine, and sign in again at both.
+6. In minutes ten and eleven, both services refuse the first three with `access_contact_lost`.
+   The other three still have their logins of minute nine, and sign in again at both.
 
-7. After minute eleven, the source answers again, and nobody does anything else.
+7. After minute eleven, Dispatch answers again, and nobody does anything else.
    The first three sign in at both services.
 
 The minutes count from the stored contact, by the database's clock.
 The stored contact is never newer than the last answer that the source gave, by the same clock.
-From minute one to minute eleven, each service exports the stored contact as `broker_nats_access_list_contact_timestamp_seconds`.
+In every minute, each service exports the stored contact as `broker_nats_access_list_contact_timestamp_seconds`.
 The outage itself is measured by the test's own monotonic clock.
 
-The judge fails the case for each of these conditions that does not hold, for a moment that is missing or repeated, and for a source that was away for less than eleven minutes.
+The judge holds each loss to all of these conditions.
+It fails the case for each one that does not hold, for a moment that is missing or repeated, and for a source that was away for less than eleven minutes.
+With the list away, each service must have had its questions about people answered, and with everything away, none of them.
 A refusal with `path_try_again` is a slow read of the database, so the client tries again and it counts for neither side.
 A hub ends a login on a whole second, some seconds before the contact is ten minutes old.
 So the judge takes an end after 595 seconds and up to 600 for the logins of minute nine.
 
 The short form moves the stored contact back in the database instead of waiting.
-It keeps only the last 25 seconds before minute ten.
+The client's clock for the answers about people moves with it, so that no young answer hides the loss.
+It keeps only the last 35 seconds before minute ten.
 The logins of the wave were signed before the contact was moved, so it cannot show their end.
 Its verdict has `qualifying` false, says why under `not_shown`, and writes no receipt.
 The judge also fails a full run in which the stored contact was moved.
@@ -142,6 +160,9 @@ The source changes an unrelated project's visibility during every candidate and 
 This exercises real `BeginRead` and `Apply` concurrently with admission without intentionally removing the workload's rights.
 A separate controlled race requires the changed list to be judged again and admitted on the same connection, one changed read and no refusal.
 A no-update wave requires zero changed reads.
+
+All sessions of a load act for one person, and that person's one kept answer serves all of them.
+So the figures do not show what questions about many different people at once cost.
 
 ## Wave
 
@@ -168,12 +189,14 @@ The judge retains that round's evidence but compares no phase with an unmeasured
 Missing or malformed counters fail the evidence check.
 An unmeasured round makes the command exit nonzero and prevents qualification; it is never silently replaced.
 All sessions must eventually be admitted.
+The candidate must refuse no sign-in in any measured round, whatever the reason.
+Its ten rounds in the measured full-size run had none.
+The baseline and the control may refuse, and their refusals are evidence only: the baseline ran first, against services that had just started, and refused some with `waiting_bound` and `path_try_again`.
 
 The candidate's median last-in time must be at most 1.2 times the baseline's, separately for first and stored waves.
 In each phase, the one-connection control must exceed that ratio and show the shortage of its path pool.
 An unanswered path read shows it, and so do more `waiting_bound` refusals than the candidate has in the same phase.
 Decisions that wait for the one connection can fill the auth service's waiting places before a path read runs out of time.
-The candidate can have `waiting_bound` refusals of its own at full size, so the control must have more of them.
 No other error counts, even when it makes the control's last-in time exceed the ratio.
 
 ## Distance
@@ -196,6 +219,9 @@ At least one new session must then miss both tries.
 This control changes no admission budget.
 
 Distance keeps the candidate's ratio and the shortage that the control must show.
+It does not hold the candidate to zero refusals.
+At full size a database 50 ms away fills the distant process's waiting places on every side, so the baseline and the candidate both refuse thousands of first tries.
+The candidate can have `waiting_bound` refusals of its own there, so the control must have more of them.
 The distant candidate must also admit at least half the baseline's count, and the control must admit less than half of it.
 The control has no condition on its last-in time, because the near process carries most of the wave.
 The five-round, full-size comparison is required for qualification.

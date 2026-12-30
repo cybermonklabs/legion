@@ -87,7 +87,7 @@ func newSessionPaths(pool *pgxpool.Pool, schema string, settings config.NATSSess
 	}
 }
 
-func (p *sessionPaths) withDispatch(cfg config.Config, client projectaccess.Access) {
+func (p *sessionPaths) withDispatch(cfg config.Config, client *projectaccess.Client) {
 	if cfg.NATS.AccessKeys == nil {
 		return
 	}
@@ -95,7 +95,7 @@ func (p *sessionPaths) withDispatch(cfg config.Config, client projectaccess.Acce
 	p.store.Access, p.lists.Access = access, access
 	domains := cfg.WorkspaceDomains()
 	p.member = func(ctx context.Context, person string) (rights.Member, error) {
-		kind, err := client.MemberKind(ctx, person)
+		kind, err := client.MemberKindOrKept(ctx, person)
 		if err != nil {
 			return rights.MemberUnknown, err
 		}
