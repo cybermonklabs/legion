@@ -171,8 +171,11 @@ func TestALaneReReadThatFailsHoldsTheMessage(t *testing.T) {
 			if answer := acks.answer(t, run.consumer, run.seq, consumerMaxDeliver); !answer.acknowledged() {
 				t.Fatalf("the durable path sent %s to a lane message whose re-read failed on its last try, want an acknowledgement", answer)
 			}
-			if ended := linesIn(harness.logs.String(), lastTryFailedLine, map[string]any{"level": "WARN", "stream_seq": float64(run.seq), "delivered": float64(consumerMaxDeliver)}); len(ended) != 1 {
-				t.Fatalf("the durable path logged %v for the lane message it ended, want one WARN %q:\n%s", ended, lastTryFailedLine, harness.logs.String())
+			if ended := linesIn(harness.logs.String(), laneReadGivenUpLine, map[string]any{"level": "WARN", "stream_seq": float64(run.seq)}); len(ended) != 1 {
+				t.Fatalf("the durable path logged %v for the lane message it ended, want one WARN %q:\n%s", ended, laneReadGivenUpLine, harness.logs.String())
+			}
+			if again := linesIn(harness.logs.String(), lastTryFailedLine, nil); len(again) != 0 {
+				t.Fatalf("the durable path named the end of one lane message twice: %v", again)
 			}
 		})
 
@@ -202,8 +205,8 @@ func TestALaneReReadThatFailsHoldsTheMessage(t *testing.T) {
 				if delivered < durableMaxDeliver && (!got.waited(durableRetryDelay) || ended != 0) {
 					t.Fatalf("the durable path sent %s and logged %d ends, want the message sent back for %s and no end", got, ended, durableRetryDelay)
 				}
-				if delivered == durableMaxDeliver && (!got.acknowledged() || ended != 1) {
-					t.Fatalf("the durable path sent %s and logged %d ends at the server's limit, want one end", got, ended)
+				if delivered == durableMaxDeliver && (!got.acknowledged() || ended != 0) {
+					t.Fatalf("the durable path sent %s and logged %d general ends at the server's limit, want the lane's own line alone", got, ended)
 				}
 			})
 		}

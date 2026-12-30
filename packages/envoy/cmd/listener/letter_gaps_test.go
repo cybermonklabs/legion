@@ -23,3 +23,15 @@ func TestADirectLetterWhoseOriginNamesNoSessionHidesItsReplacement(t *testing.T)
 		t.Fatalf("letter omitted the unnamed recipient's possible receipt: %s", letter.Payload)
 	}
 }
+
+func TestALetterNamesALongSessionAlikeInBothSentences(t *testing.T) {
+	t.Parallel()
+	name, shown := strings.Repeat("s", 3000), strings.Repeat("s", 1024)
+	item := listenerCopy("letter-long-session", "ses_letter_sender", "not quoted")
+	item.Topic = contracts.LegacyAgentSubject(name)
+	letter, _ := (endedOriginCopy{path: originCopyHandover, replaced: "ses_letter_successor",
+		origin: item.Topic, item: item, refusal: errors.New("too large")}).deadLetter(time.Now())
+	if !strings.Contains(letter.Payload, "a message to session "+shown+" that") || !strings.Contains(letter.Payload, "Session "+shown+", or a session") {
+		t.Fatalf("the letter's two sentences do not name the same session: %s", letter.Payload)
+	}
+}
