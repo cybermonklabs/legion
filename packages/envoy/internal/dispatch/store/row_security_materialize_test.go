@@ -148,7 +148,7 @@ func matchIssueListStamps(t *testing.T) {
 
 func matchAskAttachmentStamps(t *testing.T) {
 	t.Helper()
-	const path = "migrations/20261230082337_ask_attachments.up.sql"
+	const path = "migrations/20261230232916_ask_attachments.up.sql"
 	written, _, _ := strings.Cut(heldMigration(t, path), "lock table ")
 	rendered, err := RowSecurityAskAttachmentsSQL()
 	if err != nil {

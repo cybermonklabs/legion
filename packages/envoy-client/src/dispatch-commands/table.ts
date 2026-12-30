@@ -37,6 +37,7 @@ import {
   suggestCommand,
   unfollowCommand,
 } from "./conversation";
+import { checkCommand, requirementCommand } from "./conversation-nodes";
 import { deliveryRankCommand } from "./delivery-rank";
 import { deployCommand, deploysCommand } from "./deploy";
 import { artifactDeleteCommand, artifactRestoreCommand } from "./document-delete";
@@ -213,6 +214,8 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_finding: acting(findingCommand),
   dispatch_risk: acting(riskCommand),
   dispatch_constraint: acting(constraintCommand),
+  dispatch_requirement: acting(requirementCommand),
+  dispatch_check: acting(checkCommand),
   dispatch_constraints: acting(constraintsCommand),
   dispatch_pointer: acting(pointerCommand),
   dispatch_lenses: onSession(lensesCommand),

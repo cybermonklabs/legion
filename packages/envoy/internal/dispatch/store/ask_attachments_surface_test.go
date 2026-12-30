@@ -11,7 +11,7 @@ func askAttachmentKeyCases(*testing.T, *Store) []rowSecurityKeyCase {
 		Name:                  "ask-attachments",
 		Tables:                []string{"ask_attachments"},
 		MoveNotApplicable:     "No request gives an ask another issue or document, so the record of what it attaches keeps the project it was written with.",
-		WriteOldNotApplicable: "No build before 20261230082337_ask_attachments has the table, so none writes a row of it without its key.",
+		WriteOldNotApplicable: "No build before 20261230232916_ask_attachments has the table, so none writes a row of it without its key.",
 		Seed: func(t *testing.T, database *Store) {
 			seedContentProjects(t, database)
 			contentExec(t, database, `insert into asks (issue_key, author, question)

@@ -86,7 +86,7 @@ func Reword(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, wor
 		payload.Rewrite, payload.Quiet = wording.Rewrite, true
 	}
 	u.change(next)
-	return ask, u.handOut(ask, "ask.edited", who, payload, Event{stamps: true, facts: []*graphstore.Uncaused{&node}}), nil
+	return ask, handOut(u, ask, model.AskEdited, who, payload, Event{stamps: true, facts: []*graphstore.Uncaused{&node}}), nil
 }
 
 func (u *Unsent) planWordsForRun(ctx context.Context, previous model.AskEditPrevious, ask Ask, who model.Actor, at time.Time) (graphstore.Uncaused, error) {

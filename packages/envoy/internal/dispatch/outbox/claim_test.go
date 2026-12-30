@@ -52,11 +52,11 @@ func TestAPendingEventIsNeverRead(t *testing.T) {
 		IssueKey: new("T-1"),
 		Type:     "subscription.remove_requested",
 		Actor:    model.Actor{Kind: "user", ID: "alice"},
-		Payload: map[string]any{
-			"session_id": "session-removed",
-			"by":         model.Actor{Kind: "user", ID: "alice"},
-			"topics":     []string{"notifications.dispatch.issue.T-1"},
-			"pending":    true,
+		Payload: model.SubscriptionRemovedEventPayload{
+			SessionID: "session-removed",
+			By:        model.Actor{Kind: "user", ID: "alice"},
+			Topics:    []string{"notifications.dispatch.issue.T-1"},
+			Pending:   true,
 		},
 	})
 	ready := seedUnpublishedEvents(t, database, broker, 1)
@@ -87,7 +87,7 @@ func TestAnEventThatIsNotDueIsReadOnlyAsABlockerOfItsOwner(t *testing.T) {
 	message := func(issue, body string) model.Event {
 		return appendEvent(t, database, broker, model.Event{
 			IssueKey: new(issue), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new(issue), Body: body},
+			Payload: model.MessageEventPayload{Message: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new(issue), Body: body}},
 		})
 	}
 	waiting := message("T-1", "waiting")
@@ -191,9 +191,9 @@ func seedUnpublishedEvents(t *testing.T, database *store.Store, broker *events.B
 			IssueKey: new("T-1"),
 			Type:     "message.created",
 			Actor:    model.Actor{Kind: "user", ID: "alice"},
-			Payload: model.Message{
+			Payload: model.MessageEventPayload{Message: model.Message{
 				ID: fmt.Sprintf("message-%d", index), IssueKey: new("T-1"), Body: "read me",
-			},
+			}},
 		})
 		ids = append(ids, event.ID)
 	}

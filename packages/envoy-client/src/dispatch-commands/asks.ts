@@ -55,6 +55,7 @@ import {
 } from "./context";
 import { anchor, type DocumentTargets, documentTargets, resolveArtifact } from "./document-targets";
 import { DocumentNotFoundError } from "./failures";
+import { refuseUnplacedAsk } from "./older-server";
 import { askId, normalizeUUID, refuseItemOffRef, resolveIdPrefix } from "./refs";
 import { formatOpenAsksSummary, waitsOnPerson } from "./render-item";
 import {
@@ -483,6 +484,9 @@ async function prepareAsk(
   const multiple = optionalBoolean(args, "multiple");
   const urgency = askUrgency(args);
   const anchored = anchorArgs && resolved ? anchor(resolved.artifact, anchorArgs) : undefined;
+  const under = optionalString(args, "under");
+  const after = optionalString(args, "after");
+  const respondsTo = optionalString(args, "responds_to");
   const askInput: CreateAskInput = {
     question: legacyQuestion(question, ref, []),
     authored_question: question,
@@ -493,6 +497,9 @@ async function prepareAsk(
     ...(multiple === undefined ? {} : { multiple }),
     ...(urgency === undefined ? {} : { urgency }),
     ...(anchored === undefined ? {} : { anchor: anchored }),
+    ...(under === undefined ? {} : { under }),
+    ...(after === undefined ? {} : { after }),
+    ...(respondsTo === undefined ? {} : { responds_to: respondsTo }),
     actor: await actor(),
   };
   if (dryRun || photos.length > 0 || askInput.question.length > DISPATCH_ASK_QUESTION_MAX_UNITS) {
@@ -555,6 +562,7 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
   ).catch((error: unknown) => {
     throw withStoredPictures(error, uploaded);
   });
+  refuseUnplacedAsk(ask, optionalString(args, "under"), optionalString(args, "responds_to"));
   const askOwner =
     ask.issue_key !== null
       ? issueTopic(ask.issue_key)
@@ -578,7 +586,7 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
   return withWriteRecipients(
     {
       text: [
-        `Asked ${ask.id} on ${askOwner.label} (urgency ${ask.urgency})${asked === undefined ? "" : `, waiting on ${asked}`}: ${ask.question}`,
+        `Asked ${ask.id} on ${askOwner.label}${ask.under === undefined ? "" : ` under ${ask.under}`} (urgency ${ask.urgency})${asked === undefined ? "" : `, waiting on ${asked}`}: ${ask.question}`,
         ...checkLines,
         DECISION_SUPPORT_LINE,
         ...declinedLines,
@@ -587,6 +595,7 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
       ].join("\n"),
       details: {
         ...(await followedAskDetails(client, ask, resolved?.artifact)),
+        ...(ask.under === undefined ? {} : { under: ask.under }),
         ...(ask.advice === undefined ? {} : { advice: ask.advice }),
       },
     },

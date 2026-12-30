@@ -6,6 +6,7 @@ load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skip
 go_test(
     name = "asks_test",
     size = "medium",  # keep
+    # keep
     srcs = [
         "answer_agreements_test.go",
         "answer_question_references_test.go",
@@ -79,6 +80,7 @@ go_test(
         "main_test.go",
         "own_dismiss_test.go",
         "own_dismiss_wait_test.go",
+        "pending_ask_edit_test.go",
         "personal_token_rls_test.go",
         "plan_cancellations_test.go",
         "plan_default_task_dependencies_test.go",
@@ -124,6 +126,7 @@ go_test(
     ) + API_DATA,  # keep
     deadline = 300,  # keep
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
     shards = 2,  # keep
@@ -194,6 +197,7 @@ go_test(
         "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_reearth_ygo//crdt",
+        "@com_github_reearth_ygo//persistence",
     ],
 )
 

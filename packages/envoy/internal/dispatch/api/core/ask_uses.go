@@ -160,7 +160,7 @@ func (s *Server) RequestedDocument(ctx context.Context, q Queryer, request asks.
 }
 
 func (s askServer) RestoreRefusal(ctx context.Context, tx pgx.Tx, askID string, documents []model.AskApprovalDocument) (string, error) {
-	form, err := s.Deps.SpecForm.SpecFormOf(ctx, tx, documents, specform.ActRestore)
+	form, err := s.Deps.SpecForm.SpecFormOf(ctx, tx, nil, documents, specform.ActRestore)
 	if err != nil {
 		return "", err
 	}

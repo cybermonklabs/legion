@@ -82,7 +82,7 @@ func TestNewestSchemaPropagationFunctionsMatchFinalStageByteForByte(t *testing.T
 		name    string
 		classes RowSecurityList
 	}{
-		// 20261230082337_ask_attachments replaced asks_row_security_propagate after the content stages.
+		// 20261230232916_ask_attachments replaced asks_row_security_propagate after the content stages.
 		{"final_content_and_ask_attachments", withAskAttachments(contentFinalRegistry())},
 	} {
 		t.Run(stage.name, func(t *testing.T) {
