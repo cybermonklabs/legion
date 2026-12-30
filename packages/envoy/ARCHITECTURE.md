@@ -1513,7 +1513,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The project that is stored for an agent (`agent_sessions.project_key`) hides it as each project that it worked in does, and no project hides an agent from itself.
   An agent that the caller sees but whose conversation it may not read keeps its id, and loses its title and the place where it runs.
   Where an answer has the whole actor of an agent, which is the holder of a claim (`issues.claimed_by`), the project and the owner on it count too (`AgentSight.HidesActor`): a holder whose own project the caller may not see is hidden whatever is stored of its session, and one of which nothing is stored is shown to the person it acts for.
-  One statement asks this for all agents of an answer, and a caller who sees every row costs none.
+  `ReadAgentSight` asks this with one statement for all agents that an answer's attempts, mentions or refused claim name.
+  `write_recipients` asks it with one statement for its sessions (`VisibleSessions`) and one for its roles (`HiddenRoles`).
+  A caller who sees every row costs none of them.
   A handler can choose its rows by a newer read of the caller's access than the one that admitted the request (`SnapshotViewerOf`, `WithSnapshotViewer`), so the request keeps the newest one, and the agents of its answer are judged by that (`newestViewer`).
   `ReadAgentSight` holds an agent that it was not asked about, or whose question failed, for a hidden one, so a fault withholds a name and never tells one.
   `ShowAgentsByCaller` judges the answer outside the layer of the request keys, so the key store keeps the answer as the write made it and each repeat is judged for the caller of that moment.
@@ -1524,7 +1526,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An answer under a request key goes out whole in `KeyedAnswer.Deliver`, also one too large to keep, so the layer never judges a part of it.
   A kept comment list has in its key what the caller may be told of its agents (`ReadCommentListBasis`), so an agent that becomes hidden ends the kept lists that name it.
 
-- The reason of a failed delivery goes out in an answer of Dispatch's API where it is a listed text that names no agent, where the whole of it is a known form and the caller may see each agent in it, or where the attempt records an agent whose conversation the caller may read, because an agent's own report belongs to that conversation.
+- The reason of a failed delivery goes out in an answer of Dispatch's API where it is a listed text that names no agent, where the whole of it is a known form and the caller may see each agent in it, or where the attempt records an agent whose conversation the caller may read.
+  A later holder of the role or a successor can report on that attempt too, and its report goes out by the same rule.
   A reason that names a hidden agent or a hidden project in a known form goes out in none of these cases, and every other reason is withheld, so a new wording is held back until `attempt_names.go` lists it.
   A server text about an attempt can name another agent, and it does so in one of the known forms: in words, in a path of the listener's API or in a subject of the bus.
   A subject also names the project of its agent or its role, so a text with a subject of a hidden project is withheld.
