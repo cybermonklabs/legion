@@ -1170,7 +1170,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		}
 		ctx = intake.WithTaskRootReopen(ctx, fact.Key, fact.Seq)
 	}
-	resumeStopped := resume && (snapshot.Parent != nil || fact.DispatchUser() != "") || asked
+	resumeStopped := resume || asked
 	event := intake.DispatchEventID(hint.Event)
 	var targets, walked, joined []string
 	var stoppedSources map[string][]string
