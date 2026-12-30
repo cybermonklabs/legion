@@ -120,13 +120,14 @@ const queryCanceled = "57014"
 // the migration, the index, the table, its pid and the mode waited for. A wait of any other
 // locktype cancels nobody. The watch signs in as the runner does, so the runner's login must be
 // that session's role or a member of pg_signal_backend; where it may not cancel, Postgres refuses
-// the reading and the wait keeps its own bound. A migration attempt's deadlock, transactional or
-// not and its first lock's included, while a session of GiveWayTo stands in the current database,
-// holding GiveWayKey or not, or with one that has ended, comes back as a *GiveWayDeadlockError,
-// which names those sessions; RetryLockTimeouts tries every attempt that lost a deadlock again, by
-// one rule (lostDeadlock), whether or not its error names one. Only the session that runs a
+// the reading and the wait keeps its own bound. RetryLockTimeouts tries every attempt that lost a
+// deadlock again, with whatever session it was (lostDeadlock). Only the session that runs a
 // runner's background builds and drops may hold GiveWayKey under that application_name: the watch
 // cancels whatever such a session runs.
+//
+// The watch reads 25 times in the statement's lock_timeout, and at least once each WatchInterval
+// where that is set, so a statement that may wait for days is still read. OnWait, where it is set,
+// takes each wait the watch reads, on the watch's goroutine and before the statement returns.
 type Locking struct {
 	Timeout           time.Duration
 	IndexBuildTimeout time.Duration
@@ -135,6 +136,8 @@ type Locking struct {
 	Deadline          clock.Deadline
 	Clock             clock.Clock
 	WatchConn         func(ctx context.Context) (conn *pgx.Conn, release func(), err error)
+	WatchInterval     time.Duration
+	OnWait            func(LockWait)
 	GiveWayTo         string
 	GiveWayKey        int64
 	watchOptions      []watchOption
@@ -410,13 +413,9 @@ func (l Locking) retryLockTimeouts(ctx context.Context, what, key, name string, 
 		spent := run.spend(c.Now().Sub(began))
 		bound, waited := l.timeoutSetting(), !refusedAtOnce(err)
 		var lockTimeout *LockTimeoutError
-		var deadlock *GiveWayDeadlockError
-		switch {
-		case errors.As(err, &lockTimeout):
+		if errors.As(err, &lockTimeout) {
 			bound = millisecondsSetting(lockTimeout.Timeout)
 			waited = waited || lockTimeout.Wait != nil
-		case errors.As(err, &deadlock):
-			bound = millisecondsSetting(deadlock.Timeout)
 		}
 		pause := LockRefusedRetryPause
 		if waited {
@@ -710,7 +709,7 @@ func (l Locking) takeFirstLocks(ctx context.Context, tx pgx.Tx, migration Migrat
 		return err
 	})
 	if err != nil {
-		return l.dialedGiveWayDeadlock(ctx, tx.Conn(), signIn, bound, err)
+		return err
 	}
 	if changedTimeout {
 		restore, args := setConfig(true, []setting{{"lock_timeout", l.timeoutSetting()}})
@@ -721,13 +720,13 @@ func (l Locking) takeFirstLocks(ctx context.Context, tx pgx.Tx, migration Migrat
 	return nil
 }
 
-func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent, answered func(), opts ...watchOption) error {
+func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func(), answered func(error), opts ...watchOption) error {
 	timeout := l.timeout()
 	if migration.NonTransactional {
 		timeout = l.indexBuildTimeout()
 	}
 	bound := LockTimeoutError{Migration: migration.Name, NonTransactional: migration.NonTransactional, Timeout: timeout}
-	err := l.watchExec(ctx, conn, bound, signIn, sent != nil, func(ctx context.Context) error {
+	return l.watchExec(ctx, conn, bound, signIn, sent != nil, func(ctx context.Context) error {
 		defer markRunning(conn.PgConn(), migration.Name)()
 		var err error
 		if migration.NonTransactional {
@@ -741,17 +740,13 @@ func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migr
 			}
 			_, err = conn.Exec(statementCtx, migration.SQL)
 			if _, fromPostgres := errors.AsType[*pgconn.PgError](err); answered != nil && (err == nil || fromPostgres) {
-				answered()
+				answered(err)
 			}
 		} else {
 			_, err = conn.Exec(ctx, migration.SQL)
 		}
 		return err
 	}, opts...)
-	if migration.NonTransactional {
-		return l.giveWayDeadlock(ctx, conn, conn.PgConn().PID(), bound, err)
-	}
-	return l.dialedGiveWayDeadlock(ctx, conn, signIn, bound, err)
 }
 
 func (l Locking) watchDial(conn *pgx.Conn, signIn func(context.Context, *pgx.ConnConfig) error) func(context.Context) (*pgx.Conn, func(), error) {
@@ -780,8 +775,15 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 	if l.GiveWayTo != "" {
 		opts = append(opts, withGiveWay(bound.Migration, l.GiveWayTo, l.GiveWayKey))
 	}
+	if l.OnWait != nil {
+		opts = append(opts, func(w *watch) { w.onWait = l.OnWait })
+	}
 	opts = append(opts, l.watchOptions...)
-	watch := startWatch(ctx, l.clock(), watchInterval(bound.Timeout), dial, conn.PgConn().PID(), cut, cuts, l.deadline(), opts...)
+	interval := watchInterval(bound.Timeout)
+	if l.WatchInterval > 0 {
+		interval = min(interval, l.WatchInterval)
+	}
+	watch := startWatch(ctx, l.clock(), interval, dial, conn.PgConn().PID(), cut, cuts, l.deadline(), opts...)
 	err := fn(ctx)
 	wait, cancelled, watchErr := watch.stop(err)
 	if err == nil {
@@ -1166,6 +1168,7 @@ type watch struct {
 	cuttingBound func() time.Duration
 	stopDecided  func()
 	giveWay      *giveWay
+	onWait       func(LockWait)
 }
 
 type watchOption func(*watch)
@@ -1321,6 +1324,9 @@ func (w *watch) run(ctx, readings context.Context, c clock.Clock, interval time.
 		case err == nil:
 			pin = &answeredAt
 			w.observe(&wait)
+			if w.onWait != nil {
+				w.onWait(wait)
+			}
 			w.cancelled = w.cancelled || signals
 			if signals {
 				w.signalled.Store(true)

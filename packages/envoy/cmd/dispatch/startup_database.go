@@ -30,17 +30,7 @@ import (
 )
 
 func storeOpenOptions(boot bootConfig) []store.OpenOption {
-	opts := []store.OpenOption{store.WithIndexBuildBudget(cmp.Or(boot.SmallIndexBuildBudget, store.SmallIndexBuildBudget))}
-	if boot.LargeTableBytes > 0 {
-		opts = append(opts, store.WithLargeTableBytes(boot.LargeTableBytes))
-	}
-	if boot.ExtraMigrations != "" {
-		opts = append(opts, store.WithExtraMigrations(os.DirFS(boot.ExtraMigrations)))
-	}
-	if len(boot.RetiredIndexes) > 0 {
-		opts = append(opts, store.WithRetiredIndexes(boot.RetiredIndexes...))
-	}
-	return opts
+	return append([]store.OpenOption{store.WithIndexBuildBudget(store.SmallIndexBuildBudget)}, testStoreOptions(boot)...)
 }
 
 func openConfiguredStore(ctx context.Context, boot bootConfig, extra ...store.OpenOption) (*store.Store, error) {

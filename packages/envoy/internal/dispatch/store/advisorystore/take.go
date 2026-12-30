@@ -283,6 +283,10 @@ func LockIndexRetirement() Take {
 	return take(&IndexRetirement, Tried, Session, "", IndexRetirementKey)
 }
 
+func LockOwedIndexBuild() Take {
+	return take(&OwedIndexBuild, Tried, Session, "", OwedIndexLockKey)
+}
+
 func LockConditionalEditQueue(artifact string) Take {
 	return take(&ConditionalEditQueue, Exclusive, Transaction, artifact, ConditionalEditQueueNamespace, artifact)
 }

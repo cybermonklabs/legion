@@ -3,12 +3,15 @@
 package main
 
 import (
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+const giveWayLine = "pgmigrate: cancelled a background index build that blocked the migration, which gives way to it"
 
 // c-index-builds part (1). On a database migrated up to the marked build of ib_things_kind on
 // ib_things, a table of 1,000 rows, while H, a session of the test's own, holds an older snapshot
@@ -37,10 +40,12 @@ func TestIndexBuildMigrateRecordsALargeBuildAndTheServerIsReadyBeforeItEnds(t *t
 
 // c-index-builds part (2). With part (1)'s build in progress in a job process's backend, behind H,
 // migrate applies a transactional migration that takes ACCESS EXCLUSIVE on ib_things, adding a
-// column, then a marked concurrent drop of ib_things_other, an index of the same table that no
-// marked build declares. Both are recorded and migrate exits 0 inside a concurrent build's lock
-// bound (pgmigrate.IndexBuildLockTimeout), since its watch cancels the job's build, which holds the
-// table, rather than wait for it; once migrate has exited the job builds the index again.
+// column. Once the job builds the index again, a second migrate applies a marked concurrent drop of
+// ib_things_other, an index of the same table that no marked build declares. Each run is one
+// migration, so that each meets a build of the job. Each is recorded and exits 0 inside a
+// concurrent build's lock bound (pgmigrate.IndexBuildLockTimeout), since its watch cancels the
+// job's build, which holds the table, and logs that with the build's pid; once migrate has exited
+// the job builds the index again.
 func TestIndexBuildTheBuildGivesWayToTheMigrationsThatWaitForIt(t *testing.T) {
 	t.Parallel()
 	rig := newIndexBuildRig(t)
@@ -51,20 +56,29 @@ func TestIndexBuildTheBuildGivesWayToTheMigrationsThatWaitForIt(t *testing.T) {
 	env["DISPATCH_TEST_INDEX_BUILD_RETRY"] = "200ms"
 	process := startDispatchProcessWith(t, rig.url, jobProcessEnv(env))
 	process.waitHealthy(t)
-	first := waitForBuild(t, rig.database, "ib_things_kind")
-	code, output, took := rig.migrate(t, rig.env(indexBuildMigrations(t, thingsTable, thingsKind,
+	statements := []string{thingsTable, thingsKind}
+	build := waitForBuild(t, rig.database, "ib_things_kind")
+	for _, waits := range []string{
 		"alter table ib_things add column note text;",
-		"-- pgmigrate:non-transactional\ndrop index concurrently if exists ib_things_other;\n"), 1))
-	requireMigrateRan(t, code, output, took, 0, pgmigrate.IndexBuildLockTimeout)
-	requireVersionsRecorded(t, rig.database, indexBuildVersion(3), indexBuildVersion(4))
+		"-- pgmigrate:non-transactional\ndrop index concurrently if exists ib_things_other;\n",
+	} {
+		statements = append(statements, waits)
+		code, output, took := rig.migrate(t, rig.env(indexBuildMigrations(t, statements...), 1))
+		requireMigrateRan(t, code, output, took, 0, pgmigrate.IndexBuildLockTimeout)
+		requireVersionsRecorded(t, rig.database, indexBuildVersion(len(statements)))
+		if !logLine(giveWayLine, "table", "ib_things", "pid", strconv.Itoa(int(build))).in(output) {
+			t.Errorf("migrate of %q logged no line %q of ib_things and pid %d, the job's build", waits, giveWayLine, build)
+		}
+		again := waitForBuild(t, rig.database, "ib_things_kind")
+		if again == build {
+			t.Errorf("the build of ib_things_kind is pid %d's still; want the job's build after migrate of %q", build, waits)
+		}
+		requireBuiltByTheJob(t, rig.database, again)
+		build = again
+	}
 	if _, _, found := indexState(t, rig.database, "ib_things_other"); found {
 		t.Error("ib_things_other stands; want the marked drop applied")
 	}
-	again := waitForBuild(t, rig.database, "ib_things_kind")
-	if again == first {
-		t.Errorf("the build of ib_things_kind is pid %d's still; want the job's build after migrate's", first)
-	}
-	requireBuiltByTheJob(t, rig.database, again)
 }
 
 // c-index-builds part (3). With part (1)'s build in progress in P1's backend, behind H, migrate

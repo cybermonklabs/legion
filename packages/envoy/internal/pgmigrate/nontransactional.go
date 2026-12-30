@@ -171,12 +171,12 @@ type ExecOptions struct {
 	// longer cancels the statement, which runs on in its backend, and the settings restore runs on
 	// ctx without its cancellation. A drop ignores it.
 	Sent func()
-	// Answered, where set, is called once Postgres has answered the build's statement, with success
-	// or an error, and before the settings restore; it is not called where the statement was never
+	// Answered, where set, is called with Postgres's answer to the build's statement, nil or its
+	// error, and before the settings restore; it is not called where the statement was never
 	// sent or its connection broke before an answer. So a caller that lets a build outlive ctx (Sent)
 	// tells a build still running in its backend from one with only that restore left, which then
 	// runs under diagnosisCleanupTimeout or l's Deadline. A drop ignores it.
-	Answered func()
+	Answered func(error)
 	// Before, where set, runs on conn's session right before the statement: after the pin, the
 	// statement's bounds, the build settings and the leftover's drop or deferral. Its error comes
 	// back unchanged, with the statement unsent; settings are restored on every return, so a setting
@@ -353,7 +353,7 @@ func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration M
 		timedOut.Drop = true
 	}
 	if statement.Build.Unique {
-		return uniqueBuildError(execErr, statement.Build)
+		return uniqueBuildError(execErr, statement.Build, options.DeferLeftover)
 	}
 	return execErr
 }
@@ -364,7 +364,7 @@ func (m Migration) buildStatementTimeout(override time.Duration) time.Duration {
 
 const uniqueViolation = "23505"
 
-func uniqueBuildError(err error, index indexStatement) error {
+func uniqueBuildError(err error, index indexStatement, callerDrops bool) error {
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != uniqueViolation {
 		return err
@@ -373,7 +373,11 @@ func uniqueBuildError(err error, index indexStatement) error {
 	if detail != "" {
 		detail += " "
 	}
-	return fmt.Errorf("%w: %sThe build left the index %s INVALID, and the next attempt drops it and builds it again: delete or change the rows that share a key first", err, detail, pgx.Identifier{index.Idxname}.Sanitize())
+	next := ", and the next attempt drops it and builds it again: delete or change the rows that share a key first"
+	if callerDrops {
+		next = ": delete or change the rows that share a key before its next build"
+	}
+	return fmt.Errorf("%w: %sThe build left the index %s INVALID%s", err, detail, pgx.Identifier{index.Idxname}.Sanitize(), next)
 }
 
 // IndexNameTakenError is each of dropOwnLeftover's three refusals: a relation of the index's name
