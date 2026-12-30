@@ -1010,6 +1010,8 @@ type AskLastReply struct {
 // `ask.answered` settlement appends when a person's edit restores an ask block it retracted:
 // the ask returns to the state it had, and the event records no new answer (an `ask.answered`
 // restore carries the answer given before the retraction, credited to the editor who restored it).
+// Under is the canonical dispatch:// address of the node of its issue's conversation tree an
+// `ask.opened` names as the place its ask was written under, and empty on every other event.
 type AskEventPayload struct {
 	Ask
 	ReferenceChangesPayload
@@ -1017,6 +1019,7 @@ type AskEventPayload struct {
 	Quiet           bool     `json:"quiet,omitempty"`
 	ThreadLogins    []string `json:"thread_logins,omitzero"`
 	ScopeArtifactID string   `json:"scope_artifact_id,omitempty"`
+	Under           string   `json:"under,omitempty"`
 }
 
 // NewReferenceChangesPayload states what a write moved on a typed event payload.
@@ -1681,6 +1684,9 @@ func EventBody(body string) (string, bool) {
 // CommentEventPayload is the wire payload of comment.* and suggestion.* events:
 // the comment's own fields plus the anchored artifact's name. Comment is
 // embedded so the JSON stays flat, which is the shape every consumer reads.
+// Under is the canonical dispatch:// address of the node of its issue's conversation tree a
+// `comment.created` names as the place its comment was written under, and empty on every
+// other event and on a reply, which its reply fields place.
 type CommentEventPayload struct {
 	Comment
 	ReplyBlockProjects *[]string `json:"reply_block_projects,omitempty"`
@@ -1701,6 +1707,7 @@ type CommentEventPayload struct {
 	ReferenceChangesPayload
 	ThreadLogins   []string        `json:"thread_logins,omitzero"`
 	RenamedVersion *RenamedVersion `json:"renamed_version,omitempty"`
+	Under          string          `json:"under,omitempty"`
 }
 
 //carry:part posts_model.go

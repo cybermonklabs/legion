@@ -49,6 +49,8 @@ type Kit interface {
 	ChargeActing(r *http.Request, session string)
 	// SessionParameter is the session that the request's session parameter names, or "".
 	SessionParameter(r *http.Request) string
+	// UnderReader is the reader whose sight judges the node that a new ask names in under.
+	UnderReader(r *http.Request) (model.Actor, error)
 	// MayNameSession refuses a session that person names and that acts for somebody else.
 	MayNameSession(ctx context.Context, person model.Actor, session string) error
 	// Viewer is what the caller may see.

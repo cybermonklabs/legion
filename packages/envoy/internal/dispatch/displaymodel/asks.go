@@ -86,6 +86,14 @@ type AskReach struct {
 type AskMentionResponse struct {
 	ShapedAsk
 	People []string `json:"people,omitempty"`
+	Under  string   `json:"under,omitempty" description:"The canonical dispatch:// address of the node of the issue's conversation tree the ask was written under; absent when the write named no under."`
+}
+
+// AskCreatedV2 is the answer to the create of an ask on /api/v2: the ask as its writer reads it, and
+// the node it was written under.
+type AskCreatedV2 struct {
+	AskWriteV2
+	Under string `json:"under,omitempty" description:"The canonical dispatch:// address of the node of the issue's conversation tree the ask was written under; absent when the write named no under."`
 }
 
 type AskWriteV2 struct {

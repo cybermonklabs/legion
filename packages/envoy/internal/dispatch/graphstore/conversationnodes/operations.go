@@ -421,6 +421,15 @@ func (b *batch) change(ctx context.Context, op NodeOperation, key nodeKey, held 
 		if err != nil {
 			return err
 		}
+		beneath, err := graphstore.StandsUnder(ctx, b.tx, parent.kind, parent.id, key.kind, key.id)
+		if err != nil {
+			return err
+		}
+		if beneath {
+			return refuse(apicode.NodeUnderItself,
+				"%[1]s stands beneath the %[2]s dispatch://%[2]s/%[3]s, or is that %[2]s, and a node cannot stand under itself: name a source that is not beneath it",
+				op.Under, key.kind, key.id)
+		}
 		placed, err := graphstore.CurrentOut(ctx, b.tx, key.kind, key.id, []string{graphstore.TuplePartOf})
 		if err != nil {
 			return err
