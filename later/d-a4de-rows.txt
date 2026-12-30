@@ -1,0 +1,92 @@
+52688438954 | cut-off-turn | handled/cut-off-turn | pass | 
+52688438954 | fork-new-process | follows/fork-topics-new-process | pass | 
+52688438954 | identities | handled/source-collisions | pass | 
+52688438954 | loaded-resume | follows/loaded-fork-resume | pass | 
+52688438954 | loaded-resume | follows/loaded-new-resume | pass | 
+52688438954 | role-new | handled/new-thread-role-absent | pass | 
+52688438954 | role-new | handled/new-thread-role-held | pass | 
+52688438954 | role-resume | handled/loaded-role-resume | pass | 
+52688438954 | turns | handled/new-thread-interrupted | pass | 
+52688438954 | turns | handled/pod-new-thread-interrupted | pass | 
+52688438954 | turns | handled/pod-turn-interrupted | pass | 
+52688438954 | turns | handled/turn-interrupted | pass | 
+52688525698 | code-mode-escape | handled/code-mode-escape | fail | AssertionError [ERR_ASSERTION]: The hook gave its message and left no "finished" note
+52688525698 | code-mode-first-output | handled/code-mode-first-output | fail | AssertionError [ERR_ASSERTION]: The hook gave its message and left no "finished" note
+52688525698 | code-mode-turn-end | handled/code-mode-turn-end | pass | 
+52688525698 | dropped-hook-0-control | handled/dropped-hook | fail | AssertionError [ERR_ASSERTION]: The hook gave its message and left no "finished" note
+52688525698 | dropped-hook-0-escape | handled/dropped-hook | pass | 
+52688525698 | dropped-hook-0-kill | handled/dropped-hook | pass | 
+52688525698 | dropped-hook-1-control | handled/dropped-hook | fail | AssertionError [ERR_ASSERTION]: The hook gave its message and left no "finished" note
+52688525698 | dropped-hook-1-escape | handled/dropped-hook | pass | 
+52688525698 | dropped-hook-1-kill | handled/dropped-hook | pass | 
+52688525698 | effect | handled/effect-before-record | pass | 
+52688525698 | effect | handled/record-before-answer | pass | 
+52688525698 | fork-topics | follows/fork-topics-save-before-register | pass | 
+52688525698 | fork-topics | follows/fork-topics | pass | 
+52688525698 | queue-order | handled/queued-before-next | pass | 
+52691739694 | code-mode-escape | handled/code-mode-escape | pass | 
+52691739694 | code-mode-first-output | handled/code-mode-first-output | pass | 
+52691739694 | dropped-hook-0-control | handled/dropped-hook | pass | 
+52691739694 | dropped-hook-1-control | handled/dropped-hook | pass | 
+52691739694 | fork-card | lost-record/marked-card-fork | pass | 
+52691739694 | handled-1 | handled/before-effect | pass | 
+52691739694 | handled-1 | handled/nats-restore | pass | 
+52691739694 | handled-1 | handled/topic-message | pass | 
+52691739694 | handled-2 | handled/answer-not-taken | pass | 
+52691739694 | handled-2 | handled/codex-delayed-person | pass | 
+52691739694 | handled-2 | handled/codex-first-row-only | pass | 
+52691739694 | handled-2 | handled/spilled-message | pass | 
+52691739694 | handled-3 | handled/codex-go-back | pass | 
+52691739694 | handled-3 | handled/pod-restart-and-kills | pass | 
+52691739694 | handled-3 | handled/pod-thread-archived | pass | 
+52691739694 | handled-code | handled/custom-endpoint | pass | 
+52691739694 | handled-code | handled/hook-context | pass | 
+52691739694 | handled-code | handled/shared-server | pass | 
+52691739694 | nats-restore-two | handled/nats-restore-person-and-topic | pass | 
+52691807188 | burst | handled/burst-admission | pass | 
+52691807188 | expiry | expiry/reconnect-losses | pass | 
+52691807188 | expiry | expiry/two-losses-quiet-control | pass | 
+52691807188 | expiry | expiry/unread-losses | fail | DeadlineError: Timed out waiting for 2 told losses (180000 ms); last observed: 3548 reads found nothing
+52691807188 | follows | follows/new-session | pass | 
+52691807188 | follows | follows/restart-backlog | pass | 
+52691807188 | follows | follows/role-message | pass | 
+52691807188 | handled-1 | handled/after-answer | pass | 
+52691807188 | handled-1 | handled/later-attempts | pass | 
+52691807188 | handled-1 | handled/over-20000-records | pass | 
+52691807188 | handled-1 | handled/side-question | pass | 
+52691807188 | handled-2 | handled/answer-waits | pass | 
+52691807188 | handled-2 | handled/codex-queue-refused | pass | 
+52691807188 | handled-2 | handled/new-thread-unloaded | pass | 
+52691807188 | handled-2 | handled/pod-new-thread | pass | 
+52691807188 | handled-3 | handled/pod-thread-deleted | pass | 
+52691807188 | handled-3 | handled/pod-thread-unloaded-own-process | pass | 
+52691807188 | handled-3 | handled/pod-thread-unloaded | pass | 
+52691807188 | handled-4 | handled/new-thread-unloaded-queued | pass | 
+52691807188 | handled-4 | handled/new-thread-unloaded-shared | pass | 
+52691807188 | handled-4 | handled/pod-new-thread-queued | pass | 
+52691807188 | handled-4 | handled/pod-thread-unloaded-queued | pass | 
+52691807188 | handled-5 | handled/kill-at-the-row | pass | 
+52691807188 | handled-5 | handled/pod-thread-unloaded-queued-shared | pass | 
+52691807188 | handled-5 | handled/retry-in-the-other-mode | pass | 
+52691807188 | hook-kill | upgrade/killed-after-the-hook | pass | 
+52691807188 | late | handled/late-while-dispatch-is-away | pass | 
+52691807188 | lost-lane | follows/lost-controller-lane | pass | 
+52691807188 | origin | origin/session-dispatch-collision | pass | 
+52691807188 | quoted-line | lost-record/quoted-native-line | pass | 
+52691807188 | record-deleted | lost-record/record-deleted | pass | 
+52691807188 | replay-inode | upgrade/replay-inode-follows | pass | 
+52691807188 | retry-72h | upgrade/attempt-two-after-72h | pass | 
+52691807188 | torn-sent | upgrade/torn-sent-return-and-back | pass | 
+52691807188 | torn-sent | upgrade/torn-sent-upgrade | pass | 
+52691807188 | unseen-post | lost-record/unseen-post | pass | 
+52691807188 | upgrade-copies | upgrade/killed-at-the-take | pass | 
+52691807188 | upgrade-copies | upgrade/other-mode-after-the-upgrade | pass | 
+52691807188 | upgrade | upgrade/legacy-takeover | pass | 
+52691807188 | upgrade | upgrade/return-and-back | pass | 
+52691807188 | words | handled/corrected-words | pass | 
+52691807188 | words | handled/retry-with-its-own-key | pass | 
+52692310962 | container | idle | pass |
+52692368481 | container | before the line | pass |
+52692419978 | container | between line and record | pass |
+52692472161 | container | between record and answer | pass |
+52692536330 | container | right after the answer | pass |

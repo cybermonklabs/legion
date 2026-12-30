@@ -1,0 +1,5 @@
+**The cause is proven: with only `frontTold` changed, `expiry/unread-losses` is green on Codex with D's plugin, all five losses included.** [Run 52701750855](https://github.com/cybermonklabs/legion/actions/runs/52701750855), job `unread-front-rule`, listener `a2bd90049e2d0f820b6c448eb5b080eeaf6de68e`. The control is the same row with today's listener, red three times in [52697978114](https://github.com/cybermonklabs/legion/actions/runs/52697978114).
+
+- **The job with `e61c861c` did not run.** That commit is not on GitHub, so its listener could not be built. I don't repeat it, since the real repair replaces it. **For the implementer:** please push that listener's branch before you name me its commit.
+- **The row gets sharper.** On Oh My Pi it passed so far because the kill came before the plugin had registered again. Now it waits for two more registrations after the first notice, on every host. It runs on Oh My Pi with today's listener now. If it turns red there, it is the control for the repair.
+- **The second case of your table, a session that only reconnects while the front moves,** is not in this row. The listener's test has to show it.
