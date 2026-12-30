@@ -49,10 +49,17 @@ func TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive(t *t
 		t.Fatalf("moving the closed child that is a tree of its own to in_progress interrupted its parent before the event: got %+v, want %+v", got, before)
 	}
 	r.noParentEffects(mark)
+	r.board.startCountingReads()
 	r.publishIssue(r.child, "in_progress", r.key, false)
-	// The issue worker writes nothing to a closed child's record for a move that changes no work, so the
-	// Dispatch consumer's acknowledgement shows that the daemon took the event.
+	// The issue worker writes nothing to a closed child's record for a move that changes no work. Intake
+	// acknowledges an envelope it refuses without reading anything, so the Dispatch consumer's
+	// acknowledgement together with the worker's read of the child's events shows that the daemon took
+	// the event.
 	r.eventHandled("notifications.dispatch.issue." + r.child + ".issue.updated")
+	events := "/api/v1/issues/" + r.child + "/events"
+	if reads := r.board.stopCountingReads()[events]; reads == 0 {
+		t.Fatalf("the daemon acknowledged the move's envelope without a read of %s: the issue worker did not take the event", events)
+	}
 	child, _ = r.childAndMirror(r.child)
 	r.note("after the move's event: record phase %s, status %s, tree %s, in the workflow %t", child.Phase, child.Status, child.Tree, record.InWorkflow(*child))
 	r.parentKeeps(before, mark, "moving the closed child that is a tree of its own to in_progress interrupted its parent after the event")
@@ -91,22 +98,24 @@ func newClosedRootChildLive(t *testing.T) *parentWaitsCloseLive {
 
 func (r *parentWaitsCloseLive) eventHandled(subject string) {
 	r.t.Helper()
-	stream, err := r.js.Stream(r.t.Context(), "ENVOY_NOTIFICATIONS")
+	ctx, cancel := context.WithTimeout(r.t.Context(), 20*time.Second)
+	defer cancel()
+	stream, err := r.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
 	if err != nil {
 		r.t.Fatalf("read the notification stream: %v", err)
 	}
-	message, err := stream.GetLastMsgForSubject(r.t.Context(), subject)
+	message, err := stream.GetLastMsgForSubject(ctx, subject)
 	if err != nil {
 		r.t.Fatalf("read the last envelope on %s: %v", subject, err)
 	}
 	name := "legion-go-" + r.cfg.Project + "-dispatch"
 	var info *jetstream.ConsumerInfo
 	if !testwait.Holds(20*time.Second, 100*time.Millisecond, func() bool {
-		consumer, err := r.js.Consumer(r.t.Context(), "ENVOY_NOTIFICATIONS", name)
+		consumer, err := r.js.Consumer(ctx, "ENVOY_NOTIFICATIONS", name)
 		if err != nil {
 			return false
 		}
-		if info, err = consumer.Info(r.t.Context()); err != nil {
+		if info, err = consumer.Info(ctx); err != nil {
 			return false
 		}
 		return info.AckFloor.Stream >= message.Sequence

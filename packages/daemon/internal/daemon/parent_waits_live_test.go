@@ -64,7 +64,7 @@ func TestParentWaitsLive(t *testing.T) {
 	r := newParentWaitsLive(t)
 	r.step("step1-a-root-in-implementing-holds-a-slot-and-its-implementer-is-registered", r.rootHoldsASlot)
 	r.step("step2-a-released-child-moves-the-root-to-awaiting-children-and-its-worker-and-architect-are-told", r.releaseMovesTheRoot)
-	r.step("step3-the-implementers-completion-of-the-ended-phase-is-refused", r.endedPhaseRefused)
+	r.step("step3-the-implementers-completion-after-the-release-is-refused-and-changes-nothing", r.completionRefused)
 }
 
 func newParentWaitsLive(t *testing.T) *parentWaitsLive {
@@ -259,11 +259,13 @@ func (r *parentWaitsLive) releaseMovesTheRoot() {
 		liveSettle, topic, workflow.AwaitingChildrenNoticeKind)
 }
 
-func (r *parentWaitsLive) endedPhaseRefused() {
+func (r *parentWaitsLive) completionRefused() {
 	t := r.t
+	// The claim serves no imported launch, so the route refuses its completion whatever its phase
+	// (api/handoff.go); this step checks that the refusal leaves the parent in awaiting_children.
 	status, failure := r.imp.complete("implemented the parent's own part", parentWaitsHead, "", r.imp.report("implement"))
 	if status != http.StatusConflict || failure.Code != "HANDOFF_NO_RUN" || !strings.Contains(failure.Error, "does not serve an imported launch") {
-		t.Fatalf("the implementer's completion of implementing at %s with its report = %d %s %s, want 409 HANDOFF_NO_RUN: its claim serves no imported launch",
+		t.Fatalf("the implementer's completion at %s with its report = %d %s %s, want 409 HANDOFF_NO_RUN: its claim serves no imported launch",
 			parentWaitsHead, status, failure.Code, failure.Error)
 	}
 	r.note("drove the implementer's POST /legion/v1/handoff/complete at %s with its implement report: %d %s — %s",
