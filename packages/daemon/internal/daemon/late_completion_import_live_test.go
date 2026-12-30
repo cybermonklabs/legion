@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -31,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -248,11 +250,43 @@ func (r *lateCompletionLive) claudeSessionLeft(token claim.Token) (string, strin
 	cmd.Dir = r.workspace
 	cmd.Env = append(r.rt.paneEnvironment(token, claudelaunch.Environment(configDir), r.key),
 		"LEGION_ROLE="+string(claim.RoleImplementer), "LEGION_ISSUE="+r.key, "LEGION_CLAIM="+string(token))
-	cmd.Stdin = strings.NewReader(`{"type":"user","message":{"role":"user","content":"` + lateRetainedTurn + `"}}` + "\n")
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	var out, failed bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &failed
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("the turn the release before left in Claude Code session %s: %v\nstdout: %s\nstderr: %s", session, err, out.String(), failed.String())
+	cmd.Stderr = &failed
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start the turn the release before left in Claude Code session %s: %v", session, err)
+	}
+	const turn = "release-before"
+	if err := json.NewEncoder(in).Encode(shimwire.Prompt{ID: turn, DeliveryID: turn, Message: lateRetainedTurn}); err != nil {
+		t.Fatalf("send the turn the release before left to Claude Code session %s: %v", session, err)
+	}
+	var result shimwire.PromptResult
+	frames := bufio.NewScanner(stdout)
+	frames.Buffer(make([]byte, 0, 64<<10), 16<<20)
+	for result.ID == "" && frames.Scan() {
+		out.Write(frames.Bytes())
+		out.WriteByte('\n')
+		if frame, err := shimwire.Decode(frames.Bytes()); err == nil {
+			if got, ok := frame.(shimwire.PromptResult); ok && got.ID == turn {
+				result = got
+			}
+		}
+	}
+	_ = in.Close()
+	for frames.Scan() {
+		out.Write(frames.Bytes())
+		out.WriteByte('\n')
+	}
+	if err := cmd.Wait(); err != nil || result.Status != shimwire.PromptStatusCompleted {
+		t.Fatalf("the turn the release before left in Claude Code session %s ended with prompt result %+v: %v\nstdout: %s\nstderr: %s",
+			session, result, err, out.String(), failed.String())
 	}
 	found, err := filepath.Glob(filepath.Join(configDir, "projects", "*", session+".jsonl"))
 	if err != nil || len(found) != 1 {
