@@ -118,8 +118,14 @@ func (s *SessionConsumers) GateOnMarker(converted func(error)) {
 
 func (s *SessionConsumers) Fresh() bool { return s.fresh != nil }
 
-// HookStall reports the sessions' connection's reconnect-hook stall and last failure.
-func (s *SessionConsumers) HookStall() (time.Duration, error) { return s.client.HookStall() }
+// MarkerStall reports how long the sessions' connection has owed its read of the cutover marker, and
+// the error of the last read that failed. It is zero where GateOnMarker has set no such read.
+func (s *SessionConsumers) MarkerStall() (time.Duration, error) {
+	if s.client.marker.Load() == nil {
+		return 0, nil
+	}
+	return s.client.HookStall()
+}
 
 func (s *SessionConsumers) ObserveNames(observe func(consumernames.Operation, consumernames.Outcome)) {
 	if s.fresh != nil {

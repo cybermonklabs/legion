@@ -138,10 +138,12 @@ Queued messages that it never began are dropped on lease loss, or handed back wi
 The listener's own durable always uses `listener-<machine id>`, independently of `ENVOY_CONSUMER_NAMES`.
 Its create, read, policy correction and subscription neither read the sessions' selection bucket nor wait for its cutover marker.
 A start with fixed session names still waits for that marker before it receives, since the sessions need it.
+A host's listener and one with `ENVOY_NO_SESSION_CONSUMER_GRANT=true` read no marker, and a read that the NATS grant refuses means that there is none, so neither waits.
 `ENVOY_CONSUMER_NAMES` selects session consumer names alone.
 Fixed session consumers still read the marker before consumer calls and refuse a converted store.
 Fresh session consumers still require an admitted selection, which `/healthz` reads at each probe whose earlier checks passed.
-An earlier hook's error does not skip the later hooks; the run reports its errors, and each retry for that connection event runs only the hooks that have not succeeded.
+
+A reconnect hook's error does not skip the hooks after it; the run reports its errors, and each retry for that connection event runs only the hooks that have not succeeded.
 The interest registry also opens a read handle on the replacement connection before it restarts its watch, so a failed watch does not stop a live session's relay from reading its row.
 Rows read through that handle do not enter the cache until the watch has reopened with its matching epoch.
 Interest-row writes still use the watch's handle.

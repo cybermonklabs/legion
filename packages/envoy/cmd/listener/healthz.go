@@ -377,19 +377,14 @@ func okAnswer(ctx context.Context, response listenerwire.Health, d *listenerDeps
 	} else if err := sessionSelectionHealth(ctx, d); err != nil {
 		carryReport(&response, "session consumer selection bucket "+consumernames.SessionBucket, err)
 	}
-	carryStall := func(stall time.Duration, hookErr error) {
-		if stall < bus.RepairGrace {
-			return
-		}
-		dependency, stalled, extra := hookStallHealth(stall, hookErr)
-		carryReport(&response, dependency, stalled)
-		if extra.Bucket != "" {
-			response.Bucket, response.Key = extra.Bucket, extra.Key
-		}
+	if stall, hookErr := d.client.HookStall(); stall >= bus.RepairGrace {
+		carryReport(&response, "KV watch rebuild", hookStallError("rebuild", stall, hookErr))
 	}
-	carryStall(d.client.HookStall())
 	if d.consumers != nil && d.consumers.consumers != nil {
-		carryStall(d.consumers.consumers.HookStall())
+		if stall, readErr := d.consumers.consumers.MarkerStall(); stall >= bus.RepairGrace {
+			carryReport(&response, "cutover marker read", hookStallError("read", stall, readErr))
+			response.Bucket, response.Key = consumernames.SessionBucket, consumernames.SentinelKey
+		}
 	}
 	return healthAnswer{http.StatusOK, response}
 }

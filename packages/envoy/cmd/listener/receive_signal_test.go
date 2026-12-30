@@ -200,7 +200,7 @@ func TestAReplacedConnectionBehindAFailingHookStillDelivers(t *testing.T) {
 			leaseTiming := productionLeaseConfig()
 			leaseTiming.renewEvery = 500 * time.Millisecond
 			rig := newReceiverRig(t, uri, row.machineID, "pod-a", handle, testReceiveTiming(), leaseTiming)
-			gated := []gatedConnection{{name: "durable", connection: rig.client}}
+			gated := gatedConnection{name: "durable", connection: rig.client}
 			if err := guardFixedNaming(testwait.Context(t), config.Service{}, gated, rig.receiver.logger, fixedNamingRetry, func(err error) {
 				t.Errorf("the reconnect stopped the listener: %v", err)
 			}); err != nil {
@@ -281,7 +281,7 @@ func TestAReplacedConnectionBehindAFailingHookStillDelivers(t *testing.T) {
 			if got := awaitReceived(t, received, 10*time.Second, "the pod on its replacement connection"); got.data != "after the replacement" {
 				t.Fatalf("the pod received %q, want the message published after the replacement", got.data)
 			}
-			if !row.hooksSucceed && !errors.Is(rig.client.MarkerUnread(), bus.ErrMarkerUnread) {
+			if row.markerUnreadable && !errors.Is(rig.client.MarkerUnread(), bus.ErrMarkerUnread) {
 				t.Fatal("the durable received only after the test's session marker gate opened")
 			}
 			if row.hooksSucceed {
