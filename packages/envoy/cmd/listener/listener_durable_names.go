@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
@@ -18,7 +19,9 @@ func boundedContext(ctx context.Context) (context.Context, context.CancelFunc) {
 func durableInfo(ctx context.Context, client *bus.Client, durable string) (*nats.ConsumerInfo, error) {
 	ctx, cancel := boundedContext(ctx)
 	defer cancel()
-	return client.JS().ConsumerInfo(bus.Stream, durable, nats.Context(ctx))
+	info, err := client.JS().ConsumerInfo(bus.Stream, durable, nats.Context(ctx))
+	eventline.APIError("durableInfo", "CONSUMER.INFO", err)
+	return info, err
 }
 
 func durableInfoWithTime(ctx context.Context, client *bus.Client, durable string) (*nats.ConsumerInfo, time.Time, error) {

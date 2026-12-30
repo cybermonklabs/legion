@@ -50,7 +50,7 @@ func TestAFixedSessionMarkerNeverGatesTheListenersDurable(t *testing.T) {
 			t.Cleanup(client.Close)
 			rig := newSessionConsumerRigOn(t, client, uri)
 			converted := make(chan error, 16)
-			if err := startConsumerNaming(config.Service{}, rig.deps.consumers.consumers, metrics.New(), logging.NewWithWriter("test", io.Discard), func(err error) { converted <- err }); err != nil {
+			if err := startConsumerNaming(config.Service{}, rig.deps.consumers.consumers, nil, rig.deps.client, metrics.New(), logging.NewWithWriter("test", io.Discard), func(err error) { converted <- err }); err != nil {
 				t.Fatalf("the start over a store the cutover has not converted = %v", err)
 			}
 			durable := bus.ListenerDurable("marker-gate-" + id.New())
@@ -99,6 +99,69 @@ func TestAFixedSessionMarkerNeverGatesTheListenersDurable(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAListenerReadsNoSessionsPlaceBeforeItsConnectionReadsTheMarker(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_place"
+	ctx := testwait.Context(t)
+	srv, uri := testnats.Start(t)
+	admin := testnats.Connect(t, uri)
+	if _, err := consumernames.CreateSessionBucket(ctx, admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
+		t.Fatal(err)
+	}
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	link := testnats.StartProxy(t, uri)
+	rig := newSessionConsumerRigWithConnections(t, client, uri, link.URL(), nil, nil)
+	converted := make(chan error, 16)
+	if err := startConsumerNaming(config.Service{}, rig.deps.consumers.consumers, nil, rig.deps.client, metrics.New(), logging.NewWithWriter("test", io.Discard), func(err error) { converted <- err }); err != nil {
+		t.Fatalf("the start over a store the cutover has not converted = %v", err)
+	}
+	durable := bus.ListenerDurable("marker-gate-" + id.New())
+	received := make(chan string, 4)
+	sub, err := startListenerSubscription(ctx, client, durable, func(msg *natsgo.Msg) {
+		_ = msg.Ack()
+		received <- string(msg.Data)
+	}, nil)
+	if err != nil {
+		t.Fatalf("bind the durable: %v", err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	if floor, known, err := client.SessionReadFloor(ctx, sessionID); err != nil || known {
+		t.Fatalf("the place of a session with no consumer = %d, %t, %v, want none before the cut", floor, known, err)
+	}
+
+	markTheCutoverDone(t, admin)
+	link.Cut()
+	cut := client.Connection()
+	reconnects := cut.Stats().Reconnects
+	srv.Stop(t)
+	srv.Start(t)
+	awaitClientConnected(t, client, cut, reconnects)
+	if _, err := client.JS().Publish("notifications.team.place", []byte("while the sessions' connection is down"), natsgo.Context(ctx)); err != nil {
+		t.Fatal(err)
+	}
+	if got := testwait.Receive(t, "the durable's message while the sessions' connection is down", received); got != "while the sessions' connection is down" {
+		t.Fatalf("the durable received %q", got)
+	}
+	requireNoPlace := func(when string) {
+		t.Helper()
+		read, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if floor, known, err := client.SessionReadFloor(read, sessionID); err == nil {
+			t.Fatalf("the place of a session of a converted store %s = %d, %t, want a refusal", when, floor, known)
+		}
+	}
+	requireNoPlace("while the sessions' connection is down")
+	link.Restore()
+	if err := testwait.Receive(t, "the sessions' connection to report the converted store", converted); !errors.Is(err, bus.ErrConvertedStore) {
+		t.Fatalf("the reconnect reported %v, want the converted store", err)
+	}
+	requireNoPlace("once the sessions' connection is back")
 }
 
 func TestARegistrationTheMarkerGateRefusesNamesTheMarker(t *testing.T) {

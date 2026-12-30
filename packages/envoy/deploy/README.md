@@ -715,7 +715,24 @@ names=$(nats --inbox-prefix _INBOX_envoy._operator consumer ls ENVOY_NOTIFICATIO
 
 An error of `nats` is no answer: go on only after a name or `no old consumer`.
 
-If there is one, and `listener-<machine id>` does not exist, make the fixed durable first, with
+A machine can have two such consumers: the one that its listener reads through, and one that the
+listener gave up while its create was still under way. Take the first. The second can stand at a
+later place, and a copy of that place skips messages that the old listener still owes. The machine's
+record in `envoy_session_consumers` names the first as `current`. Read it with the operator's login,
+whose grant holds this one read of the bucket and not the direct read that `nats kv get` sends.
+
+```bash
+d='listener-<machine id>'
+key="durable.$(jq -rn --arg d "$d" '$d | @uri | gsub("%"; "=") | gsub("~"; "=7E")')"
+nats --inbox-prefix _INBOX_envoy._operator req --raw '$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers' \
+  "$(jq -cn --arg key "$key" '{last_by_subj: ("$KV.envoy_session_consumers." + $key)}')" |
+  jq -er '.message.data // empty | @base64d | fromjson | .current // empty'
+```
+
+While the old listener runs, `nats consumer info` of that consumer also shows `push_bound: true`.
+Stop if the command names no consumer, or if another one is the bound one, and find out why first.
+
+If there is an old consumer, and `listener-<machine id>` does not exist, make the fixed durable first, with
 that machine's own listener credential, as above. The old listener can run meanwhile, and nothing
 is deleted. The new consumer takes one thing from the old one, the position up to which it had
 acknowledged. Copy no other setting: another listener can have changed one, such as `headers_only`,
@@ -735,7 +752,8 @@ For an edge machine, `inbox` starts with the prefix that `--inbox-prefix` takes,
 
 Then stop the old listener, and start the first listener of this build only once the old one has ended.
 The two read through different consumers, so this build does not wait for the old one, as it does for an old build that is bound to `listener-<machine id>`.
-Beside each other, both deliver each message and both relay each session.
+Beside an old build without the delivery lease, or without the grant for it, both deliver each message and both relay each session.
+An old build that holds the lease shares it with this one, so only one of the two receives, each from its own consumer.
 A Deployment that starts its new pod before it stops the old one goes to zero replicas first.
 
 The new listener delivers again each message that the old one acknowledged after the `info`, and

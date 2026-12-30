@@ -769,7 +769,7 @@ func (r *durableReceiver) subscribe(ctx context.Context, t *receiveTerm, subject
 		}
 	}
 	sub, err := r.client.SubscribeAccepted(ctx, func() *nats.Conn { return conn }, subject, func() (*nats.Subscription, error) {
-		return conn.Subscribe(subject, intake)
+		return conn.Subscribe(subject, r.client.OwnMessages(conn, bus.Stream, r.consumer, intake))
 	})
 	var reconnects uint64
 	if err == nil {

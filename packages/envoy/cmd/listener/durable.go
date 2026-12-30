@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
@@ -142,7 +143,9 @@ func createListenerDurable(ctx context.Context, client *bus.Client, consumer str
 	}
 	config := listenerDurableConfig(client, consumer)
 	config.DeliverPolicy = nats.DeliverNewPolicy
-	return client.JS().AddConsumer(bus.Stream, &config, nats.Context(ctx))
+	info, err := client.JS().AddConsumer(bus.Stream, &config, nats.Context(ctx))
+	eventline.APIError("createListenerDurable", "CONSUMER.CREATE", err)
+	return info, err
 }
 
 func correctListenerDurable(ctx context.Context, client *bus.Client, info *nats.ConsumerInfo) (*nats.ConsumerInfo, error) {
@@ -151,7 +154,9 @@ func correctListenerDurable(ctx context.Context, client *bus.Client, info *nats.
 	if reflect.DeepEqual(corrected, info.Config) {
 		return info, nil
 	}
-	return client.JS().UpdateConsumer(bus.Stream, &corrected, nats.Context(ctx))
+	updated, err := client.JS().UpdateConsumer(bus.Stream, &corrected, nats.Context(ctx))
+	eventline.APIError("correctListenerDurable", "CONSUMER.CREATE", err)
+	return updated, err
 }
 
 func listenerDurableConfig(client *bus.Client, name string) nats.ConsumerConfig {

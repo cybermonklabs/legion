@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
@@ -139,7 +140,9 @@ func moveListenerDurable(ctx context.Context, client *bus.Client, info *nats.Con
 	own := info.Config
 	applyListenerConsumerPolicy(&own)
 	own.DeliverSubject = subject
-	return client.JS().UpdateConsumer(bus.Stream, &own, nats.Context(ctx))
+	moved, err := client.JS().UpdateConsumer(bus.Stream, &own, nats.Context(ctx))
+	eventline.APIError("moveListenerDurable", "CONSUMER.CREATE", err)
+	return moved, err
 }
 
 func durableRefusalCode(err error) (nats.ErrorCode, bool) {
