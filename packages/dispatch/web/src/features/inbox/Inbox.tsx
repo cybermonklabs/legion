@@ -105,6 +105,7 @@ import {
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import {
+  appKeymap,
   DIALOG_SCOPE,
   isEditableTarget,
   type KeymapBinding,
@@ -116,6 +117,7 @@ import {
   useKeymap,
   useKeymapScope,
 } from "../shell/keymap";
+import { catalogueEntry } from "../shell/keymap-catalogue";
 import {
   closestMatching,
   focusedMatching,
@@ -426,6 +428,12 @@ const PHONE_ITEM_CONTROLS = [
 /** The bulk bar's snooze picker, its list's trigger: `h` hands it focus and Escape takes it back
  *  to the list. */
 const BULK_PICKER_SELECTOR = `[${BULK_PICKER_ATTRIBUTE}]`;
+
+/** Whether a press runs an action on the row in hand, by the registry's reading of it. A key that
+ *  moves the selection repeats, and leaves the reading column to catch up with it. */
+function actsOnTheRow(event: KeyboardEvent): boolean {
+  return appKeymap.actionsOfPress(event).some((action) => catalogueEntry(action).repeats !== true);
+}
 
 /** The row that holds keyboard focus itself — not one merely containing a focused control. */
 function focusedRow(): HTMLElement | null {
@@ -2625,21 +2633,24 @@ function InboxBody({
   useLayoutEffect(() => {
     preparePaneKey.current = (event) => {
       if (!paneIsBehind() || composing || event.defaultPrevented || event.isComposing) return;
-      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
       const target = event.target;
       if (!(target instanceof HTMLElement) || isEditableTarget(target)) return;
       // Leave native activation on a visible control alone. The pane shortcuts come from the
       // list, its own focus stop, or the body, not from the earlier pane's controls.
       if (event.key === "Enter") {
         if (
-          target !== document.body &&
-          target !== paneScroller() &&
-          !target.matches(ROW_SELECTOR)
+          event.altKey ||
+          event.ctrlKey ||
+          event.metaKey ||
+          event.shiftKey ||
+          (target !== document.body &&
+            target !== paneScroller() &&
+            !target.matches(ROW_SELECTOR))
         ) {
           return;
         }
       } else if (
-        !/^[0-9abdhlnoqrwy]$/.test(event.key) ||
+        !actsOnTheRow(event) ||
         (target !== document.body &&
           target !== paneScroller() &&
           !listRef.current?.contains(target))

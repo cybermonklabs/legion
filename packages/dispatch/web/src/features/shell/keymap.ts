@@ -41,6 +41,8 @@ interface BindingRun {
 export interface KeyBinding extends BindingRun {
   id: string;
   action?: never;
+  /** The catalogue action the binding runs, which `useKeymap` notes for `actionsOfPress`. */
+  catalogueAction?: KeymapActionId;
   keys: string | readonly string[];
   label: string;
 }
@@ -336,6 +338,10 @@ export interface KeymapOptions {
 
 export interface Keymap {
   actions(): KeymapAction[];
+  /** The catalogue actions whose keys this press completes, after any first presses waiting, in
+   *  the scopes it reaches: the bindings `handleKeyDown` would choose among, before their `when`s.
+   *  It changes nothing. */
+  actionsOfPress(event: KeyboardEvent): KeymapActionId[];
   describe(): KeyBindingDescription[];
   conflicts(): KeyConflict[];
   effectOf(event: KeyboardEvent): ShortcutEffect | undefined;
@@ -473,28 +479,55 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
     return { exact: undefined, partial: false };
   };
 
+  const unread = (event: KeyboardEvent): boolean =>
+    event.defaultPrevented ||
+    inputMethodKey(event) ||
+    MODIFIER_KEYS[event.key] === true ||
+    (event.repeat && pending.length > 0);
+
+  const pressOf = (event: KeyboardEvent): KeyPress => ({
+    altKey: event.altKey,
+    code: event.code,
+    ctrlKey: event.ctrlKey,
+    key: event.key === " " ? "Space" : event.key,
+    metaKey: event.metaKey,
+    shiftKey: event.shiftKey,
+  });
+
   const readThePress = (
     event: KeyboardEvent
   ): { presses: KeyPress[]; resolution: Resolution } | undefined => {
-    if (event.defaultPrevented || inputMethodKey(event) || MODIFIER_KEYS[event.key] === true) {
-      return undefined;
-    }
-    if (event.repeat && pending.length > 0) return undefined;
+    if (unread(event)) return undefined;
     const editable = isEditableTarget(event.target);
-    const press: KeyPress = {
-      altKey: event.altKey,
-      code: event.code,
-      ctrlKey: event.ctrlKey,
-      key: event.key === " " ? "Space" : event.key,
-      metaKey: event.metaKey,
-      shiftKey: event.shiftKey,
-    };
+    const press = pressOf(event);
     const presses = [...pending, press];
     const resolution = resolve(presses, editable);
     if (resolution.exact === undefined && !resolution.partial && pending.length > 0) {
       return { presses: [press], resolution: resolve([press], editable) };
     }
     return { presses, resolution };
+  };
+
+  const matchesOf = (presses: readonly KeyPress[], editable: boolean) => {
+    const stack: KeymapScope[] = scopes.includes(DIALOG_SCOPE)
+      ? [DIALOG_SCOPE]
+      : ["global", ...scopes];
+    const exact: KeymapActionId[] = [];
+    let partial = false;
+    for (const { binding, chords, scope } of registrations) {
+      if (!stack.includes(scope) || (editable && binding.inEditable !== true)) continue;
+      for (const chord of chords) {
+        if (
+          chord.length < presses.length ||
+          !presses.every((press, index) => matchesCombo(chord[index] as KeyCombo, press, isMac))
+        ) {
+          continue;
+        }
+        if (chord.length > presses.length) partial = true;
+        else if (binding.catalogueAction !== undefined) exact.push(binding.catalogueAction);
+      }
+    }
+    return { exact, partial };
   };
 
   return {
@@ -551,6 +584,16 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
         offered.push(...inScope);
       }
       return offered;
+    },
+    actionsOfPress(event) {
+      if (unread(event)) return [];
+      const editable = isEditableTarget(event.target);
+      const press = pressOf(event);
+      const read = matchesOf([...pending, press], editable);
+      if (read.exact.length === 0 && !read.partial && pending.length > 0) {
+        return matchesOf([press], editable).exact;
+      }
+      return read.exact;
     },
     conflicts() {
       const editable = isEditableTarget(document.activeElement);
@@ -732,6 +775,7 @@ export function useKeymap(scope: KeymapScope, bindings: readonly KeymapBinding[]
       get effect() {
         return binding.effect;
       },
+      catalogueAction: action,
       id: binding.id ?? entry.id,
       keys: keysOfAction(action, personKeys),
       label: binding.label ?? entry.label,
