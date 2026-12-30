@@ -7773,7 +7773,7 @@ PINNED_FILES = {'.github/actions/install-changie/action.yml': ('810cacb9482798f5
                                                 'release.yaml:worker_image_test:image',
                                                 'release.yaml:worker_image_test:plugins',
                                                 'release.yaml:worker_image_test:version')),
- '.github/actions/setup-bazel/sandbox.bazelrc': ('2aa041c398a19ddf555dd74775883fefb573f48d03b7282a2a3cc2b430786a3b',
+ '.github/actions/setup-bazel/sandbox.bazelrc': ('e2783e96142fd457754b2cc5be3b65243aca445936aa29474169720a09e6b5df',
                                                  ('.github/actions/worker-notice-sources/action.yml:runs:notice-cache',
                                                   '.github/actions/worker-notice-sources/action.yml:runs:stage',
                                                   'release.yaml:dist_build:archive',
@@ -8397,17 +8397,18 @@ def check_forwarding(workflows):
 
 def check_contract(workflows, action, visited):
     reads = check_census(workflows, action)
-    check_boundary_census(workflows, visited)
     locations = dict(step_locations(workflows, action))
     populations = ((PRODUCER_RECORDS, "producer record"), (PUBLICATION_BOUNDARIES, "publication boundary record"))
     for records, label in populations:
+        if records is PUBLICATION_BOUNDARIES:
+            # A changed predecessor can move an anonymous boundary after a named producer.
+            check_boundary_census(workflows, visited)
         for key, record in records.items():
             require(key in locations, f"{key}: missing {label} step")
             check_own(key, locations[key], record, label)
             if records is PRODUCER_RECORDS:
                 for output in sorted(reads[key] - set(record["allowed_outputs"])):
                     raise ValueError(f"{key}: consumed output {output} is not in allowed_outputs")
-    for records, label in populations:
         for key, record in records.items():
             check_context(key, locations[key], record, label)
     check_forwarding(workflows)
