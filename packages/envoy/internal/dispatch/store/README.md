@@ -586,10 +586,12 @@ So a process that freezes between two statements of a step keeps the lease for a
 `pg_stat_activity` shows a running step by its `application_name`, `dispatch-search-index-compaction`.
 Add nothing to a step's transaction that writes a row, because the reads that wait for each open writer of events pass over a session with that name and that lease (`textVersionsOpenWritersQuery`).
 
-Each process whose roles include `worker` also reports, every five minutes and whoever holds the lease, how many segments each index has: a line `dispatch: segments of a search index` for each index, and then `dispatch: segments of the search indexes reported`.
-`small` counts the segments of the first level, and `over_small=true` says that they are more than 100: the joins do not keep up, or nobody makes any.
-`large` counts those of the fourth level and above, which had more than 512 MB when they were written, and `over_large=true` says that they are more than 5: with 8 on one level a step writes several new segments, and takes longer than one that writes one.
-An operator's alerts read these lines, so change the alerts before you change the words or the fields.
+The job `search index report` (`api.RunSearchIndexReport`), in each process whose roles include `worker` and with no lease, writes every five minutes how many segments each index has: a line `dispatch: segments of a search index` for each, and then `dispatch: segments of the search indexes reported`.
+`small` counts the segments below the fourth level, and `over_small=true` says that they are more than 100: the joins do not keep up, or nobody makes any.
+In measurements with 10,000 to 14,000 new segments an hour an index had at most 57 segments in all while one worker joined them, and a search took about 15 ms longer with 400 segments and 170 ms longer with 3,200.
+`large` counts the segments on the fourth level or above, and has no limit, because the joins do not bring their number down for good: a new segment has at most 4,095 MB, so an index with much more than 20 GB always has six or more.
+A join also writes a large segment anew once half of its texts or more are dead, which makes it smaller and leaves it on its level.
+An operator's alerts read these lines, so change the alerts before you change the words or the fields ([the operator's page](../../../../../docs/site/src/content/docs/dispatch/server/search.md)).
 
 A step of more than five seconds logs `dispatch: joined segments of a search index`, with its time and the index's segments at each level before and after it.
 A step that its limit cuts off logs a warning, and its join starts again from the beginning.

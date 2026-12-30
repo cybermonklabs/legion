@@ -191,6 +191,16 @@ A round that `duty_passes` records can also be missing from the log: a full queu
 So an alert for a missing report asks for at least one whole report in a time that spans several rounds, and never for exactly one in each.
 A log rule cannot work out how long is too long, since that depends on the number of items, so the worker does and writes the window and its verdict in each line of a kind ([configuration reference](/legion/dispatch/reference/configuration/), `DISPATCH_SEARCH_COVERAGE_ITEMS_PER_MINUTE`).
 
+Each `worker` process writes to its log every five minutes how many segments each keyword index has, for an operator's alerts.
+A search reads every segment of an index, so searches get slower where nobody joins them.
+A line `dispatch: segments of a search index` names the index, and is a warning with `over_small=true` where it has more than 100 small segments: the joins do not keep up, or nobody makes any.
+`large` counts its large segments and has no limit, because a large index keeps many of them however well the joins keep up.
+The lines of a round reach the log together or not at all, so a round is whole when its last line, `dispatch: segments of the search indexes reported`, is written.
+On a database that ranks without `pg_textsearch` a round is that line alone, with `indexes=0`.
+A round that could not read the segments, or got no answer in 30 seconds, writes `dispatch: segments of the search indexes not reported` with the error instead.
+A full log queue drops a round whole, and a stop can end before the queue is written out.
+So an alert for a missing report asks for at least one whole report in half an hour, and never for one in each five minutes: none in that time says that no `worker` process runs this job, or that each of its reads failed, and then the error lines say why.
+
 A queue must start after its process registers so processes starting with different embedders agree on one active identity rather than dropping each other's vectors.
 A process with a different identity can return keyword-only results without a degradation mark because search compares only vectors of its own identity.
 After an identity change, meaning search finds only text embedded under the new identity until the queue catches up, and a search at a past time never finds by meaning what was embedded again after that time; the absence of a degradation mark does not prove complete coverage.

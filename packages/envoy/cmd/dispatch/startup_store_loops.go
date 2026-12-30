@@ -80,6 +80,7 @@ func (startup *startupState) startStoreLoops() {
 		})
 	}
 	runner.startJob(jobSearchIndexCompaction, func() { api.RunSearchIndexCompaction(ctx, database) })
+	runner.startJob(jobSearchIndexReport, func() { api.RunSearchIndexReport(ctx, database, startup.log) })
 	runner.startJob(jobMergeWindowJournalPrune, func() { mergewindow.RunJournalPrune(ctx, database.Pool, slog.Default()) })
 	runner.startJob(jobSettlementResumption, func() {
 		documentService.RunSettlementResumption(ctx, leases.jobs[jobSettlementResumption], boot.LeaseInterval)

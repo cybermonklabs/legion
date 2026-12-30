@@ -2073,6 +2073,7 @@ var workerAloneWork = []workerAloneRow{
 		`select to_regclass('public.embeddings_cosine') is null`)},
 	{job: jobSearchIndexCompaction, wait: 5 * time.Second, seed: (*workerAloneRig).seedSearchSegments, check: workerAloneSQL(
 		`select (bm25_level_counts('search_items_bm25_message'))[1] < 9`)},
+	{job: jobSearchIndexReport, check: (*workerAloneRig).checkSearchIndexReport},
 	{job: jobMergeWindowJournalPrune, seed: (*workerAloneRig).seedMergeWindowJournal, check: workerAloneSQL(`select
 		not exists (select from merge_window_events where repo = 'acme/alone')
 		and not exists (select from merge_window_dispatch_changes where issue = 'ACME-1' and source_id = 'alone')`)},
@@ -2900,6 +2901,13 @@ func (r *workerAloneRig) checkCoverageReport() {
 	r.waitFor("the worker's whole search coverage report", func() bool {
 		return r.p.loggedLine(logLine("dispatch embedqueue: search coverage of a kind", "kind", "document_block")) &&
 			r.p.loggedLine(logLine("dispatch embedqueue: search coverage reported"))
+	})
+}
+
+func (r *workerAloneRig) checkSearchIndexReport() {
+	r.waitFor("the worker's whole report of the search indexes' segments", func() bool {
+		return r.p.loggedLine(logLine("dispatch: segments of a search index", "index", "search_items_bm25_message")) &&
+			r.p.loggedLine(logLine("dispatch: segments of the search indexes reported"))
 	})
 }
 

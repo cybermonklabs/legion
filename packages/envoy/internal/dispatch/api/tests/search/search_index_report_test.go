@@ -5,191 +5,187 @@ package search_test
 import (
 	"context"
 	"errors"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The job reads again how the database ranks where that read failed, later after each failure, and
-// then joins: a process whose first read failed is not without joins until it starts again. While it
-// does not know, it says so at each failure and reports nothing.
-//
-// Negative control: a job that ends at the first failure never comes to its wait.
-//
-//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the lines of the job.
-func TestTheSearchIndexCompactionReadsTheRankingAgainAfterAFailure(t *testing.T) {
-	records := &logtest.Recorder{}
-	logtest.SetDefault(t, records)
-	fake := clocktest.New(time.Unix(0, 0))
-	compactor := &scriptedCompactor{t: t}
-	failures := 2
-	ctx, stop := context.WithCancel(context.Background())
-	defer stop()
+var reportLineTime = regexp.MustCompile(`(?m)^time=\S+ `)
+
+type writesLog struct {
+	mu     sync.Mutex
+	writes []string
+}
+
+func (l *writesLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.writes = append(l.writes, reportLineTime.ReplaceAllString(string(p), ""))
+	return len(p), nil
+}
+
+func (l *writesLog) written() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.writes)
+}
+
+type segmentsRead func(ctx context.Context) ([]store.SearchIndexLevels, error)
+
+func answers(indexes []store.SearchIndexLevels, err error) segmentsRead {
+	return func(context.Context) ([]store.SearchIndexLevels, error) { return indexes, err }
+}
+
+func startSearchIndexReport(t *testing.T, fake *clocktest.Fake, reads ...segmentsRead) (log *writesLog, stop func()) {
+	t.Helper()
+	log = &writesLog{}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		api.RunSearchIndexCompactionWhereRankedForTest(ctx, fake, func(context.Context) (bool, error) {
-			if failures > 0 {
-				failures--
-				return false, errors.New("the database is away")
+		api.RunSearchIndexReportOnForTest(ctx, fake, func(ctx context.Context) ([]store.SearchIndexLevels, error) {
+			if len(reads) == 0 {
+				return nil, errors.New("the report has one round more than the test")
 			}
-			return true, nil
-		}, onePass{compactor})
+			read := reads[0]
+			reads = reads[1:]
+			return read(ctx)
+		}, log)
 	}()
-	var last time.Time
-	for _, wait := range []string{"the wait after the first failure", "the wait after the second failure"} {
-		next := fake.AwaitArmedWhere(t, wait, func(armed []time.Time) bool { return len(armed) == 1 && armed[0].After(last) })[0]
-		if len(compactionLines(records, api.SearchIndexReportedLineForTest)) != 0 {
-			t.Errorf("at %s the job has reported the indexes, before it knows that the database has any", wait)
-		}
-		last = next
-		fake.Set(next)
-	}
-	fake.AwaitArmedWhere(t, "the waits of the passes and of the report", func(armed []time.Time) bool { return len(armed) == 2 })
-	stop()
-	testwait.Receive(t, "the job to end with its context", done)
-	if failed := compactionLines(records, api.SearchIndexCompactionRankingLineForTest); len(failed) != 2 || failed[0]["level"] != "ERROR" {
-		t.Errorf("two failed reads say %v, want an ERROR line each", failed)
-	}
-	if reported := compactionLines(records, api.SearchIndexReportedLineForTest); len(reported) != 1 {
-		t.Errorf("once the database answers the job reports %v, want one whole report", reported)
+	return log, func() {
+		t.Helper()
+		cancel()
+		testwait.Receive(t, "the report to end with its context", done)
 	}
 }
 
-// onePass serves a report beside the passes, whose reads the scripted compactor counts without a lock.
-type onePass struct{ *scriptedCompactor }
-
-func (c onePass) SearchIndexLevels(context.Context) ([]store.SearchIndexLevels, error) {
-	return []store.SearchIndexLevels{{Index: "first", Levels: []int32{0, 1, 0, 0, 0, 0, 0, 0}}}, nil
-}
-
-type levelsReads struct {
-	levels []store.SearchIndexLevels
-	err    error
-}
-
-type scriptedLevels struct {
-	t     *testing.T
-	reads []levelsReads
-}
-
-func (s *scriptedLevels) SearchIndexLevels(context.Context) ([]store.SearchIndexLevels, error) {
-	if len(s.reads) == 0 {
-		s.t.Error("the report reads the indexes once more than it has rounds")
-		return nil, errors.New("no further read")
-	}
-	read := s.reads[0]
-	s.reads = s.reads[1:]
-	return read.levels, read.err
-}
-
-// Each round of the report has a line for each index that stands, with its small and its large
-// segments and whether each of the two is over its limit, and then one line that says that it is
-// whole. A round that could not read the indexes says that alone, and the next one comes all the same.
+// A round writes a line for each index that stands, with its segments below the fourth level and
+// those on it or above, and then a line that says that the round is whole. More than 100 of the first
+// kind make the line a warning, on whichever levels they are; the others have no limit. All lines of a
+// round are one write, so none can be lost beside a last line that vouches for it. A round that could
+// not read says that alone, and the next one comes all the same, five minutes later.
 //
-// Negative controls: a limit that counts as over makes the line of the second index a warning; a
-// report that ends at a failed read has no third round.
-//
-//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the lines of the report.
-func TestTheSearchIndexReportCountsTheSegmentsOfEachIndex(t *testing.T) {
-	records := &logtest.Recorder{}
-	logtest.SetDefault(t, records)
-	fake := clocktest.New(time.Unix(0, 0))
-	whole := []store.SearchIndexLevels{
-		{Index: "usual", Levels: []int32{3, 7, 2, 4, 0, 0, 0, 0}},
-		{Index: "at both limits", Levels: []int32{100, 9, 9, 4, 1, 0, 0, 0}},
-		{Index: "not built yet"},
-		{Index: "small", Levels: []int32{101, 0, 0, 0, 0, 0, 0, 0}},
-		{Index: "large", Levels: []int32{0, 0, 0, 5, 1, 0, 0, 0}},
-	}
-	indexes := &scriptedLevels{t: t, reads: []levelsReads{{levels: whole}, {err: errors.New("the database is away")}, {levels: whole[:1]}}}
-	ctx, stop := context.WithCancel(context.Background())
-	defer stop()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		api.RunSearchIndexReportForTest(ctx, fake, indexes)
-	}()
+// Negative controls: a limit that counts as over it makes the second line a warning; a count of the
+// first level alone makes none of the third; a report that writes each line by itself, or that ends at
+// a failed read, has other writes than these.
+func TestTheSearchIndexReportSaysHowManySegmentsEachIndexHas(t *testing.T) {
+	t.Parallel()
+	start := time.Unix(0, 0)
+	fake := clocktest.New(start)
+	usual := store.SearchIndexLevels{Index: "usual", Levels: []int32{3, 7, 2, 4, 0, 0, 0, 0}}
+	log, stop := startSearchIndexReport(t, fake,
+		answers([]store.SearchIndexLevels{
+			usual,
+			{Index: "at_the_limit", Levels: []int32{40, 51, 9, 4, 1, 0, 0, 0}},
+			{Index: "not_built_yet"},
+			{Index: "over_it", Levels: []int32{5, 94, 2, 0, 0, 0, 0, 0}},
+			{Index: "many_large", Levels: []int32{0, 0, 0, 8, 7, 0, 0, 0}},
+		}, nil),
+		answers(nil, errors.New("the database is away")),
+		answers([]store.SearchIndexLevels{usual}, nil))
 	for round := range 3 {
-		next := fake.AwaitArmedWhere(t, "the wait after a round", func(armed []time.Time) bool { return len(armed) == 1 && armed[0].After(fake.Now()) })[0]
-		if ahead := next.Sub(fake.Now()); ahead != api.SearchIndexReportIntervalForTest {
-			t.Errorf("after round %d the report waits %s, want %s", round+1, ahead, api.SearchIndexReportIntervalForTest)
+		next := start.Add(time.Duration(round+1) * 5 * time.Minute)
+		if armed := fake.AwaitArmedAt(t, "the round after this one", next); len(armed) != 1 {
+			t.Errorf("after round %d the report waits for %v, want for %s alone", round+1, armed, next)
 		}
 		if round < 2 {
 			fake.Set(next)
 		}
 	}
 	stop()
-	testwait.Receive(t, "the report to end with its context", done)
 
-	type line struct{ level, index, small, overSmall, large, overLarge string }
-	want := []line{
-		{"INFO", "usual", "3", "false", "4", "false"},
-		{"INFO", "at both limits", "100", "false", "5", "false"},
-		{"WARN", "small", "101", "true", "0", "false"},
-		{"WARN", "large", "0", "false", "6", "true"},
-		{"INFO", "usual", "3", "false", "4", "false"},
+	const usualLine = `level=INFO msg="dispatch: segments of a search index" index=usual small=12 over_small=false large=4 levels="[3 7 2 4 0 0 0 0]"
+`
+	want := []string{
+		usualLine + `level=INFO msg="dispatch: segments of a search index" index=at_the_limit small=100 over_small=false large=5 levels="[40 51 9 4 1 0 0 0]"
+level=WARN msg="dispatch: segments of a search index" index=over_it small=101 over_small=true large=0 levels="[5 94 2 0 0 0 0 0]"
+level=INFO msg="dispatch: segments of a search index" index=many_large small=0 over_small=false large=15 levels="[0 0 0 8 7 0 0 0]"
+level=INFO msg="dispatch: segments of the search indexes reported" indexes=4
+`,
+		`level=ERROR msg="dispatch: segments of the search indexes not reported" error="the database is away"
+`,
+		usualLine + `level=INFO msg="dispatch: segments of the search indexes reported" indexes=1
+`,
 	}
-	got := compactionLines(records, api.SearchIndexReportLineForTest)
-	if len(got) != len(want) {
-		t.Fatalf("the rounds say %v of the indexes, want %d lines", got, len(want))
-	}
-	for n, l := range got {
-		if read := (line{l["level"], l["index"], l["small"], l["over_small"], l["large"], l["over_large"]}); read != want[n] {
-			t.Errorf("line %d says %+v, want %+v", n+1, read, want[n])
-		}
-	}
-	if done := compactionLines(records, api.SearchIndexReportedLineForTest); len(done) != 2 || done[0]["indexes"] != "4" || done[1]["indexes"] != "1" {
-		t.Errorf("the whole rounds say %v, want one line of 4 indexes and one of 1", done)
-	}
-	if failed := compactionLines(records, api.SearchIndexReportFailedLineForTest); len(failed) != 1 || failed[0]["level"] != "ERROR" {
-		t.Errorf("the round that could not read says %v, want one ERROR line", failed)
+	if got := log.written(); !slices.Equal(got, want) {
+		t.Errorf("the rounds wrote\n%s\nwant\n%s", strings.Join(got, "---\n"), strings.Join(want, "---\n"))
 	}
 }
 
-type busyCompactor struct {
-	onePass
-	began, end chan struct{}
-}
-
-func (c busyCompactor) SearchIndexOwesJoin(context.Context, string) (bool, error) { return true, nil }
-
-func (c busyCompactor) CompactSearchIndex(context.Context, string) (store.SearchIndexStep, error) {
-	close(c.began)
-	<-c.end
-	return store.SearchIndexStep{}, store.ErrSearchIndexStepHeld
-}
-
-// While one step keeps the pass of a process busy, its report goes on.
+// A read that never answers, as one that waits for a connection, ends after 30 seconds, and the
+// report goes on.
 //
-// Negative control: a report that the pass itself writes comes no second time.
-//
-//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the lines of the report.
-func TestTheSearchIndexReportGoesOnBesideALongStep(t *testing.T) {
-	records := &logtest.Recorder{}
-	logtest.SetDefault(t, records)
-	fake := clocktest.New(time.Unix(0, 0))
-	compactor := busyCompactor{onePass: onePass{&scriptedCompactor{t: t}}, began: make(chan struct{}), end: make(chan struct{})}
-	ctx, stop := context.WithCancel(context.Background())
-	defer stop()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		api.RunSearchIndexCompactionWhereRankedForTest(ctx, fake, func(context.Context) (bool, error) { return true, nil }, compactor)
-	}()
-	testwait.Receive(t, "the step to begin", compactor.began)
-	for range 2 {
-		fake.Set(fake.AwaitArmedWhere(t, "the report's wait beside the step", func(armed []time.Time) bool { return len(armed) == 1 && armed[0].After(fake.Now()) })[0])
-	}
-	testwait.Eventually(t, "the third report beside the step", func() bool {
-		return len(compactionLines(records, api.SearchIndexReportedLineForTest)) == 3
-	})
+// Negative control: a round without a limit never comes to its line.
+func TestARoundOfTheSearchIndexReportThatGetsNoAnswerEnds(t *testing.T) {
+	t.Parallel()
+	start := time.Unix(0, 0)
+	fake := clocktest.New(start)
+	log, stop := startSearchIndexReport(t, fake, func(ctx context.Context) ([]store.SearchIndexLevels, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}, answers(nil, nil))
+	limit := start.Add(30 * time.Second)
+	fake.AwaitArmedAt(t, "the limit of the round", limit)
+	fake.Set(limit)
+	next := limit.Add(5 * time.Minute)
+	fake.AwaitArmedAt(t, "the round after the one without an answer", next)
+	fake.Set(next)
+	fake.AwaitArmedAt(t, "the wait after the second round", next.Add(5*time.Minute))
 	stop()
-	close(compactor.end)
-	testwait.Receive(t, "the job to end with its context", done)
+	want := []string{
+		`level=ERROR msg="dispatch: segments of the search indexes not reported" error="context deadline exceeded"
+`,
+		`level=INFO msg="dispatch: segments of the search indexes reported" indexes=0
+`,
+	}
+	if got := log.written(); !slices.Equal(got, want) {
+		t.Errorf("the rounds wrote\n%s\nwant\n%s", strings.Join(got, "---\n"), strings.Join(want, "---\n"))
+	}
+}
+
+// The report of a real database names each of its bm25 indexes. One that ranks without them has
+// none of the functions that count segments, and there a round is whole too, with no index.
+//
+// Negative control: a report that does not read the ranking says there that it could not report.
+func TestTheSearchIndexReportIsWholeWithAndWithoutBM25Indexes(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, setup, last string
+		indexes           int
+	}{
+		{name: "with", setup: `select 1`, last: "indexes=9\n", indexes: 9},
+		{name: "without", setup: `drop extension pg_textsearch cascade`, last: "indexes=0\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			if _, err := database.Pool.Exec(testwait.Context(t), row.setup); err != nil {
+				t.Fatal(err)
+			}
+			ctx, stop := context.WithCancel(context.Background())
+			defer stop()
+			log, done := &writesLog{}, make(chan struct{})
+			go func() {
+				defer close(done)
+				api.RunSearchIndexReport(ctx, &store.Store{Pool: database.Pool}, log)
+			}()
+			testwait.Eventually(t, "the first round", func() bool { return len(log.written()) == 1 })
+			stop()
+			testwait.Receive(t, "the report to end with its context", done)
+			round := log.written()[0]
+			if lines := strings.Count(round, `msg="dispatch: segments of a search index" index=search_items_`); lines != row.indexes || !strings.HasSuffix(round, row.last) {
+				t.Errorf("the round names %d indexes, want %d, and %q at its end:\n%s", lines, row.indexes, row.last, round)
+			}
+		})
+	}
 }

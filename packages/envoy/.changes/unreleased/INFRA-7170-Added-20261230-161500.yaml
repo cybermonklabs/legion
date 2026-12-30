@@ -1,13 +1,14 @@
 kind: Added
 body: |-
-  Every five minutes each Dispatch `worker` process writes to its log how many segments each keyword
-  index of `search_items` has, so an operator's alerts can find that nobody joins them. A line
-  `dispatch: segments of a search index` names the index, its smallest segments (`small`) and those
-  of more than 512 MB (`large`), with `over_small=true` above 100 and `over_large=true` above 5. The
-  line `dispatch: segments of the search indexes reported` ends a whole report, and no such line for
-  a while says that no `worker` process reports.
-  A process that could not read at its start how the database ranks now reads it again, after 5
-  seconds and then after up to a minute. Until now it joined no segments until it was started again.
+  Every five minutes each Dispatch `worker` process writes to its log how many segments each
+  keyword index of `search_items` has, so an operator's alerts can find that nobody joins them.
+  The job is `search index report`. A line `dispatch: segments of a search index` names the index,
+  its small segments (`small`), its large ones (`large`) and all levels, and is a warning with
+  `over_small=true` above 100 small ones. The line `dispatch: segments of the search indexes
+  reported` ends a whole report. No such line for half an hour says that no `worker` process
+  reports, or that its reads fail, which `dispatch: segments of the search indexes not reported`
+  says with the error. A database that ranks without these indexes reports `indexes=0`. No setting
+  changes.
 time: 2026-12-30T16:15:00Z
 custom:
   Issue: INFRA-7170
