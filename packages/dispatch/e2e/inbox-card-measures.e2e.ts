@@ -727,6 +727,10 @@ function readControlsLine(card: Locator): Promise<ControlsLine> {
     const inMenu = row != null && getComputedStyle(row).display !== "none";
     const inHead = drawn.some((control) => control.matches("[data-inbox-assign]"));
     const band = box(controls);
+    const group = controls.lastElementChild;
+    const margin = group === null ? 0 : Number.parseFloat(getComputedStyle(group).marginRight) || 0;
+    const head = controls.closest("[data-ask-card-head]") ?? controls;
+    const edge = Math.min(band.right + Math.max(0, -margin), box(head).right);
     const apart = (a: DOMRect, b: DOMRect) =>
       a.right <= b.left + 0.5 ||
       b.right <= a.left + 0.5 ||
@@ -737,7 +741,7 @@ function readControlsLine(card: Locator): Promise<ControlsLine> {
       clear: drawn.every(
         (control, at) =>
           box(control).left >= band.left - 0.5 &&
-          box(control).right <= band.right + 0.5 &&
+          box(control).right <= edge + 0.5 &&
           drawn.slice(at + 1).every((other) => apart(box(control), box(other)))
       ),
       lines: new Set(
