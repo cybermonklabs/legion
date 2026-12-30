@@ -622,24 +622,43 @@ func main() {
 			defer holdPool.Close()
 			deps.Hold = natscallout.NewHoldView(holdReader(holdPool, login.Schema), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
 		}
-		service, err := natscallout.Start(ctx, natscallout.Settings{
-			URLs: cfg.NATS.URLs, SeedFile: cfg.NATS.SeedFile, IssuerSeedFile: cfg.NATS.IssuerSeedFile,
-			XKeySeedFile: cfg.NATS.XKeySeedFile, Services: cfg.NATS.Services, Account: cfg.NATS.Account,
-			Protected: cfg.NATS.Protected,
-		}, deps)
-		fatal(err)
-		callout.Store(service)
-		go func() {
-			level, err := service.Answering(ctx)
-			if err != nil {
-				if ctx.Err() == nil {
-					fatal(err)
+		join := func() {
+			service, err := natscallout.Start(ctx, natscallout.Settings{
+				URLs: cfg.NATS.URLs, SeedFile: cfg.NATS.SeedFile, IssuerSeedFile: cfg.NATS.IssuerSeedFile,
+				XKeySeedFile: cfg.NATS.XKeySeedFile, Services: cfg.NATS.Services, Account: cfg.NATS.Account,
+				Protected: cfg.NATS.Protected,
+			}, deps)
+			fatal(err)
+			callout.Store(service)
+			go func() {
+				level, err := service.Answering(ctx)
+				if err != nil {
+					if ctx.Err() == nil {
+						fatal(err)
+					}
+					return
 				}
-				return
-			}
-			slog.Info("broker: the NATS auth service is answering", "servers", strings.Join(cfg.NATS.URLs, ","), "services", len(cfg.NATS.Services),
-				"login_level", level)
-		}()
+				slog.Info("broker: the NATS auth service is answering", "servers", strings.Join(cfg.NATS.URLs, ","), "services", len(cfg.NATS.Services),
+					"login_level", level)
+				login.keepServing(ctx, func() bool { return service.LoginState().Level >= 0 })
+			}()
+		}
+		select {
+		case <-login.joins:
+			join()
+		default:
+			slog.Info("NATS auth service", "state", "waiting", "detail", "another copy serves, and this one joins the hub once the tables of the login are changed")
+			go func() {
+				select {
+				case <-ctx.Done():
+				case <-login.joins:
+					join()
+					if ctx.Err() != nil {
+						callout.Load().Close()
+					}
+				}
+			}()
+		}
 	} else {
 		slog.Info("NATS auth service", "state", "off", "edge_listeners", len(edgeListeners),
 			"detail", "BROKER_NATS_URLS is unset, so the broker answers no hub; GET /v1/project-repositories reads the edge-listener entries of BROKER_NATS_SERVICES")

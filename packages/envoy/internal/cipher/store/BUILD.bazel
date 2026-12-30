@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
+# gazelle:build_tags cipher_test_time_unit
+
 go_library(
     name = "store",
     srcs = [
