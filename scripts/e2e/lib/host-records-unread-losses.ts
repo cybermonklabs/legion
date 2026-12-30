@@ -7,8 +7,10 @@ export interface UnreadLossesOptions {
   readonly session: string;
   readonly stackCommand: (operation: "listeners-pause" | "listeners-resume") => Promise<unknown>;
   readonly leave: () => Promise<void>;
+  readonly beforeLeave?: (label: string) => Promise<void>;
   readonly comeBack: () => Promise<void>;
   readonly handle: (label: string) => Promise<void>;
+  /** The text of each row of the conversation that holds the words. */
   readonly rows: (words: string) => Promise<readonly string[]>;
 }
 
@@ -21,6 +23,7 @@ export async function unreadLosses(options: UnreadLossesOptions): Promise<void> 
   const { relay, session, stackCommand, leave, comeBack, handle, rows } = options;
   const told = (): Promise<readonly string[]> => rows(LOSS);
   const lose = async (label: string): Promise<void> => {
+    await options.beforeLeave?.(label);
     await leave();
     await stackCommand("listeners-pause");
     try {

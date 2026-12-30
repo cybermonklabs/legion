@@ -7,8 +7,9 @@ import { type CodexHost, deleteRecords, dispatchDatabase, marker } from "./host-
 import { NatsGate } from "./host-records-codex-nats";
 import type { Rollout } from "./host-records-codex-rollout";
 import type { CodexScenarios, Sent } from "./host-records-codex-scenarios";
-import { hiddenAndToldOnce, shownInEachMode } from "./host-records-retry-in-the-other-mode";
 import { returnAndBack } from "./host-records-return";
+import { hiddenAndToldOnce, shownInEachMode } from "./host-records-retry-in-the-other-mode";
+import { watchKnownSession } from "./host-records-known-session";
 import { command, type Json, jsonl, Refusal, record, until } from "./host-records-runtime";
 import { newEventsAfterRestore } from "./host-records-transitions";
 import { unreadLosses } from "./host-records-unread-losses";
@@ -674,17 +675,26 @@ export async function reconnectLosses(scenarios: CodexScenarios, dir: string): P
 export async function unreadMail(scenarios: CodexScenarios, dir: string): Promise<void> {
   requireKeyedGaps(scenarios);
   const host = await scenarios.started(dir);
-  await unreadLosses({
-    relay: scenarios.relay,
-    session: host.id,
-    stackCommand: scenarios.context.stackCommand,
-    leave: () => host.kill(),
-    comeBack: () => host.resume(),
-    handle: async (label) => {
-      await scenarios.handled(host, marker(label));
-    },
-    rows: async (words) => host.shown(words).map(({ text }) => text),
-  });
+  const known = await watchKnownSession(scenarios.relay, host.id, host.dir);
+  try {
+    await unreadLosses({
+      relay: scenarios.relay,
+      session: host.id,
+      stackCommand: scenarios.context.stackCommand,
+      beforeLeave: async (label) => {
+        if (process.env.HOST_RECORDS_CONFIRM_FIRST === "1" && label !== "first") await known.confirmed();
+        record(join(host.dir, "known-session.jsonl"), { at: Date.now(), what: "driver", leavesBefore: label });
+      },
+      leave: () => host.kill(),
+      comeBack: () => host.resume(),
+      handle: async (label) => {
+        await scenarios.handled(host, marker(label));
+      },
+      rows: async (words) => host.shown(words).map(({ text }) => text),
+    });
+  } finally {
+    await known.stop();
+  }
 }
 
 export async function databaseRestore(scenarios: CodexScenarios, dir: string): Promise<void> {
