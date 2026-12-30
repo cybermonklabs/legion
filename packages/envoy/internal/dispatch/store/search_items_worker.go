@@ -34,8 +34,7 @@ func (s *Store) SearchItemsQueued(ctx context.Context) (bool, error) {
 // DocumentItemsQueued answers whether search_items_queue still holds a document item of any of
 // ids: whether the search items worker has yet to write it. api's file text extractor reads it
 // before each batch of its backlog lane, for the text file its last batch wrote, so the lane of one
-// process waits for its own last item, whatever the other writes in the queue. The queue has no
-// index on item_id: the worker empties it within seconds, so this reads the few rows it holds.
+// process waits for its own last item, whatever the other writes in the queue.
 func (s *Store) DocumentItemsQueued(ctx context.Context, ids []string) (bool, error) {
 	var queued bool
 	if err := s.Pool.QueryRow(ctx,
@@ -354,6 +353,7 @@ func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form,
 	claimed := map[string][]string{}
 	seen := map[searchItemKey]bool{}
 	ofFiles := false
+	var applied []SearchItemKey
 	for queued.Next() {
 		var key searchItemKey
 		if err := queued.Scan(&key.kind, &key.id, &ofFiles, &batch.filesWait); err != nil {
@@ -369,6 +369,7 @@ func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form,
 		}
 		seen[key] = true
 		claimed[key.kind] = append(claimed[key.kind], key.id)
+		applied = append(applied, SearchItemKey{Kind: key.kind, ID: key.id})
 	}
 	queued.Close()
 	if err := queued.Err(); err != nil {
@@ -383,6 +384,7 @@ func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form,
 	} else {
 		batch.More = batch.Taken == ask.Rows || batch.filesWait
 	}
+	readAt := time.Now()
 	var items []searchItem
 	for _, source := range searchItemSourcesOf(form) {
 		ids := claimed[source.kind]
@@ -411,5 +413,8 @@ func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form,
 			return batch, fmt.Errorf("delete %d search items that are gone: %w", len(goneIDs), err)
 		}
 	}
+	custom := tx.Conn().PgConn().CustomData()
+	pending, _ := custom[takenSearchItemsKey].([]takenSearchItems)
+	custom[takenSearchItemsKey] = append(pending, takenSearchItems{items: applied, readAt: readAt})
 	return batch, nil
 }
