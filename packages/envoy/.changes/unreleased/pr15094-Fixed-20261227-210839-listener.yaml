@@ -31,7 +31,8 @@ body: |-
   If the deadline ends with an unchanged admitted revision and no delete sent, or with no
   observation yet, the stop returns `503` saying nothing was deleted. A delete sent with no
   answer returns `503` saying the delete may have landed. Other bus errors return `503` with
-  the error.
+  the error. A registration that the stream's leader lists and cannot read is such an error at
+  every read of the stop, its first read included, not a missing registration.
 time: 2026-12-27T21:08:39Z
 custom:
     Issue: pr15094

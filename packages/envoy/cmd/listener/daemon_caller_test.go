@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,10 +12,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 func daemonAnswer(project, person, jkt string) ciphertoken.Introspection {
@@ -273,6 +277,57 @@ func TestADaemonsCleanStopRemovesOnlyARegistrationOfItsProjectOrOfNone(t *testin
 				})
 			}
 		})
+	}
+}
+
+// A daemon's clean stop reads the registration first as the stream's leader lists it, as its later
+// reads do: a registration the leader lists and cannot read is a failed read, answered 503 with
+// Retry-After, not the 403 of a session the daemon may not stop. Controls: the same stop answers 403
+// before the target registers, and deletes the registration once its read heals; the fault makes the
+// key listed and unreadable to a reader of the bucket.
+func TestADaemonsCleanStopTakesNoListedRegistrationItCannotReadForMissing(t *testing.T) {
+	t.Parallel()
+	const target = "ses_daemon_stop_first_read"
+	const daemon = "access-token-of-the-first-read-daemon"
+	const token = "access-token-of-the-first-read-session"
+	unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.SessionBucket)
+	rig := newPrivateRigWith(t, privateRigOptions{url: unread.URL()})
+	rig.broker.Says(daemon, daemonAnswer("INFRA", "ada@example.com", rig.caller.JKT()))
+	admission := sessionAnswer(target, "ada@example.com", rig.caller.JKT())
+	admission.Projects = []string{"INFRA"}
+	rig.broker.Says(token, admission)
+	requireStatus(t, rig.call(t, http.MethodDelete, daemon, cleanStopPath(target), ""), http.StatusForbidden, "control: the clean stop of a session that never registered")
+	requireStatus(t, rig.subscribe(t, token, target), http.StatusOK, "register an INFRA session")
+	if entry := leaderEntry(t, rig, target); !slices.Equal(entry.Projects, []string{"INFRA"}) {
+		t.Fatalf("control: %s registered with projects %v, want INFRA, the daemon's project", target, entry.Projects)
+	}
+	unread.Fail(bustest.LastRead, testnats.KVSubject(bus.SessionBucket, target), -1)
+	conn := testnats.Connect(t, unread.URL())
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream through the fault: %v", err)
+	}
+	listed, err := bus.OpenKeyValue(t.Context(), conn, js, bus.SessionBucket)
+	if err != nil {
+		t.Fatalf("open %s through the fault: %v", bus.SessionBucket, err)
+	}
+	if _, err := listed.GetListedFromLeader(t.Context(), target); !errors.Is(err, bus.ErrUnreadableSubject) {
+		t.Fatalf("control: through the fault %s reads %v, want it listed and unreadable", target, err)
+	}
+
+	unreadable := rig.call(t, http.MethodDelete, daemon, cleanStopPath(target), "")
+	unread.Heal()
+	if unreadable.Code != http.StatusServiceUnavailable || unreadable.Header().Get("Retry-After") != "1" {
+		t.Errorf("the clean stop of a listed registration the leader cannot read answered %d, Retry-After %q (%s); want 503 with Retry-After 1",
+			unreadable.Code, unreadable.Header().Get("Retry-After"), strings.TrimSpace(unreadable.Body.String()))
+	}
+	if entry := leaderEntry(t, rig, target); !slices.Equal(entry.Projects, []string{"INFRA"}) {
+		t.Fatalf("after the read healed, %s reads projects %v, want its INFRA registration standing", target, entry.Projects)
+	}
+	healed := rig.call(t, http.MethodDelete, daemon, cleanStopPath(target), "")
+	requireStatus(t, healed, http.StatusOK, "control: the clean stop of the same registration once its read heals")
+	if strings.TrimSpace(healed.Body.String()) != `{"deleted":true}` {
+		t.Errorf("control: the clean stop once the read healed answered %s, want deleted true", healed.Body.String())
 	}
 }
 

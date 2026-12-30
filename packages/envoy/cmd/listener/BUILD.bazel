@@ -1927,6 +1927,7 @@ listener_test_parts(
     size = "small",
     timeout = "short",
     cases = _DAEMON_STOP_WALKS,
+    deadline = 60,
     parts = len(_DAEMON_STOP_WALKS),
     services = [],
 )

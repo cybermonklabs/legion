@@ -990,7 +990,9 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 		defer cancel()
 		var first session.SessionEntry
 		if daemonStop {
-			stored, found, err := d.sessions.StoredByWriter(ctx, sessionID)
+			// The first read takes the key as the leader lists it, as the stop's later reads do: a
+			// listed key the leader cannot read is a failed read, answered 503, not a missing one.
+			stored, found, err := d.sessions.StoredListedByWriter(ctx, sessionID)
 			if err != nil {
 				// No read of the stop has answered yet, so the end of its deadline is the stop's
 				// deadline answer; any other failure is the bus's own.

@@ -249,6 +249,32 @@ func (o stopObservation) ends() bool {
 	return o >= stopFoundAbsent
 }
 
+// StoredListedByWriter is StoredByWriter read as StopWithinAdmitted reads, as the stream's leader
+// lists the key (bus.KeyValue.GetListedFromLeader), for a stopper's first read: a key that the
+// leader lists and cannot read is a failed read (bus.ErrUnreadableSubject), not a missing
+// registration. A key that is gone, a refused read and a malformed value answer no writer's
+// registration, as they do for StoredByWriter.
+func (r *SessionRegistry) StoredListedByWriter(ctx context.Context, sessionID string) (SessionEntry, bool, error) {
+	if res, ok := r.leaderSeam.lookup(sessionID); ok {
+		return res.entry, res.written, res.err
+	}
+	kv, _ := r.watcher.Handle()
+	got, _, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.GetListedFromLeader(ctx, sessionID) })
+	switch {
+	case errors.Is(err, bus.ErrUnreadableSubject):
+		return SessionEntry{}, false, fmt.Errorf("read session %s from the bucket's stream leader: %w", sessionID, err)
+	case errors.Is(err, nats.ErrKeyNotFound), errors.Is(err, bus.ErrRefused):
+		return SessionEntry{}, false, nil
+	case err != nil:
+		return SessionEntry{}, false, fmt.Errorf("read session %s from the bucket's stream leader: %w", sessionID, err)
+	}
+	entry, err := DecodeEntry(sessionID, got.Value())
+	if err != nil {
+		return SessionEntry{}, false, nil
+	}
+	return entry, true, nil
+}
+
 // StopWithinAdmitted is StopWithin for a stopper that may remove only some registrations: it
 // deletes only a revision it read and admits judged, and its answer is chosen by its last
 // observation, what its last read or delete of the registration answered. Each try reads the

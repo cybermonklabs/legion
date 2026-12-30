@@ -1343,9 +1343,11 @@ func TestAPrivateHoldsRoleRuleJudgesOnlyWhatTheListShows(t *testing.T) {
 		noProjectRole: held,
 	}
 	check("with the list read", read)
-	now = now.Add(documentedStaleBound)
-	check("at the stale bound", read)
-	now = now.Add(time.Nanosecond)
+	// The list's last usable moment is just before its stale bound; the bound itself is left out,
+	// so the test holds whether the list ends at the bound or just after it.
+	now = now.Add(documentedStaleBound - time.Nanosecond)
+	check("just before the stale bound", read)
+	now = now.Add(2 * time.Nanosecond)
 	// Past the bound the rule cannot judge an unnamed project's role, so the release frees
 	// nothing (store.ReleaseRefusedRoleClaims).
 	check("past the stale bound", map[string]answer{

@@ -40,6 +40,35 @@ func TestAnAdmittedStopTakesNoListedKeyItCannotReadForGone(t *testing.T) {
 	}
 }
 
+// A stopper's first read takes the registration as the stream's leader lists it, as the stop's later
+// reads do: a key that the leader lists and cannot read answers bus.ErrUnreadableSubject, not a
+// missing registration. A key that was never written answers none. Control: StoredByWriter, the read
+// the first read used before, answers no registration and no error for the same unreadable key.
+func TestAStoppersFirstReadTakesNoListedKeyItCannotReadForMissing(t *testing.T) {
+	t.Parallel()
+	const key, none = "ses_first_read_unreadable", "ses_first_read_none"
+	url := testnats.URL(t)
+	unread := bustest.StartUnreadableKeys(t, url, bus.SessionBucket)
+	r := openBindingRegistry(t, setupSessionBus(t, unread.URL()))
+	if err := r.Put(key, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}); err != nil {
+		t.Fatalf("register %s: %v", key, err)
+	}
+	if entry, found, err := r.StoredListedByWriter(testwait.Context(t), key); err != nil || !found || entry.MachineID != "edge-a" {
+		t.Fatalf("precondition: StoredListedByWriter(%s) = %+v, %t, %v; want its registration on edge-a", key, entry, found, err)
+	}
+	unread.Fail(bustest.LastRead, testnats.KVSubject(bus.SessionBucket, key), -1)
+
+	if _, found, err := r.StoredListedByWriter(testwait.Context(t), key); found || !errors.Is(err, bus.ErrUnreadableSubject) {
+		t.Errorf("StoredListedByWriter(%s) with its newest message listed and unreadable = %t, %v; want no registration and %v", key, found, err, bus.ErrUnreadableSubject)
+	}
+	if _, found, err := r.StoredByWriter(testwait.Context(t), key); found || err != nil {
+		t.Errorf("control: StoredByWriter(%s) with its newest message listed and unreadable = %t, %v; want no registration and no error, the answer the first read must not take", key, found, err)
+	}
+	if _, found, err := r.StoredListedByWriter(testwait.Context(t), none); found || err != nil {
+		t.Errorf("StoredListedByWriter(%s), a key never written = %t, %v; want no registration and no error", none, found, err)
+	}
+}
+
 // A delete that the bus answered before it ran deleted nothing. The stop answers ErrStopDeadline
 // for it only where the request's deadline ended. Under a live deadline it answers the bus's own
 // error, such as a connection lost before the delete started. Control: ErrStopDeadline for every
