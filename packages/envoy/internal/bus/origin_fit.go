@@ -50,7 +50,20 @@ func fitHeader(data int64, header nats.Header, item contracts.Envelope, maxPaylo
 }
 
 func (c *Client) fitForward(msg *nats.Msg, item contracts.Envelope, originDropped func(contracts.Envelope)) error {
-	header, dropped, err := fitHeader(int64(len(msg.Data)), msg.Header, item, c.payloadLimit())
+	return fitWithin(msg, item, originDropped, c.payloadLimit())
+}
+
+func fitWithin(msg *nats.Msg, item contracts.Envelope, originDropped func(contracts.Envelope), maxPayload int64) error {
+	header, dropped, err := fitHeader(int64(len(msg.Data)), msg.Header, item, maxPayload)
+	if err != nil || dropped {
+		role, _, kept := ParseKeptRoleSubject(msg.Subject)
+		if attempt := laterAttempt(msg.Header.Get(KeptAttemptHeader)); kept && attempt > 1 &&
+			KeptCopyAttempt(StoredMessage{MsgID: msg.Header.Get(nats.MsgIdHdr)}, item.DedupeKey, role) == attempt {
+			without := maps.Clone(msg.Header)
+			without.Del(KeptAttemptHeader)
+			header, dropped, err = fitHeader(int64(len(msg.Data)), without, item, maxPayload)
+		}
+	}
 	if err != nil {
 		return err
 	}

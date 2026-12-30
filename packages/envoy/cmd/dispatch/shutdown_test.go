@@ -528,7 +528,7 @@ func (p *stallingPublisher) Request(string, contracts.Envelope, bus.RequestOptio
 	return p.PublishAsync(contracts.Envelope{})
 }
 
-func (p *stallingPublisher) PublishStoredAsync(string, contracts.Envelope, string) <-chan error {
+func (p *stallingPublisher) PublishStoredAsync(string, contracts.Envelope, string, bus.Keep) <-chan error {
 	return p.PublishAsync(contracts.Envelope{})
 }
 
