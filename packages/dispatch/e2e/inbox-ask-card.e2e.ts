@@ -21,7 +21,7 @@ import { badgeOf, rewriteRule, rewriteText } from "./ask-card";
 import { CARD_PARTS, drawnParts, expectOnePlaceEach, settledParts, watchParts } from "./card-parts";
 import { recordClipboard } from "./clipboard";
 import { releaseModelCalls, setModelRules } from "./fake-model-helpers";
-import { listTrigger, pickFromList } from "./filters";
+import { listOf, listTrigger, pickFromList } from "./filters";
 import { expectNoteOverTheHead, expectWholeReason, headBand } from "./head-note";
 import { drawer } from "./inbox-drawer";
 import {
@@ -219,6 +219,72 @@ test("the card head names the issue first, then priority, urgency, status and ac
   }
 });
 
+for (const name of ["Priority", "Snooze", "More"] as const) {
+  // SLOW(>=2s): one question seeded, its column taken across 44 rem and back with a head control focused, then open.
+  test(`the head's ${name} keeps the focus and its open menu while the column crosses the width of a one-line head`, async ({
+    page,
+  }) => {
+    const { id, key } = await seedQuestion();
+    const card = await openCard(page, 1440, id);
+    await page.getByRole("button", { name: "Hide sidebar" }).click();
+    await dragDividerTo(page, 0);
+    const head = card.locator("[data-ask-card-head]");
+    const control = {
+      More: head.locator("[data-ask-more]"),
+      Priority: listTrigger(head, `Priority of ${key}`),
+      Snooze: listTrigger(head, new RegExp(`^Snooze ${key}\\b`)),
+    }[name];
+    const cross = async (width: number, lines: number) => {
+      await page.setViewportSize({ height: 900, width });
+      await expect(
+        card.locator("[data-pane-head-second]"),
+        `at ${width} px the head stands on ${lines} line(s)`
+      ).toHaveCount(lines - 1);
+      await twoFrames(page);
+      const line = await boxOf(card.locator("[data-pane-head-line]"), "the head's first line");
+      expect(line.height, `at ${width} px the first line's height`).toBe(44);
+      const frame = await boxOf(card, `the card at ${width} px`);
+      expect(line.top - frame.top, `at ${width} px the first line opens the card`).toBe(1);
+      const stands = await boxOf(control, `${name} at ${width} px`);
+      const over = (stands.top + stands.bottom) / 2 < line.bottom;
+      expect(over, `at ${width} px ${name} stands on the first line`).toBe(lines === 1);
+    };
+    await cross(1440, 1);
+
+    await control.focus();
+    for (const [width, lines] of [
+      [1024, 2],
+      [1440, 1],
+    ] as const) {
+      await cross(width, lines);
+      await expect.soft(control, `${name} keeps the focus at ${width} px`).toBeFocused();
+    }
+
+    await control.click();
+    const menu = name === "More" ? head.locator("[data-ask-more-menu]") : listOf(control).first();
+    await expect(menu, `${name} opens`).toBeVisible();
+    for (const [width, lines] of [
+      [1024, 2],
+      [1440, 1],
+    ] as const) {
+      await cross(width, lines);
+      await expect(menu, `${name} is open at ${width} px`).toBeVisible();
+      const under = await boxOf(menu, `${name}'s menu at ${width} px`);
+      const from = await boxOf(control, `${name} at ${width} px`);
+      expect(
+        Math.abs(under.top - from.bottom),
+        `${name}'s menu hangs from it at ${width} px`
+      ).toBeLessThanOrEqual(60);
+      expect(under.right, `${name}'s menu is on the screen at ${width} px`).toBeLessThanOrEqual(
+        width
+      );
+    }
+    await page.keyboard.press("Escape");
+    await expect(menu, `Escape shuts ${name}`).toBeHidden();
+    await expect(control, `Escape leaves the focus on ${name}`).toBeFocused();
+  });
+}
+
 // SLOW(>=2s): two approvals seeded, and the head of each read at 1024 px.
 test("at 1024 px an approval's head keeps its kind in words beside a short issue title, and leaves half the head to a long one", async ({
   page,
@@ -267,8 +333,9 @@ test("at 1024 px an approval's head keeps its kind in words beside a short issue
     .poll(
       () =>
         under.band.evaluate((band) => {
-          const title = band.querySelector("[data-card-issue-title]");
-          return (title?.getBoundingClientRect().width ?? 0) / band.getBoundingClientRect().width;
+          const wide = (part: string) =>
+            band.querySelector(part)?.getBoundingClientRect().width ?? Number.NaN;
+          return wide("[data-card-issue-title]") / wide("[data-pane-head-line]");
         }),
       { message: "the long title keeps at least half the head" }
     )

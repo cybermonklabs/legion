@@ -4,6 +4,7 @@ import {
   type RefObject,
   useContext,
   useLayoutEffect,
+  useRef,
   useState,
 } from "react";
 
@@ -37,6 +38,9 @@ function holdsOneLine(line: HTMLElement): boolean | undefined {
   return line.clientWidth >= WIDE_HEAD_REM * rem;
 }
 
+// biome-ignore lint/plugin/literal-style: the pane's first head line keeps main's strip layer (z-10, as PhoneReadingView's reading strip), above the column's text and below the head's menus; its notes lie inside it at z-20
+const STUCK_LINE = "sticky top-0 z-10 rounded-t-lg";
+
 export function PaneItemHead({
   copy,
   drawn,
@@ -46,48 +50,55 @@ export function PaneItemHead({
   drawn: DrawnHead;
   frame: RefObject<HTMLDivElement | null>;
 }): ReactNode {
-  const [line, setLine] = useState<HTMLDivElement | null>(null);
+  const line = useRef<HTMLDivElement>(null);
   const [wide, setWide] = useState(false);
   useLayoutEffect(() => {
-    if (line === null) return;
-    const column = line.closest<HTMLElement>("[data-inbox-pane-content]");
+    const element = line.current;
+    if (element === null) return;
+    const column = element.closest<HTMLElement>("[data-inbox-pane-content]");
     const measure = () => {
-      column?.style.setProperty("--pane-head-line", `${line.getBoundingClientRect().height}px`);
-      const fits = holdsOneLine(line);
+      column?.style.setProperty("--pane-head-line", `${element.getBoundingClientRect().height}px`);
+      const fits = holdsOneLine(element);
       if (fits !== undefined) setWide(fits);
     };
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
-    observer.observe(line);
+    observer.observe(element);
     return () => observer.disconnect();
-  }, [line]);
+  }, []);
   return (
     <div className="contents" data-ask-card-actions="" data-ask-card-head="" data-ask-copy={copy}>
       <div
-        // biome-ignore lint/plugin/literal-style: the pane's first head line keeps main's strip layer (z-10, as PhoneReadingView's reading strip), above the column's text and below the head's menus; its notes lie inside it at z-20
-        className="sticky top-0 z-10 rounded-t-lg"
-        data-pane-head-line=""
-        ref={setLine}
+        className={
+          wide ? `${STUCK_LINE} grid grid-cols-[minmax(0,1fr)_auto_auto] gap-x-2` : "contents"
+        }
       >
         <div
-          className={`@container/askhead relative grid items-center gap-x-2 rounded-t-lg px-4 py-2 max-md:px-3 ${wide ? "grid-cols-[minmax(0,1fr)_auto_auto]" : "grid-cols-[minmax(0,1fr)_auto]"} ${dsCardHead}`}
-          ref={frame}
+          className={wide ? "col-span-full row-start-1 grid grid-cols-subgrid" : STUCK_LINE}
+          data-pane-head-line=""
+          ref={line}
         >
-          {drawn.head.issue === undefined ? <span /> : <HeadIssuePlace drawn={drawn} />}
-          {wide ? <HeadControlsPlace drawn={drawn} /> : null}
-          <HeadKindPlace drawn={drawn} />
-          <HeadRefusalPlace drawn={drawn} />
+          <div
+            className={`relative grid items-center gap-x-2 rounded-t-lg px-4 py-2 max-md:px-3 ${wide ? "col-span-full grid-cols-subgrid" : "@container/askhead grid-cols-[minmax(0,1fr)_auto]"} ${dsCardHead}`}
+            ref={frame}
+          >
+            {drawn.head.issue === undefined ? <span /> : <HeadIssuePlace drawn={drawn} />}
+            <HeadKindPlace drawn={drawn} />
+            <HeadRefusalPlace drawn={drawn} />
+          </div>
         </div>
-      </div>
-      {wide ? null : (
         <div
-          className={`@container/askhead relative px-4 pb-2 max-md:px-3 ${dsCardHead}`}
-          data-pane-head-second=""
+          className={
+            wide
+              ? "relative col-start-2 row-start-1 min-w-0 self-center py-2"
+              : `@container/askhead relative px-4 pb-2 max-md:px-3 ${dsCardHead}`
+          }
+          data-pane-head-second={wide ? undefined : ""}
         >
           <HeadControlsPlace drawn={drawn} />
         </div>
-      )}
+      </div>
     </div>
   );
 }

@@ -501,13 +501,7 @@ export function HeadKindPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
   const { head } = drawn;
   if (head.kind === undefined) return null;
   return (
-    <span
-      className={
-        head.issue === undefined
-          ? "flex self-center justify-self-end"
-          : "flex self-center justify-self-end @max-[44rem]/askhead:col-start-2 @max-[44rem]/askhead:row-start-1"
-      }
-    >
+    <span className="-col-start-2 row-start-1 flex self-center justify-self-end">
       <KindLabel {...head.kind} />
     </span>
   );
