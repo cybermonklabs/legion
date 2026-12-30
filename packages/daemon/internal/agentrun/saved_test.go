@@ -138,6 +138,82 @@ func TestStartTaskDoesNotAskTheDaemonAfterAReportThatTakesTooLong(t *testing.T) 
 	})
 }
 
+func TestTheStateSaysThatTheAgentsLastQuestionForATaskIsOpen(t *testing.T) {
+	t.Parallel()
+	starts := func(r *rig) {
+		r.t.Helper()
+		r.daemon.set(func(d *daemon) { d.answer, d.down = agentrun.StartAnswer{Launch: firstLaunch}, false })
+		if answer, may := r.startTask().(launcherwire.MayStart); !may {
+			r.t.Fatalf("got the answer %+v, want may-start", answer)
+		}
+	}
+	waits := func(r *rig) {
+		r.t.Helper()
+		if answer, may := r.startTask().(launcherwire.MayStart); may {
+			r.t.Fatalf("got the answer %+v, want no start", answer)
+		}
+	}
+	for name, tc := range map[string]struct {
+		asks func(r *rig)
+		open bool
+	}{
+		"it did not ask":         {func(*rig) {}, false},
+		"it may start":           {starts, false},
+		"no task is there":       {waits, true},
+		"the daemon says wait":   {func(r *rig) { r.daemon.answer.Wait = "The project is paused."; waits(r) }, true},
+		"the daemon is away":     {func(r *rig) { r.daemon.down = true; waits(r) }, true},
+		"it waits after a start": {func(r *rig) { starts(r); r.daemon.down = true; waits(r) }, true},
+		"it starts after a wait": {func(r *rig) { waits(r); starts(r) }, false},
+		"its command does not take the may-start": {func(r *rig) {
+			r.daemon.answer.Launch = firstLaunch
+			line, err := json.Marshal(launcherwire.StartTaskRequest{ID: uuid.NewString()})
+			if err != nil {
+				r.t.Fatal(err)
+			}
+			if _, err := r.listener.dial().Write(append(line, '\n')); err != nil {
+				r.t.Fatal(err)
+			}
+			pass(time.Minute)
+		}, true},
+		"the launcher holds it back for a report": {func(r *rig) {
+			starts(r)
+			r.daemon.dispatchAway(true)
+			r.save(report())
+			waits(r)
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := start(t)
+				r.turn("m1", "Do it.").next()
+				tc.asks(r)
+				if got := r.daemon.last().WantsTask; got != tc.open {
+					t.Errorf("the state says that the question is open: %t, want %t", got, tc.open)
+				}
+				r.daemon.set(func(d *daemon) { d.states = nil })
+				r.dies()
+				if got := r.daemon.last(); got.Conversation == "" || got.WantsTask != tc.open {
+					t.Errorf("a new launcher says %+v, want that the question is open: %t", got, tc.open)
+				}
+			})
+		})
+	}
+}
+
+func TestAQuestionThatTheJournalCannotTakeIsOpenAllTheSame(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := start(t)
+		r.daemon.answer = agentrun.StartAnswer{Launch: firstLaunch}
+		back := r.journalAway()
+		defer back()
+		if answer, waits := r.startTask().(launcherwire.MustWait); !waits || !r.daemon.last().WantsTask {
+			t.Fatalf("got the answer %+v and the state %+v, want wait and an open question", answer, r.daemon.last())
+		}
+	})
+}
+
 func TestStartTaskDoesNotWaitForASavedWait(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

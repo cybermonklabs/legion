@@ -106,6 +106,27 @@ func (r *rig) wantSaved(when string, end End, want ...string) {
 	}
 }
 
+func TestAnOpenQuestionForATaskLastsUntilTheNextLaunch(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	wants := func(when string, want bool) {
+		t.Helper()
+		r.reopen()
+		if got := r.WantsTask(); got != want {
+			t.Errorf("%s: WantsTask = %t, want %t", when, got, want)
+		}
+	}
+	wants("in a new journal", false)
+	r.must(r.SetLaunch(launch(1)))
+	r.must(r.SetWantsTask())
+	wants("after a question without a may-start", true)
+	r.must(r.ClearLaunch())
+	r.must(r.NewRun("run-2"))
+	wants("in the next run", true)
+	r.must(r.SetLaunch(launch(1)))
+	wants("after a may-start", false)
+}
+
 func turnsOf(ends []End) []string {
 	var turns []string
 	for _, end := range ends {

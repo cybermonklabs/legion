@@ -30,6 +30,7 @@ type state struct {
 	Run          string            `json:"run,omitempty"`
 	Conversation Conversation      `json:"conversation,omitzero"`
 	Launch       Launch            `json:"launch,omitzero"`
+	WantsTask    bool              `json:"wants_task,omitempty"`
 	Open         *Turn             `json:"open,omitempty"`
 	Ended        map[string]uint64 `json:"ended,omitempty"`
 	Ends         []End             `json:"ends,omitempty"`

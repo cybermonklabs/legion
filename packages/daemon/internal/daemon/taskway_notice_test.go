@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
 )
@@ -42,7 +41,7 @@ func newTaskNoticeRig(t *testing.T, hold func(context.Context, string) (taskWork
 	if rows == nil {
 		rows = []store.SavedTaskLaunch{startTaskLaunchRow(token, startTaskSession, startTaskGeneration)}
 	}
-	rig.notices = newTaskwayNotices(registry, startTaskLaunches{rows: rows}, rig.authority, hold,
+	rig.notices = newTaskwayNotices(registry, taskway.NewAgents(), startTaskLaunches{rows: rows}, rig.authority, hold,
 		func(_ context.Context, msg notify.Message) error {
 			rig.sent = append(rig.sent, msg)
 			return nil
@@ -56,6 +55,10 @@ func newNoticeRigOf(t *testing.T) *taskNoticeRig {
 }
 
 func (r *taskNoticeRig) pass() { r.notices.pass(context.Background()) }
+
+func (r *taskNoticeRig) wantsTask(wants bool) {
+	r.notices.agents.Took(r.token, taskway.AgentState{Connection: 1, Generation: startTaskGeneration, WantsTask: wants})
+}
 
 func (r *taskNoticeRig) passes(d time.Duration) {
 	for until := r.at.Add(d); r.at.Before(until); r.at = r.at.Add(taskNoticePace) {
@@ -200,66 +203,6 @@ func TestATaskTheWorkerAlreadyReadIsSaidNoMore(t *testing.T) {
 	}
 }
 
-func TestAnAgentThatReadItsTaskGetsTheMessageThatARefusalPromised(t *testing.T) {
-	t.Parallel()
-	for name, tc := range map[string]struct {
-		failures, lost, again, want int
-		asks                        bool
-	}{
-		"at once":                      {want: 1},
-		"after a send that failed":     {want: 1, failures: 1},
-		"once when an answer got lost": {want: 1, lost: 1},
-		"again when it was refused again before the send had its answer": {want: 2, again: 1},
-		"not when it asked again by itself":                              {asks: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			rig := newNoticeRigOf(t)
-			row := startTaskLaunchRow(rig.token, startTaskSession, startTaskGeneration)
-			agent := newStartTaskRig(t, workingClaim(), true, startTaskLaunches{rows: []store.SavedTaskLaunch{row}}, rig.authority)
-			rig.notices.refusals = agent.runs.refusals
-			refuses := func() {
-				rig.authority.err = &dispatch.Error{Status: http.StatusForbidden, Code: "RUN_REPORT_FORBIDDEN"}
-				if answer := agent.ask(t, startTaskGeneration, startTaskSession); answer.State != shimwire.StartTaskWait {
-					t.Fatalf("got the answer %+v, want wait", answer)
-				}
-			}
-			delivered := map[string]bool{}
-			rig.notices.send = func(_ context.Context, message notify.Message) error {
-				if tc.failures--; tc.failures >= 0 {
-					return errors.New("the session is not live")
-				}
-				delivered[message.IdempotencyKey] = true
-				if tc.again--; tc.again >= 0 {
-					refuses()
-					rig.authority.err = nil
-				}
-				if tc.lost--; tc.lost >= 0 {
-					return errors.New("the connection broke before the answer")
-				}
-				return nil
-			}
-			rig.authority.textRead = true
-			rig.passes(time.Minute)
-			refuses()
-			rig.passes(10 * time.Minute)
-			if len(delivered) != 0 {
-				t.Fatalf("Dispatch still refuses the launch, and the agent was told %d times that its task waits", len(delivered))
-			}
-			rig.authority.err = nil
-			if tc.asks {
-				if answer := agent.ask(t, startTaskGeneration, startTaskSession); answer.State != shimwire.StartTaskMayStart {
-					t.Fatalf("got the answer %+v, want may-start", answer)
-				}
-			}
-			rig.passes(30 * time.Minute)
-			if len(delivered) != tc.want {
-				t.Fatalf("Dispatch takes the launch again, and the agent got %d messages, want %d", len(delivered), tc.want)
-			}
-		})
-	}
-}
-
 type answeringAuthority struct {
 	*startTaskAuthority
 	answered func()
@@ -273,18 +216,9 @@ func (a answeringAuthority) TaskLaunchText(ctx context.Context, launch claim.Tas
 func TestAnAgentThatStartsItsTaskWhileTheDaemonAsksGetsNoMessage(t *testing.T) {
 	t.Parallel()
 	rig := newNoticeRigOf(t)
-	row := startTaskLaunchRow(rig.token, startTaskSession, startTaskGeneration)
-	agent := newStartTaskRig(t, workingClaim(), true, startTaskLaunches{rows: []store.SavedTaskLaunch{row}}, rig.authority)
-	rig.notices.refusals = agent.runs.refusals
 	rig.authority.textRead = true
-	rig.authority.err = &dispatch.Error{Status: http.StatusForbidden, Code: "RUN_REPORT_FORBIDDEN"}
-	agent.ask(t, startTaskGeneration, startTaskSession)
-	rig.authority.err = nil
-	rig.notices.authority = answeringAuthority{rig.authority, func() {
-		if answer := agent.ask(t, startTaskGeneration, startTaskSession); answer.State != shimwire.StartTaskMayStart {
-			t.Errorf("got the answer %+v, want may-start", answer)
-		}
-	}}
+	rig.wantsTask(true)
+	rig.notices.authority = answeringAuthority{rig.authority, func() { rig.wantsTask(false) }}
 	rig.passes(10 * time.Minute)
 	if len(rig.sent) != 0 {
 		t.Fatalf("the agent has its task, and it was told that a task waits: %+v", rig.sent)
@@ -298,45 +232,40 @@ func TestDispatchIsAskedNoMoreAboutALaunchThatIsOver(t *testing.T) {
 			Launch: 1, Session: startTaskSession, Status: report.Applied}},
 		"another attempt took its place": {ID: startTaskAttempt},
 	} {
-		for seen, passed := range map[string]time.Duration{"the daemon saw that it was read": time.Minute, "it was read a moment ago": 0} {
-			t.Run(name+", and "+seen, func(t *testing.T) {
-				t.Parallel()
-				rig := newNoticeRigOf(t)
-				row := startTaskLaunchRow(rig.token, startTaskSession, startTaskGeneration)
-				agent := newStartTaskRig(t, workingClaim(), true, startTaskLaunches{rows: []store.SavedTaskLaunch{row}}, rig.authority)
-				w := &workflowRuntime{outbox: &outbox{supervisor: newIssueRig(t).sup}}
-				agent.runs.refusals, rig.notices.refusals = &w.custodyRefusals, &w.custodyRefusals
-				settle := func(attempt dispatch.WorkflowAttempt) {
-					if err := w.settleTaskDelivery(t.Context(), dispatch.WorkflowSnapshot{Issue: startTaskIssue,
-						Attempts: []dispatch.WorkflowAttempt{attempt}}, row); err != nil {
-						t.Fatal(err)
-					}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newNoticeRigOf(t)
+			row := startTaskLaunchRow(rig.token, startTaskSession, startTaskGeneration)
+			w := &workflowRuntime{outbox: &outbox{supervisor: newIssueRig(t).sup}}
+			rig.notices.refusals = &w.custodyRefusals
+			settle := func(attempt dispatch.WorkflowAttempt) {
+				if err := w.settleTaskDelivery(t.Context(), dispatch.WorkflowSnapshot{Issue: startTaskIssue,
+					Attempts: []dispatch.WorkflowAttempt{attempt}}, row); err != nil {
+					t.Fatal(err)
 				}
-				rig.pass()
-				rig.authority.textRead = true
-				rig.passes(passed)
-				rig.authority.err = &dispatch.Error{Status: http.StatusForbidden, Code: "RUN_REPORT_FORBIDDEN"}
-				agent.ask(t, startTaskGeneration, startTaskSession)
-				rig.authority.err = &dispatch.Error{Status: http.StatusConflict, Code: "RUN_REPORT_CONFLICT"}
-				asked, told := rig.authority.asked, len(rig.sent)
-				rig.passes(10 * time.Minute)
-				if rig.authority.asked == asked {
-					t.Fatal("Dispatch may take the launch again, and the daemon asked no more")
-				}
-				settle(attempt)
-				asked = rig.authority.asked
-				rig.passes(time.Hour)
-				if again := rig.authority.asked - asked; again != 0 {
-					t.Fatalf("the launch is over, and Dispatch was asked %d times about it in an hour", again)
-				}
-				rig.authority.err = nil
-				settle(dispatch.WorkflowAttempt{ID: startTaskAttempt, Current: true})
-				rig.passes(time.Minute)
-				if got := len(rig.sent) - told; got != 1 {
-					t.Fatalf("the launch is current again, and the agent got %d of the messages that it was promised, want one", got)
-				}
-			})
-		}
+			}
+			rig.authority.textRead = true
+			rig.passes(time.Minute)
+			rig.wantsTask(true)
+			rig.authority.err = &dispatch.Error{Status: http.StatusConflict, Code: "RUN_REPORT_CONFLICT"}
+			asked := rig.authority.asked
+			rig.passes(10 * time.Minute)
+			if rig.authority.asked == asked {
+				t.Fatal("Dispatch may take the launch again, and the daemon asked no more")
+			}
+			settle(attempt)
+			asked = rig.authority.asked
+			rig.passes(time.Hour)
+			if again := rig.authority.asked - asked; again != 0 {
+				t.Fatalf("the launch is over, and Dispatch was asked %d times about it in an hour", again)
+			}
+			rig.authority.err = nil
+			settle(dispatch.WorkflowAttempt{ID: startTaskAttempt, Current: true})
+			rig.pass()
+			if len(rig.sent) != 1 {
+				t.Fatalf("the launch is current again, and its agent got %d messages, want one", len(rig.sent))
+			}
+		})
 	}
 }
 
