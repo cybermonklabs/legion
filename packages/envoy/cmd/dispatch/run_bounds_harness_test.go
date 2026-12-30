@@ -83,6 +83,7 @@ type runModel struct {
 
 	mu     sync.Mutex
 	delay  time.Duration
+	first  time.Duration
 	quorum int
 	held   []chan struct{}
 	rounds []int
@@ -117,6 +118,14 @@ func (m *runModel) set(delay time.Duration, quorum int) {
 	m.delay, m.quorum, m.rounds = delay, quorum, nil
 }
 
+// setFirst makes each later first decision of a run, the one that asks what the run's words
+// describe, wait first in place of delay.
+func (m *runModel) setFirst(first time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.first = first
+}
+
 // heldRounds is how many decisions each round the quorum released held together.
 func (m *runModel) heldRounds() []int {
 	m.mu.Lock()
@@ -132,9 +141,12 @@ func (m *runModel) releaseLocked() {
 	m.held = nil
 }
 
-func (m *runModel) wait(ctx context.Context) {
+func (m *runModel) wait(ctx context.Context, first bool) {
 	m.mu.Lock()
 	delay, quorum := m.delay, m.quorum
+	if first && m.first > 0 {
+		delay = m.first
+	}
 	m.mu.Unlock()
 	if delay > 0 {
 		timer := time.NewTimer(delay)
@@ -184,7 +196,8 @@ func (m *runModel) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m.calls.Add(1)
-	m.wait(r.Context())
+	_, first := asked.Questions["described"]
+	m.wait(r.Context(), first)
 	answers, err := runBoundsAnswers(asked.State, asked.Questions)
 	if err != nil {
 		refusal := err.Error()
@@ -256,13 +269,18 @@ type runSeed struct {
 // holds for the runs.
 type runServer struct {
 	*memoryServer
-	memory   *memoryHarness
-	model    *runModel
-	seed     runSeed
-	profiler string
-	targets  []createdIssue
-	queued   atomic.Int64
-	edits    map[string]int
+	memory *memoryHarness
+	model  *runModel
+	// words is the command bar's stand-in model, which answers after writerDelay, or at once
+	// while writerInstant holds.
+	words         *modeltest.Model
+	writerDelay   time.Duration
+	writerInstant atomic.Bool
+	seed          runSeed
+	profiler      string
+	targets       []createdIssue
+	queued        atomic.Int64
+	edits         map[string]int
 }
 
 func startRunServer(t *testing.T, seed runSeed, env ...string) *runServer {
@@ -283,7 +301,13 @@ func prepareRunServer(t *testing.T, seed runSeed) *runServer {
 // launch starts the server and gives it its targets.
 func (s *runServer) launch(t *testing.T, env ...string) {
 	t.Helper()
-	words := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{Text: `{"issues":[{"title":"Unused"}]}`}})
+	reply := modeltest.Reply{Text: `{"issues":[{"title":"Unused"}]}`}
+	slow := reply
+	slow.Delay = s.writerDelay
+	words := modeltest.New(t,
+		modeltest.Rule{Match: func(modeltest.Request) bool { return s.writerDelay == 0 || s.writerInstant.Load() }, Reply: reply},
+		modeltest.Rule{Reply: slow})
+	s.words = words
 	s.memory.env = append([]string{
 		"DISPATCH_TEST_HOOKS=1",
 		"DISPATCH_PPROF_PORT=0",

@@ -30,10 +30,13 @@ const (
 	// speedLivez is how often a window asks /livez, and speedLivezBound the longest it may take.
 	speedLivez      = 100 * time.Millisecond
 	speedLivezBound = time.Second
-	// speedModelDelay is how long the fake model takes for each decision of the loaded window:
-	// slow, so the runs work as long as a real model makes them, and short beside their reads,
-	// so the runs read most of the time.
-	speedModelDelay = 50 * time.Millisecond
+	// speedDecision, speedFirstStep and speedFirstWord are how long the stand-in models take, as
+	// the real models took on the command bar's runs (check c34's records): a decision about
+	// 0.1 s at p50; a run's first step, its first decision, 483 ms; and the writer's first word
+	// 3,199 ms.
+	speedDecision  = 100 * time.Millisecond
+	speedFirstStep = 483 * time.Millisecond
+	speedFirstWord = 3199 * time.Millisecond
 	// speedFullShare is the least share of a loaded window's samples in which every run place
 	// works: otherwise the window measured fewer runs than the check names.
 	speedFullShare = 0.9
@@ -58,8 +61,8 @@ type speedWindow struct {
 // servedLine is the server's line of one request it served: its path, and in whole milliseconds
 // its time in the handler, in the database, and waiting for a pooled connection.
 type servedLine struct {
-	path                     string
-	elapsed, database, waits int64
+	path                            string
+	elapsed, database, calls, waits int64
 }
 
 // servedLines reads the request lines of output.
@@ -73,10 +76,11 @@ func servedLines(output string) []servedLine {
 			Path     string `json:"path"`
 			Elapsed  int64  `json:"elapsed_ms"`
 			Database int64  `json:"db_ms"`
+			Calls    int64  `json:"db_calls"`
 			Waits    int64  `json:"db_wait_ms"`
 		}
 		if json.Unmarshal([]byte(line), &fields) == nil {
-			lines = append(lines, servedLine{path: fields.Path, elapsed: fields.Elapsed, database: fields.Database, waits: fields.Waits})
+			lines = append(lines, servedLine{path: fields.Path, elapsed: fields.Elapsed, database: fields.Database, calls: fields.Calls, waits: fields.Waits})
 		}
 	}
 	return lines
@@ -102,15 +106,16 @@ func (w speedWindow) servedSplit(path string) string {
 	}
 	slices.SortFunc(fixed, func(a, b servedLine) int { return int(b.elapsed - a.elapsed) })
 	slowest := fixed[:max(1, len(fixed)/100)]
-	var elapsed, database, waits int64
+	var elapsed, database, calls, waits int64
 	for _, line := range slowest {
 		elapsed += line.elapsed
 		database += line.database
+		calls += line.calls
 		waits += line.waits
 	}
 	n := float64(len(slowest))
-	return fmt.Sprintf("the server's %d lines of the read: its slowest %d took %.1f ms in the handler, %.1f ms in the database and %.1f ms waiting for a connection on average; %d lines of other paths, %d ms in the database and %d ms waiting",
-		len(fixed), len(slowest), float64(elapsed)/n, float64(database)/n, float64(waits)/n, others, otherDatabase, otherWaits)
+	return fmt.Sprintf("the server's %d lines of the read: its slowest %d took %.1f ms in the handler, %.1f ms in the database over %.1f statements and %.1f ms waiting for a connection on average; %d lines of other paths, %d ms in the database and %d ms waiting",
+		len(fixed), len(slowest), float64(elapsed)/n, float64(database)/n, float64(calls)/n, float64(waits)/n, others, otherDatabase, otherWaits)
 }
 
 func (w speedWindow) full() float64 {
@@ -289,17 +294,38 @@ func (s *runServer) timeWindow(t *testing.T, path string) speedWindow {
 	return window
 }
 
+// sampledWindow is timeWindow with pg_stat_activity sampled beside it (sampleActivity), each
+// client backend whose statement is one of fixed counted as the fixed read's.
+func (s *runServer) sampledWindow(t *testing.T, path string, fixed map[string]bool) (speedWindow, activityCounts) {
+	t.Helper()
+	stop := make(chan struct{})
+	var sampling sync.WaitGroup
+	var activity activityCounts
+	var sampleErr error
+	sampling.Go(func() { activity, sampleErr = s.sampleActivity(testwait.Context(t), fixed, stop) })
+	window := s.timeWindow(t, path)
+	close(stop)
+	sampling.Wait()
+	if sampleErr != nil {
+		t.Fatalf("sample pg_stat_activity: %v", sampleErr)
+	}
+	return window, activity
+}
+
 // TestRunsLeaveTheServerItsSpeed: the planner's runs cannot take the server's speed (check c29,
 // in its form of version 85). With every run place of the server in use - 4 Deep runs of 4
-// people working at once, kept full by more runs queued, their decisions slow at the fake model
-// (speedModelDelay) - the p99 of one fixed server read, an issue, stays below twice its p99 with
-// no run working, and /livez answers each time in less than 1 s. The server collects at Go's
-// default GOGC, as production's does (speedGCPercent). Each window times the read at
-// least 500 times and for at least 3 s (timeWindow). The server holds as many issues as
+// people working at once, kept full by more runs queued - the p99 of one fixed server read, an
+// issue, stays below twice its p99 with no run working, and /livez answers each time in less
+// than 1 s. The stand-in models take the times the real models took (speedDecision,
+// speedFirstStep, speedFirstWord), so the runs read as often as production's runs read; the
+// ratio with stand-ins that answer at once is logged beside it, and asserts nothing. The server
+// collects at Go's default GOGC, as production's does (speedGCPercent). Each window times the
+// read at least 500 times and for at least 3 s (timeWindow). The server holds as many issues as
 // production's largest project lists (5,000 of the 6,000 here), and each run reads them, a
 // search, the roster, and a spec of 1 MB with its newest comments. The test fails where fewer
 // than 90% of the loaded window's samples saw every place working, as that window measured less
-// than the check names.
+// than the check names. Twin windows beside the timed ones sample pg_stat_activity
+// (sampledWindow), so the sampling does not weigh on the windows the test times.
 func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it times one server's reads, so it runs with no other test beside it
 	control := os.Getenv(speedControlEnv) == "1"
 	delayFile := filepath.Join(t.TempDir(), "fixed-read-delay")
@@ -309,15 +335,22 @@ func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it 
 	if control {
 		env = append(env, runBoundsDelayPathEnv+"="+fixed, runBoundsDelayFileEnv+"="+delayFile)
 	}
+	s.writerDelay = speedFirstWord
 	s.launch(t, env...)
-	s.model.set(speedModelDelay, 0)
+	s.model.set(speedDecision, 0)
+	s.model.setFirst(speedFirstStep)
 	if err := s.round(t, nil); err != nil {
 		t.Fatalf("the round before the windows: %v\n%s", err, s.outputTail())
 	}
+	ctx := testwait.Context(t)
+	t.Logf("c29: %s", s.postgresPlaces(ctx))
 	before := s.costNow(t)
 	idle := s.timeWindow(t, fixed)
 	idleCost := s.costNow(t).since(before)
 	t.Logf("c29 idle: %s; %s; %s", idle, idleCost, idle.servedSplit(fixed))
+	_, idleActivity := s.sampledWindow(t, fixed, nil)
+	fixedStatements := idleActivity.clientStatements()
+	t.Logf("c29 idle, sampled: %s", idleActivity)
 	if control {
 		delay := max(time.Millisecond, 3*p99(idle.reads))
 		if err := os.WriteFile(delayFile, []byte(delay.String()), 0o600); err != nil {
@@ -326,32 +359,43 @@ func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it 
 		t.Logf("c29 negative control: the server delays %s by %v from now on", fixed, delay)
 	}
 
-	ctx := testwait.Context(t)
 	stop := make(chan struct{})
 	var feeding sync.WaitGroup
 	var planned int
 	var feedErr error
 	feeding.Go(func() { planned, feedErr = s.feed(ctx, 3, 0, stop) })
-	testwait.Until(t, "every run place to work", func() (int, bool) {
-		states, err := s.states(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return states.total("working"), states.total("working") >= runBoundsPlaces
-	})
-	calls := s.model.calls.Load()
+	allWorking := func() {
+		testwait.Until(t, "every run place to work", func() (int, bool) {
+			states, err := s.states(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return states.total("working"), states.total("working") >= runBoundsPlaces
+		})
+	}
+	allWorking()
+	calls, written := s.model.calls.Load(), len(s.words.Requests())
 	before = s.costNow(t)
 	loaded := s.timeWindow(t, fixed)
 	loadedCost := s.costNow(t).since(before)
-	calls = s.model.calls.Load() - calls
+	calls, written = s.model.calls.Load()-calls, len(s.words.Requests())-written
+	_, loadedActivity := s.sampledWindow(t, fixed, fixedStatements)
+	s.model.set(0, 0)
+	s.model.setFirst(0)
+	s.writerInstant.Store(true)
+	allWorking()
+	instant := s.timeWindow(t, fixed)
 	close(stop)
 	feeding.Wait()
 	if feedErr != nil {
 		t.Fatalf("the runs of the loaded window: %v\n%s", feedErr, s.outputTail())
 	}
-	t.Logf("c29 loaded: %s; %s; %s; %d decisions answered and %d runs planned while it was timed or fed; this machine runs %d CPUs, the server %d",
-		loaded, loadedCost, loaded.servedSplit(fixed), calls, planned, runtime.NumCPU(), runtime.GOMAXPROCS(0))
-	t.Logf("c29: the loaded p99 is %.2f times the idle p99 (bound: below 2)", float64(p99(loaded.reads))/float64(p99(idle.reads)))
+	t.Logf("c29 loaded: %s; %s; %s; %d decisions and %d writings answered while it was timed, %d runs planned while it was timed or fed; this machine runs %d CPUs, this test %d",
+		loaded, loadedCost, loaded.servedSplit(fixed), calls, written, planned, runtime.NumCPU(), runtime.GOMAXPROCS(0))
+	t.Logf("c29 loaded, sampled: %s", loadedActivity)
+	t.Logf("c29 loaded, the stand-in models answering at once: %s; %s", instant, instant.servedSplit(fixed))
+	t.Logf("c29: the loaded p99 is %.2f times the idle p99 (bound: below 2); with the stand-in models answering at once it is %.2f times (no bound)",
+		float64(p99(loaded.reads))/float64(p99(idle.reads)), float64(p99(instant.reads))/float64(p99(idle.reads)))
 
 	if full := loaded.full(); full < speedFullShare {
 		t.Errorf("every run place worked in %.0f%% of the loaded window's samples, want at least %.0f%%: the window measured fewer runs than the server's %d places",
