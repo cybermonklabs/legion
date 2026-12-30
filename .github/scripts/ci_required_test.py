@@ -48,6 +48,7 @@ case "$*" in
         esac
         ;;
     *'kind(".* rule$", $pool)'*) cat present ;;
+    *'rdeps($graph,'*) cat .git/proof-results ;;
     *) exit 2 ;;
 esac
 exit "${STATUS:-0}"
@@ -533,6 +534,25 @@ class WorkspaceInputsTest(RequiredFixture):
 
 
 class SelectionGuardTest(RequiredFixture):
+    def test_larger_checks_proof_inputs_instead_of_selecting_the_whole_scripts_package(self):
+        rows = '''source file //scripts:BUILD
+sh_test rule //scripts:phase_entry_converge_test
+sh_test rule //scripts:child_adoption_test
+sh_test rule //scripts:stage1_skeleton_test
+'''
+        self.write('scripts/approval-eval/input.json', '{}\n')
+        self.write('.git/proof-results')
+        result = self.select(self.commit(), rows, mode=('larger',))
+        self.assertEqual(['//scripts:stage1_skeleton_test'], result.stdout.splitlines())
+
+        self.write('scripts/e2e/phase-entry-converge.sh', 'exit 1\n')
+        self.git('add', 'scripts/e2e/phase-entry-converge.sh')
+        self.git('commit', '-qm', 'break a proof input')
+        self.write('.git/proof-results', '//scripts:phase_entry_converge_test\n')
+        result = self.select(self.git('rev-parse', 'HEAD'), rows, mode=('larger',))
+        self.assertEqual(['//scripts:phase_entry_converge_test', '//scripts:stage1_skeleton_test'],
+                         result.stdout.splitlines())
+
     def test_larger_tests_have_no_vets_or_omissions(self):
         self.write('packages/envoy/internal/dispatch/api/BUILD.bazel')
         result = self.select(self.commit(), '''source file //:BUILD.bazel
