@@ -24,7 +24,11 @@ type RowSecurityColumn struct {
 // FewRows is set for a statement that finds its rows by their ids. It compares each with the list itself, since what
 // PostgreSQL would make of the list to compare many rows would serve that one call.
 //
-// Anonymous excludes caller-owned search history without requiring owner-run helper privileges.
+// ClosedRepositories and HiddenNamedRepositories yield, as text[], the repositories that the source rule closes to
+// this viewer and those that a project hidden from it names. A table that takes the source rule needs both.
+//
+// Anonymous excludes caller-owned search history, and each row that needs a repository list, without requiring
+// owner-run helper privileges.
 type RowSecurityViewer struct {
 	Projects  string
 	Open      string
@@ -35,8 +39,10 @@ type RowSecurityViewer struct {
 	FewRows   bool
 	// Unfinished yields whether the reader reads a row that lacks a key which the key fill still owes it. Empty means every
 	// full member, as Open says.
-	Unfinished string
-	Anonymous  bool
+	Unfinished              string
+	ClosedRepositories      string
+	HiddenNamedRepositories string
+	Anonymous               bool
 }
 
 var requestRowViewer = RowSecurityViewer{
@@ -100,7 +106,7 @@ func RowSecurityPredicate(classes RowSecurityList, name, alias string, viewer Ro
 	if !found {
 		return "", fmt.Errorf("row security: unknown table %q", name)
 	}
-	if table.TargetOnly {
+	if table.TargetOnly && !table.sourceRuled() {
 		return "", fmt.Errorf("row security: %s has no installed home protection", name)
 	}
 	if len(table.CustomKeyColumns) != 0 && name != "search_records" && name != "search_opened_hits" {
@@ -127,6 +133,12 @@ func RowSecurityPredicate(classes RowSecurityList, name, alias string, viewer Ro
 		}
 		return pgx.Identifier{alias, name}.Sanitize()
 	}
+	if table.SourceRule && !viewer.Anonymous && (viewer.ClosedRepositories == "" || viewer.HiddenNamedRepositories == "") {
+		return "", fmt.Errorf("row security: %s takes the source rule of its repository: supply the viewer's closed and hidden-named repositories", name)
+	}
+	if table.sourceRuled() {
+		return sourceRulePredicate(table, name, column, viewer), nil
+	}
 	key := column(table.KeyColumn())
 	home := viewer.seesProject(key)
 	if classes.HoldsOwner(name) {
@@ -138,7 +150,35 @@ func RowSecurityPredicate(classes RowSecurityList, name, alias string, viewer Ro
 	if !table.HasTargets() {
 		return "(" + home + ")", nil
 	}
-	return "(" + home + ") and " + rowSecurityTargetPredicate(table, column, viewer), nil
+	rule := "(" + home + ") and " + rowSecurityTargetPredicate(table, column, viewer)
+	if table.SourceRuleFor != "" {
+		rule += " and " + sourceRulePredicate(table, name, column, viewer)
+	}
+	return rule, nil
+}
+
+// RowSecurityTargetPredicate renders only installed stored-target protection, without home or reader checks.
+func RowSecurityTargetPredicate(classes RowSecurityList, name, alias string, viewer RowSecurityViewer) (string, error) {
+	table, found := classes[name]
+	if !found {
+		return "", fmt.Errorf("row security: unknown table %q", name)
+	}
+	if len(table.CustomKeyColumns) != 0 {
+		return "", fmt.Errorf("row security: %s has a specialized policy", name)
+	}
+	if !table.installed() || !table.HasTargets() {
+		return "", fmt.Errorf("row security: %s has no installed target protection", name)
+	}
+	if viewer.Projects == "" || viewer.Open == "" || viewer.Parties == "" {
+		return "", fmt.Errorf("row security: supply projects, full membership and person parties")
+	}
+	column := func(name string) string {
+		if alias == "" {
+			return pgx.Identifier{name}.Sanitize()
+		}
+		return pgx.Identifier{alias, name}.Sanitize()
+	}
+	return rowSecurityTargetPredicate(table, column, viewer), nil
 }
 
 func rowSecurityTargetPredicate(table RowSecurityTable, column func(string) string, viewer RowSecurityViewer) string {

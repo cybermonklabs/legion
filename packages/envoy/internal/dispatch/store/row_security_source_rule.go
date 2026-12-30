@@ -104,6 +104,31 @@ func (l RowSecurityList) sourceRuleOfRow(name string, read *stampSourceCache) (r
 	return settled("source_rule_required", protected), settled("words_unread", words)
 }
 
+func sourceRulePredicate(table RowSecurityTable, name string, column func(string) string, viewer RowSecurityViewer) string {
+	among := func(repositories string) string {
+		return "lower(" + ofRow(table.repository(), column) + ") = any((" + repositories + ")::text[])"
+	}
+	source, exempt := "false", column("source_rule_required")+" is false"
+	if viewer.Anonymous {
+		exempt = "(" + exempt + " and " + column("words_unread") + " is false)"
+	} else {
+		source = "(" + viewer.Open + ") and not " + among(viewer.ClosedRepositories) +
+			" and (" + column("words_unread") + " is false or not " + among(viewer.HiddenNamedRepositories) + ")"
+	}
+	if len(table.Targets) == 0 {
+		return "(" + source + ")"
+	}
+	target := column(table.TargetColumn())
+	if name == "delivery_changes" {
+		exempt += " or (" + column("repo") + " like '%/%') is not true"
+	}
+	rule := "case when " + exempt + " then cardinality(" + target + ") > 0 or (" + viewer.Open + ") else " + source + " end"
+	if table.SourceRuleFor != "" {
+		return "case when " + ofRow(table.SourceRuleFor, column) + " then " + rule + " else true end"
+	}
+	return rowSecurityTargetPredicate(table, column, viewer) + " and " + rule
+}
+
 func sourceRuleKeyCheck(table RowSecurityTable) string {
 	target := pgx.Identifier{table.TargetColumn()}.Sanitize()
 	return target + " is not null and array_position(" + target + ", null) is null and not ('' = any(" + target + "))" +

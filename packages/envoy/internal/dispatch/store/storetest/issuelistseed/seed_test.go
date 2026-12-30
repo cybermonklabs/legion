@@ -727,7 +727,7 @@ func TestTheLargestProjectsReaderSeesThatProjectAlone(t *testing.T) {
 	}
 	var sees []string
 	var restricted, private, listed bool
-	if err := database.Pool.QueryRow(ctx, dispatchaccess.VisibleProjectsSQL, LargestProjectReader, false, false, []string(nil)).Scan(&sees, &restricted, &private, &listed); err != nil {
+	if err := database.Pool.QueryRow(ctx, dispatchaccess.VisibleProjectsSQL, LargestProjectReader, false, false, []string(nil)).Scan(&sees, &restricted, &private, &listed, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(sees, []string{corpus.LargestProject}) {

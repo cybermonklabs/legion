@@ -163,7 +163,9 @@ type LazyViewer struct {
 }
 
 func storeViewerOf(viewer model.Viewer) store.Viewer {
-	return store.Viewer{Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, HeldTo: viewer.HeldTo, Open: viewer.Open}
+	return store.Viewer{
+		Sees: viewer.Sees, EveryProject: viewer.EveryProject, Person: viewer.Person, Session: viewer.Session, HeldTo: viewer.HeldTo, Open: viewer.Open,
+	}
 }
 
 func (v *LazyViewer) recordLatest() {

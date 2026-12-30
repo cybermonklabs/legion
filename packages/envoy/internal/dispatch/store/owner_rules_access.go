@@ -52,3 +52,9 @@ const OwnerFillsCopiedSources OwnerRule = "give the sources of a run's copies th
 // OwnerFindsCopiedProjects reads which of the names that a Going run copies are projects. To the caller a hidden project
 // looks like a name that no project has, and the copy would lose its protection.
 const OwnerFindsCopiedProjects OwnerRule = "find which names in a run's copies are projects"
+
+// OwnerReadsRepositoryReferences reads whether any project names a repository, and whether one the
+// caller sees does. A repository that only hidden projects name must be told from one no project
+// names, and the answer is those two facts, with no project or issue in it. It also reads the name
+// that a renamed repository has now, which the caller is judged by and never told.
+const OwnerReadsRepositoryReferences OwnerRule = "read whether a hidden project names a repository"

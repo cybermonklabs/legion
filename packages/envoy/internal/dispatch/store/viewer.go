@@ -39,9 +39,11 @@ var ErrNoTransactionViewer = errors.New("store: a repeatable-read request transa
 var ErrRequestPoolRefuses = errors.New("store: the request pool hands out no connection, copy or separate pool, since a statement on one would run outside its request's viewer: take it from the system pool")
 
 // Viewer is the transaction-local identity used by the database's viewer functions.
-// Sees contains every admitted project; Open admits unscoped rows; HeldTo is the credential's single-project scope.
+// Sees contains every admitted project; EveryProject says that those are every project, which the settings carry as
+// EveryProjectTarget before them; Open admits unscoped rows; HeldTo is the credential's single-project scope.
 type Viewer struct {
 	Sees            []string
+	EveryProject    bool
 	Person, Session string
 	HeldTo          string
 	Open            bool
@@ -53,12 +55,9 @@ type PreparedViewer struct {
 	args     []any
 }
 
-// Prepare validates viewer and prepares its five settings for reuse.
+// Prepare validates viewer and prepares its five settings for reuse. It refuses a viewer whose projects name a reserved
+// target: Viewer.EveryProject alone gives EveryProjectTarget, and nothing gives NobodyTarget.
 func Prepare(viewer Viewer) (*PreparedViewer, error) {
-	prepared := &PreparedViewer{settings: [settingCount]string{
-		settingSees: strings.Join(viewer.Sees, ","), settingPerson: viewer.Person,
-		settingSession: viewer.Session, settingHeldTo: viewer.HeldTo, settingOpen: strconv.FormatBool(viewer.Open),
-	}}
 	for _, key := range viewer.Sees {
 		if strings.Contains(key, ",") {
 			return nil, fmt.Errorf("store: the viewer names the project key %q, and a setting that joins keys with commas cannot carry it", key)
@@ -67,6 +66,14 @@ func Prepare(viewer Viewer) (*PreparedViewer, error) {
 			return nil, fmt.Errorf("store: the viewer names the project key %q, which marks a row that no project places", key)
 		}
 	}
+	sees := viewer.Sees
+	if viewer.EveryProject {
+		sees = slices.Concat([]string{EveryProjectTarget}, sees)
+	}
+	prepared := &PreparedViewer{settings: [settingCount]string{
+		settingSees: strings.Join(sees, ","), settingPerson: viewer.Person,
+		settingSession: viewer.Session, settingHeldTo: viewer.HeldTo, settingOpen: strconv.FormatBool(viewer.Open),
+	}}
 	prepared.args = make([]any, settingCount)
 	for index, value := range prepared.settings {
 		if strings.IndexByte(value, 0) >= 0 {

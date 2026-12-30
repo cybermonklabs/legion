@@ -52,11 +52,12 @@ const visibleProjectsMarker = Marker + "VisibleProjectsSQL */ "
 
 // VisibleProjectsSQL answers one caller's viewer in one row: every project it sees as a sorted
 // jsonb array, whether it is a restricted member, whether any project is private or is being made
-// private (dispatch_privacy_active), and whether Resolve answers its list as Viewer.Lists. Its
-// parameters are $1 the person (null for a credential that names none), $2 whether the credential
-// is a broker token, whose person reads as a full member when no people row holds them (the broker
-// signs in only people of its sign-in domain), $3 whether it is an agent credential rather than a
-// browser, and $4 its list of projects (null or empty for none).
+// private (dispatch_privacy_active), whether Resolve answers its list as Viewer.Lists, and whether
+// it sees every project (Viewer.EveryProject). Its parameters are $1 the person (null for a
+// credential that names none), $2 whether the credential is a broker token, whose person reads as a
+// full member when no people row holds them (the broker signs in only people of its sign-in domain),
+// $3 whether it is an agent credential rather than a browser, and $4 its list of projects (null or
+// empty for none).
 //
 // A project passes when the person sees it (accessrule.PersonSeesProjectSQL; a credential of no person
 // has no person's limit) and the credential's list covers it, which is CredentialCovers in SQL: a
@@ -69,14 +70,18 @@ const visibleProjectsMarker = Marker + "VisibleProjectsSQL */ "
 // is a restricted member: a broker token's list existed before projects could be private, when its
 // caller was answered no list (R9), and a personal token's list is new with private projects.
 //
+// dispatch_projects_cover_all judges the seen projects against every project as the tables' owner,
+// in the statement's own snapshot: a row policy that hides a project from the statement's role
+// would otherwise make its caller read as one that sees every project.
+//
 // It names projects by its schema, public.projects, so a statement bound at a cut still reads
 // present projects. Resolve's other access tables have no shadows. Keep the statement in a
 // variable so the keyed-write analyzer can inspect the SQL that Resolve sends.
 var VisibleProjectsSQL = visibleProjectsMarker + `
-		select resolved.*
+		select resolved.*, public.dispatch_projects_cover_all(array(select jsonb_array_elements_text(resolved.sees)))
 		from (values ($1::text, $2::boolean, $3::boolean, $4::text[]))
 			as credential(person, broker, agent, listed)
-		cross join lateral (` + visibleProjectsForCredential + `) as resolved`
+		cross join lateral (` + visibleProjectsForCredential + `) as resolved(sees, restricted, private, keep_list)`
 
 // Both callers bind a typed row as credential so the SQL rule does not depend on parameter numbers.
 var visibleProjectsForCredential = `
@@ -686,7 +691,7 @@ func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Vie
 func readVisibleProjects(ctx context.Context, q store.Queryer, viewer *model.Viewer, person *string, broker, agent bool, listed []string) (held bool, err error) {
 	err = store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
 		return q.QueryRow(ctx, VisibleProjectsSQL, person, broker, agent, listed).
-			Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held)
+			Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held, &viewer.EveryProject)
 	})
 	return held, err
 }
