@@ -2735,15 +2735,14 @@ func TestAReasonedCloseUnderAnInvocationIsRefusedWhole(t *testing.T) {
 				rig.watched.Store(&notes)
 				reached, release = rig.atVersion, rig.resume
 			}
+			before := storedApartFromFences(t, rig.fenceRig)
 			closed := rig.sent(closeAt(2))
 			testwait.Receive(t, "the close to be held "+held, reached)
 			requireFenceAnswer(t, "the raise to 3 while the close is held", rig.Serve(rig.raiseBy(t, "v1", fenceTestProject, 3)), fenceTestProject, 3)
-			before := apitest.DatabaseFingerprint(t, rig.Database)
 			release()
 			requireFenceRefusal(t, "the close once the fence stands at 3", testwait.Receive(t, "the close", closed), http.StatusConflict, contracts.StaleEpochCode, "")
 			testserver.AwaitBackgroundWrites(t, rig.Served)
-			after := apitest.DatabaseFingerprint(t, rig.Database)
-			apitest.AssertUnchanged(t, "the refused close", before, after)
+			apitest.AssertUnchanged(t, "the refused close", before, storedApartFromFences(t, rig.fenceRig))
 			rig.requireNoRoomFailed(t, "once the close was refused")
 			if live := rig.liveText(t, notes); live != text {
 				t.Errorf("the refused close left the live document %q, want %q", live, text)

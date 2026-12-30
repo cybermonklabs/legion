@@ -738,7 +738,7 @@ func TestARowOfAGoneProcessReadsAsNothing(t *testing.T) {
 	database := storetest.Open(t)
 	heldClock := clocktest.New(time.Now())
 	mine := mustRegisterHolding(t, database, "this-build", "K0", heldClock)
-	ageHeartbeat(t, database, mine.ID, -time.Hour)
+	processestest.AgeHeartbeat(t, database, mine.ID, -time.Hour)
 	for _, fleet := range []struct {
 		name  string
 		older bool
