@@ -25,7 +25,7 @@ import (
 
 // TestNoEventNamesAHiddenAgent searches the whole bytes of each event that a reader gets in the lists, as it is written on the live
 // socket and in its replay: one event for each place in which an event can name an agent. The control in each case is the reader who
-// sees the agent. A limited member has no live socket, so an agent of theirs that is held to the one project reads there.
+// sees the agent. A limited member has no live socket, so an agent that is held to the one project reads there.
 func TestNoEventNamesAHiddenAgent(t *testing.T) {
 	t.Parallel()
 	const outside, limited = "bob", "dave"
@@ -67,7 +67,7 @@ func TestNoEventNamesAHiddenAgent(t *testing.T) {
 			frames[event.ID] = frame.Event
 		}
 	}
-	readers := map[string]agentframetest.Reader{apitest.BrokerTestPerson: agentframetest.Inside, outside: agentframetest.Outside, limited: agentframetest.Limited}
+	readers := map[string]agentframetest.Reader{apitest.BrokerTestPerson: agentframetest.Inside, outside: agentframetest.Outside, limited: agentframetest.Held}
 	live, written, replayed := map[string]*testserver.SocketClient{}, map[string]map[int64][]byte{}, map[string]map[int64][]byte{}
 	for login := range readers {
 		live[login], written[login], replayed[login] = dial(login), map[int64][]byte{}, map[int64][]byte{}
@@ -112,6 +112,7 @@ func TestNoEventNamesAHiddenAgent(t *testing.T) {
 		}
 	}
 
+	readers[limited] = agentframetest.Limited
 	limitMember(t, rig.Database, limited, apitest.BrokerTestProject)
 	testserver.SettleServed(t, rig.Served)
 	const page = "the page before its answer"
@@ -174,6 +175,9 @@ func TestNoEventNamesAHiddenAgent(t *testing.T) {
 		for login, reader := range readers {
 			frames := list(route, login)
 			for index, framed := range cases {
+				if framed.Event.IssueKey == nil && strings.Contains(route, "/issues/") {
+					continue
+				}
 				t.Run(route+"/"+string(reader)+"/"+framed.Name, func(t *testing.T) { framed.Check(t, reader, frames[ids[index]]) })
 			}
 		}

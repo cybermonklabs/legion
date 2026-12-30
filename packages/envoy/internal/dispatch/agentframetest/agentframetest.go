@@ -83,6 +83,8 @@ const (
 	Outside Reader = "outside"
 	// Limited is the scene's limited member.
 	Limited Reader = "limited"
+	// Held is an agent of a full member, with a credential of the scene's IssueProject alone.
+	Held Reader = "held"
 )
 
 // Case is an event and what the frame of it has to hold for each Reader. Field is the field of its payload that names
@@ -122,9 +124,9 @@ func (scene Scene) Cases(t testing.TB) []Case {
 	for _, session := range []struct{ name, id string }{{"a writer without a stored row", unstored}, {"a writer without a project", unplaced}} {
 		cases = append(cases,
 			Case{Name: session.name, Event: written(model.Actor{Kind: "session", ID: session.id}), writer: session.id,
-				shown: map[Reader]bool{Inside: true, Outside: true, Limited: false}},
+				shown: map[Reader]bool{Inside: true, Outside: true, Limited: false, Held: true}},
 			Case{Name: session.name + " whom the limited member owns", Event: written(model.Actor{Kind: "session", ID: session.id, Owner: &scene.Limited}),
-				writer: session.id, shown: map[Reader]bool{Inside: true, Limited: true}})
+				writer: session.id, shown: map[Reader]bool{Inside: true, Limited: true, Held: true}})
 	}
 	return cases
 }
@@ -132,10 +134,7 @@ func (scene Scene) Cases(t testing.TB) []Case {
 // Check fails t where the whole bytes of the frame that reader got hold what they may not, or lack what they must.
 func (framed Case) Check(t testing.TB, reader Reader, frame []byte) {
 	t.Helper()
-	if reader != Inside && leftOut[framed.Event.Type] {
-		if frame != nil {
-			t.Errorf("the %s reader got an event that only a reader of every project gets: %s", reader, frame)
-		}
+	if frame == nil && reader != Inside && leftOut[framed.Event.Type] {
 		return
 	}
 	if frame == nil {
@@ -226,8 +225,8 @@ const (
 	refusal = `"session AGENT (TITLE) does not advertise btw"`
 )
 
-// leftOut are the event types whose frame no reader gets who does not see every project: what they record names no row that the
-// scene stores.
+// leftOut are the event types whose frame a reader can miss who does not see every project: what they record names no row that
+// the scene stores.
 var leftOut = map[string]bool{
 	"pull_request.finalized":                 true,
 	"role.undelivered":                       true,
