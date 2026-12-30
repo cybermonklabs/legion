@@ -104,10 +104,12 @@ test("rule 13: an empty mailbox confirms a gap after its log was restored under 
   ack(rig);
   reconnect(rig).answer("mail", empty("l2", [gap()]));
   giveGap(rig, "handled");
-  expect(currentReceipt(rig)).toMatchObject({
-    gaps: [gap()],
-    places: new Map([[session, { seq: 0n, log_seq: 0n, log_id: "l2" }]]),
-  });
+  expect(currentReceipt(rig)).toEqual(
+    expect.objectContaining({
+      gaps: [gap()],
+      places: new Map([[session, { seq: 0n, log_seq: 0n, log_id: "l2" }]]),
+    })
+  );
   expect(rig.acts.filter(({ kind }) => kind === "line")).toEqual([]);
 });
 
@@ -157,4 +159,21 @@ test("rule 13: a refusal that ended with its mailbox holds back no place when th
   rig.word("m2", "handled");
   expect(currentReceipt(rig).places.get(session)?.seq).toBe(2n);
   expect(rig.calls("refuse")).toHaveLength(1);
+});
+
+test("rule 13: a 'not now' holds the first read of a connection, but not once a mailbox that was left is named", () => {
+  for (const isNamed of [false, true]) {
+    const rig = new Rig().start().answer("mail", page());
+    const other = { mailbox_id: "other" };
+    wayOverAnotherMailbox(rig).answer("mail", page([copy(1)], 1n, other));
+    if (isNamed)
+      rig.event({ kind: "live", own: true, live: { mailbox_id: "m1", copy: copy(2) } }).run();
+    const before = rig.calls("mail").length;
+    rig.event({ kind: "down" }).event({ kind: "up" }).word("m1", "not-now");
+    expect(rig.calls("mail")).toHaveLength(isNamed ? before + 1 : before);
+    rig.advance(rig.now + 4_000);
+    expect(rig.calls("mail")).toHaveLength(isNamed ? before + 1 : before);
+    if (!isNamed) rig.advance(rig.now + 1_000);
+    expect(rig.calls("mail")).toHaveLength(before + 1);
+  }
 });

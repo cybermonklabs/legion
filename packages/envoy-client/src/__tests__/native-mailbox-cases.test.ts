@@ -131,10 +131,12 @@ test("FO6: a read from before a lost list counts for nothing, and what it was fo
   const taken = answer({ state: outdateReads(asked), call }, [copy(41)], 41);
   expect(taken.kind).toBe("stale");
   expect(taken.copies).toEqual([]);
-  expect(wanted(taken.state, { now: 0, isFree: true })).toMatchObject({
-    after: call.after,
-    reach: 41n,
-  });
+  expect(wanted(taken.state, { now: 0, isFree: true })).toEqual(
+    expect.objectContaining({
+      after: call.after,
+      reach: 41n,
+    })
+  );
 });
 
 test("RD2: a live copy during a page's wait is dropped, and one read after it brings both in order", () => {

@@ -169,7 +169,7 @@ test("rule 13: a live copy of another log leaves the reading, so a copy that was
   expect(messages(rig)).toEqual(["m1", "m2", "m2"]);
   expect(rig.calls("mail")).toHaveLength(2);
   expect(rig.last("mail").request).toMatchObject({
-    request: { after: new Map([[session, 2n]]), reach: 3n },
+    request: expect.objectContaining({ after: new Map([[session, 2n]]), reach: 3n }),
   });
 });
 
@@ -360,7 +360,9 @@ describe("rule 13: the pause of a put-off copy holds no first read of another ma
     expect(reads(rig)).toBe(before);
     moved(rig);
     expect(reads(rig)).toBe(before + 1);
-    expect(rig.last("mail").request).toMatchObject({ request: { after: new Map() } });
+    expect(rig.last("mail").request).toMatchObject({
+      request: expect.objectContaining({ after: new Map() }),
+    });
   });
 
   test("where the host puts it off after that, while the read waits for a sign-in", () => {

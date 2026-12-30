@@ -124,7 +124,7 @@ describe("HB12: a place that no receipt has named yet goes at once, and one that
     expect(sent(rig)).toBe(1);
     giveGap(rig, "handled");
     expect(sent(rig)).toBe(2);
-    expect(currentReceipt(rig)).toMatchObject({ places: at(1), gaps: [gap()] });
+    expect(currentReceipt(rig)).toEqual(expect.objectContaining({ places: at(1), gaps: [gap()] }));
     say(rig, 0);
     finish(rig, 3);
     expect(sent(rig)).toBe(3);
@@ -157,7 +157,12 @@ describe("HB12: a place that no receipt has named yet goes at once, and one that
     expect([sent(rig), placed(rig)]).toEqual([2, 2]);
     reconnect(rig).answer("mail", page([copy(1, { message_id: "x" }), copy(2), copy(3)]));
     expect(sent(rig)).toBe(3);
-    expect(currentReceipt(rig)).toMatchObject({ places: at(0), handled: { message_id: "m2" } });
+    expect(currentReceipt(rig)).toEqual(
+      expect.objectContaining({
+        places: at(0),
+        handled: expect.objectContaining({ message_id: "m2" }),
+      })
+    );
     say(rig, 0).word("x", "handled");
     expectAfter(rig, 5_000, 4, 2);
   });

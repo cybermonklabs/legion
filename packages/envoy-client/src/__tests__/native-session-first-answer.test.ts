@@ -20,7 +20,7 @@ for (const first of ["page", "unavailable"] as const) {
     rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(300n) }).run();
     const request = rig.last("mail");
     expect(request.request).toMatchObject({
-      request: { after: new Map([[session, 0n]]), reach: 300n },
+      request: expect.objectContaining({ after: new Map([[session, 0n]]), reach: 300n }),
     });
     const success = { request_id: "same", result: page([copy(1)], 1n, { more: true }) };
     const refusal = {
