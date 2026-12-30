@@ -1,11 +1,19 @@
 import { Button } from "@legion/design/ui";
-import { type FormEvent, type ReactNode, useEffect, useState } from "react";
+import {
+  type FormEvent,
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useEffectEvent,
+  useState,
+} from "react";
 
 import type { AgentToken } from "../../api/types";
-import { borderDefault, card, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
+import { dangerText, textMutedOnSurface } from "../../theme/shell-classes";
+import { useKeymap } from "../shell/keymap";
 import { ModalForm } from "../shell/ModalForm";
 import { UNSAVED_HOLD_WORDS, usePersonReload } from "../shell/save-before-reload";
-import { useDialog } from "../shell/useDialog";
+import { dialogOpen } from "../shell/useDialog";
 import { daysLeftLabel, fullDate, readExpiry } from "./agent-token-expiry";
 import {
   heldScopes,
@@ -122,31 +130,65 @@ export function warmNewTokenDialog(): void {
   void loadNewToken().catch(() => undefined);
 }
 
-export function NewTokenDialog(props: NewTokenDialogProps): ReactNode {
-  const [view, setView] = useState<{ body?: typeof NewTokenDialogBody; failed?: true }>(() =>
+interface NewTokenView {
+  readonly body?: typeof NewTokenDialogBody;
+  readonly failed?: true;
+}
+
+export function NewTokenDialog({
+  opener,
+  ...props
+}: NewTokenDialogProps & { opener: RefObject<HTMLButtonElement | null> }): ReactNode {
+  const [view, setView] = useState<NewTokenView>(() =>
     ready === undefined ? {} : { body: ready }
   );
   const Body = view.body;
-  const failed = view.failed === true;
+  const waiting = Body === undefined && view.failed !== true;
   const reload = usePersonReload();
-  const panel = useDialog<HTMLElement>({ onClose: props.onCancel, open: failed });
+  const show = useEffectEvent((next: NewTokenView) => {
+    if (dialogOpen()) {
+      props.onCancel();
+      return;
+    }
+    opener.current?.focus({ preventScroll: true });
+    setView(next);
+  });
+  useKeymap(
+    "global",
+    waiting
+      ? [
+          {
+            effect: "moves the reader",
+            id: "new-token.cancel",
+            inEditable: true,
+            keys: "Escape",
+            label: "Cancel New token",
+            palette: false,
+            run: () => {
+              opener.current?.focus({ preventScroll: true });
+              props.onCancel();
+            },
+          },
+        ]
+      : []
+  );
   useEffect(() => {
-    if (Body !== undefined || failed) return;
+    if (!waiting) return;
     let watching = true;
     void loadNewToken().then(
       (body) => {
-        if (watching) setView({ body });
+        if (watching) show({ body });
       },
       () => {
-        if (watching) setView({ failed: true });
+        if (watching) show({ failed: true });
       }
     );
     return () => {
       watching = false;
     };
-  }, [Body, failed]);
+  }, [waiting]);
   if (Body !== undefined) return <Body {...props} />;
-  if (!failed) {
+  if (waiting) {
     return (
       <p className="sr-only" role="status">
         Loading New token…
@@ -154,10 +196,10 @@ export function NewTokenDialog(props: NewTokenDialogProps): ReactNode {
     );
   }
   return (
-    <section
-      aria-label="New token"
-      className={`fixed top-1/2 left-1/2 z-(--layer-modal) -translate-x-1/2 -translate-y-1/2 space-y-3 rounded-lg border p-4 shadow-lg ${card} ${borderDefault}`}
-      ref={panel.containerRef}
+    <ModalForm
+      onCancel={props.onCancel}
+      onSubmit={(event) => event.preventDefault()}
+      title="New token"
     >
       <p role="alert">
         Could not load New token. Check your connection, then reload the page and try again.
@@ -171,6 +213,6 @@ export function NewTokenDialog(props: NewTokenDialogProps): ReactNode {
         <Button onClick={props.onCancel}>Close</Button>
         <Button onClick={reload.press}>Reload to retry</Button>
       </div>
-    </section>
+    </ModalForm>
   );
 }
