@@ -214,6 +214,19 @@ type Program interface {
 	Place(conversation string, sought Sought) (Place, error)
 }
 
+// Settler is a Program that can answer a prompt before it has written the turn into its conversation.
+// Settle returns once the program has written what it did before the call. The runner calls it after
+// each answer to a prompt, outside its locks and before Ending, and calls Ending also when Settle fails.
+type Settler interface {
+	Settle(ctx context.Context) error
+}
+
+// Compacter is a Program that shows a compaction only in its conversation, and sends no update of it.
+// Compacted says whether the turn of the last Ending compacted the conversation.
+type Compacter interface {
+	Compacted() bool
+}
+
 // Signal is what a message of the program says about its turns. Most messages say nothing.
 //
 // Running says that the program began to work, and Idle that it stopped. Working says that the
