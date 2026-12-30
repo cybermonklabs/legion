@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -728,6 +729,7 @@ func Daemon() Permissions {
 		},
 		Subscribe: []string{
 			bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">",
+			listenerwire.GitHubRepositoryCacheSubject,
 			inboxes,
 		},
 	})

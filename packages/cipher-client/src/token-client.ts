@@ -45,6 +45,7 @@ import {
   FORM_SCOPE,
   FORM_SESSION,
   GRANT_TYPE_TOKEN_EXCHANGE,
+  knownListParts,
   PATH_TRY_AGAIN,
   PLACEHOLDER_PREFIX,
   SCOPE_READ,
@@ -79,6 +80,7 @@ export interface BrokerToken {
   } | null;
   readonly path: string;
   readonly pathProblem: string;
+  readonly listDiffers: string;
   /** What this token may do. A renewed token brings its own, so take it, and whatever is computed
    *  from it, from one token. It is null where the answer named none, as an auth service of an earlier
    *  release does, or one outside the form: such a token serves everything but a send to a role. */
@@ -803,6 +805,7 @@ export class BrokerTokenClient {
       approveRequest,
       path: told("envoy_path"),
       pathProblem: told("envoy_path_problem"),
+      listDiffers: knownListParts(told("envoy_list_differs")),
       authority: decodeSignInAuthority(raw.text) ?? null,
     };
   }
