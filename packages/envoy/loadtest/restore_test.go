@@ -501,7 +501,7 @@ func writeDumpOfIssues(t *testing.T, admin *pgx.Conn, server url.URL, policy boo
 func rolesOfTheMigrations(t *testing.T) []string {
 	t.Helper()
 	var names []string
-	if err := storetest.Open(t).Pool.QueryRow(t.Context(), `select array_agg(distinct r.rolname::text)
+	if err := storetest.OpenWithReadRole(t).Pool.QueryRow(t.Context(), `select array_agg(distinct r.rolname::text)
 		from pg_shdepend d join pg_roles r on r.oid = d.refobjid join pg_database b on b.oid = d.dbid
 		where b.datname = current_database() and d.refclassid = 'pg_authid'::regclass and d.deptype in ('a', 'r')
 			and r.rolname <> current_user`).Scan(&names); err != nil {
