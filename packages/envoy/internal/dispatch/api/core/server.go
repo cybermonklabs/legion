@@ -831,10 +831,13 @@ func serviceCaller(issuer, subject string) string {
 
 func (s *Server) RecordedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, error) {
 	actor, noted, err := s.ResolveRecordedActor(r, caller, present, supplied)
-	if err == nil {
-		NoteActorSession(r, noted, supplied)
+	if err != nil {
+		return model.Actor{}, err
 	}
-	return actor, err
+	if err := s.writeAsSession(r, caller, noted, supplied); err != nil {
+		return model.Actor{}, err
+	}
+	return actor, nil
 }
 
 func NoteActorSession(r *http.Request, noted string, supplied *model.Actor) {
@@ -889,16 +892,19 @@ func actScopes(credential *model.Credential) []string {
 	return credential.Scopes
 }
 
-// BearerSessionActor resolves the session a bearer caller acts as, and charges the request's
-// database time to it or, for a delegated token, to the session that acts for its subject. A caller
-// that may discard the answer takes ResolveBearerSession, which charges nothing, and calls NoteActorSession
-// on the branch that proceeds as that session. A check that makes no request takes SessionActorOf.
+// BearerSessionActor resolves the session a bearer caller acts as, records that it is in use, and charges
+// the request's database time to it or, for a delegated token, to the session that acts for its subject. A
+// caller that may discard the answer takes ResolveBearerSession, which records and charges nothing. A
+// check that makes no request takes SessionActorOf.
 func (s *Server) BearerSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
 	actor, noted, err := s.ResolveBearerSession(r, authenticated, supplied)
-	if err == nil {
-		NoteActorSession(r, noted, supplied)
+	if err != nil {
+		return model.Actor{}, err
 	}
-	return actor, err
+	if err := s.writeAsSession(r, authenticated, noted, supplied); err != nil {
+		return model.Actor{}, err
+	}
+	return actor, nil
 }
 
 func (s *Server) ResolveBearerSession(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, string, error) {
@@ -1301,7 +1307,9 @@ func (s *Server) actingPersonFrom(r *http.Request, actor model.Actor) (model.Act
 		return model.Actor{}, err
 	}
 	if named := strings.TrimSpace(sent); person.Act != nil && named != "" {
-		accesslog.NoteActingSession(r.Context(), named)
+		if err := s.actThroughSession(r, actor, named); err != nil {
+			return model.Actor{}, err
+		}
 	}
 	if GoingMutation(r.Context()) != nil && actor.Act != nil && actor.Act.Agent == model.ActAgentCommandBar {
 		person.Act = actor.Act
@@ -1377,7 +1385,14 @@ func (s *Server) ActSessionFromBody(w http.ResponseWriter, r *http.Request, acto
 		return model.Actor{}, false
 	}
 	if named := apiform.NamedSession(supplied); acting.Act != nil && named != "" {
-		accesslog.NoteActingSession(r.Context(), named)
+		caller, _, ok := s.AdmittedCaller(w, r)
+		if !ok {
+			return model.Actor{}, false
+		}
+		if err := s.actThroughSession(r, caller, named); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return model.Actor{}, false
+		}
 	}
 	return acting, true
 }
@@ -1684,7 +1699,7 @@ func (s *Server) PollClock() clock.Clock {
 	return clock.Real()
 }
 
-// begin opens a transaction of the shared pool. Under a boundedTransaction context it sets
+// begin opens a transaction of the shared pool. Under a BoundedTransaction context it sets
 // Postgres's limits before it answers (limitToTransactionBound), so they hold from before the
 // caller's first lock.
 func (s *Server) Begin(ctx context.Context) (pgx.Tx, error) {
