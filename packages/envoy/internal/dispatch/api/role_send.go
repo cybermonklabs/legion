@@ -10,17 +10,17 @@ import (
 )
 
 func (s *server) throughRoleService(d resolvedDelivery) bool {
-	return s.deps.RoleSender != nil && routeRole(d.route) != "" && !d.checked
+	return s.Deps.RoleSender != nil && routeRole(d.route) != "" && !d.checked
 }
 
 func (s *server) sendToRole(ctx context.Context, d preparedDelivery) sendOutcome {
 	role := routeRole(d.route)
 	envelope := rolePostEnvelope(d.resolvedDelivery, role)
-	answer := s.deps.RoleSender.Send(ctx, rolesend.Request{
+	answer := s.Deps.RoleSender.Send(ctx, rolesend.Request{
 		Role: role, Envelope: envelope, PublicationID: envelope.DedupeKey,
 		Projects: rolesend.Projects(d.project, ""), ConnectedOnly: d.connectedOnly, Deadline: d.deadline,
 	})
-	outcome := sendOutcome{answer: &answer}
+	outcome := sendOutcome{answer: &answer, sendMade: answer.Outcome != rolesend.NotSent}
 	switch {
 	case answer.Outcome == rolesend.Delivered:
 		outcome.envelopeID, outcome.reached, outcome.destination = &answer.EventID, answer.Holder, "role_forward"
