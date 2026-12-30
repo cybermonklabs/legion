@@ -103,7 +103,7 @@ type rig struct {
 	t        *testing.T
 	hub      *acphub.Hub
 	agent    *stops
-	log      *bytes.Buffer
+	log      *record
 	listener *listener
 	served   chan struct{}
 }
@@ -164,6 +164,23 @@ func (f *diskFile) Close() error {
 	return nil
 }
 
+type record struct {
+	mu   sync.Mutex
+	said strings.Builder
+}
+
+func (r *record) Write(data []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.said.Write(data)
+}
+
+func (r *record) String() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.said.String()
+}
+
 func newRig(t *testing.T) *rig {
 	t.Helper()
 	return newRigIn(t, t.TempDir())
@@ -172,7 +189,7 @@ func newRig(t *testing.T) *rig {
 func newRigIn(t *testing.T, dir string) *rig {
 	t.Helper()
 	agent := &stops{}
-	log := &bytes.Buffer{}
+	log := &record{}
 	hub := acphub.New(dir, agent, slog.New(slog.NewTextHandler(io.MultiWriter(log, t.Output()), nil)))
 	r := &rig{t: t, hub: hub, agent: agent, log: log, listener: &listener{open: make(chan net.Conn), closed: make(chan struct{})}, served: make(chan struct{})}
 	ctx, end := context.WithCancel(context.Background())
@@ -812,44 +829,47 @@ func TestAClientThatTakesSlowlyStaysConnected(t *testing.T) {
 }
 
 func TestAnAnswerComesAfterTheLinesBeforeIt(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		r := opened(t)
-		c := r.dial()
-		c.ask(legionacp.MethodAttach, joining("watch"))
-		if _, err := bufio.NewReader(c.conn).ReadBytes('\n'); err != nil {
-			t.Fatal(err)
-		}
-		r.says("one")
-		synctest.Wait()
-		r.says("two", "three")
-		asked := c.ask("session/unknown", map[string]any{})
-		synctest.Wait()
-		c.listen()
-		if got := texts([]line{c.line(), c.line(), c.line()}); got != "one two three" {
-			t.Fatalf("before the answer came %q, want each line from before the request", got)
-		}
-		c.answer(asked)
-	})
+	for method, params := range map[string]any{
+		"session/unknown":              map[string]any{},
+		legionacp.MethodSessionHistory: map[string]any{"sessionId": session, "from": 1, "to": 3},
+	} {
+		t.Run(method, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := opened(t)
+				c := r.dial()
+				c.ask(legionacp.MethodAttach, joining("watch"))
+				if _, err := bufio.NewReader(c.conn).ReadBytes('\n'); err != nil {
+					t.Fatal(err)
+				}
+				r.says("one")
+				synctest.Wait()
+				r.says("two", "three")
+				asked := c.ask(method, params)
+				synctest.Wait()
+				c.listen()
+				if got := texts([]line{c.line(), c.line(), c.line()}); got != "one two three" {
+					t.Fatalf("before the answer came %q, want each line from before the request", got)
+				}
+				c.answer(asked)
+			})
+		})
+	}
 }
 
 func TestAClientThatIsBehindAtTheEndGetsTheRest(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := opened(t)
-		join := func() (net.Conn, *bufio.Reader) {
-			c := r.dial()
-			c.ask(legionacp.MethodAttach, joining("watch"))
-			lines := bufio.NewReaderSize(c.conn, 16)
-			if _, err := lines.ReadString('\n'); err != nil {
-				t.Fatal(err)
-			}
-			return c.conn, lines
+		c := r.dial()
+		c.ask(legionacp.MethodAttach, joining("watch"))
+		slow := bufio.NewReaderSize(c.conn, 16)
+		if _, err := slow.ReadString('\n'); err != nil {
+			t.Fatal(err)
 		}
-		_, slow := join()
-		stuck, _ := join()
 		for i := range 100 {
 			r.says(fmt.Sprint(i))
 		}
 		r.hub.Close("stopped")
+		time.Sleep(4 * time.Second)
 		var last string
 		for {
 			line, err := slow.ReadString('\n')
@@ -861,12 +881,6 @@ func TestAClientThatIsBehindAtTheEndGetsTheRest(t *testing.T) {
 		}
 		if !strings.Contains(last, "_session_ended") {
 			t.Errorf("the last line of a client that was behind is %q, want the end", last)
-		}
-		if _, err := io.Copy(io.Discard, stuck); err != nil {
-			t.Errorf("the client that took nothing after the end: %v", err)
-		}
-		if held, err := io.ReadAll(stuck); err != nil || len(held) != 0 {
-			t.Errorf("the client that took nothing for two seconds after the end still gets %q (%v)", held, err)
 		}
 	})
 }

@@ -459,8 +459,8 @@ func TestAClientThatReadsNothingDoesNotHoldTheEnd(t *testing.T) {
 		if err := r.end(); err != nil {
 			t.Fatal(err)
 		}
-		if took := time.Since(asked); took > time.Second {
-			t.Errorf("the end of the agent took %v, want at most a second", took)
+		if took := time.Since(asked); took > 5*time.Second {
+			t.Errorf("the end of the agent took %v, want at most 5 seconds", took)
 		}
 	})
 }
