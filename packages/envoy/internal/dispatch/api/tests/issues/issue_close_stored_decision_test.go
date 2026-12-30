@@ -653,8 +653,8 @@ func TestACloseComparesTheContainingMergesItsStoredRunRead(t *testing.T) {
 				}
 				return nil
 			})
-			run.until.Store(1)
-			apitest.WantStatus(t, "close the child", closeCheckPatch(t, child.Handler, child.Issue, "done"), http.StatusOK)
+			run.until.Store(2)
+			testserver.WantClosed(t, child.Close(t, child.Daemon, uuid.NewString(), child.Revision(t)), core.CloseOutcomeClosedForTest)
 			if !run.fired.Load() || landed.Load() != moves {
 				t.Fatalf("the own merge left %t and the joiner merged %t, want true and %t", run.fired.Load(), landed.Load(), moves)
 			}
