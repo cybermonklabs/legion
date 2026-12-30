@@ -49,7 +49,7 @@ func TestBackgroundItemIndexesCheckTheSchemaAtTheirActualCommit(t *testing.T) {
 			testcleanup.Add(t, func() { OnTransactionSchemaCheckForTest(nil) })
 			indexed, err := run()
 			if kind == "scope" {
-				if err != refs.ErrSchemaOvertaken {
+				if err != errIndexSchemaOvertaken {
 					t.Fatalf("scope refusal=%v, want deferred work", err)
 				}
 			} else if err != nil {
@@ -132,7 +132,7 @@ func TestAnOvertakenDocumentIndexLeavesTheDocumentOwedWithNoFailure(t *testing.T
 	}
 }
 
-// An index step that an install overtakes runs once and answers refs.ErrSchemaOvertaken in place
+// An index step that an install overtakes runs once and answers errIndexSchemaOvertaken in place
 // of what it made or refused, which its pass reads as work still owed; a step that no install
 // overtakes keeps its own answer.
 //
@@ -155,7 +155,7 @@ func TestAnOvertakenIndexStepRunsOnceAndAnswersThatItWasOvertaken(t *testing.T) 
 			})
 			want, wantErr := true, stepErr
 			if overtaken {
-				want, wantErr = false, refs.ErrSchemaOvertaken
+				want, wantErr = false, errIndexSchemaOvertaken
 			}
 			if made != want || !errors.Is(err, wantErr) || steps != 1 {
 				t.Errorf("a step that ends in %v, overtaken %t, answered %t, %v after %d runs; want %t, %v after one", stepErr, overtaken, made, err, steps, want, wantErr)

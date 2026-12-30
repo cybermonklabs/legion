@@ -928,6 +928,30 @@ test("with the bar, the banner and Pending changes shown, the table's last row s
       ).toBe(true);
       await expectNamedShown([{ ...pendingChanges, controls: [] }], at);
     }
+    await page.setViewportSize({ width: 1280, height: 720 });
+    const epics = listTrigger(page.getByRole("toolbar"), "Move to epic");
+    await epics.click();
+    await expect(epics).toHaveAttribute("aria-expanded", "true");
+    const above = await updateBanner(page).evaluate((banner) => {
+      const box = banner.getBoundingClientRect();
+      const found = { banner: 0, covered: [] as string[], list: 0 };
+      for (let across = 1; across < 12; across += 1) {
+        for (let down = 1; down < 6; down += 1) {
+          const at = document.elementFromPoint(
+            box.left + (box.width * across) / 12,
+            box.top + (box.height * down) / 6
+          );
+          if (at !== null && banner.contains(at)) found.banner += 1;
+          else if (at?.closest("[data-anchored-panel]")) found.list += 1;
+          else found.covered.push(`${at?.tagName} ${at?.textContent?.slice(0, 40)}`);
+        }
+      }
+      return found;
+    });
+    expect(above.covered, "the page's parts over the update banner while a list is open").toEqual(
+      []
+    );
+    expect(above.banner, "the points where the update banner shows").toBeGreaterThan(0);
   } finally {
     await context.close();
   }

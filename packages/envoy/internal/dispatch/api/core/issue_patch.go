@@ -517,6 +517,9 @@ func (s *Server) readChecksOfClose(ctx context.Context, call *IssueWriteCall, wr
 	call.CloseRead = read
 	if read != nil && read.Refusal == nil {
 		s.SettleIssueBeforeClose(call.Outliving, call.Key)
+		if s.AfterCloseSettlement != nil {
+			s.AfterCloseSettlement(ctx, call.Key)
+		}
 	}
 	return nil, nil
 }
@@ -1157,9 +1160,13 @@ func (s *Server) PrepareIssueWrite(
 				return IssueWriteResult{}, err
 			}
 		}
+		if closing || reopening {
+			ledger.IssueOpenChanged(key)
+		}
 		if err := writeReopenedAbove(ctx, tx, above); err != nil {
 			return IssueWriteResult{}, err
 		}
+		ledger.IssueOpenChanged(above.keys()...)
 		if previousClaim != nil {
 			if err := writeIssueClaim(ctx, tx, key, nil); err != nil {
 				return IssueWriteResult{}, err

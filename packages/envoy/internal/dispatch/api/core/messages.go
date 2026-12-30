@@ -16,8 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
@@ -132,25 +132,6 @@ func (s *Server) CreateStoredMessage(
 	connectedOnly bool,
 	actor model.Actor,
 ) (model.Message, *displaymodel.WriteAdvice, error) {
-	type stored struct {
-		message model.Message
-		advice  *displaymodel.WriteAdvice
-	}
-	result, err := docs.UnderTransactionSchema(ctx, func(ctx context.Context) (stored, error) {
-		copy := input
-		if err := BlockBoundError(itemblocks.Check("body", copy.Body)); err != nil {
-			return stored{}, err
-		}
-		message, advice, err := s.createStoredMessageAttempt(ctx, chosenID, issueKey, copy, delivery, connectedOnly, actor)
-		return stored{message: message, advice: advice}, err
-	})
-	return result.message, result.advice, err
-}
-
-func (s *Server) createStoredMessageAttempt(
-	ctx context.Context, chosenID string, issueKey *string, input CreateMessageInput,
-	delivery string, connectedOnly bool, actor model.Actor,
-) (model.Message, *displaymodel.WriteAdvice, error) {
 	tx, err := s.Begin(ctx)
 	if err != nil {
 		return model.Message{}, nil, err
@@ -225,7 +206,7 @@ func (s *Server) PrepareStoredMessage(
 	var block *NamedBlock
 	var parentRepair refs.ItemRepair
 	if input.InReplyToBlock != nil {
-		if parentRepair, block, err = s.PlanReplyBlock(ctx, tx, actor, refs.ItemMessage, parent.ID, *input.InReplyToBlock, "in_reply_to_block", apicode.InvalidMessage, input.Quote, input.Occurrence); err != nil {
+		if parentRepair, block, err = s.PlanReplyBlock(ctx, tx, actor, AnsweredMessage(parent.ID), *input.InReplyToBlock, "in_reply_to_block", apicode.InvalidMessage, input.Quote, input.Occurrence); err != nil {
 			return nil, err
 		}
 		parent.ReplyBody = MessageReplyPreview(block.Excerpt)
@@ -725,11 +706,13 @@ func (s *Server) LoadMessageReplyChains(ctx context.Context, q Queryer, seedIDs 
 	if len(seedIDs) == 0 {
 		return chains, nil, nil
 	}
-	query, arguments := messageReplyChainsQuery, []any{seedIDs}
-	if scopeFor != nil {
-		query, arguments = scopedMessageReplyChainsQuery, append(arguments, refs.VisibilityArg(*scopeFor))
+	var rows pgx.Rows
+	var err error
+	if scopeFor == nil {
+		rows, err = q.Query(ctx, messageReplyChainsQuery, seedIDs)
+	} else {
+		rows, err = q.Query(ctx, scopedMessageReplyChainsQuery, seedIDs, refs.VisibilityArg(*scopeFor))
 	}
-	rows, err := q.Query(ctx, query, arguments...)
 	if err != nil {
 		return nil, nil, err
 	}

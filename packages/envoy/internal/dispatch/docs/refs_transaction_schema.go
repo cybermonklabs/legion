@@ -9,11 +9,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
+// errIndexSchemaOvertaken answers an index that a block schema install overtook before its commit: it
+// wrote nothing, and its source stays owed for the next pass.
+var errIndexSchemaOvertaken = errors.New("a block schema install overtook the index, which wrote nothing")
+
 func underIndexSchema[T any](ctx context.Context, step func(context.Context) (T, error)) (T, error) {
 	made, overtaken, err := attemptTransactionSchema(ctx, step)
 	if overtaken {
 		var zero T
-		return zero, refs.ErrSchemaOvertaken
+		return zero, errIndexSchemaOvertaken
 	}
 	return made, err
 }
@@ -30,7 +34,7 @@ func (s *Service) reindexOwed(ctx context.Context, source refs.Owed) (bool, erro
 	indexed, err := underIndexSchema(ctx, func(ctx context.Context) (bool, error) {
 		return refs.ReindexOwed(ctx, s.beginIndexTransaction, source, s.origins)
 	})
-	if errors.Is(err, refs.ErrSchemaOvertaken) {
+	if errors.Is(err, errIndexSchemaOvertaken) {
 		return false, nil
 	}
 	return indexed, err
@@ -40,7 +44,7 @@ func (s *Service) indexOwedItemBlocks(ctx context.Context, item refs.OwedItemBlo
 	indexed, err := underIndexSchema(ctx, func(ctx context.Context) (bool, error) {
 		return refs.IndexOwedItemBlocks(ctx, s.beginIndexTransaction, item, s.origins)
 	})
-	if errors.Is(err, refs.ErrSchemaOvertaken) {
+	if errors.Is(err, errIndexSchemaOvertaken) {
 		return false, nil
 	}
 	return indexed, err

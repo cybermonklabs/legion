@@ -5,7 +5,6 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -104,8 +103,7 @@ func (tx *schemaTransaction) Commit(ctx context.Context) error {
 		return tx.Tx.Commit(ctx)
 	}
 	err := tx.Tx.Commit(store.WithCommitCheck(ctx, tx.state.check))
-	var unsent *store.BeforeCommitError
-	if !errors.As(err, &unsent) && !pgconn.SafeToRetry(err) {
+	if !store.CommitWasNotSent(err) {
 		tx.state.final = true
 	}
 	return err

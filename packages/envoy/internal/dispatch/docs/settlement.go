@@ -61,6 +61,25 @@ type settlement struct {
 	readHead       int64
 	snapshotCursor int64
 	published      []model.Event
+	release        func()
+}
+
+func (st *settlement) writeRoom(ctx context.Context, mutate func(doc *crdt.Doc, origin any) error) (*suppressSlot, []byte, error) {
+	if st.release == nil {
+		release, open := st.service.srv.holdOpen(st.room, st.doc)
+		if !open {
+			return nil, nil, errRoomReplaced
+		}
+		st.release = release
+	}
+	return st.service.applyHeld(ctx, st.room, st.doc, mutate)
+}
+
+func (st *settlement) letClose() {
+	if st.release != nil {
+		st.release()
+		st.release = nil
+	}
 }
 
 func (st *settlement) savedNothing(versioning bool) bool {
@@ -134,6 +153,7 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	schema := pmdoc.ServedSchema()
 	ledger := &Ledger{service: s, ownTx: true, schema: schema, pinned: true}
 	defer ledger.Discard()
+	defer settle.letClose()
 	settle.cursor = s.cursorOf(settle.doc)
 	ctx := withWholeVersionBound(withRoomCursor(poolguard.WithTransactionTracking(withLedger(parent, ledger)), settle.cursor))
 	tx, err := s.store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: wholeVersionBeginQuery})
@@ -299,7 +319,7 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 		if s.betweenStampWalks != nil {
 			between = func() { s.betweenStampWalks(room) }
 		}
-		slot, update, err := s.applySuppressed(ctx, room, st.doc, func(doc *crdt.Doc, origin any) error {
+		slot, update, err := st.writeRoom(ctx, func(doc *crdt.Doc, origin any) error {
 			var stampErr error
 			st.reconciled, _, st.renamed, st.stampMoved, stampErr = stampBlockIDs(doc, origin, func() {
 				if rendering != nil {
@@ -440,7 +460,7 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 		}
 	}
 	if len(st.reconciliation.repairs) > 0 {
-		slot, update, err := s.applySuppressed(ctx, room, st.doc, st.reconciliation.writeLive)
+		slot, update, err := st.writeRoom(ctx, st.reconciliation.writeLive)
 		st.keep(slot, update)
 		if err != nil {
 			return settleDone, st.abandon(fmt.Errorf("write reconciled typed blocks: %w", err))

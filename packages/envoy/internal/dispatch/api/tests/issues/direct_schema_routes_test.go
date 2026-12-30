@@ -35,6 +35,7 @@ func TestDirectSchemaRouteCensusAnswersAfterTwoInstallsAsWithNone(t *testing.T) 
 		"POST /api/v2/issues/{key}/results":                   false,
 		"POST /api/v2/issues/{key}/result-carries":            false,
 		"POST /api/v2/issues/{key}/notice-comments":           false,
+		"POST /api/v2/issues/{key}/node-operations":           false,
 		"POST /api/v2/issues/{key}/parent-approvals":          false,
 		"POST /api/v2/artifacts/{id}/reviews":                 false,
 		"POST /api/v2/artifacts/{id}/approval-requests":       false,

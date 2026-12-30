@@ -170,6 +170,7 @@ go_library(
         "//packages/envoy/internal/dispatch/delivery/githubfacts",
         "//packages/envoy/internal/dispatch/deliveryaudit",
         "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/docs/roombus",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/embedqueue",
@@ -495,6 +496,7 @@ _DISPATCH_TEST_PARTS = [
         cases = [
             "TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledPublisher",
             "TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget",
+            "TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit",
         ],
         rule = dict(
             name = "dispatch_process_bounds_test",
@@ -532,8 +534,6 @@ _DISPATCH_TEST_PARTS = [
             shared = True,
         ),
     ),
-    # The parts that read little run this one's binary. bazel/test-inventory.sh has each of them set
-    # this one's env, so it holds one variable, which the merge bot parts set and never read.
     dict(
         cases = ["TestOpenAPIDocumentLive"],
         rule = dict(
@@ -651,6 +651,18 @@ _DISPATCH_TEST_PARTS = [
         cases = ["TestAStopAServeFailureBeganEndsItsWriteByTheFailureWithStandardErrorHeld"],
         rule = dict(
             name = "dispatch_failed_serve_stop_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = ["postgres_dispatch"],
+            shared = True,
+        ),
+    ),
+    dict(
+        cases = ["TestSettingsReachTheirReaders"],
+        rule = dict(
+            name = "dispatch_settings_readers_test",
             size = "small",
             timeout = "short",
             of = "dispatch_test",
@@ -793,11 +805,24 @@ _DISPATCH_TEST_PARTS = [
     ]
 ]
 
+# keep
+go_test(
+    name = "abort_bound_test",
+    size = "small",
+    timeout = "short",
+    srcs = ["abort_bound_test.go"],
+    data = ["README.md"],  # keep
+    deps = ["//packages/envoy/internal/dispatch/store"],
+)
+
 go_test(
     name = "dispatch_test",
     size = "medium",  # keep
     timeout = "moderate",  # keep
-    srcs = glob(["*_test.go"]),  # keep
+    srcs = glob(
+        ["*_test.go"],
+        exclude = ["abort_bound_test.go"],
+    ),  # keep
     args = [
         "-test.skip",
         anchored([case for _, case, _, _ in _EVENT_STORE_PARTS] + [case for part in _DISPATCH_TEST_PARTS for case in part["cases"]]),
@@ -830,6 +855,7 @@ go_test(
         "//packages/envoy/consumernames",
         "//packages/envoy/contractshape",
         "//packages/envoy/dispatchlog",
+        "//packages/envoy/envoybus",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/githubrate",
@@ -881,6 +907,7 @@ go_test(
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docspeer",
         "//packages/envoy/internal/dispatch/docs/docstest",
+        "//packages/envoy/internal/dispatch/docs/roombus",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/embedqueue",
@@ -956,6 +983,7 @@ go_test(
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/goroutinetest",
+        "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
@@ -1111,8 +1139,6 @@ with_tools_test(
         "//packages/dispatch:web_dist",
         "@issue_create_cli//:bin/dispatch",
         "@issue_create_cli//:dist/dispatch.js",
-        # The released CLI reads its version from the package.json beside its dist/, and sends
-        # dispatch/0.0.0-dev without it.
         "@issue_create_cli//:package.json",
     ],
     deadline = 180,

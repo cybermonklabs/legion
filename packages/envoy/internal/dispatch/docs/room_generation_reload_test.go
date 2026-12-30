@@ -92,22 +92,6 @@ func pruneAsTheBuildBefore(t *testing.T, database *store.Store, artifactID strin
 	}
 }
 
-// TestARoomReloadsWhenItsDocumentsGenerationRises:
-// process A holds a room it loaded at cursor V and history generation 0, with a browser on it,
-// and A's room sync is not running while process B changes the stored history - so both the
-// announcements and every sweep are missed, and nothing has decided anything when B is done.
-// Then A's room sync starts (runCatchUps), and its first sweep makes the follower's real
-// decision on what it reads.
-//
-// Each replacement row ends the same way: A's first instance closes, which ends its browser's
-// socket, and a browser connecting to A then reads the stored text and nothing of the branch the
-// replacement took out. Five of the rows - a prune that regrew past the room's cursor, one that
-// regrew to it, a rebuild whose seed stands at the cursor, a rebuild that regrew past it, and a
-// delete whose appends reuse the cursor's versions - leave bounds the room could be caught up from,
-// so only the generation the replacing transaction raised tells them apart; `same generation, higher head` is the control
-// inside the test, where the room stays open and takes the stored rows in; and `the build before's
-// prune` replaces the history with that build's own statements, writing no row, where the bounds
-// rule that stands beside the generation is what closes the room.
 func TestARoomReloadsWhenItsDocumentsGenerationRises(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -157,10 +141,26 @@ func TestARoomReloadsWhenItsDocumentsGenerationRises(t *testing.T) {
 		}
 	}
 
+	awaitFirstSweep := func(t *testing.T, pair processPair) {
+		t.Helper()
+		notes := watchCatchUps(t, pair.taskA)
+		catchUps := pair.taskA.catchUps
+		catchUps.mu.Lock()
+		catchUps.attempts[pair.artifactID] = 0
+		catchUps.mu.Unlock()
+		runRoomSync(t, newRoomSync(pair.taskA))
+		waitNote(t, notes.reads, pair.artifactID, "process A's first sweep to read the stored history")
+		testwait.Eventually(t, "process A's first sweep to settle its decision", func() bool {
+			catchUps.mu.Lock()
+			defer catchUps.mu.Unlock()
+			_, undecided := catchUps.attempts[pair.artifactID]
+			return !undecided
+		})
+	}
+
 	requireRoomReloaded := func(t *testing.T, pair processPair, alice *docstest.Peer, first *crdt.Doc, what string) {
 		t.Helper()
-		runCatchUps(t, pair.taskA)
-		awaitCatchUpLane(t, pair.taskA)
+		awaitFirstSweep(t, pair)
 		ended := false
 		if pair.taskA.srv.GetDoc(pair.artifactID) != first {
 			requireEnds(t, alice, what)
@@ -189,7 +189,7 @@ func TestARoomReloadsWhenItsDocumentsGenerationRises(t *testing.T) {
 
 	t.Run("prune and regrow past V", func(t *testing.T) {
 		pair, alice, first, V := setupBehind(t)
-		if err := NewPgVersioned(pair.database).PruneAfter(ctx, pair.artifactID, persistence.Version(V-1), nil); err != nil {
+		if err := newTakingProcess(pair.database).PruneAfter(ctx, pair.artifactID, persistence.Version(V-1), nil); err != nil {
 			t.Fatalf("prune below the room's cursor: %v", err)
 		}
 		regrow(t, pair, 981, "Base line.\n\nRegrown one.\n", "Base line.\n\nRegrown one.\n\nRegrown two.\n")
@@ -206,7 +206,7 @@ func TestARoomReloadsWhenItsDocumentsGenerationRises(t *testing.T) {
 
 	t.Run("prune and regrow to V", func(t *testing.T) {
 		pair, alice, first, V := setupBehind(t)
-		if err := NewPgVersioned(pair.database).PruneAfter(ctx, pair.artifactID, persistence.Version(V-1), nil); err != nil {
+		if err := newTakingProcess(pair.database).PruneAfter(ctx, pair.artifactID, persistence.Version(V-1), nil); err != nil {
 			t.Fatalf("prune below the room's cursor: %v", err)
 		}
 		regrow(t, pair, 982, "Base line.\n\nRegrown to the same head.\n")
@@ -292,8 +292,7 @@ func TestARoomReloadsWhenItsDocumentsGenerationRises(t *testing.T) {
 			t.Fatalf("the append left the row (%d, %d), want generation 0 at %d", generation, head, V+1)
 		}
 
-		runCatchUps(t, pair.taskA)
-		awaitCatchUpLane(t, pair.taskA)
+		awaitFirstSweep(t, pair)
 		if pair.taskA.srv.GetDoc(pair.artifactID) != first {
 			t.Fatal("same generation, higher head: process A's room was closed, want it caught up from the stored rows")
 		}

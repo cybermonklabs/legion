@@ -17,7 +17,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/semaphore"
 
 	"github.com/sjawhar/envoy/clock"
@@ -426,9 +425,7 @@ func (s *server) background() Background {
 		RunRankOrders:             s.runRankOrders,
 		RunCheckStates:            s.runCheckStates,
 		PostSystemMessage:         s.postSystemMessage,
-		QueueUndelivered:          s.queueUndelivered,
-		UnderWriteSchema:          underBackgroundWriteSchema,
-		FenceWriteSchema:          docs.FenceTransactionSchema,
+		Undelivered:               undeliveredWriter{server: s},
 		RelayIntent:               s.relayIntent,
 		TimeAuth:                  s.timeAuth,
 		RunGitHubSnippetEvictions: (&github.Server{Server: s.Server}).RunGitHubSnippetEvictions,
@@ -484,7 +481,7 @@ type Background struct {
 	// the events that an older build noted as undelivered to a role with it
 	// (internal/dispatch/outbox, postUndeliveredNotes).
 	PostSystemMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
-	// QueueUndelivered queues the comment about end, a send to a role that ended undelivered in tx, a
+	// Undelivered queues the comment about end, a send to a role that ended undelivered in tx, a
 	// transaction that the caller opened (queueUndelivered). It locks the issue or the document that
 	// the comment goes to, and the caller commits tx through the model.CommitComment it answers, so
 	// the end and its comment are stored together or not at all. It answers nil where no comment
@@ -492,10 +489,8 @@ type Background struct {
 	// document is gone, or another attempt of it for the role is on its way or arrived, and, with one
 	// Error line, where the event's row or its document is gone or the event is of neither an issue
 	// nor a document. The relay calls it for the posts it ends, and Dispatch's outbox for the ends it
-	// writes (outbox.Deps.QueueUndelivered).
-	QueueUndelivered func(ctx context.Context, tx pgx.Tx, end rolesend.End) (model.CommitComment, error)
-	UnderWriteSchema func(context.Context, func(context.Context) error) error
-	FenceWriteSchema func(context.Context, pgx.Tx) pgx.Tx
+	// writes (outbox.Deps.Undelivered).
+	Undelivered rolesend.UndeliveredWriter
 	// RelayIntent relays one delivery intent (model.DeliveryIntent) that a write of this API
 	// committed: it sends the intent's post to its addressee through the Envoy listener, and
 	// settles the intent and its attempt on the answer in a transaction whose last statement before
@@ -608,6 +603,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 		deps.Notices.OnConnected(s.SocketAccess.Invalidate)
 		deps.Notices.OnConnected(s.SessionRecords.Forget)
 	}
+	s.LegionFenceChecks, s.LegionFenceRaises = registerLegionFenceMetrics(deps.Metrics)
 	s.wireDeliveryCommitHook()
 	registerDocumentsState(s, deps)
 	registerResultsMetrics(s, deps)
@@ -797,6 +793,9 @@ func routeLayerTable() []routeLayer {
 		// approval request is refused before the layer looks its key up, claims it or replays what
 		// it holds (approve_policy.go). Every check outside this one has run before it.
 		{applies: core.KeyedMethod, wrap: (*server).gateApproveOnlyAskAnswer, judge: (*server).judgeApproveOnlyAskAnswer},
+		{applies: func(route core.ApiRoute) bool { return callerRuleRaisesFence(route.Caller) }, wrap: func(s *server, _ core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return s.refuseFenceInput(next)
+		}, judge: (*server).judgesNothing},
 		{applies: func(route core.ApiRoute) bool { return route.RefusesClosedOwner }, wrap: (*server).refuseUploadToAClosedIssue, judge: (*server).judgeClosedOwner},
 		{applies: everyRoute, wrap: (*server).gateCallerRuleLate, judge: (*server).judgeCallerRuleLate},
 		{applies: func(route core.ApiRoute) bool { return !route.Decoded() }, wrap: (*server).checkOwnerlessCommentAtBodyRead, judge: (*server).judgesNothing},
@@ -825,6 +824,9 @@ func routeLayerTable() []routeLayer {
 		{applies: routeWrites, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 			return s.withinGoingRun(next, core.KeyedMethod(route))
 		}, judge: (*server).judgesNothing},
+		{applies: func(route core.ApiRoute) bool { return route.AuthorizeBeforeRun != nil }, wrap: func(_ *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return authorizeKeyedBeforeRun(route.AuthorizeBeforeRun, next)
+		}, judge: (*server).judgesNothing},
 		{applies: routeWrites, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 			var decoder *v2Decoder
 			if route.Decoded() {
@@ -832,12 +834,8 @@ func routeLayerTable() []routeLayer {
 			}
 			return s.gateDelegatedWrite(route, decoder, next)
 		}, judge: (*server).judgeDelegatedWrite},
-		// Just inside the project check, once the project the row writes is known and a
-		// credential named for another project was refused it, and outside the keyed layer, so a
-		// row that names the controller rule admits its project's controller there, or refuses
-		// a credential that lacks the row's scopes before it claims an idempotency key
-		// (gateControllerRule).
 		{applies: routeUsesControllerRule, wrap: (*server).gateControllerRule, judge: (*server).judgeControllerRule},
+		{applies: routeWrites, wrap: (*server).fenceDaemonWrites, judge: (*server).judgesNothing},
 		{applies: routeWrites, wrap: (*server).withinProjectScope, judge: (*server).judgeProjectScope},
 		// The sight gate, just inside the prefix layer, so the row it reads is the whole id the
 		// handler reads (sight.go).

@@ -55,7 +55,7 @@ func TestASystemCommentRepeatsItsWholeHolderTransactionUntilNoInstallOvertakesIt
 				if _, err := tx.Exec(ctx, `insert into schema_holder_probe values ($1)`, attempts); err != nil {
 					return holderWrite{}, err
 				}
-				commit, err := deps.QueueUndelivered(ctx, tx, schemaProbeEnd(event))
+				commit, err := deps.Undelivered.Queue(ctx, tx, schemaProbeEnd(event))
 				return holderWrite{commitComment: commit}, err
 			})
 			if err != nil {
