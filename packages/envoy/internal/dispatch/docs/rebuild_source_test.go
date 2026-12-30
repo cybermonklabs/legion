@@ -71,8 +71,8 @@ func TestRebuildSourceReadsWhatTheStoredUpdatesStillGive(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			source, err := readRebuildSource(func(use func([]byte) error) error {
-				if err := memoryUpdates(context.Background(), test.updates)(use); err != nil {
+			source, err := readRebuildSource(t.Context(), func(ctx context.Context, use func([]byte) error) error {
+				if err := memoryUpdates(test.updates)(ctx, use); err != nil {
 					return err
 				}
 				return test.ends
@@ -129,7 +129,7 @@ func TestStoredTextIsTheTreeAndTheMarksOfTheStoredUpdates(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			source, err := readRebuildSource(memoryUpdates(context.Background(), test.updates), maxUpdateItems)
+			source, err := readRebuildSource(t.Context(), memoryUpdates(test.updates), maxUpdateItems)
 			if err != nil {
 				t.Fatalf("read the source: %v", err)
 			}
@@ -168,10 +168,10 @@ func outsideSchemaUpdate(t *testing.T) []byte {
 func TestAStateItsGuardedPartCannotJoinIsUnloadable(t *testing.T) {
 	t.Parallel()
 	guarded := makeGuardedHistory(t, false).update
-	if _, err := stateWithGuarded([]byte{0xff}, guarded, maxUpdateItems); !errors.Is(err, ErrDocumentUnloadable) {
+	if _, err := stateWithGuarded(t.Context(), []byte{0xff}, guarded, maxUpdateItems); !errors.Is(err, ErrDocumentUnloadable) {
 		t.Fatalf("join a guarded part to a state that does not decode: %v, want ErrDocumentUnloadable", err)
 	}
-	if _, err := stateWithGuarded(emptyUpdateV1, []byte{0xff}, maxUpdateItems); !errors.Is(err, ErrDocumentUnloadable) {
+	if _, err := stateWithGuarded(t.Context(), emptyUpdateV1, []byte{0xff}, maxUpdateItems); !errors.Is(err, ErrDocumentUnloadable) {
 		t.Fatalf("join a guarded part that does not decode: %v, want ErrDocumentUnloadable", err)
 	}
 }

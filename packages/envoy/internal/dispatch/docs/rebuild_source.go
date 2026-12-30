@@ -30,8 +30,8 @@ var errNoStoredText = errors.New("the stored updates hold no document text")
 // that still waits for an earlier one: the rebuild leaves that edit out, and its log counts it.
 func (p *PgVersioned) RebuildSource(ctx context.Context, room string) (RebuildSource, error) {
 	source := RebuildSource{Refused: errNoStoredText}
-	_, _, err := p.loadStored(ctx, room, passUncutRows, func(_ context.Context, _ persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
-		source, err = readRebuildSource(updates, p.maxPendingItems)
+	_, _, err := p.loadStored(ctx, room, passUncutRows, func(ctx context.Context, _ persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
+		source, err = readRebuildSource(ctx, updates, p.maxPendingItems)
 		if err != nil || source.Doc == nil {
 			return err
 		}
@@ -221,10 +221,10 @@ func readCapRebuildWaiting(ctx context.Context, tx pgx.Tx, room string, head int
 
 // readRebuildSource goes on past an update that does not apply, and then answers both Refused and
 // what the others give in Doc, since newer content in any of them refuses the rebuild.
-func readRebuildSource(updates updateSource, maxPending int) (RebuildSource, error) {
+func readRebuildSource(ctx context.Context, updates updateSource, maxPending int) (RebuildSource, error) {
 	source := RebuildSource{Doc: newCappedDocumentCopy(maxPending), Clients: make(crdt.StateVector)}
 	place := 0
-	err := updates(func(update []byte) error {
+	err := updates(ctx, func(update []byte) error {
 		place++
 		if _, to, err := crdt.ParseUpdateMeta(update); err == nil {
 			for client, clock := range to {
