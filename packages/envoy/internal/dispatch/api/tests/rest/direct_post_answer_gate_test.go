@@ -562,7 +562,14 @@ func TestTheGateOfADirectPostsAnswerIsJudgedAtItsLayer(t *testing.T) {
 	mentions := []map[string]any{{"target": "session:" + apitest.StrangerSession}}
 
 	for _, route := range rig.GatedRoutes(t) {
-		body := route.BodyMethod("body", "The answer", 1)
+		body, mentionsRefused := route.BodyMethod("body", "The answer", 1), ""
+		switch {
+		case !route.Answers:
+		case route.ProjectOf == core.ProjectPathMessageForTest:
+			mentionsRefused = "MESSAGE_INPUT"
+		default:
+			mentionsRefused = "MENTION_INPUT"
+		}
 		for _, row := range []struct {
 			name, post, session, refused string
 			body                         map[string]any
@@ -572,7 +579,7 @@ func TestTheGateOfADirectPostsAnswerIsJudgedAtItsLayer(t *testing.T) {
 			{name: "a session outside it", post: post, session: apitest.StrangerSession, body: body, refused: route.Forbidden},
 			{name: "a session outside it on a post of an issue", post: comment, session: apitest.StrangerSession, body: body},
 			{name: "the session of the conversation with mentions", post: post, session: apitest.DirectSession, body: withMember(body, "mentions", mentions),
-				refused: map[bool]string{true: "MENTION_INPUT"}[route.Answers]},
+				refused: mentionsRefused},
 		} {
 			t.Run(route.Name()+"/"+row.name, func(t *testing.T) {
 				sent, err := json.Marshal(withMember(row.body, "actor", apitest.SessionActorOf(row.session)))
