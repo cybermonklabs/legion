@@ -1054,7 +1054,7 @@ func TestThePrivateTopicRuleOfATokenNamingINFRA(t *testing.T) {
 	t.Parallel()
 	private := newPrivateProjects(nil, nil)
 	private.recordRead([]string{"PRIV"}, "", private.now())
-	hold := &privateHold{named: []string{"INFRA"}, source: private}
+	hold := &privateHold{allowed: []string{"INFRA"}, source: private}
 	for topic, want := range map[string]bool{
 		privTopic:                                                             true,
 		"notifications.dispatch.issue.PRIV-7.>":                               true,
@@ -1084,11 +1084,11 @@ func TestThePrivateTopicRuleOfATokenNamingINFRA(t *testing.T) {
 	}
 	publicProjects := newPrivateProjects(nil, nil)
 	publicProjects.recordRead(nil, "", publicProjects.now())
-	public := &privateHold{named: []string{"INFRA"}, source: publicProjects}
+	public := &privateHold{allowed: []string{"INFRA"}, source: publicProjects}
 	if got, err := public.topicRefused(privIntruder, "notifications.dispatch.issue.>"); got || err != nil {
 		t.Errorf("with no private project, topicRefused of a wildcard = %v, %v, want false", got, err)
 	}
-	blind := &privateHold{named: []string{"INFRA"}, source: newPrivateProjects(nil, nil)}
+	blind := &privateHold{allowed: []string{"INFRA"}, source: newPrivateProjects(nil, nil)}
 	for topic, want := range map[string]error{
 		"notifications.dispatch.issue.INFRA.>": nil,
 		"notifications.team.example-team":      nil,
@@ -1413,7 +1413,7 @@ func TestTheHandOffHoldOfAStoppedLegionAgent(t *testing.T) {
 		{"an agent of INFRA, PRIV private", []string{"INFRA"}, private, legionAgentEntry("ses_infra_agent", "INFRA-7", "architect"), nil},
 		{"an agent of PRIV, no list", []string{"INFRA"}, blind, privAgent, errPrivateProjectsUnknown},
 	} {
-		hold := &privateHold{named: row.named, source: row.source}
+		hold := &privateHold{allowed: row.named, source: row.source}
 		if got := hold.agentRefusal(row.agent); !errors.Is(got, row.want) || (got == nil) != (row.want == nil) {
 			t.Errorf("%s: agentRefusal = %v, want %v", row.name, got, row.want)
 		}

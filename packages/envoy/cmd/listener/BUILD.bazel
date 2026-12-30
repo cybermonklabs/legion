@@ -1006,6 +1006,7 @@ go_test(
         "oidc_discovery_process_test.go",
         "old_mail_cipher_test.go",
         "old_mail_edge_test.go",
+        "old_mail_lost_project_test.go",
         "old_mail_test.go",
         "old_plugin_registration_test.go",
         "origin_frame_test.go",

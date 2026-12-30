@@ -430,17 +430,15 @@ Wildcard interests stay accepted so public messages continue; an explicit privat
 The listener judges every frame when it hands it out.
 
 Cipher uses a live Dispatch answer first.
-A stored or remembered refusal removes a project only when its question time is more than one minute after the token's stored request time; otherwise that project waits without a usable check time.
+When a stored refusal still removes a project is in `packages/envoy/ARCHITECTURE.md`, "Delegated credentials"; how long a project check counts for mail, and what the listener does with private messages then, is in its "Invariants".
 The oldest original check includes effective refusals.
-The listener gives private frames back once that check is nine minutes old, or when the answer has no check time.
-Neither cached introspection nor registration nor role renewal restarts that age.
+Neither cached introspection nor registration nor role renewal restarts its age.
 A registration or landed role claim writes only the time the token answer supplies.
-An empty effective scope keeps the original refusal time.
-While that refusal counts, private messages are dropped; messages first offered after it is nine minutes old wait for a live answer.
+An agent whose person loses a project keeps that project on its entry, so it stays hidden from everybody who may not see the project, and receives none of its messages.
 Only a token with no issued project or no person uses the current time without a project check.
 Private messages held for an aged scope stay unacknowledged and arrive after a live allow and fresh registration.
 Beyond 1,024 pending messages, later public mail waits too until registration recovers or the entry expires.
-Stopped-session followed wakes use the last recorded scope without that age so a member can start again.
+Stopped-session followed wakes use the last recorded projects without the refused ones, whatever the age of their check, so a member can start again.
 
 Deploy Cipher and every listener with this contract before enabling private-project switching.
 The listener opts into the shorter answer with `envoy_projects=current`; an old listener gets the old issued-project answer from a new Cipher.

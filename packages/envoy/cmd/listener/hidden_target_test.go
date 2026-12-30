@@ -755,7 +755,7 @@ func TestARoleShowsNothingOfItsHoldersPrivateRegistration(t *testing.T) {
 	}
 	rig.makePrivate(t, "PRIV")
 	readACopyBehind(t, rig, &staleSessionReads{key: moved, older: older}, session.Gone, older.Revision())
-	if hidden, err := (&privateHold{named: []string{"INFRA"}, source: rig.deps.privateProjects}).hidesSession(rig.deps.sessions, rig.deps.known, moved); hidden || err != nil {
+	if hidden, err := (&privateHold{allowed: []string{"INFRA"}, source: rig.deps.privateProjects}).hidesSession(rig.deps.sessions, rig.deps.known, moved); hidden || err != nil {
 		t.Fatalf("the listener's own copy hides %s: %t (%v), want it shown, so that the registration read decides", moved, hidden, err)
 	}
 	for name, answer := range roleAnswers(t, rig, outsider, role) {

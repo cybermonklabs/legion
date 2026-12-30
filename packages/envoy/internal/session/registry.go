@@ -79,9 +79,37 @@ type SessionEntry struct {
 	ToldResumeGap    *ToldResumePoint `json:"told_resume_gap,omitempty"`
 	ConfirmsGap      bool             `json:"confirms_gap,omitempty"`
 
-	ProjectsCheckedAt int64 `json:"projects_checked_at,omitempty"`
+	RefusedProjects   []string `json:"refused_projects,omitempty"`
+	ProjectsCheckedAt int64    `json:"projects_checked_at,omitempty"`
 
 	unknown map[string]json.RawMessage
+}
+
+// TokenProjects is what a registration or a role claim says of its access token's projects. Named
+// are the projects the token names, which decide who may see the session. Refused are those among
+// them that Dispatch refused the token's person at the check of CheckedAt (Unix milliseconds, 0
+// where nobody asked), whose private mail the session no longer receives. One value carries the
+// three, so that no write of an entry leaves one of them from an earlier token.
+type TokenProjects struct {
+	Named     []string
+	Refused   []string
+	CheckedAt int64
+}
+
+// Same reports whether p and other name and refuse the same projects, whenever each was checked.
+func (p TokenProjects) Same(other TokenProjects) bool {
+	return slices.Equal(p.Named, other.Named) && slices.Equal(p.Refused, other.Refused)
+}
+
+// TokenProjects answers what the entry's last registration or role claim said of its token's
+// projects.
+func (e SessionEntry) TokenProjects() TokenProjects {
+	return TokenProjects{Named: e.Projects, Refused: e.RefusedProjects, CheckedAt: e.ProjectsCheckedAt}
+}
+
+// SetTokenProjects records projects on the entry, in place of all that it held of them.
+func (e *SessionEntry) SetTokenProjects(projects TokenProjects) {
+	e.Projects, e.RefusedProjects, e.ProjectsCheckedAt = projects.Named, projects.Refused, projects.CheckedAt
 }
 
 // ToldResumePoint names a session's resume point whose gap a registration's answer told
@@ -1159,7 +1187,8 @@ func (r *SessionRegistry) putClearingGap(ctx context.Context, sessionID, machine
 		case found && stored.SessionID == "":
 			entry = stored
 			entry.SelfSubscribed, entry.Port, entry.unknown = selfSubscribed, 0, nil
-			entry.Projects, entry.BrokerToken, entry.CredentialAt, entry.ProjectsCheckedAt = nil, false, 0, 0
+			entry.BrokerToken, entry.CredentialAt = false, 0
+			entry.SetTokenProjects(TokenProjects{})
 		}
 		if !keepMachine || entry.MachineID == "" {
 			entry.MachineID = machineID
@@ -1254,16 +1283,16 @@ func (c ClaimRegistration) Holds(entry SessionEntry) bool {
 	return entry.AdmissionToken == c.AdmissionToken && entry.UpdatedAt == c.UpdatedAt
 }
 
-func (r *SessionRegistry) ClaimCredentialWithin(ctx context.Context, sessionID string, registration ClaimRegistration, projects []string, brokerToken bool, projectsCheckedAt int64) error {
+func (r *SessionRegistry) ClaimCredentialWithin(ctx context.Context, sessionID string, registration ClaimRegistration, projects TokenProjects, brokerToken bool) error {
 	return r.rewriteStoredEntry(ctx, sessionID, "record the claim's credential", nil, func(entry *SessionEntry) bool {
 		if !registration.Holds(*entry) {
 			return false
 		}
-		if entry.CredentialRecorded() && entry.BrokerToken == brokerToken && slices.Equal(entry.Projects, projects) && entry.ProjectsCheckedAt == projectsCheckedAt {
+		if entry.CredentialRecorded() && entry.BrokerToken == brokerToken && entry.TokenProjects().Same(projects) && entry.ProjectsCheckedAt == projects.CheckedAt {
 			return false
 		}
-		entry.Projects, entry.BrokerToken, entry.CredentialAt = projects, brokerToken, entry.UpdatedAt
-		entry.ProjectsCheckedAt = projectsCheckedAt
+		entry.BrokerToken, entry.CredentialAt = brokerToken, entry.UpdatedAt
+		entry.SetTokenProjects(projects)
 		return true
 	}, nil)
 }

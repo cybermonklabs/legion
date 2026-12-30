@@ -299,16 +299,16 @@ On `POST /v1/oauth/introspect/batch`, put `envoy_projects=current` in the URL qu
 Both the account and that exact value are required; other readers and older listeners receive the issued-project answer.
 The opted-in answer adds `issued_projects` for verified token identity and `projects_checked_at` for private mail.
 Its `projects` is the effective subset, including an explicit `[]` when Dispatch has refused the last project.
-`issued_projects` grants no access.
+`issued_projects` grants no access; the listener uses it to keep an agent hidden with the projects its token names.
 `projects_checked_at` is the oldest original Dispatch asking time among all issued projects, including refused ones, in Unix milliseconds.
 Only a token with no issued project or no person uses the current time without a project check.
 A live Dispatch answer takes priority.
-A stored or remembered refusal removes a project only when its question time is more than one minute after the token's stored request time; an earlier refusal leaves the project in the list without a usable check time.
+A stored or remembered refusal removes a project only when it is surely later than the token (`packages/envoy/ARCHITECTURE.md`, "Delegated credentials"); an earlier refusal leaves the project in the list without a usable check time.
 Other saved verdicts retain their original time, and an unanswered project with no verdict has no usable check time.
 Stored reads share 250 milliseconds inside the one-second projection budget before live Dispatch reads, with at most four readers in each phase.
 Duplicate batch positions share those lookups.
 A listener stores that time only with projects from a token check, on registration or a landed broker role claim.
-Its private mail waits without acknowledgement when the check is missing or at least nine minutes old; its public mail, role claims and topics remain.
+Its private mail waits without acknowledgement when the check is missing or no longer counts (`packages/envoy/ARCHITECTURE.md`, "Invariants"); its public mail, role claims and topics remain.
 After 1,024 waiting frames fill the acknowledgement window, later public mail waits too until registration recovers or the entry expires.
 Deploy Cipher and all listeners with this contract before enabling private-project switching.
 Rolling Cipher back makes new listeners wait on private mail because the old answer supplies no check time.

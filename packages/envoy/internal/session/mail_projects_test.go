@@ -42,12 +42,22 @@ func TestOnlyATokenCheckMovesTheMailProjectTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	later := now.Now().UnixMilli()
-	if err := r.ClaimCredentialWithin(ctx, sessionID, registration, []string{"PRIV"}, true, later); err != nil {
+	if err := r.ClaimCredentialWithin(ctx, sessionID, registration, TokenProjects{Named: []string{"PRIV"}, CheckedAt: later}, true); err != nil {
 		t.Fatal(err)
 	}
 	read(later)
-	if err := r.ClaimCredentialWithin(ctx, sessionID, registration, []string{"PRIV"}, true, checked); err != nil {
+	refused := TokenProjects{Named: []string{"PRIV"}, Refused: []string{"PRIV"}, CheckedAt: later}
+	if err := r.ClaimCredentialWithin(ctx, sessionID, registration, refused, true); err != nil {
+		t.Fatal(err)
+	}
+	if stored, found, err := r.StoredByWriter(ctx, sessionID); err != nil || !found || !stored.TokenProjects().Same(refused) {
+		t.Fatalf("a claim that only adds Dispatch's no stored %+v, found %t, %v; want %+v", stored.TokenProjects(), found, err, refused)
+	}
+	if err := r.ClaimCredentialWithin(ctx, sessionID, registration, TokenProjects{Named: []string{"PRIV"}, CheckedAt: checked}, true); err != nil {
 		t.Fatal(err)
 	}
 	read(checked)
+	if stored, found, err := r.StoredByWriter(ctx, sessionID); err != nil || !found || len(stored.RefusedProjects) != 0 {
+		t.Fatalf("a claim that Dispatch allows left %v refused, found %t, %v; want none", stored.RefusedProjects, found, err)
+	}
 }

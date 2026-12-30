@@ -55,7 +55,7 @@ func (m *sessionRelays) expiryVerdict(sessionID string, facts session.ExpiryAcce
 			return frameDrops(facts.ReferencesUnread)
 		}
 		for _, project := range facts.Referenced {
-			if slices.Contains(held.projects, project) || (readable && !slices.Contains(private, project)) {
+			if slices.Contains(held.receives, project) || (readable && !slices.Contains(private, project)) {
 				continue
 			}
 			if !readable || !held.known {

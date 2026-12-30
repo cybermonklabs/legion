@@ -315,11 +315,13 @@ Callers with no broker token of their own, including the listener's shared beare
 Dispatch's verified `ENVOY_DISPATCH_PRINCIPAL` keeps access for its lists, claims and sends.
 Wildcard interests stay accepted; an explicit private-project topic still requires that project.
 The relay judges each outgoing frame against `envoy_private_projects` and the session's replicated registration entry, including the envelope on its own agent subject.
-For mail alone, an entry with no original project check or one at least nine minutes old has unknown scope: private messages wait unacknowledged, while messages known to be public continue.
+For mail alone, a session registered with a broker token has a known scope only while its project check counts, and `packages/envoy/ARCHITECTURE.md`, "Invariants", says how long that is.
+Without such a check its private messages wait unacknowledged, while messages known to be public continue.
+A session registered without a broker token has a known empty scope, so its private messages are dropped.
 Cipher supplies the oldest original Dispatch asking time among all of the token's issued projects, refused ones included; cached answers, heartbeats and role renewals do not advance it.
-An effective empty project list keeps the time of the refusal that emptied it: private messages are dropped while that check is less than nine minutes old, and later ones wait for the next check.
+The entry keeps the projects the token names and, in `refused_projects`, those among them that Dispatch refused at that check: their messages are dropped while the check counts, and later ones wait for the next check.
 More than 1,024 waiting messages fill that window and hold all later mail until registration supplies a fresh check or the entry expires.
-Lists, sends and role checks use the recorded project scope without applying the mail age.
+Lists, sends and role checks use the projects the token names, refused ones included, and read no check time.
 An unbound caller cannot refresh a hidden role claimant; a successful claim's answer omits private topics the caller cannot name and topics it cannot judge.
 Registration continuity is checked before a refused private-topic registration changes stored topics, roles, consumer filters or recorded scope.
 While the known-session store is unavailable, a registration that would remove stored private scope is answered 503 with `Retry-After: 1`; other registrations keep the store warning.
@@ -802,14 +804,15 @@ a second read to see past. `store.Registry` bounds that claim read by the caller
 
 A send and a publish enrich the envelope's `sender` from the sender's interest record and session entry (`senderStamp`, `cmd/listener/sender_stamp.go`), with metadata filtered before storage by the destination's allowed private projects.
 A project topic or role allows its project.
-A direct agent destination allows the projects that `mailScope` returns for the target's entry at send time, including its nine-minute original-check age.
+A direct agent destination allows the projects that `mailScope` returns for the target's entry at send time.
 With no current mail scope, the direct message still arrives but allows no private sender metadata.
 A stopped Legion agent's handoff is stored on its project's subject and uses that subject's scope.
 Public and team topics and public roles allow no private project.
 Private roles outside that set are omitted, and a sender whose projects are all private and outside it is stored as its session id without title, machine or directory.
 An unusable private-project list also leaves only the session id.
 The publisher's HTTP response applies its own caller check independently; authored text is unchanged.
-The stored stamp follows every copy, redelivery, role forward and socket delivery without a new metadata decision at each reader.
+Each redelivery, role forward and socket delivery carries the stored stamp without a new decision at each reader.
+A handover to a role's next holder and a stopped Legion agent's handoff store a copy of their own, and reduce its stamp again for that destination (`reduceSenderStamp`).
 Interest and session cache misses share one second (`senderStampReadTimeout`), while `store.Registry.Get` also bounds the bucket read itself.
 The machine and directory come from the interest record, then from the session entry if the record cannot be read; if neither answers in that window, those fields are omitted.
 The stamp's roles come from the claims view; an incomplete view (`store.ErrRoleViewNotReady`) leaves roles out while sending continues.
@@ -3407,7 +3410,7 @@ A session's own publishes and messages on private stream subjects raise no follo
 Edge listeners raise none, and earlier listener releases do not report this wake.
 The report names the session and topic, not a role.
 The resumed session receives the original message through its own durable consumer.
-A stopped follower is judged by the projects of its last registration or landed role claim, without applying the nine-minute mail age.
+A stopped follower is judged by the projects of its last registration or landed role claim, without those Dispatch refused then, whatever the age of that check.
 A private message wakes only a follower whose last scope names its project.
 An unknown private list or unreadable stopped-session scope postpones an undecidable wake until redelivery; the original message remains in the session's consumer.
 The listener beside Dispatch raises no followed-topic wake; shared listeners see the stopped rows and judge them with their private lists.

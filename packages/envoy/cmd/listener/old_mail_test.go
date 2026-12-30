@@ -27,29 +27,29 @@ func TestMailUsesTheProjectCheckForNineMinutes(t *testing.T) {
 		broker   bool
 		checked  int64
 		projects []string
+		refused  []string
+		receives []string
 		known    bool
 	}{
-		{"fresh", true, now.Add(-9*time.Minute + time.Millisecond).UnixMilli(), []string{"PRIV"}, true},
-		{"at nine minutes", true, now.Add(-9 * time.Minute).UnixMilli(), nil, false},
-		{"legacy token", true, 0, nil, false},
-		{"fresh empty", true, now.UnixMilli(), []string{}, true},
-		{"no token", false, 0, []string{}, true},
+		{"fresh", true, now.Add(-9*time.Minute + time.Millisecond).UnixMilli(), []string{"PRIV"}, nil, []string{"PRIV"}, true},
+		{"at nine minutes", true, now.Add(-9 * time.Minute).UnixMilli(), []string{"PRIV"}, nil, nil, false},
+		{"legacy token", true, 0, []string{"PRIV"}, nil, nil, false},
+		{"fresh, PRIV refused", true, now.UnixMilli(), []string{"PRIV"}, []string{"PRIV"}, []string{}, true},
+		{"PRIV refused nine minutes ago", true, now.Add(-9 * time.Minute).UnixMilli(), []string{"PRIV"}, []string{"PRIV"}, nil, false},
+		{"fresh empty", true, now.UnixMilli(), []string{}, nil, []string{}, true},
+		{"no token", false, 0, []string{}, nil, []string{}, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			projects := []string{"PRIV"}
-			if len(row.projects) == 0 && row.known {
-				projects = []string{}
-			}
-			entry := session.SessionEntry{Projects: projects, BrokerToken: row.broker, UpdatedAt: now.UnixMilli(), CredentialAt: now.UnixMilli(), ProjectsCheckedAt: row.checked}
+			entry := session.SessionEntry{Projects: row.projects, RefusedProjects: row.refused, BrokerToken: row.broker, UpdatedAt: now.UnixMilli(), CredentialAt: now.UnixMilli(), ProjectsCheckedAt: row.checked}
 			got := mailScope(entry, now)
-			if got.known != row.known || !slices.Equal(got.projects, row.projects) {
-				t.Fatalf("scope = %+v, want projects %v known %t", got, row.projects, row.known)
+			if got.known != row.known || !slices.Equal(got.receives, row.receives) {
+				t.Fatalf("access = %+v, want %v known %t", got, row.receives, row.known)
 			}
 			verdict := privateFrameVerdict(got, listedCopy("PRIV").current, messageScope("ses_old_mail", bus.SessionMessage{Subject: privEvent}))
 			want := frameGiveBack
 			if row.known {
 				want = frameDrop
-				if slices.Contains(row.projects, "PRIV") {
+				if slices.Contains(row.receives, "PRIV") {
 					want = framePass
 				}
 			}
@@ -141,9 +141,8 @@ func TestAgedMailWaitsWithoutAcknowledgementAndRecoversAtRegistration(t *testing
 	}
 	marker, markerSeq := rig.storeEvent(t, infraEvent)
 	standIn.noneBefore(t, marker)
-	testwait.Until(t, "aged private mail to remain unacknowledged below public mail", func() (*natsgo.ConsumerInfo, bool) {
-		info := consumerInfo(t, rig, sessionID)
-		return info, info.AckFloor.Stream < waitingSeq && info.NumAckPending >= 1 && info.Delivered.Stream >= markerSeq
+	awaitConsumer(t, "aged private mail to remain unacknowledged below public mail", rig, sessionID, func(info *natsgo.ConsumerInfo) bool {
+		return info.AckFloor.Stream < waitingSeq && info.NumAckPending >= 1 && info.Delivered.Stream >= markerSeq
 	})
 	if got := rig.withheld(t, withheldPrivateProject); got != -1 {
 		t.Fatalf("aged mail counted as dropped: %d", got)
@@ -152,9 +151,8 @@ func TestAgedMailWaitsWithoutAcknowledgementAndRecoversAtRegistration(t *testing
 	if got := standIn.receive(t, 1)[0].item.EventID; got != waiting.EventID {
 		t.Fatalf("recovery delivered %q, want waiting event %q", got, waiting.EventID)
 	}
-	testwait.Until(t, "the recovered frame to be acknowledged", func() (*natsgo.ConsumerInfo, bool) {
-		info := consumerInfo(t, rig, sessionID)
-		return info, info.AckFloor.Stream >= markerSeq && info.NumAckPending == 0
+	awaitConsumer(t, "the recovered frame to be acknowledged", rig, sessionID, func(info *natsgo.ConsumerInfo) bool {
+		return info.AckFloor.Stream >= markerSeq && info.NumAckPending == 0
 	})
 	last, _ := rig.storeEvent(t, infraEvent)
 	standIn.noneBefore(t, last)
@@ -181,9 +179,8 @@ func TestAFreshEmptyMailScopeDrainsMoreThan1024PrivateFrames(t *testing.T) {
 	}
 	marker, _ := rig.storeEvent(t, infraEvent)
 	requireMarkerFirst(t, sessionID, standIn, marker)
-	testwait.Until(t, "all refused private frames to leave the consumer", func() (*natsgo.ConsumerInfo, bool) {
-		info := consumerInfo(t, rig.privateRig, sessionID)
-		return info, info.AckFloor.Stream > lastPrivate && info.NumAckPending == 0
+	awaitConsumer(t, "all refused private frames to leave the consumer", rig.privateRig, sessionID, func(info *natsgo.ConsumerInfo) bool {
+		return info.AckFloor.Stream > lastPrivate && info.NumAckPending == 0
 	})
 	if got := rig.withheld(t, withheldPrivateProject); got != 1025 {
 		t.Fatalf("dropped private frames = %d, want 1025", got)
@@ -210,8 +207,8 @@ func TestAnAgedMailScopeKeepsMoreThan1024FramesUntilRegistration(t *testing.T) {
 		Consumer *natsgo.ConsumerInfo
 	}
 	testwait.Until(t, "all recovered mail to leave the pending window", func() (progress, bool) {
-		info := consumerInfo(t, rig, sessionID)
-		return progress{Missing: recovery.missing(t), Consumer: info}, info.AckFloor.Stream >= markerSeq && info.NumAckPending == 0
+		info := polledConsumer(t, rig, sessionID)
+		return progress{Missing: recovery.missing(t), Consumer: info}, info != nil && info.AckFloor.Stream >= markerSeq && info.NumAckPending == 0
 	})
 	handled := make(chan struct{})
 	if err := standIn.conn.Barrier(func() { close(handled) }); err != nil {
@@ -309,9 +306,8 @@ func (r *privateRig) queuePrivateMail(t *testing.T, sessionID string, stand *ses
 		}
 	}
 	marker, markerSeq := r.storeEvent(t, infraEvent)
-	testwait.Until(t, "the full acknowledgement window to retain aged mail", func() (*natsgo.ConsumerInfo, bool) {
-		info := consumerInfo(t, r, sessionID)
-		return info, info.NumAckPending == 1024 && info.AckFloor.Stream < firstSeq && info.Delivered.Stream < markerSeq
+	awaitConsumer(t, "the full acknowledgement window to retain aged mail", r, sessionID, func(info *natsgo.ConsumerInfo) bool {
+		return info.NumAckPending == 1024 && info.AckFloor.Stream < firstSeq && info.Delivered.Stream < markerSeq
 	})
 	select {
 	case frame := <-stand.frames:

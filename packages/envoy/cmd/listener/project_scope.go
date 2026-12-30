@@ -424,6 +424,7 @@ func unknownSession(sessionID string) listenerwire.NoLiveSessionRefusal {
 type edgeTopicHold struct {
 	sessionID     string
 	projects      []string
+	tokenProjects []string
 	repositories  *edgeRepositories
 	private       *privateHold
 	logger        *logging.Logger
@@ -436,15 +437,16 @@ type edgeTopicHold struct {
 }
 
 func newEdgeTopicHold(r *http.Request, repositories *edgeRepositories, private *privateProjects, sessionID string, logger *logging.Logger, clk clock.Clock, budgetEnds time.Time) *edgeTopicHold {
+	caller, _ := brokerCaller(r)
 	projects, held := heldProjects(r)
 	if held {
-		return &edgeTopicHold{sessionID: sessionID, projects: projects, repositories: repositories, logger: logger, clock: clk, budgetEnds: budgetEnds}
+		return &edgeTopicHold{sessionID: sessionID, projects: projects, tokenProjects: caller.NamedProjects(), repositories: repositories, logger: logger, clock: clk, budgetEnds: budgetEnds}
 	}
 	hold := private.holdOf(r)
 	if hold == nil {
 		return nil
 	}
-	return &edgeTopicHold{sessionID: sessionID, projects: hold.named, private: hold, logger: logger, clock: clk, budgetEnds: budgetEnds}
+	return &edgeTopicHold{sessionID: sessionID, projects: hold.allowed, tokenProjects: hold.issued, private: hold, logger: logger, clock: clk, budgetEnds: budgetEnds}
 }
 
 func edgeTopicRule(sessionID string, projects []string, topic string) (reason, owner, name string) {
@@ -599,7 +601,7 @@ func holdOutage(err error) bool {
 }
 
 func (h *edgeTopicHold) renewThroughOutage(ctx context.Context, sessions *session.SessionRegistry, machineID string) {
-	projects := slices.Sorted(slices.Values(h.projects))
+	projects := slices.Sorted(slices.Values(h.tokenProjects))
 	owns := func(entry session.SessionEntry) bool {
 		return entry.MachineID == machineID && slices.Equal(slices.Sorted(slices.Values(entry.Projects)), projects)
 	}
@@ -715,18 +717,12 @@ func edgeLegionWriteRefusal(r *http.Request) *edgeRefusal {
 	return refuseEdge(http.StatusForbidden, edgeLegionRegistryNotWritten, "the Legion agent registry is not written at the edge")
 }
 
-func registeringProjects(r *http.Request) []string {
-	if caller, ok := brokerCaller(r); ok && len(caller.Projects) > 0 {
-		return caller.Projects
+func registeringProjects(r *http.Request) session.TokenProjects {
+	caller, _ := brokerCaller(r)
+	return session.TokenProjects{
+		Named:   append([]string{}, caller.NamedProjects()...),
+		Refused: caller.RefusedProjects(), CheckedAt: caller.ProjectsCheckedAt,
 	}
-	return []string{}
-}
-
-func registeringProjectsCheckedAt(r *http.Request) int64 {
-	if caller, ok := brokerCaller(r); ok {
-		return caller.ProjectsCheckedAt
-	}
-	return 0
 }
 
 var edgeRefusedSettings = []string{

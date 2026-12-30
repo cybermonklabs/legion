@@ -4,6 +4,7 @@ body: |-
   Wildcard interests keep public mail while each outgoing frame is judged against current privacy.
   Cipher's listener-only introspection form separates issued identity from effective project access and preserves the original Dispatch check time through caches and outages.
   Private mail waits when that check is missing or nine minutes old, and resumes after a fresh registration without acknowledging the waiting frames.
+  An agent whose person loses a project receives none of that project's mail, and stays hidden from everybody who may not see the project.
   Stopped followers are woken only for projects their last credential permits, without applying that mail age.
   The listener beside Dispatch serves its lists, role and session reads, claims, publishes and sends only to Dispatch's verified identity.
   Private-list freshness counts from read start and expires on either monotonic or wall age.

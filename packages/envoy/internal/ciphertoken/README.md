@@ -11,20 +11,19 @@ The scalar request puts the option in its form; the batch request puts it in the
 Without that option, the response keeps the issued `projects` form.
 
 The opted-in answer contains `issued_projects` from the verified token and an effective `projects` list, including an explicit `[]` when the last project is removed.
-`Caller.Principal()` and token-shape checks use the issued list; authorization uses `Caller.Projects`, the effective list.
+`Caller.Principal()` and token-shape checks use the issued list (`Caller.NamedProjects`); authorization uses `Caller.Projects`, the effective list.
 The effective list may contain only issued projects, and a missing or null effective list beside an issued list is refused.
 An answer without `issued_projects` is read as the legacy form.
 
 A live Dispatch answer decides access.
-A stored or remembered refusal removes a project only when its question time is more than one minute after the token's stored request time; an earlier refusal keeps the project without a usable check time.
+A stored or remembered refusal removes a project only when it is surely later than the token (`packages/envoy/ARCHITECTURE.md`, "Delegated credentials"); an earlier refusal keeps the project without a usable check time.
 Other saved verdicts keep their original question time.
 `projects_checked_at` is the oldest such time among all issued projects, including effective refusals, in Unix milliseconds.
 Only a token with no issued project or no person uses the introspection time without a project check.
 A verifier cache preserves this field unchanged.
 
-The listener writes that time with a registration or landed role claim and gives private mail back once it is nine minutes old or missing.
-Renewal and preliminary claim refresh preserve it.
-The mail age does not change the scope used for lists, sends or role checks.
+The listener writes that time, the issued projects and those among them the answer leaves out with a registration or landed role claim.
+What it does with them is in `packages/envoy/ARCHITECTURE.md`, "Invariants".
 New listeners reading an old Cipher answer wait on private mail until Cipher is upgraded; old listeners receive the old answer form from a new Cipher.
 Deploy both before enabling private-project switching.
 

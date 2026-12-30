@@ -619,14 +619,23 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A failed read after an absent reading, a missing or unsynced bucket before the first synced listing, leaves no list at once.
   The relay holds a session by its registration entry in the session registry, which every replica reads through its own watch-fed cache, never by what the replica that took the registration remembers, since one task relays every session consumer of a machine; a credential another replica writes takes effect on a replica once its cache receives it, and the registry is eventually consistent by design rather than fenced to the leader for each frame.
 
-- Mail uses the oldest original Dispatch project check that Cipher supplied with that registration or landed role claim, and gives private frames back once that check is nine minutes old or missing.
-  A cache hit, heartbeat, preliminary role refresh or renewal starts no new project-check age; an empty effective scope keeps the original refusal time, drops private frames while that check counts, and gives newer frames back once it is nine minutes old.
+- An entry and a known-session record keep two facts of the access token apart: the projects it names, and those among them that Dispatch refused its person at the last check.
+  Who may see a session goes by the projects its token names: the lists, the lookups, a role's holder and the sender details on its messages.
+  So an agent stays hidden with its project when its person loses that project.
+  What a session receives goes by those projects without the refused ones.
+  The projects, the refused ones and the time of the check are written as one value (`session.TokenProjects`), and the two questions have a type each in `cmd/listener` (`sessionScope`, `mailAccess`), so neither can be answered with the other's list.
+  A caller is judged by the projects Dispatch still allows its token, except about its own session: a token that names the session sees it where one of the projects it was issued for is one of the session's.
+
+- Mail uses the oldest original Dispatch project check that Cipher supplied with that registration or landed role claim, and that check counts for nine minutes.
+  While it counts, private frames of a project the session may not receive are dropped; once it no longer counts, or where there is none, every private frame is given back and waits.
+  An entry recorded without a broker token names no project and needs no check, so its private frames are dropped.
+  A cache hit, heartbeat, preliminary role refresh or renewal starts no new project-check age, and a refusal keeps its own time.
   Wildcard interests remain accepted, and each frame is judged at delivery, so public mail continues while private mail waits.
-  A stopped session's followed-topic wake uses its last recorded projects without the mail age, so a member can be woken to register again.
+  A stopped session's followed-topic wake uses its last recorded projects without the refused ones, whatever the age of their check, so a member can be woken to register again.
 
 - The listener filters automatic sender metadata before storage by the destination's allowed private projects.
   A copy stored for a successor or daemon can remove more of the existing stamp for that destination, and never restores details the original stamp did not have.
-  A project topic or role allows its project; a direct agent destination allows the target's current mail scope, including its nine-minute check age; public and team topics allow none.
+  A project topic or role allows its project; a direct agent destination allows the projects whose mail the target may receive then; public and team topics allow none.
   A stopped Legion agent's handoff uses its project's subject, and a direct destination with no current mail scope permits no private metadata while the message itself still arrives.
   A sender working only for private projects outside that set, or whose scope cannot be judged, contributes only its session id; private roles outside the set are omitted.
   The publisher's HTTP response applies its caller's visibility independently, and the message's authored text is unchanged.

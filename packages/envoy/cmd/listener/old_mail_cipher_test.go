@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionclaim"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -250,6 +251,10 @@ func (r *cipherMailRig) writeLegacyEntry(t *testing.T, sessionID, token string) 
 	})
 }
 
+func refusedAlone(entry session.SessionEntry, project string) bool {
+	return slices.Equal(entry.Projects, []string{project}) && slices.Equal(entry.RefusedProjects, []string{project})
+}
+
 func requireMarkerFirst(t *testing.T, who string, stand *sessionStandIn, marker contracts.Envelope) {
 	t.Helper()
 	frame := testwait.Receive(t, "the public marker for "+who, stand.frames)
@@ -367,7 +372,11 @@ func TestFourWildcardFollowersThatRegisterAfterTheClickGetOnlyWhatTheyMaySee(t *
 	noted := r.sendMail(t, senderToken, publishRoute, marshalled(t, map[string]any{
 		"topic": projectTopic, "source_session": sender, "message": "for PRIV's daemon",
 	}), "the message to PRIV's topic")
-	requireCipherSender(t, "the message stored on PRIV's topic", stored(projectTopic), noted, whole)
+	r.requireReceivedSender(t, "the message to PRIV's topic", member, stands[0].receive(t, 1)[0], noted, whole)
+	afterNote, _ := r.storeEvent(t, infraEvent)
+	for i, follower := range followers[1:] {
+		requireMarkerFirst(t, follower.id+" after the message to PRIV's topic", stands[i+1], afterNote)
+	}
 	handed := r.sendMail(t, senderToken, sendRoute, marshalled(t, map[string]any{
 		"target_session": stopped.SessionID, "source_session": sender, "message": "for PRIV's stopped agent",
 	}), "the message to PRIV's stopped agent")
@@ -425,7 +434,7 @@ func TestCipherRemovalStopsRegisteredSilentAndRoleOnlyMail(t *testing.T) {
 				if outage && entry.ProjectsCheckedAt != base.UnixMilli() {
 					t.Errorf("outage role or registration moved %s's original time to %d", ids[i], entry.ProjectsCheckedAt)
 				}
-				if !outage && (len(entry.Projects) != 0 || entry.ProjectsCheckedAt <= base.UnixMilli()) {
+				if !outage && (!refusedAlone(entry, "PRIV") || entry.ProjectsCheckedAt <= base.UnixMilli()) {
 					t.Errorf("explicit refusal left %s with %+v", ids[i], entry)
 				}
 			}
@@ -442,9 +451,8 @@ func TestCipherRemovalStopsRegisteredSilentAndRoleOnlyMail(t *testing.T) {
 					if outage || i == 1 {
 						requireMarkerFirst(t, id, stands[i], public)
 						r.requireReceivedSender(t, "the direct message at minute ten", id, stands[i].receive(t, 1)[0], directs[i], idAlone)
-						testwait.Until(t, "expired mail and its quote to remain unacknowledged", func() (*natsgo.ConsumerInfo, bool) {
-							info := consumerInfo(t, r.privateRig, id)
-							return info, info.AckFloor.Stream < privateSeq && info.NumAckPending >= 2 && info.Delivered.Stream >= publicSeq
+						awaitConsumer(t, "expired mail and its quote to remain unacknowledged", r.privateRig, id, func(info *natsgo.ConsumerInfo) bool {
+							return info.AckFloor.Stream < privateSeq && info.NumAckPending >= 2 && info.Delivered.Stream >= publicSeq
 						})
 						return
 					}
@@ -475,9 +483,8 @@ func TestCipherRegistrationAfterARemovalDropsTheSilentAgentsQueuedPrivateMail(t 
 	}
 	r.register(t, id, token)
 	requireMarkerFirst(t, id+" after Dispatch's no", stand, marker)
-	testwait.Until(t, "the removed agent's private queue to leave its consumer", func() (*natsgo.ConsumerInfo, bool) {
-		info := consumerInfo(t, r.privateRig, id)
-		return info, info.AckFloor.Stream >= markerSeq && info.NumAckPending == 0
+	awaitConsumer(t, "the removed agent's private queue to leave its consumer", r.privateRig, id, func(info *natsgo.ConsumerInfo) bool {
+		return info.AckFloor.Stream >= markerSeq && info.NumAckPending == 0
 	})
 	if got := r.withheld(t, withheldPrivateProject); got != int64(len(queued)) {
 		t.Errorf("private frames dropped after the registration = %d, want each of the %d queued", got, len(queued))
@@ -513,7 +520,7 @@ func TestCipherOutageKeepsTopicsRolesAndWaitingMailUntilRegistration(t *testing.
 			}
 		}
 		entry := leaderEntry(t, r.privateRig, ids[i])
-		if entry.ProjectsCheckedAt != base.UnixMilli() || !slices.Equal(entry.Projects, []string{"PRIV"}) {
+		if entry.ProjectsCheckedAt != base.UnixMilli() || !slices.Equal(entry.Projects, []string{"PRIV"}) || len(entry.RefusedProjects) != 0 {
 			t.Fatalf("outage registration changed %s's original project check at %s: %+v, want PRIV checked at %d", ids[i], r.clock.Now().Sub(base), entry, base.UnixMilli())
 		}
 	}
@@ -547,9 +554,8 @@ func TestCipherOutageKeepsTopicsRolesAndWaitingMailUntilRegistration(t *testing.
 			t.Fatalf("outage mail terminal answer for %s = %s; want a NAK asking the server to wait %s", ids[i], answer, 20*time.Millisecond)
 		}
 		stand.noneBefore(t, public)
-		testwait.Until(t, "outage mail to remain pending", func() (*natsgo.ConsumerInfo, bool) {
-			info := consumerInfo(t, r.privateRig, ids[i])
-			return info, info.AckFloor.Stream < waitingSeq && info.NumAckPending >= 2 && info.Delivered.Stream >= publicSeq
+		awaitConsumer(t, "outage mail to remain pending", r.privateRig, ids[i], func(info *natsgo.ConsumerInfo) bool {
+			return info.AckFloor.Stream < waitingSeq && info.NumAckPending >= 2 && info.Delivered.Stream >= publicSeq
 		})
 	}
 	r.dispatch.SetProjectsDown(false)
@@ -577,9 +583,8 @@ func TestCipherOutageKeepsTopicsRolesAndWaitingMailUntilRegistration(t *testing.
 				t.Fatalf("outage lost %s's explicit private interest %s: %+v", id, topic, row)
 			}
 		}
-		testwait.Until(t, "recovered mail to be acknowledged", func() (*natsgo.ConsumerInfo, bool) {
-			info := consumerInfo(t, r.privateRig, id)
-			return info, info.AckFloor.Stream >= publicSeq && info.NumAckPending == 0
+		awaitConsumer(t, "recovered mail to be acknowledged", r.privateRig, id, func(info *natsgo.ConsumerInfo) bool {
+			return info.AckFloor.Stream >= publicSeq && info.NumAckPending == 0
 		})
 		marker, _ := r.storeEvent(t, contracts.LegacyAgentSubject(id))
 		stands[i].noneBefore(t, marker)
@@ -602,8 +607,8 @@ func TestMailOfferedOnceDispatchsNoIsNineMinutesOldWaitsForTheNextAnswer(t *test
 				tokens[i] = r.mint(t, id, true)
 				stands[i] = startSessionStandIn(t, r.url, id, answerDone)
 				r.register(t, id, tokens[i])
-				if entry := leaderEntry(t, r.privateRig, id); len(entry.Projects) != 0 || entry.ProjectsCheckedAt != refused.UnixMilli() {
-					t.Fatalf("Dispatch's no left %s with %+v, want no project and the time of the no", id, entry)
+				if entry := leaderEntry(t, r.privateRig, id); !refusedAlone(entry, "PRIV") || entry.ProjectsCheckedAt != refused.UnixMilli() {
+					t.Fatalf("Dispatch's no left %s with %+v, want PRIV named and refused at the time of the no", id, entry)
 				}
 			}
 			r.dispatch.SetProjectsDown(true)
@@ -661,9 +666,8 @@ func TestMailOfferedOnceDispatchsNoIsNineMinutesOldWaitsForTheNextAnswer(t *test
 			last, lastSeq := r.storeEvent(t, infraEvent)
 			for i, id := range ids {
 				requireMarkerFirst(t, id+" after Dispatch's next answer", stands[i], last)
-				testwait.Until(t, "the mail that waited to leave "+id+"'s consumer", func() (*natsgo.ConsumerInfo, bool) {
-					info := consumerInfo(t, r.privateRig, id)
-					return info, info.AckFloor.Stream >= lastSeq && info.NumAckPending == 0
+				awaitConsumer(t, "the mail that waited to leave "+id+"'s consumer", r.privateRig, id, func(info *natsgo.ConsumerInfo) bool {
+					return info.AckFloor.Stream >= lastSeq && info.NumAckPending == 0
 				})
 			}
 			if got := r.withheld(t, withheldPrivateProject); got != dropped {
@@ -716,8 +720,8 @@ func TestTheListenersOwnVerifierBringsAMembersProjectsWithTheirCheck(t *testing.
 	r.removeMember()
 	r.at(t, r.clock.Now().Add(projectaccess.CacheTTL))
 	r.register(t, removed, r.mint(t, removed, true))
-	if entry := leaderEntry(t, r.privateRig, removed); len(entry.Projects) != 0 || entry.ProjectsCheckedAt != r.clock.Now().UnixMilli() {
-		t.Fatalf("the removed person's registration left %+v, want no project and the time of Dispatch's no", entry)
+	if entry := leaderEntry(t, r.privateRig, removed); !refusedAlone(entry, "PRIV") || entry.ProjectsCheckedAt != r.clock.Now().UnixMilli() {
+		t.Fatalf("the removed person's registration left %+v, want PRIV named and refused at the time of Dispatch's no", entry)
 	}
 }
 
@@ -754,8 +758,8 @@ func TestLegacyMailWaitsUntilARoleClaimSuppliesACheck(t *testing.T) {
 						}
 					}
 					entry := leaderEntry(t, r.privateRig, id)
-					if ownToken && (len(entry.Projects) != 0 || entry.ProjectsCheckedAt == 0) {
-						t.Fatalf("the token's claim after Dispatch's refusal left %+v, want no project and a check time", entry)
+					if ownToken && (!refusedAlone(entry, "PRIV") || entry.ProjectsCheckedAt == 0) {
+						t.Fatalf("the token's claim after Dispatch's refusal left %+v, want PRIV named and refused with a check time", entry)
 					}
 					if !ownToken && entry.ProjectsCheckedAt != 0 {
 						t.Fatalf("a role claim created legacy mail time %d", entry.ProjectsCheckedAt)
@@ -770,9 +774,8 @@ func TestLegacyMailWaitsUntilARoleClaimSuppliesACheck(t *testing.T) {
 				if ownToken {
 					continue
 				}
-				testwait.Until(t, "the legacy entry's private mail to stay unacknowledged", func() (*natsgo.ConsumerInfo, bool) {
-					info := consumerInfo(t, r.privateRig, id)
-					return info, info.AckFloor.Stream < privateSeq && info.NumAckPending >= 1 && info.Delivered.Stream >= markerSeq
+				awaitConsumer(t, "the legacy entry's private mail to stay unacknowledged", r.privateRig, id, func(info *natsgo.ConsumerInfo) bool {
+					return info.AckFloor.Stream < privateSeq && info.NumAckPending >= 1 && info.Delivered.Stream >= markerSeq
 				})
 			}
 			if ownToken {
@@ -815,9 +818,8 @@ func TestALegacyAgentsOwnClaimsDuringAnOutageGiveNoPrivateMailFromMinuteTen(t *t
 		claimAt(after)
 		public, publicSeq := r.storeEvent(t, infraEvent)
 		requireMarkerFirst(t, fmt.Sprintf("%s after its claim %s after the removal", id, after), stand, public)
-		testwait.Until(t, "the legacy agent's private mail to stay unacknowledged", func() (*natsgo.ConsumerInfo, bool) {
-			info := consumerInfo(t, r.privateRig, id)
-			return info, info.AckFloor.Stream < privateSeq && info.NumAckPending >= 1 && info.Delivered.Stream >= publicSeq
+		awaitConsumer(t, "the legacy agent's private mail to stay unacknowledged", r.privateRig, id, func(info *natsgo.ConsumerInfo) bool {
+			return info.AckFloor.Stream < privateSeq && info.NumAckPending >= 1 && info.Delivered.Stream >= publicSeq
 		})
 	}
 }
