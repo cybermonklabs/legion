@@ -195,6 +195,8 @@ Workloads:
     -schedule-start-minute N starts at minute N (0 to 59); warm-up stays at the mean.
     The window must fit inside that hour. -mix-hour defaults to the file's hour;
     day and a different hour are refused. -phase-copies cannot use -schedule.
+    -mean-rate sends a step after the measured hour, which has no schedule, at the mean
+    rate of -mix-hour, also from a load by agents that names the measured hour's schedule.
   Replay and mix both require -events 0 and -requests 0 and set their own sessions.
     Bundle replay refuses -schedule. Use loadgen replay-plan to count offline.
 
@@ -1199,6 +1201,9 @@ func execute(cfg runConfig, sf seedFile) error {
 	a.journal = cfg.journal
 	defer a.client.CloseIdleConnections()
 	if cfg.mixReplay != nil {
+		if err := st.prepareCloses(ctx, a); err != nil {
+			return err
+		}
 		if err := st.prepareMix(ctx); err != nil {
 			return err
 		}
@@ -2691,6 +2696,7 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 		busCancel()
 		live := mixSocketCounts{Registered: cfg.live, Open: liveSocketsOpen, Reconnected: live.sockets.reconnected.Load()}
 		sum.Mix = st.mix.record(reqs, commits, frames, live)
+		sum.Mix.Closes = st.mix.closesRecord(cfg.ep.pg)
 		if st.mix.phaseReceipts != nil {
 			ledger := st.mix.phaseReceipts.snapshot()
 			sum.Requests.PhaseReceipts = &ledger

@@ -34,6 +34,8 @@ const mixUnmeasuredBelow = 0.95
 
 const mixMessageEvery = 20
 
+const mixMeanRateFlag = "mean-rate"
+
 const (
 	mixPersonKind    = accesslog.KindUser
 	mixAnonymousKind = accesslog.KindAnonymous
@@ -41,7 +43,7 @@ const (
 
 type mixReplayOptions struct {
 	mixPath, copyPath      string
-	rate, sessions         float64
+	rate, share, sessions  float64
 	registered             float64
 	rosterSessionsPath     string
 	rosterIDs              []string
@@ -56,18 +58,24 @@ type mixReplayOptions struct {
 	daemonBrokerTokensFile string
 	schedule               *mixScheduleInput
 	scheduleStart          int
-	topUpPath              string
-	topUp                  *mixTopUpInput
-	loadSeconds            float64
-	searchProfilePath      string
-	searchProfile          *searchProfileInput
-	searchReplaceMissing   bool
-	searchPoolPath         string
+	// meanRate sends the whole window at the mean rate of the mix's hour. A load by agents that names a
+	// schedule is refused without that schedule but for this, since the schedule is of the measured
+	// hour's window alone and a step after it has none.
+	meanRate             bool
+	topUpPath            string
+	topUp                *mixTopUpInput
+	loadSeconds          float64
+	searchProfilePath    string
+	searchProfile        *searchProfileInput
+	searchReplaceMissing bool
+	searchPoolPath       string
 }
+
+func (o mixReplayOptions) multiple() float64 { return o.rate * cmp.Or(o.share, 1) }
 
 type mixFlags struct {
 	mix, copy, hour, only  *string
-	rate, sessions         *float64
+	rate, share, sessions  *float64
 	registered             *float64
 	rosterSessionsPath     *string
 	changes                *mixChangeFlags
@@ -78,6 +86,7 @@ type mixFlags struct {
 	daemonBrokerTokensFile *string
 	fs                     *flag.FlagSet
 	scheduleStart          *int
+	meanRate               *bool
 	topUp                  *string
 	searchProfile          *string
 	searchReplaceMissing   *bool
@@ -86,12 +95,13 @@ type mixFlags struct {
 
 func registerMixFlags(fs *flag.FlagSet) *mixFlags {
 	f := &mixFlags{
-		mix:           fs.String("mix", "", "the saved mix, mix-<day>.json of loadgen mix-fetch (required with -source mix)"),
+		mix:           fs.String("mix", "", "the saved mix, mix-<day>.json of loadgen mix-fetch or mix-agents-<day>T<HH>.json of loadgen mix-agents (required with -source mix)"),
 		copy:          fs.String("copy", "", "the copy record, copy.json of loadgen copy (required with -source mix)"),
 		hour:          fs.String("mix-hour", mixHourPeak, "the mix's hour: day (day's mean), peak (busiest hour), or HH (00 to 23); with -schedule, defaults to its hour and must match it"),
 		only:          fs.String("mix-only", "", "run this one entry of the mix alone, by its name in summary.json mix.entries (\"GET /api/v2/issues/{key}?exclude=artifacts\")"),
 		createProject: fs.String("mix-create-project", "", "send issue creates to this existing copy project. Empty keeps the saved project spread. Other draws stay unchanged"),
 		rate:          fs.Float64("rate-multiple", 1, "r: every route of the mix at its rate of -mix-hour times r"),
+		share:         fs.Float64("share", 1, mixShareUsage+"; the live sessions, the registered sessions, the open sockets and the schedule's factors stay whole"),
 		sessions:      fs.Float64("session-multiple", 1, "s: the live sessions and the browser and document sockets times s"),
 		registered: fs.Float64("registered-session-multiple", 0, "the sessions that register with the listener times this, in place of s, at most s: each has a consumer of its own on "+
 			"the bus. Every session that writes or that a request names is one of them, but the polls' and the readers are of all; 0, the default, registers all"),
@@ -105,7 +115,9 @@ func registerMixFlags(fs *flag.FlagSet) *mixFlags {
 		searchReplaceMissing: fs.Bool("search-replace-missing", false, "diagnostic seed runs only: replace missing search classes or project groups with the nearest available, counting replacements separately; counted campaigns refuse this switch"),
 		searchPoolPath:       fs.String("search-pools", "", "private pool file prepared for this copy and profile before neighbour load"),
 	}
-	fs.Var(f.changes, "mix-change", "a change of the mix, repeatable: 'add <METHOD> <route>[?query] like <METHOD> <route> [callers=<kind>] share=<f>' or 'move <f> <METHOD> <route> -> <METHOD> <route>[?query] [callers=<kind>]'")
+	fs.Var(f.changes, "mix-change", "a change of the mix, repeatable: "+mixChangeForms+". "+
+		"one-project adds a line of its own, beside the mix's, that creates issues in one project of the copy or moves its open issues on the board: the project KEY, or without KEY the one with the most creates. "+
+		"-share multiplies per-hour=<n> and -rate-multiple does not. A run with such a line passes no load at ten times")
 	for _, c := range mixCredentialFiles {
 		f.credentialFiles[c.kind] = fs.String(c.flag, "", "file holding "+c.holds+", which each request the named day's line names caller kind "+
 			c.kind+", or names a session under a "+c.kind+" credential, presents; a run whose mix holds such requests and no such file is refused")
@@ -113,13 +125,15 @@ func registerMixFlags(fs *flag.FlagSet) *mixFlags {
 	f.brokerKeyFile = fs.String(mixBrokerKeyFlag, "", "file holding the PEM (EC PRIVATE KEY or PRIVATE KEY) of the P-256 key -broker-token-file's token is bound to, which signs each request's DPoP proof")
 	f.daemonBrokerTokensFile = fs.String(mixDaemonTokensFlag, "", "JSON object mapping each copy project to its daemon's broker token, bound to -broker-key-file; required for daemon-only session writes that the mix names under broker-token")
 	f.scheduleStart = fs.Int("schedule-start-minute", 0, "with -schedule: the source minute, 0 to 59, the measured window starts at (default 0); warm-up stays at the hour's mean rate")
+	f.meanRate = fs.Bool(mixMeanRateFlag, false, "for a step after the measured hour, which has no schedule: send the whole window at the mean rate of -mix-hour, "+
+		"also where -mix is a load by agents that names the measured hour's schedule. Refused with -schedule, -phase-copies and -mix-hour day; loadgen judge -floors "+floorsTenfold+" refuses the step")
 	f.fs = fs
 	return f
 }
 
 func (f *mixFlags) options(rngSeed uint64) (mixReplayOptions, error) {
-	o := mixReplayOptions{mixPath: *f.mix, copyPath: *f.copy, rate: *f.rate, sessions: *f.sessions, registered: *f.registered, hour: *f.hour,
-		changes: slices.Clone(*f.changes), only: *f.only, createProject: *f.createProject, rngSeed: rngSeed, phaseCopies: *f.phaseCopies,
+	o := mixReplayOptions{mixPath: *f.mix, copyPath: *f.copy, rate: *f.rate, share: *f.share, sessions: *f.sessions, registered: *f.registered, hour: *f.hour,
+		changes: slices.Clone(*f.changes), only: *f.only, createProject: *f.createProject, rngSeed: rngSeed, phaseCopies: *f.phaseCopies, meanRate: *f.meanRate,
 		credentialFiles: map[string]string{}, brokerKeyFile: *f.brokerKeyFile, daemonBrokerTokensFile: *f.daemonBrokerTokensFile}
 	o.topUpPath = *f.topUp
 	o.searchProfilePath = *f.searchProfile
@@ -142,8 +156,15 @@ func (f *mixFlags) options(rngSeed uint64) (mixReplayOptions, error) {
 		return o, fmt.Errorf("-registered-session-multiple must be from 0 to -session-multiple's %g, not %g", o.sessions, o.registered)
 	case o.phaseCopies < 0:
 		return o, fmt.Errorf("-phase-copies must be at least 1, or 0 for a window, not %d", o.phaseCopies)
+	case o.meanRate && o.phaseCopies > 0:
+		return o, fmt.Errorf("-%s cannot be used with -phase-copies: the pre-window phase is no step of an hour", mixMeanRateFlag)
+	case o.meanRate && o.hour == mixHourDay:
+		return o, fmt.Errorf("-%s cannot be used with -mix-hour day: it sends the mean rate of one hour", mixMeanRateFlag)
 	case o.topUpPath != "" && (o.phaseCopies > 0 || o.only != ""):
 		return o, fmt.Errorf("-mix-top-up cannot be combined with -phase-copies or -mix-only")
+	}
+	if err := checkMixShare(o.share); err != nil {
+		return o, err
 	}
 	if _, err := parseMixHour(o.hour); err != nil {
 		return o, err
@@ -152,9 +173,9 @@ func (f *mixFlags) options(rngSeed uint64) (mixReplayOptions, error) {
 }
 
 func mixFlagNames() []string {
-	names := []string{"mix", "copy", "mix-hour", "mix-only", "mix-create-project", "rate-multiple", "session-multiple", "registered-session-multiple", "mix-change", "phase-copies", mixBrokerKeyFlag, mixDaemonTokensFlag}
+	names := []string{"mix", "copy", "mix-hour", "mix-only", "mix-create-project", "rate-multiple", "share", "session-multiple", "registered-session-multiple", "mix-change", "phase-copies", mixBrokerKeyFlag, mixDaemonTokensFlag}
 	names = append(names, "roster-sessions")
-	names = append(names, "mix-top-up")
+	names = append(names, "mix-top-up", mixMeanRateFlag)
 	names = append(names, "search-profile", "search-replace-missing", "search-pools")
 	for _, c := range mixCredentialFiles {
 		names = append(names, c.flag)
@@ -184,6 +205,8 @@ type mixEntry struct {
 	Family        routeFamily
 	Kind          routeKind
 	rates         map[string]float64
+	callerDays    map[string]float64
+	callerHours   map[string]mixHours
 	perDay        float64
 	perHour       mixHours
 	source        *mixRoute
@@ -198,6 +221,8 @@ type mixEntry struct {
 	searchKeys    []string
 	correlation   mixCorrelation
 	toppedUp      bool
+	oneProject    bool
+	closes        bool
 }
 
 func (e *mixEntry) finish() {
@@ -262,6 +287,8 @@ type mixLeftOut struct {
 	Why            string  `json:"why"`
 }
 
+const mixNoWorkloadRoute = "no workload route (family none)"
+
 type mixSetup struct {
 	opt              mixReplayOptions
 	doc              mixDocument
@@ -274,6 +301,7 @@ type mixSetup struct {
 	liveOpens        *mixEntry
 	changes          []mixChange
 	topUp            *mixTopUpRecord
+	oneProject       *mixOneProject
 	leftOut          []mixLeftOut
 	sessions         int
 	registered       int
@@ -302,21 +330,33 @@ func (s *mixSetup) mode() string {
 }
 
 func readMixFile(path string) (mixDocument, string, error) {
+	return readCompleteMix("-mix", path)
+}
+
+func readCompleteMix(flag, path string) (mixDocument, string, error) {
 	var doc mixDocument
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return doc, "", fmt.Errorf("-mix: %w", err)
+		return doc, "", fmt.Errorf("%s: %w", flag, err)
 	}
 	if err := json.Unmarshal(b, &doc); err != nil {
-		return doc, "", fmt.Errorf("-mix %s: %w", path, err)
+		return doc, "", fmt.Errorf("%s %s: %w", flag, path, err)
 	}
 	switch {
-	case doc.Schema != mixSchema:
-		return doc, "", fmt.Errorf("-mix %s has schema %d; this loadgen reads schema %d", path, doc.Schema, mixSchema)
+	case doc.JudgedFrom != "":
+		return doc, "", fmt.Errorf("%s %s is the judge's copy of a mix, which holds none of its keys; give the file whose SHA-256 is %s", flag, path, doc.JudgedFrom)
+	case doc.Schema != mixSchema && doc.Schema != mixAgentsSchema:
+		return doc, "", fmt.Errorf("%s %s has schema %d; this loadgen reads schema %d, a day's capture, and schema %d, a load by agents", flag, path, doc.Schema, mixSchema, mixAgentsSchema)
+	case (doc.Schema == mixAgentsSchema) != (doc.Agents != nil):
+		return doc, "", fmt.Errorf("%s %s has schema %d; a file holds the block agents where its schema is %d, and only there", flag, path, doc.Schema, mixAgentsSchema)
 	case doc.FamiliesVersion != familiesVersion:
-		return doc, "", fmt.Errorf("-mix %s was classed by families version %d; this loadgen's is %d", path, doc.FamiliesVersion, familiesVersion)
+		return doc, "", fmt.Errorf("%s %s was classed by families version %d; this loadgen's is %d", flag, path, doc.FamiliesVersion, familiesVersion)
 	case !doc.Source.Complete:
-		return doc, "", fmt.Errorf("-mix %s is not complete (source.complete false): a page of its sample was not read", path)
+		return doc, "", fmt.Errorf("%s %s is not complete (source.complete false): a page of its sample was not read, or its lines are far from the request counter", flag, path)
+	case doc.Agents != nil:
+		if err := doc.checkAgents(); err != nil {
+			return doc, "", fmt.Errorf("%s %s: %w", flag, path, err)
+		}
 	}
 	return doc, sha256Hex(b), nil
 }
@@ -383,6 +423,14 @@ func planMixSetup(o mixReplayOptions, doc mixDocument, mixSHA string, rec copyRe
 			return nil, err
 		}
 	}
+	if err := doc.checkShare(o.share); err != nil {
+		return nil, err
+	}
+	if doc.Agents != nil {
+		if hour, err = doc.Agents.checkReplay(o); err != nil {
+			return nil, err
+		}
+	}
 	if o.phaseCopies > rec.Multiple {
 		return nil, fmt.Errorf("-phase-copies %d is above the copy's multiple %d: copy k of a write goes to replica k of its item", o.phaseCopies, rec.Multiple)
 	}
@@ -402,31 +450,18 @@ func planMixSetup(o mixReplayOptions, doc mixDocument, mixSHA string, rec copyRe
 	for _, t := range rec.WriteTargets.Targets {
 		s.createTargets[t.EventType] = append(s.createTargets[t.EventType], t)
 	}
-	changes := make([]mixChange, 0, len(o.changes))
-	for _, text := range o.changes {
-		c, err := parseMixChange(text)
-		if err != nil {
-			return nil, err
-		}
-		changes = append(changes, c)
+	changes, err := parseMixChanges(o.changes)
+	if err != nil {
+		return nil, err
 	}
-	s.planPopulations()
-	s.planEntries()
-	for _, c := range changes {
-		if err := s.apply(c); err != nil {
-			return nil, err
-		}
+	if err := s.planLoad(changes); err != nil {
+		return nil, err
 	}
-	s.tenfold = tenfoldRateMultipleOf(s.offeredEntries())
+	s.tenfold = tenfoldOf(s.offeredEntries())
 	if hour == -2 {
 		s.hour = s.tenfold.Hour
-		s.entries, s.liveOpens, s.leftOut, s.sockets = nil, nil, nil, nil
-		s.planPopulations()
-		s.planEntries()
-		for _, c := range changes {
-			if err := s.apply(c); err != nil {
-				return nil, err
-			}
+		if err := s.planLoad(changes); err != nil {
+			return nil, err
 		}
 	}
 	if err := s.applyTopUp(); err != nil {
@@ -443,12 +478,22 @@ func planMixSetup(o mixReplayOptions, doc mixDocument, mixSHA string, rec copyRe
 		s.opt.rosterIDs = slices.Concat(rec.RegisteredIDs, rec.IDs)
 	}
 	s.changes = changes
+	if err := s.planOneProject(); err != nil {
+		return nil, err
+	}
 	if in := o.schedule; in != nil {
 		if err := in.checkHour(o.hour, s.hour); err != nil {
 			return nil, err
 		}
 	}
 	var refused []string
+	if doc.Agents != nil && o.only == "" {
+		for _, r := range doc.Routes {
+			if r.Family == familyNone && r.RequestsPerDay > mixRefuseAbove {
+				refused = append(refused, fmt.Sprintf("%s (%.0f a day): %s", mixEntryName(r.Method, r.Route, ""), r.RequestsPerDay, mixNoWorkloadRoute))
+			}
+		}
+	}
 	kept := s.entries[:0]
 	for _, e := range s.entries {
 		e.finish()
@@ -461,7 +506,7 @@ func planMixSetup(o mixReplayOptions, doc mixDocument, mixSHA string, rec copyRe
 			if e.source != nil {
 				perDay = e.source.RequestsPerDay
 			}
-			if perDay > mixRefuseAbove {
+			if perDay > mixRefuseAbove || e.oneProject {
 				refused = append(refused, fmt.Sprintf("%s (%.0f a day): %s", e.Name, perDay, why))
 			} else {
 				s.leftOut = append(s.leftOut, mixLeftOut{Name: e.Name, RequestsPerDay: perDay, Why: why})
@@ -510,6 +555,31 @@ func planMixSetup(o mixReplayOptions, doc mixDocument, mixSHA string, rec copyRe
 	return s, nil
 }
 
+func parseMixChanges(texts []string) ([]mixChange, error) {
+	changes := make([]mixChange, 0, len(texts))
+	for _, text := range texts {
+		c, err := parseMixChange(text)
+		if err != nil {
+			return nil, err
+		}
+		changes = append(changes, c)
+	}
+	return changes, nil
+}
+
+func (s *mixSetup) planLoad(changes []mixChange) error {
+	s.entries, s.liveOpens, s.leftOut, s.sockets = nil, nil, nil, nil
+	s.planPopulations()
+	s.planEntries()
+	for _, c := range changes {
+		if err := s.apply(c); err != nil {
+			return err
+		}
+	}
+	s.planCloses()
+	return nil
+}
+
 func busiestHour(h mixHours) int {
 	best := 0
 	for i, n := range h {
@@ -521,12 +591,11 @@ func busiestHour(h mixHours) int {
 }
 
 type mixTenfold struct {
-	RateMultiple float64 `json:"rate_multiple"`
-	Hour         int     `json:"hour"`
-	PerSecond    float64 `json:"per_second"`
+	Hour      int     `json:"hour"`
+	PerSecond float64 `json:"per_second"`
 }
 
-func tenfoldRateMultipleOf(offered []*mixEntry) mixTenfold {
+func tenfoldOf(offered []*mixEntry) mixTenfold {
 	var hours mixHours
 	for _, e := range offered {
 		for h, n := range e.perHour {
@@ -534,17 +603,13 @@ func tenfoldRateMultipleOf(offered []*mixEntry) mixTenfold {
 		}
 	}
 	busiest := busiestHour(hours)
-	out := mixTenfold{Hour: busiest, PerSecond: hours[busiest] / time.Hour.Seconds()}
-	if out.PerSecond > 0 {
-		out.RateMultiple = math.Ceil(tenfoldPeakOfferedRPS/out.PerSecond*10-1e-9) / 10
-	}
-	return out
+	return mixTenfold{Hour: busiest, PerSecond: hours[busiest] / time.Hour.Seconds()}
 }
 
 func (s *mixSetup) offeredEntries() []*mixEntry {
 	var out []*mixEntry
 	for _, e := range s.entries {
-		if (s.opt.only == "" || e.Name == s.opt.only) && s.gap(e) == "" {
+		if !e.oneProject && (s.opt.only == "" || e.Name == s.opt.only) && s.gap(e) == "" {
 			out = append(out, e)
 		}
 	}
@@ -612,7 +677,10 @@ func (s *mixSetup) planPopulations() {
 	}
 	s.sessions = int(math.Round(peak * s.opt.sessions))
 	s.registered = int(math.Round(peak * cmp.Or(s.opt.registered, s.opt.sessions)))
-	s.pollsPerSecond = s.sessionStat().AnswersPollsPerSecond * s.opt.rate
+	if a := s.doc.Agents; a != nil {
+		s.registered = a.Registered
+	}
+	s.pollsPerSecond = s.sessionStat().AnswersPollsPerSecond * s.opt.multiple()
 	s.liveSockets = s.socketsOf(accesslog.LiveSocketRoute)
 	s.docSockets = s.socketsOf(mixDocSocketRoute)
 }
@@ -625,14 +693,14 @@ func (s *mixSetup) planEntries() {
 		name := mixEntryName(r.Method, r.Route, "")
 		switch r.Family {
 		case familyNone:
-			s.leftOut = append(s.leftOut, mixLeftOut{Name: name, RequestsPerDay: r.RequestsPerDay, Why: "no workload route (family none)"})
+			s.leftOut = append(s.leftOut, mixLeftOut{Name: name, RequestsPerDay: r.RequestsPerDay, Why: mixNoWorkloadRoute})
 			continue
 		case familyWebsockets:
 			if n, held := s.heldSockets(r.Route); held {
 				switch {
 				case n > 0 && r.Route == accesslog.LiveSocketRoute:
 					s.liveOpens = &mixEntry{Name: name, Method: r.Method, Route: r.Route, Family: r.Family, Kind: r.Kind,
-						rates:  map[string]float64{mixPersonKind: s.perSecond(r.RequestsPerDay, r.RequestsPerHour) * s.opt.rate},
+						rates:  map[string]float64{mixPersonKind: s.perSecond(r.RequestsPerDay, r.RequestsPerHour) * s.opt.multiple()},
 						perDay: r.RequestsPerDay, perHour: r.RequestsPerHour, source: r}
 				case n > 0:
 					s.sockets = append(s.sockets, mixSocketPlan{Method: r.Method, Route: r.Route, Family: r.Family, Kind: r.Kind,
@@ -662,9 +730,16 @@ func (s *mixSetup) planEntries() {
 
 func (s *mixSetup) addEntry(r *mixRoute, query string, rate, perDay float64, perHour mixHours) *mixEntry {
 	e := &mixEntry{Name: mixEntryName(r.Method, r.Route, query), Method: r.Method, Route: r.Route, Query: query,
-		Family: r.Family, Kind: r.Kind, rates: map[string]float64{}, perDay: perDay, perHour: perHour, source: r}
+		Family: r.Family, Kind: r.Kind, rates: map[string]float64{}, perDay: perDay, perHour: perHour, source: r,
+		callerDays: map[string]float64{}, callerHours: map[string]mixHours{}}
 	for kind, share := range callerShares(r) {
 		e.rates[kind] = rate * share
+		e.callerDays[kind] = perDay * share
+		var hours mixHours
+		for h, n := range perHour {
+			hours[h] = n * share
+		}
+		e.callerHours[kind] = hours
 	}
 	s.entries = append(s.entries, e)
 	return e
@@ -724,6 +799,7 @@ func (s *mixSetup) gap(e *mixEntry) string {
 		why = append(why, fmt.Sprintf("its query names what it reads (%s), and the replay builds no such query", strings.Join(q.Subject, ", ")))
 	}
 	if s.pools.read {
+		why = append(why, s.pools.readItemGaps(e, correlation)...)
 		owners, project := s.docOwners(e.Route)
 		if s.seeded() && correlation == correlateNone {
 			for _, hole := range routeHoles(e.Route) {
@@ -758,10 +834,10 @@ func (s *mixSetup) gap(e *mixEntry) string {
 			why = append(why, fmt.Sprintf("its {id} names a row of %s, each part of one issue, and the copy holds none", table.pool()))
 		case correlation == correlateTarget && s.pools.targets[mount] == nil:
 			why = append(why, fmt.Sprintf("it writes to %s, and the copy holds none", mixTargetSpecs[mount].what))
-		case mixUploads[mount] && len(s.pools.uploadSizes) == 0 && len(s.pools.content.issuesOf(mount)) == 0:
+		case mixUploads[mount] && len(s.pools.uploadSizes) == 0:
 			of, from, to := s.uploadWindow()
-			why = append(why, fmt.Sprintf("its file takes the size of an upload of %s, and the copy holds no file version made from %s to %s",
-				mixUploadsWords[of], from.Format(time.RFC3339), to.Format(time.RFC3339)))
+			why = append(why, fmt.Sprintf("its file takes the size of an upload of %s, and the copy holds no file version made from %s to %s (%s)",
+				mixUploadsWords[of], from.Format(time.RFC3339), to.Format(time.RFC3339), s.uploadsWhy(of)))
 		case mount == "POST /api/v1/deploys" && len(s.pools.deployPairs) == 0:
 			why = append(why, "its body names a repository and program with a live production or graph check, and the copy holds none")
 		}
@@ -779,12 +855,38 @@ func (s *mixSetup) gap(e *mixEntry) string {
 
 func (s *mixSetup) seeded() bool { return s.copy.Source.Kind == copySourceSeed }
 
-func (s *mixSetup) uploadWindow() (of string, from, to time.Time) {
-	shift := time.Duration(s.copy.TimeShiftSeconds * float64(time.Second))
-	if !s.seeded() {
-		return mixUploadsOfDay, s.doc.Source.From.Add(shift), s.doc.Source.To.Add(shift)
+func (s *mixSetup) heldDay() (of string, from, to time.Time) {
+	of, from, to = mixUploadsOfDay, s.doc.Source.From, s.doc.Source.To
+	if recovery := s.copy.Clone.RecoveryPoint; !recovery.IsZero() && to.After(recovery) {
+		of = mixUploadsOfLastFullDay
+		from, to = lastFullDay(recovery)
 	}
+	shift := time.Duration(s.copy.TimeShiftSeconds * float64(time.Second))
+	return of, from.Add(shift), to.Add(shift)
+}
+
+func (s *mixSetup) uploadWindow() (of string, from, to time.Time) {
+	if !s.seeded() {
+		return s.heldDay()
+	}
+	shift := time.Duration(s.copy.TimeShiftSeconds * float64(time.Second))
 	return mixUploadsOfSeed, s.copy.WriteTargets.From.Add(shift), s.copy.WriteTargets.To.Add(shift)
+}
+
+func (s *mixSetup) uploadsWhy(of string) string {
+	recovery := s.copy.Clone.RecoveryPoint.UTC()
+	mixsDay := fmt.Sprintf("the mix's day, %s to %s,", s.doc.Source.From.UTC().Format(time.RFC3339), s.doc.Source.To.UTC().Format(time.RFC3339))
+	switch {
+	case of == mixUploadsOfSeed:
+		return "the copy is of a seed, which holds no upload of the mix's day"
+	case of == mixUploadsOfLastFullDay:
+		day, _ := lastFullDay(recovery)
+		return fmt.Sprintf("%s does not end by the copy's recovery point %s, and the last full UTC day before that is %s",
+			mixsDay, recovery.Format(time.RFC3339), day.Format(time.DateOnly))
+	case recovery.IsZero():
+		return copyRecordFile + " names no recovery point to compare the mix's day with"
+	}
+	return fmt.Sprintf("%s ends by the copy's recovery point %s", mixsDay, recovery.Format(time.RFC3339))
 }
 
 func mixRouteGaps(doc mixDocument, rec copyRecord) []string {
