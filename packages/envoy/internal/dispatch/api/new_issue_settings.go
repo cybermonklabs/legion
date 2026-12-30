@@ -59,8 +59,11 @@ func (s *server) withholdNewIssueSession(ctx context.Context, set core.NewIssueS
 		return set, err
 	}
 	var seen bool
-	if err := s.Deps.Store.Pool.QueryRow(ctx, `select `+access.SessionClause("$1::text", "$2"),
-		set.Session, access.VisibilityArgument(viewer)).Scan(&seen); err != nil {
+	stop := core.AuthTimeOf(ctx).Span()
+	err = s.Deps.Store.Pool.QueryRow(ctx, `select `+access.SessionClause("$1::text", "$2"),
+		set.Session, access.VisibilityArgument(viewer)).Scan(&seen)
+	stop()
+	if err != nil {
 		return core.NewIssueSettings{}, fmt.Errorf("read whether the caller sees the new-issue session: %w", err)
 	}
 	if !seen {
