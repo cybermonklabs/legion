@@ -421,6 +421,8 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 	apitest.CloseIssue(t, w.Rig.Handler, finished)
 	w.Values["pullRequestIssue"] = finished
 	apitest.WritePullRequestHeads(t, w.Raw, apitest.PullRequestHead{Repo: "acme/finished-work" + suffix, Number: 1, State: "closed", Issue: finished})
+	w.Values["verifiedRepo"] = "acme/verified" + suffix
+	apitest.WritePullRequestHeads(t, w.Raw, apitest.PullRequestHead{Repo: w.Values["verifiedRepo"], Number: 1, State: "open", Issue: issue.Key})
 
 	apitest.PutStepOK(t, w.Rig.Handler, issue.Key, uuid.NewString(), apitest.ImplementerStart(daemonActor))
 	w.Values["phase"] = "planning"

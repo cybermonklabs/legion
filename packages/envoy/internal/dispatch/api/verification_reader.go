@@ -43,7 +43,8 @@ func (v *VerificationReader) DesignGateOpen(ctx context.Context, issueKey string
 }
 
 // Checks answers the issue's before-merge checks that apply to pr, each passing where the merge
-// gate reads a standing pass at pr.Head.
+// gate reads a standing pass at pr.Head. A failed read of a check's evidence, which leaves the
+// gate's results unread, answers an error.
 func (v *VerificationReader) Checks(ctx context.Context, issueKey string, pr verification.PR) ([]verification.Check, error) {
 	body, gate, err := v.gate.checksAt(ctx, issueKey, pr.Head, pr.Repo, pr.Number)
 	if err != nil {
@@ -53,7 +54,10 @@ func (v *VerificationReader) Checks(ctx context.Context, issueKey string, pr ver
 	if err != nil {
 		return nil, err
 	}
-	results, _ := gateResultsOf(body.Checks, head.applicable, head.known, gate.CiOKAbsent)
+	results, unread := gateResultsOf(body.Checks, head.applicable, head.known, gate.CiOKAbsent)
+	if len(unread) > 0 {
+		return nil, fmt.Errorf("read check %s of %s at %s: %s", unread[0].Check, issueKey, pr.Head, unread[0].Cause())
+	}
 	checks := []verification.Check{}
 	for _, block := range body.Checks {
 		if block.When != docs.CheckWhenBeforeMerge || !slices.Contains(head.applicable, block.BlockID) {

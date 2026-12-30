@@ -24,7 +24,12 @@ type MarksRig struct {
 
 func NewMarksRig(t *testing.T, issues int) *MarksRig {
 	t.Helper()
-	handler, database, _ := NewTestServer(t, TestServerOptions{})
+	return NewMarksRigServing(t, issues, TestServerOptions{})
+}
+
+func NewMarksRigServing(t *testing.T, issues int, options TestServerOptions) *MarksRig {
+	t.Helper()
+	handler, database, _ := NewTestServer(t, options)
 	r := &MarksRig{Handler: handler, Database: database}
 	r.Project(t, apitest.MarksProject, apitest.MarksOwnRepo)
 	for n := 1; n <= issues; n++ {

@@ -1,0 +1,359 @@
+//go:build testhooks
+
+package checks_test
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+)
+
+type verificationAnswer struct {
+	Repo     string  `json:"repo"`
+	Number   int     `json:"number"`
+	Head     string  `json:"head"`
+	Issue    *string `json:"issue"`
+	Revision int64   `json:"revision"`
+	Pass     bool    `json:"pass"`
+	LegionPR bool    `json:"legion_pr"`
+	Counted  []struct {
+		Kind    string `json:"kind"`
+		ID      string `json:"id"`
+		Commit  string `json:"commit"`
+		Source  string `json:"source"`
+		Detail  string `json:"detail"`
+		Carried *struct {
+			From   string `json:"from"`
+			Answer string `json:"answer"`
+		} `json:"carried"`
+	} `json:"counted"`
+	Missing []verificationMissing `json:"missing"`
+}
+
+type verificationMissing struct {
+	Kind   string `json:"kind"`
+	Detail string `json:"detail"`
+}
+
+func (a verificationAnswer) counted(kind string) []string {
+	var out []string
+	for _, record := range a.Counted {
+		if record.Kind == kind {
+			out = append(out, record.ID+" at "+record.Commit+" by "+record.Source)
+		}
+	}
+	return out
+}
+
+func verificationRequest(t *testing.T, handler http.Handler, login, repo string, number int) *httptest.ResponseRecorder {
+	t.Helper()
+	query := url.Values{"repo": {repo}, "number": {strconv.Itoa(number)}}
+	return apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/verification?"+query.Encode(), nil, login)
+}
+
+func readVerification(t *testing.T, handler http.Handler, login, repo string, number int) verificationAnswer {
+	t.Helper()
+	response := verificationRequest(t, handler, login, repo, number)
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET verification of %s#%d as %s = HTTP %d %s; want 200", repo, number, login, response.Code, response.Body.String())
+	}
+	var answer verificationAnswer
+	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+		t.Fatalf("decode the decision %s: %v", response.Body.String(), err)
+	}
+	return answer
+}
+
+func newVerificationRig(t *testing.T, verification string, more ...string) gateRig {
+	t.Helper()
+	r := newGateRig(t, verification, more...)
+	api.ServerDepsForTest(r.served).Verification = true
+	return r
+}
+
+func TestTheVerificationRouteIsOffUntilTheSettingIsOn(t *testing.T) {
+	t.Parallel()
+	r := newGateRig(t, gateCheck)
+	r.Pass(t, "k1", apitest.HeadCommit)
+	off := verificationRequest(t, r.handler, "alice", r.repo, 70)
+	if off.Code != http.StatusNotFound || apitest.ResponseCode(t, off) != "FEATURE_OFF" {
+		t.Fatalf("with DISPATCH_VERIFICATION off: HTTP %d %s; want 404 FEATURE_OFF", off.Code, off.Body.String())
+	}
+	api.ServerDepsForTest(r.served).Verification = true
+	if on := verificationRequest(t, r.handler, "alice", r.repo, 70); on.Code != http.StatusOK {
+		t.Fatalf("with DISPATCH_VERIFICATION on: HTTP %d %s; want 200", on.Code, on.Body.String())
+	}
+}
+
+// TestTheVerificationRouteAnswersADecision decides an ordinary pull request at its stored head:
+// the check's pass at the head counts and names the session that recorded it, and the decision
+// fails while no acceptance names the pull request. The assignee's acceptance at the head passes
+// it, a fail of the check at the head fails it again, and a repo spelled in other case reads the
+// same row.
+func TestTheVerificationRouteAnswersADecision(t *testing.T) {
+	t.Parallel()
+	r := newVerificationRig(t, gateCheck)
+	pass := r.Pass(t, "k1", apitest.HeadCommit)
+	answer := readVerification(t, r.handler, "alice", r.repo, 70)
+	if answer.Repo != r.repo || answer.Number != 70 || answer.Head != apitest.HeadCommit || answer.Issue == nil || *answer.Issue != r.issue ||
+		answer.Revision != 0 || answer.LegionPR || answer.Pass {
+		t.Fatalf("the decision of #70 = %+v; want %s#70 at %s of %s, revision 0, not Legion, not passing", answer, r.repo, apitest.HeadCommit, r.issue)
+	}
+	wantCheck := []string{pass + " at " + apitest.HeadCommit + " by session ses-implementer (implementer)"}
+	if got := answer.counted("check"); !slices.Equal(got, wantCheck) {
+		t.Fatalf("counted checks = %q; want %q", got, wantCheck)
+	}
+	if want := []verificationMissing{{Kind: "acceptance", Detail: "no acceptance names #70"}}; !slices.Equal(answer.Missing, want) {
+		t.Fatalf("missing = %+v; want %+v", answer.Missing, want)
+	}
+
+	recordAssigneeGateAcceptanceOf(t, r, 70, apitest.HeadCommit)
+	answer = readVerification(t, r.handler, "alice", "ACME/Widgets", 70)
+	accepted := answer.counted("acceptance")
+	if answer.Repo != r.repo || !answer.Pass || len(answer.Missing) != 0 || len(accepted) != 1 || !strings.Contains(accepted[0], "alice") {
+		t.Fatalf("after the assignee's acceptance, read as ACME/Widgets: %+v; want %s#70 passing with alice's acceptance counted", answer, r.repo)
+	}
+
+	if response := testserver.RecordResult(t, r.handler, r.issue, apitest.ResultBody("k1", "fail", apitest.HeadCommit, map[string]any{"failed": 1})); response.Code != http.StatusCreated {
+		t.Fatalf("record a fail of k1 at the head: status=%d body=%s", response.Code, response.Body.String())
+	}
+	answer = readVerification(t, r.handler, "alice", r.repo, 70)
+	if answer.Pass || len(answer.counted("check")) != 0 || len(answer.Missing) != 1 || answer.Missing[0].Kind != "check" ||
+		!strings.HasPrefix(answer.Missing[0].Detail, "k1 reads ") {
+		t.Fatalf("after a fail of k1 at the head: %+v; want k1 missing and no check counted", answer)
+	}
+}
+
+func TestTheVerificationRouteAnswersNotFoundForAPullRequestNoIssueOwns(t *testing.T) {
+	t.Parallel()
+	r := newVerificationRig(t, gateCheck)
+	store := api.ServerDepsForTest(r.served).Store
+	apitest.WriteHead(t, store, r.repo, 71, apitest.HeadCommit, "open", "")
+	apitest.WriteHead(t, store, r.repo, 72, apitest.HeadCommit, "closed", r.issue)
+	for _, number := range []int{71, 72, 73} {
+		response := verificationRequest(t, r.handler, "alice", r.repo, number)
+		if response.Code != http.StatusNotFound || apitest.ResponseCode(t, response) != "NOT_FOUND" {
+			t.Errorf("#%d: HTTP %d %s; want 404 NOT_FOUND", number, response.Code, response.Body.String())
+		}
+	}
+}
+
+func TestTheVerificationRouteDecidesAPullRequestForTheIssueThatLinksIt(t *testing.T) {
+	t.Parallel()
+	const linked = "acme/gadgets"
+	r := newVerificationRig(t, gateCheck, linked)
+	apitest.WriteHead(t, api.ServerDepsForTest(r.served).Store, linked, 5, apitest.HeadCommit, "open", "")
+	if _, err := api.ServerDepsForTest(r.served).Store.Pool.Exec(t.Context(),
+		`insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, r.issue, "https://github.com/"+linked+"/pull/5"); err != nil {
+		t.Fatal(err)
+	}
+	answer := readVerification(t, r.handler, "alice", linked, 5)
+	if answer.Issue == nil || *answer.Issue != r.issue || answer.Head != apitest.HeadCommit || answer.Repo != linked ||
+		!slices.Contains(answer.Missing, verificationMissing{Kind: "acceptance", Detail: "no acceptance names #5"}) {
+		t.Fatalf("the decision of %s#5 = %+v; want it decided for %s, which links it, at %s", linked, answer, r.issue, apitest.HeadCommit)
+	}
+}
+
+// TestVerificationPRIssueTakesTheHeadRowsIssueBeforeALink reads verification_pr_issue: the issue
+// of the pull request's head row first, of the row that delivery.HeadWinsItsSpellings picks among
+// its case spellings, then the least issue key of another repository that links the pull request,
+// and null where neither names one.
+func TestVerificationPRIssueTakesTheHeadRowsIssueBeforeALink(t *testing.T) {
+	t.Parallel()
+	const linked = "acme/gadgets"
+	r := newVerificationRig(t, gateCheck, linked, "acme/docs")
+	other := testserver.IssueInRepository(t, r.handler, "LINK", "acme/docs", "Links a pull request of another repository").Key
+	pool, ctx := api.ServerDepsForTest(r.served).Store.Pool, t.Context()
+	head := func(repo string, number int, sha, issue string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, state, issue_key, event_at)
+			values ($1, $2, $3, 'open', nullif($4, ''), now())
+			on conflict (repo, number) do update set head_sha = excluded.head_sha, issue_key = excluded.issue_key`, repo, number, sha, issue); err != nil {
+			t.Fatalf("store the head of %s#%d: %v", repo, number, err)
+		}
+	}
+	link := func(issue string, number int) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
+			issue, "https://github.com/"+linked+"/pull/"+strconv.Itoa(number)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	issueOf := func(repo string, number int) string {
+		t.Helper()
+		var issue *string
+		if err := pool.QueryRow(ctx, `select verification_pr_issue($1, $2)`, repo, number).Scan(&issue); err != nil {
+			t.Fatalf("verification_pr_issue(%s, %d): %v", repo, number, err)
+		}
+		if issue == nil {
+			return "null"
+		}
+		return *issue
+	}
+	require := func(name, repo string, number int, want string) {
+		t.Helper()
+		if got := issueOf(repo, number); got != want {
+			t.Errorf("%s: verification_pr_issue(%s, %d) = %s; want %s", name, repo, number, got, want)
+		}
+	}
+
+	head(linked, 5, apitest.HeadCommit, other)
+	link(r.issue, 5)
+	require("a head row's issue beside a link", linked, 5, other)
+	head(linked, 5, apitest.HeadCommit, "")
+	require("a head row with no issue beside a link", linked, 5, r.issue)
+	link(other, 5)
+	require("two links", "ACME/Gadgets", 5, min(r.issue, other))
+	link(other, 6)
+	require("a link and no head row", linked, 6, other)
+	require("neither a head row nor a link", linked, 7, "null")
+
+	head("Acme/Gadgets", 8, apitest.HeadCommit, other)
+	head(linked, 8, apitest.NewHeadCommit, r.issue)
+	var winner string
+	if err := pool.QueryRow(ctx, `select h.issue_key from pull_request_heads h
+		where lower(h.repo) = $1 and h.number = 8 and `+delivery.HeadWinsItsSpellings, linked).Scan(&winner); err != nil {
+		t.Fatal(err)
+	}
+	for _, repo := range []string{linked, "Acme/Gadgets", "ACME/GADGETS"} {
+		require("two case spellings of one pull request", repo, 8, winner)
+	}
+}
+
+// TestTheVerificationRouteShowsAPrivateProjectAsTheCheckRunDoes reads the decision of a pull
+// request of a private project as a full member who cannot see that project: the answer keeps the
+// pull request, its head and its decision, names no issue, and gives each counted and missing item
+// its kind alone, and a counted item its commit.
+func TestTheVerificationRouteShowsAPrivateProjectAsTheCheckRunDoes(t *testing.T) {
+	t.Parallel()
+	r := newVerificationRig(t, gateCheck)
+	r.Pass(t, "k1", apitest.HeadCommit)
+	if _, err := api.ServerDepsForTest(r.served).Store.Pool.Exec(t.Context(),
+		`update projects set owner = 'alice', visibility = 'private' where key = 'GATE'`); err != nil {
+		t.Fatal(err)
+	}
+	seen := readVerification(t, r.handler, "alice", r.repo, 70)
+	if seen.Issue == nil || len(seen.Counted) != 1 || seen.Counted[0].ID == "" || seen.Counted[0].Source == "" || len(seen.Missing) != 1 || seen.Missing[0].Detail == "" {
+		t.Fatalf("alice, who sees GATE, read %+v; want the issue, the counted pass with its id and source, and the missing acceptance's words", seen)
+	}
+	hidden := readVerification(t, r.handler, "bob", r.repo, 70)
+	if hidden.Issue != nil || hidden.Repo != seen.Repo || hidden.Number != seen.Number || hidden.Head != seen.Head || hidden.Pass != seen.Pass ||
+		hidden.LegionPR != seen.LegionPR || len(hidden.Counted) != 1 || len(hidden.Missing) != 1 {
+		t.Fatalf("bob, who does not see GATE, read %+v; want alice's decision without the issue", hidden)
+	}
+	counted := hidden.Counted[0]
+	if counted.Kind != "check" || counted.Commit != apitest.HeadCommit || counted.ID != "" || counted.Source != "" || counted.Detail != "" || counted.Carried != nil ||
+		hidden.Missing[0] != (verificationMissing{Kind: "acceptance"}) {
+		t.Fatalf("bob read counted %+v and missing %+v; want each item's kind alone, and the counted pass's commit", counted, hidden.Missing[0])
+	}
+}
+
+// TestTheVerificationRouteReadsTheStoredHeadBranchAsLegion decides a pull request whose stored head
+// branch is its issue's Legion branch as a Legion pull request before any run names it: its design
+// gate, its attestations and the daemon's acceptance are required. Once the design gate is open
+// and the daemon's acceptance names the head, a plan that records no attesters still holds it.
+func TestTheVerificationRouteReadsTheStoredHeadBranchAsLegion(t *testing.T) {
+	t.Parallel()
+	r := newVerificationRig(t, gateCheck)
+	r.Head(t, 70, "legion/"+r.issue, apitest.HeadCommit, nil)
+	r.Pass(t, "k1", apitest.HeadCommit)
+	answer := readVerification(t, r.handler, "alice", r.repo, 70)
+	want := []verificationMissing{
+		{Kind: "design_gate", Detail: "the design gate of " + r.issue + " is not open"},
+		{Kind: "attestation", Detail: r.issue + " records no plan"},
+		{Kind: "acceptance", Detail: "no acceptance names #70"},
+	}
+	if !answer.LegionPR || answer.Pass || !slices.Equal(answer.Missing, want) || len(answer.counted("check")) != 1 {
+		t.Fatalf("the decision on %s's Legion branch = %+v; want a Legion pull request missing %+v with k1 counted", r.issue, answer, want)
+	}
+
+	if _, err := api.ServerDepsForTest(r.served).Store.Pool.Exec(t.Context(), `insert into design_gate_publications(issue, published_at, open, open_present)
+		values ($1, now(), true, true)`, r.issue); err != nil {
+		t.Fatal(err)
+	}
+	acceptancePlan(t, r, []string{"implementer", "acceptance:owner"}, 1)
+	passOwnerAcceptance(t, r, apitest.HeadCommit)
+	answer = readVerification(t, r.handler, "alice", r.repo, 70)
+	want = []verificationMissing{{Kind: "attestation", Detail: "the plan records no attesters for task a"}}
+	gate, accepted := answer.counted("design_gate"), answer.counted("acceptance")
+	if !answer.LegionPR || answer.Pass || !slices.Equal(answer.Missing, want) || len(gate) != 1 || len(accepted) != 1 ||
+		!strings.Contains(accepted[0], "legion-daemon:GATE") {
+		t.Fatalf("with the gate open and the daemon's acceptance: %+v; want the gate and the daemon's acceptance counted and missing %+v", answer, want)
+	}
+}
+
+func TestTheVerificationReaderUsesTheGatesDesignGateRule(t *testing.T) {
+	t.Parallel()
+	r := newVerificationRig(t, gateCheck)
+	pool := api.ServerDepsForTest(r.served).Store.Pool
+	reader := api.NewVerificationReader(*api.ServerDepsForTest(r.served))
+	for _, row := range []struct {
+		name, publish string
+		open          bool
+	}{
+		{name: "no publication"},
+		{name: "published open", publish: `insert into design_gate_publications(issue, published_at, open, open_present) values ($1, now(), true, true)`, open: true},
+		{name: "published closed", publish: `update design_gate_publications set open = false where issue = $1`},
+		{name: "published with no open field", publish: `update design_gate_publications set open = true, open_present = false where issue = $1`},
+		{name: "published with a null open", publish: `update design_gate_publications set open = null, open_present = true where issue = $1`},
+	} {
+		if row.publish != "" {
+			if _, err := pool.Exec(t.Context(), row.publish, r.issue); err != nil {
+				t.Fatalf("%s: %v", row.name, err)
+			}
+		}
+		open, err := reader.DesignGateOpen(t.Context(), r.issue)
+		if err != nil || open != row.open {
+			t.Errorf("%s: the design gate reads open=%t (%v); want %t", row.name, open, err, row.open)
+		}
+	}
+}
+
+// TestTheVerificationRouteCountsAPassAtANewHeadOnlyThroughAResultRecordedThere moves the head
+// from A, where the check passed, to B: no pass of A counts at B, and an agent's carry recorded at
+// B counts there and names A.
+func TestTheVerificationRouteCountsAPassAtANewHeadOnlyThroughAResultRecordedThere(t *testing.T) {
+	t.Parallel()
+	options := testserver.TestServerOptions{}
+	options.Verification = true
+	r := testserver.NewCarryRigServing(t, apitest.TwoChecks, options)
+	r.CarrySourceResult(t, apitest.FormerA, "pass")
+	k1 := func(answer verificationAnswer) (counted []string, carriedFrom string, missing bool) {
+		for _, record := range answer.Counted {
+			if record.Kind == "check" && record.ID != "" && strings.Contains(record.Source, apitest.CarrySession) {
+				counted = append(counted, record.Commit)
+				if record.Carried != nil {
+					carriedFrom = record.Carried.From
+				}
+			}
+		}
+		for _, item := range answer.Missing {
+			missing = missing || item.Kind == "check" && strings.HasPrefix(item.Detail, "k1 ")
+		}
+		return counted, carriedFrom, missing
+	}
+	if counted, _, missing := k1(readVerification(t, r.Handler, "alice", apitest.MarksOwnRepo, 70)); !slices.Equal(counted, []string{apitest.FormerA}) || missing {
+		t.Fatalf("at A: k1 counted at %v, missing=%t; want its pass at A counted", counted, missing)
+	}
+	r.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
+	if counted, _, missing := k1(readVerification(t, r.Handler, "alice", apitest.MarksOwnRepo, 70)); len(counted) != 0 || !missing {
+		t.Fatalf("at B: k1 counted at %v, missing=%t; want no pass of A counted and k1 missing", counted, missing)
+	}
+	if res := apitest.BearerRequest(t, r.Handler, http.MethodPost, carryWritePath, carryBody(apitest.FormerA, apitest.FormerB)); res.Code != http.StatusCreated {
+		t.Fatalf("carry k1 from A to B = HTTP %d %s, want 201", res.Code, res.Body)
+	}
+	counted, from, missing := k1(readVerification(t, r.Handler, "alice", apitest.MarksOwnRepo, 70))
+	if !slices.Equal(counted, []string{apitest.FormerB}) || from != apitest.FormerA || missing {
+		t.Fatalf("after the carry: k1 counted at %v carried from %q, missing=%t; want the carry at B, carried from A", counted, from, missing)
+	}
+}
