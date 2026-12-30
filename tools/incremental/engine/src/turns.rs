@@ -20,9 +20,15 @@ use crate::world::path_of;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
-/// The places at which waiting brought nothing, for each unit, each with whether the unit was let go there while the other one ran
-/// on. The two may wait for each other then, so another reason to run changes nothing.
-pub type Tried = BTreeMap<String, BTreeMap<String, bool>>;
+/// What the runs before saw of units that raced.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Tried {
+    /// The places at which waiting brought nothing, for each unit, each with whether the unit was let go there while the other one
+    /// ran on. The two may wait for each other then, so another reason to run changes nothing.
+    at: BTreeMap<String, BTreeMap<String, bool>>,
+    /// The units that started last because of one that had run beside them. Most rest after that start, so nobody waits for it.
+    again: BTreeSet<String>,
+}
 
 /// By how much turns may make any run longer, also one that takes less than that without them. Small units that wait for one another
 /// so have their turn in one run, and all rest after it. For units that run for minutes or hours the time of the run itself is the
@@ -55,6 +61,10 @@ pub struct Turns {
     /// Whether it was said that units take turns in this run.
     is_told: bool,
     tried: Tried,
+    /// The units whose last start was one because of a unit beside them already.
+    due: BTreeSet<String>,
+    /// For the measurement: whether only these wait.
+    is_late: bool,
     /// Whether `tried` is another one than at the begin.
     is_other: bool,
     price: Price,
@@ -114,7 +124,8 @@ impl Turns {
     /// turns: nobody waits from its begin on, and it tries nothing. A unit that it keeps rests all the same.
     pub fn begin(tried: Tried, places: Option<usize>) -> Self {
         let is_off = places.is_none();
-        Self { places: places.unwrap_or(0), tried, is_over: is_off, is_untried: is_off, ..Self::default() }
+        let is_late = std::env::var_os("TURNS_LATE").is_some();
+        Self { places: places.unwrap_or(0), tried, is_late, is_over: is_off, is_untried: is_off, ..Self::default() }
     }
 
     /// Whether a unit could start where so many are open.
@@ -133,7 +144,8 @@ impl Turns {
         for other in &with {
             self.met.entry(other.clone()).or_default().changed.insert(place.to_owned());
         }
-        let is_tried = self.tried.get(unit).is_some_and(|places| places.contains_key(place));
+        let is_tried = self.tried.at.get(unit).is_some_and(|places| places.contains_key(place))
+            || self.is_late && !self.due.contains(unit);
         let one = self.met.entry(unit.to_owned()).or_default();
         if !is_tried {
             one.looked.insert(place.to_owned());
@@ -145,7 +157,10 @@ impl Turns {
     /// Notes that this unit is to run for this reason. What it tried stays where the reason is at the same place, and where
     /// nobody can tell where that is.
     pub fn runs(&mut self, unit: &str, why: &Why) {
-        let Some(places) = self.tried.get_mut(unit) else { return };
+        if self.tried.again.contains(unit) {
+            self.due.insert(unit.to_owned());
+        }
+        let Some(places) = self.tried.at.get_mut(unit) else { return };
         let before = places.len();
         match place_of(why) {
             Lies::At(path) => places.retain(|place, let_go| *let_go || place == path),
@@ -154,7 +169,7 @@ impl Turns {
         }
         self.is_other |= places.len() != before;
         if places.is_empty() {
-            self.tried.remove(unit);
+            self.tried.at.remove(unit);
         }
     }
 
@@ -162,6 +177,10 @@ impl Turns {
     pub fn is_given_out(&mut self, unit: &str, took: Duration) {
         self.price.all += took;
         self.price.longest = self.price.longest.max(took);
+        self.is_other |= match self.met.get(unit).is_some_and(|met| !met.with.is_empty()) {
+            true => self.tried.again.insert(unit.to_owned()),
+            false => self.tried.again.remove(unit),
+        };
         if let Some(met) = self.met.get(unit).filter(|met| !met.looked.is_empty() && !self.is_untried) {
             self.waits.entry(unit.to_owned()).or_default().extend(met.looked.iter().cloned());
         }
@@ -172,8 +191,8 @@ impl Turns {
     pub fn ends(&mut self, unit: &str, is_kept: bool) {
         if !is_kept {
             self.ran.insert(unit.to_owned());
-        } else if !self.ran.contains(unit) && self.tried.remove(unit).is_some() {
-            self.is_other = true;
+        } else if !self.ran.contains(unit) {
+            self.is_other |= self.tried.at.remove(unit).is_some() | self.tried.again.remove(unit);
         }
     }
 
@@ -214,7 +233,7 @@ impl Turns {
             for place in places {
                 if changers.get(place.as_str()).is_some_and(|all| all.iter().any(|one| one != unit)) {
                     let let_go = self.let_go.contains(unit);
-                    let before = self.tried.entry(unit.clone()).or_default().insert(place.clone(), let_go);
+                    let before = self.tried.at.entry(unit.clone()).or_default().insert(place.clone(), let_go);
                     self.is_other |= before != Some(let_go);
                 }
             }
