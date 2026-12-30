@@ -1,0 +1,206 @@
+diff --git a/packages/dispatch/web/src/app.tsx b/packages/dispatch/web/src/app.tsx
+index 66a8b8d6771..a678813bd73 100644
+--- a/packages/dispatch/web/src/app.tsx
++++ b/packages/dispatch/web/src/app.tsx
+@@ -139,6 +139,7 @@ import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
+ import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./lib/browser-timings";
+ import { addressPath, copyAddress } from "./lib/page-address";
+ import { rumTracking } from "./lib/rum";
++import { rememberSignedIn } from "./page-scripts";
+ import { ROUTES } from "./route-data";
+ import { ROUTE_COMPONENTS, routeAt } from "./route-table";
+ import { pagePaperBg } from "./theme/classes";
+@@ -1299,7 +1300,9 @@ export function AuthGate(): ReactNode {
+   const login = signedOut ? undefined : whoAmI.data?.login;
+   const known = signedOut || whoAmI.data !== undefined;
+   useLayoutEffect(() => {
+-    if (known) identifyBrowserUser(login);
++    if (!known) return;
++    identifyBrowserUser(login);
++    rememberSignedIn(login !== undefined);
+   }, [known, login]);
+   const [shellFor, setShellFor] = useState<string>();
+   if (shellFor !== undefined && login !== shellFor) setShellFor(undefined);
+diff --git a/packages/dispatch/web/src/page-scripts.ts b/packages/dispatch/web/src/page-scripts.ts
+new file mode 100644
+index 00000000000..db4c3c9c053
+--- /dev/null
++++ b/packages/dispatch/web/src/page-scripts.ts
+@@ -0,0 +1,86 @@
++export const SIGNED_IN_KEY = "dispatch.signed-in";
++
++export const PAGE_SCRIPT_ATTRIBUTE = "data-page-script";
++
++export function rememberSignedIn(signedIn: boolean): void {
++  try {
++    if (!signedIn) {
++      window.localStorage.removeItem(SIGNED_IN_KEY);
++    } else if (window.localStorage.getItem(SIGNED_IN_KEY) !== "1") {
++      window.localStorage.setItem(SIGNED_IN_KEY, "1");
++    }
++  } catch {
++    return;
++  }
++}
++
++export interface PathScripts {
++  readonly path: string;
++  readonly files: readonly string[];
++}
++
++const isSplat = (segment: string) => segment === "*";
++
++function routerScore(path: string): number {
++  const segments = path.split("/");
++  const initial = segments.length + (segments.some(isSplat) ? -2 : 0);
++  return segments
++    .filter((segment) => !isSplat(segment))
++    .reduce(
++      (score, segment) =>
++        score + (/^:[\w-]+$/.test(segment) ? 3 : segment === "" ? 1 : 10),
++      initial
++    );
++}
++
++function routerPattern(path: string): string {
++  const source = `^${path
++    .replace(/\/*\*?$/, "")
++    .replace(/^\/*/, "/")
++    .replace(/[\\.*+^${}|()[\]]/g, "\\$&")
++    .replace(/\/:([\w-]+)/g, "/([^\\/]+)")}`;
++  if (!path.endsWith("*")) return `${source}\\/*$`;
++  return `${source}${path === "*" || path === "/*" ? "(.*)$" : "(?:\\/(.+)|\\/*)$"}`;
++}
++
++export function pageScriptsSnippet(paths: readonly PathScripts[]): string {
++  const ranked = paths
++    .map((entry, index) => ({ entry, index, score: routerScore(entry.path) }))
++    .sort((a, b) => b.score - a.score || a.index - b.index);
++  const files = [...new Set(ranked.flatMap(({ entry }) => entry.files))];
++  const table = ranked.map(({ entry }) => [
++    routerPattern(entry.path),
++    entry.files.map((file) => files.indexOf(file)),
++  ]);
++  return `(() => {
++  var signedIn;
++  try {
++    signedIn = window.localStorage.getItem(${JSON.stringify(SIGNED_IN_KEY)});
++  } catch (error) {
++    return;
++  }
++  if (signedIn !== "1") return;
++  var files = ${JSON.stringify(files)};
++  var pages = ${JSON.stringify(table)};
++  var path = window.location.pathname || "/";
++  try {
++    path = path
++      .split("/")
++      .map((part) => decodeURIComponent(part).replace(/\\//g, "%2F"))
++      .join("/");
++  } catch (error) {}
++  for (var page of pages) {
++    if (!new RegExp(page[0], "i").test(path)) continue;
++    for (var index of page[1]) {
++      var link = document.createElement("link");
++      link.rel = "preload";
++      link.as = "script";
++      link.crossOrigin = "";
++      link.href = window.location.origin + files[index];
++      link.setAttribute(${JSON.stringify(PAGE_SCRIPT_ATTRIBUTE)}, "");
++      document.head.appendChild(link);
++    }
++    return;
++  }
++})();`;
++}
+diff --git a/packages/dispatch/web/vite.config.ts b/packages/dispatch/web/vite.config.ts
+index 052104650b5..282efc7c815 100644
+--- a/packages/dispatch/web/vite.config.ts
++++ b/packages/dispatch/web/vite.config.ts
+@@ -12,7 +12,9 @@ import {
+   viteBundleInputs,
+   viteRuntimeGeneratedCode,
+ } from "../../../scripts/third-party-notices";
++import { pageScriptsSnippet } from "./src/page-scripts";
+ import { precompressAssets } from "./src/precompressed-assets";
++import { ROUTES } from "./src/route-data";
+ 
+ const proofEditor = createRequire(
+   createRequire(import.meta.url).resolve("@legion/proof-editor/headless")
+@@ -129,6 +131,68 @@ const precompressedAssets: Plugin = {
+   },
+ };
+ 
++const webDir = fileURLToPath(new URL(".", import.meta.url));
++
++function pageScripts(): Plugin {
++  let page: { file: string; snippet: string } | undefined;
++  return {
++    name: "page-scripts",
++    apply: "build",
++    generateBundle(_options, bundle) {
++      const chunks = Object.values(bundle).filter(
++        (file): file is Rollup.OutputChunk => file.type === "chunk"
++      );
++      const byFile = new Map(chunks.map((chunk) => [chunk.fileName, chunk]));
++      const reach = (roots: readonly string[], loaded: ReadonlySet<string>): string[] => {
++        const reached: string[] = [];
++        const queue = [...roots];
++        for (let file = queue.shift(); file !== undefined; file = queue.shift()) {
++          if (loaded.has(file) || reached.includes(file)) continue;
++          const chunk = byFile.get(file);
++          if (chunk === undefined) this.error(`page-scripts: the bundle has no chunk ${file}`);
++          reached.push(file);
++          queue.push(...chunk.imports);
++        }
++        return reached;
++      };
++      const holder = (id: string): string => {
++        const chunk = chunks.find((each) => Object.hasOwn(each.modules, id));
++        if (chunk === undefined) this.error(`page-scripts: no chunk holds ${relative(webDir, id)}`);
++        return chunk.fileName;
++      };
++      const entry = chunks.find(
++        (chunk) => chunk.isEntry && chunk.facadeModuleId === join(webDir, "index.html")
++      );
++      if (entry === undefined) this.error("page-scripts: no chunk starts index.html");
++      const first = new Set(reach([entry.fileName], new Set()));
++      const engine = this.getModuleInfo(join(webDir, "src/features/refs/markdown-engine.ts"));
++      if (engine === null || engine.dynamicallyImportedIds.length === 0) {
++        this.error("page-scripts: the markdown engine imports no module when it warms");
++      }
++      const markdown = reach(engine.dynamicallyImportedIds.map(holder), first);
++      const paths = ROUTES.flatMap((route) => {
++        const own = route.load === "lazy" ? reach([holder(join(webDir, "src", route.module))], first) : [];
++        const files = [...new Set([...own, ...("markdown" in route ? markdown : [])])];
++        return route.paths.map((path) => ({ path, files: files.map((file) => `/${file}`) }));
++      });
++      page = { file: entry.fileName, snippet: pageScriptsSnippet(paths) };
++    },
++    transformIndexHtml: {
++      order: "post",
++      handler(html, context) {
++        if (page === undefined || context.chunk?.fileName !== page.file) {
++          throw new Error("page-scripts: index.html was written before its scripts were known");
++        }
++        const tag = `<script type="module" crossorigin src="/${page.file}"></script>`;
++        const at = html.indexOf(tag);
++        if (at === -1) throw new Error(`page-scripts: index.html does not hold ${tag}`);
++        const end = at + tag.length;
++        return `${html.slice(0, end)}\n    <script>${page.snippet}</script>${html.slice(end)}`;
++      },
++    },
++  };
++}
++
+ function nativeImport(loader: string, module: string, name: string, load: string): Plugin {
+   const loaderPath = fileURLToPath(new URL(loader, import.meta.url));
+   const modulePath = fileURLToPath(new URL(module, import.meta.url));
+@@ -184,6 +248,7 @@ export default defineConfig({
+     notices.page,
+     hiddenSourceMaps,
+     precompressedAssets,
++    pageScripts(),
+     nativeImport(
+       "./src/lib/rum-sdk-loader.ts",
+       "./src/lib/dispatch-rum-sdk.ts",

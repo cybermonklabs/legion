@@ -179,7 +179,8 @@ function optionOf(askId: string, inPane: boolean): string {
 }
 
 function blockOf(card: string): string {
-  return card.slice(0, card.lastIndexOf(" [data-ask-option]"));
+  const option = card.lastIndexOf(" [data-ask-option]");
+  return option === -1 ? card : card.slice(0, option);
 }
 
 async function watch(page: Page, card: string): Promise<void> {
@@ -234,6 +235,9 @@ async function sample(
   if (dist !== undefined) {
     LABEL = dist;
     await context.addCookies([{ name: DIST_COOKIE, url: baseUrl, value: dist }]);
+  }
+  if (process.env.CARD_TIME_SIGNED_IN !== "0") {
+    await context.addInitScript(() => window.localStorage.setItem("dispatch.signed-in", "1"));
   }
   try {
     const tab = await context.newPage();
@@ -379,6 +383,7 @@ test("time until the decision's card is on the screen", async ({ browser }) => {
   const pages = [
     { card: optionOf(asked.id, true), page: "inbox", path: inboxAt(asked.id) },
     { card: optionOf(asked.id, false), page: "issue", path: `/issues/${issue.key}` },
+    { card: 'section[aria-label="Agents"] h1', page: "agents", path: "/agents" },
   ];
   for (let run = 0; run < SAMPLES; run++) {
     for (const profile of PROFILES) {
