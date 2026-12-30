@@ -1031,8 +1031,12 @@ mod a_c_compiler_that_changes_while_a_build_runs {
         let project = Project::of(name, "-- one\n", 4, 2);
         let header = project.0.join("headers/it.h");
         fs::write(&header, "int one;\n").unwrap();
+        // Where the plug-in tells which files each step was given a digest of (`src/hold.rs`).
+        let holds = project.0.join("holds");
         let build = || {
-            let (is_good, _, _, [ends, said]) = project.try_with(&[]);
+            let _ = fs::remove_dir_all(&holds);
+            fs::create_dir(&holds).unwrap();
+            let (is_good, _, _, [ends, said]) = project.try_with(&[("LEANPLUG_HOLDS", holds.to_str().unwrap())]);
             assert!(is_good, "{name}: {said}");
             let ran = |step: &str| ends.lines().any(|line| line.starts_with("ran ") && line.contains(step));
             (ran("Fast.A1:c.o"), ran("Fast:c.o"), ends)
@@ -1045,6 +1049,11 @@ mod a_c_compiler_that_changes_while_a_build_runs {
         let (first, then, ends) = build();
         assert!(first && then, "{name}: both steps run: {ends}");
         assert_eq!(fs::read_to_string(&header).unwrap(), "int two;\n");
+        // Else this would show nothing of how a given digest is taken.
+        let given = fs::read_to_string(holds.join("given to Fast:c.o.told")).unwrap_or_default();
+        let is_given =
+            given.lines().any(|line| Path::new(line) == header || Path::new(line) == header.canonicalize().unwrap());
+        assert!(is_given, "{name}: the step of Fast was given no digest of {}: {given}", header.display());
         fs::write(&header, "int one;\n").unwrap();
         settle();
         let (first, then, ends) = build();
