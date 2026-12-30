@@ -79,7 +79,6 @@ func (s *server) postGoingLine(w http.ResponseWriter, r *http.Request) {
 	if chosen != nil {
 		answer.Planner = chosen.Planner
 		if chosen.Planner {
-			answer.More = chosen.Asked - len(chosen.Operations)
 		}
 		for _, name := range chosen.Operations {
 			operation, _ := s.goingAPI.Named(name)
