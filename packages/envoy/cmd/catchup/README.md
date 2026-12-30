@@ -35,6 +35,7 @@ Both present the same token, and the user name says which grant each asks for (`
 | `catchup-store` | Writes and removes presences, and keeps the service's own record | Answer nobody |
 
 So an answer can never become a write: the server refuses it.
+The grant of `catchup-store` also covers the stores of session mail (`internal/catchup/stores`), which no call of the service uses yet.
 
 `BROKER_NATS_SERVICES` of the auth service (`envoy-broker`) needs an entry for each, for the one account whose token both present: `catchup-store/-/*=<account>` and `catchup-answer/-/*=<account>`.
 An auth service of a release from before the read service refuses to start on either entry.

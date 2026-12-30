@@ -1378,7 +1378,7 @@ A `nats-*.patch` is a NATS mutant.
 It lives in the `testdata/mutants` of one of the packages the script's `NATS_MUTANT_PACKAGES` names:
 `natsgrant`, `natslayout`, `natslayout/reviewed`, `natslayout/verify`, `natscensus`, `internal/cipher/natscallout`,
 `internal/cipher/sessionlist`, `internal/cipher/sessionpath`, `internal/cipher/api`, `internal/cipher/oauth`, `internal/cipherclient`,
-`natscred`, `internal/bus`, `infra/core`, `infra/gcp`, `infra/barrierread` and `infra/census`.
+`natscred`, `internal/bus`, `internal/catchup/stores`, `infra/core`, `infra/gcp`, `infra/barrierread` and `infra/census`.
 Its header names each package whose tests must fail, each followed by its tests:
 
 ```text
@@ -1896,7 +1896,7 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
   is terminating where the cluster counts those), is one too when
   `lib/legacy-subjects-gate-callout-publishers.json` marks its kind as publishing, by the name the
   service gives its user (`<kind>/<machine id>`). That list classifies every kind config declares,
-  and a session's token (`broker-wake`, `dispatch`, `edge-listener`, `listener`, `operator`, whose held grant
+  and a session's token (`broker-wake`, `catchup-store`, `dispatch`, `edge-listener`, `listener`, `operator`, whose held grant
   publishes the stream barriers, and `webhook-listener` publish today); an entry whose kind the list
   lacks makes the reading `UNKNOWN`. Nothing the gate reads links a user to the stack that runs it,
   so the operator maps each

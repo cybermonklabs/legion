@@ -21,7 +21,7 @@ var (
 		native.RoleMailboxStream: {native.RoleMailboxPrefix + ">"},
 		topology.ControlStream:   {"notifications.envoy.control.>"},
 	}
-	streamsNoCodeGivesSubjects = []string{natsgrant.HoldBarrierStream, topology.CatchupRequestsStream}
+	streamsNoCodeGivesSubjects = []string{natsgrant.HoldBarrierStream}
 )
 
 func storedByStream(t *testing.T) map[string][]string {

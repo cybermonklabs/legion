@@ -175,7 +175,8 @@ func (r *recordReader) storeID(key string) string {
 }
 
 func (r *recordReader) sessionWord(key string) string {
-	return r.matching(key, sessionWordPattern.MatchString, "one lowercase word of at most 64 bytes")
+	return r.matching(key, sessionWordPattern.MatchString,
+		fmt.Sprintf("one lowercase word of at most %d bytes", SessionWordMaxBytes))
 }
 
 func (r *recordReader) sessionWordOr(key string, known []string, other string) string {

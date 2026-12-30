@@ -15,6 +15,8 @@ import {
 } from "./subject";
 
 export const ENVOY_SESSION_MAILBOX_PREFIX = "notifications.envoy.mailbox.session." as const;
+export const ENVOY_SESSION_LIST_PREFIX = "notifications.envoy.list." as const;
+export const ENVOY_SESSION_LIST_MAX_BYTES = 80 * 1024;
 export const ENVOY_ROLE_MAILBOX_PREFIX = "notifications.envoy.mailbox.role." as const;
 export const ENVOY_MAILBOX_FENCE_PREFIX = "notifications.envoy.mailbox.fence." as const;
 export const ENVOY_SESSION_LIVE_PREFIX = "envoy.live.session." as const;
