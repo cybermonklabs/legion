@@ -105,18 +105,7 @@ func TestTheReportOfAWaitsWakeNamesTheWaitAndNotTheAgentsWords(t *testing.T) {
 			if !tc.released {
 				sh = r.dialShim(pauseRigBootToken(worker.Token))
 			}
-			var run record.Run
-			if err := store.TransactWith(r.ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-				var found bool
-				var err error
-				run, found, err = r.records.RunOfClaim(ctx, tx, issue, 1, worker.Token)
-				if err == nil && !found {
-					t.Fatalf("%s works no stored run of %s", worker.Token, issue)
-				}
-				return err
-			}); err != nil {
-				t.Fatal(err)
-			}
+			run := r.runOf(issue, worker.Token)
 			before := len(r.rt.launches())
 			declared := r.clock.Now().UTC().Add(-time.Minute)
 			r.applyFact("api", "wait-declared:marked-wait", intake.WaitDeclared{Run: run.Ref, Claim: worker.Token, Session: worker.Session,

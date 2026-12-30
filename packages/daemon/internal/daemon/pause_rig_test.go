@@ -891,6 +891,23 @@ func (r *pauseDaemonRig) enqueue(issue string, payload record.OutboxPayload) int
 	return id
 }
 
+func (r *pauseDaemonRig) runOf(issue string, token claim.Token) record.Run {
+	r.t.Helper()
+	var run record.Run
+	if err := store.TransactWith(r.ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var found bool
+		var err error
+		run, found, err = r.records.RunOfClaim(ctx, tx, issue, 1, token)
+		if err == nil && !found {
+			r.t.Fatalf("%s works no stored run of %s", token, issue)
+		}
+		return err
+	}); err != nil {
+		r.t.Fatal(err)
+	}
+	return run
+}
+
 func (r *pauseDaemonRig) outboxRows(issue string) map[int64]string {
 	r.t.Helper()
 	rows, err := r.pool.Query(r.ctx, `select id, kind || '/' || coalesce(payload->>'kind', payload->>'op', '') from outbox where issue = $1`, issue)
