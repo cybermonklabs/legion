@@ -54,6 +54,8 @@ var (
 		body: `{"error":"the session is stopped","reason":"session_stopped"}`}
 	refusedNoJSON404  = listenerAnswer{name: "404 whose body is no JSON", status: http.StatusNotFound, body: "404 page not found\n", refusal: true}
 	refusedNoJSON403  = listenerAnswer{name: "403 whose body is no JSON", status: http.StatusForbidden, body: "Forbidden\n", refusal: true}
+	refusedBare400    = listenerAnswer{name: "400 without a reason", status: http.StatusBadRequest, body: `{}`, refusal: true}
+	refusedBare413    = listenerAnswer{name: "413 whose body is no JSON", status: http.StatusRequestEntityTooLarge, body: "<html>413 Request Entity Too Large</html>", refusal: true}
 	refusedCut404     = listenerAnswer{name: "404 whose body is cut off", status: http.StatusNotFound, body: listenerNoHolder, cut: true, refusal: true}
 	refusedCapability = listenerAnswer{name: "403 capability", status: http.StatusForbidden, refusal: true,
 		body: `{"error":"session ses_holder (holder) does not advertise steer","reason":"capability","holder":"ses_holder"}`}

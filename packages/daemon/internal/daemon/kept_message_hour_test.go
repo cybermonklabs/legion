@@ -71,6 +71,8 @@ func TestAKeptMessageEndsPastItsHourOnlyWithARefusal(t *testing.T) {
 			{refusedCapability, refused, "does not advertise steer"},
 			{refusedDenied, refused, "NATS denied the publish"},
 			{refusedNoJSON404, refused, "404 page not found"},
+			{refusedBare400, refused, "400 Bad Request"},
+			{refusedBare413, refused, "413 Request Entity Too Large"},
 		} {
 			t.Run(name+", the listener's "+tc.answer.name, func(t *testing.T) {
 				t.Parallel()
@@ -82,8 +84,8 @@ func TestAKeptMessageEndsPastItsHourOnlyWithARefusal(t *testing.T) {
 				}
 				r.run(t, 20*time.Minute)
 				r.wantEndedAtItsHour(t, seen, tc.line, tc.refusal)
-				if taken := service.takenKeys(); len(taken) != 0 || len(r.listener.publishes()) != 2 {
-					t.Fatalf("the message went out %d times and was taken under %v, want two refused sends", len(r.listener.publishes()), taken)
+				if taken, keys := service.takenKeys(), publishedKeys(r.listener); len(taken) != 0 || len(keys) != 2 || keys[0] == keys[1] {
+					t.Fatalf("the message went out under %v and was taken under %v, want two refused sends under two keys", keys, taken)
 				}
 			})
 		}
@@ -271,7 +273,7 @@ func TestAMessagePastItsHourThatTheListenerDecidesNothingAboutOpensOneAlert(t *t
 			t.Helper()
 			r := rowNamed(t, keptHookPrompt).served(t, serviceUnavailable)
 			clock := &heldClock{at: time.Now().UTC()}
-			r.runner.supervisor.deps.Clock, r.runner.supervisor.deps.WakePace = clock, parkedFor(clock, time.Minute)
+			r.runner.supervisor.deps.Clock, r.runner.supervisor.deps.WakePace = clock, parkedFor(clock, 66*time.Minute)
 			machine := recordedQueuedClaim(t, r.runner, claim.RoleImplementer)
 			service := r.sentToTheListener(answeredUnsent)
 			a := side.on(t, r)
