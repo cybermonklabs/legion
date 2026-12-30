@@ -6,11 +6,14 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { until } from "@legion/test-fixtures/wait"
 import type { ModEvent } from "../hooks/mod-protocol"
 import {
+  CLAUDE_TOOL_RECORDS_MAX,
+  type ClaudeToolRecord,
   claudeCallView,
   claudeResultView,
   claudeToolDescriber,
   claudeToolKind,
   claudeToolRecord,
+  claudeToolRecords,
 } from "../src/claude-tool-kinds"
 import { replayRequest, running, settle, watchRequest } from "./agent-stream-harness"
 
@@ -216,11 +219,13 @@ test("a result's view holds what the result's own record names", () => {
 
 test("a shell command that left with a non-zero code is failed, not an exit code read from words", () => {
   const describer = claudeToolDescriber()
-  const record = claudeToolRecord({
+  const row = {
     message: { content: [{ tool_use_id: "toolu_1", type: "tool_result" }], role: "user" },
+    timestamp: at(30),
     toolUseResult: "Error: Exit code 137",
-  })
-  expect(record).toBeUndefined()
+  }
+  const record = claudeToolRecord(row)
+  expect(record).toEqual({ endedAt: Date.parse(at(30)), toolCallId: "toolu_1" })
   expect(
     describer.result({
       content: "Exit code 137",
@@ -230,7 +235,7 @@ test("a shell command that left with a non-zero code is failed, not an exit code
       toolCallId: "toolu_1",
       toolName: "Bash",
     }),
-  ).toEqual({})
+  ).toEqual({ endedAt: Date.parse(at(30)) })
 })
 
 test("a call the runtime recorded as denied is incomplete, and one record never answers for another call", () => {
@@ -508,4 +513,122 @@ test("a subagent's page carries the kinds and views of that subagent's own recor
   } finally {
     live.runner.stop()
   }
+})
+
+const OUTCOME = {
+  content: "",
+  details: undefined,
+  isError: false,
+  timestamp: STARTED,
+  toolCallId: "toolu_big",
+  toolName: "Edit",
+}
+
+test("a live result and a cold replay give one end time, the result row's own", async () => {
+  const { configDir, file } = await session()
+  const live = running(undefined, SESSION, {
+    now: () => STARTED,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  const todos = [{ content: "Read the notes", status: "completed" }]
+  const written: Row[] = [
+    CALL("toolu_late", "TodoWrite", { todos }, "p-4", "p-3"),
+    {
+      ...RESULT("toolu_late", { newTodos: todos, oldTodos: [] }, "p-5", "p-4"),
+      timestamp: at(40),
+    },
+    CALL("toolu_shell", "Bash", { command: "wc -l" }, "p-6", "p-5"),
+    {
+      ...RESULT("toolu_shell", { interrupted: false, stdout: "3" }, "p-7", "p-6"),
+      timestamp: at(50),
+    },
+  ]
+  let ends: { shell: number | undefined; todo: number | undefined } = {
+    shell: undefined,
+    todo: undefined,
+  }
+  const endOf = (frames: readonly AgentStreamFrame[], id: string) =>
+    results(frames).findLast((each) => each.toolCallId === id)?.endedAt
+  try {
+    await live.control(SESSION, watchRequest)
+    await settle()
+    live.mod.push(
+      CALL("toolu_late", "TodoWrite", { todos }, "p-4", "p-3") as never,
+      { ...liveResult("p-5", "toolu_late", "TodoWrite"), at: STARTED + 95 },
+      CALL("toolu_shell", "Bash", { command: "wc -l" }, "p-6", "p-5") as never,
+      { ...liveResult("p-7", "toolu_shell", "Bash"), at: STARTED + 96 },
+    )
+    await settle()
+    await appendFile(file, lines(written))
+    ends = await until("both live end times", () => {
+      const frames = live.frames(SESSION)
+      const todo = endOf(frames, "toolu_late")
+      const shell = endOf(frames, "toolu_shell")
+      return todo === undefined || shell === undefined ? undefined : { shell, todo }
+    })
+  } finally {
+    live.runner.stop()
+  }
+  expect(ends).toEqual({ shell: Date.parse(at(50)), todo: Date.parse(at(40)) })
+  const cold = running(undefined, SESSION, {
+    now: () => STARTED,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await cold.control(SESSION, watchRequest)
+    await cold.control(SESSION, replayRequest, "_INBOX.cold")
+    const answer = (await until("the cold replay", () =>
+      cold.answered("_INBOX.cold"),
+    )) as AgentStreamReplay
+    expect({
+      shell: endOf(answer.frames, "toolu_shell"),
+      todo: endOf(answer.frames, "toolu_late"),
+    }).toEqual(ends)
+  } finally {
+    cold.runner.stop()
+  }
+})
+
+test("a record keeps the view its caps allow, not the raw patch, and its row's end time", () => {
+  const row = RESULT(
+    "toolu_big",
+    {
+      filePath: "/w/a.ts",
+      structuredPatch: Array.from({ length: 400 }, (_, index) => ({
+        lines: ["-old", "+new"],
+        newLines: 1,
+        newStart: index + 1,
+        oldLines: 1,
+        oldStart: index + 1,
+      })),
+    },
+    "r-1",
+    "r-0",
+  )
+  const record = claudeToolRecord(row)
+  expect(record?.endedAt).toBe(Date.parse(at(30)))
+  expect(JSON.stringify(record)).not.toContain("structuredPatch")
+  expect(JSON.stringify(record).length).toBeLessThan(JSON.stringify(row).length)
+  const described = claudeToolDescriber().result({ ...OUTCOME, details: record })
+  expect(described.endedAt).toBe(Date.parse(at(30)))
+  expect(described.view).toMatchObject({ kind: "edit" })
+  expect(
+    claudeToolDescriber().result({ ...OUTCOME, details: record, toolName: "TaskGet" }).view,
+  ).toBeUndefined()
+})
+
+test("the session's store keeps the newest records and lets the oldest go", () => {
+  const store = claudeToolRecords()
+  const record = (index: number): ClaudeToolRecord => ({
+    endedAt: STARTED + index,
+    toolCallId: `toolu_fill_${index}`,
+  })
+  for (let index = 0; index <= CLAUDE_TOOL_RECORDS_MAX; index += 1) store.keep(record(index))
+  expect(store.read("toolu_fill_0")).toBeUndefined()
+  expect(store.read("toolu_fill_1")).toEqual(record(1))
+  expect(store.read(`toolu_fill_${CLAUDE_TOOL_RECORDS_MAX}`)).toEqual(
+    record(CLAUDE_TOOL_RECORDS_MAX),
+  )
+  store.clear()
+  expect(store.read(`toolu_fill_${CLAUDE_TOOL_RECORDS_MAX}`)).toBeUndefined()
 })

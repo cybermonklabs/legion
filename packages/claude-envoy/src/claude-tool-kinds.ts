@@ -16,7 +16,10 @@ import {
   agentStreamPlanUpdate,
 } from "@legion/pi-shared/agent-stream-tools"
 import { type Fields, fields, firstLine, text } from "./agent-work"
+import { rememberBoundedEntry } from "./bounded-set"
 import { taskList, taskPlan, todoList } from "./claude-work"
+
+export const CLAUDE_TOOL_RECORDS_MAX = 256
 
 const KINDS: Readonly<Record<string, AgentStreamToolKind>> = {
   Agent: "subagent",
@@ -38,8 +41,6 @@ const KINDS: Readonly<Record<string, AgentStreamToolKind>> = {
   WebSearch: "fetch",
   Write: "edit",
 }
-
-const RESULT_FIELDS = ["filePath", "newTodos", "oldTodos", "structuredPatch", "tasks"] as const
 
 const DIFF_LINE_KINDS: Readonly<Record<string, AgentStreamDiffLine["kind"]>> = {
   " ": "context",
@@ -194,17 +195,17 @@ function patchHunk(value: unknown): AgentStreamDiffHunk | undefined {
   }
 }
 
-export function claudeResultView(
-  name: string,
-  raw: unknown,
-): AgentStreamToolResultView | undefined {
+const VIEW_TOOLS: Readonly<Record<string, readonly string[]>> = {
+  edit: ["Edit", "MultiEdit", "NotebookEdit", "Write"],
+  tasks: ["TaskList"],
+  todo: ["TodoWrite"],
+}
+
+function groupView(group: string, raw: unknown): AgentStreamToolResultView | undefined {
   const record = fields(raw)
   if (record === undefined) return undefined
-  switch (name) {
-    case "Edit":
-    case "MultiEdit":
-    case "NotebookEdit":
-    case "Write": {
+  switch (group) {
+    case "edit": {
       const path = text(record["filePath"])
       const patch = record["structuredPatch"]
       if (path === undefined || !Array.isArray(patch)) return undefined
@@ -213,13 +214,13 @@ export function claudeResultView(
       ])
       return diff === undefined ? undefined : { diff, kind: "edit" }
     }
-    case "TodoWrite": {
+    case "todo": {
       const after = todoList(record["newTodos"])
       return after === undefined
         ? undefined
         : agentStreamPlanUpdate(todoList(record["oldTodos"]) ?? [], after)
     }
-    case "TaskList": {
+    case "tasks": {
       const listed = taskList(record["tasks"])
       return listed === undefined
         ? undefined
@@ -230,9 +231,26 @@ export function claudeResultView(
   }
 }
 
+function groupOf(name: string): string | undefined {
+  for (const [group, names] of Object.entries(VIEW_TOOLS)) {
+    if (names.includes(name)) return group
+  }
+  return undefined
+}
+
+export function claudeResultView(
+  name: string,
+  raw: unknown,
+): AgentStreamToolResultView | undefined {
+  const group = groupOf(name)
+  return group === undefined ? undefined : groupView(group, raw)
+}
+
 export interface ClaudeToolRecord {
   readonly toolCallId: string
-  readonly result?: Fields
+  readonly endedAt?: number
+  readonly group?: string
+  readonly view?: AgentStreamToolResultView
   readonly denied?: true
 }
 
@@ -244,15 +262,37 @@ export function claudeToolRecord(row: Fields): ClaudeToolRecord | undefined {
   const toolCallId = results.length === 1 ? results[0] : undefined
   if (toolCallId === undefined) return undefined
   const denied = text(row["toolDenialKind"]) !== undefined
-  const outcome = fields(row["toolUseResult"])
-  const result: Record<string, unknown> = {}
-  for (const field of RESULT_FIELDS) {
-    const value = outcome?.[field]
-    if (value !== undefined) result[field] = value
+  const outcome = row["toolUseResult"]
+  let described: { group: string; view: AgentStreamToolResultView } | undefined
+  for (const group of Object.keys(VIEW_TOOLS)) {
+    const view = groupView(group, outcome)
+    if (view !== undefined) {
+      described = { group, view }
+      break
+    }
   }
-  const kept = Object.keys(result).length > 0
-  if (!denied && !kept) return undefined
-  return { ...(denied && { denied: true }), ...(kept && { result }), toolCallId }
+  const stamp = text(row["timestamp"])
+  const endedAt = stamp === undefined ? Number.NaN : Date.parse(stamp)
+  return {
+    ...(denied && { denied: true }),
+    ...(Number.isFinite(endedAt) && { endedAt }),
+    ...(described !== undefined && { group: described.group, view: described.view }),
+    toolCallId,
+  }
+}
+
+export function claudeToolRecords(): {
+  readonly clear: () => void
+  readonly keep: (record: ClaudeToolRecord) => void
+  readonly read: (toolCallId: string) => ClaudeToolRecord | undefined
+} {
+  const kept = new Map<string, ClaudeToolRecord>()
+  return {
+    clear: () => kept.clear(),
+    keep: (record) =>
+      rememberBoundedEntry(kept, record.toolCallId, record, CLAUDE_TOOL_RECORDS_MAX),
+    read: (toolCallId) => kept.get(toolCallId),
+  }
 }
 
 export function claudeToolDescriber(
@@ -264,11 +304,18 @@ export function claudeToolDescriber(
       return { kind: claudeToolKind(name), ...(view !== undefined && { view }) }
     },
     result: ({ details, toolCallId, toolName }) => {
-      const record = fields(details) ?? live?.(toolCallId)
-      if (record === undefined || record["toolCallId"] !== toolCallId) return {}
-      const view = claudeResultView(toolName, record["result"])
+      const held = fields(details) ?? live?.(toolCallId)
+      if (held === undefined || held["toolCallId"] !== toolCallId) return {}
+      const record = held as unknown as ClaudeToolRecord
+      const group = record.group
+      const view =
+        group !== undefined && VIEW_TOOLS[group]?.includes(toolName) === true
+          ? record.view
+          : undefined
+      const endedAt = record.endedAt
       return {
-        ...(record["denied"] === true && { status: "incomplete" as const }),
+        ...(record.denied === true && { status: "incomplete" as const }),
+        ...(typeof endedAt === "number" && Number.isFinite(endedAt) && { endedAt }),
         ...(view !== undefined && { view }),
       }
     },
