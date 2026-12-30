@@ -51,8 +51,8 @@ import type { AgentNames } from "../conversation/CachedAuthor";
 import { MentionField } from "../conversation/MentionField";
 import { type AskAnswerActions, AskAnswerArea } from "../inbox/AskAnswerArea";
 import { askDocumentProject, askUploadOwner, UnsentBox } from "../inbox/AskThread";
-import { focusAnswerField } from "../inbox/answer-place";
 import { clarificationFailure } from "../inbox/answer-failure";
+import { focusAnswerField } from "../inbox/answer-place";
 import type { OwnedAsk } from "../inbox/ask-name";
 import { originalOption } from "../inbox/ask-rewrite";
 import { askTurnHolder } from "../inbox/ask-turn";
@@ -605,62 +605,63 @@ export function AskBody({
     </>
   );
   const badge = isApproval ? null : <RewriteBadge {...rewriting.badge} />;
-  const options = (displayedAsk.options ?? []).length === 0 ? null : (
-    <fieldset
-      aria-disabled={refusing || undefined}
-      className="min-w-0 space-y-2"
-      ref={optionsRef}
-      {...(inInbox ? ARM_ON_PRESS : undefined)}
-      {...marks?.authorText}
-    >
-      <legend className="sr-only" {...marks?.pageChrome}>
-        {ASK_FORM_WORDS.options}
-      </legend>
-      {(displayedAsk.options ?? []).map((option, index) => (
-        <AskChoiceRow
-          checked={selected.includes(option.label)}
-          form={formId}
-          held={refusing}
-          hotkey={ASK_OPTION_KEYS[index]}
-          key={option.label}
-          multiple={displayedAsk.multiple}
-          name={`ask-${displayedAsk.id}`}
-          onChange={() => {
-            focusReasonOnShow.current = requiresReason(option.label);
-            selectRealOption(option.label);
-          }}
-          option={original === undefined ? option : originalOption(option, original)}
-          palette={palette}
-          renderText={renderText}
-          showHotkey={showOptionDigits}
-          showHotkeyOnFocus={optionDigits?.kind === "row"}
-          source={source}
-        />
-      ))}
-      {isApproval ? null : (
-        <AskChoiceRow
-          checked={otherSelected}
-          form={formId}
-          held={refusing}
-          hotkey={ASK_OPTION_KEYS[displayedAsk.options?.length ?? 0]}
-          multiple={displayedAsk.multiple}
-          name={`ask-${displayedAsk.id}`}
-          onChange={() => {
-            focusOtherOnPick.current = !displayedAsk.multiple || !otherSelected;
-            toggleOther();
-          }}
-          onReselect={() => focusAnswerField(answerFieldRef.current?.textarea())}
-          option={{ label: ASK_FORM_WORDS.other }}
-          other
-          palette={palette}
-          renderText={renderText}
-          showHotkey={showOptionDigits}
-          showHotkeyOnFocus={optionDigits?.kind === "row"}
-          source={source}
-        />
-      )}
-    </fieldset>
-  );
+  const options =
+    (displayedAsk.options ?? []).length === 0 ? null : (
+      <fieldset
+        aria-disabled={refusing || undefined}
+        className="min-w-0 space-y-2"
+        ref={optionsRef}
+        {...(inInbox ? ARM_ON_PRESS : undefined)}
+        {...marks?.authorText}
+      >
+        <legend className="sr-only" {...marks?.pageChrome}>
+          {ASK_FORM_WORDS.options}
+        </legend>
+        {(displayedAsk.options ?? []).map((option, index) => (
+          <AskChoiceRow
+            checked={selected.includes(option.label)}
+            form={formId}
+            held={refusing}
+            hotkey={ASK_OPTION_KEYS[index]}
+            key={option.label}
+            multiple={displayedAsk.multiple}
+            name={`ask-${displayedAsk.id}`}
+            onChange={() => {
+              focusReasonOnShow.current = requiresReason(option.label);
+              selectRealOption(option.label);
+            }}
+            option={original === undefined ? option : originalOption(option, original)}
+            palette={palette}
+            renderText={renderText}
+            showHotkey={showOptionDigits}
+            showHotkeyOnFocus={optionDigits?.kind === "row"}
+            source={source}
+          />
+        ))}
+        {isApproval ? null : (
+          <AskChoiceRow
+            checked={otherSelected}
+            form={formId}
+            held={refusing}
+            hotkey={ASK_OPTION_KEYS[displayedAsk.options?.length ?? 0]}
+            multiple={displayedAsk.multiple}
+            name={`ask-${displayedAsk.id}`}
+            onChange={() => {
+              focusOtherOnPick.current = !displayedAsk.multiple || !otherSelected;
+              toggleOther();
+            }}
+            onReselect={() => focusAnswerField(answerFieldRef.current?.textarea())}
+            option={{ label: ASK_FORM_WORDS.other }}
+            other
+            palette={palette}
+            renderText={renderText}
+            showHotkey={showOptionDigits}
+            showHotkeyOnFocus={optionDigits?.kind === "row"}
+            source={source}
+          />
+        )}
+      </fieldset>
+    );
   const answerForm = (
     <form
       {...(inInbox ? ARM_ON_PRESS : undefined)}
@@ -820,7 +821,11 @@ export function AskBody({
           palette={palette}
         />
       )}
-      {options === null ? null : <div className="mt-3" ref={optionsBox}>{options}</div>}
+      {options === null ? null : (
+        <div className="mt-3" ref={optionsBox}>
+          {options}
+        </div>
+      )}
       {}
       <div className="contents" data-ask-turn-region="">
         <AskTurnLine

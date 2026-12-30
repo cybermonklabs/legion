@@ -390,7 +390,10 @@ test("Back from the loading Inbox refocuses the addressed comment @phone", async
         browser,
         async () => {
           await createProject({ key: "FRM", name: "Frame" });
-          const { key } = await createIssue({ project: "FRM", title: "A conversation to return to" });
+          const { key } = await createIssue({
+            project: "FRM",
+            title: "A conversation to return to",
+          });
           await createComment(key, { body: "The first comment." });
           const comment = await createComment(key, { body: "The comment to return to." });
           return { key, commentId: comment.id };
