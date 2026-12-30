@@ -7,7 +7,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 )
 
@@ -31,22 +30,6 @@ func SessionDecision(renewal func(*cipherclient.Token) time.Time, presented *cip
 	credential := &sessionCredential{renewal: renewal, presented: presented}
 	return credential.onToken(conn)
 }
-
-func ServiceOn(reader TokenReader, clk clock.Clock) (nats.Option, Keeper) {
-	option, keeper := Service(reader)
-	keeper.(*serviceCredential).clock = clk
-	return option, keeper
-}
-
-func StepDownOn(reader TokenReader, clk clock.Clock) (nats.Option, Keeper) {
-	option, keeper := StepDown(reader)
-	keeper.(*serviceCredential).clock = clk
-	return option, keeper
-}
-
-var Probe = probe
-
-const ServicePoll = servicePoll
 
 const PlaceholderJWT = placeholderJWT
 
