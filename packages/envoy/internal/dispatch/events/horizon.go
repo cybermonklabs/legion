@@ -358,29 +358,7 @@ type Horizon struct {
 	stallAfter time.Duration
 	warnEvery  time.Duration
 	logger     *slog.Logger
-	// afterObservationParked runs, outside the lock, each time a caller finds an observation
-	// already in flight and parks on it rather than starting one of its own, before it waits on
-	// it. Nothing in production sets it; the package's tests wait on it instead of sleeping for
-	// callers to arrive, and some hold a caller in it, so that it waits only once later
-	// observations have ended.
-	afterObservationParked func()
-	// afterObservationBoundary runs, outside the lock, each time Safe or Await has read the count
-	// of observations started at its call (observationBoundary), before it looks for one. Nothing
-	// in production sets it; the package's tests hold a caller in it to have it look only after
-	// another caller has run an observation to its end.
-	afterObservationBoundary func()
-	// afterObservationStarted runs, outside the lock, each time a caller has started an
-	// observation, before it waits for the whole of its run (finished). Nothing in production
-	// sets it; the package's tests release a persist write they hold in it, so that a caller that
-	// waited only for its observation's end (done), as each caller that joins one does, would
-	// return while that write was still held. Some tests also hold the starter in it until its
-	// observation has gone past its bound and ended (startOverdueStarter).
-	afterObservationStarted func()
-	// beforeOwnRunAwaited runs, outside the lock, each time a caller about to return finds that an
-	// observation it started stood as h.ended and its run has not ended, before it waits for that run
-	// (finished). Nothing in production sets it; the package's tests wait on it to know the caller
-	// holds its return for a persist write they hold.
-	beforeOwnRunAwaited func()
+	horizonHooks
 
 	mu sync.Mutex
 	// generation counts Resets. An observation records only into the generation it started in,

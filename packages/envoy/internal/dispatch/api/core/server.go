@@ -407,7 +407,7 @@ type Server struct {
 	ServerSessionsState       `dispatch:"private"`
 }
 
-// queryer is the pgx surface shared by *store.Pool and pgx.Tx, so one loader
+// Queryer is the pgx surface shared by *store.Pool and pgx.Tx, so one loader
 // serves both the plain-read and in-transaction paths. A loader that reads
 // several statements at once queues them in one batch on it (LoadArtifactDetails)
 // rather than spending a round trip on each.
