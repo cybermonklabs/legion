@@ -37,7 +37,7 @@ func (read *issueListRead) begin(ctx context.Context, queue func(batch *pgx.Batc
 	if err := read.snapshot.Begin(ctx, batch); err != nil {
 		return err
 	}
-	read.tx = read.snapshot.Transaction()
+	read.tx = read.snapshot.Tx()
 	return nil
 }
 

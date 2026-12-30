@@ -12,8 +12,9 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// ReadSnapshot shares BEGIN and COMMIT round trips with its first and last batches.
-// TakeReadSnapshot keeps the connection until Release, including after Commit.
+// ReadSnapshot shares BEGIN and COMMIT round trips with its first and last batches. Where a request's
+// viewer is resolved in the snapshot (WithTransactionViewerSource), the first batch takes a round trip of
+// its own. TakeReadSnapshot keeps the connection until Release, including after Commit.
 type ReadSnapshot struct {
 	tx            *classedTx
 	conn          *pgxpool.Conn
@@ -23,16 +24,26 @@ type ReadSnapshot struct {
 }
 
 // ReadSnapshot opens and runs first in one exchange, then releases its connection on Commit or Rollback.
-// Every batch item is copied and judged before acquisition. A panic also releases the connection.
+// Every batch item is copied and judged before acquisition. A panic also releases the connection. On a
+// request pool the snapshot carries its viewer and role, as BeginTx's transaction does.
 func (p *Pool) ReadSnapshot(ctx context.Context, first *pgx.Batch) (*ReadSnapshot, error) {
 	if err := p.guard(ctx); err != nil {
 		return nil, err
+	}
+	target, viewer, source, err := p.routeTransaction(ctx, snapshotOptions)
+	if err != nil {
+		return nil, err
+	}
+	if viewer != nil {
+		if err := requireBatchRules(ctx, first); err != nil {
+			return nil, err
+		}
 	}
 	first, classes, err := prepareSnapshotBatch(first)
 	if err != nil {
 		return nil, err
 	}
-	snapshot, err := p.takeReadSnapshot(ctx, AbortedStatementBound, "ReadSnapshot")
+	snapshot, err := target.takeReadSnapshot(ctx, AbortedStatementBound, "ReadSnapshot")
 	if err != nil {
 		return nil, err
 	}
@@ -43,7 +54,7 @@ func (p *Pool) ReadSnapshot(ctx context.Context, first *pgx.Batch) (*ReadSnapsho
 		}
 	}()
 	snapshot.releaseOnEnd = true
-	if err := snapshot.begin(ctx, first, classes); err != nil {
+	if err := snapshot.begin(ctx, first, classes, viewer, source); err != nil {
 		return nil, err
 	}
 	opened = true
@@ -52,8 +63,12 @@ func (p *Pool) ReadSnapshot(ctx context.Context, first *pgx.Batch) (*ReadSnapsho
 
 // TakeReadSnapshot takes and marks a checked connection without beginning a transaction.
 // Begin sends the opening batch; Commit ends the transaction but Release returns the connection.
+// A request pool refuses it.
 func (p *Pool) TakeReadSnapshot(ctx context.Context, rollbackBound time.Duration) (*ReadSnapshot, error) {
 	if err := p.guard(ctx); err != nil {
+		return nil, err
+	}
+	if err := p.refuseOnRequest("TakeReadSnapshot"); err != nil {
 		return nil, err
 	}
 	return p.takeReadSnapshot(ctx, rollbackBound, "TakeReadSnapshot")
@@ -91,19 +106,42 @@ func (s *ReadSnapshot) Begin(ctx context.Context, first *pgx.Batch) error {
 	if err != nil {
 		return err
 	}
-	return s.begin(ctx, first, classes)
+	return s.begin(ctx, first, classes, nil, nil)
 }
 
-func (s *ReadSnapshot) begin(ctx context.Context, first *pgx.Batch, classes []Class) error {
+func (s *ReadSnapshot) begin(ctx context.Context, first *pgx.Batch, classes []Class, viewer *viewerSettings, source TransactionViewerSource) error {
 	opening := &pgx.Batch{}
 	opening.BeginTx(snapshotOptions)
-	opening.QueuedQueries = append(opening.QueuedQueries, first.QueuedQueries...)
+	if viewer != nil {
+		opening.QueuedQueries = append(opening.QueuedQueries, viewer.statement())
+	}
+	if viewer != nil && source == nil {
+		opening.QueuedQueries = append(opening.QueuedQueries, observeViewedBatch(ctx, beginText(snapshotOptions))...)
+	}
+	if source == nil {
+		opening.QueuedQueries = append(opening.QueuedQueries, first.QueuedQueries...)
+	}
 	if err := refuseBatchMode(s.conn.Conn(), opening); err != nil {
 		return err
 	}
 	state := newSnapshotState()
+	state.runUnder(viewer)
 	s.tx = newClassedTx(nil, state)
-	state.recordBatch(first, classes)
+	if source == nil {
+		state.recordBatch(first, classes)
+		return s.open(ctx, opening)
+	}
+	if err := s.open(ctx, opening); err != nil {
+		return err
+	}
+	if err := s.tx.takeViewer(ctx, snapshotOptions, viewer, source); err != nil || first.Len() == 0 {
+		return err
+	}
+	return s.tx.SendBatch(ctx, first).Close()
+}
+
+func (s *ReadSnapshot) open(ctx context.Context, opening *pgx.Batch) error {
+	state := s.tx.state
 	defer state.send()()
 	defer func() {
 		if s.tx.inner == nil {
@@ -117,8 +155,9 @@ func (s *ReadSnapshot) begin(ctx context.Context, first *pgx.Batch, classes []Cl
 
 var closedSnapshotTransaction = &classedTx{closed: true}
 
-// Transaction returns the judged transaction. Before Begin and after its end it answers ErrTxClosed.
-func (s *ReadSnapshot) Transaction() pgx.Tx {
+// Tx is the snapshot's transaction, for a helper that takes one. Before Begin and after its end it answers
+// ErrTxClosed. TransactionContext gives its caller the context of the viewer resolved in it.
+func (s *ReadSnapshot) Tx() pgx.Tx {
 	if s.tx == nil {
 		return closedSnapshotTransaction
 	}
@@ -126,11 +165,11 @@ func (s *ReadSnapshot) Transaction() pgx.Tx {
 }
 
 func (s *ReadSnapshot) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	return s.Transaction().Query(ctx, sql, args...)
+	return s.Tx().Query(ctx, sql, args...)
 }
 
 func (s *ReadSnapshot) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	return s.Transaction().QueryRow(ctx, sql, args...)
+	return s.Tx().QueryRow(ctx, sql, args...)
 }
 
 func (s *ReadSnapshot) Commit(ctx context.Context, last *pgx.Batch) error {

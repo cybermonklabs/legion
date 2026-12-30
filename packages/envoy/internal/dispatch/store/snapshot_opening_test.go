@@ -66,7 +66,7 @@ func TestATakenReadSnapshotKeepsItsConnectionUntilRelease(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer read.Release(context.Background())
-		before := read.Transaction()
+		before := read.Tx()
 		if BackendPID(before) != 0 || TxStatus(before) != 'I' || ConnClosed(before) {
 			t.Fatal("a Snapshot before Begin reports a connection")
 		}
@@ -79,7 +79,7 @@ func TestATakenReadSnapshotKeepsItsConnectionUntilRelease(t *testing.T) {
 		if err := read.Begin(ctx, &pgx.Batch{}); err != nil {
 			t.Fatal(err)
 		}
-		tx := read.Transaction()
+		tx := read.Tx()
 		last := &pgx.Batch{}
 		if closing {
 			last.Queue("select 1")
@@ -97,10 +97,10 @@ func TestATakenReadSnapshotKeepsItsConnectionUntilRelease(t *testing.T) {
 		if poolguard.HoldsPooledConnection(ctx) || database.Pool.Stat().AcquiredConns() != 0 {
 			t.Fatal("Release kept the connection")
 		}
-		if _, err := read.Transaction().Exec(ctx, "select 1"); !errors.Is(err, pgx.ErrTxClosed) {
+		if _, err := read.Tx().Exec(ctx, "select 1"); !errors.Is(err, pgx.ErrTxClosed) {
 			t.Fatalf("after Release: %v, want ErrTxClosed", err)
 		}
-		if ended := read.Transaction(); BackendPID(ended) != 0 || TxStatus(ended) != 'I' || ConnClosed(ended) {
+		if ended := read.Tx(); BackendPID(ended) != 0 || TxStatus(ended) != 'I' || ConnClosed(ended) {
 			t.Fatal("a Snapshot after Release reports a connection")
 		}
 	}

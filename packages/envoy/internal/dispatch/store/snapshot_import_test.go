@@ -3,88 +3,51 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-func TestASnapshotImportMustBeItsFirstStatement(t *testing.T) {
+func TestASnapshotImportsInItsBeginAndTakesAnExportedIDAlone(t *testing.T) {
 	t.Parallel()
 	trips := &sentTrips{}
-	database := openTestStoreWithPool(t, func(config *pgxpool.Config) {
-		config.ConnConfig.Tracer = trips
-		config.MaxConns = 16
-	})
+	database := openTestStoreWithPool(t, func(config *pgxpool.Config) { config.ConnConfig.Tracer = trips })
 	ctx := t.Context()
-	open := func() pgx.Tx {
-		t.Helper()
-		tx, err := database.Pool.Snapshot(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-		return tx
+	exporter, err := database.Pool.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
 	}
-	exporter := open()
+	defer func() { _ = exporter.Rollback(context.Background()) }()
 	var id string
 	if err := exporter.QueryRow(ctx, `select pg_export_snapshot()`).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
-	plain, err := database.Pool.Begin(ctx)
+	trips.take()
+	imported, err := database.Pool.ImportSnapshot(ctx, id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer plain.Rollback(ctx)
-	parent := open()
-	savepoint, err := parent.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
+	defer func() { _ = imported.Rollback(context.Background()) }()
+	begin := "query: begin isolation level repeatable read read only; set transaction snapshot '" + id + "'"
+	if sent := trips.take(); !slices.Contains(sent, begin) {
+		t.Errorf("the import sent %q, want it in the begin's one message: %q", sent, begin)
 	}
-	read := open()
-	if _, err := read.Exec(ctx, `select 1`); err != nil {
-		t.Fatal(err)
-	}
-	batched := open()
-	var batch pgx.Batch
-	batch.Queue(`select 1`)
-	if err := batched.SendBatch(ctx, &batch).Close(); err != nil {
-		t.Fatal(err)
-	}
-	imported := open()
-	if err := ImportSnapshot(ctx, imported, id); err != nil {
-		t.Fatal(err)
-	}
-	for _, row := range []struct {
-		name string
-		tx   pgx.Tx
-		id   string
-	}{
-		{"no Snapshot", plain, id},
-		{"nil", nil, id},
-		{"savepoint", savepoint, id},
-		{"open savepoint", parent, id},
-		{"already read", read, id},
-		{"already batched", batched, id},
-		{"already imported", imported, id},
-		{"invalid id", open(), id + "'; select 1; --"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			trips.take()
-			var refused *ImportSnapshotError
-			err := ImportSnapshot(ctx, row.tx, row.id)
-			if !errors.As(err, &refused) {
-				t.Errorf("import answered %v, want ImportSnapshotError", err)
-			}
-			if sent := trips.take(); len(sent) != 0 {
-				t.Errorf("refused import sent %q", sent)
-			}
-		})
+	for _, wrong := range []string{"", "latest", id + "'; select 1; --"} {
+		var refused *ImportSnapshotError
+		if tx, err := database.Pool.ImportSnapshot(ctx, wrong); tx != nil || !errors.As(err, &refused) || refused.ID != wrong {
+			t.Errorf("an import of %q answered tx=%v, %v; want an ImportSnapshotError of it", wrong, tx, err)
+		}
+		if sent := trips.take(); len(sent) != 0 {
+			t.Errorf("a refused import sent %q", sent)
+		}
 	}
 	statementClasses.mu.RLock()
-	_, cached := statementClasses.kept["set transaction snapshot '"+id+"'"]
-	statementClasses.mu.RUnlock()
-	if cached {
-		t.Error("the class cache keeps a unique exported snapshot id")
+	defer statementClasses.mu.RUnlock()
+	for sql := range statementClasses.kept {
+		if strings.Contains(sql, id) {
+			t.Errorf("the class cache keeps the id of an exported snapshot: %s", sql)
+		}
 	}
 }

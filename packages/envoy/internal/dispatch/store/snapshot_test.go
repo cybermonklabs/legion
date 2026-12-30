@@ -27,18 +27,14 @@ func TestASnapshotRefusesEveryNonReadBeforeSendingIt(t *testing.T) {
 				}
 			}
 			if shape == "imported" {
-				exporter, err := database.Pool.Snapshot(ctx)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer exporter.Rollback(ctx)
 				var id string
-				if err := exporter.QueryRow(ctx, `select pg_export_snapshot()`).Scan(&id); err != nil {
+				if err := tx.QueryRow(ctx, `select pg_export_snapshot()`).Scan(&id); err != nil {
 					t.Fatal(err)
 				}
-				if err := ImportSnapshot(ctx, tx, id); err != nil {
+				if tx, err = database.Pool.ImportSnapshot(ctx, id); err != nil {
 					t.Fatal(err)
 				}
+				defer tx.Rollback(ctx)
 			}
 			for _, row := range []struct{ name, sql string }{
 				{"Write", `delete from projects where false`},
@@ -122,7 +118,7 @@ func TestReadSnapshotJudgesItsFirstMiddleAndLastBatch(t *testing.T) {
 					defer read.Rollback(ctx)
 					trips.take()
 					if stage == "middle" {
-						err = read.Transaction().SendBatch(ctx, &batch).Close()
+						err = read.Tx().SendBatch(ctx, &batch).Close()
 					} else {
 						err = read.Commit(ctx, &batch)
 					}
@@ -161,14 +157,11 @@ func TestAnImportedSnapshotReadsTheExportersView(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `insert into snapshot_import_rows values (1)`); err != nil {
 		t.Fatal(err)
 	}
-	importer, err := database.Pool.Snapshot(ctx)
+	importer, err := database.Pool.ImportSnapshot(ctx, id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer importer.Rollback(ctx)
-	if err := ImportSnapshot(ctx, importer, id); err != nil {
-		t.Fatal(err)
-	}
 	var count int
 	if err := importer.QueryRow(ctx, `select count(*) from snapshot_import_rows`).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("imported view: %d rows, %v; want 0", count, err)
