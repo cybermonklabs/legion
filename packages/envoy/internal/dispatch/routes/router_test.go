@@ -685,13 +685,32 @@ func TestSignInCallbackPrintsNoCredentialOfTheIssuersRefusal(t *testing.T) {
 			}
 			requireWithheld(t, "the log", logged.String(), c.code)
 			requireNoSecret(t, "the answer", response.Body.String())
+
+			const words = "the client is not registered"
+			for _, answer := range []struct {
+				uri  string
+				want bool
+			}{{"", true}, {"https://issuer.example.test/errors", false}} {
+				from := len(logged.String())
+				refusal := map[string]string{"error": c.code, "error_description": words}
+				if answer.uri != "" {
+					refusal["error_uri"] = answer.uri
+				}
+				rig.issuer.RefuseToken(c.status, refusal)
+				rig.signIn(t, personClaims(rigGroup))
+				line := logged.String()[from:]
+				if !strings.Contains(line, "oauth_error="+c.code) || strings.Contains(line, words) != answer.want || strings.Contains(line, "issuer.example.test") {
+					t.Errorf("the log of a refusal with error_uri %q = %s, want its code, its description %t and never the address", answer.uri, line, answer.want)
+				}
+			}
 		})
 	}
 	const refused = "sign-in callback was refused by the sign-in issuer"
-	for _, c := range []struct{ name, code, description, logged string }{
-		{"a refusal in the callback's address", "access_denied", leaky, `oauth_error=access_denied oauth_description="` + withheld + `"`},
-		{"a code in the callback's address that is a URL", leaky, "", "the sign-in issuer refused the sign-in"},
-		{"a harmless description in the callback's address", "access_denied", "the person closed the page", `oauth_error=access_denied oauth_description="the person closed the page"`},
+	for _, c := range []struct{ name, code, description, uri, logged string }{
+		{"a refusal in the callback's address", "access_denied", leaky, "", `oauth_error=access_denied oauth_description="` + withheld + `"`},
+		{"a code in the callback's address that is a URL", leaky, "the person closed the page", "", "the sign-in issuer refused the sign-in"},
+		{"a harmless description in the callback's address", "access_denied", "the person closed the page", "", `oauth_error=access_denied oauth_description="the person closed the page"`},
+		{"a description in the callback's address beside an error_uri", "access_denied", "the person closed the page", "https://issuer.example.test/errors", "oauth_error=access_denied"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			rig := newSignInRig(t, "")
@@ -699,13 +718,19 @@ func TestSignInCallbackPrintsNoCredentialOfTheIssuersRefusal(t *testing.T) {
 			logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 			response := httptest.NewRecorder()
 			rig.handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/callback?"+
-				url.Values{"error": {c.code}, "error_description": {c.description}}.Encode(), nil))
+				url.Values{"error": {c.code}, "error_description": {c.description}, "error_uri": {c.uri}}.Encode(), nil))
 			requireCodedRefusal(t, "a refused sign-in", response, http.StatusBadRequest, apicode.AuthParamsInvalid.ServerName())
 			if !strings.Contains(response.Body.String(), `"error":"`+refused+`"`) {
 				t.Errorf("the answer = %s, want the error %q", response.Body.String(), refused)
 			}
-			if !strings.Contains(logged.String(), c.logged) {
-				t.Errorf("the log = %s, want %s", logged.String(), c.logged)
+			if !strings.Contains(logged.String(), c.logged) || !strings.Contains(logged.String(), `code=AUTH_PARAMS_INVALID operation="GET /auth/callback"`) {
+				t.Errorf("the log = %s, want %s with the refusal's code and operation", logged.String(), c.logged)
+			}
+			if c.code == leaky && strings.Contains(logged.String(), "oauth_") {
+				t.Errorf("the log = %s, want no field of a refusal whose code is not printed", logged.String())
+			}
+			if c.uri != "" && (strings.Contains(logged.String(), "oauth_description") || strings.Contains(logged.String(), "issuer.example.test")) {
+				t.Errorf("the log = %s, want neither the description nor the address of a refusal with an error_uri", logged.String())
 			}
 			requireNoSecret(t, "the log", logged.String())
 			requireNoSecret(t, "the answer", response.Body.String())

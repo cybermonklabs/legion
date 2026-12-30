@@ -16,9 +16,7 @@ go_library(
         "//packages/envoy/dispatchwire",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api/apicode",
-        "//packages/envoy/internal/redact",
         "@com_github_jackc_pgx_v5//pgconn",
-        "@org_golang_x_oauth2//:oauth2",
     ],
 )
 
@@ -42,5 +40,6 @@ go_test(
         "//packages/envoy/internal/logtest",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@org_golang_x_oauth2//:oauth2",
     ],
 )

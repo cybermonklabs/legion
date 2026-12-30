@@ -34,7 +34,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Replay: core.ReplayRecovered(s, s.ReplayComment),
 		Refusals: core.CommentWriteRefusals(
 			core.IssueMissingRefusal, core.IssueClosedRefusal, core.RetiredDecisionsWrittenRefusal,
-			core.DocumentPreconditionRefusal,
+			core.DocumentPreconditionRefusal, core.AnchorDocumentMissingRefusal,
 		),
 		RefusalForm: core.RefusalProblem,
 	}

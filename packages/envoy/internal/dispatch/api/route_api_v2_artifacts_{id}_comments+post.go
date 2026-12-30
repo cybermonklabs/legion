@@ -25,7 +25,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI,
 		IDs:         v2DocumentIDs(),
 		Replay:      core.ReplayRecovered(s, s.ReplayComment),
-		Refusals:    core.CommentWriteRefusals(projectDocumentRefusals()...),
+		Refusals:    core.CommentWriteRefusals(projectDocumentRefusals(core.AnchorDocumentMissingRefusal)...),
 		RefusalForm: core.RefusalProblem,
 	}
 })

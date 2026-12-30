@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -38,6 +40,8 @@ const questionClaimSQL = `update issues set
 	claimed_by = case when $2::text = '' then null else jsonb_build_object('kind', split_part($2, ':', 1), 'id', split_part($2, ':', 2)) end,
 	claimed_at = case when $2::text = '' then null else now() end where key = $1`
 
+const failingListenerWords = "ghs_" + "canaryOfTheListenersFailure"
+
 type claimQuestionListener struct {
 	url   string
 	asked chan string
@@ -62,7 +66,9 @@ func newClaimQuestionListener(t *testing.T) *claimQuestionListener {
 			}
 		}
 		if session == "s-failing" {
-			http.Error(w, "the registry cannot be read", http.StatusInternalServerError)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, `{"error":"`+failingListenerWords+`"}`)
 			return
 		}
 		apitest.WriteSessionRecord(t, w, `[{"session_id":"s-live","title":"working"},{"session_id":"s-live-2","title":"working"},{"session_id":"s-live-3","title":"working"}]`, session)
@@ -269,8 +275,8 @@ func TestPlanAndApprovalAnswerTheFirstClaimsFailedReadBeforeALaterRefusal(t *tes
 				listener.watch(t, w.Db, plan.Run, "", nil)
 				review := w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true})
 				apitest.RequireCommandStatus(t, "answer the first row's unavailable listener", review, http.StatusServiceUnavailable)
-				if !strings.Contains(review.Body.String(), "ENVOY_UNAVAILABLE") {
-					t.Errorf("refusal = %s, want ENVOY_UNAVAILABLE", review.Body)
+				if code, text := testserver.RefusalOf(t, review); code != "ENVOY_UNAVAILABLE" || text != "the Envoy listener did not say whether session s-failing is still working" {
+					t.Errorf("refusal = %s, want ENVOY_UNAVAILABLE in Dispatch's own words", review.Body)
 				}
 				if stored := w.ReadPlan(t, path); stored.Version != plan.Version {
 					t.Errorf("the failed approval changed its plan: %+v", stored)
@@ -284,6 +290,9 @@ func TestPlanAndApprovalAnswerTheFirstClaimsFailedReadBeforeALaterRefusal(t *tes
 				req.Proposal = &agentwire.PlanProposal{Summary: "Claim the first issue and edit the second", Changes: []agentwire.PlanChange{e4Claim(t, first), edit}}
 				reply, err := client.Call(testwait.Context(t), req)
 				e4RequirePlanRefusal(t, reply, err, apicode.AgentCallFailed.FrameName(), "")
+				if answered := fmt.Sprintf("%+v %v", reply, err); strings.Contains(answered, failingListenerWords) {
+					t.Errorf("the plan call's refusal repeats the listener's words: %s", answered)
+				}
 				e4RequirePlanCounts(t, w.Db, id, e4PlanCounts{})
 			}
 			listener.requireAsked(t, "s-failing")

@@ -492,6 +492,11 @@ func (r *router) authStart(w http.ResponseWriter, req *http.Request) {
 	http.Redirect(w, req, authURL, http.StatusFound)
 }
 
+func issuerRefusalFields(code string, err error) []any {
+	fields := append([]any{"code", code, "operation", "GET /auth/callback"}, apirefusal.LogFields(err)...)
+	return append(fields, auth.IssuerRefusalFields(err)...)
+}
+
 func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 	if r.ctx.SignIn == nil {
 		signInUnconfigured(w, req)
@@ -501,7 +506,7 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 	if err != nil {
 		var issuer *auth.CallbackError
 		if errors.As(err, &issuer) {
-			slog.Warn("dispatch: the sign-in issuer refused the sign-in", apirefusal.LogFields(err)...)
+			slog.Warn("dispatch: the sign-in issuer refused the sign-in", issuerRefusalFields(apicode.AuthParamsInvalid.ServerName(), err)...)
 			apirefusal.Write(w, req, apirefusal.V1, apicode.AuthParamsInvalid, "sign-in callback was refused by the sign-in issuer")
 			return
 		}
@@ -521,12 +526,12 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 	}
 	session, err := r.ctx.SignIn.Exchange(req.Context(), r.ctx.hosts.callbackURL(req), code, pending.Nonce)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
-		slog.Warn("dispatch: sign-in code exchange failed: the sign-in issuer is undiscovered, could not answer, or its key set could not be read", apirefusal.LogFields(err)...)
+		slog.Warn("dispatch: sign-in code exchange failed: the sign-in issuer is undiscovered, could not answer, or its key set could not be read", issuerRefusalFields(apicode.SigninUnavailable.V1Name(), err)...)
 		identity.WriteError(w, req, apirefusal.V1, fmt.Errorf("%w: %w", identity.ErrSignInUnavailable, err))
 		return
 	}
 	if err != nil {
-		slog.Warn("dispatch: sign-in code exchange failed", apirefusal.LogFields(err)...)
+		slog.Warn("dispatch: sign-in code exchange failed", issuerRefusalFields(apicode.SigninFailed.ServerName(), err)...)
 		apirefusal.Write(w, req, apirefusal.V1, apicode.SigninFailed, "sign-in failed: the sign-in issuer's answer could not be used")
 		return
 	}

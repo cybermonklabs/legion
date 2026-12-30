@@ -51,19 +51,12 @@ var (
 
 // SelectedPlanRefusals adds the refusals of a write or a read that reads the plan version its
 // issue's workflow selected. A caller that declares no DocumentRefusals adds
-// DocumentNewerContentRefusal, which the same read answers.
+// DocumentNewerContentRefusal and DocumentOutsideSchemaRefusal, which the same read answers.
 func SelectedPlanRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(more,
 		apicode.Refusal{Condition: apicode.SelectedPlanVersionMissing, Code: apicode.NotFound},
 		apicode.Refusal{Condition: apicode.SelectedPlanMalformed, Code: apicode.InvalidMarkdown},
 	)
-}
-
-// SelectedPlanCitationRefusals adds the refusals of an approval, which reads the requirements that
-// the tasks of its issue's selected plan name.
-func SelectedPlanCitationRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return SelectedPlanRefusals(append(more,
-		apicode.Refusal{Condition: apicode.SelectedPlanReferenceUnreadable, Code: apicode.RunReportConflict})...)
 }
 
 func DocumentRefusals(more ...apicode.Refusal) []apicode.Refusal {

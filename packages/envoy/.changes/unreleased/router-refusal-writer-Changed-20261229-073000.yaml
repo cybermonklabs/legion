@@ -14,7 +14,9 @@ body: |-
   `refused`), and a sign-in pool's line names the person's address in an `email` field. The log
   lines of failed sign-ins, GitHub account links, the retained asset store, caller lookups, the
   GitHub proxy's member read, a commit's branch and merge answers, and a merge window's unread
-  readiness facts name the error's structured fields instead of its text. No other answer changes.
+  readiness facts name the error's structured fields instead of its text. The lines of a sign-in the
+  issuer refused also name the refusal's code and operation, the issuer's error code, and its
+  description where the issuer gives no `error_uri`. No other answer changes.
 time: 2026-12-29T07:30:00Z
 custom:
     Issue: router-refusal-writer
