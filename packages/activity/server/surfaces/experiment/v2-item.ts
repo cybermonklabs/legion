@@ -1,4 +1,5 @@
 import type { z } from "zod";
+import { canonicalCost } from "../../../shared/canonical-cost";
 import { experimentItemSchema } from "../../../shared/experiment-api";
 import { ExactMs, formatExperimentTime, nanosPerMs } from "../../../shared/experiment-window";
 import type { ComparisonDurationsNs } from "../../compare/method";
@@ -29,21 +30,13 @@ export type Ms = number | ExactMs;
 
 /**
  * A dollar amount as the routes send it: rounded to 6 decimal places, half away from zero (API
- * design, "The item's answer"). The amount is read in decimal, so a binary fraction just under a
- * half, such as 1.0000025 stored as 1.00000249999…, still rounds up as its decimal text says.
+ * design, "The item's answer"), by the rule the reader rounds the total and each role with, so
+ * every USD member of one answer gives the same digits for the same amount. That rule rounds the
+ * shortest decimal that reads back as the amount: 1.0000025, stored as 1.00000249999…, rounds up,
+ * and 1.0000024999999997 rounds down.
  */
 export function sentUsd(usd: number): number {
-  const sign = usd < 0 ? -1 : 1;
-  const [digits = "0", exponent = "0"] = Math.abs(usd).toExponential(15).split("e");
-  const [whole = "0", fraction = ""] = digits.split(".");
-  const shift = Number(exponent) + 6;
-  const mantissa = BigInt(whole + fraction);
-  const places = fraction.length - shift;
-  const micros =
-    places <= 0
-      ? mantissa * 10n ** BigInt(-places)
-      : (mantissa + 5n * 10n ** BigInt(places - 1)) / 10n ** BigInt(places);
-  return (sign * Number(micros)) / 1e6;
+  return canonicalCost(usd).displayed;
 }
 
 /**

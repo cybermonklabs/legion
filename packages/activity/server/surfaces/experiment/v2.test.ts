@@ -1663,6 +1663,22 @@ test("the item notes the tool-day cut limit in the page's words, and has no reas
 });
 
 test.each([
+  ["just under the half", 1.0000024999999997, 1.000002],
+  ["the half", 1.0000025, 1.000003],
+  ["just over the half", 1.0000025000000003, 1.000003],
+])(
+  "a dollar amount %s rounds the same in the total, the role and the session",
+  async (_name, usd, sent) => {
+    using model = measuredDay();
+    model.db.run("UPDATE experiment_cost_hours SET usd = ?", [usd]);
+    const served = await get(model, idItem, { ...window, include: "sessions" });
+    expect(served.status).toBe(200);
+    const { cost, roles, sessions } = served.body;
+    expect([cost.usd, roles[0].usd, sessions[0].usd]).toEqual([sent, sent, sent]);
+  }
+);
+
+test.each([
   ["transcripts.sessions", "sessions_unknown"],
   ["events.session_batches", "sessions_unknown"],
   // The hours have no reason beside a known count, so their sources' notices are notes.
