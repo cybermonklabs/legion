@@ -314,8 +314,7 @@ type nativeStepRefRead struct {
 }
 
 func (h *nativeStepRefRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if ctx.Value(nativeStepRefReadKey{}) == h &&
-		strings.Contains(data.SQL, "from issue_external_links where lower(url)") {
+	if ctx.Value(nativeStepRefReadKey{}) == h && data.SQL == core.IssueRefKeysQueryForTest {
 		return context.WithValue(ctx, nativeStepRefStatementKey{}, true)
 	}
 	return ctx
