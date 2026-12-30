@@ -8,7 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -20,7 +20,7 @@ import (
 
 func testHookAgentStream() agentstream.Source { return nil }
 
-func testHookAgentPublisher() api.AgentPublisher { return nil }
+func testHookAgentPublisher() core.AgentPublisher { return nil }
 
 func applyStagedSetting(bootConfig) {}
 
@@ -34,7 +34,7 @@ func testHookModels(*routes.AppContextOptions, writingSettings, *modelpace.Pacer
 
 func recordRequestStarts(handler http.Handler) http.Handler { return handler }
 
-func repairTestHooks(*api.Deps) {}
+func repairTestHooks(*core.Deps) {}
 
 func logDeferredIndexBuildDone() {}
 

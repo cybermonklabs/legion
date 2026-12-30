@@ -2,6 +2,8 @@
 
 package apptest
 
-import "github.com/sjawhar/envoy/internal/dispatch/api"
+import (
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+)
 
-func testHooks(on bool) api.TestHooks { return api.TestHooks{Enabled: on} }
+func testHooks(on bool) core.TestHooks { return core.TestHooks{Enabled: on} }

@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type AgentPublishRecorder struct {
@@ -57,9 +58,9 @@ type queuedMessage struct {
 }
 
 func (s *server) listQueuedMessages(w http.ResponseWriter, r *http.Request) {
-	recorder, ok := s.deps.AgentPublisher.(*AgentPublishRecorder)
+	recorder, ok := s.Deps.AgentPublisher.(*AgentPublishRecorder)
 	if !ok {
-		writeError(w, r, apicode.QueuedOnBus,
+		core.WriteError(w, r, apicode.QueuedOnBus,
 			"this process queues targeted messages on the bus, not in a test hook's recorder")
 		return
 	}
@@ -76,5 +77,5 @@ func (s *server) listQueuedMessages(w http.ResponseWriter, r *http.Request) {
 			Urgency:        envelope.Urgency,
 		}
 	}
-	WriteJSON(w, http.StatusOK, queuedMessages{Queued: queued})
+	core.WriteJSON(w, http.StatusOK, queuedMessages{Queued: queued})
 }

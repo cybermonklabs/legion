@@ -2,11 +2,8 @@
 
 package api
 
-// TestHooks is empty: the production build has no test hooks to switch on (Deps.TestHooks).
-type TestHooks struct{}
+import "github.com/sjawhar/envoy/internal/dispatch/api/core"
 
-func everyRouteDeps() Deps { return Deps{} }
-
-type serverHooks struct{}
+func everyRouteDeps() core.Deps { return core.Deps{} }
 
 func (*server) wireDeliveryCommitHook() {}

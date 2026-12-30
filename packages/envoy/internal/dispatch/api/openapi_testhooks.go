@@ -9,14 +9,15 @@ import (
 	"github.com/swaggest/openapi-go/openapi31"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 const openAPIHookRefusalLayer = "the test hooks (SLOW_WRITE_CUT_OFF)"
 
 func renderOpenAPIHooks() ([]OpenAPIFile, error) {
-	hooked := &server{deps: Deps{TestHooks: TestHooks{Enabled: true}}}
-	routes := slices.DeleteFunc(hooked.routes(), func(route apiRoute) bool { return !hooked.isTestHook(route) })
-	emitter, spec, err := emitOpenAPIDocument(apiV2, routes, openAPIHooksInfo(), apicode.HookCodes(), markTestHook)
+	hooked := &server{Server: &core.Server{Deps: everyRouteDeps()}}
+	routes := slices.DeleteFunc(hooked.routes(), func(route core.ApiRoute) bool { return !hooked.isTestHook(route) })
+	emitter, spec, err := emitOpenAPIDocument(core.ApiV2, routes, openAPIHooksInfo(), apicode.HookCodes(), markTestHook)
 	if err != nil {
 		return nil, fmt.Errorf("emit the test hooks' OpenAPI document: %w", err)
 	}
@@ -52,11 +53,11 @@ func openAPIHooksInfo() openapi31.Info {
 	return info
 }
 
-func (s *server) isTestHook(route apiRoute) bool {
-	return !route.ref.row && s.registries().declaration(route.ref).TestHook
+func (s *server) isTestHook(route core.ApiRoute) bool {
+	return !route.Ref.Row && s.Registries().Declaration(route.Ref).TestHook
 }
 
-func (s *server) servedOpenAPIRoutes(routes []apiRoute) []apiRoute {
+func (s *server) servedOpenAPIRoutes(routes []core.ApiRoute) []core.ApiRoute {
 	return slices.DeleteFunc(slices.Clone(routes), s.isTestHook)
 }
 

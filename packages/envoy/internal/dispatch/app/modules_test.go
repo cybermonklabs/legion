@@ -5,11 +5,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 )
 
-var everyRouteDeps api.Deps
+var everyRouteDeps core.Deps
 
 // TestEveryRouteResolvesItsPolicy holds every route the module list composes, the test hooks
 // among them, to a resolved policy: a GET states its read class and a write its write scope, with
@@ -34,7 +34,7 @@ func TestTheCompositionRefusesARouteOfAnotherModule(t *testing.T) {
 		claimed := routeOf(t, composed, "POST /api/v2/issues")
 		_, faults := app.Compose(append(app.Modules(), app.Module{
 			Name:     "scratch",
-			Bindings: func(api.Deps) []api.Route { return []api.Route{claimed.Route} },
+			Bindings: func(core.Deps) []core.Route { return []core.Route{claimed.Route} },
 		}), everyRouteDeps)
 		requireFault(t, faults, "POST /api/v2/issues is declared by api and by scratch")
 	})

@@ -2,4 +2,6 @@
 
 package api
 
-func (s *server) testHookRoutesOf(routeDecl) []apiRoute { return nil }
+import "github.com/sjawhar/envoy/internal/dispatch/api/core"
+
+func (s *server) testHookRoutesOf(core.RouteDecl) []core.ApiRoute { return nil }

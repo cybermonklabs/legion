@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -18,10 +19,10 @@ import (
 func (s *server) mayQueueForUnknownSession(
 	message model.Message, pending pendingMessageDelivery, connectedOnly bool, failure string,
 ) bool {
-	if s.deps.AgentPublisher == nil || connectedOnly || !strings.HasPrefix(failure, contracts.NoLiveSession) {
+	if s.Deps.AgentPublisher == nil || connectedOnly || !strings.HasPrefix(failure, contracts.NoLiveSession) {
 		return false
 	}
-	route, err := model.ParseRoute(messageTarget(message.Target))
+	route, err := model.ParseRoute(core.MessageTarget(message.Target))
 	return err == nil && route.Kind == "session" && route.ID == pending.resolved.attemptSessionID
 }
 
@@ -64,8 +65,8 @@ var (
 const queuedPublishExitWarning = "dispatch: stopped waiting for message publish at exit"
 
 func (s *server) publishQueuedMessage(ctx context.Context, envelope contracts.Envelope) (bool, error) {
-	exit := s.natsExit.ctx
-	publish := s.deps.AgentPublisher.PublishReportingDuplicateWithin
+	exit := s.NatsExit.Ctx
+	publish := s.Deps.AgentPublisher.PublishReportingDuplicateWithin
 	if exit.Err() != nil {
 		return false, errQueuedPublishNotStartedAtExit
 	}

@@ -11,6 +11,7 @@ import (
 	"github.com/swaggest/openapi-go/openapi31"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type openAPIEmit struct {
@@ -18,10 +19,10 @@ type openAPIEmit struct {
 	emitter *openAPIEmitter
 }
 
-func openAPIDocuments() (map[apiVersion]openAPIEmit, error) {
-	documents := map[apiVersion]openAPIEmit{}
+func openAPIDocuments() (map[core.ApiVersion]openAPIEmit, error) {
+	documents := map[core.ApiVersion]openAPIEmit{}
 	var failures []string
-	for _, version := range []apiVersion{apiV1, apiV2} {
+	for _, version := range []core.ApiVersion{core.ApiV1, core.ApiV2} {
 		emitter, spec, err := openAPIDocument(version)
 		if err != nil {
 			return nil, fmt.Errorf("emit the /api/v%d OpenAPI document: %w", version, err)
@@ -31,7 +32,7 @@ func openAPIDocuments() (map[apiVersion]openAPIEmit, error) {
 		}
 		documents[version] = openAPIEmit{spec: spec, emitter: emitter}
 	}
-	v1, v2 := documents[apiV1].emitter, documents[apiV2].emitter
+	v1, v2 := documents[core.ApiV1].emitter, documents[core.ApiV2].emitter
 	for key := range rawFieldSchemas {
 		if !v1.rawFieldsSeen[key] && !v2.rawFieldsSeen[key] {
 			failures = append(failures, fmt.Sprintf("rawFieldSchemas names %s, which is no field of "+
@@ -62,33 +63,33 @@ func joinOpenAPIFailures(failures []string) string {
 	return strings.Join(slices.Compact(failures), "\n\t")
 }
 
-func openAPIDocument(version apiVersion) (*openAPIEmitter, *openapi31.Spec, error) {
+func openAPIDocument(version core.ApiVersion) (*openAPIEmitter, *openapi31.Spec, error) {
 	return openAPIDocumentFor(version, openAPIRoutes(version))
 }
 
-func renderV2OpenAPIDocument(routes []apiRoute) ([]byte, error) {
-	emitter, spec, err := openAPIDocumentFor(apiV2, routes)
+func renderV2OpenAPIDocument(routes []core.ApiRoute) ([]byte, error) {
+	emitter, spec, err := openAPIDocumentFor(core.ApiV2, routes)
 	if err != nil {
 		return nil, fmt.Errorf("emit the /api/v2 OpenAPI document: %w", err)
 	}
 	if len(emitter.failures) > 0 {
 		return nil, fmt.Errorf("emit the /api/v2 OpenAPI document:\n\t%s", joinOpenAPIFailures(emitter.failures))
 	}
-	return encodeOpenAPISpec(apiV2, spec)
+	return encodeOpenAPISpec(core.ApiV2, spec)
 }
 
-func openAPIDocumentFor(version apiVersion, routes []apiRoute) (*openAPIEmitter, *openapi31.Spec, error) {
+func openAPIDocumentFor(version core.ApiVersion, routes []core.ApiRoute) (*openAPIEmitter, *openapi31.Spec, error) {
 	var codes []apicode.Code
-	if version == apiV2 {
+	if version == core.ApiV2 {
 		codes = apicode.All()
 	}
 	return emitOpenAPIDocument(version, routes, openAPIInfo(version), codes, nil)
 }
 
-func openAPIInfo(version apiVersion) openapi31.Info {
+func openAPIInfo(version core.ApiVersion) openapi31.Info {
 	info := openapi31.Info{Title: "Dispatch HTTP API"}
 	switch version {
-	case apiV2:
+	case core.ApiV2:
 		info.WithVersion("2")
 		info.WithDescription(
 			"Generated from the /api/v2 rows of Dispatch's route declarations (one file per route in " +
@@ -120,8 +121,8 @@ func openAPIInfo(version apiVersion) openapi31.Info {
 }
 
 func emitOpenAPIDocument(
-	reading apiVersion,
-	routes []apiRoute,
+	reading core.ApiVersion,
+	routes []core.ApiRoute,
 	info openapi31.Info,
 	codes []apicode.Code,
 	mark func(*openapi31.Operation),
@@ -171,9 +172,9 @@ func emitOpenAPIDocument(
 	for pattern, item := range paths {
 		spec.PathsEns().WithMapOfPathItemValuesItem(pattern, *item)
 	}
-	if reading == apiV1 {
-		for _, kind := range slices.Sorted(maps.Keys(deliveryLiveKinds)) {
-			if _, err := emitter.schema(reflect.New(deliveryLiveKinds[kind].body).Interface()); err != nil {
+	if reading == core.ApiV1 {
+		for _, kind := range slices.Sorted(maps.Keys(core.DeliveryLiveKinds)) {
+			if _, err := emitter.schema(reflect.New(core.DeliveryLiveKinds[kind].Body).Interface()); err != nil {
 				return nil, nil, fmt.Errorf("the body of the %s live view: %w", kind, err)
 			}
 		}
@@ -187,6 +188,6 @@ func emitOpenAPIDocument(
 	return emitter, spec, nil
 }
 
-func openAPIRoutes(version apiVersion) []apiRoute {
-	return servedAt(version, (&server{}).routes())
+func openAPIRoutes(version core.ApiVersion) []core.ApiRoute {
+	return servedAt(version, (&server{Server: &core.Server{}}).routes())
 }

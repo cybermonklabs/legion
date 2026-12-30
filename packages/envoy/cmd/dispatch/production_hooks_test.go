@@ -3,12 +3,15 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 )
 
@@ -82,6 +85,40 @@ func TestTheProductionServerServesNoHook(t *testing.T) {
 		for _, hook := range hooks {
 			if listed[hook] {
 				t.Errorf("GET %s lists the test hook %s %s", root, hook.method, hook.path)
+			}
+		}
+	}
+}
+
+// The production build mounts no declared hook, so a hook route file that lost its tag changes no
+// answer of the server: the path the file declares shows in the binary alone.
+func TestTheProductionBinaryHoldsNoHookPath(t *testing.T) {
+	t.Parallel()
+	var paths []string
+	for _, hook := range documentedHooks(t) {
+		// The server makes a hook's /api/v2 path out of its /api/v1 path, so no binary holds it.
+		if strings.HasPrefix(hook.path, "/api/v1/") {
+			paths = append(paths, hook.path)
+		}
+	}
+	if len(paths) == 0 {
+		t.Fatal("no documented hook has a path under /api/v1")
+	}
+	for _, build := range []struct {
+		name  string
+		tags  []string
+		holds bool
+	}{
+		{"production build", nil, false},
+		{"dispatchd-test", []string{serverTag}, true},
+	} {
+		binary, err := os.ReadFile(cmdtest.Build(t, "envoy-dispatch", build.tags...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range paths {
+			if holds := bytes.Contains(binary, []byte(path)); holds != build.holds {
+				t.Errorf("the binary of the %s holds the hook path %s: %t, want %t", build.name, path, holds, build.holds)
 			}
 		}
 	}

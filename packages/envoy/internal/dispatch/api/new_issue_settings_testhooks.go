@@ -6,13 +6,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-func (s *server) newIssueOverride() (newIssueSettings, bool) {
-	if set := s.hooks.newIssueOverride.Load(); set != nil {
+func (s *server) newIssueOverride() (core.NewIssueSettings, bool) {
+	if set := s.Hooks.NewIssueOverride.Load(); set != nil {
 		return *set, true
 	}
-	return newIssueSettings{}, false
+	return core.NewIssueSettings{}, false
 }
 
 type newIssueSettingsInput struct {
@@ -22,21 +23,21 @@ type newIssueSettingsInput struct {
 
 func (s *server) setNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 	var input newIssueSettingsInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := core.DecodeJSON(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	set, problem := newIssueSettingsFrom(input.Label, input.Session)
 	switch problem {
 	case "label":
-		writeError(w, r, apicode.InvalidBody,
+		core.WriteError(w, r, apicode.InvalidBody,
 			"label must be a label an issue may carry, or empty for none")
 		return
 	case "session":
-		writeError(w, r, apicode.InvalidBody,
+		core.WriteError(w, r, apicode.InvalidBody,
 			"session must be a session id, or empty for no conversation")
 		return
 	}
-	s.hooks.newIssueOverride.Store(&set)
-	WriteJSON(w, http.StatusOK, set)
+	s.Hooks.NewIssueOverride.Store(&set)
+	core.WriteJSON(w, http.StatusOK, set)
 }

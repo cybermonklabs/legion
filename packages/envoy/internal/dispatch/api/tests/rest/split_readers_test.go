@@ -1,0 +1,76 @@
+//go:build testhooks
+
+package rest_test
+
+import (
+	"net/http"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const splitReadersRegisterEnv = "DISPATCH_TEST_SPLIT_READERS_REGISTER"
+
+// TestAKindReservableForItsAuthorIsNamedInEachIndexThatHoldsIt: the server's start refusal names
+// the word counts where they would hold a row only some readers of its project may read, for each
+// searchable kind the store would let be reserved for its author. What the store admits today names
+// none.
+func TestAKindReservableForItsAuthorIsNamedInEachIndexThatHoldsIt(t *testing.T) {
+	t.Parallel()
+	splitting := func(admitted func(nodeKind, visibility string) bool) []string {
+		return api.IndexesSplittingReadersForTest(core.SearchRowNodeKinds, graphstore.Visibilities(), admitted)
+	}
+	if got := splitting(api.RowVisibilityAdmittedForTest); len(got) != 0 {
+		t.Errorf("with what the store admits today the refusal names %q, want nothing", got)
+	}
+	for _, row := range []struct {
+		nodeKind string
+		want     []string
+	}{
+		{"issue", []string{"word counts: issue at author"}},
+		{"artifact", []string{"word counts: artifact at author"}},
+		{"ask", []string{"word counts: ask at author"}},
+		{"comment", []string{"word counts: comment at author"}},
+		{"message", []string{"word counts: message at author"}},
+		{"block", nil},
+		{"comment_block", nil},
+		{graphstore.KindLens, nil},
+	} {
+		got := splitting(func(nodeKind, visibility string) bool {
+			return visibility == graphstore.VisibilityProject || nodeKind == row.nodeKind
+		})
+		if !slices.Equal(got, row.want) {
+			t.Errorf("with %s reservable for its author the refusal names %q, want %q", row.nodeKind, got, row.want)
+		}
+	}
+}
+
+// TestTheServerDoesNotStartWhereAMessageCanBeReservedForItsAuthor: Register refuses. It runs in a
+// child process, since what the store admits is fixed for a process's life.
+func TestTheServerDoesNotStartWhereAMessageCanBeReservedForItsAuthor(t *testing.T) {
+	t.Parallel()
+	if os.Getenv(splitReadersRegisterEnv) == "" {
+		stdout, stderr, err := testwait.RunChild(t, os.Args[0], 30*time.Second,
+			"^TestTheServerDoesNotStartWhereAMessageCanBeReservedForItsAuthor$", splitReadersRegisterEnv+"=1")
+		if err != nil {
+			t.Fatalf("the server's start with message reservable for its author: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+		}
+		return
+	}
+	graphstore.AdmitAuthorOnly("message")
+	defer func() {
+		refusal, _ := recover().(string)
+		const index = "word counts: message at author"
+		if !strings.Contains(refusal, index) {
+			t.Errorf("Register refused with %q, want a refusal that names %q", refusal, index)
+		}
+	}()
+	api.Register(http.NewServeMux(), t.Context(), core.Deps{})
+}

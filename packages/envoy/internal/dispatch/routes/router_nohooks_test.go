@@ -2,8 +2,10 @@
 
 package routes
 
-import "github.com/sjawhar/envoy/internal/dispatch/api"
+import (
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+)
 
 const hookRoutesBuilt = false
 
-func everyRouteHooks() api.TestHooks { return api.TestHooks{} }
+func everyRouteHooks() core.TestHooks { return core.TestHooks{} }

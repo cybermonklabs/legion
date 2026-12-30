@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 const (
@@ -60,7 +61,7 @@ func (q *agentStreamQueue) push(frame agentstream.Frame) {
 	q.frames = append(q.frames, frame)
 	q.queued += len(frame)
 	q.size += len(frame)
-	signal(q.wake)
+	core.Signal(q.wake)
 }
 
 func (q *agentStreamQueue) take() ([]agentstream.Frame, int) {
@@ -93,7 +94,7 @@ type agentStreamReplay struct {
 func (s *server) replayAgentStream(
 	ctx context.Context, source agentstream.Source, sessionID string,
 ) agentStreamReplay {
-	replayCtx, cancel := s.clock().WithTimeout(ctx, agentStreamReplayTimeout)
+	replayCtx, cancel := s.Clock().WithTimeout(ctx, agentStreamReplayTimeout)
 	defer cancel()
 	replay, err := source.Replay(replayCtx, sessionID)
 	switch {

@@ -15,9 +15,18 @@ var hookCodes []Code
 func HookCodes() []Code { return slices.Clone(hookCodes) }
 
 func hookBoth(name string, status int) Code {
-	code := Code{name: name, status: status, v1Name: name, v1Status: status}
+	code := sameInBoth(name, status)
 	hookCodes = append(hookCodes, code)
 	return code
+}
+
+// ByName and a Set know a hook's code as they know a code of All.
+func init() {
+	declared := ordinals()
+	for index, code := range hookCodes {
+		byName[code.Name()] = code
+		declared[code] = len(all) + index
+	}
 }
 
 var (

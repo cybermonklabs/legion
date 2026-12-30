@@ -5,12 +5,12 @@ package routes
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 const hookRoutesBuilt = true
 
-func everyRouteHooks() api.TestHooks { return api.TestHooks{Enabled: true} }
+func everyRouteHooks() core.TestHooks { return core.TestHooks{Enabled: true} }
 
 func init() {
 	apiV1Requests = append(apiV1Requests, apiV1Request{
