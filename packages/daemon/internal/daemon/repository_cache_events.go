@@ -32,25 +32,54 @@ func pruneRepositoryCacheEvents[Key comparable](events map[Key]repositoryCacheEv
 	})
 }
 
-// A value learned from a GitHub event orders against reads by when the event happened. GitHub can
-// answer a read from before a change for up to repositoryCacheEventWindow, so a read is taken to
-// describe the repository as of that long before it started.
-func repositoryCacheReadAsOf(started time.Time) time.Time {
-	return started.Add(-repositoryCacheEventWindow)
+// repositoryCacheSpan bounds when a kept value was the repository's state: at some instant from lo
+// through hi. GitHub can answer a read from before a change for up to repositoryCacheEventWindow, so
+// a read holds from that long before it started until it returned; a value a GitHub event named
+// holds at the event's time.
+type repositoryCacheSpan struct{ lo, hi time.Time }
+
+func repositoryCacheReadSpan(started, returned time.Time) repositoryCacheSpan {
+	return repositoryCacheSpan{lo: started.Add(-repositoryCacheEventWindow), hi: returned}
 }
 
-// repositoryCacheValue is the value an event named: at is when the event happened, by the listener's
-// clock, and until is when this daemon forgets it.
-type repositoryCacheValue[V any] struct {
-	value V
-	at    time.Time
-	until time.Time
+func repositoryCacheEventSpan(at time.Time) repositoryCacheSpan {
+	return repositoryCacheSpan{lo: at, hi: at}
 }
 
-func pruneRepositoryCacheValues[Key comparable, V any](values map[Key]repositoryCacheValue[V], cutoff time.Time) {
-	maps.DeleteFunc(values, func(_ Key, value repositoryCacheValue[V]) bool {
-		return !cutoff.Before(value.until)
-	})
+// supersededBy reports whether a change GitHub made at `at` replaces the value kept over s. same
+// says the value is the change's own, and movedFrom that it is the value the change moved from. A
+// value read after the change by more than GitHub's lag stays, as does one that GitHub answered
+// while the change was happening and that is neither of the change's values: it can be newer.
+func (s repositoryCacheSpan) supersededBy(at time.Time, same, movedFrom bool) bool {
+	switch {
+	case same || !at.After(s.lo):
+		return false
+	case movedFrom:
+		return true
+	default:
+		return at.After(s.hi)
+	}
+}
+
+// repositoryCacheChange is when a GitHub event changed a value, by GitHub's clock where the webhook
+// says it and by the listener's receipt where not; received orders two changes at one time. until
+// is when this daemon forgets the change.
+type repositoryCacheChange struct {
+	at       time.Time
+	received time.Time
+	until    time.Time
+}
+
+func (c repositoryCacheChange) after(other repositoryCacheChange) bool {
+	return c.at.After(other.at) || c.at.Equal(other.at) && c.received.After(other.received)
+}
+
+func (c repositoryCacheChange) forgotten(cutoff time.Time) bool {
+	return !cutoff.Before(c.until)
+}
+
+func pruneRepositoryCacheChanges[Key comparable, Change interface{ forgotten(time.Time) bool }](changes map[Key]Change, cutoff time.Time) {
+	maps.DeleteFunc(changes, func(_ Key, change Change) bool { return change.forgotten(cutoff) })
 }
 
 func (w *workflowRuntime) watchRepositoryCache(conn *nats.Conn) {
@@ -67,26 +96,80 @@ func (w *workflowRuntime) watchRepositoryCache(conn *nats.Conn) {
 	}
 }
 
-func (w *workflowRuntime) repositoryCacheEvent(msg *nats.Msg) {
-	envelope, err := listenerwire.DecodeEnvelope(msg.Data)
-	if err != nil || envelope.Source != "github" || envelope.Topic != msg.Subject ||
-		msg.Subject != listenerwire.GitHubRepositoryCacheSubject {
-		return
+// repositoryCacheNotice is one notice on the cache subject: a push of branch, or a rename, transfer
+// or default branch edit of the repository with GitHub ID id.
+type repositoryCacheNotice struct {
+	repo     ghrepo.Repository
+	branch   string
+	id       uint64
+	delivery string
+	issued   time.Time
+}
+
+func decodeRepositoryCacheNotice(subject string, data []byte) (repositoryCacheNotice, bool) {
+	envelope, err := listenerwire.DecodeEnvelope(data)
+	if err != nil || envelope.Source != "github" || envelope.Topic != subject ||
+		subject != listenerwire.GitHubRepositoryCacheSubject {
+		return repositoryCacheNotice{}, false
 	}
 	var change listenerwire.GitHubRepositoryCacheChange
 	if json.Unmarshal([]byte(envelope.Payload), &change) != nil {
-		return
+		return repositoryCacheNotice{}, false
 	}
 	repo, err := ghrepo.Parse("repository cache event", change.Repository)
 	if err != nil {
+		return repositoryCacheNotice{}, false
+	}
+	notice := repositoryCacheNotice{repo: repo, delivery: envelope.SourceEventID, issued: time.UnixMilli(envelope.IssuedAt)}
+	switch {
+	case change.Branch != "" && change.RepositoryID == "":
+		notice.branch = change.Branch
+	case change.Branch == "":
+		id, err := strconv.ParseUint(change.RepositoryID, 10, 64)
+		if err != nil || id == 0 {
+			return repositoryCacheNotice{}, false
+		}
+		notice.id = id
+	default:
+		return repositoryCacheNotice{}, false
+	}
+	return notice, true
+}
+
+// repositoryCacheEvent takes a live notice: the entry it names is due for a GitHub read, and where
+// the daemon kept the entry it asks Dispatch for the value the notice is about.
+func (w *workflowRuntime) repositoryCacheEvent(msg *nats.Msg) {
+	notice, ok := decodeRepositoryCacheNotice(msg.Subject, msg.Data)
+	if !ok {
 		return
 	}
+	facts := w.repositoryCacheFacts()
 	switch {
-	case change.Branch != "" && change.RepositoryID == "" && w.roleFiles != nil:
-		w.roleFiles.invalidateHead(repo, change.Branch)
-	case change.Branch == "" && w.defaultBranches != nil:
-		if id, err := strconv.ParseUint(change.RepositoryID, 10, 64); err == nil && id != 0 {
-			w.defaultBranches.invalidate(repo, id)
+	case notice.branch != "" && w.roleFiles != nil:
+		held := facts != nil && w.roleFiles.holdsHead(notice.repo, notice.branch)
+		w.roleFiles.invalidateHead(notice.repo, notice.branch)
+		if held {
+			facts.learn(notice)
 		}
+	case notice.id != 0 && w.defaultBranches != nil:
+		held := facts != nil && w.defaultBranches.holds(notice.repo, notice.id)
+		w.defaultBranches.invalidate(notice.repo, notice.id)
+		if held {
+			facts.learn(notice)
+		}
+	}
+}
+
+// repositoryCacheRetained takes a notice from the project's durable consumer, which can be one the
+// live subscription missed. It leaves the entry's expiry alone and asks Dispatch for the value.
+func (w *workflowRuntime) repositoryCacheRetained(subject string, data []byte) {
+	facts := w.repositoryCacheFacts()
+	notice, ok := decodeRepositoryCacheNotice(subject, data)
+	if facts == nil || !ok {
+		return
+	}
+	if notice.branch != "" && w.roleFiles != nil && w.roleFiles.holdsHead(notice.repo, notice.branch) ||
+		notice.id != 0 && w.defaultBranches != nil && w.defaultBranches.holds(notice.repo, notice.id) {
+		facts.learn(notice)
 	}
 }

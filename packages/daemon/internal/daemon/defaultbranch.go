@@ -30,7 +30,7 @@ type defaultBranches struct {
 	read    map[string]defaultBranchRead
 	pending map[string]*pendingDefaultBranch
 	events  map[defaultBranchEventKey]repositoryCacheEvent
-	changed map[uint64]repositoryCacheValue[ghbranch.Repository]
+	changed map[uint64]defaultBranchChange
 }
 
 type defaultBranchRead struct {
@@ -38,7 +38,24 @@ type defaultBranchRead struct {
 	at         time.Time
 	recheckAt  time.Time
 	holdUntil  time.Time
-	asOf       time.Time
+	span       repositoryCacheSpan
+}
+
+// defaultBranchChange is a repository event GitHub's webhook reported: after it the repository is
+// named and has the default branch that repository says. previous is the default branch an edit
+// moved from, and empty for a rename or a transfer.
+type defaultBranchChange struct {
+	repositoryCacheChange
+	repository ghbranch.Repository
+	previous   string
+}
+
+func (c defaultBranchChange) is(repository ghbranch.Repository) bool {
+	return strings.EqualFold(repository.Name.String(), c.repository.Name.String()) && repository.DefaultBranch == c.repository.DefaultBranch
+}
+
+func (c defaultBranchChange) supersedes(repository ghbranch.Repository, span repositoryCacheSpan) bool {
+	return span.supersededBy(c.at, c.is(repository), c.previous != "" && repository.DefaultBranch == c.previous)
 }
 
 type defaultBranchEventKey struct {
@@ -58,7 +75,7 @@ func newDefaultBranches(tokens appauth.Tokens, repos *repositories, githubAPI st
 	return &defaultBranches{
 		tokens: tokens, repos: repos, githubAPI: githubAPI, ttl: ttl, now: now,
 		read: map[string]defaultBranchRead{}, pending: map[string]*pendingDefaultBranch{},
-		events: map[defaultBranchEventKey]repositoryCacheEvent{}, changed: map[uint64]repositoryCacheValue[ghbranch.Repository]{},
+		events: map[defaultBranchEventKey]repositoryCacheEvent{}, changed: map[uint64]defaultBranchChange{},
 	}
 }
 
@@ -139,14 +156,15 @@ func (d *defaultBranches) Fresh(ctx context.Context, repo ghrepo.Repository) (gh
 	return repository, err
 }
 
-// remember runs with d.mu held and returns the answer it keeps: a repository event's newer value
-// takes the place of a read that could be older than it.
+// remember runs with d.mu held and returns the answer it keeps: a repository event that supersedes
+// the read takes its place.
 func (d *defaultBranches) remember(key string, repository ghbranch.Repository, started, holdUntil time.Time) ghbranch.Repository {
 	now := d.now()
-	asOf := repositoryCacheReadAsOf(started)
-	if changed, ok := d.changed[repository.ID]; ok && changed.at.After(asOf) {
-		d.read[key] = defaultBranchRead{repository: changed.value, at: now, holdUntil: holdUntil, asOf: changed.at}
-		return changed.value
+	span := repositoryCacheReadSpan(started, now)
+	change, changed := d.changed[repository.ID]
+	if changed && change.supersedes(repository, span) {
+		d.read[key] = defaultBranchRead{repository: change.repository, at: now, holdUntil: holdUntil, span: repositoryCacheEventSpan(change.at)}
+		return change.repository
 	}
 	event := d.events[defaultBranchEventKey{name: key}]
 	for _, alias := range []defaultBranchEventKey{{name: strings.ToLower(repository.Name.String())}, {id: repository.ID}} {
@@ -154,18 +172,38 @@ func (d *defaultBranches) remember(key string, repository ghbranch.Repository, s
 			event = candidate
 		}
 	}
-	kept := defaultBranchRead{repository: repository, at: now, holdUntil: holdUntil, asOf: asOf}
-	if event.needsRecheck(started, repository.DefaultBranch) {
+	kept := defaultBranchRead{repository: repository, at: now, holdUntil: holdUntil, span: span}
+	if !(changed && change.is(repository)) && event.needsRecheck(started, repository.DefaultBranch) {
 		kept.recheckAt = now.Add(min(d.ttl, repositoryCacheRecheckWait))
 	}
 	d.read[key] = kept
 	return repository
 }
 
-// changedTo records a repository's name and default branch after a repository event, at the time
-// of the event. It replaces each kept answer for that repository that is older than the event.
-func (d *defaultBranches) changedTo(repository ghbranch.Repository, at time.Time) {
-	key := strings.ToLower(repository.Name.String())
+// holds reports whether the daemon keeps or is reading the repository named repo or with GitHub ID
+// id, so that a change of it is worth asking Dispatch about. A read in flight can be of any name.
+func (d *defaultBranches) holds(repo ghrepo.Repository, id uint64) bool {
+	key := strings.ToLower(repo.String())
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.pending) != 0 {
+		return true
+	}
+	for name, kept := range d.read {
+		if name == key || strings.EqualFold(kept.repository.Name.String(), key) || id != 0 && kept.repository.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// changedTo records a repository event, which GitHub's webhook reported, so that no GitHub read is
+// needed to learn the repository's name and default branch. The event replaces each kept answer for
+// the repository that it supersedes or that a notice of it left due, and is kept a while for a read
+// in flight.
+func (d *defaultBranches) changedTo(change defaultBranchChange) {
+	key := strings.ToLower(change.repository.Name.String())
+	id := change.repository.ID
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	now := d.now()
@@ -175,14 +213,19 @@ func (d *defaultBranches) changedTo(repository ghbranch.Repository, at time.Time
 			cutoff = waiting.started
 		}
 	}
-	pruneRepositoryCacheValues(d.changed, cutoff)
-	if last, ok := d.changed[repository.ID]; ok && !at.After(last.at) {
+	pruneRepositoryCacheChanges(d.changed, cutoff)
+	if last, ok := d.changed[id]; ok && !change.after(last.repositoryCacheChange) {
 		return
 	}
-	d.changed[repository.ID] = repositoryCacheValue[ghbranch.Repository]{value: repository, at: at, until: now.Add(repositoryCacheEventWindow)}
+	change.until = now.Add(repositoryCacheEventWindow)
+	d.changed[id] = change
 	for name, kept := range d.read {
-		if (name == key || strings.EqualFold(kept.repository.Name.String(), key) || kept.repository.ID == repository.ID) && at.After(kept.asOf) {
-			kept.repository, kept.asOf = repository, at
+		if name != key && !strings.EqualFold(kept.repository.Name.String(), key) && kept.repository.ID != id ||
+			kept.repository.ID != 0 && kept.repository.ID != id {
+			continue
+		}
+		if kept.at.IsZero() || !kept.recheckAt.IsZero() && change.is(kept.repository) || change.supersedes(kept.repository, kept.span) {
+			kept.repository, kept.at, kept.recheckAt, kept.span = change.repository, now, time.Time{}, repositoryCacheEventSpan(change.at)
 			d.read[name] = kept
 		}
 	}

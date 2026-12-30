@@ -48,7 +48,7 @@ type repositoryRoles struct {
 	listings map[repositoryRoleBranch]roleListing
 	heads    map[repositoryRoleBranch]*repositoryRoleHead
 	pushes   map[repositoryRoleBranch]repositoryCacheEvent
-	pushed   map[repositoryRoleBranch]repositoryCacheValue[string]
+	pushed   map[repositoryRoleBranch]repositoryRolePush
 }
 
 type repositoryRoleBranch struct {
@@ -62,7 +62,19 @@ type repositoryRoleHead struct {
 	expires     time.Time
 	err         error
 	provisional bool
-	asOf        time.Time
+	span        repositoryCacheSpan
+}
+
+// repositoryRolePush is a push GitHub reported for one branch: it moved the branch from before to
+// commit. commit is empty where the push deleted the branch, and before where it made the branch.
+type repositoryRolePush struct {
+	repositoryCacheChange
+	commit string
+	before string
+}
+
+func (p repositoryRolePush) supersedes(commit string, span repositoryCacheSpan) bool {
+	return span.supersededBy(p.at, commit == p.commit, p.before != "" && commit == p.before)
 }
 
 type roleListing struct {
@@ -92,7 +104,7 @@ func newRepositoryRoles(tokens appauth.Tokens, repos *repositories, githubAPI st
 	return &repositoryRoles{tokens: tokens, repos: repos, githubAPI: githubAPI, branches: branches, project: project, defaultRepo: defaultRepo,
 		log: log, now: now, wait: time.After, kept: map[string]roleFile{}, listings: map[repositoryRoleBranch]roleListing{},
 		heads: map[repositoryRoleBranch]*repositoryRoleHead{}, pushes: map[repositoryRoleBranch]repositoryCacheEvent{},
-		pushed: map[repositoryRoleBranch]repositoryCacheValue[string]{}}
+		pushed: map[repositoryRoleBranch]repositoryRolePush{}}
 }
 
 func (r *repositoryRoles) branchKey(repo ghrepo.Repository, branch string) repositoryRoleBranch {
@@ -134,10 +146,14 @@ func (r *repositoryRoles) head(ctx context.Context, repo ghrepo.Repository, key 
 	}
 	r.mu.Lock()
 	now := r.now()
-	loading.asOf = repositoryCacheReadAsOf(started)
-	if pushed, ok := r.pushed[key]; ok && err == nil && pushed.at.After(loading.asOf) {
-		commit, loading.asOf = pushed.value, pushed.at
-	} else {
+	loading.span = repositoryCacheReadSpan(started, now)
+	push, pushed := r.pushed[key]
+	switch {
+	case !pushed || err != nil:
+		loading.provisional = event.needsRecheck(started, commit)
+	case push.commit != "" && push.supersedes(commit, loading.span):
+		commit, loading.span = push.commit, repositoryCacheEventSpan(push.at)
+	case commit != push.commit:
 		loading.provisional = event.needsRecheck(started, commit)
 	}
 	loading.commit, loading.err = commit, err
@@ -167,20 +183,44 @@ func (r *repositoryRoles) invalidateHead(repo ghrepo.Repository, branch string) 
 	r.mu.Unlock()
 }
 
-// pushedHead records the commit a push left the branch at, at the time of the push. It replaces a
-// kept head that is older than the push, and a read in flight takes it if the read could be older.
-func (r *repositoryRoles) pushedHead(repo ghrepo.Repository, branch, commit string, at time.Time) {
+// holdsHead reports whether the daemon keeps or is reading the head of branch, so that a change of
+// it is worth asking Dispatch about.
+func (r *repositoryRoles) holdsHead(repo ghrepo.Repository, branch string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.heads[repositoryRoleBranch{repo: strings.ToLower(repo.String()), branch: branch}] != nil
+}
+
+// pushedHead records a push of branch, which GitHub's webhook reported, so that no GitHub read is
+// needed to learn its commit. The push replaces a kept head it supersedes or the notice of it left
+// unknown, and is kept a while for a read in flight. A deleted branch is kept by no head: its next
+// read fails at GitHub as before.
+func (r *repositoryRoles) pushedHead(repo ghrepo.Repository, branch string, push repositoryRolePush) {
 	key := repositoryRoleBranch{repo: strings.ToLower(repo.String()), branch: branch}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := r.now()
-	pruneRepositoryCacheValues(r.pushed, now)
-	if last, ok := r.pushed[key]; ok && !at.After(last.at) {
+	pruneRepositoryCacheChanges(r.pushed, now)
+	if last, ok := r.pushed[key]; ok && !push.after(last.repositoryCacheChange) {
 		return
 	}
-	r.pushed[key] = repositoryCacheValue[string]{value: commit, at: at, until: now.Add(repositoryCacheEventWindow)}
-	if kept := r.heads[key]; kept != nil && !kept.expires.IsZero() && at.After(kept.asOf) {
-		r.heads[key] = &repositoryRoleHead{commit: commit, expires: kept.expires, asOf: at}
+	push.until = now.Add(repositoryCacheEventWindow)
+	r.pushed[key] = push
+	kept := r.heads[key]
+	switch {
+	case kept != nil && kept.expires.IsZero():
+	case push.commit == "":
+		if kept != nil && push.supersedes(kept.commit, kept.span) {
+			delete(r.heads, key)
+		}
+	case kept == nil:
+		r.heads[key] = &repositoryRoleHead{commit: push.commit, expires: now.Add(repositoryRoleHeadMaxAge), span: repositoryCacheEventSpan(push.at)}
+	case kept.provisional && kept.commit == push.commit, push.supersedes(kept.commit, kept.span):
+		expires := kept.expires
+		if kept.provisional {
+			expires = now.Add(repositoryRoleHeadMaxAge)
+		}
+		r.heads[key] = &repositoryRoleHead{commit: push.commit, expires: expires, span: repositoryCacheEventSpan(push.at)}
 	}
 }
 

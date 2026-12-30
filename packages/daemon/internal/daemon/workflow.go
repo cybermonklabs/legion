@@ -133,6 +133,8 @@ type workflowRuntime struct {
 	githubAPI                                               string
 	defaultBranches                                         *defaultBranches
 	roleFiles                                               *repositoryRoles
+	cacheFactsOnce                                          sync.Once
+	cacheFacts                                              *repositoryCacheFacts
 	repositories                                            *repositories
 	installs                                                appauth.Installations
 	followMu                                                sync.Mutex

@@ -21,9 +21,10 @@ const (
 )
 
 type repositoryCacheReceiver struct {
-	js   jetstream.JetStream
-	log  *slog.Logger
-	name string
+	js    jetstream.JetStream
+	log   *slog.Logger
+	name  string
+	learn func(subject string, data []byte)
 
 	bootFrom        time.Time
 	initialized     bool
@@ -45,7 +46,7 @@ func (w *workflowRuntime) watchRetainedRepositoryCache(ctx context.Context, js j
 	if logger == nil {
 		logger = slog.Default()
 	}
-	r := &repositoryCacheReceiver{js: js, log: logger,
+	r := &repositoryCacheReceiver{js: js, log: logger, learn: w.repositoryCacheRetained,
 		name:     consumernames.DaemonConsumerName(project, consumernames.DaemonRepositoryCache),
 		bootFrom: time.Now().Add(-repositoryCacheEventWindow)}
 	life := w.life
@@ -285,6 +286,9 @@ func (r *repositoryCacheReceiver) record(ctx context.Context, msg jetstream.Msg,
 	}
 	if err := msg.Ack(); err != nil {
 		return err
+	}
+	if r.learn != nil {
+		r.learn(msg.Subject(), msg.Data())
 	}
 	if live {
 		r.coveredThrough = max(r.coveredThrough, position.Stream)
