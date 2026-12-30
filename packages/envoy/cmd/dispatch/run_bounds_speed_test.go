@@ -146,11 +146,12 @@ type windowCost struct {
 	postgres            map[int]sched
 	backends            int
 	postgresRan         sched
+	cpus                cpuTimes
 }
 
 func (c windowCost) String() string {
-	return fmt.Sprintf("server CPU %v, agent CPU %v, %d collections of the server pausing it %v; the server's threads %s, the agent's %s, this test's %s, Postgres's %d backends %s",
-		c.serverCPU.Round(time.Millisecond), c.agentCPU.Round(time.Millisecond), c.collections, c.paused, c.server, c.agent, c.test, c.backends, c.postgresRan)
+	return fmt.Sprintf("server CPU %v, agent CPU %v, %d collections of the server pausing it %v; %s; the server's threads %s, the agent's %s, this test's %s, Postgres's %d backends %s",
+		c.serverCPU.Round(time.Millisecond), c.agentCPU.Round(time.Millisecond), c.collections, c.paused, c.cpus, c.server, c.agent, c.test, c.backends, c.postgresRan)
 }
 
 // costNow reads the CPU time the server and its agent have spent, and the server's collections
@@ -178,6 +179,7 @@ func (s *runServer) costNow(t *testing.T) windowCost {
 	if cost.postgres, err = s.postgresSched(t.Context()); err != nil {
 		t.Fatalf("read the schedstat of Postgres's backends: %v", err)
 	}
+	cost.cpus = allowedCPUs()
 	return cost
 }
 
@@ -186,7 +188,7 @@ func (c windowCost) since(before windowCost) windowCost {
 	return windowCost{serverCPU: c.serverCPU - before.serverCPU, agentCPU: c.agentCPU - before.agentCPU,
 		collections: c.collections - before.collections, paused: c.paused - before.paused,
 		server: c.server.minus(before.server), agent: c.agent.minus(before.agent), test: c.test.minus(before.test),
-		backends: backends, postgresRan: ran}
+		backends: backends, postgresRan: ran, cpus: c.cpus.minus(before.cpus)}
 }
 
 // processCPU is the user and system CPU time process pid has spent, from /proc/<pid>/stat.
@@ -306,22 +308,40 @@ func (s *runServer) timeWindow(t *testing.T, path string) speedWindow {
 	return window
 }
 
+// sampled is what a sampled window saw beside the fixed read: pg_stat_activity's samples, and
+// the costs of a fixed statement in Postgres and of fixed work on a thread of this test.
+type sampled struct {
+	activity       activityCounts
+	postgres, test probeRuns
+}
+
+func (s sampled) lines() []string {
+	return append(s.activity.lines(), "a statement of fixed work in Postgres: "+s.postgres.String(), "fixed work on a thread of this test: "+s.test.String())
+}
+
 // sampledWindow is timeWindow with pg_stat_activity sampled beside it (sampleActivity), each
-// client backend whose statement is one of fixed counted as the fixed read's.
-func (s *runServer) sampledWindow(t *testing.T, path string, fixed map[string]bool) (speedWindow, activityCounts) {
+// client backend whose statement is one of fixed counted as the fixed read's, and two pieces of
+// fixed work run beside it (probePostgres, probeGo), so that a statement that costs more CPU
+// under load can be told from a CPU that gives less.
+func (s *runServer) sampledWindow(t *testing.T, path string, fixed map[string]bool) (speedWindow, sampled) {
 	t.Helper()
 	stop := make(chan struct{})
 	var sampling sync.WaitGroup
-	var activity activityCounts
-	var sampleErr error
-	sampling.Go(func() { activity, sampleErr = s.sampleActivity(testwait.Context(t), fixed, stop) })
+	var seen sampled
+	var sampleErr, probeErr error
+	sampling.Go(func() { seen.activity, sampleErr = s.sampleActivity(testwait.Context(t), fixed, stop) })
+	sampling.Go(func() { seen.postgres, probeErr = s.probePostgres(testwait.Context(t), stop) })
+	sampling.Go(func() { seen.test = probeGo(stop) })
 	window := s.timeWindow(t, path)
 	close(stop)
 	sampling.Wait()
 	if sampleErr != nil {
 		t.Fatalf("sample pg_stat_activity: %v", sampleErr)
 	}
-	return window, activity
+	if probeErr != nil {
+		t.Fatalf("run the fixed statement beside the window: %v", probeErr)
+	}
+	return window, seen
 }
 
 // TestRunsLeaveTheServerItsSpeed: the planner's runs cannot take the server's speed (check c29,
@@ -359,10 +379,14 @@ func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it 
 	before := s.costNow(t)
 	idle := s.timeWindow(t, fixed)
 	idleCost := s.costNow(t).since(before)
-	t.Logf("c29 idle: %s; %s; %s", idle, idleCost, idle.servedSplit(fixed))
-	_, idleActivity := s.sampledWindow(t, fixed, nil)
-	fixedStatements := idleActivity.clientStatements()
-	t.Logf("c29 idle, sampled: %s", idleActivity)
+	t.Logf("c29 idle: %s", idle)
+	t.Logf("c29 idle: %s", idleCost)
+	t.Logf("c29 idle: %s", idle.servedSplit(fixed))
+	_, idleSampled := s.sampledWindow(t, fixed, nil)
+	fixedStatements := idleSampled.activity.clientStatements()
+	for _, line := range idleSampled.lines() {
+		t.Logf("c29 idle, sampled: %s", line)
+	}
 	if control {
 		delay := max(time.Millisecond, 3*p99(idle.reads))
 		if err := os.WriteFile(delayFile, []byte(delay.String()), 0o600); err != nil {
@@ -391,7 +415,7 @@ func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it 
 	loaded := s.timeWindow(t, fixed)
 	loadedCost := s.costNow(t).since(before)
 	calls, written = s.model.calls.Load()-calls, len(s.words.Requests())-written
-	_, loadedActivity := s.sampledWindow(t, fixed, fixedStatements)
+	_, loadedSampled := s.sampledWindow(t, fixed, fixedStatements)
 	s.model.set(0, 0)
 	s.model.setFirst(0)
 	s.writerInstant.Store(true)
@@ -404,10 +428,17 @@ func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it 
 	if feedErr != nil {
 		t.Fatalf("the runs of the loaded window: %v\n%s", feedErr, s.outputTail())
 	}
-	t.Logf("c29 loaded: %s; %s; %s; %d decisions and %d writings answered while it was timed, %d runs planned while it was timed or fed; this machine runs %d CPUs, this test %d",
-		loaded, loadedCost, loaded.servedSplit(fixed), calls, written, planned, runtime.NumCPU(), runtime.GOMAXPROCS(0))
-	t.Logf("c29 loaded, sampled: %s", loadedActivity)
-	t.Logf("c29 loaded, the stand-in models answering at once: %s; %s; %s", instant, instantCost, instant.servedSplit(fixed))
+	t.Logf("c29 loaded: %s", loaded)
+	t.Logf("c29 loaded: %s", loadedCost)
+	t.Logf("c29 loaded: %s", loaded.servedSplit(fixed))
+	t.Logf("c29 loaded: %d decisions and %d writings answered while it was timed, %d runs planned while it was timed or fed; this machine runs %d CPUs, this test %d",
+		calls, written, planned, runtime.NumCPU(), runtime.GOMAXPROCS(0))
+	for _, line := range loadedSampled.lines() {
+		t.Logf("c29 loaded, sampled: %s", line)
+	}
+	t.Logf("c29 loaded, the stand-in models answering at once: %s", instant)
+	t.Logf("c29 loaded, the stand-in models answering at once: %s", instantCost)
+	t.Logf("c29 loaded, the stand-in models answering at once: %s", instant.servedSplit(fixed))
 	t.Logf("c29: the loaded p99 is %.2f times the idle p99 (bound: below 2); with the stand-in models answering at once it is %.2f times (no bound)",
 		float64(p99(loaded.reads))/float64(p99(idle.reads)), float64(p99(instant.reads))/float64(p99(idle.reads)))
 
