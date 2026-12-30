@@ -151,10 +151,20 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 		state != string(supervise.StateWorking) || tree != rootKey {
 		t.Fatalf("the implementer's stored claim at the carry = %s in %s, %v; want working in %s", state, tree, err, rootKey)
 	}
-	var starts int
-	if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'
-		and payload->>'role' = 'implementer' and payload->>'generation' = '2' and coalesce(payload->>'task', '') <> ''`, childKey).Scan(&starts); err != nil || starts != 1 {
-		t.Fatalf("the carry's promotion queued %d starts of the implementer at generation 2, %v; want one", starts, err)
+	startsAtTwo := func() (int, error) {
+		var starts int
+		err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'
+		and payload->>'role' = 'implementer' and payload->>'generation' = '2' and coalesce(payload->>'task', '') <> ''`, childKey).Scan(&starts)
+		return starts, err
+	}
+	if starts, err := startsAtTwo(); err != nil || starts != 0 {
+		t.Fatalf("the carry queued %d starts of the implementer at generation 2, %v; want none: the read of the carried child's tasks starts its worker", starts, err)
+	}
+	if err := startPromoted(ctx, pool, engine, *carried, claim.RoleImplementer); err != nil {
+		t.Fatalf("start the carried child's implementer from the read of its tasks: %v", err)
+	}
+	if starts, err := startsAtTwo(); err != nil || starts != 1 {
+		t.Fatalf("the read of the carried child's tasks queued %d starts of the implementer at generation 2, %v; want one", starts, err)
 	}
 
 	run("the carry's rows while the implementer's turn runs")
