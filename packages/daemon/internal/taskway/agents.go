@@ -9,8 +9,8 @@ import (
 
 // AgentState is what a pod's launcher says about the agent of one run: the connection it says it on,
 // the login it made for the agent, the conversation once it is open, and the turn that runs now.
-// WantsTask says that the agent's last question for a task did not get a may-start. The launcher says
-// all this at each new connection and at each change, so the same state comes more than once.
+// WantsTask says that the agent's last question for a task that went to the daemon got no may-start. The
+// launcher says all this at each new connection and at each change, so the same state comes more than once.
 type AgentState struct {
 	Connection   uint64
 	Generation   uint64
