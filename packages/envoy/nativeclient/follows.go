@@ -248,7 +248,8 @@ func newFollows(session string, limits followLimits, fresh bool, saved followRec
 }
 
 func (f *follows) connect(changed bool, now time.Time) {
-	f.online, f.tries, f.adding, f.call.tries = true, nil, nil, 0
+	f.online, f.tries, f.adding, f.call.tries, f.noMail = true, nil, nil, 0, followPause{}
+	f.recovery.noLists = followPause{times: min(f.recovery.noLists.times, 1)}
 	again := f.call.at
 	f.call.connected(now)
 	if f.state() == listEnds {
@@ -601,7 +602,7 @@ func (f *follows) answered(number uint64, a *native.SessionCallAnswer[native.Ses
 			f.call = paused
 			return
 		}
-		if b := f.sent.base; b != nil && *b == r.List.SessionListBase {
+		if b := f.sent.base; b != nil && *b == r.List.SessionListBase && !f.sent.isWhole {
 			f.call = paused
 		}
 		f.isChanged(number, r, now)
@@ -820,6 +821,11 @@ func (f *follows) tell(n followNews) {
 	last := len(f.news) - 1
 	if last >= 0 && !f.news[last].prepared && !n.standsAlone() && !f.news[last].standsAlone() && !f.isBack(f.news[last]) {
 		old := f.news[last]
+		for _, t := range n.ours {
+			if slices.Contains(old.lost, t) {
+				f.pending(t).brought = false
+			}
+		}
 		old.settles(&n)
 		if n.list != nil {
 			old.list, old.isAdopted = n.list, old.isAdopted || n.isAdopted

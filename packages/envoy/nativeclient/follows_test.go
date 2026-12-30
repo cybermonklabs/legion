@@ -121,6 +121,8 @@ type followWorld struct {
 	beyond         map[string]bool
 	storedHere     map[string]bool
 	turns          int
+	unlisted       int
+	pausedUntil    time.Time
 	wasChanged     bool
 	overtook       map[uint64]bool
 	toldOn         map[string]bool
@@ -246,7 +248,7 @@ func (w *followWorld) starts() {
 	w.core.renewed(w.context, w.now)
 	clear(w.overtaken)
 	clear(w.overtakenAt)
-	w.overtakenLists, w.skips, w.unread, w.wasChanged, w.overtook = 0, 0, nil, false, map[uint64]bool{}
+	w.overtakenLists, w.skips, w.unread, w.wasChanged, w.overtook, w.unlisted, w.pausedUntil = 0, 0, nil, false, map[uint64]bool{}, 0, time.Time{}
 	w.core.connect(true, w.now)
 	w.pump()
 }
@@ -651,8 +653,9 @@ func (w *followWorld) sends(r native.SessionListRequest) {
 }
 
 func (c *airList) goesAgainAs(r native.SessionListRequest) bool {
-	was, now := c.request, append(slices.Concat(r.Add, r.Remove, r.Saved), "")
-	return was.Start == r.Start && slices.ContainsFunc(append(slices.Concat(was.Add, was.Remove, was.Saved), ""), func(t string) bool { return slices.Contains(now, t) })
+	was, now := slices.Concat(c.request.Add, c.request.Remove, c.request.Saved), slices.Concat(r.Add, r.Remove, r.Saved)
+	carriesTheSame := len(was) == 0 && len(now) == 0 || slices.ContainsFunc(was, func(t string) bool { return slices.Contains(now, t) })
+	return c.request.Start == r.Start && carriesTheSame
 }
 
 func (w *followWorld) isAhead(base *native.SessionListBase) bool {
@@ -859,12 +862,22 @@ func (w *followWorld) comes(c *airList, a native.SessionCallAnswer[native.Sessio
 	}
 	if counts {
 		w.wasChanged = a.Result.Status == native.SessionListStatusChanged
+		if carries := len(c.numbers)+len(c.request.Saved) > 0; carries && !c.request.Whole {
+			w.unlisted = map[string]int{native.SessionListStatusNoList: w.unlisted + 1, native.SessionListStatusChanged: w.unlisted}[a.Result.Status]
+		}
 		for _, number := range c.numbers {
 			w.overtook[number] = w.overtook[number] || w.wasChanged
 		}
 	}
 	_, before := w.lastHeard()
 	isOwed := c.request.Start || !w.stands || len(c.numbers)+len(c.request.Saved) > 0 || w.heldRights != "" && w.heldRights != w.context
+	switch {
+	case !counts || list == nil:
+	case a.Result.Status == native.SessionListStatusStored:
+		w.pausedUntil = time.Time{}
+	case !c.request.Start && len(c.numbers)+len(c.request.Saved) == 0:
+		w.pausedUntil = w.now.Add(30*time.Second + 30*time.Second/4)
+	}
 	if counts && list != nil && a.Result.Status == native.SessionListStatusChanged && w.air == nil {
 		for _, number := range c.numbers {
 			w.overtaken[number]++
@@ -1398,8 +1411,14 @@ func (w *followWorld) happens(event string) (happened bool) {
 			w.context += "+"
 			w.core.renewed(w.context, w.now)
 		}
+		calls := len(w.calls)
+		w.isPumped = false
 		w.core.connect(event == "the rights change", w.now)
 		w.pump()
+		isPaused := w.now.Before(w.quiet) || w.overtakenLists > 1 || w.unlisted > 1 || w.now.Before(w.pausedUntil)
+		if !w.over && !w.stands && w.isPumped && !isPaused && !w.asked && !w.token && w.news == nil && w.failed.number == 0 && len(w.calls) == calls {
+			w.fails("on the new connection no list goes, and the mail waits for one")
+		}
 	case "the service has no list any more", "the list is lost in a move":
 		if !w.has {
 			return false
@@ -1805,6 +1824,14 @@ func steadyAnswers() map[string]func(w *followWorld, c *airList) *listAnswer {
 		"changed, and another log each time": changed(func(w *followWorld, n int) (string, string, uint64) {
 			return w.context, fmt.Sprint("m", n), 5
 		}),
+		"changed, with its own base": func(w *followWorld, c *airList) *listAnswer {
+			a := changedList(w.log, 5, w.disk.saved.topics...)
+			if base := c.request.Base; base != nil {
+				a.List.SessionListBase = *base
+			}
+			a.ContextID, a.List.CameBy = w.context, w.cameBy
+			return &listAnswer{Result: &a}
+		},
 		"no_list": func(w *followWorld, _ *airList) *listAnswer {
 			return &listAnswer{Result: &native.SessionListResult{Status: native.SessionListStatusNoList, CameBy: w.cameBy}}
 		},
@@ -1825,7 +1852,7 @@ func steadyFaults() map[string]steadyFault {
 			for _, says := range []string{"late", "never", "nothing known"} {
 				faults[fmt.Sprintf("%s after %s, and the host answers: %s", name, late, says)] = steadyFault{list: list, late: late, host: says}
 			}
-			for _, says := range []string{"late", "never", "other rights", "on a new connection", "other rights, on a new connection"} {
+			for _, says := range []string{"late", "never", "other rights", "the answer's rights", "on a new connection", "other rights, on a new connection", "the answer's rights, on a new connection"} {
 				faults[fmt.Sprintf("%s after %s, and the token comes: %s", name, late, says)] = steadyFault{list: list, late: late, token: says}
 			}
 		}
@@ -1894,10 +1921,14 @@ func (w *followWorld) staysWrong(fault steadyFault, between string) (why string)
 			if fault.token == "late" {
 				fresh = append(fresh, w.now)
 			}
-			isOther := strings.HasPrefix(fault.token, "other rights")
-			if isOther {
+			had := w.context
+			switch {
+			case strings.HasPrefix(fault.token, "other rights"):
 				w.context += "+"
+			case strings.HasPrefix(fault.token, "the answer's rights") && w.heldRights != "":
+				w.context = w.heldRights
 			}
+			isOther := w.context != had
 			if !strings.HasSuffix(fault.token, "on a new connection") {
 				w.happens("the new token comes")
 				break
@@ -1989,7 +2020,8 @@ func TestFollows_NoSteadyFaultBringsARoundWithoutAPause(t *testing.T) {
 			starts := followStarts()
 			for _, start := range slices.Sorted(maps.Keys(starts)) {
 				for _, between := range []string{"", "the connection breaks", "the rights change", "the agent follows A", "the agent ends C", "C is closed", "the names are wanted", "the mail says no list", "a live copy comes"} {
-					if (fault.host != "" || fault.token != "") && !strings.HasPrefix(between, "the connection") && between != "" || fault.isInTurn && !strings.HasPrefix(between, "the agent") && between != "" {
+					if fault.host != "" && !strings.HasPrefix(between, "the connection") && between != "" ||
+						fault.token != "" && !strings.HasPrefix(between, "the connection") && !strings.HasPrefix(between, "the agent") && between != "" || fault.isInTurn && !strings.HasPrefix(between, "the agent") && between != "" {
 						continue
 					}
 					r := rand.New(rand.NewPCG(*slowFollowSeed, uint64(played)))

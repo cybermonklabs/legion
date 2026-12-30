@@ -7591,3 +7591,115 @@ func TestInbox_RD5_AHostThatSaysNotNowForEverGetsTheMessageEveryFiveSeconds(t *t
 		})
 	}
 }
+
+func TestInbox_LV11_WhatNamesNoMessageLeavesNoRecordInAnyMailbox(t *testing.T) {
+	t.Parallel()
+	for _, store := range []string{storeOne, storeTwo} {
+		for name, c := range map[string]liveCopy{
+			"the entry of a gap":   {seenCopy: seenCopy{spotOf(2), "entry"}, isGap: true},
+			"a copy without an id": {seenCopy: seenCopy{spot: spot{Seq: 2}}},
+		} {
+			t.Run(name+" of "+store, func(t *testing.T) {
+				t.Parallel()
+				w := newInboxCase(t, 16)
+				w.page(pageOf(1))
+				c.store = store
+				w.b.live(c, native.SessionMailCopy{}, w.now)
+				w.pump()
+				if len(w.b.known) != 0 {
+					t.Fatalf("the library keeps %d messages after what names none", len(w.b.known))
+				}
+			})
+		}
+	}
+}
+
+func TestInbox_LV12_AConfirmedPlaceSaysNothingOfTheNextMailbox(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	w.page(pageOf(3))
+	w.confirms()
+	w.beats(boxBeat{store: storeTwo})
+	w.pump()
+	w.page(pageWith(storeTwo, 3))
+	w.receiptsAt(spotOf(3))
+	if w.receipt.MailboxID != storeTwo {
+		t.Fatalf("the receipt %+v goes, want one for the new mailbox", w.receipt)
+	}
+}
+
+func TestInbox_RD14_ADroppedPageOfAnotherMailboxTakesNoPlaceBack(t *testing.T) {
+	t.Parallel()
+	w, _ := inPauseAfterOtherMailbox(t)
+	w.says(1, boxHandled)
+	w.confirms()
+	w.opens()
+	if w.mail == nil || w.mail.MailboxID != "" {
+		t.Fatalf("the read is %+v, want one that names no mailbox", w.mail)
+	}
+	w.getsDropped(pageWith(storeTwo, 0))
+	if w.receipt != nil {
+		t.Fatalf("the receipt %+v goes, though no page of this mailbox has shown a lower place", w.receipt)
+	}
+}
+
+func TestInbox_RD3_TheReadAfterARecoveryWaitsForNoNotNowFromBefore(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	p := pageOf(2, 1, 2)
+	w.page(p)
+	w.reconnect()
+	w.page(p)
+	w.says(1, boxNotNow)
+	w.calls = nil
+	w.after(time.Second)
+	w.opens()
+	w.sees("mail after=map[] reach=2", "copy 1; copy 2")
+}
+
+func TestInbox_LV12_ANotNowDoesNotHoldTheRepeatOfTheReadForAnotherMailbox(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	p := pageOf(1, 1)
+	w.page(p)
+	w.reconnect()
+	w.page(p)
+	w.livesAs(6, 7, "another", storeTwo)
+	if w.mail == nil {
+		t.Fatal("no read goes for the other mailbox")
+	}
+	w.after(3 * time.Second)
+	w.says(1, boxNotNow)
+	w.calls = nil
+	w.after(2*time.Second - time.Nanosecond)
+	if len(w.calls) != 0 {
+		t.Fatalf("%q goes before the pause of the read without an answer is over", w.calls)
+	}
+	w.after(time.Nanosecond)
+	if len(w.calls) != 1 {
+		t.Fatalf("the calls are %q five seconds after the read without an answer, want it once more", w.calls)
+	}
+}
+
+func TestInbox_HB12_AHigherAnswerForgetsNoMessageAboveTheOwnPlace(t *testing.T) {
+	t.Parallel()
+	for name, run := range map[string]struct {
+		first    uint64
+		answered uint64
+	}{
+		"the answer lies beyond the reading": {41, 50},
+		"no own place is known":              {1, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newInboxCase(t, 16)
+			p := pageOf(run.first+1, run.first, run.first+1)
+			w.page(p)
+			w.says(run.first+1, boxHandled)
+			w.receiptStandsAt(spotOf(run.answered))
+			w.reconnect()
+			w.page(p)
+			w.hears(nameOf(run.first) + "; " + nameOf(run.first+1))
+		})
+	}
+}
