@@ -1,0 +1,232 @@
+package refs
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/explaintest"
+)
+
+const (
+	longWriteLinks = 1500
+	longWriteWork  = 40 * longWriteLinks
+)
+
+type longWrite struct {
+	database                  *store.Store
+	document, refKey, comment string
+	at                        time.Time
+}
+
+func TestTheWorkOfALongWriteGrowsWithItsListsNotTheirProduct(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	long := seedLongWrite(t, ctx)
+	for _, write := range []struct {
+		name  string
+		sent  []explaintest.Statement
+		lists int
+	}{
+		{"the index of a document", long.documentIndex(t, ctx), 7},
+		{"the references of a document", long.references(t, ctx), 5},
+		{"the index of a comment", long.commentIndex(t, ctx), 5},
+	} {
+		for _, mode := range explaintest.PlanCacheModes {
+			t.Run(write.name+" under "+mode, func(t *testing.T) {
+				t.Parallel()
+				lists := 0
+				for index, plan := range explaintest.ExplainEach(t, ctx, long.database.Pool, write.sent, mode) {
+					statement := write.sent[index].SQL
+					if !strings.Contains(statement, "unnest(") && !strings.Contains(statement, "delete from refs") {
+						continue
+					}
+					lists++
+					handled := explaintest.RowsHandled(explaintest.Nodes(t, plan))
+					if handled > longWriteWork {
+						t.Errorf("%d links make this statement handle %.0f rows, more than %d: it compares each stored row with each entry of its list\n%s\n%s",
+							longWriteLinks, handled, longWriteWork, statement, explaintest.Outline(t, plan))
+						continue
+					}
+					t.Logf("%.0f rows: %s", handled, strings.Join(strings.Fields(statement), " ")[:80])
+				}
+				if lists < write.lists {
+					t.Errorf("the write sends %d statements that take a list, want at least %d", lists, write.lists)
+				}
+			})
+		}
+	}
+	t.Run("a statement that names its document by a constant", func(t *testing.T) {
+		t.Parallel()
+		var blockIDs, kinds, toKinds, toIDs []string
+		for _, pair := range longPairs(1, longWriteLinks) {
+			blockIDs, kinds, toKinds, toIDs = append(blockIDs, pair.blockID), append(kinds, pair.kind), append(toKinds, pair.target.Kind), append(toIDs, pair.target.ID)
+		}
+		plan := explaintest.ExplainEach(t, ctx, long.database.Pool, []explaintest.Statement{{SQL: `
+			delete from block_refs r where r.artifact_id = $1::uuid and not exists (
+				select 1 from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id)
+				where p.block_id = r.block_id and p.kind = r.kind and p.to_kind = r.to_kind and p.to_id = r.to_id)
+		`, Args: []any{long.document, blockIDs, kinds, toKinds, toIDs}}}, "force_generic_plan")[0]
+		if handled := explaintest.RowsHandled(explaintest.Nodes(t, plan)); handled <= longWriteWork {
+			t.Errorf("the control handles %.0f rows, no more than %d, so this test cannot tell a quadratic plan:\n%s", handled, longWriteWork, explaintest.Outline(t, plan))
+		}
+	})
+}
+
+func seedLongWrite(t *testing.T, ctx context.Context) longWrite {
+	t.Helper()
+	long := longWrite{database: storetest.Open(t), at: time.Now().UTC().Truncate(time.Microsecond)}
+	if err := pgx.BeginFunc(ctx, long.database.Pool, func(tx pgx.Tx) error {
+		createReferenceProject(t, tx, "CORE")
+		createReferenceIssue(t, tx, "CORE-1", "CORE")
+		long.document, long.refKey = createReferenceArtifact(t, tx, "CORE-1", "CORE", "long")
+		long.comment = createReferenceComment(t, tx, "CORE-1")
+		body := longBody("Said", 1, longWriteLinks)
+		_, err := IndexItem(ctx, tx, ItemComment, long.comment, body, text.Origins{}, long.at, text.ExtractAt(body, text.Origins{}), nil)
+		return err
+	}); err != nil {
+		t.Fatalf("store the document and the comment: %v", err)
+	}
+	if err := pgx.BeginFunc(ctx, long.database.Pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, fmt.Sprintf(`
+			set local session_replication_role = replica;
+			create temporary table source on commit drop as
+				select '%[1]s'::text as id, n from generate_series(1, %[2]d) n
+				union all
+				select md5('short document ' || d)::uuid::text, n from generate_series(1, 2000) d, generate_series(1, 8) n;
+			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
+				select id::uuid, 'b' || n, id || '#b' || n, 'paragraph', '', '', 1, now() from source;
+			insert into document_block_texts (artifact_id, block_id, version, text)
+				select id::uuid, 'b' || n, 1, 'The text.' from source;
+			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
+				select id::uuid, 'b' || n, id || '#b' || n, 'issue', 'CORE-' || n, 'mentions', 1 from source;
+			insert into refs (from_kind, from_id, to_kind, to_id)
+				select 'artifact', id, 'issue', 'CORE-' || n from source;
+			insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
+				select id::uuid, 'b' || n, id || '#b' || n, n, 'paragraph', '', '', 1, now() from source where id <> '%[1]s';
+			insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
+				select id::uuid, 'b' || n, id || '#b' || n, 'issue', 'CORE-' || n, 'mentions' from source where id <> '%[1]s';
+			insert into refs (from_kind, from_id, to_kind, to_id)
+				select 'comment', id, 'issue', 'CORE-' || n from source where id <> '%[1]s';
+		`, long.document, longWriteLinks))
+		return err
+	}); err != nil {
+		t.Fatalf("store the long document among 2,000 short ones: %v", err)
+	}
+	analyzeRelations(t, long.database, "document_blocks", "document_block_texts", "block_refs", "refs", "comment_blocks", "comment_block_refs")
+	return long
+}
+
+func longBody(words string, from, to int) string {
+	var body strings.Builder
+	for number := from; number <= to; number++ {
+		fmt.Fprintf(&body, "%s in dispatch://CORE-%d, paragraph %d.\n\n", words, number, number)
+	}
+	return body.String()
+}
+
+func longPairs(from, to int) []blockPair {
+	pairs := make([]blockPair, 0, to-from+1)
+	for number := from; number <= to; number++ {
+		pairs = append(pairs, blockPair{
+			blockID: fmt.Sprintf("b%d", number), kind: "mentions", target: Target{Kind: "issue", ID: fmt.Sprintf("CORE-%d", number)},
+		})
+	}
+	return pairs
+}
+
+func sentBy(t *testing.T, ctx context.Context, queue func(*store.WriteBatch)) []explaintest.Statement {
+	t.Helper()
+	return explaintest.BatchedBy(t, func(tx pgx.Tx) error {
+		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			queue(b)
+			return nil
+		})
+	})
+}
+
+func (l longWrite) documentIndex(t *testing.T, ctx context.Context) []explaintest.Statement {
+	t.Helper()
+	const half = longWriteLinks / 2
+	position := int64(7)
+	indexing := BlockIndexing{
+		artifactID: l.document, refKey: l.refKey, version: 2, versionAt: l.at, form: versions.HeadForm,
+		won: true, part: true, namesSurvivingRows: true,
+		pairs: longPairs(half+1, half+longWriteLinks),
+	}
+	var candidates []respellCandidate
+	for index, pair := range indexing.pairs {
+		link := indexedLink{blockPair: pair, createdAt: l.at, sourceSeq: &position, named: true}
+		indexing.planned = append(indexing.planned, link)
+		if index >= half {
+			continue
+		}
+		indexing.copied, indexing.rehomed = append(indexing.copied, link), append(indexing.rehomed, link)
+		indexing.respelledIDs = append(indexing.respelledIDs, pair.blockID)
+		indexing.respelledSums, indexing.respelledExcerpts = append(indexing.respelledSums, "sum"), append(indexing.respelledExcerpts, "An excerpt.")
+		indexing.placedIDs, indexing.placedParents = append(indexing.placedIDs, pair.blockID), append(indexing.placedParents, nil)
+		indexing.placedPositions = append(indexing.placedPositions, int32(index))
+		candidates = append(candidates, respellCandidate{block: pmdoc.BlockOffset{ID: pair.blockID}, body: "The text.", storedAt: 1})
+	}
+	tx, err := l.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	read := &explaintest.RecordedTx{Tx: tx}
+	if _, err := respelledBlocks(ctx, read, versions.HeadForm, l.document, candidates); err != nil {
+		t.Fatalf("read the blocks that are only respelled: %v", err)
+	}
+	return append(sentBy(t, ctx, indexing.Queue), read.Holding(t, "document_block_history"))
+}
+
+func (l longWrite) references(t *testing.T, ctx context.Context) []explaintest.Statement {
+	t.Helper()
+	const half = longWriteLinks / 2
+	held := make([]Target, 0, longWriteLinks)
+	excerpts := make(map[Target]model.GraphExcerpt, longWriteLinks)
+	record := ExcerptRecord{fromID: l.document, version: 3, excerpts: excerpts}
+	for _, pair := range longPairs(1, longWriteLinks) {
+		held = append(held, pair.target)
+	}
+	for _, pair := range longPairs(half+1, half+longWriteLinks) {
+		excerpts[pair.target] = model.GraphExcerpt{BlockID: pair.blockID, Text: "An excerpt."}
+		record.differing = append(record.differing, pair.target)
+	}
+	body := longBody("See it", half+1, half+longWriteLinks)
+	replacement := PlanReplaceFrom(held, "artifact", l.document, text.Refs(text.ExtractAt(body, text.Origins{})), nil)
+	return sentBy(t, ctx, func(b *store.WriteBatch) {
+		replacement.QueueWithExcerpts(b, 2, excerpts)
+		QueueRecordExcerpts(b, l.document, 2, excerpts)
+		record.Queue(b)
+	})
+}
+
+func (l longWrite) commentIndex(t *testing.T, ctx context.Context) []explaintest.Statement {
+	t.Helper()
+	const half = longWriteLinks / 2
+	index, err := ReadItemIndex(ctx, l.database.Pool, ItemComment, l.comment)
+	if err != nil {
+		t.Fatalf("read the comment's block index: %v", err)
+	}
+	body := longBody("Said", half+1, half+longWriteLinks)
+	indexing, err := PlanItemIndex(index, ItemComment, l.comment, body, text.Origins{}, l.at, text.ExtractAt(body, text.Origins{}), nil)
+	if err != nil {
+		t.Fatalf("plan the comment's block index: %v", err)
+	}
+	if len(indexing.kept) != half || len(indexing.pairs) != longWriteLinks {
+		t.Fatalf("the edit keeps %d blocks, drops %d links and holds %d, want %d, %d and %d",
+			len(indexing.kept), 0, len(indexing.pairs), half, 0, longWriteLinks)
+	}
+	return sentBy(t, ctx, indexing.Queue)
+}
