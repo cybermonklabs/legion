@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -28,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -2851,8 +2851,10 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	if notice != nil && notice.confirms {
 		frame.gapKey = &notice.key
 	}
-	if receipt := bus.KeepOf(msg.Subject, msg.Header).Receipt; receipt.ID != "" && json.Unmarshal(msg.Data, &frame.item) == nil {
-		frame.receipt = receipt
+	if receipt := bus.KeepOf(msg.Subject, msg.Header).Receipt; receipt.ID != "" {
+		if item, err := roleframe.DecodeEnvelope(msg.Data); err == nil {
+			frame.item, frame.receipt = item, receipt
+		}
 	}
 	if proofReply != "" {
 		frame.proofReply, frame.proofEpoch = proofReply, publication.Epoch
@@ -3406,9 +3408,11 @@ func (m *sessionRelays) scheduleReMark(sessionID string) {
 }
 
 func decodeStoredEnvelope(data []byte, item *contracts.Envelope) error {
-	if err := json.Unmarshal(data, item); err != nil {
+	decoded, err := roleframe.DecodeEnvelope(data)
+	if err != nil {
 		return err
 	}
+	*item = decoded
 	if err := contracts.ValidateWire(data); err != nil {
 		return err
 	}
