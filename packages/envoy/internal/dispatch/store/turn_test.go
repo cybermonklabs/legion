@@ -117,6 +117,13 @@ func lockEach(owners ...Owner) func(context.Context, pgx.Tx) error {
 	}
 }
 
+func writeAndLockEach(owners ...Owner) func(context.Context, pgx.Tx) error {
+	return func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update issues set title = title where false`)
+		return errors.Join(err, lockEach(owners...)(ctx, tx))
+	}
+}
+
 func (p *turnProcess) start(ctx context.Context, what string, opening func(context.Context, pgx.Tx) error) <-chan turnWriteResult {
 	result := make(chan turnWriteResult, 1)
 	go func() {
@@ -474,8 +481,7 @@ func TestARequestBehindALockThatAllShareIsRefusedAtItsLimit(t *testing.T) {
 		}
 	}
 	committed := turnRequestContext(t)
-	first := process.begin(committed, "the first step of the committed request", issues[1])
-	requireTurnCommit(t, first)
+	requireTurnCommit(t, process.granted(process.start(committed, "the first step of the committed request", writeAndLockEach(issues[1])), "the first step of the committed request"))
 	release := holdOutside(t, database, issues[0])
 	stuck := process.start(committed, "the committed request", opening(issues[0]))
 	process.awaitCounts("the committed request in line", turnCounts{inLine: 1})
@@ -745,10 +751,7 @@ func TestTheTurnMetricsServeTheLimitFromTheStartAndEachWaitByWriter(t *testing.T
 	release()
 	requireTurnCommit(t, process.granted(standing, "the writer of the server"))
 	request := turnRequestContext(t)
-	requireTurnCommit(t, process.granted(process.start(request, "a request", func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `update issues set title = title where false`)
-		return errors.Join(err, lockEach(issues[0])(ctx, tx))
-	}), "a request"))
+	requireTurnCommit(t, process.granted(process.start(request, "a request", writeAndLockEach(issues[0])), "a request"))
 	requireTurnCommit(t, process.begin(request, "the request once it has committed", issues[0]))
 	process.requireNobodyLeft()
 	require("envoy_dispatch_owner_turn_places_in_use", "envoy_dispatch_owner_turn_places_in_use 0")
