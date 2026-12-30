@@ -173,6 +173,7 @@ func ordinaryNamespaceEnrollment(t *testing.T, service string, timed bool) {
 	worker := podpersontest.New()
 	type caller struct{ issuer, name, uid, token, legacy, exchange string }
 	var callers []caller
+	var research caller
 	cutover := time.Now().UTC().Truncate(time.Second).Add(-7*24*time.Hour + 10*time.Minute)
 	audience := personPodAudience
 	if service != "" {
@@ -223,7 +224,8 @@ func ordinaryNamespaceEnrollment(t *testing.T, service string, timed bool) {
 		worker.AddPod(legacy, account, namespace, name, uid, labels, personPodAudience)
 		worker.AddPod(recorded, account, namespace, name, uid, labels, exchangeAudience)
 		worker.ControlledBy(namespace, name, name, "sandbox-"+uid, cutover.Add(-time.Hour))
-		callers = append(callers, caller{podPersonCluster, name, uid, legacy, legacy, recorded})
+		research = caller{podPersonCluster, name, uid, legacy, legacy, recorded}
+		callers = append(callers, research)
 	}
 	settings := podperson.ManagedSettings{
 		API: worker.Serve(t, requesterMintedToken), Audience: personPodAudience, Namespaces: []string{"engineering"},
@@ -300,6 +302,34 @@ func ordinaryNamespaceEnrollment(t *testing.T, service string, timed bool) {
 	}
 
 	base, cli := "http://"+broker.Addr, buildAgentSecrets(t)
+	if timed {
+		t.Run("Research roster outside managed namespaces", func(t *testing.T) {
+			// Keep the Research roster and its old reader live while managing only Engineering.
+			managed, err := json.Marshal(map[string]podperson.ManagedSettings{podPersonCluster: settings, podPersonElsewhere: settings})
+			if err != nil {
+				t.Fatal(err)
+			}
+			partialEnv := slices.DeleteFunc(slices.Clone(brokerEnv), func(entry string) bool {
+				return strings.HasPrefix(entry, "BROKER_PERSON_POD_API=") || strings.HasPrefix(entry, "BROKER_MANAGED_PERSON_PODS=")
+			})
+			partialEnv = append(partialEnv, "BROKER_PERSON_POD_API="+settings.API, "BROKER_MANAGED_PERSON_PODS="+string(managed))
+			partial := startBroker(t, brokerOptions{Binary: binary, Env: partialEnv})
+			partial.AwaitRecord(t, "group members read", map[string]any{"group": podPersonResearch, "result": "ok"})
+			partialURL := "http://" + partial.Addr
+			tokenFile := filepath.Join(t.TempDir(), "projected-token")
+			writeWhole(t, tokenFile, research.token)
+			session := requesterSession{name: research.name, runtimeID: research.uid, keyDir: filepath.Join(t.TempDir(), "keys")}
+			code, stdout, stderr := session.run(t, cli, partialURL, "enroll", "--pod", "--pod-token-file", tokenFile, "--out", session.keyDir)
+			if code == 0 || strings.TrimSpace(stdout) != "" || !strings.Contains(stderr, "ACCOUNT_NOT_LISTED") {
+				t.Errorf("an old Research Pod outside the managed namespaces enrolled with exit %d; want ACCOUNT_NOT_LISTED", code)
+			}
+			client := newLiveBroker(partial.Addr, proofKey(t))
+			status, result := client.exchange(t, exchangeForm(research.exchange, "legacy-owner-session"))
+			if status == http.StatusOK || result["access_token"] != nil {
+				t.Errorf("an old Research Pod outside the managed namespaces exchanged with HTTP %d; want a refusal", status)
+			}
+		})
+	}
 	keyRoot := t.TempDir()
 	type heldFixture struct {
 		session requesterSession
