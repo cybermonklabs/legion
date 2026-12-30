@@ -299,8 +299,8 @@ func TestAModelThatReadsAllWordsAsAQuestionMissesTheLineFloor(t *testing.T) {
 		return labelled(c, id, offered)
 	})
 	code, out := runBakeoff(t, "--endpoint", model.server.URL, "--key-file", keyFile(t))
-	if code != 1 || !strings.Contains(out, "right line, line on top: 112 of 139") || !strings.Contains(out, "right action: 139 of 139") {
-		t.Fatalf("every words read as a question: exit %d, want 1 with 112 lines and every action right:\n%s", code, out)
+	if code != 1 || !strings.Contains(out, "right line, line on top: 114 of 139") || !strings.Contains(out, "right action: 139 of 139") {
+		t.Fatalf("every words read as a question: exit %d, want 1 with 114 lines and every action right:\n%s", code, out)
 	}
 }
 
