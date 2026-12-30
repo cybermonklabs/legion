@@ -149,7 +149,17 @@
       "_INBOX_envoy._session_access.>",
       "_INBOX_envoy._privacy_answer.>",
       "_INBOX_envoy._waiting_items.>",
-      "envoy.waiting.edge.*.v1 envoy-waiting-edge"
+      "envoy.waiting.edge.*.v1 envoy-waiting-edge",
+      "_INBOX_envoy.listener.__MACHINE_ID__.notifications.>",
+      "_INBOX_envoy.listener.__MACHINE_ID__.mailboxes.>",
+      "_INBOX_envoy.listener.__MACHINE_ID__.legacy.>",
+      "_INBOX_envoy.listener.__MACHINE_ID__.roleclaims.>",
+      "_INBOX_envoy.listener.__MACHINE_ID__.cistate.>",
+      "_INBOX_envoy.listener.__MACHINE_ID__.roleleases.>",
+      "_INBOX_envoy.listener.__MACHINE_ID__.rolesuccession.>",
+      "_INBOX_envoy.listener.__MACHINE_ID__.presence.>",
+      "_INBOX_envoy.listener.__MACHINE_ID__.redelivery.>",
+      "_INBOX_envoy.listener.__MACHINE_ID__.store.>"
     ],
     "deny": [
       "notifications.ci.>"

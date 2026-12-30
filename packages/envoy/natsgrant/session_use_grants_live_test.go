@@ -21,7 +21,7 @@ import (
 
 func TestSessionUseFloorAndEdgeWaitingGrants(t *testing.T) {
 	t.Parallel()
-	grants, err := natsgrant.Grants("waiting-session", []string{"edge-a", "edge-b.example"}, []string{"PRIV"}, tableDaemonAccount, tableGeneration)
+	grants, err := natsgrant.Grants("waiting-session", []string{"edge-a", "edge-b.example"}, []string{"PRIV"}, storeWords, tableDaemonAccount, tableGeneration)
 	require.NoError(t, err)
 	seeds := map[string]string{}
 	var users []testnats.GrantedUser
@@ -102,7 +102,7 @@ func TestSessionUseFloorAndEdgeWaitingGrants(t *testing.T) {
 func TestDispatchWritesAndReadsTheSessionUseFloorOnItsOwnReplyPrefix(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
-	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: streamNamesServerGrant(natsgrant.Dispatch("floor-dispatch"))})
+	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: streamNamesServerGrant(natsgrant.Dispatch("floor-dispatch", storeWords))})
 	admin := testnats.Connect(t, server.AdminURL)
 	t.Cleanup(admin.Close)
 	js, err := admin.JetStream(testnats.MaxWait(t))
@@ -153,7 +153,7 @@ func TestAnotherUserWritesTheSessionUseFloorOnlyWithTheFloorsGrants(t *testing.T
 	session, err := natsgrant.Session("floor-session")
 	require.NoError(t, err)
 	outsiders := map[string]natsgrant.Permissions{
-		"listener": natsgrant.Listener(machine), "host": natsgrant.Host(machine), "edge": edge(t, "floor-edge", "PRIV"), "session": session,
+		"listener": natsgrant.Listener(machine, storeWords), "host": natsgrant.Host(machine), "edge": edge(t, "floor-edge", "PRIV"), "session": session,
 	}
 	grants := map[string]natsgrant.Permissions{}
 	for name, own := range outsiders {
