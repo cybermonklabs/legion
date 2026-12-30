@@ -581,3 +581,191 @@ func TestAFaultInARowsChecksIsNotAMissingApproval(t *testing.T) {
 		}
 	}
 }
+
+func (w commandWitness) unseenIssue(t *testing.T) string {
+	t.Helper()
+	unseen := createTestIssue(t, w.bob, "MOAT", "Moat work")
+	seedExec(t, w.db, "make MOAT private", `update projects set owner = $1, visibility = 'private' where key = 'MOAT'`, commandWitnessBob)
+	requireCommandStatus(t, "alice never reads "+unseen, dispatchRequest(t, w.alice, http.MethodGet, "/api/v2/issues/"+unseen, nil, ""), http.StatusNotFound)
+	return unseen
+}
+
+func (w commandWitness) tells(t *testing.T, path string, ended bool) (planCode int, said string) {
+	t.Helper()
+	run := dispatchRequest(t, w.alice, http.MethodGet, path, nil, "")
+	requireCommandStatus(t, "read the run", run, http.StatusOK)
+	plan := dispatchRequest(t, w.alice, http.MethodGet, path+"/plan", nil, "")
+	said = run.Body.String() + "\n" + plan.Body.String()
+	if ended {
+		said += "\n" + strings.Join(replayEvents(t, w.alice, path, "", ""), "\n")
+	}
+	return plan.Code, said
+}
+
+func TestARunThatReadANameItsReaderNeverSawStillTellsHerItsWords(t *testing.T) {
+	t.Parallel()
+	ctx, w := t.Context(), newCommandWitness(t)
+	unseen, private := w.unseenIssue(t), w.vaultIssue(t)
+	naming := createTestIssue(t, w.alice, commandWitnessProject, "Ferry work after "+unseen)
+	created := dispatchRequest(t, w.alice, http.MethodPost, "/api/v1/issues", map[string]string{"project": commandWitnessProject, "title": "Ferry work"}, "")
+	requireCommandStatus(t, "create the issue to rename", created, http.StatusCreated)
+	renamed := decodeBody[struct{ Key string }](t, created).Key
+	planner := w.server.changePlanner(ctx)
+	planned := func(says string, keys ...string) (string, *changeWork) {
+		path := w.ask(t, goingRunInput{Words: says, Line: "do"})
+		claim, refusal := planner.claim(ctx, agentwire.ClaimRequest{Instance: "planner-names"})
+		if refusal != nil || claim.Run == nil || commandBarRuns+"/"+claim.Run.ID != path {
+			t.Fatalf("claim %s: %+v, %v", path, claim, refusal)
+		}
+		work := &changeWork{a: planner, run: *claim.Run}
+		for _, key := range keys {
+			if _, found, err := work.Issue(ctx, key); err != nil || !found {
+				t.Fatalf("control: the planner reads %s: found %t, %v", key, found, err)
+			}
+		}
+		return path, work
+	}
+	replied := func(says, words string, keys ...string) string {
+		path, work := planned(says, keys...)
+		if err := work.reply(ctx, words); err != nil {
+			t.Fatal(err)
+		}
+		if _, refusal := planner.end(ctx, agentwire.EndRequest{Run: work.run.ID, LeaseToken: work.run.LeaseToken, State: agentwire.StateDone}); refusal != nil {
+			t.Fatal(refusal)
+		}
+		return path
+	}
+	worked := func(says, words string, keys ...string) string {
+		path := w.ask(t, goingRunInput{Words: says, Line: "do"})
+		client, lease := e4Lease(t, w.server, strings.TrimPrefix(path, commandBarRuns+"/"))
+		for at, key := range keys {
+			read := dispatchRequest(t, w.alice, http.MethodGet, "/api/v2/issues/"+key, nil, "")
+			requireCommandStatus(t, "alice reads "+key, read, http.StatusOK)
+			body := commandJSON(t, map[string]any{
+				"call":   map[string]any{"tool": "dispatch_read", "arguments": map[string]string{"path": "/api/v2/issues/" + key}},
+				"result": fmt.Sprintf("step %d, call 1: status 200\n%s", at+1, read.Body)})
+			if _, err := client.Step(ctx, agentwire.StepRequest{Run: lease.Run, LeaseToken: lease.LeaseToken, Step: at + 1,
+				Kind: agentwire.StepTool, Body: body, Note: "Read " + key}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := client.Frames(ctx, agentwire.FramesRequest{Run: lease.Run, LeaseToken: lease.LeaseToken,
+			Frames: []agentwire.Frame{{Name: "reply", Data: commandJSON(t, map[string]string{"text": words})}}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := client.End(ctx, agentwire.EndRequest{Run: lease.Run, LeaseToken: lease.LeaseToken, State: agentwire.StateDone}); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	type told struct {
+		path, words string
+		vault       bool
+	}
+	runs := []told{
+		{replied("what is the ferry work", "The planner read the ferry work", naming), "The planner read the ferry work", false},
+		{replied("what is the vault work", "The planner read the vault work", naming, private), "The planner read the vault work", true},
+		{worked("what is the ferry work", "The agent read the ferry work", naming), "The agent read the ferry work", false},
+		{worked("what is the vault work", "The agent read the vault work", naming, private), "The agent read the vault work", true},
+	}
+	proposed, proposer := planned("rename the ferry work", naming)
+	const title = "Ferry work renamed"
+	request := proposer.request(agentwire.KindPlan)
+	request.Proposal = &agentwire.PlanProposal{Summary: "rename it", Changes: []agentwire.PlanChange{e4Rename(t, renamed, title)}}
+	if _, refusal := proposer.retried(ctx, request); refusal != nil {
+		t.Fatal(refusal)
+	}
+	if _, refusal := planner.end(ctx, agentwire.EndRequest{Run: proposer.run.ID, LeaseToken: proposer.run.LeaseToken, State: agentwire.StateWaiting}); refusal != nil {
+		t.Fatal(refusal)
+	}
+	check := func(lost bool) {
+		for _, run := range runs {
+			_, said := w.tells(t, run.path, true)
+			if shown := strings.Contains(said, run.words); shown != !(lost && run.vault) {
+				t.Errorf("with VAULT lost %t, a run that read %s (and VAULT-1 %t) tells alice %s; want %q shown %t",
+					lost, naming, run.vault, said, run.words, !(lost && run.vault))
+			}
+		}
+		if code, said := w.tells(t, proposed, false); code != http.StatusOK || !strings.Contains(said, title) {
+			t.Errorf("with VAULT lost %t, the plan made from a read of %s answers HTTP %d and the run tells %s, want the plan with %q", lost, naming, code, said, title)
+		}
+	}
+	check(false)
+	w.leaveVault(t, private)
+	check(true)
+}
+
+func TestThePlannerKeepsWhatItReadOfFiveThousandIssues(t *testing.T) {
+	t.Parallel()
+	ctx, w := t.Context(), newCommandWitness(t)
+	createTestIssue(t, w.alice, commandWitnessProject, "Ferry work")
+	seedExec(t, w.db, "five thousand issues", `insert into issues (key, project_key, number, title, created_by, rank)
+		select $1 || '-' || n, $1, n, 'Ferry task ' || n, '{"kind":"user","id":"alice@d.example"}', 'U' || lpad(n::text, 5, '0')
+		from generate_series(2, 5000) as n`, commandWitnessProject)
+	path := w.ask(t, goingRunInput{Words: "close every ferry task", Line: "do"})
+	planner := w.server.changePlanner(ctx)
+	claim, refusal := planner.claim(ctx, agentwire.ClaimRequest{Instance: "planner-five-thousand"})
+	if refusal != nil || claim.Run == nil {
+		t.Fatalf("claim the run: %+v, %v", claim, refusal)
+	}
+	work := &changeWork{a: planner, run: *claim.Run}
+	started := time.Now()
+	issues, total, err := work.Issues(ctx, changeplan.Filter{Project: commandWitnessProject})
+	read := time.Since(started)
+	if err != nil || len(issues) != 5000 || total != 5000 {
+		t.Fatalf("the planner reads %d of %d issues, %v; want 5000", len(issues), total, err)
+	}
+	const words = "Read every ferry task"
+	started = time.Now()
+	if err := work.reply(ctx, words); err != nil {
+		t.Fatal(err)
+	}
+	kept := time.Since(started)
+	if _, refusal := planner.end(ctx, agentwire.EndRequest{Run: work.run.ID, LeaseToken: work.run.LeaseToken, State: agentwire.StateDone}); refusal != nil {
+		t.Fatal(refusal)
+	}
+	var size, names int
+	if err := w.db.Pool.QueryRow(ctx, `select coalesce(sum(octet_length(body->>'read')), 0), coalesce(sum(cardinality(regexp_split_to_array(body->>'read', ' '))), 0)
+		from going_run_steps where run_id = $1::uuid and body->>'read' is not null`, work.run.ID).Scan(&size, &names); err != nil {
+		t.Fatal(err)
+	}
+	started = time.Now()
+	_, said := w.tells(t, path, true)
+	checked := time.Since(started)
+	t.Logf("5000 issues: read in %s; kept %d names in %d bytes in %s; the run and its events read back in %s", read, names, size, kept, checked)
+	if names < 5000 || !strings.Contains(said, words) {
+		t.Errorf("the planner kept %d names in %d bytes, and the run tells %s; want every key it read and its reply", names, size, said)
+	}
+}
+
+func TestWhatThePlannerWroteFromAProjectsLabelsReachesOnlyAReaderWhoStillSeesIt(t *testing.T) {
+	t.Parallel()
+	ctx, w := t.Context(), newCommandWitness(t)
+	createTestIssue(t, w.alice, commandWitnessProject, "Ferry work")
+	private := w.vaultIssue(t)
+	const label = "quartz lantern signal"
+	seedExec(t, w.db, "label the private issue", `update issues set labels = array[$2] where key = $1`, private, label)
+	path := w.ask(t, goingRunInput{Words: "what labels does the vault use", Line: "do"})
+	planner := w.server.changePlanner(ctx)
+	claim, refusal := planner.claim(ctx, agentwire.ClaimRequest{Instance: "planner-labels"})
+	if refusal != nil || claim.Run == nil || commandBarRuns+"/"+claim.Run.ID != path {
+		t.Fatalf("claim %s: %+v, %v", path, claim, refusal)
+	}
+	work := &changeWork{a: planner, run: *claim.Run}
+	if labels, err := work.Labels(ctx, "VAULT"); err != nil || !slices.Contains(labels, label) {
+		t.Fatalf("control: the planner reads the labels of VAULT as %q, %v; want %q", labels, err, label)
+	}
+	if err := work.reply(ctx, "Read "+label); err != nil {
+		t.Fatal(err)
+	}
+	if _, refusal := planner.end(ctx, agentwire.EndRequest{Run: work.run.ID, LeaseToken: work.run.LeaseToken, State: agentwire.StateDone}); refusal != nil {
+		t.Fatal(refusal)
+	}
+	if _, said := w.tells(t, path, true); !strings.Contains(said, label) {
+		t.Fatalf("control: the run tells %s, want its reply", said)
+	}
+	w.leaveVault(t, private)
+	if _, said := w.tells(t, path, true); strings.Contains(said, label) {
+		t.Errorf("after alice lost VAULT the run whose planner read the labels of VAULT tells %s", said)
+	}
+}
