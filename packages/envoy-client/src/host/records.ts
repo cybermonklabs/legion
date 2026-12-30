@@ -588,14 +588,15 @@ const envelope = {
   id: text,
   recordedAt: time,
 };
+const InitializationRecordSchema = z
+  .object({
+    ...envelope,
+    kind: z.literal("initialization"),
+    payload: InitializationPayloadSchema,
+  })
+  .passthrough();
 const recordSchemas: Readonly<Record<HostRecordKind, z.ZodType>> = {
-  initialization: z
-    .object({
-      ...envelope,
-      kind: z.literal("initialization"),
-      payload: InitializationPayloadSchema,
-    })
-    .passthrough(),
+  initialization: InitializationRecordSchema,
   completion: /* @__PURE__ */ lazySchema("CompletionRecordSchema", () =>
     z
       .object({ ...envelope, kind: z.literal("completion"), payload: CompletionPayloadSchema })
