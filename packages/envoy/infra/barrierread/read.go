@@ -5,9 +5,10 @@
 // hub's render does, and every one refuses both barrier subjects and both flow-control forms
 // (condition 1); on a stack with a callout, a census reading of this hub shows every declared server
 // at the login level that the judged denies need, the auth.conf sets that level or a higher one, and
-// no client is left that an older login service may have signed in (condition 2); and the hub's
-// StatefulSet status is current and every pod of its declared servers is running, on the update
-// revision, whose pod template carries the deny digest of the auth.conf the hub holds (condition 3).
+// no client is left that an older login service may have signed in, except in a hold that is held
+// (condition 2); and the hub's StatefulSet status is current and every pod of its declared servers is
+// running, on the update revision, whose pod template carries the deny digest of the auth.conf the hub
+// holds (condition 3).
 // The step's read (StepRead) runs first in each layout step's apply: it passes only on a stack with a
 // callout whose servers are at that level too, whose render release is at or after the floor, and
 // whose expected render, the auth.conf the apply writes, passes condition 1 and sets that level or a
@@ -349,6 +350,11 @@ func condition3(ctx context.Context, src Source, in Inputs, sts StatefulSet, cal
 
 const revisionLabel = "controller-revision-hash"
 
+func invalidExpectedRender(path string, err error) error {
+	return &Refusal{Rule: RuleExpectedRenderInvalid, Object: path, Err: err,
+		message: fmt.Sprintf("the expected render %s is not in the form of a render: %v", path, err)}
+}
+
 func checkExpectedRender(path string) ([]byte, error) {
 	if path == "" {
 		return nil, &Refusal{Rule: RuleNoExpectedRender,
@@ -360,7 +366,7 @@ func checkExpectedRender(path string) ([]byte, error) {
 	}
 	users, callout, err := core.ConfUsersAndCallout(text)
 	if err != nil {
-		return nil, &Refusal{Rule: RuleExpectedRenderInvalid, Object: path, Err: err, message: fmt.Sprintf("the expected render %s is not in the form of a render: %v", path, err)}
+		return nil, invalidExpectedRender(path, err)
 	}
 	if !callout {
 		return nil, &Refusal{Rule: RuleExpectedRenderNoCallout, Object: path,
@@ -376,7 +382,7 @@ func checkExpectedRender(path string) ([]byte, error) {
 func checkRenderLevel(path string, render []byte, needed int) error {
 	level, set, err := core.LoginLevelOf(render)
 	if err != nil {
-		return &Refusal{Rule: RuleExpectedRenderInvalid, Object: path, Err: err, message: fmt.Sprintf("the expected render %s is not in the form of a render: %v", path, err)}
+		return invalidExpectedRender(path, err)
 	}
 	if level >= needed {
 		return nil

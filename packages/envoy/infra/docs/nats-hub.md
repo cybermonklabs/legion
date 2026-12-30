@@ -1363,7 +1363,7 @@ The upgrade:
 
 Take the auth service's release first, then the hub's pin: the hub's roll then restarts every pod after the auth service answers with the denies.
 Where the hub's pin moved first, run a rollout restart of the hub's pods once the auth service's rollout has ended, `kubectl -n <namespace> rollout restart statefulset/<n>`.
-`envoy-infra barrier-read` requires a fresh census showing every declared server at the needed login level, no old client outside a held hold, and the hub's deny-render revision (`envoy-infra barrier-read` and `step-read`).
+`envoy-infra barrier-read` requires a fresh census showing every declared server at the needed login level, that level or a higher one in the hub's own `auth.conf`, no old client outside a held hold, and the hub's deny-render revision (`envoy-infra barrier-read` and `step-read`).
 
 The same release adds Dispatch's two reads of the control store, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and `$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, to `natsgrant.Dispatch`, and so to `DispatchPermissions` and the auth service's `dispatch` kind.
 They are allows with no deny beside them, so they change no deny digest: a clustered hub takes them for a `dispatchMachineId` user by a reload, and they add no roll to the one above.

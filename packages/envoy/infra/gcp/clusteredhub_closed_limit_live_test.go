@@ -112,6 +112,7 @@ func TestClusteredHubChartPassesTheClosedLimitCheck(t *testing.T) {
 		t.Run(variant.name, func(t *testing.T) {
 			r := renderClusteredHubArgs(t, keys, variant.args())
 			require.NoError(t, closedLimitCheck(t, r.release, r.one(t, "ConfigMap", r.release+"-config")), "nats.conf:\n%s\nauth.conf:\n%s", r.natsConf, r.authConf)
+			requireServerDrainBounds(t, r.natsConf, r.authConf)
 			entry, _ := natslayout.FileEntryOf([]byte(r.authConf))
 			require.Equal(t, strings.Contains(r.authConf, "accounts {\n"), strings.HasPrefix(entry, r.release+"-config "), "%q", entry)
 
@@ -119,7 +120,6 @@ func TestClusteredHubChartPassesTheClosedLimitCheck(t *testing.T) {
 			values["config"].(map[string]any)["merge"].(map[string]any)["max_closed_clients"] = 9999
 			unsafe := renderedConfigMap(t, helmTemplate(t, r.archive, r.release, r.namespace, values), r.release)
 			unsafeConf := dig(t, unsafe, "data", "nats.conf").(string)
-			requireServerDrainBounds(t, r.natsConf, r.authConf)
 			require.Contains(t, strings.Join(strings.Fields(unsafeConf), ""), `"max_closed_clients":9999`, "the merge reaches nats.conf:\n%s", unsafeConf)
 			err := closedLimitCheck(t, r.release, unsafe)
 			var fault *core.RenderedHubConfigError

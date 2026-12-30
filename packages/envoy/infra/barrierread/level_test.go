@@ -149,11 +149,7 @@ func TestLoginLevelTheHubsFileMustSetTheNeededLevel(t *testing.T) {
 					requirePassed(t, result, err)
 					return
 				}
-				var refusal *Refusal
-				require.ErrorAs(t, err, &refusal)
-				require.Equal(t, row.want, refusal.Rule)
-				require.Equal(t, hubConfigMap, refusal.Object)
-				require.Zero(t, result)
+				requireRefused(t, result, err, Refusal{Rule: row.want, Object: hubConfigMap})
 			})
 		}
 	}

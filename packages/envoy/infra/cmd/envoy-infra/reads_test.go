@@ -2,9 +2,7 @@ package main
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -335,9 +333,5 @@ census-files-v1 {"servers":[{"name":"hub-2","level":%d,"loaded":"2026-12-23T10:0
 		namedJSON, _ := json.Marshal(named)
 		body = strings.NewReplacer(`"connections":[]`, `"connections":`+string(rows), `"tags":{}`, `"tags":`+string(tagJSON), `"named":[]`, `"named":`+string(namedJSON)).Replace(body)
 	}
-	var compressed bytes.Buffer
-	writer := gzip.NewWriter(&compressed)
-	_, _ = writer.Write([]byte(body))
-	_ = writer.Close()
-	return "census-gzip-base64 begin\n" + base64.StdEncoding.EncodeToString(compressed.Bytes()) + "\ncensus-gzip-base64 end lines=1\nverdict session-user PASS\nverdict static-users PASS\n"
+	return censusfixturetest.FramedLog(body, "PASS")
 }
