@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -21,11 +20,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const (
-	registeredLine           = `msg="dispatch: registered this server process"`
-	embeddingQueueLaunchLine = `msg="dispatch: starting embedding queue"`
-	coveragePassLine         = `level=INFO msg="dispatch embedqueue: coverage pass`
-	queueHoldLine            = `msg="dispatch embedqueue: took the hold"`
+var (
+	registeredLine           = logLine("dispatch: registered this server process")
+	embeddingQueueLaunchLine = logLine("dispatch: starting embedding queue")
+	coveragePassLine         = logLineStarting("dispatch embedqueue: coverage pass").at("INFO")
+	queueHoldLine            = logLine("dispatch embedqueue: took the hold")
 )
 
 var seededEmbeddedAt = time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -68,7 +67,7 @@ func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVec
 	names := []string{"A", "B"}
 
 	for _, name := range names {
-		named[name].awaitLog(t, registryRefusalLine)
+		named[name].awaitLoggedLine(t, registryRefusalLine)
 	}
 	if _, err := database.Pool.Exec(ctx, `
 		with gone as (
@@ -81,19 +80,18 @@ func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVec
 
 	for _, name := range names {
 		process := named[name]
-		process.awaitLog(t, registeredLine)
-		process.awaitLog(t, embeddingQueueLaunchLine)
-		output := process.Output.String()
-		if strings.Index(output, embeddingQueueLaunchLine) < strings.Index(output, registeredLine) {
+		process.awaitLoggedLine(t, registeredLine)
+		process.awaitLoggedLine(t, embeddingQueueLaunchLine)
+		if process.logIndex(embeddingQueueLaunchLine) < process.logIndex(registeredLine) {
 			t.Errorf("%s launched its embedding queue before it registered, while no live row carried its identity:\n%s",
-				name, output)
+				name, process.Output.String())
 		}
 	}
 	var holder string
 	both := outputs{{"A", named["A"]}, {"B", named["B"]}}
 	testwait.Until(t, "the active identity's process to run a coverage pass under the queue's hold", func() (outputs, bool) {
 		for _, name := range names {
-			if named[name].logged(coveragePassLine) {
+			if named[name].loggedLine(coveragePassLine) {
 				holder = name
 				return both, true
 			}
@@ -111,16 +109,18 @@ func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVec
 	}
 
 	process := named[holder]
-	pass, registered := process.logLines(coveragePassLine)[0], process.logLines(registeredLine)[0]
-	output := process.Output.String()
-	if strings.Index(output, coveragePassLine) < strings.Index(output, registeredLine) {
+	pass, registered := process.linesMatching(coveragePassLine)[0], process.linesMatching(registeredLine)[0]
+	if process.logIndex(coveragePassLine) < process.logIndex(registeredLine) {
 		t.Errorf("%s ran its coverage pass before it registered, while no live row carried its identity:\n%s\n%s",
-			holder, pass, registered)
+			holder, pass.Raw, registered.Raw)
 	}
-	if !process.logged(queueHoldLine) {
-		t.Errorf("%s ran a coverage pass without taking the queue's hold:\n%s", holder, output)
+	if !process.loggedLine(queueHoldLine) {
+		t.Errorf("%s ran a coverage pass without taking the queue's hold:\n%s", holder, process.Output.String())
 	}
-	attributes := logAttributes(pass)
+	attributes := map[string]string{}
+	for _, key := range []string{"identity", "activeIdentity", "foreignVectorsDropped", "identityStepsSkipped"} {
+		attributes[key], _ = pass.Field(key)
+	}
 	active, own := attributes["activeIdentity"], attributes["identity"]
 	t.Logf("%s's coverage pass: identity=%s activeIdentity=%s foreignVectorsDropped=%s identityStepsSkipped=%s",
 		holder, own, active, attributes["foreignVectorsDropped"], attributes["identityStepsSkipped"])
@@ -141,24 +141,10 @@ func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVec
 	if recorded != active {
 		t.Errorf("%s's coverage pass found %s active, and embedder_active records %s; want one identity", holder, active, recorded)
 	}
-	if named[other].logged(coveragePassLine) || named[other].logged(queueHoldLine) {
+	if named[other].loggedLine(coveragePassLine) || named[other].loggedLine(queueHoldLine) {
 		t.Errorf("%s, whose identity is not the active %s, ran a coverage pass or took the queue's hold:\n%s",
 			other, active, named[other].Output.String())
 	}
-}
-
-func logAttributes(line string) map[string]string {
-	attributes := map[string]string{}
-	for _, match := range logAttribute.FindAllStringSubmatch(line, -1) {
-		value := match[2]
-		if unquoted, err := strconv.Unquote(value); err == nil {
-			value = unquoted
-		}
-		if _, ok := attributes[match[1]]; !ok {
-			attributes[match[1]] = value
-		}
-	}
-	return attributes
 }
 
 func seedWindowVectors(t *testing.T, database *store.Store, identity string, count int) []string {

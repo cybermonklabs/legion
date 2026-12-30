@@ -103,7 +103,7 @@ func TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource(t *test
 		return readWith(windowed, older.Output), windowed
 	})
 	testwait.Eventually(t, "the earlier build to finish its boot count pass", func() bool {
-		return older.logged(`msg="dispatch embedqueue: coverage counts filled"`) || older.logged(coverageRecountedLine)
+		return older.logged(`msg="dispatch embedqueue: coverage counts filled"`) || older.loggedLine(coverageRecountedLine)
 	})
 	requireUpkeepItemsMatchSource(t, db, releaseBeforeShape)
 	windows := upkeepWindows(t, db, releaseBeforeShape)
@@ -134,7 +134,7 @@ func TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource(t *test
 	requireUpkeepItemsMatchSource(t, db, releaseBeforeShape)
 	requireUpkeepWindowsKept(t, windows, upkeepWindows(t, db, releaseBeforeShape), written)
 	endHold(t, recount)
-	older.waitForLog(t, 30*time.Second, coverageRecountedLine)
+	older.waitForLoggedLine(t, 30*time.Second, coverageRecountedLine)
 	assertUpkeepRoutes(t, db, source, older, current)
 	holdHeadUpkeepRecount(t, db)
 	beforeActivation := requireUpkeepItemsMatchSource(t, db, releaseBeforeShape)
@@ -156,7 +156,7 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 	db := b.database
 	holdHeadUpkeepRecount(t, db)
 	head := b.startCurrent(t, upkeepBlockIndexWake())
-	head.awaitLog(t, coverageRecountedLine)
+	head.awaitLoggedLine(t, coverageRecountedLine)
 	prepareUpkeepProject(t, db, head)
 	issue := createUpkeepIssue(t, head, "The head queues this issue")
 	upkeepVersion(t, head, issue.Key, "The head already applied this version.")
@@ -291,7 +291,7 @@ func TestADeadMarkOfTheHeadStaysFailedAfterARollback(t *testing.T) {
 	env, calls := upkeepModel(t, rejectedUpkeepText)
 	env[blockIndexWakeSetting] = "1"
 	head := b.startCurrent(t, env)
-	head.awaitLog(t, coverageRecountedLine)
+	head.awaitLoggedLine(t, coverageRecountedLine)
 	prepareUpkeepProject(t, db, head)
 	issue := createUpkeepIssue(t, head, rejectedUpkeepText)
 	waitForUpkeepDeath(t, db, "embedding_queue", issue.Key)
@@ -681,7 +681,7 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 	}()
 	p.waitHealthy(t)
 	if !dropped {
-		p.awaitLog(t, coverageRecountedLine)
+		p.awaitLoggedLine(t, coverageRecountedLine)
 	}
 	upkeepTitle(t, p, first, "A cold edit before marking begins")
 	if dropped {
