@@ -230,7 +230,7 @@ function HeadSteps({ drawn, nav }: { drawn: DrawnHead; nav: PaneItemNav }): Reac
         className="flex shrink-0 justify-end"
         data-pane-head-kind-place=""
         ref={place}
-        style={!nav.listHidden || drawn.compactKind || width === undefined ? undefined : { width }}
+        style={width === undefined ? undefined : undefined}
       >
         <HeadKindPlace drawn={drawn} inPane />
       </span>
