@@ -612,11 +612,31 @@ test.each([
   const requested = writer.stepBegins()
   await settled()
   expect(appends).toEqual(["The build is green."])
-  if (isRequest) requested()
+  if (isRequest) {
+    requested()
+    writer.modelAnswered()
+  }
   writer.stepRequested()
   expect(ends()).toEqual(isRequest ? [uuid] : [])
   writer.stepRequested()
   expect(ends()).toEqual([uuid])
+})
+
+test("a Stop withdraws a message that was written again under the next prompt before a request there carried it", async () => {
+  const { appends, arm, keepRows, person, writer } = rig(LAST_BEFORE_TURN_PROMPTS)
+  writer.turnStarted("turn")
+  writer.stepBegins()()
+  await person("m1", "Not that file.")
+  writer.stepBegins()()
+  keepRows()
+  await writer.turnEnded("turn", "aborted")
+
+  writer.turnStarted("next")
+  writer.stepBegins()()
+  await settled()
+  expect(appends).toHaveLength(2)
+  arm("next")
+  expect(await writer.turnEnded("next", "aborted")).toEqual({ token: "next", withdrawn: ["m1"] })
 })
 
 test("a prompt for unread cards that another plugin refuses leaves them unread", async () => {

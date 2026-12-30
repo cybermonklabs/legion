@@ -982,6 +982,43 @@ test.each([
   },
 )
 
+test("a card that is written again under the next prompt stays open until the model answers there, and shows once more where an Escape takes that line too", async () => {
+  const at = await conversation()
+  const running = busyProcess(at, IDLE)
+  running.writer.turnStarted(TURN)
+  running.writer.stepBegins()()
+  let isDone = false
+  void running.card(CARD_WORDS).then(() => {
+    isDone = true
+  })
+  await until("the card's line", () => running.known.length === 1)
+  const [first = ""] = running.known
+  await running.writer.turnEnded(TURN, "aborted")
+  await running.writer.promptEnters()
+  at.takeBack(first)
+
+  running.writer.turnStarted("next")
+  running.writer.stepBegins()()
+  await until("the line under the next prompt", () => running.known.length === 2)
+  const [, second = ""] = running.known
+  running.writer.stepBegins()()
+  at.takeBack(second)
+  await running.writer.turnEnded("next", "aborted")
+  await settled()
+  expect(running.read).toEqual([])
+  expect(isDone).toBe(false)
+
+  await running.writer.promptEnters()
+  running.writer.turnStarted("last")
+  await until("a request that carries the card", () => {
+    running.request()
+    return isDone
+  })
+  expect(running.read).toEqual([first])
+  expect(running.appends()).toBe(3)
+  expect(await running.outcomes()).toEqual(["conversation"])
+})
+
 test("a Stop after a request without an answer calls the outcome of a message that came during its turn not known", async () => {
   const running = busyProcess(await conversation(), IDLE)
   running.writer.turnStarted(TURN)
