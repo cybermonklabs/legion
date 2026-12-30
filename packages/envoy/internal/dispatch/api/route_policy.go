@@ -38,6 +38,9 @@ func handlerOnlyRefusalCodes(p core.Policy, facts RouteFacts) []apicode.Code {
 	if facts.Keyed {
 		codes = append(codes, apicode.KeyInFlight)
 	}
+	if facts.Method != http.MethodGet && !callerRuleRaisesFence(p.Caller) {
+		codes = append(codes, apicode.StaleEpoch)
+	}
 	if namesControllerRule(p) {
 		codes = append(codes, apicode.OAuthScopeRequired)
 	}

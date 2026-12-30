@@ -18,14 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-func takeRoutePolicyViolations(route string) []apirefusal.Violation {
-	apitest.RoutePolicyViolations.Mu.Lock()
-	defer apitest.RoutePolicyViolations.Mu.Unlock()
-	taken := slices.DeleteFunc(slices.Clone(apitest.RoutePolicyViolations.Recorded), func(v apirefusal.Violation) bool { return v.Route != route })
-	apitest.RoutePolicyViolations.Recorded = slices.DeleteFunc(apitest.RoutePolicyViolations.Recorded, func(v apirefusal.Violation) bool { return v.Route == route })
-	return taken
-}
-
 func probeRoute(t *testing.T, row core.RouteRowForTest, name string, handler http.HandlerFunc) (string, http.Handler) {
 	t.Helper()
 	mux := http.NewServeMux()
@@ -97,7 +89,7 @@ func TestAV2HandlerWritingAnUndeclaredCodeFails(t *testing.T) {
 				if response.Code != row.status {
 					t.Errorf("the probe answered %d %s, want its handler's own %d: a violation changes no answer", response.Code, response.Body.String(), row.status)
 				}
-				got := takeRoutePolicyViolations(route)
+				got := apitest.TakeRoutePolicyViolations(route)
 				var want []apirefusal.Violation
 				if row.violate {
 					want = []apirefusal.Violation{violation(name, apirefusal.ScopeHandler, row.wrote)}
@@ -135,7 +127,7 @@ func TestAV2HandlerWritingAnUndeclaredCodeFails(t *testing.T) {
 				response := httptest.NewRecorder()
 				mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v2/probe-"+name, nil))
 				testserver.TakeHeldV2RefusalsOf(route.Method, route.Pattern)
-				got := takeRoutePolicyViolations(route.Method + " " + route.Pattern)
+				got := apitest.TakeRoutePolicyViolations(route.Method + " " + route.Pattern)
 				var want []apirefusal.Violation
 				if layer.violate {
 					want = []apirefusal.Violation{violation(name, apirefusal.ScopeLayer, layer.wrote)}

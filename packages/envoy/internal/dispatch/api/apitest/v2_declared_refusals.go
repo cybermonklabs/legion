@@ -28,6 +28,14 @@ func LeftRoutePolicyViolations() []apirefusal.Violation {
 	return slices.Clone(RoutePolicyViolations.Recorded)
 }
 
+func TakeRoutePolicyViolations(route string) []apirefusal.Violation {
+	RoutePolicyViolations.Mu.Lock()
+	defer RoutePolicyViolations.Mu.Unlock()
+	taken := slices.DeleteFunc(slices.Clone(RoutePolicyViolations.Recorded), func(v apirefusal.Violation) bool { return v.Route != route })
+	RoutePolicyViolations.Recorded = slices.DeleteFunc(RoutePolicyViolations.Recorded, func(v apirefusal.Violation) bool { return v.Route == route })
+	return taken
+}
+
 func FormatRoutePolicyViolations(violations []apirefusal.Violation) string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "api: %d refusal(s) written with a code their route does not declare:\n", len(violations))
