@@ -54,6 +54,7 @@ _HOST_RECORDS = [
     "attempts",
     "conformance",
     "follows",
+    "native",
     "repeats",
     "saves",
     "shell",
