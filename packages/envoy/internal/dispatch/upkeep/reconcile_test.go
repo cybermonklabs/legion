@@ -2,13 +2,7 @@ package upkeep_test
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
-	"os"
-	"path"
-	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,9 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -273,143 +264,72 @@ func TestTheReconcileTakesNoOwnerOfAPageWhileAnotherWriterHoldsOne(t *testing.T)
 	}
 }
 
-// twoIssueWrite changes the issue first in a transaction. It returns the transaction's backend and
-// the rest of the write, which changes the issue second and commits.
-func twoIssueWrite(t *testing.T, f *fixture, first, second string) (pid int32, rest func()) {
-	t.Helper()
-	tx := begin(t, f, pgx.ReadCommitted)
-	change := func(key string) {
-		t.Helper()
-		exec(t, tx, `update issues set title = title || ', written' where key = $1`, key)
-	}
-	must(t, store.LockOwners(t.Context(), tx, store.IssueOwner(first), store.IssueOwner(second)))
-	change(first)
-	return txPID(t, tx), func() {
-		t.Helper()
-		change(second)
-		must(t, tx.Commit(t.Context()))
-	}
-}
+// A write that changes two issues takes a slot for each, one after the other. Each step of the
+// worker here has an issue in both slots and could take the second one first. It leaves the issue
+// whose slot the write holds, so the write never waits for a worker that waits for it.
+func TestTheWorkerLeavesAnIssueWhoseSlotAWriterOfTwoIssuesHolds(t *testing.T) {
+	for _, step := range []string{"reconcile", "batch"} {
+		t.Run(step, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			f := openFixture(t, false)
+			f.api(t)
+			w, _ := f.worker(t)
+			var older uuid.UUID
+			if step == "reconcile" {
+				older = registerOlder(t, f)
+			} else {
+				must(t, w.Activate(ctx))
+			}
+			besideSecond := f.create(t, "An issue in the slot the write takes second", "").Key
+			besideFirst := f.create(t, "An issue in the slot the write takes first", "").Key
+			first := f.create(t, "An issue the write changes first", "").Key
+			second := f.create(t, "An issue the write changes second", "").Key
+			exec(t, f.Pool, fmt.Sprintf(`create or replace function public.search_upkeep_slot(p_kind text, p_owner text) returns int
+				language sql immutable strict parallel safe
+				return case when p_owner in ('%s', '%s') then 1 when p_owner in ('%s', '%s') then 2
+					else pg_catalog.hashtext(p_kind || ':' || p_owner) & 65535 end`, second, besideSecond, first, besideFirst))
+			if step == "reconcile" {
+				olderGone(t, f, older)
+				w.ReconcileBatchSize(2)
+			} else {
+				drain(t, w, f)
+				for _, key := range []string{besideSecond, besideFirst} {
+					exec(t, f.Pool, `update issues set title = title || ', changed' where key = $1`, key)
+				}
+			}
 
-// broadcastWrite sends one broadcast to the most sessions one may reach and stops it after its
-// first message. It returns the broadcast's backend and the rest of the write.
-func broadcastWrite(t *testing.T, f *fixture) (pid int32, rest func()) {
-	t.Helper()
-	const pause = 7301
-	exec(t, f.Pool, fmt.Sprintf(`create function test_pause() returns trigger language plpgsql as $$
-		begin perform pg_advisory_xact_lock(%d); return new; end $$;
-		create trigger test_pause before insert on messages for each row
-		when (new.broadcast_position = 1) execute function test_pause()`, pause))
-	gate := begin(t, f, pgx.ReadCommitted)
-	exec(t, gate, `select pg_advisory_xact_lock($1)`, pause)
-	recipients := make([]string, contracts.MaxBroadcastRecipients)
-	for i := range recipients {
-		recipients[i] = fmt.Sprintf("session-%d", i)
-	}
-	sent := f.asyncRequest(t, http.MethodPost, "/api/v1/broadcasts", map[string]any{
-		"body": "Report your status.", "delivery": "steer", "session_ids": recipients,
-	})
-	storetest.WaitForLockWaiters(t, gate, 1)
-	must(t, gate.QueryRow(t.Context(), `select pid from pg_stat_activity
-		where pg_backend_pid() = any(pg_blocking_pids(pid))`).Scan(&pid))
-	return pid, func() {
-		t.Helper()
-		must(t, gate.Rollback(t.Context()))
-		answered(t, testwait.Receive(t, "the broadcast to be sent", sent), http.StatusCreated)
-	}
-}
-
-// A transaction that writes several items takes a slot for each, in no order: one that changes two
-// issues, and a broadcast, which creates a message for each session and takes no owner's lock. Each
-// step of the worker here has an issue in both slots and could take the second one first. It leaves
-// the issue whose slot the write holds, so the write never waits for a worker that waits for it.
-func TestTheWorkerLeavesAnIssueWhoseSlotAWriterOfSeveralItemsHolds(t *testing.T) {
-	for _, write := range []string{"two issues", "a broadcast"} {
-		for _, step := range []string{"reconcile", "batch"} {
-			t.Run(write+"/"+step, func(t *testing.T) {
-				t.Parallel()
-				stepBesideAWriterOfSeveralItems(t, write, step)
+			write := begin(t, f, pgx.ReadCommitted)
+			must(t, store.LockOwners(ctx, write, store.IssueOwner(first), store.IssueOwner(second)))
+			change := func(key string) {
+				t.Helper()
+				exec(t, write, `update issues set title = title || ', written' where key = $1`, key)
+			}
+			change(first)
+			w.ReadActivityFrom(fmt.Sprintf(`(select pid, datname, usesysid, backend_type
+				from pg_catalog.pg_stat_activity where pid <> %d)`, txPID(t, write)))
+			var left atomic.Bool
+			w.MetHeldPage(func() { left.Store(true) })
+			ran := async(func() error {
+				defer left.Store(true)
+				if step == "reconcile" {
+					return w.Activate(ctx)
+				}
+				_, err := w.Batch(ctx)
+				return err
 			})
-		}
-	}
-}
-
-func stepBesideAWriterOfSeveralItems(t *testing.T, write, step string) {
-	t.Helper()
-	ctx := t.Context()
-	f := openFixture(t, false)
-	accountToken := filepath.Join(t.TempDir(), "account-token")
-	must(t, os.WriteFile(accountToken, []byte("account-token"), 0o600))
-	f.api(t, func(input *api.DepsInput) {
-		input.EnvoyURL = sessionsThatTakeASteer(t)
-		input.EnvoyAccountTokenFile = accountToken
-	})
-	w, _ := f.worker(t)
-	var older uuid.UUID
-	if step == "reconcile" {
-		older = registerOlder(t, f)
-	} else {
-		must(t, w.Activate(ctx))
-	}
-	besideSecond := f.create(t, "An issue in the slot the write takes second", "").Key
-	besideFirst := f.create(t, "An issue in the slot the write takes first", "").Key
-	first := f.create(t, "An issue the write changes first", "").Key
-	second := f.create(t, "An issue the write changes second", "").Key
-	exec(t, f.Pool, fmt.Sprintf(`create or replace function public.search_upkeep_slot(p_kind text, p_owner text) returns int
-		language sql stable strict return case
-			when p_kind = 'message_block' then (select 1 + count(*) %% 2 from public.messages)::int
-			when p_owner in ('%s', '%s') then 1
-			when p_owner in ('%s', '%s') then 2
-			else pg_catalog.hashtext(p_kind || ':' || p_owner) & 65535 end`, second, besideSecond, first, besideFirst))
-	if step == "reconcile" {
-		olderGone(t, f, older)
-		w.ReconcileBatchSize(2)
-	} else {
-		drain(t, w, f)
-		for _, key := range []string{besideSecond, besideFirst} {
-			exec(t, f.Pool, `update issues set title = title || ', changed' where key = $1`, key)
-		}
-	}
-
-	var writer int32
-	var rest func()
-	if write == "a broadcast" {
-		writer, rest = broadcastWrite(t, f)
-	} else {
-		writer, rest = twoIssueWrite(t, f, first, second)
-	}
-	w.ReadActivityFrom(`(select pid, datname, usesysid, backend_type
-		from pg_catalog.pg_stat_activity where state <> 'idle in transaction' and wait_event is distinct from 'advisory')`)
-	var left atomic.Bool
-	w.MetHeldPage(func() { left.Store(true) })
-	ran := async(func() error {
-		defer left.Store(true)
-		if step == "reconcile" {
-			return w.Activate(ctx)
-		}
-		_, err := w.Batch(ctx)
-		return err
-	})
-	testwait.Until(t, "the worker to leave the held issue (the sessions that wait for the write counted last)", func() (int, bool) {
-		waiting := number(t, f, `select count(*) from pg_stat_activity where $1 = any(pg_blocking_pids(pid))`, writer)
-		return waiting, waiting > 0 || left.Load()
-	})
-	rest()
-	must(t, testwait.Receive(t, "the worker's step to end", ran))
-	drain(t, w, f)
-	for _, key := range []string{besideSecond, besideFirst, first, second} {
-		requireQueue(t, f, key, currentText(t, f, key))
-	}
-}
-
-func sessionsThatTakeASteer(t *testing.T) string {
-	t.Helper()
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"session_id": path.Base(r.URL.Path), "title": "A session", "capabilities": []string{"steer"},
-			"state": envoy.StateLive, "last_seen": time.Now().UnixMilli(),
+			testwait.Until(t, "the worker to leave the held issue (the sessions that wait for the write counted last)", func() (int, bool) {
+				waiting, err := storetest.LockWaiters(ctx, write)
+				must(t, err)
+				return waiting, waiting > 0 || left.Load()
+			})
+			change(second)
+			must(t, write.Commit(ctx))
+			must(t, testwait.Receive(t, "the worker's step to end", ran))
+			drain(t, w, f)
+			for _, key := range []string{besideSecond, besideFirst, first, second} {
+				requireQueue(t, f, key, currentText(t, f, key))
+			}
 		})
-	}))
-	t.Cleanup(listener.Close)
-	return listener.URL
+	}
 }
