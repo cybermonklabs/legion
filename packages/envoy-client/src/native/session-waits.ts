@@ -89,12 +89,7 @@ export function heard(pace: Pace, now: number): Pace {
 }
 
 /** @internal After the nth list in a row that another program has overtaken: the first retry goes at once, and the next ones wait. This pause names no call, so a new connection leaves it as it is. */
-export function overtaken(
-  before: Pace,
-  nth: number,
-  now: number,
-  random: () => number
-): Pace {
+export function overtaken(before: Pace, nth: number, now: number, random: () => number): Pace {
   if (nth < 2 || before.blockedAt !== undefined) return before;
   const { until } = ask(
     0,

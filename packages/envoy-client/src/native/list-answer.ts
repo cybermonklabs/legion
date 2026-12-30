@@ -147,10 +147,10 @@ function takeChanged(
   now: number,
   saving: number | undefined
 ): Follows {
-  const { base, whole, start, savedNews } = call;
+  const { base, whole, start, savedNews, heardNews } = call;
   const { list } = other;
   const needsSignIn = other.context_id !== state.under.own?.context_id;
-  const taken = { ...other, heardAt: now, needsSignIn, savedNews };
+  const taken = { ...other, heardAt: now, needsSignIn, savedNews, heardNews };
   const isOther = base?.log_id !== list.log_id;
   const isLost = base !== null && (isOther ? whole : list.list_seq < base.list_seq);
   const isByMark = isOther && start && !whole && state.listWasAsked;
@@ -163,8 +163,8 @@ const withoutEnd = (state: Follows, saving: number | undefined): Follows["news"]
   state.news.filter(({ id, news }) => !news.listAskIsOver || id === saving);
 
 export function afterList(state: Follows, taken: TakenList, addsBack: boolean): Follows {
-  const { list, savedNews } = taken;
-  const told = stillTold(state.told, list, savedNews);
+  const { list } = taken;
+  const told = stillTold(state.told, list, taken);
   const removals = newRemovals(told, list.taken_off);
   const news = {
     answered: endedBy(state, removals),
@@ -174,7 +174,7 @@ export function afterList(state: Follows, taken: TakenList, addsBack: boolean): 
   const isAddedBack = news.takenOn.some(({ topic }) => !list.topics.includes(topic));
   const isOtherLog = state.base !== undefined && state.base.log_id !== list.log_id;
   const known = holdOther(isOtherLog ? signIn(state, "start") : state, taken);
-  return queueListNews(tell(adopt(known, list, false), told, removals, list, { savedNews }), news, {
+  return queueListNews(tell(adopt(known, list, false), told, removals, list, taken), news, {
     holds: isAddedBack ? "list" : "host",
   });
 }
@@ -213,7 +213,7 @@ function takeStored(
   random: () => number
 ): Follows {
   const { list } = answer;
-  const told = stillTold(state.told, list, call.savedNews, call.add);
+  const told = stillTold(state.told, list, call, call.add);
   const removals = newRemovals(told, list.taken_off);
   const adopted = tell(adopt(state, list, true), told, removals, list, call);
   const { changes, answered, made } = settle(state, call, answer, now, random);

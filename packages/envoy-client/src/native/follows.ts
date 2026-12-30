@@ -4,7 +4,13 @@ import type {
   SessionListChange,
 } from "@legion/contracts/envoy-native";
 import type { ProjectRecord } from "./project-record";
-import { type NamedList, newRemovals, stillTold, type ToldRemovals } from "./removals";
+import {
+  type NamedList,
+  type NewsMoment,
+  newRemovals,
+  stillTold,
+  type ToldRemovals,
+} from "./removals";
 import {
   isHeldByRemoval,
   isPartOf,
@@ -56,8 +62,7 @@ export interface ListDebts {
   readonly rights?: number;
 }
 
-export interface ListCall extends Omit<SessionListChange, "request_id">, ListSending {
-  readonly savedNews: number;
+export interface ListCall extends Omit<SessionListChange, "request_id">, ListSending, NewsMoment {
   readonly call: number;
   readonly version: number;
   readonly signIn: boolean;
@@ -76,9 +81,7 @@ export type SavedNotices = ReadonlyMap<
 >;
 
 /** The list of a `changed`. It is taken in at once, or once the host has named its topics. */
-export interface TakenList extends HeardList {
-  readonly savedNews: number;
-}
+export interface TakenList extends HeardList, NewsMoment {}
 
 export interface Follows extends NewsQueue {
   readonly session: string;
@@ -281,6 +284,7 @@ function nextList(state: Follows, now: number): ListCall | undefined {
     sentAt: now,
     ...(state.under.list === undefined ? {} : { over: state.under.list.context_id }),
     savedNews: state.savedNews,
+    heardNews: state.newsCount,
     signIn,
     debts: state.debts,
     start,
@@ -381,7 +385,7 @@ export function heartbeat(
   isEnding = false
 ): Follows {
   if (state.endIsOut || sent.answeredCall !== state.answeredCall) return state;
-  const still = stillTold(state.told, word, sent.savedNews);
+  const still = stillTold(state.told, word, { ...sent, heardNews: sent.savedNews });
   const unheard = [...state.told].filter(([topic]) => still.has(topic) && state.trying.has(topic));
   const told = new Map([...still, ...unheard]);
   const takenOff = newRemovals(told, word.taken_off).filter(
