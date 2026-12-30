@@ -1,4 +1,12 @@
-import { endSent, isListWanted, isSignInOwed, retryList, startList } from "./follows";
+import {
+  endSent,
+  isListWanted,
+  isMailHeld,
+  isPassive,
+  passiveListAt,
+  retryList,
+  startList,
+} from "./follows";
 import {
   handled,
   isPlaceNew,
@@ -14,6 +22,7 @@ import {
 import { forget, hostIsDone } from "./row";
 import { free, hasWaiting } from "./session-delivery";
 import { paced } from "./session-refusals";
+import { askSignIn, needsSignIn } from "./session-rights";
 import {
   lane,
   later,
@@ -41,7 +50,7 @@ export function callList(turn: Turn): void {
     (end.forever ||
       end.sent ||
       turn.now >= end.sendAt ||
-      !isSignInOwed(turn.state.follows) ||
+      !isMailHeld(turn.state.follows) ||
       !owed(turn.state))
   )
     return;
@@ -51,16 +60,25 @@ export function callList(turn: Turn): void {
   const next = startList(follows, turn.now);
   if (next === undefined) {
     for (const word of follows.changes.values()) later(turn, word.until);
+    later(turn, passiveListAt(follows, turn.now));
     return;
   }
-  const { call, version, savedNews, signIn, debts, changes, notices, ...request } = next.call;
+  if (needsSignIn(follows.under, isPassive(follows, turn.now))) {
+    if (follows.under.signingIn === undefined) {
+      update(turn, { follows: { ...follows, under: askSignIn(follows.under, turn.now) } });
+      turn.acts.push({ kind: "sign-in-again" });
+    }
+    return;
+  }
+  const { call, version, sentAt, over, savedNews, signIn, debts, changes, notices, ...request } =
+    next.call;
   update(turn, { follows: next.state });
   const number = send(turn, { verb: "list", request }, { kind: "list", list: next.call });
   waiting(turn, "list", number);
 }
 
 export function callRead(turn: Turn): void {
-  if (isSignInOwed(turn.state.follows) || turn.state.follows.firstList === undefined) return;
+  if (isMailHeld(turn.state.follows)) return;
   if (
     turn.state.end !== undefined &&
     (turn.now >= turn.state.end.sendAt ||
@@ -73,7 +91,7 @@ export function callRead(turn: Turn): void {
     now: turn.now,
     isFree: free(turn.state),
     hasWaiting: hasWaiting(turn.state),
-    listDue: isSignInOwed(turn.state.follows),
+    listDue: isMailHeld(turn.state.follows),
     until: turn.state.mailbox.otherStores === undefined ? turn.state.hostPause : undefined,
     gaps: turn.state.gapDemand !== undefined,
   });
@@ -141,7 +159,7 @@ export function restLanes(turn: Turn): void {
   const wants = {
     list: isListWanted(follows),
     mail:
-      isSignInOwed(follows) ||
+      isMailHeld(follows) ||
       readWanted(mailbox, { now: Infinity, isFree: true, gaps: gapDemand !== undefined }) !==
         undefined,
     receipt: hasReceipt(turn.state),
@@ -237,7 +255,7 @@ export function callEnds(turn: Turn): void {
       end.forever &&
       turn.state.attempts.some((attempt) => attempt.kind === "list" && attempt.list.start);
     const canSend =
-      turn.state.mailbox.reading !== "none" || !end.forever || !isSignInOwed(turn.state.follows);
+      turn.state.mailbox.reading !== "none" || !end.forever || !isMailHeld(turn.state.follows);
     if (
       turn.now < end.sendAt &&
       (isSigningIn || !hostIsDone(turn.state.row) || (canSend && owed(turn.state)))

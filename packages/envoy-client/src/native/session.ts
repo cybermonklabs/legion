@@ -3,12 +3,13 @@ import {
   change,
   heartbeat as followsBeat,
   isHostAsked,
-  isSignInOwed,
+  isMailHeld,
   newFollows,
   reconnect as reconnectFollows,
   type SessionMailOptions,
   signIn,
 } from "./follows";
+import type { MailStatus } from "./host";
 import { wholeList } from "./list-answer";
 import { askEndFailed, endAsk, saveNews } from "./list-save";
 import { cut, hearReach, isNext, newMailbox } from "./mailbox";
@@ -22,8 +23,10 @@ import {
   callRefusals,
   restLanes,
 } from "./session-calls";
+import { confirm } from "./session-confirmation";
 import { give, live, movedStore, restore, takeCapabilities, word } from "./session-delivery";
 import { paced, reconnect as reconnectRefusals } from "./session-refusals";
+import { type SessionUnder, signedIn } from "./session-rights";
 import {
   type HeartbeatFence,
   later,
@@ -76,18 +79,21 @@ export function newSession(inputs: {
     atHost: 0n,
     counters: { live: 0, page: 0, dropped: 0, reads: {} },
     changeSince: new Map(),
+    nothingMissingAt: new Map(),
     watched: { mail: undefined, changes: new Map() },
     unfit: new Set(),
     ready: false,
   };
 }
 
-export function heartbeatFence(state: Session): HeartbeatFence {
+/** What a heartbeat knows as it goes out at `sentAt`. Without that time its answer confirms nothing. */
+export function heartbeatFence(state: Session, sentAt?: number): HeartbeatFence {
   const { answeredCall, savedNews } = state.follows;
   return {
     connection: state.version,
     list: { answeredCall, savedNews },
     receipts: state.receipts,
+    ...(sentAt === undefined ? {} : { sentAt }),
   };
 }
 
@@ -111,7 +117,7 @@ export function hasEnded(state: Session, now: number): boolean {
   );
 }
 
-export function status(state: Session) {
+export function status(state: Session): MailStatus {
   return {
     number: state.mailbox.number,
     reach: state.mailbox.reach,
@@ -123,6 +129,8 @@ export function status(state: Session) {
         completed !== undefined &&
         (numbers.get(state.mailbox.store ?? "") ?? 0n) > (state.mailbox.answered?.seq ?? 0n)
     ).length,
+    listConfirmedAt: state.listConfirmedAt,
+    nothingMissingAt: state.nothingMissingAt,
     ...state.counters,
   };
 }
@@ -234,6 +242,12 @@ function heartbeat(turn: Turn, event: Extract<SessionEvent, { kind: "heartbeat" 
     turn.state.mailbox.savedGaps.length === 0
   )
     update(turn, { gapDemand: turn.state.gapDemand ?? turn.state.calls });
+  confirm(turn, event.fence, mail);
+}
+
+function standUnder(turn: Turn, own: SessionUnder): void {
+  const { follows } = turn.state;
+  update(turn, { follows: { ...follows, under: { ...follows.under, own } } });
 }
 
 function take(turn: Turn, event: SessionEvent): void {
@@ -241,6 +255,7 @@ function take(turn: Turn, event: SessionEvent): void {
     case "up":
       reset(turn, false);
       update(turn, { up: true, barred: false, offSince: undefined });
+      standUnder(turn, event.under);
       return;
     case "down":
       reset(turn, false);
@@ -250,9 +265,16 @@ function take(turn: Turn, event: SessionEvent): void {
       reset(turn, false);
       update(turn, { up: false, barred: true, offSince: undefined, unknownSince: undefined });
       return;
+    case "rights-ended":
     case "rights":
       reset(turn, true);
       update(turn, { up: false, barred: false, offSince: turn.state.offSince ?? turn.now });
+      if (event.kind === "rights") standUnder(turn, event.under);
+      return;
+    case "signed-in-again":
+      update(turn, {
+        follows: { ...turn.state.follows, under: signedIn(turn.state.follows.under) },
+      });
       return;
     case "presence-ended":
       if (turn.state.end?.sent) update(turn, { end: { ...turn.state.end, presence: true } });
@@ -405,7 +427,7 @@ function watch(turn: Turn): void {
   if (turn.state.end !== undefined || turn.state.barred) return;
   const waits = [
     ...Object.entries(turn.state.lanes)
-      .filter(([kind]) => kind !== "list" || isSignInOwed(turn.state.follows))
+      .filter(([kind]) => kind !== "list" || isMailHeld(turn.state.follows))
       .map(([, pace]) => pace),
     ...turn.state.refusals.pending.values(),
   ];
@@ -416,7 +438,12 @@ function watch(turn: Turn): void {
     paused = Math.min(paused, wait?.since ?? blockedAt ?? Infinity);
   }
   const host = hostSince(turn.state.row);
+  const { signingIn } = turn.state.follows.under;
   const candidates = [
+    {
+      what: "sign-in",
+      since: isMailHeld(turn.state.follows) ? (signingIn?.since ?? Infinity) : Infinity,
+    },
     { what: "answer", since: missing },
     { what: turn.state.watched.mail?.what === "answer" ? "answer" : "pause", since: paused },
     { what: "unknown", since: turn.state.unknownSince ?? Infinity },

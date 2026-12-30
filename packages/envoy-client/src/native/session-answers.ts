@@ -19,7 +19,7 @@ import {
   takePage,
 } from "./mailbox";
 import type { Entry } from "./row";
-import { ingest, movedStore, queueGaps, restore } from "./session-delivery";
+import { countAtHost, ingest, movedStore, queueGaps, restore } from "./session-delivery";
 import { paced, answer as refusalAnswered } from "./session-refusals";
 import {
   type Attempt,
@@ -310,6 +310,7 @@ function pageAnswered(
     hostPause: page.through.has(name) ? undefined : turn.state.hostPause,
   });
   if (old !== next.state.store) movedStore(turn);
+  countAtHost(turn, page.copies);
   if (page.through.has(name) && read.after.size === 0)
     update(turn, { handledAnswered: page.host_handled ?? null });
   const { row } = turn.state;
