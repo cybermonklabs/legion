@@ -1,0 +1,15 @@
+# service-end-revoked-key-missing-in-a-repeated-line: the log line of a revoke names no key where the sign-in was revoked before.
+# package: ./internal/cipher/api/
+# must fail: TestEachRevokeOfASignInLogsItsKey
+--- a/packages/envoy/internal/cipher/api/handlers_ui_personsignin.go
++++ b/packages/envoy/internal/cipher/api/handlers_ui_personsignin.go
+@@ -80,6 +80,9 @@
+ 		writeInternal(w, "revoke person sign-in", err)
+ 		return
+ 	}
++	if !revoked.Now {
++		revoked.Thumbprint = ""
++	}
+ 	slog.Info("person sign-in revocation relayed", "caller", callerName, "person", person, "signin", id, "thumbprint", revoked.Thumbprint, "tokens_ended", revoked.Tokens)
+ 	writeJSON(w, http.StatusOK, personSignInRevokedResponse{State: "revoked", TokensEnded: revoked.Tokens})
+ }
