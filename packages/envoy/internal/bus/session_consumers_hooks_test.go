@@ -6,8 +6,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -139,4 +142,34 @@ func TestARestartLeavesNoShortAckWaitUnderAnotherRelaysPull(t *testing.T) {
 		t.Fatalf("RestartAtFloor stopped between its two updates = %+v, %v; want its caller's cancellation", start, err)
 	}
 	requireAckWait(t, consumers, session, consumers.ackWait)
+}
+
+//nolint:paralleltest // every read of the process shares the count of open repeats.
+func TestAConsumerReadEndsWithItsBudgetWhileItsRepeatsAreStuckAtTheirPublish(t *testing.T) {
+	r := newUnansweredRead(t, "ses_repeats_stuck", clocktest.New(time.Now()))
+	r.relay.Arm(16)
+	read := r.begin(t)
+	awaitSent(t, r.relay, 1, "the first request")
+	stuck, release := make(chan struct{}, 2), make(chan struct{})
+	free := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(free)
+	publish := func(context.Context) {
+		stuck <- struct{}{}
+		<-release
+	}
+	r.client.beforeConfirmedPublish.Store(&publish)
+	moveTo(t, r.fake, r.start.Add(2*time.Second), "the first repeat")
+	testwait.Receive(t, "the first repeat to be stuck at its publish", stuck)
+	moveTo(t, r.fake, r.start.Add(3*time.Second), "the second repeat")
+	testwait.Receive(t, "the second repeat to be stuck at its publish", stuck)
+	moveTo(t, r.fake, r.start.Add(5*time.Second), "the budget's end")
+	if info, err := read.await(t, "the read to end with its budget while both repeats are stuck"); info != nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the read = %+v, %v; want deadline exceeded", info, err)
+	}
+	if open := len(openConsumerReadRepeats); open != 2 {
+		t.Errorf("%d repeats are counted open while two are stuck, want 2", open)
+	}
+	free()
+	untilNoRepeatIsOpen(t)
+	r.requireLine(t, 3, false)
 }

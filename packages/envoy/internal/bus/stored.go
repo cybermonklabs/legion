@@ -899,9 +899,7 @@ func (c *Client) watchForSend(ctx context.Context) (connWatch, error) {
 	if err != nil {
 		return connWatch{}, err
 	}
-	if c.beforeRequestSend != nil {
-		c.beforeRequestSend()
-	}
+	c.beforeRequestSendForTest()
 	return watch, nil
 }
 
@@ -971,11 +969,7 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 		if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 			return nil, err
 		}
-		if c != nil {
-			if begins := c.replyWaitBegins.Load(); begins != nil {
-				(*begins)()
-			}
-		}
+		c.replyWaitBeginsForTest()
 		reply, unanswered, waitErr := c.nextReply(requestCtx, replies, wait)
 		if unanswered {
 			if reply, waitErr = readyReply(replies); reply == nil && waitErr == nil {
@@ -1064,9 +1058,7 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 		}
 		return nil, err
 	}
-	if begins := c.replyWaitBegins.Load(); begins != nil {
-		(*begins)()
-	}
+	c.replyWaitBeginsForTest()
 	var answer *nats.Msg
 	select {
 	case answer = <-replies:

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package bus
 
 import (
@@ -39,34 +41,6 @@ func heldReplies(replies *testnats.HeldReplies) <-chan *testnats.HeldReplies {
 func armOnce(hold *testnats.ReplyHold, prefix string) (func(), <-chan *testnats.HeldReplies) {
 	held := make(chan *testnats.HeldReplies, 1)
 	return sync.OnceFunc(func() { held <- hold.Hold(prefix) }), held
-}
-
-type armedStreamInfo struct {
-	nats.JetStreamContext
-	before bool
-	arm    func()
-}
-
-func (j armedStreamInfo) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
-	if j.before {
-		j.arm()
-	}
-	info, err := j.JetStreamContext.StreamInfo(stream, opts...)
-	if !j.before {
-		j.arm()
-	}
-	return info, err
-}
-
-type armedLookup struct {
-	nats.JetStreamContext
-	arm func()
-}
-
-func (j armedLookup) KeyValue(bucket string) (nats.KeyValue, error) {
-	kv, err := j.JetStreamContext.KeyValue(bucket)
-	j.arm()
-	return kv, err
 }
 
 func awaitWithheld(t *testing.T, what string, held <-chan *testnats.HeldReplies, flush flushes, answers <-chan error) {

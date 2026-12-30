@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package bus
 
 import (
@@ -488,12 +490,4 @@ func TestRoomDeliveryVerification(t *testing.T) {
 	msg := nats.Msg{Subject: request, Header: noResponders()}
 	_, ok = sub.verify(&msg, now)
 	require.False(t, ok, "normal subscriptions do not accept the status exception")
-}
-
-func SealRoomForTest(rooms *Rooms, subject string, data []byte) []byte {
-	return rooms.seal.seal(subject, data, time.Now())
-}
-
-func OpenRoomForTest(rooms *Rooms, subject string, data []byte) ([]byte, bool) {
-	return rooms.seal.open(subject, data, time.Now())
 }
