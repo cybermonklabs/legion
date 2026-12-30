@@ -167,6 +167,9 @@ func privateWakeSubject(project string) string {
 }
 
 func (p wakeProject) owners(private []string) ([]string, *unsentWake) {
+	if own, _ := p.session.owners(private); len(own) > 0 {
+		return own, nil
+	}
 	owners := p.event.projects
 	if !p.event.lane {
 		owners = privateAmong(owners, private)
