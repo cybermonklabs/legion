@@ -66,6 +66,61 @@ func TestTheCopyRefusesATableNoRuleNames(t *testing.T) {
 	}
 }
 
+// TestTheCopyRefusesANodeTheServerReservesForNoAuthor makes two comments' graph nodes author-only,
+// beside an author-only lens and a finding of it, which the store holds as a block. The server takes
+// such a lens and finding and refuses such a comment (graphstore.CheckVisibilityAdmitted), so no rule
+// of the copy looks for one in every table that holds a comment's words. The copy names the kind and
+// the number alone, before it scrubs or multiplies anything. The tests that copy an author-only issue
+// or document admit those two kinds themselves (copy_reserved_kinds_test.go).
+func TestTheCopyRefusesANodeTheServerReservesForNoAuthor(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeSmallCopySource(t, database, "RSV", 2)
+	if tag, err := database.Pool.Exec(ctx, `update graph_nodes set visibility = 'author' where kind = 'comment'`); err != nil || tag.RowsAffected() != 2 {
+		t.Fatalf("reserve the comments' nodes: %d rows, %v", tag.RowsAffected(), err)
+	}
+	const lens = "7c2e9a41-5b3d-4f8e-a1c6-0d9b2e4f7a35"
+	if _, err := database.Pool.Exec(ctx, `insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key) values
+		('lens', $1, 'lens', 'author', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0, 'RSV'),
+		('block', 'lens/' || $1 || '#b81f4c2d-9e6a-4d3b-8f05-1a7c3e9d2b64', 'block', 'author', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0, 'RSV')`, lens); err != nil {
+		t.Fatal(err)
+	}
+	_, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+		Multiple: 2, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
+	})
+	if err == nil || !strings.Contains(err.Error(), "for no author: comment (2);") {
+		t.Fatalf("the copy of a source that holds two author-only comments answered %v, want a refusal naming their kind and number alone", err)
+	}
+	var steps, comments int
+	if err := database.Pool.QueryRow(ctx, `select (select count(*) from public.loadtest_copy_progress where step <> $1),
+		(select count(*) from comments where body = 'A comment on the copied issue.')`, copyStepCensus).Scan(&steps, &comments); err != nil {
+		t.Fatal(err)
+	}
+	if steps != 0 || comments != 2 {
+		t.Errorf("the refused copy recorded %d steps past its census and left %d comments as they were, want none and 2", steps, comments)
+	}
+}
+
+// TestTheCopyTakesAnAuthorOnlyInteraction copies a public project with an author-only node of a kind
+// that the server does reserve for its author.
+func TestTheCopyTakesAnAuthorOnlyInteraction(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeSmallCopySource(t, database, "RSV", 1)
+	if _, err := database.Pool.Exec(ctx, `insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key) values
+		('interaction', '5a0c3e9b-1d2f-4e6a-8b7c-9d0e1f2a3b4c', 'interaction', 'author', 'live',
+			'{"words":"why","ends_at":"2026-12-01T10:20:30Z","source":"going_requests"}', now(), '{"kind":"user","id":"alice"}', 0, 'RSV')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+		Multiple: 1, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("copy a source that holds an author-only interaction: %v", err)
+	}
+}
+
 // TestTheCopyOfASourceNoRestoreLoadedNeedsItsSnapshotTime copies a database no restore loaded
 // with no recovery point: the source records no snapshot, and taking the copy's own start as one
 // would read as a source made at the run's start, so the copy refuses, naming -recovery-point,

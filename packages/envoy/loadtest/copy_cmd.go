@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/loadtest/signin"
@@ -238,6 +240,14 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	if len(unruled) > 0 {
 		return nil, fmt.Errorf("no copy rule names %s: the copy keeps, multiplies or empties a table only as its rule says (copyRules), so it copies nothing until each has one", strings.Join(unruled, ", "))
 	}
+	reserved, err := copyNodesReservedAmiss(ctx, database.Pool)
+	if err != nil {
+		return nil, err
+	}
+	if len(reserved) > 0 {
+		return nil, fmt.Errorf("the source holds author-only graph nodes of kinds that the server reserves for no author: %s; "+
+			"the copy's rules do not find their words in every table, so it copies nothing while one is held", strings.Join(reserved, ", "))
+	}
 
 	scrubbed, err := progress.done(ctx, copyStepScrub, "", 0)
 	if err != nil {
@@ -388,6 +398,29 @@ func copyTablesWithNoRule(ctx context.Context, pool *store.Pool) ([]string, erro
 		return nil, fmt.Errorf("list the tables of public: %w", err)
 	}
 	return unruled, nil
+}
+
+func copyNodesReservedAmiss(ctx context.Context, pool *store.Pool) ([]string, error) {
+	rows, err := pool.Query(ctx, `select kind, id from graph_nodes where visibility = '`+graphstore.VisibilityAuthor+`'`)
+	if err != nil {
+		return nil, fmt.Errorf("read the author-only graph nodes: %w", err)
+	}
+	counts := map[string]int{}
+	var kind, id string
+	if _, err := pgx.ForEachRow(rows, []any{&kind, &id}, func() error {
+		var refused *graphstore.VisibilityNotAdmittedError
+		if errors.As(graphstore.CheckVisibilityAdmitted(kind, id, graphstore.VisibilityAuthor), &refused) {
+			counts[refused.Kind]++
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the author-only graph nodes: %w", err)
+	}
+	var reserved []string
+	for _, kind := range slices.Sorted(maps.Keys(counts)) {
+		reserved = append(reserved, fmt.Sprintf("%s (%d)", kind, counts[kind]))
+	}
+	return reserved, nil
 }
 
 func runCopyProbeProjects(ctx context.Context, database *store.Store, opts copyOptions, logger *log.Logger) (*copyRecord, error) {
