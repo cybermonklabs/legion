@@ -1090,3 +1090,33 @@ kill $!
     assert_eq!(project.records("one")[0]["complete"], json!(true));
     assert_eq!(project.ran(), NONE);
 }
+
+/// Another program has a file open for writing that a unit reads and nobody declared. The unit is kept for as long as the file
+/// holds the same, and status says that the file is open. A write of the holder runs the unit.
+#[test]
+fn an_undeclared_file_that_somebody_holds_open_keeps_its_unit_until_it_holds_something_else() {
+    let project = Project::new(&["file=read:base", "other=read:other.txt"], &["--watch"]);
+    project.scratch.write("base", "one");
+    project.scratch.write("other.txt", "one");
+    let holder = fs::File::options().write(true).open(project.scratch.path("base")).unwrap();
+    std::thread::sleep(Duration::from_millis(60));
+    assert_eq!(project.ran(), ["file", "other"]);
+    assert_eq!(project.ran(), NONE);
+    let said = |project: &Project| {
+        let mut engine = project.engine("status");
+        engine.arg("--root").arg(project.scratch.path("")).args(&project.options);
+        engine.args(["--", env!("CARGO_BIN_EXE_marked-plugin")]).args(&project.units);
+        let said = String::from_utf8(engine.output().unwrap().stdout).unwrap();
+        said.lines().filter(|line| line.starts_with("open ")).map(str::to_owned).collect::<Vec<String>>()
+    };
+    let open = said(&project);
+    assert!(open.len() == 1 && open[0].starts_with("open      base: somebody has it open for writing"), "{open:?}");
+    std::os::unix::fs::FileExt::write_all_at(&holder, b"two", 0).unwrap();
+    // While the write is younger than a tick of the clock, the next one can have the same time, so there is no answer yet.
+    std::thread::sleep(Duration::from_millis(60));
+    assert_eq!(project.ran(), ["file"]);
+    assert_eq!(project.ran(), NONE);
+    drop(holder);
+    assert_eq!(project.ran(), NONE);
+    assert_eq!(said(&project), NONE);
+}

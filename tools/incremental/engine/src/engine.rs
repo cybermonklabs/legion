@@ -2227,6 +2227,11 @@ impl<'a> Engine<'a> {
         self.world.paths_looked_at()
     }
 
+    /// The files that somebody had open for writing when this run or status read them last ([`World::held_open`]).
+    pub fn held_open(&self) -> Vec<PathBuf> {
+        self.world.held_open()
+    }
+
     /// The first question of this record that is among these.
     fn first_of(&self, changed: &Set<Key>, candidate: &Candidate, record: &Record) -> Option<QuestionNo> {
         if changed.is_empty() {
@@ -4206,7 +4211,7 @@ impl<'a> Engine<'a> {
         let question = self.store.facts.questions.get(note.question);
         let changed = |question: &Question| Some((Since::Changed, changed_while_it_ran(question)));
         let of_path = |question: &Question, content: &Answer, is_known: bool| {
-            if is_known && self.world.answer(question).as_ref() != Some(content) {
+            if is_known && self.world.answer_after(question).as_ref() != Some(content) {
                 return changed(question);
             }
             match self.world.since(question, as_of.map_or(held.at, |one| one.at), is_known) {
