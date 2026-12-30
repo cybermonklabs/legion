@@ -91,6 +91,8 @@ const bentAt = 5 * time.Second
 
 type sample struct {
 	saidGoodbye            bool
+	otherLog               string
+	endAgain               time.Duration
 	reads                  map[string]uint64
 	log                    string
 	startSeq               int
@@ -320,7 +322,38 @@ func (a *asking) renew() {
 	}
 }
 
+func (c *sample) hearsLog(id string) {
+	open := c.list.open || c.list.tries > 0
+	switch {
+	case open && c.is(readsBesideAnOpenList):
+		return
+	case open && !c.givesUpAnOpenList():
+		c.otherLog = id
+		return
+	case open:
+		if c.is(losesWhatAnOpenListCarried) {
+			c.changes = slices.DeleteFunc(slices.Clone(c.changes), func(x runs.Change) bool { return c.askedIn[x.Topic] == c.listCall+1 })
+		}
+		c.listCall++
+		c.list.tries = 0
+	}
+	c.base, c.owesStart = nil, true
+}
+
+func (c *sample) givesUpAnOpenList() bool {
+	return c.is(givesUpTheOpenList) || c.is(losesWhatAnOpenListCarried)
+}
+
+func (c *sample) openListEnds() {
+	log := c.otherLog
+	c.otherLog = ""
+	if log != "" && !c.noList && !c.owesStart && c.base != nil && c.base.LogID != log && !c.is(forgetsTheOtherLog) {
+		c.base, c.owesStart = nil, true
+	}
+}
+
 func (c *sample) newConnection() {
+	c.openListEnds()
 	clear(c.startTries)
 	c.firstPage, c.more, c.offWait, c.pageWait = c.is(receiptAtOnce), false, time.Time{}, time.Time{}
 	if !c.is(givesTheOldPage) {
@@ -395,12 +428,12 @@ func (c *sample) send(a *asking, verb string, body []byte, err error, take func(
 		a.since = time.Now()
 		c.later(silentAfter+time.Second, func() {})
 	}
-	number, conn, call, ended, first := a.number, c.conn, c.listCall, c.listEnded, true
+	number, conn, call, ended, first, isEnd := a.number, c.conn, c.listCall, c.listEnded, true, a.outlives && !c.is(countsTheNewestEndAlone)
 	mine := func() bool {
 		if c.is(takesBothAnswers) {
 			return c.conn == conn && c.up
 		}
-		return c.conn == conn && c.up && (a.open && a.number == number || a == &c.list && call == c.listCall && ended == c.listEnded) || c.is(takesOldAnswers) && !(c.conn == conn && c.up)
+		return c.conn == conn && c.up && (a.open && a.number == number || isEnd || a == &c.list && call == c.listCall && ended == c.listEnded && !(a.outlives && !isEnd)) || c.is(takesOldAnswers) && !(c.conn == conn && c.up)
 	}
 	named, rights := conn, c.rights
 	if c.bend.call != nil && !c.bend.call(c, verb, &named, &rights) {
@@ -451,6 +484,9 @@ func (a *asking) may() bool {
 func (c *sample) act() {
 	if c.dead {
 		return
+	}
+	if c.is(signsInBeforeItSaves) && c.up && !c.stopping && c.owesStart {
+		c.sendList()
 	}
 	c.saveNext()
 	c.giveNext()
@@ -792,7 +828,7 @@ func (c *sample) sendRead() {
 		c.send(&c.mail, native.SessionCallVerbMail, body, err, func([]byte) (bool, time.Duration, bool) { return true, 0, false })
 		return
 	}
-	if (c.stopping || c.asked.Load()) && c.firstPage && !c.is(readsAfterStop) || c.owesStart || c.owesRights || c.noList || c.adding || !c.mail.may() {
+	if (c.stopping || c.asked.Load()) && c.firstPage && !c.is(readsAfterStop) || c.owesStart || c.owesRights || c.noList || c.otherLog != "" || c.adding || !c.mail.may() {
 		return
 	}
 	if c.is(readsAhead) && c.waits() || c.is(readsAfterStop) && c.stopping {
@@ -831,8 +867,12 @@ func (c *sample) sendRead() {
 		if err == nil && a.Refusal != nil && a.Refusal.Code == native.SessionCallRefusalNoList {
 			c.reconciles = true
 			if !c.is(asksForTheListAtOnce) {
+				till := c.list.notYet
 				c.list.tries = c.mail.tries
 				c.list.failed(c.rand)
+				if till.After(time.Now()) && !c.is(forgetsTheTimeOfTheList) {
+					c.list.notYet, c.list.named = till, true
+				}
 				c.wakeAt(c.list.notYet)
 			}
 			return false, 0, false
@@ -1057,7 +1097,7 @@ func (c *sample) Live(conn int, headers map[string][]string, body []byte) {
 	}
 	wrong := m.ListSeq == 0 || m.Kind == ""
 	if c.base != nil && m.LogID != "" && c.base.LogID != m.LogID && !c.owesStart && !c.noList && !c.is(comparesNumbersAlone) {
-		c.base, c.owesStart = nil, true
+		c.hearsLog(m.LogID)
 	}
 	fits := c.firstPage && !c.fresh && !c.owesRights && m.Kind != native.SessionLiveGap && !wrong && m.Before == c.number && !c.more && !c.waits() && c.openCount() < mostOpen &&
 		c.first != nil && (c.first.LogID == m.LogID || c.is(comparesNumbersAlone)) && m.ListSeq >= c.first.ListSeq
@@ -1286,8 +1326,8 @@ func (c *sample) takeMail(m native.HeartbeatMail, sent time.Time) {
 	if sent.Before(c.listAt) && !c.is(takesALateHeartbeat) || c.noList {
 		return
 	}
-	if c.first != nil && c.base != nil && c.base.LogID != m.LogID && c.list.tries == 0 && !c.list.open && !c.owesStart {
-		c.base, c.owesStart = nil, true
+	if c.first != nil && c.base != nil && c.base.LogID != m.LogID && !c.owesStart {
+		c.hearsLog(m.LogID)
 	}
 	if own := c.base; own != nil && own.LogID == m.LogID {
 		if m.ListSeq == nil || *m.ListSeq != own.ListSeq {
@@ -1444,8 +1484,11 @@ func (c *sample) nextList() (try, bool) {
 		}
 		r.Whole, r.Start, r.Add = true, true, slices.Clone(c.whole)
 		for _, topic := range r.Add {
-			if c.base == nil {
+			switch {
+			case c.is(strikesAnEndWithTheWholeList):
 				t.ids[topic] = c.idsOf(topic)
+			case c.base == nil || !c.is(followsAgainWhatTheWholeListHad):
+				t.ids[topic] = c.followsOf(topic)
 			}
 		}
 	case c.owesStart || c.owesRights:
@@ -1533,6 +1576,19 @@ func (c *sample) idsOf(topic string) []string {
 	return ids
 }
 
+func (c *sample) followsOf(topic string) []string {
+	var ids, follows []string
+	for _, change := range c.changes {
+		if change.Topic != topic {
+			continue
+		}
+		if ids = append(ids, change.ID); !change.Ends {
+			follows = slices.Clone(ids)
+		}
+	}
+	return follows
+}
+
 func (c *sample) askWhole() {
 	if c.wholeAsked {
 		return
@@ -1542,6 +1598,9 @@ func (c *sample) askWhole() {
 		if known {
 			c.whole, c.wholeReady, c.wholeAsked = topics, true, false
 			return
+		}
+		if !c.is(remembersWhatIsGone) {
+			c.topics, c.remembered = nil, c.remembered || !c.is(comparesWithASavedListAlone)
 		}
 		c.queue(runs.News{FollowsGone: true}, func() { c.whole, c.wholeReady, c.wholeAsked = nil, true, false })
 		c.wholeReady = c.is(emptiesTooSoon)
@@ -1576,6 +1635,10 @@ func (c *sample) sendList() {
 		return
 	}
 	t, ok := c.nextList()
+	if !ok && c.otherLog != "" {
+		c.openListEnds()
+		t, ok = c.nextList()
+	}
 	if !ok {
 		return
 	}
@@ -1586,7 +1649,7 @@ func (c *sample) sendList() {
 		c.askedIn[topic] = c.listCall + 1
 	}
 	c.startSeq++
-	id := c.startSeq
+	id, call := c.startSeq, c.listCall
 	if t.request.Start {
 		c.startTries[id] = true
 	}
@@ -1600,6 +1663,10 @@ func (c *sample) sendList() {
 			}
 			return done, retry, unfit
 		}
+		if call != c.listCall {
+			return true, 0, false
+		}
+		defer c.openListEnds()
 		clear(c.startTries)
 		c.listCall++
 		c.listAt = time.Now()
@@ -1611,6 +1678,9 @@ func (c *sample) sendList() {
 		case a.Result.Status == native.SessionListStatusNoList:
 			if !c.is(ignoresWhatNoListLacks) {
 				c.hearsLosses(a.Result.Lacks)
+			}
+			if c.otherLog != "" && c.is(forgetsTheListItAskedOn) {
+				c.base = nil
 			}
 			c.hearsNoList()
 		case a.Result.Status == native.SessionListStatusStored:
@@ -1881,7 +1951,10 @@ func (c *sample) Stop(within time.Duration) {
 	time.AfterFunc(0, func() { c.ends(within, false) })
 }
 
-func (c *sample) End(within time.Duration) { c.ends(within, true) }
+func (c *sample) End(within time.Duration) {
+	c.asked.Store(true)
+	time.AfterFunc(0, func() { c.ends(within, true) })
+}
 
 func (c *sample) ends(within time.Duration, forGood bool) {
 	c.mu.Lock()
@@ -1908,34 +1981,53 @@ func (c *sample) endListOnce() {
 	if c.listID == "" && c.is(namesAnInventedList) {
 		c.listID = "s.2"
 	}
-	if c.listID == "" || c.is(neverEndsItsList) || c.endAnswered || c.listEnded && (c.is(endsTheListOnce) || !c.list.may() || time.Until(c.endBy) <= 0) {
-		c.listEnded = true
+	ended := c.listEnded
+	if c.listEnded = true; ended || c.listID == "" || c.is(neverEndsItsList) {
 		return
 	}
-	first := !c.listEnded
-	c.listEnded = true
-	if first {
-		c.list.renew()
-	}
+	c.list.renew()
 	c.endList()
-	if first && c.is(repeatsTheEndAtOnce) {
-		c.later(time.Second, func() {
-			c.list.renew()
-			c.endList()
-		})
+}
+
+func (c *sample) endPause() time.Duration {
+	if c.endAgain == 0 {
+		c.endAgain = min(time.Second, max(250*time.Millisecond, time.Until(c.endBy)/4))
 	}
+	return c.endAgain
 }
 
 func (c *sample) endList() {
+	pause := c.endPause()
+	if c.endAnswered || c.dead || c.forGood && time.Until(c.endBy) <= 0 {
+		return
+	}
+	if !c.up {
+		c.later(pause, c.endList)
+		return
+	}
+	if !c.list.may() && (c.is(pausesBetweenTheEnds) && !c.list.named || c.is(waitsForTheNamedTimeAtTheEnd) && c.list.named) {
+		c.later(pause, c.endList)
+		return
+	}
+	if !c.is(pausesBetweenTheEnds) && !c.is(waitsForTheNamedTimeAtTheEnd) {
+		c.list.open = false
+	}
 	c.list.outlives = true
 	body, err := native.EncodeSessionListRequest(native.SessionListRequest{RequestID: c.nextID(), End: c.listID})
 	c.send(&c.list, native.SessionCallVerbList, body, err, func(raw []byte) (bool, time.Duration, bool) {
 		a, err := native.DecodeSessionListAnswer(raw)
 		done, retry, unfit := c.refused(a.Refusal, err)
 		c.endAnswered = c.endAnswered || done
-		c.dead = c.dead || c.endAnswered && c.gone && !c.goesOn()
+		c.dead = c.dead || c.endAnswered && c.saidGoodbye && !c.goesOn()
 		return done, retry, unfit
 	})
+	switch {
+	case c.is(endsTheListOnce):
+		return
+	case c.is(repeatsTheEndAtOnce):
+		pause = 100 * time.Millisecond
+	}
+	c.later(pause, c.endList)
 }
 
 func (c *sample) finishEnd() {
@@ -1945,6 +2037,16 @@ func (c *sample) finishEnd() {
 		return
 	}
 	owed := c.forGood && !c.listEnded || c.openCount() > 0 || c.handled != c.told || c.gapsOverSome() || c.receipt.open || ok && (!c.known || place.seq != c.confirmed)
+	switch {
+	case c.is(holdsThePresenceWithoutAList) && c.forGood && c.listID == "" && left > time.Second:
+		return
+	case c.is(endsThePresenceAtTheLastMoment) && left > time.Millisecond:
+		c.wakeAt(c.endBy.Add(-time.Millisecond))
+		return
+	}
+	if c.is(endsThePresenceAfterTheList) && c.forGood && !c.endAnswered && left > time.Second {
+		return
+	}
 	if owed && left > min(endBound/2, time.Second) && (!c.forGood || !c.listEnded) && !c.is(endsAtOnce) && !c.is(goesOnAfterTheGoodbye) || c.is(waitsForTheWholeBound) && left > time.Second {
 		return
 	}
@@ -1963,8 +2065,13 @@ func (c *sample) goesOn() bool {
 }
 
 func (c *sample) sayGoodbye() {
+	pause := min(500*time.Millisecond, c.endPause())
 	c.beat.outlives = true
-	if c.saidGoodbye && !c.is(repeatsTheGoodbye) || c.dead || !c.up || time.Now().After(c.endBy) {
+	if c.saidGoodbye && !c.is(repeatsTheGoodbye) || c.dead || time.Now().After(c.endBy) {
+		return
+	}
+	if !c.up {
+		c.later(pause, c.sayGoodbye)
 		return
 	}
 	body, err := native.EncodeHeartbeatRequest(native.HeartbeatRequest{RequestID: c.nextID(), End: c.env.Process})
@@ -1976,7 +2083,13 @@ func (c *sample) sayGoodbye() {
 		}
 		return true, 0, false
 	})
-	c.later(500*time.Millisecond, c.sayGoodbye)
+	switch {
+	case c.is(endsThePresenceOnce):
+		return
+	case c.is(repeatsTheGoodbyeAtOnce):
+		pause = 100 * time.Millisecond
+	}
+	c.later(pause, c.sayGoodbye)
 }
 
 const silentAfter = 2 * time.Minute

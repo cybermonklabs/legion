@@ -120,6 +120,7 @@ func (s *stores) store(rights string, r native.SessionListRequest) (*native.Sess
 	size := s.sizeOf(topics)
 	for _, topic := range r.Add {
 		how := s.world.how(topic)
+		delete(takenOff, topic)
 		switch {
 		case how.Refused != "":
 			result.Refused = append(result.Refused, native.SessionTopicRefusal{Topic: topic, Reason: how.Refused, Instead: how.Instead})
@@ -132,13 +133,11 @@ func (s *stores) store(rights string, r native.SessionListRequest) (*native.Sess
 				s.deferred[topic] = time.Now()
 			}
 		case slices.Contains(topics, topic):
-			delete(takenOff, topic)
 		case size+how.Size > s.world.World.ListSize && !r.Whole:
 			return nil, &refusal{Code: native.SessionCallRefusalListTooLarge}
 		case size+how.Size > s.world.World.ListSize:
 			result.Refused = append(result.Refused, native.SessionTopicRefusal{Topic: topic, Reason: native.SessionTopicReasonListFull})
 		default:
-			delete(takenOff, topic)
 			if since, ok := s.deferred[topic]; ok {
 				s.noteGap(since, 0, false)
 				delete(s.deferred, topic)

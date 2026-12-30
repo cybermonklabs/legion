@@ -167,7 +167,7 @@ func (w *world) hearsPage(c call, p *native.SessionMailPage) {
 		w.box = ""
 		return
 	}
-	w.mayStart = w.mayStart || w.hearsLog(p.LogID)
+	w.hearsLog(p.LogID, false)
 	w.hearsMailbox(p.MailboxID, c.at)
 	own, named := p.Through[sessionID]
 	_, asked := c.mail.After[sessionID]
@@ -302,8 +302,8 @@ func (w *world) judgeLive(c *stored, box string) {
 		w.mayCount = max(w.mayCount, c.seq)
 		return
 	}
-	if !c.gap && w.hearsLog(c.logID) {
-		w.base, w.owesStart = nil, true
+	if !c.gap {
+		w.hearsLog(c.logID, true)
 	}
 	fits := w.firstPage && !w.reset && !w.more && !c.gap && m.bad == "" && c.before == w.number && w.firstWaiting() == nil && w.openCalls() < mostOpen &&
 		w.first != nil && w.first.LogID == c.logID && c.listSeq >= w.first.ListSeq && !w.owesRights
@@ -317,8 +317,9 @@ func (w *world) judgeLive(c *stored, box string) {
 
 func (w *world) judgeRead(c call) {
 	after, asked := c.mail.After[sessionID]
+	w.letsOpenListEnd()
 	switch {
-	case w.owesStart || w.owesRights || w.noList:
+	case w.owesStart || w.owesRights || w.noList || w.otherLogSure:
 		w.fail("sign-in", "%s goes out, and the sign-in is not stored", c)
 	case w.stopping && w.firstPage:
 		w.fail("stop", "%s goes out after the host's word to stop", c)
@@ -435,7 +436,7 @@ func (w *world) hearsPlace(c call, p *native.SessionPlaces) bool {
 	if c.receipt.Handled != nil {
 		w.sentNewest = c.receipt.Handled
 	}
-	w.mayStart = w.mayStart || w.hearsLog(p.LogID)
+	w.hearsLog(p.LogID, false)
 	if p.MailboxID != w.box || c.receipt.MailboxID != w.box {
 		return true
 	}
@@ -728,7 +729,7 @@ func (w *world) owesMail() []debt {
 		}
 		return p.until, p.open == nil && !p.unfit
 	}
-	signed := !w.owesStart && !w.owesRights && !w.noList
+	signed := !w.owesStart && !w.owesRights && !w.noList && !w.otherLogSure
 	if from, ok := free(native.SessionCallVerbMail); ok && signed && (!w.stopping || !w.firstPage && w.newestUnsaid()) {
 		reason := ""
 		switch {

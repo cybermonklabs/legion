@@ -33,6 +33,10 @@ type listKnown struct {
 	listAt        time.Time
 	reconciles    bool
 	tries         map[string]carried
+	otherLog      string
+	otherLogSure  bool
+	overtaken     *overtaken
+	givenUp       *overtaken
 	call          int
 	settled       map[string]bool
 	made          map[string]Change
@@ -122,7 +126,7 @@ func (w *world) tryOfThisList(c call) bool {
 }
 
 func (w *world) stepsForward(c call) bool {
-	return c.list != nil && w.afterFollow || c.receipt != nil && w.paceOf(c.verb).repairs && c.receipt.Places[sessionID].Seq > w.sentHighest
+	return c.list != nil && w.afterFollow || w.replacesOpenList(c) || c.receipt != nil && w.paceOf(c.verb).repairs && c.receipt.Places[sessionID].Seq > w.sentHighest
 }
 
 func (w *world) judgeWishes(changes []Change) {
@@ -144,6 +148,12 @@ func (w *world) judgeList(c call) {
 		w.starts[c.requestID] = true
 		w.beatConn = w.known.conn
 	}
+	if w.replacesOpenList(c) {
+		p := w.paceOf(c.verb)
+		p.before, w.otherLogSure, w.givenUp = p.tries, true, w.overtaken
+		w.givesUpOpenList()
+	}
+	w.letsOpenListEnd()
 	w.tries[c.requestID] = carried{call: w.call, at: time.Now(), request: *r, ids: w.idsOf(r)}
 	w.judgeBase(c)
 	if r.Start && r.Base == nil && w.mayStart && !w.owesStart {
@@ -227,10 +237,13 @@ func (w *world) waiting(topic string) []Change {
 
 func (w *world) idsOf(r *native.SessionListRequest) map[string][]string {
 	out := map[string][]string{}
-	for _, topic := range slices.Concat(r.Add, r.Remove) {
+	for i, topic := range slices.Concat(r.Add, r.Remove) {
 		out[topic] = nil
+		var ids []string
 		for _, c := range w.waiting(topic) {
-			out[topic] = append(out[topic], c.ID)
+			if ids = append(ids, c.ID); c.Ends == (i >= len(r.Add)) {
+				out[topic] = slices.Clone(ids)
+			}
 		}
 	}
 	return out
@@ -269,7 +282,7 @@ func (w *world) judgeWholeList(c call) {
 		w.fail("whole list", "%s goes out, and the host has not named its topics", c)
 	case w.base == nil && !sameTopics(r.Add, w.named):
 		w.fail("whole list", "%s has %v, and the host has named %v", c, w.short(r.Add), w.short(w.named))
-	case w.host.notKnown:
+	case w.base == nil && w.host.notKnown:
 		w.fail("whole list", "%s goes out before the host has saved that its follows are gone", c)
 	}
 }
@@ -284,7 +297,8 @@ func (w *world) hearsList(c call, a answer) {
 		return
 	}
 	w.call++
-	w.listAt = time.Now()
+	clear(w.tries)
+	w.listAt, w.givenUp = time.Now(), nil
 	switch {
 	case a.refusal != nil && a.refusal.Code == native.SessionCallRefusalListTooLarge:
 		if len(try.request.Add) == 1 && len(try.request.Remove) == 0 {
@@ -527,8 +541,67 @@ func (w *world) addBack(a *adoption) {
 	}
 }
 
-func (w *world) hearsLog(id string) bool {
-	return w.base != nil && w.base.LogID != id && !w.owesStart && !w.noList
+type overtaken struct {
+	call    call
+	answer  answer
+	carried carried
+}
+
+func (w *world) hearsLog(id string, sure bool) bool {
+	switch {
+	case w.base == nil || w.base.LogID == id || w.owesStart || w.noList:
+		return false
+	case len(w.tries) > 0:
+		w.otherLog, w.otherLogSure = id, sure || w.otherLogSure
+	case sure:
+		w.base, w.owesStart = nil, true
+	default:
+		w.mayStart = true
+	}
+	return true
+}
+
+func (w *world) tookItBeforeTheSignIn() {
+	o, tries, call := w.givenUp, w.tries, w.call
+	w.givenUp, w.tries = nil, map[string]carried{o.call.requestID: o.carried}
+	w.hearsList(o.call, o.answer)
+	w.tries, w.call, w.base, w.owesStart = tries, call, nil, true
+}
+
+func (a answer) isSavedBy(n News) bool {
+	switch {
+	case a.list == nil:
+		return len(n.Refused) > 0
+	case a.list.List == nil:
+		return n.ListWasAsked
+	}
+	return n.List != nil && n.List.At == a.list.List.SessionListBase
+}
+
+func (w *world) replacesOpenList(c call) bool {
+	return w.otherLog != "" && c.list != nil && c.list.Start && !c.list.Whole && c.list.Base == nil
+}
+
+func (w *world) givesUpOpenList() {
+	clear(w.tries)
+	log := w.otherLog
+	w.otherLog, w.overtaken = "", nil
+	if log != "" {
+		w.hearsLog(log, w.otherLogSure)
+	}
+	w.otherLogSure = false
+}
+
+func (w *world) letsOpenListEnd() {
+	o := w.overtaken
+	if o == nil {
+		return
+	}
+	log, sure := w.otherLog, w.otherLogSure
+	w.otherLog, w.otherLogSure, w.overtaken = "", false, nil
+	w.paceOf(o.call.verb).answered()
+	w.hearsList(o.call, o.answer)
+	w.hearsLog(log, sure)
 }
 
 func (w *world) hearsOtherList() { w.reconciles = true }
@@ -540,8 +613,7 @@ func (w *world) hearsListNumber(c call, m *native.HeartbeatMail) {
 	if c.at.Before(w.listAt) || w.noList {
 		return
 	}
-	if w.hearsLog(m.LogID) {
-		w.base, w.owesStart = nil, true
+	if w.hearsLog(m.LogID, true) {
 		return
 	}
 	if w.base != nil && w.base.LogID == m.LogID {
@@ -588,6 +660,7 @@ func (w *world) clock(t time.Time) string {
 }
 
 func (w *world) judgeHostAsked() {
+	w.letsOpenListEnd()
 	if !w.noList && w.addsBack == nil {
 		w.fail("whole list", "the host is asked for its topics, and nothing needs them")
 	}
@@ -609,6 +682,9 @@ func (w *world) judgeNamed(changes []Change, known bool) {
 		return
 	}
 	w.named, w.knowsNamed = nil, true
+	if !known {
+		w.topics, w.remembered = nil, true
+	}
 	if known {
 		for _, c := range changes {
 			w.named = append(w.named, c.Topic)
@@ -648,6 +724,12 @@ func (w *world) judgeSave(n News) {
 	defer w.check()
 	now := time.Now()
 	w.saveOut, w.saveNow = true, &n
+	if o := w.overtaken; o != nil && o.answer.isSavedBy(n) {
+		w.letsOpenListEnd()
+	}
+	if o := w.givenUp; o != nil && !n.ListWasAsked && o.answer.isSavedBy(n) {
+		w.tookItBeforeTheSignIn()
+	}
 	if w.saveAgain != nil && now.Before(w.saveFrom) && reflect.DeepEqual(n, *w.saveAgain) {
 		w.fail("save", "a save goes to the host %s before the 5 seconds after a failed one are over", w.saveFrom.Sub(now))
 	}

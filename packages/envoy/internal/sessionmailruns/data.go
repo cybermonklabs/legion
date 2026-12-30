@@ -184,7 +184,7 @@ var (
 		"request_lost": calls5, "request_late": calls5, "request_twice": calls5,
 		"answer_lost": calls5, "answer_late": calls5, "answer_unreadable": calls5, "answer_unavailable": calls5,
 		"answer_malformed": calls5, "answer_slow": calls5, "answer_unavailable_short": calls5, "mail_part_unreadable": {callHeartbeat},
-		"page_says_more": {native.SessionCallVerbMail}, "page_without_own": {native.SessionCallVerbMail}, "host_stops": {callGive}, "two_answers": calls5, "two_answers_other_first": calls5,
+		"page_says_more": {native.SessionCallVerbMail}, "page_without_own": {native.SessionCallVerbMail}, "host_stops": {callGive}, "host_ends": {callGive}, "two_answers": calls5, "two_answers_other_first": calls5,
 		"connection_breaks": calls5, "crash_before_answer": calls5, "crash_after_answer": calls5,
 		"live_lost": {callLive}, "live_late": {callLive}, "live_twice": {callLive},
 		"save_waits": {callSave, callWhole}, "save_fails": {callSave}, "save_fails_long": {callSave},
@@ -193,7 +193,7 @@ var (
 	}
 	stepNames = []string{
 		"start", "store", "live", "rights", "break", "moment", "restore", "crash", "stop", "end", "follow", "unfollow",
-		"other_program", "host_has", "lose", "find", "lag", "copy_again", "later", "other_receipt", "taken_off", "wait_before", "away", "unknown", "mail_no_list", "mail_waits", "list_waits", "ask", "long_wait", "note_gap", "host_forgets",
+		"other_program", "host_has", "lose", "find", "lag", "copy_again", "later", "other_receipt", "taken_off", "wait_before", "away", "unknown", "mail_no_list", "mail_waits", "list_waits", "ask", "long_wait", "slow", "note_gap", "host_forgets",
 	}
 )
 

@@ -111,6 +111,7 @@
     "list_waits": "`list` does",
     "ask": "the host asks how the mail stands, and the library answers what `says` holds; `open_for` is how long the oldest call is open. Only the plain run asks",
     "long_wait": "the next `mail` is answered with a wait of 30 days",
+    "slow": "the service needs `within` seconds for each answer, for some seconds",
     "note_gap": "the service notes a gap whose kind is `name`"
   },
   "faults": [
@@ -237,6 +238,7 @@
       "on": ["give"],
       "what": "the host stops the program from inside this call"
     },
+    { "name": "host_ends", "on": ["give"], "what": "it ends the session from inside this call" },
     { "name": "host_waits", "on": ["give"], "what": "the host needs `save_waits` seconds" },
     { "name": "host_not_now", "on": ["give"], "what": "the host says not now" },
     {
@@ -320,7 +322,7 @@
     },
     "whole list": {
       "must_not": "A whole list goes without a `no_list`, or before the host has saved `listWasAsked`. An empty one goes before the host has saved that its follows are gone.",
-      "has_to": "After `no_list` the whole list goes once those saves succeed: the remembered one where a base was known, the host's own where none was. It is a sign-in."
+      "has_to": "After `no_list` the whole list goes once those saves succeed: the remembered one where a base was known, the host's own where none was. It is a sign-in. The write that the follows are gone empties the saved list too. From then until the next list is taken in, the program compares with an empty list, also where the host had none, so each topic of that list is new. That counts for answers of the stay that the `no_list` before it named."
     },
     "save": {
       "must_not": "A list is saved without its own number, or a change is struck without its answer. A notice stands in a save that no answer explains.",
@@ -364,7 +366,7 @@
     },
     "end for good": {
       "must_not": "Another try of a `list` goes out after the host's word, or anything but the repeated end after the end, before the host opens the session again.",
-      "has_to": "The end names the list's own id and goes until it is answered. It waits only for a sign-in that is out already, at `try again` for an older try too, and names the newest list that an answer has named in this program. With none named, only the presence ends. An open question to the host holds nothing."
+      "has_to": "The end names the list's own id. The end of the presence goes out beside it. Each of the two goes again until one of its tries is answered: 250 milliseconds after its last try at the earliest, and after a second at the latest, or after a quarter of the time that is left if that is shorter. `unavailable` is no answer to it, and the wait that it names holds neither. The end of the list waits only for a sign-in that is out already, at `try again` for an older try too, and names the newest list that an answer has named in this program. With none named, only the presence ends. An open question to the host holds nothing."
     }
   },
   "scripts": [
@@ -1118,6 +1120,91 @@
       ]
     },
     {
+      "name": "a list is open when another log is named",
+      "why": "LO2, LO12: a list is open when a heartbeat names another log, and no_list answers it",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "follow", "topic": "T1" },
+        { "at": 20, "do": "restore", "store": "lists", "to": "none" },
+        { "at": 20, "do": "restore", "store": "log", "to": "none", "identity": "new" },
+        { "at": 90.02, "do": "follow", "topic": "T2" },
+        { "at": 200, "do": "store", "kinds": ["plain"] }
+      ]
+    },
+    {
+      "name": "the log is lost behind an open list",
+      "why": "LO2, LO10: a slow answer of the old log comes after a heartbeat named the new one",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "follow", "topic": "T1" },
+        { "at": 89.9, "do": "follow", "topic": "T2" },
+        { "at": 89.97, "do": "restore", "store": "log", "to": "none", "identity": "new" },
+        { "at": 200, "do": "store", "kinds": ["plain"], "topic": "T2" }
+      ]
+    },
+    {
+      "name": "words wait while the whole list goes",
+      "why": "LO12: the stored of the remembered list answers the follow that waits, and not the end",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "follow", "topics": ["T1", "T2"] },
+        { "at": 20, "do": "restore", "store": "lists", "to": "none" },
+        { "at": 90.02, "do": "unfollow", "topic": "T1" },
+        { "at": 90.02, "do": "follow", "topic": "T2" },
+        { "at": 200, "do": "store", "kinds": ["plain"], "topic": "T1" },
+        { "at": 201, "do": "store", "kinds": ["plain"], "topic": "T2" }
+      ]
+    },
+    {
+      "name": "the follows are gone, and the saved list goes with them",
+      "why": "FO4: a start after that word brings none of them back",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "follow", "topic": "T1" },
+        { "at": 20, "do": "restore", "store": "lists", "to": "none" },
+        { "at": 20, "do": "restore", "store": "log", "to": "none", "identity": "new" },
+        { "at": 21, "do": "host_has", "not_known": true },
+        { "at": 200, "do": "store", "kinds": ["plain"] }
+      ]
+    },
+    {
+      "name": "the follows are gone, and another program has a list after all",
+      "why": "FO4: each topic of that list is new to the agent",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "follow", "topic": "T1" },
+        { "at": 20, "do": "restore", "store": "lists", "to": "none" },
+        { "at": 20, "do": "restore", "store": "log", "to": "none", "identity": "new" },
+        { "at": 21, "do": "host_has", "not_known": true },
+        { "at": 90.37, "do": "other_program", "follow": ["T1"] },
+        { "at": 200, "do": "store", "kinds": ["plain"], "topic": "T1" }
+      ]
+    },
+    {
+      "name": "the follows are gone, and nothing was saved before",
+      "why": "FO4: the running program compares with an empty list, also where the host has none",
+      "steps": [
+        { "at": -1, "do": "host_has", "no_list": true, "not_known": true },
+        { "at": -0.5, "do": "restore", "store": "lists", "to": "none" },
+        { "at": 0, "do": "start" },
+        { "at": 0.27, "do": "other_program", "follow": ["T1"] },
+        { "at": 30, "do": "store", "kinds": ["plain"], "topic": "T1" }
+      ]
+    },
+    {
+      "name": "the follows are gone, and another program has a list later",
+      "why": "FO4: also after a start",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "follow", "topic": "T1" },
+        { "at": 20, "do": "restore", "store": "lists", "to": "none" },
+        { "at": 20, "do": "restore", "store": "log", "to": "none", "identity": "new" },
+        { "at": 21, "do": "host_has", "not_known": true },
+        { "at": 92, "do": "other_program", "follow": ["T1"] },
+        { "at": 200, "do": "store", "kinds": ["plain"], "topic": "T1" }
+      ]
+    },
+    {
       "name": "a new session",
       "why": "FO16: it hears of no loss",
       "new": true,
@@ -1544,6 +1631,18 @@
       ]
     },
     {
+      "name": "the list has a time and the read finds none",
+      "why": "FO10, HB5: the time that the service named for the list stands",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "store", "kinds": ["plain"] },
+        { "at": 3, "do": "mail_no_list", "for": 60 },
+        { "at": 4, "do": "break" },
+        { "at": 9, "do": "list_waits", "for": 5 },
+        { "at": 120, "do": "store", "kinds": ["plain"] }
+      ]
+    },
+    {
       "name": "the mail says that there is no list",
       "why": "FO10: the list and the read go again with growing pauses",
       "steps": [
@@ -1610,6 +1709,53 @@
         { "at": 20, "do": "restore", "store": "lists", "to": "none" },
         { "at": 20.5, "do": "crash" },
         { "at": 60, "do": "store", "kinds": ["plain"], "topic": "T1" }
+      ]
+    },
+    {
+      "name": "the session has five seconds to end",
+      "why": "FO18: each of the two ends goes again within a second",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "follow", "topic": "T1" },
+        { "at": 4, "do": "follow", "topic": "T2" },
+        { "at": 10, "do": "end", "within": 5 },
+        { "at": 60, "do": "start" },
+        { "at": 70, "do": "store", "kinds": ["plain"] }
+      ]
+    },
+    {
+      "name": "the service is slow when a program stops",
+      "why": "EN1: the answer to any try of the end counts",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "store", "kinds": ["plain"] },
+        { "at": 4.9, "do": "slow", "within": 1.2, "for": 10 },
+        { "at": 5, "do": "stop", "within": 8 },
+        { "at": 30, "do": "start" }
+      ]
+    },
+    {
+      "name": "the service is slow when a session ends",
+      "why": "FO18: the answer to any try of either end counts",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "follow", "topic": "T1" },
+        { "at": 4.9, "do": "slow", "within": 1.2, "for": 10 },
+        { "at": 5, "do": "end", "within": 5 },
+        { "at": 30, "do": "start" },
+        { "at": 40, "do": "store", "kinds": ["plain"] }
+      ]
+    },
+    {
+      "name": "new rights come just before the session ends",
+      "why": "FO18: the end needs no sign-in for them first",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "follow", "topic": "T1" },
+        { "at": 9.99, "do": "rights", "rights": "narrow" },
+        { "at": 12, "do": "end", "within": 5 },
+        { "at": 60, "do": "start" },
+        { "at": 70, "do": "store", "kinds": ["plain"] }
       ]
     },
     {

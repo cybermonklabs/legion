@@ -196,6 +196,9 @@ func (h *hostRecord) save(news News) {
 		h.List = &l
 
 	}
+	if news.FollowsGone && h.List != nil {
+		h.List = &List{At: h.List.At, LeavesOut: map[string][]string{}}
+	}
 	if news.FollowsGone {
 		h.follows, h.notKnown = nil, false
 	}
@@ -249,20 +252,24 @@ func newRunning() running { return running{} }
 // answer is not called, and the library counts a "not now".
 func (o *Outside) Give(item Item, number int, answer func(Answer) int) bool {
 	taken, stops := o.world.give(o, item, number, answer)
-	if stops {
+	if stops != "" {
 		o.world.mu.Lock()
 		client := o.client
 		o.world.mu.Unlock()
-		client.Stop(0)
+		if stops == "host_ends" {
+			client.End(0)
+		} else {
+			client.Stop(0)
+		}
 	}
 	return taken
 }
 
-func (w *world) give(o *Outside, item Item, number int, answer func(Answer) int) (taken, stops bool) {
+func (w *world) give(o *Outside, item Item, number int, answer func(Answer) int) (taken bool, stops string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if o != w.out {
-		return true, false
+		return true, ""
 	}
 	c := &hostCall{answer: answer}
 	w.turns++
@@ -280,7 +287,7 @@ func (w *world) give(o *Outside, item Item, number int, answer func(Answer) int)
 		i := slices.IndexFunc(w.messages, func(m *message) bool { return m.id == id })
 		if i < 0 {
 			w.fail("as it is", "the host gets a message that nobody stored: %q", id)
-			return true, false
+			return true, ""
 		}
 		c.message = w.messages[i]
 		c.name = c.message.name
@@ -289,14 +296,14 @@ func (w *world) give(o *Outside, item Item, number int, answer func(Answer) int)
 	c.at = w.fault(callGive)
 	c.stale = number < w.back
 	c.at.waitsNo = c.stale
-	if c.at.due == "host_not_given" || c.at.due == "host_stops" || c.at.due == "host_waits" && !c.stale {
+	if c.at.due == "host_not_given" || c.at.due == "host_stops" || c.at.due == "host_ends" || c.at.due == "host_waits" && !c.stale {
 		w.takes(c.at)
 	}
 	w.judgeGiven(c, item)
 	if c.at.due == "host_not_given" {
 		w.say("the host does not get %s", c.name)
 		w.judgeAnswered(c, NotNow)
-		return false, false
+		return false, ""
 	}
 	w.open = append(w.open, c)
 	takes := w.data.World.HostTakes.d()
@@ -314,8 +321,9 @@ func (w *world) give(o *Outside, item Item, number int, answer func(Answer) int)
 	}
 	w.busyUntil = latest(w.busyUntil, time.Now().Add(takes))
 	w.later(takes, func() { w.decide(o, c) })
-	if stops = c.at.due == "host_stops"; stops {
-		w.stops(true, 0)
+	if c.at.due == "host_stops" || c.at.due == "host_ends" {
+		stops = c.at.due
+		w.stops(stops == "host_stops", 0)
 	}
 	return true, stops
 }

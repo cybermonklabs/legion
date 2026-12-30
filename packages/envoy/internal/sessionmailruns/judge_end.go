@@ -13,9 +13,49 @@ type endKnown struct {
 	endSent     bool
 	endAnswered bool
 	goodbye     bool
+	upAt        time.Time
+	listEnd     endTries
+	presenceEnd endTries
 	gone        bool
 	over        bool
 	starts      map[string]bool
+}
+
+type endTries struct {
+	first, last time.Time
+	latest      time.Duration
+}
+
+const (
+	endAgainLeast = 250 * time.Millisecond
+	endAgainShort = time.Second / 3
+	endAgainMost  = time.Second
+	endsShare     = 5 * time.Second
+)
+
+func (e *endTries) goes(left time.Duration) (tooSoon time.Duration) {
+	now := time.Now()
+	if e.first.IsZero() {
+		e.first, e.latest = now, min(endAgainMost, max(endAgainShort, left/4))
+	} else {
+		tooSoon = e.last.Add(endAgainLeast).Sub(now)
+	}
+	e.last = now
+	return tooSoon
+}
+
+func (e *endTries) again(key, statement, text string, up, over time.Time) []debt {
+	from, within := e.last.Add(e.latest), 10*time.Millisecond
+	if from.Before(up) {
+		from, within = up, atOnce
+	}
+	if latest := e.first.Add(endsShare); latest.Before(over) {
+		over = latest
+	}
+	if e.first.IsZero() || !from.Before(over) {
+		return nil
+	}
+	return []debt{{key: key + " " + e.last.String(), statement: statement, text: text, from: from, within: within}}
 }
 
 func (w *world) judgeStops(within time.Duration) {
@@ -47,7 +87,7 @@ func (w *world) startHeard(c call, a answer) {
 func (w *world) boundLeft() time.Duration { return time.Until(w.endAt.Add(w.endWithin)) }
 
 func (w *world) judgeListEnd(c call) {
-	p := w.paceOf(c.verb)
+	tooSoon := w.listEnd.goes(w.boundLeft())
 	switch {
 	case !w.ending:
 		w.fail("stop", "%s goes out, and the host has not ended the session", c)
@@ -57,15 +97,18 @@ func (w *world) judgeListEnd(c call) {
 		w.fail("end for good", "%s names another list than %s", c, w.listID)
 	case len(w.starts) > 0 && w.boundLeft() > givenUpAfter:
 		w.fail("end for good", "%s goes out while the sign-in has no answer", c)
-	case w.endSent && (p.waits() || time.Now().Before(p.from) && !p.free):
-		w.fail("end for good", "%s goes out again before its time", c)
+	case tooSoon > 0:
+		w.fail("end for good", "%s goes out again %s before its time", c, tooSoon)
 	}
 	w.endSent = true
 }
 
 func (w *world) judgeGoodbye() {
-	first := !w.goodbye
+	first, tooSoon := !w.goodbye, w.presenceEnd.goes(w.boundLeft())
 	w.goodbye = true
+	if w.ending && tooSoon > 0 {
+		w.fail("end for good", "the end of the presence goes out again %s before its time", tooSoon)
+	}
 	if w.gone {
 		w.fail("stop", "the presence ends again, and the service has answered that it ended")
 	}
@@ -109,20 +152,26 @@ func (w *world) owesEnd() []debt {
 		quiet = quiet && p.open == nil
 	}
 	if !w.goodbye {
-		out = append(out, debt{key: "goodbye", statement: "stop", text: "the presence does not end within the bound", from: w.endAt.Add(w.endWithin), within: time.Millisecond})
+		out = append(out, debt{key: "goodbye", statement: "stop", text: "the presence does not end within the bound", from: w.endAt.Add(w.endWithin - w.data.World.AnswerAfter.d()), within: time.Millisecond})
 		if w.stopping && quiet {
 			out = append(out, debt{key: "goodbye now", statement: "stop", text: "the presence does not end, and nothing is left to wait for", within: atOnce})
 		}
 	}
-	p := w.paceOf(native.SessionCallVerbList)
 	switch {
 	case !w.ending || w.listID == "" || w.endAnswered:
 	case !w.endSent && len(w.starts) == 0:
 		out = append(out, debt{key: "end", statement: "end for good", text: "the end of the list does not go out", within: atOnce})
 	case !w.endSent:
 		out = append(out, debt{key: "end at last", statement: "end for good", text: "the end of the list does not go out within the bound", from: w.endAt.Add(w.endWithin), within: time.Millisecond})
-	case p.open == nil && !p.unfit && time.Until(p.until) < w.boundLeft()-atOnce:
-		out = append(out, debt{key: "end again " + p.until.String(), statement: "end for good", text: "the end of the list has no answer, and does not go out again", from: p.until, within: atOnce})
+	case !w.paceOf(native.SessionCallVerbList).unfit:
+		out = append(out, w.listEnd.again("end again", "end for good", "the end of the list has no answer, and does not go out again", w.upAt, w.endAt.Add(w.endWithin))...)
+	}
+	switch {
+	case !w.ending || w.gone || w.paceOf(callHeartbeat).unfit:
+	case w.goodbye:
+		out = append(out, w.presenceEnd.again("goodbye again", "end for good", "the end of the presence has no answer, and does not go out again", w.upAt, w.endAt.Add(w.endWithin))...)
+	case w.endSent || w.listID == "" && len(w.starts) == 0:
+		out = append(out, debt{key: "goodbye beside", statement: "end for good", text: "the presence does not end, and nothing holds it any more", within: atOnce})
 	}
 	return out
 }

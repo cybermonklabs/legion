@@ -108,6 +108,8 @@ type world struct {
 	rights                                                               string
 	connRights                                                           string
 	liveWorks                                                            bool
+	slowUntil                                                            time.Time
+	slowFor                                                              time.Duration
 	awayUntil, unknownUntil, noListUntil, mailWaitsUntil, listWaitsUntil time.Time
 	longWait                                                             bool
 
@@ -248,6 +250,9 @@ func (o *Outside) Call(conn int, verb, context string, body []byte, answer func(
 	c.name = f.call
 	w.judgeCall(c)
 	half := w.data.World.AnswerAfter.d() / 2
+	if time.Now().Before(w.slowUntil) {
+		half = w.slowFor / 2
+	}
 	stands := func() bool { return o == w.out && conn == w.conn && w.up }
 	if !stands() || time.Now().Before(w.awayUntil) {
 		f.deaf = true

@@ -122,6 +122,10 @@ func (w *world) step(s Step) {
 	case "restore":
 		w.stores.restore(s.Store, s.To, s.Identity == "new")
 	case "stop", "end":
+		if w.stopping || w.ending {
+			w.say("the host has stopped the program already")
+			break
+		}
 		w.stops(s.Do == "stop", s.Within.d())
 		after = func() {
 			if s.Do == "stop" {
@@ -211,6 +215,8 @@ func (w *world) step(s Step) {
 		w.longWait = true
 	case "note_gap":
 		w.stores.addGap(s.Name, uint64(time.Now().UnixMilli()), 0, false)
+	case "slow":
+		w.slowUntil, w.slowFor = time.Now().Add(s.For.d()), s.Within.d()
 	case "away":
 		w.awayUntil = time.Now().Add(s.For.d())
 	case "wait_before":

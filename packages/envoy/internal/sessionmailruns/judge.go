@@ -45,7 +45,7 @@ type known struct {
 
 type pacing struct {
 	open                *call
-	tries               int
+	tries, before       int
 	from, until         time.Time
 	heldFrom, heldUntil time.Time
 	named, free         bool
@@ -95,10 +95,10 @@ func (c call) key() string {
 func (p *pacing) waits() bool { return p.open != nil && time.Since(p.open.at) < givenUpAfter }
 
 func (p *pacing) fails(now time.Time) {
-	pause := ownPauses[min(p.tries, len(ownPauses)-1)]
+	least, pause := ownPauses[min(p.tries-p.before, len(ownPauses)-1)], ownPauses[min(p.tries, len(ownPauses)-1)]
 	p.open, p.named, p.free, p.repairs = nil, false, false, false
 	p.tries++
-	p.from, p.until = now.Add(pause), now.Add(aQuarterMore(pause))
+	p.from, p.until = now.Add(least), now.Add(aQuarterMore(pause))
 	p.keepsHold()
 }
 
@@ -124,6 +124,10 @@ func (p *pacing) answered() {
 	*p = pacing{}
 }
 
+func (c call) isEnd() bool {
+	return c.heartbeat != nil && c.heartbeat.End != "" || c.list != nil && c.list.End != ""
+}
+
 func (w *world) judgeCall(c call) {
 	defer w.check()
 	now, p := time.Now(), w.paceOf(c.key())
@@ -134,8 +138,8 @@ func (w *world) judgeCall(c call) {
 	if c.rights != w.rights {
 		w.fail("rights", "%s states the rights %q, and the session has %q", c, c.rights, w.rights)
 	}
-	isEnd := c.heartbeat != nil && c.heartbeat.End != "" || c.list != nil && c.list.End != ""
-	if !isEnd && w.ending && w.endSent {
+	isEnd := c.isEnd()
+	if !isEnd && w.ending && (w.endSent || w.goodbye) {
 		w.fail("end for good", "%s goes out after the end of the session", c)
 	}
 	if !isEnd && w.stopping && w.goodbye {
@@ -147,7 +151,7 @@ func (w *world) judgeCall(c call) {
 		w.fail("one at a time", "%s goes out while %s has no answer", c, p.open)
 	case now.Before(p.from) && !p.free && (p.named || !w.stepsForward(c)):
 		w.fail("waits", "%s goes out %s before its time", c, p.from.Sub(now))
-	case p.unfit:
+	case p.unfit && !w.replacesOpenList(c):
 		w.fail("waits", "%s goes out again before the next heartbeat, and the service called it malformed", c)
 	}
 	switch c.verb {
@@ -184,7 +188,7 @@ func (w *world) judgeAnswer(c call, a answer, first bool) {
 	if first {
 		w.startHeard(c, a)
 	}
-	if w.ending && w.endSent && (c.list == nil || c.list.End == "") {
+	if w.ending && (w.endSent || w.goodbye) && !c.isEnd() {
 		return
 	}
 	if !first || !latest && !w.tryOfThisList(c) {
@@ -204,7 +208,7 @@ func (w *world) judgeAnswer(c call, a answer, first bool) {
 		}
 		return
 	case a.heartbeat != nil && a.heartbeat.Refusal != nil && a.heartbeat.Refusal.Code != native.HeartbeatRefusalUnavailable:
-		p.open = nil
+		p.open, p.unfit = nil, c.isEnd()
 		w.unfit[callHeartbeat] = true
 		return
 	case a.heartbeat != nil && a.heartbeat.Refusal != nil:
@@ -215,8 +219,15 @@ func (w *world) judgeAnswer(c call, a answer, first bool) {
 		return
 	case a.refusal != nil && c.verb == native.SessionCallVerbMail && a.refusal.Code == native.SessionCallRefusalNoList:
 		lists := w.paceOf(native.SessionCallVerbList)
+		from, until, waits := lists.from, lists.until, lists.open == nil && !lists.from.IsZero()
 		lists.tries = p.tries
 		lists.fails(now)
+		if waits {
+			lists.from, lists.named = from, true
+			if until.After(lists.until) {
+				lists.until = until
+			}
+		}
 		p.fails(now)
 		w.hearsOtherList()
 		return
@@ -231,6 +242,18 @@ func (w *world) judgeAnswer(c call, a answer, first bool) {
 	case a.heartbeat != nil:
 		w.hearsHeartbeat(c, a.heartbeat)
 	case a.list != nil || a.refusal != nil:
+		if t, carried := w.tries[c.requestID]; carried && w.otherLog != "" {
+			w.overtaken = &overtaken{call: c, answer: a, carried: t}
+			*p = pacing{tries: before.tries, before: before.tries}
+			switch {
+			case latest:
+			case before.open != nil:
+				p.until = before.open.at.Add(givenUpAfter)
+			default:
+				p.until = before.until
+			}
+			return
+		}
 		w.hearsList(c, a)
 	case a.page != nil:
 		w.hearsPage(c, a.page)
@@ -246,7 +269,7 @@ func (w *world) judgeAnswer(c call, a answer, first bool) {
 }
 
 func (w *world) judgeUp() {
-	w.known.conn = w.conn
+	w.known.conn, w.upAt = w.conn, time.Now()
 	w.firstPage = false
 	for key, p := range w.pace {
 		p.open = nil
@@ -264,7 +287,7 @@ func (w *world) judgeDown() {
 		p.open = nil
 	}
 	w.firstPage = false
-	clear(w.tries)
+	w.givesUpOpenList()
 	w.newReading()
 	w.check()
 }

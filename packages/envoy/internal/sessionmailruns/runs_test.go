@@ -3,6 +3,7 @@ package sessionmailruns_test
 import (
 	"flag"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -25,7 +26,11 @@ func shared(t *testing.T) *runs.Runs {
 
 func play(t *testing.T, all *runs.Runs, run runs.Run) runs.Outcome {
 	t.Helper()
-	return runs.Play(t, all, run, 20*time.Second, newSample("", bend{}))
+	name := ""
+	if *givesUp {
+		name = givesUpTheOpenList
+	}
+	return runs.Play(t, all, run, 20*time.Second, newSample(name, bend{}))
 }
 
 func TestTheRightClientHoldsInEachScript(t *testing.T) {
@@ -39,6 +44,8 @@ func TestTheRightClientHoldsInEachScript(t *testing.T) {
 		})
 	}
 }
+
+var givesUp = flag.Bool("gives-up", false, "play the right client that gives an open list up for a sign-in, and not the one that lets it end")
 
 var every = flag.Bool("every", false, "play each fault at each call, and not a share of them")
 
@@ -61,5 +68,27 @@ func TestTheRightClientHoldsInItsShareOfTheRuns(t *testing.T) {
 				t.Error("the run does not reach its fault")
 			}
 		})
+	}
+}
+
+func TestTheOtherRightWaysHoldWhereALogChanges(t *testing.T) {
+	all := *shared(t)
+	names := []string{"a list is open when another log is named", "the log is lost behind an open list", "the log comes back older", "a call hears first of another log"}
+	all.Scripts = slices.DeleteFunc(all.Scripts, func(s runs.Script) bool { return !slices.Contains(names, s.Name) })
+	if len(all.Scripts) != len(names) {
+		t.Fatalf("%d scripts of %q", len(all.Scripts), names)
+	}
+	for _, way := range []string{givesUpTheOpenList, signsInBeforeItSaves} {
+		plays := func(run runs.Run) runs.Outcome {
+			return runs.Play(t, &all, run, 20*time.Second, newSample(way, bend{}))
+		}
+		for _, run := range all.Single(func(s runs.Script) runs.Outcome { return plays(runs.Run{Script: s}) }) {
+			t.Run(way+"/"+run.String(), func(t *testing.T) {
+				t.Parallel()
+				if out := plays(run); len(out.Broken) > 0 {
+					t.Errorf("%q\n%s", out.Broken, strings.Join(out.Log, "\n"))
+				}
+			})
+		}
 	}
 }
