@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 )
 
 func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
@@ -11,8 +13,9 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 	database := openTestStore(t)
 
 	initial := database.Pool.Stats()
-	if len(initial) != 1 || initial[0].Name != "system" || initial[0].Stat == nil || initial[0].Stat.MaxConns() != defaultSystemPoolSize {
-		t.Fatalf("initial Stats = %+v, want only system (MaxConns=%d)", initial, defaultSystemPoolSize)
+	requests, system := SharedPartsFor(roles.All, PoolSizes{})
+	if len(initial) != 1 || initial[0].Name != "system" || initial[0].Stat == nil || int(initial[0].Stat.MaxConns()) != system {
+		t.Fatalf("initial Stats = %+v, want only system (MaxConns=%d)", initial, system)
 	}
 	if _, err := OpenRequestPool(ctx, database.Pool); err != nil {
 		t.Fatal(err)
@@ -23,6 +26,9 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 	}
 	if _, err := database.Pool.Horizon(); err != nil {
 		t.Fatalf("open horizon pool: %v", err)
+	}
+	if _, err := database.Pool.IndexBuilds(); err != nil {
+		t.Fatalf("open index-builds pool: %v", err)
 	}
 	if _, err := database.Pool.Compaction(); err != nil {
 		t.Fatalf("open compaction pool: %v", err)
@@ -72,8 +78,8 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 		name     string
 		maxConns int32
 	}{
-		{"requests", sharedPoolSize - defaultSystemPoolSize},
-		{"system", defaultSystemPoolSize},
+		{"requests", int32(requests)},
+		{"system", int32(system)},
 		{"rooms", RoomsPoolSize},
 		{"document-checks", DocumentChecksPoolSize},
 		{"room-appends", roomAppendsPoolSize},
@@ -85,6 +91,7 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 		{"compaction", compactionPoolSize},
 		{"horizon", horizonPoolSize},
 		{"text-trees", textTreePoolSize},
+		{"index-builds", IndexBuildConnections},
 		{"github-graphql-bulk", githubGraphQLLanePoolSize},
 		{"github-graphql-targeted", githubGraphQLLanePoolSize},
 	}

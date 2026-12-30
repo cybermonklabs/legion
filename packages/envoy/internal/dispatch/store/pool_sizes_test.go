@@ -17,12 +17,12 @@ import (
 
 // PoolLimits holds every pool ConnectionsPerProcess counts beyond the ones every process opens at
 // the same size: the health probe's pool and retirement allowance, the registry's pool of one
-// connection, the HNSW freeze's direct connection and the listener connections
-// (ListenerConnections). A pool added to the sum and not here would open at production's size in a
-// test process whatever its budget.
+// connection, the HNSW freeze's direct connection, the background index builds' pool
+// (IndexBuildConnections) and the listener connections (ListenerConnections). A pool added to the
+// sum and not here would open at production's size in a test process whatever its budget.
 func TestPoolSizesHoldEveryPoolConnectionsPerProcessCounts(t *testing.T) {
 	t.Parallel()
-	if got := productionPoolSizes.total() + healthPoolSize + healthRetirementAllowance + registryPoolSize + ListenerConnections + HNSWFreezeConnections; got != ConnectionsPerProcess {
+	if got := productionPoolSizes.total() + healthPoolSize + healthRetirementAllowance + registryPoolSize + ListenerConnections + HNSWFreezeConnections + IndexBuildConnections; got != ConnectionsPerProcess {
 		t.Fatalf("production's PoolLimits and the unscaled pools hold %d connections, ConnectionsPerProcess %d", got, ConnectionsPerProcess)
 	}
 }
@@ -255,9 +255,10 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 		t.Fatalf("open with idle %v: %v", idle15s, err)
 	}
 	t.Cleanup(withIdle.Pool.Close)
-	if withIdle.Pool.Sizes() != productionPoolSizes || withIdle.Pool.Config().MaxConns != defaultSystemPoolSize {
+	_, idleSystem := SharedPartsFor(roles.All, PoolSizes{})
+	if withIdle.Pool.Sizes() != productionPoolSizes || int(withIdle.Pool.Config().MaxConns) != idleSystem {
 		t.Errorf("WithMaxConnIdleTime alone changed pool sizes: Sizes=%+v MaxConns=%d, want %+v and %d",
-			withIdle.Pool.Sizes(), withIdle.Pool.Config().MaxConns, productionPoolSizes, defaultSystemPoolSize)
+			withIdle.Pool.Sizes(), withIdle.Pool.Config().MaxConns, productionPoolSizes, idleSystem)
 	}
 	request15, err := OpenRequestPool(ctx, withIdle.Pool)
 	if err != nil {

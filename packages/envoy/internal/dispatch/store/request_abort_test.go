@@ -1972,6 +1972,7 @@ var abortInventory = map[string]struct {
 	"relay":                   {noRequestStatement, "the delivery relay, on the outbox intent pass's context (api.Background.RelayIntent)"},
 	"compaction":              {noRequestStatement, "document compaction: its sweep, its queue and the rooms' close, on contexts of their own"},
 	"text-trees":              {noRequestStatement, "the display tree fill (texttreefill.Run)"},
+	"index-builds":            {noRequestStatement, "the owed, search and meaning-vector index builds (Store.BuildOwedIndexes, BuildSearchIndexes and BuildMeaningVectorIndexes), background jobs"},
 	"github-graphql-bulk":     {noRequestStatement, "the GitHub GraphQL slot (TakeGraphQLSlot) of the CI reconcile's rollups and the merge window's and merge bot's reads, background passes"},
 	"github-graphql-targeted": {noRequestStatement, "the GitHub GraphQL slot (TakeGraphQLSlot) of the CI repairs' and the merge window's reads, background passes"},
 }
@@ -2038,6 +2039,10 @@ func openEveryPool(t *testing.T, pool *Pool) {
 		"compaction": func() error { _, err := pool.Compaction(); return err },
 		"horizon":    func() error { _, err := pool.Horizon(); return err },
 		"text-trees": func() error { _, err := pool.TextTrees(); return err },
+		"index-builds": func() error {
+			_, err := pool.IndexBuilds()
+			return err
+		},
 		"github-graphql-bulk": func() error {
 			_, err := pool.githubGraphQLPool(true)
 			return err
