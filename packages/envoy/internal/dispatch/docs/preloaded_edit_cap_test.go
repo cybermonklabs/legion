@@ -55,8 +55,8 @@ func TestACatchUpPastTheDecodeCapIsRefusedWithoutChangingHistory(t *testing.T) {
 	if failed == nil {
 		t.Fatal("the refused edit retained no write to inspect")
 	}
-	if failure := failed.state.failure(); !errors.Is(failure, ErrDocumentUnloadable) {
-		t.Fatalf("the unloadable cold fallback recorded room failure %v, want ErrDocumentUnloadable", failure)
+	if failure := failed.state.failure(); !errors.Is(failure, crdt.ErrInvalidUpdate) {
+		t.Fatalf("the unloadable cold fallback recorded room failure %v, want the decode's crdt.ErrInvalidUpdate", failure)
 	}
 }
 

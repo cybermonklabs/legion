@@ -33,9 +33,10 @@ func (s *InvalidLoadOnceStore) takeInvalid(room string) bool {
 	return invalid
 }
 
-// LoadRoom is where the injection sits: the rebuild route and every reader that builds a room
-// loads through it (docs.StoredLoad), and the stored history's own head and generation come back
-// with the undecodable bytes, so the rebuild that follows judges the history that stands.
+// LoadRoom returns undecodable bytes where the injection is armed: the rebuild route and every reader
+// that builds a room load through it (docs.StoredLoad), and the stored history's own head and generation
+// come back with the bytes, so the rebuild that follows judges the history that stands. LoadDocument and
+// LoadForEdit decode for their callers, so there the injection is the refusal itself.
 func (s *InvalidLoadOnceStore) LoadRoom(ctx context.Context, room string) (docs.StoredLoad, error) {
 	invalid := s.takeInvalid(room)
 	loaded, err := s.VersionedStore.LoadRoom(ctx, room)
