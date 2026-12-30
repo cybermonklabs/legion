@@ -781,6 +781,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The notification stream's four end readers (`NextStoredMessage`, `FirstStoredMessageSince`, `LastStoredMessage` and `LastStoredSequence`) answer `nats.ErrMsgNotFound` or zero only when the leader lists no message the read requested, and a listed message they cannot read twice is `bus.ErrUnreadableSubject`, which callers in the listener, Dispatch's outbox and the session reaper treat as an unfinished read.
   `StoredSubjects`, which lists the subjects a lane holds, follows the same rule: an answer that is not the leader's, or that lists fewer subjects than it counts, is an error, so a subject missing from its list held nothing at or below the stream sequence that the answer names.
   A member of a stream's several copies whose Raft node does not run yet names itself as the leader, gives no time since when, and can hold less than the stream, so its answer is not the leader's (`answeredByLeader`).
+  A server whose copy had a write error stays in the stream's group, knows no leader and answers at once, beside the leader, until it is restarted.
+  A client takes the first answer to a request.
+  So a key list, the read of a listed key and the state that a listing of the private projects starts from are asked again where the first answer is not the leader's, for up to a second that the reads of one caller share (`bus.LeaderAsks`).
+  That reaches the leader from a client whose server is not nearer to the broken one than to the leader; from there, and from the broken server itself, the broken one answers first each time.
   A shared read filter must not erase a role or session the caller already knows: the caller carries that identity to the single persistent-miss ERROR and count boundary.
   Identity belongs in the ERROR, never in metric labels; listener writer values remain bounded to `listener_session` and `listener_role`, and caller identity cannot change another service's configured writer.
 
@@ -917,11 +921,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Before its first synced listing, a listener treats a missing or unsynced bucket as absent and reads no project as private, because there is no complete list to enforce.
   With `ENVOY_STREAMS_OPERATOR_MADE=1` it is unknown instead, from the first read: the hub's operator makes the bucket, so its absence says nothing of which projects are private.
   A refused read is unknown even before that listing, and a missing, unsynced or refused bucket after it is unknown until another synced listing.
-  An unchanged stream may reuse the list for less than 3 seconds after its last full read; the next 2-second refresh reads every key again.
-  A shortcut does not renew the list's freshness, and a failed full read disables the shortcut until a full read succeeds.
-  Other failed reads keep the last list for 30 seconds from that full read, after which the listener refuses acts for projects the token does not name.
-  A private-project listing reads each key that the stream's leader lists from that leader, and a key that the leader cannot read from another copy of the stream (`bus.KeyValue.HeldEntries`).
+  An unchanged stream may reuse the list for less than 3 seconds after its last full read; the next 2-second refresh reads every key again, and after a failed full read each refresh does until one succeeds.
+  The last complete list serves for 30 seconds from the moment the listener last asked the stream's leader and learned that nothing was written since that list, also where the full read then fails: Dispatch tells nobody that a project is private before its entry is stored.
+  Where the stream moved and the full read fails, or no leader answers, as on a client of a server that knows none, the 30 seconds run out, and the listener then refuses acts for projects the token does not name.
+  A list that goes on through failed reads shows no refusal, so the listener repeats its WARN on them every 30 seconds.
+  A private-project listing reads each key that the stream's leader lists from that leader (`bus.KeyValue.HeldEntries`).
+  It takes a key from another copy of the stream where the leader cannot read it, or where only a server that knows no leader answers the read.
   Another copy counts only once it delivered the leader's last sequence: a copy that is behind can hold a deletion from before the project's newest private switch.
+  It counts only where nothing was written to the stream during its watch: a write removes the entry that it replaces, and a copy that catches up can lose a private switch before the watch comes to it.
+  NATS puts each watch on a copy at random, and a watch on a copy that cannot open the block of an entry never reaches the last sequence, so a listing makes up to three watches of a second each.
+  The reads of the listed keys end after 6 seconds, so that the watches fit into the 10 seconds that a listener gives a listing.
   Where no copy reads a listed project or the completion marker, the listing is a failed read, never a complete list with that key omitted (`bus.UnreadKeysError`).
   A failed read after an absent reading, a missing or unsynced bucket before the first synced listing, leaves no list at once.
 

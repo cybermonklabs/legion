@@ -617,7 +617,7 @@ type cachedStateStream struct {
 }
 
 func (s cachedStateStream) CachedInfo() *jetstream.StreamInfo {
-	return &jetstream.StreamInfo{Config: jetstream.StreamConfig{Name: s.name}}
+	return &jetstream.StreamInfo{Config: jetstream.StreamConfig{Name: s.name}, Cluster: &jetstream.ClusterInfo{Leader: "here"}}
 }
 
 type namedBucket struct {

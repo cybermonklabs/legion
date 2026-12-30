@@ -23,6 +23,11 @@ var ErrIncompleteKeyList = errors.New("the bucket's key list did not add up to o
 
 var ErrKeyListBehind = errors.New("the bucket's key list came from a copy of its stream that is not its leader, or is behind the sequence asked for")
 
+var (
+	errStreamWritten   = errors.New("the bucket's stream was written to after the state that the copy reached")
+	errStreamMadeAgain = errors.New("the bucket's stream is another one than the one that was listed, or an earlier leader answered for it")
+)
+
 type subjectsPage struct {
 	Error   *jetstream.APIError    `json:"error,omitempty"`
 	Total   int                    `json:"total"`
@@ -32,20 +37,15 @@ type subjectsPage struct {
 }
 
 const (
-	// heldReadsAtOnce is how many keys a listing asks of the leader at one time.
 	heldReadsAtOnce = 16
-	// heldReadsWait bounds those reads, so that they leave the watches their time in the 10 seconds
-	// that a listener gives a whole listing.
-	heldReadsWait = 6 * time.Second
-	// otherCopyTries and otherCopyWait bound the watches of a listing. The server picks a copy at random
-	// for each, and one may be the leader's own. A watch ends early at a copy that reads the bucket's
-	// newest message, and otherwise at its bound.
-	otherCopyTries = 3
-	otherCopyWait  = time.Second
+	heldReadsWait   = 6 * time.Second
+	otherCopyTries  = 3
+	otherCopyWait   = time.Second
 )
 
 // UnreadKeysError names the keys that a listing of a bucket's stream gave and that neither its leader
-// nor another copy read. Copy is why the last copy was not asked to the end, if it was not.
+// nor another copy read. Copy is why the last copy does not count. It is nil where that copy is behind, or
+// counts and cannot read the keys either.
 type UnreadKeysError struct {
 	Bucket string
 	Keys   []string
@@ -62,57 +62,84 @@ func (e *UnreadKeysError) Error() string {
 
 func (e *UnreadKeysError) Is(target error) bool { return target == ErrUnreadableSubject }
 
-// Held is what a bucket holds: the state of its stream as the listing began, and the live entries in the
-// list's order. FromCopy is the revision, at another copy, of each key that the leader lists and cannot
-// read. Such a key without an entry is deleted.
+// Held is what a bucket holds: the leader's state that the listing started from, and the live entries in the
+// list's order. Deleted is the revision of each listed key whose newest message is a deletion. FromCopy names
+// the keys that the leader lists and did not give, and that another copy of the stream gave.
 type Held struct {
 	State    StreamState
 	Entries  []nats.KeyValueEntry
-	FromCopy map[string]uint64
+	Deleted  map[string]uint64
+	FromCopy []string
 }
 
-// HeldEntries reads each key that the stream's leader lists under keys, and leaves out one whose newest
-// message is a deletion. It reads from the leader. A key that the leader lists and cannot read is taken
-// from another copy of the stream, if that copy is as new as the list (watchedThrough). An error after
-// the listing comes with the entries read so far. It is an *UnreadKeysError where every other key was
-// read.
+// HeldEntries is HeldEntriesFrom the state that the stream's leader gives now.
 func (kv KeyValue) HeldEntries(ctx context.Context, keys string) (Held, error) {
 	ctx, cancel := kv.boundedRead(ctx)
 	defer cancel()
-	state, err := kv.ReadStreamState(ctx)
-	eventline.APIError("KeyValue.HeldEntries", "STREAM.INFO", err)
+	state, err := kv.ReadLeadersState(ctx)
 	if err != nil {
 		return Held{}, err
 	}
+	return kv.HeldEntriesFrom(ctx, keys, state)
+}
+
+// HeldEntriesFrom reads each key that the stream's leader lists under keys. The list has to reach the last
+// sequence of state, which the caller has from the leader. It reads each key from the leader. A key that the
+// leader lists and does not give is taken from another copy of the stream. A watch delivers in the order of
+// the revisions, so a copy that delivers the leader's last sequence holds each write up to it. A copy counts
+// only where it did, and where the leader's state after the watch shows that nothing was written meanwhile: a
+// write removes the entry that it replaces, and a copy that catches up can lose that entry before the watch
+// comes to it. An error after the listing comes with the entries read so far. It is an *UnreadKeysError where
+// every other key was read. The caller's state shows that the bucket is there, so no error says that it is
+// missing (BucketMissing).
+func (kv KeyValue) HeldEntriesFrom(ctx context.Context, keys string, state StreamState) (Held, error) {
+	ctx, cancel := kv.boundedRead(ctx)
+	defer cancel()
 	listed, err := kv.StoredKeys(ctx, keys, state.LastSeq)
 	if err != nil {
-		return Held{}, err
+		return Held{}, afterState(err)
 	}
 	entries, unread, err := kv.readListed(ctx, listed)
 	held := func() Held {
-		return Held{State: state, Entries: slices.DeleteFunc(slices.Clone(entries), func(entry nats.KeyValueEntry) bool { return entry == nil })}
+		answer := Held{State: state, Deleted: map[string]uint64{}}
+		for _, entry := range entries {
+			switch {
+			case entry == nil:
+			case entry.Operation() == nats.KeyValuePut:
+				answer.Entries = append(answer.Entries, entry)
+			default:
+				answer.Deleted[entry.Key()] = entry.Revision()
+			}
+		}
+		return answer
 	}
 	if err != nil || len(unread) == 0 {
-		return held(), err
+		return held(), afterState(err)
 	}
+	var fromCopy []string
 	var copyErr error
-	if !state.FromLeader {
-		copyErr = ErrNotFromLeader
-	}
-	fromCopy := map[string]uint64{}
-	for try := 0; try < otherCopyTries && state.FromLeader && len(unread) > 0 && ctx.Err() == nil; try++ {
+	before := state
+	for try := 0; try < otherCopyTries && len(unread) > 0 && ctx.Err() == nil; try++ {
 		var watched map[string]jetstream.KeyValueEntry
-		watched, copyErr = kv.watchedThrough(ctx, state.LastSeq)
+		if watched, copyErr = kv.watchedThrough(ctx, before.LastSeq); watched == nil {
+			continue
+		}
+		after, err := kv.ReadLeadersState(ctx)
+		if err == nil {
+			err = unwritten(before, after)
+		}
+		if errors.Is(err, errStreamWritten) {
+			before = after
+		}
+		if copyErr = err; err != nil {
+			continue
+		}
 		unread = slices.DeleteFunc(unread, func(i int) bool {
 			entry, delivered := watched[listed[i]]
-			if !delivered {
-				return false
+			if delivered {
+				entries[i], fromCopy = watchedEntry{entry}, append(fromCopy, listed[i])
 			}
-			fromCopy[entry.Key()] = entry.Revision()
-			if entry.Operation() == jetstream.KeyValuePut {
-				entries[i] = watchedPut{entry}
-			}
-			return true
+			return delivered
 		})
 	}
 	answer := held()
@@ -130,10 +157,25 @@ func (kv KeyValue) HeldEntries(ctx context.Context, keys string) (Held, error) {
 	return answer, left
 }
 
-// readListed reads each listed key from the leader: the live entry in the key's place, and the places of
-// the keys that the leader cannot read. Any other error ends the reads.
+func unwritten(before, after StreamState) error {
+	switch {
+	case !after.Created.Equal(before.Created) || after.LastSeq < before.LastSeq:
+		return errStreamMadeAgain
+	case !after.Unchanged(before):
+		return errStreamWritten
+	}
+	return nil
+}
+
+func afterState(err error) error {
+	if BucketMissing(err) {
+		return errors.New(err.Error())
+	}
+	return err
+}
+
 func (kv KeyValue) readListed(ctx context.Context, listed []string) (entries []nats.KeyValueEntry, unread []int, err error) {
-	ctx, cancel := clock.WithShownTimeout(kv.owner.ownClock(), ctx, heldReadsWait)
+	ctx, cancel := clock.WithShownTimeout(kv.owner.ownClock(), ShareLeaderAsks(ctx), heldReadsWait)
 	defer cancel()
 	entries = make([]nats.KeyValueEntry, len(listed))
 	missed := make([]bool, len(listed))
@@ -141,12 +183,12 @@ func (kv KeyValue) readListed(ctx context.Context, listed []string) (entries []n
 	reads.SetLimit(heldReadsAtOnce)
 	for i, key := range listed {
 		reads.Go(func() error {
-			entry, err := kv.GetListedFromLeader(ctx, key)
+			entry, err := kv.newestListed(ctx, key)
 			switch {
 			case err == nil:
 				entries[i] = entry
 			case errors.Is(err, nats.ErrKeyNotFound):
-			case errors.Is(err, ErrUnreadableSubject):
+			case errors.Is(err, ErrUnreadableSubject), errors.Is(err, ErrNoLeaderAnswered), notTheLeaders(err):
 				missed[i] = true
 			default:
 				return fmt.Errorf("read %s of KV bucket %s from its stream's leader: %w", key, kv.Bucket(), err)
@@ -163,17 +205,14 @@ func (kv KeyValue) readListed(ctx context.Context, listed []string) (entries []n
 	return entries, unread, err
 }
 
-type watchedPut struct {
+type watchedEntry struct {
 	jetstream.KeyValueEntry
 }
 
-func (watchedPut) Operation() nats.KeyValueOp { return nats.KeyValuePut }
+func (e watchedEntry) Operation() nats.KeyValueOp {
+	return nats.KeyValueOp(e.KeyValueEntry.Operation())
+}
 
-// watchedThrough is the newest entry of each key that one watch of the whole bucket delivers, or none
-// where the watch delivers no revision at or past through, the leader's last sequence: its copy can be
-// behind. A watch delivers in the order of the revisions, so once it delivers one at or past through, its
-// copy holds every write up to through, and a key that it did not deliver by then is one that this copy
-// cannot read either.
 func (kv KeyValue) watchedThrough(ctx context.Context, through uint64) (map[string]jetstream.KeyValueEntry, error) {
 	ctx, cancel := clock.WithShownTimeout(kv.owner.ownClock(), ctx, otherCopyWait)
 	defer cancel()
@@ -200,10 +239,10 @@ func (n *CopyNote) Listed(log *slog.Logger, bucket string, held Held) {
 	needs := len(held.FromCopy) > 0
 	switch {
 	case needs && !n.needed:
-		log.Warn("the leader of a bucket's stream cannot read entries that it lists; another copy of the stream answers for them",
-			slog.String("bucket", bucket), slog.Any("keys", slices.Sorted(maps.Keys(held.FromCopy))))
+		log.Warn("the leader of a bucket's stream did not give the entries of keys that it lists; another copy of the stream gave them",
+			slog.String("bucket", bucket), slog.Any("keys", slices.Sorted(slices.Values(held.FromCopy))))
 	case !needs && n.needed:
-		log.Info("the leader of a bucket's stream reads every entry that it lists again", slog.String("bucket", bucket))
+		log.Info("the leader of a bucket's stream gives the entry of every key that it lists again", slog.String("bucket", bucket))
 	}
 	n.needed = needs
 }
@@ -247,13 +286,17 @@ func (kv KeyValue) subjectsPageAt(ctx context.Context, keys string, offset int) 
 	if err != nil {
 		return subjectsPage{}, err
 	}
-	answer, err := kv.requestStream(ctx, subject, request)
-	if err != nil {
-		return subjectsPage{}, err
-	}
-	page, err := decodeSubjectsPage(answer.Data)
-	eventline.APIError("KeyValue.subjectsPageAt", "STREAM.INFO", err)
-	return page, err
+	return askLeader(ctx, kv, func(page subjectsPage, err error) bool {
+		return err == nil && answeredByLeader(page.Cluster, page.Config.Replicas) == nil || err != nil && !notTheLeaders(err)
+	}, func(ctx context.Context) (subjectsPage, error) {
+		answer, err := kv.requestStream(ctx, subject, request)
+		if err != nil {
+			return subjectsPage{}, err
+		}
+		page, err := decodeSubjectsPage(answer.Data)
+		eventline.APIError("KeyValue.subjectsPageAt", "STREAM.INFO", err)
+		return page, err
+	})
 }
 
 func (kv KeyValue) requestStream(ctx context.Context, subject string, request []byte) (*nats.Msg, error) {

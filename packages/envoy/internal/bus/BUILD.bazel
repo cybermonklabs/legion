@@ -13,6 +13,7 @@ go_library(
         "acknowledged_sends.go",
         "addressed.go",
         "adoption.go",
+        "ask_leader.go",
         "async.go",
         "bucket_grant.go",
         "callback_lines.go",

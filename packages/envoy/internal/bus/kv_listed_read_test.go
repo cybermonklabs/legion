@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -303,7 +305,7 @@ func TestAListingTakesFromAnotherCopyOnlyWhereItIsAsNewAsTheList(t *testing.T) {
 	behindDeleted := copyAnswer{ends: true, entries: []copiedEntry{entry("value", 1, jetstream.KeyValueDelete), entry("gone", 2, jetstream.KeyValueDelete)}}
 	behindHeld := copyAnswer{ends: true, entries: []copiedEntry{entry("value", 1, jetstream.KeyValuePut), entry("gone", 2, jetstream.KeyValuePut)}}
 	const lastHeld, valueHeld, valueCopied = "last=written (KeyValuePutOp)", "value=written (KeyValuePutOp)", "value=copied (KeyValuePutOp)"
-	neither := []string{"gone", "value"}
+	neither, deletedAt := []string{"gone", "value"}, revisions["gone"]+1
 	for _, row := range []struct {
 		name    string
 		copies  []copyAnswer
@@ -334,8 +336,8 @@ func TestAListingTakesFromAnotherCopyOnlyWhereItIsAsNewAsTheList(t *testing.T) {
 				t.Errorf("the listing made %d watches, want %d", copied.made, row.watches)
 			}
 			if row.unread == nil {
-				if err != nil || listed.FromCopy["value"] != revisions["value"] || listed.FromCopy["gone"] == 0 || len(listed.FromCopy) != 2 {
-					t.Errorf("HeldEntries took %v from another copy (%v), want the revisions of value and gone, and no error", listed.FromCopy, err)
+				if err != nil || !slices.Equal(slices.Sorted(slices.Values(listed.FromCopy)), neither) || len(listed.Deleted) != 1 || listed.Deleted["gone"] != deletedAt {
+					t.Errorf("HeldEntries took %v from another copy and holds the deletions %v (%v), want both keys, gone deleted at %d, and no error", listed.FromCopy, listed.Deleted, err, deletedAt)
 				}
 				return
 			}
@@ -350,9 +352,154 @@ func TestAListingTakesFromAnotherCopyOnlyWhereItIsAsNewAsTheList(t *testing.T) {
 	}
 }
 
-// TestAListingThatAStartingMemberBeganAsksNoOtherCopy: the state before the list is the answer of a member
-// that has no Raft node yet and holds nothing. Any copy passes its last sequence, 0, one that is behind too.
-func TestAListingThatAStartingMemberBeganAsksNoOtherCopy(t *testing.T) {
+type changingListing struct {
+	js      natsgo.JetStreamContext
+	held    bus.KeyValue
+	kv      bus.KeyValue
+	deleted uint64
+	first   uint64
+	onList  func()
+	onWatch func()
+	began   atomic.Bool
+}
+
+func newChangingListing(t *testing.T, later ...string) *changingListing {
+	t.Helper()
+	url := testnats.URL(t)
+	l := &changingListing{}
+	l.js, l.held = listedKeys(t, url)
+	l.put(t, "switched", "before")
+	if err := l.held.Delete("switched"); err != nil {
+		t.Fatalf("delete switched: %v", err)
+	}
+	l.deleted = 2
+	for _, key := range later {
+		l.put(t, key, "again")
+	}
+	l.first = l.put(t, "last", "written")
+	unread := bustest.StartUnreadableKeys(t, url, listedBucket)
+	infos := testnats.StartPublishRewriteRelayOn(t, unread.URL(), "$JS.API.STREAM.INFO.KV_"+listedBucket, func(data []byte) ([]byte, error) {
+		if change := l.onList; change != nil && l.began.Load() && strings.Contains(string(data), `"subjects_filter"`) {
+			l.onList = nil
+			change()
+		}
+		return data, nil
+	})
+	_, l.kv = listedKeys(t, infos.URL())
+	unread.Fail(bustest.LastRead, testnats.KVSubject(listedBucket, "switched"), -1)
+	return l
+}
+
+func (l *changingListing) put(t *testing.T, key, value string) uint64 {
+	t.Helper()
+	revision, err := l.held.Put(key, []byte(value))
+	if err != nil {
+		t.Errorf("put %s: %v", key, err)
+	}
+	return revision
+}
+
+func (l *changingListing) list(t *testing.T, then copyAnswer) (bus.Held, error) {
+	t.Helper()
+	old := copyAnswer{ends: true, entries: []copiedEntry{
+		{key: "switched", revision: l.deleted, op: jetstream.KeyValueDelete}, {key: "last", revision: l.first, op: jetstream.KeyValuePut}}}
+	copied := &copyWatches{KeyValue: l.kv.WatchHandle(), answers: []copyAnswer{old, then}, before: func() {
+		if change := l.onWatch; change != nil {
+			l.onWatch = nil
+			change()
+		}
+	}}
+	l.began.Store(true)
+	return bus.NewKeyValue(l.kv.Legacy(), copied, l.kv.Streams()).HeldEntries(testwait.Context(t), ">")
+}
+
+// TestAListingTakesNoCopyThatMissedAWrite: a copy reaches the last sequence of the listing's first state and
+// did not deliver the newest entry of "switched". Before the list, that entry was written after the state was
+// read. During the watch, a write replaced the entry that the copy would have delivered next.
+func TestAListingTakesNoCopyThatMissedAWrite(t *testing.T) {
+	t.Parallel()
+	for _, when := range []string{"before the list", "during the watch"} {
+		for _, row := range []struct {
+			name string
+			then copyAnswer
+			want []string
+		}{
+			{name: "no copy has it", then: copyAnswer{ends: true}, want: []string{"last=written (KeyValuePutOp)"}},
+			{name: "the next copy has it", then: copyAnswer{real: true}, want: []string{"last=written (KeyValuePutOp)", "switched=newest (KeyValuePutOp)"}},
+		} {
+			t.Run(when+" and "+row.name, func(t *testing.T) {
+				t.Parallel()
+				var l *changingListing
+				if when == "before the list" {
+					l = newChangingListing(t)
+					l.onList = func() { l.put(t, "switched", "newest") }
+				} else {
+					l = newChangingListing(t, "switched")
+					l.onWatch = func() { l.put(t, "switched", "newest") }
+				}
+				listed, err := l.list(t, row.then)
+				if got := slices.Sorted(slices.Values(entriesOf(listed.Entries))); !slices.Equal(got, row.want) {
+					t.Errorf("HeldEntries = %v, want %v", got, row.want)
+				}
+				if whole := len(row.want) == 2; errors.Is(err, bus.ErrUnreadableSubject) == whole {
+					t.Errorf("HeldEntries answers %v, want an unread key %t", err, !whole)
+				}
+			})
+		}
+	}
+}
+
+// TestAListingAnswersItsFirstState: a key written after the list is not in it, so the state of the answer is
+// the one from before the list, and the next look sees that the stream changed.
+func TestAListingAnswersItsFirstState(t *testing.T) {
+	t.Parallel()
+	l := newChangingListing(t)
+	l.onWatch = func() { l.put(t, "later", "written") }
+	listed, err := l.list(t, copyAnswer{real: true})
+	if err != nil {
+		t.Fatalf("HeldEntries: %v", err)
+	}
+	if got := entriesOf(listed.Entries); !slices.Equal(got, []string{"last=written (KeyValuePutOp)"}) {
+		t.Errorf("HeldEntries = %v, want last alone", got)
+	}
+	now, err := l.held.ReadStreamState(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("read the stream's state: %v", err)
+	}
+	if listed.State.LastSeq != l.first || now.Unchanged(listed.State) {
+		t.Errorf("the listing answers the state through %d, and the stream now goes through %d; want the first state's %d, which the next look reads as changed", listed.State.LastSeq, now.LastSeq, l.first)
+	}
+}
+
+// TestAListingTakesNoCopyOfAStreamThatWasMadeAgain: the bucket is made again during the watch. An entry of
+// the new stream says nothing of the list.
+func TestAListingTakesNoCopyOfAStreamThatWasMadeAgain(t *testing.T) {
+	t.Parallel()
+	l := newChangingListing(t)
+	l.onWatch = func() {
+		if err := l.js.DeleteKeyValue(listedBucket); err != nil {
+			t.Errorf("delete the bucket: %v", err)
+		}
+		made, err := l.js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: listedBucket, Storage: natsgo.MemoryStorage})
+		if err != nil {
+			t.Errorf("make the bucket again: %v", err)
+			return
+		}
+		for range l.first + 1 {
+			if _, err := made.Put("switched", []byte("of the new stream")); err != nil {
+				t.Errorf("put switched again: %v", err)
+			}
+		}
+	}
+	listed, err := l.list(t, copyAnswer{real: true})
+	if !errors.Is(err, bus.ErrUnreadableSubject) {
+		t.Errorf("HeldEntries = %v (%v), want an error that names switched", entriesOf(listed.Entries), err)
+	}
+}
+
+// TestAListingTakesNoCopyThatAStartingMemberVouchesFor: a member that has no Raft node yet and holds nothing
+// answers each question for the stream's state after a watch. It names itself as the leader.
+func TestAListingTakesNoCopyThatAStartingMemberVouchesFor(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
 	_, held := listedKeys(t, url)
@@ -363,12 +510,224 @@ func TestAListingThatAStartingMemberBeganAsksNoOtherCopy(t *testing.T) {
 	member := testnats.StartStartingMember(t, unread.URL(), "KV_"+listedBucket)
 	_, kv := listedKeys(t, member.URL())
 	unread.Fail(bustest.LastRead, testnats.KVSubject(listedBucket, "value"), -1)
-	member.Answers(func(ofSubjects bool) bool { return !ofSubjects })
-	copied := &copyWatches{KeyValue: kv.WatchHandle(), answers: []copyAnswer{{ends: true, entries: []copiedEntry{{key: "value", revision: 1, op: jetstream.KeyValueDelete}}}}}
+	copied := &copyWatches{KeyValue: kv.WatchHandle(), answers: []copyAnswer{{ends: true, entries: []copiedEntry{{key: "value", revision: 1, op: jetstream.KeyValueDelete}}}},
+		before: func() { member.Answers(func(ofSubjects bool) bool { return !ofSubjects }) }}
 	listed, err := bus.NewKeyValue(kv.Legacy(), copied, kv.Streams()).HeldEntries(testwait.Context(t), ">")
 	var named *bus.UnreadKeysError
-	if !errors.As(err, &named) || !errors.Is(named.Copy, bus.ErrNotFromLeader) || copied.made != 0 {
-		t.Errorf("HeldEntries = %v after %d watches (%v), want no watch and an error that names value and says that the leader did not answer", entriesOf(listed.Entries), copied.made, err)
+	if !errors.As(err, &named) || !errors.Is(named.Copy, bus.ErrNotFromLeader) {
+		t.Errorf("HeldEntries = %v (%v), want an error that names value and says that the leader did not answer", entriesOf(listed.Entries), err)
+	}
+}
+
+// TestAListingIsWholeBesideAMemberThatKnowsNoLeader: such a member answers the first asking of each question for
+// the stream's state and of each read of a message. The questions are asked again, and the leader answers them.
+// So another copy is asked only for a key that the leader cannot read, and one watch of it is enough.
+func TestAListingIsWholeBesideAMemberThatKnowsNoLeader(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		unread bool
+		copied int
+	}{
+		{name: "where the leader reads each key"},
+		{name: "where the leader cannot read one", unread: true, copied: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			_, held := listedKeys(t, url)
+			for _, key := range []string{"first", "second", "third"} {
+				if _, err := held.Put(key, []byte("written")); err != nil {
+					t.Fatalf("put %s: %v", key, err)
+				}
+			}
+			unread := bustest.StartUnreadableKeys(t, url, listedBucket)
+			if row.unread {
+				unread.Fail(bustest.LastRead, testnats.KVSubject(listedBucket, "second"), -1)
+			}
+			_, kv := listedKeys(t, testnats.StartLeaderlessMember(t, unread.URL(), "KV_"+listedBucket).URL())
+			copied := &copyWatches{KeyValue: kv.WatchHandle(), answers: []copyAnswer{{real: true}}}
+			listed, err := bus.NewKeyValue(kv.Legacy(), copied, kv.Streams()).HeldEntries(testwait.Context(t), ">")
+			if want := []string{"first=written (KeyValuePutOp)", "second=written (KeyValuePutOp)", "third=written (KeyValuePutOp)"}; err != nil || !slices.Equal(entriesOf(listed.Entries), want) {
+				t.Errorf("HeldEntries = %v (%v), want %v", entriesOf(listed.Entries), err, want)
+			}
+			if len(listed.FromCopy) != row.copied || copied.made != row.copied {
+				t.Errorf("the listing made %d watches and took %v from another copy, want %d", copied.made, listed.FromCopy, row.copied)
+			}
+		})
+	}
+}
+
+// TestAListingGoesOnWhereNoLeaderAnswers: such a member answers each asking of a question. Another copy then
+// answers for the keys. A watch proves nothing where the state after it is the member's.
+func TestAListingGoesOnWhereNoLeaderAnswers(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name                  string
+		lost, watches, copied int
+	}{
+		{name: "for the keys", watches: 1, copied: 2},
+		{name: "for the keys and the state after the first watch", lost: 1, watches: 2, copied: 2},
+		{name: "for the keys and the state after each watch", lost: 3, watches: 3},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			_, held := listedKeys(t, url)
+			var entries []copiedEntry
+			for _, key := range []string{"first", "second"} {
+				revision, err := held.Put(key, []byte("written"))
+				if err != nil {
+					t.Fatalf("put %s: %v", key, err)
+				}
+				entries = append(entries, copiedEntry{key: key, revision: revision, op: jetstream.KeyValuePut})
+			}
+			member := testnats.StartLeaderlessMember(t, url, "KV_"+listedBucket)
+			_, kv := listedKeys(t, member.URL())
+			member.Answers(testnats.AnswersNever, testnats.AnswersAlone)
+			copied := &copyWatches{KeyValue: kv.WatchHandle(), answers: []copyAnswer{{ends: true, entries: entries}}}
+			copied.before = func() {
+				states := testnats.AnswersNever
+				if copied.made <= row.lost {
+					states = testnats.AnswersAlone
+				}
+				member.Answers(states, testnats.AnswersAlone)
+			}
+			listed, err := bus.NewKeyValue(kv.Legacy(), copied, kv.Streams()).HeldEntries(testwait.Context(t), ">")
+			if copied.made != row.watches || len(listed.FromCopy) != row.copied || len(listed.Entries) != row.copied {
+				t.Errorf("the listing made %d watches and took %v from them, want %d watches and %d keys", copied.made, listed.FromCopy, row.watches, row.copied)
+			}
+			if row.copied != 0 {
+				if err != nil {
+					t.Errorf("HeldEntries: %v", err)
+				}
+				return
+			}
+			var named *bus.UnreadKeysError
+			if !errors.As(err, &named) || len(named.Keys) != 2 || !errors.Is(named.Copy, bus.ErrNotFromLeader) {
+				t.Errorf("HeldEntries = %v (%v), want an error that names both keys and says that no leader answered", entriesOf(listed.Entries), err)
+			}
+		})
+	}
+}
+
+// TestAListingRefusesAListFromBeforeItsState: a former leader that does not know it yet can answer the list
+// after its successor gave the state. The list then lacks a write that the state holds.
+func TestAListingRefusesAListFromBeforeItsState(t *testing.T) {
+	t.Parallel()
+	_, held := listedKeys(t, testnats.URL(t))
+	if _, err := held.Put("value", []byte("written")); err != nil {
+		t.Fatalf("put value: %v", err)
+	}
+	ctx := testwait.Context(t)
+	state, err := held.ReadLeadersState(ctx)
+	if err != nil {
+		t.Fatalf("read the stream's state: %v", err)
+	}
+	if listed, err := held.HeldEntriesFrom(ctx, ">", state); err != nil || len(listed.Entries) != 1 || listed.State != state {
+		t.Fatalf("HeldEntriesFrom the state = %v (%v), want the key and that state", entriesOf(listed.Entries), err)
+	}
+	state.LastSeq++
+	if listed, err := held.HeldEntriesFrom(ctx, ">", state); !errors.Is(err, bus.ErrKeyListBehind) || len(listed.Entries) != 0 {
+		t.Errorf("HeldEntriesFrom a state one write later = %v (%v), want bus.ErrKeyListBehind", entriesOf(listed.Entries), err)
+	}
+}
+
+// TestAKeyThatTheLeaderListedIsUnreadWhereTheLastListFails: the leader lists the key and finds no message, and
+// the list after the second read fails. The key is there, so the answer is no failed list alone.
+func TestAKeyThatTheLeaderListedIsUnreadWhereTheLastListFails(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	_, held := listedKeys(t, url)
+	if _, err := held.Put("value", []byte("written")); err != nil {
+		t.Fatalf("put value: %v", err)
+	}
+	unread := bustest.StartUnreadableKeys(t, url, listedBucket)
+	unread.Fail(bustest.LastRead, testnats.KVSubject(listedBucket, "value"), -1)
+	lists := testnats.StartUnansweredSubjectInfoRelayOn(t, unread.URL(), "KV_"+listedBucket, testnats.KVSubject(listedBucket, "value"))
+	testnats.RespondOn(t, testnats.Connect(t, url), "test.failed-list", testnats.Unavailable)
+	_, kv := listedKeys(t, lists.URL())
+	lists.Misdirect(1, math.MaxInt, "test.failed-list")
+	entry, err := kv.GetListedFromLeader(testwait.Context(t), "value")
+	if !errors.Is(err, bus.ErrUnreadableSubject) || !strings.Contains(fmt.Sprint(err), "temporarily unavailable") || entry != nil {
+		t.Errorf("GetListedFromLeader = %v (%v), want bus.ErrUnreadableSubject that says why the list failed", entry, err)
+	}
+}
+
+// TestAListingsLimitsLeaveAListenerTimeForAnother: a listener keeps its last list for 30 seconds. The reads of
+// the keys end after 6 seconds, the questions to a leader beside another server's answers after 1, and each
+// watch of a copy after 1, so that a listing ends within the 10 seconds that a listener gives it. The reads of
+// the keys share one second of questions, also where a question gets no answer at all.
+func TestAListingsLimitsLeaveAListenerTimeForAnother(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name          string
+		keys          int
+		silent        bool
+		states, reads testnats.Answering
+		copies        copyAnswer
+		ends          []time.Duration
+		want          error
+	}{
+		{name: "a leader that answers no read of a key", keys: 1, silent: true, ends: []time.Duration{6 * time.Second}, want: context.DeadlineExceeded},
+		{name: "a key that no leader answers for, and copies that deliver nothing", keys: 1, reads: testnats.AnswersAlone,
+			ends: []time.Duration{time.Second, 2 * time.Second, 3 * time.Second, 4 * time.Second}, want: bus.ErrUnreadableSubject},
+		{name: "forty keys that no leader answers for, and a copy that reads them", keys: 40, reads: testnats.AnswersAlone, copies: copyAnswer{real: true}, ends: []time.Duration{time.Second}},
+		{name: "a key whose second question gets no answer, and a copy that reads it", keys: 1, reads: testnats.AnswersOnce, copies: copyAnswer{real: true}, ends: []time.Duration{time.Second}},
+		{name: "a state that no leader answers for", keys: 1, states: testnats.AnswersAlone, ends: []time.Duration{time.Second}, want: bus.ErrNotFromLeader},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			_, held := listedKeys(t, url)
+			for i := range row.keys {
+				if _, err := held.Put(fmt.Sprintf("key-%02d", i), []byte("written")); err != nil {
+					t.Fatalf("put key %d: %v", i, err)
+				}
+			}
+			reads := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.MSG.GET.KV_"+listedBucket)
+			target := reads.URL()
+			if !row.silent {
+				member := testnats.StartLeaderlessMember(t, target, "KV_"+listedBucket)
+				member.Answers(row.states, row.reads)
+				target = member.URL()
+			}
+			start := time.Now()
+			fake := clocktest.New(start)
+			client := bustest.Client(t, target, bus.WithClock(fake))
+			kv, err := bus.OpenKeyValue(testwait.Context(t), client.Connection(), client.JS(), listedBucket)
+			if err != nil {
+				t.Fatalf("open the bucket: %v", err)
+			}
+			if row.silent {
+				reads.Arm(math.MaxInt)
+			}
+			type answer struct {
+				entries int
+				err     error
+			}
+			ended := make(chan answer, 1)
+			go func() {
+				copied := &copyWatches{KeyValue: kv.WatchHandle(), answers: []copyAnswer{row.copies}}
+				listed, err := bus.NewKeyValue(kv.Legacy(), copied, kv.Streams()).HeldEntries(context.Background(), ">")
+				ended <- answer{len(listed.Entries), err}
+			}()
+			for _, after := range row.ends {
+				end := start.Add(after)
+				fake.AwaitArmedCountAt(t, fmt.Sprintf("the limit %s after the start", after), end, min(row.keys, 16))
+				fake.Set(end.Add(-time.Nanosecond))
+				select {
+				case early := <-ended:
+					t.Fatalf("the listing ended before %s: %+v", after, early)
+				default:
+				}
+				fake.Set(end)
+			}
+			got := testwait.Receive(t, "the listing to end at its last limit", ended)
+			if !errors.Is(got.err, row.want) || row.want == nil && got.entries != row.keys {
+				t.Errorf("HeldEntries answers %d entries and %v, want %d and %v", got.entries, got.err, row.keys, row.want)
+			}
+		})
 	}
 }
 
@@ -423,7 +782,6 @@ func TestAListingReadsItsKeysTogetherAndAnswersInTheListsOrder(t *testing.T) {
 	}
 }
 
-// readsTogether holds the leader reads until 16 of them wait.
 type readsTogether struct {
 	natsgo.KeyValue
 	leader    bus.KeyValue
@@ -448,8 +806,6 @@ func (r *readsTogether) NewestFromLeader(ctx context.Context, key string) (natsg
 	return r.leader.NewestFromLeader(ctx, key)
 }
 
-// copyWatches answers the watches of a listing in turn, each as a copy of the stream, and the last answer
-// for each watch after them.
 type copyWatches struct {
 	jetstream.KeyValue
 	answers []copyAnswer
@@ -457,8 +813,6 @@ type copyWatches struct {
 	before  func()
 }
 
-// copyAnswer is what one copy delivers: its entries, then the end marker where ends says so. A real one is
-// the server's own.
 type copyAnswer struct {
 	entries            []copiedEntry
 	real, ends, closes bool
@@ -520,26 +874,40 @@ func (e copiedEntry) Operation() jetstream.KeyValueOp { return e.op }
 
 func TestAListingCutShortAnswersWhatItReadWithTheErrorThatCutIt(t *testing.T) {
 	t.Parallel()
-	url := testnats.URL(t)
-	_, held := listedKeys(t, url)
-	unread := bustest.StartUnreadableKeys(t, url, listedBucket)
-	_, kv := listedKeys(t, unread.URL())
-	for _, key := range []string{"asked.a", "asked.b", "asked.c", "asked.d"} {
+	_, held := listedKeys(t, testnats.URL(t))
+	for _, key := range []string{"asked.a", "asked.b", "asked.c"} {
 		if _, err := held.Put(key, []byte("written")); err != nil {
 			t.Fatalf("put %s: %v", key, err)
 		}
 	}
-	unread.Fail(bustest.LastRead, testnats.KVSubject(listedBucket, "asked.a"), -1)
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
-	unread.Before(func(read bustest.StoredRead) {
-		if read.Subject == testnats.KVSubject(listedBucket, "asked.c") {
-			cancel()
-		}
-	})
-	listed, err := kv.HeldEntries(ctx, "asked.*")
+	cuts := &cuttingReads{KeyValue: held.Legacy(), kv: held, read: make(chan struct{}), cut: cancel}
+	listed, err := bus.NewKeyValue(cuts, held.WatchHandle(), held.Streams()).HeldEntries(ctx, "asked.*")
 	var named *bus.UnreadKeysError
 	if !errors.Is(err, context.Canceled) || errors.As(err, &named) {
-		t.Errorf("HeldEntries cut at asked.c = %v (%v), want context.Canceled and no list of unread keys", entriesOf(listed.Entries), err)
+		t.Errorf("HeldEntries cut at asked.c answers %v, want context.Canceled and no list of unread keys", err)
 	}
+	if got := entriesOf(listed.Entries); !slices.Contains(got, "asked.b=written (KeyValuePutOp)") {
+		t.Errorf("HeldEntries cut at asked.c = %v, want asked.b, which it had read", got)
+	}
+}
+
+type cuttingReads struct {
+	natsgo.KeyValue
+	kv   bus.KeyValue
+	read chan struct{}
+	cut  context.CancelFunc
+}
+
+func (r *cuttingReads) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	switch key {
+	case "asked.b":
+		defer close(r.read)
+	case "asked.c":
+		<-r.read
+		r.cut()
+		return nil, ctx.Err()
+	}
+	return r.kv.NewestFromLeader(ctx, key)
 }

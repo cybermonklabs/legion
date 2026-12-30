@@ -1,16 +1,24 @@
 kind: Fixed
 body: |-
-  A listing of the private projects reads from the stream's leader, and takes a key that the leader
-  cannot read from another copy that is as new. A WARN names those keys when that starts, and a line
-  says when it ends. Where no copy reads a key, the listing gives an error that names it. Dispatch
-  returns that error without changing project keys, restoring projects or writing the completion
-  marker, preserving unread metadata until it can be read again.
+  A listing of the private projects reads from the stream's leader. It takes a key that the leader
+  does not give from another copy that is as new. A WARN names those keys when that starts, and a
+  line says when it ends. Where no copy reads a key, the listing gives an error that names it.
+  Dispatch returns that error without changing project keys, restoring projects or writing the
+  completion marker, preserving unread metadata until it can be read again.
+  A NATS server whose copy of a stream had a write error answers for the stream beside its leader.
+  Where its answer comes first, a listing of the private projects, a list of CI records and the read
+  of a listed CI record ask again, for up to a second. That does not reach the leader from a client
+  of that server itself, or of a server that is nearer to it than to the leader. A new CI record is
+  then still made, since the leader judges the create, and a listener's list of private projects
+  ends after 30 seconds.
   A listing asks the leader for up to 16 keys at a time.
-  Listeners fully read unchanged streams again after 3 seconds and measure their 30-second grace
-  from the last complete full read, never a cache-only refresh.
+  Listeners fully read unchanged streams again after 3 seconds. A complete list serves for 30
+  seconds from the last time that the stream's leader said that nothing was written since, also
+  where the full read then fails. The WARN on failed reads is repeated every 30 seconds.
   A webhook for several pull requests at one commit writes the healthy records past an unread one
   and returns the read error for retry, even beside an acknowledged record-bound refusal.
-  Pending-attempt read errors also take precedence over later record-bound refusals.
+  Pending-attempt read errors also take precedence over later record-bound refusals. The refusal
+  has its own line in the log beside the read error.
   Bare size refusals remain 422; storage-size refusals remain retryable 503.
   A webhook that names no pull request does so only while the listener can serve its copy of the
   records. Before its first complete read or after its stale allowance expires, it returns 503

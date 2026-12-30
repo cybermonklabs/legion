@@ -29,6 +29,7 @@ go_library(
         "hub_release.go",
         "image.go",
         "leader_reads.go",
+        "leaderless_member.go",
         "legacykeys.go",
         "lost_at_the_drop.go",
         "memory.go",
