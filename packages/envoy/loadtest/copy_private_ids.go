@@ -416,8 +416,8 @@ func copyEventIDText(alias string) string {
 			if name == "changed" {
 				continue
 			}
-			values = append(values, fmt.Sprintf("jsonb_path_query_array(%s.payload->%s, '$.** ? (@.type() == \"string\")')::text",
-				alias, sqlLiteral(name)))
+			values = append(values, fmt.Sprintf(`jsonb_path_query_array(%s.payload, '$."%s".** ? (@.type() == "string")')::text`,
+				alias, strings.ReplaceAll(name, ".", `"."`)))
 		}
 		arms = append(arms, "when "+sqlLiteral(eventType)+" then concat_ws(' ', "+strings.Join(values, ", ")+")")
 	}
@@ -1157,6 +1157,51 @@ func (x *copyPrivateIDs) rewriteAnswerers(ctx context.Context, tx pgx.Tx, tables
 	return nil
 }
 
+func (x *copyPrivateIDs) rewriteEventPath(raw json.RawMessage, path string) (json.RawMessage, bool, error) {
+	if path == "" {
+		out, differs, err := x.json(string(raw))
+		return json.RawMessage(out), differs, err
+	}
+	switch raw[0] {
+	case '[':
+		var items []json.RawMessage
+		if err := json.Unmarshal(raw, &items); err != nil {
+			return nil, false, err
+		}
+		changed := false
+		for i, item := range items {
+			out, differs, err := x.rewriteEventPath(item, path)
+			if err != nil {
+				return nil, false, err
+			}
+			items[i], changed = out, changed || differs
+		}
+		if !changed {
+			return raw, false, nil
+		}
+		out, err := json.Marshal(items)
+		return out, true, err
+	case '{':
+		var object map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &object); err != nil {
+			return nil, false, err
+		}
+		name, rest, _ := strings.Cut(path, ".")
+		if object[name] == nil {
+			return raw, false, nil
+		}
+		out, differs, err := x.rewriteEventPath(object[name], rest)
+		if err != nil || !differs {
+			return raw, false, err
+		}
+		object[name] = out
+		out, err = json.Marshal(object)
+		return out, true, err
+	default:
+		return raw, false, nil
+	}
+}
+
 func (x *copyPrivateIDs) rewriteEventReferences(ctx context.Context, tx pgx.Tx, privateProjects []string) error {
 	where, err := scrubWhereClause(copyRules["events"])
 	if err != nil {
@@ -1189,16 +1234,15 @@ func (x *copyPrivateIDs) rewriteEventReferences(ctx context.Context, tx pgx.Tx, 
 			}
 			changed := false
 			for name := range copyEventPaths[eventType] {
-				if name == "changed" || payload[name] == nil {
+				top, rest, _ := strings.Cut(name, ".")
+				if name == "changed" || payload[top] == nil {
 					continue
 				}
-				out, differs, err := x.json(string(payload[name]))
+				out, differs, err := x.rewriteEventPath(payload[top], rest)
 				if err != nil {
 					return err
 				}
-				if differs {
-					payload[name], changed = json.RawMessage(out), true
-				}
+				payload[top], changed = out, changed || differs
 			}
 			if changed {
 				out, err := json.Marshal(payload)
