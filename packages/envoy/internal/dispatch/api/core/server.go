@@ -1343,6 +1343,11 @@ func ActingPersonOf(ctx context.Context, q Queryer, actor model.Actor, sent stri
 	return personActor(actor, session), nil
 }
 
+func RefuseAnotherSession(w http.ResponseWriter, r *http.Request) {
+	WriteError(w, r, apicode.ActorSessionMismatch,
+		"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session")
+}
+
 func (s *Server) personOf(r *http.Request) (model.Actor, error) {
 	actor, _, ok := AdmittedCallerOf(r)
 	if !ok {
@@ -1710,10 +1715,14 @@ func (s *Server) PollClock() clock.Clock {
 // Postgres's limits before it answers (limitToTransactionBound), so they hold from before the
 // caller's first lock.
 func (s *Server) Begin(ctx context.Context) (pgx.Tx, error) {
+	return s.beginWith(ctx, pgx.TxOptions{})
+}
+
+func (s *Server) beginWith(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
 	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
 		return nil, Errorf(apicode.DatabaseUnavailable, "database unavailable")
 	}
-	tx, err := s.Deps.Store.Pool.Begin(ctx)
+	tx, err := s.Deps.Store.Pool.BeginTx(ctx, options)
 	if err != nil {
 		return nil, fmt.Errorf("begin transaction: %w", err)
 	}
