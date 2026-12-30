@@ -326,7 +326,8 @@ Its down file grants execution to the same list, and refuses if a trigger functi
 The list does not cover a trigger function added afterward, including one from a migration that merges later with a lower version.
 
 One migration is enough if the file that made the function also revoked `EXECUTE` from `PUBLIC`, or if `20261229060000` or `20261230094000` lists the function and no later file dropped it and created it again.
-It needs no look of its own: `20261229060001` looked at every trigger function of `public`, and nobody could bind the function since.
+It needs no look of its own, except for a function that `20261230094000` lists: `20261229060001` looked at every trigger function of `public`, and nobody could bind any of the others since.
+`PUBLIC` could bind the functions of `20261230094000` until that file, so a migration that turns one of them over takes the three looks.
 Every other function takes two.
 
 ## Rolling releases
