@@ -21,7 +21,7 @@ type EditAskInput struct {
 	Pictures         *[]AskPictureInput `json:"pictures,omitempty" description:"Omit to keep the ask's pictures. Send images uploaded before the edit, each named by its artifact version reference, to make them the ask's pictures, in order, after its wording and its reference; an empty list removes them. A picture the wording already shows is not shown again. Without question, the wording is the current one without its pictures. For a block-backed ask, edit the document."`
 	Options          *[]model.AskOption `json:"options"`
 	Multiple         *bool              `json:"multiple"`
-	Urgency          *string            `json:"urgency"`
+	Urgency          *string            `json:"urgency" closedset:"urgency"`
 	Actor            *model.Actor       `json:"actor"`
 	DeleteCount      *int64             `json:"delete_count" minimum:"0" description:"For an ask held in a document's block, the document's count of deletes (the delete_count its text read answers) the reword was made at; absent is 0. A reword made at another count is refused 409 and stores nothing."`
 }

@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -53,6 +55,39 @@ func (s askServer) HoldAsk(ctx context.Context, tx pgx.Tx, askID string, write a
 	}
 	lock, _, err := HoldOwnerForWrite(ctx, tx, owner, RefusedWhenClosed)
 	return lock, err
+}
+
+func (s askServer) PlaceUnder(ctx context.Context, tx pgx.Tx, issue string, under asking.Under, askID string, at time.Time) (*asks.Under, error) {
+	return placeAskUnder(ctx, tx, issue, under, askID, at)
+}
+
+// placeAskUnder is the node of issue's conversation tree that the ask askID, written at at, stands
+// under and its place there, or why under, after or responds_to names no such place. It only reads,
+// so a preflight reads it as the write does.
+func placeAskUnder(ctx context.Context, q store.Queryer, issue string, under asking.Under, askID string, at time.Time) (*asks.Under, error) {
+	responds, err := readRespondsTo(ctx, q, under.Reader, issue, under.RespondsTo, "the ask")
+	if err != nil {
+		return nil, err
+	}
+	address := under.Address
+	if responds != nil && under.Address == "" {
+		address = responds.parentAddress
+	} else if err := responds.refuseUnder(address); err != nil {
+		return nil, err
+	}
+	place, err := askUnderPlace(ctx, q, under.Reader, issue, &address)
+	if err != nil || place == nil {
+		return nil, err
+	}
+	rank, err := treePlaceKey(ctx, q, issue, address, under.After, responds, graphstore.KindAsk, askID, at)
+	if err != nil {
+		return nil, err
+	}
+	placed := &asks.Under{Kind: place.kind, ID: place.id, Address: place.ref, Rank: rank}
+	if responds != nil {
+		placed.RespondsKind, placed.RespondsID = responds.kind, responds.id
+	}
+	return placed, nil
 }
 
 func (s askServer) RefuseDeleted(document *asks.Document) error {

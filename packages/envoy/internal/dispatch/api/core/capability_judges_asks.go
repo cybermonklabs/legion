@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -74,8 +75,9 @@ func (k AskKit) PlanPictures(ctx context.Context, owner asking.Owner, uploads []
 	return k.planAskPictures(ctx, pool, OwnerOf(owner.IssueKey, owner.ArtifactID), uploads)
 }
 
-// PreflightOpen checks the ask's current owner, anchor and the people it names without calling the
-// writer.
+// PreflightOpen checks the ask's current owner, the place under, after and responds_to name in its
+// issue's conversation tree, its anchor and the people it names, in the order opening reads them,
+// without calling the writer.
 func (k AskKit) PreflightOpen(ctx context.Context, ask asking.NewAsk, actor model.Actor) error {
 	pool, err := k.ReadyPool()
 	if err != nil {
@@ -84,6 +86,11 @@ func (k AskKit) PreflightOpen(ctx context.Context, ask asking.NewAsk, actor mode
 	owner := OwnerOf(ask.Owner.IssueKey, ask.Owner.ArtifactID)
 	if err := OpenOwnerRefusal(ctx, pool, owner, RefusedWhenClosed); err != nil {
 		return err
+	}
+	if ask.Under != nil && ask.Owner.IssueKey != nil {
+		if _, err := placeAskUnder(ctx, pool, *ask.Owner.IssueKey, *ask.Under, uuid.NewString(), k.Clock().Now()); err != nil {
+			return err
+		}
 	}
 	if ask.Quote != nil {
 		if err := k.preflightAskAnchor(ctx, pool, owner, ask.Quote, actor); err != nil {

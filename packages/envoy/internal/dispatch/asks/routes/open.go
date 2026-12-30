@@ -21,9 +21,6 @@ import (
 
 const MaxOptions = 8
 
-// Urgencies are the urgencies of an ask.
-var Urgencies = []string{"low", "med", "high", "blocking"}
-
 // Owner is the issue or the document that a route opens an ask on, or lists the asks of.
 type Owner struct {
 	asking.Owner
@@ -43,9 +40,12 @@ type CreateAskInput struct {
 	Kind             string             `json:"kind"`
 	Options          []model.AskOption  `json:"options"`
 	Multiple         *bool              `json:"multiple"`
-	Urgency          string             `json:"urgency"`
+	Urgency          string             `json:"urgency" closedset:"urgency"`
 	Anchor           *model.AnchorInput `json:"anchor"`
 	AskedOf          *string            `json:"asked_of" description:"A signed-in person's email; it stays selected even if the issue's assignee changes. When absent the issue assignee or project default receives the ask."`
+	Under            *string            `json:"under" description:"The dispatch:// address of the node of the issue's conversation tree the ask is written under: the issue itself, which writes it at the top of the tree, or an ask, a comment, a message, a requirement or a check of the issue, a rejected requirement or check included."`
+	After            *string            `json:"after" description:"With under, the dispatch:// address of the node right above the ask's place among the nodes that stand right under under, or under's own address for the first place. The ask stays at that place whatever is written later. A rejected or withdrawn node stays on the page, so after may name it. Without after, the ask stands after every node under under made before it."`
+	RespondsTo       *string            `json:"responds_to" description:"The dispatch:// address of an earlier ask or comment of the issue that stands right under the same node of the issue's conversation tree as this ask, dispatch://KEY/ask/<id> or dispatch://KEY/comment/<id>: the row this ask responds to. Without under the ask is written under that same node, and without after it stands after that row and the rows that respond to it."`
 	Actor            *model.Actor       `json:"actor"`
 }
 
@@ -114,7 +114,7 @@ func (h *Routes) Create(w http.ResponseWriter, r *http.Request, owner Owner) {
 		return
 	}
 	h.Kit.Answer(w, http.StatusCreated, displaymodel.WithSuggestions(displaymodel.AskMentionResponse{
-		ShapedAsk: h.shaped(r, opened.Ask), People: opened.People,
+		ShapedAsk: h.shaped(r, opened.Ask), People: opened.People, Under: opened.Under,
 	}, opened.Advice, suggestions))
 }
 
@@ -131,7 +131,7 @@ func (h *Routes) CreateV2(w http.ResponseWriter, r *http.Request, owner Owner, i
 		h.Kit.Refuse(w, r, err)
 		return
 	}
-	h.Kit.Answer(w, http.StatusCreated, displaymodel.WithSuggestions(row, opened.Advice, suggestions))
+	h.Kit.Answer(w, http.StatusCreated, displaymodel.WithSuggestions(displaymodel.AskCreatedV2{AskWriteV2: row, Under: opened.Under}, opened.Advice, suggestions))
 }
 
 func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input CreateAskInput, read asking.ReadBack) (asking.Written, *displaymodel.Suggestions, bool) {
@@ -180,12 +180,43 @@ func (h *Routes) askOf(r *http.Request, owner Owner, input CreateAskInput) (aski
 		}
 		ask.AskedOf = &login
 	}
+	if input.After != nil && input.Under == nil {
+		return asking.NewAsk{}, apicode.Refuse(apicode.InvalidAsk, "after places the ask among the nodes under its under: send under with it")
+	}
+	if input.Under != nil || input.RespondsTo != nil {
+		if err := refuseUnderBeside(owner, input); err != nil {
+			return asking.NewAsk{}, err
+		}
+		reader, err := h.Kit.UnderReader(r)
+		if err != nil {
+			return asking.NewAsk{}, err
+		}
+		ask.Under = &asking.Under{After: input.After, RespondsTo: input.RespondsTo, Reader: reader}
+		if input.Under != nil {
+			ask.Under.Address = *input.Under
+		}
+	}
 	if owner.Missing != nil {
 		if err := owner.Missing(r.Context()); err != nil {
 			return asking.NewAsk{}, err
 		}
 	}
 	return ask, nil
+}
+
+func refuseUnderBeside(owner Owner, input CreateAskInput) error {
+	member := "under"
+	if input.Under == nil {
+		member = "responds_to"
+	}
+	switch {
+	case owner.IssueKey == nil:
+		return apicode.Refuse(apicode.InvalidAsk,
+			"%[1]s places an ask in its issue's conversation tree, and an ask on a project document stands in no tree: send it without %[1]s", member)
+	case input.Anchor != nil:
+		return apicode.Refuse(apicode.InvalidAsk, "%s and anchor each say where the ask stands: send one of them", member)
+	}
+	return nil
 }
 
 // NewAskOf is the ask that a request opens, or why its form is refused. When a
@@ -313,7 +344,7 @@ func askUrgency(value string) (string, error) {
 	switch urgency := strings.TrimSpace(value); {
 	case urgency == "":
 		return "med", nil
-	case slices.Contains(Urgencies, urgency):
+	case slices.Contains(pmdoc.AskUrgencyChoices, urgency):
 		return urgency, nil
 	}
 	return "", apicode.Refuse(apicode.InvalidAsk, "ask urgency must be low, med, high, or blocking")
