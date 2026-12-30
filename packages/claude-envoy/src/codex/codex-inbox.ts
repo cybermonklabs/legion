@@ -14,6 +14,7 @@ import type { CameBy } from "../came-by-move"
 import { readKeptFile, readKeptFileSync } from "../kept-file"
 import { writeAtomicStateFile } from "../session-state"
 import { recordTakenMessage, type TakenMessage } from "../taken-messages"
+import { hasProcessEnded } from "./codex-process-reads"
 import { claimRuns } from "./codex-run-claims"
 import { hasCodexHostRecords } from "./codex-thread-id"
 
@@ -268,6 +269,20 @@ export function retryHookTake(directory: string, name: string): void {
   renameSync(join(directory, TAKEN_DIRECTORY.hook, name), join(directory, "waiting", name))
 }
 
+async function linesWithHooks(directory: string): Promise<readonly string[]> {
+  return (await itemsWithHooks(directory)).flatMap(({ name, item }) =>
+    item.status === true ? [name] : [],
+  )
+}
+
+async function returnLostLines(directory: string): Promise<void> {
+  for (const name of await linesWithHooks(directory)) {
+    const takes = await hookTakes(directory, name)
+    const ended = await Promise.all(takes.map(({ hook }) => hasProcessEnded(hook)))
+    if (ended.length > 0 && ended.every(Boolean)) retryHookTake(directory, name)
+  }
+}
+
 export function markPossibleRepeat(directory: string, name: string): void {
   const taken = join(directory, TAKEN_DIRECTORY.hook, name)
   const item: CodexInboxItem = JSON.parse(readFileSync(taken, "utf8"))
@@ -284,6 +299,11 @@ export async function discardWaiting(
   directory: string,
   keep: (name: string) => boolean | Promise<boolean> = () => false,
 ): Promise<number> {
+  const lines = await linesWithHooks(directory).catch((error: unknown) => {
+    sayUnread(join(directory, "takes"), error)
+    return []
+  })
+  for (const name of lines) forgetHookTakes(directory, name)
   const waiting = join(directory, "waiting")
   let names: string[]
   try {
@@ -323,6 +343,12 @@ export async function takeInbox(
   returnTake: (name: string, item: CodexInboxItem) => Promise<void> = async (name) =>
     retryHookTake(directory, name),
 ): Promise<{ readonly name: string; readonly item: CodexInboxItem }[]> {
+  const { as, accepts } = TAKES[taker]
+  if (as === "hook") {
+    await returnLostLines(directory).catch((error: unknown) =>
+      sayUnread(join(directory, "takes"), error),
+    )
+  }
   const waiting = join(directory, "waiting")
   let names: readonly string[]
   try {
@@ -332,7 +358,6 @@ export async function takeInbox(
     return []
   }
   if (names.length === 0) return []
-  const { as, accepts } = TAKES[taker]
   const destination = join(directory, TAKEN_DIRECTORY[as])
   await mkdir(destination, { recursive: true, mode: 0o700 })
   const taken: { name: string; item: CodexInboxItem }[] = []

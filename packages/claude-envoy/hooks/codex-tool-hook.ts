@@ -1,10 +1,15 @@
 import { registeredCodexSession } from "@legion/envoy-client/dispatch-session-directory"
 import { pluginDataDirectory } from "../src/claude-session"
 import {
+  forgetShownLines,
+  hookProcesses,
+  isRootsHook,
+  writeHookContext,
+} from "../src/codex/codex-hook-output"
+import {
   type CodexInboxItem,
   codexInboxDirectory,
   HOOK_CONTEXT_MAX_BYTES,
-  type HookTake,
   inboxContext,
   noteHookFinished,
   noteHookTake,
@@ -12,9 +17,6 @@ import {
   retryHookTake,
   takeInbox,
 } from "../src/codex/codex-inbox"
-import { isRootsHook, writeHookContext } from "../src/codex/codex-hook-output"
-import { processIdentity } from "../src/codex/codex-process-reads"
-import { codexProcessId, sharedCodexGeneration } from "../src/codex/codex-session-record"
 import {
   codexHookContextDigest,
   completeCodexHookOutput,
@@ -86,13 +88,12 @@ async function postToolUse(text: string): Promise<void> {
       retryHookTake(inbox, name)
     }
   }
-  let processes: Pick<HookTake, "hook" | "codex"> | undefined
+  let processes: ReturnType<typeof hookProcesses> | undefined
   const taken = await takeInbox(
     inbox,
     "hook",
     HOOK_CONTEXT_MAX_BYTES,
     async (name, item) => {
-      if (item.status === true) return undefined
       let release = async (): Promise<void> => undefined
       if (parent !== undefined && isAcceptedDispatchMessage(item, sessionId)) {
         if (!turnId) return false
@@ -105,17 +106,10 @@ async function postToolUse(text: string): Promise<void> {
         release = () => releaseCodexHookTake(parent, inbox, name, reservation)
       }
       try {
-        if (processes === undefined) {
-          const codex = processIdentity(codexProcessId())
-          const generation = await sharedCodexGeneration(pluginData, codex, sessionId)
-          processes = {
-            hook: processIdentity(process.pid),
-            codex: { ...codex, ...(generation === undefined ? {} : { generation }) },
-          }
-        }
+        processes ??= hookProcesses(pluginData, sessionId)
         const forget = await noteHookTake(inbox, name, {
           id: reservation,
-          ...processes,
+          ...(await processes),
           turnId: turnId ?? null,
           toolUseId,
         })
@@ -146,6 +140,7 @@ async function postToolUse(text: string): Promise<void> {
     await requeue()
     throw error
   }
+  forgetShownLines(inbox, taken)
   if (parent !== undefined) {
     const entries = taken
       .filter(({ item }) => isAcceptedDispatchMessage(item, sessionId))

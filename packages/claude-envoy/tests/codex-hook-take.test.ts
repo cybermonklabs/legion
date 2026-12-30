@@ -24,6 +24,7 @@ import { type CodexHostRecords, createCodexHostRecords } from "../src/codex/code
 import {
   type CodexInboxItem,
   codexInboxDirectory,
+  discardWaiting,
   HOOK_CONTEXT_MAX_BYTES,
   hookFinishedAt,
   hookTakes,
@@ -917,6 +918,26 @@ test("a hook that takes only a status line keeps no notes", async () => {
     expect(await hookTakes(f.inbox, name)).toEqual([])
     expect(filesIn(f, "takes")).toEqual([])
     expect(filesIn(f, "finished")).toEqual([])
+  } finally {
+    await f.close()
+  }
+})
+
+test("a new server drops a status line that a killed hook had taken for the one before it", async () => {
+  const f = await fixture()
+  try {
+    f.rollout.append(turnStarted, toolCallRow())
+    const name = await putInbox(f.inbox, STATUS)
+    expect(await takeInbox(f.inbox, "hook")).toHaveLength(1)
+    await noteHookTake(f.inbox, name, {
+      id: crypto.randomUUID(),
+      hook: processes.ended,
+      codex: processes.running,
+      turnId: TURN,
+      toolUseId: TOOL_USE,
+    })
+    await discardWaiting(f.inbox)
+    expect((await runHook(f)).stdout).toBe("")
   } finally {
     await f.close()
   }

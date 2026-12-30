@@ -10,6 +10,7 @@ import {
 } from "node:fs"
 import { join } from "node:path"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { until } from "@legion/test-fixtures/wait"
 import {
   codexInboxDirectory,
   HOOK_CONTEXT_MAX_BYTES,
@@ -95,14 +96,17 @@ const promptHook = (
   output?: "pipe" | number,
 ) => hook("prompt", data, input, output)
 
-async function hook(
-  name: "prompt" | "tool",
+type HookName = "prompt" | "tool"
+
+function startHook(
+  name: HookName,
   data: string,
   input: Readonly<Record<string, unknown>>,
   output: "pipe" | number = "pipe",
+  preload: readonly string[] = [],
 ) {
-  const child = Bun.spawn(
-    [process.execPath, join(import.meta.dir, `../hooks/codex-${name}-hook.ts`)],
+  return Bun.spawn(
+    [process.execPath, ...preload, join(import.meta.dir, `../hooks/codex-${name}-hook.ts`)],
     {
       env: { PATH: process.env["PATH"] ?? "", PLUGIN_DATA: data, ...NO_TRANSPILER_CACHE },
       stdin: new TextEncoder().encode(
@@ -121,6 +125,15 @@ async function hook(
       stderr: "pipe",
     },
   )
+}
+
+async function hook(
+  name: HookName,
+  data: string,
+  input: Readonly<Record<string, unknown>>,
+  output?: "pipe" | number,
+) {
+  const child = startHook(name, data, input, output)
   const [stdout, stderr, exitCode] = await Promise.all([
     child.stdout instanceof ReadableStream ? new Response(child.stdout).text() : "",
     new Response(child.stderr).text(),
@@ -299,6 +312,43 @@ test.each([
 
     expect((await hook(first, data, input)).stdout).toContain(UNAVAILABLE.content)
     expect(await hook(second, data, input)).toEqual(SILENT)
+  },
+)
+
+test.each([
+  ["prompt", "tool"],
+  ["tool", "prompt"],
+] as const)(
+  "a status line that a killed %s hook had taken shows once, at the next %s hook",
+  async (killed, next) => {
+    const { data, source } = await onTheFork()
+    startsTurn(source, startedBy("queue"))
+    const own = codexInboxDirectory(data, SOURCE)
+    await putInbox(own, UNAVAILABLE)
+    const input = { transcript_path: source.path }
+    const reached = join(data, "reached-the-output")
+    const preload = join(data, "stop-before-the-output.ts")
+    writeFileSync(
+      preload,
+      `import { writeFileSync } from "node:fs"
+Bun.write = async () => {
+  writeFileSync(${JSON.stringify(reached)}, "")
+  process.kill(process.pid, "SIGSTOP")
+  return 0
+}
+`,
+    )
+    const child = startHook(killed, data, input, "pipe", ["--preload", preload])
+    try {
+      await until("the hook before its output", () => existsSync(reached))
+      expect(waitingIn(data, SOURCE)).toEqual([])
+      expect(await hook(next, data, input)).toEqual(SILENT)
+    } finally {
+      child.kill("SIGKILL")
+      await child.exited
+    }
+    expect((await hook(next, data, input)).stdout).toContain(UNAVAILABLE.content)
+    expect(await hook(killed, data, input)).toEqual(SILENT)
   },
 )
 

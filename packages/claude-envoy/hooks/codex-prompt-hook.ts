@@ -2,13 +2,19 @@ import { messageFor } from "@legion/envoy-client/errors"
 import { z } from "zod"
 import { pluginDataDirectory } from "../src/claude-session"
 import {
+  forgetShownLines,
+  hookProcesses,
+  isRootsHook,
+  writeHookContext,
+} from "../src/codex/codex-hook-output"
+import {
   codexInboxDirectory,
   HOOK_CONTEXT_MAX_BYTES,
   inboxContext,
+  noteHookTake,
   retryHookTake,
   takeInbox,
 } from "../src/codex/codex-inbox"
-import { isRootsHook, writeHookContext } from "../src/codex/codex-hook-output"
 import { processIdentity } from "../src/codex/codex-process-reads"
 import { isPersonsTurn } from "../src/codex/codex-rollouts"
 import { readServedCodexSession, serveCodexSession } from "../src/codex/codex-served-session"
@@ -46,9 +52,15 @@ async function returnToThread(prompt: OwnPrompt): Promise<void> {
   await serveCodexSession(pluginData, pid, hasBegun ? record : moved)
 }
 
-async function showStatusLines({ pluginData, session_id }: OwnPrompt): Promise<void> {
+async function showStatusLines({ pluginData, session_id, turn_id }: OwnPrompt): Promise<void> {
   const inbox = codexInboxDirectory(pluginData, session_id)
-  const taken = await takeInbox(inbox, "prompt hook", HOOK_CONTEXT_MAX_BYTES)
+  const id = crypto.randomUUID()
+  let processes: ReturnType<typeof hookProcesses> | undefined
+  const taken = await takeInbox(inbox, "prompt hook", HOOK_CONTEXT_MAX_BYTES, async (name) => {
+    processes ??= hookProcesses(pluginData, session_id)
+    const note = { id, ...(await processes), turnId: turn_id, toolUseId: null }
+    return await noteHookTake(inbox, name, note)
+  })
   if (taken.length === 0) return
   try {
     await writeHookContext("UserPromptSubmit", inboxContext(taken.map(({ item }) => item)))
@@ -61,6 +73,7 @@ async function showStatusLines({ pluginData, session_id }: OwnPrompt): Promise<v
     }
     throw error
   }
+  forgetShownLines(inbox, taken)
 }
 
 const say =

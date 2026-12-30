@@ -184,6 +184,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Nothing goes to Codex before it has answered, and a place that cannot be read holds the message.
   After a minute of that, the agent gets one status line with the reason.
   A status line waits for the next prompt or tool call of its thread, whichever comes first (`hooks/codex-prompt-hook.ts`, `hooks/codex-tool-hook.ts`).
+  A hook that is killed before its output gives it back: the next hook finds the note of a process that has ended, and shows the line (`returnLostLines` in `src/codex/codex-inbox.ts`).
   The one about a damaged record file says to repair or remove it, and what a removal loses (`damaged` in `packages/envoy-client/src/host/records.ts`).
   A whole file of another session, or one with a record that only a newer release can read, gets no such advice.
   A new line about the records takes the place of one that no hook has shown, and once the records answer that one goes away and nothing is said, so nobody reads advice about a file that was put right (`placeStatusLine` in `src/codex/codex-delivery.ts`).
