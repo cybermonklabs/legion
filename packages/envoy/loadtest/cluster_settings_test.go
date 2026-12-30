@@ -769,6 +769,7 @@ var copyUnrenderedSettings = map[string]unrendered{
 
 	"DISPATCH_OUTBOX_LANE_WINDOW":                   {"", whyNamedNowhere},
 	"DISPATCH_MERGE_WINDOW_CONTENTS_BROKER_PROFILE": {"", whyNamedNowhere + "; the server refuses it without the broker-backed GitHub reader, which neither runs"},
+	"DISPATCH_TEXT_FILL_PAUSE_BACKENDS":             {"", whyNamedNowhere + "; its default, 2, pauses the keyword fill before a batch while two or more other clients of the database are in a transaction, so on the copy the load itself holds the fill back, as production's requests do there"},
 	"DISPATCH_NATIVE_REMOVAL_STEP":                  {"", "production's infra/gcp render gives it no more, and the server takes any value and reads none of it (cmd/dispatch/settings_storage.go)"},
 
 	"DISPATCH_ADMINS":                            {"", whyNewer},

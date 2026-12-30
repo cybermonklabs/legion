@@ -127,24 +127,36 @@ func writeWalkTwinBase(t testing.TB, handler http.Handler, database *store.Store
 	ctx := context.Background()
 	home := apitest.CreateInteractionIssue(t, handler, "HOME", "Home thread", "").Key
 	log := apitest.CreateSearchIssue(t, handler, "HOME", fmt.Sprintf("Home log %d", walkTwinItems), "")
-	for n := range walkTwinItems {
-		apitest.CreateSearchIssue(t, handler, "HOME", fmt.Sprintf("Meridian ledger %d", n+1), "")
-		apitest.CreateSearchAsk(t, handler, home, fmt.Sprintf("Is meridian gauge %d steady?", n+1), "Yes", "No")
-		apitest.CreateIssueMessage(t, handler, log, map[string]any{"body": fmt.Sprintf("Meridian log entry %d.", n+1)}, "alice")
-	}
 	side := apitest.CreateInteractionIssue(t, handler, "SIDE", "Side thread", "").Key
-	for n := range walkTwinItems {
-		ask := apitest.CreateSearchAsk(t, handler, side, fmt.Sprintf("Where is meridian valve %d kept?", n+1), "North", "South")
-		apitest.AnswerSearchAsk(t, handler, ask, map[string]any{"text": fmt.Sprintf("Valve %d is in the north shed.", n+1)})
-		apitest.CreateSearchIssue(t, handler, "SIDE", fmt.Sprintf("Meridian beacon %d", n+1), "")
-		apitest.CreateIssueMessage(t, handler, side, map[string]any{"body": fmt.Sprintf("Meridian side note %d.", n+1)}, "alice")
+	writes := []func(n int){
+		func(n int) {
+			apitest.CreateSearchIssue(t, handler, "HOME", fmt.Sprintf("Meridian ledger %d", n), "")
+		},
+		func(n int) {
+			apitest.CreateSearchAsk(t, handler, home, fmt.Sprintf("Is meridian gauge %d steady?", n), "Yes", "No")
+		},
+		func(n int) {
+			apitest.CreateIssueMessage(t, handler, log, map[string]any{"body": fmt.Sprintf("Meridian log entry %d.", n)}, "alice")
+		},
+		func(n int) {
+			ask := apitest.CreateSearchAsk(t, handler, side, fmt.Sprintf("Where is meridian valve %d kept?", n), "North", "South")
+			apitest.AnswerSearchAsk(t, handler, ask, map[string]any{"text": fmt.Sprintf("Valve %d is in the north shed.", n)})
+		},
+		func(n int) {
+			apitest.CreateSearchIssue(t, handler, "SIDE", fmt.Sprintf("Meridian beacon %d", n), "")
+		},
+		func(n int) {
+			apitest.CreateIssueMessage(t, handler, side, map[string]any{"body": fmt.Sprintf("Meridian side note %d.", n)}, "alice")
+		},
 	}
 	for _, issue := range []string{home, side} {
-		for n := range walkTwinItems {
-			testserver.UploadIssueDocument(t, handler, issue, fmt.Sprintf("chart-%d.md", n+1), fmt.Sprintf("# Meridian chart %d\n\nMeridian chart %d of the survey.\n", n+1, n+1))
-			apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": fmt.Sprintf("Meridian remark %d.", n+1)}, "alice")
-		}
+		writes = append(writes, func(n int) {
+			testserver.UploadIssueDocument(t, handler, issue, fmt.Sprintf("chart-%d.md", n), fmt.Sprintf("# Meridian chart %d\n\nMeridian chart %d of the survey.\n", n, n))
+		}, func(n int) {
+			apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": fmt.Sprintf("Meridian remark %d.", n)}, "alice")
+		})
 	}
+	writeWalkTwinKindsTogether(t, walkTwinItems, writes...)
 	apitest.CreateInteractionIssue(t, handler, "PRIV", "Private thread", "")
 	testserver.MakeProjectPrivate(t, database, deps, "PRIV")
 	testserver.SeedMember(t, database, deps, walkTwinReader, "full", "")
@@ -266,6 +278,22 @@ func (w *walkTwinWorld) beside(t *testing.T) *walkTwinWorld {
 	return own
 }
 
+func writeWalkTwinKindsTogether(t testing.TB, items int, writes ...func(n int)) {
+	t.Helper()
+	var kinds sync.WaitGroup
+	for _, write := range writes {
+		kinds.Go(func() {
+			for n := range items {
+				write(n + 1)
+			}
+		})
+	}
+	kinds.Wait()
+	if t.Failed() {
+		t.FailNow()
+	}
+}
+
 func newWalkTwinFixture(t *testing.T) *walkTwinWorld {
 	t.Helper()
 	w := walkTwinWorldOn(t, "fixture", storetest.OpenFilled(t, walkTwinHiddenFilled(t, walkTwinBaseFilled(t))))
@@ -345,24 +373,36 @@ func writeWalkTwinHiddenRows(t testing.TB, handler http.Handler, database *store
 	if err := database.Pool.QueryRow(t.Context(), `select key from issues where project_key = 'PRIV' and title = 'Private thread'`).Scan(&host); err != nil {
 		t.Fatalf("find PRIV's host issue: %v", err)
 	}
-	var hidden []string
-	for n := range walkTwinHiddenPassing {
-		hidden = append(hidden, "issue "+apitest.CreateSearchIssue(t, handler, "PRIV", fmt.Sprintf("Concealed meridian ledger %d", n+1), ""))
-		if n < walkTwinItems {
-			ask := apitest.CreateSearchAsk(t, handler, host, fmt.Sprintf("Concealed meridian valve %d?", n+1), "Yes", "No")
-			apitest.AnswerSearchAsk(t, handler, ask, map[string]any{"text": fmt.Sprintf("Concealed valve %d is in the vault.", n+1)})
-			hidden = append(hidden, "ask "+ask)
-			message := apitest.CreateIssueMessage(t, handler, host, map[string]any{"body": fmt.Sprintf("Concealed meridian log %d.", n+1)}, "alice")
-			hidden = append(hidden, "message "+message.ID)
-		}
-		document := testserver.UploadIssueDocument(t, handler, host, fmt.Sprintf("concealed-%d.md", n+1), fmt.Sprintf("# Concealed chart %d\n\nConcealed chart %d of the vault.\n", n+1, n+1))
-		hidden = append(hidden, "document "+document.ID)
-		comment := apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+host+"/comments",
-			map[string]any{"body": fmt.Sprintf("Concealed remark %d.", n+1)}, "alice")).ID
-		hidden = append(hidden, "comment "+comment)
-	}
+	hidden := make([][]string, 5)
+	keep := func(kind int, item string) { hidden[kind] = append(hidden[kind], item) }
+	writeWalkTwinKindsTogether(t, walkTwinHiddenPassing,
+		func(n int) {
+			keep(0, "issue "+apitest.CreateSearchIssue(t, handler, "PRIV", fmt.Sprintf("Concealed meridian ledger %d", n), ""))
+		},
+		func(n int) {
+			if n > walkTwinItems {
+				return
+			}
+			ask := apitest.CreateSearchAsk(t, handler, host, fmt.Sprintf("Concealed meridian valve %d?", n), "Yes", "No")
+			apitest.AnswerSearchAsk(t, handler, ask, map[string]any{"text": fmt.Sprintf("Concealed valve %d is in the vault.", n)})
+			keep(1, "ask "+ask)
+		},
+		func(n int) {
+			if n > walkTwinItems {
+				return
+			}
+			keep(2, "message "+apitest.CreateIssueMessage(t, handler, host, map[string]any{"body": fmt.Sprintf("Concealed meridian log %d.", n)}, "alice").ID)
+		},
+		func(n int) {
+			keep(3, "document "+testserver.UploadIssueDocument(t, handler, host, fmt.Sprintf("concealed-%d.md", n), fmt.Sprintf("# Concealed chart %d\n\nConcealed chart %d of the vault.\n", n, n)).ID)
+		},
+		func(n int) {
+			keep(4, "comment "+apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+host+"/comments",
+				map[string]any{"body": fmt.Sprintf("Concealed remark %d.", n)}, "alice")).ID)
+		},
+	)
 	settleWalkTwin(t, served, deps, database)
-	return hidden
+	return slices.Concat(hidden...)
 }
 
 type walkTwinAnswer struct {
