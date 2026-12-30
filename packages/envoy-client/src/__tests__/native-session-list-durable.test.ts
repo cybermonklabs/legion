@@ -279,3 +279,34 @@ test("FO19.1: partial whole acceptance keeps the accepted order and opens mail a
   rig.advance(120_000);
   expect(rig.calls("list")).toHaveLength(count);
 });
+
+test("FO17: a topic in later is not told as gone while a save is slow, and the library's own follow of it goes out after its time", () => {
+  const savedList = { at: { logId: "l1", listSeq: 10n }, topics: ["C", "B"] };
+  const host = new SessionRecord({ changes: [], isNew: false, listWasAsked: true, savedList });
+  const rig = host.start();
+  const stored = (list_seq: bigint, topics: readonly string[]) => ({
+    ...STORED,
+    list: { ...list, list_seq, topics },
+  });
+  rig.answer("list", stored(11n, ["C", "B"]));
+  host.change(rig, [{ id: "x", topic: "X", kind: "follow" }]);
+  rig.answer("list", { status: "no_list" });
+  expect(rig.last("list").request).toMatchObject({ request: { whole: true, add: ["C", "B"] } });
+  const later = { topics: ["C"], retry_after_ms: 30_000 };
+  rig.answer("list", { ...stored(12n, ["B"]), later });
+  expect(rig.last("list").request).toMatchObject({ request: { whole: false, add: ["X"] } });
+  rig.answer("list", stored(13n, ["B", "X"]));
+  expect(host.saved).toEqual([]);
+  host.saveAll(rig);
+  expect(host.told()).toEqual({ on: [], off: [] });
+  expect(host.options.changes).toMatchObject([{ topic: "C", kind: "follow" }]);
+  const lists = rig.calls("list").length;
+  rig.advance(29_999);
+  expect(rig.calls("list")).toHaveLength(lists);
+  rig.advance(30_000);
+  expect(rig.last("list").request).toMatchObject({ request: { add: ["C"], remove: [] } });
+  rig.answer("list", stored(14n, ["B", "X", "C"]));
+  host.saveAll(rig);
+  expect(host.told()).toEqual({ on: [], off: [] });
+  expect(host.options).toMatchObject({ changes: [], savedList: { topics: ["B", "X", "C"] } });
+});

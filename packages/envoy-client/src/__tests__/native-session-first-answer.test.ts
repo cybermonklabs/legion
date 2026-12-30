@@ -10,15 +10,19 @@ import {
   reconnect,
   STORED,
   saveAll,
+  session,
 } from "../../test/native/session-bench";
 import { heartbeatFence, openCalls, type SessionEvent, textOf } from "../native/session";
 
 for (const first of ["page", "unavailable"] as const) {
   test(`RD10.${first === "page" ? "2" : "3"}: the first ${first} answer alone controls its request`, () => {
     const rig = idle();
-    rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(1n) }).run();
+    rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(300n) }).run();
     const request = rig.last("mail");
-    const success = { request_id: "same", result: page([copy(1)]) };
+    expect(request.request).toMatchObject({
+      request: { after: new Map([[session, 0n]]), reach: 300n },
+    });
+    const success = { request_id: "same", result: page([copy(1)], 1n, { more: true }) };
     const refusal = {
       request_id: "same",
       refusal: { code: "unavailable", retry_after_ms: 3000 },
