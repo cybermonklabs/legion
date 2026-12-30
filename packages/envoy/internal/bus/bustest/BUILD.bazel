@@ -10,6 +10,7 @@ go_library(
         "forged_privacy_answer.go",
         "legacy.go",
         "narrow.go",
+        "no_batches.go",
         "provision.go",
         "unreadable.go",
     ],
