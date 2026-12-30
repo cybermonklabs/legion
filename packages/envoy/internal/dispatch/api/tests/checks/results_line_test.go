@@ -380,6 +380,7 @@ func TestResultLinesMarkDroppedWordRuns(t *testing.T) {
 		{"a long word after a mark", token + " " + strings.Repeat("a", 90), ""},
 		{"no part of a long credential word", strings.Repeat("/", 73) + token, ""},
 		{"cut inside an ordinary word", strings.Repeat("/", 73) + "abcdefgh tail", strings.Repeat("/", 73) + "…"},
+		{"cut inside 81 bytes that are not UTF-8", strings.Repeat("\xff", 81), strings.Repeat("\uFFFD", 80) + "…"},
 		{"scan boundary hides the tail", strings.Repeat(token+" ", (credentials.ScanBytes-128)/(len(token)+1)) +
 			strings.Repeat("z", 200) + " visible", ""},
 	} {

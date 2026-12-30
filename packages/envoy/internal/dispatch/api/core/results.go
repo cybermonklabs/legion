@@ -502,10 +502,13 @@ func lineCut(kept string) string {
 
 // wholeWordEnd takes from a head of kept that the cut ends inside a word the letters, digits, - and _
 // it ends with, so the cut leaves no shorter issue key, number or name than the reading wrote:
-// https://example.com/a/ACME-1234 cut inside its key keeps https://example.com/a/.
+// https://example.com/a/ACME-1234 cut inside its key keeps https://example.com/a/. A head that kept
+// does not start with, because the cut replaced a byte that is not UTF-8 with U+FFFD, stays as it is.
 func wholeWordEnd(kept, head string) string {
-	next, _ := utf8.DecodeRuneInString(kept[len(head):])
-	if len(head) == len(kept) || unicode.IsSpace(next) {
+	if !strings.HasPrefix(kept, head) || len(head) == len(kept) {
+		return head
+	}
+	if next, _ := utf8.DecodeRuneInString(kept[len(head):]); unicode.IsSpace(next) {
 		return head
 	}
 	return strings.TrimRight(strings.TrimRightFunc(head, func(r rune) bool {
