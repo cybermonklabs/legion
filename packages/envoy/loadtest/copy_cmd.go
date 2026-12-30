@@ -31,6 +31,7 @@ type copyOptions struct {
 	Baselines         copyBaselines
 	MaxMultiple       int
 	PrivateProjects   []string
+	PublicProjects    string
 	OutDir            string
 	RecoveryPoint     time.Time
 	BuildStart        time.Time
@@ -127,7 +128,10 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 		if err := progress.requireOnlyCopy(ctx); err != nil {
 			return nil, err
 		}
-		return nil, progress.requireScrubIdentity(ctx, opts)
+		if err := progress.requireScrubIdentity(ctx, opts); err != nil {
+			return nil, err
+		}
+		return nil, requirePublicProjects(ctx, database, target, opts, time.Now())
 	}
 	if opts.ProbeProjects {
 		return runCopyProbeProjects(ctx, database, opts, logger)
@@ -156,6 +160,11 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 		}
 		return runCopyMarkReady(opts, logger)
 	}
+	if opts.MakeRankCopy {
+		if err := requirePublicProjects(ctx, database, target, opts, time.Now()); err != nil {
+			return nil, err
+		}
+	}
 	if opts.MakeRankCopy || opts.DropRankCopy {
 		database.Pool.Close()
 		return nil, rankCopyDatabase(ctx, target.targetDSN(), targetInfo.DatabaseName, opts.MakeRankCopy, logger)
@@ -164,6 +173,9 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 	seed := opts.scrubSeed()
 	source, err := readCopySource(ctx, database, target, opts.RecoveryPoint, opts.BuildStart)
 	if err != nil {
+		return nil, err
+	}
+	if err := requirePublicProjects(ctx, database, target, opts, time.Now()); err != nil {
 		return nil, err
 	}
 
@@ -731,6 +743,7 @@ type copyCLIConfig struct {
 	baselineAsks      int64
 	maxMultiple       int
 	privateProjects   string
+	publicProjects    string
 	outDir            string
 	recoveryPoint     string
 	buildStart        string
@@ -784,7 +797,8 @@ func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
   -check-target    Verify the target without writing.
   -check-complete  Check without writing the progress records for -copy-id, that the database holds
                    no other copy's census, and that this build's privacy rules, -scrub-seed and,
-                   where given, -private-projects scrubbed it.
+                   where given, -private-projects scrubbed it. On production's data it also checks
+                   -public-projects, as -make-rank-copy and the multiply do.
   -make-rank-copy  Make the ranking copy, dispatch_rank, a file copy of the target on its server.
   -drop-rank-copy  Drop the ranking copy.
   Default          Multiply the source by -multiple, or by the smallest whole multiple at which
@@ -866,7 +880,8 @@ copy.json records the copy's identity, source, multiple and its rule, size and p
 	fs.Int64Var(&cfg.baselineComments, "baseline-comments", 0, "comments created on or before 2026-12-01, read from production (268870 in that read); the floor of comments is ten times it (required with -multiple 0)")
 	fs.Int64Var(&cfg.baselineAsks, "baseline-asks", 0, "asks created on or before 2026-12-01, read from production (13293 in that read); the floor of asks is ten times it (required with -multiple 0)")
 	fs.IntVar(&cfg.maxMultiple, "max-multiple", 0, "the largest multiple the target's disk was sized for; a larger chosen multiple is refused before anything is written (0: no bound)")
-	fs.StringVar(&cfg.privateProjects, "private-projects", "", "comma-separated keys of the projects to scrub beside those that the database marks private, or 'none' for no other (required)")
+	fs.StringVar(&cfg.privateProjects, "private-projects", "", "comma-separated keys of the projects to scrub beside those that the database marks private, or 'none' for no other (required), which alone is taken on production's data")
+	fs.StringVar(&cfg.publicProjects, "public-projects", "", "the projects that are public in production, as public-projects.sql prints them, read in the last 24 hours (required for the multiply, -make-rank-copy and -check-complete on production's data: a dump, or a database outside the pod that no restore loaded). A project of the copy that is missing from it is refused, by number alone. A copy of a made-up seed needs none")
 	fs.StringVar(&cfg.outDir, "out", "", "output directory for copy.json and census-<recovery point>.md (required)")
 	fs.StringVar(&cfg.recoveryPoint, "recovery-point", "", "snapshot time of a source no restore loaded, RFC3339 UTC (required there); a restored dump's own snapshot otherwise")
 	fs.StringVar(&cfg.buildStart, "build-start", "", "start of the copy's build on a source no restore loaded, the database's creation, RFC3339 UTC (required for -target cloudsql; a seed's snapshot by default); a restored dump's restore start otherwise")
@@ -934,6 +949,7 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 	opts := copyOptions{
 		CopyID:            strings.TrimSpace(cfg.copyID),
 		Multiple:          cfg.multiple,
+		PublicProjects:    strings.TrimSpace(cfg.publicProjects),
 		OutDir:            strings.TrimSpace(cfg.outDir),
 		Candidates:        cfg.candidates,
 		ScrubSeed:         cfg.scrubSeed,
@@ -978,6 +994,9 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 	}
 	if modeCount > 1 {
 		return nil, copyOptions{}, errors.New("pass at most one of -check-target, -check-complete, -make-rank-copy, -drop-rank-copy, -probe-projects, -probe-visibility, -check-visibility, -rank, or -mark-ready")
+	}
+	if opts.PublicProjects != "" && modeCount > 0 && !cfg.checkComplete && !cfg.makeRankCopy {
+		return nil, copyOptions{}, errors.New("-public-projects goes with the multiply, -make-rank-copy and -check-complete")
 	}
 	if cfg.deferReady && !cfg.rank {
 		return nil, copyOptions{}, errors.New("-defer-ready goes with -rank: it leaves ready_at unwritten at the copy's ranking")
