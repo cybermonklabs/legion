@@ -72,6 +72,7 @@ go_test(
         "index_retirement_test.go",
         "insert_in_typed_block_test.go",
         "integer_column_body_bounds_test.go",
+        "invocation_refusals_test.go",
         "issue_continuations_sweep_test.go",
         "item_row_owner_lock_test.go",
         "json_body_end_test.go",
@@ -95,6 +96,7 @@ go_test(
         "move_read_back_test.go",
         "move_resolvers_test.go",
         "my_answers_replaced_test.go",
+        "my_reviews_replaced_test.go",
         "native_review_outcomes_test.go",
         "newer_content_test.go",
         "newer_content_warning_test.go",
@@ -176,6 +178,7 @@ go_test(
         "//packages/envoy/cipheraddr",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/bus",
@@ -294,5 +297,10 @@ go_test(
 
 test_parts(
     capped_parts = ["no_database_test"],
-    long_parts = ["no_database_test"],
+    long_parts = [
+        "capability_checks_test",
+        "capability_matrix_issues_test",
+        "capability_matrix_posts_test",
+        "no_database_test",
+    ],
 )

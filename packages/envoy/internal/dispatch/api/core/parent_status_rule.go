@@ -61,19 +61,27 @@ type IssueWriter struct {
 }
 
 func (s *Server) RequestWriter(r *http.Request, supplied *model.Actor) (IssueWriter, error) {
+	writer, noted, err := s.ResolveRequestWriter(r, supplied)
+	if err == nil {
+		NoteActorSession(r, noted, supplied)
+	}
+	return writer, err
+}
+
+func (s *Server) ResolveRequestWriter(r *http.Request, supplied *model.Actor) (IssueWriter, string, error) {
 	caller, human, ok := AdmittedCallerOf(r)
 	if !ok {
-		return IssueWriter{}, ErrNoAdmittedCaller
+		return IssueWriter{}, "", ErrNoAdmittedCaller
 	}
-	actor, err := s.RecordedActor(r, caller, human, supplied)
+	actor, noted, err := s.ResolveRecordedActor(r, caller, human, supplied)
 	if err != nil {
-		return IssueWriter{}, err
+		return IssueWriter{}, "", err
 	}
 	callerProject, _, err := s.CallerProject(r)
 	if err != nil {
-		return IssueWriter{}, err
+		return IssueWriter{}, "", err
 	}
-	return IssueWriter{Actor: actor, Credential: caller.Credential, Caller: caller, CallerProject: callerProject}, nil
+	return IssueWriter{Actor: actor, Credential: caller.Credential, Caller: caller, CallerProject: callerProject}, noted, nil
 }
 
 type statusChangeOptions struct {
@@ -97,17 +105,17 @@ type IssueWriteStep struct {
 	fold         bool
 }
 
-func (step IssueWriteStep) changesStatus() bool {
+func (step IssueWriteStep) ChangesStatus() bool {
 	return step.StatusAfter != nil && *step.StatusAfter != step.StatusBefore
 }
 
-func (step IssueWriteStep) changesParent() bool {
+func (step IssueWriteStep) ChangesParent() bool {
 	return step.Reparent && !StringPointersEqual(step.ParentBefore, step.ParentAfter)
 }
 
 func (step IssueWriteStep) reaches(holds func(string) bool) (closes, moves bool) {
-	closes = step.changesStatus() && *step.StatusAfter == "done" && holds(step.Project)
-	moves = step.changesParent() && step.ParentAfter != nil
+	closes = step.ChangesStatus() && *step.StatusAfter == "done" && holds(step.Project)
+	moves = step.ChangesParent() && step.ParentAfter != nil
 	return closes, moves
 }
 
@@ -137,15 +145,17 @@ type ruleIssue struct {
 }
 
 type issueWriteRow struct {
-	Key, Title, status, Project string  `json:"-" dispatch:"private"`
+	Key, Title, Status, Project string  `json:"-" dispatch:"private"`
 	Parent                      *string `json:"-" dispatch:"private"`
 	LastSeq                     int     `json:"-" dispatch:"private"`
 	Private, ProvenSessions     bool    `json:"-" dispatch:"private"`
+	Closed                      bool    `json:"-" dispatch:"private"`
 }
 
 func ReadIssueWriteRows(ctx context.Context, q Queryer, keys []string) (map[string]issueWriteRow, error) {
 	rows, err := q.Query(ctx, `
-		select i.key, i.title, i.status, i.project_key, i.parent_key, i.last_seq, p.visibility = 'private', p.proven_sessions
+		select i.key, i.title, i.status, i.project_key, i.parent_key, i.last_seq, p.visibility = 'private', p.proven_sessions,
+		       i.closed_at is not null
 		from issues i
 		join projects p on p.key = i.project_key
 		where i.key = any($1)
@@ -155,7 +165,7 @@ func ReadIssueWriteRows(ctx context.Context, q Queryer, keys []string) (map[stri
 	}
 	collected, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (issueWriteRow, error) {
 		var read issueWriteRow
-		err := row.Scan(&read.Key, &read.Title, &read.status, &read.Project, &read.Parent, &read.LastSeq, &read.Private, &read.ProvenSessions)
+		err := row.Scan(&read.Key, &read.Title, &read.Status, &read.Project, &read.Parent, &read.LastSeq, &read.Private, &read.ProvenSessions, &read.Closed)
 		return read, err
 	})
 	if err != nil {
@@ -236,8 +246,8 @@ func readRuleChain(ctx context.Context, q Queryer, key string) ([]issueWriteRow,
 }
 
 func closedUnderTheRule(chain []issueWriteRow, holds func(string) bool) bool {
-	return len(chain) != 0 && chain[0].status == "done" && slices.ContainsFunc(chain, func(issue issueWriteRow) bool {
-		return issue.status == "done" && holds(issue.Project)
+	return len(chain) != 0 && chain[0].Status == "done" && slices.ContainsFunc(chain, func(issue issueWriteRow) bool {
+		return issue.Status == "done" && holds(issue.Project)
 	})
 }
 
@@ -340,7 +350,7 @@ func ParentStatusConflictOf(ctx context.Context, q Queryer, plan IssueWritePlan,
 		}
 		for i, above := range chain {
 			if planned, ok := issues[above.Key]; ok {
-				chain[i].status = planned.status
+				chain[i].Status = planned.status
 			}
 		}
 		if !closedUnderTheRule(chain, holds) {
@@ -348,7 +358,7 @@ func ParentStatusConflictOf(ctx context.Context, q Queryer, plan IssueWritePlan,
 		}
 		parent := chain[0]
 		conflict.issues = append(conflict.issues, parentStatusConflictIssue{
-			Key: parent.Key, Title: parent.Title, Status: parent.status, Relation: relationParent, of: step.Key, reason: "is done",
+			Key: parent.Key, Title: parent.Title, Status: parent.Status, Relation: relationParent, of: step.Key, reason: "is done",
 			project: parent.Project, private: parent.Private,
 		})
 	}
@@ -403,7 +413,7 @@ func createParentConflict(chain []issueWriteRow, rule ParentStatusRule) *ParentS
 	}
 	parent := chain[0]
 	return &ParentStatusConflict{issues: []parentStatusConflictIssue{{
-		Key: parent.Key, Title: parent.Title, Status: parent.status, Relation: relationParent, reason: "is done",
+		Key: parent.Key, Title: parent.Title, Status: parent.Status, Relation: relationParent, reason: "is done",
 		project: parent.Project, private: parent.Private,
 	}}}
 }
@@ -475,6 +485,7 @@ type reopenMove struct {
 	before   model.Issue
 	private  bool
 	restored []*model.Event
+	comment  *PreparedIssueComment
 }
 
 type reopenedIssue struct {
@@ -502,7 +513,7 @@ func (moved reopenedIssues) AppendEntries(ctx context.Context, entries []StatusC
 func (rule ParentStatusRule) AncestorsToReopen(chain []string, rows map[string]issueWriteRow) iter.Seq[issueWriteRow] {
 	return func(yield func(issueWriteRow) bool) {
 		for _, key := range chain {
-			if row, found := rows[key]; found && row.status == "done" && rule.Holds(row.Project) && !yield(row) {
+			if row, found := rows[key]; found && row.Status == "done" && rule.Holds(row.Project) && !yield(row) {
 				return
 			}
 		}
@@ -535,6 +546,24 @@ func (s *Server) planReopenAbove(
 	return above, nil
 }
 
+func reopenAboveComment(before model.Issue, cause string) string {
+	return fmt.Sprintf(
+		"Dispatch moved this issue from `%s` to `in_progress` in the write that reopened %s below it. %s",
+		before.Status, IssueBelowForComment(before.Project, cause), StatusChangeRuleSentence)
+}
+
+func (s *Server) prepareReopenAboveComments(ctx context.Context, tx pgx.Tx, above *reopenAbove) error {
+	for index := range above.moves {
+		move := &above.moves[index]
+		comment, err := s.PrepareIssueComment(ctx, tx, IssueOwner(move.before.Key), ParentStatusRuleActor, reopenAboveComment(move.before, above.cause))
+		if err != nil {
+			return err
+		}
+		move.comment = comment
+	}
+	return nil
+}
+
 func (above reopenAbove) keys() []string {
 	keys := make([]string, 0, len(above.moves))
 	for _, move := range above.moves {
@@ -560,7 +589,7 @@ func (above reopenAbove) restoredEvents() []*model.Event {
 }
 
 func (s *Server) queueReopenAboveEvents(
-	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, above reopenAbove,
+	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, above reopenAbove, joined *IssueWriteTransaction,
 ) (reopenedIssues, []*model.Event, map[string]string, error) {
 	var appended []*model.Event
 	moved := make(reopenedIssues, 0, len(above.moves))
@@ -575,6 +604,7 @@ func (s *Server) queueReopenAboveEvents(
 		if err != nil {
 			return nil, nil, nil, err
 		}
+		joined.explain(&payload)
 		updated, err := s.queueIssueChangeEvent(ledger, "issue.updated", ParentStatusRuleActor, payload, events.IssueLoginsOf(askrows.RowOpenAsksUnchecked, key))
 		if err != nil {
 			return nil, nil, nil, err
@@ -587,9 +617,13 @@ func (s *Server) queueReopenAboveEvents(
 			}
 			appended = append(appended, child)
 		}
-		commented, stored, err := s.QueueIssueComment(ctx, tx, ledger, IssueOwner(key), ParentStatusRuleActor, fmt.Sprintf(
-			"Dispatch moved this issue from `%s` to `in_progress` in the write that reopened %s below it. %s",
-			move.before.Status, IssueBelowForComment(move.before.Project, above.cause), StatusChangeRuleSentence))
+		var commented *model.Event
+		var stored string
+		if move.comment != nil {
+			commented, stored, err = s.QueuePreparedIssueComment(ctx, tx, ledger, move.comment)
+		} else {
+			commented, stored, err = s.QueueIssueComment(ctx, tx, ledger, IssueOwner(key), ParentStatusRuleActor, reopenAboveComment(move.before, above.cause))
+		}
 		if err != nil {
 			return nil, nil, nil, err
 		}
