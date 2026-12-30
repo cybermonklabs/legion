@@ -358,6 +358,22 @@ describe("the live conversation", () => {
     expect(ids(applyRenderableFrame(newer, step))).toEqual(["a:turn:0", "a:native:msg_row"]);
   });
 
+  test("an earlier page asked for before a message was withdrawn does not bring it back, whichever arrives first", () => {
+    const drawn = applyFrames(EMPTY_CONVERSATION, [message(9, "a9", 9_000, "Later.", false)]);
+    const withdrawal = {
+      ...message(12, "a9", 9_000, "Later.", false),
+      supersedes: ["e:omp:failed:a2"],
+    };
+    const page = [
+      message(1, "a2", 2_000, "A reply that failed.", false),
+      message(1, "e:omp:failed:a2", 2_001, "502 Bad Gateway", false),
+    ];
+    const ids = (state: AgentConversation) => state.messages.map(({ id }) => id);
+    expect(ids(mergeHistory(drawn, page))).toEqual(["a2", "e:omp:failed:a2", "a9"]);
+    expect(ids(applyFrame(mergeHistory(drawn, page), withdrawal))).toEqual(["a2", "a9"]);
+    expect(ids(mergeHistory(applyFrame(drawn, withdrawal), page))).toEqual(["a2", "a9"]);
+  });
+
   test("a message frame whose supersedes this build cannot read keeps every message", () => {
     const drawn = applyFrames(EMPTY_CONVERSATION, [
       message(3, "a:native:msg_row", 5_100, "An answer.", false),

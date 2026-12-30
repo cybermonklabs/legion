@@ -426,6 +426,7 @@ export function mergeHistory(
     if (frame.kind === "message") {
       const previous = known.get(frame.message.id);
       if (previous === undefined) {
+        if ((state.applied[`m:${frame.message.id}`] ?? 0) >= frame.seq) continue;
         older = applyRenderableFrame(older, frame);
         continue;
       }
