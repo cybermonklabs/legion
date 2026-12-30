@@ -113,6 +113,43 @@ func (r *owingStart) aLaterAdmissionDecides() {
 	})
 }
 
+func (r *owingStart) isParkedAndHandedOverAgain(owed ...string) {
+	r.t.Helper()
+	before := r.issue().Generation
+	r.park()
+	r.runSuspend()
+	r.apply("todo-again", intake.DispatchIssue{Key: r.key, ResolvedRepo: "acme/widgets", Seq: r.nextSeq(), Type: "issue.updated",
+		Status: "todo", StatusChanged: true, Title: "root", Rank: "A", HandedOver: true})
+	if root := r.issue(); root.Generation != before+1 || root.Status != "in_progress" {
+		r.t.Fatalf("the root handed over again = %+v, want its run %d admitted", root, before+1)
+	}
+	r.wantOwed("once the next run was admitted", owed...)
+}
+
+func (r *owingStart) sendsTheOpenings() (told []int) {
+	r.t.Helper()
+	rows, err := r.pool.Query(r.ctx, `select id, kind, issue, payload, created_at from outbox
+		where issue = $1 and kind = 'notice' and payload->>'kind' = 'design-approved' order by id`, r.key)
+	if err != nil {
+		r.t.Fatalf("read the openings that wait to be told: %v", err)
+	}
+	openings, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (opening record.OutboxRow, err error) {
+		return opening, row.Scan(&opening.ID, &opening.Kind, &opening.Issue, &opening.Payload, &opening.CreatedAt)
+	})
+	if err != nil {
+		r.t.Fatalf("read the openings that wait to be told: %v", err)
+	}
+	for _, opening := range openings {
+		r.finishes(r.runs(opening))
+	}
+	for _, payload := range r.runner.notices.(*outboxPublisher).payloads() {
+		if notice, ok := payload.(record.Notice); ok && notice.Kind == "design-approved" {
+			told = append(told, notice.Version)
+		}
+	}
+	return told
+}
+
 func (r *owingStart) isAdmittedAgain() {
 	r.t.Helper()
 	r.write("admit the root to its next run", func(ctx context.Context, tx pgx.Tx) error {
@@ -227,6 +264,59 @@ func aStartThatHoldsAnApprovalItDoesNotNameLosesNone(t *testing.T) {
 				r.wantOwed("once the catch-up was sent")
 			})
 		}
+	}
+}
+
+func aReplacedApprovalThatAStartHeldIsNeverTold(t *testing.T) {
+	newer := criteriaApproval
+	newer.Approved, newer.Latest = 8, 9
+	const toldNewer = "A person approved version 8 of the Verification document"
+	for _, tc := range []struct {
+		name    string
+		approve func(r *owingStart)
+		opened  []int
+		next    []string
+		kept    int
+	}{
+		{"the newer approval opens the gate", func(r *owingStart) {
+			r.apply("criteria-approved", intake.DispatchArtifact{Key: r.key, ArtifactID: criteriaApproval.Artifact, Kind: intake.DispatchArtifactApproved,
+				Version: criteriaApproval.Latest, Actor: alice, Mark: record.EventMark{Seq: r.nextSeq()}})
+		}, []int{8}, []string{"spec 7/8"}, 0},
+		{"the newer approval is below the latest version", func(r *owingStart) {
+			r.write("approve a newer version of the criteria", func(ctx context.Context, tx pgx.Tx) error {
+				return r.records.PutGate(ctx, tx, approvedOlder(r.key, newer))
+			})
+		}, nil, []string{"criteria 8/9", "spec 7/8"}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newOwingStart(t)
+			r.admitPass()
+			r.runStarts()
+			r.wantOwed("while the start waits", "criteria 7/8 held", "spec 7/8")
+			tc.approve(r)
+			r.bringUp()
+			r.takeTheTask()
+			r.wantOwed("once the start was confirmed", "criteria 7/8", "spec 7/8")
+			if opened := r.sendsTheOpenings(); !slices.Equal(opened, tc.opened) {
+				t.Errorf("the architect is told of the openings %v, want %v", opened, tc.opened)
+			}
+			r.sendsTheCatchUps()
+			r.wantOwed("once the run's catch-ups were sent", "criteria 7/8")
+			r.isParkedAndHandedOverAgain(tc.next...)
+			r.runStarts()
+			r.bringUp()
+			r.takeTheTask()
+			r.sendsTheCatchUps()
+			r.wantOwed("once the start and the catch-ups of the next run ended")
+			heard := r.sentCatchUps()
+			for _, prompt := range r.prompts() {
+				heard = append(heard, prompt.Message)
+			}
+			if said := strings.Join(heard, "\n"); strings.Contains(said, toldCriteria) || strings.Count(said, toldNewer) != tc.kept {
+				t.Errorf("the architect heard %q, want the replaced approval never and %q %d times", heard, toldNewer, tc.kept)
+			}
+		})
 	}
 }
 
