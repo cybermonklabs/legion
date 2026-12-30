@@ -430,32 +430,33 @@ func (r *rig) smokeController(token claim.Token) {
 		r.fails("controller-registration", "the daemon records %s's session as %s, which the listener lists, not %s, the session that held its role",
 			token, registered, session)
 	}
-	var ticks []rigNotice
+	enqueueOutbox(r.t, r.st.Pool(), r.records, mustOutboxRow(r.t, r.cfg.Project+"-1", record.ControllerNotice{Kind: record.SlotFreeNotice}, time.Now()))
+	var wakes []rigNotice
 	if !testwait.Holds(5*time.Minute, 5*time.Second, func() bool {
-		ticks = r.noticesFor(session, string(record.TickNotice))
-		return len(ticks) > 0
+		wakes = r.noticesFor(session, string(record.SlotFreeNotice))
+		return len(wakes) > 0
 	}) {
-		r.fails("tick-notice", "the listener stored no %s notice for %s's session %s within 5m", record.TickNotice, token, session)
+		r.fails("controller-notice", "the listener stored no %s notice for %s's session %s within 5m", record.SlotFreeNotice, token, session)
 	}
-	first := rigEventID(ticks[0].data)
+	first := rigEventID(wakes[0].data)
 	if first == "" {
-		r.fails("tick-notice", "the first tick stored for %s (sequence %d) names no event id", session, ticks[0].seq)
+		r.fails("controller-notice", "the first wake stored for %s (sequence %d) names no event id", session, wakes[0].seq)
 	}
 	copies := 0
-	for _, tick := range ticks {
-		if rigEventID(tick.data) == first {
+	for _, wake := range wakes {
+		if rigEventID(wake.data) == first {
 			copies++
 		}
 	}
 	if copies != 1 {
-		r.fails("tick-notice", "the listener stored %d copies of the first tick, event %s, for %s", copies, first, session)
+		r.fails("controller-notice", "the listener stored %d copies of the first wake, event %s, for %s", copies, first, session)
 	}
-	key := ticks[0].key
+	key := wakes[0].key
 	if _, createdAt, _, ok := record.ParseOutboxKey(key); !ok || createdAt.IsZero() {
-		r.fails("tick-notice", "the first tick stored for %s, event %s, names the outbox key %q, want the daemon's key legion-outbox:<row>:<created_at>", session, first, key)
+		r.fails("controller-notice", "the first wake stored for %s, event %s, names the outbox key %q, want the daemon's key legion-outbox:<row>:<created_at>", session, first, key)
 	}
-	r.note("the first tick is event %s under %s, stored once for %s at sequence %d at %s, of %d ticks stored so far",
-		first, key, session, ticks[0].seq, clockAt(ticks[0].at), len(ticks))
+	r.note("the first wake is event %s under %s, stored once for %s at sequence %d at %s, of %d wakes stored so far",
+		first, key, session, wakes[0].seq, clockAt(wakes[0].at), len(wakes))
 	var (
 		cards []string
 		moved bool
@@ -473,17 +474,17 @@ func (r *rig) smokeController(token claim.Token) {
 		cards = rigCards(current.SessionFile, first)
 		return len(cards) > 0
 	}) {
-		r.fails("tick-delivery", "no Envoy card of the transcript of %s's session %s names the tick's event %s (outbox key %s) within 10m", token, session, first, key)
+		r.fails("notice-delivery", "no Envoy card of the transcript of %s's session %s names the wake's event %s (outbox key %s) within 10m", token, session, first, key)
 	}
 	if moved {
-		r.fails("tick-delivery", "%s's claim names the session %q now, not %s, the session that held its role and was stored the tick's event %s, so its transcript is not that session's",
+		r.fails("notice-delivery", "%s's claim names the session %q now, not %s, the session that held its role and was stored the wake's event %s, so its transcript is not that session's",
 			token, now, session, first)
 	}
 	if len(cards) != 1 {
-		r.fails("tick-delivery", "%d Envoy cards of the transcript of %s's session %s name the tick's event %s, want one:\n%s",
+		r.fails("notice-delivery", "%d Envoy cards of the transcript of %s's session %s name the wake's event %s, want one:\n%s",
 			len(cards), token, session, first, strings.Join(cards, "\n---\n"))
 	}
-	r.note("the transcript of %s's session %s shows the tick once:\n%s", token, session, indentOutput(cards[0]))
+	r.note("the transcript of %s's session %s shows the wake once:\n%s", token, session, indentOutput(cards[0]))
 }
 
 func (r *rig) smokeTeardownReader(tokens ...claim.Token) {
