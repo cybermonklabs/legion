@@ -820,7 +820,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - An accepted head write separately certifies direct, cut-list or whole-history credit at the identity, head, base and credit its guarded statement returned, after its input and key writes; any statement naming its credit, attribution inputs or coordinates invalidates that certificate, including an older build's same-value write.
   Legacy credit remains unknown, not cut: recovery requires matching current payload metadata and the captured head version, and reuses immutable verified history rather than walking it again.
-  A credit from the whole history replaces certified cut-list credit whatever their event times, while a genuinely short complete history retains same-kind event ordering.
+  A credit from the whole history replaces certified cut-list credit, while a genuinely short complete history retains same-kind event ordering.
   A failed history read clears certified cut credit and its affected delivery inputs together, a cut negative included, whether or not the pull request's repository IDs are known, but never clears unknown legacy credit by guess; it leaves the cut certificate on the cleared row only while a repository ID is unknown.
   A stored walk cannot restore unproved delivery credit over a head certified by the whole history; a walk using matching verified delivery proof can decide a changed link and recertifies its accepted write.
   A results read, and the read-through of a recorded result, reads no whole-history comparison; where stored whole-history keys credit another issue than the list, the read follows that issue's merge, and a side merge's landing costs it one comparison call.
@@ -835,9 +835,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The delivery backfill asks again only after a back-off of 15 minutes to a day, with the row still listed, whether or not the head matched; a page that fails, or a walk that ends short of the comparison's count, leaves the rows unread for the next pass.
   A redelivered merge whose effect a handling already stored reads the pull request again and drops its row where it left the delivery population, but reads no history and writes no second effect, because the effect's claim commits only with its delivery row.
 
-- No event or read of GitHub keeps certified cut-list credit while a repository ID is unknown: an issue that the recorded IDs hold replaces it, and otherwise both rows credit nobody and the head row is incomplete, stamped read, and keeps the cut certificate as the sign that it waits.
-  An event or read older than the row clears that credit only where it read the pull request's commits, that read failed or the event's body was cut, so a trailer of a late event's old body clears nothing.
-  Such a write files the whole keys it read, and a delivery read also stores its proof and fresh inputs; a stored walk reads nothing, so it leaves the cut credit for the next event or read.
+- The title and body of a write older than a row with certified cut-list credit decide nothing, because they can have changed since, whether a late event or a lagging GitHub answer carries them.
+  The write judges the commits it read with the links and the task binding that Dispatch holds at that moment.
+  A `Dispatch:` trailer of a commit replaces the credit at once: a row holds cut-list credit only where its own title, body, branch and links named nothing that outranks such a trailer.
+  A weaker verdict, or one that lacks a repository ID, leaves the credit and its certificate, files the whole keys and leaves the row unread, so the next read of the current text decides it without another comparison.
+  An older event that read no commits, such as one whose body was cut or that names no head repository, leaves the row unread too, so an older write clears the credit only where its read of the commits failed.
+  An older backfill or merge completion leaves the delivery row's inputs stale.
+
+- No event or read of GitHub as new as the row keeps certified cut-list credit while a repository ID is unknown: an issue that the recorded IDs hold replaces it, and otherwise both rows credit nobody and the head row is incomplete, stamped read, and keeps the cut certificate as the sign that it waits.
+  An older one does not credit a waiting row, whose current title or body can be what it waits for, and does not leave it unread, because no read settles it before that ID is recorded.
+  Such a write files the whole keys it read, and a delivery read as new as the row also stores its proof and fresh inputs; a stored walk reads nothing, so it leaves the cut credit for the next event or read.
   A waiting row stays incomplete through later events, refreshes, backfills and stored walks until the missing ID is recorded, because a complete answer would say that the pull request has no issue.
   No write clears a waiting row again, because a clear makes the delivery inputs stale and the next pass would repeat the whole read.
   Naming the credit or the read inputs ends the certificate, so each write to a waiting row, the stamp of a refresh that GitHub refuses included, stores it again in the last statement of its transaction.

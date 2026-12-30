@@ -576,13 +576,18 @@ func (a *Attributor) applyVerifiedHistory(ctx context.Context, pool *store.Pool,
 			}
 		}
 		if completion != nil {
-			if claimed, err := claimEffect(ctx, tx, effectPullRequest); err != nil || !claimed {
+			if claimed, err := effectClaimed(ctx, tx, effectPullRequest); err != nil || claimed {
 				return headWritten{}, err
 			}
 		}
 		written, credit, inputs, err := a.applyHistoryHead(ctx, tx, broker, read, held)
 		if err != nil {
 			return written, err
+		}
+		if completion != nil {
+			if _, err := claimEffect(ctx, tx, effectPullRequest); err != nil {
+				return headWritten{}, err
+			}
 		}
 		won, err := writeHistoryRows(ctx, tx, read, completion, inputs, credit, mergeEventAt)
 		if err != nil {
@@ -654,6 +659,7 @@ func (a *Attributor) applyHistoryHead(ctx context.Context, tx pgx.Tx, broker *ev
 	if held.source == string(sourceTaskBinding) && held.issue != nil {
 		credit.stale = !held.complete
 	}
+	credit.stale = credit.stale || written.commitsOnly
 	return written, credit, inputs, nil
 }
 
