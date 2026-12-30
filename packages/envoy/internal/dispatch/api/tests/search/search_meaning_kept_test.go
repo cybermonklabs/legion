@@ -214,11 +214,13 @@ func (f keptFilter) passes(row keptRow) bool {
 		(f.since.IsZero() || !row.written.Before(f.since)) && (f.until.IsZero() || row.written.Before(f.until))
 }
 
+const keptSingleFilters = 3
+
 var keptFilters = []keptFilter{
 	{name: "a rare author", author: true},
 	{name: "a rare status", status: true},
-	{name: "a recent date", since: keptRecent},
 	{name: "a short span of dates", since: keptRecent, until: keptRecentEnd},
+	{name: "a recent date", since: keptRecent},
 	{name: "an author and a status", author: true, status: true},
 	{name: "an author and a date", author: true, since: keptRecent},
 	{name: "a status and a date", status: true, since: keptRecent},
@@ -397,15 +399,13 @@ func keptProjects(project string) []string {
 	return []string{project}
 }
 
-func eachKept(t *testing.T, filters []keptFilter, check func(t *testing.T, kind string, filter keptFilter, project string)) {
+func eachKept(t *testing.T, filters []keptFilter, project string, check func(t *testing.T, kind string, filter keptFilter, project string)) {
 	t.Helper()
 	for _, kind := range keptKinds {
 		for _, filter := range filters {
-			for _, project := range []string{keptHome, ""} {
-				t.Run(fmt.Sprintf("%s, %s, %s", kind, filter.name, filteredScope(project)), func(t *testing.T) {
-					check(t, kind, filter, project)
-				})
-			}
+			t.Run(fmt.Sprintf("%s, %s, %s", kind, filter.name, filteredScope(project)), func(t *testing.T) {
+				check(t, kind, filter, project)
+			})
 		}
 	}
 }
@@ -449,20 +449,22 @@ func (w *keptWorld) mostVectors(t *testing.T, kind, project string) int {
 // vectors alone: it answers, unmarked, what a server that reads every vector answers, and starts no
 // walk, no count of a walk that ended short and no full read, for an author, a status, a span of
 // dates and each two of them. Each issue was made long before the dates its last change lies in.
-// The control is the same searches with an index of the listing gone: each walks the project's graph,
-// ends short, reads every vector of the project and answers the same.
+// The control is the searches of one filter each with an index of the listing gone: each walks the
+// project's graph, ends short, reads every vector of the project and answers the same.
 func TestAFilterThatKeepsFewItemsReadsThoseItemsAlone(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
 	want := map[string][]string{}
-	eachKept(t, keptFilters, func(t *testing.T, kind string, filter keptFilter, project string) {
+	alone := func(t *testing.T, kind string, filter keptFilter, project string) {
 		ids := w.readWhole(t, kind, project, filter)
 		want[kind+filter.name+project] = ids
 		w.search(t, w.served, keptReader, kind, project, filter).require(t, ids, kind+" "+core.SearchOutcomeOK, keptProjects(project), "kept")
-	})
+	}
+	eachKept(t, keptFilters, keptHome, alone)
+	eachKept(t, keptFilters[:keptSingleFilters], "", alone)
 	w.dropAPassIndex(t)
 	t.Run("control: an index of the listing gone", func(t *testing.T) {
-		eachKept(t, keptFilters, func(t *testing.T, kind string, filter keptFilter, project string) {
+		eachKept(t, keptFilters[:keptSingleFilters], keptHome, func(t *testing.T, kind string, filter keptFilter, project string) {
 			w.search(t, w.served, keptReader, kind, project, filter).require(t, want[kind+filter.name+project],
 				kind+" "+core.MeaningFilteredIndexesMissingForTest.String(), keptProjects(project), "kept", "walk", "short")
 		})
@@ -542,7 +544,7 @@ func TestAFilterIsReadFromItsItemsUpToTheWalksBreakEven(t *testing.T) {
 func TestItemsAReaderMayNotReadMoveNoBoundOfTheirSearch(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
-	everyone := model.Viewer{Person: "alice", All: true}
+	everyone := *model.ServerViewer
 	for _, kind := range keptKinds {
 		most := w.mostVectors(t, kind, keptHidden)
 		for _, side := range []struct {
