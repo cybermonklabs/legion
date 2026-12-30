@@ -161,6 +161,12 @@ pub fn tells(path: &Path, changed: (i64, i64)) -> Option<bool> {
     watched::tells(path, changed)
 }
 
+/// Where the link at this path leads, as it is now. The recorder and the engine keep that for the stamp of the link, so a second
+/// read costs one look.
+pub fn read_link(path: &Path) -> std::io::Result<std::path::PathBuf> {
+    watched::read_link(path)
+}
+
 /// Starts a program and does not watch it.
 #[derive(Default)]
 pub struct Plain {
@@ -287,6 +293,10 @@ mod watched {
         None
     }
 
+    pub fn read_link(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+        std::fs::read_link(path)
+    }
+
     pub const NEVER_SEEN: &[&str] = &[];
 }
 
@@ -302,6 +312,12 @@ mod watched {
 
     pub fn tells(path: &Path, changed: (i64, i64)) -> Option<bool> {
         Some(observer::answer::tells(std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()), changed))
+    }
+
+    pub fn read_link(path: &Path) -> std::io::Result<std::path::PathBuf> {
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        let to = observer::answer::read_link(path.as_os_str().as_bytes()).map_err(std::io::Error::from_raw_os_error)?;
+        Ok(OsString::from_vec(to).into())
     }
 
     pub fn recorder(watch: Watch) -> Result<Box<dyn Start>> {

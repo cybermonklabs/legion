@@ -220,6 +220,9 @@ worker.
   50 ms is read at the first look and again at the end, and the record is incomplete where the two are not the same. Two changes
   right after each other can go unnoticed there if the second one brings back what was there before, or if that clock is
   more than 50 ms behind.
+- **What a stranger turns and turns back while a unit runs.** A link on the way that led elsewhere for a while is another one at the
+  end, by its time, and the record is incomplete also where it says what it said. A directory on the way that was moved away, had
+  another one in its place and was moved back is the same one, and no question asks for its time. That goes unnoticed.
 - **A write that goes on behind the time of its file.** A file gets its time as a `write` begins. So at the first look at a
   file of a stranger the recorder asks the kernel, by a lease, whether somebody has it open for writing or mapped so. If so, it
   reads the file then and again at the end, and the record is incomplete where the two are not the same. For the moment of that

@@ -99,6 +99,119 @@ fn a_link_on_the_way_to_a_file_that_was_turned_while_the_unit_ran() {
     assert_eq!(scratch.read("out"), "2", "{ends:?}");
 }
 
+/// A link on the way to a file: the one before it, one in the middle of the path, the first or the second of two that lead to each
+/// other. With where it leads, and where it leads for a while.
+const ON_THE_WAY: [(&str, &str, [&str; 2]); 4] = [
+    ("l/in", "l", ["v1", "v2"]),
+    ("d/l/s/in", "d/l", ["../v1", "../v2"]),
+    ("ll/in", "ll", ["l", "v2"]),
+    ("ll/in", "l", ["v1", "v2"]),
+];
+
+fn with_links(scratch: &Scratch) {
+    for (dir, text) in [("v1", "1"), ("v2", "2")] {
+        scratch.write(&format!("{dir}/in"), text);
+        scratch.write(&format!("{dir}/s/in"), text);
+    }
+    fs::create_dir(scratch.path("d")).unwrap();
+    for (to, at) in [("v1", "l"), ("l", "ll"), ("../v1", "d/l")] {
+        symlink(to, scratch.path(at)).unwrap();
+    }
+    later();
+}
+
+/// Puts another link into the place of this one, in one step.
+fn turn(scratch: &Scratch, link: &str, to: &str) {
+    symlink(to, scratch.path("next")).unwrap();
+    fs::rename(scratch.path("next"), scratch.path(link)).unwrap();
+}
+
+/// At the end of the unit the path leads where it led at the start, to the same file. In between it led elsewhere, and the unit read
+/// that. Only the link says so: it is a newer one.
+#[test]
+fn a_link_on_the_way_to_a_file_that_was_turned_and_turned_back_while_the_unit_ran() {
+    for (path, link, [there, elsewhere]) in ON_THE_WAY {
+        let scratch = Scratch::new();
+        with_links(&scratch);
+        let is_turned = Cell::new(true);
+        let run = |name: &str| {
+            if is_turned.get() {
+                turn(&scratch, link, elsewhere);
+            }
+            scratch.write("out", &sees(&scratch, path));
+            if is_turned.get() {
+                turn(&scratch, link, there);
+            }
+            with_path(done(name, vec![Asked::Alone(file(path))]), "text", "out")
+        };
+        let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+        scratch.drive(&mut plugin);
+        assert_eq!(scratch.read("out"), "2", "{path} by {link}: it was not turned, so this shows nothing");
+        is_turned.set(false);
+        let ends = scratch.drive(&mut plugin);
+        assert_eq!(scratch.read("out"), "1", "{path} by {link}: {ends:?}");
+        let ends = scratch.drive(&mut plugin);
+        assert!(!matches!(ends["u"], End::Ran(..)), "{path} by {link}: nothing changed: {ends:?}");
+    }
+}
+
+/// Turned between two runs, it makes the unit run. Turned and turned back, it does not: the unit would read what it read.
+#[test]
+fn a_link_on_the_way_to_a_file_that_was_turned_or_turned_back_between_two_runs() {
+    for (path, link, [there, elsewhere]) in ON_THE_WAY {
+        let scratch = Scratch::new();
+        with_links(&scratch);
+        let run = |name: &str| {
+            scratch.write("out", &sees(&scratch, path));
+            with_path(done(name, vec![Asked::Alone(file(path))]), "text", "out")
+        };
+        let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+        let mut ran = || matches!(scratch.drive(&mut plugin)["u"], End::Ran(..));
+        assert!(ran());
+        turn(&scratch, link, elsewhere);
+        turn(&scratch, link, there);
+        assert!(!ran(), "{path} by {link}: turned back");
+        turn(&scratch, link, elsewhere);
+        assert!(ran(), "{path} by {link}: turned");
+        assert_eq!(scratch.read("out"), "2", "{path} by {link}");
+    }
+}
+
+/// The two files hold the same, so only the answer about the link says that it is another one. It is kept for the stamp of the link, and
+/// each run looks at that. What the links say has the same length.
+#[test]
+fn a_unit_that_asks_where_a_link_leads_runs_only_where_it_leads_elsewhere() {
+    for (at, link, there, elsewhere) in [("a/now/in", "a/now", "v1", "v2"), ("one/in", "one", "two1", "two2")] {
+        let scratch = Scratch::new();
+        scratch.write("a/v1/in", "the same");
+        scratch.write("a/v2/in", "the same");
+        for (to, link) in [("v1", "a/now"), ("two1", "one"), ("a/v1", "two1"), ("a/v2", "two2")] {
+            symlink(to, scratch.path(link)).unwrap();
+        }
+        later();
+        let runs = Cell::new(0);
+        let run = |name: &str| {
+            runs.set(runs.get() + 1);
+            scratch.write("out", fs::canonicalize(scratch.path(at)).unwrap().to_str().unwrap());
+            let asked = [Question::Link(link.to_owned()), file(at)].map(Asked::Alone);
+            with_path(done(name, asked.into()), "text", "out")
+        };
+        let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+        let mut leads = |to: &str, has_run: usize| {
+            let ends = scratch.drive(&mut plugin);
+            assert!(scratch.read("out").ends_with(to), "{at}: {} {ends:?}", scratch.read("out"));
+            assert_eq!(runs.get(), has_run, "{at}: {ends:?}");
+        };
+        leads("a/v1/in", 1);
+        leads("a/v1/in", 1);
+        turn(&scratch, link, elsewhere);
+        turn(&scratch, link, there);
+        leads("a/v1/in", 1);
+        turn(&scratch, link, elsewhere);
+        leads("a/v2/in", 2);
+    }
+}
+
 #[test]
 fn a_directory_above_a_file_that_was_renamed_while_the_unit_ran() {
     let scratch = Scratch::new();

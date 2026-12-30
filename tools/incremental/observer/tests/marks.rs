@@ -320,6 +320,215 @@ fn where_a_link_on_the_way_leads_is_a_question_whatever_is_at_its_end() {
     }
 }
 
+/// Somebody turns a link on the way after the unit looked through it, and turns it back before the unit ends. The unit can have seen
+/// the other place in between, and at the end only the link itself says so: it is another one. The next unit has a record again.
+#[test]
+fn a_link_that_somebody_turned_and_turned_back_while_a_unit_ran_is_a_gap_for_that_unit() {
+    for (path, link, [there, elsewhere]) in
+        [("l/m", "l", ["d1", "d2"]), ("ll/m", "ll", ["l", "d2"]), ("ll/m", "l", ["d1", "d2"])]
+    {
+        let (scratch, settings) = ready(&format!("turned-{}-{link}", path.replace('/', "-")));
+        let at = |name: &str| scratch.at.join(name);
+        for (dir, text) in [("d1", "1"), ("d2", "2")] {
+            std::fs::create_dir(at(dir)).unwrap();
+            std::fs::write(at(dir).join("m"), text).unwrap();
+        }
+        for (to, name) in [("d1", "l"), ("l", "ll")] {
+            std::os::unix::fs::symlink(to, at(name)).unwrap();
+        }
+        let turn = |to: &str| {
+            std::os::unix::fs::symlink(to, at("next")).unwrap();
+            std::fs::rename(at("next"), at(link)).unwrap();
+        };
+        let mut worker = start(&settings, &scratch.at);
+        let mut gaps_of = |unit: &str, turns: bool| {
+            assert_eq!(worker.ask(&format!("begin {unit}")), "ok");
+            assert_eq!(worker.ask(&format!("read {path}")), "ok");
+            if turns {
+                turn(elsewhere);
+                turn(there);
+            }
+            assert_eq!(worker.ask(&format!("end {unit}")), "ok");
+            worker.watched.seen(unit, &[], &[]).gaps
+        };
+        assert_eq!(gaps_of("one", false), Vec::<String>::new(), "{path} by {link}");
+        let gap = format!("moved: {link}: what is at the path changed while the work ran");
+        assert_eq!(gaps_of("two", true), [gap], "{path} by {link}");
+        assert_eq!(gaps_of("three", false), Vec::<String>::new(), "{path} by {link}: nobody turned it");
+        worker.end();
+    }
+}
+
+/// Puts a new link in the place of the one at `at`, in one step.
+fn turn(scratch: &Scratch, at: &str, to: &str) {
+    std::os::unix::fs::symlink(to, scratch.at.join("next")).unwrap();
+    std::fs::rename(scratch.at.join("next"), scratch.at.join(at)).unwrap();
+}
+
+/// Where a link leads is kept for its stamp, and each unit asks for that anew. The links here are old enough for it as the first unit
+/// looks, and each new one says something of the same length.
+#[test]
+fn a_unit_is_told_where_a_link_leads_now_that_was_turned_since_another_unit_asked() {
+    for (name, path, turned, to, now) in [
+        ("turned-middle", "up/l/m", "up/l", "d2", [("up/l", "d2")].as_slice()),
+        ("turned-first", "one/m", "one", "two2", &[("one", "two2"), ("two2", "up/d2")]),
+        ("turned-second", "one/m", "two1", "up/d2", &[("one", "two1"), ("two1", "up/d2")]),
+    ] {
+        let (scratch, settings) = ready(name);
+        for dir in ["d1", "d2"] {
+            std::fs::create_dir_all(scratch.at.join("up").join(dir)).unwrap();
+        }
+        for (to, at) in [("d1", "up/l"), ("two1", "one"), ("up/d1", "two1"), ("up/d2", "two2")] {
+            std::os::unix::fs::symlink(to, scratch.at.join(at)).unwrap();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let was = std::fs::read_link(scratch.at.join(turned)).unwrap().into_os_string().into_string().unwrap();
+        let (mut worker, mut lists) = (start(&settings, &scratch.at), Lists::default());
+        let mut unit = |name: &str, links: &[(&str, &str)]| {
+            for order in [format!("begin {name}"), format!("read {path}"), format!("end {name}")] {
+                assert_eq!(worker.ask(&order), "ok", "{order}");
+            }
+            let facts = lists.all(&worker.watched.seen(name, &[], &[]));
+            for (at, leads) in links {
+                let said = asked(&facts, &Ask::Link((*at).into()));
+                assert_eq!(said, Some(Got::Found(format!("link {leads}"))), "{path}, {turned}, unit {name}: {at}");
+            }
+        };
+        unit("one", &[(turned, &was)]);
+        unit("two", &[(turned, &was)]);
+        turn(&scratch, turned, to);
+        unit("three", now);
+        turn(&scratch, turned, &was);
+        unit("four", &[(turned, &was)]);
+        worker.end();
+    }
+}
+
+/// What a unit can do itself to the link `l`, which leads to the directory `d1` before and after. Each gives it another time.
+const ITS_OWN: [&str; 8] = [
+    "rm l; ln -s d1 l",
+    "ln -s d1 next; mv -T next l",
+    "touch -h l",
+    "chown -h $(id -u) l",
+    // Another name for the link itself, which goes again.
+    "ln -P l k; rm k",
+    "ln -P l k; mv -T k j; rm j",
+    "ln -P l k; ln -s d1 j; mv -T j k; rm k",
+    "cd up; rm l; ln -s d1 l",
+];
+
+/// A directory with that link, and with a second way to it.
+fn with_a_link_of_its_own(name: &str, own: &str) -> (Scratch, Settings) {
+    let (scratch, settings) = ready(name);
+    scratch.write("d1/m", "1");
+    scratch.write("d2/m", "2");
+    scratch.write("own.sh", own);
+    for (to, at) in [("d1", "l"), (".", "up")] {
+        std::os::unix::fs::symlink(to, scratch.at.join(at)).unwrap();
+    }
+    (scratch, settings)
+}
+
+/// A tool can set its link anew in each run. What the unit does itself is no gap, however young its link is, and the answer is where the
+/// link led before that. Somebody else can set it anew before the next unit: it leads where it led.
+#[test]
+fn what_a_unit_does_to_a_link_itself_is_no_gap() {
+    use std::os::unix::fs::MetadataExt;
+    for (number, own) in ITS_OWN.iter().enumerate() {
+        let (scratch, settings) = with_a_link_of_its_own(&format!("own-link-{number}"), own);
+        let link = || {
+            let there = std::fs::symlink_metadata(scratch.at.join("l")).unwrap();
+            (there.ino(), there.ctime(), there.ctime_nsec())
+        };
+        let (mut worker, mut lists) = (start(&settings, &scratch.at), Lists::default());
+        for (number, orders) in [
+            ["read l/m", "runs /bin/sh own.sh", "read l/m"].as_slice(),
+            &["runs /bin/sh own.sh", "read l/m", "runs /bin/sh own.sh"],
+            &["read l/m", "runs /bin/sh own.sh", "read l/m", "runs /bin/sh own.sh", "read l/m"],
+            &["read up/l/m", "runs /bin/sh own.sh", "read up/l/m", "runs /bin/sh own.sh"],
+        ]
+        .iter()
+        .enumerate()
+        {
+            let was = link();
+            for order in std::iter::once(&*format!("begin {number}")).chain(orders.iter().copied()) {
+                assert_eq!(worker.ask(order), "ok", "{own}: {order}");
+            }
+            assert_eq!(worker.ask(&format!("end {number}")), "ok");
+            assert_ne!(was, link(), "{own}: the unit left the link as it was, so this shows nothing");
+            let seen = worker.watched.seen(&number.to_string(), &[], &[]);
+            assert_eq!(seen.gaps, Vec::<String>::new(), "{own}: {orders:?}");
+            let facts = lists.all(&seen);
+            // By whatever way it goes there, the unit is asked for the link by the name that has no other link in it.
+            if orders[0] != "runs /bin/sh own.sh" {
+                let said = asked(&facts, &Ask::Link("l".into()));
+                assert_eq!(said, Some(Got::Found("link d1".to_owned())), "{own}: {orders:?}");
+            }
+            turn(&scratch, "l", "d1");
+        }
+        worker.end();
+    }
+}
+
+/// The same, and before that somebody else turned the link and turned it back. The unit can have seen the other place, and nobody looks
+/// at that link again at the end, since the unit has made it another one itself.
+#[test]
+fn a_link_that_somebody_turned_and_turned_back_before_the_unit_changed_it_itself_is_a_gap() {
+    for (number, own) in ITS_OWN.iter().enumerate() {
+        let (scratch, settings) = with_a_link_of_its_own(&format!("turned-before-own-{number}"), own);
+        let mut worker = start(&settings, &scratch.at);
+        for (unit, turns) in [("one", false), ("two", true), ("three", false)] {
+            assert_eq!(worker.ask(&format!("begin {unit}")), "ok");
+            assert_eq!(worker.ask("read l/m"), "ok");
+            if turns {
+                turn(&scratch, "l", "d2");
+                turn(&scratch, "l", "d1");
+            }
+            assert_eq!(worker.ask("runs /bin/sh own.sh"), "ok");
+            assert_eq!(worker.ask(&format!("end {unit}")), "ok");
+            let gaps = worker.watched.seen(unit, &[], &[]).gaps;
+            let gap = "moved: l: what is at the path changed while the work ran".to_owned();
+            assert_eq!((gaps.contains(&gap), gaps.is_empty()), (turns, !turns), "{own}: unit {unit}: {gaps:?}");
+        }
+        worker.end();
+    }
+}
+
+/// Of a path that is a link itself, one unit can ask where it leads and what is at its end. Another content there is seen where the
+/// link stays as it is, by the next unit and at the end of a unit that is under way.
+#[test]
+fn what_is_behind_a_link_is_looked_at_again_where_somebody_asked_for_it() {
+    let (scratch, settings) = ready("behind-a-link");
+    std::os::unix::fs::symlink("a.txt", scratch.at.join("l")).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let path = scratch.at.join("l").into_os_string().into_encoded_bytes();
+    let now = || answer::file(&path, &answer::stat(&path, true));
+    let (mut worker, mut lists) = (start(&settings, &scratch.at), Lists::default());
+    let mut contents = Vec::new();
+    for (name, content) in [("one", "one"), ("two", "two"), ("three", "two")] {
+        scratch.write("a.txt", content);
+        for order in [format!("begin {name}"), "read l".to_owned()] {
+            assert_eq!(worker.ask(&order), "ok", "{order}");
+        }
+        let there = now();
+        if name == "three" {
+            scratch.write("a.txt", "another one while the unit runs");
+        }
+        assert_eq!(worker.ask(&format!("end {name}")), "ok");
+        let seen = worker.watched.seen(name, &[], &[]);
+        let has_moved = seen.gaps.iter().any(|gap| gap.starts_with("moved") && gap.contains("its content changed"));
+        assert_eq!(has_moved, name == "three", "{name}: {:?}", seen.gaps);
+        let facts = lists.all(&seen);
+        if !has_moved {
+            assert_eq!(asked(&facts, &Ask::Link("l".into())), Some(Got::Found("link a.txt".to_owned())), "{name}");
+            assert_eq!(asked(&facts, &Ask::File("l".into())), Some(there.clone()), "{name}");
+        }
+        contents.push(there);
+    }
+    assert_ne!(contents[0], contents[1]);
+    worker.end();
+}
+
 #[test]
 fn what_was_shared_and_one_unit_changed_is_an_input_of_the_next() {
     let (scratch, settings) = ready("changed-by-another");
