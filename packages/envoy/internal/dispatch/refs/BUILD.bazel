@@ -74,6 +74,7 @@ go_library(
         "version_nodes.go",
         "version_texts.go",
         "visibility.go",
+        "zz_standin_test_only_pending.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/refs",
     visibility = ["//packages/envoy:__subpackages__"],
