@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -803,7 +804,7 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 
 		fake.Set(keptEnd.Add(500 * time.Millisecond))
 		writer.holdNext()
-		if !socket.Send(core.LiveRefusalForTest("inside", "INVALID_FRAME", "inside the grace second")) {
+		if !socket.Send(core.LiveRefusalForTest("inside", apicode.InvalidFrame, "inside the grace second")) {
 			t.Fatal("the socket refused a frame inside the second after the kept answer ended")
 		}
 		if state := writer.WaitHeld(t); state == pickTaken || len(core.LiveSocketQueueForTest(socket)) > 0 {
@@ -818,7 +819,7 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		client.Refusal(t, "inside", "INVALID_FRAME")
 
 		writer.holdNext()
-		if !socket.Send(core.LiveRefusalForTest("wake", "INVALID_FRAME", "wake before deadline")) {
+		if !socket.Send(core.LiveRefusalForTest("wake", apicode.InvalidFrame, "wake before deadline")) {
 			t.Fatal("the socket refused the wake frame")
 		}
 		writer.Release()
@@ -832,7 +833,7 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		if got := rig.Broker.Count() - askedAtOpen; got != 0 {
 			t.Fatalf("the slow broker stand-in had already answered %d times before the close, want 0 (still held)", got)
 		}
-		socket.Send(core.LiveRefusalForTest("late", "INVALID_FRAME", "queued after keptEnd + 1 s"))
+		socket.Send(core.LiveRefusalForTest("late", apicode.InvalidFrame, "queued after keptEnd + 1 s"))
 		writer.Release()
 		if code, messages := client.CloseCode(t); code != contracts.LiveSocketMaxAgeClose || messages != 0 {
 			t.Fatalf("slow broker past 1 s closed with %d after %d frames, want %d after 0 frames",
@@ -971,7 +972,7 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		fake.Set(renewedAt)
 		release()
 		awaitSocketKeptEnd(t, socket, nextKeptEnd, "the renewed live answer to reach the socket's check")
-		if !socket.Send(core.LiveRefusalForTest("still-open", "INVALID_FRAME", "after live renewal")) {
+		if !socket.Send(core.LiveRefusalForTest("still-open", apicode.InvalidFrame, "after live renewal")) {
 			t.Fatal("the socket closed after a live answer arrived inside the second")
 		}
 		client.Refusal(t, "still-open", "INVALID_FRAME")
@@ -1052,7 +1053,7 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		}
 		client := testserver.NewSocketClient(upgrade.conn).Read()
 		socket := registeredLiveSocket(t, rig)
-		if !socket.Send(core.LiveRefusalForTest("admitted", "INVALID_FRAME", "after the held upgrade")) {
+		if !socket.Send(core.LiveRefusalForTest("admitted", apicode.InvalidFrame, "after the held upgrade")) {
 			t.Fatal("the socket admitted after the held upgrade refused a frame")
 		}
 		client.Refusal(t, "admitted", "INVALID_FRAME")

@@ -290,6 +290,7 @@ type HeldRequestKey struct {
 	Committed        bool                   `json:"-" dispatch:"private"`
 	Lapsed           bool                   `json:"-" dispatch:"private"`
 	Expired          bool                   `json:"-" dispatch:"private"`
+	ChargedSession   string                 `json:"-" dispatch:"private"`
 
 	AnsweredBeforeReadCheck bool `json:"-" dispatch:"private"`
 }
@@ -347,6 +348,12 @@ func (held HeldRequestKey) StoredSuccess() []byte {
 		return nil
 	}
 	return held.Response
+}
+
+func (held HeldRequestKey) NoteChargedSession(ctx context.Context) {
+	if held.ChargedSession != "" {
+		accesslog.NoteActingSession(ctx, held.ChargedSession)
+	}
 }
 
 func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, route KeyedRoute, held HeldRequestKey, ended bool) {
