@@ -764,12 +764,12 @@ func TieSession(ctx context.Context, pool *store.Pool, session, login string) er
 	return nil
 }
 
-func lockSessionTie(ctx context.Context, tx pgx.Tx, session, login string) error {
+func lockSessionTie(ctx context.Context, sender advisorystore.BatchSender, session, login string) error {
 	batch := &pgx.Batch{}
 	var locks advisorystore.Batch
 	locks.Queue(batch, advisorystore.LockSessionOwnerShared(login))
 	locks.Queue(batch, advisorystore.LockSessionTie(session))
-	return locks.Send(ctx, tx, batch).Close()
+	return locks.Send(ctx, sender, batch).Close()
 }
 
 // newestSessionOwners selects the newest session_owners rows, login and first_at, of the session

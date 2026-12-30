@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -18,13 +19,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -34,7 +35,25 @@ var sessionMoveStatement = sync.OnceValue(func() string {
 	return apitest.NormalizedStatement(sent.sql)
 })
 
-type statementRecorder struct{ sql string }
+// sessionTieLocks is the lock batch access.TieSession sends before its write, each statement with
+// the arguments it binds, recorded with recordedSession and recordedPerson for the caller's.
+var sessionTieLocks = sync.OnceValue(func() []recordedStatement {
+	var sent statementRecorder
+	_ = access.LockSessionTieForTest(context.Background(), &sent, recordedSession, recordedPerson)
+	return sent.batch
+})
+
+const recordedSession, recordedPerson = "recorded session", "recorded person"
+
+type recordedStatement struct {
+	sql  string
+	args []any
+}
+
+type statementRecorder struct {
+	sql   string
+	batch []recordedStatement
+}
 
 func (sent *statementRecorder) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
 	sent.sql = sql
@@ -46,7 +65,10 @@ func (sent *statementRecorder) QueryRow(_ context.Context, sql string, _ ...any)
 	return *core.NewRefusedRowForTest(core.RefusedRowFieldsForTest{Err: pgx.ErrNoRows})
 }
 
-func (*statementRecorder) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults {
+func (sent *statementRecorder) SendBatch(_ context.Context, batch *pgx.Batch) pgx.BatchResults {
+	for _, queued := range batch.QueuedQueries {
+		sent.batch = append(sent.batch, recordedStatement{apitest.NormalizedStatement(queued.SQL), queued.Arguments})
+	}
 	return apitest.ErrorBatch{Err: pgx.ErrNoRows}
 }
 
@@ -160,20 +182,16 @@ func (caller capabilityCaller) markSessionTie(statements []apitest.RequestTraceS
 	if !caller.tieSession || caller.session == "" || caller.person == "" {
 		return
 	}
-	expected := []string{
-		"begin isolation level read committed",
-		apitest.NormalizedStatement(store.SaveStatementTimeout),
-		apitest.NormalizedStatement(store.LiftDefaultStatementTimeout),
-		apitest.SessionTieLockStatement,
-		apitest.NormalizedStatement(store.RestoreStatementTimeout),
-		apitest.SessionTieWriteStatement,
-		"commit",
-	}
+	expected := slices.Concat(
+		[]recordedStatement{{sql: "begin isolation level read committed"}},
+		sessionTieLocks(),
+		[]recordedStatement{{apitest.SessionTieWriteStatement, []any{recordedSession, recordedPerson}}, {sql: "commit"}},
+	)
 	i := apitest.CheckBegins(statements)
 	if i < 0 || i+len(expected) > len(statements) {
 		return
 	}
-	for j, sql := range expected {
+	for j, want := range expected {
 		statement := statements[i+j]
 		before, after := byte('T'), byte('T')
 		if j == 0 {
@@ -181,20 +199,21 @@ func (caller capabilityCaller) markSessionTie(statements []apitest.RequestTraceS
 		} else if j == len(expected)-1 {
 			after = 'I'
 		}
-		if apitest.NormalizedStatement(statement.Sql) != sql || statement.Connection != statements[i].Connection ||
+		if apitest.NormalizedStatement(statement.Sql) != want.sql || statement.Connection != statements[i].Connection ||
 			!statement.Traced || statement.Failed || statement.Before != before || statement.After != after {
 			return
 		}
-		if j == 3 || j == 5 {
-			session, sessionOK := sent[i+j].Text(0)
-			person, personOK := sent[i+j].Text(1)
-			if !sessionOK || !personOK || session != caller.session || person != caller.person {
-				return
+		for index, argument := range want.args {
+			var value string
+			switch argument {
+			case recordedSession:
+				value = caller.session
+			case recordedPerson:
+				value = caller.person
+			default:
+				continue
 			}
-		}
-		if j == 3 {
-			lock, ok := sent[i+j].Text(2)
-			if !ok || lock != accessrule.SessionOwnerLock {
+			if bound, ok := sent[i+j].Text(index); !ok || bound != value {
 				return
 			}
 		}
