@@ -672,7 +672,7 @@ class RecorderTest(LocalBuildStep):
         for name, given, step_exit, want, message in (
             ("the tests", dict(BAZEL_EXIT_test="124", BAZEL_EVENTS_test=FAILED, BAZEL_FULL_DISK="test"), 124,
              {"ci-failed-targets": ("test", "timed_out", None, "incomplete", [TESTED], None), "ci-failed-targets-build": not_started}, None),
-            ("the last build", dict(BAZEL_EXIT_test="3", BAZEL_EVENTS_test=FAILED, BAZEL_EXIT_build="124", BAZEL_FULL_DISK="test build"), 3,
+            ("the last build", dict(BAZEL_EXIT_test="3", BAZEL_EVENTS_test=FAILED, BAZEL_EXIT_build="124", BAZEL_FULL_DISK="test build"), 124,
              {"ci-failed-targets": ("test", "interrupted", None, "incomplete", [TESTED], None),
               "ci-failed-targets-build": ("build", "timed_out", None, "incomplete", [], None)}, "after the tests had ended"),
         ):
@@ -684,7 +684,8 @@ class RecorderTest(LocalBuildStep):
 
     def test_a_full_disk_at_a_real_deadline_keeps_the_timeout_whether_bazel_stops_on_term_or_is_killed(self):
         not_started = (None, "not_started", None, "missing", [], None)
-        for client, step_exit, signals in (("stops-on-term", 124, ["TERM"]), ("ignores-term", 137, ["TERM", "KILL"])):
+        # ci_bazel_exit ends the step with 124 after either, where timeout itself returned 137 after its KILL.
+        for client, step_exit, signals in (("stops-on-term", 124, ["TERM"]), ("ignores-term", 124, ["TERM", "KILL"])):
             with self.subTest(client):
                 runner, ran = self.real_deadlines[client].result()
                 self.assertEqual(ran.returncode, step_exit, ran.stderr)

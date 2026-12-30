@@ -44,6 +44,8 @@ ci_bazel_run() {
     fi
   else
     status=124 expired=1
+    # Not "$command.expired", which record_phase reads as a command that ran until the budget ended.
+    : > "$state/budget.expired" || return
   fi
   if [[ -n $expired && $command != test ]]; then
     judged='with no tests judged'
@@ -53,6 +55,15 @@ ci_bazel_run() {
   fi
   if [[ -n $unwritten ]] && (( status == 0 || status == 4 )); then return 1; fi
   return "$status"
+}
+
+# ci_bazel_exit ends the step with 124 when the budget ended a Bazel command or left one no time, since
+# ci-rerun-gate.py stops a re-run of a step that exits 124. When a command ended with one of Bazel's codes for a
+# failure outside the build (bazel.build/run/scripts#exit-codes), or the budget did not end, the step keeps the
+# status given, and a re-run builds.
+ci_bazel_exit() {
+  if compgen -G "$state/*.expired" > /dev/null && ! grep -D skip -qsxE '3[346789]|45' "$state"/*.exit; then exit 124; fi
+  exit "$1"
 }
 
 phase_started() { [[ -e "$state/$1.timeout" || -e "$state/$1.exit" ]]; }
