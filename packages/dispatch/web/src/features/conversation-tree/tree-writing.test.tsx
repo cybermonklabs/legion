@@ -754,7 +754,7 @@ test("a line that saved itself as a post offers no kind, so no row shows a kind 
   );
 });
 
-test("a check line is not sent until it says how its run could fail: Enter at the end of its words goes to that field, and the line says what it needs", async () => {
+test("a check line is not sent until it says how its run could fail: Enter at the end of its words goes to that field, and the line says what it needs once it is left", async () => {
   const store: Store = { held: undefined, nodes: nodesWithBareCheck(), sent: [] };
   await withTree(store, async ({ row, user }) => {
     const rule = row(`requirement/${IDS.r3}`);
@@ -768,13 +768,24 @@ test("a check line is not sent until it says how its run could fail: Enter at th
     });
     await user.keyboard("#check ");
     await waitFor(() => expect(line.getAttribute("data-tree-kind")).toBe("check"));
+    expect(
+      line.querySelector("[data-tree-needs]"),
+      "a check just chosen needs nothing yet"
+    ).toBeNull();
     await user.keyboard("The map holds every row.");
-    expect(line.querySelector("[data-tree-needs]")?.textContent).toBe(TREE_WORDS.needsFailsWhen);
-    const fails = line.querySelector<HTMLInputElement>("[data-tree-negative]");
+    expect(
+      line.querySelector("[data-tree-needs]"),
+      "a check being written does not say what it needs"
+    ).toBeNull();
+    const fails = line.querySelector<HTMLTextAreaElement>("[data-tree-negative]");
     if (fails === null) throw new Error("a check line offers no Fails when field");
 
     await user.keyboard("{Enter}");
     expect(document.activeElement).toBe(fails);
+    expect(
+      line.querySelector("[data-tree-needs]"),
+      "going on to the Fails when field is not a try to save"
+    ).toBeNull();
 
     /** Left with the field empty, the check is not sent, and the words stay in the row. */
     act(() => rule.focus());

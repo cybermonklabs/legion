@@ -30,6 +30,9 @@ export interface Line {
   readonly stored?: StoredNode;
   readonly savedText?: string;
   readonly failed?: string;
+  /** True once the writer tried to save the line, or left it. A check says it needs its Fails when
+   *  only from then on, not while the writer is still writing it. */
+  readonly tried?: boolean;
 }
 
 const LINE_PREFIX = "line:";
@@ -106,6 +109,12 @@ export function readKindTag(
  *  A line already stored is the server's, and this is not asked of it again. */
 export function needsFailsWhen(line: Line): boolean {
   return line.kind === "check" && line.stored === undefined && (line.negative ?? "").trim() === "";
+}
+
+/** True where the line says it needs its Fails when: the writer tried to save the check, or left
+ *  it, with words and nothing in that field. */
+export function saysNeedsFailsWhen(line: Line): boolean {
+  return line.tried === true && needsFailsWhen(line);
 }
 
 /** The server names the op a refusal came from, "op 1 (create): ", which the writer of one row has

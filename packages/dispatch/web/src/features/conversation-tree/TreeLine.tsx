@@ -13,7 +13,7 @@ import {
   ROW_ATTRIBUTE,
   rowDomId,
 } from "./TreeRow";
-import { kindsTyped, type Line, type LineKind, needsFailsWhen } from "./tree-lines";
+import { kindsTyped, type Line, type LineKind, saysNeedsFailsWhen } from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
 
 const WRITING = dispatchWritingBox("conversation-composer", "comment");
@@ -205,7 +205,7 @@ function TreeLineView({
             value={line.negative ?? ""}
           />
         )}
-        {!needsFailsWhen(line) ? null : (
+        {!saysNeedsFailsWhen(line) ? null : (
           <span
             className="basis-full pt-1 text-xs font-semibold text-page-waiting-text"
             data-tree-needs=""
