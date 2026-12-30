@@ -454,7 +454,7 @@ func TestAHandedOverNoticeNamesItsHolderEpoch(t *testing.T) {
 		t.Fatalf("UNKNOWN: the next relay was delivered sequence %d (delivery %d), %v; want %d as delivery 2, so the test tests nothing", msg.StreamSeq, msg.Delivered, err, first.seq)
 	}
 	frame := &relayFrame{reply: bus.SessionReplySubject(rig.relays.inbox, sessionID), streamID: rig.streamID(t)}
-	if err := rig.relays.sendFrame(&relayRun{sessionID: sessionID}, msg, frame, nil); err != nil {
+	if err := rig.relays.sendFrame(&relayRun{sessionID: sessionID}, msg, frame); err != nil {
 		t.Fatalf("send the handed-over message: %v", err)
 	}
 	again := standIn.receive(t, 1)[0]

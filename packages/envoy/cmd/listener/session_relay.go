@@ -2390,7 +2390,7 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	deadline := frame.sentAt.Add(m.receiptWait)
 	m.framesMu.Unlock()
 	m.endGiveBacks(run.sessionID, verdict)
-	if err := m.sendFrame(run, msg, frame, atSend.tooLarge); err != nil {
+	if err := m.sendJudged(run, msg, frame, atSend); err != nil {
 		return rewind(relayRewindSendFailed)
 	}
 	if notice {
@@ -2925,7 +2925,7 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	m.frameRecordedLocked(frame, msg)
 	m.framesMu.Unlock()
 	msg.Data = verdict.data(msg.Data)
-	if err := m.sendFrame(run, msg, frame, verdict.tooLarge); err != nil {
+	if err := m.sendJudged(run, msg, frame, verdict); err != nil {
 		m.framePublishFailed(frame)
 		return verdict, err
 	}
@@ -2934,30 +2934,16 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	return verdict, nil
 }
 
-func (m *sessionRelays) sendFrame(run *relayRun, msg bus.SessionMessage, frame *relayFrame, unasked *bus.MessageTooLargeError) error {
-	stored := msg
-	shown, scope := bus.RelayFrameSubjects(msg.Subject, bus.KeepOf(msg.Subject, msg.Header).Origin)
-	msg.Subject = shown
-	header := bus.RelayFrameHeader(shown, msg.StreamSeq, frame.streamID, msg.Delivered, msg.StoredAt, frame.gap, frame.gapReason)
-	bus.MarkRelayScope(header, scope)
-	if frame.gapKey != nil {
-		header.Set(bus.RelayHeaderGapStreamID, frame.gapKey.StreamID)
-		header.Set(bus.RelayHeaderGapStreamSeq, strconv.FormatUint(frame.gapKey.Sequence, 10))
+func (m *sessionRelays) sendJudged(run *relayRun, msg bus.SessionMessage, frame *relayFrame, verdict frameVerdict) error {
+	if verdict.tooLarge != nil {
+		return m.sendUnaskedNotice(run, msg, frame, verdict.tooLarge)
 	}
-	if frame.proofReply != "" {
-		header.Set(relayHeaderFirstHandling, frame.proofEpoch)
-		header.Set(relayHeaderFirstHandlingReply, frame.proofReply)
-	}
-	out := &nats.Msg{
-		Subject: bus.DeliverSubject(run.sessionID),
-		Reply:   frame.reply,
-		Header:  header,
-		Data:    msg.Data,
-	}
+	return m.sendFrame(run, msg, frame)
+}
+
+func (m *sessionRelays) sendFrame(run *relayRun, msg bus.SessionMessage, frame *relayFrame) error {
+	out, shown, scope := relayMessage(run.sessionID, msg, frame)
 	publish := func() (*bus.MessageTooLargeError, error) {
-		if unasked != nil {
-			return unasked, nil
-		}
 		err := m.delivery.consumers.PublishNow(out)
 		if tooLarge, is := errors.AsType[*bus.MessageTooLargeError](err); is {
 			return tooLarge, nil
@@ -2968,38 +2954,70 @@ func (m *sessionRelays) sendFrame(run *relayRun, msg bus.SessionMessage, frame *
 	if tooLarge == nil {
 		return err
 	}
-	if frame.gapKey != nil && unasked == nil {
-		header.Del(bus.RelayHeaderGapStreamID)
-		header.Del(bus.RelayHeaderGapStreamSeq)
-		header.Del(bus.RelayHeaderGap)
-		header.Del(bus.RelayHeaderGapReason)
+	if frame.gapKey != nil {
+		out.Header.Del(bus.RelayHeaderGapStreamID)
+		out.Header.Del(bus.RelayHeaderGapStreamSeq)
+		out.Header.Del(bus.RelayHeaderGap)
+		out.Header.Del(bus.RelayHeaderGapReason)
 		if gap, reason := gapWithoutNotice(frame.gapMark); gap {
-			bus.MarkRelayGap(header, reason)
+			bus.MarkRelayGap(out.Header, reason)
 		}
 		if tooLarge, err = publish(); tooLarge == nil {
 			return err
 		}
 	}
 	if frame.proofReply != "" {
-		header.Del(relayHeaderFirstHandling)
-		header.Del(relayHeaderFirstHandlingReply)
+		dropFirstHandling(out.Header)
 		if tooLarge, err = publish(); tooLarge == nil {
 			return err
 		}
 	}
-	if scope != "" && !scopeDecides(stored, scope) {
-		header.Del(bus.RelayHeaderScopeSubject)
+	if scope != "" && !scopeDecides(msg, scope) {
+		out.Header.Del(bus.RelayHeaderScopeSubject)
 		if tooLarge, err = publish(); tooLarge == nil {
 			return err
 		}
 	}
-	out.Reply = m.noticeReply(run, frame.reply)
-	if err := m.publishTooLargeNotice(run.sessionID, out, tooLargeFrame{
-		msg: msg, streamID: frame.streamID, judgedBy: frame.judgedBy, refusal: tooLarge, unasked: unasked != nil,
-	}); err != nil {
+	msg.Subject = shown
+	return m.sendTooLargeNotice(run, out, tooLargeFrame{msg: msg, streamID: frame.streamID, judgedBy: frame.judgedBy, refusal: tooLarge})
+}
+
+func (m *sessionRelays) sendUnaskedNotice(run *relayRun, msg bus.SessionMessage, frame *relayFrame, tooLarge *bus.MessageTooLargeError) error {
+	out, shown, scope := relayMessage(run.sessionID, msg, frame)
+	dropFirstHandling(out.Header)
+	if scope != "" && !scopeDecides(msg, scope) {
+		out.Header.Del(bus.RelayHeaderScopeSubject)
+	}
+	msg.Subject = shown
+	return m.sendTooLargeNotice(run, out, tooLargeFrame{msg: msg, streamID: frame.streamID, judgedBy: frame.judgedBy, refusal: tooLarge, unasked: true})
+}
+
+func relayMessage(sessionID string, msg bus.SessionMessage, frame *relayFrame) (out *nats.Msg, shown, scope string) {
+	shown, scope = bus.RelayFrameSubjects(msg.Subject, bus.KeepOf(msg.Subject, msg.Header).Origin)
+	header := bus.RelayFrameHeader(shown, msg.StreamSeq, frame.streamID, msg.Delivered, msg.StoredAt, frame.gap, frame.gapReason)
+	bus.MarkRelayScope(header, scope)
+	if frame.gapKey != nil {
+		header.Set(bus.RelayHeaderGapStreamID, frame.gapKey.StreamID)
+		header.Set(bus.RelayHeaderGapStreamSeq, strconv.FormatUint(frame.gapKey.Sequence, 10))
+	}
+	if frame.proofReply != "" {
+		header.Set(relayHeaderFirstHandling, frame.proofEpoch)
+		header.Set(relayHeaderFirstHandlingReply, frame.proofReply)
+	}
+	return &nats.Msg{Subject: bus.DeliverSubject(sessionID), Reply: frame.reply, Header: header, Data: msg.Data}, shown, scope
+}
+
+func dropFirstHandling(header nats.Header) {
+	header.Del(relayHeaderFirstHandling)
+	header.Del(relayHeaderFirstHandlingReply)
+}
+
+func (m *sessionRelays) sendTooLargeNotice(run *relayRun, out *nats.Msg, held tooLargeFrame) error {
+	out.Reply = m.noticeReply(run, out.Reply)
+	if err := m.publishTooLargeNotice(run.sessionID, out, held); err != nil {
 		return err
 	}
-	m.refuse(run, frame.streamID, msg, "", refusalTooLarge, false)
+	m.refuse(run, held.streamID, held.msg, "", refusalTooLarge, false)
 	return nil
 }
 
