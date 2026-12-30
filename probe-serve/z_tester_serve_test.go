@@ -432,12 +432,13 @@ func TestTesterServe(t *testing.T) {
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		target := *r.URL
+		ctx := r.Context()
 		if wait, err := strconv.ParseInt(r.Header.Get("Z-Embed"), 10, 64); err == nil {
-			slow.owe(target.Query().Get("q"), wait)
+			ctx = zOwing(ctx, time.Duration(wait)*time.Millisecond)
 		}
 		answer := httptest.NewRecorder()
 		began := time.Now()
-		request := newDispatchRequest(t, r.Method, target.RequestURI(), nil, cmp.Or(r.Header.Get("Z-As"), "alice")).WithContext(r.Context())
+		request := newDispatchRequest(t, r.Method, target.RequestURI(), nil, cmp.Or(r.Header.Get("Z-As"), "alice")).WithContext(ctx)
 		if encoding := r.Header.Get("Z-Encoding"); encoding != "" {
 			request.Header.Set("Accept-Encoding", encoding)
 		}
@@ -464,37 +465,57 @@ func TestTesterServe(t *testing.T) {
 	}
 }
 
-// zSlowEmbedder answers each query after the time that its request brought, or after wait.
+// zSlowEmbedder answers each query once the time that its request brought is over, or after wait.
 type zSlowEmbedder struct {
 	*fakeEmbedder
 	wait atomic.Int64
-
-	mu   sync.Mutex
-	owed map[string][]int64
 }
 
-func (z *zSlowEmbedder) owe(text string, wait int64) {
-	z.mu.Lock()
-	defer z.mu.Unlock()
-	if z.owed == nil {
-		z.owed = map[string][]int64{}
-	}
-	z.owed[text] = append(z.owed[text], wait)
+type zOwedKey struct{}
+
+// zOwed is the embedding time of one request. It begins with the request's first call and holds
+// for each of its calls, since the server sends more than one and takes the first answer.
+type zOwed struct {
+	wait time.Duration
+	once sync.Once
+	due  time.Time
+}
+
+func zOwing(ctx context.Context, wait time.Duration) context.Context {
+	return context.WithValue(ctx, zOwedKey{}, &zOwed{wait: wait})
 }
 
 func (z *zSlowEmbedder) Embed(ctx context.Context, texts []string, inputType embed.InputType) ([][]float32, error) {
-	wait := z.wait.Load()
-	z.mu.Lock()
-	if len(texts) == 1 && len(z.owed[texts[0]]) > 0 {
-		wait, z.owed[texts[0]] = z.owed[texts[0]][0], z.owed[texts[0]][1:]
+	due := time.Now().Add(time.Duration(z.wait.Load()) * time.Millisecond)
+	if owed, ok := ctx.Value(zOwedKey{}).(*zOwed); ok {
+		owed.once.Do(func() { owed.due = time.Now().Add(owed.wait) })
+		due = owed.due
 	}
-	z.mu.Unlock()
 	select {
-	case <-time.After(time.Duration(wait) * time.Millisecond):
+	case <-time.After(time.Until(due)):
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
 	return z.fakeEmbedder.Embed(ctx, texts, inputType)
+}
+
+// TestTesterOwes asks for one text in five requests at once, each through two calls as the server
+// sends them, and holds each request to its own embedding time.
+func TestTesterOwes(t *testing.T) {
+	slow := &zSlowEmbedder{fakeEmbedder: &fakeEmbedder{vectors: map[string][]float32{"one": {1}}}}
+	var asked sync.WaitGroup
+	for _, wait := range []time.Duration{0, 100, 400, 900, 2632} {
+		asked.Go(func() {
+			began := time.Now()
+			_, err := embed.FirstOf(slow, slow).Embed(zOwing(t.Context(), wait*time.Millisecond), []string{"one"}, embed.InputQuery)
+			took := time.Since(began).Milliseconds()
+			fmt.Printf("ZZOWES %d ms owed, %d ms taken, error %v\n", int64(wait), took, err)
+			if err != nil || took < int64(wait) || took > int64(wait)+90 {
+				t.Errorf("a request that owes %d ms took %d ms, error %v", int64(wait), took, err)
+			}
+		})
+	}
+	asked.Wait()
 }
 
 // zReplayed is one search of production's table and the search of database S that stands for it.

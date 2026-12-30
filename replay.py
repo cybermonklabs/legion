@@ -13,6 +13,22 @@ if sys.argv[1] == 'oracle':  # oracle <time.jsonl> <time.jsonl of the exact buil
         if cut: print(f'CUT OFF {name}: {len(cut)} rows have a search that a limit of time ended, at the client or at the server, and no other answer than the oracle: {cut[:20]}')
         if unlike and name != 'main': print(f'PROVES NOTHING: {name} answers otherwise than the oracle in {len(unlike)} rows, row {unlike[0]} first'); rc = 1
     sys.exit(rc)
+if sys.argv[1] == 'waited':  # waited <replay.json> <time.jsonl> <records.tsv>: the embedding step in the server's own record of each search by meaning, against the delay of its row
+    rows, steps = {r['n']: r for r in json.load(open(sys.argv[2]))}, {}; of, short, lacks = collections.defaultdict(list), [], []
+    for line in open(sys.argv[4]): id, _, _, embed_us, _ = line.split('\t', 4); steps[id] = int(embed_us) / 1000
+    for read in map(json.loads, open(sys.argv[3])):
+        row = rows[read['n']]
+        if row['mode'] != 'meaning' or 'keywords_only' in row['target'] or read['status'] != 200 or read['degraded'] and read['why'] != 'meaning_timeout': continue
+        step = steps.get(read['search']); of[read['server']].append((read, step)); name = f"{read['server']} row {read['n']}, pass {read['turn']}"
+        if step is None: lacks.append(name)
+        elif step < row['embedding_ms']: short.append(f"{name}: {step} of {row['embedding_ms']} ms")
+    for server, held in of.items():
+        print(f"WAITED {server}: in the server's own record the embedding step of {sum(step is not None and step >= rows[read['n']]['embedding_ms'] for read, step in held)} of {len(held)} searches by meaning took at least the delay of its row")
+        for n in ('25', '105'):
+            some = [(read, step) for read, step in held if read['n'] == n]
+            if some: print(f"WAITED {server} row {n}: its delay {rows[n]['embedding_ms']} ms, the embedding step {[step and round(step) for _, step in some]} ms, the whole request {[read['ms'] for read, _ in some]} ms, {sum(read['degraded'] for read, _ in some)} of {len(some)} answers degraded")
+    if short or lacks or not of: print(f'PROVES NOTHING: {len(short)} searches by meaning have an embedding step shorter than their delay, {len(lacks)} have no record at the server, of {sum(map(len, of.values()))}: {(short + lacks)[:3]}'); sys.exit(1)
+    sys.exit(0)
 if sys.argv[1] == 'steps':  # steps <replay.json> <time.jsonl> <records.tsv> <out.jsonl>: the record's steps of each row's searches
     rows = {r['n']: r for r in json.load(open(sys.argv[2]))}; held = {}
     for line in open(sys.argv[4]):
@@ -58,8 +74,8 @@ def total(answer):
     except Exception: return None
 def at(held, share): held = sorted(held); return held[max(0, math.ceil(len(held) * share) - 1)]
 if mode == 'count':  # count <replay.json> <out.jsonl> <name=port>: the real counts of each search, and what is raised where one is short
-    asked, vectors = {r['query'] for r in rows if r['mode'] == 'meaning'}, {json.dumps(r['vector']) for r in rows if r['mode'] == 'meaning' and r.get('vector')}; print(f'VECTORS {len(asked)} different queries by meaning, {len(vectors)} different vectors')
-    if len(asked) != len(vectors): sys.exit('PROVES NOTHING: a query has no vector of its own')
+    pairs = {(r['query'], json.dumps(r.get('vector'))) for r in rows if r['mode'] == 'meaning'}; asked, vectors = {q for q, _ in pairs}, {v for _, v in pairs if v != 'null'}; print(f'VECTORS {len(asked)} different queries by meaning, {len(vectors)} different vectors')
+    if not len(asked) == len(vectors) == len(pairs) and not os.environ.get('UNPLANTED'): sys.exit('PROVES NOTHING: a query has no vector of its own')
     name, port = servers[0]; done, short, labelled, raised = {}, [], [], {r['n']: r['raise'] for r in rows if r['raise'] != 1}
     for row in rows:
         key = (row['target'], row['as_of'])
@@ -115,7 +131,7 @@ for n, p in ports.items(): print(f'PROCESSES {n}: {len(p)}')
 turns, together = int(os.environ.get('TURNS', 3)), int(os.environ.get('TOGETHER', 1)); shas, pages = collections.defaultdict(dict), collections.defaultdict(dict)
 def seen(port):
     status, text, _ = get(port, '/_count', 5); return json.loads(text) if status == 200 else None
-long_before, ended, broke = {p: (seen(p) or {}).get('long', 0) for held in ports.values() for p in held}, collections.Counter(), []
+fast, embedded = [], 0; long_before, ended, broke = {p: (seen(p) or {}).get('long', 0) for held in ports.values() for p in held}, collections.Counter(), []
 for turn in range(turns + 1):
     for name, port in (servers if turn % 2 else servers[::-1]):
         if turn > int(FEW.get(name, turns)): continue
@@ -124,6 +140,9 @@ for turn in range(turns + 1):
             if status == 'closed' or ms >= 9_950: ended[ports[name][i % len(ports[name])]] += 1
             if status == 'gone': broke.append(f'the server {name} was gone at row {row["n"]}, pass {turn}')
             if turn: took[name].append((ms, row, turn, status))
+            if row['mode'] == 'meaning' and 'keywords_only' not in row['target'] and status == 200 and '"degraded"' not in body:
+                embedded += 1
+                if ms + 1 < row['embedding_ms']: fast.append(f'{name} row {row["n"]}, pass {turn}: {ms} of {row["embedding_ms"]} ms')
             if status != 200 or '"degraded"' in body: bad[(name, status, re.sub(r'\d', '#', body[:80]) if status != 200 else 'degraded')] += 1
             sha = hashlib.sha256(re.sub(r'"took_ms":[0-9]+,?|"search_id":"[^"]*",?', '', body).encode()).hexdigest()[:16]; shas[row['n']][name] = sha; pages[row['n']][name] = hits(body)
             found = re.search(r'"search_id":"([^"]*)"', body)
@@ -146,6 +165,8 @@ for port in long_before:  # a search that was cut off ran at the server for its 
         time.sleep(1)
     if now is None: broke.append(f'the server at port {port} does not answer after the lane')
     elif now['long'] - long_before[port] < ended[port]: broke.append(f'{ended[port]} searches took 10 s or were cut off at port {port}, and the server ran {now["long"] - long_before[port]} for 10 s')
+print(f'EMBEDDING {embedded - len(fast)} of {embedded} reads by meaning took at least the embedding delay of their row')
+if fast: broke.append(f'{len(fast)} reads by meaning were over before their own embedding delay, so the lane leaves it out: {fast[:3]}')
 if broke: print('PROVES NOTHING:', '; '.join(broke[:6])); sys.exit(1)
 if os.environ.get('BLOCKS'):  # for information: the time of each kind of search at each server, and the kinds that are slower than at the first
     slower = collections.defaultdict(list)

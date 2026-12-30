@@ -502,6 +502,10 @@ func zMatch(t *testing.T, conn *pgx.Conn, database *store.Store, one *zReplayed,
 	zFit(t, conn, one, project, random)
 }
 
+// zMostShare is the largest part of the common direction in a query's vector. A whole 1 would give
+// each such query the same vector.
+const zMostShare = 0.9995
+
 // zFit gives a search by meaning a vector that finds what the row's union holds beyond its word matches.
 func zFit(t *testing.T, conn *pgx.Conn, one *zReplayed, project string, random *rand.Rand) {
 	t.Helper()
@@ -511,6 +515,7 @@ func zFit(t *testing.T, conn *pgx.Conn, one *zReplayed, project string, random *
 	side := make([]float64, embed.Dimension)
 	asOfSyntheticUnit(random, side)
 	lean := func(share float64) []float32 {
+		share = min(share, zMostShare)
 		out := make([]float32, embed.Dimension)
 		for index := range out {
 			out[index] = float32(share*zCommon[index] + math.Sqrt(1-share*share)*side[index])
