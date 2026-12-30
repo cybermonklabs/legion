@@ -399,6 +399,7 @@ type StagingPush struct {
 	TimedOut     []string
 	Cancelled    []string
 	CancelReason string
+	CancelNamed  []int
 }
 
 func (p StagingPush) isKeyedRetry() bool {

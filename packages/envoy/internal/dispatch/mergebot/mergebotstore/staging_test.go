@@ -170,7 +170,7 @@ func TestObserveCancelsCountsEachWorkOnce(t *testing.T) {
 	t.Parallel()
 	s, _, g := pushStaging(t)
 	for range 2 {
-		counts, ok, err := s.ObserveCancels(t.Context(), g.Repo, g.ID, 1, 101, []string{"shard (x86-64-3)", "shard (x86-64-3)"}, mergebot.PushOutsideCancel)
+		counts, ok, err := s.ObserveCancels(t.Context(), g.Repo, g.ID, 1, 101, []string{"shard (x86-64-3)", "shard (x86-64-3)"}, nil, mergebot.PushOutsideCancel)
 		if err != nil || !ok || counts["shard (x86-64-3)"] != 1 {
 			t.Fatalf("observe = %v %v %v", counts, ok, err)
 		}
@@ -179,14 +179,14 @@ func TestObserveCancelsCountsEachWorkOnce(t *testing.T) {
 	if !ok || err != nil {
 		t.Fatal(ok, err)
 	}
-	if counts, ok, err := s.ObserveCancels(t.Context(), g.Repo, g.ID, 1, 101, []string{"old"}, mergebot.PushOutsideCancel); ok || err != nil || len(counts) != 0 {
+	if counts, ok, err := s.ObserveCancels(t.Context(), g.Repo, g.ID, 1, 101, []string{"old"}, nil, mergebot.PushOutsideCancel); ok || err != nil || len(counts) != 0 {
 		t.Fatalf("stale cancel = %v %v %v", counts, ok, err)
 	}
 }
 func TestObserveCancelsRefusesTheNewestPushWithAnotherRun(t *testing.T) {
 	t.Parallel()
 	s, p, g := pushStaging(t)
-	counts, ok, err := s.ObserveCancels(t.Context(), g.Repo, g.ID, 1, 102, []string{"shard (x86-64-3)"}, mergebot.PushOutsideCancel)
+	counts, ok, err := s.ObserveCancels(t.Context(), g.Repo, g.ID, 1, 102, []string{"shard (x86-64-3)"}, nil, mergebot.PushOutsideCancel)
 	if err != nil || ok || len(counts) != 0 {
 		t.Fatalf("another run cancel = %v %v %v", counts, ok, err)
 	}
@@ -194,9 +194,45 @@ func TestObserveCancelsRefusesTheNewestPushWithAnotherRun(t *testing.T) {
 	if err := p.QueryRow(t.Context(), `select count(*) from merge_bot_staging_cancels`).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("cancel rows = %d %v", n, err)
 	}
-	counts, ok, err = s.ObserveCancels(t.Context(), g.Repo, g.ID, 1, 101, []string{"shard (x86-64-3)"}, mergebot.PushOutsideCancel)
+	counts, ok, err = s.ObserveCancels(t.Context(), g.Repo, g.ID, 1, 101, []string{"shard (x86-64-3)"}, nil, mergebot.PushOutsideCancel)
 	if err != nil || !ok || counts["shard (x86-64-3)"] != 1 {
 		t.Fatalf("matching run control = %v %v %v", counts, ok, err)
+	}
+}
+
+// The first lost work stored for a push is its recovery: the same call again stores nothing new
+// and answers the counts, and a call with other works, another reason or other names stores
+// nothing and answers false.
+func TestObserveCancelsKeepsAPushsFirstRecovery(t *testing.T) {
+	t.Parallel()
+	s, p, g := pushStaging(t)
+	for range 2 {
+		if counts, ok, err := s.ObserveCancels(t.Context(), g.Repo, g.ID, 1, 101, []string{"a shard"}, nil, mergebot.PushRunsAgain); err != nil || !ok || !reflect.DeepEqual(counts, map[string]int{"a shard": 1}) {
+			t.Fatalf("the recovery = %v %v %v", counts, ok, err)
+		}
+	}
+	for _, other := range []struct {
+		name   string
+		works  []string
+		named  []int
+		reason string
+	}{
+		{"other works", []string{"start"}, []int{}, mergebot.PushOutsideCancel},
+		{"more works", []string{"a shard", "b shard"}, nil, mergebot.PushRunsAgain},
+		{"another reason", []string{"a shard"}, nil, mergebot.PushOutsideCancel},
+		{"other names", []string{"a shard"}, []int{}, mergebot.PushRunsAgain},
+	} {
+		if counts, ok, err := s.ObserveCancels(t.Context(), g.Repo, g.ID, 1, 101, other.works, other.named, other.reason); err != nil || ok || len(counts) != 0 {
+			t.Fatalf("a recovery with %s = %v %v %v", other.name, counts, ok, err)
+		}
+	}
+	var rows int
+	if err := p.QueryRow(t.Context(), `select count(*) from merge_bot_staging_cancels where repo=$1 and staging=$2`, g.Repo, g.ID).Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("cancel rows = %d, %v; want the first recovery's alone", rows, err)
+	}
+	got, _, _, err := s.InFlightStaging(t.Context(), g.Repo)
+	if err != nil || !reflect.DeepEqual(got.Pushes[0].Cancelled, []string{"a shard"}) || got.Pushes[0].CancelReason != mergebot.PushRunsAgain || got.Pushes[0].CancelNamed != nil {
+		t.Fatalf("stored recovery = %+v, %v", got.Pushes, err)
 	}
 }
 
@@ -215,7 +251,7 @@ func TestRecordStagingRunRefusesAPushWithStoredLostWork(t *testing.T) {
 				t.Fatalf("MarkPushSent = %v, %v", ok, err)
 			}
 			if lost {
-				if _, ok, err := s.ObserveCancels(t.Context(), g.Repo, g.ID, 1, 0, []string{"start"}, mergebot.PushOutsideCancel); !ok || err != nil {
+				if _, ok, err := s.ObserveCancels(t.Context(), g.Repo, g.ID, 1, 0, []string{"start"}, []int{}, mergebot.PushOutsideCancel); !ok || err != nil {
 					t.Fatalf("ObserveCancels = %v, %v", ok, err)
 				}
 			}
@@ -228,24 +264,33 @@ func TestRecordStagingRunRefusesAPushWithStoredLostWork(t *testing.T) {
 	}
 }
 
-// The staging read gives a push its stored lost work, in name order, and the reason the bot
-// stored with it. A row that an earlier build stored, with no reason, reads as an outside cancel's.
+// The staging read gives a push its stored lost work, in name order, and the reason and the named
+// pull requests the bot stored with it: none known, or none at all. A row that an earlier build
+// stored, with neither, reads as an outside cancel's that names no pull request known.
 func TestTheStagingReadGivesAPushItsLostWorkAndReason(t *testing.T) {
 	t.Parallel()
 	s, _, g := pushStaging(t)
-	if _, ok, err := s.ObserveCancels(t.Context(), g.Repo, g.ID, 1, 101, []string{"z shard", "a shard"}, mergebot.PushRunsAgain); !ok || err != nil {
+	if _, ok, err := s.ObserveCancels(t.Context(), g.Repo, g.ID, 1, 101, []string{"z shard", "a shard"}, nil, mergebot.PushRunsAgain); !ok || err != nil {
 		t.Fatalf("ObserveCancels = %v, %v", ok, err)
 	}
 	got, _, _, err := s.InFlightStaging(t.Context(), g.Repo)
-	if err != nil || !reflect.DeepEqual(got.Pushes[0].Cancelled, []string{"a shard", "z shard"}) || got.Pushes[0].CancelReason != mergebot.PushRunsAgain {
+	if err != nil || !reflect.DeepEqual(got.Pushes[0].Cancelled, []string{"a shard", "z shard"}) || got.Pushes[0].CancelReason != mergebot.PushRunsAgain || got.Pushes[0].CancelNamed != nil {
 		t.Fatalf("stored lost work = %+v, %v", got.Pushes, err)
+	}
+	s, _, g = pushStaging(t)
+	if _, ok, err := s.ObserveCancels(t.Context(), g.Repo, g.ID, 1, 101, []string{"workflow (cancelled)"}, []int{}, mergebot.PushOutsideCancel); !ok || err != nil {
+		t.Fatalf("ObserveCancels = %v, %v", ok, err)
+	}
+	got, _, _, err = s.InFlightStaging(t.Context(), g.Repo)
+	if err != nil || got.Pushes[0].CancelReason != mergebot.PushOutsideCancel || got.Pushes[0].CancelNamed == nil || len(got.Pushes[0].CancelNamed) != 0 {
+		t.Fatalf("stored lost work that names no pull request = %+v, %v", got.Pushes, err)
 	}
 	s, p, g := pushStaging(t)
 	if _, err := p.Exec(t.Context(), `insert into merge_bot_staging_cancels(repo,staging,n,run,work) values($1,$2,1,101,'start')`, g.Repo, g.ID); err != nil {
 		t.Fatal(err)
 	}
 	got, _, _, err = s.InFlightStaging(t.Context(), g.Repo)
-	if err != nil || !reflect.DeepEqual(got.Pushes[0].Cancelled, []string{"start"}) || got.Pushes[0].CancelReason != mergebot.PushOutsideCancel {
+	if err != nil || !reflect.DeepEqual(got.Pushes[0].Cancelled, []string{"start"}) || got.Pushes[0].CancelReason != mergebot.PushOutsideCancel || got.Pushes[0].CancelNamed != nil {
 		t.Fatalf("lost work an earlier build stored = %+v, %v", got.Pushes, err)
 	}
 }

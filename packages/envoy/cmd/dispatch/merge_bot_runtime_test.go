@@ -735,11 +735,11 @@ func runtimeRecoveryCase(t *testing.T, name string) {
 		return
 	}
 	s := h.awaitStaging("third cancellation or a fourth push", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() || len(s.Pushes) > 3 })
-	h.assert("third-cancel-stops", "c-recovery", []string{"fourth-retry", "reset-attempt"}, s.Verdict == mergebot.StagingCancelledThrice && len(s.Pushes) == 3, s)
-	h.assert("cancel-keeps-all-members", "c-recovery", []string{"drop-member"}, len(s.Members) == 3, s.Members)
+	h.assert("third-cancel-stops", "c-recovery", []string{"fourth-retry", "reset-attempt", "cancel-is-pass", "drop-member"}, s.Verdict == mergebot.StagingCancelledThrice && len(s.Pushes) == 3, s)
+	h.assert("cancel-keeps-all-members", "c-recovery", nil, len(s.Members) == 3, s.Members)
 	for _, p := range s.Pushes {
 		got := h.origin.Git(t, h.bare, "rev-parse", "refs/heads/"+p.Ref)
-		h.assert(fmt.Sprintf("cancel-push-%d-same-sha", p.N), "c-recovery", []string{"drop-member"}, got == s.SHA, got)
+		h.assert(fmt.Sprintf("cancel-push-%d-same-sha", p.N), "c-recovery", nil, got == s.SHA, got)
 		jobReads := 0
 		for _, request := range h.recorder.all() {
 			if strings.HasPrefix(request.URL, fmt.Sprintf("%s/actions/runs/%d/attempts/1/jobs?", runtimeRepoPath, p.Run)) {

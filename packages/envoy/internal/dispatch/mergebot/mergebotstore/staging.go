@@ -3,6 +3,7 @@ package mergebotstore
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -29,7 +30,8 @@ const stagingSelectPrefix = `select now(), s.repo, s.id, s.group_id,
  coalesce((select jsonb_agg(jsonb_build_object('N',p.n,'Ref',p.ref,'Reason',p.reason,
  'IntendedAt',p.intended_at,'SentAt',p.sent_at,'CompletedAt',p.completed_at,'Run',coalesce(p.run,0),'HasRetry',p.retry <> '[]'::jsonb,'TimedOut',p.timed_out,
  'Cancelled',(select jsonb_agg(c.work order by c.work) from merge_bot_staging_cancels c where c.repo=p.repo and c.staging=p.staging and c.n=p.n),
- 'CancelReason',(select min(c.reason) from merge_bot_staging_cancels c where c.repo=p.repo and c.staging=p.staging and c.n=p.n)`
+ 'CancelReason',(select min(c.reason) from merge_bot_staging_cancels c where c.repo=p.repo and c.staging=p.staging and c.n=p.n),
+ 'CancelNamed',(select min(c.named_pull_requests) from merge_bot_staging_cancels c where c.repo=p.repo and c.staging=p.staging and c.n=p.n)`
 const stagingSelectSuffix = `) order by p.n)
  from merge_bot_staging_pushes p where p.repo=s.repo and p.staging=s.id),'[]'::jsonb),
  coalesce((select jsonb_object_agg(c.work,c.n) from
@@ -291,12 +293,25 @@ func (s *Store) RecordStagingRun(ctx context.Context, repo string, id uuid.UUID,
 }
 
 // ObserveCancels stores works as the lost work of push n of staging id with run, the newest push,
-// with reason, the reason of the push after it, and answers how often each work of the staging
-// was lost.
-func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, reason string) (map[string]int, bool, error) {
+// with named, the pull requests their departures name, and reason, the reason of the push after
+// it, and answers how often each work of the staging was lost. The first lost work stored for a
+// push is its recovery: a call with other works, names or reason, as from a pod that read the push
+// before that store, stores nothing and answers false, so the caller reads the stored recovery.
+func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string) (map[string]int, bool, error) {
+	works = slices.Compact(slices.Sorted(slices.Values(works)))
 	var counts map[string]int
 	ok, err := s.transition(ctx, repo, id, n, run, func(tx pgx.Tx) (bool, error) {
-		if _, err := tx.Exec(ctx, `insert into merge_bot_staging_cancels(repo,staging,n,run,work,reason) select $1,$2,$3,$4,work,$6 from unnest($5::text[]) work on conflict do nothing`, repo, id, n, run, works, reason); err != nil {
+		var stored []string
+		var same bool
+		if err := tx.QueryRow(ctx, `select coalesce(array_agg(work),'{}'),coalesce(bool_and(reason=$4 and named_pull_requests is not distinct from $5::integer[]),true)
+ from merge_bot_staging_cancels where repo=$1 and staging=$2 and n=$3`, repo, id, n, reason, named).Scan(&stored, &same); err != nil {
+			return false, err
+		}
+		slices.Sort(stored)
+		if len(stored) > 0 && (!same || !slices.Equal(stored, works)) {
+			return false, nil
+		}
+		if _, err := tx.Exec(ctx, `insert into merge_bot_staging_cancels(repo,staging,n,run,work,reason,named_pull_requests) select $1,$2,$3,$4,work,$6,$7::integer[] from unnest($5::text[]) work on conflict do nothing`, repo, id, n, run, works, reason, named); err != nil {
 			return false, err
 		}
 		rows, err := tx.Query(ctx, `select work,count(*) from merge_bot_staging_cancels where repo=$1 and staging=$2 group by work`, repo, id)

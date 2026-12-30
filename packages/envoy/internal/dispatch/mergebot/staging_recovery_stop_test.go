@@ -3,6 +3,8 @@ package mergebot_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"reflect"
 	"testing"
 
 	"github.com/google/uuid"
@@ -111,4 +113,133 @@ func TestStagingPushRunKeepsATimeoutAcrossADeferredVerdict(t *testing.T) {
 	}
 	r.step(t)
 	requirePushRunUnknownSplit(t, r)
+}
+
+type jobsRefusedOnTheSecondRead struct {
+	mergebot.StagingReads
+	reads int
+}
+
+func (g *jobsRefusedOnTheSecondRead) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.RunJob, error) {
+	g.reads++
+	if g.reads == 2 {
+		return nil, errors.New("job list unavailable")
+	}
+	return g.StagingReads.RunJobs(ctx, repo, run)
+}
+
+func timedOutPushJobs() []mergebot.RunJob {
+	return []mergebot.RunJob{
+		{Name: mergebot.CIOKCheck, Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
+		{Name: "slow test", Status: "completed", Conclusion: "timed_out"},
+		{Name: "cancelled sibling", Status: "completed", Conclusion: "cancelled"},
+	}
+}
+
+// A confirmed timeout stored with a cancelled run's end is a result: a later step whose jobs read
+// fails waits for the next read, and tests the commit no second time.
+func TestStagingPushRunKeepsATimeoutWhenALaterJobsReadFails(t *testing.T) {
+	t.Parallel()
+	r, d := pushStagingRig(t)
+	d.completed, d.conclusion = true, "cancelled"
+	r.g.jobs[100] = timedOutPushJobs()
+	jobs := &jobsRefusedOnTheSecondRead{StagingReads: r.g}
+	r.b.StagingGitHub = &timeoutReadOnce{StagingReads: jobs}
+	r.step(t)
+	if s := r.first(t); jobs.reads != 2 || s.Verdict != "" || len(s.Pushes) != 1 || s.Pushes[0].CompletedAt.IsZero() || len(s.Pushes[0].TimedOut) != 1 || len(s.Cancels) != 0 {
+		t.Fatalf("a failed jobs read after the stored timeout did not wait: reads=%d %+v", jobs.reads, s)
+	}
+	r.step(t)
+	requirePushRunUnknownSplit(t, r)
+}
+
+// A confirmed timeout stored with a cancelled run's end is a result: a listing that no longer shows
+// the run past the start grace does not restart the staging.
+func TestStagingPushRunKeepsATimeoutWhenTheListingLosesTheRun(t *testing.T) {
+	t.Parallel()
+	r, d := pushStagingRig(t)
+	d.completed, d.conclusion = true, "cancelled"
+	r.g.jobs[100] = timedOutPushJobs()
+	evidence := &failedTargetsRefusedOnce{StagingReads: r.g}
+	r.b.StagingGitHub = &timeoutReadOnce{StagingReads: evidence}
+	r.step(t)
+	if s := r.first(t); !evidence.refused || s.Verdict != "" || len(s.Pushes) != 1 || len(s.Pushes[0].TimedOut) != 1 {
+		t.Fatalf("the verdict was not deferred after the timeout was stored: refused=%t %+v", evidence.refused, s)
+	}
+	r.g.noRuns = true
+	if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-interval '11 minutes'`); err != nil {
+		t.Fatal(err)
+	}
+	r.step(t)
+	if s := r.first(t); s.Verdict != "" || len(s.Pushes) != 1 || len(s.Cancels) != 0 {
+		t.Fatalf("a listing without the run restarted a staging with a stored timeout: %+v", s)
+	}
+	r.g.noRuns = false
+	r.step(t)
+	requirePushRunUnknownSplit(t, r)
+}
+
+type recoveryStoredFirst struct {
+	mergebot.StagingStore
+	works  []string
+	reason string
+	stored bool
+}
+
+func (s *recoveryStoredFirst) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string) (map[string]int, bool, error) {
+	if !s.stored {
+		s.stored = true
+		if _, ok, err := s.StagingStore.ObserveCancels(ctx, repo, id, n, run, s.works, nil, s.reason); err != nil || !ok {
+			return nil, false, fmt.Errorf("the other pod's recovery was not stored: %t, %v", ok, err)
+		}
+	}
+	return s.StagingStore.ObserveCancels(ctx, repo, id, n, run, works, named, reason)
+}
+
+// One push has one recovery: here another pod stored its run's failed tests to run again and
+// stopped, and the bot, which read the push before that store, sees a listing without the run
+// past the grace. The bot goes on with the stored recovery and stores no lost run.
+func TestMergeBotStagingKeepsAPushsFirstRecovery(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
+	r.g.jobs[200] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
+	r.step(t)
+	if s := r.first(t); len(s.Pushes) != 1 || s.Pushes[0].Run != 100 {
+		t.Fatalf("the first push's run was not bound: %+v", s)
+	}
+	r.g.noRuns = true
+	if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-interval '11 minutes'`); err != nil {
+		t.Fatal(err)
+	}
+	other := &recoveryStoredFirst{StagingStore: r.s, works: []string{"test-arm64 (1)"}, reason: mergebot.PushRunsAgain}
+	r.b.Stagings = other
+	r.step(t)
+	if s := r.first(t); !other.stored || s.Verdict != "" || len(s.Pushes) != 2 || s.Pushes[1].Reason != mergebot.PushRunsAgain || !reflect.DeepEqual(s.Cancels, map[string]int{"test-arm64 (1)": 1}) {
+		t.Fatalf("the bot stored a second recovery of one push: stored=%t %+v", other.stored, s)
+	}
+}
+
+// A third lost run that names no pull request keeps naming none when the bot stops after it
+// stored the run and before the end, and the next step ends the staging from the stored run.
+func TestMergeBotStagingResumesAThirdLostRunThatNamesNoPullRequest(t *testing.T) {
+	t.Parallel()
+	r, d := pushStagingRig(t)
+	d.completed, d.conclusion = true, "cancelled"
+	r.g.everyRun(pushJobs("success"))
+	end := &stagingStop{at: "after_verdict"}
+	r.b.Stagings = &stoppingStagingStore{StagingStore: r.s, stop: end}
+	for range 3 {
+		if r.step(t); end.hit {
+			break
+		}
+	}
+	if s := r.first(t); !end.hit || s.Verdict != "" || len(s.Pushes) != 3 || !reflect.DeepEqual(s.Pushes[2].Cancelled, []string{"workflow (cancelled)"}) || s.Pushes[2].CancelNamed == nil {
+		t.Fatalf("the bot did not stop after it stored the third lost run: hit=%t %+v", end.hit, s)
+	}
+	r.step(t)
+	if s := r.first(t); s.Verdict != mergebot.StagingCancelledThrice || len(s.Pushes) != 3 || s.Cancels["workflow (cancelled)"] != 3 {
+		t.Fatalf("the stored third lost run did not end the staging: %+v", s)
+	}
+	requireDeparturesName(t, r, map[int][]int{1: {}, 2: {}, 3: {}, 4: {}})
 }
