@@ -345,6 +345,7 @@ var copyWrittenAfter = map[string][]string{
 	"issue_role_session_holders":    {"issue_role_holders"},
 	"legion_current":                {"legion_observations"},
 	"check_state_serials":           {"artifact_reviews"},
+	"check_state_pull_scope_owed":   {"issues"},
 }
 
 func copyReplicatedTables(meta map[string]*copyTableMeta) (order []string, deferred map[string][]string) {

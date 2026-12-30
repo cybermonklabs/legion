@@ -73,6 +73,9 @@ var copyStoreAttributes = map[string]map[string]copyAttribute{
 		"source_head":       {Why: "a commit, 40 hex digits, the attested task's head the step read"},
 		"read_head":         {Why: "a commit, 40 hex digits, the head the step read it at"},
 		"verdict":           {Why: "one of an attestation's verdicts, pass, fail or read (workflowstore.VerdictPass, VerdictFail, VerdictRead)"},
+		"plan_group":        {Why: "a plan's experiment group, owner, default or owner-alone, any other of which workflowstore.PutPlan refuses"},
+
+		"production_check_role": {Why: "the role that checks a plan's work in production, tester or empty, any other of which workflowstore.PutPlan refuses"},
 	},
 	"priority_nodes": {
 		"title":       copyProse,
@@ -478,7 +481,7 @@ func repoOwnerRow(rule copyTableRule) (owned, private string) {
 	return "(" + strings.Join(owners, " or ") + ")", "(" + strings.Join(privates, " or ") + ")"
 }
 
-func repositoryOwnersSQL(selection string) string {
+func repositoryOwnersSQL(byTable map[string][]copyRepoColumn, selection string) string {
 	var owners []string
 	for _, table := range slices.Sorted(maps.Keys(copyRules)) {
 		rule := copyRules[table]
@@ -490,6 +493,9 @@ func repositoryOwnersSQL(selection string) string {
 			continue
 		}
 		for _, col := range rule.RepoCols {
+			if !copyHoldsColumn(byTable, table, col) {
+				continue
+			}
 			c := "t." + quoteIdent(col)
 			owners = append(owners, fmt.Sprintf("select %s, %s from %s t where %s and %s <> ''", copyRepoNameSQL(c), private, quoteIdent(table), owned, c))
 		}
@@ -507,15 +513,15 @@ forks as (
 ` + selection
 }
 
-func privateRepositoriesSQL() string {
-	return repositoryOwnersSQL(`select repo from named where private
+func privateRepositoriesSQL(byTable map[string][]copyRepoColumn) string {
+	return repositoryOwnersSQL(byTable, `select repo from named where private
 union
 select f.repo from forks f where not exists (select 1 from named n where n.repo = f.repo and not n.private)
 order by 1`)
 }
 
-func publicRepositoriesSQL() string {
-	return repositoryOwnersSQL(`select repo from named where not private order by 1`)
+func publicRepositoriesSQL(byTable map[string][]copyRepoColumn) string {
+	return repositoryOwnersSQL(byTable, `select repo from named where not private order by 1`)
 }
 
 const copyRepositoryImageDraws = 64
@@ -552,7 +558,11 @@ func scrubPrivateRepositories(ctx context.Context, database *store.Store, privat
 		return renamesOf(), reseedDocuments(ctx, database, saved.Reseed)
 	}
 	pool := database.Pool
-	rows, err := pool.Query(ctx, privateRepositoriesSQL(), privateProjects)
+	byTable, err := keptTextColumns(ctx, pool)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := pool.Query(ctx, privateRepositoriesSQL(byTable), privateProjects)
 	if err != nil {
 		return nil, fmt.Errorf("read the private repositories: %w", err)
 	}
@@ -564,17 +574,13 @@ func scrubPrivateRepositories(ctx context.Context, database *store.Store, privat
 	if err != nil {
 		return nil, err
 	}
-	rows, err = pool.Query(ctx, publicRepositoriesSQL(), privateProjects)
+	rows, err = pool.Query(ctx, publicRepositoriesSQL(byTable), privateProjects)
 	if err != nil {
 		return nil, fmt.Errorf("read the repositories a public owner names: %w", err)
 	}
 	public, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return nil, fmt.Errorf("read the repositories a public owner names: %w", err)
-	}
-	byTable, err := keptTextColumns(ctx, pool)
-	if err != nil {
-		return nil, err
 	}
 	saved.Repos, saved.Names = repos, make([]string, len(repos))
 	for i, repo := range repos {
@@ -609,7 +615,7 @@ func scrubPrivateRepositories(ctx context.Context, database *store.Store, privat
 	if err != nil {
 		return nil, err
 	}
-	if err := blankUnnamedRepoValues(ctx, tx, privateProjects); err != nil {
+	if err := blankUnnamedRepoValues(ctx, tx, byTable, privateProjects); err != nil {
 		return nil, err
 	}
 	saved.Reseed = reseed
@@ -619,7 +625,7 @@ func scrubPrivateRepositories(ctx context.Context, database *store.Store, privat
 	return renames, reseedDocuments(ctx, database, reseed)
 }
 
-func blankUnnamedRepoValues(ctx context.Context, tx pgx.Tx, privateProjects []string) error {
+func blankUnnamedRepoValues(ctx context.Context, tx pgx.Tx, byTable map[string][]copyRepoColumn, privateProjects []string) error {
 	for _, table := range slices.Sorted(maps.Keys(copyRules)) {
 		rule := copyRules[table]
 		if (rule.Table != copyRuleReplicate && rule.Table != copyRuleGlobal) || len(rule.RepoCols) == 0 {
@@ -630,6 +636,9 @@ func blankUnnamedRepoValues(ctx context.Context, tx pgx.Tx, privateProjects []st
 			continue
 		}
 		for _, col := range rule.RepoCols {
+			if !copyHoldsColumn(byTable, table, col) {
+				continue
+			}
 			c := quoteIdent(col)
 			if _, err := tx.Exec(ctx, fmt.Sprintf(`update %[1]s t set %[2]s = regexp_replace(t.%[2]s, '[^\n]', 'x', 'g')
 				where %[3]s and t.%[2]s <> '' and t.%[2]s !~ $2 and t.%[2]s !~* $3`, quoteIdent(table), c, private),
