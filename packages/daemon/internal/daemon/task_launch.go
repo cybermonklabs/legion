@@ -269,12 +269,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		} else {
 			name = string(podSlot)
 		}
-	} else {
-		placed, err := w.bootStore.TaskTeamTree(ctx, snapshot.Issue)
-		if err != nil || placed == "" {
-			return err
-		}
-		tree = placed
 	}
 	worker, err := claim.AgentToken(w.projectID, issue, claim.Agent(name))
 	if err != nil {

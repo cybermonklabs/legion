@@ -40,19 +40,6 @@ func (s *Store) TaskTeamRun(ctx context.Context, issue string) (string, error) {
 	})
 }
 
-// TaskTeamTree reads the tree that the issue of a task team is placed in, or "" where the issue has no
-// task team.
-func (s *Store) TaskTeamTree(ctx context.Context, issue string) (string, error) {
-	return ReadOnly(ctx, s.pool, "read the tree of the issue’s task team", func(ctx context.Context, tx pgx.Tx) (string, error) {
-		var tree string
-		err := tx.QueryRow(ctx, `select i.tree from task_issue_custody c join issues i on i.key = c.issue where c.issue = $1`, issue).Scan(&tree)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return "", nil
-		}
-		return tree, err
-	})
-}
-
 // IssueStopSource reads the source of the stop that holds this issue's local work (record.Issue.StoppedBy).
 func (s *Store) IssueStopSource(ctx context.Context, issue string) (string, error) {
 	return ReadIssueStopSource(ctx, s.pool, issue)
