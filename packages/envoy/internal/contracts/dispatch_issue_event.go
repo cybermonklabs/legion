@@ -175,12 +175,15 @@ func EncodeInStoredOrder(stored []byte, members map[string]json.RawMessage) (jso
 }
 
 func projectDispatchArtifactEvent(projection DispatchEventProjection, stored json.RawMessage, payload map[string]json.RawMessage, source string, sees func(string) bool) (json.RawMessage, error) {
+	referencesChanged := redactEventReferences(payload, sees)
 	if projection == dispatchArtifactVersion {
 		version, err := projectDispatchVersionAuthors(payload["version"], source, sees)
-		if err != nil || version == nil {
+		if err != nil || version == nil && !referencesChanged {
 			return nil, err
 		}
-		payload["version"] = version
+		if version != nil {
+			payload["version"] = version
+		}
 		return EncodeInStoredOrder(stored, payload)
 	}
 	raw := payload["artifact"]
@@ -215,7 +218,10 @@ func projectDispatchArtifactEvent(projection DispatchEventProjection, stored jso
 		}
 	}
 	if !creatorHidden && !versionsChanged {
-		return nil, nil
+		if !referencesChanged {
+			return nil, nil
+		}
+		return EncodeInStoredOrder(stored, payload)
 	}
 	if versionsChanged {
 		artifact["versions"], err = json.Marshal(versions)
