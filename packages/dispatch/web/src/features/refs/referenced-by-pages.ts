@@ -352,8 +352,10 @@ class ReferencedByReads implements ReferencedByRead {
     count: Promise.resolve(undefined),
     pages: 0,
   };
+  #counts: ReferencedByCount[] = [];
   #heard: ReferencedByCount[] | undefined;
   #kept: Drawn | undefined;
+  #mountWalk = false;
   #running = false;
   #unhold: (() => void) | undefined;
 
@@ -382,6 +384,7 @@ class ReferencedByReads implements ReferencedByRead {
 
   countAfter(pages: number, count: Promise<ReferencedByCount | undefined>): void {
     this.#counted = { count, pages };
+    this.#counts = [];
   }
 
   unused(): boolean {
@@ -486,21 +489,8 @@ class ReferencedByReads implements ReferencedByRead {
     const pages = this.#held();
     const count = this.#answered();
     const again = readsAgain(this.#state, pages, count, window);
-    const { refreshFailed } = this.#state;
-    const read = again ? "again" : refreshFailed ? "all" : undefined;
     const reach = window + REFERENCED_BY_PAGE_ROWS;
-    const covered = pages !== undefined && read === undefined && !stopsShort(pages, reach);
-    if (covered && this.#lists.size > 0) {
-      if (this.#walking()) {
-        this.#asks.add({
-          again: undefined,
-          pressed: true,
-          read: "all",
-          resolve: () => undefined,
-          retry: false,
-          window: reach,
-        });
-      }
+    if (pages !== undefined && !again && !stopsShort(pages, reach) && this.#lists.size > 0) {
       resolve(true);
       void this.#run();
       return;
@@ -513,7 +503,7 @@ class ReferencedByReads implements ReferencedByRead {
           }
         : undefined,
       pressed: true,
-      read,
+      read: again ? "again" : this.#state.refreshFailed ? "all" : undefined,
       resolve,
       retry: false,
       window: reach,
@@ -554,7 +544,10 @@ class ReferencedByReads implements ReferencedByRead {
     if (event.query.queryHash !== this.hashes[0]) {
       if (event.type === "updated" && event.action.type === "success") {
         const count = this.#answered();
-        if (count !== undefined) this.#heard?.push(count);
+        if (count !== undefined) {
+          this.#counts.push(count);
+          this.#heard?.push(count);
+        }
         this.#lift();
       }
       return;
@@ -569,6 +562,9 @@ class ReferencedByReads implements ReferencedByRead {
     if (query.state.fetchStatus === "idle") this.#release();
     else this.#hold();
     const next = query.state.fetchMeta?.fetchMore !== undefined;
+    if (action.type === "fetch" && !next && query.state.data !== undefined) {
+      this.#mountWalk = this.#lists.size === 0;
+    }
     if (action.type === "error") {
       this.#settled += 1;
       if (query.state.data === undefined) return;
@@ -581,6 +577,11 @@ class ReferencedByReads implements ReferencedByRead {
         query.setState({ ...query.state, isInvalidated: false });
       } else {
         this.#set({ refreshFailed: true });
+        const pages = this.#held();
+        const waits = [...this.#lists].some((list) => stopsShort(pages, list.drawn.window));
+        if (!this.#mountWalk && waits && this.#state.failed === undefined) {
+          this.#set({ failed: { again: undefined, read: "all", window: this.#target() } });
+        }
       }
       return;
     }
@@ -605,16 +606,6 @@ class ReferencedByReads implements ReferencedByRead {
   #answered(): ReferencedByCount | undefined {
     return this.#client.getQueryData(
       referencedByCountQuery(this.#reference, this.#surface).queryKey
-    );
-  }
-
-  #walking(): boolean {
-    const state = this.#client.getQueryState(this.#pagesQuery().queryKey);
-    return (
-      state !== undefined &&
-      state.fetchStatus !== "idle" &&
-      state.fetchMeta?.fetchMore === undefined &&
-      state.data !== undefined
     );
   }
 
@@ -679,14 +670,11 @@ class ReferencedByReads implements ReferencedByRead {
   async #read(read: Read, followed: boolean): Promise<"answered" | "cancelled" | "failed"> {
     const settled = this.#settled;
     const before = this.#held();
-    const heard: ReferencedByCount[] | undefined = read === "again" ? [] : undefined;
-    if (heard !== undefined) this.#heard = heard;
     const observer = new InfiniteQueryObserver(this.#client, this.#pagesQuery());
     const answer =
       read === "next"
         ? await observer.fetchNextPage({ cancelRefetch: false })
         : await observer.refetch({ cancelRefetch: false });
-    if (this.#heard === heard) this.#heard = undefined;
     if (this.#settled === settled) return "cancelled";
     const asks = [...this.#asks];
     if (answer.isError) {
@@ -701,19 +689,19 @@ class ReferencedByReads implements ReferencedByRead {
       }
       return "failed";
     }
-    if (read === "next") return answer.data === before ? "failed" : "answered";
+    if (answer.data?.pages[0]?.sent === before?.pages[0]?.sent) {
+      return answer.data === before ? "failed" : "answered";
+    }
     const again = asks.find((ask) => ask.read === "again")?.again;
     for (const ask of asks) ask.read = undefined;
-    if (heard !== undefined) this.#end(again, heard);
+    if (again !== undefined) this.#end(again, [...this.#counts]);
     return "answered";
   }
 
-  #end(again: ReferencedByReadAgain | undefined, heard: ReferencedByCount[]): void {
+  #end(again: ReferencedByReadAgain, heard: ReferencedByCount[]): void {
     const pages = this.#held();
     const first = pages?.pages[0]?.sent;
-    if (again === undefined || pages === undefined || first === undefined || follows(pages)) {
-      return;
-    }
+    if (pages === undefined || first === undefined || follows(pages)) return;
     const rows = rowKeys(pages);
     if (this.#state.failed !== undefined || rows.length > again.rows) return;
     this.#set({ end: { count: undefined, pages: first, rows } });

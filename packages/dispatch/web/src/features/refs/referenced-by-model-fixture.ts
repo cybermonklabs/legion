@@ -287,7 +287,8 @@ export class Model {
   readonly #latestPage = new Map<number, number>();
   #failure: Failure | undefined;
   #refreshWalk: number | undefined;
-  #joinedWalk: number | undefined;
+  #openedWalk: number | undefined;
+  #neededWalk: number | undefined;
   #upTo: number | undefined;
   #refetch: { readonly seq: number; next: number; readonly extent: number } | undefined;
   #walkOffsets = new Set<number>();
@@ -471,7 +472,6 @@ export class Model {
     }
     if (event.kind === "close" || event.kind === "unmount") {
       this.#sinceClose = { answered: false, refreshed: false };
-      this.#joinedWalk = undefined;
       this.#upTo = undefined;
     }
     if ((event.kind === "close" || event.kind === "unmount") && this.#press !== undefined) {
@@ -505,6 +505,7 @@ export class Model {
       if (this.#refetch !== undefined && read.seq >= this.#refetch.seq) this.#refetch = undefined;
       if (this.#refreshWalk !== undefined && read.seq >= this.#refreshWalk) {
         this.#refreshWalk = undefined;
+        this.#neededWalk = undefined;
       }
       this.#walkOffsets = new Set();
     }
@@ -558,7 +559,6 @@ export class Model {
     this.#liftOnCount();
 
     this.#resolvePress(event, before, after, committed, check);
-    if (this.#refreshWalk === undefined) this.#joinedWalk = undefined;
 
     if (!check) return;
     this.#checkState(event, before, after, latestCountBefore, latestPageBefore, countAnswer);
@@ -574,9 +574,10 @@ export class Model {
   ): void {
     const walk = refreshWalkBefore;
     const refreshRead = walk !== undefined && read.seq >= walk && before.pages !== undefined;
-    const pressOut =
-      pressBefore !== undefined || (this.#joinedWalk !== undefined && read.seq >= this.#joinedWalk);
-    const openWaiting = before.observed.open && !covers(before.pages, this.#window);
+    const pressOut = pressBefore !== undefined;
+    const openWaiting =
+      (walk !== undefined && walk === this.#neededWalk) ||
+      (before.observed.open && !covers(before.pages, this.#window) && walk !== this.#openedWalk);
     const silent = refreshRead && !pressOut && !openWaiting;
     if (check && silent && !sameList(before.observed.rows, after.observed.rows)) {
       fail(
@@ -605,7 +606,10 @@ export class Model {
     this.#refetch = undefined;
     this.#walkOffsets = new Set();
     this.#again = undefined;
-    if (this.#refreshWalk === refreshWalkBefore) this.#refreshWalk = undefined;
+    if (this.#refreshWalk === refreshWalkBefore) {
+      this.#refreshWalk = undefined;
+      this.#neededWalk = undefined;
+    }
   }
 
   #took(pages: HeldPages, sent: readonly SentRead[]): void {
@@ -619,6 +623,7 @@ export class Model {
     const first = pages.seqs[0] ?? 0;
     if (this.#refreshWalk !== undefined && first >= this.#refreshWalk) {
       this.#refreshWalk = undefined;
+      this.#neededWalk = undefined;
     }
     if (this.#refetch !== undefined && first >= this.#refetch.seq) this.#refetch = undefined;
     if (this.#stale !== undefined && first > this.#stale) this.#stale = undefined;
@@ -687,7 +692,6 @@ export class Model {
       (!made || !this.#needsRead(press, before));
     const sentNone = made && pageReads(after.sent.slice(before.sent.length)).length === 0;
     if (made && took && sentNone && (press.joined || !pending)) {
-      if (press.joined && pending) this.#joinedWalk = this.#refreshWalk;
       this.#done(press, after, true, check);
       return;
     }
@@ -750,7 +754,8 @@ export class Model {
     this.#latestPage.clear();
     this.#failure = undefined;
     this.#refreshWalk = undefined;
-    this.#joinedWalk = undefined;
+    this.#openedWalk = undefined;
+    this.#neededWalk = undefined;
     this.#upTo = undefined;
     this.#refetch = undefined;
     this.#walkOffsets = new Set();
@@ -842,6 +847,15 @@ export class Model {
         const byRefresh =
           this.#owePage !== undefined || (event.kind === "open" && this.#stale !== undefined);
         this.#refreshWalk = byRefresh && held !== undefined ? read.seq : undefined;
+        this.#openedWalk =
+          this.#refreshWalk !== undefined && event.kind === "open" ? read.seq : undefined;
+        this.#neededWalk =
+          this.#refreshWalk !== undefined &&
+          event.kind !== "open" &&
+          before.observed.open &&
+          !covers(held, this.#window)
+            ? read.seq
+            : undefined;
         this.#refetch =
           held === undefined
             ? undefined
@@ -954,7 +968,7 @@ export class Model {
       }
       return;
     }
-    if (this.#sinceClose.answered || this.#sinceClose.refreshed) return;
+    if (refreshOwed || this.#sinceClose.answered || this.#sinceClose.refreshed) return;
     if (pagesSent.length > 0) {
       fail(
         "I9",
@@ -1228,7 +1242,8 @@ export class Model {
       this.#countFailed,
       this.#failure?.seq,
       this.#refreshWalk,
-      this.#joinedWalk,
+      this.#openedWalk,
+      this.#neededWalk,
       this.#refetch?.seq,
       this.#press?.seqBefore,
       this.#again?.seqBefore,
@@ -1272,7 +1287,8 @@ export class Model {
             this.#failure.target,
           ],
       rank(this.#refreshWalk),
-      rank(this.#joinedWalk),
+      rank(this.#openedWalk),
+      rank(this.#neededWalk),
       this.#upTo ?? null,
       this.#refetch === undefined
         ? null
