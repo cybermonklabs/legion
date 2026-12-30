@@ -785,6 +785,8 @@ export function useAskAnswerForm({
     setQuestionChoice(false);
     setSelected([]);
     setOtherSelected(false);
+    if (mutation.error !== null && mutation.variables !== undefined) mutation.reset();
+    setKeptRefusal(null);
   };
 
   const toggleOther = () => {

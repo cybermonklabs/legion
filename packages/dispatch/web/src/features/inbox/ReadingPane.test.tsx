@@ -2348,6 +2348,73 @@ for (const { error, leaves, name, why } of [
   });
 }
 
+test("Cancel after a refused request for changes takes its error and Retry away, keeps the reason, and Approve then sends only the approval", async () => {
+  await warmMarkdownRenderer();
+  const user = userEvent.setup();
+  const answerAsk = answerAskAnswers().mockRejectedValueOnce(
+    new ApiError(403, { code: "FORBIDDEN", error: "Not a reviewer." })
+  );
+  answerAsk.mockResolvedValue({} as Ask);
+  const ask = withSpecGate(approvalAsk(EARLIER_APPROVAL, APPROVAL_OPTIONS));
+  const { answered, client, view } = renderPane({
+    ask,
+    seed: (seeded) => seedPhoneSpec(seeded, "awaiting"),
+  });
+  const reason = "Name the fall-back in step 3.";
+  try {
+    await screen.findByLabelText("Document version 4");
+    const foot = within(heldFoot());
+    await user.click(foot.getByRole("button", { name: "Request changes" }));
+    await user.type(await foot.findByRole("textbox", { name: "Reason (required)" }), reason);
+    await user.click(foot.getByRole("button", { name: "Send request for changes" }));
+    expect(await foot.findByRole("alert")).toHaveTextContent("Could not save your answer.");
+    expect(foot.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+
+    await user.click(foot.getByRole("button", { name: "Cancel" }));
+    const approve = await foot.findByRole("button", { name: "Approve" });
+    expect(foot.queryByRole("alert")).toBeNull();
+    expect(foot.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(foot.getByRole("textbox", { name: "Note (optional)" })).toHaveValue(reason);
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+
+    await user.click(approve);
+    await waitFor(() => expect(answered).toEqual([ask.id]));
+    expect(answerAsk.mock.calls.map(([, input]) => input.selected)).toEqual([
+      ["Request changes"],
+      ["Approve"],
+    ]);
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+  } finally {
+    view.unmount();
+    answerAsk.mockRestore();
+  }
+});
+
+test("Cancel of Request changes keeps the error of an Approve that failed before it", async () => {
+  await warmMarkdownRenderer();
+  const user = userEvent.setup();
+  const answerAsk = answerAskAnswers().mockRejectedValue(
+    new ApiError(403, { code: "FORBIDDEN", error: "Not a reviewer." })
+  );
+  const { view } = renderPane({
+    ask: withSpecGate(approvalAsk(EARLIER_APPROVAL, APPROVAL_OPTIONS)),
+    seed: (seeded) => seedPhoneSpec(seeded, "awaiting"),
+  });
+  try {
+    await screen.findByLabelText("Document version 4");
+    const foot = within(heldFoot());
+    await user.click(foot.getByRole("button", { name: "Approve" }));
+    expect(await foot.findByRole("alert")).toHaveTextContent("Not a reviewer.");
+    await user.click(foot.getByRole("button", { name: "Request changes" }));
+    await user.click(await foot.findByRole("button", { name: "Cancel" }));
+    await foot.findByRole("button", { name: "Approve" });
+    expect(foot.getByRole("alert")).toHaveTextContent("Not a reviewer.");
+  } finally {
+    view.unmount();
+    answerAsk.mockRestore();
+  }
+});
+
 test("an approved document whose later read fails keeps its approval, with no Approve or Request changes to press", async () => {
   await warmMarkdownRenderer();
   const { client, view } = renderPane({
