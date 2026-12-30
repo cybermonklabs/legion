@@ -445,11 +445,23 @@ type AgentStart struct {
 	DeliveryID string `json:"deliveryId,omitempty"`
 }
 
-// AgentEnd is the end of a turn. TurnEnd is the shim's number of it, counted from 1 in each
-// shim process, which the daemon acknowledges with a TurnEndAck once it has recorded the end;
-// it is 0 from a shim that numbers no turn end.
+// AgentEnd is the end of a turn, or from the agent also an end it goes on from, which Continues
+// tells apart by the agent's own IsTerminal and Yielded; the shim sends the daemon only the end of
+// a turn, without the two. TurnEnd is the shim's number of it, counted from 1 in each shim
+// process, which the daemon acknowledges with a TurnEndAck once it has recorded the end; it is 0
+// from a shim that numbers no turn end.
 type AgentEnd struct {
-	TurnEnd uint64 `json:"turnEnd,omitempty"`
+	TurnEnd    uint64 `json:"turnEnd,omitempty"`
+	IsTerminal *bool  `json:"isTerminal,omitempty"`
+	Yielded    *bool  `json:"yielded,omitempty"`
+}
+
+// Continues reports whether the agent goes on with its own work after this end, as it does for a
+// retry or a switch to another model, so the end is no turn's. An agent that waits for a
+// background job, or has queued input to read, has yielded: that end is its turn's, although
+// isTerminal is false. An agent that sends no isTerminal ends its turn with each agent_end.
+func (f AgentEnd) Continues() bool {
+	return f.IsTerminal != nil && !*f.IsTerminal && (f.Yielded == nil || !*f.Yielded)
 }
 
 // TurnEndAck tells the shim that the daemon has recorded every turn end numbered TurnEnd or
@@ -458,7 +470,10 @@ type TurnEndAck struct {
 	TurnEnd uint64 `json:"turnEnd"`
 }
 
-const PromptStatusCompleted = "completed"
+const (
+	PromptStatusCompleted = "completed"
+	PromptStatusAborted   = "aborted"
+)
 
 type PromptResult struct {
 	ID           string       `json:"id"`

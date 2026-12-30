@@ -77,6 +77,7 @@ func TestAnsweredNamesTheStatusAndARegisteredCodeAlone(t *testing.T) {
 		{"a code of the server's own", `{"error":"` + failureSecret + `"}`, "the server answered HTTP 400"},
 		{"a body that is not JSON", "echo of " + failureSecret, "the server answered HTTP 400"},
 		{"no body", "", "the server answered HTTP 400"},
+		{"a body that reached the read limit", `{"error":"invalid_grant"}` + strings.Repeat(" ", AnswerLimit), "the server answered HTTP 400"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if got := Answered(http.StatusBadRequest, []byte(c.body)); got != c.want {
