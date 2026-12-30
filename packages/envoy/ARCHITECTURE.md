@@ -925,6 +925,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The sign-in asks the applied list for their hold and for nothing else, and the connection names them in a label of its own kind, `hold`: their projects, member kind and limits never judge the machine.
   A machine's own service sees public projects alone, at the sign-in and in the cut, also where a private project names it.
 
+- The secrets broker uses Dispatch's answer about a person before it has stored it (`projectaccess`, `keepPerson`) only where the answer takes nothing away: a full member, not held, whose answer has not passed its deadline.
+  So a sign-in of a person whose rights stand waits for no write, also when many programs sign in at the same time.
+  Every other answer is stored first, because another copy of the broker, or this one after a restart, serves a person by the stored answer while Dispatch cannot be asked, and must not give back what Dispatch has refused.
+  A late write has the same time limit as each other write, and its failure leaves the same marks.
+  Two late writes run at a time, and only a fixed number of answers wait to be stored; past that number an answer is stored first again, so a database that hangs takes neither all the connections nor the memory.
+  The stored rows compare the times that Dispatch gave its answers, so a late write never replaces a newer answer.
+
 - The follower in `internal/login/people` (`Follower`) keeps the applied Dispatch list up to date.
   It asks through `projectaccess`, verifies with `accesswire`, applies with its `Store`, and has the cut of `cmd/cipherd` begin with the rows of what was lost.
   `cmd/cipherd` composes it and translates the errors of `projectaccess` to a fixed `people.Cause`, so `people` knows no HTTP client.
