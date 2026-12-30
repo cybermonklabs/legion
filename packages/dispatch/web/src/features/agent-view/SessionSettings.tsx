@@ -61,7 +61,6 @@ function Picker({
   placeholder,
   shownTestId,
   testId,
-  title,
   value,
 }: {
   children: ReactNode;
@@ -71,7 +70,6 @@ function Picker({
   placeholder: string;
   shownTestId: string;
   testId: string;
-  title?: string;
   value: string | null;
 }): ReactNode {
   const [open, setOpen] = useState(false);
@@ -100,7 +98,7 @@ function Picker({
           flushSync(() => setOpen(true));
         }}
         sizing="content"
-        title={title}
+        title={value ?? undefined}
       >
         <SelectValue
           className="min-w-0 truncate"
@@ -220,7 +218,6 @@ function ModelPicker({
       placeholder="no model selected"
       shownTestId="agent-session-model"
       testId="agent-model-picker"
-      title={current}
       value={current ?? null}
     >
       {loose.map(choice)}

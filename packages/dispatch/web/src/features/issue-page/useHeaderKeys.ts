@@ -131,9 +131,10 @@ export function useHeaderKeys(priorityWrite: IssuePriorityWrite): void {
       run: () => (document.activeElement as HTMLElement | null)?.blur(),
       when: () => {
         const active = document.activeElement;
+        const header = document.querySelector(HEADER);
         return (
-          active === headerControl(STATUS_SELECT) ||
-          active === document.querySelector(HEADER)?.querySelector(PRIORITY_TRIGGER_SELECTOR)
+          active === header?.querySelector(STATUS_SELECT) ||
+          active === header?.querySelector(PRIORITY_TRIGGER_SELECTOR)
         );
       },
     },

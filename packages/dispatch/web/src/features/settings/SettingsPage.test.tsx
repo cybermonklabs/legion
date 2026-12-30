@@ -10,11 +10,11 @@ import { pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
+import { stubUnrelatedQueries } from "../../__tests__/settings-page-queries";
 import { api } from "../../api/client";
 import type { CredentialPendingResponse } from "../../api/types";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { ADD_SOURCE_PATH } from "../issue/IssueComponentsLine";
-import * as push from "../push/browser-push";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ARCHITECTURE_SOURCES_HEADING_ID } from "./ArchitectureSourcesSection";
 import { SettingsPage } from "./SettingsPage";
@@ -35,44 +35,28 @@ function renderPage(
   );
 }
 
-function stubUnrelatedQueries(admin = false) {
-  const deviceQuery = push.pushDeviceQuery;
-  return {
-    getMe: spyOn(api, "getMe").mockResolvedValue({
-      admin,
-      kind: "user",
-      person: "alice",
-      member_kind: "full",
-      scopes: [],
-      cut: null,
-      project: null,
-      project_scope: null,
-      service: null,
-      session: null,
-      sign_in_required: false,
-    }),
-    getCredentialCapabilities: spyOn(api, "getCredentialCapabilities").mockResolvedValue({
-      dispatch_sign_in: false,
-      machine_code_page: false,
-    }),
-    getDeliverySettings: spyOn(api, "getDeliverySettings").mockResolvedValue(null),
-    getLegionDaemon: spyOn(api, "getLegionDaemon").mockResolvedValue(null),
-    getPushPublicKey: spyOn(api, "getPushPublicKey").mockResolvedValue({ public_key: null }),
-    pushDeviceQuery: spyOn(push, "pushDeviceQuery").mockImplementation((login) => ({
-      ...deviceQuery(login),
-      queryFn: async () => ({ subscription: null, on: false }),
-    })),
-    getSignIns: spyOn(api, "getSignIns").mockResolvedValue({ signins: [] }),
-    listAgentTokens: spyOn(api, "listAgentTokens").mockResolvedValue([]),
-    listArchitectureSources: spyOn(api, "listArchitectureSources").mockResolvedValue([]),
-    listProjectDefaultAssignees: spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([]),
-    listProjects: spyOn(api, "listProjects").mockResolvedValue([]),
-    whoAmI: spyOn(api, "whoAmI").mockResolvedValue({
-      event_head: "0",
-      kind: "user",
-      login: "alice",
-    }),
-  };
+const MEMBER = "member@example.com";
+
+function answerOneMember() {
+  const member = { kind: "full" };
+  const writes: unknown[] = [];
+  answerRequests(
+    http.get("/api/v2/members", () =>
+      Response.json({
+        items: [{ email: MEMBER, member_kind: member.kind }],
+        limit: 100,
+        offset: 0,
+        total: 1,
+      })
+    ),
+    http.put("/api/v2/members/:email", async ({ request }) => {
+      const input = (await request.json()) as { member_kind: string };
+      writes.push(input);
+      member.kind = input.member_kind;
+      return Response.json({ email: MEMBER, member_kind: member.kind });
+    })
+  );
+  return { member, writes };
 }
 
 test("Settings tells a person who is not an administrator nothing about members, and requests none", async () => {
@@ -218,35 +202,17 @@ test("a letter typed over a member's closed kind picks the kind that starts with
   const unrelated = stubUnrelatedQueries(true);
   const credentials = spyOn(api, "getCredentialPending").mockResolvedValue(null);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const email = "member@example.com";
-  let memberKind = "full";
-  const writes: unknown[] = [];
-  answerRequests(
-    http.get("/api/v2/members", () =>
-      Response.json({
-        items: [{ email, member_kind: memberKind }],
-        limit: 100,
-        offset: 0,
-        total: 1,
-      })
-    ),
-    http.put("/api/v2/members/:email", async ({ request }) => {
-      const input = (await request.json()) as { member_kind: string };
-      writes.push(input);
-      memberKind = input.member_kind;
-      return Response.json({ email, member_kind: memberKind });
-    })
-  );
+  const { member, writes } = answerOneMember();
   try {
     renderPage(queryClient);
-    const kind = await screen.findByRole("combobox", { name: `Member kind for ${email}` });
+    const kind = await screen.findByRole("combobox", { name: `Member kind for ${MEMBER}` });
     act(() => kind.focus());
     await user.keyboard("l");
     await waitFor(() => expect(writes).toEqual([{ member_kind: "restricted" }]));
     await waitFor(() => expect(kind).toHaveTextContent(/^Limited member$/));
     expect(kind).toHaveAttribute("aria-expanded", "false");
 
-    memberKind = "full";
+    member.kind = "full";
     await act(() => queryClient.invalidateQueries({ queryKey: ["members"] }));
     await waitFor(() => expect(kind).toHaveTextContent(/^Full member$/));
     expect(writes).toHaveLength(1);
@@ -263,28 +229,10 @@ test.each(COMPOSITION_MARKS)(
     const user = userEvent.setup();
     const unrelated = stubUnrelatedQueries(true);
     const credentials = spyOn(api, "getCredentialPending").mockResolvedValue(null);
-    const email = "member@example.com";
-    let memberKind = "full";
-    const writes: unknown[] = [];
-    answerRequests(
-      http.get("/api/v2/members", () =>
-        Response.json({
-          items: [{ email, member_kind: memberKind }],
-          limit: 100,
-          offset: 0,
-          total: 1,
-        })
-      ),
-      http.put("/api/v2/members/:email", async ({ request }) => {
-        const input = (await request.json()) as { member_kind: string };
-        writes.push(input);
-        memberKind = input.member_kind;
-        return Response.json({ email, member_kind: memberKind });
-      })
-    );
+    const { writes } = answerOneMember();
     try {
       renderPage();
-      const kind = await screen.findByRole("combobox", { name: `Member kind for ${email}` });
+      const kind = await screen.findByRole("combobox", { name: `Member kind for ${MEMBER}` });
       act(() => kind.focus());
       await afterFrameAndTasks();
       pressInputMethodKey(kind, "l", form);

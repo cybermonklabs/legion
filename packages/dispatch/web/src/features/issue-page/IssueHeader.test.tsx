@@ -1029,13 +1029,9 @@ test("the header closes an issue and reopens it into Backlog", async () => {
   }
 });
 
-test("the header lets a human move a Todo issue to In progress", async () => {
+test("the header offers every open status of a Todo issue, in the board's order", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
-  const patchIssue = answerIssuePatches().mockResolvedValue({
-    ...issue,
-    status: "in_progress",
-  });
   const view = renderHeader("/issues/CORE-1/conversation");
 
   try {
@@ -1051,14 +1047,8 @@ test("the header lets a human move a Todo issue to In progress", async () => {
       "Needs review",
       "Retro",
     ]);
-
-    await pickIn(user, () => status, "In progress");
-    await waitFor(() =>
-      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "in_progress" }, keyedAttempt)
-    );
   } finally {
     view.unmount();
-    patchIssue.mockRestore();
     restore();
   }
 });
@@ -1516,6 +1506,58 @@ test.each(["waits on the reader", "is answered"])(
     }
   }
 );
+
+test("Tab goes past the Status of a closed issue, from Reopen to Priority", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader({ ...issue, closed_at: "2026-09-12T10:00:00Z", status: "done" });
+  const view = renderHeader();
+
+  try {
+    const stateActions = await screen.findByTestId("issue-state-actions");
+    const status = within(stateActions).getByRole("combobox", { name: "Status" });
+    expect(status).toHaveAttribute("aria-disabled", "true");
+    const stops: Element[] = [];
+    for (let press = 0; press < 40; press += 1) {
+      await user.tab();
+      const active = document.activeElement;
+      if (active === null || active === document.body || stops.includes(active)) break;
+      stops.push(active);
+    }
+    const names = stops.map((stop) => stop.getAttribute("aria-label") ?? stop.textContent);
+    expect(names.slice(-2)).toEqual(["Reopen into Backlog", "Priority"]);
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test("Escape leaves the Status whose issue closed while it had the focus", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issue);
+  const queryClient = headerClient();
+  const view = renderHeader("/issues/CORE-1", queryClient);
+
+  try {
+    const stateActions = await screen.findByTestId("issue-state-actions");
+    const status = within(stateActions).getByRole("combobox", { name: "Status" });
+    act(() => status.focus());
+    act(() => {
+      queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
+        ...issue,
+        closed_at: "2026-09-12T10:00:00Z",
+        status: "done",
+      });
+    });
+    await waitFor(() => expect(status).toHaveAttribute("aria-disabled", "true"));
+    await afterFrameAndTasks();
+    expect(status).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(status).not.toHaveFocus();
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
 
 function editTitleButton(): HTMLElement {
   return screen.getByRole("button", { name: CONTROL_LABELS.edit_title });

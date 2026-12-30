@@ -131,6 +131,7 @@ export function SelectPopup({
           {...usePaletteMark()}
           finalFocus={finalFocus}
           onKeyDown={(event) => {
+            if (isInputMethodKey(event.nativeEvent)) event.preventBaseUIHandler();
             onKeyDown?.(event);
             stopPopupKey(event);
           }}
@@ -142,12 +143,16 @@ export function SelectPopup({
 }
 
 export type SelectItemProps = Omit<BaseSelect.Item.Props, "className"> & { className?: string };
-export function SelectItem({ children, className, ...props }: SelectItemProps) {
+export function SelectItem({ children, className, onKeyDown, ...props }: SelectItemProps) {
   return (
     <BaseSelect.Item
       {...props}
       {...usePaletteMark()}
       data-design-focus=""
+      onKeyDown={(event) => {
+        if (isInputMethodKey(event.nativeEvent)) event.preventBaseUIHandler();
+        onKeyDown?.(event);
+      }}
       className={`${LIST_ROW} cursor-pointer select-none ${className ?? ""}`}
     >
       <span className={LIST_MARK}>

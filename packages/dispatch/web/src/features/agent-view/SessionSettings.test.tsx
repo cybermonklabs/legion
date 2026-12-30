@@ -440,3 +440,24 @@ test("an open picker's step on the value the session then reports picks nothing"
   await waitFor(() => expect(isOpen(thinking)).toBe(false));
   expect(header.onPick).not.toHaveBeenCalled();
 });
+
+test("an open picker's step stays on its row as the session reports another value, and Enter sends that row", async () => {
+  const user = userEvent.setup();
+  const header = renderSettings({ pending: true });
+
+  const thinking = picker("Thinking level");
+  await openWithKey(user, thinking, "auto");
+  await step(user, thinking, "low");
+  header.update({
+    pending: false,
+    view: reportedView({ thinking: { level: "high", levels: ["auto", "low", "high"] } }),
+  });
+  expect(screen.getByTestId("agent-session-thinking").textContent).toBe("high");
+  await afterFrameAndTasks();
+  expect(isOpen(thinking)).toBe(true);
+  expect(highlighted(thinking)).toEqual(["low"]);
+  expect(header.onPick).not.toHaveBeenCalled();
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(isOpen(thinking)).toBe(false));
+  expect(header.onPick.mock.calls).toEqual([[{ kind: "thinking", value: "low" }]]);
+});

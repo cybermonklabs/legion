@@ -1,12 +1,10 @@
-import { PaletteScope, Select, SelectItem, SelectPopup, SelectTrigger } from "@legion/design/ui";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
 import type { Artifact, IssueChild, IssueDetails } from "../../api/types";
 import { HeaderLabelChip } from "../../components/list/labels";
 import { PriorityEditor } from "../../components/list/priority";
-import { StatusGlyph } from "../../components/list/status";
-import { statusTone } from "../../components/list/status-glyph";
+import { StatusSelect } from "../../components/list/status-select";
 import { approvalPillClassName } from "../../components/Pill";
 import {
   pageSegmentBg,
@@ -30,7 +28,6 @@ import { AssigneeControl } from "../issue/AssigneeControl";
 import { gatedStepEntries } from "../issue/gated-steps";
 import { UnreachableRouteMarker } from "../issue/RouteReach";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
-import { openIssueStatuses, statusLabel, statusText } from "../project/board-model";
 import { PAGE_WORDS } from "./NoTooltips";
 import { PullRequestLink } from "./PullRequestLink";
 import { authorText, pageChrome } from "./page-structure";
@@ -76,7 +73,12 @@ export function IssuePropertiesRow({
       {}
       <WaitingPressHold />
       {}
-      <StatusSelect isClosed={isClosed} onPick={writes.pickStatus} status={status} />
+      <StatusSelect
+        isClosed={isClosed}
+        label={PROPERTY_LABELS.status}
+        onPick={writes.pickStatus}
+        status={status}
+      />
       {}
       <PriorityEditor
         disabled={isClosed}
@@ -138,56 +140,6 @@ export function IssuePropertiesRow({
       ) : null}
       <HeaderLabels labels={issue.labels ?? []} onOpenAll={onOpenLabels} />
     </div>
-  );
-}
-
-function StatusSelect({
-  isClosed,
-  onPick,
-  status,
-}: {
-  isClosed: boolean;
-  onPick: (status: string) => void;
-  status: string;
-}): ReactNode {
-  const [open, setOpen] = useState(false);
-  if (open && isClosed) setOpen(false);
-  return (
-    <PaletteScope name="page">
-      <Select
-        onOpenChange={setOpen}
-        onValueChange={(picked) => {
-          if (picked === null || picked === status) return;
-          onPick(picked);
-        }}
-        open={open}
-        readOnly={isClosed}
-        value={status}
-      >
-        <SelectTrigger
-          aria-disabled={isClosed || undefined}
-          aria-label={PROPERTY_LABELS.status}
-          render={
-            <button
-              className={`relative inline-flex min-h-6 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2 text-xs font-semibold inset-ring inset-ring-current any-pointer-coarse:before:absolute any-pointer-coarse:before:inset-x-0 any-pointer-coarse:before:inset-y-[calc(50%-22px)] refused:cursor-not-allowed ${statusTone(status)}`}
-              data-list-form="outline"
-              data-list-part="status"
-              type="button"
-            />
-          }
-        >
-          <StatusGlyph decorative status={status} />
-          <span className={isClosed ? "opacity-50" : undefined}>{statusText(status)}</span>
-        </SelectTrigger>
-        <SelectPopup align="start" aria-label={PROPERTY_LABELS.status}>
-          {openIssueStatuses.map((choice) => (
-            <SelectItem key={choice} value={choice}>
-              {statusLabel(choice)}
-            </SelectItem>
-          ))}
-        </SelectPopup>
-      </Select>
-    </PaletteScope>
   );
 }
 

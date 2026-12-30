@@ -5,47 +5,17 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
+import { stubUnrelatedQueries } from "../../__tests__/settings-page-queries";
 import { api } from "../../api/client";
-import * as push from "../push/browser-push";
 import * as resilience from "../shell/DeploymentResilience";
 import { SettingsPage } from "./SettingsPage";
 
 const code = Promise.withResolvers<never>();
-const deviceQuery = push.pushDeviceQuery;
 const spies = [
   spyOn(resilience, "importWhenOnline").mockImplementation(() => code.promise),
   quietConsoleError(),
-  spyOn(api, "getMe").mockResolvedValue({
-    admin: true,
-    cut: null,
-    kind: "user",
-    member_kind: "full",
-    person: "alice",
-    project: null,
-    project_scope: null,
-    scopes: [],
-    service: null,
-    session: null,
-    sign_in_required: false,
-  }),
-  spyOn(api, "getCredentialCapabilities").mockResolvedValue({
-    dispatch_sign_in: false,
-    machine_code_page: false,
-  }),
   spyOn(api, "getCredentialPending").mockResolvedValue(null),
-  spyOn(api, "getDeliverySettings").mockResolvedValue(null),
-  spyOn(api, "getLegionDaemon").mockResolvedValue(null),
-  spyOn(api, "getPushPublicKey").mockResolvedValue({ public_key: null }),
-  spyOn(push, "pushDeviceQuery").mockImplementation((login) => ({
-    ...deviceQuery(login),
-    queryFn: async () => ({ subscription: null, on: false }),
-  })),
-  spyOn(api, "getSignIns").mockResolvedValue({ signins: [] }),
-  spyOn(api, "listAgentTokens").mockResolvedValue([]),
-  spyOn(api, "listArchitectureSources").mockResolvedValue([]),
-  spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([]),
-  spyOn(api, "listProjects").mockResolvedValue([]),
-  spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
+  ...Object.values(stubUnrelatedQueries(true)),
 ];
 
 afterEach(() => {

@@ -865,18 +865,31 @@ export class ConversationPage {
     );
     this.signal.throwIfAborted();
     if (!shown) return false;
-    const { current, offered } = await picker.evaluate((node) => {
-      const select = node as HTMLSelectElement;
-      return {
-        current: select.value,
-        offered: Array.from(select.options).flatMap((option) =>
-          option.disabled ? [] : [option.value]
-        ),
-      };
-    });
+    const native = await picker.evaluate((node) =>
+      node instanceof HTMLSelectElement
+        ? {
+            current: node.value,
+            offered: Array.from(node.options).flatMap((option) =>
+              option.disabled ? [] : [option.value]
+            ),
+          }
+        : null
+    );
+    const list = this.page.getByRole("listbox", { exact: true, name: "Model" });
+    if (native === null) {
+      await picker.click({ timeout: 15000 });
+      await list.waitFor({ timeout: 15000 });
+    }
+    const { current, offered } = native ?? {
+      current: await picker.getByTestId("agent-session-model").textContent(),
+      offered: await list.getByRole("option").allTextContents(),
+    };
     const others = offered.filter((model) => model !== current);
     const model = others.find((value) => value.includes("haiku")) ?? others[0];
-    if (model === undefined) return false;
+    if (model === undefined) {
+      if (native === null) await list.press("Escape");
+      return false;
+    }
     const url = `${this.url}/api/v1/agents/${encodeURIComponent(this.session)}/messages`;
     const body = `/model ${model}`;
     const [stored] = await Promise.all([
@@ -887,7 +900,9 @@ export class ConversationPage {
           fields(response.request().postDataJSON()).body === body,
         { timeout: 60000 }
       ),
-      picker.selectOption(model),
+      native === null
+        ? list.getByRole("option", { exact: true, name: model }).click()
+        : picker.selectOption(model),
     ]);
     if (stored.status() !== 201) {
       throw new Error(`The model picker's switch: HTTP ${stored.status()}`);
