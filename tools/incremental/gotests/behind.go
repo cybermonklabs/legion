@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -34,15 +35,23 @@ type analysed struct {
 	// settings are those of the go command that builds it, and compiler is what compiles the C in it, or nil.
 	settings map[string]string
 	compiler *compiler
-	// begun is the build that began before this analysis, or nil (plain.go).
-	begun *begun
+	// whole and bytes are the digests of all that an answer can say, and of what the bytes of the binary depend on.
+	whole, bytes func() string
 }
+
+func newAnalysed(b *analysis.Binary) *analysed {
+	return &analysed{Binary: b, whole: sync.OnceValue(b.Digest), bytes: sync.OnceValue(b.Bytes)}
+}
+
+// Digest and Bytes are those of the binary. They take a while, and each test asks for them.
+func (a *analysed) Digest() string { return a.whole() }
+func (a *analysed) Bytes() string  { return a.bytes() }
 
 // tick is more than the step in which a file's time moves on.
 const tick = 20 * time.Millisecond
 
-// analyse analyses the test binary of a name in the tree as it is now.
-func analyse(ctx context.Context, root, name, keep string, f flags) (*analysed, error) {
+// analyse analyses the test binary of a name in the tree as it is now. Early is a build of it that began before, or nil.
+func analyse(ctx context.Context, root, name, keep string, f flags, early *plain) (*analysed, error) {
 	o := f.options(keep)
 	if o.Name(analysis.PathOf(name)) != name {
 		return nil, fmt.Errorf("%s is built with other flags than these", name)
@@ -58,9 +67,9 @@ func analyse(ctx context.Context, root, name, keep string, f flags) (*analysed, 
 	if err != nil {
 		return nil, err
 	}
-	given, goroot, modules, version := set["GOFLAGS"], set["GOROOT"], set["GOMODCACHE"], set["GOVERSION"]
-	if flag := ofTests.FindString(given); flag != "" {
-		return nil, fmt.Errorf("GOFLAGS holds %s, which go test gives to the tests and this plug-in does not", strings.TrimSpace(flag))
+	goroot, modules, version := set["GOROOT"], set["GOMODCACHE"], set["GOVERSION"]
+	if err := givesToTests(set["GOFLAGS"]); err != nil {
+		return nil, err
 	}
 	o.Env = []string{"GOTOOLCHAIN=" + chosen}
 	began := time.Now()
@@ -69,7 +78,8 @@ func analyse(ctx context.Context, root, name, keep string, f flags) (*analysed, 
 		return nil, err
 	}
 	fmt.Fprintf(os.Stderr, "gotests: analysed %s: %d of its %d packages from their source, in %.1f s\n", name, b.Stats.Analysed, b.Stats.Packages, b.Stats.Seconds)
-	a := &analysed{Binary: b, settings: set}
+	a := newAnalysed(b)
+	a.settings = set
 	// Where a package has only external tests, no package of its own name is there.
 	a.place = cmp.Or(b.Dirs[b.Path], b.Dirs[b.Path+"_test"])
 	if a.place == "" {
@@ -92,9 +102,14 @@ func analyse(ctx context.Context, root, name, keep string, f flags) (*analysed, 
 	if err != nil {
 		return nil, err
 	}
-	refused := compiles(ctx, root, b.Path, f, env)
-	if refused != nil {
-		b.Unknown = cmp.Or(b.Unknown, refused.Error())
+	// The build that began early shows it too, and then nothing is compiled twice.
+	isEarly := early != nil && env == nil
+	var refused error
+	if isEarly {
+		<-early.ready
+		refused = early.err
+	} else {
+		refused = compiles(ctx, root, b.Path, f, env)
 	}
 	if a.rests, a.complete, err = restsOn(ctx, root, b, set); err != nil {
 		return nil, err
@@ -111,10 +126,24 @@ func analyse(ctx context.Context, root, name, keep string, f flags) (*analysed, 
 	if hidden != nil {
 		a.complete = hidden.Error()
 	}
+	a.stamps = stamps(ctx, root, a.rests)
+	if isEarly && !a.isOlderThan(early.began) {
+		// It can have read a file before an edit that the analysis has seen.
+		refused = compiles(ctx, root, b.Path, f, env)
+		a.stamps = stamps(ctx, root, a.rests)
+	}
+	if refused != nil {
+		b.Unknown = cmp.Or(b.Unknown, refused.Error())
+	}
+	if b.Unknown != "" {
+		fmt.Fprintf(os.Stderr, "gotests: no test of %s may be kept: %s\n", name, b.Unknown)
+	}
+	// Here, where packages are looked at beside each other, and not where one after the other is answered for.
+	defer a.Bytes()
 	if a.complete != true {
+		a.stamps = nil
 		return a, nil
 	}
-	a.stamps = stamps(ctx, root, a.rests)
 	// Somebody can have changed a file after the analysis read it.
 	if !a.isOlderThan(began) {
 		a.stamps = nil
@@ -126,10 +155,12 @@ func analyse(ctx context.Context, root, name, keep string, f flags) (*analysed, 
 	return a, nil
 }
 
-// programs is the directory of the go command that builds this binary, or empty where nobody knows it. go test puts it first in the
+func (a *analysed) programs() string { return programsOf(a.settings) }
+
+// programsOf is the directory of the go command with these settings, or empty where nobody knows it. go test puts it first in the
 // PATH of a test, so that a test which starts the go command gets this one.
-func (a *analysed) programs() string {
-	if goroot := a.settings["GOROOT"]; goroot != "" {
+func programsOf(settings map[string]string) string {
+	if goroot := settings["GOROOT"]; goroot != "" {
 		return filepath.Join(goroot, "bin")
 	}
 	return ""
@@ -146,6 +177,14 @@ func settingsOf(ctx context.Context, root string) (settings map[string]string, e
 
 // ofTests finds a flag that go test gives to the test binary or changes the run by. The plug-in starts the binary itself.
 var ofTests = regexp.MustCompile(`(^|[\s'"])--?(bench\w*|cover\w*|cpu|exec|failfast|fuzz\w*|parallel|run|short|shuffle|skip|timeout)(=\S*|[\s'"]|$)`)
+
+// givesToTests refuses such a flag among those that a variable gives to each go command.
+func givesToTests(given string) error {
+	if flag := ofTests.FindString(given); flag != "" {
+		return fmt.Errorf("GOFLAGS holds %s, which go test gives to the tests and this plug-in does not", strings.TrimSpace(flag))
+	}
+	return nil
+}
 
 // compiles says why the compiler refuses the test binary. It refuses more than go/types does, such as a //go:embed where
 // embed is not imported, and then go test runs no test at all. The go command keeps each package that it compiled. It is not
@@ -196,7 +235,7 @@ func (a *analysed) same(ctx context.Context, root, keep string, f flags) (bool, 
 	if a.holds(ctx, root) {
 		return true, nil
 	}
-	now, err := analyse(ctx, root, a.Name, keep, f)
+	now, err := analyse(ctx, root, a.Name, keep, f, nil)
 	return err == nil && now.Digest() == a.Digest(), err
 }
 

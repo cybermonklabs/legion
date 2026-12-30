@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // markVariable tells where the marks of the engine's recorder are (tools/incremental/engine/README.md). It is not set
@@ -239,24 +240,23 @@ func marked(args []string) (int, error) {
 	if err := takeOrphans(); err != nil {
 		return 2, err
 	}
-	cmd := exec.Command(command[0], command[1:]...)
-	cmd.Stdout, cmd.Stderr, cmd.SysProcAttr = os.Stdout, os.Stderr, endWithUs()
 	// A test that starts this plug-in itself makes no mark in the name of the one outside.
-	cmd.Env = slices.DeleteFunc(os.Environ(), func(e string) bool { return strings.HasPrefix(e, markVariable+"=") })
+	env := slices.DeleteFunc(os.Environ(), func(e string) bool { return strings.HasPrefix(e, markVariable+"=") })
 	if dir, watched := os.LookupEnv(markVariable); watched {
 		ready := make([]string, len(units))
 		for i, unit := range units {
 			ready[i] = markAt(dir, "ready", unit)
 		}
-		cmd.Env = append(cmd.Env, readyVariable+"="+strings.Join(ready, "\n"))
+		env = append(env, readyVariable+"="+strings.Join(ready, "\n"))
 	}
-	if err := cmd.Start(); err != nil {
+	number, err := startsBuilt(command, env)
+	if err != nil {
 		return 2, err
 	}
-	if err := os.WriteFile(h.number(), fmt.Append(nil, cmd.Process.Pid), 0o644); err != nil {
+	if err := os.WriteFile(h.number(), fmt.Append(nil, number), 0o644); err != nil {
 		return 2, err
 	}
-	ended, err := waitFor(cmd.Process.Pid)
+	ended, err := waitFor(number)
 	if err != nil {
 		return 2, err
 	}
@@ -266,6 +266,22 @@ func marked(args []string) (int, error) {
 	}
 	signal := "signal: " + ended.Signal().String()
 	return 2, errors.Join(errors.New("the test process: "+signal), os.WriteFile(h.signal(), []byte(signal), 0o644))
+}
+
+// startsBuilt starts a program that a go command has just built, and gives the number of the process. A process that this go command starts
+// at the moment has the file open for writing until it is another program, and until then the kernel refuses to run it
+// (go.dev/issue/22315). go test tries again too.
+func startsBuilt(command, env []string) (number int, err error) {
+	for {
+		cmd := exec.Command(command[0], command[1:]...)
+		cmd.Stdout, cmd.Stderr, cmd.SysProcAttr, cmd.Env = os.Stdout, os.Stderr, endWithUs(), env
+		if err = cmd.Start(); err == nil {
+			return cmd.Process.Pid, nil
+		} else if !errors.Is(err, syscall.ETXTBSY) {
+			return 0, err
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 // takeOrphans makes this process the parent of each one below it whose own parent ends first. Whose work such a process does

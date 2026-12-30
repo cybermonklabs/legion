@@ -1,11 +1,12 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"sync"
+	"strings"
 	"testing"
 	"time"
 )
@@ -100,9 +101,13 @@ func TestABuildThatBeganBeforeAnEditIsNotTaken(t *testing.T) {
 	const path = "example.com/project"
 	h := only(t, map[string]string{"p.go": helped, "p_test.go": answers})
 	t.Setenv("GOWORK", "off")
+	// go test starts this program in place of the test binary.
+	t.Setenv("GOTESTS_PLUGIN", "1")
 	t.Chdir(h.root)
-	p := &plugin{root: h.root, keep: t.TempDir(), last: map[string]*analysed{}, looking: map[string]*sync.Mutex{}, unrecorded: true, building: make(chan struct{}, builders), early: make(chan struct{}, builders)}
-	t.Cleanup(p.leaveBegun)
+	keep := t.TempDir()
+	builds := newPlains(t.Context(), h.root, flags{}, 2, 2)
+	t.Cleanup(builds.close)
+	of := listed{Name: path, Path: path, Dir: h.root}
 	// As long as a file is new, nobody can tell whether it changed before the build began.
 	settle := func() { time.Sleep(5 * tick) }
 	for _, one := range []struct {
@@ -115,41 +120,124 @@ func TestABuildThatBeganBeforeAnEditIsNotTaken(t *testing.T) {
 		{"a file changed since", func() { h.edit("p.go", `return "one"`, `return "two"`) }, false, false},
 	} {
 		settle()
-		early := p.begin(t.Context(), path, path)
+		early := builds.begin(of)
 		if early == nil {
 			t.Fatal("there is no place for a build")
 		}
-		<-early.ended
+		<-early.ready
 		if early.err != nil {
 			t.Fatal(early.err)
 		}
-		began, err := os.Stat(early.binary)
-		if err != nil {
-			t.Fatal(err)
-		}
 		one.edit()
 		settle()
-		b, err := analyse(t.Context(), h.root, path, p.keep, p.flags)
+		b, err := analyse(t.Context(), h.root, path, keep, flags{}, early)
 		if err != nil {
 			t.Fatal(err)
 		}
-		b.begun = early
-		binary, err := p.plain(t.Context(), b, t.TempDir())
-		if err != nil {
-			t.Fatal(err)
+		got, done := builds.take(of, b.isOlderThan)
+		<-got.ready
+		if got.err != nil {
+			t.Fatal(got.err)
 		}
-		if name := filepath.Base(binary); name != "project.test" {
+		if name := filepath.Base(got.binary); name != "project.test" {
 			t.Errorf("%s: the binary is %s", one.what, name)
 		}
-		got, err := os.Stat(binary)
-		if err != nil {
-			t.Fatal(err)
+		if (got == early) != one.taken {
+			t.Errorf("%s: the build that began before the analysis is taken: %t, want %t", one.what, got == early, one.taken)
 		}
-		if os.SameFile(began, got) != one.taken {
-			t.Errorf("%s: the binary that began before the analysis is taken: %t, want %t", one.what, !one.taken, one.taken)
-		}
-		if said, err := exec.Command(binary).CombinedOutput(); (err == nil) != one.passes {
+		if said, err := exec.Command(got.binary).CombinedOutput(); (err == nil) != one.passes {
 			t.Errorf("%s: the tests end with %v, want a pass: %t\n%s", one.what, err, one.passes, said)
 		}
+		done()
 	}
+}
+
+const several = "package %s\n\nimport (\n\t\"testing\"\n\n\t\"example.com/project/step\"\n)\n\nfunc TestStep(t *testing.T) {\n\tif step.Size() > 2 {\n\t\tt.Fatal(step.Size())\n\t}\n}\n"
+
+// packages gives a project with these packages, whose tests use one more.
+func packages(t *testing.T, names ...string) *host {
+	t.Helper()
+	files := map[string]string{"step/step.go": "package step\n\nfunc Size() int { return 1 }\n\nfunc Unused() int { return 1 }\n"}
+	for _, name := range names {
+		files[name+"/p_test.go"] = fmt.Sprintf(several, name)
+	}
+	return only(t, files)
+}
+
+// To analyse a package takes longer than to build it, and says only whether a record holds. So where there is none, nothing is analysed, and
+// the packages are built by one go command, as under go test.
+func TestWithoutARecordNothingIsAnalysed(t *testing.T) {
+	engine, store := program(t), t.TempDir()
+	h := packages(t, "a", "b", "c", "d")
+	// With one place for each package at a time nothing may wait for a package that comes later.
+	h.args = append(h.args, "-p", "1")
+	run := func(what string, blind bool, analysed, commands int, want string) {
+		t.Helper()
+		h.blind = blind
+		lines, said, _ := h.try("run", engine, store)
+		for i, line := range lines {
+			lines[i] = strings.Fields(line)[0]
+		}
+		if got := strings.Join(lines, " "); got != want {
+			t.Errorf("%s: the engine says %q, want %q\n%s", what, got, want, said)
+		}
+		if got := strings.Count(said, "gotests: analysed "); got != analysed {
+			t.Errorf("%s: %d packages are analysed, want %d\n%s", what, got, analysed, said)
+		}
+		if got := strings.Count(said, "gotests: one go command builds "); commands >= 0 && got != commands {
+			t.Errorf("%s: %d go commands build the packages, want %d\n%s", what, got, commands, said)
+		}
+	}
+	run("nothing is there", true, 0, 1, "ran ran ran ran")
+	run("nothing is recorded", true, 0, 1, "ran ran ran ran")
+	run("it is recorded", false, 4, 0, "ran ran ran ran")
+	run("nothing changed", true, 0, 0, "kept kept kept kept")
+	h.edit("step/step.go", "func Unused() int { return 1 }", "func Unused() int { return 2 }")
+	run("what no test uses changed", true, 4, -1, "kept kept kept kept")
+	h.edit("step/step.go", "func Size() int { return 1 }", "func Size() int { return 2 }")
+	run("what each test uses changed", true, 4, -1, "ran ran ran ran")
+}
+
+// go test says of a package that it does not build, and goes on with the others.
+func TestAPackageThatDoesNotBuildFailsAlone(t *testing.T) {
+	engine := program(t)
+	h := packages(t, "a", "b", "c")
+	h.write("b/p.go", "package b\n\nimport \"example.com/project/step\"\n\nvar text string = step.Size()\n")
+	h.blind = true
+	lines, said, err := h.try("run", engine, t.TempDir())
+	slices.Sort(lines)
+	want := []string{"failed example.com/project/b TestStep", "ran example.com/project/a TestStep", "ran example.com/project/c TestStep"}
+	if err == nil || !slices.Equal(lines, want) {
+		t.Errorf("the engine says %q and ends with %v, want %q and a failure\n%s", lines, err, want, said)
+	}
+	if got := strings.Count(said, "cannot use step.Size()"); got != 1 {
+		t.Errorf("the compiler's words are there %d times, want once\n%s", got, said)
+	}
+}
+
+// An edit can make a binary one that the analysis can't follow, in code that no test uses. Nobody can say then what a test ran, so each has to
+// run. Once the edit is taken back the earlier records hold again.
+func TestNoTestIsKeptWhereNobodyKnowsWhatIsInTheBinary(t *testing.T) {
+	engine, store := program(t), t.TempDir()
+	h := packages(t, "a", "b")
+	run := func(what string, want ...string) {
+		t.Helper()
+		lines, said, err := h.try("run", engine, store)
+		if err != nil || !slices.Equal(lines, want) {
+			t.Errorf("%s: the engine says %q and ends with %v, want %q\n%s", what, lines, err, want, said)
+		}
+	}
+	const a, b = " example.com/project/a TestStep", " example.com/project/b TestStep"
+	run("it is recorded", "ran"+a, "ran"+b)
+	run("nothing changed", "kept"+a, "kept"+b)
+	h.write("a/x.go", "package a\n\nimport _ \"unsafe\"\n\n//go:linkname now runtime.nanotime\nfunc now() int64\n")
+	h.write("a/x.s", "")
+	run("a function is joined to one of another package", "ran"+a, "kept"+b)
+	run("nothing changed since", "ran"+a, "kept"+b)
+	for _, name := range []string{"a/x.go", "a/x.s"} {
+		if err := os.Remove(filepath.Join(h.root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run("it is as it was", "kept"+a, "kept"+b)
 }

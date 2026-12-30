@@ -32,7 +32,7 @@ func TestTheDigestOfABinaryChangesWithItsBytes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		b, err := analyse(t.Context(), h.root, "example.com/project", keep, flags{})
+		b, err := analyse(t.Context(), h.root, "example.com/project", keep, flags{}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

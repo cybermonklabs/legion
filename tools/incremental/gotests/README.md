@@ -107,7 +107,9 @@ Such a test is kept when only that changes.
 
 Without `--watch` the engine records nothing, so nothing of such a run is ever kept.
 A test that has a good record from an earlier recorded run is still kept.
-The others run as `go test` runs them: from the binary that `go test` builds, and those of one package together in one process.
+The others run as `go test` runs them: one `go test` builds the packages and says which of them runs next, and the tests of one package run together in one process.
+The go command sees the whole list at once, so it links and starts them as in a `go test` of your own, and no package is analysed for that.
+It also has the blind spot of `go test` there: it does not see that a C compiler was replaced if that gives the same version.
 Only the tests whose record names something that changed since start before the rest of their package, in a process of their own.
 So a test can pass there because of what another one left in the process, and fail once it is recorded, where it has a process of its own. The recorded result counts.
 

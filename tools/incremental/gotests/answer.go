@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"runtime"
 	"slices"
 	"strings"
@@ -66,18 +65,25 @@ func total() string {
 	return fmt.Sprintf("%d: %x", runtime.NumCPU(), mask[:size/8])
 }
 
-// summary is what the plug-in wants back of the analysis of a binary: enough to list its tests, and to
-// say whether one may be kept, with no new analysis.
+// summary is what the plug-in wants back of the analysis of a binary, so that it can say these with no new analysis.
 type summary struct {
-	Unknown string   `json:"unknown,omitempty"`
-	Tests   []string `json:"tests"`
-	Build   string   `json:"build"`
-	Order   string   `json:"order"`
-	Dir     string   `json:"dir"`
-	Whole   string   `json:"whole"`
-	Paths   string   `json:"paths"`
+	Unknown string `json:"unknown,omitempty"`
+	Build   string `json:"build"`
+	Order   string `json:"order"`
+	Dir     string `json:"dir"`
+	Whole   string `json:"whole"`
+	Paths   string `json:"paths"`
 	// Programs is the directory of the go command that built it, or empty.
 	Programs string `json:"programs"`
+}
+
+// build is how the binary is built, or why nobody can say what is in it. Each test rests on it. So none is kept once an edit makes the
+// binary one that the analysis can't follow, also where the edit is in code that the test does not use.
+func (s *summary) build() string {
+	if s.Unknown != "" {
+		return s.Build + ": " + s.Unknown
+	}
+	return s.Build
 }
 
 // answering is one request for answers. Got holds the analyses that it used, so that all its answers about
@@ -137,26 +143,17 @@ func (a *answering) one(q question) (any, error) {
 	case q.kind == "units":
 		return a.units()
 	case q.kind == "asks":
-		of, _, _ := strings.Cut(q.of, " ")
-		return full{Value: knownBefore(of), Complete: true}, nil
+		return full{Value: knownBefore, Complete: true}, nil
 	case q.kind == "may_keep":
-		of, test, _ := strings.Cut(q.of, " ")
-		s, need := a.summary(of)
-		if need != nil {
-			return need, nil
-		}
-		if s.Unknown != "" || !slices.Contains(s.Tests, test) {
-			fmt.Fprintf(os.Stderr, "gotests: %s may not be kept: %s\n", q.of, s.Unknown)
-			return nil, nil
-		}
-		return "yes", nil
+		// Whatever keeps a test from it is in the answer about the build, which rests on files.
+		return full{Answer: "yes", Complete: true}, nil
 	case q.kind != "own":
 		return nil, nil
 	}
 	switch q.of {
 	case kindPackages:
-		paths, err := a.packages(a.patterns)
-		return full{Value: paths}, err
+		all, err := a.list(a.ctx)
+		return full{Value: all}, err
 	case kindProcessors:
 		return processors(), nil
 	case kindTotal:
@@ -186,7 +183,7 @@ func (a *answering) one(q question) (any, error) {
 		if need != nil {
 			return need, nil
 		}
-		answer := map[string]string{kindBuild: s.Build, kindOrder: s.Order, kindDir: s.Dir, kindWhole: s.Whole, kindPaths: s.Paths, kindPrograms: s.Programs}[q.of]
+		answer := map[string]string{kindBuild: s.build(), kindOrder: s.Order, kindDir: s.Dir, kindWhole: s.Whole, kindPaths: s.Paths, kindPrograms: s.Programs}[q.of]
 		return full{Answer: answer, RestsOn: []question{own(kindBinary, q.name)}, Complete: true}, nil
 	case kindCode, kindPlace:
 		if a.asker == "" {
@@ -238,25 +235,12 @@ func (a *answering) get(name string) (*analysed, error) {
 	return b, err
 }
 
-// getAll looks at these binaries beside each other: most of a look is go commands of its own. The first goes alone, since it reads
-// what the others have in common.
+// getAll looks at these binaries beside each other.
 func (a *answering) getAll(names []string) error {
-	if len(names) == 0 {
-		return nil
-	}
-	if _, err := a.get(names[0]); err != nil {
-		return err
-	}
-	names = names[1:]
 	found, failed := make([]*analysed, len(names)), make([]error, len(names))
-	places := make(chan struct{}, max(1, runtime.GOMAXPROCS(0)/2))
 	var wg sync.WaitGroup
 	for i, name := range names {
-		wg.Go(func() {
-			places <- struct{}{}
-			defer func() { <-places }()
-			found[i], failed[i] = a.binary(a.ctx, name)
-		})
+		wg.Go(func() { found[i], failed[i] = a.binary(a.ctx, name) })
 	}
 	wg.Wait()
 	for i, name := range names {
@@ -269,7 +253,7 @@ func (a *answering) getAll(names []string) error {
 }
 
 func summaryOf(b *analysed) *summary {
-	return &summary{Unknown: b.Unknown, Tests: b.Tests, Build: b.Build, Order: b.Order, Dir: b.dir, Whole: b.Digest(), Paths: b.Paths, Programs: b.programs()}
+	return &summary{Unknown: b.Unknown, Build: b.Build, Order: b.Order, Dir: b.dir, Whole: b.Digest(), Paths: b.Paths, Programs: b.programs()}
 }
 
 // summary gives what is known of a binary, or what the plug-in has to be handed first. The engine hands over
@@ -286,13 +270,9 @@ func (a *answering) summary(of string) (*summary, any) {
 	return &s, nil
 }
 
-// knownBefore is what is known to matter to a test of this package before it runs.
-func knownBefore(of string) asks {
-	return asks{
-		Asks:     []question{own(kindBuild, of), own(kindOrder, of)},
-		Complete: "what a test uses shows only as it runs",
-	}
-}
+// knownBefore is what is known to matter to a test before it runs. The engine asks it for each test, also for one without a record. So it
+// names nothing: how the package is built takes an analysis, and stands in each record.
+var knownBefore = asks{Asks: []question{}, Complete: "what a test uses shows only as it runs"}
 
 // earlierRuns is how many runs of a test count besides its newest. A test that goes by the clock, by chance or by which
 // goroutine is first does not use the same code in each run, and an edit of what only an earlier run used can break it.
@@ -304,38 +284,15 @@ func (a *answering) units() (any, error) {
 	if !ok {
 		return first(list), nil
 	}
-	var paths []string
-	if err := json.Unmarshal(value, &paths); err != nil {
+	var all []listed
+	if err := json.Unmarshal(value, &all); err != nil {
 		return nil, err
 	}
-	rests := []question{list}
-	for _, of := range paths {
-		rests = append(rests, own(kindBinary, of))
-	}
 	units := []unit{}
-	for _, of := range paths {
-		s, need := a.summary(of)
-		if need != nil {
-			return first(rests...), nil
-		}
-		for _, test := range s.Tests {
-			units = append(units, unit{Unit: unitName(of, test), Asker: of, Older: earlierRuns})
+	for _, of := range all {
+		for _, test := range of.Tests {
+			units = append(units, unit{Unit: unitName(of.Name, test), Asker: of.Name, Older: earlierRuns})
 		}
 	}
-	return full{Value: units, RestsOn: rests, Complete: true}, nil
-}
-
-func (a *answering) packages(patterns []string) ([]string, error) {
-	if a.ready != nil {
-		return []string{a.ready.Name}, nil
-	}
-	// Without -buildvcs=false the go command asks git for the state of the whole repository, to stamp each program with it. No name
-	// needs that, and in a large repository it takes seconds, in each run.
-	args := append([]string{"list", "-buildvcs=false", "-f", "{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}"}, a.flags.args()...)
-	out, err := command(a.ctx, a.root, "go", append(args, patterns...)...)
-	names := []string{}
-	for _, one := range strings.Fields(out) {
-		names = append(names, a.flags.options("").Name(one))
-	}
-	return names, err
+	return full{Value: units, RestsOn: []question{list}, Complete: true}, nil
 }

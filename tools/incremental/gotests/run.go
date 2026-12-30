@@ -19,7 +19,6 @@ import (
 
 	"github.com/sjawhar/legion/tools/incremental/gotests/marks"
 	"github.com/sjawhar/legion/tools/incremental/gotests/uses"
-	"github.com/sjawhar/legion/tools/testkeys/analysis"
 )
 
 // longest is the most bytes of test names that one process is given. Linux refuses a single argument of
@@ -36,21 +35,26 @@ func batches(names []string, together bool) [][]string {
 	if !together {
 		return slices.Collect(slices.Chunk(names, 1))
 	}
-	var out [][]string
-	var tests []string
-	size := 0
+	isExample := func(name string) bool { return strings.HasPrefix(name, "Example") }
+	out := sized(slices.DeleteFunc(slices.Clone(names), isExample))
 	for _, name := range names {
-		if strings.HasPrefix(name, "Example") {
+		if isExample(name) {
 			out = append(out, []string{name})
-			continue
 		}
-		if size += len(name) + 1; size > longest {
-			out, tests, size = append(out, tests), nil, len(name)+1
-		}
-		tests = append(tests, name)
 	}
-	if len(tests) > 0 {
-		out = append([][]string{tests}, out...)
+	return out
+}
+
+// sized puts these tests into as few processes as their names allow.
+func sized(names []string) (out [][]string) {
+	from, size := 0, 0
+	for i, name := range names {
+		if size += len(name) + 1; size > longest {
+			out, from, size = append(out, names[from:i]), i, len(name)+1
+		}
+	}
+	if from < len(names) {
+		out = append(out, names[from:])
 	}
 	return out
 }
@@ -198,9 +202,7 @@ func (r *runner) start(ctx context.Context, names []string, hear func(int)) (pro
 	if err != nil {
 		return p, fmt.Errorf("%s started no test: %w", command[0], err)
 	}
-	if r.plain {
-		p.blind = notRecorded
-	} else {
+	if !r.plain {
 		p.blind = p.read(p.home.marks(), string(number)+".jsonl")
 	}
 	return p, nil
@@ -387,12 +389,12 @@ func (f *facts) number(q question, answer any) any {
 // The engine watches the process and knows what each test looked at (marked.go). The plug-in says what no recorder can
 // see: which part of the binary each test used. The binary itself is another file at each build, and the declarations stand
 // for it.
-func (p *process) say(to *speaker, f *facts, b *analysis.Binary, name string, unitOf func(test string) string) error {
-	run := uses.Of(p.marks, b)
+func (p *process) say(to *speaker, f *facts, b *analysed, name string, unitOf func(test string) string) error {
+	run := uses.Of(p.marks, b.Binary)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	shared := sharedLine{Name: name, Asked: []any{f.number(own(kindBuild, b.Name), b.Build), f.number(own(kindOrder, b.Name), b.Order)}}
-	code, stands := usesOf(b), standingIn(b)
+	shared := sharedLine{Name: name, Asked: []any{f.number(own(kindBuild, b.Name), summaryOf(b).build()), f.number(own(kindOrder, b.Name), b.Order)}}
+	code, stands := usesOf(b.Binary), standingIn(b.Binary)
 	named := func(id string) any { return f.number(own(kindCode, id), answerFor(kindCode, code[id])) }
 	decl := func(i int32) any { return named(b.Uses[i].ID) }
 	of := func(questions []question) (out []any) {
@@ -430,7 +432,7 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, name string, un
 		return out
 	}
 	// C can read PWD, and it tells nobody.
-	if foreignC(b) {
+	if foreignC(b.Binary) {
 		shared.Asked = append(shared.Asked, f.number(question{kind: "place"}, p.root))
 	}
 	shared.Asked = append(shared.Asked, of(stands.asked(p.marks.SharedSeen))...)
@@ -466,6 +468,8 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, name string, un
 		switch {
 		case !watched:
 			r.Complete = notRecorded
+		case b.Unknown != "":
+			r.Complete = b.Unknown
 		case p.blind != "":
 			r.Complete = p.blind
 		case !marked && len(p.asked) > 1:

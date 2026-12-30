@@ -77,7 +77,7 @@ func TestTheAnalysisNamesEachPlaceWhereAWorkspaceIsLookedFor(t *testing.T) {
 	above := question{kind: "file", of: filepath.Join(filepath.Dir(root), "go.work")}
 	names := func() bool {
 		t.Helper()
-		a, err := analyse(t.Context(), root, ".", "", flags{})
+		a, err := analyse(t.Context(), root, ".", "", flags{}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -145,7 +145,7 @@ func TestALongLivedPluginReadsTheTreeAgain(t *testing.T) {
 func TestAllAnswersOfOneRequestAreOfOneLook(t *testing.T) {
 	const asker = "example.com/project"
 	area, list := own(kindCode, "example.com/project/shape.(Square).Area"), question{kind: "units"}
-	binary, packages := own(kindBinary, asker), own(kindPackages, "./...")
+	binary := own(kindBinary, asker)
 	for name, order := range map[string][]question{"the old question first": {area, list}, "the units first": {list, area}} {
 		for _, stale := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, handed an old value: %t", name, stale), func(t *testing.T) {
@@ -162,8 +162,8 @@ func TestAllAnswersOfOneRequestAreOfOneLook(t *testing.T) {
 				}
 				held := map[question]json.RawMessage{}
 				if stale {
-					_, values := c.ask(asker, packages, binary)
-					held[packages], held[binary] = values[0], values[1]
+					_, values := c.ask(asker, binary)
+					held[binary] = values[0]
 				}
 				h.edit("shape/shape.go", "return s.Side * s.Side", "return s.Side * s.Side * 1")
 				h.write("more_test.go", "package project\n\nimport \"testing\"\n\nfunc TestMore(t *testing.T) {}\n")

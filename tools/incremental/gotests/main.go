@@ -13,7 +13,8 @@
 //
 // The tests of a package run in the order of go test: those that do not call t.Parallel one after the other, with none of the
 // package beside them, and then those that do, up to -parallel at the same time (order.go). Up to -p packages run beside each
-// other, as many as the engine's --jobs allows.
+// other, and no more than the engine's --jobs where somebody gives that. Where nobody records, go test itself gives out the
+// packages, up to -p (plain.go).
 //
 // No test sees whether the person has a terminal: both of its outputs are one pipe, as under go test. The engine notes for each
 // test whether there is one, unless it is told to accept that. Without the word, what ran in a Job runs again at a terminal.
@@ -75,14 +76,22 @@ type plugin struct {
 	building chan struct{}
 	// filled is over once a build has ended, so that the build cache holds what the packages have in common.
 	filled sync.Once
+	// analysing holds a place for each package that is analysed. The first of them goes alone, since it reads what the others have in
+	// common.
+	analysing chan struct{}
+	alone     sync.Mutex
+	common    bool
 
-	// unrecorded says that nobody records this run. Then early holds a place for each binary that is built before a test asks for it,
-	// and begun are all of these (plain.go).
-	unrecorded bool
-	early      chan struct{}
-	begun      []*begun
+	// plains builds the packages where nobody records this run and the binary is not a prepared one, and else is nil (plain.go). Places
+	// holds one for each of its packages that runs.
+	plains *plains
+	places chan struct{}
+	// settings are those of the go command, which the plug-in asks for once.
+	settings func() (map[string]string, error)
 
 	mu sync.Mutex
+	// listed are the packages of this run, as the go command listed them last.
+	listed []listed
 	// last is the newest analysis of each test binary, for as long as it holds, and looking is held while one of them is made.
 	last    map[string]*analysed
 	looking map[string]*sync.Mutex
@@ -116,6 +125,13 @@ func main() {
 	}
 	if len(os.Args) > 1 && os.Args[1] == "parent" {
 		if err := showParent(); err != nil {
+			fmt.Fprintln(os.Stderr, "gotests:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "handed" {
+		if err := handedOver(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "gotests:", err)
 			os.Exit(1)
 		}
@@ -155,10 +171,8 @@ func run() error {
 	if p.packages < 1 {
 		return errors.New("-p takes a number from 1 on")
 	}
-	_, recorded := os.LookupEnv(markVariable)
-	p.unrecorded = !recorded
 	p.building = make(chan struct{}, min(p.packages, mostBuilders()))
-	p.early = make(chan struct{}, cap(p.building))
+	p.analysing = make(chan struct{}, max(1, runtime.GOMAXPROCS(0)/2))
 	for range cap(p.building) - builders {
 		p.building <- struct{}{}
 	}
@@ -179,15 +193,26 @@ func run() error {
 	if err := clearLeft(); err != nil {
 		return err
 	}
-	// Each test gets PWD with its directory in it, and knowsPlace says which one read it.
-	if err := p.say.tell("plugin", map[string]any{"speaks": 3, "name": "gotests", "version": made, "takes": p.packages, "hears": []string{"PWD"}}); err != nil {
-		return err
-	}
 	// Where the input ends, the engine is gone, and the next one works in the same tree.
 	ctx, stop := context.WithCancel(context.Background())
+	p.settings = sync.OnceValues(func() (map[string]string, error) {
+		set, err := settingsOf(ctx, p.root)
+		return set, errors.Join(err, givesToTests(set["GOFLAGS"]))
+	})
+	takes := p.packages
+	if _, recorded := os.LookupEnv(markVariable); !recorded && p.ready == nil {
+		p.plains = newPlains(ctx, p.root, p.flags, p.packages, cap(p.building))
+		p.places = make(chan struct{}, p.packages)
+		defer p.plains.close()
+		// The go command wants to know all packages at once, and says itself how many run beside each other.
+		takes = manyRuns
+	}
+	// Each test gets PWD with its directory in it, and knowsPlace says which one read it.
+	if err := p.say.tell("plugin", map[string]any{"speaks": 3, "name": "gotests", "version": made, "takes": takes, "hears": []string{"PWD"}}); err != nil {
+		return err
+	}
 	var running sync.WaitGroup
 	defer p.leaveBuilt()
-	defer p.leaveBegun()
 	defer running.Wait()
 	defer stop()
 	runs := 0
@@ -202,9 +227,9 @@ func run() error {
 			for i, u := range r.Run.Units {
 				units[i] = u.Unit
 			}
-			// With this one the engine has p.packages of them open at most, so it has taken the ends of all others.
+			// With this one the engine has this many of them open at most, so it has taken the ends of all others.
 			runs++
-			taken := runs - p.packages
+			taken := runs - takes
 			running.Go(func() {
 				at, err := p.run(ctx, units, taken)
 				if err != nil {
@@ -291,19 +316,51 @@ func (p *plugin) binary(ctx context.Context, name string) (*analysed, error) {
 	if b != nil && b.holds(ctx, p.root) {
 		return b, nil
 	}
-	var early *begun
-	if p.unrecorded {
-		early = p.begin(ctx, name, analysis.PathOf(name))
+	// Where nobody records, the build begins together with the analysis: a test that has to run waits for both.
+	var early *plain
+	if p.plains != nil {
+		of, err := p.find(ctx, name)
+		if err != nil {
+			return nil, err
+		}
+		early = p.plains.begin(of)
 	}
-	b, err := analyse(ctx, p.root, name, p.keep, p.flags)
+	defer p.analyses()()
+	b, err := analyse(ctx, p.root, name, p.keep, p.flags, early)
 	if err != nil {
 		return nil, err
 	}
-	b.begun = early
 	p.mu.Lock()
 	p.last[name] = b
 	p.mu.Unlock()
 	return b, nil
+}
+
+// analyses waits until one more package may be analysed, and gives what says that it is.
+func (p *plugin) analyses() (done func()) {
+	p.alone.Lock()
+	if !p.common {
+		return func() {
+			p.common = true
+			p.alone.Unlock()
+		}
+	}
+	p.alone.Unlock()
+	p.analysing <- struct{}{}
+	return func() { <-p.analysing }
+}
+
+// inPlace builds something once there is a place for one more build.
+func (p *plugin) inPlace(build func() error) error {
+	p.building <- struct{}{}
+	err := build()
+	<-p.building
+	p.filled.Do(func() {
+		for range cap(p.building) - builders {
+			<-p.building
+		}
+	})
+	return err
 }
 
 // run does the work of these units, which are tests of one package, where the engine has taken the ends of this many run requests at
@@ -313,6 +370,9 @@ func (p *plugin) run(ctx context.Context, units []string, taken int) (*built, er
 	names := make([]string, len(units))
 	for i, u := range units {
 		names[i] = strings.TrimPrefix(u, of+" ")
+	}
+	if p.plains != nil {
+		return nil, p.runPlain(ctx, of, names)
 	}
 	b, err := p.binary(ctx, of)
 	if err != nil {
@@ -334,9 +394,6 @@ func (p *plugin) run(ctx context.Context, units []string, taken int) (*built, er
 	p.leaveTaken(taken)
 	if !at.holds(b) {
 		if err := at.build(b, func(work string) (binary string, err error) {
-			if p.unrecorded {
-				return p.plain(ctx, b, work)
-			}
 			err = p.inPlace(func() (err error) {
 				binary, err = build(ctx, b, p.rewriter, p.root, work, p.flags)
 				return err
@@ -497,14 +554,13 @@ func (p *plugin) each(ctx context.Context, b *analysed, binary, dir, run, blind 
 	if err != nil {
 		return err
 	}
-	r := &runner{binary: binary, dir: dir, named: b.dir, programs: b.programs(), limits: p.limits, holdsC: holdsC(b.Binary, p.flags.race), plain: p.unrecorded && p.ready == nil, to: os.Stderr, unitOf: func(test string) string { return unitName(b.Name, test) }}
-	// Where nobody records, the tests of a package share a process, as under go test, and what they make once for all of them is made
-	// once.
-	return r.inTurn(ctx, stagesOf(b.Binary, names, p.together || p.unrecorded), p.turnOf(b.Name), func(i int, one process) error {
+	r := &runner{binary: binary, dir: dir, named: b.dir, programs: b.programs(), limits: p.limits, holdsC: holdsC(b.Binary, p.flags.race), to: os.Stderr, unitOf: func(test string) string { return unitName(b.Name, test) }}
+	_, recorded := os.LookupEnv(markVariable)
+	return r.inTurn(ctx, stagesOf(b.Binary, names, p.together || !recorded), p.turnOf(b.Name), func(i int, one process) error {
 		one.root, one.blind, one.foreign = root, cmp.Or(one.blind, blind), early != ""
 		if one.started() {
 			one.caches = cachesOf(b.settings, func(command string) bool { return p.proofs.looks(ctx, command, b.settings["GOROOT"], p.keep) })
 		}
-		return one.say(p.say, &p.facts, b.Binary, fmt.Sprintf("%s process %d", run, i), r.unitOf)
+		return one.say(p.say, &p.facts, b, fmt.Sprintf("%s process %d", run, i), r.unitOf)
 	})
 }
