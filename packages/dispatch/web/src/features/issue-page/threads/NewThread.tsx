@@ -74,7 +74,7 @@ export function NewThread({
         <PaletteScope name="page">
           <Listbox
             aria-labelledby={`${listId}-name`}
-            className="max-h-72 min-w-0 overflow-y-auto"
+            className="max-h-72 min-w-0 scroll-p-1 overflow-y-auto p-1"
             id={listId}
           >
             {parties

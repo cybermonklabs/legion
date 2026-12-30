@@ -6,7 +6,7 @@ import { pressLine } from "./page-structure";
 export function LineAct({
   line = "",
   ...props
-}: Omit<Extract<TextButtonProps, { readonly wrap: true }>, "wrap"> & {
+}: Omit<Extract<TextButtonProps, { readonly wrap: true }>, "onMouseDown" | "tone" | "wrap"> & {
   readonly line?: string;
 }): ReactNode {
   return (

@@ -1,8 +1,8 @@
 import { Switch as BaseSwitch } from "@base-ui/react/switch";
 import { useId } from "react";
 import { CHOICE } from "./control-size";
-import { heldEnter } from "./held-enter";
 import { usePaletteMark } from "./PaletteScope";
+import { pressOnce } from "./press-once";
 import { passSendKey } from "./send-key";
 
 export type SwitchProps = Omit<
@@ -25,10 +25,7 @@ export function Switch({ label, id, onKeyDown, ...props }: SwitchProps) {
         data-design-focus=""
         id={controlId}
         nativeButton
-        onKeyDown={passSendKey((event) => {
-          onKeyDown?.(event);
-          if (heldEnter(event)) event.preventDefault();
-        })}
+        onKeyDown={passSendKey(pressOnce(onKeyDown))}
         render={<button type="button" />}
       >
         <BaseSwitch.Thumb
