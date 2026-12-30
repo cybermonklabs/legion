@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   closeSync,
   constants,
@@ -8,7 +9,6 @@ import {
   readFileSync,
   writeSync,
 } from "node:fs";
-import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { actorActText, type SessionAnswer } from "@legion/contracts";
 import { urlForText } from "@legion/contracts/log-text";
@@ -368,9 +368,7 @@ function readCacheFile(directory: string, url: string): SessionAnswersCache | un
         Array.isArray(value.items)
       ) {
         try {
-          const record: unknown = JSON.parse(
-            readFileSync(join(directory, OMITTED_FILE), "utf-8")
-          );
+          const record: unknown = JSON.parse(readFileSync(join(directory, OMITTED_FILE), "utf-8"));
           const { ino, size } = fstatSync(fd);
           if (
             typeof record === "object" &&
@@ -787,7 +785,10 @@ export async function readSessionAnswers(
           if (directory !== undefined) {
             try {
               mkdirSync(directory, { recursive: true, mode: 0o700 });
-              writeAtomically(join(directory, CACHE_FILE), JSON.stringify({ ...cache, _gen: randomUUID() }));
+              writeAtomically(
+                join(directory, CACHE_FILE),
+                JSON.stringify({ ...cache, _gen: randomUUID() })
+              );
             } catch {}
           }
           return { cache };

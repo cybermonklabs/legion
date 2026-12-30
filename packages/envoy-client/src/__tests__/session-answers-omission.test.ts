@@ -1,11 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import {
-  chmodSync,
-  existsSync,
-  readFileSync,
-  statSync,
-} from "node:fs";
+import { chmodSync, existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import {
   DISPATCH_AS_OF_ABSENT_HEADER,
