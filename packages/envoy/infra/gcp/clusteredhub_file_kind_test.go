@@ -76,7 +76,7 @@ func newKindHub(t *testing.T, namespace string) *kindHub {
 	require.NoError(t, err)
 	client, err := kubeclient.Open(string(text))
 	require.NoError(t, err)
-	return &kindHub{hubStack: newHubStackOn(t, string(text)), namespace: namespace, kubeconfig: path, client: client, files: map[string]hubfile.File{}}
+	return &kindHub{hubStack: newHubStackOn(t, string(text), kindRoll), namespace: namespace, kubeconfig: path, client: client, files: map[string]hubfile.File{}}
 }
 
 func (h *kindHub) args(args *gcp.ClusteredNatsHubArgs) *gcp.ClusteredNatsHubArgs {

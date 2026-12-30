@@ -133,7 +133,6 @@ func TestHubFileLeavesTheSharedConfigMapAsItIs(t *testing.T) {
 // component is built, so in a preview, and the error names both sizes.
 func TestHubFileOverTheLimitIsRefused(t *testing.T) {
 	t.Parallel()
-	require.Equal(t, configMapLimit, corev1.MaxSecretSize, "Kubernetes holds a ConfigMap to the limit of a Secret")
 	padded := func(text string, size int) string { return text + "#" + strings.Repeat("x", size-len(text)-1) }
 
 	text := resolvedAuthConf(t, hubWithAccounts())

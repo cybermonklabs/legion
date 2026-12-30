@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/auto"
 	"github.com/pulumi/pulumi/sdk/v3/go/auto/optup"
@@ -39,6 +40,8 @@ const (
 	sharedPath      = "/api/v1/namespaces/envoy/configmaps/envoy-nats-config"
 	proofsPath      = "/api/v1/namespaces/envoy/configmaps/envoy-deny-proofs"
 	statefulSetPath = "/apis/apps/v1/namespaces/envoy/statefulsets/envoy-nats"
+
+	hubAPILimit = 20 * time.Second
 )
 
 type hubAPI struct {
@@ -218,6 +221,7 @@ type hubStack struct {
 	stack     auto.Stack
 	args      *gcp.ClusteredNatsHubArgs
 	partition int
+	limit     time.Duration
 }
 
 func newHubStack(t *testing.T) *hubStack {
@@ -226,14 +230,14 @@ func newHubStack(t *testing.T) *hubStack {
 	server := httptest.NewServer(api)
 	t.Cleanup(server.Close)
 	h := newHubStackOn(t, fmt.Sprintf(`{"apiVersion": "v1", "kind": "Config", "current-context": "hub", "contexts": [{"name": "hub", "context": {"cluster": "hub", "user": "hub"}}],
-		"clusters": [{"name": "hub", "cluster": {"server": %q}}], "users": [{"name": "hub", "user": {"token": "example-token"}}]}`, server.URL))
+		"clusters": [{"name": "hub", "cluster": {"server": %q}}], "users": [{"name": "hub", "user": {"token": "example-token"}}]}`, server.URL), hubAPILimit)
 	h.api = api
 	return h
 }
 
-func newHubStackOn(t *testing.T, kubeconfig string) *hubStack {
+func newHubStackOn(t *testing.T, kubeconfig string, limit time.Duration) *hubStack {
 	t.Helper()
-	h := &hubStack{t: t}
+	h := &hubStack{t: t, limit: limit}
 	home := t.TempDir()
 	plugin := os.Getenv("ENVOY_INFRA_KUBERNETES_PLUGIN")
 	require.NotEmpty(t, plugin, "the target must declare the pinned Kubernetes v4.35.0 provider")
@@ -302,20 +306,43 @@ func (h *hubStack) apply(args *gcp.ClusteredNatsHubArgs) gcp.ClusteredNatsHubSet
 	settings, err := gcp.ResolveClusteredNatsHub(args)
 	require.NoError(h.t, err)
 	h.args = args
-	_, err = h.stack.Preview(h.t.Context())
-	require.NoError(h.t, err)
-	_, err = h.stack.Up(h.t.Context(), optup.Parallel(4))
-	require.NoError(h.t, err)
+	require.NoError(h.t, h.preview())
+	require.NoError(h.t, h.up(optup.Parallel(4)))
 	return settings
+}
+
+func (h *hubStack) preview() error {
+	ctx, cancel := context.WithTimeout(h.t.Context(), h.limit)
+	defer cancel()
+	_, err := h.stack.Preview(ctx)
+	return h.within(ctx, "the preview", err)
+}
+
+func (h *hubStack) up(opts ...optup.Option) error {
+	ctx, cancel := context.WithTimeout(h.t.Context(), h.limit)
+	defer cancel()
+	_, err := h.stack.Up(ctx, opts...)
+	return h.within(ctx, "the update", err)
+}
+
+func (h *hubStack) refresh() error {
+	ctx, cancel := context.WithTimeout(h.t.Context(), h.limit)
+	defer cancel()
+	_, err := h.stack.Refresh(ctx)
+	return h.within(ctx, "the refresh", err)
+}
+
+func (h *hubStack) within(ctx context.Context, what string, err error) error {
+	if err != nil && ctx.Err() != nil {
+		return fmt.Errorf("%s did not end in %s: %w", what, h.limit, err)
+	}
+	return err
 }
 
 func (h *hubStack) refused(args *gcp.ClusteredNatsHubArgs, wants ...string) {
 	h.t.Helper()
 	h.args = args
-	for _, run := range []func() error{
-		func() error { _, err := h.stack.Preview(h.t.Context()); return err },
-		func() error { _, err := h.stack.Up(h.t.Context()); return err },
-	} {
+	for _, run := range []func() error{h.preview, func() error { return h.up() }} {
 		err := run()
 		for _, want := range wants {
 			require.ErrorContains(h.t, err, want)
@@ -370,6 +397,9 @@ func before(t *testing.T, writes []string, first, second string) {
 // partition that the stack sets on the StatefulSet holds in the first roll and in each later one. The old
 // place keeps its data from before the first accounts, through a changed value of the chart too.
 //
+// Where the object of the file in use is gone, a deploy alone does not bring it back. A refresh and a deploy
+// do, and the pod template stays the same.
+//
 // The setting takes auth.conf out of the old place in the deploy after the comparison that wrote the
 // key, and no later deploy needs the key. A file without accounts brings it back there before the first
 // server restarts.
@@ -380,6 +410,7 @@ func before(t *testing.T, writes []string, first, second string) {
 func TestHubFileByPulumi(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, natschart.Close()) })
 	t.Run("forward, back and forward again", hubFileForwardBackAndForwardAgain)
+	t.Run("a file that somebody deleted while a server needs it", hubFileDeletedWhileInUse)
 	t.Run("the old place after the comparison", hubFileLeavesTheOldPlaceAfterTheComparison)
 	t.Run("a new hub", hubFileOfANewHub)
 }
@@ -392,6 +423,8 @@ func hubFileForwardBackAndForwardAgain(t *testing.T) {
 	old := h.api.held(sharedPath)
 	require.Contains(t, h.api.data(sharedPath), "auth.conf")
 
+	standing, err := gcp.ResolveClusteredNatsHub(flatHub())
+	require.NoError(t, err)
 	templates := map[string]any{}
 	files := map[string]string{}
 	for i, step := range []struct {
@@ -400,7 +433,7 @@ func hubFileForwardBackAndForwardAgain(t *testing.T) {
 	}{{"example.a", false}, {"example.b", false}, {"example.a", false}, {"example.b", true}, {"example.a", true}} {
 		args := accountsHub(step.file)
 		if i > 0 {
-			args.MaxFileStoreGb = pulumi.IntRef(9)
+			args.MaxFileStoreGb = pulumi.IntRef(standing.MaxFileStoreGb - 1)
 		}
 		if step.deleted {
 			h.api.remove(files[step.file])
@@ -429,6 +462,24 @@ func hubFileForwardBackAndForwardAgain(t *testing.T) {
 	for _, file := range files {
 		require.NotEmpty(t, h.api.data(file), "the object of each text stays")
 	}
+}
+
+func hubFileDeletedWhileInUse(t *testing.T) {
+	t.Parallel()
+	h := newHubStack(t)
+	h.deploy(flatHub())
+	old := h.api.data(sharedPath)
+	configMap, authConf, _ := h.deploy(accountsHub())
+	template := h.api.held(statefulSetPath)["spec"].(map[string]any)["template"]
+
+	h.api.remove(configMap)
+	h.deploy(accountsHub())
+	require.Empty(t, h.api.data(configMap), "a deploy alone does not see that the object is gone")
+	require.NoError(t, h.refresh())
+	h.deploy(accountsHub())
+	require.Equal(t, map[string]any{"auth.conf": authConf}, h.api.data(configMap))
+	require.Equal(t, old, h.api.data(sharedPath), "the old place is as it was")
+	require.Equal(t, template, h.api.held(statefulSetPath)["spec"].(map[string]any)["template"], "no server restarts")
 }
 
 func hubFileLeavesTheOldPlaceAfterTheComparison(t *testing.T) {

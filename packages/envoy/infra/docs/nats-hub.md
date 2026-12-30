@@ -2184,6 +2184,8 @@ To go back to a file without a step, unset `accountLayout` and `dropSharedAuthCo
 **Old ConfigMaps stay.** Nothing deletes a `<name>-config-<hash>`, because a server that needs it could not start.
 Delete one by hand when no pod and no ControllerRevision of the StatefulSet names it.
 Pulumi makes one that is needed again.
+If one that is still in use was deleted, run `pulumi refresh` and then deploy.
+A deploy alone does not bring it back, and a server that restarts before that cannot start.
 
 **After a destroy,** `<name>-config` stays too, also for a hub that never had a layout step.
 The component takes over a `<name>-config-<hash>` that is there, and not `<name>-config`.
