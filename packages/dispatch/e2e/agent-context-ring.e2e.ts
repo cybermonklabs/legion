@@ -13,6 +13,7 @@ const SILENT_ID = "01a0e812-0003-7000-8000-000000000003";
 const PHONE_ID = "01a0e812-0003-7000-8000-000000000004";
 const CLEARED_ID = "01a0e812-0003-7000-8000-000000000005";
 const UNDER_BAR_ID = "01a0e812-0003-7000-8000-000000000006";
+const TOUCH_ID = "01a0e812-0003-7000-8000-000000000007";
 
 function session(sessionID: string, title: string, dir = "/workspaces/context"): FakeSession {
   return {
@@ -28,6 +29,18 @@ function session(sessionID: string, title: string, dir = "/workspaces/context"):
 
 function contextFrame(seq: number, tokens: number, contextWindow: number): Record<string, unknown> {
   return { contextWindow, kind: "context", seq, tokens, v: 1 };
+}
+
+function settingsFrame(seq: number): Record<string, unknown> {
+  return {
+    kind: "settings",
+    model: "opus",
+    models: ["opus"],
+    reported: true,
+    seq,
+    thinking: { level: "high", levels: ["high"] },
+    v: 1,
+  };
 }
 
 function clearedFrame(seq: number): Record<string, unknown> {
@@ -124,6 +137,46 @@ test("the context ring draws the session's share, and its panel the tokens and t
     await ring.click();
     await expect(panel, "a press on the ring left its panel open").toHaveCount(0);
     expect(page.url()).toContain(livePath(RING_ID));
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): a live view opened on the session's replay
+test("beside a touch screen the ring at the foot of the pane takes a press over 44 px of height", async ({
+  browser,
+}) => {
+  await setLiveSessions([session(TOUCH_ID, "Touch")]);
+  await publishAgentStreamFrame(
+    TOUCH_ID,
+    replayOf(TOUCH_ID, [turnFrame(1), contextFrame(2, 68_000, 200_000), settingsFrame(3)]),
+    "replay"
+  );
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1920 },
+  });
+  const page = await context.newPage();
+  try {
+    await page.goto(livePath(TOUCH_ID));
+    await expect(contextRing(page)).toContainText("34%");
+    await expect(frontLiveView(page).getByText("opus", { exact: true }).first()).toBeAttached();
+    await expect(frontLiveView(page).getByTestId("agent-settings-notice")).toHaveCount(0);
+    const pressed = await contextRing(page).evaluate((ring) => {
+      const { height, left, top, width } = ring.getBoundingClientRect();
+      const middle = top + height / 2;
+      const takes = (y: number) =>
+        ring.contains(document.elementFromPoint(left + width / 2, y)) ? 1 : 0;
+      let above = 0;
+      let below = 0;
+      for (let by = 0.5; by < 30; by += 1) {
+        above += takes(middle - by);
+        below += takes(middle + by);
+      }
+      return { above, below };
+    });
+    expect(pressed.above, "px of the press area over the ring's middle").toBeGreaterThanOrEqual(22);
+    expect(pressed.below, "px of the press area under it").toBeGreaterThanOrEqual(22);
   } finally {
     await context.close();
   }
