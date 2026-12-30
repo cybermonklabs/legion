@@ -1,9 +1,14 @@
 import type { IssueTreeRead } from "@legion/contracts/dispatch-api-v2";
-import { type InfiniteData, type QueryClient, useInfiniteQuery } from "@tanstack/react-query";
+import {
+  type InfiniteData,
+  type Query,
+  type QueryClient,
+  useInfiniteQuery,
+} from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { api } from "./client";
-import type { RefreshTarget } from "./query-refresh";
+import { refreshQueries, type RefreshTarget } from "./query-refresh";
 import type { DispatchEvent, IssueChild, IssueDetails } from "./types";
 
 export const childBranchKey = ["issue-child-branch"] as const;
@@ -63,6 +68,16 @@ function issueState(client: QueryClient, key: string) {
   );
 }
 
+function issueDetailKey(query: Query): string | undefined {
+  const [, key, view] = query.queryKey;
+  if (
+    typeof key === "string" &&
+    (query.queryKey.length === 2 || (query.queryKey.length === 3 && view === "full"))
+  ) {
+    return key;
+  }
+}
+
 // Older live removals name the former parent but not its ancestors. Ignore invalidated
 // branches: they can still contain a child from an earlier move.
 function formerChain(client: QueryClient, key: string): ReadonlySet<string> {
@@ -97,6 +112,20 @@ function formerChain(client: QueryClient, key: string): ReadonlySet<string> {
   return chain;
 }
 
+function removeChildFromBranch(client: QueryClient, branch: Query, child: string): void {
+  if (!pagesHold(branch.state.data, child)) return;
+  const data = branch.state.data as InfiniteData<IssueTreeRead>;
+  const stale = branch.state.isInvalidated;
+  client.setQueryData<InfiniteData<IssueTreeRead>>(branch.queryKey, {
+    ...data,
+    pages: data.pages.map((page) => ({
+      ...page,
+      nodes: page.nodes.filter((node) => node.child?.key !== child),
+    })),
+  });
+  if (stale) branch.invalidate();
+}
+
 export function removeCachedChildRow(
   client: QueryClient,
   event: Extract<DispatchEvent, { type: "child.removed" }>
@@ -104,36 +133,43 @@ export function removeCachedChildRow(
   const parent = event.issue_key;
   const child = event.payload.child_key;
   if (parent === null || typeof child !== "string") return;
-  for (const branch of client.getQueryCache().findAll({
-    queryKey: [...childBranchKey, parent],
-  })) {
-    if (branch.state.fetchStatus !== "idle") void branch.cancel({ revert: true });
-    if (!pagesHold(branch.state.data, child)) continue;
-    const data = branch.state.data as InfiniteData<IssueTreeRead>;
-    const stale = branch.state.isInvalidated;
-    client.setQueryData<InfiniteData<IssueTreeRead>>(branch.queryKey, {
-      ...data,
-      pages: data.pages.map((page) => ({
-        ...page,
-        nodes: page.nodes.filter((node) => node.child?.key !== child),
-      })),
-    });
-    if (stale) branch.invalidate();
+  const cache = client.getQueryCache();
+  for (const branch of cache.findAll({ queryKey: [...childBranchKey, parent] })) {
+    const pending = branch.state.fetchStatus === "idle" ? undefined : branch.promise;
+    if (pending !== undefined) {
+      const stop = cache.subscribe((change) => {
+        if (change.query !== branch) return;
+        if (change.type === "removed") {
+          stop();
+          return;
+        }
+        if (change.type !== "updated" || branch.state.fetchStatus !== "idle") return;
+        stop();
+        if (
+          change.action.type === "success" &&
+          change.action.manual !== true &&
+          branch.promise === pending
+        ) {
+          removeChildFromBranch(client, branch, child);
+        }
+      });
+    }
+    removeChildFromBranch(client, branch, child);
   }
 }
 
-export async function readLegacyChildRemovalAncestors(
+async function refreshLegacyChildRemovalAncestors(
   client: QueryClient,
-  event: Extract<DispatchEvent, { type: "child.removed" }>,
-  signal: AbortSignal
-): Promise<RefreshTarget[]> {
-  const key = event.issue_key;
-  if (key === null || Array.isArray(event.payload.ancestors)) return [];
-  const cached = client.getQueryCache().findAll({ queryKey: childBranchKey });
-  if (cached.length === 0) return [];
-  const chain = formerChain(client, key);
+  chain: ReadonlySet<string>
+): Promise<void> {
+  const cache = client.getQueryCache();
+  const hasOtherDetails = cache.findAll({ queryKey: ["issue"] }).some((query) => {
+    const issue = issueDetailKey(query);
+    return issue !== undefined && !chain.has(issue);
+  });
   if (
-    cached.every((branch) => {
+    !hasOtherDetails &&
+    cache.findAll({ queryKey: childBranchKey }).every((branch) => {
       const parent = branch.queryKey[childBranchKey.length];
       const pages = (branch.state.data as InfiniteData<IssueTreeRead> | undefined)?.pages ?? [];
       const last = pages.at(-1);
@@ -150,23 +186,31 @@ export async function readLegacyChildRemovalAncestors(
       );
     })
   ) {
-    return [];
+    return;
   }
   const visited = new Set(chain);
   const targets: RefreshTarget[] = [];
   let item = [...chain].at(-1);
-  while (item !== undefined && !signal.aborted) {
+  while (item !== undefined) {
     const detail = issueState(client, item);
     if (detail?.data?.parent === null && !detail.isInvalidated) break;
-    const response = await api
-      .get(
-        "/api/v2/issues/{key}",
-        { key: item },
-        { exclude: ["artifacts"] },
-        { signal, trees: false }
-      )
+    const key: string = item;
+    const parent = await client
+      .fetchQuery({
+        queryKey: ["child-removal-parent", key],
+        staleTime: 0,
+        retry: false,
+        queryFn: async ({ signal }) => {
+          const response = await api.get(
+            "/api/v2/issues/{key}",
+            { key },
+            { exclude: ["artifacts"] },
+            { signal, trees: false }
+          );
+          return response.parent ?? null;
+        },
+      })
       .catch(() => undefined);
-    const parent = response?.parent;
     if (typeof parent !== "string" || visited.has(parent)) break;
     for (const ancestor of formerChain(client, parent)) {
       if (visited.has(ancestor)) continue;
@@ -179,7 +223,7 @@ export async function readLegacyChildRemovalAncestors(
       );
     }
   }
-  return targets;
+  if (targets.length > 0) refreshQueries(client, targets);
 }
 
 export function refreshChildIssuePages(event: DispatchEvent): RefreshTarget[] {
@@ -208,20 +252,28 @@ export function refreshChildIssuePages(event: DispatchEvent): RefreshTarget[] {
     event.type === "issue.updated" && changed?.length === 1 && changed[0] === "title";
   const ancestors = Array.isArray(event.payload.ancestors) ? event.payload.ancestors : undefined;
   if (!removed && ancestors === undefined) return [{ queryKey: childBranchKey }];
+  const legacyRemoval = removed && ancestors === undefined;
   const parents = new Set([
-    ...(titleOnly ? [] : [key]),
+    ...(titleOnly || legacyRemoval ? [] : [key]),
     ...(ancestors ?? []).filter((item): item is string => typeof item === "string"),
   ]);
   const targets: RefreshTarget[] = [...parents].map((parent) => ({
     queryKey: [...childBranchKey, parent],
   }));
-  if (moved || (removed && ancestors === undefined)) {
+  if (moved || legacyRemoval) {
     let former: ReadonlySet<string> | undefined;
+    const findFormerChain = (client: QueryClient) => {
+      if (former === undefined) {
+        former = formerChain(client, key);
+        if (legacyRemoval) void refreshLegacyChildRemovalAncestors(client, former);
+      }
+      return former;
+    };
     targets.push({
       queryKey: childBranchKey,
       when: (data, query, client) => {
         if (client === undefined) return pagesHold(data, key);
-        former ??= formerChain(client, key);
+        const former = findFormerChain(client);
         const parent = query.queryKey[childBranchKey.length];
         return (
           (typeof parent === "string" && former.has(parent)) ||
@@ -229,6 +281,20 @@ export function refreshChildIssuePages(event: DispatchEvent): RefreshTarget[] {
         );
       },
     });
+    if (legacyRemoval) {
+      targets.push({
+        queryKey: ["issue"],
+        when: (_data, query, client) => {
+          const issue = issueDetailKey(query);
+          return (
+            client !== undefined &&
+            issue !== undefined &&
+            issue !== key &&
+            findFormerChain(client).has(issue)
+          );
+        },
+      });
+    }
   }
   if (
     issueWrite &&
