@@ -145,6 +145,7 @@ echo "test inventory: complete"
 exit 1
 INVENTORY
 
+sed 's|bazel/sh/timed_service.bzl|bazel/sh/defs.bzl|' "$script_dir/bazel_patterns.py" > "$root/bazel/bazel_patterns.py"
 printf 'original\n' > "$root/bazel/slow_tests.py"
 git -C "$root" add bazel/slow_tests.py
 git -C "$root" commit -q -am "base with saved comparison graph support"
@@ -154,6 +155,7 @@ git -C "$root" commit -q -am "teach the checker to count moved shards"
 reviewed=$(git -C "$root" rev-parse HEAD)
 reviewed_blob=$(git -C "$root" rev-parse HEAD:bazel/slow_tests.py)
 printf 'candidate\n' > "$root/bazel/slow_tests.py"
+cp "$script_dir/bazel_patterns.py" "$root/bazel/"
 
 cat > "$root/bazel/test-inventory.sh" <<'INVENTORY'
 #!/usr/bin/env bash
@@ -183,7 +185,7 @@ scratch_cache() { [[ $1 == "$TMPDIR/"* ]] && echo true || echo false; }
 echo "case: a change to a checker file"
 check "the base tree's graph query and checker both run Bazel" "$(is "$(commands base-tree)" "build info query")"
 check "the current checker runs in the candidate checkout without querying again" "$(is "$(commands candidate)" build)"
-check "the clean candidate gets both saved graphs" "$(is "$(<"$RULE_LOG.count")" 4)"
+check "the clean candidate reuses both graphs from the reader that names bazel/sh/defs.bzl" "$(is "$(<"$RULE_LOG.count")" 4)"
 check "the candidate's snapshot is queried and replayed" "$(is "$(commands head-tree)" "build info query")"
 check "both replays read the committed graphs for their own tree and the comparison base" \
   "$(is "$(LC_ALL=C sort "$RULE_LOG")" $'base-tree\t//a:base_test\t//a:base_test\nhead-tree\t//a:candidate_test\t//a:base_test')"
@@ -195,16 +197,61 @@ check "a finding that names Bazel is the same finding in both trees" "$(is "$sta
 check "the base tree's contents cache is deleted" "$(is "$(ls -A "$TMPDIR")" "")"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 
-echo "case: an ignored source changes the candidate graph"
-printf '*.LOCAL.*\n' >> "$root/.git/info/exclude"
-touch "$root/extra.LOCAL.foo_test.go"
+echo "case: the candidate has a pointer and the graph checkout can expand it"
+printf 'bazel/query-input.py filter=lfs\n' > "$root/.git/info/attributes"
+git -C "$root" config filter.lfs.smudge 'if test "${GIT_LFS_SKIP_SMUDGE:-}" = 1; then cat; else sed s/candidate/materialized/; fi'
+git -C "$root" config filter.lfs.clean 'sed s/materialized/candidate/'
+git -C "$root" diff --quiet HEAD --
+: > "$RULE_LOG"
+status=0
+output=$(env -u GIT_LFS_SKIP_SMUDGE -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$base" \
+  bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
+check "the graph checkout keeps the candidate pointer" "$(is "$(grep -c 'head-tree.*//a:candidate_test' "$RULE_LOG")" 1)"
+check "a filtered candidate uses a fresh graph" "$(is "$(<"$RULE_LOG.count")" 0)"
+check "the filtered candidate still passes inventory" "$(is "$status" 0)"
+rm "$root/.git/info/attributes"
+git -C "$root" config --remove-section filter.lfs
+
+echo "case: Bazel ignores directories, not files with the same names"
+mkdir -p "$root/bazel/node_modules" "$root/.jj" "$root/.worktrees"
+touch "$root/bazel/node_modules/input" "$root/.jj/input" "$root/.worktrees/input"
 status=0
 output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$base" \
   bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
-check "Git status ignores the extra source" "$(is "$(git -C "$root" status --porcelain)" '')"
-check "the ignored source prevents graph reuse" "$(is "$(<"$RULE_LOG.count")" 0)"
-check "the candidate can still run its own query" "$(is "$status" 0)"
-rm "$root/extra.LOCAL.foo_test.go"
+check "files under excluded directories allow reuse of both graphs" "$(is "$(<"$RULE_LOG.count")" 4)"
+check "the candidate with excluded directories passes" "$(is "$status" 0)"
+rm "$root/bazel/node_modules/input" "$root/.jj/input" "$root/.worktrees/input"
+rmdir "$root/bazel/node_modules" "$root/.jj" "$root/.worktrees"
+
+echo "case: an index flag can hide an edit from Git"
+for flag in assume-unchanged skip-worktree; do
+  git -C "$root" update-index "--$flag" bazel/query-input.py
+  printf 'changed\n' >> "$root/bazel/query-input.py"
+  git -C "$root" diff --quiet HEAD --
+  : > "$RULE_LOG.count"
+  status=0
+  output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$base" \
+    bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
+  check "$flag prevents graph reuse" "$(is "$(<"$RULE_LOG.count")" 0)"
+  check "the candidate with $flag can still run its own query" "$(is "$status" 0)"
+  git -C "$root" update-index "--no-$flag" bazel/query-input.py
+  git -C "$root" restore -- bazel/query-input.py
+done
+
+echo "case: a file ignored by Git can change a Bazel glob"
+mkdir -p "$root/bazel/__pycache__"
+for extra in extra.LOCAL.foo_test.go bazel/__pycache__/example.pyc bazel/node_modules .jj .worktrees; do
+  printf '/%s\n' "$extra" >> "$root/.git/info/exclude"
+  touch "$root/$extra"
+  : > "$RULE_LOG.count"
+  status=0
+  output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$base" \
+    bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
+  check "Git status ignores $extra" "$(is "$(git -C "$root" status --porcelain)" '')"
+  check "$extra prevents graph reuse" "$(is "$(<"$RULE_LOG.count")" 0)"
+  check "the candidate with $extra can still run its own query" "$(is "$status" 0)"
+  rm "$root/$extra"
+done
 
 echo "case: an edit during the candidate inventory invalidates the saved graph"
 status=0
