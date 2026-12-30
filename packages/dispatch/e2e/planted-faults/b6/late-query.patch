@@ -26,7 +26,7 @@ index 56342ae282c..52e117af2de 100644
 -import { type ReactNode, useState } from "react";
 +import { useQuery, useQueryClient } from "@tanstack/react-query";
 +import { type ReactNode, useEffect, useState } from "react";
- import { useLocation } from "react-router-dom";
+ import { Navigate, useLocation } from "react-router-dom";
  
  import { issueQuery } from "../../api/queries";
 @@ -55,6 +55,41 @@ export function IssueOutlinePage(): ReactNode {

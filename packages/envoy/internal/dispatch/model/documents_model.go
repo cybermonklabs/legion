@@ -140,7 +140,7 @@ type ArtifactHumanEditedEventPayload struct {
 // words) are present on an answered ask alone.
 type TextAsk struct {
 	BlockID            string    `json:"block_id"`
-	State              string    `json:"state,omitempty" enum:"open,answered,resolved"`
+	State              string    `json:"state,omitempty" closedset:"ask_state,v1"`
 	AnsweredBy         string    `json:"answered_by,omitempty"`
 	AnsweredAt         string    `json:"answered_at,omitempty"`
 	Selected           *[]string `json:"selected,omitempty"`
