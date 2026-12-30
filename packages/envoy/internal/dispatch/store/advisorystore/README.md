@@ -161,7 +161,7 @@ So each of these takes waits past the default: those of `access` (`access-group-
 ## Timing a take in a batch
 
 The registry times each take it sends (`timers.go`): `envoy_dispatch_advisory_lock_wait_seconds{lock}` and `envoy_dispatch_advisory_lock_hold_seconds{lock}`, labelled by the row's name alone.
-`cmd/dispatch` registers the timers (`Instrument`) before it opens the store, so the takes of its boot, a migration's among them, are timed too.
+`cmd/dispatch` registers the timers (`Instrument`) before it opens the store, so the takes of its boot are timed too.
 A take sent on its own, including a standalone try or a statement that embeds a take, is timed by the client, from its send to its answer.
 A polled try (`PollTry`) is the exception: its refused tries record nothing, and its grant records one wait from its first try's start through the grant, retry pauses included.
 A select that embeds a try of `backlink-counts-ask` for each of its rows (`TryBacklinkCountsMarkedAsks`, `TryBacklinkCountsAsksToFill`) times, holds and records the key of each ask it answers.

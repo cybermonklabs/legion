@@ -223,7 +223,7 @@ func applySessionSettings(config *pgx.ConnConfig) {
 
 // PoolConfig is the pool configuration of Dispatch's database at databaseURL. Each connection it
 // opens carries the lock registry's tracer and write clock (advisorystore.TracePool), which time
-// each advisory lock the process's Go code takes on it, and records its session's default
+// each take through the registry on it, and records its session's default
 // statement_timeout as it connects (recordDefaultStatementTimeout).
 func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 	config, err := pgxpool.ParseConfig(databaseURL)
@@ -240,7 +240,7 @@ func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 
 // ConnConfig is the configuration of one connection to Dispatch's database at databaseURL. The
 // connection carries the lock registry's tracer and write clock (advisorystore.TraceConn), which
-// time each advisory lock the process's Go code takes on it, and records its session's default
+// time each take through the registry on it, and records its session's default
 // statement_timeout as it connects (recordDefaultStatementTimeout).
 func ConnConfig(databaseURL string) (*pgx.ConnConfig, error) {
 	config, err := pgx.ParseConfig(databaseURL)

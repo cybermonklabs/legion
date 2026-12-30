@@ -35,7 +35,7 @@ type lockMetrics struct {
 var activeMetrics atomic.Pointer[lockMetrics]
 
 // Instrument registers the lock timers and the count of cancelled takes. Call it with the server's
-// registry before opening its store so that startup takes (including migrations) are timed too.
+// registry before opening its store so that startup takes are timed too.
 func Instrument(m *metrics.Registry) {
 	activeMetrics.Store(&lockMetrics{
 		wait:      m.NewHistogram(waitMetric, "Time to take a Dispatch advisory lock.", buckets),
