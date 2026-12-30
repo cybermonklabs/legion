@@ -418,3 +418,5 @@ test("a large body that paints anew across tasks keeps a focused link focused wh
     view.unmount();
   }
 });
+
+export const bdlcPlantedTestError: number = "not a number";

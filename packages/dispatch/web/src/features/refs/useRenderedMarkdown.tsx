@@ -950,3 +950,5 @@ export function useRenderedMarkdown(
     ],
   };
 }
+
+export const bdlcPlantedAppError: number = "not a number";
