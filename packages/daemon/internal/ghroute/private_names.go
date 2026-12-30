@@ -234,8 +234,10 @@ func (p *ghArgs) recordContentOption(name, value string, index int, attached boo
 	}
 	if use, ok := sentFileOptions[name]; ok {
 		if path, _ := sentFileValue(value, use); path != "" && path != "-" {
-			p.files = append(p.files, FileArgument{Index: index, Path: path})
+			p.files = append(p.files, leakguard.GhFileArgument{Index: index, Path: path, Option: "--" + name})
 		}
+	} else if readFileOptions[name] && value != "" && value != "-" {
+		p.files = append(p.files, leakguard.GhFileArgument{Index: index, Path: value, Option: "--" + name})
 	}
 }
 
