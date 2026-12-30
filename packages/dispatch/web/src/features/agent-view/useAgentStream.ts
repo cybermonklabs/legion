@@ -36,6 +36,7 @@ import {
   pauseHistory,
   rejectHistoryPage,
 } from "./agent-history";
+import type { PictureReadReports } from "./agent-images-part";
 import {
   type AgentConversation,
   applyRenderableFrame,
@@ -90,6 +91,7 @@ export interface AgentStreamState {
   readonly hasReplayOrCommands: boolean;
   readonly responding: boolean | undefined;
   readonly history: AgentHistoryView;
+  readonly pictureReports: PictureReadReports;
 }
 
 interface Heard {
@@ -191,6 +193,9 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     scope: typeof scope;
     request: AbortController | undefined;
     revision: number;
+    picturesRestarted: boolean;
+    picturesStuck: Set<string>;
+    replayedSinceRestart: boolean;
     resubscribe: () => void;
     restart: () => void;
   }>(null);
@@ -285,6 +290,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
             handledUnwatchedThrough = Math.max(handledUnwatchedThrough, replay.unwatchedThrough);
           }
           const earlier = readHistoryCursor("earlier" in replay ? replay.earlier : undefined);
+          if (current.picturesRestarted) current.replayedSinceRestart = true;
           stopRead();
           update((previous) => {
             const replays = previous.replays + 1;
@@ -367,6 +373,9 @@ export function useAgentStream(sessionID: string): AgentStreamState {
       });
     let unsubscribe: () => void;
     const current = {
+      picturesRestarted: false,
+      picturesStuck: new Set<string>(),
+      replayedSinceRestart: false,
       request: undefined as AbortController | undefined,
       resubscribe: () => {
         unsubscribe();
@@ -556,6 +565,26 @@ export function useAgentStream(sessionID: string): AgentStreamState {
         : new Set([...lastReplay, ...historyMessages]),
     [historyMessages, lastReplay]
   );
+  const pictureReports = useMemo<PictureReadReports>(
+    () => ({
+      refused: (picture) => {
+        const current = active.current;
+        if (current?.scope !== scope || current.picturesRestarted) return;
+        if (current.picturesStuck.has(picture)) return;
+        current.picturesStuck.add(picture);
+        current.picturesRestarted = true;
+        current.replayedSinceRestart = false;
+        current.restart();
+      },
+      shown: (picture) => {
+        const current = active.current;
+        if (current?.scope !== scope || !current.replayedSinceRestart) return;
+        current.picturesStuck.delete(picture);
+        current.picturesRestarted = false;
+      },
+    }),
+    [scope]
+  );
   return {
     conversation: heard.conversation,
     hasReplayOrCommands: replays > 0 || heard.conversation.commands !== undefined,
@@ -564,6 +593,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
       gaps,
       pages: history.pages,
     },
+    pictureReports,
     replayedIds,
     replays,
     responding: heard.responding,

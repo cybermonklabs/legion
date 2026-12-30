@@ -19,11 +19,13 @@ import {
   versionControlNames,
 } from "@legion/test-fixtures/version-control-environment";
 import { gitBinary, jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
+import { settled } from "@legion/test-fixtures/wait";
 import {
   findHandoffReport,
   findPushedBranchHead,
   type HandoffReport,
   type JjRunner,
+  jjWithin,
   pathJj,
   type StepCopy,
   stepCopy,
@@ -43,6 +45,17 @@ const body = (head?: unknown) =>
 const REPORT = body(HEAD);
 
 const env = { LEGION_WORKSPACE: "/workspaces/LEGION-208", LEGION_ISSUE: ISSUE };
+
+const standinJjDir = temporaryDirectories("legion-handoff-standin-jj");
+
+test("a jj that does not end is stopped at its limit, and the error names it", async () => {
+  const bin = standinJjDir();
+  await writeFile(path.join(bin, "jj"), "#!/bin/sh\nexec sleep 600\n", { mode: 0o700 });
+  process.env.PATH = `${bin}${path.delimiter}${process.env.PATH ?? ""}`;
+  await expect(settled("the stopped jj", jjWithin(200)(["log", "-r", "@-"], bin))).rejects.toThrow(
+    `jj log -r @- in ${bin} did not end within 0.2 seconds and was stopped.`
+  );
+});
 
 function daemonFixture(name: string): Record<string, unknown> {
   return JSON.parse(

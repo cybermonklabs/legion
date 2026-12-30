@@ -1165,6 +1165,14 @@ test("reads started inside a callback of a write are noted for that write, and t
   }
 });
 
+test("a history read the session did not answer is not asked again, since each ask waited out the session; another 409 is", () => {
+  const noAnswer = new ApiError(409, { code: "AGENT_HISTORY_NO_ANSWER", error: "no answer" });
+  const other = new ApiError(409, { code: "AGENT_NO_ANSWER", error: "no answer" });
+  expect(isRetryableQueryError(noAnswer)).toBe(false);
+  expect(queryRetry(0, noAnswer)).toBe(false);
+  expect(queryRetry(0, other)).toBe(true);
+});
+
 const commentsRead = ["comments", "CORE-1"];
 
 async function failedThenWritten(): Promise<DispatchQueryClient> {

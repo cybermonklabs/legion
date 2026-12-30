@@ -1406,6 +1406,7 @@ export class Writes {
         if (!endedWithoutVerdict(write.refusal)) continue;
         entry.outdated = true;
         this.#forget(entry);
+        this.#show(entry, { ...write, stored: false });
       }
     }
   }
@@ -1494,7 +1495,8 @@ export class Writes {
       ...(write.unseen === undefined ? {} : { unseen: write.unseen }),
     };
     const kept = this.#kept.keep(kind?.storedAs?.(row) ?? row);
-    if (write.stored !== kept) entry.write = { ...write, stored: kept };
+    const stored = kept && (entry.request !== null || kind?.resume !== undefined);
+    if (write.stored !== stored) entry.write = { ...write, stored };
     if (!kept) return;
     const replaced =
       takenUpFrom === undefined ? entry.replaces : [takenUpFrom.key, ...entry.replaces];
