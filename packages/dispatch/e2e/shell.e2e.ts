@@ -372,6 +372,43 @@ for (const leaving of ["beforeunload", "pagehide"]) {
   });
 }
 
+test("a page asks for its own code before the first script has run its last module", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Code asked early" });
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  await page.addInitScript(() => {
+    const asked: string[] = [];
+    Object.assign(window, { askedBeforeLastModule: asked });
+    const append = Node.prototype.appendChild;
+    Node.prototype.appendChild = function appendChild<T extends Node>(this: Node, node: T): T {
+      if (
+        node instanceof HTMLLinkElement &&
+        node.rel === "modulepreload" &&
+        !("__dispatchChunkFailed" in window)
+      ) {
+        asked.push(new URL(node.href).pathname);
+      }
+      return append.call(this, node) as T;
+    };
+  });
+
+  try {
+    await page.goto(`/issues/${issue.key}`);
+    await expect(page.getByRole("heading", { level: 1, name: "Code asked early" })).toBeVisible();
+    const asked = await page.evaluate(
+      () =>
+        (window as Window & { readonly askedBeforeLastModule?: readonly string[] })
+          .askedBeforeLastModule ?? []
+    );
+    expect(asked.filter((path) => /^\/assets\/IssuePage-[^/]+\.js$/u.test(path))).toHaveLength(1);
+  } finally {
+    await context.close();
+  }
+});
+
 test("the document editor renders headings and ordered lists with real typography", async ({
   browser,
 }) => {
