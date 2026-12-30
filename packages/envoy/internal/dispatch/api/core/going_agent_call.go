@@ -23,7 +23,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest) (answer agentwire.CallAnswer, refusal *apirefusal.AgentRefusal) {
+func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
+	return a.callWith(ctx, request, false)
+}
+
+func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequest, final bool) (answer agentwire.CallAnswer, refusal *apirefusal.AgentRefusal) {
 	if refusal := goingRunID(request.Run, request.LeaseToken); refusal != nil {
 		return answer, refusal
 	}
@@ -61,7 +65,7 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 		}
 		return a.decisionCall(ctx, request, woken)
 	case agentwire.KindRoute:
-		answer, refusal = a.routeCall(ctx, request, caller)
+		answer, refusal = a.routeCall(ctx, request, caller, final)
 	case agentwire.KindBlock:
 		answer, refusal = a.blockCall(ctx, request, caller)
 	case agentwire.KindPlan:
@@ -155,7 +159,11 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 			}
 		}
 	}()
-	result, err := a.S.Deps.Decider.decide(running, input.Questions, input.State, func(ctx context.Context) error {
+	decider := *a.S.Deps.Decider
+	if a.decisionTime != 0 {
+		decider.Timeout = a.decisionTime
+	}
+	result, err := decider.decide(running, input.Questions, input.State, func(ctx context.Context) error {
 		if _, refusal := a.authorizeCall(ctx, request); refusal != nil {
 			return refusal
 		}
@@ -176,9 +184,9 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 	return agentwire.CallAnswer{Status: http.StatusOK, Decision: &agentwire.DecisionAnswer{Answers: result.Answers, Fault: result.Fault, CallsUsed: spent}}, nil
 }
 
-func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallRequest, caller ResolvedCaller) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
+func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallRequest, caller ResolvedCaller, final bool) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	if request.Row != nil || goingWriteTool(request.Tool) {
-		return a.callApprovedRow(ctx, request, caller)
+		return a.callApprovedRow(ctx, request, caller, final)
 	}
 	path, refusal := a.readPath(ctx, request)
 	if refusal != nil {

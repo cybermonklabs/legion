@@ -532,6 +532,9 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteError(w, r, apicode.NotFound, "not found")
 		return
 	}
+	if writeSignInUnavailable(w, r, err) {
+		return
+	}
 	WriteError(w, r, apicode.InternalError, "internal server error")
 	if !unlogged {
 		s.logHandlerError(r, slog.LevelError, "dispatch: API handler failed", err)
@@ -556,6 +559,7 @@ func init() {
 		(*Server).WriteHandlerError,
 		(*Server).logHandlerError,
 		(*Server).WriteAuthenticationError,
+		writeSignInUnavailable,
 		(*Server).WriteEnvoyError,
 		(*Server).WriteMissingMessage,
 		(*Server).WriteUploadDocumentError,
@@ -570,6 +574,7 @@ func init() {
 		WriteBody,
 		(*Server).GoingAgentFailed,
 		(*Server).GoingWorkerError,
+		(*Server).goingRowCheckRefusal,
 		GoingAgentRefusal,
 		writeNodeRefusal,
 	)

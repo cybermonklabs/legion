@@ -227,7 +227,7 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 		createRequest := agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
 			Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &create.PlanRow, Tool: create.Tool, Arguments: create.Arguments}
 		res, firstFrame := apitest.AgentSocketCallAnswer(t, client, createRequest)
-		const failedBody = `{"code":"POSSIBLE_DUPLICATE","message":"the write route refused the approved change"}`
+		failedBody := `{"code":"POSSIBLE_DUPLICATE","message":"possible duplicate of ` + apitest.DecodeBody[struct{ Key string }](t, bobCreated).Key + `: ` + title + `"}`
 		if res.Status != http.StatusConflict || string(res.Body) != failedBody || res.ContentType != "application/json" ||
 			res.Cut || res.Replayed || res.ETag != "" || res.Decision != nil {
 			t.Fatalf("the real issue-create route did not preserve its failed landing answer: %+v body=%q", res, res.Body)
@@ -241,7 +241,7 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 			for i, landing := range landings {
 				status, body, contentType, state := http.StatusConflict, failedBody, "application/json", "failed"
 				if i == 1 {
-					status, body, contentType, state = http.StatusFailedDependency, `{"code":"ROW_SKIPPED","message":"required row 0 did not land"}`, "", "skipped"
+					status, body, contentType, state = http.StatusFailedDependency, `{"code":"ROW_SKIPPED","message":"Change 1 was not made, and this one needs it."}`, "", "skipped"
 				}
 				if landing.Plan != plan.Number || landing.Row != i || landing.Step != step+i || landing.Call != 1 ||
 					landing.Answer.Status != status || string(landing.Answer.Body) != body || landing.Answer.ContentType != contentType ||
@@ -267,7 +267,7 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 		moveRequest := agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
 			Step: step + 1, Call: 1, Kind: agentwire.KindRoute, Row: &move.PlanRow, Tool: move.Tool, Arguments: move.Arguments}
 		skipped := apitest.AgentSocketCall(t, client, agentwire.CallCall, moveRequest)
-		const skippedFrame = `{"error":{"code":"ROW_SKIPPED","message":"required row 0 did not land"}}`
+		const skippedFrame = `{"error":{"code":"ROW_SKIPPED","message":"Change 1 was not made, and this one needs it."}}`
 		if string(skipped) != skippedFrame {
 			t.Fatalf("live skipped-row frame = %q, want %q", skipped, skippedFrame)
 		}
@@ -285,6 +285,13 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 		}
 		requireLandings(2)
 		w.Unchanged(t, before)
+		read := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
+		apitest.RequireCommandStatus(t, "read the run", read, http.StatusOK)
+		told := apitest.DecodeBody[api.GoingRunWithPlanForTest](t, read).Plan
+		if told == nil || told.Titles[child] != "Put the fare chart at the gangway" || told.Titles[destination] != "Passenger communications" ||
+			!strings.HasPrefix(told.Rows[0].Reason, "possible duplicate of ") || told.Rows[1].Reason != "Change 1 was not made, and this one needs it." {
+			t.Fatalf("the person is not told why the rows failed: %s", read.Body)
+		}
 	})
 
 	t.Run("renamed_canonical_refusal_keeps_its_v2_landing_code", func(t *testing.T) {
@@ -303,7 +310,7 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 		request := agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1,
 			Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments}
 		answer, firstFrame := apitest.AgentSocketCallAnswer(t, client, request)
-		const want = `{"code":"ISSUE_CYCLE","message":"the write route refused the approved change"}`
+		want := `{"code":"ISSUE_CYCLE","message":"would create a cycle: ` + root + ` → ` + child + ` → ` + root + `"}`
 		if answer.Status != http.StatusConflict || string(answer.Body) != want || answer.ContentType != "application/json" ||
 			answer.Cut || answer.Replayed {
 			t.Fatalf("canonical v2 parent-cycle refusal changed its landing spelling: %+v body=%q", answer, answer.Body)
@@ -488,7 +495,7 @@ func TestABusyIssueNeverEndsAnApprovedRow(t *testing.T) {
 	}
 }
 
-// A process carries out at most goingCallSlots rows at once. Behind one busy issue each holds one
+// A process carries out at most GoingCallSlots rows at once. Behind one busy issue each holds one
 // connection while its write waits, one more stands in line for the lock, and none is held once
 // every row waits for its next try.
 func TestApprovedRowsBehindABusyIssueKeepToTheirConnections(t *testing.T) {
