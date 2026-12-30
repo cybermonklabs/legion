@@ -365,6 +365,33 @@ func TestTheLaunchersWorkspaceFlagNamesTheWorkspaceItReads(t *testing.T) {
 	}
 }
 
+func TestTheLauncherAdoptsOrphansOnlyWhenItsCommandLineSaysSo(t *testing.T) {
+	t.Parallel()
+	token := filepath.Join(t.TempDir(), "LAUNCHER_TOKEN")
+	if err := os.WriteFile(token, []byte("token"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	base := []string{"--connect", "tcp://127.0.0.1:1", "--sandbox", "pane", "--token-file", token, "--role", "implementer", "--private-dir", "/private"}
+	for _, adopts := range []bool{false, true} {
+		args := slices.Clone(base)
+		if adopts {
+			args = append(args, "--reap-orphans")
+		}
+		var read *launcher.Config
+		var stdout, stderr bytes.Buffer
+		cmd := newLauncherCommandRunning(&stdout, &stderr, func(_ context.Context, cfg launcher.Config) error {
+			read = &cfg
+			return nil
+		})
+		if code := clicmd.Execute(context.Background(), cmd, args); code != 0 || read == nil {
+			t.Fatalf("legion launcher %q: exit %d, %q; want it read and handed on", args, code, stderr.String())
+		}
+		if read.ReapOrphans != adopts {
+			t.Errorf("legion launcher %q tells the launcher to adopt orphans: %t, want %t", args, read.ReapOrphans, adopts)
+		}
+	}
+}
+
 func TestTheLaunchersCommandLineForItsWorkspaceReadIsOneWorkspaceReadReads(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
