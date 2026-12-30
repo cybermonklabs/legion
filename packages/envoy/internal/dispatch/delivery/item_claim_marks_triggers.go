@@ -25,7 +25,7 @@ func itemClaimRemovedHeadsSQL(removed string) string {
                 cross join lateral unnest(
                     case when n.own_decided then array[h.issue_key] else '{}'::text[] end
                     || coalesce(ak.title_keys, '{}'::text[]) || coalesce(ak.branch_keys, '{}'::text[])
-                    || case when h.commits_current or n.words_unread then coalesce(h.commit_keys, '{}'::text[]) || coalesce(h.commit_trailer_keys, '{}'::text[]) else '{}'::text[] end
+                    || coalesce(h.commit_keys, '{}'::text[]) || coalesce(h.commit_trailer_keys, '{}'::text[])
                 ) k(key)
                 order by k.key
             ),
@@ -50,15 +50,17 @@ func itemClaimRemovedHeadsSQL(removed string) string {
 func itemClaimRemovedDeliveriesSQL(removed string) string {
 	return `select jsonb_agg(jsonb_build_object(
             'repo', n.repo, 'number', d.number, 'head_sha', '',
-            'own_issue_keys', array(
-                select distinct k.key
-                from unnest(
-                    coalesce(d.attribution_title_keys, '{}'::text[]) || coalesce(d.attribution_branch_keys, '{}'::text[])
-                    || coalesce(d.attribution_commit_keys, '{}'::text[]) || coalesce(d.attribution_body_trailer_keys, '{}'::text[])
-                    || coalesce(d.attribution_commit_trailer_keys, '{}'::text[]) || coalesce(d.attribution_title_only_keys, '{}'::text[])
-                ) k(key)
-                order by k.key
-            ),
+            'own_issue_keys', case when not n.unread then
+                array(
+                    select distinct k.key
+                    from unnest(
+                        coalesce(d.attribution_title_keys, '{}'::text[]) || coalesce(d.attribution_branch_keys, '{}'::text[])
+                        || coalesce(d.attribution_commit_keys, '{}'::text[]) || coalesce(d.attribution_body_trailer_keys, '{}'::text[])
+                        || coalesce(d.attribution_commit_trailer_keys, '{}'::text[]) || coalesce(d.attribution_title_only_keys, '{}'::text[])
+                    ) k(key)
+                    order by k.key
+                )
+                else '{}'::text[] end,
             'own_unread', n.unread or (coalesce(cardinality(d.attribution_cited_issues), 0) > 0
                 and not exists (select from public.pull_request_items s
                     where s.repo = n.repo and s.number = d.number and ` + itemClaimInputsWhole + `
