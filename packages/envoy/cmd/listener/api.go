@@ -75,12 +75,6 @@ func stoppedLastSeen(sessions *session.SessionRegistry, sessionID string, entry 
 	return max(sessions.LastSeen(sessionID), known.LastSeen)
 }
 
-type roleSetResponse struct {
-	store.Interest
-	HolderEpoch uint64   `json:"holder_epoch,omitempty"`
-	Warnings    []string `json:"warnings,omitempty"`
-}
-
 const unwiredRepositoryWarningTimeout = 750 * time.Millisecond
 
 func hasCapability(capabilities []string, value string) bool {
@@ -2425,7 +2419,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: handoverRefusalText(handoverErr, body.Role), Code: listenerwire.CodeHandoverUnrecorded})
 				return
 			}
-			answer := roleSetResponse{Interest: item, HolderEpoch: granted.HolderEpoch()}
+			answer := listenerwire.RoleSetResponse{Interest: item.Wire(), HolderEpoch: granted.HolderEpoch()}
 			if roleWarning != "" {
 				answer.Warnings = []string{roleWarning}
 			}
