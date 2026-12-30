@@ -58,8 +58,13 @@ FAULTS = {
                 "heads.rs",
                 "        self.settle(project, graph, nodes)?;\n        let is_simple",
                 '        if crate::fault("stale") {\n            let all: Vec<usize> = (0..graph.nodes.len()).collect();\n            if self.settle(project, graph, &all).is_err() {\n                self.is_settled.fill(false);\n            }\n        }\n        self.settle(project, graph, nodes)?;\n        let is_simple',
-            )
+            ),
+            ("heads.rs", "        if self.is_settled[node] {\n", '        if self.is_settled[node] && !crate::fault("stale") {\n'),
         ],
+    ),
+    "settled": (
+        "what is below a module is what was there when it was first looked at, though a module there compiled after that",
+        [("heads.rs", 'if self.is_settled[node] && !crate::fault("stale") {', 'if self.is_settled[node] && !crate::fault("stale") && !crate::fault("settled") {')],
     ),
     "toolchain": (
         "a file of the toolchain that is written during a build is none",
@@ -112,6 +117,16 @@ FAULTS = {
                 "plug.rs",
                 "        ran.asked = compiled.asked;\n",
                 '        ran.asked = compiled.asked;\n        if crate::fault("files") {\n            ran.asked.retain(|one| !format!("{one:?}").contains("File("));\n        }\n',
+            )
+        ],
+    ),
+    "listings": (
+        "nothing is said of the directories that a compile listed",
+        [
+            (
+                "plug.rs",
+                "        ran.asked = compiled.asked;\n",
+                '        ran.asked = compiled.asked;\n        if crate::fault("listings") {\n            ran.asked.retain(|one| !format!("{one:?}").contains("Dir("));\n        }\n',
             )
         ],
     ),
@@ -171,6 +186,18 @@ FAULTS = {
             ("compile.rs", "if !is_absent && !began.opens_as_before(&name) {", 'if !is_absent && !began.opens_as_before(&name) && !crate::fault("late") {'),
             ("engine/engine.rs", '        if !World::answers(question) || crate::fault("during") {\n', '        if !World::answers(question) || crate::fault("during") || crate::fault("late") {\n'),
         ],
+    ),
+    "unlooked": (
+        "nobody looks once more, at the end of a build, at what the compiles looked at",
+        [("main.rs", "    engine.look_back();\n", '    if !leanplug::fault("unlooked") {\n        engine.look_back();\n    }\n')],
+    ),
+    "all-again": (
+        "a module that ran in a build is decided once more in it by its record alone, as one that did not",
+        [("engine/engine.rs", "let own = self.ran_already(&unit.unit, withdrawn);", 'let own = if crate::fault("all-again") { None } else { self.ran_already(&unit.unit, withdrawn) };')],
+    ),
+    "leftover": (
+        "what a second compile in one build made counts as what a build from nothing makes, whatever the first one left",
+        [("engine/engine.rs", "self.left.as_ref().and_then(|left| left.get(&unit))\n", 'self.left.as_ref().and_then(|left| left.get(&unit)).filter(|_| !crate::fault("leftover"))\n')],
     ),
     "unread": (
         "a file of the build directory that nobody can read counts as whole",
@@ -236,7 +263,7 @@ ARMS        other => panic!("there is no kind {other}"),
 }
 """
 
-OF_RIGHTS = {"rights", "denied", "programs", "before", "during", "late", "unread"}
+OF_SURROUNDINGS = {"rights", "denied", "programs", "before", "during", "late", "unlooked", "all-again", "leftover", "unread", "settled"}
 
 
 def names():
@@ -247,8 +274,8 @@ def names():
 def controls(command):
     """The program that `main` made, once with each fault, as `run_edits.py` and `walks.py` take a control. No edit touches the
     toolchain, starts a program or changes an access right: with those two faults of the toolchain `toolchain.py` has to fail,
-    and with those in `OF_RIGHTS` the cases of `surroundings.py` that name them."""
-    return [(name, f"LEANPLUG_FAULT={name} {command}") for name in names() if "toolchain" not in name and name not in OF_RIGHTS] if command else []
+    and with those in `OF_SURROUNDINGS` the cases of `surroundings.py` that name them."""
+    return [(name, f"LEANPLUG_FAULT={name} {command}") for name in names() if "toolchain" not in name and name not in OF_SURROUNDINGS] if command else []
 
 
 def plant(root):
