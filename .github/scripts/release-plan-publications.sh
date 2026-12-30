@@ -10,9 +10,17 @@ inventory="$GITHUB_WORKSPACE/.github/release-version-args.json"
 notes="$RUNNER_TEMP/release-notes"
 families=$(jq -er --arg mode publication -f "$scripts/changelog-families.jq" "$inventory")
 targets=$("$scripts/release-push.sh" legion-targets)
-plans=$(jq -cn --arg families "$families" --arg targets "$targets" '{
+infra_targets=$(jq -ce '
+  .["envoy-infra"] | select(type == "array" and length > 0 and
+    all(.[]; type == "string" and test("^[a-z0-9]+/[a-z0-9]+$")) and
+    length == (unique | length) and index("linux/amd64") != null)
+' "$GITHUB_WORKSPACE/.github/envoy-infra-targets.json")
+plans=$(jq -cn --arg families "$families" --arg targets "$targets" --argjson infra "$infra_targets" \
+  --arg order "$CONTRACT_ORDER" '{
   families: ($families | split("\n") | map(split("\t")[0])),
-  legion_targets: ($targets | split("\n"))
+  legion_targets: ($targets | split("\n")),
+  infra_targets: $infra,
+  contract_order: $order
 }')
 
 record_plan() {

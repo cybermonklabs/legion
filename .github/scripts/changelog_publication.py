@@ -15,7 +15,8 @@ RELEASE_WORKFLOW = "release.yaml"
 PUBLISHER_WORKFLOWS = ("worker-image.yaml", "release-envoy-listener.yaml", "release-envoy-infra.yaml")
 PUSH_MAIN = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
 CALLER_SUCCESS = "always() && !cancelled() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success'"
-INFRA_READY = "needs.plan_and_reserve.outputs.envoy_infra_state == 'reserved' && needs.infra_build.result == 'success'"
+INFRA_READY = ("needs.plan_and_reserve.outputs.envoy_infra_state == 'reserved' && "
+               "needs.infra_check.result == 'success' && needs.infra_build.result == 'success'")
 MAIN_PLAN = "fromJSON(needs.plan_and_reserve.outputs.plan)"
 WORKER_PLAN = "fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan)"
 REUSABLE_PLAN = "fromJSON(inputs.release_plan)"
@@ -186,7 +187,7 @@ def check_callers(release, publishers, when):
          "needs.merge_proofs_docker.result == 'success' && needs.intake_receiver_docker.result == 'success' && "
          "(needs.plan_and_reserve.outputs.legion_envoy_state == 'skipped' || "
          "(needs.plan_and_reserve.outputs.legion_envoy_state == 'reserved' && needs.envoy_archive_build.result == 'success'))"),
-        ("infra_publish", PUBLISHER_WORKFLOWS[2], ["infra_build", "nats_hub_build", "postgres_fixture_build"],
+        ("infra_publish", PUBLISHER_WORKFLOWS[2], ["infra_check", "infra_build", "nats_hub_build", "postgres_fixture_build"],
          f"(needs.nats_hub_build.result == 'success' || needs.postgres_fixture_build.result == 'success' || ({INFRA_READY}))"),
     ):
         job = jobs.get(job_name, {})
@@ -360,7 +361,8 @@ def release_build_conditions():
         **{job: (plan, f"{CALLER_SUCCESS} && {reserved}{family}_state == 'reserved'")
            for job, family in (
                ("pi_envoy_build", "pi_envoy"), ("pi_legion_build", "pi_legion"), ("pi_dispatch_build", "pi_dispatch"),
-               ("claude_envoy_build", "claude_envoy"), ("envoy_archive_build", "legion_envoy"), ("infra_build", "envoy_infra"),
+               ("claude_envoy_build", "claude_envoy"), ("envoy_archive_build", "legion_envoy"),
+               ("infra_check", "envoy_infra"), ("infra_build", "envoy_infra"),
            )},
         "legion_build": (plan, f"{CALLER_SUCCESS} && {legion} == 'reserved' && {embed}"),
         "worker_image": (source, f"{RUN_IF}{PUSH} && {IMAGE_SOURCE} && {plan_ok} && "
@@ -436,7 +438,7 @@ JOB_OUTPUTS = {
     (RELEASE_WORKFLOW, "image_source"): {"commit": "steps.source.outputs.commit"},
     (RELEASE_WORKFLOW, "worker_image"): {"image": "steps.image.outputs.name", "digest": "steps.archive.outputs.digest"},
     (RELEASE_WORKFLOW, "dist_build"): {"image": "steps.archive.outputs.image", "digest": "steps.archive.outputs.digest"},
-    (RELEASE_WORKFLOW, "infra_build"): {"provider_version": "steps.provider.outputs.version"},
+    (RELEASE_WORKFLOW, "infra_check"): {"provider_version": "steps.provider.outputs.version"},
     (RELEASE_WORKFLOW, "nats_hub_build"): {"digest": "steps.archive.outputs.digest"},
     (RELEASE_WORKFLOW, "postgres_fixture_build"): {"digest": "steps.archive.outputs.digest"},
     (WORKER_WORKFLOW, "publish"): {"worker": "steps.worker_ready.outputs.ready"},
@@ -458,7 +460,7 @@ CALLER_INPUTS = {
     ("infra_publish", INFRA_WORKFLOW): {
         "infra_version": f"{INFRA_READY} && {MAIN_PLAN}.envoy_infra.version || ''",
         "release_plan": f"{INFRA_READY} && toJSON({MAIN_PLAN}.envoy_infra) || '{{}}'",
-        "provider_version": "needs.infra_build.outputs.provider_version",
+        "provider_version": "needs.infra_check.outputs.provider_version",
         "nats_digest": "needs.nats_hub_build.result == 'success' && needs.nats_hub_build.outputs.digest || ''",
         "postgres_digest": "needs.postgres_fixture_build.result == 'success' && needs.postgres_fixture_build.outputs.digest || ''",
     },
@@ -489,7 +491,7 @@ STEP_OUTPUT_LINES = {
     (RELEASE_WORKFLOW, "dist_build", "archive", "image"): DIST_OUTPUT,
     (RELEASE_WORKFLOW, "dist_build", "archive", "digest"): DIST_OUTPUT,
     (RELEASE_WORKFLOW, "dist_build", "dist_recipe", "present"): PRESENT_OUTPUT,
-    (RELEASE_WORKFLOW, "infra_build", "provider", "version"): r'''printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"''',
+    (RELEASE_WORKFLOW, "infra_check", "provider", "version"): r'''printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"''',
     (RELEASE_WORKFLOW, "nats_hub_build", "archive", "digest"): 'echo "digest=$digest" >> "$GITHUB_OUTPUT"',
     (RELEASE_WORKFLOW, "postgres_fixture_build", "archive", "digest"): DIGEST_OUTPUT,
     (WORKER_WORKFLOW, "publish_worker", "held", "present"): PRESENT_OUTPUT,
@@ -678,32 +680,100 @@ def check_reachability(workflows, roots, checked_conditions, forwarded, visited=
                 pending.append((origin, producer, None, field or None))
 
 
+def one_step(job, match, detail):
+    found = [item for item in job["steps"] if match(item)]
+    require(len(found) == 1, f"{detail}: expected one step")
+    return found[0]
+
+
+def check_archive_chain(job, detail, when, *entries):
+    positions = []
+    for match, condition, name in entries:
+        step_detail = f"{detail}:{name}"
+        step = one_step(job, match, step_detail)
+        when(step, condition, f"{step_detail}: wrong archive condition")
+        positions.append(job["steps"].index(step))
+    return positions
+
+
+def check_matrix_archives(release, infra, when):
+    def named(name):
+        return lambda step: step.get("name") == name
+
+    def upload(step):
+        return uses(step, "actions/upload-artifact")
+
+    amd64 = "matrix.target == 'linux/amd64'"
+    jobs = release["jobs"]
+    for job_id, steps in (
+        ("legion_build", (
+            (named("Build legion"), None, "build"),
+            (named("Smoke test"), amd64, "smoke"),
+        )),
+        ("infra_build", (
+            (lambda step: step.get("uses") == "./.github/actions/install-pulumi", amd64, "install-pulumi"),
+            (named("Build the infrastructure archives, and smoke-test them on linux/amd64"), None, "build"),
+        )),
+    ):
+        detail = f"{RELEASE_WORKFLOW}:{job_id}"
+        order = check_archive_chain(
+            jobs[job_id], detail, when, *steps, (upload, None, "upload"),
+            (named("Check this job holds no credential (tripwire)"), None, "tripwire"),
+        )
+        require(order == sorted(set(order)) and order[-1] == len(jobs[job_id]["steps"]) - 1,
+                f"{detail}: build, checks and upload are out of order")
+
+    checks = jobs["infra_check"]
+    detail = f"{RELEASE_WORKFLOW}:infra_check"
+    provider = by_id(checks, "provider", f"{detail}: expected one provider pin")
+    order = [checks["steps"].index(provider), *check_archive_chain(
+        checks, detail, when,
+        (named("Vet envoy-infra, its live-test tags included"), None, "vet"),
+        (named("Unit test envoy-infra"), None, "test"),
+        (named("Check this job holds no credential (tripwire)"), None, "tripwire"),
+    )]
+    require(order == sorted(set(order)), f"{detail}: provider, tests and tripwire are out of order")
+
+    publish = infra["jobs"]["publish"]
+    detail = f"{INFRA_WORKFLOW}:publish"
+    active = "inputs.infra_version != ''"
+    current = f"{active} && {CURRENT_SOURCE}"
+    order = [publish["steps"].index(by_id(publish, "source", f"{detail}: expected one source check")),
+             *check_archive_chain(
+                 publish, detail, when,
+                 (named("Check that the pinned AWS provider was published"), active, "provider"),
+                 (lambda step: uses(step, "actions/download-artifact") and
+                  step.get("with", {}).get("path") == "infra-assets", active, "download"),
+                 (named("Require exactly both archives of every envoy-infra target"), current, "archive check"),
+                 (lambda step: uses(step, "actions/attest-build-provenance") and
+                  step.get("with", {}).get("subject-path") == "infra-assets/*.tar.gz", current, "attest"),
+             ),
+             *(publish["steps"].index(by_id(publish, step, f"{detail}: expected one {step}"))
+               for step in ("download_envoy_infra_notes", "infra_release_files", "infra_release"))]
+    require(order == sorted(set(order)), f"{detail}: source, archives, attestation and publication are out of order")
+
+
 def check_listener_merge_proofs(release, listener, when):
     build = release["jobs"]["merge_proofs_docker"]
     publish = listener["jobs"]["publish_indexes"]
     prefix = f"{LISTENER_WORKFLOW}:publish_indexes:merge proofs"
     rule = f"inputs.version == '' || ({CURRENT_SOURCE})"
 
-    def step(owner, match, detail):
-        found = [item for item in owner["steps"] if match(item)]
-        require(len(found) == 1, f"{detail}: expected one step")
-        return found[0]
-
-    archive = step(build, lambda item: item.get("name") == "Export the merge proofs image with provenance",
-                   f"{RELEASE_WORKFLOW}:merge_proofs_docker:export")
-    upload = step(build, lambda item: uses(item, "actions/upload-artifact"),
-                  f"{RELEASE_WORKFLOW}:merge_proofs_docker:upload")
+    archive = one_step(build, lambda item: item.get("name") == "Export the merge proofs image with provenance",
+                       f"{RELEASE_WORKFLOW}:merge_proofs_docker:export")
+    upload = one_step(build, lambda item: uses(item, "actions/upload-artifact"),
+                      f"{RELEASE_WORKFLOW}:merge_proofs_docker:upload")
     for boundary in (archive, upload):
         when(boundary, None, f"{RELEASE_WORKFLOW}:merge_proofs_docker: wrong archive condition")
     require(build["steps"].index(archive) < build["steps"].index(upload),
             f"{RELEASE_WORKFLOW}:merge_proofs_docker: upload must follow export")
 
-    required = step(publish, lambda item: item.get("name") == "Require the merge proofs archive", f"{prefix}: archive")
+    required = one_step(publish, lambda item: item.get("name") == "Require the merge proofs archive", f"{prefix}: archive")
     index = by_id(publish, "merge_proofs", f"{prefix}: expected one index step")
-    attest = step(publish, lambda item: uses(item, "actions/attest-build-provenance") and
-                  item.get("with", {}).get("subject-digest") == "${{ steps.merge_proofs.outputs.digest }}",
-                  f"{prefix}: attestation")
-    tag = step(publish, lambda item: item.get("name") == "Tag the attested commit indexes", f"{prefix}: tag")
+    attest = one_step(publish, lambda item: uses(item, "actions/attest-build-provenance") and
+                      item.get("with", {}).get("subject-digest") == "${{ steps.merge_proofs.outputs.digest }}",
+                      f"{prefix}: attestation")
+    tag = one_step(publish, lambda item: item.get("name") == "Tag the attested commit indexes", f"{prefix}: tag")
     order = [publish["steps"].index(item) for item in (required, index, attest, tag)]
     require(order == sorted(set(order)), f"{prefix}: archive, index, attestation and tag are out of order")
     for boundary in (required, index, tag):
@@ -793,6 +863,7 @@ def check_artifacts(workflow, inventory, release, publishers, visited=None):
             if "release-create.sh" in command and "--notes-digest" in command:
                 require(id(step) in used_publishers, "release publishing has an unknown or duplicate automatic publisher")
     check_reachability(workflows, roots, checked_conditions, forwarded, visited=visited)
+    check_matrix_archives(release, publishers[2], check_condition)
     return artifacts
 
 
@@ -884,7 +955,10 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                              'effective_shell': None,
                                                              'effective_working_directory': None,
                                                              'env.job': {},
-                                                             'env.step': {'GH_TOKEN': '${{ github.token }}'},
+                                                             'env.step': {'GH_TOKEN': '${{ github.token }}',
+                                                                          'CONTRACT_ORDER': '${{ '
+                                                                                            'steps.contract_order.outputs.stamp '
+                                                                                            '}}'},
                                                              'env.workflow': {'GOPROXY': 'https://proxy.golang.org|direct'},
                                                              'if': None,
                                                              'job_container': None,
@@ -893,30 +967,30 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                              'job_if': "github.event_name == 'push' && "
                                                                        "github.ref == 'refs/heads/main'",
                                                              'job_needs': None,
-                                                             'job_outputs': {'claude_envoy_notes': '${{ '
-                                                                                                   'steps.plan.outputs.claude_envoy_notes '
-                                                                                                   '}}',
-                                                                             'envoy_infra_notes': '${{ '
-                                                                                                  'steps.plan.outputs.envoy_infra_notes '
-                                                                                                  '}}',
-                                                                             'legion_envoy_notes': '${{ '
-                                                                                                   'steps.plan.outputs.legion_envoy_notes '
-                                                                                                   '}}',
+                                                             'job_outputs': {'plan': '${{ '
+                                                                                     'steps.plan.outputs.plan '
+                                                                                     '}}',
                                                                              'legion_notes': '${{ '
                                                                                              'steps.plan.outputs.legion_notes '
                                                                                              '}}',
-                                                                             'pi_dispatch_notes': '${{ '
-                                                                                                  'steps.plan.outputs.pi_dispatch_notes '
-                                                                                                  '}}',
+                                                                             'legion_envoy_notes': '${{ '
+                                                                                                   'steps.plan.outputs.legion_envoy_notes '
+                                                                                                   '}}',
                                                                              'pi_envoy_notes': '${{ '
                                                                                                'steps.plan.outputs.pi_envoy_notes '
                                                                                                '}}',
                                                                              'pi_legion_notes': '${{ '
                                                                                                 'steps.plan.outputs.pi_legion_notes '
                                                                                                 '}}',
-                                                                             'plan': '${{ '
-                                                                                     'steps.plan.outputs.plan '
-                                                                                     '}}'},
+                                                                             'pi_dispatch_notes': '${{ '
+                                                                                                  'steps.plan.outputs.pi_dispatch_notes '
+                                                                                                  '}}',
+                                                                             'claude_envoy_notes': '${{ '
+                                                                                                   'steps.plan.outputs.claude_envoy_notes '
+                                                                                                   '}}',
+                                                                             'envoy_infra_notes': '${{ '
+                                                                                                  'steps.plan.outputs.envoy_infra_notes '
+                                                                                                  '}}'},
                                                              'job_services': None,
                                                              'job_strategy': None,
                                                              'kind': 'run',
@@ -925,7 +999,7 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                              'with': {},
                                                              'workflow_defaults': None,
                                                              'working_directory': None},
-                                                     'context': (110, 77, 99, 72)},
+                                                     'context': (110, 77, 129, 99, 72)},
  'dispatch-grant-backfill.yaml:reserve_releases:reserve': {'kind': 'run',
                                                            'pin': 'literal',
                                                            'program': '"$GITHUB_WORKSPACE/.github/scripts/release-reserve-plan.sh"',
@@ -957,30 +1031,30 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                                              'needs.plan_releases.result == '
                                                                              "'success'",
                                                                    'job_needs': 'plan_releases',
-                                                                   'job_outputs': {'claude_envoy_state': '${{ '
-                                                                                                         'steps.reserve.outputs.claude_envoy_state '
-                                                                                                         '}}',
-                                                                                   'envoy_infra_state': '${{ '
-                                                                                                        'steps.reserve.outputs.envoy_infra_state '
-                                                                                                        '}}',
-                                                                                   'legion_envoy_state': '${{ '
-                                                                                                         'steps.reserve.outputs.legion_envoy_state '
-                                                                                                         '}}',
+                                                                   'job_outputs': {'plan': '${{ '
+                                                                                           'steps.reserve.outputs.plan '
+                                                                                           '}}',
                                                                                    'legion_state': '${{ '
                                                                                                    'steps.reserve.outputs.legion_state '
                                                                                                    '}}',
-                                                                                   'pi_dispatch_state': '${{ '
-                                                                                                        'steps.reserve.outputs.pi_dispatch_state '
-                                                                                                        '}}',
+                                                                                   'legion_envoy_state': '${{ '
+                                                                                                         'steps.reserve.outputs.legion_envoy_state '
+                                                                                                         '}}',
                                                                                    'pi_envoy_state': '${{ '
                                                                                                      'steps.reserve.outputs.pi_envoy_state '
                                                                                                      '}}',
                                                                                    'pi_legion_state': '${{ '
                                                                                                       'steps.reserve.outputs.pi_legion_state '
                                                                                                       '}}',
-                                                                                   'plan': '${{ '
-                                                                                           'steps.reserve.outputs.plan '
-                                                                                           '}}',
+                                                                                   'pi_dispatch_state': '${{ '
+                                                                                                        'steps.reserve.outputs.pi_dispatch_state '
+                                                                                                        '}}',
+                                                                                   'claude_envoy_state': '${{ '
+                                                                                                         'steps.reserve.outputs.claude_envoy_state '
+                                                                                                         '}}',
+                                                                                   'envoy_infra_state': '${{ '
+                                                                                                        'steps.reserve.outputs.envoy_infra_state '
+                                                                                                        '}}',
                                                                                    'worker_any_reserved': '${{ '
                                                                                                           'steps.reserve.outputs.worker_any_reserved '
                                                                                                           '}}'},
@@ -1024,8 +1098,8 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                               'effective_working_directory': None,
                                               'env.job': {},
                                               'env.step': {'SOURCE_COMMIT': '${{ inputs.source_commit }}'},
-                                              'env.workflow': {'GOPROXY': 'https://proxy.golang.org|direct',
-                                                               'RELEASE_SHA': '${{ github.sha }}'},
+                                              'env.workflow': {'RELEASE_SHA': '${{ github.sha }}',
+                                                               'GOPROXY': 'https://proxy.golang.org|direct'},
                                               'if': None,
                                               'job_container': None,
                                               'job_continue_on_error': None,
@@ -1044,45 +1118,62 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                               'workflow_defaults': None,
                                               'working_directory': None},
                                       'context': ()},
- 'release.yaml:legion_build:contract_order': {'kind': 'run',
-                                              'pin': 'literal',
-                                              'program': 'stamp=$(bash scripts/daemon-contract-order.sh '
-                                                         '--stamp HEAD)\n'
-                                                         'echo "stamp=$stamp" >> "$GITHUB_OUTPUT"\n',
-                                              'allowed_outputs': ('stamp',),
-                                              'own': {'continue_on_error': None,
-                                                      'defaults_run_shell': None,
-                                                      'effective_shell': None,
-                                                      'effective_working_directory': None,
-                                                      'env.job': {},
-                                                      'env.step': {},
-                                                      'env.workflow': {'GOPROXY': 'https://proxy.golang.org|direct',
-                                                                       'RELEASE_SHA': '${{ github.sha }}'},
-                                                      'if': None,
-                                                      'job_container': None,
-                                                      'job_continue_on_error': None,
-                                                      'job_defaults': None,
-                                                      'job_if': 'always() && !cancelled() && '
-                                                                "github.event_name == 'push' && "
-                                                                "needs.plan_and_reserve.result == 'success' "
-                                                                '&& '
-                                                                'needs.plan_and_reserve.outputs.legion_state '
-                                                                "== 'reserved' && "
-                                                                'fromJSON(needs.plan_and_reserve.outputs.plan).legion_embed_ready',
-                                                      'job_needs': 'plan_and_reserve',
-                                                      'job_outputs': None,
-                                                      'job_services': None,
-                                                      'job_strategy': {'fail-fast': True,
-                                                                       'matrix': {'target': '${{ '
-                                                                                            'fromJSON(needs.plan_and_reserve.outputs.plan).legion_targets '
-                                                                                            '}}'}},
-                                                      'kind': 'run',
-                                                      'shell': None,
-                                                      'uses': None,
-                                                      'with': {},
-                                                      'workflow_defaults': None,
-                                                      'working_directory': None},
-                                              'context': (79, 74)},
+ 'dispatch-grant-backfill.yaml:plan_releases:contract_order': {'kind': 'run',
+                                                               'pin': 'literal',
+                                                               'program': 'stamp=$(bash '
+                                                                          'scripts/daemon-contract-order.sh '
+                                                                          '--stamp HEAD)\n'
+                                                                          'echo "stamp=$stamp" >> '
+                                                                          '"$GITHUB_OUTPUT"\n',
+                                                               'allowed_outputs': ('stamp',),
+                                                               'own': {'continue_on_error': None,
+                                                                       'defaults_run_shell': None,
+                                                                       'effective_shell': None,
+                                                                       'effective_working_directory': None,
+                                                                       'env.job': {},
+                                                                       'env.step': {},
+                                                                       'env.workflow': {'GOPROXY': 'https://proxy.golang.org|direct'},
+                                                                       'if': None,
+                                                                       'job_container': None,
+                                                                       'job_continue_on_error': None,
+                                                                       'job_defaults': None,
+                                                                       'job_if': 'github.event_name == '
+                                                                                 "'push' && github.ref == "
+                                                                                 "'refs/heads/main'",
+                                                                       'job_needs': None,
+                                                                       'job_outputs': {'plan': '${{ '
+                                                                                               'steps.plan.outputs.plan '
+                                                                                               '}}',
+                                                                                       'legion_notes': '${{ '
+                                                                                                       'steps.plan.outputs.legion_notes '
+                                                                                                       '}}',
+                                                                                       'legion_envoy_notes': '${{ '
+                                                                                                             'steps.plan.outputs.legion_envoy_notes '
+                                                                                                             '}}',
+                                                                                       'pi_envoy_notes': '${{ '
+                                                                                                         'steps.plan.outputs.pi_envoy_notes '
+                                                                                                         '}}',
+                                                                                       'pi_legion_notes': '${{ '
+                                                                                                          'steps.plan.outputs.pi_legion_notes '
+                                                                                                          '}}',
+                                                                                       'pi_dispatch_notes': '${{ '
+                                                                                                            'steps.plan.outputs.pi_dispatch_notes '
+                                                                                                            '}}',
+                                                                                       'claude_envoy_notes': '${{ '
+                                                                                                             'steps.plan.outputs.claude_envoy_notes '
+                                                                                                             '}}',
+                                                                                       'envoy_infra_notes': '${{ '
+                                                                                                            'steps.plan.outputs.envoy_infra_notes '
+                                                                                                            '}}'},
+                                                                       'job_services': None,
+                                                                       'job_strategy': None,
+                                                                       'kind': 'run',
+                                                                       'shell': None,
+                                                                       'uses': None,
+                                                                       'with': {},
+                                                                       'workflow_defaults': None,
+                                                                       'working_directory': None},
+                                                               'context': (110, 77)},
  'release.yaml:worker_image:image': {'kind': 'run',
                                      'pin': 'literal',
                                      'program': 'image=$(.github/scripts/repo-paths.sh worker_image)\n'
@@ -1102,24 +1193,24 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                              'defaults_run_shell': None,
                                              'effective_shell': None,
                                              'effective_working_directory': '.release-source',
-                                             'env.job': {'RELEASE_PLAN': '${{ '
-                                                                         'needs.plan_and_reserve.outputs.plan '
-                                                                         '}}',
-                                                         'RELEASE_SHA': '${{ '
+                                             'env.job': {'RELEASE_SHA': '${{ '
                                                                         'needs.image_source.outputs.commit '
-                                                                        '}}'},
-                                             'env.step': {'PI_ENVOY': "${{ github.event_name == 'push' && "
-                                                                      'fromJSON(env.RELEASE_PLAN).pi_envoy.resolved_version '
-                                                                      '|| steps.plugins.outputs.pi_envoy }}',
+                                                                        '}}',
+                                                         'RELEASE_PLAN': '${{ '
+                                                                         'needs.plan_and_reserve.outputs.plan '
+                                                                         '}}'},
+                                             'env.step': {'VERSION': "${{ github.event_name == 'push' && "
+                                                                     'fromJSON(env.RELEASE_PLAN).legion.version '
+                                                                     '|| steps.version.outputs.version }}',
                                                           'PI_LEGION': "${{ github.event_name == 'push' && "
                                                                        'fromJSON(env.RELEASE_PLAN).pi_legion.resolved_version '
                                                                        '|| steps.plugins.outputs.pi_legion '
                                                                        '}}',
-                                                          'VERSION': "${{ github.event_name == 'push' && "
-                                                                     'fromJSON(env.RELEASE_PLAN).legion.version '
-                                                                     '|| steps.version.outputs.version }}'},
-                                             'env.workflow': {'GOPROXY': 'https://proxy.golang.org|direct',
-                                                              'RELEASE_SHA': '${{ github.sha }}'},
+                                                          'PI_ENVOY': "${{ github.event_name == 'push' && "
+                                                                      'fromJSON(env.RELEASE_PLAN).pi_envoy.resolved_version '
+                                                                      '|| steps.plugins.outputs.pi_envoy }}'},
+                                             'env.workflow': {'RELEASE_SHA': '${{ github.sha }}',
+                                                              'GOPROXY': 'https://proxy.golang.org|direct'},
                                              'if': None,
                                              'job_container': None,
                                              'job_continue_on_error': None,
@@ -1133,8 +1224,8 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                        "'skipped') && "
                                                        'fromJSON(needs.plan_and_reserve.outputs.plan).legion_embed_ready',
                                              'job_needs': ['plan_and_reserve', 'image_source'],
-                                             'job_outputs': {'digest': '${{ steps.archive.outputs.digest }}',
-                                                             'image': '${{ steps.image.outputs.name }}'},
+                                             'job_outputs': {'image': '${{ steps.image.outputs.name }}',
+                                                             'digest': '${{ steps.archive.outputs.digest }}'},
                                              'job_services': None,
                                              'job_strategy': None,
                                              'kind': 'run',
@@ -1143,7 +1234,7 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                              'with': {},
                                              'workflow_defaults': None,
                                              'working_directory': None},
-                                     'context': (57, 68, 102, 6, 89, 63)},
+                                     'context': (57, 128, 102, 6, 89, 63)},
  'release.yaml:worker_image:archive': {'kind': 'run',
                                        'pin': 'literal',
                                        'program': 'digest=$(tar -xOf "$RUNNER_TEMP/worker.oci.tar" '
@@ -1156,15 +1247,15 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                'defaults_run_shell': None,
                                                'effective_shell': None,
                                                'effective_working_directory': '.release-source',
-                                               'env.job': {'RELEASE_PLAN': '${{ '
-                                                                           'needs.plan_and_reserve.outputs.plan '
-                                                                           '}}',
-                                                           'RELEASE_SHA': '${{ '
+                                               'env.job': {'RELEASE_SHA': '${{ '
                                                                           'needs.image_source.outputs.commit '
-                                                                          '}}'},
+                                                                          '}}',
+                                                           'RELEASE_PLAN': '${{ '
+                                                                           'needs.plan_and_reserve.outputs.plan '
+                                                                           '}}'},
                                                'env.step': {},
-                                               'env.workflow': {'GOPROXY': 'https://proxy.golang.org|direct',
-                                                                'RELEASE_SHA': '${{ github.sha }}'},
+                                               'env.workflow': {'RELEASE_SHA': '${{ github.sha }}',
+                                                                'GOPROXY': 'https://proxy.golang.org|direct'},
                                                'if': None,
                                                'job_container': None,
                                                'job_continue_on_error': None,
@@ -1178,9 +1269,9 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                          "'skipped') && "
                                                          'fromJSON(needs.plan_and_reserve.outputs.plan).legion_embed_ready',
                                                'job_needs': ['plan_and_reserve', 'image_source'],
-                                               'job_outputs': {'digest': '${{ steps.archive.outputs.digest '
-                                                                         '}}',
-                                                               'image': '${{ steps.image.outputs.name }}'},
+                                               'job_outputs': {'image': '${{ steps.image.outputs.name }}',
+                                                               'digest': '${{ steps.archive.outputs.digest '
+                                                                         '}}'},
                                                'job_services': None,
                                                'job_strategy': None,
                                                'kind': 'run',
@@ -1189,7 +1280,7 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                'with': {},
                                                'workflow_defaults': None,
                                                'working_directory': None},
-                                       'context': (57, 68, 102, 6, 89, 63, 111, 10, 112, 4)},
+                                       'context': (57, 128, 102, 6, 89, 63, 111, 138, 122, 42)},
  'release.yaml:worker_image:version': {'kind': 'run',
                                        'pin': 'literal',
                                        'program': 'raw=$(jq -er --arg family legion -f '
@@ -1210,15 +1301,15 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                'defaults_run_shell': None,
                                                'effective_shell': None,
                                                'effective_working_directory': '.release-source',
-                                               'env.job': {'RELEASE_PLAN': '${{ '
-                                                                           'needs.plan_and_reserve.outputs.plan '
-                                                                           '}}',
-                                                           'RELEASE_SHA': '${{ '
+                                               'env.job': {'RELEASE_SHA': '${{ '
                                                                           'needs.image_source.outputs.commit '
-                                                                          '}}'},
+                                                                          '}}',
+                                                           'RELEASE_PLAN': '${{ '
+                                                                           'needs.plan_and_reserve.outputs.plan '
+                                                                           '}}'},
                                                'env.step': {'GH_TOKEN': '${{ github.token }}'},
-                                               'env.workflow': {'GOPROXY': 'https://proxy.golang.org|direct',
-                                                                'RELEASE_SHA': '${{ github.sha }}'},
+                                               'env.workflow': {'RELEASE_SHA': '${{ github.sha }}',
+                                                                'GOPROXY': 'https://proxy.golang.org|direct'},
                                                'if': "github.event_name == 'workflow_dispatch'",
                                                'job_container': None,
                                                'job_continue_on_error': None,
@@ -1232,9 +1323,9 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                          "'skipped') && "
                                                          'fromJSON(needs.plan_and_reserve.outputs.plan).legion_embed_ready',
                                                'job_needs': ['plan_and_reserve', 'image_source'],
-                                               'job_outputs': {'digest': '${{ steps.archive.outputs.digest '
-                                                                         '}}',
-                                                               'image': '${{ steps.image.outputs.name }}'},
+                                               'job_outputs': {'image': '${{ steps.image.outputs.name }}',
+                                                               'digest': '${{ steps.archive.outputs.digest '
+                                                                         '}}'},
                                                'job_services': None,
                                                'job_strategy': None,
                                                'kind': 'run',
@@ -1243,7 +1334,7 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                'with': {},
                                                'workflow_defaults': None,
                                                'working_directory': None},
-                                       'context': (57, 68, 102, 6)},
+                                       'context': (57, 128, 102, 6)},
  'release.yaml:worker_image:plugins': {'kind': 'run',
                                        'pin': 'literal',
                                        'program': 'resolved() {\n'
@@ -1279,15 +1370,15 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                'defaults_run_shell': None,
                                                'effective_shell': None,
                                                'effective_working_directory': '.release-source',
-                                               'env.job': {'RELEASE_PLAN': '${{ '
-                                                                           'needs.plan_and_reserve.outputs.plan '
-                                                                           '}}',
-                                                           'RELEASE_SHA': '${{ '
+                                               'env.job': {'RELEASE_SHA': '${{ '
                                                                           'needs.image_source.outputs.commit '
-                                                                          '}}'},
+                                                                          '}}',
+                                                           'RELEASE_PLAN': '${{ '
+                                                                           'needs.plan_and_reserve.outputs.plan '
+                                                                           '}}'},
                                                'env.step': {'GH_TOKEN': '${{ github.token }}'},
-                                               'env.workflow': {'GOPROXY': 'https://proxy.golang.org|direct',
-                                                                'RELEASE_SHA': '${{ github.sha }}'},
+                                               'env.workflow': {'RELEASE_SHA': '${{ github.sha }}',
+                                                                'GOPROXY': 'https://proxy.golang.org|direct'},
                                                'if': "github.event_name == 'workflow_dispatch'",
                                                'job_container': None,
                                                'job_continue_on_error': None,
@@ -1301,9 +1392,9 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                          "'skipped') && "
                                                          'fromJSON(needs.plan_and_reserve.outputs.plan).legion_embed_ready',
                                                'job_needs': ['plan_and_reserve', 'image_source'],
-                                               'job_outputs': {'digest': '${{ steps.archive.outputs.digest '
-                                                                         '}}',
-                                                               'image': '${{ steps.image.outputs.name }}'},
+                                               'job_outputs': {'image': '${{ steps.image.outputs.name }}',
+                                                               'digest': '${{ steps.archive.outputs.digest '
+                                                                         '}}'},
                                                'job_services': None,
                                                'job_strategy': None,
                                                'kind': 'run',
@@ -1312,7 +1403,7 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                'with': {},
                                                'workflow_defaults': None,
                                                'working_directory': None},
-                                       'context': (57, 68, 102, 6, 89)},
+                                       'context': (57, 128, 102, 6, 89)},
  'release.yaml:worker_image:worker_notices': {'kind': 'uses',
                                               'pin': None,
                                               'allowed_outputs': ('build-contexts',),
@@ -1320,15 +1411,15 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                       'defaults_run_shell': None,
                                                       'effective_shell': None,
                                                       'effective_working_directory': '.release-source',
-                                                      'env.job': {'RELEASE_PLAN': '${{ '
-                                                                                  'needs.plan_and_reserve.outputs.plan '
-                                                                                  '}}',
-                                                                  'RELEASE_SHA': '${{ '
+                                                      'env.job': {'RELEASE_SHA': '${{ '
                                                                                  'needs.image_source.outputs.commit '
-                                                                                 '}}'},
+                                                                                 '}}',
+                                                                  'RELEASE_PLAN': '${{ '
+                                                                                  'needs.plan_and_reserve.outputs.plan '
+                                                                                  '}}'},
                                                       'env.step': {},
-                                                      'env.workflow': {'GOPROXY': 'https://proxy.golang.org|direct',
-                                                                       'RELEASE_SHA': '${{ github.sha }}'},
+                                                      'env.workflow': {'RELEASE_SHA': '${{ github.sha }}',
+                                                                       'GOPROXY': 'https://proxy.golang.org|direct'},
                                                       'if': None,
                                                       'job_container': None,
                                                       'job_continue_on_error': None,
@@ -1344,11 +1435,11 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                                 "== 'skipped') && "
                                                                 'fromJSON(needs.plan_and_reserve.outputs.plan).legion_embed_ready',
                                                       'job_needs': ['plan_and_reserve', 'image_source'],
-                                                      'job_outputs': {'digest': '${{ '
+                                                      'job_outputs': {'image': '${{ steps.image.outputs.name '
+                                                                               '}}',
+                                                                      'digest': '${{ '
                                                                                 'steps.archive.outputs.digest '
-                                                                                '}}',
-                                                                      'image': '${{ steps.image.outputs.name '
-                                                                               '}}'},
+                                                                                '}}'},
                                                       'job_services': None,
                                                       'job_strategy': None,
                                                       'kind': 'uses',
@@ -1357,7 +1448,7 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                       'with': {'source-directory': '.release-source'},
                                                       'workflow_defaults': None,
                                                       'working_directory': None},
-                                              'context': (57, 68, 102)},
+                                              'context': (57, 128, 102)},
  'release.yaml:worker_image:contract_order': {'kind': 'run',
                                               'pin': 'literal',
                                               'program': 'stamp=$(bash scripts/daemon-contract-order.sh '
@@ -1369,16 +1460,16 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                       'defaults_run_shell': None,
                                                       'effective_shell': None,
                                                       'effective_working_directory': '.release-source',
-                                                      'env.job': {'RELEASE_PLAN': '${{ '
-                                                                                  'needs.plan_and_reserve.outputs.plan '
-                                                                                  '}}',
-                                                                  'RELEASE_SHA': '${{ '
+                                                      'env.job': {'RELEASE_SHA': '${{ '
                                                                                  'needs.image_source.outputs.commit '
-                                                                                 '}}'},
+                                                                                 '}}',
+                                                                  'RELEASE_PLAN': '${{ '
+                                                                                  'needs.plan_and_reserve.outputs.plan '
+                                                                                  '}}'},
                                                       'env.step': {},
-                                                      'env.workflow': {'GOPROXY': 'https://proxy.golang.org|direct',
-                                                                       'RELEASE_SHA': '${{ github.sha }}'},
-                                                      'if': None,
+                                                      'env.workflow': {'RELEASE_SHA': '${{ github.sha }}',
+                                                                       'GOPROXY': 'https://proxy.golang.org|direct'},
+                                                      'if': "github.event_name == 'workflow_dispatch'",
                                                       'job_container': None,
                                                       'job_continue_on_error': None,
                                                       'job_defaults': {'run': {'working-directory': '.release-source'}},
@@ -1393,11 +1484,11 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                                 "== 'skipped') && "
                                                                 'fromJSON(needs.plan_and_reserve.outputs.plan).legion_embed_ready',
                                                       'job_needs': ['plan_and_reserve', 'image_source'],
-                                                      'job_outputs': {'digest': '${{ '
+                                                      'job_outputs': {'image': '${{ steps.image.outputs.name '
+                                                                               '}}',
+                                                                      'digest': '${{ '
                                                                                 'steps.archive.outputs.digest '
-                                                                                '}}',
-                                                                      'image': '${{ steps.image.outputs.name '
-                                                                               '}}'},
+                                                                                '}}'},
                                                       'job_services': None,
                                                       'job_strategy': None,
                                                       'kind': 'run',
@@ -1406,7 +1497,7 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                       'with': {},
                                                       'workflow_defaults': None,
                                                       'working_directory': None},
-                                              'context': (57, 68, 102, 6, 89, 63, 111)},
+                                              'context': (57, 128, 102, 6, 89, 63, 111)},
  'release.yaml:worker_image_test:image': {'kind': 'run',
                                           'pin': 'literal',
                                           'program': 'image=$(.github/scripts/repo-paths.sh worker_image)\n'
@@ -1427,29 +1518,29 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                   'defaults_run_shell': None,
                                                   'effective_shell': None,
                                                   'effective_working_directory': '.release-source',
-                                                  'env.job': {'RELEASE_PLAN': '{}',
-                                                              'RELEASE_SHA': '${{ '
+                                                  'env.job': {'RELEASE_SHA': '${{ '
                                                                              'needs.image_source.outputs.commit '
-                                                                             '}}'},
-                                                  'env.step': {'PI_ENVOY': "${{ github.event_name == 'push' "
-                                                                           '&& '
-                                                                           'fromJSON(env.RELEASE_PLAN).pi_envoy.resolved_version '
-                                                                           '|| '
-                                                                           'steps.plugins.outputs.pi_envoy '
-                                                                           '}}',
+                                                                             '}}',
+                                                              'RELEASE_PLAN': '{}'},
+                                                  'env.step': {'VERSION': "${{ github.event_name == 'push' "
+                                                                          '&& '
+                                                                          'fromJSON(env.RELEASE_PLAN).legion.version '
+                                                                          '|| steps.version.outputs.version '
+                                                                          '}}',
                                                                'PI_LEGION': "${{ github.event_name == 'push' "
                                                                             '&& '
                                                                             'fromJSON(env.RELEASE_PLAN).pi_legion.resolved_version '
                                                                             '|| '
                                                                             'steps.plugins.outputs.pi_legion '
                                                                             '}}',
-                                                               'VERSION': "${{ github.event_name == 'push' "
-                                                                          '&& '
-                                                                          'fromJSON(env.RELEASE_PLAN).legion.version '
-                                                                          '|| steps.version.outputs.version '
-                                                                          '}}'},
-                                                  'env.workflow': {'GOPROXY': 'https://proxy.golang.org|direct',
-                                                                   'RELEASE_SHA': '${{ github.sha }}'},
+                                                               'PI_ENVOY': "${{ github.event_name == 'push' "
+                                                                           '&& '
+                                                                           'fromJSON(env.RELEASE_PLAN).pi_envoy.resolved_version '
+                                                                           '|| '
+                                                                           'steps.plugins.outputs.pi_envoy '
+                                                                           '}}'},
+                                                  'env.workflow': {'RELEASE_SHA': '${{ github.sha }}',
+                                                                   'GOPROXY': 'https://proxy.golang.org|direct'},
                                                   'if': None,
                                                   'job_container': None,
                                                   'job_continue_on_error': None,
@@ -1458,14 +1549,14 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                             "== 'workflow_dispatch' && "
                                                             "needs.image_source.result == 'success'",
                                                   'job_needs': 'image_source',
-                                                  'job_outputs': {'pi_envoy': '${{ '
-                                                                              'steps.image.outputs.pi_envoy '
-                                                                              '}}',
+                                                  'job_outputs': {'version': '${{ steps.image.outputs.label '
+                                                                             '}}',
                                                                   'pi_legion': '${{ '
                                                                                'steps.image.outputs.pi_legion '
                                                                                '}}',
-                                                                  'version': '${{ steps.image.outputs.label '
-                                                                             '}}'},
+                                                                  'pi_envoy': '${{ '
+                                                                              'steps.image.outputs.pi_envoy '
+                                                                              '}}'},
                                                   'job_services': None,
                                                   'job_strategy': None,
                                                   'kind': 'run',
@@ -1474,7 +1565,7 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                   'with': {},
                                                   'workflow_defaults': None,
                                                   'working_directory': None},
-                                          'context': (57, 68, 102, 6, 89, 63)},
+                                          'context': (57, 128, 102, 6, 89, 63)},
  'release.yaml:worker_image_test:version': {'kind': 'run',
                                             'pin': 'literal',
                                             'program': 'raw=$(jq -er --arg family legion -f '
@@ -1496,13 +1587,13 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                     'defaults_run_shell': None,
                                                     'effective_shell': None,
                                                     'effective_working_directory': '.release-source',
-                                                    'env.job': {'RELEASE_PLAN': '{}',
-                                                                'RELEASE_SHA': '${{ '
+                                                    'env.job': {'RELEASE_SHA': '${{ '
                                                                                'needs.image_source.outputs.commit '
-                                                                               '}}'},
+                                                                               '}}',
+                                                                'RELEASE_PLAN': '{}'},
                                                     'env.step': {'GH_TOKEN': '${{ github.token }}'},
-                                                    'env.workflow': {'GOPROXY': 'https://proxy.golang.org|direct',
-                                                                     'RELEASE_SHA': '${{ github.sha }}'},
+                                                    'env.workflow': {'RELEASE_SHA': '${{ github.sha }}',
+                                                                     'GOPROXY': 'https://proxy.golang.org|direct'},
                                                     'if': "github.event_name == 'workflow_dispatch'",
                                                     'job_container': None,
                                                     'job_continue_on_error': None,
@@ -1511,15 +1602,14 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                               "== 'workflow_dispatch' && "
                                                               "needs.image_source.result == 'success'",
                                                     'job_needs': 'image_source',
-                                                    'job_outputs': {'pi_envoy': '${{ '
-                                                                                'steps.image.outputs.pi_envoy '
-                                                                                '}}',
+                                                    'job_outputs': {'version': '${{ '
+                                                                               'steps.image.outputs.label }}',
                                                                     'pi_legion': '${{ '
                                                                                  'steps.image.outputs.pi_legion '
                                                                                  '}}',
-                                                                    'version': '${{ '
-                                                                               'steps.image.outputs.label '
-                                                                               '}}'},
+                                                                    'pi_envoy': '${{ '
+                                                                                'steps.image.outputs.pi_envoy '
+                                                                                '}}'},
                                                     'job_services': None,
                                                     'job_strategy': None,
                                                     'kind': 'run',
@@ -1528,7 +1618,7 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                     'with': {},
                                                     'workflow_defaults': None,
                                                     'working_directory': None},
-                                            'context': (57, 68, 102, 6)},
+                                            'context': (57, 128, 102, 6)},
  'release.yaml:worker_image_test:plugins': {'kind': 'run',
                                             'pin': 'literal',
                                             'program': 'resolved() {\n'
@@ -1565,13 +1655,13 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                     'defaults_run_shell': None,
                                                     'effective_shell': None,
                                                     'effective_working_directory': '.release-source',
-                                                    'env.job': {'RELEASE_PLAN': '{}',
-                                                                'RELEASE_SHA': '${{ '
+                                                    'env.job': {'RELEASE_SHA': '${{ '
                                                                                'needs.image_source.outputs.commit '
-                                                                               '}}'},
+                                                                               '}}',
+                                                                'RELEASE_PLAN': '{}'},
                                                     'env.step': {'GH_TOKEN': '${{ github.token }}'},
-                                                    'env.workflow': {'GOPROXY': 'https://proxy.golang.org|direct',
-                                                                     'RELEASE_SHA': '${{ github.sha }}'},
+                                                    'env.workflow': {'RELEASE_SHA': '${{ github.sha }}',
+                                                                     'GOPROXY': 'https://proxy.golang.org|direct'},
                                                     'if': "github.event_name == 'workflow_dispatch'",
                                                     'job_container': None,
                                                     'job_continue_on_error': None,
@@ -1580,15 +1670,14 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                               "== 'workflow_dispatch' && "
                                                               "needs.image_source.result == 'success'",
                                                     'job_needs': 'image_source',
-                                                    'job_outputs': {'pi_envoy': '${{ '
-                                                                                'steps.image.outputs.pi_envoy '
-                                                                                '}}',
+                                                    'job_outputs': {'version': '${{ '
+                                                                               'steps.image.outputs.label }}',
                                                                     'pi_legion': '${{ '
                                                                                  'steps.image.outputs.pi_legion '
                                                                                  '}}',
-                                                                    'version': '${{ '
-                                                                               'steps.image.outputs.label '
-                                                                               '}}'},
+                                                                    'pi_envoy': '${{ '
+                                                                                'steps.image.outputs.pi_envoy '
+                                                                                '}}'},
                                                     'job_services': None,
                                                     'job_strategy': None,
                                                     'kind': 'run',
@@ -1597,7 +1686,7 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                     'with': {},
                                                     'workflow_defaults': None,
                                                     'working_directory': None},
-                                            'context': (57, 68, 102, 6, 89)},
+                                            'context': (57, 128, 102, 6, 89)},
  'release.yaml:worker_image_test:worker_notices': {'kind': 'uses',
                                                    'pin': None,
                                                    'allowed_outputs': ('build-contexts',),
@@ -1605,14 +1694,14 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                            'defaults_run_shell': None,
                                                            'effective_shell': None,
                                                            'effective_working_directory': '.release-source',
-                                                           'env.job': {'RELEASE_PLAN': '{}',
-                                                                       'RELEASE_SHA': '${{ '
+                                                           'env.job': {'RELEASE_SHA': '${{ '
                                                                                       'needs.image_source.outputs.commit '
-                                                                                      '}}'},
+                                                                                      '}}',
+                                                                       'RELEASE_PLAN': '{}'},
                                                            'env.step': {},
-                                                           'env.workflow': {'GOPROXY': 'https://proxy.golang.org|direct',
-                                                                            'RELEASE_SHA': '${{ github.sha '
-                                                                                           '}}'},
+                                                           'env.workflow': {'RELEASE_SHA': '${{ github.sha '
+                                                                                           '}}',
+                                                                            'GOPROXY': 'https://proxy.golang.org|direct'},
                                                            'if': None,
                                                            'job_container': None,
                                                            'job_continue_on_error': None,
@@ -1622,15 +1711,15 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                                      "'workflow_dispatch' && "
                                                                      "needs.image_source.result == 'success'",
                                                            'job_needs': 'image_source',
-                                                           'job_outputs': {'pi_envoy': '${{ '
-                                                                                       'steps.image.outputs.pi_envoy '
-                                                                                       '}}',
+                                                           'job_outputs': {'version': '${{ '
+                                                                                      'steps.image.outputs.label '
+                                                                                      '}}',
                                                                            'pi_legion': '${{ '
                                                                                         'steps.image.outputs.pi_legion '
                                                                                         '}}',
-                                                                           'version': '${{ '
-                                                                                      'steps.image.outputs.label '
-                                                                                      '}}'},
+                                                                           'pi_envoy': '${{ '
+                                                                                       'steps.image.outputs.pi_envoy '
+                                                                                       '}}'},
                                                            'job_services': None,
                                                            'job_strategy': None,
                                                            'kind': 'uses',
@@ -1639,7 +1728,7 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                            'with': {'source-directory': '.release-source'},
                                                            'workflow_defaults': None,
                                                            'working_directory': None},
-                                                   'context': (57, 68, 102)},
+                                                   'context': (57, 128, 102)},
  'release.yaml:worker_image_test:contract_order': {'kind': 'run',
                                                    'pin': 'literal',
                                                    'program': 'stamp=$(bash scripts/daemon-contract-order.sh '
@@ -1651,15 +1740,15 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                            'defaults_run_shell': None,
                                                            'effective_shell': None,
                                                            'effective_working_directory': '.release-source',
-                                                           'env.job': {'RELEASE_PLAN': '{}',
-                                                                       'RELEASE_SHA': '${{ '
+                                                           'env.job': {'RELEASE_SHA': '${{ '
                                                                                       'needs.image_source.outputs.commit '
-                                                                                      '}}'},
+                                                                                      '}}',
+                                                                       'RELEASE_PLAN': '{}'},
                                                            'env.step': {},
-                                                           'env.workflow': {'GOPROXY': 'https://proxy.golang.org|direct',
-                                                                            'RELEASE_SHA': '${{ github.sha '
-                                                                                           '}}'},
-                                                           'if': None,
+                                                           'env.workflow': {'RELEASE_SHA': '${{ github.sha '
+                                                                                           '}}',
+                                                                            'GOPROXY': 'https://proxy.golang.org|direct'},
+                                                           'if': "github.event_name == 'workflow_dispatch'",
                                                            'job_container': None,
                                                            'job_continue_on_error': None,
                                                            'job_defaults': {'run': {'working-directory': '.release-source'}},
@@ -1668,15 +1757,15 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                                      "'workflow_dispatch' && "
                                                                      "needs.image_source.result == 'success'",
                                                            'job_needs': 'image_source',
-                                                           'job_outputs': {'pi_envoy': '${{ '
-                                                                                       'steps.image.outputs.pi_envoy '
-                                                                                       '}}',
+                                                           'job_outputs': {'version': '${{ '
+                                                                                      'steps.image.outputs.label '
+                                                                                      '}}',
                                                                            'pi_legion': '${{ '
                                                                                         'steps.image.outputs.pi_legion '
                                                                                         '}}',
-                                                                           'version': '${{ '
-                                                                                      'steps.image.outputs.label '
-                                                                                      '}}'},
+                                                                           'pi_envoy': '${{ '
+                                                                                       'steps.image.outputs.pi_envoy '
+                                                                                       '}}'},
                                                            'job_services': None,
                                                            'job_strategy': None,
                                                            'kind': 'run',
@@ -1685,7 +1774,7 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                            'with': {},
                                                            'workflow_defaults': None,
                                                            'working_directory': None},
-                                                   'context': (57, 68, 102, 6, 89, 63, 111)},
+                                                   'context': (57, 128, 102, 6, 89, 63, 111)},
  'release.yaml:dist_build:archive': {'kind': 'run',
                                      'pin': 'literal',
                                      'program': 'test "$RELEASE_SHA" = "$(git rev-parse HEAD)"\n'
@@ -1707,20 +1796,20 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                              'defaults_run_shell': None,
                                              'effective_shell': None,
                                              'effective_working_directory': '.release-source',
-                                             'env.job': {'RELEASE_PLAN': '${{ '
-                                                                         'needs.plan_and_reserve.outputs.plan '
-                                                                         "|| '{}' }}",
-                                                         'RELEASE_SHA': '${{ '
+                                             'env.job': {'RELEASE_SHA': '${{ '
                                                                         'needs.image_source.outputs.commit '
                                                                         '}}',
+                                                         'RELEASE_PLAN': '${{ '
+                                                                         'needs.plan_and_reserve.outputs.plan '
+                                                                         "|| '{}' }}",
                                                          'VERSION': "${{ github.event_name == 'push' && "
                                                                     'fromJSON(needs.plan_and_reserve.outputs.plan).legion.version '
                                                                     '|| '
                                                                     'needs.worker_image_test.outputs.version '
                                                                     '}}'},
                                              'env.step': {},
-                                             'env.workflow': {'GOPROXY': 'https://proxy.golang.org|direct',
-                                                              'RELEASE_SHA': '${{ github.sha }}'},
+                                             'env.workflow': {'RELEASE_SHA': '${{ github.sha }}',
+                                                              'GOPROXY': 'https://proxy.golang.org|direct'},
                                              'if': "steps.dist_recipe.outputs.present == 'true'",
                                              'job_container': None,
                                              'job_continue_on_error': None,
@@ -1737,8 +1826,8 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                              'job_needs': ['plan_and_reserve',
                                                            'image_source',
                                                            'worker_image_test'],
-                                             'job_outputs': {'digest': '${{ steps.archive.outputs.digest }}',
-                                                             'image': '${{ steps.archive.outputs.image }}'},
+                                             'job_outputs': {'image': '${{ steps.archive.outputs.image }}',
+                                                             'digest': '${{ steps.archive.outputs.digest }}'},
                                              'job_services': None,
                                              'job_strategy': None,
                                              'kind': 'run',
@@ -1747,7 +1836,7 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                              'with': {},
                                              'workflow_defaults': None,
                                              'working_directory': None},
-                                     'context': (57, 68, 113, 95, 42, 84, 115)},
+                                     'context': (57, 128, 113, 95, 74, 84, 134)},
  'release.yaml:dist_build:dist_recipe': {'kind': 'run',
                                          'pin': 'literal',
                                          'program': 'recipe=bazel/images/legion-dist/BUILD.bazel\n'
@@ -1764,20 +1853,20 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                  'defaults_run_shell': None,
                                                  'effective_shell': 'bash',
                                                  'effective_working_directory': '.release-source',
-                                                 'env.job': {'RELEASE_PLAN': '${{ '
-                                                                             'needs.plan_and_reserve.outputs.plan '
-                                                                             "|| '{}' }}",
-                                                             'RELEASE_SHA': '${{ '
+                                                 'env.job': {'RELEASE_SHA': '${{ '
                                                                             'needs.image_source.outputs.commit '
                                                                             '}}',
+                                                             'RELEASE_PLAN': '${{ '
+                                                                             'needs.plan_and_reserve.outputs.plan '
+                                                                             "|| '{}' }}",
                                                              'VERSION': "${{ github.event_name == 'push' && "
                                                                         'fromJSON(needs.plan_and_reserve.outputs.plan).legion.version '
                                                                         '|| '
                                                                         'needs.worker_image_test.outputs.version '
                                                                         '}}'},
                                                  'env.step': {},
-                                                 'env.workflow': {'GOPROXY': 'https://proxy.golang.org|direct',
-                                                                  'RELEASE_SHA': '${{ github.sha }}'},
+                                                 'env.workflow': {'RELEASE_SHA': '${{ github.sha }}',
+                                                                  'GOPROXY': 'https://proxy.golang.org|direct'},
                                                  'if': None,
                                                  'job_container': None,
                                                  'job_continue_on_error': None,
@@ -1794,10 +1883,10 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                  'job_needs': ['plan_and_reserve',
                                                                'image_source',
                                                                'worker_image_test'],
-                                                 'job_outputs': {'digest': '${{ steps.archive.outputs.digest '
-                                                                           '}}',
-                                                                 'image': '${{ steps.archive.outputs.image '
-                                                                          '}}'},
+                                                 'job_outputs': {'image': '${{ steps.archive.outputs.image '
+                                                                          '}}',
+                                                                 'digest': '${{ steps.archive.outputs.digest '
+                                                                           '}}'},
                                                  'job_services': None,
                                                  'job_strategy': None,
                                                  'kind': 'run',
@@ -1806,7 +1895,7 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                  'with': {},
                                                  'workflow_defaults': None,
                                                  'working_directory': None},
-                                         'context': (57, 68)},
+                                         'context': (57, 128)},
  'release.yaml:dist_build:notices': {'kind': 'uses',
                                      'pin': None,
                                      'allowed_outputs': ('build-contexts',),
@@ -1814,20 +1903,20 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                              'defaults_run_shell': None,
                                              'effective_shell': None,
                                              'effective_working_directory': '.release-source',
-                                             'env.job': {'RELEASE_PLAN': '${{ '
-                                                                         'needs.plan_and_reserve.outputs.plan '
-                                                                         "|| '{}' }}",
-                                                         'RELEASE_SHA': '${{ '
+                                             'env.job': {'RELEASE_SHA': '${{ '
                                                                         'needs.image_source.outputs.commit '
                                                                         '}}',
+                                                         'RELEASE_PLAN': '${{ '
+                                                                         'needs.plan_and_reserve.outputs.plan '
+                                                                         "|| '{}' }}",
                                                          'VERSION': "${{ github.event_name == 'push' && "
                                                                     'fromJSON(needs.plan_and_reserve.outputs.plan).legion.version '
                                                                     '|| '
                                                                     'needs.worker_image_test.outputs.version '
                                                                     '}}'},
                                              'env.step': {},
-                                             'env.workflow': {'GOPROXY': 'https://proxy.golang.org|direct',
-                                                              'RELEASE_SHA': '${{ github.sha }}'},
+                                             'env.workflow': {'RELEASE_SHA': '${{ github.sha }}',
+                                                              'GOPROXY': 'https://proxy.golang.org|direct'},
                                              'if': "steps.dist_recipe.outputs.present == 'true'",
                                              'job_container': None,
                                              'job_continue_on_error': None,
@@ -1844,18 +1933,18 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                              'job_needs': ['plan_and_reserve',
                                                            'image_source',
                                                            'worker_image_test'],
-                                             'job_outputs': {'digest': '${{ steps.archive.outputs.digest }}',
-                                                             'image': '${{ steps.archive.outputs.image }}'},
+                                             'job_outputs': {'image': '${{ steps.archive.outputs.image }}',
+                                                             'digest': '${{ steps.archive.outputs.digest }}'},
                                              'job_services': None,
                                              'job_strategy': None,
                                              'kind': 'uses',
                                              'shell': None,
                                              'uses': './.github/actions/worker-notice-sources',
-                                             'with': {'save-repository-cache': 'false',
-                                                      'source-directory': '.release-source'},
+                                             'with': {'source-directory': '.release-source',
+                                                      'save-repository-cache': 'false'},
                                              'workflow_defaults': None,
                                              'working_directory': None},
-                                     'context': (57, 68, 113)},
+                                     'context': (57, 128, 113)},
  'release.yaml:dist_build:contract_order': {'kind': 'run',
                                             'pin': 'literal',
                                             'program': 'stamp=$(bash scripts/daemon-contract-order.sh '
@@ -1867,12 +1956,12 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                     'defaults_run_shell': None,
                                                     'effective_shell': None,
                                                     'effective_working_directory': '.release-source',
-                                                    'env.job': {'RELEASE_PLAN': '${{ '
-                                                                                'needs.plan_and_reserve.outputs.plan '
-                                                                                "|| '{}' }}",
-                                                                'RELEASE_SHA': '${{ '
+                                                    'env.job': {'RELEASE_SHA': '${{ '
                                                                                'needs.image_source.outputs.commit '
                                                                                '}}',
+                                                                'RELEASE_PLAN': '${{ '
+                                                                                'needs.plan_and_reserve.outputs.plan '
+                                                                                "|| '{}' }}",
                                                                 'VERSION': "${{ github.event_name == 'push' "
                                                                            '&& '
                                                                            'fromJSON(needs.plan_and_reserve.outputs.plan).legion.version '
@@ -1880,9 +1969,10 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                                            'needs.worker_image_test.outputs.version '
                                                                            '}}'},
                                                     'env.step': {},
-                                                    'env.workflow': {'GOPROXY': 'https://proxy.golang.org|direct',
-                                                                     'RELEASE_SHA': '${{ github.sha }}'},
-                                                    'if': "steps.dist_recipe.outputs.present == 'true'",
+                                                    'env.workflow': {'RELEASE_SHA': '${{ github.sha }}',
+                                                                     'GOPROXY': 'https://proxy.golang.org|direct'},
+                                                    'if': "github.event_name == 'workflow_dispatch' && "
+                                                          "steps.dist_recipe.outputs.present == 'true'",
                                                     'job_container': None,
                                                     'job_continue_on_error': None,
                                                     'job_defaults': {'run': {'working-directory': '.release-source'}},
@@ -1898,12 +1988,11 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                     'job_needs': ['plan_and_reserve',
                                                                   'image_source',
                                                                   'worker_image_test'],
-                                                    'job_outputs': {'digest': '${{ '
+                                                    'job_outputs': {'image': '${{ '
+                                                                             'steps.archive.outputs.image }}',
+                                                                    'digest': '${{ '
                                                                               'steps.archive.outputs.digest '
-                                                                              '}}',
-                                                                    'image': '${{ '
-                                                                             'steps.archive.outputs.image '
-                                                                             '}}'},
+                                                                              '}}'},
                                                     'job_services': None,
                                                     'job_strategy': None,
                                                     'kind': 'run',
@@ -1912,8 +2001,8 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                     'with': {},
                                                     'workflow_defaults': None,
                                                     'working_directory': None},
-                                            'context': (57, 68, 113, 95)},
- 'release.yaml:infra_build:provider': {'kind': 'run',
+                                            'context': (57, 128, 113, 95)},
+ 'release.yaml:infra_check:provider': {'kind': 'run',
                                        'pin': 'literal',
                                        'program': 'version=$(jq -er .version '
                                                   'packages/envoy/infra/aws-provider/pins.json)\n'
@@ -1925,8 +2014,8 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                'effective_working_directory': None,
                                                'env.job': {},
                                                'env.step': {},
-                                               'env.workflow': {'GOPROXY': 'https://proxy.golang.org|direct',
-                                                                'RELEASE_SHA': '${{ github.sha }}'},
+                                               'env.workflow': {'RELEASE_SHA': '${{ github.sha }}',
+                                                                'GOPROXY': 'https://proxy.golang.org|direct'},
                                                'if': None,
                                                'job_container': None,
                                                'job_continue_on_error': None,
@@ -1977,8 +2066,8 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                                             'needs.image_source.outputs.commit '
                                                                             '}}'},
                                                  'env.step': {},
-                                                 'env.workflow': {'GOPROXY': 'https://proxy.golang.org|direct',
-                                                                  'RELEASE_SHA': '${{ github.sha }}'},
+                                                 'env.workflow': {'RELEASE_SHA': '${{ github.sha }}',
+                                                                  'GOPROXY': 'https://proxy.golang.org|direct'},
                                                  'if': None,
                                                  'job_container': None,
                                                  'job_continue_on_error': None,
@@ -2021,10 +2110,10 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                                                            'needs.image_source.outputs.commit '
                                                                                            '}}'},
                                                                 'env.step': {},
-                                                                'env.workflow': {'GOPROXY': 'https://proxy.golang.org|direct',
-                                                                                 'RELEASE_SHA': '${{ '
+                                                                'env.workflow': {'RELEASE_SHA': '${{ '
                                                                                                 'github.sha '
-                                                                                                '}}'},
+                                                                                                '}}',
+                                                                                 'GOPROXY': 'https://proxy.golang.org|direct'},
                                                                 'if': None,
                                                                 'job_container': None,
                                                                 'job_continue_on_error': None,
@@ -2062,18 +2151,18 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                                'defaults_run_shell': None,
                                                                'effective_shell': 'bash',
                                                                'effective_working_directory': None,
-                                                               'env.job': {'LOADTEST_DOCKERFILE': 'packages/envoy/docker/loadtest.Dockerfile',
-                                                                           'LOADTEST_SMOKE_IMAGE': 'legion-loadtest:smoke',
+                                                               'env.job': {'RELEASE_SHA': '${{ '
+                                                                                          'needs.image_source.outputs.commit '
+                                                                                          '}}',
                                                                            'OCI_ARCHIVE': 'loadtest',
                                                                            'OCI_ARTIFACT': 'loadtest-oci',
-                                                                           'RELEASE_SHA': '${{ '
-                                                                                          'needs.image_source.outputs.commit '
-                                                                                          '}}'},
+                                                                           'LOADTEST_DOCKERFILE': 'packages/envoy/docker/loadtest.Dockerfile',
+                                                                           'LOADTEST_SMOKE_IMAGE': 'legion-loadtest:smoke'},
                                                                'env.step': {},
-                                                               'env.workflow': {'GOPROXY': 'https://proxy.golang.org|direct',
-                                                                                'RELEASE_SHA': '${{ '
+                                                               'env.workflow': {'RELEASE_SHA': '${{ '
                                                                                                'github.sha '
-                                                                                               '}}'},
+                                                                                               '}}',
+                                                                                'GOPROXY': 'https://proxy.golang.org|direct'},
                                                                'if': None,
                                                                'job_container': None,
                                                                'job_continue_on_error': None,
@@ -2122,8 +2211,8 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                                                     'needs.image_source.outputs.commit '
                                                                                     '}}'},
                                                          'env.step': {},
-                                                         'env.workflow': {'GOPROXY': 'https://proxy.golang.org|direct',
-                                                                          'RELEASE_SHA': '${{ github.sha }}'},
+                                                         'env.workflow': {'RELEASE_SHA': '${{ github.sha }}',
+                                                                          'GOPROXY': 'https://proxy.golang.org|direct'},
                                                          'if': None,
                                                          'job_container': None,
                                                          'job_continue_on_error': None,
@@ -2154,33 +2243,33 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                     'defaults_run_shell': None,
                                                     'effective_shell': None,
                                                     'effective_working_directory': None,
-                                                    'env.job': {'CLAUDE': '${{ '
+                                                    'env.job': {'PI_ENVOY': '${{ '
+                                                                            'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
+                                                                            '}}',
+                                                                'PI_LEGION': '${{ '
+                                                                             'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
+                                                                             '}}',
+                                                                'PI_DISPATCH': '${{ '
+                                                                               'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
+                                                                               '}}',
+                                                                'CLAUDE': '${{ '
                                                                           'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.version '
                                                                           '}}',
+                                                                'PI_ENVOY_STATE': '${{ '
+                                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
+                                                                                  '}}',
+                                                                'PI_LEGION_STATE': '${{ '
+                                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
+                                                                                   '}}',
+                                                                'PI_DISPATCH_STATE': '${{ '
+                                                                                     'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
+                                                                                     '}}',
                                                                 'CLAUDE_STATE': '${{ '
                                                                                 'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.state '
                                                                                 '}}',
                                                                 'LEGION_STATE': '${{ '
                                                                                 'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
-                                                                                '}}',
-                                                                'PI_DISPATCH': '${{ '
-                                                                               'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
-                                                                               '}}',
-                                                                'PI_DISPATCH_STATE': '${{ '
-                                                                                     'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
-                                                                                     '}}',
-                                                                'PI_ENVOY': '${{ '
-                                                                            'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
-                                                                            '}}',
-                                                                'PI_ENVOY_STATE': '${{ '
-                                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
-                                                                                  '}}',
-                                                                'PI_LEGION': '${{ '
-                                                                             'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
-                                                                             '}}',
-                                                                'PI_LEGION_STATE': '${{ '
-                                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
-                                                                                   '}}'},
+                                                                                '}}'},
                                                     'env.step': {},
                                                     'env.workflow': {},
                                                     'if': '!cancelled() && steps.validated.outcome == '
@@ -2262,52 +2351,52 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                               'defaults_run_shell': None,
                                               'effective_shell': None,
                                               'effective_working_directory': None,
-                                              'env.job': {'CLAUDE': '${{ '
+                                              'env.job': {'PI_ENVOY': '${{ '
+                                                                      'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
+                                                                      '}}',
+                                                          'PI_LEGION': '${{ '
+                                                                       'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
+                                                                       '}}',
+                                                          'PI_DISPATCH': '${{ '
+                                                                         'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
+                                                                         '}}',
+                                                          'CLAUDE': '${{ '
                                                                     'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.version '
                                                                     '}}',
+                                                          'PI_ENVOY_STATE': '${{ '
+                                                                            'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
+                                                                            '}}',
+                                                          'PI_LEGION_STATE': '${{ '
+                                                                             'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
+                                                                             '}}',
+                                                          'PI_DISPATCH_STATE': '${{ '
+                                                                               'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
+                                                                               '}}',
                                                           'CLAUDE_STATE': '${{ '
                                                                           'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.state '
                                                                           '}}',
                                                           'LEGION_STATE': '${{ '
                                                                           'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
-                                                                          '}}',
-                                                          'PI_DISPATCH': '${{ '
-                                                                         'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
-                                                                         '}}',
-                                                          'PI_DISPATCH_STATE': '${{ '
-                                                                               'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
-                                                                               '}}',
-                                                          'PI_ENVOY': '${{ '
-                                                                      'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
-                                                                      '}}',
-                                                          'PI_ENVOY_STATE': '${{ '
-                                                                            'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
-                                                                            '}}',
-                                                          'PI_LEGION': '${{ '
-                                                                       'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
-                                                                       '}}',
-                                                          'PI_LEGION_STATE': '${{ '
-                                                                             'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
-                                                                             '}}'},
-                                              'env.step': {'CLAUDE_TAG_PREFIX': '${{ '
-                                                                                'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.tag_prefix '
-                                                                                '}}',
-                                                           'GH_TOKEN': '${{ github.token }}',
+                                                                          '}}'},
+                                              'env.step': {'GH_TOKEN': '${{ github.token }}',
+                                                           'PLAN': '${{ '
+                                                                   'fromJSON(inputs.builds).plan_and_reserve.outputs.plan '
+                                                                   '}}',
                                                            'LEGION_TAG_PREFIX': '${{ '
                                                                                 'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.tag_prefix '
                                                                                 '}}',
-                                                           'PI_DISPATCH_TAG_PREFIX': '${{ '
-                                                                                     'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.tag_prefix '
-                                                                                     '}}',
                                                            'PI_ENVOY_TAG_PREFIX': '${{ '
                                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.tag_prefix '
                                                                                   '}}',
                                                            'PI_LEGION_TAG_PREFIX': '${{ '
                                                                                    'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.tag_prefix '
                                                                                    '}}',
-                                                           'PLAN': '${{ '
-                                                                   'fromJSON(inputs.builds).plan_and_reserve.outputs.plan '
-                                                                   '}}'},
+                                                           'PI_DISPATCH_TAG_PREFIX': '${{ '
+                                                                                     'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.tag_prefix '
+                                                                                     '}}',
+                                                           'CLAUDE_TAG_PREFIX': '${{ '
+                                                                                'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.tag_prefix '
+                                                                                '}}'},
                                               'env.workflow': {},
                                               'if': None,
                                               'job_container': None,
@@ -2345,33 +2434,33 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                           'defaults_run_shell': None,
                                                           'effective_shell': None,
                                                           'effective_working_directory': None,
-                                                          'env.job': {'CLAUDE': '${{ '
+                                                          'env.job': {'PI_ENVOY': '${{ '
+                                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
+                                                                                  '}}',
+                                                                      'PI_LEGION': '${{ '
+                                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
+                                                                                   '}}',
+                                                                      'PI_DISPATCH': '${{ '
+                                                                                     'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
+                                                                                     '}}',
+                                                                      'CLAUDE': '${{ '
                                                                                 'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.version '
                                                                                 '}}',
+                                                                      'PI_ENVOY_STATE': '${{ '
+                                                                                        'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
+                                                                                        '}}',
+                                                                      'PI_LEGION_STATE': '${{ '
+                                                                                         'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
+                                                                                         '}}',
+                                                                      'PI_DISPATCH_STATE': '${{ '
+                                                                                           'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
+                                                                                           '}}',
                                                                       'CLAUDE_STATE': '${{ '
                                                                                       'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.state '
                                                                                       '}}',
                                                                       'LEGION_STATE': '${{ '
                                                                                       'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
-                                                                                      '}}',
-                                                                      'PI_DISPATCH': '${{ '
-                                                                                     'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
-                                                                                     '}}',
-                                                                      'PI_DISPATCH_STATE': '${{ '
-                                                                                           'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
-                                                                                           '}}',
-                                                                      'PI_ENVOY': '${{ '
-                                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
-                                                                                  '}}',
-                                                                      'PI_ENVOY_STATE': '${{ '
-                                                                                        'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
-                                                                                        '}}',
-                                                                      'PI_LEGION': '${{ '
-                                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
-                                                                                   '}}',
-                                                                      'PI_LEGION_STATE': '${{ '
-                                                                                         'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
-                                                                                         '}}'},
+                                                                                      '}}'},
                                                           'env.step': {},
                                                           'env.workflow': {},
                                                           'if': '!cancelled() && steps.source.outcome == '
@@ -2432,31 +2521,31 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                      'defaults_run_shell': None,
                                                      'effective_shell': None,
                                                      'effective_working_directory': None,
-                                                     'env.job': {'DIST_DIGEST': '${{ '
-                                                                                'fromJSON(inputs.builds).dist_build.outputs.digest '
-                                                                                '}}',
-                                                                 'DIST_IMAGE': '${{ '
-                                                                               'fromJSON(inputs.builds).dist_build.outputs.image '
-                                                                               '}}',
-                                                                 'LEGION': '${{ '
+                                                     'env.job': {'LEGION': '${{ '
                                                                            'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.version '
                                                                            '}}',
                                                                  'LEGION_STATE': '${{ '
                                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
                                                                                  '}}',
+                                                                 'WORKER_IMAGE': '${{ '
+                                                                                 'fromJSON(inputs.builds).worker_image.outputs.image '
+                                                                                 '}}',
                                                                  'WORKER_DIGEST': '${{ '
                                                                                   'fromJSON(inputs.builds).worker_image.outputs.digest '
                                                                                   '}}',
-                                                                 'WORKER_IMAGE': '${{ '
-                                                                                 'fromJSON(inputs.builds).worker_image.outputs.image '
-                                                                                 '}}'},
+                                                                 'DIST_IMAGE': '${{ '
+                                                                               'fromJSON(inputs.builds).dist_build.outputs.image '
+                                                                               '}}',
+                                                                 'DIST_DIGEST': '${{ '
+                                                                                'fromJSON(inputs.builds).dist_build.outputs.digest '
+                                                                                '}}'},
                                                      'env.step': {'GH_TOKEN': '${{ github.token }}',
-                                                                  'LEGION_TAG_PREFIX': '${{ '
-                                                                                       'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.tag_prefix '
-                                                                                       '}}',
                                                                   'PLAN': '${{ '
                                                                           'fromJSON(inputs.builds).plan_and_reserve.outputs.plan '
-                                                                          '}}'},
+                                                                          '}}',
+                                                                  'LEGION_TAG_PREFIX': '${{ '
+                                                                                       'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.tag_prefix '
+                                                                                       '}}'},
                                                      'env.workflow': {},
                                                      'if': None,
                                                      'job_container': None,
@@ -2488,24 +2577,24 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                    'defaults_run_shell': None,
                                                    'effective_shell': None,
                                                    'effective_working_directory': None,
-                                                   'env.job': {'DIST_DIGEST': '${{ '
-                                                                              'fromJSON(inputs.builds).dist_build.outputs.digest '
-                                                                              '}}',
-                                                               'DIST_IMAGE': '${{ '
-                                                                             'fromJSON(inputs.builds).dist_build.outputs.image '
-                                                                             '}}',
-                                                               'LEGION': '${{ '
+                                                   'env.job': {'LEGION': '${{ '
                                                                          'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.version '
                                                                          '}}',
                                                                'LEGION_STATE': '${{ '
                                                                                'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
                                                                                '}}',
+                                                               'WORKER_IMAGE': '${{ '
+                                                                               'fromJSON(inputs.builds).worker_image.outputs.image '
+                                                                               '}}',
                                                                'WORKER_DIGEST': '${{ '
                                                                                 'fromJSON(inputs.builds).worker_image.outputs.digest '
                                                                                 '}}',
-                                                               'WORKER_IMAGE': '${{ '
-                                                                               'fromJSON(inputs.builds).worker_image.outputs.image '
-                                                                               '}}'},
+                                                               'DIST_IMAGE': '${{ '
+                                                                             'fromJSON(inputs.builds).dist_build.outputs.image '
+                                                                             '}}',
+                                                               'DIST_DIGEST': '${{ '
+                                                                              'fromJSON(inputs.builds).dist_build.outputs.digest '
+                                                                              '}}'},
                                                    'env.step': {'GH_TOKEN': '${{ github.token }}'},
                                                    'env.workflow': {},
                                                    'if': '${{ !cancelled() && steps.worker_registry.outcome '
@@ -2540,31 +2629,31 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                             'defaults_run_shell': None,
                                                             'effective_shell': None,
                                                             'effective_working_directory': None,
-                                                            'env.job': {'DIST_DIGEST': '${{ '
-                                                                                       'fromJSON(inputs.builds).dist_build.outputs.digest '
-                                                                                       '}}',
-                                                                        'DIST_IMAGE': '${{ '
-                                                                                      'fromJSON(inputs.builds).dist_build.outputs.image '
-                                                                                      '}}',
-                                                                        'LEGION': '${{ '
+                                                            'env.job': {'LEGION': '${{ '
                                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.version '
                                                                                   '}}',
                                                                         'LEGION_STATE': '${{ '
                                                                                         'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
                                                                                         '}}',
+                                                                        'WORKER_IMAGE': '${{ '
+                                                                                        'fromJSON(inputs.builds).worker_image.outputs.image '
+                                                                                        '}}',
                                                                         'WORKER_DIGEST': '${{ '
                                                                                          'fromJSON(inputs.builds).worker_image.outputs.digest '
                                                                                          '}}',
-                                                                        'WORKER_IMAGE': '${{ '
-                                                                                        'fromJSON(inputs.builds).worker_image.outputs.image '
-                                                                                        '}}'},
+                                                                        'DIST_IMAGE': '${{ '
+                                                                                      'fromJSON(inputs.builds).dist_build.outputs.image '
+                                                                                      '}}',
+                                                                        'DIST_DIGEST': '${{ '
+                                                                                       'fromJSON(inputs.builds).dist_build.outputs.digest '
+                                                                                       '}}'},
                                                             'env.step': {'GH_TOKEN': '${{ github.token }}',
-                                                                         'RELEASE_TAG': '${{ '
-                                                                                        'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.tag '
-                                                                                        '}}',
                                                                          'RELEASE_TAG_PREFIX': '${{ '
                                                                                                'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.tag_prefix '
-                                                                                               '}}'},
+                                                                                               '}}',
+                                                                         'RELEASE_TAG': '${{ '
+                                                                                        'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.tag '
+                                                                                        '}}'},
                                                             'env.workflow': {},
                                                             'if': '${{ !cancelled() && '
                                                                   "steps.legion_assets.outcome == 'success' "
@@ -2616,24 +2705,24 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                         'defaults_run_shell': None,
                                                         'effective_shell': None,
                                                         'effective_working_directory': None,
-                                                        'env.job': {'DIST_DIGEST': '${{ '
-                                                                                   'fromJSON(inputs.builds).dist_build.outputs.digest '
-                                                                                   '}}',
-                                                                    'DIST_IMAGE': '${{ '
-                                                                                  'fromJSON(inputs.builds).dist_build.outputs.image '
-                                                                                  '}}',
-                                                                    'LEGION': '${{ '
+                                                        'env.job': {'LEGION': '${{ '
                                                                               'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.version '
                                                                               '}}',
                                                                     'LEGION_STATE': '${{ '
                                                                                     'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
                                                                                     '}}',
+                                                                    'WORKER_IMAGE': '${{ '
+                                                                                    'fromJSON(inputs.builds).worker_image.outputs.image '
+                                                                                    '}}',
                                                                     'WORKER_DIGEST': '${{ '
                                                                                      'fromJSON(inputs.builds).worker_image.outputs.digest '
                                                                                      '}}',
-                                                                    'WORKER_IMAGE': '${{ '
-                                                                                    'fromJSON(inputs.builds).worker_image.outputs.image '
-                                                                                    '}}'},
+                                                                    'DIST_IMAGE': '${{ '
+                                                                                  'fromJSON(inputs.builds).dist_build.outputs.image '
+                                                                                  '}}',
+                                                                    'DIST_DIGEST': '${{ '
+                                                                                   'fromJSON(inputs.builds).dist_build.outputs.digest '
+                                                                                   '}}'},
                                                         'env.step': {'GH_TOKEN': '${{ github.token }}',
                                                                      'RELEASE_TAG': '${{ '
                                                                                     'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.tag '
@@ -2699,12 +2788,12 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                                'job_defaults': None,
                                                                'job_if': "github.event_name == 'push'",
                                                                'job_needs': None,
-                                                               'job_outputs': {'digest': '${{ '
-                                                                                         'steps.listener.outputs.digest '
-                                                                                         '}}',
-                                                                               'image': '${{ '
+                                                               'job_outputs': {'image': '${{ '
                                                                                         'steps.image.outputs.name '
-                                                                                        '}}'},
+                                                                                        '}}',
+                                                                               'digest': '${{ '
+                                                                                         'steps.listener.outputs.digest '
+                                                                                         '}}'},
                                                                'job_services': None,
                                                                'job_strategy': None,
                                                                'kind': 'run',
@@ -2741,12 +2830,12 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                                   'job_defaults': None,
                                                                   'job_if': "github.event_name == 'push'",
                                                                   'job_needs': None,
-                                                                  'job_outputs': {'digest': '${{ '
-                                                                                            'steps.listener.outputs.digest '
-                                                                                            '}}',
-                                                                                  'image': '${{ '
+                                                                  'job_outputs': {'image': '${{ '
                                                                                            'steps.image.outputs.name '
-                                                                                           '}}'},
+                                                                                           '}}',
+                                                                                  'digest': '${{ '
+                                                                                            'steps.listener.outputs.digest '
+                                                                                            '}}'},
                                                                   'job_services': None,
                                                                   'job_strategy': None,
                                                                   'kind': 'run',
@@ -2775,12 +2864,12 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                                 'env.job': {'MERGE_PROOFS_ARCHIVE': 'envoy-merge-proofs-amd64.oci.tar'},
                                                                 'env.step': {'GH_TOKEN': '${{ github.token '
                                                                                          '}}',
-                                                                             'RELEASE_TAG': '${{ '
-                                                                                            'fromJSON(inputs.release_plan).tag '
-                                                                                            '}}',
                                                                              'RELEASE_TAG_PREFIX': '${{ '
                                                                                                    'fromJSON(inputs.release_plan).tag_prefix '
-                                                                                                   '}}'},
+                                                                                                   '}}',
+                                                                             'RELEASE_TAG': '${{ '
+                                                                                            'fromJSON(inputs.release_plan).tag '
+                                                                                            '}}'},
                                                                 'env.workflow': {},
                                                                 'if': "inputs.version != ''",
                                                                 'job_container': None,
@@ -2788,12 +2877,12 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                                 'job_defaults': None,
                                                                 'job_if': "github.event_name == 'push'",
                                                                 'job_needs': None,
-                                                                'job_outputs': {'digest': '${{ '
-                                                                                          'steps.listener.outputs.digest '
-                                                                                          '}}',
-                                                                                'image': '${{ '
+                                                                'job_outputs': {'image': '${{ '
                                                                                          'steps.image.outputs.name '
-                                                                                         '}}'},
+                                                                                         '}}',
+                                                                                'digest': '${{ '
+                                                                                          'steps.listener.outputs.digest '
+                                                                                          '}}'},
                                                                 'job_services': None,
                                                                 'job_strategy': None,
                                                                 'kind': 'run',
@@ -2832,12 +2921,12 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                                       'job_defaults': None,
                                                                       'job_if': "github.event_name == 'push'",
                                                                       'job_needs': None,
-                                                                      'job_outputs': {'digest': '${{ '
-                                                                                                'steps.listener.outputs.digest '
-                                                                                                '}}',
-                                                                                      'image': '${{ '
+                                                                      'job_outputs': {'image': '${{ '
                                                                                                'steps.image.outputs.name '
-                                                                                               '}}'},
+                                                                                               '}}',
+                                                                                      'digest': '${{ '
+                                                                                                'steps.listener.outputs.digest '
+                                                                                                '}}'},
                                                                       'job_services': None,
                                                                       'job_strategy': None,
                                                                       'kind': 'run',
@@ -2874,12 +2963,12 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                                 'job_defaults': None,
                                                                 'job_if': "github.event_name == 'push'",
                                                                 'job_needs': None,
-                                                                'job_outputs': {'digest': '${{ '
-                                                                                          'steps.listener.outputs.digest '
-                                                                                          '}}',
-                                                                                'image': '${{ '
+                                                                'job_outputs': {'image': '${{ '
                                                                                          'steps.image.outputs.name '
-                                                                                         '}}'},
+                                                                                         '}}',
+                                                                                'digest': '${{ '
+                                                                                          'steps.listener.outputs.digest '
+                                                                                          '}}'},
                                                                 'job_services': None,
                                                                 'job_strategy': None,
                                                                 'kind': 'run',
@@ -2905,12 +2994,12 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                         'effective_working_directory': None,
                                                         'env.job': {'VERSION': '${{ inputs.version }}'},
                                                         'env.step': {'GH_TOKEN': '${{ github.token }}',
-                                                                     'RELEASE_TAG': '${{ '
-                                                                                    'fromJSON(inputs.release_plan).tag '
-                                                                                    '}}',
                                                                      'RELEASE_TAG_PREFIX': '${{ '
                                                                                            'fromJSON(inputs.release_plan).tag_prefix '
-                                                                                           '}}'},
+                                                                                           '}}',
+                                                                     'RELEASE_TAG': '${{ '
+                                                                                    'fromJSON(inputs.release_plan).tag '
+                                                                                    '}}'},
                                                         'env.workflow': {},
                                                         'if': None,
                                                         'job_container': None,
@@ -3069,13 +3158,13 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                    'defaults_run_shell': None,
                                                    'effective_shell': None,
                                                    'effective_working_directory': None,
-                                                   'env.job': {'AWS_IDENTITY': '${{ inputs.provider_identity '
-                                                                               '}}',
+                                                   'env.job': {'VERSION': '${{ inputs.infra_version }}',
                                                                'AWS_VERSION': '${{ inputs.provider_version '
                                                                               '}}',
-                                                               'NATS_DIGEST': '${{ inputs.nats_digest }}',
+                                                               'AWS_IDENTITY': '${{ inputs.provider_identity '
+                                                                               '}}',
                                                                'NATS_IMAGE': 'ghcr.io/cybermonklabs/legion/ci',
-                                                               'VERSION': '${{ inputs.infra_version }}'},
+                                                               'NATS_DIGEST': '${{ inputs.nats_digest }}'},
                                                    'env.step': {'GH_TOKEN': '${{ github.token }}'},
                                                    'env.workflow': {},
                                                    'if': "inputs.nats_digest != ''",
@@ -3118,21 +3207,21 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                      'defaults_run_shell': None,
                                                      'effective_shell': None,
                                                      'effective_working_directory': None,
-                                                     'env.job': {'AWS_IDENTITY': '${{ '
-                                                                                 'inputs.provider_identity '
-                                                                                 '}}',
+                                                     'env.job': {'VERSION': '${{ inputs.infra_version }}',
                                                                  'AWS_VERSION': '${{ inputs.provider_version '
                                                                                 '}}',
-                                                                 'NATS_DIGEST': '${{ inputs.nats_digest }}',
-                                                                 'NATS_IMAGE': 'ghcr.io/cybermonklabs/legion/ci',
-                                                                 'VERSION': '${{ inputs.infra_version }}'},
-                                                     'env.step': {'GH_TOKEN': '${{ github.token }}',
-                                                                  'RELEASE_TAG': '${{ '
-                                                                                 'fromJSON(inputs.release_plan).tag '
+                                                                 'AWS_IDENTITY': '${{ '
+                                                                                 'inputs.provider_identity '
                                                                                  '}}',
+                                                                 'NATS_IMAGE': 'ghcr.io/cybermonklabs/legion/ci',
+                                                                 'NATS_DIGEST': '${{ inputs.nats_digest }}'},
+                                                     'env.step': {'GH_TOKEN': '${{ github.token }}',
                                                                   'RELEASE_TAG_PREFIX': '${{ '
                                                                                         'fromJSON(inputs.release_plan).tag_prefix '
-                                                                                        '}}'},
+                                                                                        '}}',
+                                                                  'RELEASE_TAG': '${{ '
+                                                                                 'fromJSON(inputs.release_plan).tag '
+                                                                                 '}}'},
                                                      'env.workflow': {},
                                                      'if': "inputs.infra_version != '' || "
                                                            "inputs.provider_identity != ''",
@@ -3186,10 +3275,10 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                                 'defaults_run_shell': None,
                                                                 'effective_shell': None,
                                                                 'effective_working_directory': None,
-                                                                'env.job': {'POSTGRES_DIGEST': '${{ '
+                                                                'env.job': {'POSTGRES_IMAGE': 'ghcr.io/cybermonklabs/legion/ci',
+                                                                            'POSTGRES_DIGEST': '${{ '
                                                                                                'inputs.postgres_digest '
-                                                                                               '}}',
-                                                                            'POSTGRES_IMAGE': 'ghcr.io/cybermonklabs/legion/ci'},
+                                                                                               '}}'},
                                                                 'env.step': {'GH_TOKEN': '${{ github.token '
                                                                                          '}}'},
                                                                 'env.workflow': {},
@@ -3266,7 +3355,10 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                                                 'kind': 'uses',
                                                                                 'shell': None,
                                                                                 'uses': 'actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9',
-                                                                                'with': {'key': 'worker-notice-repository-${{ '
+                                                                                'with': {'path': '${{ '
+                                                                                                 'runner.temp '
+                                                                                                 '}}/worker-notice-repository-cache',
+                                                                                         'key': 'worker-notice-repository-${{ '
                                                                                                 'runner.os '
                                                                                                 '}}-${{ '
                                                                                                 'runner.arch '
@@ -3280,9 +3372,6 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                                                                 "format('{0}/packages/daemon/docker/codegraph/bun.lock', "
                                                                                                 'inputs.source-directory)) '
                                                                                                 '}}',
-                                                                                         'path': '${{ '
-                                                                                                 'runner.temp '
-                                                                                                 '}}/worker-notice-repository-cache',
                                                                                          'restore-keys': 'worker-notice-repository-${{ '
                                                                                                          'runner.os '
                                                                                                          '}}-${{ '
@@ -3397,45 +3486,45 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                                                  "'push' && github.ref == "
                                                                                  "'refs/heads/main'",
                                                                        'job_needs': None,
-                                                                       'job_outputs': {'claude_envoy_notes': '${{ '
-                                                                                                             'steps.plan.outputs.claude_envoy_notes '
-                                                                                                             '}}',
-                                                                                       'envoy_infra_notes': '${{ '
-                                                                                                            'steps.plan.outputs.envoy_infra_notes '
-                                                                                                            '}}',
-                                                                                       'legion_envoy_notes': '${{ '
-                                                                                                             'steps.plan.outputs.legion_envoy_notes '
-                                                                                                             '}}',
+                                                                       'job_outputs': {'plan': '${{ '
+                                                                                               'steps.plan.outputs.plan '
+                                                                                               '}}',
                                                                                        'legion_notes': '${{ '
                                                                                                        'steps.plan.outputs.legion_notes '
                                                                                                        '}}',
-                                                                                       'pi_dispatch_notes': '${{ '
-                                                                                                            'steps.plan.outputs.pi_dispatch_notes '
-                                                                                                            '}}',
+                                                                                       'legion_envoy_notes': '${{ '
+                                                                                                             'steps.plan.outputs.legion_envoy_notes '
+                                                                                                             '}}',
                                                                                        'pi_envoy_notes': '${{ '
                                                                                                          'steps.plan.outputs.pi_envoy_notes '
                                                                                                          '}}',
                                                                                        'pi_legion_notes': '${{ '
                                                                                                           'steps.plan.outputs.pi_legion_notes '
                                                                                                           '}}',
-                                                                                       'plan': '${{ '
-                                                                                               'steps.plan.outputs.plan '
-                                                                                               '}}'},
+                                                                                       'pi_dispatch_notes': '${{ '
+                                                                                                            'steps.plan.outputs.pi_dispatch_notes '
+                                                                                                            '}}',
+                                                                                       'claude_envoy_notes': '${{ '
+                                                                                                             'steps.plan.outputs.claude_envoy_notes '
+                                                                                                             '}}',
+                                                                                       'envoy_infra_notes': '${{ '
+                                                                                                            'steps.plan.outputs.envoy_infra_notes '
+                                                                                                            '}}'},
                                                                        'job_services': None,
                                                                        'job_strategy': None,
                                                                        'kind': 'uses',
                                                                        'shell': None,
                                                                        'step_sha256': '3557c8d7bea8816f5bcf907515d7d32849fa772458ec47bec042cf082cb3ba65',
                                                                        'uses': 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9',
-                                                                       'with': {'if-no-files-found': 'error',
-                                                                                'name': '${{ '
+                                                                       'with': {'name': '${{ '
                                                                                         'fromJSON(steps.plan.outputs.plan).legion.notes_artifact '
                                                                                         '}}',
                                                                                 'path': '${{ runner.temp '
-                                                                                        '}}/release-notes/legion/release-notes.md'},
+                                                                                        '}}/release-notes/legion/release-notes.md',
+                                                                                'if-no-files-found': 'error'},
                                                                        'workflow_defaults': None,
                                                                        'working_directory': None},
-                                                               'context': (110, 77, 99, 72, 88)},
+                                                               'context': (110, 77, 129, 99, 72, 68)},
  'dispatch-grant-backfill.yaml:plan_releases:upload[legion_envoy]': {'kind': 'uses',
                                                                      'pin': None,
                                                                      'own': {'continue_on_error': None,
@@ -3456,46 +3545,52 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                                                        "'push' && github.ref "
                                                                                        "== 'refs/heads/main'",
                                                                              'job_needs': None,
-                                                                             'job_outputs': {'claude_envoy_notes': '${{ '
-                                                                                                                   'steps.plan.outputs.claude_envoy_notes '
-                                                                                                                   '}}',
-                                                                                             'envoy_infra_notes': '${{ '
-                                                                                                                  'steps.plan.outputs.envoy_infra_notes '
-                                                                                                                  '}}',
-                                                                                             'legion_envoy_notes': '${{ '
-                                                                                                                   'steps.plan.outputs.legion_envoy_notes '
-                                                                                                                   '}}',
+                                                                             'job_outputs': {'plan': '${{ '
+                                                                                                     'steps.plan.outputs.plan '
+                                                                                                     '}}',
                                                                                              'legion_notes': '${{ '
                                                                                                              'steps.plan.outputs.legion_notes '
                                                                                                              '}}',
-                                                                                             'pi_dispatch_notes': '${{ '
-                                                                                                                  'steps.plan.outputs.pi_dispatch_notes '
-                                                                                                                  '}}',
+                                                                                             'legion_envoy_notes': '${{ '
+                                                                                                                   'steps.plan.outputs.legion_envoy_notes '
+                                                                                                                   '}}',
                                                                                              'pi_envoy_notes': '${{ '
                                                                                                                'steps.plan.outputs.pi_envoy_notes '
                                                                                                                '}}',
                                                                                              'pi_legion_notes': '${{ '
                                                                                                                 'steps.plan.outputs.pi_legion_notes '
                                                                                                                 '}}',
-                                                                                             'plan': '${{ '
-                                                                                                     'steps.plan.outputs.plan '
-                                                                                                     '}}'},
+                                                                                             'pi_dispatch_notes': '${{ '
+                                                                                                                  'steps.plan.outputs.pi_dispatch_notes '
+                                                                                                                  '}}',
+                                                                                             'claude_envoy_notes': '${{ '
+                                                                                                                   'steps.plan.outputs.claude_envoy_notes '
+                                                                                                                   '}}',
+                                                                                             'envoy_infra_notes': '${{ '
+                                                                                                                  'steps.plan.outputs.envoy_infra_notes '
+                                                                                                                  '}}'},
                                                                              'job_services': None,
                                                                              'job_strategy': None,
                                                                              'kind': 'uses',
                                                                              'shell': None,
                                                                              'step_sha256': 'cc40c9e02b2c7de893eadea1e91bb50705a028d14f89452ff9fa6fa0fba35c38',
                                                                              'uses': 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9',
-                                                                             'with': {'if-no-files-found': 'error',
-                                                                                      'name': '${{ '
+                                                                             'with': {'name': '${{ '
                                                                                               'fromJSON(steps.plan.outputs.plan).legion_envoy.notes_artifact '
                                                                                               '}}',
                                                                                       'path': '${{ '
                                                                                               'runner.temp '
-                                                                                              '}}/release-notes/legion_envoy/release-notes.md'},
+                                                                                              '}}/release-notes/legion_envoy/release-notes.md',
+                                                                                      'if-no-files-found': 'error'},
                                                                              'workflow_defaults': None,
                                                                              'working_directory': None},
-                                                                     'context': (110, 77, 99, 72, 88, 26)},
+                                                                     'context': (110,
+                                                                                 77,
+                                                                                 129,
+                                                                                 99,
+                                                                                 72,
+                                                                                 68,
+                                                                                 26)},
  'dispatch-grant-backfill.yaml:plan_releases:upload[pi_envoy]': {'kind': 'uses',
                                                                  'pin': None,
                                                                  'own': {'continue_on_error': None,
@@ -3516,45 +3611,52 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                                                    "'push' && github.ref == "
                                                                                    "'refs/heads/main'",
                                                                          'job_needs': None,
-                                                                         'job_outputs': {'claude_envoy_notes': '${{ '
-                                                                                                               'steps.plan.outputs.claude_envoy_notes '
-                                                                                                               '}}',
-                                                                                         'envoy_infra_notes': '${{ '
-                                                                                                              'steps.plan.outputs.envoy_infra_notes '
-                                                                                                              '}}',
-                                                                                         'legion_envoy_notes': '${{ '
-                                                                                                               'steps.plan.outputs.legion_envoy_notes '
-                                                                                                               '}}',
+                                                                         'job_outputs': {'plan': '${{ '
+                                                                                                 'steps.plan.outputs.plan '
+                                                                                                 '}}',
                                                                                          'legion_notes': '${{ '
                                                                                                          'steps.plan.outputs.legion_notes '
                                                                                                          '}}',
-                                                                                         'pi_dispatch_notes': '${{ '
-                                                                                                              'steps.plan.outputs.pi_dispatch_notes '
-                                                                                                              '}}',
+                                                                                         'legion_envoy_notes': '${{ '
+                                                                                                               'steps.plan.outputs.legion_envoy_notes '
+                                                                                                               '}}',
                                                                                          'pi_envoy_notes': '${{ '
                                                                                                            'steps.plan.outputs.pi_envoy_notes '
                                                                                                            '}}',
                                                                                          'pi_legion_notes': '${{ '
                                                                                                             'steps.plan.outputs.pi_legion_notes '
                                                                                                             '}}',
-                                                                                         'plan': '${{ '
-                                                                                                 'steps.plan.outputs.plan '
-                                                                                                 '}}'},
+                                                                                         'pi_dispatch_notes': '${{ '
+                                                                                                              'steps.plan.outputs.pi_dispatch_notes '
+                                                                                                              '}}',
+                                                                                         'claude_envoy_notes': '${{ '
+                                                                                                               'steps.plan.outputs.claude_envoy_notes '
+                                                                                                               '}}',
+                                                                                         'envoy_infra_notes': '${{ '
+                                                                                                              'steps.plan.outputs.envoy_infra_notes '
+                                                                                                              '}}'},
                                                                          'job_services': None,
                                                                          'job_strategy': None,
                                                                          'kind': 'uses',
                                                                          'shell': None,
                                                                          'step_sha256': 'a8944bfb33860f3afe4ac0ad371da57c19e1e699ecd48e534eadf1a23fb1da9e',
                                                                          'uses': 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9',
-                                                                         'with': {'if-no-files-found': 'error',
-                                                                                  'name': '${{ '
+                                                                         'with': {'name': '${{ '
                                                                                           'fromJSON(steps.plan.outputs.plan).pi_envoy.notes_artifact '
                                                                                           '}}',
                                                                                   'path': '${{ runner.temp '
-                                                                                          '}}/release-notes/pi_envoy/release-notes.md'},
+                                                                                          '}}/release-notes/pi_envoy/release-notes.md',
+                                                                                  'if-no-files-found': 'error'},
                                                                          'workflow_defaults': None,
                                                                          'working_directory': None},
-                                                                 'context': (110, 77, 99, 72, 88, 26, 93)},
+                                                                 'context': (110,
+                                                                             77,
+                                                                             129,
+                                                                             99,
+                                                                             72,
+                                                                             68,
+                                                                             26,
+                                                                             93)},
  'dispatch-grant-backfill.yaml:plan_releases:upload[pi_legion]': {'kind': 'uses',
                                                                   'pin': None,
                                                                   'own': {'continue_on_error': None,
@@ -3575,49 +3677,50 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                                                     "'push' && github.ref == "
                                                                                     "'refs/heads/main'",
                                                                           'job_needs': None,
-                                                                          'job_outputs': {'claude_envoy_notes': '${{ '
-                                                                                                                'steps.plan.outputs.claude_envoy_notes '
-                                                                                                                '}}',
-                                                                                          'envoy_infra_notes': '${{ '
-                                                                                                               'steps.plan.outputs.envoy_infra_notes '
-                                                                                                               '}}',
-                                                                                          'legion_envoy_notes': '${{ '
-                                                                                                                'steps.plan.outputs.legion_envoy_notes '
-                                                                                                                '}}',
+                                                                          'job_outputs': {'plan': '${{ '
+                                                                                                  'steps.plan.outputs.plan '
+                                                                                                  '}}',
                                                                                           'legion_notes': '${{ '
                                                                                                           'steps.plan.outputs.legion_notes '
                                                                                                           '}}',
-                                                                                          'pi_dispatch_notes': '${{ '
-                                                                                                               'steps.plan.outputs.pi_dispatch_notes '
-                                                                                                               '}}',
+                                                                                          'legion_envoy_notes': '${{ '
+                                                                                                                'steps.plan.outputs.legion_envoy_notes '
+                                                                                                                '}}',
                                                                                           'pi_envoy_notes': '${{ '
                                                                                                             'steps.plan.outputs.pi_envoy_notes '
                                                                                                             '}}',
                                                                                           'pi_legion_notes': '${{ '
                                                                                                              'steps.plan.outputs.pi_legion_notes '
                                                                                                              '}}',
-                                                                                          'plan': '${{ '
-                                                                                                  'steps.plan.outputs.plan '
-                                                                                                  '}}'},
+                                                                                          'pi_dispatch_notes': '${{ '
+                                                                                                               'steps.plan.outputs.pi_dispatch_notes '
+                                                                                                               '}}',
+                                                                                          'claude_envoy_notes': '${{ '
+                                                                                                                'steps.plan.outputs.claude_envoy_notes '
+                                                                                                                '}}',
+                                                                                          'envoy_infra_notes': '${{ '
+                                                                                                               'steps.plan.outputs.envoy_infra_notes '
+                                                                                                               '}}'},
                                                                           'job_services': None,
                                                                           'job_strategy': None,
                                                                           'kind': 'uses',
                                                                           'shell': None,
                                                                           'step_sha256': 'ece4518e7552632361e5cbc2ef5b4ddb61adc894cfec547b36b7cae43ce19bad',
                                                                           'uses': 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9',
-                                                                          'with': {'if-no-files-found': 'error',
-                                                                                   'name': '${{ '
+                                                                          'with': {'name': '${{ '
                                                                                            'fromJSON(steps.plan.outputs.plan).pi_legion.notes_artifact '
                                                                                            '}}',
                                                                                    'path': '${{ runner.temp '
-                                                                                           '}}/release-notes/pi_legion/release-notes.md'},
+                                                                                           '}}/release-notes/pi_legion/release-notes.md',
+                                                                                   'if-no-files-found': 'error'},
                                                                           'workflow_defaults': None,
                                                                           'working_directory': None},
                                                                   'context': (110,
                                                                               77,
+                                                                              129,
                                                                               99,
                                                                               72,
-                                                                              88,
+                                                                              68,
                                                                               26,
                                                                               93,
                                                                               78)},
@@ -3641,50 +3744,51 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                                                       "'push' && github.ref "
                                                                                       "== 'refs/heads/main'",
                                                                             'job_needs': None,
-                                                                            'job_outputs': {'claude_envoy_notes': '${{ '
-                                                                                                                  'steps.plan.outputs.claude_envoy_notes '
-                                                                                                                  '}}',
-                                                                                            'envoy_infra_notes': '${{ '
-                                                                                                                 'steps.plan.outputs.envoy_infra_notes '
-                                                                                                                 '}}',
-                                                                                            'legion_envoy_notes': '${{ '
-                                                                                                                  'steps.plan.outputs.legion_envoy_notes '
-                                                                                                                  '}}',
+                                                                            'job_outputs': {'plan': '${{ '
+                                                                                                    'steps.plan.outputs.plan '
+                                                                                                    '}}',
                                                                                             'legion_notes': '${{ '
                                                                                                             'steps.plan.outputs.legion_notes '
                                                                                                             '}}',
-                                                                                            'pi_dispatch_notes': '${{ '
-                                                                                                                 'steps.plan.outputs.pi_dispatch_notes '
-                                                                                                                 '}}',
+                                                                                            'legion_envoy_notes': '${{ '
+                                                                                                                  'steps.plan.outputs.legion_envoy_notes '
+                                                                                                                  '}}',
                                                                                             'pi_envoy_notes': '${{ '
                                                                                                               'steps.plan.outputs.pi_envoy_notes '
                                                                                                               '}}',
                                                                                             'pi_legion_notes': '${{ '
                                                                                                                'steps.plan.outputs.pi_legion_notes '
                                                                                                                '}}',
-                                                                                            'plan': '${{ '
-                                                                                                    'steps.plan.outputs.plan '
-                                                                                                    '}}'},
+                                                                                            'pi_dispatch_notes': '${{ '
+                                                                                                                 'steps.plan.outputs.pi_dispatch_notes '
+                                                                                                                 '}}',
+                                                                                            'claude_envoy_notes': '${{ '
+                                                                                                                  'steps.plan.outputs.claude_envoy_notes '
+                                                                                                                  '}}',
+                                                                                            'envoy_infra_notes': '${{ '
+                                                                                                                 'steps.plan.outputs.envoy_infra_notes '
+                                                                                                                 '}}'},
                                                                             'job_services': None,
                                                                             'job_strategy': None,
                                                                             'kind': 'uses',
                                                                             'shell': None,
                                                                             'step_sha256': 'a27c7cb1499eb7a83f1170d479ab8ddbec40b42faaa5c3092ac65a4af1b85d25',
                                                                             'uses': 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9',
-                                                                            'with': {'if-no-files-found': 'error',
-                                                                                     'name': '${{ '
+                                                                            'with': {'name': '${{ '
                                                                                              'fromJSON(steps.plan.outputs.plan).pi_dispatch.notes_artifact '
                                                                                              '}}',
                                                                                      'path': '${{ '
                                                                                              'runner.temp '
-                                                                                             '}}/release-notes/pi_dispatch/release-notes.md'},
+                                                                                             '}}/release-notes/pi_dispatch/release-notes.md',
+                                                                                     'if-no-files-found': 'error'},
                                                                             'workflow_defaults': None,
                                                                             'working_directory': None},
                                                                     'context': (110,
                                                                                 77,
+                                                                                129,
                                                                                 99,
                                                                                 72,
-                                                                                88,
+                                                                                68,
                                                                                 26,
                                                                                 93,
                                                                                 78,
@@ -3709,50 +3813,51 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                                                        "'push' && github.ref "
                                                                                        "== 'refs/heads/main'",
                                                                              'job_needs': None,
-                                                                             'job_outputs': {'claude_envoy_notes': '${{ '
-                                                                                                                   'steps.plan.outputs.claude_envoy_notes '
-                                                                                                                   '}}',
-                                                                                             'envoy_infra_notes': '${{ '
-                                                                                                                  'steps.plan.outputs.envoy_infra_notes '
-                                                                                                                  '}}',
-                                                                                             'legion_envoy_notes': '${{ '
-                                                                                                                   'steps.plan.outputs.legion_envoy_notes '
-                                                                                                                   '}}',
+                                                                             'job_outputs': {'plan': '${{ '
+                                                                                                     'steps.plan.outputs.plan '
+                                                                                                     '}}',
                                                                                              'legion_notes': '${{ '
                                                                                                              'steps.plan.outputs.legion_notes '
                                                                                                              '}}',
-                                                                                             'pi_dispatch_notes': '${{ '
-                                                                                                                  'steps.plan.outputs.pi_dispatch_notes '
-                                                                                                                  '}}',
+                                                                                             'legion_envoy_notes': '${{ '
+                                                                                                                   'steps.plan.outputs.legion_envoy_notes '
+                                                                                                                   '}}',
                                                                                              'pi_envoy_notes': '${{ '
                                                                                                                'steps.plan.outputs.pi_envoy_notes '
                                                                                                                '}}',
                                                                                              'pi_legion_notes': '${{ '
                                                                                                                 'steps.plan.outputs.pi_legion_notes '
                                                                                                                 '}}',
-                                                                                             'plan': '${{ '
-                                                                                                     'steps.plan.outputs.plan '
-                                                                                                     '}}'},
+                                                                                             'pi_dispatch_notes': '${{ '
+                                                                                                                  'steps.plan.outputs.pi_dispatch_notes '
+                                                                                                                  '}}',
+                                                                                             'claude_envoy_notes': '${{ '
+                                                                                                                   'steps.plan.outputs.claude_envoy_notes '
+                                                                                                                   '}}',
+                                                                                             'envoy_infra_notes': '${{ '
+                                                                                                                  'steps.plan.outputs.envoy_infra_notes '
+                                                                                                                  '}}'},
                                                                              'job_services': None,
                                                                              'job_strategy': None,
                                                                              'kind': 'uses',
                                                                              'shell': None,
                                                                              'step_sha256': 'b544830e0983d6b466a2e140071f67c0652f30b94d8b91f13897e022282cb20e',
                                                                              'uses': 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9',
-                                                                             'with': {'if-no-files-found': 'error',
-                                                                                      'name': '${{ '
+                                                                             'with': {'name': '${{ '
                                                                                               'fromJSON(steps.plan.outputs.plan).claude_envoy.notes_artifact '
                                                                                               '}}',
                                                                                       'path': '${{ '
                                                                                               'runner.temp '
-                                                                                              '}}/release-notes/claude_envoy/release-notes.md'},
+                                                                                              '}}/release-notes/claude_envoy/release-notes.md',
+                                                                                      'if-no-files-found': 'error'},
                                                                              'workflow_defaults': None,
                                                                              'working_directory': None},
                                                                      'context': (110,
                                                                                  77,
+                                                                                 129,
                                                                                  99,
                                                                                  72,
-                                                                                 88,
+                                                                                 68,
                                                                                  26,
                                                                                  93,
                                                                                  78,
@@ -3778,50 +3883,51 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                                                       "'push' && github.ref "
                                                                                       "== 'refs/heads/main'",
                                                                             'job_needs': None,
-                                                                            'job_outputs': {'claude_envoy_notes': '${{ '
-                                                                                                                  'steps.plan.outputs.claude_envoy_notes '
-                                                                                                                  '}}',
-                                                                                            'envoy_infra_notes': '${{ '
-                                                                                                                 'steps.plan.outputs.envoy_infra_notes '
-                                                                                                                 '}}',
-                                                                                            'legion_envoy_notes': '${{ '
-                                                                                                                  'steps.plan.outputs.legion_envoy_notes '
-                                                                                                                  '}}',
+                                                                            'job_outputs': {'plan': '${{ '
+                                                                                                    'steps.plan.outputs.plan '
+                                                                                                    '}}',
                                                                                             'legion_notes': '${{ '
                                                                                                             'steps.plan.outputs.legion_notes '
                                                                                                             '}}',
-                                                                                            'pi_dispatch_notes': '${{ '
-                                                                                                                 'steps.plan.outputs.pi_dispatch_notes '
-                                                                                                                 '}}',
+                                                                                            'legion_envoy_notes': '${{ '
+                                                                                                                  'steps.plan.outputs.legion_envoy_notes '
+                                                                                                                  '}}',
                                                                                             'pi_envoy_notes': '${{ '
                                                                                                               'steps.plan.outputs.pi_envoy_notes '
                                                                                                               '}}',
                                                                                             'pi_legion_notes': '${{ '
                                                                                                                'steps.plan.outputs.pi_legion_notes '
                                                                                                                '}}',
-                                                                                            'plan': '${{ '
-                                                                                                    'steps.plan.outputs.plan '
-                                                                                                    '}}'},
+                                                                                            'pi_dispatch_notes': '${{ '
+                                                                                                                 'steps.plan.outputs.pi_dispatch_notes '
+                                                                                                                 '}}',
+                                                                                            'claude_envoy_notes': '${{ '
+                                                                                                                  'steps.plan.outputs.claude_envoy_notes '
+                                                                                                                  '}}',
+                                                                                            'envoy_infra_notes': '${{ '
+                                                                                                                 'steps.plan.outputs.envoy_infra_notes '
+                                                                                                                 '}}'},
                                                                             'job_services': None,
                                                                             'job_strategy': None,
                                                                             'kind': 'uses',
                                                                             'shell': None,
                                                                             'step_sha256': 'a021d5b674d9bb7a9237acb3f4babf4e5a7a5cdfac64d565fe02880cb7030b5e',
                                                                             'uses': 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9',
-                                                                            'with': {'if-no-files-found': 'error',
-                                                                                     'name': '${{ '
+                                                                            'with': {'name': '${{ '
                                                                                              'fromJSON(steps.plan.outputs.plan).envoy_infra.notes_artifact '
                                                                                              '}}',
                                                                                      'path': '${{ '
                                                                                              'runner.temp '
-                                                                                             '}}/release-notes/envoy_infra/release-notes.md'},
+                                                                                             '}}/release-notes/envoy_infra/release-notes.md',
+                                                                                     'if-no-files-found': 'error'},
                                                                             'workflow_defaults': None,
                                                                             'working_directory': None},
                                                                     'context': (110,
                                                                                 77,
+                                                                                129,
                                                                                 99,
                                                                                 72,
-                                                                                88,
+                                                                                68,
                                                                                 26,
                                                                                 93,
                                                                                 78,
@@ -3835,33 +3941,33 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                  'defaults_run_shell': None,
                                                  'effective_shell': None,
                                                  'effective_working_directory': None,
-                                                 'env.job': {'CLAUDE': '${{ '
+                                                 'env.job': {'PI_ENVOY': '${{ '
+                                                                         'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
+                                                                         '}}',
+                                                             'PI_LEGION': '${{ '
+                                                                          'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
+                                                                          '}}',
+                                                             'PI_DISPATCH': '${{ '
+                                                                            'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
+                                                                            '}}',
+                                                             'CLAUDE': '${{ '
                                                                        'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.version '
                                                                        '}}',
+                                                             'PI_ENVOY_STATE': '${{ '
+                                                                               'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
+                                                                               '}}',
+                                                             'PI_LEGION_STATE': '${{ '
+                                                                                'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
+                                                                                '}}',
+                                                             'PI_DISPATCH_STATE': '${{ '
+                                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
+                                                                                  '}}',
                                                              'CLAUDE_STATE': '${{ '
                                                                              'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.state '
                                                                              '}}',
                                                              'LEGION_STATE': '${{ '
                                                                              'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
-                                                                             '}}',
-                                                             'PI_DISPATCH': '${{ '
-                                                                            'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
-                                                                            '}}',
-                                                             'PI_DISPATCH_STATE': '${{ '
-                                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
-                                                                                  '}}',
-                                                             'PI_ENVOY': '${{ '
-                                                                         'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
-                                                                         '}}',
-                                                             'PI_ENVOY_STATE': '${{ '
-                                                                               'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
-                                                                               '}}',
-                                                             'PI_LEGION': '${{ '
-                                                                          'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
-                                                                          '}}',
-                                                             'PI_LEGION_STATE': '${{ '
-                                                                                'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
-                                                                                '}}'},
+                                                                             '}}'},
                                                  'env.step': {'BUILDS': '${{ inputs.builds }}',
                                                               'PLAN': '${{ '
                                                                       'fromJSON(inputs.builds).plan_and_reserve.outputs.plan '
@@ -3892,33 +3998,33 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                            'defaults_run_shell': None,
                                            'effective_shell': None,
                                            'effective_working_directory': None,
-                                           'env.job': {'CLAUDE': '${{ '
+                                           'env.job': {'PI_ENVOY': '${{ '
+                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
+                                                                   '}}',
+                                                       'PI_LEGION': '${{ '
+                                                                    'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
+                                                                    '}}',
+                                                       'PI_DISPATCH': '${{ '
+                                                                      'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
+                                                                      '}}',
+                                                       'CLAUDE': '${{ '
                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.version '
                                                                  '}}',
+                                                       'PI_ENVOY_STATE': '${{ '
+                                                                         'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
+                                                                         '}}',
+                                                       'PI_LEGION_STATE': '${{ '
+                                                                          'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
+                                                                          '}}',
+                                                       'PI_DISPATCH_STATE': '${{ '
+                                                                            'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
+                                                                            '}}',
                                                        'CLAUDE_STATE': '${{ '
                                                                        'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.state '
                                                                        '}}',
                                                        'LEGION_STATE': '${{ '
                                                                        'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
-                                                                       '}}',
-                                                       'PI_DISPATCH': '${{ '
-                                                                      'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
-                                                                      '}}',
-                                                       'PI_DISPATCH_STATE': '${{ '
-                                                                            'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
-                                                                            '}}',
-                                                       'PI_ENVOY': '${{ '
-                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
-                                                                   '}}',
-                                                       'PI_ENVOY_STATE': '${{ '
-                                                                         'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
-                                                                         '}}',
-                                                       'PI_LEGION': '${{ '
-                                                                    'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
-                                                                    '}}',
-                                                       'PI_LEGION_STATE': '${{ '
-                                                                          'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
-                                                                          '}}'},
+                                                                       '}}'},
                                            'env.step': {},
                                            'env.workflow': {},
                                            'if': "!cancelled() && steps.validated.outcome == 'success' && "
@@ -3945,8 +4051,8 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                            'step_sha256': 'b98f81088b05a9dd36e16c2fc1d22fb8091f85c608f311cf38368741cd1275e9',
                                            'uses': 'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce',
                                            'with': {'node-version': '24',
-                                                    'package-manager-cache': False,
-                                                    'registry-url': 'https://registry.npmjs.org'},
+                                                    'registry-url': 'https://registry.npmjs.org',
+                                                    'package-manager-cache': False},
                                            'workflow_defaults': None,
                                            'working_directory': None},
                                    'context': (73, 48, 109, 105)},
@@ -3956,33 +4062,33 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                         'defaults_run_shell': None,
                                                         'effective_shell': None,
                                                         'effective_working_directory': None,
-                                                        'env.job': {'CLAUDE': '${{ '
+                                                        'env.job': {'PI_ENVOY': '${{ '
+                                                                                'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
+                                                                                '}}',
+                                                                    'PI_LEGION': '${{ '
+                                                                                 'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
+                                                                                 '}}',
+                                                                    'PI_DISPATCH': '${{ '
+                                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
+                                                                                   '}}',
+                                                                    'CLAUDE': '${{ '
                                                                               'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.version '
                                                                               '}}',
+                                                                    'PI_ENVOY_STATE': '${{ '
+                                                                                      'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
+                                                                                      '}}',
+                                                                    'PI_LEGION_STATE': '${{ '
+                                                                                       'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
+                                                                                       '}}',
+                                                                    'PI_DISPATCH_STATE': '${{ '
+                                                                                         'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
+                                                                                         '}}',
                                                                     'CLAUDE_STATE': '${{ '
                                                                                     'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.state '
                                                                                     '}}',
                                                                     'LEGION_STATE': '${{ '
                                                                                     'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
-                                                                                    '}}',
-                                                                    'PI_DISPATCH': '${{ '
-                                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
-                                                                                   '}}',
-                                                                    'PI_DISPATCH_STATE': '${{ '
-                                                                                         'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
-                                                                                         '}}',
-                                                                    'PI_ENVOY': '${{ '
-                                                                                'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
-                                                                                '}}',
-                                                                    'PI_ENVOY_STATE': '${{ '
-                                                                                      'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
-                                                                                      '}}',
-                                                                    'PI_LEGION': '${{ '
-                                                                                 'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
-                                                                                 '}}',
-                                                                    'PI_LEGION_STATE': '${{ '
-                                                                                       'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
-                                                                                       '}}'},
+                                                                                    '}}'},
                                                         'env.step': {},
                                                         'env.workflow': {},
                                                         'if': '${{ !cancelled() && steps.validated.outcome '
@@ -4018,33 +4124,33 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                          'defaults_run_shell': None,
                                                          'effective_shell': None,
                                                          'effective_working_directory': None,
-                                                         'env.job': {'CLAUDE': '${{ '
+                                                         'env.job': {'PI_ENVOY': '${{ '
+                                                                                 'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
+                                                                                 '}}',
+                                                                     'PI_LEGION': '${{ '
+                                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
+                                                                                  '}}',
+                                                                     'PI_DISPATCH': '${{ '
+                                                                                    'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
+                                                                                    '}}',
+                                                                     'CLAUDE': '${{ '
                                                                                'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.version '
                                                                                '}}',
+                                                                     'PI_ENVOY_STATE': '${{ '
+                                                                                       'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
+                                                                                       '}}',
+                                                                     'PI_LEGION_STATE': '${{ '
+                                                                                        'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
+                                                                                        '}}',
+                                                                     'PI_DISPATCH_STATE': '${{ '
+                                                                                          'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
+                                                                                          '}}',
                                                                      'CLAUDE_STATE': '${{ '
                                                                                      'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.state '
                                                                                      '}}',
                                                                      'LEGION_STATE': '${{ '
                                                                                      'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
-                                                                                     '}}',
-                                                                     'PI_DISPATCH': '${{ '
-                                                                                    'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
-                                                                                    '}}',
-                                                                     'PI_DISPATCH_STATE': '${{ '
-                                                                                          'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
-                                                                                          '}}',
-                                                                     'PI_ENVOY': '${{ '
-                                                                                 'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
-                                                                                 '}}',
-                                                                     'PI_ENVOY_STATE': '${{ '
-                                                                                       'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
-                                                                                       '}}',
-                                                                     'PI_LEGION': '${{ '
-                                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
-                                                                                  '}}',
-                                                                     'PI_LEGION_STATE': '${{ '
-                                                                                        'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
-                                                                                        '}}'},
+                                                                                     '}}'},
                                                          'env.step': {},
                                                          'env.workflow': {},
                                                          'if': '${{ !cancelled() && steps.validated.outcome '
@@ -4080,33 +4186,33 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                            'defaults_run_shell': None,
                                                            'effective_shell': None,
                                                            'effective_working_directory': None,
-                                                           'env.job': {'CLAUDE': '${{ '
+                                                           'env.job': {'PI_ENVOY': '${{ '
+                                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
+                                                                                   '}}',
+                                                                       'PI_LEGION': '${{ '
+                                                                                    'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
+                                                                                    '}}',
+                                                                       'PI_DISPATCH': '${{ '
+                                                                                      'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
+                                                                                      '}}',
+                                                                       'CLAUDE': '${{ '
                                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.version '
                                                                                  '}}',
+                                                                       'PI_ENVOY_STATE': '${{ '
+                                                                                         'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
+                                                                                         '}}',
+                                                                       'PI_LEGION_STATE': '${{ '
+                                                                                          'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
+                                                                                          '}}',
+                                                                       'PI_DISPATCH_STATE': '${{ '
+                                                                                            'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
+                                                                                            '}}',
                                                                        'CLAUDE_STATE': '${{ '
                                                                                        'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.state '
                                                                                        '}}',
                                                                        'LEGION_STATE': '${{ '
                                                                                        'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
-                                                                                       '}}',
-                                                                       'PI_DISPATCH': '${{ '
-                                                                                      'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
-                                                                                      '}}',
-                                                                       'PI_DISPATCH_STATE': '${{ '
-                                                                                            'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
-                                                                                            '}}',
-                                                                       'PI_ENVOY': '${{ '
-                                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
-                                                                                   '}}',
-                                                                       'PI_ENVOY_STATE': '${{ '
-                                                                                         'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
-                                                                                         '}}',
-                                                                       'PI_LEGION': '${{ '
-                                                                                    'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
-                                                                                    '}}',
-                                                                       'PI_LEGION_STATE': '${{ '
-                                                                                          'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
-                                                                                          '}}'},
+                                                                                       '}}'},
                                                            'env.step': {},
                                                            'env.workflow': {},
                                                            'if': '${{ !cancelled() && '
@@ -4143,33 +4249,33 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                       'defaults_run_shell': None,
                                                       'effective_shell': None,
                                                       'effective_working_directory': None,
-                                                      'env.job': {'CLAUDE': '${{ '
+                                                      'env.job': {'PI_ENVOY': '${{ '
+                                                                              'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
+                                                                              '}}',
+                                                                  'PI_LEGION': '${{ '
+                                                                               'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
+                                                                               '}}',
+                                                                  'PI_DISPATCH': '${{ '
+                                                                                 'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
+                                                                                 '}}',
+                                                                  'CLAUDE': '${{ '
                                                                             'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.version '
                                                                             '}}',
+                                                                  'PI_ENVOY_STATE': '${{ '
+                                                                                    'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
+                                                                                    '}}',
+                                                                  'PI_LEGION_STATE': '${{ '
+                                                                                     'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
+                                                                                     '}}',
+                                                                  'PI_DISPATCH_STATE': '${{ '
+                                                                                       'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
+                                                                                       '}}',
                                                                   'CLAUDE_STATE': '${{ '
                                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.state '
                                                                                   '}}',
                                                                   'LEGION_STATE': '${{ '
                                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
-                                                                                  '}}',
-                                                                  'PI_DISPATCH': '${{ '
-                                                                                 'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
-                                                                                 '}}',
-                                                                  'PI_DISPATCH_STATE': '${{ '
-                                                                                       'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
-                                                                                       '}}',
-                                                                  'PI_ENVOY': '${{ '
-                                                                              'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
-                                                                              '}}',
-                                                                  'PI_ENVOY_STATE': '${{ '
-                                                                                    'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
-                                                                                    '}}',
-                                                                  'PI_LEGION': '${{ '
-                                                                               'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
-                                                                               '}}',
-                                                                  'PI_LEGION_STATE': '${{ '
-                                                                                     'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
-                                                                                     '}}'},
+                                                                                  '}}'},
                                                       'env.step': {},
                                                       'env.workflow': {},
                                                       'if': '${{ !cancelled() && steps.validated.outcome == '
@@ -4204,33 +4310,33 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                      'defaults_run_shell': None,
                                                      'effective_shell': None,
                                                      'effective_working_directory': None,
-                                                     'env.job': {'CLAUDE': '${{ '
+                                                     'env.job': {'PI_ENVOY': '${{ '
+                                                                             'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
+                                                                             '}}',
+                                                                 'PI_LEGION': '${{ '
+                                                                              'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
+                                                                              '}}',
+                                                                 'PI_DISPATCH': '${{ '
+                                                                                'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
+                                                                                '}}',
+                                                                 'CLAUDE': '${{ '
                                                                            'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.version '
                                                                            '}}',
+                                                                 'PI_ENVOY_STATE': '${{ '
+                                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
+                                                                                   '}}',
+                                                                 'PI_LEGION_STATE': '${{ '
+                                                                                    'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
+                                                                                    '}}',
+                                                                 'PI_DISPATCH_STATE': '${{ '
+                                                                                      'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
+                                                                                      '}}',
                                                                  'CLAUDE_STATE': '${{ '
                                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.state '
                                                                                  '}}',
                                                                  'LEGION_STATE': '${{ '
                                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
-                                                                                 '}}',
-                                                                 'PI_DISPATCH': '${{ '
-                                                                                'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
-                                                                                '}}',
-                                                                 'PI_DISPATCH_STATE': '${{ '
-                                                                                      'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
-                                                                                      '}}',
-                                                                 'PI_ENVOY': '${{ '
-                                                                             'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
-                                                                             '}}',
-                                                                 'PI_ENVOY_STATE': '${{ '
-                                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
-                                                                                   '}}',
-                                                                 'PI_LEGION': '${{ '
-                                                                              'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
-                                                                              '}}',
-                                                                 'PI_LEGION_STATE': '${{ '
-                                                                                    'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
-                                                                                    '}}'},
+                                                                                 '}}'},
                                                      'env.step': {},
                                                      'env.workflow': {},
                                                      'if': '${{ !cancelled() && steps.validated.outcome == '
@@ -4265,33 +4371,33 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                                'defaults_run_shell': None,
                                                                'effective_shell': None,
                                                                'effective_working_directory': None,
-                                                               'env.job': {'CLAUDE': '${{ '
+                                                               'env.job': {'PI_ENVOY': '${{ '
+                                                                                       'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
+                                                                                       '}}',
+                                                                           'PI_LEGION': '${{ '
+                                                                                        'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
+                                                                                        '}}',
+                                                                           'PI_DISPATCH': '${{ '
+                                                                                          'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
+                                                                                          '}}',
+                                                                           'CLAUDE': '${{ '
                                                                                      'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.version '
                                                                                      '}}',
+                                                                           'PI_ENVOY_STATE': '${{ '
+                                                                                             'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
+                                                                                             '}}',
+                                                                           'PI_LEGION_STATE': '${{ '
+                                                                                              'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
+                                                                                              '}}',
+                                                                           'PI_DISPATCH_STATE': '${{ '
+                                                                                                'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
+                                                                                                '}}',
                                                                            'CLAUDE_STATE': '${{ '
                                                                                            'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.state '
                                                                                            '}}',
                                                                            'LEGION_STATE': '${{ '
                                                                                            'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
-                                                                                           '}}',
-                                                                           'PI_DISPATCH': '${{ '
-                                                                                          'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
-                                                                                          '}}',
-                                                                           'PI_DISPATCH_STATE': '${{ '
-                                                                                                'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
-                                                                                                '}}',
-                                                                           'PI_ENVOY': '${{ '
-                                                                                       'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
-                                                                                       '}}',
-                                                                           'PI_ENVOY_STATE': '${{ '
-                                                                                             'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
-                                                                                             '}}',
-                                                                           'PI_LEGION': '${{ '
-                                                                                        'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
-                                                                                        '}}',
-                                                                           'PI_LEGION_STATE': '${{ '
-                                                                                              'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
-                                                                                              '}}'},
+                                                                                           '}}'},
                                                                'env.step': {},
                                                                'env.workflow': {},
                                                                'if': '${{ !cancelled() && '
@@ -4325,33 +4431,33 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                                 'defaults_run_shell': None,
                                                                 'effective_shell': None,
                                                                 'effective_working_directory': None,
-                                                                'env.job': {'CLAUDE': '${{ '
+                                                                'env.job': {'PI_ENVOY': '${{ '
+                                                                                        'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
+                                                                                        '}}',
+                                                                            'PI_LEGION': '${{ '
+                                                                                         'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
+                                                                                         '}}',
+                                                                            'PI_DISPATCH': '${{ '
+                                                                                           'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
+                                                                                           '}}',
+                                                                            'CLAUDE': '${{ '
                                                                                       'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.version '
                                                                                       '}}',
+                                                                            'PI_ENVOY_STATE': '${{ '
+                                                                                              'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
+                                                                                              '}}',
+                                                                            'PI_LEGION_STATE': '${{ '
+                                                                                               'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
+                                                                                               '}}',
+                                                                            'PI_DISPATCH_STATE': '${{ '
+                                                                                                 'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
+                                                                                                 '}}',
                                                                             'CLAUDE_STATE': '${{ '
                                                                                             'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.state '
                                                                                             '}}',
                                                                             'LEGION_STATE': '${{ '
                                                                                             'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
-                                                                                            '}}',
-                                                                            'PI_DISPATCH': '${{ '
-                                                                                           'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
-                                                                                           '}}',
-                                                                            'PI_DISPATCH_STATE': '${{ '
-                                                                                                 'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
-                                                                                                 '}}',
-                                                                            'PI_ENVOY': '${{ '
-                                                                                        'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
-                                                                                        '}}',
-                                                                            'PI_ENVOY_STATE': '${{ '
-                                                                                              'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
-                                                                                              '}}',
-                                                                            'PI_LEGION': '${{ '
-                                                                                         'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
-                                                                                         '}}',
-                                                                            'PI_LEGION_STATE': '${{ '
-                                                                                               'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
-                                                                                               '}}'},
+                                                                                            '}}'},
                                                                 'env.step': {},
                                                                 'env.workflow': {},
                                                                 'if': '${{ !cancelled() && '
@@ -4395,33 +4501,33 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                                   'defaults_run_shell': None,
                                                                   'effective_shell': None,
                                                                   'effective_working_directory': None,
-                                                                  'env.job': {'CLAUDE': '${{ '
+                                                                  'env.job': {'PI_ENVOY': '${{ '
+                                                                                          'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
+                                                                                          '}}',
+                                                                              'PI_LEGION': '${{ '
+                                                                                           'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
+                                                                                           '}}',
+                                                                              'PI_DISPATCH': '${{ '
+                                                                                             'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
+                                                                                             '}}',
+                                                                              'CLAUDE': '${{ '
                                                                                         'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.version '
                                                                                         '}}',
+                                                                              'PI_ENVOY_STATE': '${{ '
+                                                                                                'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
+                                                                                                '}}',
+                                                                              'PI_LEGION_STATE': '${{ '
+                                                                                                 'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
+                                                                                                 '}}',
+                                                                              'PI_DISPATCH_STATE': '${{ '
+                                                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
+                                                                                                   '}}',
                                                                               'CLAUDE_STATE': '${{ '
                                                                                               'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.state '
                                                                                               '}}',
                                                                               'LEGION_STATE': '${{ '
                                                                                               'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
-                                                                                              '}}',
-                                                                              'PI_DISPATCH': '${{ '
-                                                                                             'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
-                                                                                             '}}',
-                                                                              'PI_DISPATCH_STATE': '${{ '
-                                                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
-                                                                                                   '}}',
-                                                                              'PI_ENVOY': '${{ '
-                                                                                          'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
-                                                                                          '}}',
-                                                                              'PI_ENVOY_STATE': '${{ '
-                                                                                                'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
-                                                                                                '}}',
-                                                                              'PI_LEGION': '${{ '
-                                                                                           'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
-                                                                                           '}}',
-                                                                              'PI_LEGION_STATE': '${{ '
-                                                                                                 'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
-                                                                                                 '}}'},
+                                                                                              '}}'},
                                                                   'env.step': {},
                                                                   'env.workflow': {},
                                                                   'if': '${{ !cancelled() && '
@@ -4466,33 +4572,33 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                                    'defaults_run_shell': None,
                                                                    'effective_shell': None,
                                                                    'effective_working_directory': None,
-                                                                   'env.job': {'CLAUDE': '${{ '
+                                                                   'env.job': {'PI_ENVOY': '${{ '
+                                                                                           'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
+                                                                                           '}}',
+                                                                               'PI_LEGION': '${{ '
+                                                                                            'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
+                                                                                            '}}',
+                                                                               'PI_DISPATCH': '${{ '
+                                                                                              'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
+                                                                                              '}}',
+                                                                               'CLAUDE': '${{ '
                                                                                          'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.version '
                                                                                          '}}',
+                                                                               'PI_ENVOY_STATE': '${{ '
+                                                                                                 'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
+                                                                                                 '}}',
+                                                                               'PI_LEGION_STATE': '${{ '
+                                                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
+                                                                                                  '}}',
+                                                                               'PI_DISPATCH_STATE': '${{ '
+                                                                                                    'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
+                                                                                                    '}}',
                                                                                'CLAUDE_STATE': '${{ '
                                                                                                'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.state '
                                                                                                '}}',
                                                                                'LEGION_STATE': '${{ '
                                                                                                'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
-                                                                                               '}}',
-                                                                               'PI_DISPATCH': '${{ '
-                                                                                              'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
-                                                                                              '}}',
-                                                                               'PI_DISPATCH_STATE': '${{ '
-                                                                                                    'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
-                                                                                                    '}}',
-                                                                               'PI_ENVOY': '${{ '
-                                                                                           'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
-                                                                                           '}}',
-                                                                               'PI_ENVOY_STATE': '${{ '
-                                                                                                 'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
-                                                                                                 '}}',
-                                                                               'PI_LEGION': '${{ '
-                                                                                            'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
-                                                                                            '}}',
-                                                                               'PI_LEGION_STATE': '${{ '
-                                                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
-                                                                                                  '}}'},
+                                                                                               '}}'},
                                                                    'env.step': {},
                                                                    'env.workflow': {},
                                                                    'if': '${{ !cancelled() && '
@@ -4543,33 +4649,33 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                     'defaults_run_shell': None,
                                                     'effective_shell': None,
                                                     'effective_working_directory': None,
-                                                    'env.job': {'CLAUDE': '${{ '
+                                                    'env.job': {'PI_ENVOY': '${{ '
+                                                                            'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
+                                                                            '}}',
+                                                                'PI_LEGION': '${{ '
+                                                                             'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
+                                                                             '}}',
+                                                                'PI_DISPATCH': '${{ '
+                                                                               'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
+                                                                               '}}',
+                                                                'CLAUDE': '${{ '
                                                                           'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.version '
                                                                           '}}',
+                                                                'PI_ENVOY_STATE': '${{ '
+                                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
+                                                                                  '}}',
+                                                                'PI_LEGION_STATE': '${{ '
+                                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
+                                                                                   '}}',
+                                                                'PI_DISPATCH_STATE': '${{ '
+                                                                                     'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
+                                                                                     '}}',
                                                                 'CLAUDE_STATE': '${{ '
                                                                                 'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.state '
                                                                                 '}}',
                                                                 'LEGION_STATE': '${{ '
                                                                                 'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
-                                                                                '}}',
-                                                                'PI_DISPATCH': '${{ '
-                                                                               'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
-                                                                               '}}',
-                                                                'PI_DISPATCH_STATE': '${{ '
-                                                                                     'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
-                                                                                     '}}',
-                                                                'PI_ENVOY': '${{ '
-                                                                            'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
-                                                                            '}}',
-                                                                'PI_ENVOY_STATE': '${{ '
-                                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
-                                                                                  '}}',
-                                                                'PI_LEGION': '${{ '
-                                                                             'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
-                                                                             '}}',
-                                                                'PI_LEGION_STATE': '${{ '
-                                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
-                                                                                   '}}'},
+                                                                                '}}'},
                                                     'env.step': {},
                                                     'env.workflow': {},
                                                     'if': "!cancelled() && steps.source.outcome == 'success' "
@@ -4619,48 +4725,48 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                         'defaults_run_shell': None,
                                                         'effective_shell': None,
                                                         'effective_working_directory': None,
-                                                        'env.job': {'CLAUDE': '${{ '
+                                                        'env.job': {'PI_ENVOY': '${{ '
+                                                                                'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
+                                                                                '}}',
+                                                                    'PI_LEGION': '${{ '
+                                                                                 'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
+                                                                                 '}}',
+                                                                    'PI_DISPATCH': '${{ '
+                                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
+                                                                                   '}}',
+                                                                    'CLAUDE': '${{ '
                                                                               'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.version '
                                                                               '}}',
+                                                                    'PI_ENVOY_STATE': '${{ '
+                                                                                      'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
+                                                                                      '}}',
+                                                                    'PI_LEGION_STATE': '${{ '
+                                                                                       'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
+                                                                                       '}}',
+                                                                    'PI_DISPATCH_STATE': '${{ '
+                                                                                         'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
+                                                                                         '}}',
                                                                     'CLAUDE_STATE': '${{ '
                                                                                     'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.state '
                                                                                     '}}',
                                                                     'LEGION_STATE': '${{ '
                                                                                     'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
-                                                                                    '}}',
-                                                                    'PI_DISPATCH': '${{ '
-                                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
-                                                                                   '}}',
-                                                                    'PI_DISPATCH_STATE': '${{ '
-                                                                                         'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
-                                                                                         '}}',
-                                                                    'PI_ENVOY': '${{ '
-                                                                                'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
-                                                                                '}}',
-                                                                    'PI_ENVOY_STATE': '${{ '
-                                                                                      'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
-                                                                                      '}}',
-                                                                    'PI_LEGION': '${{ '
-                                                                                 'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
-                                                                                 '}}',
-                                                                    'PI_LEGION_STATE': '${{ '
-                                                                                       'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
-                                                                                       '}}'},
+                                                                                    '}}'},
                                                         'env.step': {'GH_TOKEN': '${{ github.token }}',
                                                                      'RELEASE_NOTES_FAMILY': '${{ '
                                                                                              'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.family '
                                                                                              '}}',
-                                                                     'RELEASE_NOTES_FILE': '${{ runner.temp '
-                                                                                           '}}/notes/pi_envoy/release-notes.md',
-                                                                     'RELEASE_NOTES_PRESENT': '${{ '
-                                                                                              'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.notes '
-                                                                                              '}}',
                                                                      'RELEASE_NOTES_SHA256': '${{ '
                                                                                              'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.notes_sha256 '
                                                                                              '}}',
+                                                                     'RELEASE_NOTES_PRESENT': '${{ '
+                                                                                              'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.notes '
+                                                                                              '}}',
                                                                      'RELEASE_TAG': '${{ '
                                                                                     'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.tag '
-                                                                                    '}}'},
+                                                                                    '}}',
+                                                                     'RELEASE_NOTES_FILE': '${{ runner.temp '
+                                                                                           '}}/notes/pi_envoy/release-notes.md'},
                                                         'env.workflow': {},
                                                         'if': '!cancelled() && steps.source.outcome == '
                                                               "'success' && steps.source.outputs.pi_envoy == "
@@ -4706,33 +4812,33 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                        'defaults_run_shell': None,
                                                        'effective_shell': None,
                                                        'effective_working_directory': None,
-                                                       'env.job': {'CLAUDE': '${{ '
+                                                       'env.job': {'PI_ENVOY': '${{ '
+                                                                               'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
+                                                                               '}}',
+                                                                   'PI_LEGION': '${{ '
+                                                                                'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
+                                                                                '}}',
+                                                                   'PI_DISPATCH': '${{ '
+                                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
+                                                                                  '}}',
+                                                                   'CLAUDE': '${{ '
                                                                              'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.version '
                                                                              '}}',
+                                                                   'PI_ENVOY_STATE': '${{ '
+                                                                                     'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
+                                                                                     '}}',
+                                                                   'PI_LEGION_STATE': '${{ '
+                                                                                      'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
+                                                                                      '}}',
+                                                                   'PI_DISPATCH_STATE': '${{ '
+                                                                                        'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
+                                                                                        '}}',
                                                                    'CLAUDE_STATE': '${{ '
                                                                                    'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.state '
                                                                                    '}}',
                                                                    'LEGION_STATE': '${{ '
                                                                                    'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
-                                                                                   '}}',
-                                                                   'PI_DISPATCH': '${{ '
-                                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
-                                                                                  '}}',
-                                                                   'PI_DISPATCH_STATE': '${{ '
-                                                                                        'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
-                                                                                        '}}',
-                                                                   'PI_ENVOY': '${{ '
-                                                                               'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
-                                                                               '}}',
-                                                                   'PI_ENVOY_STATE': '${{ '
-                                                                                     'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
-                                                                                     '}}',
-                                                                   'PI_LEGION': '${{ '
-                                                                                'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
-                                                                                '}}',
-                                                                   'PI_LEGION_STATE': '${{ '
-                                                                                      'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
-                                                                                      '}}'},
+                                                                                   '}}'},
                                                        'env.step': {},
                                                        'env.workflow': {},
                                                        'if': '${{ !cancelled() && '
@@ -4752,9 +4858,9 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                        'shell': None,
                                                        'step_sha256': 'f97b23668bb2dae6eaf05503003b698bac22bea8e365a38e0ae82ba3e6ac640d',
                                                        'uses': './.github/actions/private-names-packed-plugin',
-                                                       'with': {'directory': '${{ runner.temp '
+                                                       'with': {'package': 'pi-legion',
+                                                                'directory': '${{ runner.temp '
                                                                              '}}/packages/pi-legion-tarball',
-                                                                'package': 'pi-legion',
                                                                 'private-name-terms': '${{ '
                                                                                       'secrets.PRIVATE_NAME_TERMS '
                                                                                       '}}'},
@@ -4782,33 +4888,33 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                        'defaults_run_shell': None,
                                                        'effective_shell': None,
                                                        'effective_working_directory': None,
-                                                       'env.job': {'CLAUDE': '${{ '
+                                                       'env.job': {'PI_ENVOY': '${{ '
+                                                                               'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
+                                                                               '}}',
+                                                                   'PI_LEGION': '${{ '
+                                                                                'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
+                                                                                '}}',
+                                                                   'PI_DISPATCH': '${{ '
+                                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
+                                                                                  '}}',
+                                                                   'CLAUDE': '${{ '
                                                                              'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.version '
                                                                              '}}',
+                                                                   'PI_ENVOY_STATE': '${{ '
+                                                                                     'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
+                                                                                     '}}',
+                                                                   'PI_LEGION_STATE': '${{ '
+                                                                                      'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
+                                                                                      '}}',
+                                                                   'PI_DISPATCH_STATE': '${{ '
+                                                                                        'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
+                                                                                        '}}',
                                                                    'CLAUDE_STATE': '${{ '
                                                                                    'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.state '
                                                                                    '}}',
                                                                    'LEGION_STATE': '${{ '
                                                                                    'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
-                                                                                   '}}',
-                                                                   'PI_DISPATCH': '${{ '
-                                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
-                                                                                  '}}',
-                                                                   'PI_DISPATCH_STATE': '${{ '
-                                                                                        'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
-                                                                                        '}}',
-                                                                   'PI_ENVOY': '${{ '
-                                                                               'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
-                                                                               '}}',
-                                                                   'PI_ENVOY_STATE': '${{ '
-                                                                                     'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
-                                                                                     '}}',
-                                                                   'PI_LEGION': '${{ '
-                                                                                'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
-                                                                                '}}',
-                                                                   'PI_LEGION_STATE': '${{ '
-                                                                                      'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
-                                                                                      '}}'},
+                                                                                   '}}'},
                                                        'env.step': {},
                                                        'env.workflow': {},
                                                        'if': '!cancelled() && '
@@ -4864,33 +4970,33 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                      'defaults_run_shell': None,
                                                      'effective_shell': None,
                                                      'effective_working_directory': None,
-                                                     'env.job': {'CLAUDE': '${{ '
+                                                     'env.job': {'PI_ENVOY': '${{ '
+                                                                             'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
+                                                                             '}}',
+                                                                 'PI_LEGION': '${{ '
+                                                                              'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
+                                                                              '}}',
+                                                                 'PI_DISPATCH': '${{ '
+                                                                                'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
+                                                                                '}}',
+                                                                 'CLAUDE': '${{ '
                                                                            'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.version '
                                                                            '}}',
+                                                                 'PI_ENVOY_STATE': '${{ '
+                                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
+                                                                                   '}}',
+                                                                 'PI_LEGION_STATE': '${{ '
+                                                                                    'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
+                                                                                    '}}',
+                                                                 'PI_DISPATCH_STATE': '${{ '
+                                                                                      'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
+                                                                                      '}}',
                                                                  'CLAUDE_STATE': '${{ '
                                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.state '
                                                                                  '}}',
                                                                  'LEGION_STATE': '${{ '
                                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
-                                                                                 '}}',
-                                                                 'PI_DISPATCH': '${{ '
-                                                                                'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
-                                                                                '}}',
-                                                                 'PI_DISPATCH_STATE': '${{ '
-                                                                                      'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
-                                                                                      '}}',
-                                                                 'PI_ENVOY': '${{ '
-                                                                             'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
-                                                                             '}}',
-                                                                 'PI_ENVOY_STATE': '${{ '
-                                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
-                                                                                   '}}',
-                                                                 'PI_LEGION': '${{ '
-                                                                              'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
-                                                                              '}}',
-                                                                 'PI_LEGION_STATE': '${{ '
-                                                                                    'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
-                                                                                    '}}'},
+                                                                                 '}}'},
                                                      'env.step': {},
                                                      'env.workflow': {},
                                                      'if': '!cancelled() && steps.source.outcome == '
@@ -4949,48 +5055,48 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                          'defaults_run_shell': None,
                                                          'effective_shell': None,
                                                          'effective_working_directory': None,
-                                                         'env.job': {'CLAUDE': '${{ '
+                                                         'env.job': {'PI_ENVOY': '${{ '
+                                                                                 'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
+                                                                                 '}}',
+                                                                     'PI_LEGION': '${{ '
+                                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
+                                                                                  '}}',
+                                                                     'PI_DISPATCH': '${{ '
+                                                                                    'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
+                                                                                    '}}',
+                                                                     'CLAUDE': '${{ '
                                                                                'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.version '
                                                                                '}}',
+                                                                     'PI_ENVOY_STATE': '${{ '
+                                                                                       'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
+                                                                                       '}}',
+                                                                     'PI_LEGION_STATE': '${{ '
+                                                                                        'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
+                                                                                        '}}',
+                                                                     'PI_DISPATCH_STATE': '${{ '
+                                                                                          'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
+                                                                                          '}}',
                                                                      'CLAUDE_STATE': '${{ '
                                                                                      'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.state '
                                                                                      '}}',
                                                                      'LEGION_STATE': '${{ '
                                                                                      'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
-                                                                                     '}}',
-                                                                     'PI_DISPATCH': '${{ '
-                                                                                    'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
-                                                                                    '}}',
-                                                                     'PI_DISPATCH_STATE': '${{ '
-                                                                                          'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
-                                                                                          '}}',
-                                                                     'PI_ENVOY': '${{ '
-                                                                                 'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
-                                                                                 '}}',
-                                                                     'PI_ENVOY_STATE': '${{ '
-                                                                                       'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
-                                                                                       '}}',
-                                                                     'PI_LEGION': '${{ '
-                                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
-                                                                                  '}}',
-                                                                     'PI_LEGION_STATE': '${{ '
-                                                                                        'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
-                                                                                        '}}'},
+                                                                                     '}}'},
                                                          'env.step': {'GH_TOKEN': '${{ github.token }}',
                                                                       'RELEASE_NOTES_FAMILY': '${{ '
                                                                                               'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.family '
                                                                                               '}}',
-                                                                      'RELEASE_NOTES_FILE': '${{ runner.temp '
-                                                                                            '}}/notes/pi_legion/release-notes.md',
-                                                                      'RELEASE_NOTES_PRESENT': '${{ '
-                                                                                               'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.notes '
-                                                                                               '}}',
                                                                       'RELEASE_NOTES_SHA256': '${{ '
                                                                                               'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.notes_sha256 '
                                                                                               '}}',
+                                                                      'RELEASE_NOTES_PRESENT': '${{ '
+                                                                                               'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.notes '
+                                                                                               '}}',
                                                                       'RELEASE_TAG': '${{ '
                                                                                      'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.tag '
-                                                                                     '}}'},
+                                                                                     '}}',
+                                                                      'RELEASE_NOTES_FILE': '${{ runner.temp '
+                                                                                            '}}/notes/pi_legion/release-notes.md'},
                                                          'env.workflow': {},
                                                          'if': '!cancelled() && steps.source.outcome == '
                                                                "'success' && steps.source.outputs.pi_legion "
@@ -5043,33 +5149,33 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                          'defaults_run_shell': None,
                                                          'effective_shell': None,
                                                          'effective_working_directory': None,
-                                                         'env.job': {'CLAUDE': '${{ '
+                                                         'env.job': {'PI_ENVOY': '${{ '
+                                                                                 'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
+                                                                                 '}}',
+                                                                     'PI_LEGION': '${{ '
+                                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
+                                                                                  '}}',
+                                                                     'PI_DISPATCH': '${{ '
+                                                                                    'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
+                                                                                    '}}',
+                                                                     'CLAUDE': '${{ '
                                                                                'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.version '
                                                                                '}}',
+                                                                     'PI_ENVOY_STATE': '${{ '
+                                                                                       'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
+                                                                                       '}}',
+                                                                     'PI_LEGION_STATE': '${{ '
+                                                                                        'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
+                                                                                        '}}',
+                                                                     'PI_DISPATCH_STATE': '${{ '
+                                                                                          'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
+                                                                                          '}}',
                                                                      'CLAUDE_STATE': '${{ '
                                                                                      'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.state '
                                                                                      '}}',
                                                                      'LEGION_STATE': '${{ '
                                                                                      'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
-                                                                                     '}}',
-                                                                     'PI_DISPATCH': '${{ '
-                                                                                    'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
-                                                                                    '}}',
-                                                                     'PI_DISPATCH_STATE': '${{ '
-                                                                                          'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
-                                                                                          '}}',
-                                                                     'PI_ENVOY': '${{ '
-                                                                                 'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
-                                                                                 '}}',
-                                                                     'PI_ENVOY_STATE': '${{ '
-                                                                                       'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
-                                                                                       '}}',
-                                                                     'PI_LEGION': '${{ '
-                                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
-                                                                                  '}}',
-                                                                     'PI_LEGION_STATE': '${{ '
-                                                                                        'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
-                                                                                        '}}'},
+                                                                                     '}}'},
                                                          'env.step': {},
                                                          'env.workflow': {},
                                                          'if': '${{ !cancelled() && '
@@ -5089,9 +5195,9 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                          'shell': None,
                                                          'step_sha256': '58f3645d92d7a9270f719d778c2a43d2553a37a748279b4bd370c4a9ad35dc34',
                                                          'uses': './.github/actions/private-names-packed-plugin',
-                                                         'with': {'directory': '${{ runner.temp '
+                                                         'with': {'package': 'pi-dispatch',
+                                                                  'directory': '${{ runner.temp '
                                                                                '}}/packages/pi-dispatch-tarball',
-                                                                  'package': 'pi-dispatch',
                                                                   'private-name-terms': '${{ '
                                                                                         'secrets.PRIVATE_NAME_TERMS '
                                                                                         '}}'},
@@ -5123,33 +5229,33 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                          'defaults_run_shell': None,
                                                          'effective_shell': None,
                                                          'effective_working_directory': None,
-                                                         'env.job': {'CLAUDE': '${{ '
+                                                         'env.job': {'PI_ENVOY': '${{ '
+                                                                                 'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
+                                                                                 '}}',
+                                                                     'PI_LEGION': '${{ '
+                                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
+                                                                                  '}}',
+                                                                     'PI_DISPATCH': '${{ '
+                                                                                    'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
+                                                                                    '}}',
+                                                                     'CLAUDE': '${{ '
                                                                                'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.version '
                                                                                '}}',
+                                                                     'PI_ENVOY_STATE': '${{ '
+                                                                                       'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
+                                                                                       '}}',
+                                                                     'PI_LEGION_STATE': '${{ '
+                                                                                        'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
+                                                                                        '}}',
+                                                                     'PI_DISPATCH_STATE': '${{ '
+                                                                                          'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
+                                                                                          '}}',
                                                                      'CLAUDE_STATE': '${{ '
                                                                                      'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.state '
                                                                                      '}}',
                                                                      'LEGION_STATE': '${{ '
                                                                                      'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
-                                                                                     '}}',
-                                                                     'PI_DISPATCH': '${{ '
-                                                                                    'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
-                                                                                    '}}',
-                                                                     'PI_DISPATCH_STATE': '${{ '
-                                                                                          'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
-                                                                                          '}}',
-                                                                     'PI_ENVOY': '${{ '
-                                                                                 'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
-                                                                                 '}}',
-                                                                     'PI_ENVOY_STATE': '${{ '
-                                                                                       'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
-                                                                                       '}}',
-                                                                     'PI_LEGION': '${{ '
-                                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
-                                                                                  '}}',
-                                                                     'PI_LEGION_STATE': '${{ '
-                                                                                        'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
-                                                                                        '}}'},
+                                                                                     '}}'},
                                                          'env.step': {},
                                                          'env.workflow': {},
                                                          'if': '!cancelled() && '
@@ -5209,33 +5315,33 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                        'defaults_run_shell': None,
                                                        'effective_shell': None,
                                                        'effective_working_directory': None,
-                                                       'env.job': {'CLAUDE': '${{ '
+                                                       'env.job': {'PI_ENVOY': '${{ '
+                                                                               'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
+                                                                               '}}',
+                                                                   'PI_LEGION': '${{ '
+                                                                                'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
+                                                                                '}}',
+                                                                   'PI_DISPATCH': '${{ '
+                                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
+                                                                                  '}}',
+                                                                   'CLAUDE': '${{ '
                                                                              'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.version '
                                                                              '}}',
+                                                                   'PI_ENVOY_STATE': '${{ '
+                                                                                     'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
+                                                                                     '}}',
+                                                                   'PI_LEGION_STATE': '${{ '
+                                                                                      'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
+                                                                                      '}}',
+                                                                   'PI_DISPATCH_STATE': '${{ '
+                                                                                        'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
+                                                                                        '}}',
                                                                    'CLAUDE_STATE': '${{ '
                                                                                    'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.state '
                                                                                    '}}',
                                                                    'LEGION_STATE': '${{ '
                                                                                    'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
-                                                                                   '}}',
-                                                                   'PI_DISPATCH': '${{ '
-                                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
-                                                                                  '}}',
-                                                                   'PI_DISPATCH_STATE': '${{ '
-                                                                                        'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
-                                                                                        '}}',
-                                                                   'PI_ENVOY': '${{ '
-                                                                               'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
-                                                                               '}}',
-                                                                   'PI_ENVOY_STATE': '${{ '
-                                                                                     'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
-                                                                                     '}}',
-                                                                   'PI_LEGION': '${{ '
-                                                                                'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
-                                                                                '}}',
-                                                                   'PI_LEGION_STATE': '${{ '
-                                                                                      'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
-                                                                                      '}}'},
+                                                                                   '}}'},
                                                        'env.step': {},
                                                        'env.workflow': {},
                                                        'if': '!cancelled() && steps.source.outcome == '
@@ -5296,49 +5402,49 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                            'defaults_run_shell': None,
                                                            'effective_shell': None,
                                                            'effective_working_directory': None,
-                                                           'env.job': {'CLAUDE': '${{ '
+                                                           'env.job': {'PI_ENVOY': '${{ '
+                                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
+                                                                                   '}}',
+                                                                       'PI_LEGION': '${{ '
+                                                                                    'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
+                                                                                    '}}',
+                                                                       'PI_DISPATCH': '${{ '
+                                                                                      'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
+                                                                                      '}}',
+                                                                       'CLAUDE': '${{ '
                                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.version '
                                                                                  '}}',
+                                                                       'PI_ENVOY_STATE': '${{ '
+                                                                                         'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
+                                                                                         '}}',
+                                                                       'PI_LEGION_STATE': '${{ '
+                                                                                          'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
+                                                                                          '}}',
+                                                                       'PI_DISPATCH_STATE': '${{ '
+                                                                                            'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
+                                                                                            '}}',
                                                                        'CLAUDE_STATE': '${{ '
                                                                                        'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.state '
                                                                                        '}}',
                                                                        'LEGION_STATE': '${{ '
                                                                                        'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
-                                                                                       '}}',
-                                                                       'PI_DISPATCH': '${{ '
-                                                                                      'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
-                                                                                      '}}',
-                                                                       'PI_DISPATCH_STATE': '${{ '
-                                                                                            'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
-                                                                                            '}}',
-                                                                       'PI_ENVOY': '${{ '
-                                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
-                                                                                   '}}',
-                                                                       'PI_ENVOY_STATE': '${{ '
-                                                                                         'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
-                                                                                         '}}',
-                                                                       'PI_LEGION': '${{ '
-                                                                                    'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
-                                                                                    '}}',
-                                                                       'PI_LEGION_STATE': '${{ '
-                                                                                          'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
-                                                                                          '}}'},
+                                                                                       '}}'},
                                                            'env.step': {'GH_TOKEN': '${{ github.token }}',
                                                                         'RELEASE_NOTES_FAMILY': '${{ '
                                                                                                 'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.family '
                                                                                                 '}}',
-                                                                        'RELEASE_NOTES_FILE': '${{ '
-                                                                                              'runner.temp '
-                                                                                              '}}/notes/pi_dispatch/release-notes.md',
-                                                                        'RELEASE_NOTES_PRESENT': '${{ '
-                                                                                                 'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.notes '
-                                                                                                 '}}',
                                                                         'RELEASE_NOTES_SHA256': '${{ '
                                                                                                 'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.notes_sha256 '
                                                                                                 '}}',
+                                                                        'RELEASE_NOTES_PRESENT': '${{ '
+                                                                                                 'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.notes '
+                                                                                                 '}}',
                                                                         'RELEASE_TAG': '${{ '
                                                                                        'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.tag '
-                                                                                       '}}'},
+                                                                                       '}}',
+                                                                        'RELEASE_NOTES_FILE': '${{ '
+                                                                                              'runner.temp '
+                                                                                              '}}/notes/pi_dispatch/release-notes.md'},
                                                            'env.workflow': {},
                                                            'if': '!cancelled() && steps.source.outcome == '
                                                                  "'success' && "
@@ -5402,33 +5508,33 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                     'defaults_run_shell': None,
                                                     'effective_shell': None,
                                                     'effective_working_directory': None,
-                                                    'env.job': {'CLAUDE': '${{ '
+                                                    'env.job': {'PI_ENVOY': '${{ '
+                                                                            'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
+                                                                            '}}',
+                                                                'PI_LEGION': '${{ '
+                                                                             'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
+                                                                             '}}',
+                                                                'PI_DISPATCH': '${{ '
+                                                                               'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
+                                                                               '}}',
+                                                                'CLAUDE': '${{ '
                                                                           'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.version '
                                                                           '}}',
+                                                                'PI_ENVOY_STATE': '${{ '
+                                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
+                                                                                  '}}',
+                                                                'PI_LEGION_STATE': '${{ '
+                                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
+                                                                                   '}}',
+                                                                'PI_DISPATCH_STATE': '${{ '
+                                                                                     'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
+                                                                                     '}}',
                                                                 'CLAUDE_STATE': '${{ '
                                                                                 'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.state '
                                                                                 '}}',
                                                                 'LEGION_STATE': '${{ '
                                                                                 'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
-                                                                                '}}',
-                                                                'PI_DISPATCH': '${{ '
-                                                                               'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
-                                                                               '}}',
-                                                                'PI_DISPATCH_STATE': '${{ '
-                                                                                     'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
-                                                                                     '}}',
-                                                                'PI_ENVOY': '${{ '
-                                                                            'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
-                                                                            '}}',
-                                                                'PI_ENVOY_STATE': '${{ '
-                                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
-                                                                                  '}}',
-                                                                'PI_LEGION': '${{ '
-                                                                             'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
-                                                                             '}}',
-                                                                'PI_LEGION_STATE': '${{ '
-                                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
-                                                                                   '}}'},
+                                                                                '}}'},
                                                     'env.step': {},
                                                     'env.workflow': {},
                                                     'if': '${{ !cancelled() && steps.claude_package.outcome '
@@ -5485,33 +5591,33 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                    'defaults_run_shell': None,
                                                    'effective_shell': None,
                                                    'effective_working_directory': None,
-                                                   'env.job': {'CLAUDE': '${{ '
+                                                   'env.job': {'PI_ENVOY': '${{ '
+                                                                           'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
+                                                                           '}}',
+                                                               'PI_LEGION': '${{ '
+                                                                            'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
+                                                                            '}}',
+                                                               'PI_DISPATCH': '${{ '
+                                                                              'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
+                                                                              '}}',
+                                                               'CLAUDE': '${{ '
                                                                          'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.version '
                                                                          '}}',
+                                                               'PI_ENVOY_STATE': '${{ '
+                                                                                 'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
+                                                                                 '}}',
+                                                               'PI_LEGION_STATE': '${{ '
+                                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
+                                                                                  '}}',
+                                                               'PI_DISPATCH_STATE': '${{ '
+                                                                                    'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
+                                                                                    '}}',
                                                                'CLAUDE_STATE': '${{ '
                                                                                'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.state '
                                                                                '}}',
                                                                'LEGION_STATE': '${{ '
                                                                                'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
-                                                                               '}}',
-                                                               'PI_DISPATCH': '${{ '
-                                                                              'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
-                                                                              '}}',
-                                                               'PI_DISPATCH_STATE': '${{ '
-                                                                                    'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
-                                                                                    '}}',
-                                                               'PI_ENVOY': '${{ '
-                                                                           'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
-                                                                           '}}',
-                                                               'PI_ENVOY_STATE': '${{ '
-                                                                                 'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
-                                                                                 '}}',
-                                                               'PI_LEGION': '${{ '
-                                                                            'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
-                                                                            '}}',
-                                                               'PI_LEGION_STATE': '${{ '
-                                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
-                                                                                  '}}'},
+                                                                               '}}'},
                                                    'env.step': {},
                                                    'env.workflow': {},
                                                    'if': '${{ !cancelled() && steps.codex_package.outcome == '
@@ -5530,9 +5636,9 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                    'shell': None,
                                                    'step_sha256': '5e6c841bdb9dbe1375a6422dab35de9ed121c4056fc95b7cdb95c78882cc53d1',
                                                    'uses': './.github/actions/private-names-packed-plugin',
-                                                   'with': {'directory': '${{ runner.temp '
+                                                   'with': {'package': 'codex-envoy',
+                                                            'directory': '${{ runner.temp '
                                                                          '}}/packages/codex-envoy-tarball',
-                                                            'package': 'codex-envoy',
                                                             'private-name-terms': '${{ '
                                                                                   'secrets.PRIVATE_NAME_TERMS '
                                                                                   '}}'},
@@ -5570,33 +5676,33 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                     'defaults_run_shell': None,
                                                     'effective_shell': None,
                                                     'effective_working_directory': None,
-                                                    'env.job': {'CLAUDE': '${{ '
+                                                    'env.job': {'PI_ENVOY': '${{ '
+                                                                            'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
+                                                                            '}}',
+                                                                'PI_LEGION': '${{ '
+                                                                             'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
+                                                                             '}}',
+                                                                'PI_DISPATCH': '${{ '
+                                                                               'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
+                                                                               '}}',
+                                                                'CLAUDE': '${{ '
                                                                           'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.version '
                                                                           '}}',
+                                                                'PI_ENVOY_STATE': '${{ '
+                                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
+                                                                                  '}}',
+                                                                'PI_LEGION_STATE': '${{ '
+                                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
+                                                                                   '}}',
+                                                                'PI_DISPATCH_STATE': '${{ '
+                                                                                     'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
+                                                                                     '}}',
                                                                 'CLAUDE_STATE': '${{ '
                                                                                 'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.state '
                                                                                 '}}',
                                                                 'LEGION_STATE': '${{ '
                                                                                 'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
-                                                                                '}}',
-                                                                'PI_DISPATCH': '${{ '
-                                                                               'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
-                                                                               '}}',
-                                                                'PI_DISPATCH_STATE': '${{ '
-                                                                                     'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
-                                                                                     '}}',
-                                                                'PI_ENVOY': '${{ '
-                                                                            'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
-                                                                            '}}',
-                                                                'PI_ENVOY_STATE': '${{ '
-                                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
-                                                                                  '}}',
-                                                                'PI_LEGION': '${{ '
-                                                                             'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
-                                                                             '}}',
-                                                                'PI_LEGION_STATE': '${{ '
-                                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
-                                                                                   '}}'},
+                                                                                '}}'},
                                                     'env.step': {},
                                                     'env.workflow': {},
                                                     'if': '!cancelled() && '
@@ -5662,33 +5768,33 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                               'defaults_run_shell': None,
                                               'effective_shell': None,
                                               'effective_working_directory': None,
-                                              'env.job': {'CLAUDE': '${{ '
+                                              'env.job': {'PI_ENVOY': '${{ '
+                                                                      'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
+                                                                      '}}',
+                                                          'PI_LEGION': '${{ '
+                                                                       'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
+                                                                       '}}',
+                                                          'PI_DISPATCH': '${{ '
+                                                                         'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
+                                                                         '}}',
+                                                          'CLAUDE': '${{ '
                                                                     'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.version '
                                                                     '}}',
+                                                          'PI_ENVOY_STATE': '${{ '
+                                                                            'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
+                                                                            '}}',
+                                                          'PI_LEGION_STATE': '${{ '
+                                                                             'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
+                                                                             '}}',
+                                                          'PI_DISPATCH_STATE': '${{ '
+                                                                               'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
+                                                                               '}}',
                                                           'CLAUDE_STATE': '${{ '
                                                                           'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.state '
                                                                           '}}',
                                                           'LEGION_STATE': '${{ '
                                                                           'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
-                                                                          '}}',
-                                                          'PI_DISPATCH': '${{ '
-                                                                         'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
-                                                                         '}}',
-                                                          'PI_DISPATCH_STATE': '${{ '
-                                                                               'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
-                                                                               '}}',
-                                                          'PI_ENVOY': '${{ '
-                                                                      'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
-                                                                      '}}',
-                                                          'PI_ENVOY_STATE': '${{ '
-                                                                            'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
-                                                                            '}}',
-                                                          'PI_LEGION': '${{ '
-                                                                       'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
-                                                                       '}}',
-                                                          'PI_LEGION_STATE': '${{ '
-                                                                             'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
-                                                                             '}}'},
+                                                                          '}}'},
                                               'env.step': {},
                                               'env.workflow': {},
                                               'if': "!cancelled() && steps.source.outcome == 'success' && "
@@ -5753,33 +5859,33 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                              'defaults_run_shell': None,
                                              'effective_shell': None,
                                              'effective_working_directory': None,
-                                             'env.job': {'CLAUDE': '${{ '
+                                             'env.job': {'PI_ENVOY': '${{ '
+                                                                     'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
+                                                                     '}}',
+                                                         'PI_LEGION': '${{ '
+                                                                      'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
+                                                                      '}}',
+                                                         'PI_DISPATCH': '${{ '
+                                                                        'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
+                                                                        '}}',
+                                                         'CLAUDE': '${{ '
                                                                    'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.version '
                                                                    '}}',
+                                                         'PI_ENVOY_STATE': '${{ '
+                                                                           'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
+                                                                           '}}',
+                                                         'PI_LEGION_STATE': '${{ '
+                                                                            'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
+                                                                            '}}',
+                                                         'PI_DISPATCH_STATE': '${{ '
+                                                                              'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
+                                                                              '}}',
                                                          'CLAUDE_STATE': '${{ '
                                                                          'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.state '
                                                                          '}}',
                                                          'LEGION_STATE': '${{ '
                                                                          'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
-                                                                         '}}',
-                                                         'PI_DISPATCH': '${{ '
-                                                                        'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
-                                                                        '}}',
-                                                         'PI_DISPATCH_STATE': '${{ '
-                                                                              'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
-                                                                              '}}',
-                                                         'PI_ENVOY': '${{ '
-                                                                     'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
-                                                                     '}}',
-                                                         'PI_ENVOY_STATE': '${{ '
-                                                                           'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
-                                                                           '}}',
-                                                         'PI_LEGION': '${{ '
-                                                                      'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
-                                                                      '}}',
-                                                         'PI_LEGION_STATE': '${{ '
-                                                                            'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
-                                                                            '}}'},
+                                                                         '}}'},
                                              'env.step': {},
                                              'env.workflow': {},
                                              'if': "!cancelled() && steps.source.outcome == 'success' && "
@@ -5846,48 +5952,48 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                       'defaults_run_shell': None,
                                                       'effective_shell': None,
                                                       'effective_working_directory': None,
-                                                      'env.job': {'CLAUDE': '${{ '
+                                                      'env.job': {'PI_ENVOY': '${{ '
+                                                                              'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
+                                                                              '}}',
+                                                                  'PI_LEGION': '${{ '
+                                                                               'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
+                                                                               '}}',
+                                                                  'PI_DISPATCH': '${{ '
+                                                                                 'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
+                                                                                 '}}',
+                                                                  'CLAUDE': '${{ '
                                                                             'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.version '
                                                                             '}}',
+                                                                  'PI_ENVOY_STATE': '${{ '
+                                                                                    'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
+                                                                                    '}}',
+                                                                  'PI_LEGION_STATE': '${{ '
+                                                                                     'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
+                                                                                     '}}',
+                                                                  'PI_DISPATCH_STATE': '${{ '
+                                                                                       'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
+                                                                                       '}}',
                                                                   'CLAUDE_STATE': '${{ '
                                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.state '
                                                                                   '}}',
                                                                   'LEGION_STATE': '${{ '
                                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
-                                                                                  '}}',
-                                                                  'PI_DISPATCH': '${{ '
-                                                                                 'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version '
-                                                                                 '}}',
-                                                                  'PI_DISPATCH_STATE': '${{ '
-                                                                                       'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state '
-                                                                                       '}}',
-                                                                  'PI_ENVOY': '${{ '
-                                                                              'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.version '
-                                                                              '}}',
-                                                                  'PI_ENVOY_STATE': '${{ '
-                                                                                    'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state '
-                                                                                    '}}',
-                                                                  'PI_LEGION': '${{ '
-                                                                               'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version '
-                                                                               '}}',
-                                                                  'PI_LEGION_STATE': '${{ '
-                                                                                     'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state '
-                                                                                     '}}'},
+                                                                                  '}}'},
                                                       'env.step': {'GH_TOKEN': '${{ github.token }}',
                                                                    'RELEASE_NOTES_FAMILY': '${{ '
                                                                                            'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.family '
                                                                                            '}}',
-                                                                   'RELEASE_NOTES_FILE': '${{ runner.temp '
-                                                                                         '}}/notes/claude_envoy/release-notes.md',
-                                                                   'RELEASE_NOTES_PRESENT': '${{ '
-                                                                                            'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.notes '
-                                                                                            '}}',
                                                                    'RELEASE_NOTES_SHA256': '${{ '
                                                                                            'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.notes_sha256 '
                                                                                            '}}',
+                                                                   'RELEASE_NOTES_PRESENT': '${{ '
+                                                                                            'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.notes '
+                                                                                            '}}',
                                                                    'RELEASE_TAG': '${{ '
                                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.tag '
-                                                                                  '}}'},
+                                                                                  '}}',
+                                                                   'RELEASE_NOTES_FILE': '${{ runner.temp '
+                                                                                         '}}/notes/claude_envoy/release-notes.md'},
                                                       'env.workflow': {},
                                                       'if': '!cancelled() && steps.source.outcome == '
                                                             "'success' && steps.source.outputs.claude == "
@@ -5951,24 +6057,24 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                               'defaults_run_shell': None,
                                                               'effective_shell': None,
                                                               'effective_working_directory': None,
-                                                              'env.job': {'DIST_DIGEST': '${{ '
-                                                                                         'fromJSON(inputs.builds).dist_build.outputs.digest '
-                                                                                         '}}',
-                                                                          'DIST_IMAGE': '${{ '
-                                                                                        'fromJSON(inputs.builds).dist_build.outputs.image '
-                                                                                        '}}',
-                                                                          'LEGION': '${{ '
+                                                              'env.job': {'LEGION': '${{ '
                                                                                     'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.version '
                                                                                     '}}',
                                                                           'LEGION_STATE': '${{ '
                                                                                           'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
                                                                                           '}}',
+                                                                          'WORKER_IMAGE': '${{ '
+                                                                                          'fromJSON(inputs.builds).worker_image.outputs.image '
+                                                                                          '}}',
                                                                           'WORKER_DIGEST': '${{ '
                                                                                            'fromJSON(inputs.builds).worker_image.outputs.digest '
                                                                                            '}}',
-                                                                          'WORKER_IMAGE': '${{ '
-                                                                                          'fromJSON(inputs.builds).worker_image.outputs.image '
-                                                                                          '}}'},
+                                                                          'DIST_IMAGE': '${{ '
+                                                                                        'fromJSON(inputs.builds).dist_build.outputs.image '
+                                                                                        '}}',
+                                                                          'DIST_DIGEST': '${{ '
+                                                                                         'fromJSON(inputs.builds).dist_build.outputs.digest '
+                                                                                         '}}'},
                                                               'env.step': {},
                                                               'env.workflow': {},
                                                               'if': '${{ !cancelled() && '
@@ -5989,9 +6095,9 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                               'shell': None,
                                                               'step_sha256': '3ecc56120d6ef22a24c59404771530a91a3ce1a65d4cbee27b4fccb9846f4129',
                                                               'uses': 'docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550',
-                                                              'with': {'password': '${{ github.token }}',
-                                                                       'registry': 'ghcr.io',
-                                                                       'username': '${{ github.actor }}'},
+                                                              'with': {'registry': 'ghcr.io',
+                                                                       'username': '${{ github.actor }}',
+                                                                       'password': '${{ github.token }}'},
                                                               'workflow_defaults': None,
                                                               'working_directory': None},
                                                       'context': (73, 94, 49)},
@@ -6001,24 +6107,24 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                              'defaults_run_shell': None,
                                                              'effective_shell': None,
                                                              'effective_working_directory': None,
-                                                             'env.job': {'DIST_DIGEST': '${{ '
-                                                                                        'fromJSON(inputs.builds).dist_build.outputs.digest '
-                                                                                        '}}',
-                                                                         'DIST_IMAGE': '${{ '
-                                                                                       'fromJSON(inputs.builds).dist_build.outputs.image '
-                                                                                       '}}',
-                                                                         'LEGION': '${{ '
+                                                             'env.job': {'LEGION': '${{ '
                                                                                    'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.version '
                                                                                    '}}',
                                                                          'LEGION_STATE': '${{ '
                                                                                          'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
                                                                                          '}}',
+                                                                         'WORKER_IMAGE': '${{ '
+                                                                                         'fromJSON(inputs.builds).worker_image.outputs.image '
+                                                                                         '}}',
                                                                          'WORKER_DIGEST': '${{ '
                                                                                           'fromJSON(inputs.builds).worker_image.outputs.digest '
                                                                                           '}}',
-                                                                         'WORKER_IMAGE': '${{ '
-                                                                                         'fromJSON(inputs.builds).worker_image.outputs.image '
-                                                                                         '}}'},
+                                                                         'DIST_IMAGE': '${{ '
+                                                                                       'fromJSON(inputs.builds).dist_build.outputs.image '
+                                                                                       '}}',
+                                                                         'DIST_DIGEST': '${{ '
+                                                                                        'fromJSON(inputs.builds).dist_build.outputs.digest '
+                                                                                        '}}'},
                                                              'env.step': {},
                                                              'env.workflow': {},
                                                              'if': '${{ !cancelled() && steps.held.outcome '
@@ -6061,24 +6167,24 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                             'defaults_run_shell': None,
                                                             'effective_shell': None,
                                                             'effective_working_directory': None,
-                                                            'env.job': {'DIST_DIGEST': '${{ '
-                                                                                       'fromJSON(inputs.builds).dist_build.outputs.digest '
-                                                                                       '}}',
-                                                                        'DIST_IMAGE': '${{ '
-                                                                                      'fromJSON(inputs.builds).dist_build.outputs.image '
-                                                                                      '}}',
-                                                                        'LEGION': '${{ '
+                                                            'env.job': {'LEGION': '${{ '
                                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.version '
                                                                                   '}}',
                                                                         'LEGION_STATE': '${{ '
                                                                                         'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
                                                                                         '}}',
+                                                                        'WORKER_IMAGE': '${{ '
+                                                                                        'fromJSON(inputs.builds).worker_image.outputs.image '
+                                                                                        '}}',
                                                                         'WORKER_DIGEST': '${{ '
                                                                                          'fromJSON(inputs.builds).worker_image.outputs.digest '
                                                                                          '}}',
-                                                                        'WORKER_IMAGE': '${{ '
-                                                                                        'fromJSON(inputs.builds).worker_image.outputs.image '
-                                                                                        '}}'},
+                                                                        'DIST_IMAGE': '${{ '
+                                                                                      'fromJSON(inputs.builds).dist_build.outputs.image '
+                                                                                      '}}',
+                                                                        'DIST_DIGEST': '${{ '
+                                                                                       'fromJSON(inputs.builds).dist_build.outputs.digest '
+                                                                                       '}}'},
                                                             'env.step': {},
                                                             'env.workflow': {},
                                                             'if': '${{ !cancelled() && '
@@ -6108,24 +6214,24 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                             'defaults_run_shell': None,
                                                             'effective_shell': None,
                                                             'effective_working_directory': None,
-                                                            'env.job': {'DIST_DIGEST': '${{ '
-                                                                                       'fromJSON(inputs.builds).dist_build.outputs.digest '
-                                                                                       '}}',
-                                                                        'DIST_IMAGE': '${{ '
-                                                                                      'fromJSON(inputs.builds).dist_build.outputs.image '
-                                                                                      '}}',
-                                                                        'LEGION': '${{ '
+                                                            'env.job': {'LEGION': '${{ '
                                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.version '
                                                                                   '}}',
                                                                         'LEGION_STATE': '${{ '
                                                                                         'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
                                                                                         '}}',
+                                                                        'WORKER_IMAGE': '${{ '
+                                                                                        'fromJSON(inputs.builds).worker_image.outputs.image '
+                                                                                        '}}',
                                                                         'WORKER_DIGEST': '${{ '
                                                                                          'fromJSON(inputs.builds).worker_image.outputs.digest '
                                                                                          '}}',
-                                                                        'WORKER_IMAGE': '${{ '
-                                                                                        'fromJSON(inputs.builds).worker_image.outputs.image '
-                                                                                        '}}'},
+                                                                        'DIST_IMAGE': '${{ '
+                                                                                      'fromJSON(inputs.builds).dist_build.outputs.image '
+                                                                                      '}}',
+                                                                        'DIST_DIGEST': '${{ '
+                                                                                       'fromJSON(inputs.builds).dist_build.outputs.digest '
+                                                                                       '}}'},
                                                             'env.step': {},
                                                             'env.workflow': {},
                                                             'if': '${{ !cancelled() && steps.source.outcome '
@@ -6147,10 +6253,11 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                             'shell': None,
                                                             'step_sha256': 'c00fcb113433043075d950952e9551e80349c41b88a91c32b7d8c857013b869f',
                                                             'uses': 'actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8',
-                                                            'with': {'subject-digest': '${{ '
-                                                                                       'env.WORKER_DIGEST }}',
-                                                                     'subject-name': '${{ env.WORKER_IMAGE '
-                                                                                     '}}'},
+                                                            'with': {'subject-name': '${{ env.WORKER_IMAGE '
+                                                                                     '}}',
+                                                                     'subject-digest': '${{ '
+                                                                                       'env.WORKER_DIGEST '
+                                                                                       '}}'},
                                                             'workflow_defaults': None,
                                                             'working_directory': None},
                                                     'context': (73, 94, 49, 30, 100, 27, 50)},
@@ -6165,24 +6272,24 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                      'defaults_run_shell': None,
                                                      'effective_shell': None,
                                                      'effective_working_directory': None,
-                                                     'env.job': {'DIST_DIGEST': '${{ '
-                                                                                'fromJSON(inputs.builds).dist_build.outputs.digest '
-                                                                                '}}',
-                                                                 'DIST_IMAGE': '${{ '
-                                                                               'fromJSON(inputs.builds).dist_build.outputs.image '
-                                                                               '}}',
-                                                                 'LEGION': '${{ '
+                                                     'env.job': {'LEGION': '${{ '
                                                                            'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.version '
                                                                            '}}',
                                                                  'LEGION_STATE': '${{ '
                                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
                                                                                  '}}',
+                                                                 'WORKER_IMAGE': '${{ '
+                                                                                 'fromJSON(inputs.builds).worker_image.outputs.image '
+                                                                                 '}}',
                                                                  'WORKER_DIGEST': '${{ '
                                                                                   'fromJSON(inputs.builds).worker_image.outputs.digest '
                                                                                   '}}',
-                                                                 'WORKER_IMAGE': '${{ '
-                                                                                 'fromJSON(inputs.builds).worker_image.outputs.image '
-                                                                                 '}}'},
+                                                                 'DIST_IMAGE': '${{ '
+                                                                               'fromJSON(inputs.builds).dist_build.outputs.image '
+                                                                               '}}',
+                                                                 'DIST_DIGEST': '${{ '
+                                                                                'fromJSON(inputs.builds).dist_build.outputs.digest '
+                                                                                '}}'},
                                                      'env.step': {'PRESENT': '${{ steps.held.outputs.present '
                                                                              '}}'},
                                                      'env.workflow': {},
@@ -6214,24 +6321,24 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                                     'defaults_run_shell': None,
                                                                     'effective_shell': None,
                                                                     'effective_working_directory': None,
-                                                                    'env.job': {'DIST_DIGEST': '${{ '
-                                                                                               'fromJSON(inputs.builds).dist_build.outputs.digest '
-                                                                                               '}}',
-                                                                                'DIST_IMAGE': '${{ '
-                                                                                              'fromJSON(inputs.builds).dist_build.outputs.image '
-                                                                                              '}}',
-                                                                                'LEGION': '${{ '
+                                                                    'env.job': {'LEGION': '${{ '
                                                                                           'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.version '
                                                                                           '}}',
                                                                                 'LEGION_STATE': '${{ '
                                                                                                 'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
                                                                                                 '}}',
+                                                                                'WORKER_IMAGE': '${{ '
+                                                                                                'fromJSON(inputs.builds).worker_image.outputs.image '
+                                                                                                '}}',
                                                                                 'WORKER_DIGEST': '${{ '
                                                                                                  'fromJSON(inputs.builds).worker_image.outputs.digest '
                                                                                                  '}}',
-                                                                                'WORKER_IMAGE': '${{ '
-                                                                                                'fromJSON(inputs.builds).worker_image.outputs.image '
-                                                                                                '}}'},
+                                                                                'DIST_IMAGE': '${{ '
+                                                                                              'fromJSON(inputs.builds).dist_build.outputs.image '
+                                                                                              '}}',
+                                                                                'DIST_DIGEST': '${{ '
+                                                                                               'fromJSON(inputs.builds).dist_build.outputs.digest '
+                                                                                               '}}'},
                                                                     'env.step': {},
                                                                     'env.workflow': {},
                                                                     'if': '${{ !cancelled() && '
@@ -6268,24 +6375,24 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                            'defaults_run_shell': None,
                                                            'effective_shell': None,
                                                            'effective_working_directory': None,
-                                                           'env.job': {'DIST_DIGEST': '${{ '
-                                                                                      'fromJSON(inputs.builds).dist_build.outputs.digest '
-                                                                                      '}}',
-                                                                       'DIST_IMAGE': '${{ '
-                                                                                     'fromJSON(inputs.builds).dist_build.outputs.image '
-                                                                                     '}}',
-                                                                       'LEGION': '${{ '
+                                                           'env.job': {'LEGION': '${{ '
                                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.version '
                                                                                  '}}',
                                                                        'LEGION_STATE': '${{ '
                                                                                        'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
                                                                                        '}}',
+                                                                       'WORKER_IMAGE': '${{ '
+                                                                                       'fromJSON(inputs.builds).worker_image.outputs.image '
+                                                                                       '}}',
                                                                        'WORKER_DIGEST': '${{ '
                                                                                         'fromJSON(inputs.builds).worker_image.outputs.digest '
                                                                                         '}}',
-                                                                       'WORKER_IMAGE': '${{ '
-                                                                                       'fromJSON(inputs.builds).worker_image.outputs.image '
-                                                                                       '}}'},
+                                                                       'DIST_IMAGE': '${{ '
+                                                                                     'fromJSON(inputs.builds).dist_build.outputs.image '
+                                                                                     '}}',
+                                                                       'DIST_DIGEST': '${{ '
+                                                                                      'fromJSON(inputs.builds).dist_build.outputs.digest '
+                                                                                      '}}'},
                                                            'env.step': {},
                                                            'env.workflow': {},
                                                            'if': '!cancelled() && '
@@ -6322,24 +6429,24 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                                      'defaults_run_shell': None,
                                                                      'effective_shell': None,
                                                                      'effective_working_directory': None,
-                                                                     'env.job': {'DIST_DIGEST': '${{ '
-                                                                                                'fromJSON(inputs.builds).dist_build.outputs.digest '
-                                                                                                '}}',
-                                                                                 'DIST_IMAGE': '${{ '
-                                                                                               'fromJSON(inputs.builds).dist_build.outputs.image '
-                                                                                               '}}',
-                                                                                 'LEGION': '${{ '
+                                                                     'env.job': {'LEGION': '${{ '
                                                                                            'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.version '
                                                                                            '}}',
                                                                                  'LEGION_STATE': '${{ '
                                                                                                  'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
                                                                                                  '}}',
+                                                                                 'WORKER_IMAGE': '${{ '
+                                                                                                 'fromJSON(inputs.builds).worker_image.outputs.image '
+                                                                                                 '}}',
                                                                                  'WORKER_DIGEST': '${{ '
                                                                                                   'fromJSON(inputs.builds).worker_image.outputs.digest '
                                                                                                   '}}',
-                                                                                 'WORKER_IMAGE': '${{ '
-                                                                                                 'fromJSON(inputs.builds).worker_image.outputs.image '
-                                                                                                 '}}'},
+                                                                                 'DIST_IMAGE': '${{ '
+                                                                                               'fromJSON(inputs.builds).dist_build.outputs.image '
+                                                                                               '}}',
+                                                                                 'DIST_DIGEST': '${{ '
+                                                                                                'fromJSON(inputs.builds).dist_build.outputs.digest '
+                                                                                                '}}'},
                                                                      'env.step': {},
                                                                      'env.workflow': {},
                                                                      'if': '!cancelled() && '
@@ -6370,9 +6477,9 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                                      'shell': None,
                                                                      'step_sha256': '2a2ae920d772a93e61ba3d177f3bf412a55cf9a5867ddb8b6382b14234e5fa2a',
                                                                      'uses': 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333',
-                                                                     'with': {'merge-multiple': True,
-                                                                              'path': 'assets',
-                                                                              'pattern': 'legion-assets-*'},
+                                                                     'with': {'pattern': 'legion-assets-*',
+                                                                              'merge-multiple': True,
+                                                                              'path': 'assets'},
                                                                      'workflow_defaults': None,
                                                                      'working_directory': None},
                                                              'context': (73,
@@ -6405,24 +6512,24 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                             'defaults_run_shell': None,
                                                             'effective_shell': None,
                                                             'effective_working_directory': None,
-                                                            'env.job': {'DIST_DIGEST': '${{ '
-                                                                                       'fromJSON(inputs.builds).dist_build.outputs.digest '
-                                                                                       '}}',
-                                                                        'DIST_IMAGE': '${{ '
-                                                                                      'fromJSON(inputs.builds).dist_build.outputs.image '
-                                                                                      '}}',
-                                                                        'LEGION': '${{ '
+                                                            'env.job': {'LEGION': '${{ '
                                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.version '
                                                                                   '}}',
                                                                         'LEGION_STATE': '${{ '
                                                                                         'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
                                                                                         '}}',
+                                                                        'WORKER_IMAGE': '${{ '
+                                                                                        'fromJSON(inputs.builds).worker_image.outputs.image '
+                                                                                        '}}',
                                                                         'WORKER_DIGEST': '${{ '
                                                                                          'fromJSON(inputs.builds).worker_image.outputs.digest '
                                                                                          '}}',
-                                                                        'WORKER_IMAGE': '${{ '
-                                                                                        'fromJSON(inputs.builds).worker_image.outputs.image '
-                                                                                        '}}'},
+                                                                        'DIST_IMAGE': '${{ '
+                                                                                      'fromJSON(inputs.builds).dist_build.outputs.image '
+                                                                                      '}}',
+                                                                        'DIST_DIGEST': '${{ '
+                                                                                       'fromJSON(inputs.builds).dist_build.outputs.digest '
+                                                                                       '}}'},
                                                             'env.step': {'PLAN': '${{ '
                                                                                  'fromJSON(inputs.builds).plan_and_reserve.outputs.plan '
                                                                                  '}}'},
@@ -6477,24 +6584,24 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                              'defaults_run_shell': None,
                                                              'effective_shell': None,
                                                              'effective_working_directory': None,
-                                                             'env.job': {'DIST_DIGEST': '${{ '
-                                                                                        'fromJSON(inputs.builds).dist_build.outputs.digest '
-                                                                                        '}}',
-                                                                         'DIST_IMAGE': '${{ '
-                                                                                       'fromJSON(inputs.builds).dist_build.outputs.image '
-                                                                                       '}}',
-                                                                         'LEGION': '${{ '
+                                                             'env.job': {'LEGION': '${{ '
                                                                                    'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.version '
                                                                                    '}}',
                                                                          'LEGION_STATE': '${{ '
                                                                                          'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
                                                                                          '}}',
+                                                                         'WORKER_IMAGE': '${{ '
+                                                                                         'fromJSON(inputs.builds).worker_image.outputs.image '
+                                                                                         '}}',
                                                                          'WORKER_DIGEST': '${{ '
                                                                                           'fromJSON(inputs.builds).worker_image.outputs.digest '
                                                                                           '}}',
-                                                                         'WORKER_IMAGE': '${{ '
-                                                                                         'fromJSON(inputs.builds).worker_image.outputs.image '
-                                                                                         '}}'},
+                                                                         'DIST_IMAGE': '${{ '
+                                                                                       'fromJSON(inputs.builds).dist_build.outputs.image '
+                                                                                       '}}',
+                                                                         'DIST_DIGEST': '${{ '
+                                                                                        'fromJSON(inputs.builds).dist_build.outputs.digest '
+                                                                                        '}}'},
                                                              'env.step': {'GH_TOKEN': '${{ github.token }}',
                                                                           'PRESENT': '${{ '
                                                                                      'steps.held.outputs.present '
@@ -6544,24 +6651,24 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                             'defaults_run_shell': None,
                                                             'effective_shell': None,
                                                             'effective_working_directory': None,
-                                                            'env.job': {'DIST_DIGEST': '${{ '
-                                                                                       'fromJSON(inputs.builds).dist_build.outputs.digest '
-                                                                                       '}}',
-                                                                        'DIST_IMAGE': '${{ '
-                                                                                      'fromJSON(inputs.builds).dist_build.outputs.image '
-                                                                                      '}}',
-                                                                        'LEGION': '${{ '
+                                                            'env.job': {'LEGION': '${{ '
                                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.version '
                                                                                   '}}',
                                                                         'LEGION_STATE': '${{ '
                                                                                         'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
                                                                                         '}}',
+                                                                        'WORKER_IMAGE': '${{ '
+                                                                                        'fromJSON(inputs.builds).worker_image.outputs.image '
+                                                                                        '}}',
                                                                         'WORKER_DIGEST': '${{ '
                                                                                          'fromJSON(inputs.builds).worker_image.outputs.digest '
                                                                                          '}}',
-                                                                        'WORKER_IMAGE': '${{ '
-                                                                                        'fromJSON(inputs.builds).worker_image.outputs.image '
-                                                                                        '}}'},
+                                                                        'DIST_IMAGE': '${{ '
+                                                                                      'fromJSON(inputs.builds).dist_build.outputs.image '
+                                                                                      '}}',
+                                                                        'DIST_DIGEST': '${{ '
+                                                                                       'fromJSON(inputs.builds).dist_build.outputs.digest '
+                                                                                       '}}'},
                                                             'env.step': {},
                                                             'env.workflow': {},
                                                             'if': '${{ !cancelled() && steps.source.outcome '
@@ -6614,24 +6721,24 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                                    'defaults_run_shell': None,
                                                                    'effective_shell': None,
                                                                    'effective_working_directory': None,
-                                                                   'env.job': {'DIST_DIGEST': '${{ '
-                                                                                              'fromJSON(inputs.builds).dist_build.outputs.digest '
-                                                                                              '}}',
-                                                                               'DIST_IMAGE': '${{ '
-                                                                                             'fromJSON(inputs.builds).dist_build.outputs.image '
-                                                                                             '}}',
-                                                                               'LEGION': '${{ '
+                                                                   'env.job': {'LEGION': '${{ '
                                                                                          'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.version '
                                                                                          '}}',
                                                                                'LEGION_STATE': '${{ '
                                                                                                'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
                                                                                                '}}',
+                                                                               'WORKER_IMAGE': '${{ '
+                                                                                               'fromJSON(inputs.builds).worker_image.outputs.image '
+                                                                                               '}}',
                                                                                'WORKER_DIGEST': '${{ '
                                                                                                 'fromJSON(inputs.builds).worker_image.outputs.digest '
                                                                                                 '}}',
-                                                                               'WORKER_IMAGE': '${{ '
-                                                                                               'fromJSON(inputs.builds).worker_image.outputs.image '
-                                                                                               '}}'},
+                                                                               'DIST_IMAGE': '${{ '
+                                                                                             'fromJSON(inputs.builds).dist_build.outputs.image '
+                                                                                             '}}',
+                                                                               'DIST_DIGEST': '${{ '
+                                                                                              'fromJSON(inputs.builds).dist_build.outputs.digest '
+                                                                                              '}}'},
                                                                    'env.step': {'RELEASE_NOTES_AFTER': '${{ '
                                                                                                        'runner.temp '
                                                                                                        '}}/legion-release-after.md'},
@@ -6689,43 +6796,43 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                              'defaults_run_shell': None,
                                                              'effective_shell': None,
                                                              'effective_working_directory': None,
-                                                             'env.job': {'DIST_DIGEST': '${{ '
-                                                                                        'fromJSON(inputs.builds).dist_build.outputs.digest '
-                                                                                        '}}',
-                                                                         'DIST_IMAGE': '${{ '
-                                                                                       'fromJSON(inputs.builds).dist_build.outputs.image '
-                                                                                       '}}',
-                                                                         'LEGION': '${{ '
+                                                             'env.job': {'LEGION': '${{ '
                                                                                    'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.version '
                                                                                    '}}',
                                                                          'LEGION_STATE': '${{ '
                                                                                          'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state '
                                                                                          '}}',
+                                                                         'WORKER_IMAGE': '${{ '
+                                                                                         'fromJSON(inputs.builds).worker_image.outputs.image '
+                                                                                         '}}',
                                                                          'WORKER_DIGEST': '${{ '
                                                                                           'fromJSON(inputs.builds).worker_image.outputs.digest '
                                                                                           '}}',
-                                                                         'WORKER_IMAGE': '${{ '
-                                                                                         'fromJSON(inputs.builds).worker_image.outputs.image '
-                                                                                         '}}'},
+                                                                         'DIST_IMAGE': '${{ '
+                                                                                       'fromJSON(inputs.builds).dist_build.outputs.image '
+                                                                                       '}}',
+                                                                         'DIST_DIGEST': '${{ '
+                                                                                        'fromJSON(inputs.builds).dist_build.outputs.digest '
+                                                                                        '}}'},
                                                              'env.step': {'GH_TOKEN': '${{ github.token }}',
-                                                                          'RELEASE_NOTES_AFTER': '${{ '
-                                                                                                 'runner.temp '
-                                                                                                 '}}/legion-release-after.md',
                                                                           'RELEASE_NOTES_FAMILY': '${{ '
                                                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.family '
                                                                                                   '}}',
-                                                                          'RELEASE_NOTES_FILE': '${{ '
-                                                                                                'runner.temp '
-                                                                                                '}}/notes/legion/release-notes.md',
-                                                                          'RELEASE_NOTES_PRESENT': '${{ '
-                                                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.notes '
-                                                                                                   '}}',
                                                                           'RELEASE_NOTES_SHA256': '${{ '
                                                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.notes_sha256 '
                                                                                                   '}}',
+                                                                          'RELEASE_NOTES_PRESENT': '${{ '
+                                                                                                   'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.notes '
+                                                                                                   '}}',
                                                                           'RELEASE_TAG': '${{ '
                                                                                          'fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.tag '
-                                                                                         '}}'},
+                                                                                         '}}',
+                                                                          'RELEASE_NOTES_FILE': '${{ '
+                                                                                                'runner.temp '
+                                                                                                '}}/notes/legion/release-notes.md',
+                                                                          'RELEASE_NOTES_AFTER': '${{ '
+                                                                                                 'runner.temp '
+                                                                                                 '}}/legion-release-after.md'},
                                                              'env.workflow': {},
                                                              'if': '!cancelled() && steps.source.outcome == '
                                                                    "'success' && "
@@ -6940,18 +7047,18 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                                                'RELEASE_NOTES_FAMILY': '${{ '
                                                                                                        'fromJSON(inputs.release_plan).family '
                                                                                                        '}}',
-                                                                               'RELEASE_NOTES_FILE': '${{ '
-                                                                                                     'runner.temp '
-                                                                                                     '}}/notes/legion_envoy/release-notes.md',
-                                                                               'RELEASE_NOTES_PRESENT': '${{ '
-                                                                                                        'fromJSON(inputs.release_plan).notes '
-                                                                                                        '}}',
                                                                                'RELEASE_NOTES_SHA256': '${{ '
                                                                                                        'fromJSON(inputs.release_plan).notes_sha256 '
                                                                                                        '}}',
+                                                                               'RELEASE_NOTES_PRESENT': '${{ '
+                                                                                                        'fromJSON(inputs.release_plan).notes '
+                                                                                                        '}}',
                                                                                'RELEASE_TAG': '${{ '
                                                                                               'fromJSON(inputs.release_plan).tag '
-                                                                                              '}}'},
+                                                                                              '}}',
+                                                                               'RELEASE_NOTES_FILE': '${{ '
+                                                                                                     'runner.temp '
+                                                                                                     '}}/notes/legion_envoy/release-notes.md'},
                                                                   'env.workflow': {},
                                                                   'if': "inputs.version != '' && "
                                                                         "steps.source.outcome == 'success' "
@@ -7006,12 +7113,12 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                                  'effective_working_directory': None,
                                                                  'env.job': {'VERSION': '${{ inputs.version '
                                                                                         '}}'},
-                                                                 'env.step': {'DIGEST': '${{ '
-                                                                                        'needs.publish_indexes.outputs.digest '
-                                                                                        '}}',
-                                                                              'IMAGE': '${{ '
+                                                                 'env.step': {'IMAGE': '${{ '
                                                                                        'needs.publish_indexes.outputs.image '
-                                                                                       '}}'},
+                                                                                       '}}',
+                                                                              'DIGEST': '${{ '
+                                                                                        'needs.publish_indexes.outputs.digest '
+                                                                                        '}}'},
                                                                  'env.workflow': {},
                                                                  'if': "inputs.version != '' && "
                                                                        "steps.source.outcome == 'success' && "
@@ -7113,19 +7220,19 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                                          'defaults_run_shell': None,
                                                                          'effective_shell': None,
                                                                          'effective_working_directory': None,
-                                                                         'env.job': {'AWS_IDENTITY': '${{ '
-                                                                                                     'inputs.provider_identity '
-                                                                                                     '}}',
+                                                                         'env.job': {'VERSION': '${{ '
+                                                                                                'inputs.infra_version '
+                                                                                                '}}',
                                                                                      'AWS_VERSION': '${{ '
                                                                                                     'inputs.provider_version '
                                                                                                     '}}',
+                                                                                     'AWS_IDENTITY': '${{ '
+                                                                                                     'inputs.provider_identity '
+                                                                                                     '}}',
+                                                                                     'NATS_IMAGE': 'ghcr.io/cybermonklabs/legion/ci',
                                                                                      'NATS_DIGEST': '${{ '
                                                                                                     'inputs.nats_digest '
-                                                                                                    '}}',
-                                                                                     'NATS_IMAGE': 'ghcr.io/cybermonklabs/legion/ci',
-                                                                                     'VERSION': '${{ '
-                                                                                                'inputs.infra_version '
-                                                                                                '}}'},
+                                                                                                    '}}'},
                                                                          'env.step': {},
                                                                          'env.workflow': {},
                                                                          'if': "inputs.infra_version != '' "
@@ -7166,6 +7273,7 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                                              108,
                                                                              60,
                                                                              86,
+                                                                             135,
                                                                              64)},
  'release-envoy-infra.yaml:publish:infra_release_files': {'kind': 'run',
                                                           'pin': 'digest+anchor',
@@ -7174,28 +7282,28 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                                   'defaults_run_shell': None,
                                                                   'effective_shell': None,
                                                                   'effective_working_directory': None,
-                                                                  'env.job': {'AWS_IDENTITY': '${{ '
-                                                                                              'inputs.provider_identity '
-                                                                                              '}}',
+                                                                  'env.job': {'VERSION': '${{ '
+                                                                                         'inputs.infra_version '
+                                                                                         '}}',
                                                                               'AWS_VERSION': '${{ '
                                                                                              'inputs.provider_version '
                                                                                              '}}',
+                                                                              'AWS_IDENTITY': '${{ '
+                                                                                              'inputs.provider_identity '
+                                                                                              '}}',
+                                                                              'NATS_IMAGE': 'ghcr.io/cybermonklabs/legion/ci',
                                                                               'NATS_DIGEST': '${{ '
                                                                                              'inputs.nats_digest '
-                                                                                             '}}',
-                                                                              'NATS_IMAGE': 'ghcr.io/cybermonklabs/legion/ci',
-                                                                              'VERSION': '${{ '
-                                                                                         'inputs.infra_version '
-                                                                                         '}}'},
-                                                                  'env.step': {'RELEASE_NOTES_AFTER': '${{ '
-                                                                                                      'runner.temp '
-                                                                                                      '}}/envoy-infra-release-after.md',
+                                                                                             '}}'},
+                                                                  'env.step': {'RELEASE_NOTES_PRESENT': '${{ '
+                                                                                                        'fromJSON(inputs.release_plan).notes '
+                                                                                                        '}}',
                                                                                'RELEASE_NOTES_BEFORE': '${{ '
                                                                                                        'runner.temp '
                                                                                                        '}}/envoy-infra-release-before.md',
-                                                                               'RELEASE_NOTES_PRESENT': '${{ '
-                                                                                                        'fromJSON(inputs.release_plan).notes '
-                                                                                                        '}}'},
+                                                                               'RELEASE_NOTES_AFTER': '${{ '
+                                                                                                      'runner.temp '
+                                                                                                      '}}/envoy-infra-release-after.md'},
                                                                   'env.workflow': {},
                                                                   'if': "inputs.infra_version != '' && "
                                                                         "steps.source.outcome == 'success' "
@@ -7230,6 +7338,7 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                                       108,
                                                                       60,
                                                                       86,
+                                                                      135,
                                                                       64,
                                                                       19)},
  'release-envoy-infra.yaml:publish:infra_release': {'kind': 'run',
@@ -7245,40 +7354,40 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                             'defaults_run_shell': None,
                                                             'effective_shell': None,
                                                             'effective_working_directory': None,
-                                                            'env.job': {'AWS_IDENTITY': '${{ '
-                                                                                        'inputs.provider_identity '
-                                                                                        '}}',
+                                                            'env.job': {'VERSION': '${{ inputs.infra_version '
+                                                                                   '}}',
                                                                         'AWS_VERSION': '${{ '
                                                                                        'inputs.provider_version '
                                                                                        '}}',
+                                                                        'AWS_IDENTITY': '${{ '
+                                                                                        'inputs.provider_identity '
+                                                                                        '}}',
+                                                                        'NATS_IMAGE': 'ghcr.io/cybermonklabs/legion/ci',
                                                                         'NATS_DIGEST': '${{ '
                                                                                        'inputs.nats_digest '
-                                                                                       '}}',
-                                                                        'NATS_IMAGE': 'ghcr.io/cybermonklabs/legion/ci',
-                                                                        'VERSION': '${{ inputs.infra_version '
-                                                                                   '}}'},
+                                                                                       '}}'},
                                                             'env.step': {'GH_TOKEN': '${{ github.token }}',
-                                                                         'RELEASE_NOTES_AFTER': '${{ '
-                                                                                                'runner.temp '
-                                                                                                '}}/envoy-infra-release-after.md',
-                                                                         'RELEASE_NOTES_BEFORE': '${{ '
-                                                                                                 'runner.temp '
-                                                                                                 '}}/envoy-infra-release-before.md',
                                                                          'RELEASE_NOTES_FAMILY': '${{ '
                                                                                                  'fromJSON(inputs.release_plan).family '
                                                                                                  '}}',
-                                                                         'RELEASE_NOTES_FILE': '${{ '
-                                                                                               'runner.temp '
-                                                                                               '}}/notes/envoy_infra/release-notes.md',
-                                                                         'RELEASE_NOTES_PRESENT': '${{ '
-                                                                                                  'fromJSON(inputs.release_plan).notes '
-                                                                                                  '}}',
                                                                          'RELEASE_NOTES_SHA256': '${{ '
                                                                                                  'fromJSON(inputs.release_plan).notes_sha256 '
                                                                                                  '}}',
+                                                                         'RELEASE_NOTES_PRESENT': '${{ '
+                                                                                                  'fromJSON(inputs.release_plan).notes '
+                                                                                                  '}}',
                                                                          'RELEASE_TAG': '${{ '
                                                                                         'fromJSON(inputs.release_plan).tag '
-                                                                                        '}}'},
+                                                                                        '}}',
+                                                                         'RELEASE_NOTES_FILE': '${{ '
+                                                                                               'runner.temp '
+                                                                                               '}}/notes/envoy_infra/release-notes.md',
+                                                                         'RELEASE_NOTES_BEFORE': '${{ '
+                                                                                                 'runner.temp '
+                                                                                                 '}}/envoy-infra-release-before.md',
+                                                                         'RELEASE_NOTES_AFTER': '${{ '
+                                                                                                'runner.temp '
+                                                                                                '}}/envoy-infra-release-after.md'},
                                                             'env.workflow': {},
                                                             'if': "inputs.infra_version != '' && "
                                                                   "steps.source.outcome == 'success' && "
@@ -7314,6 +7423,7 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                                 108,
                                                                 60,
                                                                 86,
+                                                                135,
                                                                 64,
                                                                 19,
                                                                 41)},
@@ -7583,19 +7693,591 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                           'if-no-files-found': 'error'},
                                                  'workflow_defaults': None,
                                                  'working_directory': None},
-                                         'context': (47, 122, 124)}}
+                                         'context': (47, 122, 124)},
+ 'release-envoy-infra.yaml:publish:#10': {'kind': 'run',
+                                          'pin': 'literal',
+                                          'program': 'targets=$(jq -er \'.["envoy-infra"][]\' '
+                                                     '.github/envoy-infra-targets.json)\n'
+                                                     'expected=0\n'
+                                                     'while IFS= read -r target; do\n'
+                                                     '  for archive in '
+                                                     '"infra-assets/pulumi-resource-envoy-infra-v$VERSION-${target/\\//-}.tar.gz" '
+                                                     '"infra-assets/envoy-infra-${target/\\//-}.tar.gz"; do\n'
+                                                     '    if [ ! -f "$archive" ] || [ ! -s "$archive" ]; '
+                                                     'then\n'
+                                                     '      echo "::error::The build left no non-empty file '
+                                                     '$archive, so envoy-infra $VERSION is not published." '
+                                                     '>&2\n'
+                                                     '      exit 1\n'
+                                                     '    fi\n'
+                                                     '    expected=$((expected + 1))\n'
+                                                     '  done\n'
+                                                     'done <<< "$targets"\n'
+                                                     'found=$(find infra-assets -type f | wc -l)\n'
+                                                     'if [ "$found" -ne "$expected" ]; then\n'
+                                                     '  echo "::error::infra-assets holds $found files, not '
+                                                     'the $expected archives of the targets, so envoy-infra '
+                                                     '$VERSION is not published." >&2\n'
+                                                     '  find infra-assets -type f >&2\n'
+                                                     '  exit 1\n'
+                                                     'fi\n',
+                                          'own': {'continue_on_error': None,
+                                                  'defaults_run_shell': None,
+                                                  'effective_shell': None,
+                                                  'effective_working_directory': None,
+                                                  'env.job': {'VERSION': '${{ inputs.infra_version }}',
+                                                              'AWS_VERSION': '${{ inputs.provider_version }}',
+                                                              'AWS_IDENTITY': '${{ inputs.provider_identity '
+                                                                              '}}',
+                                                              'NATS_IMAGE': 'ghcr.io/cybermonklabs/legion/ci',
+                                                              'NATS_DIGEST': '${{ inputs.nats_digest }}'},
+                                                  'env.step': {},
+                                                  'env.workflow': {},
+                                                  'if': "inputs.infra_version != '' && steps.source.outcome "
+                                                        "== 'success' && steps.source.outputs.current == "
+                                                        "'true'",
+                                                  'job_container': None,
+                                                  'job_continue_on_error': None,
+                                                  'job_defaults': None,
+                                                  'job_if': "inputs.nats_digest != '' || "
+                                                            "inputs.infra_version != '' || "
+                                                            "inputs.provider_identity != ''",
+                                                  'job_needs': None,
+                                                  'job_outputs': None,
+                                                  'job_services': None,
+                                                  'job_strategy': None,
+                                                  'kind': 'run',
+                                                  'shell': None,
+                                                  'step_sha256': 'c91b1a88d16ddf3e65ee8fdbd8a7ede08100c575bff4a050b751bf460153ee85',
+                                                  'uses': None,
+                                                  'with': {},
+                                                  'workflow_defaults': None,
+                                                  'working_directory': None},
+                                          'context': (32, 94, 116, 24, 37, 40, 66, 108, 60, 86)},
+ 'release-envoy-infra.yaml:publish:#11': {'kind': 'uses',
+                                          'pin': None,
+                                          'own': {'continue_on_error': None,
+                                                  'defaults_run_shell': None,
+                                                  'effective_shell': None,
+                                                  'effective_working_directory': None,
+                                                  'env.job': {'VERSION': '${{ inputs.infra_version }}',
+                                                              'AWS_VERSION': '${{ inputs.provider_version }}',
+                                                              'AWS_IDENTITY': '${{ inputs.provider_identity '
+                                                                              '}}',
+                                                              'NATS_IMAGE': 'ghcr.io/cybermonklabs/legion/ci',
+                                                              'NATS_DIGEST': '${{ inputs.nats_digest }}'},
+                                                  'env.step': {},
+                                                  'env.workflow': {},
+                                                  'if': "inputs.infra_version != '' && steps.source.outcome "
+                                                        "== 'success' && steps.source.outputs.current == "
+                                                        "'true'",
+                                                  'job_container': None,
+                                                  'job_continue_on_error': None,
+                                                  'job_defaults': None,
+                                                  'job_if': "inputs.nats_digest != '' || "
+                                                            "inputs.infra_version != '' || "
+                                                            "inputs.provider_identity != ''",
+                                                  'job_needs': None,
+                                                  'job_outputs': None,
+                                                  'job_services': None,
+                                                  'job_strategy': None,
+                                                  'kind': 'uses',
+                                                  'shell': None,
+                                                  'step_sha256': '8439ad846e7fa10469055daf99795e1cd259461e7212c0cbb03a8de5d08b51d7',
+                                                  'uses': 'actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8',
+                                                  'with': {'subject-path': 'infra-assets/*.tar.gz'},
+                                                  'workflow_defaults': None,
+                                                  'working_directory': None},
+                                          'context': (32, 94, 116, 24, 37, 40, 66, 108, 60, 86, 135)},
+ 'release-envoy-infra.yaml:publish:#8': {'kind': 'run',
+                                         'pin': 'literal',
+                                         'program': 'tag="envoy-infra-aws-v$AWS_VERSION"\n'
+                                                    'if ! draft=$(gh api '
+                                                    '"repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq '
+                                                    '.draft) || [ "$draft" != false ]; then\n'
+                                                    "  printf '%s is not published. Re-run this job after "
+                                                    'aws-provider.yaml publishes it.\\n\' "$tag" >&2\n'
+                                                    '  exit 1\n'
+                                                    'fi\n',
+                                         'own': {'continue_on_error': None,
+                                                 'defaults_run_shell': None,
+                                                 'effective_shell': None,
+                                                 'effective_working_directory': None,
+                                                 'env.job': {'VERSION': '${{ inputs.infra_version }}',
+                                                             'AWS_VERSION': '${{ inputs.provider_version }}',
+                                                             'AWS_IDENTITY': '${{ inputs.provider_identity '
+                                                                             '}}',
+                                                             'NATS_IMAGE': 'ghcr.io/cybermonklabs/legion/ci',
+                                                             'NATS_DIGEST': '${{ inputs.nats_digest }}'},
+                                                 'env.step': {'GH_TOKEN': '${{ github.token }}'},
+                                                 'env.workflow': {},
+                                                 'if': "inputs.infra_version != ''",
+                                                 'job_container': None,
+                                                 'job_continue_on_error': None,
+                                                 'job_defaults': None,
+                                                 'job_if': "inputs.nats_digest != '' || inputs.infra_version "
+                                                           "!= '' || inputs.provider_identity != ''",
+                                                 'job_needs': None,
+                                                 'job_outputs': None,
+                                                 'job_services': None,
+                                                 'job_strategy': None,
+                                                 'kind': 'run',
+                                                 'shell': None,
+                                                 'step_sha256': '76fffaeacfc884c9c2cdae9d88fca3609352f5d7abcc249ff2d0f93dd44b71c2',
+                                                 'uses': None,
+                                                 'with': {},
+                                                 'workflow_defaults': None,
+                                                 'working_directory': None},
+                                         'context': (32, 94, 116, 24, 37, 40, 66, 108)},
+ 'release-envoy-infra.yaml:publish:#9': {'kind': 'uses',
+                                         'pin': None,
+                                         'own': {'continue_on_error': None,
+                                                 'defaults_run_shell': None,
+                                                 'effective_shell': None,
+                                                 'effective_working_directory': None,
+                                                 'env.job': {'VERSION': '${{ inputs.infra_version }}',
+                                                             'AWS_VERSION': '${{ inputs.provider_version }}',
+                                                             'AWS_IDENTITY': '${{ inputs.provider_identity '
+                                                                             '}}',
+                                                             'NATS_IMAGE': 'ghcr.io/cybermonklabs/legion/ci',
+                                                             'NATS_DIGEST': '${{ inputs.nats_digest }}'},
+                                                 'env.step': {},
+                                                 'env.workflow': {},
+                                                 'if': "inputs.infra_version != ''",
+                                                 'job_container': None,
+                                                 'job_continue_on_error': None,
+                                                 'job_defaults': None,
+                                                 'job_if': "inputs.nats_digest != '' || inputs.infra_version "
+                                                           "!= '' || inputs.provider_identity != ''",
+                                                 'job_needs': None,
+                                                 'job_outputs': None,
+                                                 'job_services': None,
+                                                 'job_strategy': None,
+                                                 'kind': 'uses',
+                                                 'shell': None,
+                                                 'step_sha256': '689c46bd15c558a57ac90ba490c23c1ad288e5d8f848bdb08b7bf38dbd75ed91',
+                                                 'uses': 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333',
+                                                 'with': {'pattern': 'envoy-infra-assets-*',
+                                                          'merge-multiple': True,
+                                                          'path': 'infra-assets'},
+                                                 'workflow_defaults': None,
+                                                 'working_directory': None},
+                                         'context': (32, 94, 116, 24, 37, 40, 66, 108, 60)},
+ 'release.yaml:infra_build:#2': {'kind': 'uses',
+                                 'pin': None,
+                                 'own': {'continue_on_error': None,
+                                         'defaults_run_shell': None,
+                                         'effective_shell': None,
+                                         'effective_working_directory': None,
+                                         'env.job': {},
+                                         'env.step': {},
+                                         'env.workflow': {'RELEASE_SHA': '${{ github.sha }}',
+                                                          'GOPROXY': 'https://proxy.golang.org|direct'},
+                                         'if': "matrix.target == 'linux/amd64'",
+                                         'job_container': None,
+                                         'job_continue_on_error': None,
+                                         'job_defaults': None,
+                                         'job_if': "always() && !cancelled() && github.event_name == 'push' "
+                                                   "&& needs.plan_and_reserve.result == 'success' && "
+                                                   'needs.plan_and_reserve.outputs.envoy_infra_state == '
+                                                   "'reserved'",
+                                         'job_needs': 'plan_and_reserve',
+                                         'job_outputs': None,
+                                         'job_services': None,
+                                         'job_strategy': {'fail-fast': True,
+                                                          'matrix': {'target': '${{ '
+                                                                               'fromJSON(needs.plan_and_reserve.outputs.plan).infra_targets '
+                                                                               '}}'}},
+                                         'kind': 'uses',
+                                         'shell': None,
+                                         'step_sha256': '1aba5de84ecb945b875bde0d47e524d1f888b4ce5e29c36dde676037ba43eda6',
+                                         'uses': './.github/actions/install-pulumi',
+                                         'with': {},
+                                         'workflow_defaults': None,
+                                         'working_directory': None},
+                                 'context': (47, 72)},
+ 'release.yaml:infra_build:#3': {'kind': 'run',
+                                 'pin': 'literal',
+                                 'program': '.github/scripts/release-build-envoy-infra.sh "$TARGET"',
+                                 'own': {'continue_on_error': None,
+                                         'defaults_run_shell': None,
+                                         'effective_shell': None,
+                                         'effective_working_directory': None,
+                                         'env.job': {},
+                                         'env.step': {'VERSION': '${{ '
+                                                                 'fromJSON(needs.plan_and_reserve.outputs.plan).envoy_infra.version '
+                                                                 '}}',
+                                                      'TARGET': '${{ matrix.target }}'},
+                                         'env.workflow': {'RELEASE_SHA': '${{ github.sha }}',
+                                                          'GOPROXY': 'https://proxy.golang.org|direct'},
+                                         'if': None,
+                                         'job_container': None,
+                                         'job_continue_on_error': None,
+                                         'job_defaults': None,
+                                         'job_if': "always() && !cancelled() && github.event_name == 'push' "
+                                                   "&& needs.plan_and_reserve.result == 'success' && "
+                                                   'needs.plan_and_reserve.outputs.envoy_infra_state == '
+                                                   "'reserved'",
+                                         'job_needs': 'plan_and_reserve',
+                                         'job_outputs': None,
+                                         'job_services': None,
+                                         'job_strategy': {'fail-fast': True,
+                                                          'matrix': {'target': '${{ '
+                                                                               'fromJSON(needs.plan_and_reserve.outputs.plan).infra_targets '
+                                                                               '}}'}},
+                                         'kind': 'run',
+                                         'shell': None,
+                                         'step_sha256': '88410fbb4c4b1453f30568ad0a0c7adbd9e5ba3a6ced236c7fcb14f40e3d74e5',
+                                         'uses': None,
+                                         'with': {},
+                                         'workflow_defaults': None,
+                                         'working_directory': None},
+                                 'context': (47, 72, 10)},
+ 'release.yaml:infra_build:#4': {'kind': 'uses',
+                                 'pin': None,
+                                 'own': {'continue_on_error': None,
+                                         'defaults_run_shell': None,
+                                         'effective_shell': None,
+                                         'effective_working_directory': None,
+                                         'env.job': {},
+                                         'env.step': {},
+                                         'env.workflow': {'RELEASE_SHA': '${{ github.sha }}',
+                                                          'GOPROXY': 'https://proxy.golang.org|direct'},
+                                         'if': None,
+                                         'job_container': None,
+                                         'job_continue_on_error': None,
+                                         'job_defaults': None,
+                                         'job_if': "always() && !cancelled() && github.event_name == 'push' "
+                                                   "&& needs.plan_and_reserve.result == 'success' && "
+                                                   'needs.plan_and_reserve.outputs.envoy_infra_state == '
+                                                   "'reserved'",
+                                         'job_needs': 'plan_and_reserve',
+                                         'job_outputs': None,
+                                         'job_services': None,
+                                         'job_strategy': {'fail-fast': True,
+                                                          'matrix': {'target': '${{ '
+                                                                               'fromJSON(needs.plan_and_reserve.outputs.plan).infra_targets '
+                                                                               '}}'}},
+                                         'kind': 'uses',
+                                         'shell': None,
+                                         'step_sha256': '776ee3e11050588946cdfe073ae09e40289a086c53ca9ae4f20892aa52fa5d7c',
+                                         'uses': 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9',
+                                         'with': {'name': 'envoy-infra-assets-${{ strategy.job-index }}',
+                                                  'path': 'assets/',
+                                                  'if-no-files-found': 'error',
+                                                  'compression-level': 0},
+                                         'workflow_defaults': None,
+                                         'working_directory': None},
+                                 'context': (47, 72, 10, 112)},
+ 'release.yaml:infra_build:#5': {'kind': 'run',
+                                 'pin': 'literal',
+                                 'program': '.github/scripts/release-push.sh no-credential',
+                                 'own': {'continue_on_error': None,
+                                         'defaults_run_shell': None,
+                                         'effective_shell': None,
+                                         'effective_working_directory': None,
+                                         'env.job': {},
+                                         'env.step': {},
+                                         'env.workflow': {'RELEASE_SHA': '${{ github.sha }}',
+                                                          'GOPROXY': 'https://proxy.golang.org|direct'},
+                                         'if': None,
+                                         'job_container': None,
+                                         'job_continue_on_error': None,
+                                         'job_defaults': None,
+                                         'job_if': "always() && !cancelled() && github.event_name == 'push' "
+                                                   "&& needs.plan_and_reserve.result == 'success' && "
+                                                   'needs.plan_and_reserve.outputs.envoy_infra_state == '
+                                                   "'reserved'",
+                                         'job_needs': 'plan_and_reserve',
+                                         'job_outputs': None,
+                                         'job_services': None,
+                                         'job_strategy': {'fail-fast': True,
+                                                          'matrix': {'target': '${{ '
+                                                                               'fromJSON(needs.plan_and_reserve.outputs.plan).infra_targets '
+                                                                               '}}'}},
+                                         'kind': 'run',
+                                         'shell': None,
+                                         'step_sha256': '3a31001b1a9ae0e53774a26f5d1d813ecd874d178c5d17ff1b7bc93a8c9b9601',
+                                         'uses': None,
+                                         'with': {},
+                                         'workflow_defaults': None,
+                                         'working_directory': None},
+                                 'context': (47, 72, 10, 112, 88)},
+ 'release.yaml:infra_check:#3': {'kind': 'run',
+                                 'pin': 'literal',
+                                 'program': 'go -C packages/envoy/infra vet -tags natslive ./...',
+                                 'own': {'continue_on_error': None,
+                                         'defaults_run_shell': None,
+                                         'effective_shell': None,
+                                         'effective_working_directory': None,
+                                         'env.job': {},
+                                         'env.step': {},
+                                         'env.workflow': {'RELEASE_SHA': '${{ github.sha }}',
+                                                          'GOPROXY': 'https://proxy.golang.org|direct'},
+                                         'if': None,
+                                         'job_container': None,
+                                         'job_continue_on_error': None,
+                                         'job_defaults': None,
+                                         'job_if': "always() && !cancelled() && github.event_name == 'push' "
+                                                   "&& needs.plan_and_reserve.result == 'success' && "
+                                                   'needs.plan_and_reserve.outputs.envoy_infra_state == '
+                                                   "'reserved'",
+                                         'job_needs': 'plan_and_reserve',
+                                         'job_outputs': {'provider_version': '${{ '
+                                                                             'steps.provider.outputs.version '
+                                                                             '}}'},
+                                         'job_services': None,
+                                         'job_strategy': None,
+                                         'kind': 'run',
+                                         'shell': None,
+                                         'step_sha256': 'abbd9438c91a7a3229659b37c8be98c8094bee0cb26208b83025d04900da574b',
+                                         'uses': None,
+                                         'with': {},
+                                         'workflow_defaults': None,
+                                         'working_directory': None},
+                                 'context': (47, 131, 72)},
+ 'release.yaml:infra_check:#4': {'kind': 'run',
+                                 'pin': 'literal',
+                                 'program': 'go -C packages/envoy/infra test ./...',
+                                 'own': {'continue_on_error': None,
+                                         'defaults_run_shell': None,
+                                         'effective_shell': None,
+                                         'effective_working_directory': None,
+                                         'env.job': {},
+                                         'env.step': {},
+                                         'env.workflow': {'RELEASE_SHA': '${{ github.sha }}',
+                                                          'GOPROXY': 'https://proxy.golang.org|direct'},
+                                         'if': None,
+                                         'job_container': None,
+                                         'job_continue_on_error': None,
+                                         'job_defaults': None,
+                                         'job_if': "always() && !cancelled() && github.event_name == 'push' "
+                                                   "&& needs.plan_and_reserve.result == 'success' && "
+                                                   'needs.plan_and_reserve.outputs.envoy_infra_state == '
+                                                   "'reserved'",
+                                         'job_needs': 'plan_and_reserve',
+                                         'job_outputs': {'provider_version': '${{ '
+                                                                             'steps.provider.outputs.version '
+                                                                             '}}'},
+                                         'job_services': None,
+                                         'job_strategy': None,
+                                         'kind': 'run',
+                                         'shell': None,
+                                         'step_sha256': '01088404fbb8d2e615b6a78f4f1871b6a4e0396fc9f2ffadf71c1dee09ff8769',
+                                         'uses': None,
+                                         'with': {},
+                                         'workflow_defaults': None,
+                                         'working_directory': None},
+                                 'context': (47, 131, 72, 130)},
+ 'release.yaml:infra_check:#5': {'kind': 'run',
+                                 'pin': 'literal',
+                                 'program': '.github/scripts/release-push.sh no-credential',
+                                 'own': {'continue_on_error': None,
+                                         'defaults_run_shell': None,
+                                         'effective_shell': None,
+                                         'effective_working_directory': None,
+                                         'env.job': {},
+                                         'env.step': {},
+                                         'env.workflow': {'RELEASE_SHA': '${{ github.sha }}',
+                                                          'GOPROXY': 'https://proxy.golang.org|direct'},
+                                         'if': None,
+                                         'job_container': None,
+                                         'job_continue_on_error': None,
+                                         'job_defaults': None,
+                                         'job_if': "always() && !cancelled() && github.event_name == 'push' "
+                                                   "&& needs.plan_and_reserve.result == 'success' && "
+                                                   'needs.plan_and_reserve.outputs.envoy_infra_state == '
+                                                   "'reserved'",
+                                         'job_needs': 'plan_and_reserve',
+                                         'job_outputs': {'provider_version': '${{ '
+                                                                             'steps.provider.outputs.version '
+                                                                             '}}'},
+                                         'job_services': None,
+                                         'job_strategy': None,
+                                         'kind': 'run',
+                                         'shell': None,
+                                         'step_sha256': '3a31001b1a9ae0e53774a26f5d1d813ecd874d178c5d17ff1b7bc93a8c9b9601',
+                                         'uses': None,
+                                         'with': {},
+                                         'workflow_defaults': None,
+                                         'working_directory': None},
+                                 'context': (47, 131, 72, 130, 4)},
+ 'release.yaml:legion_build:#3': {'kind': 'run',
+                                  'pin': 'literal',
+                                  'program': '.github/scripts/release-build-legion.sh build "$TARGET"',
+                                  'own': {'continue_on_error': None,
+                                          'defaults_run_shell': None,
+                                          'effective_shell': None,
+                                          'effective_working_directory': None,
+                                          'env.job': {},
+                                          'env.step': {'VERSION': '${{ '
+                                                                  'fromJSON(needs.plan_and_reserve.outputs.plan).legion.version '
+                                                                  '}}',
+                                                       'PI_LEGION_VERSION': '${{ '
+                                                                            'fromJSON(needs.plan_and_reserve.outputs.plan).pi_legion.resolved_version '
+                                                                            '}}',
+                                                       'PI_ENVOY_VERSION': '${{ '
+                                                                           'fromJSON(needs.plan_and_reserve.outputs.plan).pi_envoy.resolved_version '
+                                                                           '}}',
+                                                       'LEGION_CONTRACT_ORDER': '${{ '
+                                                                                'fromJSON(needs.plan_and_reserve.outputs.plan).contract_order '
+                                                                                '}}',
+                                                       'TARGET': '${{ matrix.target }}'},
+                                          'env.workflow': {'RELEASE_SHA': '${{ github.sha }}',
+                                                           'GOPROXY': 'https://proxy.golang.org|direct'},
+                                          'if': None,
+                                          'job_container': None,
+                                          'job_continue_on_error': None,
+                                          'job_defaults': None,
+                                          'job_if': "always() && !cancelled() && github.event_name == 'push' "
+                                                    "&& needs.plan_and_reserve.result == 'success' && "
+                                                    'needs.plan_and_reserve.outputs.legion_state == '
+                                                    "'reserved' && "
+                                                    'fromJSON(needs.plan_and_reserve.outputs.plan).legion_embed_ready',
+                                          'job_needs': 'plan_and_reserve',
+                                          'job_outputs': None,
+                                          'job_services': None,
+                                          'job_strategy': {'fail-fast': True,
+                                                           'matrix': {'target': '${{ '
+                                                                                'fromJSON(needs.plan_and_reserve.outputs.plan).legion_targets '
+                                                                                '}}'}},
+                                          'kind': 'run',
+                                          'shell': None,
+                                          'step_sha256': 'afda018cc9b7b2b21360391f9d34432a2085e02bd033a69adfd6edf8b2c25900',
+                                          'uses': None,
+                                          'with': {},
+                                          'workflow_defaults': None,
+                                          'working_directory': None},
+                                  'context': (79, 132, 115)},
+ 'release.yaml:legion_build:#4': {'kind': 'run',
+                                  'pin': 'literal',
+                                  'program': '.github/scripts/release-smoke-legion.sh',
+                                  'own': {'continue_on_error': None,
+                                          'defaults_run_shell': None,
+                                          'effective_shell': None,
+                                          'effective_working_directory': None,
+                                          'env.job': {},
+                                          'env.step': {'VERSION': '${{ '
+                                                                  'fromJSON(needs.plan_and_reserve.outputs.plan).legion.version '
+                                                                  '}}',
+                                                       'PI_LEGION_VERSION': '${{ '
+                                                                            'fromJSON(needs.plan_and_reserve.outputs.plan).pi_legion.resolved_version '
+                                                                            '}}',
+                                                       'PI_ENVOY_VERSION': '${{ '
+                                                                           'fromJSON(needs.plan_and_reserve.outputs.plan).pi_envoy.resolved_version '
+                                                                           '}}',
+                                                       'LEGION_CONTRACT_ORDER': '${{ '
+                                                                                'fromJSON(needs.plan_and_reserve.outputs.plan).contract_order '
+                                                                                '}}'},
+                                          'env.workflow': {'RELEASE_SHA': '${{ github.sha }}',
+                                                           'GOPROXY': 'https://proxy.golang.org|direct'},
+                                          'if': "matrix.target == 'linux/amd64'",
+                                          'job_container': None,
+                                          'job_continue_on_error': None,
+                                          'job_defaults': None,
+                                          'job_if': "always() && !cancelled() && github.event_name == 'push' "
+                                                    "&& needs.plan_and_reserve.result == 'success' && "
+                                                    'needs.plan_and_reserve.outputs.legion_state == '
+                                                    "'reserved' && "
+                                                    'fromJSON(needs.plan_and_reserve.outputs.plan).legion_embed_ready',
+                                          'job_needs': 'plan_and_reserve',
+                                          'job_outputs': None,
+                                          'job_services': None,
+                                          'job_strategy': {'fail-fast': True,
+                                                           'matrix': {'target': '${{ '
+                                                                                'fromJSON(needs.plan_and_reserve.outputs.plan).legion_targets '
+                                                                                '}}'}},
+                                          'kind': 'run',
+                                          'shell': None,
+                                          'step_sha256': 'd760aa2b6b65fd46be3e27e2add8baeedbc0b665b08d27c3bce2f3189f85033f',
+                                          'uses': None,
+                                          'with': {},
+                                          'workflow_defaults': None,
+                                          'working_directory': None},
+                                  'context': (79, 132, 115, 133)},
+ 'release.yaml:legion_build:#5': {'kind': 'uses',
+                                  'pin': None,
+                                  'own': {'continue_on_error': None,
+                                          'defaults_run_shell': None,
+                                          'effective_shell': None,
+                                          'effective_working_directory': None,
+                                          'env.job': {},
+                                          'env.step': {},
+                                          'env.workflow': {'RELEASE_SHA': '${{ github.sha }}',
+                                                           'GOPROXY': 'https://proxy.golang.org|direct'},
+                                          'if': None,
+                                          'job_container': None,
+                                          'job_continue_on_error': None,
+                                          'job_defaults': None,
+                                          'job_if': "always() && !cancelled() && github.event_name == 'push' "
+                                                    "&& needs.plan_and_reserve.result == 'success' && "
+                                                    'needs.plan_and_reserve.outputs.legion_state == '
+                                                    "'reserved' && "
+                                                    'fromJSON(needs.plan_and_reserve.outputs.plan).legion_embed_ready',
+                                          'job_needs': 'plan_and_reserve',
+                                          'job_outputs': None,
+                                          'job_services': None,
+                                          'job_strategy': {'fail-fast': True,
+                                                           'matrix': {'target': '${{ '
+                                                                                'fromJSON(needs.plan_and_reserve.outputs.plan).legion_targets '
+                                                                                '}}'}},
+                                          'kind': 'uses',
+                                          'shell': None,
+                                          'step_sha256': 'f75e5c3c9d2dc31dc17ddea838ba92fde7bf31c9ae4efdec1741ceccb9c01acd',
+                                          'uses': 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9',
+                                          'with': {'name': 'legion-assets-${{ strategy.job-index }}',
+                                                   'path': 'assets/',
+                                                   'if-no-files-found': 'error'},
+                                          'workflow_defaults': None,
+                                          'working_directory': None},
+                                  'context': (79, 132, 115, 133, 136)},
+ 'release.yaml:legion_build:#6': {'kind': 'run',
+                                  'pin': 'literal',
+                                  'program': '.github/scripts/release-push.sh no-credential',
+                                  'own': {'continue_on_error': None,
+                                          'defaults_run_shell': None,
+                                          'effective_shell': None,
+                                          'effective_working_directory': None,
+                                          'env.job': {},
+                                          'env.step': {},
+                                          'env.workflow': {'RELEASE_SHA': '${{ github.sha }}',
+                                                           'GOPROXY': 'https://proxy.golang.org|direct'},
+                                          'if': None,
+                                          'job_container': None,
+                                          'job_continue_on_error': None,
+                                          'job_defaults': None,
+                                          'job_if': "always() && !cancelled() && github.event_name == 'push' "
+                                                    "&& needs.plan_and_reserve.result == 'success' && "
+                                                    'needs.plan_and_reserve.outputs.legion_state == '
+                                                    "'reserved' && "
+                                                    'fromJSON(needs.plan_and_reserve.outputs.plan).legion_embed_ready',
+                                          'job_needs': 'plan_and_reserve',
+                                          'job_outputs': None,
+                                          'job_services': None,
+                                          'job_strategy': {'fail-fast': True,
+                                                           'matrix': {'target': '${{ '
+                                                                                'fromJSON(needs.plan_and_reserve.outputs.plan).legion_targets '
+                                                                                '}}'}},
+                                          'kind': 'run',
+                                          'shell': None,
+                                          'step_sha256': '3a31001b1a9ae0e53774a26f5d1d813ecd874d178c5d17ff1b7bc93a8c9b9601',
+                                          'uses': None,
+                                          'with': {},
+                                          'workflow_defaults': None,
+                                          'working_directory': None},
+                                  'context': (79, 132, 115, 133, 136, 137)}}
 
 CONTEXT_STEPS = ('00f4d4ce84945c1d3386749a196695394b21056baa2eb5c7cfbf3bc87616d2d8',
  '020419f719dc4a92a0f20e0c8720edb0584e649a2c3b02164db181b86de1d19e',
  '070411211b2df862174a7d05399315c275755c51abae0fb3e5f9e71af995b62a',
  '075aef1974a92d7834ccf18534e40228233706fce42caf4ac564dfe34f89cfc6',
- '078f7faba20e78e6419dee50f4a58515ff78e668a3a71c60e00e1335aa36dd2e',
+ '01088404fbb8d2e615b6a78f4f1871b6a4e0396fc9f2ffadf71c1dee09ff8769',
  '07ee9dbae52a3306914782667a0d438b04a3066a88a873ffd7e06b6a2e2319be',
  '0908ed25f31febed7f79ee32bdfbe6f4adca16b6cac83bf37796f019d561a056',
  '09bcb628b91330136a276dd84704a46929767cb120096c9c9de0be643ae8b7d3',
  '0c3d82f791631ec98d4f221303067fde7efa86d8260c0653c0618c1e85386e77',
  '0cda871d60a4cf4aee1e536c0aab61e0e4d062d290212f43f12869d21afb7664',
- '0fe0197ac49c096485da041b9f4d673b2c713eafd4495e53579ee28e8806e407',
+ '1aba5de84ecb945b875bde0d47e524d1f888b4ce5e29c36dde676037ba43eda6',
  '172a693e89f24c94503cbca6fa54c0ada0f847a2ed61743935064f2e26441cd3',
  '17756ba9f4791dc3d5efff1a34a19976f3c034fbf7c6615df6e6f9f4dd9e9b2e',
  '197ea9b329c769d5de1254ea74923ef48887f2e6729ec2e52503fda1e74d79df',
@@ -7627,7 +8309,7 @@ CONTEXT_STEPS = ('00f4d4ce84945c1d3386749a196695394b21056baa2eb5c7cfbf3bc87616d2
  '55e506513c71888f1c332ac6b8f6d43fe589d3349f42a7d1b32512a1abf9ad3f',
  '560bd987ea66df6567f6b0ff327ac224c08355e5145d77063213b3ba23051d2e',
  '565083bead5b41c7d56f61276488855d13b002355f83b28f1b7a2f20ef78ffa3',
- '5678bfb59801c45e7dc80778f68a5dfa272bf18f5e777a86d015623ecb3f3433',
+ '30e4f2eaf51a1c01257525232dc37592b4b36efbe4b44f27f66c81da44207fb3',
  '58f3645d92d7a9270f719d778c2a43d2553a37a748279b4bd370c4a9ad35dc34',
  '5a74faf127901a7b2fd630cd1b52ee2e91e6c7ca00eeb4b606066b4d476d3cde',
  '5aee07717942601a1a57a481b4b49f3df376458f0d54afea1edfabeebe410508',
@@ -7653,13 +8335,13 @@ CONTEXT_STEPS = ('00f4d4ce84945c1d3386749a196695394b21056baa2eb5c7cfbf3bc87616d2
  '870d8c1e75db7d580a782c8227813480e5efeeaba30eeabc726b26b96c37037f',
  '8774700ba5dc15b4ebad199721891a890c8b2d3926c18f06172b89e01de60270',
  '8e8fea09e0022ee76236e93fdd32173cd7992879b4b8ddcd7e7b6514e6165e71',
- '921af4566a3447e34e3601ac175c33888147903164204a7a440b8c3203a2e17d',
+ '38b2cb4549971100a77b523fb281a5b00a41fa0f6e7401a190216595851c4e13',
  '9417ed07cde9b4f04a0207ebba5c2f5080f8fee4ccc3e84e8533a221ea683276',
  '9866d4ca35e94dbca28eb9e56223958d26b932e0f452ebba758f0fcb2b1d2df2',
  '99a1c21310b9150726f37959448b9c2597beb9ef5e9223ef4dbbe16368a220a2',
  '9a4b769c1e3ee6f2e86972e5ed08f7932a8d2786784c1f55cb04c545afbfdb03',
  '9bc66c0a09cd79e7346d569c2b422204b7bc50818dd88ad2d2e82991c8914329',
- '9eae28c96f808ebb85e01fc6871eca701c8882f3a65ade8d3accb0825fd36a52',
+ '3e8201dfd263ea0bc4015057abb3616fb8cde2b7f74b853d091456604c8d0c37',
  'a232f701c4239f04b8c828642a6a3e1d50e72ce04eda9a693f35525d7ff03f22',
  'a27c7cb1499eb7a83f1170d479ab8ddbec40b42faaa5c3092ac65a4af1b85d25',
  'a50196524fd3b736a76a8f21e234221f61dafa06a54a5ccf7c1321641b00d650',
@@ -7671,9 +8353,9 @@ CONTEXT_STEPS = ('00f4d4ce84945c1d3386749a196695394b21056baa2eb5c7cfbf3bc87616d2
  'b3c6bc2c6b504db7af126f0c3df394b68d9bd190174601a80f6d77bb8d756d31',
  'b49ad0ca12dd00bfcf1572ec1cf8a94fb33c574be590852a8e0a9cc62549084b',
  'b544830e0983d6b466a2e140071f67c0652f30b94d8b91f13897e022282cb20e',
- 'b65afd1fcc49b7f32960e6d59d23051427ab20a8e2c4cf344e5909f355aa5627',
+ '689c46bd15c558a57ac90ba490c23c1ad288e5d8f848bdb08b7bf38dbd75ed91',
  'b98f81088b05a9dd36e16c2fc1d22fb8091f85c608f311cf38368741cd1275e9',
- 'bb7f0dfecc834b974d58369e59d985dd12eae8824ec023b1b43a333a8409e7ee',
+ '776ee3e11050588946cdfe073ae09e40289a086c53ca9ae4f20892aa52fa5d7c',
  'bc6828f45c71e50fa2a725829b9b126febaa4418578f42e222e2ef609bedcaf6',
  'c00fcb113433043075d950952e9551e80349c41b88a91c32b7d8c857013b869f',
  'c9758cf34a5e747efc60ae135529715731210d2015acf63828eb3cbee323b1b8',
@@ -7697,10 +8379,10 @@ CONTEXT_STEPS = ('00f4d4ce84945c1d3386749a196695394b21056baa2eb5c7cfbf3bc87616d2
  'f330829bd40f229c83a76d682fdb807003e7bd05c4fda0cf27f6471718339c41',
  'f4568cc688d4296c23a9aaaf08cfbc7c30eafffe04f03387830c33c4291a0389',
  'f5c079505308e0e70b03ffd7f507ea162cbc0dfb00a12d055453201177c8e5a0',
- 'f7859095a3bb8524d398e8081d538a9c5282d0833150f468ff637794daf2744d',
+ '88410fbb4c4b1453f30568ad0a0c7adbd9e5ba3a6ced236c7fcb14f40e3d74e5',
  'f8a7a251536227129a2d6b7dc5fd736919bbd2ea9d3ed1f922fe96908cc06479',
  'f97b23668bb2dae6eaf05503003b698bac22bea8e365a38e0ae82ba3e6ac640d',
- 'faf603073fd3e3d8ebb5a5b1ea2fd047b3e80db898ba151290756b81e5e2daa8',
+ '8d293bb4a1d83caeea9342137e82fe1d8ca876900ae63acc41d3905ad12d8dc0',
  'fd01c6dce66147943554395c9e64bded710ede528beacb22f83aad2fa9d2456b',
  'feabc16109ce69c511c3df0efd75df2c3a2b33d85db105afdf35bfbdb2eb4f86',
  'ffca46311dca609e52d3ec9d0a63032ccf1b883c52931966c93598722939871b',
@@ -7712,7 +8394,18 @@ CONTEXT_STEPS = ('00f4d4ce84945c1d3386749a196695394b21056baa2eb5c7cfbf3bc87616d2
  '9eb5e03664d87f6a0df4e09a8ef746c5d72adc449aacde56bb8fc96139f144cf',
  'b3a5ecfc9f72dc9f0e5b548fd0966d9348251e30c6203303c12b8937cb85ad17',
  'ce796484ac07679b6de8977af65c0e6b14fbd719e5c121ce72bf54bdd59e28f0',
- 'da687b0cdc0dc36e95cbcfbd0c486dfb68a816c7a91b64f44a194b79ab0c2419')
+ 'da687b0cdc0dc36e95cbcfbd0c486dfb68a816c7a91b64f44a194b79ab0c2419',
+ '9034a6ffb3a9c2e04dc3a36d28e75188a37b929d86dec7164de20c40943e5a49',
+ '9632228859f9cfdcbca92b9ec16f4fe402faa16d505ea673aa566211dd2a0d3b',
+ 'abbd9438c91a7a3229659b37c8be98c8094bee0cb26208b83025d04900da574b',
+ 'aca2b171f5b55609c234374f05ec6c282fe8c2b2eb3ec4d9168445f782c90673',
+ 'ade356ff2f3e81356737774c9e4787565cca2b8e7e9777ea55a5b20389ba3382',
+ 'afda018cc9b7b2b21360391f9d34432a2085e02bd033a69adfd6edf8b2c25900',
+ 'b30742314070888b66306e315a2c11048433001fd198a7b27418b5c899a4a900',
+ 'c91b1a88d16ddf3e65ee8fdbd8a7ede08100c575bff4a050b751bf460153ee85',
+ 'd760aa2b6b65fd46be3e27e2add8baeedbc0b665b08d27c3bce2f3189f85033f',
+ 'f75e5c3c9d2dc31dc17ddea838ba92fde7bf31c9ae4efdec1741ceccb9c01acd',
+ 'f878c55bba3b0f5228146213fad8fe80abb8e09cff219b166e40e5da52e81d22')
 
 PINNED_FILES = {'.github/actions/install-changie/action.yml': ('810cacb9482798f5e6e3b8577dfedb43469181230ab0275aab739e7f16470a93',
                                                 ('dispatch-grant-backfill.yaml:plan_releases:plan',
@@ -7787,21 +8480,21 @@ PINNED_FILES = {'.github/actions/install-changie/action.yml': ('810cacb9482798f5
                                              'release.yaml:worker_image_test:plugins',
                                              'release.yaml:worker_image_test:version')),
  '.github/actions/setup-bazel/name-files/hosts': ('672f53473c9c6f189f2c658dcd4ab1eb0f2a42df241333787b8897cde4ed4fdf',
-                                                ('.github/actions/worker-notice-sources/action.yml:runs:notice-cache',
-                                                 '.github/actions/worker-notice-sources/action.yml:runs:stage',
-                                                 'release.yaml:dist_build:archive',
-                                                 'release.yaml:dist_build:contract_order',
-                                                 'release.yaml:nats_hub_build:archive',
-                                                 'release.yaml:postgres_fixture_build:archive',
-                                                 'release.yaml:worker_image:archive',
-                                                 'release.yaml:worker_image:contract_order',
-                                                 'release.yaml:worker_image:image',
-                                                 'release.yaml:worker_image:plugins',
-                                                 'release.yaml:worker_image:version',
-                                                 'release.yaml:worker_image_test:contract_order',
-                                                 'release.yaml:worker_image_test:image',
-                                                 'release.yaml:worker_image_test:plugins',
-                                                 'release.yaml:worker_image_test:version')),
+                                                  ('.github/actions/worker-notice-sources/action.yml:runs:notice-cache',
+                                                   '.github/actions/worker-notice-sources/action.yml:runs:stage',
+                                                   'release.yaml:dist_build:archive',
+                                                   'release.yaml:dist_build:contract_order',
+                                                   'release.yaml:nats_hub_build:archive',
+                                                   'release.yaml:postgres_fixture_build:archive',
+                                                   'release.yaml:worker_image:archive',
+                                                   'release.yaml:worker_image:contract_order',
+                                                   'release.yaml:worker_image:image',
+                                                   'release.yaml:worker_image:plugins',
+                                                   'release.yaml:worker_image:version',
+                                                   'release.yaml:worker_image_test:contract_order',
+                                                   'release.yaml:worker_image_test:image',
+                                                   'release.yaml:worker_image_test:plugins',
+                                                   'release.yaml:worker_image_test:version')),
  '.github/actions/setup-bazel/sandbox-rc.sh': ('c1c8ff3cef1173ded10347129d5a9cfa012de00af51aee4bb4d37461eee6e01c',
                                                ('.github/actions/worker-notice-sources/action.yml:runs:notice-cache',
                                                 '.github/actions/worker-notice-sources/action.yml:runs:stage',
@@ -7841,7 +8534,7 @@ PINNED_FILES = {'.github/actions/install-changie/action.yml': ('810cacb9482798f5
                                                        '.github/actions/worker-notice-sources/action.yml:runs:recipe',
                                                        '.github/actions/worker-notice-sources/action.yml:runs:notice-cache',
                                                        '.github/actions/worker-notice-sources/action.yml:runs:stage')),
- '.github/scripts/changelog-families.jq': ('4cc0064786b9c6c7aeaf05ff44c2fd2c50c1e6464c327fe46658f2e3a0cfb856',
+ '.github/scripts/changelog-families.jq': ('dd03ecc21718849a6bf1387320311f2f30d0cc7eb20b14ccb9cc54a02d104f48',
                                            ('dispatch-grant-backfill.yaml:plan_releases:plan',
                                             'dispatch-grant-backfill.yaml:plan_releases:upload[claude_envoy]',
                                             'dispatch-grant-backfill.yaml:plan_releases:upload[envoy_infra]',
@@ -7881,7 +8574,10 @@ PINNED_FILES = {'.github/actions/install-changie/action.yml': ('810cacb9482798f5
                                   'release.yaml:worker_image_test:image',
                                   'release.yaml:worker_image_test:plugins',
                                   'release.yaml:worker_image_test:version',
-                                  'release.yaml:worker_image_test:worker_notices')),
+                                  'release.yaml:worker_image_test:worker_notices',
+                                  'release.yaml:infra_build:#2',
+                                  'release.yaml:infra_build:#3',
+                                  'release.yaml:infra_build:#4')),
  '.github/scripts/release-bump.sh': ('31169f8119cb6190aabc014dd5f34caeda8370ef88d5b105b1edf51a20d5a054',
                                      ('dispatch-grant-backfill.yaml:plan_releases:plan',
                                       'dispatch-grant-backfill.yaml:plan_releases:upload[claude_envoy]',
@@ -8008,7 +8704,7 @@ PINNED_FILES = {'.github/actions/install-changie/action.yml': ('810cacb9482798f5
                                                   'dispatch-grant-backfill.yaml:plan_releases:upload[pi_dispatch]',
                                                   'dispatch-grant-backfill.yaml:plan_releases:upload[pi_envoy]',
                                                   'dispatch-grant-backfill.yaml:plan_releases:upload[pi_legion]')),
- '.github/scripts/release-plan-publications.sh': ('309f34c5e53550c52cd3cb6abb0562b233cd4ba4e45e2f6ccfcae0f66db92874',
+ '.github/scripts/release-plan-publications.sh': ('fdef49b776830b8498de653b65aa8f4be8cb3ef326edadaea8d518db95100a63',
                                                   ('dispatch-grant-backfill.yaml:plan_releases:plan',
                                                    'dispatch-grant-backfill.yaml:plan_releases:upload[claude_envoy]',
                                                    'dispatch-grant-backfill.yaml:plan_releases:upload[envoy_infra]',
@@ -8016,7 +8712,11 @@ PINNED_FILES = {'.github/actions/install-changie/action.yml': ('810cacb9482798f5
                                                    'dispatch-grant-backfill.yaml:plan_releases:upload[legion_envoy]',
                                                    'dispatch-grant-backfill.yaml:plan_releases:upload[pi_dispatch]',
                                                    'dispatch-grant-backfill.yaml:plan_releases:upload[pi_envoy]',
-                                                   'dispatch-grant-backfill.yaml:plan_releases:upload[pi_legion]')),
+                                                   'dispatch-grant-backfill.yaml:plan_releases:upload[pi_legion]',
+                                                   'release.yaml:infra_build:#3',
+                                                   'release.yaml:infra_build:#4',
+                                                   'release.yaml:legion_build:#3',
+                                                   'release.yaml:legion_build:#4')),
  '.github/scripts/release-plan.sh': ('767726d8177adcc75a333722c03a30c478f5dd68914e284831fc693feaff32a9',
                                      ('dispatch-grant-backfill.yaml:plan_releases:plan',
                                       'dispatch-grant-backfill.yaml:plan_releases:upload[claude_envoy]',
@@ -8090,7 +8790,11 @@ PINNED_FILES = {'.github/actions/install-changie/action.yml': ('810cacb9482798f5
                                       'worker-image.yaml:publish:pi_legion_release',
                                       'worker-image.yaml:publish:worker_ready',
                                       'worker-image.yaml:publish_worker:dist_held',
-                                      'worker-image.yaml:publish_worker:legion_release')),
+                                      'worker-image.yaml:publish_worker:legion_release',
+                                      'release.yaml:infra_build:#5',
+                                      'release.yaml:infra_check:#5',
+                                      'release.yaml:legion_build:#3',
+                                      'release.yaml:legion_build:#6')),
  '.github/scripts/release-registry-image.sh': ('feda3e595d03856b6faeebcf5c6cc56d8a0c7926e2d3b4b1104cd6c67659a745',
                                                ('release-envoy-infra.yaml:publish:download_envoy_infra_notes',
                                                 'release-envoy-infra.yaml:publish:infra_release',
@@ -8122,7 +8826,7 @@ PINNED_FILES = {'.github/actions/install-changie/action.yml': ('810cacb9482798f5
                                                 'worker-image.yaml:publish_worker:worker_attest',
                                                 'worker-image.yaml:publish_worker:worker_layout',
                                                 'worker-image.yaml:publish_worker:worker_version')),
- '.github/scripts/release-reserve-plan.sh': ('efee65010895c1cb05e1816e4f4a57201a82658381597bed2ae5505ad4c835c5',
+ '.github/scripts/release-reserve-plan.sh': ('77e32f3591925fcde8841cb0b59735ae7ef12acfe87eeea9d0d248ad53285ae7',
                                              ('dispatch-grant-backfill.yaml:reserve_releases:reserve',)),
  '.github/scripts/release-version-args.jq': ('15c71f0ce932d63938df4fb920176b778efeea8d2a06ed20f16fdfd147e57d93',
                                              ('dispatch-grant-backfill.yaml:plan_releases:plan',
@@ -8152,7 +8856,9 @@ PINNED_FILES = {'.github/actions/install-changie/action.yml': ('810cacb9482798f5
                                     'release.yaml:worker_image:contract_order',
                                     'release.yaml:worker_image:image',
                                     'release.yaml:worker_image_test:contract_order',
-                                    'release.yaml:worker_image_test:image')),
+                                    'release.yaml:worker_image_test:image',
+                                    'release.yaml:infra_build:#3',
+                                    'release.yaml:infra_build:#4')),
  'bazel/images/legion-dist/archive.sh': ('54e906f38b1f427672db6d2fece26a8b7a8591385375a1e8c21f446f53d42974',
                                          ('release.yaml:dist_build:archive',)),
  'bazel/images/legion-dist/inventory.py': ('609596121f83dabcd2a13787d7ba2c797be826cd8bc087182e39474b81668b9c',
@@ -8160,17 +8866,35 @@ PINNED_FILES = {'.github/actions/install-changie/action.yml': ('810cacb9482798f5
  'scripts/daemon-contract-order.sh': ('c40a64b1d94ac737dda079df5a7c0c852f5840ec3e195fc9115f573d003e3d6a',
                                       ('release.yaml:dist_build:archive',
                                        'release.yaml:dist_build:contract_order',
-                                       'release.yaml:legion_build:contract_order',
+                                       'dispatch-grant-backfill.yaml:plan_releases:contract_order',
                                        'release.yaml:worker_image:archive',
                                        'release.yaml:worker_image:contract_order',
-                                       'release.yaml:worker_image_test:contract_order'))}
+                                       'release.yaml:worker_image_test:contract_order',
+                                       'dispatch-grant-backfill.yaml:plan_releases:plan',
+                                       'release.yaml:legion_build:#3',
+                                       'release.yaml:legion_build:#4')),
+ '.github/actions/install-pulumi/action.yml': ('3b028e31a5014cf85a93a8bf022bc069f27bc2b6176a834aa0ae91c81bb6deb9',
+                                               ('release.yaml:infra_build:#2',
+                                                'release.yaml:infra_build:#3',
+                                                'release.yaml:infra_build:#4')),
+ '.github/scripts/release-build-envoy-infra.sh': ('fdd16f40e0d31e661aeb864b7dfe0ed992e2ec5f0e8500039d4324bd63485ae4',
+                                                  ('release.yaml:infra_build:#3',
+                                                   'release.yaml:infra_build:#4')),
+ '.github/scripts/release-build-legion.sh': ('506204d6591f87fd4e9c920629cdae6af93b74dc4280333c1153606928549ec7',
+                                             ('release.yaml:legion_build:#3',
+                                              'release.yaml:legion_build:#4',
+                                              'release.yaml:legion_build:#5')),
+ '.github/scripts/release-smoke-legion.sh': ('3b160c59c6eba075e419be7ec699573baf90f8d0a8b1935ed743124e0e40845a',
+                                             ('release.yaml:legion_build:#4',
+                                              'release.yaml:legion_build:#5')),
+ 'scripts/go-third-party-notices.sh': ('39ca9e058971baf2deda764d4aeba499a6a82d15032e4113dad26c0b549b2744',
+                                       ('release.yaml:infra_build:#3',
+                                        'release.yaml:infra_build:#4',
+                                        'release.yaml:legion_build:#3',
+                                        'release.yaml:legion_build:#5'))}
 
 WHOLE_OBJECT_SITES = {('release.yaml', 'jobs.envoy_publish.with.release_plan'): 'toJSON(fromJSON(needs.plan_and_reserve.outputs.plan).legion_envoy)',
- ('release.yaml', 'jobs.infra_publish.with.release_plan'): 'needs.plan_and_reserve.outputs.envoy_infra_state '
-                                                           "== 'reserved' && needs.infra_build.result == "
-                                                           "'success' && "
-                                                           'toJSON(fromJSON(needs.plan_and_reserve.outputs.plan).envoy_infra) '
-                                                           "|| '{}'",
+ ('release.yaml', 'jobs.infra_publish.with.release_plan'): f"{INFRA_READY} && toJSON({MAIN_PLAN}.envoy_infra) || '{{}}'",
  ('release.yaml', 'jobs.publish.with.builds'): 'toJSON(needs)',
  ('worker-image.yaml', 'jobs.publish.steps[id=validated].env.BUILDS'): 'inputs.builds'}
 

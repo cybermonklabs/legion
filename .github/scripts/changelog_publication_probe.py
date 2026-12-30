@@ -90,6 +90,7 @@ def run_helpers(root, inventory, require):
             "GITHUB_WORKFLOW_REF": "example/project/.github/workflows/release.yaml@refs/heads/main",
             "GITHUB_OUTPUT": str(plan_file), "GITHUB_STEP_SUMMARY": str(work / "summary"),
             "RENDERED": str(render_trace), "RESERVATIONS": str(reserve_trace),
+            "CONTRACT_ORDER": "v1:20260101000000,20260202000000",
         }
         subprocess.run([scripts / "release-plan-publications.sh"], cwd=fixture, env=env, check=True, capture_output=True, timeout=12)
         plan_outputs = outputs(plan_file)
@@ -98,10 +99,14 @@ def run_helpers(root, inventory, require):
         for family in inventory:
             require(family in plan.get("families", []) and family in plan,
                     f"release family {family} is missing from the rendered publication plan")
-        require(plan.get("families") == list(inventory) and set(plan) == {"families", "legion_targets", *inventory},
+        require(plan.get("families") == list(inventory) and
+                set(plan) == {"families", "legion_targets", "infra_targets", "contract_order", *inventory},
                 "the rendered publication plan has a duplicate, unordered or unknown release family")
         targets = json.loads((github / "go-release-targets.json").read_text())["legion"]
         require(plan["legion_targets"] == targets, "the publication plan has different Legion targets")
+        infra_targets = json.loads((github / "envoy-infra-targets.json").read_text())["envoy-infra"]
+        require(plan["infra_targets"] == infra_targets, "the publication plan has different envoy-infra targets")
+        require(plan["contract_order"] == env["CONTRACT_ORDER"], "the publication plan has a different contract order")
         for family, entry in inventory.items():
             prefix, package = entry["prefix"], entry["package"]
             tag = prefix + "1.2.3"

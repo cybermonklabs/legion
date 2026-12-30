@@ -12,7 +12,7 @@ def matches($pattern): type == "string" and test($pattern);
      then error("release family \($family) cannot be publication only")
    elif (.value | has("changelog") | not) and ($publication and $family == "envoy_infra" | not) then empty
    elif ($family | matches("\\A[A-Za-z_][A-Za-z0-9_-]*\\z") | not) then error("invalid changelog family key \($family | @json)")
-   elif ($family | IN("legion_targets", "legion_embed_ready", "worker_any_reserved"))
+   elif ($family | IN("families", "legion_targets", "infra_targets", "contract_order", "legion_embed_ready", "worker_any_reserved"))
      then error("changelog family \($family) is reserved for release planning")
    else
      (if $family == "envoy_infra" then .value.publication else .value.changelog end) as $release

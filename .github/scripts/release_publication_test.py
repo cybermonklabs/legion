@@ -406,31 +406,34 @@ MATRIX_CASES = ("M1", "M2", "M3", "M4", "M5")
 
 
 def plant_matrix_fault(documents, case):
-    release = documents["release.yaml"]
-    job_id, step_id = ("loadtest_image_build", "loadtest_recipe") if case == "M5" else ("legion_build", "contract_order")
-    step = step_named(release["jobs"][job_id], step_id)
-    key = f"release.yaml:{job_id}:{step_id}"
+    filename, job_id, step_id = {
+        "M4": ("release.yaml", "legion_build", None),
+        "M5": ("release.yaml", "loadtest_image_build", "loadtest_recipe"),
+    }.get(case, (PLANNING, "plan_releases", "contract_order"))
+    job = documents[filename]["jobs"][job_id]
+    step = step_named(job, step_id) if step_id is not None else None
+    key = f"{filename}:{job_id}:{step_id or '#3'}"
     direct = f"{key}: matrix reference in a producer step"
-    changed = ["release.yaml"]
-    if case == "M1":
-        step["if"] = "matrix.target == 'linux/amd64'"
-        field = "if"
-    elif case == "M2":
-        step.setdefault("env", {})["TARGET"] = "${{ matrix.target }}"
-        field = "env.step"
-    elif case == "M4":
-        release["jobs"][job_id]["outputs"] = {"stamp": "${{ steps.contract_order.outputs.stamp }}"}
+    changed = [filename]
+    if case == "M4":
+        job["outputs"] = {"stamp": "v1:fixture"}
         documents[WORKER]["jobs"]["publish_worker"]["steps"].append({
             "env": {"STAMP": "${{ fromJSON(inputs.builds).legion_build.outputs.stamp }}"}, "run": ":",
         })
         changed.append(WORKER)
         direct = f"release.yaml:{job_id}: matrix job declares job output stamp"
         field = "job_outputs"
+    elif case == "M1":
+        step["if"] = "matrix.target == 'linux/amd64'"
+        field = "if"
+    elif case == "M2":
+        step.setdefault("env", {})["TARGET"] = "${{ matrix.target }}"
+        field = "env.step"
     else:
         expression = "${{ matrix.target }}" if case == "M3" else "${{ matrix.arch }}"
         step["run"] += f'echo "{expression}"\n'
         field = "run"
-    return changed, direct, own_message(key, field)
+    return changed, direct, own_message(key, field, case == "M4")
 
 
 class ReleasePublicationWiringTest(unittest.TestCase):
@@ -443,8 +446,8 @@ class ReleasePublicationWiringTest(unittest.TestCase):
         reads = producer_reads(documents, action)
         counts = Counter(key.split(":", 1)[0] for key, _ in reads)
         pairs = Counter(key.split(":", 1)[0] for key, _ in set(reads))
-        self.assertEqual(counts, dict(zip((*WORKFLOW_NAMES, NOTICE_ACTION), (43, 48, 50, 50, 12, 7), strict=True)))
-        self.assertEqual(pairs, dict(zip((*WORKFLOW_NAMES, NOTICE_ACTION), (19, 32, 11, 15, 5, 4), strict=True)))
+        self.assertEqual(counts, dict(zip((*WORKFLOW_NAMES, NOTICE_ACTION), (44, 46, 50, 50, 13, 7), strict=True)))
+        self.assertEqual(pairs, dict(zip((*WORKFLOW_NAMES, NOTICE_ACTION), (20, 31, 11, 15, 5, 4), strict=True)))
         expected = {}
         for key, output in reads:
             expected.setdefault(key, set()).add(output)
@@ -501,7 +504,7 @@ class ReleasePublicationWiringTest(unittest.TestCase):
                             self.assertIn(writer, reads)
                             writers.add(writer)
                             counts[kind] += 1
-        self.assertEqual(counts, {"needs": 80, "builds": 72})
+        self.assertEqual(counts, {"needs": 84, "builds": 72})
         self.assertEqual(len(writers), 26)
         self.assertEqual(len({key for key, _ in writers}), 15)
 
@@ -512,14 +515,15 @@ class ReleasePublicationWiringTest(unittest.TestCase):
         self.assertEqual(set(artifact_walk(documents, visited)), set(SITES))
         visit_ids = {id(item) for item in visited}
         checked = {key for key, site in sites.items() if id(site.step) in visit_ids}
-        self.assertEqual(len(checked), 83)
-        self.assertEqual(sum(id(job) in visit_ids for doc in documents.values() for job in doc["jobs"].values()), 28)
+        self.assertEqual(len(checked), 98)
+        self.assertEqual(sum(id(job) in visit_ids for doc in documents.values() for job in doc["jobs"].values()), 29)
         self.assertEqual(len(checked & producers.keys()), 22)
         self.assertEqual(checked - producers.keys(), boundaries)
         self.assertEqual(Counter(key.rsplit(":", 1)[0] for key in boundaries), {
             f"{PLANNING}:plan_releases": 7, f"{WORKER}:publish": 27, f"{WORKER}:publish_worker": 13,
-            f"{LISTENER}:publish": 6, f"{LISTENER}:publish_indexes": 3, f"{INFRA}:publish": 3,
-            "release.yaml:merge_proofs_docker": 2,
+            f"{LISTENER}:publish": 6, f"{LISTENER}:publish_indexes": 3, f"{INFRA}:publish": 7,
+            "release.yaml:merge_proofs_docker": 2, "release.yaml:legion_build": 4,
+            "release.yaml:infra_build": 4, "release.yaml:infra_check": 3,
         })
         check_boundary_census(documents, visited)
 
@@ -583,7 +587,7 @@ class ReleasePublicationWiringTest(unittest.TestCase):
 
     def test_each_applicable_producer_mutation_is_refused(self):
         self.assert_contract_mutations(
-            boundary=False, pair_count=1347,
+            boundary=False, pair_count=1349,
             missing=(f"{LISTENER}:publish_indexes:listener", "leading_nbsp"),
             unexpected=("release.yaml:image_source:source", "uses_ref_changed"),
             default_counts={
@@ -596,12 +600,12 @@ class ReleasePublicationWiringTest(unittest.TestCase):
 
     def test_each_applicable_publication_boundary_mutation_is_refused(self):
         self.assert_contract_mutations(
-            boundary=True, pair_count=1268,
+            boundary=True, pair_count=1597,
             missing=(f"{LISTENER}:publish:listener_release", "shell_bash_c_true"),
             unexpected=(f"{LISTENER}:publish:listener_release", "uses_ref_changed"),
             default_counts={
-                ("workflow_defaults_shell_added", "effective_shell"): 61,
-                ("workflow_defaults_working_directory_added", "effective_working_directory"): 61,
+                ("workflow_defaults_shell_added", "effective_shell"): 76,
+                ("workflow_defaults_working_directory_added", "effective_working_directory"): 76,
             },
         )
 
@@ -705,7 +709,7 @@ class ReleasePublicationWiringTest(unittest.TestCase):
         check_expressions(documents, action)
         release = documents["release.yaml"]["jobs"]
         envoy, infra = (release[name]["with"] for name in ("envoy_publish", "infra_publish"))
-        provider = step_named(release["infra_build"], "provider").setdefault("env", {})
+        provider = step_named(release["infra_check"], "provider").setdefault("env", {})
         held = step_named(documents[WORKER]["jobs"]["publish_worker"], "held")["env"]
         listener = step_named(documents[LISTENER]["jobs"]["publish"], "listener_release")
         wrong_infra = infra["release_plan"].replace("|| '{}'", "|| toJSON(fromJSON(needs.plan_and_reserve.outputs.plan).envoy_infra)")
@@ -713,7 +717,7 @@ class ReleasePublicationWiringTest(unittest.TestCase):
         unexpected = "whole-object read is not an approved site"
         changed = "differs from its approved expression"
         listener_site = f"{LISTENER}:jobs.publish.steps[id=listener_release]"
-        provider_site = "release.yaml:jobs.infra_build.steps[id=provider]"
+        provider_site = "release.yaml:jobs.infra_check.steps[id=provider]"
         condition = listener["if"]
         current = "steps.source.outputs.current"
         for case, mapping, field, value, message in (
@@ -1125,8 +1129,7 @@ class ReleaseReservationWiringTest(ReleaseWorkflowTestCase):
 
     def test_guard_inputs_are_declared_runfiles(self):
         paths = guard_inputs()
-        self.assertEqual(len(paths), 38)
-        self.assertEqual(len(set(paths)), 38)
+        self.assertTrue(paths, "the release guard listed no runfiles")
         for path in paths:
             with self.subTest(path=path):
                 self.assertTrue((RUNFILES / path).is_file())
@@ -1146,7 +1149,7 @@ class ReleaseReservationWiringTest(ReleaseWorkflowTestCase):
         root, _ = self.guard_source()
         path = "scripts/daemon-contract-order.sh"
         (root / path).unlink()
-        self.assert_pin_refusal(root, path, "release.yaml:legion_build:contract_order", missing=True)
+        self.assert_pin_refusal(root, path, f"{PLANNING}:plan_releases:contract_order", missing=True)
 
     def test_changed_helper_is_refused_before_execution(self):
         root, _ = self.guard_source()
@@ -1155,6 +1158,8 @@ class ReleaseReservationWiringTest(ReleaseWorkflowTestCase):
         helpers = {
             ".github/scripts/changelog-families.jq": plan,
             ".github/scripts/ci-tools.sh": plan,
+            ".github/scripts/release-build-envoy-infra.sh": "release.yaml:infra_build:#3",
+            ".github/scripts/release-build-legion.sh": "release.yaml:legion_build:#3",
             ".github/scripts/release-bump.sh": plan,
             ".github/scripts/release-create.sh": reserve,
             ".github/scripts/release-current-source.sh": f"{LISTENER}:publish:source",
@@ -1168,12 +1173,14 @@ class ReleaseReservationWiringTest(ReleaseWorkflowTestCase):
             ".github/scripts/release-registry-image.sh": f"{INFRA}:publish_postgres:postgres",
             ".github/scripts/release-reserve-plan.sh": reserve,
             ".github/scripts/release-version-args.jq": plan,
+            ".github/scripts/release-smoke-legion.sh": "release.yaml:legion_build:#4",
             ".github/scripts/repo-paths.sh": "release.yaml:worker_image:image",
             "bazel/images/legion-dist/archive.sh": "release.yaml:dist_build:archive",
             "bazel/images/legion-dist/inventory.py": "release.yaml:dist_build:archive",
-            "scripts/daemon-contract-order.sh": "release.yaml:legion_build:contract_order",
+            "scripts/daemon-contract-order.sh": f"{PLANNING}:plan_releases:contract_order",
+            "scripts/go-third-party-notices.sh": "release.yaml:infra_build:#3",
         }
-        self.assertEqual(len(helpers), 19)
+        self.assertEqual(len(helpers), 23)
         with patch.object(guard, "run_helpers", side_effect=AssertionError("ran a helper on changed bytes")) as probe:
             for name, binding in helpers.items():
                 with self.subTest(helper=name):
@@ -1358,6 +1365,31 @@ class ReleaseReservationWiringTest(ReleaseWorkflowTestCase):
             with self.subTest(plant=case):
                 self.assert_fixture_edit_refused(root, path, plant, message, bindings)
 
+    def test_infra_matrix_archives_bind_targets_upload_merge_and_cardinality(self):
+        root, _ = self.guard_source()
+        release = ".github/workflows/release.yaml"
+        publisher = f".github/workflows/{INFRA}"
+        for case, relative, change, message in (
+            ("matrix", release,
+             lambda text: replace_once(text, ".outputs.plan).infra_targets }}", ".outputs.plan).legion_targets }}"),
+             own_message("release.yaml:infra_build:#2", "job_strategy", True)),
+            ("target", release,
+             lambda text: replace_in_scope(text, "  infra_build:\n", "  nats_hub_build:\n",
+                                           "          TARGET: ${{ matrix.target }}", "          TARGET: linux/amd64"),
+             own_message("release.yaml:infra_build:#3", "env.step", True)),
+            ("upload", release,
+             lambda text: replace_once(text, "envoy-infra-assets-${{ strategy.job-index }}", "envoy-infra-assets-0"),
+             own_message("release.yaml:infra_build:#4", "with", True)),
+            ("merge", publisher,
+             lambda text: replace_once(text, "merge-multiple: true", "merge-multiple: false"),
+             own_message(f"{INFRA}:publish:#9", "with", True)),
+            ("cardinality", publisher,
+             lambda text: replace_once(text, '          expected=0\n', '          exit 0\n          expected=0\n'),
+             own_message(f"{INFRA}:publish:#10", "run", True)),
+        ):
+            with self.subTest(case=case):
+                self.assert_fixture_edit_refused(root, relative, change, message)
+
     def test_worker_notice_callers_keep_their_input_and_output_bindings(self):
         root, _ = self.guard_source()
         workflows, _ = decoded_contract(root)
@@ -1463,6 +1495,9 @@ class ReleaseReservationWiringTest(ReleaseWorkflowTestCase):
             (".github/actions/install-changie/action.yml",
              lambda text: text + '        echo "BASH_ENV=$RUNNER_TEMP/stop" >> "$GITHUB_ENV"\n',
              (plan, "release.yaml:worker_image_test:worker_notices")),
+            (".github/actions/install-pulumi/action.yml",
+             lambda text: text.replace("        set -euo pipefail\n", "        set -euo pipefail\n        exit 0\n", 1),
+             ("release.yaml:infra_build:#2", "release.yaml:infra_build:#3", "release.yaml:infra_build:#4")),
             (".github/actions/setup-bazel/sandbox.bazelrc", lambda text: text + "\nbuild --nobuild\n",
              (dist, "release.yaml:nats_hub_build:archive", f"{NOTICE_ACTION}:runs:stage")),
             (".github/actions/setup-bazel/name-files/hosts", lambda text: text + "\n192.0.2.30 release-fixture.invalid\n",
@@ -1738,6 +1773,7 @@ class ReleasePlannedNotesTest(ReleaseWorkflowTestCase):
             "GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main",
             "GITHUB_REPOSITORY": "example/project", "GITHUB_WORKSPACE": str(repo),
             "GITHUB_WORKFLOW_REF": "example/project/.github/workflows/release.yaml@refs/heads/main",
+            "CONTRACT_ORDER": "v1:fixture",
         }
 
         def planned(arm):

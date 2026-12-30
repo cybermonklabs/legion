@@ -10,7 +10,8 @@ rows=$(jq -er '
   .families as $families
   | if (($families | type) != "array" or ($families | length) == 0 or
         ($families | length) != ($families | unique | length) or
-        (($families | sort) != ([keys[] | select(. != "families" and . != "legion_targets")])))
+        (($families | sort) != ([keys[] | select(. != "families" and . != "legion_targets" and
+                                                . != "infra_targets" and . != "contract_order")])))
     then error("invalid reservation family list") else . end
   | [.[$families[]] as $row | $row.family] as $named
   | if $families != $named then error("invalid reservation family row") else . end

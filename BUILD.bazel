@@ -790,6 +790,7 @@ tool_harness_test(
 # keep
 _RELEASE_GUARD_INPUTS = [
     ".github/actions/install-changie/action.yml",
+    ".github/actions/install-pulumi/action.yml",
     ".github/actions/private-names-packed-plugin/action.yml",
     ".github/actions/private-names-release-notes/action.yml",
     ".github/actions/setup-bazel/action.yml",
@@ -806,6 +807,8 @@ _RELEASE_GUARD_INPUTS = [
     ".github/scripts/check-private-names.sh",
     ".github/scripts/ci-tools.sh",
     ".github/scripts/release-bump.sh",
+    ".github/scripts/release-build-envoy-infra.sh",
+    ".github/scripts/release-build-legion.sh",
     ".github/scripts/release-create.sh",
     ".github/scripts/release-current-source.sh",
     ".github/scripts/release-npm-package-exists.sh",
@@ -817,6 +820,7 @@ _RELEASE_GUARD_INPUTS = [
     ".github/scripts/release-push.sh",
     ".github/scripts/release-registry-image.sh",
     ".github/scripts/release-reserve-plan.sh",
+    ".github/scripts/release-smoke-legion.sh",
     ".github/scripts/release-version-args.jq",
     ".github/scripts/repo-paths.sh",
     ".github/workflows/dispatch-grant-backfill.yaml",
@@ -827,6 +831,7 @@ _RELEASE_GUARD_INPUTS = [
     "//bazel/images/legion-dist:archive.sh",
     "//bazel/images/legion-dist:inventory.py",
     "//scripts:daemon-contract-order.sh",
+    "//scripts:go-third-party-notices.sh",
 ]
 
 # keep

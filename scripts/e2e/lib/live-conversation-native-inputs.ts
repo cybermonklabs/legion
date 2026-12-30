@@ -1,6 +1,6 @@
 import { AGENT_STREAM_LIMITS } from "../../../packages/contracts/src/agent-stream";
 
-export const nativeClaudePin = "2.1.311";
+export const nativeClaudePin = "2.1.355";
 export type NativeAttachmentProfile = "plan" | "normal" | "mentions";
 
 export const nativeStartupPrompt = "Reply CONVERSATION-CLAUDE-READY and call no tools.";

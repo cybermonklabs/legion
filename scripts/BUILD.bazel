@@ -896,9 +896,18 @@ workspace_sources(name = "tree")
 exports_files(
     [
         "assemble-third-party-notices.sh",
-        "go-third-party-notices.sh",
     ],
     visibility = [
+        "//packages/daemon:__pkg__",
+        "//packages/envoy:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    ["go-third-party-notices.sh"],
+    visibility = [
+        "//:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
     ],

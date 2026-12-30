@@ -207,7 +207,7 @@ check 'a tracked directory cannot supply the configuration used to render the fr
 at_head "$daemon" "$plugin" "$unlisted" "${listed[0]}/.changie.yaml" "${listed[1]}/.changie.yaml" "$extra_config"
 
 cp "$inventory" "$inventory.normal"
-for key in envoy_infra legion_targets legion_embed_ready worker_any_reserved; do
+for key in envoy_infra families legion_targets infra_targets contract_order legion_embed_ready worker_any_reserved; do
   jq --arg key "$key" '.[$key] = .extra | del(.extra)' "$inventory.normal" > "$inventory"
   fold_orphans
   check "a changelog family cannot overwrite the release plan key $key" \
