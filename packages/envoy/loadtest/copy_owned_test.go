@@ -305,6 +305,34 @@ var copyPlantTies = map[string]map[string]copyPlantTie{
 }
 
 var copyPlantPartners = map[string]map[string]copyPlantTie{
+	"artifact_version_forms": {
+		"text_form": {reads: []string{"delta", "text_sha256"}, form: func(func(string) string) string { return "2" }},
+		"delta_base": {reads: []string{"delta", "text_sha256"}, form: func(value func(string) string) string {
+			return "coalesce(" + value("delta_base") + ", 1)"
+		}},
+		"text_length": {reads: []string{"delta", "text_sha256"}, form: func(value func(string) string) string {
+			return "coalesce(" + value("text_length") + ", 0)"
+		}},
+		"delta": {reads: []string{"text_sha256"}, form: func(value func(string) string) string {
+			return "coalesce(" + value("delta") + ", '[]'::jsonb)"
+		}},
+		"text_sha256": {reads: []string{"delta"}, form: func(value func(string) string) string {
+			return "coalesce(" + value("text_sha256") + ", sha256(''::bytea))"
+		}},
+	},
+	"search_records": {
+		"result_kinds": {reads: []string{"result_ids"}, form: func(value func(string) string) string {
+			length := "cardinality(" + value("result_ids") + ")"
+			return "(" + value("result_kinds") + " || array_fill('issue'::text, array[" + length + "]))[1:" + length + "]"
+		}},
+		"result_ids": {reads: []string{"result_kinds"}, form: func(value func(string) string) string {
+			length := "cardinality(" + value("result_kinds") + ")"
+			return "(" + value("result_ids") + " || array_fill(''::text, array[" + length + "]))[1:" + length + "]"
+		}},
+		"text_version": {reads: []string{"embedder"}, form: func(value func(string) string) string {
+			return "case when " + value("embedder") + " is null then null else coalesce(" + value("text_version") + ", 1) end"
+		}},
+	},
 	"workflow_run_reports": {
 		"state": {reads: []string{"reason"}, form: func(value func(string) string) string {
 			return "case when " + value("reason") + " = '' then 'accepted' else 'returned' end"
@@ -799,7 +827,8 @@ func plantEveryOwnedTable(t *testing.T, ctx context.Context, database *store.Sto
 						switch {
 						case regexp.MustCompile(`\(` + regexp.QuoteMeta(c.Name) + ` = ANY \(ARRAY\[`).MatchString(def):
 							p.held, p.reason, err = "", fmt.Sprintf("the check %s keeps it to its listed values: %s", pgErr.ConstraintName, def), nil
-						case s.owner[table] != c.Name && regexp.MustCompile(`\b`+regexp.QuoteMeta(s.owner[table])+`\b`).MatchString(def):
+						// A table that a parent row owns names no owner, and an empty name would match every check.
+						case s.owner[table] != "" && s.owner[table] != c.Name && regexp.MustCompile(`\b`+regexp.QuoteMeta(s.owner[table])+`\b`).MatchString(def):
 							p.held, p.reason, err = "", fmt.Sprintf("the check %s, which ties it to the row's owner (%s), refuses it in every row a project owns: %s", pgErr.ConstraintName, s.owner[table], def), nil
 						}
 					}
