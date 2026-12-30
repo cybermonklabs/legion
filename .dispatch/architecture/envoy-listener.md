@@ -21,6 +21,7 @@ depends_on:
   envoy-ci-evidence: build
   envoy-client: runtime
   envoy-eventline: build
+  envoy-intake: build
   envoy-role-service: build
   pi-envoy: runtime
   release-engineering: runtime

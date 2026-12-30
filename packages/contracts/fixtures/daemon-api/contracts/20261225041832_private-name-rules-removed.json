@@ -1,0 +1,11 @@
+{
+  "answers": [],
+  "routes": [
+    {
+      "route": "POST /legion/v1/repositories/visibility",
+      "change": "remove"
+    }
+  ],
+  "answerRows": [],
+  "enumeratedRows": []
+}

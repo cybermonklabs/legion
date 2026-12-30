@@ -43,7 +43,7 @@ func (h *heldToken) currentLocked() (string, bool) {
 }
 
 func (h *heldToken) keepLocked(token string) error {
-	expires, _ := tokenExpiry(token)
+	expires := tokenExpiry(token)
 	if expiryNear(expires) {
 		return tokenExpiryError{expires}
 	}
@@ -62,20 +62,20 @@ func expiryNear(expires time.Time) bool {
 	return !expires.IsZero() && !time.Now().Add(tokenExpiryMargin).Before(expires)
 }
 
-func tokenExpiry(token string) (time.Time, bool) {
+func tokenExpiry(token string) time.Time {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
-		return time.Time{}, false
+		return time.Time{}
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return time.Time{}, false
+		return time.Time{}
 	}
 	var claims struct {
 		Expiry *float64 `json:"exp"`
 	}
 	if err := json.Unmarshal(payload, &claims); err != nil || claims.Expiry == nil {
-		return time.Time{}, false
+		return time.Time{}
 	}
-	return time.Unix(int64(*claims.Expiry), 0), true
+	return time.Unix(int64(*claims.Expiry), 0)
 }
