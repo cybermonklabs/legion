@@ -81,7 +81,8 @@ func (r *runner) cutOff(jobs ...journal.Held) []journal.Held {
 	return jobs
 }
 
-// lostItem gives one item for all these jobs, whose results are gone.
+// lostItem gives one item for all these jobs, whose results are gone. A command can outlive the program that
+// started it.
 func lostItem(jobs []journal.Held) []*item {
 	if len(jobs) == 0 {
 		return nil
@@ -96,12 +97,12 @@ func lostItem(jobs []journal.Held) []*item {
 	}
 	text := "The program that runs you ended, and was started again."
 	if ran != "" {
-		text += "\n\nThese background jobs of yours still ran then. They ended with it, and their results are not known:\n" + ran
+		text += "\n\nThese background jobs of yours still ran then. Their results are not known, and a command among them may still run:\n" + ran
 	}
 	if ended != "" {
 		text += "\n\nThese background jobs of yours had ended before, and their results may not have reached you:\n" + ended
 	}
-	text += "\n\nLook at what each job did, or start it again if you still need it."
+	text += "\n\nLook at what each job did before you start it again."
 	return []*item{{id: jobs[len(jobs)-1].ID + ":lost", jobs: jobs, blocks: []acp.ContentBlock{acp.TextBlock(text)}}}
 }
 
@@ -140,10 +141,7 @@ func (it *item) names(id string) bool {
 func (r *runner) runsOn() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	var jobs []journal.Held
-	for _, job := range r.program.Background() {
-		jobs = append(jobs, journal.Held{ID: job.ID, Name: job.Name, State: journal.HeldRuns})
-	}
+	jobs := running(r.program.Background())
 	if slices.Equal(jobs, r.running) {
 		return
 	}
@@ -151,6 +149,13 @@ func (r *runner) runsOn() {
 	if r.turn == nil {
 		r.saveRunning()
 	}
+}
+
+func running(jobs []Job) (held []journal.Held) {
+	for _, job := range jobs {
+		held = append(held, journal.Held{ID: job.ID, Name: job.Name, State: journal.HeldRuns})
+	}
+	return held
 }
 
 func (r *runner) saveRunning() {

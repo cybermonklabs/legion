@@ -158,7 +158,7 @@ type Daemon interface {
 
 // Program is an agent program: how it starts, and what its messages mean. Nothing else in this
 // package knows a program. One value serves one run of the program, because it can remember what the
-// program said earlier. The runner calls Update, Nested, Extension and Ending one at a time.
+// program said earlier. The runner calls Update, Nested, Extension, Ending and Background one at a time.
 //
 // Skills gives the skill installer's name for the program, and the directory from which the program
 // reads the skills of its role. Command gives the command that starts the program.
@@ -188,8 +188,8 @@ type Daemon interface {
 // it reads compactions.
 //
 // Background gives the ID and the Name of each background job that runs, always in the same order. When the
-// program dies, the runner tells the agent that these jobs ended with it. A job that started in the turn that
-// runs can be missing until that turn ends. A program that tells the agent itself gives none.
+// program dies, the runner tells the agent which jobs these were. A job that started in the turn that runs can
+// be missing until that turn ends. A program that tells the agent itself gives none.
 //
 // Shows says whether the conversation, as the program keeps it on the disk, shows this prompt of the
 // runner. Place says where the model can see a message there, whoever put it there, and gives the zero
@@ -223,8 +223,8 @@ type Program interface {
 // the prompt before that end, the result belongs to that turn, and changes and begins nothing.
 //
 // Ended are background jobs of the agent that ended, where the program starts no turn for them itself. Died
-// says that the program behind the adapter died and starts again, without the jobs that ran and the results
-// that only it had. A Signal with one of the two says nothing of the turn.
+// says that the program behind the adapter died and starts again, without the results that only it had and
+// the jobs that ran, which Lost names. A Signal with one of the two says nothing of the turn.
 type Signal struct {
 	Running bool
 	Idle    bool
@@ -233,6 +233,7 @@ type Signal struct {
 	Result  bool
 	Ended   []Job
 	Died    bool
+	Lost    []Job
 }
 
 func (s Signal) says() bool {

@@ -31,7 +31,7 @@ func (r *runner) heard(signal Signal) {
 	}
 	if signal.ofJobs() {
 		if signal.Died {
-			r.cut, r.dead = append(r.cut, r.cutOff(r.running...)...), true
+			r.cut, r.dead = append(r.cut, r.cutOff(running(signal.Lost)...)...), true
 			r.notify()
 		}
 		for _, job := range signal.Ended {
@@ -168,6 +168,7 @@ func (r *runner) answered(t *turn, response acp.PromptResponse, failure error) {
 
 func (r *runner) ending(t *turn, response acp.PromptResponse, failure error) *journal.Ending {
 	ending := r.program.Ending(response, failure)
+	r.running = running(r.program.Background()) // The end can say that the program died, with no update after it.
 	if ending.Reason == launcherwire.EndReasonCompleted && t.compacting.status == acp.CompactionStatusFailed {
 		ending.Reason, ending.Error = launcherwire.EndReasonFailed, journal.TurnError{Message: t.compacting.failure}
 	}

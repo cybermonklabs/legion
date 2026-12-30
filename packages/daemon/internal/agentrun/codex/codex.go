@@ -164,10 +164,9 @@ func (c *Codex) Takes(block acp.ContentBlock) bool {
 // Update gives the result of a background job that ended after the turn that started it, and says that Codex
 // died. No turn begins or ends with an update.
 func (c *Codex) Update(update acpclient.Update) agentrun.Signal {
-	ended := c.jobs.read(update)
-	died := c.jobs.died
-	c.jobs.died = false
-	return agentrun.Signal{Ended: ended, Died: died}
+	signal := agentrun.Signal{Ended: c.jobs.read(update), Died: c.jobs.died, Lost: c.jobs.lost}
+	c.jobs.died, c.jobs.lost = false, nil
+	return signal
 }
 
 // Background gives the commands and subagents that run.

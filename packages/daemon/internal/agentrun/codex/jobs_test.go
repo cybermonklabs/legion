@@ -512,23 +512,36 @@ func TestTheDeathOfCodexIsSaidOnceAndTakesItsJobs(t *testing.T) {
 		fails  func(*codex.Codex)
 		after  []string
 		died   bool
+		lost   int
 	}{
-		"in a turn":                               {[]string{status("active")}, fails(1001), []string{status("active")}, true},
-		"while a subagent runs":                   {nil, fails(0), []string{subagent(helper, unknown)}, true},
-		"another error of a turn":                 {[]string{status("active")}, fails(-32603), []string{status("active")}, false},
-		"a subagent that ended leaves the memory": {[]string{subagent(helper, done)}, fails(0), []string{subagent(helper, unknown)}, false},
+		"in a turn": {[]string{status("active"), command("call_2", "sleep 300")}, fails(1001), []string{status("active")}, true, 3},
+		"in a turn, and Codex does not start again": {[]string{status("active"), command("call_2", "sleep 300")}, func(program *codex.Codex) {
+			fails(1001)(program)
+			fails(1001)(program)
+		}, []string{status("active")}, true, 3},
+		"while a subagent runs":                   {nil, fails(0), []string{subagent(helper, unknown)}, true, 2},
+		"another error of a turn":                 {[]string{status("active")}, fails(-32603), []string{status("active")}, false, 0},
+		"a subagent that ended leaves the memory": {[]string{subagent(helper, done)}, fails(0), []string{subagent(helper, unknown)}, false, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			program, _ := prepare(t)
 			ended(program, updates(t, slices.Concat([]string{status("active"), command("call_1", "make"), subagent(helper, runs), status("idle")}, tc.before)...))
 			tc.fails(program)
+			if len(program.Background()) == 0 {
+				t.Error("no job runs any more, and nobody was told of the death")
+			}
 			var died []bool
+			var lost []agentrun.Job
 			for _, u := range updates(t, append(tc.after, status("idle"))...) {
-				died = append(died, program.Update(u).Died)
+				signal := program.Update(u)
+				died, lost = append(died, signal.Died), append(lost, signal.Lost...)
 			}
 			if want := []bool{tc.died, false}; !slices.Equal(died, want) {
 				t.Fatalf("the updates say %v that Codex died, want %v", died, want)
+			}
+			if len(lost) != tc.lost {
+				t.Errorf("the jobs that Codex took with it are %+v, want %d", lost, tc.lost)
 			}
 			if runs := len(program.Background()) > 0; runs == tc.died {
 				t.Errorf("a job runs on: %t, and Codex died: %t", runs, tc.died)
