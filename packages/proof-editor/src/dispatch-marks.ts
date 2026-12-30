@@ -14,7 +14,6 @@ import { proofMarkHandler } from "proof-sdk-upstream/src/formats/remark-proof-ma
 import { spanMarkPeek, writeSpanMark } from "./proof-mark-writer";
 
 export type SelectionBarActionKind = "comment" | "ask" | "suggest";
-export type PopoverActionKind = "reply" | "resolve" | "unresolve" | "accept" | "reject" | "delete";
 
 export interface RecordMarkPlacement {
   readonly blockId: string | null;
@@ -32,9 +31,7 @@ export type MarkAction =
       to: number;
       placement: RecordMarkPlacement | null;
     }
-  | { kind: "quote-comment"; from: number; to: number }
-  | { kind: "reply"; markId: string; text: string }
-  | { kind: Exclude<PopoverActionKind, "reply">; markId: string };
+  | { kind: "quote-comment"; from: number; to: number };
 
 function parseCommonAttrs(dom: HTMLElement): { id: string | null; by: string } {
   return {
