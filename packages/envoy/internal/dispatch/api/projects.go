@@ -79,6 +79,12 @@ type createProjectInput struct {
 	Actor           *model.Actor `json:"actor"`
 }
 
+func (input createProjectInput) trimmed() createProjectInput {
+	input.Key = strings.TrimSpace(input.Key)
+	input.Name = strings.TrimSpace(input.Name)
+	return input
+}
+
 type createdProject struct {
 	model.Project
 	DefaultAssignee string `json:"default_assignee"`
@@ -105,10 +111,9 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	if !ok {
 		return createdProject{}, false
 	}
-	input.Key = strings.TrimSpace(input.Key)
-	input.Name = strings.TrimSpace(input.Name)
-	if !projectKeyPattern.MatchString(input.Key) {
-		writeError(w, r, apicode.InvalidProject, projectKeyProblem("key", input.Key))
+	input = input.trimmed()
+	if err := projectKeyRefusal(input.Key); err != nil {
+		s.writeHandlerError(w, r, err)
 		return createdProject{}, false
 	}
 	if err := projectNameRefusal(input.Name); err != nil {
@@ -128,19 +133,8 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	defer tx.Rollback(r.Context())
 	created, event, err := access.CreateProject(r.Context(), tx, s.deps.Events,
 		access.NewProject{Key: input.Key, Name: input.Name, DefaultAssignee: candidate}, actor)
-	switch {
-	case errors.Is(err, access.ErrProjectExists):
-		writeError(w, r, apicode.ProjectExists, projectKeyHeldText)
-		return createdProject{}, false
-	case errors.Is(err, access.ErrRankOrderHeld):
-		writeError(w, r, apicode.ProjectExists, rankSettingHeldText)
-		return createdProject{}, false
-	case errors.Is(err, access.ErrOwnerNotAllowed):
-		writeError(w, r, apicode.AssigneeNotAllowed,
-			"the default assignee must be a full member who has signed in to Dispatch, since a project's default assignee becomes its owner")
-		return createdProject{}, false
-	case err != nil:
-		s.writeHandlerError(w, r, err)
+	if err != nil {
+		s.writeHandlerError(w, r, projectCreateRefusal(err))
 		return createdProject{}, false
 	}
 	if err := tx.Commit(r.Context()); err != nil {
@@ -149,6 +143,13 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	}
 	s.publish(r.Context(), event)
 	return createdProject{Project: created.Project, DefaultAssignee: created.DefaultAssignee}, true
+}
+
+func projectKeyRefusal(key string) error {
+	if !projectKeyPattern.MatchString(key) {
+		return inputErrorf("key", apicode.InvalidProject, "%s", projectKeyProblem("key", key))
+	}
+	return nil
 }
 
 func projectNameRefusal(name string) error {
@@ -171,9 +172,22 @@ func projectDefaultAssigneeCandidate(actor model.Actor, named string) (string, e
 	if person, acts := actorPerson(actor); acts && person != "" {
 		return person, nil
 	}
-	return "", errorf(apicode.InvalidProject,
+	return "", inputErrorf("default_assignee", apicode.InvalidProject,
 		"default_assignee is required: this credential acts for no person, so the call must name "+
 			"the person a project's unowned work lands on")
+}
+
+func projectCreateRefusal(err error) error {
+	switch {
+	case errors.Is(err, access.ErrProjectExists):
+		return errorf(apicode.ProjectExists, "%s", projectKeyHeldText)
+	case errors.Is(err, access.ErrRankOrderHeld):
+		return errorf(apicode.ProjectExists, "%s", rankSettingHeldText)
+	case errors.Is(err, access.ErrOwnerNotAllowed):
+		return errorf(apicode.AssigneeNotAllowed,
+			"the default assignee must be a full member who has signed in to Dispatch, since a project's default assignee becomes its owner")
+	}
+	return err
 }
 
 func projectNameProblem(name string) string {

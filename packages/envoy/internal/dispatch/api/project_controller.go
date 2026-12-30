@@ -77,16 +77,20 @@ func projectStatusControllerMatches(ctx context.Context, q queryer, writer issue
 	return projectControllerMatches(ctx, q, writer, project, controllerStatusSessionSelect)
 }
 
-func lockProjectStatusControllerMatch(ctx context.Context, tx pgx.Tx, writer issueWriter, project string) (bool, error) {
-	return projectControllerMatches(ctx, tx, writer, project, controllerStatusSessionSelect+` for share`)
+func lockProjectStatusControllerMatch(ctx context.Context, q queryer, writer issueWriter, project string) (bool, error) {
+	return projectControllerMatches(ctx, q, writer, project, controllerStatusSessionSelect+` for share`)
 }
 
 func projectP0ControllerMatches(ctx context.Context, q queryer, writer issueWriter, project string) (bool, error) {
 	return projectControllerMatches(ctx, q, writer, project, controllerP0SessionSelect)
 }
 
-func lockProjectP0ControllerMatch(ctx context.Context, tx pgx.Tx, project, session string) (bool, error) {
-	return queryProjectControllerMatch(ctx, tx, controllerP0SessionSelect+` for share`, project, session)
+func lockProjectP0ControllerMatch(ctx context.Context, q queryer, project, session string) (bool, error) {
+	return queryProjectControllerMatch(ctx, q, controllerP0SessionSelect+` for share`, project, session)
+}
+
+func readProjectP0ControllerMatch(ctx context.Context, q queryer, project, session string) (bool, error) {
+	return queryProjectControllerMatch(ctx, q, controllerP0SessionSelect, project, session)
 }
 
 func projectControllerMatches(ctx context.Context, q queryer, writer issueWriter, project, statement string) (bool, error) {

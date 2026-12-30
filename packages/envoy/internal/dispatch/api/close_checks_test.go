@@ -148,6 +148,21 @@ func TestAnIssueWithNoMergedPullRequestReadsNoCheck(t *testing.T) {
 	closeCheckStatus(t, database, issue, "done", true)
 }
 
+func TestACloseOfAMergedIssueWhoseStoredParentsLoopAnswers500(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Merged below a loop of parents").Key
+	filed := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "CLOSE", "title": "Its parent and its child"}, "alice")
+	requireTaken(t, "file the other issue of the loop", filed, http.StatusCreated)
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary))
+	closeCheckStoredMerge(t, database, issue)
+	seedExec(t, database, "a loop of parents", `update issues set parent_key = case key when $1 then $2 else $1 end where key in ($1, $2)`,
+		issue, decodeBody[model.Issue](t, filed).Key)
+
+	closeCheckRefusal(t, closeCheckPatch(t, handler, issue, "done"), http.StatusInternalServerError, "INTERNAL")
+	closeCheckStatus(t, database, issue, "triage", false)
+}
+
 func TestACloseOfAMergedIssueWithNoVerificationDocumentIsTaken(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -360,6 +375,96 @@ func TestAStatusChangeDryRunUsesTheProposedRepositoryAndParent(t *testing.T) {
 	if got := countRows(t, database, `select count(*) from issues where key = $1 and repo is null and parent_key is null`, issue); got != 1 {
 		t.Fatalf("the dry runs changed the issue's repository or parent")
 	}
+}
+
+func TestAStatusChangeDryRunWithASelfParentKeepsItsClosePreview(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Preview a close naming itself as parent").Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary))
+	settleIssue(t, deps.Docs.(*docs.Service), issue)
+	before := readIssueDetail(t, handler, issue).LastSeq
+	for _, route := range []struct{ method, path string }{
+		{http.MethodPost, legionStatusChangePath(issue)},
+		{http.MethodPatch, "/api/v2/issues/" + issue},
+	} {
+		t.Run(route.method, func(t *testing.T) {
+			preview := dispatchRequest(t, handler, route.method, route.path, map[string]any{
+				"status": "done", "dry_run": true, "parent": issue,
+			}, "alice")
+			requireTaken(t, "preview a close naming itself as parent", preview, http.StatusOK)
+			if got := preview.Header().Get("Content-Type"); got != "application/json" {
+				t.Errorf("preview Content-Type = %q, want application/json", got)
+			}
+			if got, want := changedOf(t, preview), []string{issue + " done under "}; !slices.Equal(got, want) {
+				t.Errorf("planned steps = %v, want %v", got, want)
+			}
+		})
+	}
+	closeCheckStatus(t, database, issue, "triage", false)
+	if got := readIssueDetail(t, handler, issue).LastSeq; got != before {
+		t.Errorf("preview moved the issue's sequence from %d to %d", before, got)
+	}
+	if got := countRows(t, database, `select count(*) from issues where key = $1 and parent_key is null`, issue); got != 1 {
+		t.Error("preview changed the issue's parent")
+	}
+}
+
+func TestAClosingPatchSettlesBrowserEditsBeforeRefusingAnInvalidParent(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, browserPeers: true})
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Settle a browser edit before checking the close's parent")
+	documents := deps.Docs.(*docs.Service)
+	settleIssue(t, documents, issue.Key)
+	versions := documentVersions(t, handler, issue.PrimaryArtifactID)
+	if len(versions) == 0 {
+		t.Fatal("the original spec has no saved version")
+	}
+	version := versions[len(versions)-1].Number
+	sequence := readIssueDetail(t, handler, issue.Key).LastSeq
+	const pending = "A browser edit not settled yet.\n"
+	writeBrowserDocument(t, documents, issue.PrimaryArtifactID, pending)
+	testwait.Until(t, "the browser edit to owe settlement", func() (bool, bool) {
+		owed := documentOwesSettlement(t, database, issue.PrimaryArtifactID)
+		return owed, owed
+	})
+	if got := len(documentVersions(t, handler, issue.PrimaryArtifactID)); got != len(versions) {
+		t.Fatalf("before the close, the spec has %d saved versions, want %d", got, len(versions))
+	}
+	if got := readIssueDetail(t, handler, issue.Key).LastSeq; got != sequence {
+		t.Fatalf("before the close, the issue's sequence = %d, want %d", got, sequence)
+	}
+
+	answer := dispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{
+		"status": "done", "parent": issue.Key, "expected_sequence": sequence,
+	}, "alice")
+	closeCheckRefusal(t, answer, http.StatusConflict, "ISSUE_CHANGED")
+	if got := answer.Header().Get("Content-Type"); got != "application/json" {
+		t.Errorf("close refusal Content-Type = %q, want application/json", got)
+	}
+	closeCheckStatus(t, database, issue.Key, "triage", false)
+	if got := readIssueDetail(t, handler, issue.Key).LastSeq; got <= sequence {
+		t.Errorf("after settlement, the issue's sequence = %d, want more than %d", got, sequence)
+	}
+	if got := countRows(t, database, `select count(*) from issues where key = $1 and parent_key is null`, issue.Key); got != 1 {
+		t.Error("the refused close changed the issue's parent")
+	}
+	var number int
+	var saved string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select number, markdown from artifact_versions where artifact_id = $1 order by number desc limit 1
+	`, issue.PrimaryArtifactID).Scan(&number, &saved); err != nil {
+		t.Fatalf("read the latest saved spec version: %v", err)
+	}
+	if number != version+1 || saved != pending {
+		t.Errorf("latest spec version = %d, %q; want version %d holding %q", number, saved, version+1, pending)
+	}
+
+	retry := dispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{
+		"status": "done", "parent": issue.Key, "expected_sequence": readIssueDetail(t, handler, issue.Key).LastSeq,
+	}, "alice")
+	closeCheckRefusal(t, retry, http.StatusBadRequest, "PARENT_INPUT", "own parent")
+	closeCheckStatus(t, database, issue.Key, "triage", false)
 }
 
 func TestLinkingAMergedPullRequestWithoutVerificationCanCloseInOnePatch(t *testing.T) {
@@ -601,11 +706,16 @@ func TestACloseUsesTheCommonReasonOfACIChecksUnpassedHeads(t *testing.T) {
 func TestTheChecksRefusalNamesEachCheckAndTheCommand(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name, attributes, code, state string
-		status                        int
+		name, attributes, code, state, text string
+		status                              int
 	}{
-		{"409", ciCheckOrdinary, closeCheckNotPassing, "no, no_result", http.StatusConflict},
-		{"503", ciCheckKept, closeCheckUnreadable, "unknown, read_failed", http.StatusServiceUnavailable},
+		{"409", ciCheckOrdinary, closeCheckNotPassing, "no, no_result", "%s cannot be done: it has a merged pull request, and 12 of the 12 checks " +
+			"of its Verification document do not pass as Dispatch computes them: %s, and 2 more. dispatch results --issue %s shows each one; " +
+			"close the issue once every check passes, or remove from its Verification document each check that no longer applies.", http.StatusConflict},
+		{"503", ciCheckKept, closeCheckUnreadable, "unknown, read_failed", "%s cannot be done yet: it has a merged pull request, and 12 of the 12 " +
+			"checks of its Verification document could not be read by Dispatch: %s, and 2 more. Retry the close; dispatch results --issue %s shows " +
+			"each one; close the issue once every check passes, or remove from its Verification document each check that no longer applies.",
+			http.StatusServiceUnavailable},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			handler, database, github := closeGitHubCheckRuns(t)
@@ -636,6 +746,13 @@ func TestTheChecksRefusalNamesEachCheckAndTheCommand(t *testing.T) {
 					continue
 				}
 				previous = pos
+			}
+			named := make([]string, 0, 10)
+			for _, check := range order[:10] {
+				named = append(named, check+" ("+row.state+")")
+			}
+			if want := fmt.Sprintf(row.text, issue, strings.Join(named, ", "), issue); message != want {
+				t.Errorf("refusal %q, want %q", message, want)
 			}
 			for _, check := range order[10:] {
 				if strings.Contains(message, check+" (") {
@@ -1082,4 +1199,37 @@ func TestTheVerifiedCloseReadTakesNoTransactionOfItsCaller(t *testing.T) {
 	if read.NumIn() != 3 || read.In(1) != reflect.TypeFor[context.Context]() || read.In(2) != reflect.TypeFor[string]() {
 		t.Errorf("readVerifiedCloseChecks is %s, want func(*server, context.Context, string) …: copylockorder.OwnTransactionFunctions lists it as writing only in transactions of its own, which holds only while its caller can hand it nothing but the context and the issue key; take it off that list, or read through the pool alone", read)
 	}
+}
+
+func TestACloseUnderAParentAtTheDepthCapIsRefusedAsTheMoveIs(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Closes under a deep parent").Key
+	filed := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "CLOSE", "title": "Root", "force": true}, "alice")
+	requireTaken(t, "file the root", filed, http.StatusCreated)
+	root := decodeBody[model.Issue](t, filed).Key
+	deepest := createChain(t, handler, "CLOSE", root, parentDepthCap)[parentDepthCap-1]
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary))
+	for _, route := range []struct {
+		name, method, path, code string
+		dryRun                   bool
+	}{
+		{"v1 PATCH", http.MethodPatch, "/api/v1/issues/" + issue, "PARENT_INPUT", false},
+		{"v2 PATCH", http.MethodPatch, "/api/v2/issues/" + issue, "PARENT_TOO_DEEP", false},
+		{"v1 status change preview", http.MethodPost, legionStatusChangePath(issue), "PARENT_INPUT", true},
+		{"v2 PATCH preview", http.MethodPatch, "/api/v2/issues/" + issue, "PARENT_TOO_DEEP", true},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			fields := map[string]any{"status": "done", "parent": deepest}
+			if route.dryRun {
+				fields["dry_run"] = true
+			}
+			answer := dispatchRequest(t, handler, route.method, route.path, fields, "alice")
+			closeCheckRefusal(t, answer, http.StatusConflict, route.code, issue, deepest)
+			if route.dryRun {
+				closeCheckNoChanges(t, answer)
+			}
+		})
+	}
+	closeCheckStatus(t, database, issue, "triage", false)
 }

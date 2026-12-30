@@ -32,14 +32,23 @@ func parseIssueFold(input updateIssueInput, issue, status string) (*issueFold, e
 		return nil, nil
 	}
 	if input.Status == nil || status != "done" || input.FoldedInto == nil || input.FoldReason == nil {
-		return nil, errorf(apicode.InvalidIssue, "a fold requires status done, folded_into and fold_reason")
+		leftOut := ""
+		switch {
+		case input.Status == nil:
+			leftOut = "status"
+		case input.FoldedInto == nil:
+			leftOut = "folded_into"
+		case input.FoldReason == nil:
+			leftOut = "fold_reason"
+		}
+		return nil, inputErrorf(leftOut, apicode.InvalidIssue, "a fold requires status done, folded_into and fold_reason")
 	}
 	target, reason := *input.FoldedInto, strings.TrimSpace(pmdoc.LineFeeds(*input.FoldReason))
 	if target == issue || !text.IsIssueKey(target) || reason == "" {
 		return nil, errorf(apicode.InvalidIssue, "folded_into must name another issue and fold_reason must not be blank")
 	}
 	if input.ExpectedSeq == nil || *input.ExpectedSeq < 1 {
-		return nil, errorf(apicode.InvalidIssue, "a fold requires expected_sequence from the child's read")
+		return nil, inputErrorf("expected_sequence", apicode.InvalidIssue, "a fold requires expected_sequence from the child's read")
 	}
 	if input.Title != nil || input.Rank != nil || input.Labels != nil || input.LabelsAdd != nil ||
 		input.Priority != nil || input.Route != nil || input.ExternalLinks != nil || input.Assignee != nil ||

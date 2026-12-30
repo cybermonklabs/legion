@@ -126,6 +126,14 @@ func (s *server) graphReader(ctx context.Context, caller model.Actor) (model.Act
 	return caller, nil
 }
 
+func boundReader(ctx context.Context, caller model.Actor, viewer model.Viewer) model.Actor {
+	if held, carried := viewerFrom(ctx); carried {
+		viewer = held
+	}
+	caller.Viewer = &viewer
+	return caller
+}
+
 func snapshotViewerOf(ctx context.Context, q store.Queryer) (context.Context, model.Viewer, error) {
 	lazy, ok := ctx.Value(requestViewerKey{}).(*lazyViewer)
 	if !ok {

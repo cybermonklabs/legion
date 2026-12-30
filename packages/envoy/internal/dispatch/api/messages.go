@@ -120,6 +120,14 @@ type createAgentMessageInput struct {
 	ConnectedOnly  bool    `json:"connected_only"`
 }
 
+func (input createAgentMessageInput) messageTo(sessionID string) createMessageInput {
+	target := "session:" + sessionID
+	return createMessageInput{
+		Body: input.Body, InReplyTo: input.InReplyTo, InReplyToBlock: input.InReplyToBlock,
+		Quote: input.Quote, Occurrence: input.Occurrence, Target: &target, Delivery: &input.Delivery,
+	}
+}
+
 func (s *server) createAgentMessage(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
@@ -138,13 +146,9 @@ func hasLiveViewMessageSource(r *http.Request) bool {
 }
 
 func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, input createAgentMessageInput) {
-	target := "session:" + r.PathValue("session_id")
-	messageInput := createMessageInput{
-		Body: input.Body, InReplyTo: input.InReplyTo, InReplyToBlock: input.InReplyToBlock,
-		Quote: input.Quote, Occurrence: input.Occurrence, Target: &target, Delivery: &input.Delivery,
-		liveView:      hasLiveViewMessageSource(r),
-		returnPending: actor.Act == nil && webcaps.RequestHasCapability(r, contracts.WebCapabilitySendAtCommit),
-	}
+	messageInput := input.messageTo(r.PathValue("session_id"))
+	messageInput.liveView = hasLiveViewMessageSource(r)
+	messageInput.returnPending = actor.Act == nil && webcaps.RequestHasCapability(r, contracts.WebCapabilitySendAtCommit)
 	delivery, err := validateCreateMessage(&messageInput)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -271,7 +275,7 @@ func (s *server) rereadMessageReply(w http.ResponseWriter, r *http.Request, id s
 	if errors.Is(err, pgx.ErrNoRows) {
 		if !s.replayDefinitionAnswer(w, r, id, status, stored) {
 			w.Header().Del(contracts.IdempotencyReplayedHeader)
-			s.sendOnToTheLaterBuild(w, r)
+			s.writeMissingMessage(w, r, errLaterPost)
 		}
 		return
 	}
@@ -338,8 +342,8 @@ func (s *server) createStoredMessage(
 	if err != nil {
 		return model.Message{}, nil, err
 	}
-	if parent.Deleted {
-		return model.Message{}, nil, deletedPostError(refs.ItemMessage)
+	if err := withdrawnMessageRefusal(parent.Deleted); err != nil {
+		return model.Message{}, nil, err
 	}
 	var block *namedBlock
 	var parentRepair refs.ItemRepair
@@ -575,17 +579,30 @@ func messageEvent(message model.Message, eventType string, actor model.Actor, pa
 	return model.Event{Type: eventType, Actor: actor, Payload: payload}
 }
 
-func validateCreateMessage(input *createMessageInput) (string, error) {
-	input.Body = pmdoc.LineFeeds(input.Body)
-	if strings.TrimSpace(input.Body) == "" {
-		return "", errorf(apicode.InvalidMessage, "message body is required")
+func messageBody(body string, blank apicode.Code) (string, error) {
+	body = pmdoc.LineFeeds(body)
+	if strings.TrimSpace(body) == "" {
+		return "", errorf(blank, "message body is required")
 	}
-	if err := blockBoundError(itemblocks.Check("body", input.Body)); err != nil {
+	if err := blockBoundError(itemblocks.Check("body", body)); err != nil {
 		return "", err
 	}
+	return body, nil
+}
+
+func validateCreateMessage(input *createMessageInput) (string, error) {
+	body, err := messageBody(input.Body, apicode.InvalidMessage)
+	if err != nil {
+		return "", err
+	}
+	input.Body = body
+	return validateMessageRouting(input)
+}
+
+func validateMessageRouting(input *createMessageInput) (string, error) {
 	target, delivery, err := validateMessageDelivery(input.Target, input.Delivery)
 	if err != nil {
-		return "", errorf(apicode.MessageInput, "%s", err)
+		return "", err
 	}
 	input.Target = target
 	if input.InReplyToBlock != nil && input.InReplyTo == nil {
@@ -628,14 +645,14 @@ func validateMessageDelivery(target *string, delivery *string) (*string, string,
 		return nil, "", nil
 	}
 	if target == nil || strings.TrimSpace(*target) == "" {
-		return nil, "", errors.New("delivery requires target")
+		return nil, "", errorf(apicode.MessageInput, "delivery requires target")
 	}
 	if delivery == nil || !validDelivery(*delivery) {
-		return nil, "", errors.New("delivery must be one of btw, aside, steer")
+		return nil, "", inputErrorf("delivery", apicode.MessageInput, "delivery must be one of btw, aside, steer")
 	}
 	parsed, err := model.ParseRoute(*target)
 	if err != nil || (parsed.Kind != "role" && parsed.Kind != "session") {
-		return nil, "", errors.New("target must be role:<name> or session:<id>")
+		return nil, "", errorf(apicode.MessageInput, "target must be role:<name> or session:<id>")
 	}
 	canonical := parsed.Kind + ":" + parsed.ID
 	return &canonical, *delivery, nil
@@ -672,8 +689,15 @@ func messageReplyParentOf(message model.Message) messageReplyParent {
 	}
 }
 
+func withdrawnMessageRefusal(deleted bool) error {
+	if deleted {
+		return deletedPostError(refs.ItemMessage)
+	}
+	return nil
+}
+
 func loadMessageReplyParent(
-	ctx context.Context, tx pgx.Tx, issueKey, target, inReplyTo *string,
+	ctx context.Context, q queryer, issueKey, target, inReplyTo *string,
 ) (messageReplyParent, error) {
 	if inReplyTo == nil {
 		return messageReplyParent{}, nil
@@ -685,21 +709,21 @@ func loadMessageReplyParent(
 	if strings.TrimSpace(*inReplyTo) == "" {
 		return messageReplyParent{}, invalid
 	}
-	if _, err := uuid.Parse(*inReplyTo); err != nil {
+	if !isRowID(*inReplyTo) {
 		return messageReplyParent{}, invalid
 	}
 	var parent messageReplyParent
 	var parentBody string
 	var err error
 	if issueKey != nil {
-		err = tx.QueryRow(ctx, `
+		err = q.QueryRow(ctx, `
 			select body, target, in_reply_to::text, deleted_at is not null from messages where id = $1 and issue_key = $2
 		`, *inReplyTo, *issueKey).Scan(&parentBody, &parent.Target, &parent.InReplyTo, &parent.Deleted)
 	} else {
 		if target == nil {
 			return messageReplyParent{}, invalid
 		}
-		err = tx.QueryRow(ctx, `
+		err = q.QueryRow(ctx, `
 			with recursive thread as (
 				select id, body, issue_key, target, in_reply_to, deleted_at, 0 as depth from messages where id = $1
 				union all
@@ -850,11 +874,11 @@ func (s *server) readableMessageThread(w http.ResponseWriter, r *http.Request) (
 	return s.readableThreadAs(w, r, r.PathValue("id"), requestSession(r))
 }
 
-func (s *server) refuseNamedConversationSession(ctx context.Context, caller model.Actor, session string) error {
+func (s *server) refuseNamedConversationSession(ctx context.Context, q queryer, caller model.Actor, session string) error {
 	if credentialProvesSession(caller) && caller.ID == session {
 		return nil
 	}
-	return s.refuseSessionOfAnotherPerson(ctx, caller.Owner, session)
+	return refuseSessionOfAnotherPerson(ctx, q, caller.Owner, session)
 }
 
 func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, session string) (messageRead, bool) {
@@ -882,7 +906,7 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 				"a direct conversation is read as a session in it: name yours in ?session=")
 			return messageRead{}, false
 		}
-		if err := s.refuseNamedConversationSession(r.Context(), caller, session); err != nil {
+		if err := s.refuseNamedConversationSession(r.Context(), s.deps.Store.Pool, caller, session); err != nil {
 			s.writeHandlerError(w, r, err)
 			return messageRead{}, false
 		}

@@ -28,7 +28,11 @@ func (s *server) resolveIssue(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) resolveIssueRef(ctx context.Context, ref string) (string, error) {
-	keys, err := s.issueRefKeys(ctx, ref)
+	return resolveIssueRefOn(ctx, s.deps.Store.Pool, ref)
+}
+
+func resolveIssueRefOn(ctx context.Context, q queryer, ref string) (string, error) {
+	keys, err := issueRefKeysOn(ctx, q, ref)
 	if err != nil {
 		return "", err
 	}

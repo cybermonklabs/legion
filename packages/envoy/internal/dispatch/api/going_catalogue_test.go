@@ -3,14 +3,11 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"maps"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -227,6 +224,21 @@ func TestAGoingActionTheCatalogueDoesNotHoldIsRefusedWithNoRequestMade(t *testin
 		}
 	})
 
+	t.Run("a board move is sent in rank", func(t *testing.T) {
+		doer := &countingDoer{}
+		caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
+		if _, err := caller.Do(context.Background(), "dispatch_issue_update", map[string]any{"issue": "INFRA-1042", "before": "INFRA-7", "after": "INFRA-3"}); err != nil {
+			t.Fatalf("a board move: %v", err)
+		}
+		var body map[string]any
+		if err := json.NewDecoder(doer.requests[0].Body).Decode(&body); err != nil {
+			t.Fatalf("read the body of a board move: %v", err)
+		}
+		if want := map[string]any{"rank": map[string]any{"before": "INFRA-7", "after": "INFRA-3"}}; !reflect.DeepEqual(body, want) {
+			t.Fatalf("a board move sent %v, want %v", body, want)
+		}
+	})
+
 	t.Run("a row addressing the calling session takes it from the caller", func(t *testing.T) {
 		doer := &countingDoer{}
 		caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Session: "sess-7", Doer: doer}
@@ -323,20 +335,55 @@ func TestAGoingCarryUsesOnlyTheDedicatedRoute(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		for _, screenshots := range []bool{false, true} {
+			arguments := map[string]any{
+				"issue": "ACME-1", "check": "k1", "commit": formerB, "carried_from": formerA, "reason": "the tests still pass",
+			}
+			wantBody := map[string]any{
+				"check": "k1", "commit": formerB, "carried_from": formerA, "reason": "the tests still pass",
+			}
+			if screenshots {
+				arguments["screenshots"] = []any{"dispatch://ACME-1/artifact/carry-png"}
+				wantBody["screenshots"] = []any{"dispatch://ACME-1/artifact/carry-png"}
+			}
+			doer := &countingDoer{}
+			caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
+			if _, err := caller.Do(t.Context(), "dispatch_result", arguments); err != nil {
+				t.Fatalf("carry at v%d with screenshots=%v: %v", version, screenshots, err)
+			}
+			want := versionPrefix(version) + "/issues/ACME-1/result-carries"
+			if len(doer.requests) != 1 || doer.requests[0].Method != http.MethodPost || doer.requests[0].URL.Path != want {
+				t.Fatalf("carry at v%d sent %v, want only POST %s", version, doer.requests, want)
+			}
+			var body map[string]any
+			if err := json.NewDecoder(doer.requests[0].Body).Decode(&body); err != nil || !reflect.DeepEqual(body, wantBody) {
+				t.Fatalf("carry at v%d sent %v (decode error %v), want %v", version, body, err, wantBody)
+			}
+		}
 		doer := &countingDoer{}
 		caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
 		if _, err := caller.Do(t.Context(), "dispatch_result", map[string]any{
-			"issue": "ACME-1", "check": "k1", "commit": formerB, "carried_from": formerA, "reason": "the tests still pass",
+			"retract": "01234567-0000-4000-8000-000000000001", "issue": "ACME-1", "carried_from": formerA, "reason": "the result was wrong",
 		}); err != nil {
-			t.Fatalf("carry at v%d: %v", version, err)
+			t.Fatalf("retract naming a carry source at v%d: %v", version, err)
 		}
-		want := versionPrefix(version) + "/issues/ACME-1/result-carries"
-		if len(doer.requests) != 1 || doer.requests[0].URL.Path != want {
-			t.Fatalf("carry at v%d sent %v, want only %s", version, doer.requests, want)
+		want := versionPrefix(version) + "/results/01234567-0000-4000-8000-000000000001"
+		method := http.MethodPut
+		if version == apiV1 {
+			want += "/retract"
+			method = http.MethodPost
+		} else {
+			want += "/state"
+		}
+		if len(doer.requests) != 1 || doer.requests[0].Method != method || doer.requests[0].URL.Path != want {
+			t.Fatalf("retract at v%d sent %v, want only %s %s", version, doer.requests, method, want)
 		}
 		var body map[string]any
-		if err := json.NewDecoder(doer.requests[0].Body).Decode(&body); err != nil || body["carried_from"] != formerA || len(body) != 4 {
-			t.Fatalf("carry at v%d sent %v (decode error %v), want the four carry fields", version, body, err)
+		if err := json.NewDecoder(doer.requests[0].Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if version == apiV2 && !reflect.DeepEqual(body, map[string]any{"state": "retracted", "reason": "the result was wrong"}) {
+			t.Fatalf("retract at v2 sent %v, want only its state and reason", body)
 		}
 	}
 }
@@ -516,55 +563,4 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 			t.Fatalf("the ask resolve names the routes %+v, want PUT /api/v2/asks/{id}/state carrying state resolved, then retracted", resolve)
 		}
 	})
-}
-
-func theV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T, routes []apiRoute) {
-	v2 := goingtools.WritesV2()
-	if _, err := buildGoingCatalogue(routes, apiV2); err != nil {
-		t.Fatalf("build the /api/v2 catalogue of the served table: %v", err)
-	}
-
-	t.Run("a v2 row naming a route of /api/v1 fails the build", func(t *testing.T) {
-		table := maps.Clone(v2)
-		table["dispatch_whoami"] = []goingtools.Route{{Method: http.MethodPost, Pattern: "/api/v1/projects", Path: map[string]string{}}}
-		_, err := buildGoingCatalogueWith(routes, apiV2, table, nil)
-		if err == nil || !strings.Contains(err.Error(), "dispatch_whoami: POST /api/v1/projects is no row of the route table") {
-			t.Fatalf("the build answered %v, want the v1 row named as no row of the /api/v2 table", err)
-		}
-	})
-	t.Run("a fixed body member the tool takes as an argument fails the build", func(t *testing.T) {
-		table := maps.Clone(v2)
-		table["dispatch_search"] = []goingtools.Route{{
-			Method: http.MethodPost, Pattern: "/api/v2/projects", Path: map[string]string{}, Body: map[string]any{"query": "fixed"},
-		}}
-		_, err := buildGoingCatalogueWith(routes, apiV2, table, nil)
-		if err == nil || !strings.Contains(err.Error(), `fixes the body member "query", which is an argument of the tool`) {
-			t.Fatalf("the build answered %v, want the fixed member refused", err)
-		}
-	})
-}
-
-type handlerDoer struct {
-	handler http.Handler
-	login   string
-	sent    []map[string]any
-}
-
-func (d *handlerDoer) Do(request *http.Request) (*http.Response, error) {
-	data, err := io.ReadAll(request.Body)
-	if err != nil {
-		return nil, err
-	}
-	var body map[string]any
-	if err := json.Unmarshal(data, &body); err != nil {
-		return nil, err
-	}
-	d.sent = append(d.sent, body)
-	request.Body = io.NopCloser(bytes.NewReader(data))
-	request.Header.Set("X-Dispatch-User", d.login)
-	response := httptest.NewRecorder()
-	d.handler.ServeHTTP(response, request)
-	answer := response.Result()
-	answer.Request = request
-	return answer, nil
 }

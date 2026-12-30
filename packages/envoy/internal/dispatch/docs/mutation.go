@@ -358,7 +358,7 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 			if write != nil {
 				precondition, working = write.precondition, write.working
 			}
-			if hasTableAnchorMutation(retry.ops) {
+			if HasTableAnchorMutation(retry.ops) {
 				_, checkErr := runBatch(newBatchTree(retry.batch.beforeTree), retry.ops, func(current *batchTree, operation model.EditOp) error {
 					if precondition == nil {
 						return s.validateTableEditAnchors(ctx, artifactID, current, operation)
@@ -1770,7 +1770,7 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 		outcome   EditOutcome
 		snapshots []tableAnchorSnapshot
 	)
-	if hasTableAnchorMutation(ops) {
+	if HasTableAnchorMutation(ops) {
 		snapshots, err = s.prevalidateLiveOperations(ctx, tx, artifactID, ops, precondition, actor, s.stillWorkingIn(ctx))
 		if err != nil {
 			return EditOutcome{}, fmt.Errorf("prevalidate live document operations: %w", err)

@@ -153,12 +153,16 @@ func requestSession(r *http.Request) string {
 
 func requestSessionSent(r *http.Request) string {
 	if request, decoded := decodedV2(r); decoded {
-		if values := request.values["session"]; len(values) > 0 {
-			return values[0]
-		}
-		return ""
+		return request.sessionSent()
 	}
 	return r.URL.Query().Get("session")
+}
+
+func (request *v2Request) sessionSent() string {
+	if values := request.values["session"]; len(values) > 0 {
+		return values[0]
+	}
+	return ""
 }
 
 func (route apiRoute) v2Bound() bool {
@@ -170,18 +174,16 @@ func (route apiRoute) decoded() bool {
 }
 
 type v2DecoderKey struct {
-	pattern         string
-	queryType       reflect.Type
-	bodyType        reflect.Type
-	bodyKind        bodyKind
-	optional        bool
-	textChecked     bool
-	list            listBounds
-	bodyLimit       routeBodyLimit
-	delegation      delegationWrite
-	delegationState string
-	noSession       bool
-	sensitive       bool
+	pattern     string
+	queryType   reflect.Type
+	bodyType    reflect.Type
+	bodyKind    bodyKind
+	optional    bool
+	textChecked bool
+	list        listBounds
+	bodyLimit   routeBodyLimit
+	noSession   bool
+	sensitive   bool
 }
 
 type v2Decoder struct {
@@ -220,7 +222,6 @@ func newV2Decoder(route apiRoute) (*v2Decoder, error) {
 		bodyType: reflect.TypeOf(route.Body.Type), bodyKind: route.Body.Kind,
 		optional: route.Body.Optional, textChecked: route.Body.TextChecked,
 		list: route.List, bodyLimit: route.bodyLimit(),
-		delegation: route.Delegation, delegationState: route.DelegationState,
 		noSession: route.NoSession, sensitive: route.Body.Sensitive,
 	}, route.Body)
 }
@@ -834,11 +835,7 @@ func checkV2Body(body requestBody) error {
 }
 
 func (d *v2Decoder) readBody(r *http.Request) (*http.Request, error) {
-	decoded := &v2Request{}
-	if read, ok := decodedV2(r); ok {
-		copied := *read
-		decoded = &copied
-	}
+	decoded := heldV2Request(r)
 	if d.sensitive {
 		return r, nil
 	}
@@ -858,59 +855,101 @@ func (d *v2Decoder) readBody(r *http.Request) (*http.Request, error) {
 	return withDecodedV2(r, decoded), nil
 }
 
+func heldV2Request(r *http.Request) *v2Request {
+	if read, ok := decodedV2(r); ok {
+		copied := *read
+		return &copied
+	}
+	return &v2Request{}
+}
+
 func (d *v2Decoder) readJSON(r *http.Request, decoded *v2Request) error {
-	if d.optional && r.ContentLength == 0 {
-		decoded.body = reflect.Zero(d.bodyType).Interface()
-		return nil
-	}
-	if refusal := jsonContentTypeRefusal(r); refusal != nil {
-		if decoded.delegated {
-			return delegationRefusal("this operation accepts JSON text, not an upload or form")
-		}
-		return refusal
-	}
-	data, err := readBounded(r, d.bodyLimit)
+	data, err := d.readJSONBytes(r)
 	if err != nil {
 		return err
 	}
-	if d.optional && len(data) == 0 {
-		decoded.body = reflect.Zero(d.bodyType).Interface()
-		return nil
-	}
-	if decoded.delegated {
-		if json.Unmarshal(data, &decoded.members) == nil {
-			if err := delegationBodyRefusal(apiRoute{Delegation: d.delegation, DelegationState: d.delegationState}, decoded.members, data); err != nil {
-				return err
-			}
-		}
-	}
-	typ, err := d.armOf(r, data)
+	read, err := d.decodeBody(r, data)
 	if err != nil {
 		return err
 	}
-	value := reflect.New(typ)
-	r.Body = io.NopCloser(bytes.NewReader(data))
-	read := readJSONBody
-	if d.textChecked {
-		read = readJSONBodyAllowingNUL
-	}
-	if _, err := read(r, value.Interface(), d.bodyLimit.Bytes, d.tooLarge); err != nil {
-		return err
-	}
-	logUndeclaredMembers(r, value.Interface(), data)
-	r.Body = io.NopCloser(bytes.NewReader(data))
-	if decoded.members == nil {
-		var members map[string]json.RawMessage
-		if json.Unmarshal(data, &members) == nil {
-			decoded.members = members
-		}
-	}
-	decoded.raw = data
-	decoded.body = value.Elem().Interface()
+	keepJSONBody(r, decoded, read, data)
 	return nil
 }
 
-func (d *v2Decoder) armOf(r *http.Request, data []byte) (reflect.Type, error) {
+func (d *v2Decoder) readJSONBytes(r *http.Request) ([]byte, error) {
+	if d.optional && r.ContentLength == 0 {
+		return nil, nil
+	}
+	if refusal := jsonContentTypeRefusal(r); refusal != nil {
+		if heldV2Request(r).delegated {
+			return nil, delegationRefusal("this operation accepts JSON text, not an upload or form")
+		}
+		return nil, refusal
+	}
+	return readBounded(r, d.bodyLimit)
+}
+
+func keepJSONBody(r *http.Request, decoded, read *v2Request, data []byte) {
+	if read.raw != nil {
+		logUndeclaredMembers(r, read.body, data)
+		r.Body = io.NopCloser(bytes.NewReader(data))
+	}
+	decoded.body, decoded.members, decoded.raw = read.body, read.members, read.raw
+}
+
+func withJSONBody(r *http.Request, read *v2Request, data []byte) *http.Request {
+	decoded := heldV2Request(r)
+	keepJSONBody(r, decoded, read, data)
+	decoded.bodyRead = true
+	return withDecodedV2(r, decoded)
+}
+
+func (d *v2Decoder) decodeBody(path pathValues, data []byte) (*v2Request, error) {
+	decoded := &v2Request{bodyRead: true}
+	if d.optional && len(data) == 0 {
+		decoded.body = reflect.Zero(d.bodyType).Interface()
+		return decoded, nil
+	}
+	if int64(len(data)) > d.bodyLimit.Bytes {
+		return nil, d.tooLarge
+	}
+	typ, err := d.armOf(path, data)
+	if err != nil {
+		return nil, err
+	}
+	value := reflect.New(typ)
+	read, err := decodeJSONValue(bytes.NewReader(data), value.Interface(), d.tooLarge)
+	if err == nil && !d.textChecked {
+		if refusal := unstorableJSON("", read); refusal != nil {
+			err = refusal
+		}
+	}
+	if err != nil {
+		var mistyped *json.UnmarshalTypeError
+		if errors.As(json.Unmarshal(data, reflect.New(typ).Interface()), &mistyped) && mistyped.Field != "" {
+			member, _, _ := strings.Cut(mistyped.Field, ".")
+			return nil, &bodyInputRefusal{input: member, refusal: err}
+		}
+		return nil, err
+	}
+	var members map[string]json.RawMessage
+	if json.Unmarshal(data, &members) == nil {
+		decoded.members = members
+	}
+	decoded.raw = data
+	decoded.body = value.Elem().Interface()
+	return decoded, nil
+}
+
+type bodyInputRefusal struct {
+	input   string
+	refusal error
+}
+
+func (e *bodyInputRefusal) Error() string { return e.refusal.Error() }
+func (e *bodyInputRefusal) Unwrap() error { return e.refusal }
+
+func (d *v2Decoder) armOf(path pathValues, data []byte) (reflect.Type, error) {
 	if d.bodyKind != bodyStateUnion && d.bodyKind != bodyKindUnion {
 		return d.bodyType, nil
 	}
@@ -923,11 +962,11 @@ func (d *v2Decoder) armOf(r *http.Request, data []byte) (reflect.Type, error) {
 			State *string `json:"state"`
 		}
 		if json.Unmarshal(data, &head) != nil || head.State == nil || d.arms[*head.State] == nil {
-			return nil, errorf(apicode.StateInvalid, "state must be one of %s", strings.Join(arms, ", "))
+			return nil, &bodyInputRefusal{input: "state", refusal: errorf(apicode.StateInvalid, "state must be one of %s", strings.Join(arms, ", "))}
 		}
 		return d.arms[*head.State], nil
 	}
-	kind, named := r.PathValue("kind"), PatternNames(d.pattern, "kind")
+	kind, named := path.PathValue("kind"), PatternNames(d.pattern, "kind")
 	if !named {
 		var head struct {
 			Kind *string `json:"kind"`
@@ -937,7 +976,7 @@ func (d *v2Decoder) armOf(r *http.Request, data []byte) (reflect.Type, error) {
 		}
 	}
 	if d.arms[kind] == nil {
-		return nil, errorf(apicode.InvalidKind, "kind must be one of %s", strings.Join(arms, ", "))
+		return nil, &bodyInputRefusal{input: "kind", refusal: errorf(apicode.InvalidKind, "kind must be one of %s", strings.Join(arms, ", "))}
 	}
 	return d.arms[kind], nil
 }
@@ -996,16 +1035,9 @@ func (d *v2Decoder) readUpload(r *http.Request, decoded *v2Request) error {
 			slog.Error("dispatch: remove a multipart upload's spooled files", "error", err)
 		}
 	}()
-	if refusal := unstorableForm(form.Value); refusal != nil {
-		return refusal
-	}
-	fields, err := uploadFields(d.bodyType, form.Value)
+	body, err := decodeUploadForm(d.bodyType, form.Value)
 	if err != nil {
 		return err
-	}
-	value := reflect.New(d.bodyType)
-	if err := json.Unmarshal(fields, value.Interface()); err != nil {
-		return errorf(apicode.InvalidBody, "an upload's field holds no value of its member: %v", err)
 	}
 	declared := membersDeclaredBy(d.bodyType)
 	var ignored []string
@@ -1023,7 +1055,7 @@ func (d *v2Decoder) readUpload(r *http.Request, decoded *v2Request) error {
 		slices.Sort(ignored)
 		slog.DebugContext(r.Context(), "dispatch: upload fields the route does not declare were ignored", "route", r.Pattern, "fields", ignored)
 	}
-	decoded.body = value.Elem().Interface()
+	decoded.body = body
 	files := form.File[uploadFilePart]
 	switch len(files) {
 	case 0:
@@ -1043,6 +1075,21 @@ func (d *v2Decoder) readUpload(r *http.Request, decoded *v2Request) error {
 	}
 	decoded.file = &uploadFile{Name: files[0].Filename, ContentType: files[0].Header.Get("Content-Type"), Content: content}
 	return nil
+}
+
+func decodeUploadForm(typ reflect.Type, values map[string][]string) (any, error) {
+	if refusal := unstorableForm(values); refusal != nil {
+		return nil, refusal
+	}
+	fields, err := uploadFields(typ, values)
+	if err != nil {
+		return nil, err
+	}
+	value := reflect.New(typ)
+	if err := json.Unmarshal(fields, value.Interface()); err != nil {
+		return nil, errorf(apicode.InvalidBody, "an upload's field holds no value of its member: %v", err)
+	}
+	return value.Elem().Interface(), nil
 }
 
 func uploadFields(typ reflect.Type, values map[string][]string) ([]byte, error) {

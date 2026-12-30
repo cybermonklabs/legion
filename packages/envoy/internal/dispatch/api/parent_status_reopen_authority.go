@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -53,9 +52,9 @@ const (
 	reopenUndoKept
 )
 
-func (rule ParentStatusRule) decidePatchReopen(ctx context.Context, tx pgx.Tx, call issueWriteCall, before model.Issue, chain []string, fields closedIssueFields) (patchReopenDecision, error) {
+func (rule ParentStatusRule) decidePatchReopen(ctx context.Context, q queryer, call issueWriteCall, before model.Issue, chain []string, fields closedIssueFields) (patchReopenDecision, error) {
 	if before.Parent != nil && before.CancelledCloseSeq > 0 && !personOrStatusRepair(call.writer) {
-		matches, err := projectStatusControllerMatches(ctx, tx, call.writer, before.Project)
+		matches, err := projectStatusControllerMatches(ctx, q, call.writer, before.Project)
 		if err != nil {
 			return reopenNoCheck, err
 		}
@@ -68,7 +67,7 @@ func (rule ParentStatusRule) decidePatchReopen(ctx context.Context, tx pgx.Tx, c
 		return reopenNoCheck, nil
 	}
 	if fields == closedStatus && call.step == nil && call.writeID == "" && call.fields.ExpectedSeq != nil && call.writer.provesProjectDaemon(before.Project) {
-		undo, kept, err := call.canUndoAcceptanceClose(ctx, tx, before, chain)
+		undo, kept, err := call.canUndoAcceptanceClose(ctx, q, before, chain)
 		switch {
 		case err != nil:
 			return reopenNoCheck, err
@@ -78,14 +77,7 @@ func (rule ParentStatusRule) decidePatchReopen(ctx context.Context, tx pgx.Tx, c
 			return reopenNoCheck, nil
 		}
 	}
-	return reopenAsController, requireChildReopenController(projectStatusControllerMatches(ctx, tx, call.writer, before.Project))
-}
-
-func (decision patchReopenDecision) recheck(ctx context.Context, tx pgx.Tx, writer issueWriter, project string) error {
-	if decision != reopenAsController {
-		return nil
-	}
-	return requireChildReopenController(lockProjectStatusControllerMatch(ctx, tx, writer, project))
+	return reopenAsController, requireChildReopenController(projectStatusControllerMatches(ctx, q, call.writer, before.Project))
 }
 
 func (call issueWriteCall) acceptancePreviousStatus(before, after model.Issue, closing bool) string {

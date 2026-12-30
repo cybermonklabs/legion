@@ -230,13 +230,6 @@ func resolvedCredential(ctx context.Context) *model.Credential {
 	return actor.Credential
 }
 
-func readOnlyCredential(ctx context.Context) *model.Credential {
-	if credential := resolvedCredential(ctx); credential != nil && credential.ReadOnly {
-		return credential
-	}
-	return nil
-}
-
 func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	method, pattern := mounted.Method, mounted.Pattern
 	wildcards := PatternWildcards(pattern)
