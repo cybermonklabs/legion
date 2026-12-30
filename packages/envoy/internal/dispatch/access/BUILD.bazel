@@ -9,6 +9,8 @@ ISSUE_RULE = [
     "TestTheRuleOverTheSeededCallers",
 ]
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "access",
     srcs = [
@@ -16,12 +18,14 @@ go_library(
         "answer.go",
         "create.go",
         "credential.go",
+        "groups_testhooks.go",
         "hidden.go",
         "items.go",
         "listed.go",
         "losses.go",
         "members.go",
         "privacy.go",
+        "slack_channels_testhooks.go",
         "store.go",
         "tokens.go",
     ],

@@ -630,6 +630,19 @@ _DISPATCH_TEST_PARTS = [
         rule = dict(name = "dispatch_merge_bot_recovery_test") | _MERGE_BOT_RUNTIME,
     ),
     dict(
+        cases = ["TestEachRuntimeControlFindsEachAnchorOnce"],
+        rule = dict(
+            name = "dispatch_merge_bot_runtime_anchors_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            data = ["//packages/envoy:go_tree"],
+            deadline = 60,
+            services = [],
+            shared = True,
+        ),
+    ),
+    dict(
         cases = ["TestDispatchNamesAMissingStreamAgainEachMinute"],
         rule = dict(
             name = "dispatch_missing_stream_line_test",
@@ -1033,6 +1046,7 @@ go_test(
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
         "//packages/envoy/natsurl",
         "//packages/envoy/oplimit",
         "//packages/envoy/poolguard",
