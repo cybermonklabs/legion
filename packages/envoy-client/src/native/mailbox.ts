@@ -265,8 +265,9 @@ function goOver(
   const through = page.through.get(state.session)?.seq ?? -1n;
   const isOver = ({ id, store, seq, since }: Dropped): boolean =>
     store === page.mailbox_id &&
+    !(open.has(id) && isPassed(state, id)) &&
     (page.copies.some(({ message_id }) => message_id === id) ||
-      (since < read.moment && seq <= through && !(open.has(id) && isPassed(state, id))));
+      (since < read.moment && seq <= through));
   return { ...state, dropped: state.dropped.filter((one) => !isOver(one)) };
 }
 
