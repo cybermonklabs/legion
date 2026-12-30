@@ -1322,6 +1322,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The next such pass counts from the time when this one first began, so it reads again each document that changed behind that place.
   A read takes `text` only for a row it gives, ranks or compares: `present` says whether the block stood, `text_sha256` compares two texts, and `opening` is a text's first 300 characters.
   The view has `security_invoker`, so its caller needs the right to the table, and a row policy there judges the caller.
+  For a shortened text it also reads the text's document version, and any later versions that this one is stored against, with the caller's rights, and raises an error where a row policy hides one of them.
+  So all versions of a document need the same project, owner and parties.
+  The server alone keeps that true, and no constraint does: an agent's conversation, where each version of a file follows its own writer, holds files and images and no document (`agentOwnsFilesOnly`).
 
 - A service on the hub serves only while `bus.HubGate` passes the build of the server each of its connections is on against `natsversion`'s hub rule, which names the nats-server builds that carry the fix of nats-server's `LoadLastSeq` fault and the services it checks ahead of a minimum.
   nats.go keeps no `git_commit`, so the bus's dialer keeps the first INFO line of every socket it dials, and a connection the bus did not dial cannot be checked.

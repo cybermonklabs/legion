@@ -30,6 +30,7 @@ var ownerRunFunctions = []string{
 	"delivery_rank_queue_inputs",
 	"delivery_rank_setting_revision",
 	"delivery_rank_visibility_revision",
+	"document_block_versions_owe",
 	"priority_members_recompute",
 }
 

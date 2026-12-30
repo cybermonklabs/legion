@@ -3,7 +3,8 @@
 -- document_block_versions_owe() also stamps artifact_version_pass_owed, as 20261228150207 left it.
 lock table public.document_block_versions in access exclusive mode nowait;
 alter table document_block_versions add column texts_written_at timestamptz;
-create or replace function document_block_versions_owe() returns trigger language plpgsql as $$
+create or replace function document_block_versions_owe() returns trigger
+  language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
   insert into document_block_versions (artifact_id, version, windows_owed_at, texts_written_at)
   values (new.artifact_id, null, now(), now())
