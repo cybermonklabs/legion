@@ -92,7 +92,9 @@ func heldReviewHandoffRelease(t *testing.T, state string) {
 		t.Fatalf("load the predecessor's reviewer plan, pull request and entry: %v", err)
 	}
 	outboxTreeStore(t, pool, key)
-	holdSlot(t, pool, key)
+	if _, err := pool.Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, $2)`, key, now); err != nil {
+		t.Fatalf("give %s the admission slot its work holds on the predecessor schema: %v", key, err)
+	}
 	held := predecessorEntryRun(t, st, key, role)
 	if held.Mark != record.RunOpen || held.Ref.Generation() != generation || held.Ref.Task().String() != task ||
 		held.Ref.Position() != place || held.Claim != token || held.Entry.Entry != entry || !held.PullRequest.Names(repo, 42) {
