@@ -63,6 +63,7 @@ go_test(
         "prepared_test.go",
         "same_time_test.go",
         "start_test.go",
+        "terminal_test.go",
         "watched_test.go",
     ],
     data = ["//tools/reusego/rewrite"] + glob(["testdata/**"]),  # keep

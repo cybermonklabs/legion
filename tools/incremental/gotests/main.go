@@ -1,7 +1,7 @@
 // Command gotests is the engine's plug-in for Go tests (tools/incremental/engine). A unit is one top-level
 // test, fuzz target or example of a package, named by the package's import path and its own name.
 //
-//	incremental-engine run --watch --accept plug-in --give HOME ... --store <dir> --
+//	incremental-engine run --watch --accept plug-in --accept "host: terminal" --give HOME ... --store <dir> --
 //		gotests -rewrite <program> [-tags <list>] [-race] [-keep <dir>] [-p <n>] [-timeout <duration>] [-parallel <n>] [-together] [<package>...]
 //
 // It asks nothing of the project but that go test works in it. The engine watches, and so it knows what each test used:
@@ -14,6 +14,9 @@
 // The tests of a package run in the order of go test: those that do not call t.Parallel one after the other, with none of the
 // package beside them, and then those that do, up to -parallel at the same time (order.go). Up to -p packages run beside each
 // other, as many as the engine's --jobs allows.
+//
+// No test sees whether the person has a terminal: both of its outputs are one pipe, as under go test. The engine notes for each
+// test whether there is one, unless it is told to accept that. Without the word, what ran in a Job runs again at a terminal.
 //
 // Each test runs in a process of its own, so its result is that of the test alone, and nothing that another
 // test did is behind it. In one process with others a test can find what they left: a variable, a value that the

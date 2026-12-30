@@ -56,10 +56,18 @@ func (h *host) try(command, program, store string) (lines []string, said string,
 			args = append(args, "--give", name)
 		}
 	}
+	for _, what := range h.accepts {
+		args = append(args, "--accept", what)
+	}
 	cmd := exec.Command(program, slices.Concat(args, []string{"--", os.Args[0]}, h.args)...)
 	cmd.Env = append(h.environ(), "GOTESTS_PLUGIN=1")
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
+	if h.terminal {
+		there, end := terminal(h.t, &stderr)
+		cmd.Stderr = there
+		defer func() { said = end() }()
+	}
 	out, err := cmd.Output()
 	return strings.Split(strings.TrimSpace(string(out)), "\n"), stderr.String(), err
 }
