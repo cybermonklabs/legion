@@ -94,6 +94,10 @@ func (c *steppedClock) Sleep(ctx context.Context, d time.Duration) error {
 }
 
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "--test-claude-description-mcp" {
+		serveClaudeDescriptionMCP(os.Stdin, os.Stdout)
+		os.Exit(0)
+	}
 	if len(os.Args) > 1 && os.Args[1] == "--test-gh-relay-standin" {
 		os.Exit(ghRelayStandIn(os.Args[2:]))
 	}
