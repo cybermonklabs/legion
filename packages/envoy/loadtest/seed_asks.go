@@ -454,7 +454,7 @@ func (s askSeedWriter) storeQuestion(ctx context.Context, id, question string) e
 		return fmt.Errorf("store the %d-byte question of ask %s with %s: %w: %s", len(question), id, s.dispatchSeed, err, bytes.TrimSpace(out))
 	}
 	path := "/api/v1/asks/" + id
-	if res := s.api.callRawRequest(ctx, "GET", path, who{}, "", nil, requestHeaders{trees: true}); res.err != nil || res.status != http.StatusOK {
+	if res := s.api.send(ctx, "GET", path, who{}, "", nil, "", sendOptions{trees: true}); res.err != nil || res.status != http.StatusOK {
 		return fmt.Errorf("GET %s with display trees: status %d: %v", path, res.status, res.err)
 	}
 	return nil

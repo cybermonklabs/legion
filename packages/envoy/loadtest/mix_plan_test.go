@@ -105,6 +105,27 @@ func TestAReadWhoseSubjectIsInItsQuerySendsIt(t *testing.T) {
 	}
 }
 
+// The replay reads a project's Legion fence and never raises it. A fence only goes up, so one raise
+// of the mix, sent again at the mix's rate, would make every later write of the run that names a
+// lower epoch, or none, answer 409 STALE_EPOCH.
+func TestTheReplayReadsALegionFenceAndRaisesNone(t *testing.T) {
+	t.Parallel()
+	var routes []dispatchapi.MountedRoute
+	for _, version := range []string{"v1", "v2"} {
+		for _, method := range []string{http.MethodGet, http.MethodPut} {
+			routes = append(routes, dispatchapi.MountedRoute{Method: method, Pattern: "/api/" + version + "/projects/{key}/legion/fence"})
+		}
+	}
+	s := planServerMix(t, serverRoutesMix(routes, mixRefuseAbove))
+	for _, route := range routes {
+		name := route.Method + " " + route.Pattern
+		sent, why := s.entry(name) != nil, leftOutWhy(s, name)
+		if want := route.Method == http.MethodGet; sent != want || (why == "") != want {
+			t.Errorf("the replay sends %s: %t, want %t (left out for %q)", name, sent, want, why)
+		}
+	}
+}
+
 func TestAnIDTheCopyKeepsOnceIsSentAsItself(t *testing.T) {
 	t.Parallel()
 	const broadcast, ask, definition = "6b0c1a1e-1f2a-4c55-9b6d-1a2b3c4d5e6f", "2f6d4a90-77aa-4c1b-8c3e-0a1b2c3d4e5f", "0d1e2f3a-4b5c-4d6e-8f70-1a2b3c4d5e6f"
