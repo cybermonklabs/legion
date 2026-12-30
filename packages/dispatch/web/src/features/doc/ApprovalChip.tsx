@@ -88,6 +88,7 @@ import {
   useDrawnReview,
   useReadsRefusal,
   useRetryRefusal,
+  withOpenTexts,
 } from "./review-write";
 
 const REVIEW_WORDS = Object.freeze({
@@ -454,9 +455,11 @@ export function ApprovalChip({
         : { artifactId: artifact.id, version: requestedVersion },
   };
   const textRefusal = heldText === undefined ? null : REVIEW_TEXT_HELD[heldText];
-  const refusalNow = () => reviewRefusal(queryClient, scope) ?? textRefusal;
+  const subject = drawsActions ? reviewSubject(artifact.id) : undefined;
+  const refusalNow = () =>
+    reviewRefusal(queryClient, withOpenTexts(queryClient, subject, scope)) ?? textRefusal;
   const refusal = useReadsRefusal(refusalNow);
-  useDrawnReview(drawsActions ? reviewSubject(artifact.id) : undefined, scope);
+  useDrawnReview(subject, scope);
   const refusalId = useId();
   const refusalProps = refusal === null ? {} : { "aria-describedby": refusalId };
   const tooltips = useTooltips();
@@ -464,7 +467,7 @@ export function ApprovalChip({
 
   const review = useKeyedWrite({
     detail: () => scope,
-    drawnFor: drawsActions ? reviewSubject(artifact.id) : undefined,
+    drawnFor: subject,
     inline: ({ input }, refusal) => input.state === "approved" && isSpecFormRefusal(refusal),
     kind: reviewWrite,
     label: ({ artifact: reviewed, input }: DocumentReview) =>

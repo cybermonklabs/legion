@@ -177,17 +177,25 @@ export function scopeDrawn(client: QueryClient, subject: string | undefined): bo
   return drawnScopes(client, subject).length > 0;
 }
 
+export function withOpenTexts(
+  client: QueryClient,
+  subject: string | undefined,
+  scope: ReviewScope
+): ReviewScope {
+  const open = drawnScopes(client, subject).flatMap(({ others }) => others.filter(isCurrentText));
+  return { ...scope, others: [...scope.others, ...open] };
+}
+
 export const reviewWrite = defineWriteKind<ReviewScope>({
   adopts: adoptPlainReview,
   kept: keptScope,
   name: "review",
   retryRefusal: (client, { detail, status, subject }) => {
-    for (const scope of [detail, ...drawnScopes(client, subject)]) {
-      const refusal = reviewRefusal(client, scope);
-      if (refusal !== null) return refusal;
-    }
-    if (status !== "refused") return null;
-    return notLoaded(client, detail, scopeDrawn(client, subject)) ? REVIEW_NOT_LOADED : null;
+    const drawn = scopeDrawn(client, subject);
+    const others = detail.others.filter((queryKey) => !drawn || !isCurrentText(queryKey));
+    const refusal = reviewRefusal(client, withOpenTexts(client, subject, { ...detail, others }));
+    if (refusal !== null || status !== "refused") return refusal;
+    return notLoaded(client, detail, drawn) ? REVIEW_NOT_LOADED : null;
   },
   storedAs: storedAsPlain,
 });
@@ -243,6 +251,14 @@ export function useDrawnReview(
   }, [client, hash, subject]);
   useLayoutEffect(() => {
     const [drawn] = JSON.parse(hash) as [ReviewScope];
-    for (const id of stopped) writes.amend(id, kind, (kept) => drawnScope(kept, drawn));
-  }, [hash, kind, stopped, writes]);
+    for (const id of stopped) {
+      writes.amend(id, kind, (kept) => {
+        const keptRead = hashKey(kept.read);
+        const readDrawn = drawnScopes(client, subject).some(
+          ({ read }) => hashKey(read) === keptRead
+        );
+        return drawnScope(kept, readDrawn ? { ...drawn, read: kept.read } : drawn);
+      });
+    }
+  }, [client, hash, kind, stopped, subject, writes]);
 }

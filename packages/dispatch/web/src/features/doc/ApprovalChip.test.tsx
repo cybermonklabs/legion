@@ -3265,18 +3265,20 @@ test("a recent Approve in flight resumes after a reload before its document load
 });
 
 test.each([
-  { others: null, where: "" },
+  { ends: "is closed", hidden: "nowhere", where: "" },
   {
-    others: (target: Artifact) => (
-      <div hidden>
-        <ApprovalChip artifact={target} read={["issue", "CORE-1"]} variant="header" />
-      </div>
-    ),
-    where: ", also beside a hidden chip of the same document",
+    ends: "is closed",
+    hidden: "after",
+    where: ", also beside a hidden chip of the document whose own read got no answer",
+  },
+  {
+    ends: "leaves with its chip",
+    hidden: "before",
+    where: ", while such a hidden chip stays that was drawn before it",
   },
 ])(
-  "a stopped Approve made beside a comparison waits for the current text while that comparison is open, and its Retry sends it once the comparison is closed$where",
-  async ({ others }) => {
+  "a stopped Approve made beside a comparison waits for the current text while that comparison is open, and its Retry sends it once the comparison $ends$where",
+  async ({ ends, hidden }) => {
     const user = userEvent.setup();
     const target = artifact({ latest_version: 3, state: "awaiting" });
     const read: QueryKey = ["artifact", target.id];
@@ -3284,23 +3286,35 @@ test.each([
     const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
     client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
     client.setQueryData(read, target);
+    const hiddenRead: QueryKey = ["issue", "CORE-1"];
+    client.setQueryData(hiddenRead, target);
+    await readAs(client, hiddenRead, () => Promise.reject(noAnswer()));
     const review = answerArtifactReviews().mockRejectedValue(new SendStoppedError());
+    const hiddenChip = (
+      <div hidden>
+        <ApprovalChip artifact={target} read={hiddenRead} variant="header" />
+      </div>
+    );
     const page = (comparing: boolean) => (
       <QueryClientProvider client={client}>
         <PendingWritesIndicator />
-        <ApprovalChip
-          alsoReads={comparing ? [text] : undefined}
-          artifact={target}
-          read={read}
-          variant="header"
-        />
-        {others?.(target)}
+        {hidden === "before" ? hiddenChip : null}
+        {comparing || ends === "is closed" ? (
+          <ApprovalChip
+            alsoReads={comparing ? [text] : undefined}
+            artifact={target}
+            read={read}
+            variant="header"
+          />
+        ) : null}
+        {hidden === "after" ? hiddenChip : null}
       </QueryClientProvider>
     );
     const view = render(page(true));
     try {
       await user.click(screen.getByRole("button", { name: "Approve" }));
       await waitFor(() => expect(writesOf(client).rows()[0]?.status).toBe("refused"));
+      expect(review).toHaveBeenCalledTimes(1);
       expect(inCorner("Retry").getAttribute("aria-disabled")).toBeNull();
 
       await readAs(client, text, () => Promise.reject(noAnswer()));
