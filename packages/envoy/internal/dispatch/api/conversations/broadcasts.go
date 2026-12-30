@@ -359,7 +359,7 @@ func (s *Server) WriteBroadcast(
 		})
 	}
 	if err := core.BindRequestKeyRecovery(ctx, tx, core.BroadcastRecovery{BroadcastID: sent.ID, Excluded: excluded}); err != nil {
-		return broadcastRead{}, nil, err
+		return BroadcastRead{}, nil, err
 	}
 	if s.BeforeDeliveryCommit != nil {
 		if err := s.BeforeDeliveryCommit(ctx, tx, core.DeliveryWrite{
