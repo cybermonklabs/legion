@@ -10,12 +10,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -332,12 +336,26 @@ func TestAPageWithAResolvedAskReadsOnOneConnection(t *testing.T) {
 }
 
 // The reads after a page read the reader's access again, in the snapshot that reads the page's
-// items. So a reader who loses a project once the page is found gets nothing newer of its items:
-// they stay on the page as it found them, while the items of every other project get their state.
-// Here bob's search has found an ask of each of two projects and a comment when alice makes one
-// project private, answers both asks and deletes the comment.
+// items. So a reader who loses a project once the page is found gets nothing newer of its items.
+// A search of a route starts again then, and its page holds none of them. A search that no request
+// starts again, as an answer run's, keeps them as it found them. In both, the items of every other
+// project get their state. Here bob's search has found an ask of each of two projects and a comment
+// when alice makes one project private, answers both asks and deletes the comment.
 func TestAReaderWhoLosesAProjectDuringASearchGetsNothingNewerOfItsItems(t *testing.T) {
 	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		again bool
+	}{{"of a route", true}, {"that no request starts again", false}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			readerLosesAProjectDuringASearch(t, row.again)
+		})
+	}
+}
+
+func readerLosesAProjectDuringASearch(t *testing.T, again bool) {
+	t.Helper()
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
 	seedMember(t, database, deps, "bob", "full", "")
 	lost := createInteractionIssue(t, handler, "VAULT", "Orrery restoration", "Gear notes.")
@@ -345,27 +363,54 @@ func TestAReaderWhoLosesAProjectDuringASearchGetsNothingNewerOfItsItems(t *testi
 	lostAsk := createSearchAsk(t, handler, lost.Key, "Which orrery metal?", "Brass", "Steel")
 	keptAsk := createSearchAsk(t, handler, kept.Key, "Which orrery oil?", "Light", "Heavy")
 	lostComment := searchComment(t, handler, lost.Key, "alice", "The orrery needs a new gear.")
+	pages := 0
 	served.beforeSearchAskStates = func(context.Context) error {
+		if pages++; pages > 1 {
+			return nil
+		}
 		makeMessageProjectPrivate(t, deps)
 		answerSearchAsk(t, handler, lostAsk, map[string]any{"text": "Keep the brass."})
 		answerSearchAsk(t, handler, keptAsk, map[string]any{"text": "Use the light oil."})
 		deleteThreadComment(t, handler, lostComment, "alice")
 		return nil
 	}
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/search/results?"+keywords("orrery").Encode(), nil, "bob")
-	served.beforeSearchAskStates = nil
-	if response.Code != http.StatusOK {
-		t.Fatalf("bob's search: status=%d body=%s", response.Code, response.Body.String())
-	}
-	if strings.Contains(response.Body.String(), "Keep the brass.") {
-		t.Errorf("bob's page holds the answer that alice gave after he lost VAULT: %s", response.Body.String())
-	}
-	page := decodeBody[displaymodel.SearchResponse](t, response)
-	if hit := searchHit(t, page, "ask", lostAsk); hit.Ask != nil || hit.Author != nil {
-		t.Errorf("the ask of the project bob lost holds the state %+v and the author %+v, want neither", hit.Ask, hit.Author)
-	}
-	if hit := searchHit(t, page, "comment", lostComment); hit.DeletedAt != nil || hit.DeletedBy != nil || hit.Author != nil {
-		t.Errorf("the comment of the project bob lost is marked deleted at %v by %+v, with the author %+v, want none of them", hit.DeletedAt, hit.DeletedBy, hit.Author)
+	var page displaymodel.SearchResponse
+	if again {
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/search/results?"+keywords("orrery").Encode(), nil, "bob")
+		if response.Code != http.StatusOK {
+			t.Fatalf("bob's search: status=%d body=%s", response.Code, response.Body.String())
+		}
+		if strings.Contains(response.Body.String(), "Keep the brass.") {
+			t.Errorf("bob's page holds the answer that alice gave after he lost VAULT: %s", response.Body.String())
+		}
+		page = decodeBody[displaymodel.SearchResponse](t, response)
+		if pages != 2 {
+			t.Errorf("bob's search found %d pages, want 2: it starts again once his grants changed", pages)
+		}
+		for _, item := range []struct{ kind, id string }{{"issue", lost.Key}, {"ask", lostAsk}, {"comment", lostComment}} {
+			if hit := searchResultOf(page, item.kind, item.id); hit != nil {
+				t.Errorf("bob's page holds the %s %s of the project he lost: %+v", item.kind, item.id, hit)
+			}
+		}
+	} else {
+		ctx := asRequestOf(served, "bob")
+		viewer, err := served.requestViewer(ctx)
+		if err != nil {
+			t.Fatalf("read bob's access: %v", err)
+		}
+		asking := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
+		page, err = served.runSearch(ctx, searchorigin.ForAnswerRun(asking), searchParameters{
+			text: "orrery", keywordsOnly: true, limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "bob"}, viewer: viewer, display: true,
+		})
+		if err != nil {
+			t.Fatalf("bob's search that no request starts again: %v", err)
+		}
+		if hit := searchHit(t, page, "ask", lostAsk); hit.Ask != nil || hit.Author != nil {
+			t.Errorf("the ask of the project bob lost holds the state %+v and the author %+v, want neither", hit.Ask, hit.Author)
+		}
+		if hit := searchHit(t, page, "comment", lostComment); hit.DeletedAt != nil || hit.DeletedBy != nil || hit.Author != nil {
+			t.Errorf("the comment of the project bob lost is marked deleted at %v by %+v, with the author %+v, want none of them", hit.DeletedAt, hit.DeletedBy, hit.Author)
+		}
 	}
 	if hit := searchHit(t, page, "ask", keptAsk); hit.Ask == nil || hit.Ask.Answer == nil || hit.Ask.Answer.Text == nil ||
 		*hit.Ask.Answer.Text != "Use the light oil." || hit.Author == nil {
@@ -373,10 +418,11 @@ func TestAReaderWhoLosesAProjectDuringASearchGetsNothingNewerOfItsItems(t *testi
 	}
 }
 
-// At a past time an ask of a project that the reader loses while the search runs stays on the page
-// without its link and its text, since the reads that say whether each stood so then are the reads
-// after the page, which no longer find it. The ask of the project he still reads keeps both, and so do
-// both asks of the same search with nothing lost, the control.
+// At a past time an ask of a project that the reader loses while the search runs is not on the page of
+// a route, which starts again. On the page of a search that no request starts again it stays without its
+// link and its text, since the reads that say whether each stood so then are the reads after the page,
+// which no longer find it. The ask of the project he still reads keeps both, and so do both asks of the
+// same search with nothing lost, the control.
 func TestAPastTimeSearchLeavesOutTheTextOfAnAskWhoseProjectIsLostMeanwhile(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "VAULT", "Orrery restoration", "Gear notes.")
@@ -392,17 +438,51 @@ func TestAPastTimeSearchLeavesOutTheTextOfAnAskWhoseProjectIsLostMeanwhile(t *te
 	if lost, stays := whole.askLacks(t, lostAsk), whole.askLacks(t, keptAsk); len(lost) != 0 || len(stays) != 0 {
 		t.Fatalf("control: with nothing lost the page leaves out %v and %v of the two asks, want nothing", lost, stays)
 	}
+	ctx := asof.WithCut(asRequestOf(w.served, "bob"), cut)
+	viewer, err := w.served.requestViewer(ctx)
+	if err != nil {
+		t.Fatalf("read bob's access before he loses VAULT: %v", err)
+	}
+	pages := 0
 	w.served.beforeSearchAskStates = func(context.Context) error {
-		makeMessageProjectPrivate(t, w.served.deps)
+		if pages++; pages == 1 {
+			makeMessageProjectPrivate(t, w.served.deps)
+		}
 		return nil
 	}
-	answer := w.searchAtAs(t, query, cut, "bob")
-	w.served.beforeSearchAskStates = nil
-	if lost := answer.askLacks(t, lostAsk); !slices.Equal(lost, []string{"href", "snippet"}) {
+	asking := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
+	found, err := w.served.runSearch(ctx, searchorigin.ForAnswerRun(asking), searchParameters{
+		text: "orrery", keywordsOnly: true, limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "bob"}, viewer: viewer, display: true,
+	})
+	if err != nil {
+		t.Fatalf("bob's search that no request starts again: %v", err)
+	}
+	encoded, err := json.Marshal(found)
+	if err != nil {
+		t.Fatal(err)
+	}
+	once := searchAnswer{SearchResponse: found}
+	if err := json.Unmarshal(encoded, &once.raw); err != nil {
+		t.Fatal(err)
+	}
+	if lost := once.askLacks(t, lostAsk); !slices.Equal(lost, []string{"href", "snippet"}) {
 		t.Errorf("the page leaves out %v of the ask whose project bob lost, want its link and its text", lost)
 	}
-	if stays := answer.askLacks(t, keptAsk); len(stays) != 0 {
+	if stays := once.askLacks(t, keptAsk); len(stays) != 0 {
 		t.Errorf("the page leaves out %v of the ask whose project bob still reads, want nothing", stays)
+	}
+
+	accessWrite(t, w.deps.System, "make VAULT public again", func(tx pgx.Tx) error {
+		_, _, err := access.SetVisibility(t.Context(), tx, w.deps.Events, "VAULT", model.ProjectPublic, model.Actor{Kind: "user", ID: "alice"})
+		return err
+	})
+	pages = 0
+	answer := w.searchAtAs(t, query, cut, "bob")
+	if hit := answer.hit("ask", lostAsk); pages != 2 || hit != nil {
+		t.Errorf("the route found %d pages and answers the ask whose project bob lost as %+v, want a second page without it", pages, hit)
+	}
+	if stays := answer.askLacks(t, keptAsk); len(stays) != 0 {
+		t.Errorf("the route's page leaves out %v of the ask whose project bob still reads, want nothing", stays)
 	}
 }
 
@@ -533,19 +613,20 @@ func TestAPastTimeKeywordSearchReadsItsPageInTheSnapshotOfItsAccess(t *testing.T
 	both := []string{kept, deleted}
 	slices.Sort(both)
 
-	written := false
+	written, before := false, hook.snapshots.Load()
 	hook.act = func() {
-		hook.act = func() {
-			makeMessageProjectPrivate(t, w.served.deps)
-			deleteThreadComment(t, w.handler, deleted, "alice")
-			written = true
+		if hook.snapshots.Load() == before {
+			hook.armed.Store(true)
+			return
 		}
-		hook.armed.Store(true)
+		makeMessageProjectPrivate(t, w.served.deps)
+		deleteThreadComment(t, w.handler, deleted, "alice")
+		written = true
 	}
 	hook.armed.Store(true)
 	answer := w.searchAtAs(t, keywords("bezel"), cut, "bob")
 	if !written {
-		t.Fatal("the search read its reader's access once, so nothing was written between its own read of it and its page")
+		t.Fatal("the search read its reader's access in no snapshot, so nothing was written between its own read of it and its page")
 	}
 	if found := comments(answer); !slices.Equal(found, both) || answer.Total != 2 {
 		t.Errorf("bob's page holds %v and counts %d, want both comments %v and 2, as VAULT stood when his access was read", found, answer.Total, both)

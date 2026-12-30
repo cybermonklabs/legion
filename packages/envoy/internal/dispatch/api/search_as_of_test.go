@@ -71,6 +71,7 @@ func fillTextVersionsPastWith(t *testing.T, database *store.Store, cut asof.Cut,
 type searchAtCutWorld struct {
 	handler  http.Handler
 	database *store.Store
+	deps     Deps
 	served   *server
 	embedder *fakeEmbedder
 	issue    string
@@ -86,10 +87,10 @@ func newSearchAtCutWorldWith(t *testing.T, options testServerOptions, project, t
 	t.Helper()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
 	options.embedder = embedder
-	handler, database, _, served := newRegisteredTestServer(t, options)
+	handler, database, deps, served := newRegisteredTestServer(t, options)
 	database.TextVersionsReachMargin = asOfReachMargin
 	issue := createInteractionIssue(t, handler, project, title, spec)
-	return &searchAtCutWorld{handler: handler, database: database, served: served, embedder: embedder, issue: issue.Key, spec: issue.PrimaryArtifactID}
+	return &searchAtCutWorld{handler: handler, database: database, deps: deps, served: served, embedder: embedder, issue: issue.Key, spec: issue.PrimaryArtifactID}
 }
 
 func (w *searchAtCutWorld) settle(t *testing.T) {
@@ -393,7 +394,7 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 		{"issue", "", issue("Caulk the hull", "The caulking plan."), issue("Tar the shrouds", "The tarring plan.")},
 	}
 	w.settle(t)
-	windowOwedOwners(t, w.served.deps)
+	windowOwedOwners(t, w.deps)
 	for index, items := range arms {
 		embedAt := func(id string, similarity float64, axis int) {
 			embedWindowsAs(t, w.database, w.embedder, searchMeaningArmKinds[items.kind], cutItem{kind: items.kind, id: id}.owner(),
@@ -447,7 +448,7 @@ func TestAnIssueSearchAtACutOfOneProjectReadsThatProjectAlone(t *testing.T) {
 	w := newSearchAtCutWorldWith(t, testServerOptions{tracer: statements, cutStatementBound: pastTheRun}, project, "Rig the schooner", "The rigging plan.")
 	near := createInteractionIssue(t, w.handler, other, "Caulk the hull", "The caulking plan.").Key
 	w.settle(t)
-	windowOwedOwners(t, w.served.deps)
+	windowOwedOwners(t, w.deps)
 	embedWindowsAs(t, w.database, w.embedder, searchMeaningArmKinds["issue"], w.issue, angledVector(0.7, 3))
 	embedWindowsAs(t, w.database, w.embedder, searchMeaningArmKinds["issue"], near, angledVector(0.9, 4))
 	processAllPending(t, w.database, w.embedder)

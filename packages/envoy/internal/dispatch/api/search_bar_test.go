@@ -539,7 +539,7 @@ func TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark(t *testing.T) {
 		}
 	}
 	marks := searchParameters{viewer: everyProjectViewer}
-	if err := served.readAfterPage(withHeldViewer(served.requestContext(t.Context()), everyProjectViewer), served.searchReads(marks).afterPage(), marks, commentPage.Results); err != nil {
+	if err := served.readAfterPage(asRequest(served), served.searchReads(marks).afterPage(), marks, commentPage.Results); err != nil {
 		t.Fatalf("stamp the page answered before the delete: %v", err)
 	}
 

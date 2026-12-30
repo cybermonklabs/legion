@@ -752,7 +752,8 @@ func requireOneRead(t testing.TB, label string, statements []speedStatement, wan
 		t.Errorf("%s: between its BEGIN and its COMMIT the first page sent\n%s\nwant\n%s", label, abbreviatedAll(between), abbreviatedAll(want))
 	}
 	for index, statement := range statements {
-		if (index < begin || index > commit) && (strings.Contains(statement.sent, "issues") || namesContinuationTable(statement.sent)) {
+		if (index < begin || index > commit) && statement.sent != issueRefKeysQuery &&
+			(strings.Contains(statement.sent, "issues") || namesContinuationTable(statement.sent)) {
 			t.Errorf("%s: statement %d, outside its transaction (%d to %d), reads the list: %s", label, index, begin, commit, abbreviatedStatement(statement.sent))
 		}
 	}

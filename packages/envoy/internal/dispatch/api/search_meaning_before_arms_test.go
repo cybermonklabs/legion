@@ -671,7 +671,7 @@ func TestARelatedCheckBeforeTheVectorArmsRunAnswersMainsRows(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			offered, err := mode.served.relatedOtherProjects(withRequestViewer(t.Context(), caller), queryVector(), project.key, identity, viewer, nil)
+			offered, err := mode.served.relatedOtherProjects(withRequestViewer(mode.served.requestContext(t.Context()), caller), queryVector(), project.key, identity, viewer, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -101,7 +102,7 @@ func TestADegradedAnswerNamesTheCauseOfItsReason(t *testing.T) {
 			trace.noteShape(row.shape)
 			trace.noteEmbedding(0, row.fallback)
 			trace.settle(t.Context(), displaymodel.SearchResponse{Degraded: row.answered}, nil)
-			served.storeSearchRecord(t.Context(), trace)
+			served.storeSearchRecord(asRequest(served), trace)
 			served.detached.Wait()
 			record := searchRecordThroughAPI(t, handler, trace.id)
 			if deref(record.Degraded) != row.reason || deref(record.DegradedCause) != row.cause {
@@ -177,7 +178,7 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 			processAllPending(t, database, hiddenRowsEmbedder{})
 			drainSearchItems(t, t.Context(), database)
 			parameters := searchParameters{text: "meridian", limit: searchMaxLimit, viewer: everyProjectViewer, clock: clocktest.Held()}
-			ctx, cancel := context.WithCancel(withHeldViewer(t.Context(), parameters.viewer))
+			ctx, cancel := context.WithCancel(withRequestViewer(served.requestContext(t.Context()), model.BrowserActor("alice")))
 			defer cancel()
 			type result struct {
 				answer displaymodel.SearchResponse
@@ -278,7 +279,7 @@ func TestASearchRecordRefusesADegradedReasonOrCauseOutsideItsLists(t *testing.T)
 			trace.take(directSearchOrigin(), searchParameters{text: "lighthouse " + row.name, limit: searchDefaultLimit})
 			trace.settle(t.Context(), displaymodel.SearchResponse{Degraded: row.reason}, nil)
 			trace.degradedCause = row.cause
-			err := served.insertSearchRecord(t.Context(), trace, "marks-test")
+			err := served.insertSearchRecord(asRequest(served), trace, "marks-test")
 			var refusal *pgconn.PgError
 			switch {
 			case row.refusedBy == "" && err != nil:

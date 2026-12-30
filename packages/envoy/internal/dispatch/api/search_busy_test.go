@@ -372,7 +372,7 @@ func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		answered <- srv.relatedMeaningStage(withHeldViewer(srv.requestContext(t.Context()), everyProjectViewer), nil, "SLOT", "astrolabe", nil, everyProjectViewer, pick, nil, false)
+		answered <- srv.relatedMeaningStage(withRequestViewer(srv.requestContext(t.Context()), model.BrowserActor("alice")), nil, "SLOT", "astrolabe", nil, everyProjectViewer, pick, nil, false)
 	}()
 	releaseAll := sync.OnceFunc(func() { close(e.release) })
 	testcleanup.Add(t, func() { <-stopped })
@@ -549,7 +549,7 @@ func requireMeaningSlotsFree(t *testing.T, srv *server, after string) {
 func requireStoredRelatedLegDrop(t *testing.T, srv *server, database *store.Store, project string, outcome crossProjectOutcome, wantReason string) {
 	t.Helper()
 	source := seedRelatedTitles(t, database, project, []string{"Ledger close checklist"})[0]
-	srv.recordRelatedChecks(t.Context(), relatedCheckRecord{
+	srv.recordRelatedChecks(asRequest(srv), relatedCheckRecord{
 		source: suggestionSource{kind: "issue", issueKey: source, actor: model.Actor{Kind: "user", ID: "alice"}},
 		suggestions: &displaymodel.Suggestions{
 			Outcome: relatedNone, Search: relatedMeaningAndKeywords, Related: []displaymodel.WriteSuggestion{},

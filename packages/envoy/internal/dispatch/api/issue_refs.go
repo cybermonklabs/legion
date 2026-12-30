@@ -62,6 +62,11 @@ func validateIssueRef(ref string) error {
 	return err
 }
 
+const issueRefKeysQuery = `
+	select distinct i.key from issue_external_links l join issues i on i.key=l.issue_key
+	where lower(l.url) = any($1) order by i.key
+`
+
 func issueRefKeysOn(ctx context.Context, q queryer, ref string) ([]string, error) {
 	ref = strings.TrimSpace(ref)
 	if text.IsIssueKey(ref) {
@@ -79,10 +84,7 @@ func issueRefKeysOn(ctx context.Context, q queryer, ref string) ([]string, error
 	if err != nil {
 		return nil, err
 	}
-	rows, err := q.Query(ctx, `
-		select distinct i.key from issue_external_links l join issues i on i.key=l.issue_key
-		where lower(l.url) = any($1) order by i.key
-	`, externalURLs(repo, number))
+	rows, err := q.Query(ctx, issueRefKeysQuery, externalURLs(repo, number))
 	if err != nil {
 		return nil, err
 	}

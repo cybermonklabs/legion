@@ -476,7 +476,7 @@ func TestRelatedTermsTokenizeATextAsADocumentVersionsVectorIsBuilt(t *testing.T)
 
 func pickIn(t *testing.T, srv *server, project, text string, exclude relatedExclusion, who model.Actor, drop bool) relatedTerms {
 	t.Helper()
-	picked, err := srv.pickRelatedTerms(context.Background(), srv.deps.Store.Pool, project, text, text, exclude, who, everyProjectViewer, drop)
+	picked, err := srv.pickRelatedTerms(asRequest(srv), srv.deps.Store.Pool, project, text, text, exclude, who, everyProjectViewer, drop)
 	if err != nil {
 		t.Fatalf("pick the terms of %q in %s as %q: %v", text, project, who.ID, err)
 	}
