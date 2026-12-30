@@ -286,7 +286,15 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if covered {
 		took = forced
 	}
-	if !replace && l.runsCodex() {
+	nativeTaskStart := !taskPod && !spec.WaitForPodRound && spec.PrepareTaskPodStart != nil
+	slot, _ := spec.Claim.Slot()
+	var lacks runtime.PodLack
+	if !replace || nativeTaskStart && live {
+		judged := runtime.JudgedRole(spec.PlanRole, slot, spec.Role)
+		lacks = runtime.JudgedLack(podLack(pod, slot, judged), judged, spec.Role)
+	}
+	waitForSlot := nativeTaskStart && live && lacks.Any()
+	if !replace && !waitForSlot && l.runsCodex() {
 		_, otherImage := imageDrift(pod, r.image)
 		if !ownsKeptVolume(s) || otherImage {
 			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, &runtime.AwaitingPodRound{
@@ -294,12 +302,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 				Reason: fmt.Sprintf("pod %s needs the configured worker image and a kept issue volume before Codex can start", pod.Name),
 			})
 		}
-	}
-	slot, _ := spec.Claim.Slot()
-	var lacks runtime.PodLack
-	if !replace {
-		judged := runtime.JudgedRole(spec.PlanRole, slot, spec.Role)
-		lacks = runtime.JudgedLack(podLack(pod, slot, judged), judged, spec.Role)
 	}
 	if !replace && !lacks.Any() {
 		unbound, err := r.launcherBound(bounded, s, pod, &l)
@@ -311,7 +313,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			took = unbound
 		}
 	}
-	if !replace {
+	if !replace && !waitForSlot {
 		unserved, err := r.controllerDefaultUnserved(bounded, pod, l)
 		if err != nil {
 			return fail("read its controller's github credential", err)
@@ -323,7 +325,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 	}
 	kind := launchReplacement
-	if !taskPod && !spec.WaitForPodRound && !replace && covered && r.roundPodEnds != nil {
+	if !taskPod && !spec.WaitForPodRound && (!replace || waitForSlot) && covered && r.roundPodEnds != nil {
 		if err := r.releaseHolds("launch " + string(spec.Claim)); err != nil {
 			return runtime.Locator{}, err
 		}
@@ -337,7 +339,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			replace, kind = true, roundReplacement
 		}
 	}
-	if !replace {
+	if !replace || waitForSlot && kind != roundReplacement {
 		if lacks.Any() {
 			if taskPod {
 				return fail("keep the selected role slot", runtime.ErrTaskPodHeld)
@@ -541,7 +543,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if taskPod {
 		loc.Sandbox.TaskRepository = spec.Repository.String()
 	}
-	ended, deadline, err := r.awaitRoleLauncher(bounded, loc, s)
+	ended, deadline, err := r.awaitRoleLauncher(bounded, loc, s, spec.Role, nativeTaskStart)
 	if err != nil {
 		return fail("wait for its role launcher", err)
 	}
@@ -551,7 +553,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if taskPod {
 			return fail("keep the selected team pod", runtime.ErrTaskPodHeld)
 		}
-		if spec.WaitForPodRound || spec.PrepareTaskPodStart != nil {
+		if spec.WaitForPodRound || nativeTaskStart {
 			return fail("keep the selected issue pod", runtime.ErrTaskPodHeld)
 		}
 		r.join(loc)
@@ -650,7 +652,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if current := r.storedPod(s.Name); current == nil || string(current.UID) != spec.TaskPodUID || !r.livePod(s, current) {
 			return fail("keep the selected team pod", runtime.ErrTaskPodHeld)
 		}
-	} else if spec.WaitForPodRound {
+	} else if spec.WaitForPodRound || nativeTaskStart {
 		currentSandbox, err := r.pinnedIssueSandbox(starting, s)
 		if err != nil {
 			return fail("read the selected issue sandbox", err)
@@ -1073,7 +1075,7 @@ func (r *Runtime) startBoundFor(keptVolume bool) time.Duration {
 	return r.bootTimeout
 }
 
-func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, s *sandbox) (bool, time.Time, error) {
+func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, s *sandbox, role claim.Role, diagnoseInit bool) (bool, time.Time, error) {
 	start := r.startBound(s)
 	provisionBound := r.ProvisionBound() + workDiskSeedAllowance(&s.Spec.PodTemplate.Spec)
 	keptVolume := ownsKeptVolume(s)
@@ -1084,7 +1086,7 @@ func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, s 
 	ended := false
 	unserved := ""
 	backstop := launcherBackstop(start, r.bootTimeout, provisionBound)
-	err := r.await(ctx, backstop, what, func(context.Context) (bool, error) {
+	err := r.await(ctx, backstop, what, func(ctx context.Context) (bool, error) {
 		view, err := r.view(loc.Sandbox.Name)
 		if fault.Kubernetes(fault.KubeResend, err).RecognizedTransient() && r.clock.Now().Before(deadline) {
 			return false, nil
@@ -1092,8 +1094,16 @@ func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, s 
 		if err != nil {
 			return false, err
 		}
-		_, initExit := failedInit(view.pod)
-		if view.pod == nil || string(view.pod.UID) != loc.Sandbox.PodUID || terminal(view.pod) || initExit != nil {
+		if view.pod == nil || string(view.pod.UID) != loc.Sandbox.PodUID {
+			ended = true
+			return true, nil
+		}
+		initName, initExit := failedInit(view.pod)
+		if initExit != nil && diagnoseInit && view.pod.DeletionTimestamp == nil {
+			detail, _ := r.ended(ctx, view, loc.Sandbox.Container, role, initName, initExit)
+			return false, errors.New(detail)
+		}
+		if terminal(view.pod) || initExit != nil {
 			ended = true
 			return true, nil
 		}
