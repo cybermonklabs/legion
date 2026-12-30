@@ -506,7 +506,7 @@ export function MarginSheet({
         phoneThread !== undefined &&
         owner !== undefined &&
         visibleArtifact !== undefined ? (
-          // biome-ignore lint/plugin: a native dialog section; the shared design's migration replaces it
+          // biome-ignore lint/plugin: the review panel delegates card selection, hover and link presses with native listeners on its own element; a dialog of the package draws in a portal, outside that element
           <section
             aria-label="Thread"
             aria-modal="true"

@@ -1,9 +1,10 @@
+import { Dialog, DialogPopup } from "@legion/design/ui";
 import { type ReactNode, useRef, useState } from "react";
 
 import { ColumnEdgesContext, useColumnEdges, useOwnColumnEdges } from "../../hooks/useColumnEdges";
-import { backdrop50, borderDefault, card } from "../../theme/shell-classes";
+import { borderDefault, card } from "../../theme/shell-classes";
 import { DIALOG_SCOPE } from "../shell/keymap";
-import { useDialog } from "../shell/useDialog";
+import { usePackageDialog } from "../shell/useDialog";
 import { Inbox } from "./Inbox";
 import type { InboxRoute } from "./inbox-route";
 import { useRememberedView } from "./remembered-view";
@@ -12,26 +13,22 @@ export function InboxDrawer({ onClose, open }: { onClose: () => void; open: bool
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const [filter, setFilter] = useState<InboxRoute>({});
   const [remembered] = useRememberedView();
-  const dialog = useDialog<HTMLElement>({ initialFocusRef: closeButtonRef, onClose, open });
+  const dialog = usePackageDialog({ initialFocusRef: closeButtonRef, onClose, open });
+  const box = useRef<HTMLElement | null>(null);
+  box.current = dialog.element;
   const column = useOwnColumnEdges();
-  useColumnEdges(dialog.containerRef, open, column);
+  useColumnEdges(box, open && dialog.element !== null, column);
 
-  if (!open) {
-    return null;
-  }
   return (
-    <>
-      {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-      <div aria-hidden="true" className={`fixed inset-0 z-30 ${backdrop50}`} onClick={onClose} />
-      {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-      <aside
+    <Dialog {...dialog.root}>
+      <DialogPopup
+        {...dialog.popup}
         aria-label="Inbox"
-        aria-modal="true"
-        // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-        className={`fixed inset-y-0 right-0 z-40 flex w-full flex-col overflow-y-auto border-l p-4 shadow-2xl md:max-w-md ${card} ${borderDefault}`}
+        backdrop={50}
+        className={`flex flex-col ${card} ${borderDefault}`}
         data-testid="inbox-drawer"
-        ref={dialog.containerRef}
-        role="dialog"
+        placement="right"
+        surface={false}
       >
         <ColumnEdgesContext.Provider value={column}>
           <Inbox
@@ -47,10 +44,10 @@ export function InboxDrawer({ onClose, open }: { onClose: () => void; open: bool
             keymapScope={DIALOG_SCOPE}
             onFilterChange={setFilter}
             pane={false}
-            scroller={dialog.containerRef}
+            scroller={box}
           />
         </ColumnEdgesContext.Provider>
-      </aside>
-    </>
+      </DialogPopup>
+    </Dialog>
   );
 }

@@ -147,9 +147,9 @@ async function writeLabel(user: UserEvent, label: string): Promise<void> {
   await user.paste(label);
 }
 
-function scopeLabels(name: string): (string | null)[] {
-  return within(screen.getByRole("list", { name: `Scopes of ${name}` }))
-    .getAllByRole("listitem")
+function scopeLabels(name: string, { hidden = false } = {}): (string | null)[] {
+  return within(screen.getByRole("list", { hidden, name: `Scopes of ${name}` }))
+    .getAllByRole("listitem", { hidden })
     .map((item) => item.textContent);
 }
 
@@ -2541,7 +2541,8 @@ test("a refused scope change says so in its Edit dialog and keeps the reader's b
     );
     expect(within(refusal).getByRole("button", { name: "Retry" })).toBeDefined();
     expect(box("Approve and control credentials", "architect")).toBeChecked();
-    expect(scopeLabels("architect")).toEqual(["Act as you"]);
+    expect(screen.queryByRole("list", { name: "Scopes of architect" })).toBeNull();
+    expect(scopeLabels("architect", { hidden: true })).toEqual(["Act as you"]);
   } finally {
     restore();
     setAgentTokenScopes.mockRestore();

@@ -77,6 +77,66 @@ test("a panel lies on the layer of the design package's popups, and on the layer
   });
 });
 
+function LayeredPanel() {
+  const anchor = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button onClick={() => setOpen(true)} ref={anchor} type="button">
+        Labels
+      </button>
+      {open ? (
+        <AnchoredPanel
+          anchorRef={anchor}
+          className=""
+          label="Labels"
+          onDismiss={() => setOpen(false)}
+          role="dialog"
+        >
+          <button type="button">Bug</button>
+        </AnchoredPanel>
+      ) : null}
+    </>
+  );
+}
+
+test("a panel lies on the layer of the design package's popups, and on the layer above its modal dialog when it opens inside one", async () => {
+  const user = userEvent.setup();
+  const layers: Record<string, string> = {};
+  for (const [place, page] of [
+    ["on the page", <LayeredPanel key="page" />],
+    [
+      "in a popover",
+      <Popover key="popover" open>
+        <PopoverPopup aria-label="Filter">
+          <LayeredPanel />
+        </PopoverPopup>
+      </Popover>,
+    ],
+    [
+      "in a modal dialog",
+      <SharedDialog key="dialog" open>
+        <DialogPopup aria-label="Edit">
+          <LayeredPanel />
+        </DialogPopup>
+      </SharedDialog>,
+    ],
+  ] as const) {
+    const view = render(page);
+    try {
+      await user.click(screen.getByRole("button", { name: "Labels" }));
+      layers[place] = screen.getByRole("dialog", { name: "Labels" }).style.zIndex;
+    } finally {
+      view.unmount();
+    }
+  }
+  expect(layers).toEqual({
+    "in a modal dialog": "var(--layer-popup-in-modal)",
+    "in a popover": "var(--layer-popup)",
+    "on the page": "var(--layer-popup)",
+  });
+});
+
 function Page({ taken }: { taken: string[] }) {
   const [open, setOpen] = useState(false);
   const [sort, setSort] = useState("newest");
