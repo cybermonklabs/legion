@@ -97,12 +97,12 @@ type State struct {
 }
 
 // Check judges a session's authority by the applied list. Without a list it refuses every session but a
-// service's that names no project, and while the contact is lost it refuses what depends on it
-// (rights.View.Dependent).
+// service's that names no project and that nobody's hold reaches, and while the contact is lost it refuses
+// what depends on it (rights.View.Dependent).
 func (s State) Check(subject rights.Subject) error {
 	err := s.Source.Rights.Check(subject)
 	switch {
-	case errors.Is(err, rights.ErrNoList) && subject.Person == "" && len(subject.Granted) == 0:
+	case errors.Is(err, rights.ErrNoList) && subject.Person == "" && subject.HoldPerson == "" && len(subject.Granted) == 0:
 		return nil
 	case err != nil:
 		return err

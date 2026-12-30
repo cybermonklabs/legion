@@ -11,5 +11,5 @@
 -	if asks == servedPath && notASession == nil {
 +	if asks == servedPath {
  		if p.paths.Member != nil {
- 			right := sessionpath.RightOf(ctx, answer, p.paths.Member)
- 			login.Judge = right.Check
+ 			kind, cancel := projectaccess.ReadContext(ctx, pathReadLimit, exchangeReadReserve)
+ 			right := sessionpath.RightOf(kind, answer, p.paths.Member)

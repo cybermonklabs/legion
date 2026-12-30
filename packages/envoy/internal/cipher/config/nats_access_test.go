@@ -60,6 +60,11 @@ func TestDispatchAccessKeysReadOnlyConfiguredPublicKeys(t *testing.T) {
 	if keys, err := parseDispatchAccessKeys(""); err != nil || keys != nil {
 		t.Fatalf("an unconfigured source = %v, %v, want nil", keys, err)
 	}
+	for _, raw := range []string{",", " ,\n, ", "\n"} {
+		if keys, err := parseDispatchAccessKeys(raw); err == nil || keys != nil || !strings.Contains(err.Error(), NATSAccessKeysVariable) {
+			t.Errorf("a setting of %q, which names no key = %v, %v; want it refused by its name", raw, keys, err)
+		}
+	}
 }
 
 func TestDispatchAccessKeysRefuseOtherKeyFormsWithoutPrintingThem(t *testing.T) {

@@ -1285,7 +1285,8 @@ type Config struct {
 	// too, for the tokens that it gives out: each copy that gives out tokens needs the same four
 	// values, since a new session's token names a path before the hub has stored one.
 	// BROKER_NATS_ACCESS_LIST_KEYS lists Dispatch's P-256 public keys, each the standard base64 of
-	// its PKIX DER bytes, parted by commas or whitespace. During rotation list both public keys.
+	// its PKIX DER bytes, parted by commas or whitespace. During rotation list both public keys. A
+	// value that names no key is refused.
 	// It needs BROKER_PROJECT_ACCESS_URL and BROKER_PROJECT_ACCESS_TOKEN_FILE. Unset, no Dispatch
 	// access list is configured. Set, admission requires the applied signed list in the login
 	// database. A failed source read never disables that requirement. A broker without
