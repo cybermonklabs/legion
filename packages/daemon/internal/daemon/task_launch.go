@@ -95,19 +95,41 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
 }
 
 func (w *workflowRuntime) taskLaunchAllowed(ctx context.Context, issue string) (bool, error) {
-	if w.releaseMark.held() {
+	err := w.taskLaunchHold(ctx, issue)
+	if errors.Is(err, errTaskLaunchHeld) {
 		return false, nil
 	}
+	return err == nil, err
+}
+
+var errTaskLaunchHeld = errors.New("the task launch is held")
+
+func (w *workflowRuntime) taskLaunchHold(ctx context.Context, issue string) error {
+	if w.releaseMark.held() {
+		return fmt.Errorf("%w: %w", errTaskLaunchHeld, runtime.ErrProjectReleased)
+	}
 	release, found, err := w.bootStore.ReadProjectRelease(ctx, w.projectID)
-	if err != nil || found && release.EndedAt.IsZero() {
-		return false, err
+	if err != nil {
+		return err
+	}
+	if found && release.EndedAt.IsZero() {
+		return fmt.Errorf("%w: %w", errTaskLaunchHeld, runtime.ErrProjectReleased)
 	}
 	_, paused, err := w.bootStore.OpenPause(ctx, w.dispatchProject)
-	if paused || err != nil {
-		return false, err
+	if err != nil {
+		return err
+	}
+	if paused {
+		return fmt.Errorf("%w: project %s is paused", errTaskLaunchHeld, w.dispatchProject)
 	}
 	stoppedBy, err := w.bootStore.IssueStopSource(ctx, issue)
-	return stoppedBy == "" && err == nil, err
+	if err != nil {
+		return err
+	}
+	if stoppedBy != "" {
+		return fmt.Errorf("%w: %s is stopped by %s", errTaskLaunchHeld, issue, stoppedBy)
+	}
+	return nil
 }
 
 func taskCustodyRefusal(err error) bool {
@@ -754,10 +776,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	binding.Repository, binding.Revision, binding.PullRequest = confirmed.Placement.Repository, confirmed.Placement.Revision, confirmed.Placement.PullRequest
 	launchAllowed := func(ctx context.Context) error {
-		if allowed, err := w.taskLaunchAllowed(ctx, issue); !allowed || err != nil {
-			return errors.Join(err, runtime.ErrProjectReleased)
-		}
-		return nil
+		return w.taskLaunchHold(ctx, issue)
 	}
 	confirm := func(ctx context.Context, roleType string) error {
 		actual := binding
