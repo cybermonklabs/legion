@@ -1,11 +1,15 @@
 kind: Fixed
 body: |-
   A Dispatch `worker` process that takes the events outbox from a frozen one no longer waits up to 15
-  seconds for the frozen process's locks before it sends its first events. When it replaces a hold that
-  lapsed, it first ends every database session that the process that had it opened before the lapse,
-  and logs `dispatch outbox: ended the replaced holder's database sessions`. If it cannot end them
-  within 2 seconds, it logs a warning, publishes, and tries once more. A take after a release normally
-  ends no session.
+  seconds for locks held by the frozen process's idle transactions before it sends its first events.
+  When it replaces a hold that lapsed, it first ends the replaced process's sessions that wait for their
+  client inside a transaction begun before the lapse.
+  It logs `dispatch outbox: ended the replaced holder's database sessions`.
+  It looks again when a freed lock can pass to another transaction of that process.
+  Work in progress, such as an index build, goes on.
+  A process that lost its hold without freezing can lose such a transaction too, and that operation fails.
+  If the new process cannot end them within 2 seconds, it logs a warning, publishes, and tries once more.
+  A take after a release normally ends no session.
   To make a process's sessions known, each `application_name` of a Dispatch server now ends with a space
   and the `process` ID that `dispatch: roles` logs, and keeps the last 26 bytes of the name before it.
   A query that compares a whole name, such as `application_name = 'dispatch-leases'`, must compare

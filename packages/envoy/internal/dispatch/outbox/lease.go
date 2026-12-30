@@ -539,14 +539,16 @@ func (o *Outbox) tryHold(ctx context.Context) (*duty.Hold, time.Duration) {
 // is what stops that hold's renewal before the next take starts another. Its delete and notify are
 // guarded on this holder, so a hold another process has taken is left alone.
 //
-// Where the take replaced another holder's lapsed row, publish first ends that process's database
-// sessions (endReplacedSessions), since a process that stopped inside a transaction keeps its locks,
-// and the first batch would wait on them. An ending that fails or takes longer than
+// Where the take replaced another holder's lapsed row, publish first ends the database sessions that
+// wait for that process inside a transaction begun before the lapse (endReplacedSessions), since a
+// process that stopped inside a transaction keeps its locks, and the first batch would wait on them.
+// It looks again after each ending: a lock that goes free can pass to another transaction of that
+// process, which then keeps it in the same way. An ending that fails or takes longer than
 // endSessionsTimeout holds the first batch back no longer: one more runs beside the loop below
 // (endReplacedSessionsAgain). A turn that ends before that one is done leaves it to this process's
 // next turn (unended), unless it ended for NATS lost, after which this process tries no hold until
 // NATS answers, or a try of the hold finds that another process has it by then (tryHold): the
-// replaced process can have had the hold since, and publish through the sessions that it kept.
+// replaced process can have had the hold since, so it has not stayed frozen.
 //
 // Before it sends anything, publish reads the last event an earlier holder may have sent
 // (readPriorSends), at every take, one of a row that still names this process among them. The read

@@ -38,9 +38,12 @@ A frozen process or a cut link still holds up a write for about 15 seconds for e
 A batch of the search items worker that froze holds the lock of the search items for about 30 seconds, which the fills of the search counts and a search's own drain wait for.
 A lock that a session holds outside a transaction, such as a document room's, has no limit.
 
-These times are shorter for the `worker` process that publishes the events outbox, where another `worker` process can replace it.
-The hold of a frozen publisher lapses within 6 seconds, and the process that takes the hold first ends every session that the frozen one opened before the lapse, so the locks of those sessions go free ([Roles](/legion/dispatch/running-dispatch/#roles)).
-The times above still apply to a frozen process that does not publish the outbox, and to a replaced publisher whose sessions the new one could not end.
+Another `worker` process can release some of these locks sooner when it takes the events outbox from a frozen publisher.
+The frozen publisher's hold lapses within 6 seconds, and the new process first ends the sessions that wait for their client inside a transaction begun before the lapse ([Roles](/legion/dispatch/running-dispatch/#roles)).
+It looks again for at most 2 seconds, because a freed lock can pass to another transaction of the frozen process.
+Work in progress, such as an index build or a VACUUM, goes on.
+The times above still apply to a frozen process that does not publish the outbox, to a replaced publisher whose sessions the new one could not end, and to a statement that was still at work at the last look and then left its transaction idle.
+A step of the search index compaction shows no process ID, so the take-over cannot find it, and its own 30-second idle limit ends it if it freezes.
 If the publisher froze just before the commit of a write that had locked the hold's own row, the new publisher waits up to 15 seconds for the hold itself.
 
 ### The counter and the log

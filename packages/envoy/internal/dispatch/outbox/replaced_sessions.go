@@ -19,15 +19,20 @@ import (
 const (
 	endSessionsTimeout = 2 * time.Second
 	endedSessionsCheck = 20 * time.Millisecond
+	nextEndingPause    = 50 * time.Millisecond
 )
 
 const (
 	endSessionsStatement = `
-		select coalesce(array_agg(pid) filter (where pg_terminate_backend(pid)), '{}') from pg_stat_activity
-		where datname = current_database() and usename = session_user and pid <> pg_backend_pid()
-		  and right(application_name, 36) = $1 and backend_start < $5
-		  and exists (select from duty_holds
-		    where name = $2 and holder = $3 and token_write = $4 and expires_at > clock_timestamp())`
+		with replaced as (
+			select pid, wait_event_type from pg_stat_activity
+			where datname = current_database() and usename = session_user and pid <> pg_backend_pid()
+			  and right(application_name, 36) = $1 and xact_start < $5
+			  and exists (select from duty_holds
+			    where name = $2 and holder = $3 and token_write = $4 and expires_at > clock_timestamp()))
+		select coalesce(array_agg(pid) filter (where case wait_event_type when 'Client' then pg_terminate_backend(pid) end), '{}'),
+			coalesce(bool_or(pg_blocking_pids(pid) && array(select pid from replaced)), false)
+		from replaced`
 	openSessionsStatement = `
 		select count(*) from pg_stat_activity where pid = any($1::integer[]) and right(application_name, 36) = $2`
 )
@@ -79,24 +84,37 @@ func (o *Outbox) endSessions(ctx context.Context, pool *store.Pool, hold *duty.H
 	bounded, cancel := o.clock.WithTimeout(ctx, endSessionsTimeout)
 	defer cancel()
 	identity := replaced.Holder.String()
-	var ended []int32
-	if err := pool.QueryRow(bounded, endSessionsStatement, identity, publisherHold, o.instance, hold.TakeID(), replaced.ExpiresAt).Scan(&ended); err != nil {
-		return fmt.Errorf("end the sessions: %w", err)
-	}
-	for open := len(ended); open > 0; {
-		check := o.clock.NewTimer(endedSessionsCheck)
-		select {
-		case <-check.C():
-		case <-bounded.Done():
-			check.Stop()
+	total := 0
+	for {
+		var ended []int32
+		var queued bool
+		if err := pool.QueryRow(bounded, endSessionsStatement, identity, publisherHold, o.instance, hold.TakeID(), replaced.ExpiresAt).Scan(&ended, &queued); err != nil {
+			return fmt.Errorf("end the sessions, after %d ended: %w", total, err)
 		}
-		if err := pool.QueryRow(bounded, openSessionsStatement, ended, identity).Scan(&open); err != nil {
-			return fmt.Errorf("wait for %d of %d sessions to end: %w", open, len(ended), err)
+		if len(ended) == 0 && (total == 0 || !queued) {
+			break
 		}
+		for open := len(ended); open > 0; {
+			o.pause(bounded, endedSessionsCheck)
+			if err := pool.QueryRow(bounded, openSessionsStatement, ended, identity).Scan(&open); err != nil {
+				return fmt.Errorf("wait for %d of %d sessions to end: %w", open, len(ended), err)
+			}
+		}
+		total += len(ended)
+		o.pause(bounded, nextEndingPause)
 	}
-	if len(ended) > 0 {
+	if total > 0 {
 		slog.Info("dispatch outbox: ended the replaced holder's database sessions",
-			"instance", o.instance, "replaced", replaced.Holder, "sessions", len(ended))
+			"instance", o.instance, "replaced", replaced.Holder, "sessions", total)
 	}
 	return nil
+}
+
+func (o *Outbox) pause(ctx context.Context, d time.Duration) {
+	timer := o.clock.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C():
+	case <-ctx.Done():
+	}
 }

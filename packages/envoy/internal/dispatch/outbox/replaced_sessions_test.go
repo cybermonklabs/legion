@@ -3,14 +3,18 @@ package outbox
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -33,14 +37,56 @@ func openServerStore(t *testing.T, database *store.Store, identity uuid.UUID, op
 	return opened
 }
 
-func openTransaction(t *testing.T, database *store.Store) (tx pgx.Tx, pid uint32) {
+const (
+	lockTheIssue       = `select from issues where key = 'T-1' for update`
+	idleInATransaction = `xact_start is not null and wait_event_type = 'Client'`
+)
+
+func openTransaction(t *testing.T, database *store.Store, statements ...string) (tx pgx.Tx, pid uint32) {
 	t.Helper()
 	tx, err := database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatalf("begin a transaction: %v", err)
 	}
 	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-	return tx, tx.Conn().PgConn().PID()
+	if err := storetest.LetSitIdle(t.Context(), tx); err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range statements {
+		if _, err := tx.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("run %q in the transaction: %v", statement, err)
+		}
+	}
+	pid = tx.Conn().PgConn().PID()
+	awaitActivity(t, database, pid, idleInATransaction)
+	return tx, pid
+}
+
+func awaitActivity(t *testing.T, database *store.Store, pid uint32, shown string) {
+	t.Helper()
+	waitFor(t, fmt.Sprintf("session %d with %s", pid, shown), func() bool {
+		var is bool
+		if err := database.Pool.QueryRow(t.Context(), `select exists (select from pg_stat_activity where pid = $1 and `+shown+`)`, int64(pid)).Scan(&is); err != nil {
+			t.Fatalf("read the activity of session %d: %v", pid, err)
+		}
+		return is
+	})
+}
+
+func startStatement(t *testing.T, database *store.Store, statement string) (pid uint32, answered <-chan error) {
+	t.Helper()
+	conn, err := database.Pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatalf("open a session for %q: %v", statement, err)
+	}
+	pid = conn.Conn().PgConn().PID()
+	answers := make(chan error, 1)
+	go func() {
+		defer conn.Release()
+		_, err := conn.Exec(t.Context(), statement)
+		answers <- err
+	}()
+	return pid, answers
 }
 
 func sessionStands(t *testing.T, database *store.Store, pid uint32) bool {
@@ -71,10 +117,12 @@ func TestATakeOverEndsTheSessionsOfTheHolderWhoseLapsedRowItReplaces(t *testing.
 			alike[len(alike)-1] ^= 1
 			earlierStore := openServerStore(t, database, earlier)
 
-			open, openPID := openTransaction(t, earlierStore)
-			if _, err := open.Exec(t.Context(), `select from issues where key = 'T-1' for update`); err != nil {
-				t.Fatalf("lock the issue in the earlier holder's transaction: %v", err)
+			_, openPID := openTransaction(t, earlierStore, lockTheIssue)
+			kept, err := earlierStore.Pool.Acquire(t.Context())
+			if err != nil {
+				t.Fatalf("open a session of the earlier holder: %v", err)
 			}
+			defer kept.Release()
 			others := map[string]uint32{}
 			_, others["a third process"] = openTransaction(t, openServerStore(t, database, uuid.New()))
 			_, others["a process whose identity differs in its last character"] = openTransaction(t, openServerStore(t, database, alike))
@@ -83,6 +131,17 @@ func TestATakeOverEndsTheSessionsOfTheHolderWhoseLapsedRowItReplaces(t *testing.
 				t.Fatalf("end the earlier hold: %v", err)
 			}
 			_, others["the earlier holder, opened once its hold had ended"] = openTransaction(t, openServerStore(t, database, earlier))
+			begun, err := kept.Begin(t.Context())
+			if err != nil {
+				t.Fatalf("begin a transaction of the earlier holder once its hold had ended: %v", err)
+			}
+			defer func() { _ = begun.Rollback(context.Background()) }()
+			if err := storetest.LetSitIdle(t.Context(), begun); err != nil {
+				t.Fatal(err)
+			}
+			begunLater := kept.Conn().PgConn().PID()
+			awaitActivity(t, database, begunLater, idleInATransaction)
+			others["the earlier holder, whose transaction began once its hold had ended"] = begunLater
 
 			box := New(Deps{Store: openServerStore(t, database, later), Instance: later})
 			box.endReplacedSessions(t.Context(), takeHold(t, box))
@@ -96,7 +155,7 @@ func TestATakeOverEndsTheSessionsOfTheHolderWhoseLapsedRowItReplaces(t *testing.
 				}
 			}
 			if row.ends {
-				if _, err := database.Pool.Exec(t.Context(), `select from issues where key = 'T-1' for update nowait`); err != nil {
+				if _, err := database.Pool.Exec(t.Context(), lockTheIssue+` nowait`); err != nil {
 					t.Errorf("lock the issue once the take-over ended the replaced sessions: %v", err)
 				}
 			}
@@ -109,11 +168,16 @@ func openLapsedHolder(t *testing.T, database *store.Store) (holder *Outbox, sess
 	identity := uuid.New()
 	opened := openServerStore(t, database, identity)
 	_, session = openTransaction(t, opened)
-	holder = New(Deps{Store: opened, Instance: identity})
+	return lapseHolder(t, opened, identity), session
+}
+
+func lapseHolder(t *testing.T, opened *store.Store, identity uuid.UUID) *Outbox {
+	t.Helper()
+	holder := New(Deps{Store: opened, Instance: identity})
 	if err := takeHold(t, holder).Lapse(t.Context()); err != nil {
 		t.Fatalf("lapse the hold of %s: %v", identity, err)
 	}
-	return holder, session
+	return holder
 }
 
 func takeHoldForAnHour(t *testing.T, database *store.Store, box *Outbox) *duty.Hold {
@@ -126,6 +190,181 @@ func takeHoldForAnHour(t *testing.T, database *store.Store, box *Outbox) *duty.H
 		t.Fatalf("keep the row of the take of %s live: %d rows, %v", box.instance, tag.RowsAffected(), err)
 	}
 	return hold
+}
+
+func openTakeOver(t *testing.T, database *store.Store, timers clock.Clock) (*Outbox, *duty.Hold) {
+	t.Helper()
+	later := uuid.New()
+	box := New(Deps{Store: openServerStore(t, database, later), Instance: later})
+	box.clock, box.holdClock = clocktest.TimeoutsAtGiveUp(t, timers), clocktest.New(time.Now())
+	return box, takeHoldForAnHour(t, database, box)
+}
+
+func takeOver(t *testing.T, database *store.Store) {
+	t.Helper()
+	box, hold := openTakeOver(t, database, clock.Real())
+	box.endReplacedSessions(t.Context(), hold)
+	if box.unended.Holder != uuid.Nil {
+		t.Errorf("the take-over left the sessions of %s to a second try", box.unended.Holder)
+	}
+}
+
+func TestATakeOverLeavesAStatementAtWorkToEnd(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", nil)
+	blocking, blockingPID := openTransaction(t, database, lockTheIssue)
+	identity := uuid.New()
+	replaced := openServerStore(t, database, identity)
+	_, frozen := openTransaction(t, replaced)
+	sleeping, slept := startStatement(t, replaced, `select pg_sleep(600)`)
+	awaitActivity(t, database, sleeping, `wait_event = 'PgSleep'`)
+	waiting, locked := startStatement(t, replaced, lockTheIssue)
+	if err, early := storetest.WaitForQueuedBehindBackend(t, database, blockingPID, waiting, locked); early {
+		t.Fatalf("setup: the statement that has to wait for the issue answered %v", err)
+	}
+	lapseHolder(t, replaced, identity)
+
+	takeOver(t, database)
+
+	if sessionStands(t, database, frozen) {
+		t.Error("the take-over left the session that waited for its client inside a transaction")
+	}
+	for whose, pid := range map[string]uint32{"running a statement": sleeping, "waiting for another process's lock": waiting} {
+		if !sessionStands(t, database, pid) {
+			t.Errorf("the take-over ended the session %s", whose)
+		}
+	}
+	if _, err := database.Pool.Exec(t.Context(), `select pg_cancel_backend($1)`, int64(sleeping)); err != nil {
+		t.Fatalf("cancel the statement at work: %v", err)
+	}
+	var ended *pgconn.PgError
+	if err := testwait.Receive(t, "the statement at work to answer its cancel", slept); !errors.As(err, &ended) || ended.Code != pgerrcode.QueryCanceled {
+		t.Errorf("after the take-over, the statement at work ended with %v, want the test's cancel", err)
+	}
+	if err := blocking.Rollback(t.Context()); err != nil {
+		t.Fatalf("free the issue: %v", err)
+	}
+	if err := testwait.Receive(t, "the statement that waited for the issue to answer", locked); err != nil {
+		t.Errorf("after the take-over, the statement that waited for another process's lock ended with %v, want the lock", err)
+	}
+}
+
+func TestATakeOverEndsATransactionThatWaitedForAnotherOfTheReplacedHolder(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", nil)
+	identity := uuid.New()
+	replaced := openServerStore(t, database, identity)
+	_, first := openTransaction(t, replaced, lockTheIssue)
+	queued, second := openTransaction(t, replaced)
+	locked := make(chan error, 1)
+	go func() {
+		_, err := queued.Exec(t.Context(), lockTheIssue)
+		locked <- err
+	}()
+	if err, early := storetest.WaitForQueuedBehindBackend(t, database, first, second, locked); early {
+		t.Fatalf("setup: the second lock of the issue answered %v beside the first", err)
+	}
+	lapseHolder(t, replaced, identity)
+
+	timers := clocktest.New(time.Time{})
+	box, hold := openTakeOver(t, database, timers)
+	box.clock = timers
+	limit := timers.Now().Add(2 * time.Second)
+	done := make(chan struct{})
+	go func() {
+		box.endReplacedSessions(t.Context(), hold)
+		close(done)
+	}()
+	timers.AwaitArmedAt(t, "the limit shared by the ending rounds", limit)
+	if err := testwait.Receive(t, "the second lock of the issue to answer", locked); err != nil {
+		t.Fatalf("the second transaction did not get the freed lock: %v", err)
+	}
+	awaitActivity(t, database, second, idleInATransaction)
+	for _, pid := range []uint32{first, second} {
+		waitFor(t, fmt.Sprintf("the ended session %d to leave", pid), func() bool {
+			select {
+			case <-done:
+				t.Fatalf("the take-over returned while session %d, which waits for its client inside a transaction, still stood", pid)
+			default:
+			}
+			return !sessionStands(t, database, pid)
+		})
+		checkAt := timers.Now().Add(endedSessionsCheck)
+		timers.AwaitArmedAt(t, "the check that the ended session has left", checkAt)
+		timers.Set(checkAt)
+		lookAt := timers.Now().Add(nextEndingPause)
+		timers.AwaitArmedAt(t, "the pause before looking for another session", lookAt)
+		timers.Set(lookAt)
+	}
+	testwait.Receive(t, "the take-over to end the queued transactions", done)
+	if box.unended.Holder != uuid.Nil {
+		t.Errorf("the take-over left the sessions of %s to a second try", box.unended.Holder)
+	}
+	if !timers.Now().Before(limit) {
+		t.Errorf("the rounds ended at %s, want before the shared limit %s", timers.Now(), limit)
+	}
+	for which, pid := range map[string]uint32{"had the lock": first, "waited for it": second} {
+		if sessionStands(t, database, pid) {
+			t.Errorf("the take-over left the session of the transaction that %s", which)
+		}
+	}
+	if _, err := database.Pool.Exec(t.Context(), lockTheIssue+` nowait`); err != nil {
+		t.Errorf("lock the issue after the take-over: %v", err)
+	}
+}
+
+func TestATakeOverLeavesAnIndexBuildToEndValid(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	index := store.SearchIndexes()[0].Name
+	if _, err := database.Pool.Exec(t.Context(), `drop index `+index); err != nil {
+		t.Fatalf("drop %s: %v", index, err)
+	}
+	writing, _ := openTransaction(t, database, `lock table search_items in row exclusive mode`)
+	identity := uuid.New()
+	replaced := openServerStore(t, database, identity)
+	type answer struct {
+		built []store.SearchIndexBuildResult
+		err   error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		built, err := replaced.BuildSearchIndexes(t.Context())
+		answered <- answer{built, err}
+	}()
+	building := testwait.Until(t, "the build of "+index+" to wait for the table's writer", func() (uint32, bool) {
+		var pid uint32
+		if err := database.Pool.QueryRow(t.Context(), `
+			select coalesce(min(p.pid), 0) from pg_stat_progress_create_index p join pg_class c on c.oid = p.index_relid
+			where p.datname = current_database() and c.relname = $1 and p.phase = 'waiting for writers before build'
+		`, index).Scan(&pid); err != nil {
+			t.Fatalf("read the progress of the build: %v", err)
+		}
+		return pid, pid != 0
+	})
+	_, frozen := openTransaction(t, replaced)
+	lapseHolder(t, replaced, identity)
+
+	takeOver(t, database)
+
+	if sessionStands(t, database, frozen) {
+		t.Error("the take-over left the session that waited for its client inside a transaction")
+	}
+	if !sessionStands(t, database, building) {
+		t.Error("the take-over ended the index build's session")
+	}
+	if err := writing.Rollback(t.Context()); err != nil {
+		t.Fatalf("end the table's writer: %v", err)
+	}
+	build := testwait.Receive(t, "the build to end", answered)
+	if build.err != nil || !slices.Equal(build.built, []store.SearchIndexBuildResult{{Name: index, Outcome: store.SearchIndexBuilt}}) {
+		t.Errorf("after the take-over, the build answered %+v, %v; want %s built", build.built, build.err, index)
+	}
+	if ready, err := database.SearchIndexesReady(t.Context()); err != nil || !ready {
+		t.Errorf("after the build, SearchIndexesReady answered %t, %v; want the index valid", ready, err)
+	}
 }
 
 func TestOnlyATakeOverThatStillHasTheHoldEndsTheReplacedSessions(t *testing.T) {
@@ -383,5 +622,54 @@ func TestATakeOverThatCannotEndTheReplacedSessionsKeepsTheHoldAndPublishes(t *te
 	}
 	if warned != 1 {
 		t.Errorf("the failed endings were logged at WARN %d times, want once with their cause:\n%s", warned, logged.String())
+	}
+}
+
+func TestAnEndingThatDoesNotAnswerHoldsTheFirstBatchForTwoSeconds(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	seedIssue(t, database, "T-1", nil)
+	event := appendEvent(t, database, broker, model.Event{
+		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: model.Message{ID: "0d8a3f1e-6f0b-4b52-9c1e-2f7f6d1c5a94", IssueKey: new("T-1"), Body: "After the limit."},
+	})
+	openLapsedHolder(t, database)
+	tries := make(chan context.Context, 2)
+	later := uuid.New()
+	opened := openServerStore(t, database, later, refusing(func(ctx context.Context, sql string) error {
+		if sql != endSessionsStatement {
+			return nil
+		}
+		tries <- ctx
+		<-ctx.Done()
+		return ctx.Err()
+	}))
+	box := New(Deps{
+		Store: opened, Instance: later, Publisher: &recordingPublisher{}, Broker: broker, Listen: opened.Pool.Listener,
+	})
+	timers := clocktest.New(time.Time{})
+	box.clock = timers
+	limit := timers.Now().Add(2 * time.Second)
+	stop := runOn(t, box)
+	defer stop()
+	first := testwait.Receive(t, "the statement that ends the replaced sessions", tries)
+	timers.AwaitArmedAt(t, "the limit of the ending", limit)
+
+	timers.Set(limit.Add(-time.Nanosecond))
+	if err := first.Err(); err != nil {
+		t.Errorf("the ending gave up before its 2 seconds: %v", err)
+	}
+	if publishedAt(t, database, event.ID) != nil {
+		t.Error("the first batch did not wait for the ending")
+	}
+
+	timers.Set(limit)
+	waitFor(t, "the first batch once the ending reached its limit", func() bool {
+		return publishedAt(t, database, event.ID) != nil
+	})
+	second := testwait.Receive(t, "the second try", tries)
+	if err := second.Err(); err != nil {
+		t.Errorf("the second try had ended when the first batch was published: %v", err)
 	}
 }

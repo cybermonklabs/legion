@@ -86,7 +86,7 @@ type Deps struct {
 	Store       *store.Store
 	UnsentReads *store.Pool
 	// Instance is the identity that the process's database sessions carry (store.WithIdentity), which
-	// the publisher hold's row then names, so that a process that replaces it can end them.
+	// the publisher hold's row then names, so that a process that replaces it can find them.
 	Instance  uuid.UUID
 	Publisher Publisher
 	// Broker wakes the outbox for every event this process commits.

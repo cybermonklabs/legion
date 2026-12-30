@@ -1449,9 +1449,13 @@ A shared pool with no configured name shows the ID alone.
 PostgreSQL keeps 63 bytes of a name, so only the last 26 bytes before the space remain: `X/dispatch-github-graphql-targeted` shows as `ch-github-graphql-targeted <process id>`.
 A step of the search index compaction shows `dispatch-search-index-compaction` alone while it runs.
 
-When a `worker` process takes the events outbox from a process whose hold lapsed, because that process froze or died, it first ends every session with that process's ID that began before the lapse, in its own database and under its own login.
-A frozen process then holds no lock that the new publisher waits for, and opens new sessions once it runs again.
+When a `worker` process takes the events outbox from a process whose hold lapsed, because that process froze, died or could not renew it, it first finds that process's sessions in its own database and under its own login.
+It ends only the sessions that wait for their client inside a transaction begun before the lapse.
+Work in progress, such as an index build or a VACUUM, goes on.
+Because a freed lock can pass to another transaction of the replaced process, the new publisher repeats this for at most 2 seconds.
+A process that lost its hold without freezing can lose such a transaction too, and that operation fails.
 The new publisher logs `dispatch outbox: ended the replaced holder's database sessions`, or, when it could not end them within 2 seconds, a warning, and publishes all the same.
+A statement still at work at the last look can keep its locks until it ends, and [the idle limits](/legion/dispatch/server/idle-transactions/) then apply to its transaction.
 
 | Role set | Connections at the default sizes | Lease callers |
 | --- | ---: | ---: |

@@ -131,8 +131,8 @@ const (
 )
 
 // ReplacedHold is another holder's lapsed hold that a take replaced. ExpiresAt is when it lapsed, on
-// the database's clock, which also dates each session (pg_stat_activity.backend_start): a process that
-// froze while it held the name opened all of its sessions before then.
+// the database's clock, which also dates each transaction (pg_stat_activity.xact_start): a process
+// that froze while it held the name began all of its open transactions before then.
 type ReplacedHold struct {
 	Holder    uuid.UUID
 	ExpiresAt time.Time

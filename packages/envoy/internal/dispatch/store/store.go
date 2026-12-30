@@ -127,7 +127,7 @@ func WithDecorator(decorators ...Decorator) OpenOption {
 
 // WithIdentity ends the application_name of each session of the store's pools with identity
 // (SessionName). A server process passes one of its own, so that the process that takes a lapsed
-// hold from it can find and end its sessions.
+// hold from it can find its sessions.
 func WithIdentity(identity uuid.UUID) OpenOption {
 	return func(o *openOptions) { o.identity = identity }
 }
