@@ -21,12 +21,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -287,11 +285,13 @@ func TestAStartingListenerTakesNoRoleMessageBeforeItCanDecideIt(t *testing.T) {
 	_, uri := testnats.Start(t)
 	listenertest.Provision(t, uri, nil)
 	conn := testnats.Connect(t, uri)
-	stopped := "ses_start_moment_" + id.New()
-	if _, err := listenertest.OpenRoleRegistry(t, conn).Upsert(store.Interest{SessionID: stopped, MachineID: "another-listener"}, []string{contracts.LegacyAgentSubject(stopped)}); err != nil {
-		t.Fatalf("write the interest row of %s: %v", stopped, err)
+	role := contracts.RoleTopicPrefix + "start-moment"
+	item := contracts.MessageEnvelope(contracts.Message{Text: "approved, go ahead"}, role, "start-moment")
+	message := marshalListenerEnvelope(t, item)
+	exceptions, err := conn.SubscribeSync(bus.ExceptionTopicPrefix + role)
+	if err != nil {
+		t.Fatalf("subscribe to the delivery exceptions of %s: %v", role, err)
 	}
-	wakes := subscribeWakes(t, conn)
 	relayed, reached, release := relayHolding(t, uri, "envoy-session-consumers")
 	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), relayed, "start-moment")
 	select {
@@ -302,7 +302,6 @@ func TestAStartingListenerTakesNoRoleMessageBeforeItCanDecideIt(t *testing.T) {
 		t.Fatalf("the listener never opened its session-consumer connection:\n%s", listener.Output.String())
 	}
 
-	role, message := contracts.RoleTopicPrefix+"start-moment", agentSubjectCopy(t, stopped).data
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	go func() {
@@ -322,7 +321,7 @@ func TestAStartingListenerTakesNoRoleMessageBeforeItCanDecideIt(t *testing.T) {
 	if err := conn.Publish(role, message); err != nil {
 		t.Fatalf("publish the role message to the started listener: %v", err)
 	}
-	awaitWake(t, wakes, wakeKindAgent, stopped)
+	assertDeliveryException(t, exceptions, item, "no_holder")
 }
 
 func TestTheStartsLastLineNamesTheCredentialOnlyAfterARefusal(t *testing.T) {
