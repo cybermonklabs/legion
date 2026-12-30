@@ -777,7 +777,7 @@ test("a missing anchor that lands before the document binds is recovered once it
     expect(remarked).toEqual([]);
     expect(within(composer).queryByText(/is not open/)).toBeNull();
 
-    await user.click(screen.getByRole("button", { name: "Bind the document" }));
+    await user.click(screen.getByText("Bind the document"));
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(2));
     expect(remarked).toEqual(["m-1"]);
     expect(createComment.mock.calls[1]?.[1].anchor).toEqual({
@@ -829,7 +829,7 @@ test("a Retry pressed while the document is still binding leaves one written mar
     });
     expect(remarked).toEqual([]);
 
-    await user.click(screen.getByRole("button", { name: "Bind the document" }));
+    await user.click(screen.getByText("Bind the document"));
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(3));
     expect(remarked).toEqual(["m-1"]);
     expect(createComment.mock.calls[2]?.[1].anchor).toEqual({
