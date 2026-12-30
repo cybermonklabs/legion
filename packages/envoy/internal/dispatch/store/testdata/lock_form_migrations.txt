@@ -2,6 +2,7 @@
 # lock_timeout of at most 3 s, or several at once with nowait. The test
 # TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation runs each beside a holder of its tables. A migration
 # that is not here takes ACCESS EXCLUSIVE on no table of the test's held list.
+20261225194950_issue_row_security.up.sql
 20261229080002_delivery_pull_request_deploys.up.sql
 20261229080003_merge_bot_queue_read_entries.up.sql
 20261229080004_repository_columns_other.up.sql
@@ -87,3 +88,4 @@
 20261229080128_legion_read_projects.up.sql
 20261229080129_issue_list_and_run_columns.up.sql
 20261229080130_departure_named_pull_requests.up.sql
+20261229080759_staging_unknown_names.up.sql

@@ -1,0 +1,3 @@
+v1 v2 SHUTTING_DOWN 503, v1 SHUTTING_DOWN 503	503	application/json	{}	{"code":"SHUTTING_DOWN","error":"m"}
+v2 problem v2 SHUTTING_DOWN 503, v1 SHUTTING_DOWN 503	503	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#shutting_down","title":"Service Unavailable","status":503,"detail":"m","code":"SHUTTING_DOWN","error":"m"}
+v2 v2 SHUTTING_DOWN 503, v1 SHUTTING_DOWN 503	503	application/json	{}	{"code":"SHUTTING_DOWN","error":"m"}
