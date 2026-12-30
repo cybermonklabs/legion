@@ -88,7 +88,7 @@ func (r *liveRun) diesWithTheLauncher(t *testing.T) {
 	before := len(r.daemon.ends())
 	r.liveTurn(t, "Call your tool exec_command once, with exactly the cmd `sleep 300` and with yield_time_ms 1000. Then call your tool "+
 		"spawn_agent once, for a new subagent, with a name that no earlier one has, with exactly the message \"Run the shell command "+
-		"`sleep 301` and wait until it ends.\" Do not wait for either of them. Then end your turn at once.")
+		"`sleep 301` and wait until it ends.\" Do not wait for either of them, and never start them again. Then end your turn at once.")
 	eventually(t, 3*time.Minute, "the turn did not end", func() bool { return len(r.daemon.ends()) > before })
 	if !r.seen.command("sleep 300") || !r.seen.subagent() {
 		t.Fatal("the model did not leave both jobs running when its turn ended")
@@ -100,9 +100,10 @@ func (r *liveRun) diesWithTheLauncher(t *testing.T) {
 func (r *liveRun) diesAlone(t *testing.T) {
 	before, known := len(r.daemon.ends()), len(r.seen.threads())
 	r.liveTurn(t, "Call your tool spawn_agent once, for a new subagent, with a name that no earlier one has, with exactly the message "+
-		"\"Answer with the word READY only.\" Do not wait for it. Then call your tool exec_command with the cmd `sleep 302` and with yield_time_ms 30000.")
-	eventually(t, 2*time.Minute, "the model did not start `sleep 302`, or its subagent did not end", func() bool {
-		return r.seen.command("sleep 302") && len(r.seen.threads()) > known && !r.seen.subagent()
+		"\"Answer with the word READY only.\" Do not wait for it, and never start it again. Then call your tool exec_command with the cmd "+
+		"`sleep 25` and with yield_time_ms 30000.")
+	eventually(t, 2*time.Minute, "the model did not start `sleep 25`, or its subagent did not end before that", func() bool {
+		return r.seen.command("sleep 25") && len(r.seen.threads()) > known && !r.seen.subagent()
 	})
 	if err := exec.Command("pkill", "-KILL", "-P", strconv.Itoa(r.host.processes[len(r.host.processes)-1].cmd.Process.Pid)).Run(); err != nil {
 		t.Fatalf("kill Codex below its adapter: %v", err)
