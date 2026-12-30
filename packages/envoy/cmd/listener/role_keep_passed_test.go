@@ -230,6 +230,8 @@ func TestAWalkForwardsListsOrStopsByWhatItKnowsOfTheHolder(t *testing.T) {
 		{name: "may have it, no older listener can run", answers: []string{restricted}, list: private, want: keptCopyGone},
 		{name: "may have it, one can", answers: []string{open}, list: private, want: keptCopyGone},
 		{name: "may have it by the open answer, with no list", answers: []string{open}, origin: inPrivate, want: keptCopyGone},
+		{name: "names only the holder's projects, the list unreadable", answers: []string{restricted}, list: unlisted, want: keptCopyGone},
+		{name: "an agent's message, the answer unreadable", answers: []string{restricted, unread}, list: private, source: "agent", want: keptCopyGone},
 
 		{name: "may not have it by Dispatch, no older listener can run", answers: []string{restricted}, list: private, arrange: refused, want: keptCopyPassed},
 		{name: "may not have it by the list, one can", answers: []string{open}, list: private, origin: inPrivate, want: keptCopyPassed},

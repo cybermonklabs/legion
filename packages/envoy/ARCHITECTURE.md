@@ -1041,7 +1041,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A copy that nobody can decide about goes on that list only while no earlier listener can run, since an earlier listener drops the list at its first write of the cursor.
   None may run while the stored privacy answer is `restricted`, and the listener takes that to hold while the answer cannot be read and `restricted` was the last one that it read.
   Otherwise the walk stops at such a copy and leaves the cursor as it is, and the lane waits there for the next walk.
-  A copy is undecided when Dispatch does not answer, when the stored answer or the list of private projects cannot be read, when the role or the registration changed during the question, and when the registration records no credential.
+  A copy is undecided when Dispatch does not answer, when the stored answer or the list of private projects cannot be read and the copy needs it, when the role or the registration changed during the question, and when the registration records no credential.
+  An agent's own message needs no stored answer, and a copy that names only projects of the holder's registration needs no list, so each of them goes out while the one that it does not need cannot be read.
   A listener without a list of private projects goes by the stored answer: under `open` the holder may have the copy, and under any other answer a copy that names a project outside the holder's registration is undecided.
   The list of copies stands in the one record that already says how far the lane is, so that no second record can disagree with it.
   Each walk looks at the listed copies first, oldest first.
