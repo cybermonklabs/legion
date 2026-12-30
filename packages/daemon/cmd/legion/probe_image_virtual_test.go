@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -206,5 +208,32 @@ func TestProbeImageRequiresVwsdForVirtualWorkspaces(t *testing.T) {
 				t.Fatalf("probe-image stderr %q, want a virtual-workspace diagnostic naming %s and %q", stderr.String(), path, tc.want)
 			}
 		})
+	}
+}
+
+func TestVwsdProbeNamesThePermissionsThatPreventExec(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	interpreter := filepath.Join(dir, "interpreter")
+	if err := os.WriteFile(interpreter, []byte("#!/bin/sh\nexit 0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "vwsd")
+	if err := os.WriteFile(path, []byte("#!"+interpreter+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	err := checkVwsd(t.Context(), path)
+	if !errors.Is(err, syscall.EACCES) {
+		t.Fatalf("checkVwsd = %v, want permission denied at exec", err)
+	}
+	for _, want := range []string{
+		path,
+		fmt.Sprintf("is not executable by the probe user (uid %d", os.Geteuid()),
+		"mode 0755",
+		fmt.Sprintf("owner %d:", os.Geteuid()),
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("checkVwsd = %v, want permission diagnostic containing %q", err, want)
+		}
 	}
 }

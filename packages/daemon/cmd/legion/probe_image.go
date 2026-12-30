@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -59,12 +60,8 @@ func checkVwsd(ctx context.Context, path string) error {
 	if err != nil {
 		return fmt.Errorf("--virtual-workspace: cannot inspect vwsd: %w", err)
 	}
-	mode := info.Mode()
-	if !mode.IsRegular() {
+	if !info.Mode().IsRegular() {
 		return fmt.Errorf("--virtual-workspace: %s is not a regular file", path)
-	}
-	if mode.Perm()&0o111 == 0 {
-		return fmt.Errorf("--virtual-workspace: %s is not executable", path)
 	}
 
 	if _, bounded := ctx.Deadline(); !bounded {
@@ -76,6 +73,9 @@ func checkVwsd(ctx context.Context, path string) error {
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
 			err = ctx.Err()
+		} else if stat, ok := info.Sys().(*syscall.Stat_t); ok && errors.Is(err, os.ErrPermission) {
+			return fmt.Errorf("--virtual-workspace: %s is not executable by the probe user (uid %d, mode %04o, owner %d:%d): %w",
+				path, os.Geteuid(), stat.Mode&0o7777, stat.Uid, stat.Gid, err)
 		}
 		return fmt.Errorf("--virtual-workspace: cannot run %s git-credential: %w", path, err)
 	}

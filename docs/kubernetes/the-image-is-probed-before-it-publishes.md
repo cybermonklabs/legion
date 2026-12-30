@@ -110,7 +110,10 @@ For a derived image ([Per-deployment toolchains layer on top](per-deployment-too
 Every check after the launch probes runs as in the image build: the capability table with its `claude-code` row, the read of `retry.modelFallback`, the reads of `omp --version` and `omp --help`, and the roles' overlays.
 An ordinary boot probe's OK line says `session-storage=skipped`:
 `probe-image: OK (/opt/omp/bin/omp) session-storage=skipped extensions=discovered agent-models=resolved capabilities=checked model-fallback=<state> omp-version=<version> omp-session-id=<state> omp-resume-in-cwd=<state> daemon-api-version=<N>`.
-A [virtual workspace image](a-virtual-workspace.md#the-pod) must also report `vwsd=runnable` before the final `daemon-api-version=<N>` field.
+A [virtual workspace image](a-virtual-workspace.md#the-pod) must report `vwsd=runnable` between `omp-resume-in-cwd=<state>` and the final `daemon-api-version=<N>` on the same line.
+The boot probe runs as user ID 1000 and must be able to execute `/opt/lattice/bin/vwsd`.
+The virtual workspace sidecar runs as root.
+If the probe cannot execute the file because of a permissions error, it reports the path, file mode, owner and user ID.
 Any other value of `LEGION_IMAGE_PROBE_RUN` makes the command exit 2 before any check runs, with `legion probe-image: LEGION_IMAGE_PROBE_RUN is "<value>": it takes only boot, which the daemon's probe Sandbox sets, or no value`.
 The variable is the daemon's alone: `CheckPod` refuses the name in `runtime.kubernetes.pod.env` and as a `provider_keys` variable (`packages/daemon/internal/runtime/sandbox/operatorpod.go`).
 A daemon whose build predates the variable sets none, and an image whose `legion` predates it ignores it.

@@ -930,7 +930,7 @@ func (r *Runtime) judge(name, digest string, pod *corev1.Pod, logTail string, lo
 	if !strings.Contains(logTail, bootprobe.OKPrefix) {
 		return imageRefusal(digest, "pod %s Succeeded without printing %s — log tail: %s", name, bootprobe.OKPrefix, logTail)
 	}
-	confirmed, ok := bootprobe.ConfirmedContract(logTail)
+	confirmed, vwsdRunnable, ok := bootprobe.ConfirmedResult(logTail)
 	if !ok {
 		return imageRefusal(digest, "pod %s Succeeded without confirming daemon API contract %d (its legion CLI predates the check) — log tail: %s", name, p.Contract, logTail)
 	}
@@ -948,7 +948,7 @@ func (r *Runtime) judge(name, digest string, pod *corev1.Pod, logTail string, lo
 		return imageRefusal(digest, "pod %s Succeeded without the extensions=discovered mark: its legion CLI predates the discovery-on pod lane and its profile links the plugins a pod names explicitly, which a pod of this daemon would load twice — build the image from this daemon's commit — log tail: %s",
 			name, logTail)
 	}
-	if r.probeChecksVirtualWorkspace(p) && !bootprobe.VwsdRunnable(logTail) {
+	if r.probeChecksVirtualWorkspace(p) && !vwsdRunnable {
 		return imageRefusal(digest, "pod %s Succeeded without the %s mark: its legion CLI did not confirm it can run %s, which a virtual workspace pod needs — build the image from this daemon's commit — log tail: %s",
 			name, bootprobe.VwsdRunnableMark, VWSDBinary, logTail)
 	}

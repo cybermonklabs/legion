@@ -55,25 +55,37 @@ func TestTheBlockWorkProbeOfASeparateWorkerImageIsNotVirtual(t *testing.T) {
 
 func TestProbeImageRequiresRunnableVwsdEvidenceForVirtualWorkspaces(t *testing.T) {
 	t.Parallel()
-	const before = "probe-image: OK (/opt/omp/bin/omp) session-storage=skipped extensions=discovered agent-models=resolved capabilities=checked model-fallback=off omp-version=omp/18.18.6 omp-session-id=taken omp-resume-in-cwd=taken"
+	const prefix = "probe-image: OK ("
+	const omp = "/opt/omp/bin/omp"
+	const fields = ") session-storage=skipped extensions=discovered agent-models=resolved capabilities=checked model-fallback=off omp-version=omp/18.18.6 omp-session-id=taken"
+	const resume = " omp-resume-in-cwd=taken"
 	const contract = " daemon-api-version=3"
-	const oldLine = before + contract
-	const marked = before + " vwsd=runnable" + contract
+	const mark = " vwsd=runnable"
+	const oldLine = prefix + omp + fields + resume + contract
+	const marked = prefix + omp + fields + resume + mark + contract
+	const missing = "without the vwsd=runnable mark: its legion CLI did not confirm it can run /opt/lattice/bin/vwsd"
 	for _, tc := range []struct {
 		name, log string
-		wantError bool
+		want      string
 	}{
-		{name: "older worker", log: oldLine, wantError: true},
+		{name: "older worker", log: oldLine, want: missing},
 		{name: "the check passed", log: marked},
-		{name: "marker on another line", log: oldLine + "\nvwsd=runnable", wantError: true},
-		{name: "marker is only a prefix", log: before + " vwsd=runnable-no" + contract, wantError: true},
+		{name: "a path with spaces and parentheses", log: prefix + omp + " (wrapper)" + fields + resume + mark + contract},
+		{name: "marker inside the path", log: prefix + omp + " vwsd=runnable wrapper" + fields + resume + contract, want: missing},
+		{name: "marker on an unrelated result line", log: oldLine + "\nprobe-image: OK (unrelated) vwsd=runnable daemon-api-version=99", want: missing},
+		{name: "marker on a later result with the same contract", log: oldLine + "\n" + marked, want: missing},
+		{name: "marker after the contract", log: oldLine + mark, want: "without confirming daemon API contract"},
+		{name: "marker on another line", log: oldLine + "\nvwsd=runnable", want: missing},
+		{name: "marker is only a prefix", log: prefix + omp + fields + resume + " vwsd=runnable-no" + contract, want: missing},
+		{name: "marker is before the resume field", log: prefix + omp + fields + mark + resume + contract, want: missing},
+		{name: "path has no closing parenthesis", log: prefix + omp + fields[1:] + resume + mark + contract, want: missing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			g := newProbeRig(t, nil, withOptions(func(o *Options) { o.Sandbox = virtualSandbox(testVirtual()) })).succeeds(tc.log)
 			err := g.probe(probeOptions(t))
-			if tc.wantError {
-				wantContains(t, err, "without the vwsd=runnable mark", "/opt/lattice/bin/vwsd")
+			if tc.want != "" {
+				wantContains(t, err, tc.want)
 			} else if err != nil {
 				t.Fatalf("ProbeImage = %v, want a pass", err)
 			}

@@ -216,11 +216,6 @@ var extensionsDiscovered = markPattern(extensionsMark)
 
 func ExtensionsDiscovered(output string) bool { return extensionsDiscovered.MatchString(output) }
 
-var vwsdRunnable = markPattern(VwsdRunnableMark)
-
-// VwsdRunnable reports whether the image's OK line confirms the executable check.
-func VwsdRunnable(output string) bool { return vwsdRunnable.MatchString(output) }
-
 var modelFallbackState = markPattern(modelFallbackMark)
 
 func ModelFallback(output string) string { return markValue(modelFallbackState, output) }
@@ -237,18 +232,44 @@ var resumeInCWDFlagState = markPattern(resumeInCWDFlagMark)
 
 func ResumeInCWDFlag(output string) string { return markValue(resumeInCWDFlagState, output) }
 
-var confirmation = regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(OKPrefix) + ` .* daemon-api-version=([0-9]+)$`)
+const contractField = " daemon-api-version="
+
+var confirmation = regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(OKPrefix) + ` (.*)` + contractField + `([0-9]+)$`)
 
 func ConfirmedContract(output string) (int, bool) {
+	contract, _, ok := ConfirmedResult(output)
+	return contract, ok
+}
+
+// ConfirmedResult reads the contract and vwsd evidence from the first result line that confirms a contract.
+func ConfirmedResult(output string) (contract int, vwsdRunnable, ok bool) {
 	match := confirmation.FindStringSubmatch(output)
 	if match == nil {
-		return 0, false
+		return 0, false, false
 	}
-	contract, err := strconv.Atoi(match[1])
+	contract, err := strconv.Atoi(match[2])
 	if err != nil {
-		return 0, false
+		return 0, false, false
 	}
-	return contract, true
+	return contract, hasVwsdEvidence(match[1]), true
+}
+
+func hasVwsdEvidence(result string) bool {
+	beforeMarker, ok := strings.CutSuffix(result, " "+VwsdRunnableMark)
+	if !ok || !strings.HasPrefix(beforeMarker, "(") {
+		return false
+	}
+	pathEnd := strings.LastIndex(beforeMarker, ") "+sessionStorageMark)
+	resumeField := strings.LastIndexByte(beforeMarker, ' ')
+	if pathEnd < 0 || pathEnd >= resumeField {
+		return false
+	}
+	switch beforeMarker[resumeField+1:] {
+	case resumeInCWDFlagMark + OmpFlagTaken, resumeInCWDFlagMark + OmpFlagAbsent, resumeInCWDFlagMark + OmpFlagUnread:
+		return true
+	default:
+		return false
+	}
 }
 
 const natsUserPrefix = "probe-image: nats-nkey-user="
