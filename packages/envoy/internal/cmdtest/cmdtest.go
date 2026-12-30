@@ -243,9 +243,9 @@ func buildEntry(c Command) (Command, string, *builtBinary, error) {
 	if c.Env == nil {
 		c.Env = os.Environ()
 	}
-	c.Env = buildEnv(c.Env)
+	c.Env = append(buildEnv(c.Env), "PWD="+c.Dir)
 	overlay := os.Getenv("ENVOY_TEST_GO_OVERLAY")
-	parts := append([]string{c.Name, c.Dir, c.Target, overlay, strconv.Itoa(len(c.Flags))}, c.Flags...)
+	parts := append([]string{c.Name, c.Dir, c.Target, overlay, os.Getenv("PATH"), strconv.Itoa(len(c.Flags))}, c.Flags...)
 	key := strings.Join(append(parts, c.Env...), "\x00")
 	entry, _ := built.LoadOrStore(key, &builtBinary{})
 	return c, overlay, entry.(*builtBinary), nil
@@ -253,7 +253,8 @@ func buildEntry(c Command) (Command, string, *builtBinary, error) {
 
 func buildEnv(env []string) []string {
 	return slices.DeleteFunc(slices.Clone(env), func(entry string) bool {
-		return strings.HasPrefix(entry, "DISPATCH_") || strings.HasPrefix(entry, "ENVOY_") || strings.HasPrefix(entry, "CMD_DISPATCH_")
+		return strings.HasPrefix(entry, "DISPATCH_") || strings.HasPrefix(entry, "ENVOY_") || strings.HasPrefix(entry, "CMD_DISPATCH_") ||
+			strings.HasPrefix(entry, "PWD=")
 	})
 }
 
@@ -274,6 +275,9 @@ func (b sharedBinary) builtWith(env []string) bool {
 	for _, entry := range env {
 		name, value, _ := strings.Cut(entry, "=")
 		ours[name] = value
+	}
+	if ours["PATH"] != os.Getenv("PATH") {
+		return false
 	}
 	for _, name := range b.Unread {
 		delete(theirs, name)

@@ -9,18 +9,20 @@ import (
 )
 
 func TestABuildTakesTheProgramThatTheCallerBuiltFromTheSameSettings(t *testing.T) {
-	// Not parallel: t.Setenv.
+	// Not parallel: t.Setenv, t.Chdir.
 	useBuildDir(t)
 	dir, path := t.TempDir(), filepath.Join(t.TempDir(), "one")
+	t.Chdir(filepath.Dir(path))
+	t.Setenv("PATH", "/go/bin")
 	if err := os.WriteFile(path, nil, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	command := func() Command {
-		return Command{Name: "one", Dir: dir, Flags: []string{"-tags", "a"}, Env: []string{"HOME=/home/caller", "CC=older", "TMPDIR=/tmp/of-the-test", "CC=cc"}}
+		return Command{Name: "one", Dir: dir, Flags: []string{"-tags", "a"}, Env: []string{"HOME=/home/caller", "CC=older", "PATH=/go/bin", "TMPDIR=/tmp/of-the-test", "CC=cc"}}
 	}
 	named := sharedBinary{
 		Name: "one", Dir: dir, Flags: []string{"-tags", "a"}, Path: path,
-		Env: map[string]string{"HOME": "/home/caller", "CC": "cc", "TMPDIR": "/tmp/of-the-caller"}, Unread: []string{"TMPDIR"},
+		Env: map[string]string{"HOME": "/home/caller", "CC": "cc", "PATH": "/go/bin", "TMPDIR": "/tmp/of-the-caller"}, Unread: []string{"TMPDIR"},
 	}
 	list := func(binaries ...sharedBinary) {
 		t.Helper()
@@ -60,6 +62,11 @@ func TestABuildTakesTheProgramThatTheCallerBuiltFromTheSameSettings(t *testing.T
 	if find(command(), "/overlay.json") != "" {
 		t.Error("a build with an overlay took the program built without it")
 	}
+	t.Setenv("PATH", "/other/bin")
+	if find(command(), "") != "" {
+		t.Error("a build took the program although this process finds another go than the caller")
+	}
+	t.Setenv("PATH", "/go/bin")
 	unsaid := named
 	unsaid.Unread = nil
 	if list(unsaid); find(command(), "") != "" {
@@ -69,7 +76,7 @@ func TestABuildTakesTheProgramThatTheCallerBuiltFromTheSameSettings(t *testing.T
 	for what, spoil := range map[string]func(*sharedBinary){
 		"no flag list":    func(b *sharedBinary) { b.Flags = nil },
 		"no environment":  func(b *sharedBinary) { b.Env = nil },
-		"a relative path": func(b *sharedBinary) { b.Path = "shared_binaries_test.go" },
+		"a relative path": func(b *sharedBinary) { b.Path = filepath.Base(path) },
 		"no file":         func(b *sharedBinary) { b.Path = path + ".gone" },
 		"a directory":     func(b *sharedBinary) { b.Path = dir },
 	} {
