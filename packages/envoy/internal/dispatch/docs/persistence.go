@@ -285,7 +285,6 @@ func lockDocumentRoom(ctx context.Context, tx pgx.Tx, room string) error {
 	if err := store.ExecLockWait(ctx, tx, documentRoomLockSQL, room); err != nil {
 		return fmt.Errorf("lock document room: %w", err)
 	}
-	// kept for one release: roll-window-attributes
 	// kept for one release: stored-ask-state
 	ledgerFrom(ctx).dropMembersAhead(room)
 	return nil

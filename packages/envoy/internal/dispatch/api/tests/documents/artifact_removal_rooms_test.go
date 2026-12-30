@@ -519,7 +519,6 @@ func restoreWithStaleAppend(t *testing.T, afterRefusal bool) {
 		Settle:               time.Hour,
 		DocumentsTestOptions: apitest.DocumentsTestOptions{DocumentDeleteFile: flag},
 	})
-	apitest.RegisterTwoBuilds(t, database)
 	issue := apitest.CreateInteractionIssue(t, deleting, "FORK", "Restore a document with a stale room", "# Spec\n").Key
 	document := apitest.UploadDocument(t, deleting, "/api/v1/issues/"+issue, "fork.md", documentOf("Notes", "The text before delete.",
 		askBlockText("fork_q", "Which store keeps the records?"))).Artifact.ID

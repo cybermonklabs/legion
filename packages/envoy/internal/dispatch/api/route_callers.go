@@ -2,9 +2,7 @@ package api
 
 import (
 	"context"
-	"fmt"
 	"net/http"
-	"slices"
 	"sort"
 	"strconv"
 
@@ -97,7 +95,6 @@ func (s *server) gateCallerScopes(route core.ApiRoute, next http.HandlerFunc) ht
 	if facts.NoCredential {
 		return next
 	}
-	scopes, alternative := facts.Scopes, facts.Alternative
 	if facts.ScopeRefuses != nil {
 		next = s.refusingGate(route, facts.ScopeRefuses, next)
 	}
@@ -105,33 +102,27 @@ func (s *server) gateCallerScopes(route core.ApiRoute, next http.HandlerFunc) ht
 		actor, human, _ := core.AdmittedCallerOf(r)
 		timed := core.AuthTimeOf(r.Context())
 		timed.Start()
-		lacked := -1
-		if !(alternative == core.ControllerRuleForAPI && provesControllerSession(actor)) {
-			lacked = slices.IndexFunc(scopes, func(scope string) bool {
-				return !actor.Credential.Holds(scope)
-			})
-		}
-		if alternative == core.DocumentDeleteRuleForAPI {
+		refusal := callerScopesRefusal(actor, facts)
+		if facts.Alternative == core.DocumentDeleteRuleForAPI {
 			flag := s.DocumentDeleteFlag()
 			r = r.WithContext(context.WithValue(r.Context(), documentDeleteRequestFlagKey{}, flag))
-			if lacked >= 0 {
+			if refusal != nil {
 				var allowed bool
 				r, allowed = s.markedDeleteAllowsCaller(r, flag, actor, human)
 				if allowed {
-					lacked = -1
+					refusal = nil
 				}
 			}
 		}
 		timed.Stop()
-		if lacked >= 0 {
-			core.RefuseMissingScope(w, r, scopes[lacked], fmt.Sprintf(
-				"this request's credential does not hold the %s scope, which this route requires", scopes[lacked]))
+		if refusal != nil {
+			s.WriteHandlerError(w, r, refusal)
 			return
 		}
 		next(w, r)
 	})
 	if route.Sight == core.SightProjectSettingsForAPI {
-		admitted = s.HoldOpenViewer("limited members cannot change project settings", admitted)
+		admitted = s.HoldOpenViewer(projectSettingsRefusal, admitted)
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		timed := core.AuthTimeOf(r.Context())
@@ -145,6 +136,15 @@ func (s *server) gateCallerScopes(route core.ApiRoute, next http.HandlerFunc) ht
 		caller := core.ResolvedCaller{Actor: actor, Human: human}
 		admitted(w, core.AdmitCaller(r, caller))
 	}
+}
+
+const projectSettingsRefusal = "limited members cannot change project settings"
+
+func callerScopesRefusal(actor model.Actor, facts core.CallerKindFacts) error {
+	if facts.Alternative == core.ControllerRuleForAPI && provesControllerSession(actor) {
+		return nil
+	}
+	return core.RouteScopeRefusal(actor.Credential, facts.Scopes)
 }
 
 func (s *server) gateCallerRule(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {

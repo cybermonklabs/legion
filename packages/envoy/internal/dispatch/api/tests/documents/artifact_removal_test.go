@@ -184,6 +184,26 @@ func documentMarkEvents(t *testing.T, database *store.Store, eventType, artifact
 	return events
 }
 
+// requireDeleteCheckAsCall asks the capability check whether token may delete the document id
+// names, then sends that DELETE /api/v2/artifacts/{id}, and requires the step to answer as the
+// call answered.
+func requireDeleteCheckAsCall(t *testing.T, rig *testserver.BrokerTokenRig, caller *testserver.BrokerCaller, token, what, id string) (apitest.CapabilityStepForTest, *httptest.ResponseRecorder) {
+	t.Helper()
+	asked := rig.Serve(caller.Presenting(t, http.MethodPost, apitest.CapabilityChecksPath, token,
+		map[string]any{"command": "dispatch_artifact_delete", "targets": map[string]string{"artifact": id}}))
+	if asked.Code != http.StatusOK {
+		t.Fatalf("%s: the capability check answered %d %s, want 200", what, asked.Code, asked.Body)
+	}
+	step := apitest.OneStep(t, what, apitest.DecodeBody[apitest.CapabilityAnswerForTest](t, asked))
+	response := rig.Serve(caller.Presenting(t, http.MethodDelete, "/api/v2/artifacts/"+id, token, nil))
+	call := apitest.CallResult{Status: response.Code, Body: response.Body.String()}
+	if response.Code >= http.StatusBadRequest {
+		call.Code, _ = testserver.RefusalOf(t, response)
+	}
+	apitest.RequireStepAsCall(t, what, step, call, apitest.MatrixWant{})
+	return step, response
+}
+
 func TestTheDeleteTakesEveryWriterOfTheProject(t *testing.T) {
 	t.Parallel()
 	flag := apitest.DocumentDeleteOn(t)
@@ -283,6 +303,18 @@ func TestTheDeleteTakesEveryWriterOfTheProject(t *testing.T) {
 		}
 		requireDeletedBy(t, rig.Database, document.ID, "session", apitest.BrokerTestSession)
 	}
+	outside, _ := requireDeleteCheckAsCall(t, rig, caller, sessionToken, "the check about a document outside the selected project", visibleDoc.ID)
+	if outside.Verdict != "denied" || outside.Code != "OAUTH_SCOPE_REQUIRED" {
+		t.Errorf("the check about a document outside the selected project: the step is %+v, want denied OAUTH_SCOPE_REQUIRED", outside)
+	}
+	requireLive(t, rig.Database, visibleDoc.ID)
+	checked := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+open, "checked-selected.md", "# Selected\n\nWritten in.\n").Artifact
+	inside, deleted := requireDeleteCheckAsCall(t, rig, caller, sessionToken, "the check about a document in the selected project", checked.ID)
+	if inside.Verdict == "denied" || deleted.Code != http.StatusNoContent {
+		t.Errorf("the check about a document in the selected project: the step is %+v and the call answered %d %s, want no denial and 204",
+			inside, deleted.Code, deleted.Body)
+	}
+	requireDeletedBy(t, rig.Database, checked.ID, "session", apitest.BrokerTestSession)
 	if err := os.WriteFile(flag, []byte("project:PRV\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -306,6 +338,15 @@ func TestTheDeleteTakesEveryWriterOfTheProject(t *testing.T) {
 		}
 	}
 	requireLive(t, rig.Database, privateDoc.ID)
+	if err := os.WriteFile(flag, []byte("off\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	kept := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+open, "checked-off.md", "# Kept\n\nWritten in.\n").Artifact
+	off, _ := requireDeleteCheckAsCall(t, rig, caller, sessionToken, "the check with the flag off", kept.ID)
+	if off.Verdict != "denied" || off.Code != "OAUTH_SCOPE_REQUIRED" {
+		t.Errorf("the check with the flag off: the step is %+v, want denied OAUTH_SCOPE_REQUIRED", off)
+	}
+	requireLive(t, rig.Database, kept.ID)
 }
 
 func TestMarkedDeleteListsTheMissingActorRefusal(t *testing.T) {

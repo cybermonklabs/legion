@@ -645,7 +645,6 @@ func TestTheRestoreAsksNoRoomFlushUnderTheDocumentsLock(t *testing.T) {
 				DocsTestOptions:      apitest.DocsTestOptions{DocumentLogger: logger},
 			})
 			service := deps.Docs.(*docs.Service)
-			apitest.RegisterTwoBuilds(t, database)
 			apitest.RunDocumentRoomSync(t, database, service)
 			second := storetest.SecondProcess(t, database)
 			other := docs.New(docs.Deps{Store: second, Identity: apitest.HeaderIdentity(second), Settle: time.Hour, Logger: logger})
@@ -708,7 +707,8 @@ func TestTheRestoreAsksNoRoomFlushUnderTheDocumentsLock(t *testing.T) {
 				requireLiveTree(t, service, design.ID, `#restore_q urgency="med" multiple="false" state="resolved"`)
 			} else {
 				requireAskReads(t, handler, ask, "the restored ask on the open issue", "open", "")
-				requireLiveTree(t, service, design.ID, `#restore_q urgency="med" multiple="false" state="open"`)
+				requireLiveTree(t, service, design.ID, `#restore_q urgency="med" multiple="false"}`)
+				apitest.RequireLiveText(t, handler, design.ID, `#restore_q state="open"`)
 			}
 		})
 	}

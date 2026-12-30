@@ -26,34 +26,46 @@ import (
 type documentDeleteRequestFlagKey struct{}
 
 func (s *server) markedDeleteAllowsCaller(r *http.Request, flag deleteflag.Flag, actor model.Actor, human bool) (*http.Request, bool) {
-	switch flag.String() {
-	case "on":
-		return r, true
-	case "off", "invalid":
-		return r, false
+	if flag.Mode() != "project" {
+		return r, flag.Mode() == "on"
 	}
 	r, seen, resolved, err := s.RequestViewerOf(r)
 	if err != nil || !resolved {
 		return r, false
 	}
-	if access.SeesEveryRow(seen) {
-		seen = *model.ServerViewer
-	}
 	canonicalizeUUIDPath(r, "id")
-	id := r.PathValue("id")
-	if mentions.IsIDPrefix(id) {
-		viewer := refs.Viewer{Human: human, Session: core.RequestSession(r), Origins: s.Deps.Origins, Projects: seen}
-		id, err = s.WholeID(r.Context(), "artifact", refs.Scope{}, id, actor.Recorded(), viewer)
-		if err != nil || id == "" {
-			return r, false
-		}
-	}
-	project, _, err := artifactProject(r.Context(), s.Deps.Store.Pool, id)
-	if err != nil || !flag.Allows(project) || !core.ViewerReads(seen, project) {
+	viewer := refs.Viewer{Human: human, Session: core.RequestSession(r), Origins: s.Deps.Origins, Projects: seen}
+	id, allowed, err := s.markedDeleteAdmits(r.Context(), s.Deps.Store.Pool, flag, r.PathValue("id"), actor, viewer)
+	if err != nil || !allowed {
 		return r, false
 	}
 	r.SetPathValue("id", id)
 	return r, true
+}
+
+// markedDeleteAdmits says whether flag admits a caller that lacks the person scope to mark the
+// document id names deleted, and answers its whole id. The flag on admits every document, and off
+// or invalid none. A flag for one project admits a document of that project the caller reads.
+// gateCallerScopes and judgeCallerScopes both ask it, so the capability check answers as the gate.
+func (s *server) markedDeleteAdmits(ctx context.Context, q core.Queryer, flag deleteflag.Flag, id string, actor model.Actor, viewer refs.Viewer) (string, bool, error) {
+	if flag.Mode() != "project" {
+		return id, flag.Mode() == "on", nil
+	}
+	if access.SeesEveryRow(viewer.Projects) {
+		viewer.Projects = *model.ServerViewer
+	}
+	if mentions.IsIDPrefix(id) {
+		whole, err := s.WholeID(ctx, q, "artifact", refs.Scope{}, id, actor.Recorded(), viewer)
+		if err != nil || whole == "" {
+			return id, false, err
+		}
+		id = whole
+	}
+	project, _, err := artifactProject(ctx, q, id)
+	if err != nil {
+		return id, false, err
+	}
+	return id, flag.Allows(project) && core.ViewerReads(viewer.Projects, project), nil
 }
 
 func (s *server) deleteArtifact(w http.ResponseWriter, r *http.Request) {
@@ -253,11 +265,11 @@ func (s *server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
 const clearedMarkStatement = `
 	update artifact_deletions d set deleted_at = null, deleted_by = null where d.artifact_id = $1`
 
-func markedDeleteRefusal(ctx context.Context, tx pgx.Tx, artifact model.Artifact) error {
+func markedDeleteRefusal(ctx context.Context, q core.Queryer, artifact model.Artifact) error {
 	if refusal := deletedNotDocumentRefusal(artifact, "deleted"); refusal != nil {
 		return refusal
 	}
-	return documentDeleteProtection(ctx, tx, artifact, apicode.ArtifactNotDeletable)
+	return documentDeleteProtection(ctx, q, artifact, apicode.ArtifactNotDeletable)
 }
 
 func restoreRefusal(artifact model.Artifact, allowMarkedRestore bool) error {
@@ -284,7 +296,7 @@ func deletedNotDocumentRefusal(artifact model.Artifact, write string) error {
 	return nil
 }
 
-func documentDeleteProtection(ctx context.Context, tx pgx.Tx, artifact model.Artifact, code apicode.Code) error {
+func documentDeleteProtection(ctx context.Context, q core.Queryer, artifact model.Artifact, code apicode.Code) error {
 	reason := ""
 	switch role := core.DocumentRoleOf(artifact); {
 	case artifact.Primary:
@@ -294,7 +306,7 @@ func documentDeleteProtection(ctx context.Context, tx pgx.Tx, artifact model.Art
 	case artifact.IssueKey != nil && (artifact.Role == "decisions" || artifact.Role == "" && artifact.Slug == refs.RetiredDecisionsSlug):
 		var owed bool
 		const owedToDecisionsStep = `select exists (select 1 from decisions_documents() where id = $1)`
-		if err := tx.QueryRow(ctx, owedToDecisionsStep, artifact.ID).Scan(&owed); err != nil {
+		if err := q.QueryRow(ctx, owedToDecisionsStep, artifact.ID).Scan(&owed); err != nil {
 			return fmt.Errorf("read whether the decisions step owes %s: %w", artifact.ID, err)
 		}
 		if !owed {
@@ -453,9 +465,9 @@ func artifactRowIsUntouched(artifact model.Artifact) error {
 	return nil
 }
 
-func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact) error {
+func artifactIsUntouched(ctx context.Context, q core.Queryer, artifact model.Artifact) error {
 	refuse := func(reason string) error {
-		if protection := documentDeleteProtection(ctx, tx, artifact, apicode.ArtifactNotUntouched); protection != nil {
+		if protection := documentDeleteProtection(ctx, q, artifact, apicode.ArtifactNotUntouched); protection != nil {
 			return protection
 		}
 		return artifactNotUntouched(artifact, reason+"; "+core.DocumentDeleteOffReason(artifact.Project))
@@ -463,7 +475,7 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 	var versionCount int
 	var madeWithContent, writtenSince bool
 	var settledThrough int64
-	if err := tx.QueryRow(ctx, `
+	if err := q.QueryRow(ctx, `
 		select count(*)::int,
 		       coalesce(bool_or(v.number = 1 and coalesce(`+versions.DocumentSizeOf("v")+`, 0) > 0), false),
 		       coalesce(bool_or(v.number <> 1 and coalesce(`+versions.DocumentSizeOf("v")+`, 0) > 0), false),
@@ -484,7 +496,7 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 		return refuse("it holds no version at all")
 	}
 	var unsettled bool
-	if err := tx.QueryRow(ctx, `
+	if err := q.QueryRow(ctx, `
 		select exists(select 1 from doc_updates where artifact_id = $1 and version > $2)
 	`, artifact.ID, settledThrough).Scan(&unsettled); err != nil {
 		return fmt.Errorf("read the unsettled edits of %s: %w", artifact.ID, err)
@@ -495,7 +507,7 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 	var points struct {
 		comment, ask, approval, review, result, read bool
 	}
-	if err := tx.QueryRow(ctx, `
+	if err := q.QueryRow(ctx, `
 		select exists(select 1 from comments c
 		              where c.artifact_id = $1 or c.anchor->>'artifact_id' = $2),
 		       exists(select 1 from asks k where k.kind <> 'approval'
@@ -525,7 +537,7 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 	case points.read:
 		return refuse("a person has read it")
 	}
-	cited, err := refs.DocumentIsCited(ctx, tx, artifact.ID, artifact.RefKey)
+	cited, err := refs.DocumentIsCited(ctx, q, artifact.ID, artifact.RefKey)
 	if err != nil {
 		return err
 	}
