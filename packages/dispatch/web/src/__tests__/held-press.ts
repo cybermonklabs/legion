@@ -62,6 +62,15 @@ export async function pressWithoutConnection(
   }
 }
 
+export async function tabComesBackTo(user: UserEvent, control: HTMLElement): Promise<boolean> {
+  act(() => control.focus());
+  if (document.activeElement !== control) throw new Error("The control did not take the focus");
+  await user.tab();
+  if (document.activeElement === control) throw new Error("Tab did not leave the control");
+  await user.tab({ shift: true });
+  return document.activeElement === control;
+}
+
 export function heldNotDisabled(
   control: Element & { readonly disabled: boolean },
   name: string
