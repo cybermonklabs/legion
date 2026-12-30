@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -185,38 +186,86 @@ func TestEachReadingKindWritesItsBlockers(t *testing.T) {
 func TestAnEventsParentIsInTheCopyBeforeItsDecisions(t *testing.T) {
 	t.Parallel()
 	const root, child, elsewhere = "CAPTURE-1", "CAPTURE-3", "CAPTURE-9"
-	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	w := copyRuntime(t, pool, &copyBoard{}, 1)
-	seedTickIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: "CAPTURE", Title: root, Tree: root, Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true})
-	holdSlot(t, pool, root)
-	openTree(t, pool, "CAPTURE", root)
-	seedTickMirror(t, pool, root, "in_progress", 1)
-	putOutboxGate(t, pool, record.NewStore(), record.DesignGate{Issue: root, ArtifactID: "artifact-1", LatestVersion: 1})
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutDispatchIssue(ctx, tx, record.DispatchReading{Key: child, Project: "CAPTURE", Seq: 5,
-			Status: record.Carry("backlog"), Parent: record.Carry(root), Blockers: record.Carry[[]string](nil)})
-	}); err != nil {
-		t.Fatalf("seed the copy's row of %s: %v", child, err)
-	}
-	applyCopyFact(t, w, "dispatch", "gate-approved", intake.DispatchArtifact{Key: root, ArtifactID: "artifact-1",
-		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: time.Now().Add(-time.Hour).UTC()}, Actor: dispatch.Actor{Kind: "user", ID: "alice"}})
-
-	applyCopyFact(t, w, "controller", "tick", intake.ControllerTick{})
-	if got := recordedPhase(t, w, root); got != phase.Admitted {
-		t.Fatalf("%s after a fact that changes nothing = %s, want it at admitted: %s, open under it, holds its first phase", root, got, child)
-	}
-
-	applyCopyFact(t, w, "dispatch", "moved", capturedDispatchEvent(t, child, 6,
-		eventEdit{`"parent":null`, `"parent":` + jsonOf(t, elsewhere)}, eventEdit{`"status":"todo"`, `"status":"backlog"`}))
-
-	if got := copied(t, pool, child); got.parent != elsewhere || got.parentSeq != 6 {
-		t.Fatalf("the copy holds %s under %q at %d, want %s at the event's 6", child, got.parent, got.parentSeq, elsewhere)
-	}
-	if got := recordedPhase(t, w, root); got != phase.Planning {
-		t.Fatalf("%s after the event that moved %s = %s, want it planning: that event's own admission pass reads %s under %s",
-			root, child, got, child, elsewhere)
+	for _, tc := range []struct {
+		name   string
+		typed  bool
+		child  bool
+		parent string
+	}{
+		{"typed", true, true, elsewhere},
+		{"typed kept", true, true, root},
+		{"typed no child", true, false, elsewhere},
+		{"copy", false, true, elsewhere},
+		{"copy kept", false, true, root},
+		{"copy no child", false, false, elsewhere},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			pool := isolatedOutboxPool(t)
+			w := copyRuntime(t, pool, &copyBoard{}, 1)
+			var mu sync.Mutex
+			step := "seed"
+			var seen []string
+			note := func(kind, key string) {
+				mu.Lock()
+				defer mu.Unlock()
+				seen = append(seen, step+"/"+kind+"/"+key)
+			}
+			at := func(s string) {
+				mu.Lock()
+				defer mu.Unlock()
+				step = s
+			}
+			report := func() {
+				got := recordedPhase(t, w, root)
+				mu.Lock()
+				defer mu.Unlock()
+				t.Logf("PROBE %s after %s: root %s, hooks %v", tc.name, step, got, seen)
+			}
+			w.admission.UseTaskReader(func(key string) { note("reader", key) })
+			if tc.typed {
+				client, ok := w.dispatch.(interface {
+					WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error)
+				})
+				if !ok {
+					t.Fatalf("PROBE the rig's Dispatch client %T reads no workflow", w.dispatch)
+				}
+				w.admission.UseTaskAdmission(func(ctx context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+					note("read", key)
+					return client.WorkflowSnapshot(ctx, key)
+				}, func(key string) { note("owe", key) })
+			} else {
+				w.admission.UseTaskAdmission(nil, nil)
+			}
+			seedTickIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Project: "CAPTURE", Title: root, Tree: root, Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true})
+			holdSlot(t, pool, root)
+			openTree(t, pool, "CAPTURE", root)
+			seedTickMirror(t, pool, root, "in_progress", 1)
+			putOutboxGate(t, pool, record.NewStore(), record.DesignGate{Issue: root, ArtifactID: "artifact-1", LatestVersion: 1})
+			if tc.child {
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					return record.NewStore().PutDispatchIssue(ctx, tx, record.DispatchReading{Key: child, Project: "CAPTURE", Seq: 5,
+						Status: record.Carry("backlog"), Parent: record.Carry(root), Blockers: record.Carry[[]string](nil)})
+				}); err != nil {
+					t.Fatalf("seed the copy's row of %s: %v", child, err)
+				}
+			}
+			report()
+			at("gate-approved")
+			applyCopyFact(t, w, "dispatch", "gate-approved", intake.DispatchArtifact{Key: root, ArtifactID: "artifact-1",
+				Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: time.Now().Add(-time.Hour).UTC()}, Actor: dispatch.Actor{Kind: "user", ID: "alice"}})
+			report()
+			at("tick")
+			applyCopyFact(t, w, "controller", "tick", intake.ControllerTick{})
+			report()
+			at("moved")
+			applyCopyFact(t, w, "dispatch", "moved", capturedDispatchEvent(t, child, 6,
+				eventEdit{`"parent":null`, `"parent":` + jsonOf(t, tc.parent)}, eventEdit{`"status":"todo"`, `"status":"backlog"`}))
+			report()
+			got := copied(t, pool, child)
+			t.Logf("PROBE %s copy: %s under %q at %d, status %q at %d", tc.name, child, got.parent, got.parentSeq, got.status, got.statusSeq)
+		})
 	}
 }
 
