@@ -539,6 +539,17 @@ describe("a replay notice", () => {
     ]);
   });
 
+  test("is answered stored only once the session file holds it", () => {
+    const { frames, state } = harness();
+    expect(frames.sendNotice("handed at once")).toBeUndefined();
+
+    state.settled = false;
+    expect(frames.sendNotice("held and recorded")).toBe("stored");
+
+    state.refuseRecord = true;
+    expect(frames.sendNotice("held in memory alone")).toBeUndefined();
+  });
+
   test("handed at once records nothing", () => {
     const { frames, notices, noticeRecords } = harness();
 
