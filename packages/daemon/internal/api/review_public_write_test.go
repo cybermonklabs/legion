@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -549,4 +550,49 @@ func TestReviewPublicWriteAttemptStartsAfterChecks(t *testing.T) {
 	if !attempted.Equal(after) {
 		t.Fatalf("attempt started at %s, want %s after the checks", attempted, after)
 	}
+}
+
+const reviewRoleState = "review-role-state"
+
+func TestReviewPublicWritePrivateAnswerEndsAtItsBound(t *testing.T) {
+	reviewWriteEnvironment(t)
+	t.Chdir(t.TempDir())
+	if err := os.Mkdir(reviewRoleState, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		keeping := leakguard.New(leakguard.Options{Env: os.Environ(), Visibility: func(context.Context, string) (leakguard.Visibility, error) {
+			return leakguard.Private, nil
+		}})
+		if _, err := keeping.Visibility(t.Context(), "acme/kept"); err != nil {
+			t.Fatal(err)
+		}
+		kept, err := filepath.Glob(filepath.Join(reviewRoleState, "legion-gh", "visibility", "*.json"))
+		if err != nil || len(kept) != 1 {
+			t.Fatalf("the guard kept %q, %v under %s, want one answer: run //packages/daemon/internal/api:api_review_public_write_test, whose x_defs name that role state", kept, err, reviewRoleState)
+		}
+
+		visibility, readAt := leakguard.Private, time.Now()
+		s := &server{
+			serving:              func(recorded ghrepo.Repository) ghrepo.Repository { return recorded },
+			privateNameRulesFile: os.Getenv(leakguard.PrivateNamesConfigVar),
+			repositoryVisibilityRead: func(context.Context, ghrepo.Repository) (string, time.Time, error) {
+				if time.Since(readAt) >= leakguard.PrivateVisibilityBound {
+					visibility, readAt = leakguard.Public, time.Now()
+				}
+				return string(visibility), readAt, nil
+			},
+		}
+		check := func() error {
+			return s.checkReviewText(t.Context(), record.SubmittedReview{Repo: "acme/widgets", Number: 42}, ReviewSubmitRequest{}, reviewPrivateFixture)
+		}
+		time.Sleep(leakguard.PrivateVisibilityBound - time.Second)
+		if err := check(); err != nil {
+			t.Fatalf("a check one second inside the private answer's bound = %v, want no refusal", err)
+		}
+		time.Sleep(time.Second)
+		if err := check(); err == nil || !strings.Contains(err.Error(), "private-name rules match") {
+			t.Fatalf("a check %s after the private answer was read = %v, want a refusal under the public answer that replaced it", leakguard.PrivateVisibilityBound, err)
+		}
+	})
 }

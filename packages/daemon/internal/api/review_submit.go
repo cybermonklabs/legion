@@ -553,7 +553,7 @@ func (s *server) checkReviewText(ctx context.Context, submitted record.Submitted
 	if s.leakCheck.Configured() {
 		env = append(env, leakguard.CheckerVar+"="+s.leakCheck.ManifestSHA256)
 	}
-	guard := leakguard.New(leakguard.Options{Check: checker, Env: env, Visibility: func(ctx context.Context, _ string) (leakguard.Visibility, error) {
+	guard := leakguard.New(leakguard.Options{Check: checker, Env: env, FreshVisibility: true, Visibility: func(ctx context.Context, _ string) (leakguard.Visibility, error) {
 		if s.repositoryVisibilityRead == nil {
 			return "", errors.New("repository visibility is unavailable")
 		}
