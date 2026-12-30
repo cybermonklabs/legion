@@ -419,6 +419,8 @@ module wayA {
 
 
 
+
+
   type RSJudge = {
     backward: bool, wrongContext: bool, earlyOwn: bool, stranded: bool, expiredUntold: bool, lossUntold: bool,
     leaked: bool, givenMoved: bool, lostGap: bool, losses: Set[(str, str, int)], confirmed: Set[RSTold],
@@ -441,6 +443,7 @@ module wayA {
     readOut: Set[(str, int)], skipped: bool, hasty: bool,
     wholeSent: Set[(int, int)], undone: bool,
     signed: Set[(int, int, int, int, int, int)], listFirst: bool, signedIdle: bool,
+    recut: int,
   }
   type Tok = { gen: int, sees: Set[str] }
   type Priv = { closedAt: int, counted: bool }
@@ -974,7 +977,8 @@ module wayA {
 
 
   def logStood(k: int): Set[int] =
-    val lower = log.ents.keys().filter(n => log.first <= n and n <= k and n <= log.last)
+    val lower = log.ents.keys().filter(n =>
+      log.first <= n and (n <= k or FAULT == "at-by-newest-entry") and n <= log.last)
     if (lower == Set() or not(timesKept(env.profile))) Set()
     else Set(env.stored.get(ent(maxOf(lower)).uid) / SUB)
   pure def mailboxStood(m: Mbox, k: int): Set[int] =
@@ -1046,7 +1050,8 @@ module wayA {
         recordsSeen: min2(rs.recordsSeen, k),
       },
       rsg' = {
-        ...rsLogLost(k), placeAtLoss: bkt.pat, losses: rsg.losses.union(SESSIONS.map(s => (s, "log", log.id + 1))),
+        ...rsLogLost(k), recut: -1, placeAtLoss: bkt.pat,
+        losses: rsg.losses.union(SESSIONS.map(s => (s, "log", log.id + 1))),
         kept: rsg.kept.union(rightStarts(logKept(k), placeForLog(log.id + 1))
           .map(x => ("log", log.id, log.id + 1, x))),
         oldestLost: rsg.oldestLost.union(if (not(timesKept(env.profile))) Set() else oldestLost("log", log.id + 1,
@@ -1068,8 +1073,10 @@ module wayA {
     env' = spend("cut"),
     mbox' = mbox, bkt' = bkt, nodes' = nodes, wire' = wire,
     backup' = backup, rs' = { ...rs, cutTo: k }, ses' = ses, priv' = priv,
-    rsg' = if (not(allowed("tailDraw"))) rsLogLost(k) else {
-      ...rsLogLost(k), oldestLost: rsg.oldestLost.union(oldestLost("log", log.id + 1,
+    rsg' = {
+      ...rsLogLost(k),
+      recut: if (rs.logRecovery.drawn) rsg.recut else if (rsg.recut < 0) k else min2(rsg.recut, k),
+      oldestLost: if (not(allowed("tailDraw"))) rsg.oldestLost else rsg.oldestLost.union(oldestLost("log", log.id + 1,
         (k + 1).to(log.last).filter(q => q >= log.first).map(q => env.stored.get(ent(q).uid) / SUB), env.now)),
     },
   }
@@ -1096,6 +1103,10 @@ module wayA {
 
 
 
+  def askedAfter(ss: Set[str]): Set[(str, RSMaker)] =
+    if (FAULT == "old-answer-counts") ghost.asked else ghost.asked.filter(x => not(ss.contains(x._1)))
+
+
 
   action loseStart: bool =
     val gone = SESSIONS.filter(s => log.first.to(log.last).exists(q => ent(q).kind == "list" and ent(q).sess == s))
@@ -1104,7 +1115,7 @@ module wayA {
       log' = { ...log, first: log.last + 1 },
       ghost' = {
         ...ghost, cutLogs: ghost.cutLogs.union(Set(log.id)), lost: ghost.lost.union(gone),
-        unanswered: ghost.unanswered.union(gone),
+        unanswered: ghost.unanswered.union(gone), asked: askedAfter(gone),
       },
       env' = spend("startLoss"),
       mbox' = mbox, bkt' = bkt, nodes' = nodes, wire' = wire,
@@ -1115,26 +1126,29 @@ module wayA {
 
 
   pure def rsUnread(x: RSRecovery): RSRecovery = if (x.ready) x else { ...x, drawn: false, draws: 0 }
-  action bucketLoss: bool = all {
-    allowed("bucketLoss"),
-    bkt' = {
-      rev: bkt.rev + 1, owner: "", keys: SESSIONS.mapBy(s => ZERO), krev: SESSIONS.mapBy(s => bkt.krev.get(s) + 1),
-      m: 0, plog: 0, pseq: 0, pw: -1, sign: false, hi: NOREC, bid: bkt.bid + 1, pat: -1,
-      logAt: -1, mid: 0, lists: SESSIONS.mapBy(s => NOROW), beganLog: 0, beganSeq: 0,
-    },
-    env' = spend("bucketLoss"),
-    log' = log, mbox' = mbox, nodes' = nodes, wire' = wire, backup' = backup, ses' = ses, priv' = priv,
+  action bucketLoss: bool =
+    val listed = SESSIONS.filter(s => newestBefore(s, log.last + 1) > 0)
+    all {
+      allowed("bucketLoss"),
+      bkt' = {
+        rev: bkt.rev + 1, owner: "", keys: SESSIONS.mapBy(s => ZERO), krev: SESSIONS.mapBy(s => bkt.krev.get(s) + 1),
+        m: 0, plog: 0, pseq: 0, pw: -1, sign: false, hi: NOREC, bid: bkt.bid + 1, pat: -1,
+        logAt: -1, mid: 0, lists: SESSIONS.mapBy(s => NOROW), beganLog: 0, beganSeq: 0,
+      },
+      env' = spend("bucketLoss"),
+      log' = log, mbox' = mbox, nodes' = nodes, wire' = wire, backup' = backup, ses' = ses, priv' = priv,
 
-    rs' = { ...rs, mailboxRecovery: rsUnread(rs.mailboxRecovery), logRecovery: rsUnread(rs.logRecovery),
-      other: { plog: 0, pseq: 0, logAt: -1 } },
-    rsg' = { ...rsg, losses: rsg.losses.union(SESSIONS.map(s => (s, "fanout", bkt.bid + 1))) },
-    ghost' = {
-      ...ghost, pwt: -1, lostUnread: ghost.unread,
-      atBucketLoss: ghost.atBucketLoss.union(log.first.to(log.last).filter(q => ent(q).kind == "msg")
-        .map(q => ent(q).uid)),
-      unanswered: ghost.unanswered.union(SESSIONS.filter(s => newestBefore(s, log.last + 1) > 0)),
-    },
-  }
+
+      rs' = { ...rs, mailboxRecovery: rsUnread(rs.mailboxRecovery), logRecovery: rsUnread(rs.logRecovery),
+        other: { plog: 0, pseq: 0, logAt: -1 } },
+      rsg' = { ...rsg, losses: rsg.losses.union(SESSIONS.map(s => (s, "fanout", bkt.bid + 1))) },
+      ghost' = {
+        ...ghost, pwt: -1, lostUnread: ghost.unread,
+        atBucketLoss: ghost.atBucketLoss.union(log.first.to(log.last).filter(q => ent(q).kind == "msg")
+          .map(q => ent(q).uid)),
+        unanswered: ghost.unanswered.union(listed), asked: askedAfter(listed),
+      },
+    }
 
 
 
@@ -2404,6 +2418,7 @@ module wayA {
     stopped: Set(), lateStart: false, wrongNext: false,
     rowsGone: Set(), rowsKept: Set(), claimed: Set(), uncaused: false, readOut: Set(), skipped: false, hasty: false,
     wholeSent: Set(), undone: false, signed: Set(), listFirst: false, signedIdle: false,
+    recut: -1,
   }
 
   pure def rsPlaceOf(c: Copy): RSPlace = { seq: c.at, logId: cLog(c), logSeq: cSeq(c) }
@@ -2572,6 +2587,11 @@ module wayA {
 
 
 
+  def rsNewerCounts(at: int, stood: Set[(int, int)]): bool = rsg.recut >= 0 and stood.exists(x =>
+    x._1 > rsg.recut and x._2 == at and stood.forall(y => y._1 <= x._1))
+
+
+
 
 
 
@@ -2581,7 +2601,9 @@ module wayA {
       .union(rightStarts(stood, times).map(x => (kind, before, id, x))),
     wrongAt: rsg.wrongAt or rsg.oldestLost.exists(x => x._1 == kind and x._2 == id and at > x._3
       and (stood != Set() or times != Set() or taken or env.now <= x._4 + MAXAGE)
-      and not(stood == Set() and times.exists(y => y > x._4))),
+      and not(stood == Set() and times.exists(y => y > x._4))
+      and not(kind == "log" and rsNewerCounts(at, stood))),
+    recut: if (kind == "log") -1 else rsg.recut,
   }
 
 
@@ -3321,10 +3343,10 @@ module wayA {
 
 
 
-  def rsRoomRight(held: Set[RSGap], added: Set[RSGap], gone: Set[RSGap], g: RSGap): bool =
+  def rsRoomRight(own: int, held: Set[RSGap], added: Set[RSGap], gone: Set[RSGap], g: RSGap): bool =
     val two = gone.filter(x => x.mailboxId == g.mailboxId)
-    held.size() == rsGapLimit and added.exists(x => x.mailboxId == mbox.id) and two.size() == 2
-      and held.forall(x => x.mailboxId != mbox.id)
+    held.size() == rsGapLimit and added.exists(x => x.mailboxId == own) and two.size() == 2
+      and held.forall(x => x.mailboxId != own)
       and two.exists(l => two.exists(p => p.order < l.order and g.order == l.order
         and held.forall(x => x.mailboxId != l.mailboxId or x.order <= p.order or x.order >= l.order)
         and held.forall(y => y.order <= l.order
@@ -3344,12 +3366,15 @@ module wayA {
       .map(c => c.at).filter(n => after.gaps.exclude(before.gaps).exists(g => n <= g.lastLost))
 
 
+
+
   def rsGapsJudged(tells: int -> RSTold, s: str, before: RSRecord, after: RSRecord, confirmed: Set[RSGap]): RSJudge =
     val added = after.gaps.exclude(before.gaps)
     val gone = before.gaps.exclude(after.gaps).exclude(confirmed)
     val causes = gone.fold(Set(), (acc, g) => acc.union(tells.get(g.gapId).causes))
     val numbers = gone.fold(Set(), (acc, g) => acc.union(tells.get(g.gapId).numbers))
     val again = rsEndsAgain(s, before, after)
+    val own = if (FAULT == "judged-by-present-mailbox") mbox.id else after.mailboxId
     {
       ...rsg, tells: tells, toldAgain: rsg.toldAgain.union(again.map(n => (s, mbox.id, n))),
       reusedId: rsg.reusedId or added.exists(g => rsg.usedIds.contains(g.gapId)),
@@ -3360,9 +3385,9 @@ module wayA {
         tells.get(g.gapId).causes.exists(c => c._1 == "list"))),
       drawn: rsg.drawn.union(added.fold(Set(), (acc, g) =>
         acc.union(tells.get(g.gapId).causes.exclude(causes).map(c => (s, c))))),
-      wrongPair: rsg.wrongPair or added.exists(g => g.mailboxId != mbox.id
-        and not(rsRoomRight(before.gaps.exclude(confirmed), added, gone, g))),
-      wrongCause: rsg.wrongCause or added.filter(g => g.mailboxId == mbox.id).exists(g =>
+      wrongPair: rsg.wrongPair or added.exists(g => g.mailboxId != own
+        and not(rsRoomRight(own, before.gaps.exclude(confirmed), added, gone, g))),
+      wrongCause: rsg.wrongCause or added.filter(g => g.mailboxId == own).exists(g =>
         val newly = tells.get(g.gapId).causes.exclude(causes)
         newly.exists(c => rsg.drawn.contains((s, c))
           or added.exists(x => x != g and tells.get(x.gapId).causes.exclude(causes).contains(c)))
@@ -5379,6 +5404,32 @@ module wayA {
   val unansweredSeen: bool = ghost.unanswered != Set()
   val serviceGapSeen: bool = ghost.told != Set()
   val timeGapSeen: bool = ghost.timeTold != Set()
+
+  val oldAnswerSeen: bool = rs.beats.exists(x => x.mail and x.awaited and ghost.unanswered.contains(x.session)
+    and not(ghost.asked.contains((x.session, x.maker))))
+
+  val presenceSeen: bool = rsg.signed != Set()
+  val presenceUnheardSeen: bool = tuples(REPLICAS, RSPROGRAMS).exists(k =>
+    val j = rs.lists.get(k)
+    val q = rs.calls.get((k._1, k._2, "list")).request
+    j.stage == "answer" and j.status == "unavailable" and q.ask.start and j.owns > 0
+      and j.next.writing.why == "change" and j.next.writing.entry.write == j.owns
+      and not(rsg.signed.exists(x => x._1 == q.requestId)))
+  val presenceBesideSeen: bool = Set("changed", "no_list").contains(rs.last.answer.status)
+    and rsg.signed.exists(x => x._1 == rs.last.request.requestId and SESSIONS.exists(s => rs.presence.get(s) == x._1))
+
+  val ownEndSeen: bool = log.first.to(log.last).exists(q => rsOwnEnd(ent(q)))
+  val ownEndDueSeen: bool = tuples(REPLICAS, SESSIONS).exists(k =>
+    val j = rs.lists.get(k)
+    j.renews and j.stage == "answer" and rsOwnEnd(j.copy.newest.entry))
+
+  val newerCountsSeen: bool = rs.logRecovery.drawn and rsg.oldestLost.exists(x => x._1 == "log" and x._2 == log.id
+    and rs.logRecovery.at > x._3 and logKept(rs.logRecovery.through).exists(y => y._2 == rs.logRecovery.at))
+
+  val noteAfterRestoreSeen: bool = rs.lists.keys().exists(k =>
+    val j = rs.lists.get(k)
+    j.stage == "note" and j.record.mailboxId != mbox.id and rs.records.get(j.session).rev == j.recordRev
+      and j.seenLog == log.id and j.seenRecords == rs.recordsId)
 
   val noCopyAfterRowBack: bool = ghost.rowBackAt < 0 or copiesOf("s1").forall(c => c.at <= ghost.rowBackAt)
 

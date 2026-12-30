@@ -84,15 +84,17 @@ three() {
   return $bad; }
 # search MAIN STEPS SAMPLES SEED TRACE INVARIANTS...: the text of the run without its trace, which goes to TRACE.
 search() { local main=$1 steps=$2 samples=$3 seed=$4 itf=$5; shift 5
-  timeout -k 10 "$LIMIT" "$q" run "$m" --main "$main" --invariants "$@" --max-steps "$steps" --max-samples "$samples" --seed "$seed" --mbt --out-itf "$itf" --verbosity 2 > "$itf.txt" 2>&1; }
+  timeout -k 10 "$LIMIT" "$q" run "$m" --main "$main" --invariants "$@" --witnesses $seen --max-steps "$steps" --max-samples "$samples" --seed "$seed" --mbt --out-itf "$itf" --verbosity 2 > "$itf.txt" 2>&1; }
 export -f search
 conjuncts() { awk -v v="$1" '$0 ~ "^  val " v ": bool" {on = 1; sub(/.*bool = */, "")} on && /^ *(val|\/\/)|^$/ {on = 0} on' "$m" | grep -oE '\w+' | grep -vx and; }
 export m; core=$(conjuncts wayAChecks); reader="$(conjuncts rsListChecks) $(conjuncts rsReaderChecks) $(conjuncts rsChecks | grep -vE '^rs')"
+# The new steps, each counted by the samples that reached it.
+export seen="presenceSeen presenceUnheardSeen presenceBesideSeen ownEndSeen ownEndDueSeen newerCountsSeen oldAnswerSeen noteAfterRestoreSeen"
 # peel MAIN INVARIANTS...: finds each invariant that some trace breaks. A broken one leaves the list, and the search goes on.
 peel() { local main=$1 n bad t; shift; local left=" $* "
   for n in $(seq 1 "${PEEL:-10}"); do t=$SECONDS
     search "$main" "${STEPS:-40}" "${SAMPLES:-10000}" "${SEED:-0x91}" "$work/$main.$n.itf.json" $left; e=$?
-    if [ $e = 0 ]; then echo "$main round $n: no violation, seconds=$((SECONDS-t))"; grep -vE '^ *$' "$work/$main.$n.itf.json.txt" | tail -5 | cut -c1-300; return 0; fi
+    if [ $e = 0 ]; then echo "$main round $n: no violation, seconds=$((SECONDS-t))"; grep -E '[Ww]itness|Seen|violation|[Tt]race length|seed' "$work/$main.$n.itf.json.txt" | cut -c1-300; tail -4 "$work/$main.$n.itf.json.txt"; return 0; fi
     # The trace may name an invariant nowhere, so what follows the last state tells the broken ones.
     bad=$(tac "$work/$main.$n.itf.json.txt" | awk '/^\[State/{exit} 1' | grep -oE '\w+' | sort -u | grep -xF "$(tr ' ' '\n' <<< "$left" | grep .)")
     echo "$main round $n: exit=$e broken: $(tr '\n' ' ' <<< "$bad") states=$(grep -c '^\[State' "$work/$main.$n.itf.json.txt") seconds=$((SECONDS-t))"
@@ -114,7 +116,7 @@ peels() { rm -f "$work/broken"; local x p=()
   sort -u "$work/broken" | xargs -P "${P:-6}" -L 1 bash -c 'short "$@"' _; cat "$work"/brief.* | head -"${TRACE:-4000}"; return 1; }
 
 step typecheck timeout -k 10 "$LIMIT" "$q" typecheck "$m" || exit 1
-new='^rs(SignInPresenceFirst|SignInStored|SignInChangedNoPresence|LateSignInAfterEnd|ListBetweenPresence|PresenceNotConfirmed|EndNotRenewed)CaseTest$'
+new='^rs(NewEntryAtThrough|NewEntryBelowThrough|OneLossNewEntry|AnswerBeforeStartLoss|AnswerAfterStartLoss|AnswerBeforeBucketLoss|GapNotedAfterRestore|RoomMadeBeforeRestore)CaseTest$'
 for want in "$@"; do
   [ $SECONDS -lt "${TOTAL:-5400}" ] || { echo "=== $want exit=not-started seconds=0"; rc=1; continue; }
   case $want in
@@ -122,10 +124,11 @@ for want in "$@"; do
     cases) step cases cases || rc=1 ;;
     rig) step rig rig "$m" rig || rc=1 ;;
     rigbase) step rigbase rig $d/base.qnt rigbase ;;
-    controls) step controls one "$m" wayAReadService '^rs(ListBeforePresence|PresenceAtEachStart|PresenceWithdrawn|UnconfirmedPresence|OwnEndRenewed)FaultControl$' ;;
+    controls) step controls one "$m" wayAReadService '^rs(ListBeforePresence|PresenceAtEachStart|PresenceWithdrawn|UnconfirmedPresence|OwnEndRenewed|OneLossNewEntry|TwoLossesLaterStart|OldAnswerCounts|PresentMailboxJudged)FaultControl$' ;;
     faults) step faults table "$m" $d/faults-new.tsv || rc=1 ;;
     oldfaults) step oldfaults table "$m" $d/faults-old.tsv || rc=1 ;;
     peel:*) step peel peels ${want#peel:} || rc=1 ;;
+    second:*) SEED=0x92 step second peels ${want#second:} || rc=1 ;;
     split) step split splitform || rc=1 ;;
     three) step three three || rc=1 ;;
     help) step help "$q" test --help ;;

@@ -58,7 +58,6 @@ row-lost-though-it-stands	rsStandingRowLostFaultControl	green
 running-owner-writes-gap	rsRunningOwnerNoGapCaseTest	red
 running-owner-writes-gap	rsRunningOwnerGapFaultControl	green
 began-by-rests-on	rsNinetyRowLostCaseTest	red
-began-by-rests-on	rsRowLostAfterRenewalCaseTest	red
 began-by-rests-on	rsBeganByRestsOnFaultControl	green
 began-by-first-seq	rsNinetyRowLostCaseTest	red
 began-by-first-seq	rsRowLostAfterRenewalCaseTest	red

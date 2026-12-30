@@ -38,3 +38,17 @@ own-end-renewed	rsListBetweenPresenceCaseTest	green
 own-end-renewed	rsPresenceNotConfirmedCaseTest	green
 own-end-renewed	rsEndNotRenewedCaseTest	red
 own-end-renewed	rsOwnEndRenewedFaultControl	green
+old-answer-counts	rsAnswerBeforeStartLossCaseTest	red
+old-answer-counts	rsAnswerBeforeBucketLossCaseTest	red
+old-answer-counts	rsOldAnswerCountsFaultControl	green
+judged-by-present-mailbox	rsGapNotedAfterRestoreCaseTest	red
+judged-by-present-mailbox	rsRoomMadeBeforeRestoreCaseTest	red
+judged-by-present-mailbox	rsFullRecordPairMakesRoomCaseTest	green
+judged-by-present-mailbox	rsPresentMailboxJudgedFaultControl	green
+at-by-newest-entry	rsOneLossNewEntryCaseTest	red
+at-by-newest-entry	rsNewEntryAtThroughCaseTest	green
+at-by-newest-entry	rsNewEntryBelowThroughCaseTest	green
+at-by-newest-entry	rsOneLossNewEntryFaultControl	green
+recovery-from-now	rsNewEntryAtThroughCaseTest	red
+recovery-from-now	rsNewEntryBelowThroughCaseTest	red
+recovery-from-now	rsTwoLossesLaterStartFaultControl	green

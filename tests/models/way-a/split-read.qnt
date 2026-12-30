@@ -217,6 +217,23 @@ module wayAReadService {
       .expect(RSGapStart and rs.records.get("s1").gaps.map(g => (rsCauses(g), g.since, g.openStart))
         == Set((Set(("list", 2)), (4 - MAXAGE) * 5000, true)))
 
+
+  action rsBeatArrives: bool = all { rs.beats.size() == 1, nondet x = rs.beats.oneOf() rsBeatAnswer(x) }
+  action rsAnswerBeforeStartLoss: bool =
+    initProfile("readAnswers").then(bucketLoss).then(rsHeartbeat("r1", 1, "s2", false, true)).then(loseStart)
+      .then(publish("B")).then(rsBeatArrives).then(takeover("r2"))
+  run rsAnswerBeforeStartLossCaseTest =
+    rsAnswerBeforeStartLoss.expect(AtLeastOnce and bkt.pseq == 3 and ghost.unanswered.contains("s2"))
+
+  run rsAnswerAfterStartLossCaseTest =
+    rsAnswerBeforeStartLoss.then(rsBeatNext("s2")).then(rsHeartbeat("r1", 1, "s2", false, true)).then(rsBeatArrives)
+      .expect(AtLeastOnce and not(ghost.unanswered.contains("s2")) and ghost.told.contains(("s2", 1, 3)))
+
+  run rsAnswerBeforeBucketLossCaseTest =
+    initProfile("readAnswers").then(loseStart).then(rsHeartbeat("r1", 1, "s2", false, true)).then(bucketLoss)
+      .then(rsBeatArrives).expect(ghost.unanswered.contains("s2"))
+  run rsOldAnswerCountsFaultControl = rsAnswerBeforeStartLoss.expect(not(AtLeastOnce))
+
   run rsRecoveryStartCaseTest =
     initProfile("readLog").then(tick(4)).then(publish("B")).then(tick(4)).then(logRestore(3)).then(rsConfirmRecovery)
       .then(tick(4)).then(rsMail("r1", "s1a", 1))
@@ -554,6 +571,26 @@ module wayAReadService {
   run rsJoinedPairLastFaultControl = rsFourGaps.expect(not(RSRoomByRightPair))
 
 
+
+  action rsNoteAfterRestore: bool =
+    rsListOpen("r1", "s1", false).then(rsListLook("r1", "s1")).then(rsRestoreMailbox).then(rsListNote("r1", "s1"))
+      .then(rsListGiveUp("r1", "s1"))
+  action rsGapNotedAfterRestore: bool =
+    initProfile("readFull").then(takeBackup).then(logRestore(2)).then(rsConfirmRecovery).then(rsNoteAfterRestore)
+  run rsGapNotedAfterRestoreCaseTest =
+    rsGapNotedAfterRestore.then(rsMail("r1", "s1a", 1))
+      .expect(RSRoomByRightPair and RSGapHasCause and RSGapStart and RSLossKept
+        and rsGapsBy == Set((1, Set(("log", 2))), (2, Set(("mailbox", 2)))))
+
+
+  run rsRoomMadeBeforeRestoreCaseTest =
+    rsFullRecord.then(rsRestoreMailbox).then(logRestore(2)).then(rsConfirmRecovery).then(rsNoteAfterRestore)
+      .expect(RSGapLimit and RSRoomByRightPair and RSGapHasCause and RSLossKept
+        and rs.records.get("s1").gaps.map(g => (g.mailboxId, rsCauses(g)))
+          == Set((1, Set(("log", 2), ("log", 3))), (2, Set(("mailbox", 2), ("log", 4)))))
+  run rsPresentMailboxJudgedFaultControl = rsGapNotedAfterRestore.expect(not(RSRoomByRightPair))
+
+
   action rsFullApart: bool =
     initProfile("readFull").then(takeBackup)
       .then(logRestore(2)).then(rsConfirmRecovery).then(rsMail("r1", "s1a", 1))
@@ -840,6 +877,38 @@ module wayAReadService {
       .then(tick(100 * HOUR)).then(rsConfirmRecovery).then(rsHears("s1"))
       .expect(RSRecoveryStart and RSGapStart and rs.logRecovery.at > 0 and rsHeardStart("s1") == Set(
         (Set(("fanout", 2), ("log", 2)), (AGE71 + 100 * HOUR - 2 * MAXAGE) * 5000, true)))
+
+
+  action rsNewEntryAtThrough: bool =
+    initProfile("listRestore").then(logRestore(1)).then(tick(1)).then(logCut(0)).then(publish("A")).then(tick(1))
+      .then(rsConfirmRecovery)
+
+
+  action rsNewEntryBelowThrough: bool =
+    initProfile("listRestore").then(publish("B")).then(logRestore(2)).then(tick(1)).then(logCut(0)).then(publish("A"))
+      .then(tick(1)).then(rsConfirmRecovery)
+
+  action rsS2Hears: bool =
+    r1Again.then(wk("r1")).then(rsListCall("r1", "s2a", 1, rsSignsOn("s2a"))).then(rsMail("r1", "s2a", 2))
+
+  def rsNewEntryHeard: bool = RSRecoveryStart and RSGapStart and rs.logRecovery.at == 1
+    and rsg.oldestLost == Set(("log", 2, 0, 0)) and rs.last.answer.status == "page"
+    and rs.last.answer.gaps.map(g => (rsCauses(g), g.since, g.openStart)) == Set((Set(("log", 2)), 5000, false))
+    and rsSaid("s2a") == Set(1)
+  run rsNewEntryAtThroughCaseTest =
+    rsNewEntryAtThrough.then(rsS2Hears).expect(rs.logRecovery.through == 1 and rsNewEntryHeard)
+  run rsNewEntryBelowThroughCaseTest =
+    rsNewEntryBelowThrough.then(rsS2Hears).expect(rs.logRecovery.through == 2 and rsNewEntryHeard)
+
+
+  action rsOneLossNewEntry: bool =
+    initProfile("listRestore").then(logRestore(0)).then(tick(1)).then(publish("A")).then(tick(1))
+      .then(rsConfirmRecovery)
+  run rsOneLossNewEntryCaseTest =
+    rsOneLossNewEntry.expect(RSRecoveryStart and log.last == 1 and rs.logRecovery.at == 2 - 2 * MAXAGE)
+
+  run rsOneLossNewEntryFaultControl = rsOneLossNewEntry.expect(not(RSRecoveryStart) and rs.logRecovery.at == 1)
+  run rsTwoLossesLaterStartFaultControl = rsNewEntryAtThrough.expect(not(RSRecoveryStart) and rs.logRecovery.at == 2)
 
   run rsMailboxIdentityWaitsForDrawCaseTest =
     initProfile("readDraw").then(takeBackup).then(mboxRestore).then(reconnect("r1")).then(readIds("r1").fail())
