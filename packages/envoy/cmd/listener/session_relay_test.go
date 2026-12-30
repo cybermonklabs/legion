@@ -173,7 +173,6 @@ func consumerRegistration(sessionID, epoch string, topics ...string) string {
 func (rig *relayRig) storeEvent(t *testing.T, subject string) (contracts.Envelope, uint64) {
 	t.Helper()
 	item := listenerTestEnvelope(subject, "relay-test-"+id.New())
-	item.PayloadSummary = logTextWords
 	ack, err := rig.harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item))
 	if err != nil {
 		t.Fatalf("store a message on %s: %v", subject, err)

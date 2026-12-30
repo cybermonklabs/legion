@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -41,9 +42,7 @@ const (
 )
 
 func logTextMessage(topic string) contracts.Envelope {
-	item := listenerTestEnvelope(topic, "log-text-"+id.New())
-	item.PayloadSummary, item.Payload = "a summary of "+logTextWords, "a payload of "+logTextWords
-	return item
+	return listenerTestEnvelope(topic, "log-text-"+id.New())
 }
 
 func logTextUnreadable(topic, field string) []byte {
@@ -77,8 +76,8 @@ func requireNoLogText(t *testing.T, logs map[string]string) {
 
 func requireReason(t *testing.T, line map[string]any, want string) {
 	t.Helper()
-	if reason, _ := line["error"].(string); !strings.HasSuffix(reason, want) {
-		t.Errorf("the error of the line %v says %q, want it to end with %q", line, reason, want)
+	if reason, _ := line["error"].(string); !strings.HasSuffix(reason, want) || want == "" && reason != "" {
+		t.Errorf("the error of the line %v says %q, want it to end with %q, or no error where that is empty", line, reason, want)
 	}
 }
 
@@ -105,7 +104,6 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 	client := relayRigClient(t, url)
 	harness := newListenerDeliveryHarnessOn(t, client)
 	logs := harness.logs
-	harness.config.logger = logging.NewWithWriter("test", logs, logging.WithLevel(slog.LevelDebug))
 	harness.config.consumerHold = time.Millisecond
 	harness.config = wireTestRoleForwarder(t, harness.config)
 	rig := relayRigOver(t, newSessionConsumerRigOnHarness(t, harness, url, url, nil, nil), url, relayPauseFirst, relayPauseMax, nil)
@@ -183,6 +181,15 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 		awaitLines("listener received", map[string]any{"event_id": item.EventID, "topic": item.Topic}, 1)
 	}
 	awaitLines("listener delivery mode cannot be read unambiguously", map[string]any{"event_id": badMode.EventID, "session_id": follower}, 1)
+
+	for topic, sessionID := range map[string]string{contracts.LegacyAgentSubject(absent): absent, followed: follower} {
+		for line, seen := range map[string]*dedupe.Cache[bus.MsgKey]{"listener dedupe skip": cfg.dedupeCache, "listener attempt-dedupe skip": cfg.attemptCache} {
+			repeated := logTextMessage(topic)
+			seen.Record(bus.MsgIDKey(repeated), sessionID)
+			lane(&natsgo.Msg{Subject: topic, Data: marshalListenerEnvelope(t, repeated)})
+			awaitLines(line, map[string]any{"event_id": repeated.EventID, "session_id": sessionID}, 1)
+		}
+	}
 
 	wild := logTextMessage(contracts.RoleTopicPrefix + "log-text.*")
 	lane(&natsgo.Msg{Subject: wild.Topic, Data: marshalListenerEnvelope(t, wild)})
