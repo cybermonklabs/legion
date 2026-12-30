@@ -312,7 +312,7 @@ func TestAListWhoseRowsMoveTakesOnlyTheOffsetItsDocumentStates(t *testing.T) {
 func madeUpStateRoute() core.ApiRouteForTest {
 	row := testserver.MadeUpRow()
 	row.Method, row.Pattern, row.Kind = http.MethodPut, "/widgets/{id}/state", core.KindStateForTest
-	row.Body = core.RequestBodyForTest{Kind: core.BodyStateUnionForTest, Arms: map[string]any{"resolved": apitest.WidgetResolved{}, "answered": widgetAnswered{}}}
+	row.Body = core.RequestBodyForTest{Kind: core.BodyStateUnionForTest, Arms: map[string]reflect.Type{"resolved": reflect.TypeFor[apitest.WidgetResolved](), "answered": reflect.TypeFor[widgetAnswered]()}}
 	row.Scope = core.ScopeDeploymentForTest
 	return testserver.MadeUpV2Route(row)
 }
@@ -459,7 +459,7 @@ func TestARowTheV2DecoderCannotReadRefusesToMount(t *testing.T) {
 			row.Authorities = []core.AuthorityRuleForTest{{Where: core.AuthorityWhereForTest{In: core.PartBodyForTest, Name: "colour"}, Scopes: person}}
 		}, "reads a body member no type of the route's Body declares"},
 		"a rule on a state no arm is": {func(row *core.RouteRowForTest) {
-			row.Body = core.RequestBodyForTest{Kind: core.BodyStateUnionForTest, Arms: map[string]any{"resolved": apitest.WidgetResolved{}}}
+			row.Body = core.RequestBodyForTest{Kind: core.BodyStateUnionForTest, Arms: map[string]reflect.Type{"resolved": reflect.TypeFor[apitest.WidgetResolved]()}}
 			row.Authorities = []core.AuthorityRuleForTest{{Where: core.AuthorityWhereForTest{In: core.PartBodyForTest, Name: "state"}, Value: "accepted", Scopes: person}}
 		}, "names a state no arm of the union is"},
 		"a rule with no scope": {func(row *core.RouteRowForTest) {
