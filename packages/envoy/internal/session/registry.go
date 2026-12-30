@@ -103,7 +103,7 @@ func DecodeEntry(key string, value []byte) (SessionEntry, error) {
 	}
 	entry := stored.SessionEntry
 	entry.unknown = unknown
-	if entry.Receiving != nil && entry.Receiving.RecordedAt != entry.UpdatedAt {
+	if entry.Receiving != nil && (entry.Receiving.RecordedAt != entry.UpdatedAt || entry.Receiving.Registration != entry.AdmissionToken) {
 		entry.Receiving = nil
 	}
 	if stored.Projects != nil {
@@ -1241,14 +1241,14 @@ func (r *SessionRegistry) ClaimCredentialWithin(ctx context.Context, sessionID s
 //
 // It is fenced to the credential its first read finds: it writes at that read's revision
 // (rewriteStoredEntry), and a write that loses reads the entry again and narrows it only while the
-// entry still carries that read's admission token, broker-token mark and projects. A registration
-// admitted since carries an admission token of its own, whatever millisecond it was stamped in, so
-// it keeps the credential it wrote, a broader one among them, and so does a role claim's credential
-// recorded since with another broker-token mark or other projects; one with the same mark and
-// projects is narrowed as the credential read is. A write that keeps the credential - a role
-// claim's refresh, the gap mark's - leaves the narrowing to land. An entry the bucket holds no
-// writer's record for writes nothing and is no error, and a write every pass of which lost is
-// ErrWriteConflict.
+// entry still carries that read's admission token, broker-token mark, projects and receiving
+// credential. A registration admitted since carries an admission token of its own, whatever
+// millisecond it was stamped in, so it keeps the credential it wrote, a broader one among them, and
+// so does a role claim's credential recorded since with another broker-token mark, other projects or
+// another receiving credential; one with the same three is narrowed as the credential read is. A
+// write that keeps the credential - a role claim's refresh, the gap mark's - leaves the narrowing to
+// land. An entry the bucket holds no writer's record for writes nothing and is no error, and a write
+// every pass of which lost is ErrWriteConflict.
 func (r *SessionRegistry) NarrowCredentialWithin(ctx context.Context, sessionID string, projects []string) ([]string, bool, error) {
 	missing := errors.New("the bucket holds no entry of the session")
 	var read *SessionEntry
