@@ -3932,3 +3932,48 @@ func TestAPullRequestThatLeftTheMergeQueueCarriesGitHubsReason(t *testing.T) {
 		}
 	}
 }
+
+// A repository_ruleset event of an organization's own ruleset names the organization and no
+// repository. The readiness App's envelope of it goes on the organization's readiness subject, and
+// its payload names the organization and the ruleset. A ruleset event that names neither a repository
+// nor an organization, or one of a ruleset of no branch, has no envelope; one that names a repository
+// goes on that repository's readiness subject, as before.
+//
+// Fails where the envelope of an event with no repository is dropped.
+func TestAnOrganizationsRulesetEventGoesOnItsOrganizationsReadinessSubject(t *testing.T) {
+	t.Parallel()
+	ruleset := func(target string) map[string]any {
+		return map[string]any{"id": float64(500), "target": target, "enforcement": "active", "updated_at": "2026-09-03T12:00:00Z",
+			"source_type": "Organization", "source": "acme"}
+	}
+	envelope := func(body map[string]any) (Envelope, bool) {
+		return GithubReadinessEnvelope(GithubEnvelopeInput{Event: "repository_ruleset", Delivery: "ruleset-500", EventID: "event-500",
+			TraceID: "trace-500", Body: body})
+	}
+	item, ok := envelope(map[string]any{"action": "edited", "organization": map[string]any{"login": "acme"}, "repository_ruleset": ruleset("branch")})
+	if !ok || item.Topic != "notifications.github.acme.~org.readiness" {
+		t.Fatalf("the organization's ruleset event has envelope %t on %q; want one on notifications.github.acme.~org.readiness", ok, item.Topic)
+	}
+	if err := item.Validate(); err != nil {
+		t.Fatalf("the organization's ruleset envelope: %v", err)
+	}
+	var payload map[string]string
+	if err := json.Unmarshal([]byte(item.Payload), &payload); err != nil || payload["kind"] != "policy" || payload["org"] != "acme" ||
+		payload["repo"] != "" || payload["ruleset_id"] != "500" || payload["action"] != "edited" || payload["ruleset_updated_at"] != "2026-09-03T12:00:00Z" {
+		t.Fatalf("the organization's ruleset envelope's payload = %v, %v; want the policy of ruleset 500 of organization acme, at its revision, with no repository",
+			payload, err)
+	}
+	for name, body := range map[string]map[string]any{
+		"no repository and no organization": {"action": "edited", "repository_ruleset": ruleset("branch")},
+		"an organization's ruleset of tags": {"action": "edited", "organization": map[string]any{"login": "acme"}, "repository_ruleset": ruleset("tag")},
+	} {
+		if item, ok := envelope(body); ok {
+			t.Errorf("a ruleset event with %s has an envelope on %q; want none", name, item.Topic)
+		}
+	}
+	item, ok = envelope(map[string]any{"action": "edited", "repository": map[string]any{"full_name": "acme/widgets"},
+		"organization": map[string]any{"login": "acme"}, "repository_ruleset": ruleset("branch")})
+	if !ok || item.Topic != "notifications.github.acme.widgets.readiness" {
+		t.Fatalf("a repository's ruleset event has envelope %t on %q; want one on notifications.github.acme.widgets.readiness", ok, item.Topic)
+	}
+}

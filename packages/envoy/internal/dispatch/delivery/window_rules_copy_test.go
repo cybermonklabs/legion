@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -462,10 +464,7 @@ func TestAnOlderReadDoesNotUndoANewerOne(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{})
-	defaults := []any{
-		map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": []any{map[string]any{"context": "ci-ok"}}}},
-		map[string]any{"type": "code_scanning", "parameters": map[string]any{"code_scanning_tools": []any{map[string]any{"tool": "CodeQL"}}}},
-	}
+	defaults := windowDefaultRules()
 	ruleset71 := map[string]any{"type": "required_status_checks", "ruleset_id": 71,
 		"parameters": map[string]any{"required_status_checks": []any{map[string]any{"context": "merge-bot", "integration_id": 99}}}}
 	fake.mu.Lock()
@@ -509,10 +508,105 @@ func TestAnOlderReadDoesNotUndoANewerOne(t *testing.T) {
 	requires("after the older read wrote last", "CodeQL", "ci-ok")
 }
 
+// windowDefaultRules are the rules of the fake GitHub's ruleset 1 (windowRulesets): ci-ok and the
+// code-scanning tool CodeQL.
+func windowDefaultRules() []any {
+	return []any{
+		map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": []any{map[string]any{"context": "ci-ok"}}}},
+		map[string]any{"type": "code_scanning", "parameters": map[string]any{"code_scanning_tools": []any{map[string]any{"tool": "CodeQL"}}}},
+	}
+}
+
+// windowOrganizationRulesetEvent is a repository_ruleset delivery of ruleset id of organization acme,
+// at revision updatedAt, which requires merge-bot of every repository's default branch: it names the
+// organization and no repository.
+func windowOrganizationRulesetEvent(t *testing.T, action string, id int64, updatedAt string) *contracts.Envelope {
+	t.Helper()
+	return windowRulesetEnvelope(t, map[string]any{"action": action, "organization": map[string]any{"login": "acme"},
+		"repository_ruleset": map[string]any{"id": id, "target": "branch", "enforcement": "active", "updated_at": updatedAt,
+			"source_type": "Organization", "source": "acme",
+			"conditions": map[string]any{"ref_name": map[string]any{"include": []string{"~DEFAULT_BRANCH"}, "exclude": []string{}},
+				"repository_name": map[string]any{"include": []string{"~ALL"}, "exclude": []string{}}},
+			"rules": []map[string]any{windowCheckRule("merge-bot", 99)}}})
+}
+
+// A repository_ruleset event of an organization's own ruleset names the organization and no
+// repository, and does not say which repositories the ruleset applies to. It reaches the intake on
+// the organization's readiness subject where the window reads a repository of that organization, and
+// that repository's rulesets are read again once, those of the organization included; the rules are
+// not read until then. A deletion of the organization's ruleset takes no read.
+//
+// Fails where the event is dropped, as an event with no repository was: the copy keeps the rules it
+// held before the organization's change.
+func TestAnOrganizationsRulesetEventReadsItsRepositoriesRulesetsAgain(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{})
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	in := windowRulesIntake(t, r)
+	lists, _ := windowRuleReads(fake)
+	rules := func(when string, read bool, want ...string) {
+		t.Helper()
+		repository, err := ReadWindowRepository(ctx, r.pool, "acme/widgets")
+		if err != nil || repository == nil || repository.Rules.Read != read || read && !slices.Equal(repository.RequiredChecks, want) {
+			t.Fatalf("%s, the repository's rules = %+v, %v; want read %t, %v", when, repository, err, read, want)
+		}
+	}
+	passes := func(when string, n int, wantLists int32) {
+		t.Helper()
+		before := lists.Load()
+		for range n {
+			if err := r.Pass(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := lists.Load() - before; got != wantLists {
+			t.Fatalf("%s, %d passes read the rulesets %d times; want %d", when, n, got, wantLists)
+		}
+	}
+	created := windowOrganizationRulesetEvent(t, "created", 500, "2026-09-03T12:00:00Z")
+	if want := "notifications.github.acme.~org.readiness"; created.Topic != want {
+		t.Fatalf("the organization's ruleset event went on %q; want %q", created.Topic, want)
+	}
+	raw, err := json.Marshal(created)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := &natsgo.Msg{Subject: created.Topic, Data: raw}
+	if key, _, wanted := intakeKey(msg, []string{"acme/widgets"}, nil); !wanted || key != "readiness acme/~org" {
+		t.Fatalf("the intake key of the organization's ruleset event = %q, wanted %t; want readiness acme/~org", key, wanted)
+	}
+	if _, _, wanted := intakeKey(msg, []string{"other/widgets"}, nil); wanted {
+		t.Fatal("the intake took an organization's ruleset event where it reads no repository of that organization")
+	}
+	merge := windowCheckRule("merge-bot", 99)
+	merge["ruleset_id"] = 500
+	fake.mu.Lock()
+	fake.readinessBranchRules = append(windowDefaultRules(), merge) // GitHub applies the organization's ruleset
+	fake.mu.Unlock()
+	if _, err := in.route(ctx, nil, created); err != nil {
+		t.Fatal(err)
+	}
+	rules("after the organization's ruleset event, before the next pass", false)
+	passes("after the organization's ruleset event", 2, 1)
+	rules("after the next pass read the rulesets again", true, "CodeQL", "ci-ok", "merge-bot")
+	fake.mu.Lock()
+	fake.readinessBranchRules = nil
+	fake.mu.Unlock()
+	if _, err := in.route(ctx, nil, windowOrganizationRulesetEvent(t, "deleted", 500, "2026-09-03T12:06:00Z")); err != nil {
+		t.Fatal(err)
+	}
+	rules("after the organization deleted its ruleset", true, "CodeQL", "ci-ok")
+	passes("after the organization deleted its ruleset", 1, 0)
+}
+
 // A read at a server start that fails leaves the rules unread, also where an earlier start wrote
-// the copy: GitHub sends no event for a change to a ruleset of the organization, so that copy can
-// hold rules GitHub no longer applies. Until a read succeeds, the merge bot reads no rules (it starts
-// no group and lands nothing), and the readiness of a pull request holds no rules.
+// the copy: GitHub's events do not cover every change (a delivery can be lost, and an enterprise's
+// ruleset may send none), so that copy can hold rules GitHub no longer applies. Until a read
+// succeeds, the merge bot reads no rules (it starts no group and lands nothing), and the readiness
+// of a pull request holds no rules.
 //
 // Fails where a start whose read failed takes the rules from the copy an earlier start wrote.
 func TestAFailedReadAtAStartLeavesTheRulesUnread(t *testing.T) {
