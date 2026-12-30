@@ -1,16 +1,21 @@
 import { expect, test } from "bun:test";
 import {
   answer,
+  asStored,
   follow,
+  forgotten,
   knownMail,
   list,
   nextList,
+  remembered,
   saved,
+  send,
   signed,
   stored,
+  takeAnswer,
   unfollow,
 } from "../../test/native/follows-bench";
-import { change, type Follows, heartbeat } from "../native/follows";
+import { change, type Follows, heartbeat, signIn } from "../native/follows";
 
 const ends = ["a", "b", "c", "d"].map((name) => unfollow(name, name.toUpperCase()));
 
@@ -47,5 +52,26 @@ test("rule 7: a change that is too long only beside a saved notice is not droppe
     expect(nextList(state, 0)).toMatchObject({ changes: [], saved: ["T"] });
     state = saved(answer(state, stored(list(11))));
     expect(nextList(state, 0)).toMatchObject({ changes: [{ id: "a" }], saved: [] });
+  }
+});
+
+test("rule 7: beside a saved notice the ends of a list that is too long go out in one call after it", () => {
+  let state = answer(withNotice(...ends), "list_too_large");
+  expect(nextList(state, 0)).toMatchObject({ changes: [], saved: ["T"] });
+  state = saved(answer(state, stored(list(11))));
+  expect(nextList(state, 0)).toMatchObject({ remove: ["A", "B", "C", "D"], saved: [] });
+});
+
+test("rule 7: a part that waits for its time in later holds up no other part", () => {
+  let state = answer(signed([follow("a", "A"), follow("b", "B")]), "list_too_large");
+  const later = { topics: ["A"], retry_after_ms: 30_000 };
+  state = saved(answer(state, { ...asStored(11, []), later }));
+  expect(nextList(state, 0)?.add).toEqual(["B"]);
+});
+
+test("a list without a change, or a whole one, that is said to be too long changes nothing", () => {
+  for (const state of [signIn(signed(), "start"), change(forgotten(remembered()), [follow("a")])]) {
+    const sent = send(state);
+    expect(takeAnswer(sent.state, sent.call, "list_too_large", 0, () => 0)).toBe(sent.state);
   }
 });

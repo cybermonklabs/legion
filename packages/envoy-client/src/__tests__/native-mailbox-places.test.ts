@@ -10,6 +10,7 @@ import {
   mailOf,
   mailPage,
   numberOf,
+  ready,
   spot,
   started,
   take,
@@ -406,4 +407,16 @@ describe("rule 1: a message that the host has from a mailbox that was left", () 
     expect(back.copies).toEqual([]);
     expect(standingPlace(back.state)).toEqual(spot(1));
   });
+});
+
+test("rule 5: a lower answered place is the service's, and no receipt names it as the library's own", () => {
+  const state = answer(ask(cut(confirmed(ready(), spot(0, 0)))), [copy(1)], 40).state;
+  expect(standingPlace(state)).toBeUndefined();
+  expect(standingPlace(complete(state, "m1", true))).toEqual(spot(40));
+});
+
+test("LV7: a page of another mailbox than its read named gives nothing and asks once more", () => {
+  const late = answer(ask({ ...ready(), reach: 41n }), [copy(1, "x")], 1, { store: "m2" });
+  expect(late).toMatchObject({ kind: "stale", copies: [] });
+  expect(wanted(late.state, free)).toEqual({ after: new Map(), otherStore: "m2" });
 });

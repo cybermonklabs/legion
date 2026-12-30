@@ -163,35 +163,38 @@ test("LO10: a live copy of another log waits for the own stored there, though ch
 test.each([
   ["signed in", (rig: Rig) => rig.answer("list", STORED), 1, null],
   ["before the first answer", (rig: Rig) => rig, 0, { log_id: "l1", list_seq: 10n }],
-])("rule 13: live copies of another log begin one sign-in and no more until it is stored, %s", (_when, first, more, base) => {
-  const rig = first(new SessionRecord({ changes: [], isNew: false, savedList }).start());
-  saveAll(rig);
-  const lists = rig.calls("list").length;
-  const live = (seq: number) =>
-    rig
-      .event({
-        kind: "live",
-        own: true,
-        live: { mailbox_id: "m1", copy: copy(seq, { log_id: "l2", list_seq: 3n }) },
-      })
-      .run();
-  live(1);
-  live(2);
-  expect(rig.calls("list")).toHaveLength(lists + more);
-  expect(rig.last("list").request).toMatchObject({ request: { start: true, base } });
-  const refusal = { code: "unavailable", retry_after_ms: 30_000 } as const;
-  const { call } = rig.last("list");
-  rig.event({ kind: "answer", call, answer: { request_id: `${call}`, refusal } }).run();
-  live(3);
-  expect(rig.calls("list")).toHaveLength(lists + more);
-  rig.advance(30_000);
-  live(4);
-  expect(rig.calls("list")).toHaveLength(lists + more + 1);
-  rig.answer("list", { ...STORED, list: { ...list, log_id: "l2", list_seq: 4n } });
-  live(5);
-  expect(rig.calls("list")).toHaveLength(lists + more + 1);
-  expect(rig.state.follows.base).toMatchObject({ log_id: "l2", list_seq: 4n });
-});
+])(
+  "rule 13: live copies of another log begin one sign-in and no more until it is stored, %s",
+  (_when, first, more, base) => {
+    const rig = first(new SessionRecord({ changes: [], isNew: false, savedList }).start());
+    saveAll(rig);
+    const lists = rig.calls("list").length;
+    const live = (seq: number) =>
+      rig
+        .event({
+          kind: "live",
+          own: true,
+          live: { mailbox_id: "m1", copy: copy(seq, { log_id: "l2", list_seq: 3n }) },
+        })
+        .run();
+    live(1);
+    live(2);
+    expect(rig.calls("list")).toHaveLength(lists + more);
+    expect(rig.last("list").request).toMatchObject({ request: { start: true, base } });
+    const refusal = { code: "unavailable", retry_after_ms: 30_000 } as const;
+    const { call } = rig.last("list");
+    rig.event({ kind: "answer", call, answer: { request_id: `${call}`, refusal } }).run();
+    live(3);
+    expect(rig.calls("list")).toHaveLength(lists + more);
+    rig.advance(30_000);
+    live(4);
+    expect(rig.calls("list")).toHaveLength(lists + more + 1);
+    rig.answer("list", { ...STORED, list: { ...list, log_id: "l2", list_seq: 4n } });
+    live(5);
+    expect(rig.calls("list")).toHaveLength(lists + more + 1);
+    expect(rig.state.follows.base).toMatchObject({ log_id: "l2", list_seq: 4n });
+  }
+);
 
 test.each<[string, (rig: Rig) => SessionEvent]>([
   ["a heartbeat with another log", (rig) => beat(rig, { log_id: "l2", list_seq: 9n })],
@@ -206,25 +209,28 @@ test.each<[string, (rig: Rig) => SessionEvent]>([
       live: { mailbox_id: "m1", copy: copy(1, { log_id: "l2", list_seq: 3n }) },
     }),
   ],
-])("LO16: %s starts nothing while the host is asked after no_list, and a later heartbeat settles what is left", (_word, event) => {
-  const host = new SessionRecord({ changes: [], isNew: false });
-  const rig = host.start().answer("list", { status: "no_list" });
-  host.untilAsked(rig);
-  rig.event(event(rig)).advance(180_000);
-  expect(rig.calls("list")).toHaveLength(1);
-  host.whole(rig, [{ id: "t", topic: "T", kind: "follow" }]);
-  host.saveAll(rig);
-  expect(rig.calls("list")).toHaveLength(2);
-  expect(rig.last("list").request).toMatchObject({
-    request: { start: true, whole: true, base: null, add: ["T"] },
-  });
-  rig.answer("list", { ...STORED, list: { ...list, list_seq: 4n, topics: ["T"] } });
-  host.saveAll(rig);
-  expect(rig.acts.filter(({ kind }) => kind === "whole")).toHaveLength(1);
-  expect(rig.calls("list")).toHaveLength(2);
-  rig.event(beat(rig, { list_seq: 9n })).run();
-  expect(rig.calls("list")).toHaveLength(3);
-  expect(rig.last("list").request).toMatchObject({
-    request: { start: false, whole: false, base: { log_id: "l1", list_seq: 4n }, add: [] },
-  });
-});
+])(
+  "LO16: %s starts nothing while the host is asked after no_list, and a later heartbeat settles what is left",
+  (_word, event) => {
+    const host = new SessionRecord({ changes: [], isNew: false });
+    const rig = host.start().answer("list", { status: "no_list" });
+    host.untilAsked(rig);
+    rig.event(event(rig)).advance(180_000);
+    expect(rig.calls("list")).toHaveLength(1);
+    host.whole(rig, [{ id: "t", topic: "T", kind: "follow" }]);
+    host.saveAll(rig);
+    expect(rig.calls("list")).toHaveLength(2);
+    expect(rig.last("list").request).toMatchObject({
+      request: { start: true, whole: true, base: null, add: ["T"] },
+    });
+    rig.answer("list", { ...STORED, list: { ...list, list_seq: 4n, topics: ["T"] } });
+    host.saveAll(rig);
+    expect(rig.acts.filter(({ kind }) => kind === "whole")).toHaveLength(1);
+    expect(rig.calls("list")).toHaveLength(2);
+    rig.event(beat(rig, { list_seq: 9n })).run();
+    expect(rig.calls("list")).toHaveLength(3);
+    expect(rig.last("list").request).toMatchObject({
+      request: { start: false, whole: false, base: { log_id: "l1", list_seq: 4n }, add: [] },
+    });
+  }
+);

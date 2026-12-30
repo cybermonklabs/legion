@@ -603,7 +603,10 @@ function retire(state: Mailbox, now: number): Mailbox {
   }
   return {
     ...state,
-    passed: [spotOf(settled), ...state.passed.filter(({ seq }) => seq > settled.seq)],
+    passed: [
+      ...state.passed.filter(({ seq }) => seq <= settled.seq).slice(-1).map(spotOf),
+      ...state.passed.filter(({ seq }) => seq > settled.seq),
+    ],
     lastHandled: newestHandled(state),
     identities,
   };

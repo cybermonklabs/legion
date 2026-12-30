@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { SessionListResult } from "@legion/contracts/envoy-native";
+import type { SessionList, SessionListResult } from "@legion/contracts/envoy-native";
 import {
   answer,
   changed,
@@ -541,4 +541,39 @@ test("LO2: where the restored service has no list either, the whole list goes ou
   expect(nextList(state, 0)).toMatchObject({ start: true, whole: true, base: null, add: ["T"] });
   state = saved(answer(state, stored(list(3, ["T"], "l2"))));
   expect(nextList(state, 0)).toBeUndefined();
+});
+
+test("rule 7: a known-base whole that hears a newer list of the same log adds nothing back", () => {
+  const again = { ...follow("t", "T"), wasFollowed: true as const };
+  const lost = forgotten(remembered(hostList(["T", "U"]), { changes: [again] }));
+  const state = answer(lost, changed(list(12, ["U"])));
+  expect(state.news.map(({ news }) => [news.takenOff, news.takenOn])).toEqual([
+    [[{ topic: "T", reason: "changed_elsewhere" }], []],
+  ]);
+  expect(isHostAsked(state)).toBe(false);
+});
+
+test("a word of the host that no question waits for changes no whole list", () => {
+  const lost = forgotten(remembered());
+  expect(wholeListAfterMark(lost, "not-known")).toBe(lost);
+  const state = wholeListAfterMark(lost, [follow("v", "V")]);
+  expect(nextList(state, 0)).toMatchObject({ whole: true, add: ["T"], changes: [] });
+  expect(state.changes.get("V")).toMatchObject({ id: "v" });
+});
+
+const known = { ...list(11, ["A", "B"]), leaves_out: [{ topic: "A", what: ["x", "y"] }] };
+test.each<[string, Partial<SessionList>, boolean]>([
+  ["nothing", {}, false],
+  ["its number", { list_seq: 12n }, true],
+  ["its log", { log_id: "l2" }, true],
+  ["a topic", { topics: ["A", "C"] }, true],
+  ["how many topics it has", { topics: ["A", "B", "C"] }, true],
+  ["the topic that leaves something out", { leaves_out: [{ topic: "B", what: ["x", "y"] }] }, true],
+  ["what a topic leaves out", { leaves_out: [{ topic: "A", what: ["x", "z"] }] }, true],
+  ["how much it leaves out", { leaves_out: [{ topic: "A", what: ["x"] }] }, true],
+  ["that nothing is left out", { leaves_out: [] }, true],
+])("a list goes to the host once more where it changes %s", (_name, part, isSaved) => {
+  const state = saved(answer(signIn(signed(), "start"), stored(known)));
+  const next = answer(signIn(state, "start"), stored({ ...known, ...part }));
+  expect(next.news.some(({ news }) => news.list !== undefined)).toBe(isSaved);
 });

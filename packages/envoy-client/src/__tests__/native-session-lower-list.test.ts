@@ -222,6 +222,10 @@ test.each([
     rig.answer("list", own).answer("mail", page());
   }
   const live = { mailbox_id: "m1", copy: { ...copy(1), list_seq: 90180n } };
+  const reads = rig.calls("mail").length;
   rig.event({ kind: "live", own: true, live }).run();
   expect(messages(rig)).toEqual(given);
+  expect(rig.calls("mail")).toHaveLength(reads + (isNew ? 0 : 1));
+  if (!isNew) rig.answer("mail", page([copy(1)]));
+  expect(messages(rig)).toEqual(["m1"]);
 });
