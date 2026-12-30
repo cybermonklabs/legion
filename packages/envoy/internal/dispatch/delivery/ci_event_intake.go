@@ -122,6 +122,7 @@ type CIIntake struct {
 	working     sync.WaitGroup
 	open        ciOpenMessages
 	openHeads   openHeadMarks
+	oldEnd      oldEnd
 
 	heldMu  sync.Mutex
 	held    map[uint64]bool
@@ -231,7 +232,9 @@ func (c *CIIntake) tryBind(ctx context.Context) *duty.Hold {
 	}
 	c.tuning.log.Info("dispatch ci intake: took the hold", "durable", c.durable)
 	if err := c.ensureCIDurable(ctx); err != nil {
-		c.tuning.log.Error("dispatch ci intake: bind the durable", "durable", c.durable, "error", err)
+		if !errors.Is(err, errOldEnd) || c.oldEnd.due(c.tuning.now()) {
+			c.tuning.log.Error("dispatch ci intake: bind the durable", "durable", c.durable, "error", err)
+		}
 		c.releaseNow(hold)
 		return nil
 	}
@@ -297,9 +300,20 @@ func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if position.stored && position.epoch == stream.Epoch && stream.LastSeq >= position.fetchedSeq {
+	if position.stored && position.epoch >= stream.Epoch {
+		start, wentBack, err := c.settleEnd(ctx, position, stream)
+		if err != nil {
+			return err
+		}
+		if wentBack {
+			c.tuning.log.Error("dispatch ci intake: the stream lost messages that the intake fetched; the durable is created at created_at",
+				"durable", c.durable, "fetched_seq", position.fetchedSeq, "stream_last_seq", stream.LastSeq, "answered_at", stream.Now, "created_at", start)
+			if err := c.recordWentBack(ctx, start, stream); err != nil {
+				return err
+			}
+		}
 		want.DeliverPolicy = nats.DeliverByStartSequencePolicy
-		want.OptStartSeq = max(position.fetchedSeq+1, stream.FirstSeq)
+		want.OptStartSeq = max(start, stream.FirstSeq)
 	}
 	if hook := c.tuning.beforeCreate.Load(); hook != nil {
 		if err := (*hook)(); err != nil {
@@ -321,6 +335,20 @@ func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 		return c.bindCIDurableConfig(ctx, state, want)
 	}
 	return nil
+}
+
+func (c *CIIntake) settleEnd(ctx context.Context, position ciPosition, stream bus.NotificationStreamState) (start uint64, wentBack bool, err error) {
+	place := streamPlace{start: position.fetchedSeq + 1, handed: position.fetchedSeq, epoch: position.epoch}
+	return c.oldEnd.startAt(ctx, place, stream, c.nats.MessageStoredAt)
+}
+
+func (c *CIIntake) recordWentBack(ctx context.Context, start uint64, stream bus.NotificationStreamState) error {
+	return c.recordPosition(ctx, func(context.Context, ciPosition) (ciStreamReading, bus.CIConsumerState, error) {
+		return ciStreamReading{
+			firstSeq: stream.FirstSeq, lastSeq: stream.LastSeq, firstTime: stream.FirstTime, lastTime: stream.LastTime,
+			epoch: stream.Epoch, now: stream.Now, maxAge: stream.MaxAge, metadataOnly: true, ackFloor: start - 1, wentBack: true,
+		}, bus.CIConsumerState{}, nil
+	})
 }
 
 func requireCIFilter(got nats.ConsumerConfig, want string) error {
@@ -886,6 +914,7 @@ func readCIStream(ctx context.Context, hub ciStreamReads, durable string, quiet 
 		firstSeq: stream.FirstSeq, lastSeq: stream.LastSeq, firstTime: stream.FirstTime, lastTime: stream.LastTime,
 		epoch: stream.Epoch, delivered: consumer.DeliveredStreamSeq, consumerCreated: consumer.Created,
 		now: stream.Now, ruleNow: after.Now, maxAge: stream.MaxAge, quiet: isQuiet, oldest: oldest, oldestFound: found,
+		answer: stream,
 	}, consumer, nil
 }
 
@@ -895,20 +924,39 @@ func (c *CIIntake) watch(ctx context.Context, messages ...bus.CIMessage) error {
 			(*hook)()
 		}
 	}()
-	var consumer bus.CIConsumerState
-	var checked ciStreamReading
-	read := func(ctx context.Context) (ciStreamReading, error) {
+	return c.recordPosition(ctx, func(ctx context.Context, stored ciPosition) (reading ciStreamReading, consumer bus.CIConsumerState, err error) {
 		bounded, cancel := context.WithTimeout(ctx, intakeHoldRenew)
 		defer cancel()
-		var err error
 		if c.stream == bus.Stream && c.durable == ciIntakeDurable {
-			checked, consumer, err = readCIStream(bounded, c.nats, c.durable, c.open.quiet)
+			reading, consumer, err = readCIStream(bounded, c.nats, c.durable, c.open.quiet)
 		} else {
-			checked, consumer, err = c.readDedicatedCIStream(bounded, messages)
+			reading, consumer, err = c.readDedicatedCIStream(bounded, messages)
 		}
+		if err != nil || c.stream != bus.Stream || !stored.stored || stored.epoch < reading.epoch {
+			return reading, consumer, err
+		}
+		_, reading.wentBack, err = c.settleEnd(bounded, stored, reading.answer)
+		if reading.oldEnd = errors.Is(err, errOldEnd); !reading.oldEnd {
+			return reading, consumer, err
+		}
+		if c.oldEnd.due(c.tuning.now()) {
+			c.tuning.log.Error("dispatch ci intake: the watch leaves the position as it is", "durable", c.durable, "fetched_seq", stored.fetchedSeq,
+				"stream_last_seq", reading.answer.LastSeq, "answered_at", reading.answer.Now, "error", err)
+		}
+		return reading, consumer, nil
+	})
+}
+
+func (c *CIIntake) recordPosition(ctx context.Context,
+	read func(context.Context, ciPosition) (ciStreamReading, bus.CIConsumerState, error),
+) error {
+	var consumer bus.CIConsumerState
+	var checked ciStreamReading
+	finding, recorded, err := watchCIPosition(ctx, c.pool, c.positionKey, func(ctx context.Context, stored ciPosition) (ciStreamReading, error) {
+		var err error
+		checked, consumer, err = read(ctx, stored)
 		return checked, err
-	}
-	finding, recorded, err := watchCIPosition(ctx, c.pool, c.positionKey, read, time.Now())
+	}, time.Now())
 	if errors.Is(err, errCIDurableGone) {
 		c.gone.Store(true)
 		return err
@@ -917,6 +965,9 @@ func (c *CIIntake) watch(ctx context.Context, messages ...bus.CIMessage) error {
 		return fmt.Errorf("watch the position: %w", err)
 	}
 	c.epoch.Store(finding.position.epoch)
+	if checked.wentBack {
+		c.oldEnd.forget()
+	}
 	if finding.recreated {
 		c.open.clear()
 	}
@@ -975,7 +1026,7 @@ func (c *CIIntake) readDedicatedCIStream(ctx context.Context, messages []bus.CIM
 	reading := ciStreamReading{
 		firstSeq: stream.FirstSeq, lastSeq: after.LastSeq, firstTime: stream.FirstTime, lastTime: after.LastTime,
 		epoch: stream.Epoch, consumerCreated: consumer.Created, ackFloor: consumer.AckFloorStreamSeq,
-		now: stream.Now, ruleNow: after.Now, maxAge: stream.MaxAge, metadataOnly: true,
+		now: stream.Now, ruleNow: after.Now, maxAge: stream.MaxAge, metadataOnly: true, answer: after,
 		quiet: consumer.NumPending == 0 && consumer.NumAckPending == 0 && c.open.quiet(),
 	}
 	if c.stream == cievidence.CopiesStream && !reading.quiet {

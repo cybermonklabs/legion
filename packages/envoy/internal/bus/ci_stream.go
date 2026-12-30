@@ -26,6 +26,7 @@ type NotificationStreamState struct {
 	Epoch               int64
 	Now                 time.Time
 	MaxAge              time.Duration
+	Replicas            int
 }
 
 func StreamEpoch(created time.Time) int64 { return created.UnixMicro() }
@@ -114,7 +115,8 @@ func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationS
 		Created time.Time `json:"created"`
 		Now     time.Time `json:"ts"`
 		Config  struct {
-			MaxAge time.Duration `json:"max_age"`
+			MaxAge   time.Duration `json:"max_age"`
+			Replicas int           `json:"num_replicas"`
 		} `json:"config"`
 		State struct {
 			FirstSeq  uint64    `json:"first_seq"`
@@ -138,7 +140,35 @@ func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationS
 		FirstSeq: response.State.FirstSeq, LastSeq: response.State.LastSeq,
 		FirstTime: response.State.FirstTime, LastTime: response.State.LastTime,
 		Epoch: StreamEpoch(response.Created), Now: response.Now, MaxAge: response.Config.MaxAge,
+		Replicas: response.Config.Replicas,
 	}, nil
+}
+
+// MessageStoredAt reads when the notification stream stored the message at sequence seq, by the clock
+// of the server that led the stream then. It is the zero time where the stream holds no such message.
+func (c *Client) MessageStoredAt(ctx context.Context, seq uint64) (time.Time, error) {
+	request, err := json.Marshal(struct {
+		Seq      uint64 `json:"seq"`
+		NoHeader bool   `json:"no_hdr"`
+	}{Seq: seq, NoHeader: true})
+	if err != nil {
+		return time.Time{}, err
+	}
+	reply, err := c.requestConfirmed(ctx, storedMessageAPI, request)
+	if err != nil {
+		return time.Time{}, err
+	}
+	message, err := readStoredMessage[struct {
+		Time time.Time `json:"time"`
+	}](Stream, reply.Data)
+	eventline.APIError("Client.MessageStoredAt", "STREAM.MSG.GET", err)
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, fmt.Errorf("bus: read when %s stored the message at %d: %w", Stream, seq, err)
+	}
+	return message.Time, nil
 }
 
 func (c *Client) FirstStoredAfter(ctx context.Context, seq uint64, filters []string) (published time.Time, found bool, err error) {

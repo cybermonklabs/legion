@@ -40,58 +40,74 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 	name := wanted.Durable
 	create := wanted
 	deleteFirst := false
-	var plan startPlan
 	info, err := d.readDurable(ctx)
 	switch {
 	case errors.Is(err, natsgo.ErrConsumerNotFound):
-		ends, read := d.readStreamEnds(ctx)
+		stream, read := d.readStreamEnds(ctx)
 		if !read {
 			return
 		}
-		plan = createStart(d.recorded.start, ends)
-		if d.createdPast != nil && (d.recorded.start == 0 || d.recorded.start < ends.first) {
+		start, wentBack, settled := d.settleStart(ctx, createStart(d.recorded.start, stream.LastSeq), stream)
+		if !settled {
+			return
+		}
+		if d.createdPast != nil && (d.recorded.start == 0 || d.recorded.start < stream.FirstSeq) {
 			if err := d.createdPast(ctx, d.recorded.start); err != nil {
 				d.tuning.log.Error("dispatch delivery: record that the durable has no saved start or its saved start precedes retained history", "name", name, "error", err)
 				return
 			}
 		}
-		create = startingAt(wanted, plan.start)
+		create = startingAt(wanted, start)
+		if wentBack && !d.recordStart(ctx, start) {
+			return
+		}
 	case err != nil:
 		d.tuning.log.Error("dispatch delivery: look up NATS consumer", "name", name, "error", err)
 		return
 	case d.boundElsewhere(info):
 		return
 	default:
-		ends, read := d.readStreamEnds(ctx)
+		stream, read := d.readStreamEnds(ctx)
 		if !read {
 			return
 		}
-		if d.createdPast != nil && d.recorded.start != 0 && d.recorded.start < ends.first {
+		plan := takeOverStart(info, stream.LastSeq)
+		start, wentBack, settled := d.settleStart(ctx, plan, stream)
+		if !settled {
+			return
+		}
+		if d.createdPast != nil && d.recorded.start != 0 && d.recorded.start < stream.FirstSeq {
 			if err := d.createdPast(ctx, d.recorded.start); err != nil {
 				d.tuning.log.Error("dispatch delivery: record that the durable's saved start precedes retained history", "name", name, "error", err)
 				return
 			}
 		}
-		plan = takeOverStart(info, ends)
-		if plan.keep && !info.PushBound {
+		if plan.keep && !wentBack && !info.PushBound {
 			if kept, ok := keptConfig(info, wanted); ok {
-				d.keepDurable(kept, info, plan.start)
+				d.keepDurable(kept, info, start)
 				return
 			}
 		}
-		create = takeOverConfig(info, wanted, plan.start)
-		if !d.holds() {
-			return
-		}
-		pending := intakeHoldToken{subject: d.recorded.subject, start: create.OptStartSeq}
-		d.recorded = pending
-		if err := d.hold.SetToken(ctx, pending.String()); err != nil {
-			d.tuning.log.Error("dispatch delivery: record the take-over's start before deleting NATS consumer", "name", name, "start_seq", create.OptStartSeq, "error", err)
+		create = takeOverConfig(info, wanted, start)
+		if !d.recordStart(ctx, start) {
 			return
 		}
 		deleteFirst = true
 	}
-	d.finishTakeOver(create, deleteFirst, plan.pastEnd)
+	d.finishTakeOver(create, deleteFirst)
+}
+
+func (d *heldDurable) recordStart(ctx context.Context, start uint64) bool {
+	if !d.holds() {
+		return false
+	}
+	d.recorded.start = start
+	if err := d.hold.SetToken(ctx, d.recorded.String()); err != nil {
+		d.tuning.log.Error("dispatch delivery: record the take-over's start before creating NATS consumer", "name", d.name, "start_seq", start, "error", err)
+		return false
+	}
+	d.oldEnd.forget()
+	return true
 }
 
 const (
@@ -101,7 +117,7 @@ const (
 	takeOverLastRetry    = 2 * time.Second
 )
 
-func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst bool, pastEnd uint64) {
+func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst bool) {
 	deleteDurable := func(call context.Context) error {
 		_, err := onConnection(call, d.nats, func(request context.Context) (struct{}, error) {
 			err := d.nats.JS().DeleteConsumer(bus.Stream, d.name, natsgo.Context(request))
@@ -142,10 +158,6 @@ func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst b
 	}, "subject", filterOf(create), "start_seq", create.OptStartSeq) != nil {
 		d.stopDeliveringWithin(intakeHoldRenew)
 		return
-	}
-	if pastEnd != 0 {
-		d.tuning.log.Error("dispatch delivery: a NATS consumer's start lay past the stream's end; it was created at created_at instead",
-			"name", d.name, "start_seq", pastEnd, "created_at", create.OptStartSeq)
 	}
 	d.recordBound(finish, create, create.OptStartSeq, "start_seq", create.OptStartSeq)
 }
