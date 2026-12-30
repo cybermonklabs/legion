@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -43,6 +44,9 @@ type ListAnswerCache struct {
 	*bytelru.Cache[ListAnswerKey, ListAnswerBytes]
 	writes     atomic.Uint64
 	generation atomic.Uint64
+	// keeping orders keep against Forget: keep checks the generation and puts under it, and
+	// Forget moves the generation on and drops every answer, each holding keeping.
+	keeping sync.Mutex
 }
 
 func (c *ListAnswerCache) Answer(w http.ResponseWriter, key ListAnswerKey) bool {
@@ -58,11 +62,15 @@ func (c *ListAnswerCache) Answer(w http.ResponseWriter, key ListAnswerKey) bool 
 	return true
 }
 
-// keep keeps body under key unless Forget ran after the read made key. An answer that Forget
-// passes between this check and the put is kept under the generation before, which no key made
-// after Forget names, so it answers no read and the LRU drops it in time.
+// keep keeps body under key unless Forget ran after the read took key's generation. The check
+// and the put hold keeping, as Forget does, so no answer of an older generation is put after it.
 func (c *ListAnswerCache) keep(key ListAnswerKey, body ListAnswerBytes) {
-	if c == nil || key.generation != c.generation.Load() {
+	if c == nil {
+		return
+	}
+	c.keeping.Lock()
+	defer c.keeping.Unlock()
+	if key.generation != c.generation.Load() {
 		return
 	}
 	key.owner = strings.Clone(key.owner)
@@ -75,6 +83,8 @@ func (c *ListAnswerCache) Forget() {
 	if c == nil {
 		return
 	}
+	c.keeping.Lock()
+	defer c.keeping.Unlock()
 	c.generation.Add(1)
 	c.DeleteFunc(func(ListAnswerKey) bool { return true })
 }
