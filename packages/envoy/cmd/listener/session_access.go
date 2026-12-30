@@ -326,12 +326,11 @@ func itemRole(topic, role string) string {
 
 func (cfg listenerDeliveryHandlerConfig) judgeRegistered(ctx context.Context, sessionID, source, role string, request bus.DispatchSessionAccessRequest) (recipientVerdict, error) {
 	var asked session.SessionEntry
-	recorded := false
-	verdict, err := cfg.recipientAccess().judge(ctx, source, func(ctx context.Context) (bus.DispatchSessionAccessRequest, bool, error) {
+	return cfg.recipientAccess().judge(ctx, source, func(ctx context.Context) (bus.DispatchSessionAccessRequest, bool, error) {
 		entry, found, err := cfg.sessions.StoredByWriter(ctx, sessionID)
-		asked, request.Session = entry, sessionID
-		request.Credential, recorded = entry.ReceivingCredential()
-		return request, found, err
+		credential, recorded := entry.ReceivingCredential()
+		asked, request.Session, request.Credential = entry, sessionID, credential
+		return request, found && recorded, err
 	}, func(ctx context.Context) (bool, error) {
 		if holds, err := cfg.holdsRole(ctx, sessionID, role); err != nil || !holds {
 			return false, err
@@ -339,10 +338,6 @@ func (cfg listenerDeliveryHandlerConfig) judgeRegistered(ctx context.Context, se
 		current, found, err := cfg.sessions.StoredByWriter(ctx, sessionID)
 		return found && asked.SameReceivingRegistration(current), err
 	})
-	if verdict.outcome != recipientAllowed && !recorded {
-		return recipientVerdict{}, err
-	}
-	return verdict, err
 }
 
 func (cfg listenerDeliveryHandlerConfig) holdsRole(ctx context.Context, sessionID, role string) (bool, error) {
@@ -377,7 +372,7 @@ func (cfg listenerDeliveryHandlerConfig) judgePrivateProjects(sessionID string, 
 	case frameDrop:
 		return recipientRefused, nil
 	}
-	if _, readable := cfg.private.current(); !readable {
+	if _, readable := cfg.private.current(); cfg.private != nil && !readable {
 		return recipientUndecided, errPrivateProjectsUnknown
 	}
 	return recipientUndecided, nil

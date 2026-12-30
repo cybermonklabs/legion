@@ -151,7 +151,7 @@ func TestARoleMessageWithheldFromItsHolderIsKeptUnderItsCause(t *testing.T) {
 			t.Run(verdict.name+" "+check.name, func(t *testing.T) {
 				t.Parallel()
 				harness := newListenerDeliveryHarness(t)
-				claimRoleWith(t, harness, holder, check.role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
+				claimRoleWith(t, harness, holder, check.role, passedEntry())
 				cfg := withRoleRecipientChecks(t, harness.config, check.allowed, verdict.unread)
 				item := listenerTestEnvelope(contracts.RoleTopicPrefix+check.role, "dispatch-7")
 				item.Source, item.SourceEventID = "dispatch", "7"

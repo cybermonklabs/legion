@@ -224,6 +224,7 @@ func TestAWalkForwardsListsOrStopsByWhatItKnowsOfTheHolder(t *testing.T) {
 		arrange func(*testing.T, *passedLane)
 		want    keptCopyLeft
 		moves   bool
+		warns   int
 	}{
 		{name: "may have it, no older listener can run", answers: []string{restricted}, list: private, want: keptCopyGone},
 		{name: "may have it, one can", answers: []string{open}, list: private, want: keptCopyGone},
@@ -232,24 +233,21 @@ func TestAWalkForwardsListsOrStopsByWhatItKnowsOfTheHolder(t *testing.T) {
 		{name: "may not have it by Dispatch, no older listener can run", answers: []string{restricted}, list: private, arrange: refused, want: keptCopyPassed},
 		{name: "may not have it by the list, one can", answers: []string{open}, list: private, origin: inPrivate, want: keptCopyPassed},
 
-		{name: "no answer from Dispatch, no older listener can run", answers: []string{restricted}, list: private, want: keptCopyPassed,
+		{name: "no answer from Dispatch, no older listener can run", answers: []string{restricted}, list: private, want: keptCopyPassed, warns: 1,
 			arrange: func(_ *testing.T, p *passedLane) { p.answers(func() { p.silent = true }) }},
-		{name: "restricted before the answer was unreadable", answers: []string{open, restricted, unread}, list: private, want: keptCopyPassed},
-		{name: "the list unreadable, no older listener can run", answers: []string{restricted}, list: unlisted, origin: inPrivate, want: keptCopyPassed},
+		{name: "restricted before the answer was unreadable", answers: []string{open, restricted, unread}, list: private, want: keptCopyPassed, warns: 1},
+		{name: "the list unreadable, no older listener can run", answers: []string{restricted}, list: unlisted, origin: inPrivate, want: keptCopyPassed, warns: 1},
 		{name: "no list, no older listener can run", answers: []string{restricted}, origin: inPrivate, want: keptCopyPassed},
 		{name: "no recorded credential, no older listener can run", answers: []string{restricted}, list: private, want: keptCopyPassed,
-			arrange: func(t *testing.T, p *passedLane) {
-				p.register(t, passedHolder, liveRoleActEntry)
-				p.refuse("judged")
-			}},
+			arrange: func(t *testing.T, p *passedLane) { p.register(t, passedHolder, liveRoleActEntry) }},
 		{name: "registered again during the question, no older listener can run", answers: []string{restricted}, list: private, want: keptCopyPassed,
 			arrange: during(func(t *testing.T, p *passedLane) { p.register(t, passedHolder, passedEntry()) })},
 		{name: "the role moved during the question, no older listener can run", answers: []string{restricted}, list: private, want: keptCopyPassed, moves: true,
 			arrange: during(func(t *testing.T, p *passedLane) { p.moveRole(t) })},
 
-		{name: "no answer read yet", list: private, want: keptCopyStays},
-		{name: "open before the answer was unreadable", answers: []string{restricted, open, unread}, list: private, want: keptCopyStays},
-		{name: "the list unreadable, an older listener can run", answers: []string{open}, list: unlisted, origin: inPrivate, want: keptCopyStays},
+		{name: "no answer read yet", list: private, want: keptCopyStays, warns: 1},
+		{name: "open before the answer was unreadable", answers: []string{restricted, open, unread}, list: private, want: keptCopyStays, warns: 1},
+		{name: "the list unreadable, an older listener can run", answers: []string{open}, list: unlisted, origin: inPrivate, want: keptCopyStays, warns: 1},
 		{name: "no list and the answer unreadable, an older listener can run", answers: []string{open, unread}, origin: inPrivate, source: "agent", want: keptCopyStays},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -286,6 +284,9 @@ func TestAWalkForwardsListsOrStopsByWhatItKnowsOfTheHolder(t *testing.T) {
 				if after := p.cursorBytes(t); after != before || len(p.forwards) != 0 || result.end != roleKeepCopyWaits || result.waiting != judged.sequence {
 					t.Fatalf("the walk ended %+v with the cursor %s and handed over %v; want it stopped at %d with the cursor %s as it was", result, after, p.forwards, judged.sequence, before)
 				}
+			}
+			if warned := linesIn(p.harness.logs.String(), "listener could not read whether the role's holder may take the message", map[string]any{"level": "WARN"}); len(warned) != row.warns {
+				t.Errorf("the walk warned %d times of a check that failed, want %d: %v", len(warned), row.warns, warned)
 			}
 
 			p.cfg.privacy, p.cfg.private = readAnswers(t, open), lastingCopy()

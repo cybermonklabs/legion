@@ -412,6 +412,7 @@ func TestEveryUndecidedRecipientAnswerGivesItsFrameBack(t *testing.T) {
 		{name: "the registration cannot be read", answer: allows, before: stored(nil, false, unread), action: frameGiveBack},
 		{name: "no registration is stored", answer: allows, before: stored(nil, false, nil), action: frameGiveBack},
 		{name: "a refusal without a recorded credential", before: stored(func(entry *session.SessionEntry) { entry.Receiving = nil }, true, nil), action: frameGiveBack},
+		{name: "an allowed item without a recorded credential", answer: allows, before: stored(func(entry *session.SessionEntry) { entry.Receiving = nil }, true, nil), action: frameGiveBack},
 		{name: "a refusal whose registration cannot be read again", during: stored(nil, false, unread), action: frameGiveBack},
 		{name: "a refusal whose registration ended", during: stored(nil, false, nil), action: frameGiveBack},
 		{name: "a refusal of an earlier registration", during: stored(replaced, true, nil), action: frameGiveBack},
@@ -1030,7 +1031,7 @@ func TestAnOlderExpiryRecordFillsItsIdentityOnlyWhileTheMessageIsStored(t *testi
 	}
 }
 
-func TestAnExpiredItemRefusalWithoutAReceivingCredentialKeepsTheLoss(t *testing.T) {
+func TestAnExpiredItemWithoutAReceivingCredentialKeepsTheLoss(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
 	var questions atomic.Int32
@@ -1038,7 +1039,7 @@ func TestAnExpiredItemRefusalWithoutAReceivingCredentialKeepsTheLoss(t *testing.
 		if request.Named != nil {
 			questions.Add(1)
 		}
-		return bus.DispatchSessionAccessAnswer{}, nil
+		return bus.DispatchSessionAccessAnswer{Allowed: request.Named != nil}, nil
 	})
 	requireStatus(t, rig.subscribe(t, rig.namedToken(privIntruder, "INFRA"), privIntruder), http.StatusOK, "the receiving registration")
 	awaitReceivingReports(t, rig)
@@ -1063,12 +1064,12 @@ func TestAnExpiredItemRefusalWithoutAReceivingCredentialKeepsTheLoss(t *testing.
 	}
 	permits := rig.relays.judgeExpiredRecipients(testwait.Context(t), privIntruder, expiry)
 	if report, _ := expiry.Report(permits, session.ExpiryReportKey(8)); report != nil {
-		t.Fatalf("a refusal without a receiving credential authorized a notice: %+v", report)
+		t.Fatalf("a registration without a receiving credential authorized a notice: %+v", report)
 	}
 	if len(expiry.Lost) != 1 || len(expiry.Reports) != 1 || !slices.Equal(expiry.Reports[0].Losses, []session.ExpiryKey{key}) {
-		t.Fatalf("a refusal without a receiving credential cleared the loss or its report: %+v", expiry)
+		t.Fatalf("a registration without a receiving credential cleared the loss or its report: %+v", expiry)
 	}
-	if got := questions.Load(); got != 1 {
-		t.Fatalf("the expiry judgment asked %d questions, want one", got)
+	if got := questions.Load(); got != 0 {
+		t.Fatalf("the expiry judgment asked %d questions for a registration without a receiving credential, want none", got)
 	}
 }
