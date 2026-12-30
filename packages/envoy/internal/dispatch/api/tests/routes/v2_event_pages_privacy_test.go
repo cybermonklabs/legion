@@ -129,7 +129,7 @@ func TestV2EventPagesUseTheCanonicalActorProjection(t *testing.T) {
 			kind = "approval"
 		}
 		var payload any = map[string]any{
-			"id": ask, "kind": kind, "question": "Visible question", "body": "Visible body", "unused": strings.Repeat("unused payload ", 128),
+			"id": ask, "issue": issue, "kind": kind, "question": "Visible question", "body": "Visible body", "unused": strings.Repeat("unused payload ", 128),
 		}
 		if row.kind == "ask.opened" {
 			payload = model.NewAskEventPayload(model.Ask{
