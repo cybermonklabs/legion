@@ -2120,7 +2120,12 @@ function installDispatchReply(
     }
   };
 
-  const typedPictures = new TypedPictures();
+  const typedPictures = new TypedPictures((messageID, sessionID) =>
+    logger.warn("envoy: the typed turn did not take its pictures before the handoff deadline", {
+      messageID,
+      sessionID,
+    })
+  );
   later.typedPictures = typedPictures;
   pi.on("input", async (event, context) => {
     later.cardWake.noteIfIdle(context);
@@ -2810,11 +2815,17 @@ function installPersonTurns(
         ? []
         : content.filter((block): block is ImageContent => block.type === "image");
     const noted = vars.sessionID;
-    if (images.length > 0) {
-      typedPictures.admit(turn.messageId, {
+    if (
+      images.length > 0 &&
+      !typedPictures.admit(turn.messageId, {
         addresses: pictureAddresses,
         body: turn.body,
         images,
+        sessionID: noted,
+      })
+    ) {
+      logger.warn("envoy: the typed turn's pictures exceed the pending picture budget", {
+        messageID: turn.messageId,
         sessionID: noted,
       });
     }

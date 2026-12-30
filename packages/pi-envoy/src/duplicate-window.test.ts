@@ -62,6 +62,18 @@ describe("a duplicate window", () => {
     expect(window.has("m-3999#1")).toBe(false);
   });
 
+  test("keeps every ordinary key in a burst over 1,000 until the entire burst expires", () => {
+    const window = new DuplicateWindow<number>();
+    const burst = 1_024;
+    for (let index = 0; index < burst; index += 1) window.set(`key-${index}`, index);
+
+    elapsed = DELIVERY_DUPLICATE_WINDOW_MS - 1;
+    expect(window.size).toBe(burst);
+    for (let index = 0; index < burst; index += 1) expect(window.get(`key-${index}`)).toBe(index);
+    elapsed += 1;
+    expect(window.size).toBe(0);
+  });
+
   test("keeps a lasting value however long it waits, and counts the window from the set that ends it", () => {
     const window = new DuplicateWindow<{ ended: boolean }>((mail) => !mail.ended);
     const mail = { ended: false };

@@ -1,4 +1,5 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
+import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity";
 import { digestOfWords } from "@legion/envoy-client/host/identity";
@@ -181,6 +182,58 @@ test("a message whose card fails after its subagent came back goes to the subage
     expect(answers).toEqual(["refused", "refused", "written", "taken"]);
   } finally {
     module.clear();
+  }
+});
+
+test("a child save confirmed after relay close protects redelivery for 72 hours from the save", async () => {
+  let elapsed = 0;
+  const clock = spyOn(performance, "now").mockImplementation(() => elapsed);
+  const module = new EndedSubagentMail({
+    sessionFile: () => undefined,
+    tell: async () => false,
+    delivered: () => false,
+    connectedEpoch: () => undefined,
+    release: () => undefined,
+  });
+  const [message] = mail(["saved after the switch"]);
+  if (message === undefined) throw new Error("no message");
+  const saving = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  let open = true;
+  const delivery = module.deliver({
+    topic: "scout",
+    name: "Scout",
+    message,
+    subagent: {
+      wake: async () => undefined,
+      attached: () => true,
+      write: async () => {
+        started.resolve();
+        await saving.promise;
+      },
+    },
+    sessionOpen: () => open,
+    failed: () => undefined,
+    taken: () => undefined,
+    refuse: () => undefined,
+  });
+  try {
+    await started.promise;
+    open = false;
+    module.clear();
+    elapsed = 60_000;
+    saving.resolve();
+    await delivery;
+
+    elapsed += DELIVERY_DUPLICATE_WINDOW_MS - 1;
+    module.clear();
+    expect(module.writtenAfterClose(message.key)).toBe(true);
+    elapsed += 1;
+    expect(module.writtenAfterClose(message.key)).toBe(false);
+  } finally {
+    saving.resolve();
+    module.forgetWrittenAfterClose(message.key);
+    clock.mockRestore();
   }
 });
 

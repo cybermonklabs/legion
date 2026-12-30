@@ -1,3 +1,4 @@
+import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts";
 import { type InboundEnvelope, senderLabel } from "@legion/envoy-client/delivery";
 import { type HandledIdentity, MAY_BE_A_REPEAT, namesOf } from "@legion/envoy-client/host/identity";
 import { encode } from "@toon-format/toon";
@@ -153,7 +154,10 @@ export class EndedSubagentMail {
   readonly #host: EndedSubagentMailHost;
   readonly #mail = new Map<string, SubagentMail>();
   readonly #toldAfterReturn = new Set<SubagentMail>();
-  readonly #writtenAfterClose = new Set<string>();
+  readonly #writtenAfterClose = new Map<
+    string,
+    { readonly expiresAt: number; readonly timer: ReturnType<typeof setTimeout> }
+  >();
   readonly #possiblyShown = new Set<string>();
 
   constructor(host: EndedSubagentMailHost) {
@@ -165,14 +169,24 @@ export class EndedSubagentMail {
   }
 
   writtenAfterClose(key: string): boolean {
-    return this.#writtenAfterClose.has(key);
+    const written = this.#writtenAfterClose.get(key);
+    if (written === undefined) return false;
+    if (performance.now() < written.expiresAt) return true;
+    this.forgetWrittenAfterClose(key);
+    return false;
   }
 
   rememberWrittenAfterClose(key: string): void {
-    this.#writtenAfterClose.add(key);
+    if (this.writtenAfterClose(key)) return;
+    const expiresAt = performance.now() + DELIVERY_DUPLICATE_WINDOW_MS;
+    const timer = setTimeout(() => this.forgetWrittenAfterClose(key), DELIVERY_DUPLICATE_WINDOW_MS);
+    timer.unref?.();
+    this.#writtenAfterClose.set(key, { expiresAt, timer });
   }
 
   forgetWrittenAfterClose(key: string): void {
+    const written = this.#writtenAfterClose.get(key);
+    if (written !== undefined) clearTimeout(written.timer);
     this.#writtenAfterClose.delete(key);
   }
 
@@ -269,7 +283,7 @@ export class EndedSubagentMail {
   }
 
   #delivered({ key, identity }: SubagentMessage): boolean {
-    return this.#writtenAfterClose.has(key) || this.#host.delivered(identity);
+    return this.writtenAfterClose(key) || this.#host.delivered(identity);
   }
 
   #notForSubagent(delivery: SubagentDelivery): boolean {
@@ -301,7 +315,7 @@ export class EndedSubagentMail {
     try {
       await write(
         () => {
-          if (!delivery.sessionOpen()) this.#writtenAfterClose.add(message.key);
+          if (!delivery.sessionOpen()) this.rememberWrittenAfterClose(message.key);
         },
         this.#possiblyShown.has(message.key) || this.#host.mayBeRepeat?.(message.identity) === true
       );
@@ -314,7 +328,7 @@ export class EndedSubagentMail {
       mail.writing -= 1;
     }
     if (!delivery.sessionOpen()) {
-      this.#writtenAfterClose.add(message.key);
+      this.rememberWrittenAfterClose(message.key);
       return;
     }
     if (mail.finished) {

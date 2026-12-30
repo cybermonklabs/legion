@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import type { ImageContent } from "@legion/pi-shared/pi-types";
 import { TypedPictures } from "./typed-pictures";
 
@@ -100,7 +100,7 @@ describe("a typed turn's pictures", () => {
     expect(pictures.started(tagged("m-handed"))).toEqual(["a2"]);
   });
 
-  test("sent into another session go when the session changes, unless still waiting to be handed over", () => {
+  test("drop pictures from the previous session even before handoff", () => {
     const pictures = new TypedPictures();
     pictures.admit("m-handed", {
       addresses: ["a1"],
@@ -118,7 +118,44 @@ describe("a typed turn's pictures", () => {
     pictures.dropOtherSessions("s2");
 
     expect(pictures.started(tagged("m-handed"))).toBeUndefined();
-    expect(pictures.handOver("Waiting")).toEqual([png("two")]);
-    expect(pictures.started(tagged("m-waiting"))).toEqual(["a2"]);
+    expect(pictures.handOver("Waiting")).toBeUndefined();
+    expect(pictures.started(tagged("m-waiting"))).toBeUndefined();
+  });
+
+  test("stop handing out pictures 30 seconds after their turn was admitted", () => {
+    let elapsed = 0;
+    const clock = spyOn(performance, "now").mockImplementation(() => elapsed);
+    const pictures = new TypedPictures();
+    const turn = { addresses: ["a1"], images: [png("one")], sessionID: "s1" };
+    try {
+      pictures.admit("m-1", { ...turn, body: "First" });
+      pictures.admit("m-2", { ...turn, body: "Second" });
+      elapsed = 29_999;
+      expect(pictures.handOver("First")).toEqual(turn.images);
+      elapsed += 1;
+      expect(pictures.handOver("Second")).toBeUndefined();
+      expect(pictures.started(tagged("m-1"))).toEqual(turn.addresses);
+    } finally {
+      pictures.dropOtherSessions("s2");
+      clock.mockRestore();
+    }
+  });
+
+  test("admit only as much pending text and image data as fits in 16 MiB", () => {
+    const pictures = new TypedPictures();
+    const data = png("A".repeat(8 * 1024 * 1024));
+    const turn = { addresses: ["a1"], images: [data], sessionID: "s1" };
+    try {
+      pictures.admit("m-1", { ...turn, body: "First" });
+      pictures.admit("m-2", { ...turn, body: "Second" });
+      expect(pictures.handOver("Second")?.length).toBeUndefined();
+      expect(pictures.handOver("First")).toEqual(turn.images);
+
+      pictures.admit("m-3", { ...turn, body: "Third" });
+      expect(pictures.handOver("Third")).toEqual(turn.images);
+      expect(pictures.started(tagged("m-1"))).toEqual(turn.addresses);
+    } finally {
+      pictures.dropOtherSessions("s2");
+    }
   });
 });
