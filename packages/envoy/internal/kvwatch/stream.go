@@ -26,6 +26,7 @@ func (w *Watcher) Check() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if !w.stopped && w.err == nil && !w.stream.IsZero() && !stream.Created.Equal(w.stream) {
+		w.replayComplete = false
 		w.err = fmt.Errorf("%s bucket %s was recreated under its watcher", w.name, w.bucket)
 		w.stopFollowing()
 		w.wakeComplete()
@@ -87,6 +88,7 @@ func (w *Watcher) confirmStream(generation uint64) (streamCheck, bus.StreamState
 		return streamSame, state
 	}
 	stopped := w.following || w.reading
+	w.replayComplete = false
 	w.stopFollowing()
 	rereads := !gone && w.rereadTimer == nil
 	if rereads {

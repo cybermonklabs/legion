@@ -59,14 +59,16 @@ func (c *Copy[V]) Forget(key string) {
 func (c *Copy[V]) FenceLen() int { return len(c.revisions) }
 
 func (c *Copy[V]) BeginRead(read Read) {
-	c.marks.begin()
-	c.readEpoch = read.Epoch
-	if read.Recreated {
-		clear(c.revisions)
-	}
-	for key, at := range c.taken {
-		if at >= read.StreamRead && c.revisions[key] > read.LastSeq {
-			c.marks.mark(key)
+	if read.resumeFrom == 0 {
+		c.marks.begin()
+		c.readEpoch = read.Epoch
+		if read.Recreated {
+			clear(c.revisions)
+		}
+		for key, at := range c.taken {
+			if at >= read.StreamRead && c.revisions[key] > read.LastSeq {
+				c.marks.mark(key)
+			}
 		}
 	}
 	c.begun = max(c.begun, read.StreamRead)

@@ -33,7 +33,6 @@ type Read struct {
 	LastSeq    uint64
 	StreamRead uint64
 	resumeFrom uint64
-	state      bus.StreamState
 }
 
 type Watcher struct {
@@ -272,6 +271,7 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64, all
 	}
 	disconnects := w.disconnects
 	previousGeneration := w.generation
+	previousApplied := w.applied
 	resumeThrough, resumeState, resumeComplete := w.replayThrough, w.replayState, w.replayComplete
 	since := w.staleSince
 	w.streamReads++
@@ -318,7 +318,7 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64, all
 	sub := &subscription{watcher: watcher, cancel: cancel}
 	if resumeFrom != 0 {
 		confirmed, err := kv.ReadStreamState(run)
-		eventline.APIError("Watcher.watchReplacing", "STREAM.INFO", err)
+		eventline.APIError("Watcher.watch", "STREAM.INFO", err)
 		if err != nil || !canReplay(state, confirmed, resumeThrough) {
 			sub.retireWithin(run, w.after)
 			return w.watch(run, kv, previousGeneration, false)
@@ -357,8 +357,8 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64, all
 	}
 	previous := w.watcher
 	recreated := !w.stream.IsZero() && !stream.Equal(w.stream)
-	if w.resumeOnRewatch && state.FromLeader && !w.stream.IsZero() && stream.Equal(w.stream) &&
-		state.LastSeq < max(w.applied, w.replayState.LastSeq) {
+	if w.resumeOnRewatch && w.generation == previousGeneration && state.FromLeader &&
+		!w.stream.IsZero() && stream.Equal(w.stream) && state.LastSeq < max(previousApplied, resumeState.LastSeq) {
 		recreated = true
 	}
 	if recreated {
@@ -393,14 +393,9 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64, all
 	idleSince := w.now()
 	w.armIdle(w.scanIdle, idle)
 	w.waitSince = time.Time{}
-	read := Read{Epoch: w.epoch, Recreated: recreated, MaxAge: state.MaxAge, Stream: stream, LastSeq: state.LastSeq, StreamRead: streamRead}
-	if w.resumeOnRewatch {
-		read.state, read.resumeFrom = state, resumeFrom
-	}
+	read := Read{Epoch: w.epoch, Recreated: recreated, MaxAge: state.MaxAge, Stream: stream, LastSeq: state.LastSeq, StreamRead: streamRead, resumeFrom: resumeFrom}
 	w.mu.Unlock()
-	if resumeFrom == 0 {
-		w.cache.BeginRead(read)
-	}
+	w.cache.BeginRead(read)
 	w.applyMu.Unlock()
 	if recreated {
 		w.logger().Info(w.name+" bucket was recreated; its cache is re-read from the new bucket and kept until the read completes",
@@ -417,14 +412,13 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64, all
 		case <-run.Done():
 		}
 	}
-	go w.consume(sub, generation, read, started, idle, idleSince)
+	go w.consume(sub, generation, read, newReplayEvidence(w.resumeOnRewatch, read, state), started, idle, idleSince)
 	return nil
 }
 
-func (w *Watcher) consume(sub *subscription, generation uint64, read Read, started time.Time, idle chan struct{}, since time.Time) {
+func (w *Watcher) consume(sub *subscription, generation uint64, read Read, replay *replayEvidence, started time.Time, idle chan struct{}, since time.Time) {
 	var scan KeyScan
 	scanning := true
-	replay := newReplayEvidence(w.resumeOnRewatch, read)
 	var settle uint64
 	last := since
 	updates := sub.watcher.Updates()

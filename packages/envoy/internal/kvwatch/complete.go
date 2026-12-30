@@ -23,7 +23,7 @@ func (w *Watcher) tellScanEnded(generation uint64, read Read) {
 
 func (w *Watcher) completeRead(generation uint64, read Read, replay *replayEvidence, scan KeyScan, started time.Time, idle chan<- struct{}) uint64 {
 	check, state := w.streamBeforeCompletion(generation)
-	if read.resumeFrom != 0 && !w.replayStreamConfirmed(generation, read, check, state) {
+	if read.resumeFrom != 0 && !w.replayStreamConfirmed(generation, read, replay.state, check, state) {
 		return 0
 	}
 	switch check {
@@ -58,7 +58,7 @@ func (w *Watcher) completeRead(generation uint64, read Read, replay *replayEvide
 
 func (w *Watcher) finishWaitedRead(generation uint64, read Read, replay *replayEvidence, scan KeyScan, started time.Time) {
 	check, state := w.streamBeforeCompletion(generation)
-	if read.resumeFrom != 0 && !w.replayStreamConfirmed(generation, read, check, state) {
+	if read.resumeFrom != 0 && !w.replayStreamConfirmed(generation, read, replay.state, check, state) {
 		return
 	}
 	if check == streamReplaced || check == streamUnread {
@@ -123,8 +123,8 @@ func (w *Watcher) settleFor() (uint64, error) {
 	return kv.LastRevisionFromLeader(context.Background(), w.keys)
 }
 
-func (w *Watcher) replayStreamConfirmed(generation uint64, read Read, check streamCheck, state bus.StreamState) bool {
-	if check == streamSame && canReplay(read.state, state, read.resumeFrom-1) {
+func (w *Watcher) replayStreamConfirmed(generation uint64, read Read, previous bus.StreamState, check streamCheck, state bus.StreamState) bool {
+	if check == streamSame && canReplay(previous, state, read.resumeFrom-1) {
 		return true
 	}
 	if check == streamSame {
