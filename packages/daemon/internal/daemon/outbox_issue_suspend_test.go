@@ -687,6 +687,7 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 			t.Fatalf("the re-entry's start = %+v, want it carrying the phase's own task at the entry the transition raised", row)
 		}
 
+		applyFact(t, rig.pool, "controller", "tick-after-the-re-entry", intake.ControllerTick{}, rig.engine, rig.admission)
 		stopController := rig.api.runSuspensionOnly(t)
 		rig.run("the re-entered child's branch and status")
 		rig.run("the re-entered child's planner start")
