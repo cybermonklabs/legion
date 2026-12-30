@@ -104,7 +104,47 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - `internal/claim` imports no Legion package but `fault` and Envoy's `listenerwire`, whose generated `LegionProjectToken` turns a project key into a claim's project token, and `internal/paneuser` only small helpers: many packages name claims and the pane user, and declaring either in one of them would make it the root of the rest.
 
-- `internal/stateevent` holds the state event shape, since `record`'s tests import `store`, so `store` cannot import `record`.
+- `internal/stateevent` holds the state event shape, since `record` and `api` both use it and `api` imports `record`, so `record` cannot take it from `api`.
+
+- The role-keyed claim state in the state lane is the claim selected by the whole-state projection, not the claim whose process wrote last.
+  The daemon injects publication at the pool's transaction-final boundary, after every source mutation and before commit.
+  The same dispatcher maintains every affected enabled lane in the source transaction, including a peer lane whose claim a foreign issue write changes.
+  Change marks retain actual old and new owner identities; retained membership comes from stored project rows, never an issue-key prefix.
+  Transaction-local marks are append-only exact values with no unique text key, so publication adds no composite-key width limit to source writes.
+  Each owning lane consolidates its marks by issue, preserving descendant intent from any write.
+  The marks of changed issues, the selected-state baselines and the queued events roll back with their transaction or savepoint.
+
+- A linger deadline changes which claims the state shows with no write of its own, so `state_publication` holds the instant up to which the lane has published them, and each published state read shows claims as of that instant and never as of its own clock.
+  The state source chooses its mode when it is composed: without a workflow it uses its own clock for claim visibility and publishes no state events, even when an earlier run left a publication cutoff.
+  It disables only its own lane and still maintains an enabled peer affected by its writes.
+  A publishing workflow commits its cutoff before serving, and a published state read fails if that cutoff is missing.
+  Publication only moves that instant forward, and refreshes in the same transaction every issue that a deadline it passes can change: a snapshot taken after a deadline and before its timer agrees with its own sequence number.
+
+- Publication takes all candidate claim-project token locks before the complete sorted set of state counters, then sorted project/issue baseline locks.
+  The counter set includes pending ordinary state rows, so the deferred sequencer cannot invert the order.
+  An immediate insert trigger records pending state intent separately from claim marks, so state-only writes join the same counter order without a mark heap.
+  Discovery reads transaction settings before any table, and commits that enqueue no state row, publish no change and have no eligible linger timer need no outbox relation lock.
+  A project-only candidate takes its counter even before a binding exists and rereads that binding there, without acquiring a token lock afterward.
+  Write transactions run at read committed, so selection reads after the counter lock see the preceding publisher's committed source changes and baseline.
+  That counter lock alone keeps one baseline for each exact project and issue: the publisher that holds it updates the baselines its lane already has and inserts only the absent ones, so no write may make a baseline without it.
+  The baseline table has no unique key for this, because an index over both texts refuses the longest issue key that `issues` stores.
+  A baseline is the state lane's record of what it published, not tree state, so the tree write fence leaves its table open as it leaves `state_publication`: one root's change can rewrite the baseline of an issue in another tree.
+  The finalizer permits project reads only within derived publication; each underlying project-wide query retains its read fence for other callers.
+
+- A boot commits its event first, its exact project-token/run binding and its full claim rebaseline in one transaction before serving.
+  The dispatcher is installed before post-migration startup writes, so those writes can maintain a peer before the local run is bound.
+  Peer publication uses the lane's bound run for all its pending state rows and preserves its visibility cutoff; only that lane's own publisher advances its clock boundary.
+  Rebinding uses the exact pending-lane set discovered before the locks; state rows created by the publisher already carry that lane's run.
+
+- The same baseline records synthetic issue presence from non-controller shown claims, including roles with no displayed worker.
+  Only a key with no retained issue row in this project has that synthetic phase; initialization and removal never overwrite a recorded phase.
+  A lifecycle outbox timer refreshes selection at each linger deadline without changing a claim or polling.
+  The timer's outbox row ends only when the instant that `state_publication` holds has reached that deadline.
+  A claim of this project on another project's issue goes on this project's lane, selected with no phase or run, since those rows are the other project's.
+  The same rule applies when another daemon maintains this lane: retained keys use this lane's own phase/run inputs, and unretained keys use none.
+  The pool hook covers daemon writes made through its supported transaction boundary, not arbitrary external SQL.
+  The migration does not exclude older daemon writers that lack this finalizer; their writes have no same-source publication guarantee.
+  Removing the binding and baseline schema requires stopping every daemon that shares the database; live schema removal is unsupported.
 
 - Under `runtime.tmux.pane_user`, each pane's own command starts its shim as the pane user, and every act the daemon may no longer make in its own process crosses to the pane user through one bounded protocol: `paneuser.Switch` runs `sudo -n -E -H -u <pane user> -- <legion> worker-shim host <op>`, and each op and each answer line has a bound.
   Both run under the one sudo rule the operator writes, which admits `<legion> worker-shim` and nothing else; the daemon never installs it.
