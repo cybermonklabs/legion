@@ -9,14 +9,14 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 const bodyDrainLimit = time.Minute
 
 func (s *server) readFor(w http.ResponseWriter) (lift func()) {
 	controller := http.NewResponseController(w)
-	drains := cmp.Or[clock.Clock](s.deps.BodyDrainClock, clock.Real())
+	drains := cmp.Or[clock.Clock](s.Deps.BodyDrainClock, clock.Real())
 	if err := controller.SetReadDeadline(drains.Now().Add(bodyDrainLimit)); err != nil {
 		return func() {}
 	}
@@ -27,31 +27,12 @@ func expectsContinue(r *http.Request) bool {
 	return strings.EqualFold(strings.TrimSpace(r.Header.Get("Expect")), "100-continue")
 }
 
-var (
-	errUploadTooLarge = errorf(apicode.CapExceededTooLarge, "artifact blob exceeds 25 MB")
-	errJSONTooLarge   = errorf(apicode.RequestTooLarge, "request body exceeds %d bytes", maxJSONRequestBytes)
-)
+var drainKeptHeaders = [...]string{"Deprecation", "Link", "Sunset", "Vary", "X-Content-Type-Options", core.TokenExpiresHeader}
 
-func uploadTooLarge(storage string) *apiError {
-	if storage == "" {
-		return errorf(apicode.CapExceededTooLarge, "artifact blob exceeds 25 MB; split the file into parts of at most 25 MiB, or keep it outside Dispatch and link it from the issue")
-	}
-	return errorf(apicode.CapExceededTooLarge, "artifact blob exceeds 25 MB; put a larger file in %s, and link it from the issue", storage)
-}
-
-func (s *server) uploadRefusal(err error) error {
-	if errors.Is(err, errUploadTooLarge) {
-		return uploadTooLarge(s.deps.LargeFileStorage)
-	}
-	return err
-}
-
-var drainKeptHeaders = [...]string{"Deprecation", "Link", "Sunset", "Vary", "X-Content-Type-Options", tokenExpiresHeader}
-
-func (s *server) drainBeforeAnswer(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	version, limit, tooLarge := route.Version, route.BodyLimit.Bytes, bodyLimitRefusal(route.BodyLimit)
-	if tooLarge == errUploadTooLarge {
-		tooLarge = uploadTooLarge(s.deps.LargeFileStorage)
+func (s *server) drainBeforeAnswer(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
+	version, limit, tooLarge := route.Version, route.BodyLimit.Bytes, core.BodyLimitRefusal(route.BodyLimit)
+	if tooLarge == core.ErrUploadTooLarge {
+		tooLarge = core.UploadTooLarge(s.Deps.LargeFileStorage)
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Body == nil || r.Body == http.NoBody {
@@ -69,8 +50,8 @@ func (s *server) drainBeforeAnswer(route apiRoute, handler http.HandlerFunc) htt
 			askedContinue:  expectsContinue(r),
 			readFor:        s.readFor,
 			refuse: func(refusal error) {
-				w.Header().Del(tokenExpiresHeader)
-				s.writeAuthenticationError(w, r, refusal)
+				w.Header().Del(core.TokenExpiresHeader)
+				s.WriteAuthenticationError(w, r, refusal)
 			},
 		}, r)
 	}
@@ -113,10 +94,10 @@ type drainedRest struct{ *drainedBody }
 func (b drainedRest) Read(p []byte) (int, error) { return b.receive(p) }
 
 func (s *server) lateBodyAsk(r *http.Request) func() error {
-	asked := s.clock().Now()
+	asked := s.Clock().Now()
 	return func() error {
-		now := s.clock().Now()
-		if now.Sub(asked) < s.deps.CredentialCheck || goingMutation(r.Context()) != nil {
+		now := s.Clock().Now()
+		if now.Sub(asked) < s.Deps.CredentialCheck || core.GoingMutation(r.Context()) != nil {
 			return nil
 		}
 		asked = now
@@ -127,10 +108,10 @@ func (s *server) lateBodyAsk(r *http.Request) func() error {
 type drainingWriter struct {
 	http.ResponseWriter
 	refuse        func(refusal error)
-	version       apiVersion
+	version       core.ApiVersion
 	body          *drainedBody
 	limit         int64
-	tooLarge      *apiError
+	tooLarge      *core.ApiError
 	askedContinue bool
 	readFor       func(http.ResponseWriter) (lift func())
 	begun         bool
@@ -160,7 +141,7 @@ func (w *drainingWriter) begin(status int) {
 		w.ResponseWriter.Header().Set("Connection", "close")
 	case unread && err == nil && status != http.StatusUnauthorized:
 		w.replace(func() {
-			writeVersionedError(w.ResponseWriter, w.version, w.tooLarge.code, 0, w.tooLarge.message)
+			core.WriteVersionedError(w.ResponseWriter, w.version, w.tooLarge.Code, 0, w.tooLarge.Message)
 		}, false)
 	}
 }
