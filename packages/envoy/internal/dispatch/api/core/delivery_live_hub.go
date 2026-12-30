@@ -100,7 +100,7 @@ func (h *DeliveryHub) Subscribe(conn deliveryLiveConn, frame DeliverySubscriptio
 	}
 	view.subs[sub] = struct{}{}
 	subs[frame.Sub] = sub
-	if LegionLiveView(spec.kind) && frame.ReaderEpoch != h.Server.SocketAccess.Epoch() {
+	if LegionLiveView(spec.kind) && frame.ReaderEpoch == nil {
 		h.markDirtyLocked(g, view, now, deliveryCauseSubscribe)
 		return true
 	}
