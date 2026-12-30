@@ -494,9 +494,11 @@ async function ready(
               `not be started: ${error instanceof Error ? error.message : String(error)}`
           );
         }
+        // An image's entrypoint answers from a temporary server before it creates POSTGRES_DB, so
+        // there a missing database only means process 1 has not started yet.
         const stderr =
           error instanceof Error && "stderr" in error ? String(error.stderr).trim() : "";
-        const missing = undefinedDatabase.exec(stderr);
+        const missing = pidOne ? null : undefinedDatabase.exec(stderr);
         if (missing !== null) {
           throw new Error(
             `The Dispatch e2e harness cannot start: ${what} takes connections but holds no ` +
