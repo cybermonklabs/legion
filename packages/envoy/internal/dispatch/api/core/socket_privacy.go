@@ -23,10 +23,14 @@ func socketReaderContext(ctx context.Context, reader model.Actor) context.Contex
 	})
 }
 
+func (s *Server) socketReadContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, cmp.Or(s.SocketCheckBound, liveSocketReaderWait))
+}
+
 // LiveSocketReader returns the caller of socket with what it sees, and the access epoch in which that was read. The views
 // of the socket, its writer and the delivery hub share one read for each epoch.
 func (s *Server) LiveSocketReader(ctx context.Context, socket *LiveSocket) (model.Actor, <-chan struct{}, error) {
-	ctx, cancel := context.WithTimeout(ctx, cmp.Or(s.SocketCheckBound, liveSocketReaderWait))
+	ctx, cancel := s.socketReadContext(ctx)
 	defer cancel()
 	socket.ReadMu.Lock()
 	defer socket.ReadMu.Unlock()

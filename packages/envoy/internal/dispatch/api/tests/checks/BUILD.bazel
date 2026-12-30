@@ -39,6 +39,7 @@ go_test(
         "ci_verification_test.go",
         "e3_agent_epoch_test.go",
         "e3_delivery_epoch_test.go",
+        "e3_delivery_inputs_test.go",
         "e3_document_epoch_test.go",
         "gate_acceptance_test.go",
         "gate_fork_acceptance_test.go",

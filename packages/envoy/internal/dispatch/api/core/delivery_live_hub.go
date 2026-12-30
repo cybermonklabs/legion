@@ -105,7 +105,11 @@ func (h *DeliveryHub) Subscribe(conn deliveryLiveConn, frame DeliverySubscriptio
 	}
 	subs[frame.Sub] = sub
 	g.joinLocked(sub, spec)
-	h.answerOwedLocked(g, sub, now)
+	if sub.view.staleEpoch() {
+		h.markDirtyLocked(g, sub.view, now, deliveryCauseSubscribe)
+	} else {
+		h.answerOwedLocked(g, sub, now)
+	}
 	return true
 }
 
@@ -139,6 +143,7 @@ func (h *DeliveryHub) dropLocked(conn deliveryLiveConn, id string) {
 	delete(subs, id)
 	if len(subs) == 0 {
 		delete(g.conns, conn)
+		delete(g.told, conn)
 	}
 	g.leaveLocked(sub)
 	if len(g.conns) == 0 {
@@ -205,8 +210,11 @@ type hubGeneration struct {
 	p0Heard map[string]bool
 	fresh   deliveryFreshnessHeard
 	sent    deliveryFreshnessVerdict
+	told    map[deliveryLiveConn]*deliveryFreshnessVerdict
 	known   bool
 	heard   int64
+	reads   int64
+	proveAt time.Time
 }
 
 type HubClock interface {
@@ -234,7 +242,8 @@ type deliveryView struct {
 	readFrom              time.Time
 	body                  *deliveryLiveEncoded
 	bodyEpoch             <-chan struct{}
-	seq                   int64
+	readOrder             int64
+	seq, wireSeq          int64
 	readingSeq            int64
 	changedAt             *time.Time
 	from, at              time.Time
@@ -288,6 +297,11 @@ func (spec *deliveryLiveSpec) forReader(reader model.Actor, epoch <-chan struct{
 		spec.key += "\x00" + key
 		spec.reader, spec.readerEpoch = &reader, epoch
 	}
+}
+
+func (spec deliveryLiveSpec) readerKey() string {
+	_, key, _ := strings.Cut(spec.key, "\x00")
+	return key
 }
 
 type legionSubCheck struct {
@@ -421,6 +435,7 @@ func (h *DeliveryHub) startLocked() *hubGeneration {
 		feeds:   make(chan hubEventFeed),
 		views:   map[string]*deliveryView{},
 		conns:   map[deliveryLiveConn]map[string]*deliverySub{},
+		told:    map[deliveryLiveConn]*deliveryFreshnessVerdict{},
 		p0:      map[string]struct{}{},
 	}
 	listener := &pglisten.Listener{
