@@ -479,6 +479,7 @@ go_tagged_test(
     ],
     of = "gcp_test",
     data = [],
+    env = {},
     gotags = ["gcpautomation"],
     tag = "hubkind",
     tags = ["manual"],
