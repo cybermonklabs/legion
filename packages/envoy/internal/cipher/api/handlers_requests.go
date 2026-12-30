@@ -127,7 +127,7 @@ func writePolicyStale(w http.ResponseWriter, op string, err error) bool {
 }
 
 // createRequestBody is POST /v1/requests's exact shape: a signed request object plus optional,
-// unsigned fields: session_id, github_app and replaces. The v8 "secrets"/"reason"/"issue"
+// unsigned fields: session_id, github_app, replaces and fresh_grant. The v8 "secrets"/"reason"/"issue"
 // top-level fields are gone — they now live inside the signed request object itself.
 type createRequestBody struct {
 	// The session's signed request: a compact ES256 JWS, signed with the session's key and
@@ -158,7 +158,8 @@ type createRequestBody struct {
 	// not be later is refused 409 SUCCESSOR_NOT_LATER, naming the replaced grant's end in
 	// replaced_expires_at, with no request, grant or audit row written.
 	// A broker from before this field refuses it 400 INVALID_REQUEST and requests nothing.
-	Replaces *string `json:"replaces"`
+	Replaces   *string `json:"replaces"`
+	FreshGrant bool    `json:"fresh_grant"`
 }
 
 // lifetimeRefusal is the body of POST /v1/requests's 400 GRANT_REQUIRES_LIFETIME, beside the code
@@ -234,7 +235,8 @@ func reportedSession(sessionID *string) string {
 }
 
 // createRequestResponse is POST /v1/requests's exact wire shape: request_id, state, secrets,
-// grant_id, record_id, approver, lifetime_seconds, coalesced, detail, approve_url — nothing else.
+// grant_id, record_id, approver, lifetime_seconds, coalesced, fresh_grant, detail, approve_url,
+// judge_deciding.
 // requests.Request itself carries additional fields (decided_at, decided_by) this route's contract
 // does not define, so the handler below builds this dedicated response rather than marshaling the
 // Request it gets back from Machine.Create directly.
@@ -264,7 +266,8 @@ type createRequestResponse struct {
 	// or no such field from a broker before it, was not given that lifetime.
 	LifetimeSeconds *int `json:"lifetime_seconds"`
 	// True when the request joined an identical pending request of the same session.
-	Coalesced bool `json:"coalesced,omitempty"`
+	Coalesced  bool `json:"coalesced,omitempty"`
+	FreshGrant bool `json:"fresh_grant,omitempty"`
 	// The broker's one sentence about why it denied the request: the secret that refused it and
 	// the rule that did, as "GCLOUD_DEMO: requester-not-listed", several joined with "; ". Null
 	// when the broker recorded none — every request it did not deny, and a denial whose rule it
@@ -289,6 +292,10 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, principal
 	if !readJSON(w, r, &body, "INVALID_REQUEST") {
 		return
 	}
+	if body.FreshGrant && (body.Replaces != nil || body.GitHubApp != nil) {
+		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "fresh_grant cannot be combined with replaces or github_app")
+		return
+	}
 	var req requests.Request
 	var err error
 	replaces := derefOr(body.Replaces, "")
@@ -307,6 +314,8 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, principal
 		req, err = s.deps.Machine.CreateNarrowed(r.Context(), principal, body.Request, derefOr(body.SessionID, ""), narrowing, replaces)
 	case body.Replaces != nil:
 		req, err = s.deps.Machine.CreateReplacing(r.Context(), principal, body.Request, derefOr(body.SessionID, ""), replaces)
+	case body.FreshGrant:
+		req, err = s.deps.Machine.CreateFresh(r.Context(), principal, body.Request, derefOr(body.SessionID, ""))
 	default:
 		req, err = s.deps.Machine.Create(r.Context(), principal, body.Request, derefOr(body.SessionID, ""))
 	}
@@ -386,6 +395,7 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, principal
 		Approver:        req.Approver,
 		LifetimeSeconds: req.LifetimeSeconds,
 		Coalesced:       req.Coalesced,
+		FreshGrant:      req.FreshGrant,
 		Detail:          req.Detail,
 		ApproveURL:      s.pendingApproveURL(req),
 		JudgeDeciding:   req.JudgeDeciding,
