@@ -1505,6 +1505,10 @@ func (c keptCopyClaim) forwardUnconfirmed() bool {
 	return c.kind == keptCopyForwardClaimed || c.unconfirmed
 }
 
+func (c keptCopyClaim) ends() bool {
+	return c.kind != keptCopyUnclaimed && c.kind != keptCopyForwardClaimed
+}
+
 func keptCopyClaimOf(cursor bus.KeptRoleCursor, seq uint64) keptCopyClaim {
 	claimed, forwarded, deadLetter := cursor.Claiming == seq, cursor.ForwardUnconfirmed == seq, ""
 	switch i := cursor.PassedAt(seq); {
@@ -1834,11 +1838,8 @@ func endKeptCopyWithDeadLetter(ctx context.Context, lane *roleKeepLaneCursor, st
 	letter, msgID := keptRoleDeadLetter(role, stored, item, judged.at, judged.drop)
 	_, daemon := daemonReports(item, stored.Keep)
 	var identity bus.NoticeIdentity
-	repeating := false
 	if !daemon {
-		if identity = lane.cursor.NoticeOf(stored.Sequence); identity.Nonce != "" {
-			repeating = true
-		} else {
+		if identity = lane.cursor.NoticeOf(stored.Sequence); identity.Nonce == "" {
 			identity = newNoticeIdentity()
 		}
 		if letter, msgID, err = identifyNotice(letter, identity); err != nil {
@@ -1880,34 +1881,33 @@ func endKeptCopyWithDeadLetter(ctx context.Context, lane *roleKeepLaneCursor, st
 		publish = func(ctx context.Context) error { return path.publish(ctx, cfg, letter, msgID) }
 	}
 	return endKeptCopyWithPublish(ctx, lane, stored, keptCopyPublish{
-		judged:    judged,
-		claim:     claimReason(judged.drop),
-		identity:  identity,
-		repeating: repeating,
-		publish:   publish,
-		what:      what,
-		report:    report,
+		judged:   judged,
+		claim:    claimReason(judged.drop),
+		identity: identity,
+		publish:  publish,
+		what:     what,
+		report:   report,
 	})
 }
 
 type keptCopyPublish struct {
-	judged    keptCopyVerdict
-	claim     string
-	identity  bus.NoticeIdentity
-	repeating bool
-	publish   func(ctx context.Context) error
-	what      string
-	report    keptCopyEndReport
+	judged   keptCopyVerdict
+	claim    string
+	identity bus.NoticeIdentity
+	publish  func(ctx context.Context) error
+	what     string
+	report   keptCopyEndReport
 }
 
 func endKeptCopyWithPublish(ctx context.Context, lane *roleKeepLaneCursor, stored bus.StoredMessage, end keptCopyPublish) (ended, unconfirmed bool, err error) {
+	began := keptCopyClaimOf(lane.cursor, stored.Sequence).ends()
 	if err := lane.write(ctx, lane.claiming(stored.Sequence, end.claim, end.identity)); err != nil {
 		return false, false, err
 	}
 	published := end.publish(ctx)
 	if published != nil && !forwardRefused(published) {
 		failure := fmt.Errorf("%s: %w", end.what, published)
-		if !bus.RequestUnsent(published) || end.repeating {
+		if !bus.RequestUnsent(published) || began {
 			return false, false, failure
 		}
 		return false, false, lane.release(ctx, stored.Sequence, end.judged.drop.Forwarded, failure)

@@ -350,6 +350,14 @@ func TestAPassedCopyWhoseEndBeganIsEndedAndNeverForwarded(t *testing.T) {
 	if _, err := p.walk(t, passedHolder, refuses, time.Now); err == nil || len(p.ended) != 1 {
 		t.Fatalf("the walk told Dispatch of %v and ended with %v, want one notice whose answer was lost", p.ended, err)
 	}
+	unsent := unsentRequest(t, testnats.URL(t))
+	p.cfg.publishExpiryNotice = func(context.Context, bus.KeptCopyExpiry) error { return unsent }
+	if _, err := p.walk(t, passedHolder, takes, afterTheClaim); !errors.Is(err, unsent) {
+		t.Fatalf("the walk that could not send the second notice ended with %v, want %v", err, unsent)
+	}
+	began := bus.PassedKeptCopy{Sequence: steering.sequence, DeadLetter: "delivery_mode"}
+	p.require(t, "the second notice was never sent", p.cursor(t),
+		bus.KeptRoleCursor{Kept: steering.sequence, Claiming: steering.sequence, Passed: []bus.PassedKeptCopy{began}})
 	p.cfg.publishExpiryNotice = tell
 
 	behind := p.keep(t, "agent", "behind")
@@ -364,7 +372,6 @@ func TestAPassedCopyWhoseEndBeganIsEndedAndNeverForwarded(t *testing.T) {
 	if _, err := p.walk(t, passedHolder, takes, afterTheClaim); err != nil {
 		t.Fatal(err)
 	}
-	began := bus.PassedKeptCopy{Sequence: steering.sequence, DeadLetter: "delivery_mode"}
 	p.require(t, "the listed copy could not be read", p.cursor(t), bus.KeptRoleCursor{Kept: behind.sequence, Passed: []bus.PassedKeptCopy{began}}, "behind")
 
 	p.cfg.client = reachable

@@ -15,6 +15,20 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func unsentRequest(t *testing.T, uri string) error {
+	t.Helper()
+	conn := testnats.Connect(t, uri)
+	conn.Close()
+	_, unsent := bus.RequestOnConnection(bus.WithLockHeld(t.Context()), &bus.Client{Conn: conn}, func(context.Context) (bool, error) {
+		t.Error("disconnected client attempted a request")
+		return false, nil
+	})
+	if !bus.RequestUnsent(unsent) {
+		t.Fatalf("fixture returned %v, want a definitely unsent request", unsent)
+	}
+	return unsent
+}
+
 func TestANoticeClaimKeepsItsIdentityUnlessThePublishWasRefused(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -94,16 +108,7 @@ func TestANoticeClaimKeepsItsIdentityUnlessThePublishWasRefused(t *testing.T) {
 			}
 			rig.holdClock(rig.now().Add(bus.KeptRoleClaimWindow + time.Second))
 			if row.retry != "" {
-				conn := testnats.Connect(t, rig.uri)
-				conn.Close()
-				disconnected := &bus.Client{Conn: conn}
-				_, unsent := bus.RequestOnConnection(bus.WithLockHeld(t.Context()), disconnected, func(context.Context) (bool, error) {
-					t.Error("disconnected client attempted a request")
-					return false, nil
-				})
-				if !bus.RequestUnsent(unsent) {
-					t.Fatalf("fixture returned %v, want a definitely unsent request", unsent)
-				}
+				unsent := unsentRequest(t, rig.uri)
 				rig.listeners[1].cfg.publishDeadLetter = func(context.Context, string, contracts.Envelope, string) error { return unsent }
 				if err := walkNoticeRole(t, rig.listeners[1].cfg, role, rig.now); err == nil {
 					t.Fatal("unsent retry unexpectedly succeeded")
