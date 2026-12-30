@@ -245,13 +245,15 @@ export class MailboxIdentities {
   forgets(answered: bigint | undefined, isReadOpen: boolean): void {
     if (isReadOpen || answered === undefined) return;
     const own = this.highestPlace;
-    for (const message of this.#messages.values()) {
+    for (const [id, message] of this.#messages) {
       const isHostHandled = message.at === "finished" && message.handled !== undefined;
       const highest = message.highest.get(this.#store);
       if (!isHostHandled || message.canBeForgotten || highest === undefined) continue;
       if (highest > answered || highest > own) continue;
       message.canBeForgotten = true;
       message.since.clear();
+      for (const [seq, spot] of this.#here)
+        if (spot.message_id === id && seq <= answered) this.#prefix.set(seq, spot);
     }
   }
 

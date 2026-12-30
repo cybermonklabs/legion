@@ -22,9 +22,9 @@ import {
 } from "./mailbox";
 import { hostIsDone } from "./row";
 import { forgetMail, free, hasWaiting } from "./session-delivery";
+import { elsewhereUntil } from "./session-elsewhere";
 import { paced } from "./session-refusals";
 import { askSignIn, needsSignIn } from "./session-rights";
-import { elsewhereUntil } from "./session-elsewhere";
 import {
   isHeldElsewhere,
   lane,

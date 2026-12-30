@@ -125,9 +125,31 @@ describe("runs of the rules", () => {
 });
 
 test("rule 4: a library that names the lower place before that page keeps to the rules too", () => {
+  expect(played(LOWER)).toEqual([]);
   expect(played([...LOWER, "the receipt is asked"])).toBeUndefined();
   const trial = { library: () => new LowerNamer() };
   expect(played([...LOWER, "the receipt is asked"], trial)).toEqual([]);
+});
+
+test("rule 4: the place of a confirmed copy stays one after its message has come again", () => {
+  const order: readonly Event[] = [
+    "a message is stored",
+    "a message is stored",
+    "the read is asked",
+    "the read is judged",
+    "the read is answered",
+    "the host puts off the last",
+    "the host is slow from now on",
+    "the rights change",
+    "the host handles the last",
+    "another program confirms all",
+    "the records are restored",
+    "another program confirms all",
+    "a message that is too large is stored",
+    "the last message is copied again",
+    "the first message is copied again",
+  ];
+  expect(played(order)).toEqual([]);
 });
 
 describe("judge controls", () => {
