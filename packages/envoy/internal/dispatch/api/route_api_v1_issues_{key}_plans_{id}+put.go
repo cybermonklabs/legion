@@ -21,8 +21,9 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"where place starts at 1. An empty list means none; an omitted needs or attesters list reads back as null. " +
 		"A newer version replaces the plan; a write of the same version can fill missing attesters and block identities without overwriting held values. " +
 		"A default plan counts as version 0. The first write sets the generation. An unchanged write appends nothing. " +
-		"A plan that lists tasks gives each task a role instead of steps. While no task holds the plan, only the issue's proven daemon selects it, " +
-		"and Dispatch refuses any other writer with 403 STEP_WRITER. Once a task holds it, only its current holder can: the holding team's " +
+		"A plan that lists tasks gives each task a role instead of steps. Before Dispatch records the issue's plan task, only the issue's proven " +
+		"daemon selects it, and Dispatch refuses any other writer with 403 STEP_WRITER. Once it records the plan task, only the task's current " +
+		"holder can: the holding team's " +
 		"proven daemon, relaying the current plan_attempt and architect_session, or that architect's own proven session in the holding " +
 		"team's project, while the holding team's issue is an active Legion issue with a proven current architect. " +
 		"It may name the plan group, task placement and attestations, and archives for removed work. " +
