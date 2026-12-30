@@ -257,21 +257,36 @@ func TestTheDecisionJournalRecordsTheJudgementOfARelabelledRun(t *testing.T) {
 }
 
 // TestANotJudgedCheckNamesNoPullRequestAReadCannotMakeReady: the clause claims that a read this
-// pass owes could make the named pull request a holder. Two peers that no read can make ready,
-// both found by a reviewer of this change on 2026-12-29, must stay unnamed, and each row has the
-// same peer without its refusal as its control, which must be named in the same run.
+// pass owes could make the named pull request a holder. Peers that no read can make ready, found
+// by reviewers of this change on 2026-12-29 and 2026-12-30, must stay unnamed, and each row has
+// the same peer without its refusal as its control, which must be named in the same run.
 //
 //   - A writer's request for changes stands at #2's head while the review rules of #2's base are
 //     unread. Reading those rules settles how many approvals #2 needs; it never clears the
-//     request, which only that writer's approval clears.
+//     request, which only that writer's approval clears. Where the state of #2 at its head is
+//     unread, the request may be of an older head, so #2 is named: reading that state can clear it.
+//   - In a repository that takes approval from a check, #2's approval check failed at its head
+//     while the review rules of its base are unread. Reading those rules never makes a failed
+//     approval check pass.
 //   - #2's head branch is in a fork while its checks are unread, in a repository the merge bot
 //     decides. Reading the checks gives the bot a settled refusal, since it takes only branches
 //     of the repository, so no read makes #2 a holder.
+//   - #2's body declares an issue key that names no issue of the repository, read and settled,
+//     while its checks are unread: the merge bot leaves such a pull request out.
+//   - The merge bot excluded #2 at its head while its checks and the worker's answer about #1 and
+//     #2 are unread: the bot takes no head it excluded. The control is an exclusion of an older
+//     head of #2, which does not bind this one.
 func TestANotJudgedCheckNamesNoPullRequestAReadCannotMakeReady(t *testing.T) {
 	t.Parallel()
-	named := func(t *testing.T, s mergewindow.Snapshot) bool {
+	// named evaluates s with the worker's answer that #1 and #2 conflict, or, where pending, with
+	// that answer not given yet.
+	named := func(t *testing.T, s mergewindow.Snapshot, pending bool) bool {
 		t.Helper()
-		h, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, edge{headOf(1), headOf(2)})).Heads, 1)
+		a := answer(s, edge{headOf(1), headOf(2)})
+		if pending {
+			a = nil
+		}
+		h, v := verdictOf(t, mergewindow.Evaluate(s, a).Heads, 1)
 		if v.Kind != mergewindow.NotJudged {
 			t.Fatalf("#1 = kind %v on %q, title %q; want Not judged on a fact of #2", v.Kind, v.Unread, h.Title)
 		}
@@ -292,11 +307,42 @@ func TestANotJudgedCheckNamesNoPullRequestAReadCannotMakeReady(t *testing.T) {
 				}
 			}))
 		}
-		if !named(t, peer(false)) {
+		if !named(t, peer(false), false) {
 			t.Error("the control, #2 with its base's review rules unread and no refusal, is not named: a read of those rules can make it a holder")
 		}
-		if named(t, peer(true)) {
+		if named(t, peer(true), false) {
 			t.Error("#2 is named while a request for changes stands at its head: no read of its base's review rules clears one")
+		}
+	})
+	t.Run("a request for changes read at an older head", func(t *testing.T) {
+		t.Parallel()
+		s := window(pull(1, issueAt("ACME", 30)), pull(2, issueAt("ACME", 20), func(p *mergewindow.PullRequest) {
+			p.Unread, p.ChangesRequested = []string{mergewindow.UnreadState}, []string{"alice"}
+		}))
+		if !named(t, s, false) {
+			t.Error("#2 is not named while its state at its head is unread: the request for changes may be of an older head, and a read of that state can clear it")
+		}
+	})
+	t.Run("a failed approval check beside unread base review rules", func(t *testing.T) {
+		t.Parallel()
+		peer := func(conclusion string) mergewindow.Snapshot {
+			checked := func(conclusion string) func(*mergewindow.PullRequest) {
+				return func(p *mergewindow.PullRequest) {
+					p.Approvals = nil
+					p.ApprovalCheck = &mergewindow.ApprovalCheckRun{Head: p.Head, AppID: 7, ID: 1, Conclusion: conclusion}
+				}
+			}
+			s := window(pull(1, issueAt("ACME", 30), checked("success")), pull(2, issueAt("ACME", 20), checked(conclusion),
+				func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadReviewRules} }))
+			s.RequiredChecks = append(s.RequiredChecks, "dispatch-approval")
+			s.ApprovalCheck = mergewindow.ApprovalCheck{Name: "dispatch-approval", AppID: 7}
+			return s
+		}
+		if !named(t, peer("success"), false) {
+			t.Error("the control, #2 with a passing approval check and its base's review rules unread, is not named: a read of those rules can make it a holder")
+		}
+		if named(t, peer("failure"), false) {
+			t.Error("#2 is named while its approval check failed at its head: no read of its base's review rules makes that check pass")
 		}
 	})
 	t.Run("a fork whose checks are unread", func(t *testing.T) {
@@ -308,11 +354,44 @@ func TestANotJudgedCheckNamesNoPullRequestAReadCannotMakeReady(t *testing.T) {
 			s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: {Take: true}}}
 			return s
 		}
-		if !named(t, peer(false)) {
+		if !named(t, peer(false), false) {
 			t.Error("the control, #2 of this repository with its checks unread, is not named: a read of those checks can make it a holder")
 		}
-		if named(t, peer(true)) {
+		if named(t, peer(true), false) {
 			t.Error("#2 is named while its head branch is in a fork: the merge bot takes only branches of the repository, whatever its checks say")
+		}
+	})
+	t.Run("an issue key that names no issue, beside unread checks", func(t *testing.T) {
+		t.Parallel()
+		peer := func(missing bool) mergewindow.Snapshot {
+			s := window(pull(1, issueAt("ACME", 30)), pull(2, issueAt("ACME", 20), func(p *mergewindow.PullRequest) {
+				p.ChecksHead, p.ClaimIssueMissing = "older", missing
+			}))
+			s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: {Take: true}}}
+			return s
+		}
+		if !named(t, peer(false), false) {
+			t.Error("the control, #2 whose issue key names an issue, with its checks unread, is not named: a read of those checks can make it a holder")
+		}
+		if named(t, peer(true), false) {
+			t.Error("#2 is named while its issue key names no issue: the merge bot leaves it out whatever its checks say")
+		}
+	})
+	t.Run("a head the merge bot excluded, beside unread checks", func(t *testing.T) {
+		t.Parallel()
+		peer := func(excluded string) mergewindow.Snapshot {
+			s := window(pull(1, issueAt("ACME", 30)), pull(2, issueAt("ACME", 20), func(p *mergewindow.PullRequest) {
+				p.ChecksHead = "older"
+			}))
+			s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: {Take: true}},
+				Excluded: []mergewindow.HeadRef{{Number: 2, Head: excluded}}}
+			return s
+		}
+		if !named(t, peer("older"), true) {
+			t.Error("the control, #2 excluded at an older head, with its checks unread, is not named: that exclusion does not bind its head")
+		}
+		if named(t, peer(headOf(2)), true) {
+			t.Error("#2 is named while the merge bot excluded its head: the bot takes no head it excluded, whatever its checks say")
 		}
 	})
 }

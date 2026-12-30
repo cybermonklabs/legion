@@ -600,24 +600,28 @@ func (w *window) mayHold(i int) bool {
 
 // ruledOut is whether i cannot land for a reason no read of this pass clears, so no unread fact
 // of i can make it a holder. A pull request the merge queue holds, or whose queue place is
-// unread, is ruled out by neither: the queue lands what it holds whatever these say.
+// unread, is ruled out by none of these: the queue lands what it holds whatever they say.
 //
-//   - Its head branch is in a fork where the merge bot decides what lands: the bot takes only
-//     branches of the repository (mergebot.Ready, LeftOutFromFork), so every read of it ends in
-//     the same refusal.
-//   - A writer's request for changes stands at its head, where the repository takes its approval
-//     from reviews (reviewApproval) and the window has read them. Only that writer's approval
-//     clears one; reading the review rules of its base settles how many approvals it needs and
-//     never clears it.
+//   - Its approval is refused on facts read at its head (approvalRefused): a request for changes
+//     stands, fewer approvals stand than its base's review rules ask for (one where they are
+//     unread, the fewest any rules ask for), a code owner set has no approval that counts, or its
+//     approval check did not pass. Reading the review rules of its base can only raise how many
+//     approvals it needs, so it clears none of these. Where the state at its head is unread,
+//     those facts may be of an older head, so they rule out nothing.
+//   - Where the merge bot decides what lands, the bot refuses it on a fact no read changes
+//     (mergebot.Ready, View.WouldTake): its head branch is in a fork, its body names an issue key
+//     that names no issue (ClaimIssueMissing, set only once its link read is settled), or the bot
+//     excluded its head.
 func (w *window) ruledOut(i int) bool {
 	p := w.prs[i]
 	if p.Queued || QueuePlaceUnread(p) {
 		return false
 	}
-	if p.CrossRepository && w.s.Bot != nil {
+	if !p.stateUnread() && approvalRefused(p, w.s.ApprovalCheck, w.checkMode) {
 		return true
 	}
-	return !w.checkMode && len(p.ChangesRequested) > 0 && !slices.Contains(p.Unread, UnreadReviews)
+	return w.s.Bot != nil && (p.CrossRepository || p.ClaimIssueMissing ||
+		slices.Contains(w.s.Bot.Excluded, HeadRef{Number: p.Number, Head: p.Head}))
 }
 
 func (w *window) holderUnread(q int) bool {
