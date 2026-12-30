@@ -18,8 +18,12 @@ const (
 	githubRefreshPoll           = 50 * time.Millisecond
 )
 
-// ErrGitHubRevocationPending indicates that a snippet may not refresh the user's credential yet.
-var ErrGitHubRevocationPending = errors.New("the GitHub user's revocation is pending")
+// GitHubRevocationPendingError carries the snippet policy that stopped a refresh.
+type GitHubRevocationPendingError struct {
+	CachedAppOnly bool
+}
+
+func (*GitHubRevocationPendingError) Error() string { return "the GitHub user's revocation is pending" }
 
 func (s *GitHubConnections) Refresh(ctx context.Context, c GitHubConnection, provider GitHubProvider) (GitHubConnection, error) {
 	principal := auth.Principal{Issuer: c.Issuer, Subject: c.Subject}
@@ -72,16 +76,17 @@ func (s *GitHubConnections) awaitRefresh(ctx context.Context, c GitHubConnection
 			return c, false, ctx.Err()
 		case <-timer.C:
 		}
-		var claimHeld, pending bool
+		var claimHeld bool
+		var cachedAppOnly *bool
 		next, err := scanGitHubConnection(s.pool.QueryRow(ctx, `select `+githubConnectionColumns+`,
 			coalesce(refresh_claim_until > clock_timestamp(), false),
-			exists (select from github_revocations_pending p where p.github_user_id = c.github_user_id)
-			from github_connections c where issuer = $1 and subject = $2`, c.Issuer, c.Subject), principal, &claimHeld, &pending)
+			(select bool_or(p.cached_app_only) from github_revocations_pending p where p.github_user_id = c.github_user_id)
+			from github_connections c where issuer = $1 and subject = $2`, c.Issuer, c.Subject), principal, &claimHeld, &cachedAppOnly)
 		if err != nil {
 			return c, false, fmt.Errorf("read the GitHub connection another process refreshes: %w", err)
 		}
-		if pending {
-			return next, false, ErrGitHubRevocationPending
+		if cachedAppOnly != nil {
+			return next, false, &GitHubRevocationPendingError{CachedAppOnly: *cachedAppOnly}
 		}
 		if next.State != GitHubConnected || next.ReaderKey != c.ReaderKey {
 			return next, false, nil

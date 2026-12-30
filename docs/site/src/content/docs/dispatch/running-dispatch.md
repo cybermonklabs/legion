@@ -908,10 +908,10 @@ acknowledges it without incrementing the counter again.
 
 `dispatch_delivery_start_past_end_total` counts successful creations of a delivery durable that a
 takeover moved to the stream's first retained message. The labels are the durable's `name` and
-`moved_to="first"`. The takeover reads the stream's bounds once and rewinds when the planned start
-exceeds the reported end. The start can come from the saved start of a missing durable or from an
-existing durable's acknowledgement floor. The ERROR log gives the original start in `start_seq`
-and the new start in `created_at`.
+`moved_to="first"`.
+The takeover reads the stream's bounds once and rewinds when the planned start is greater than the last reported sequence plus one.
+The start can come from the saved start of a missing durable or from an existing durable's acknowledgement floor.
+The ERROR log gives the original start in `start_seq` and the new start in `created_at`.
 
 `dispatch_delivery_ack_floor_age_seconds` gives the age in seconds of the first retained message
 after the held durable's acknowledgement floor under its filters. The process measures the age
