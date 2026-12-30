@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+# gazelle:build_tags testhooks
+
+go_test(
+    name = "rights_test",
+    size = "small",
+    srcs = ["rights_test.go"],
+    race = "on",
+    services = ["postgres_dispatch"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/acpview",
+        "//packages/envoy/internal/dispatch/agentstream",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/api/apitest/testserver",
+        "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_gorilla_websocket//:websocket",
+    ],
+)
