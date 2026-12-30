@@ -12,11 +12,11 @@ import {
   list,
   messages,
   page,
-  reconnect,
   Rig,
+  reconnect,
+  STORED,
   saveAll,
   saves,
-  STORED,
   withOptions,
 } from "../../test/native/session-bench";
 import { isHostAsked } from "../native/follows";
