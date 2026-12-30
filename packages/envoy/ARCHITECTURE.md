@@ -717,7 +717,7 @@ The three share one module, which pins their dependency versions, and one image;
   A pull request whose words were all read once keeps its last decision after a push or an edit until the new words are read, and its item names the commit that is owed (`own_words_owed_head`).
   The keys of its delivery row claim it too, but don't prove that every word was read.
   Until every word was read once, a pull request that an issue links, or whose plan binds it, counts as unread, also where its own words chose its issue.
-  They count only against a GitHub issue that it cites.
+  Its own words count only against a GitHub issue that it cites.
   Until the head that stands was read whole, neither a push, nor another list of its commits, nor the deletion of a row takes back a key that the row stored.
   The item takes over such a key (`own_issue_keys`), and the whole read clears it there.
   Only a list of every commit does, and `commitHead.whole` decides that for each reader: GitHub ends its own list at the newest 250 and a comparison after its last page, both without an error, and a comparison leaves out what the base already holds.
@@ -732,7 +732,8 @@ The three share one module, which pins their dependency versions, and one image;
 - Head writes, stored-attribution passes, observed-word stores, default-branch corrections and task-plan saves take the shared delivery-evidence lock before repository, pull-request or issue-owner locks.
   A transaction holding the graph lock exclusively already excludes checked admission.
   Head writers take the shared repository lock before pull-request and owner locks, so a default-branch correction can take it exclusively before acquiring event owners.
-  Every write of a pull request's head, delivery row or item takes the advisory lock of that pull request under the repository's name as it is spelled, in lower case (`store.PullRequestHeadLock`).
+
+- Every write of a pull request's head, delivery row or item takes the advisory lock of that pull request under the repository's name as it is spelled, in lower case (`store.PullRequestHeadLock`).
   The item has that name with one trailing `.git` taken off, once.
   The write settles its item in the same transaction only where it holds the lock of the item's own name.
   A write under another spelling, or without the lock, as of a link, an issue or a server of the release before, leaves a mark in `pull_request_item_claim_marks`, and a `worker` settles it.
