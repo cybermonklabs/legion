@@ -649,7 +649,7 @@ func TestCIWaitDrainsHTTPWhenAnAccountReadStalls(t *testing.T) {
 			stopListener(logger, listenerParts{
 				server: server.Config, client: client, stopCIWaits: cancelShutdown,
 				lane: roleLane{forwards: newRoleForwarder(listenerDeliveryHandlerConfig{})},
-			}, listenerLoops{})
+			}, listenerLoops{receiver: &durableReceiver{}})
 			if strings.Contains(logs.String(), "http shutdown error") {
 				stalled := !tc.inCleanup || len(account.reading) > 0
 				t.Fatalf("the listener exhausted its HTTP grace after %v (account read stalled: %t):\n%s", time.Since(start), stalled, logs.String())
