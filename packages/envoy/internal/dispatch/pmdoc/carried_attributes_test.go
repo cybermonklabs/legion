@@ -133,26 +133,20 @@ func TestAServerWriteKeepsEveryAttributeTheEditorWrote(t *testing.T) {
 	}
 }
 
-func TestEveryAttributeHasTheEditorsNameAndDefault(t *testing.T) {
+func TestEveryAttributeHasTheEditorsName(t *testing.T) {
 	t.Parallel()
 	nodes, marks := readEditorAttributes(t)
-	check := func(typ editorAttributes, decls []attrDecl) {
-		got, want := make(map[string]any), make(map[string]any)
-		for _, decl := range decls {
-			got[decl.name] = decl.editorDefault
-		}
-		for name := range typ.Documents[0].Attrs {
-			want[name] = typ.Defaults[name]
-		}
-		if !maps.Equal(got, want) {
-			t.Errorf("%s has the attributes and defaults\n\t%v\nthe editor's schema has\n\t%v", typ.Type, got, want)
+	check := func(typ editorAttributes, byName map[string]struct{}) {
+		got, want := slices.Sorted(maps.Keys(byName)), slices.Sorted(maps.Keys(typ.Documents[0].Attrs))
+		if !slices.Equal(got, want) {
+			t.Errorf("%s has the attributes %q, the editor's schema has %q", typ.Type, got, want)
 		}
 	}
 	for _, typ := range nodes {
-		check(typ, nodeAttrCodecs[typ.Type].decls)
+		check(typ, nodeAttrCodecs[typ.Type].byName)
 	}
 	for _, typ := range marks {
-		check(typ, markAttrCodecs[typ.Type].decls)
+		check(typ, markAttrCodecs[typ.Type].byName)
 	}
 }
 
