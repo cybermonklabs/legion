@@ -1068,6 +1068,12 @@ func (r *idleWakeRig) publish(subject, source, eventID, payload string) uint64 {
 	return ack.Sequence
 }
 
+func (r *idleWakeRig) publishDispatch(subject string, event map[string]any) {
+	r.t.Helper()
+	stored, eventID := r.board.storeNext(event)
+	r.publish(subject, "dispatch", eventID, string(stored))
+}
+
 func (r *idleWakeRig) logged(msg string, attributes map[string]string) int {
 	return r.loggedWhere(msg, func(entry map[string]any) bool {
 		for key, want := range attributes {

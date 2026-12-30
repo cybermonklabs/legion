@@ -11,8 +11,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -24,16 +26,16 @@ const (
 	liveEventsBuffer   = 64
 )
 
-func (s *server) startEventsView(ctx context.Context, stream core.LiveStreamer, sub string, view core.LiveView, resume *core.EventsLiveResume) (core.LiveSubscription, *core.LiveError) {
+func (s *server) startEventsView(ctx context.Context, stream core.LiveStreamer, sub string, view core.LiveView, resume *core.EventsLiveResume) (core.LiveSubscription, *dispatchwire.LiveError) {
 	if view.Window != nil || view.Query != nil || view.At != nil || view.SessionID != nil {
-		refusal := core.LiveRefusal(sub, "INVALID_FRAME", "an events view names its kind and nothing else")
+		refusal := core.LiveRefusal(sub, apicode.InvalidFrame, "an events view names its kind and nothing else")
 		return nil, &refusal
 	}
 	var since *int64
 	if resume != nil {
 		value, err := strconv.ParseInt(resume.Since, 10, 64)
 		if err != nil || value < 0 {
-			refusal := core.LiveRefusal(sub, "INVALID_FRAME", "resume.since must be a decimal event id")
+			refusal := core.LiveRefusal(sub, apicode.InvalidFrame, "resume.since must be a decimal event id")
 			return nil, &refusal
 		}
 		since = &value
@@ -102,10 +104,22 @@ func (s *server) feedEvents(ctx context.Context, stream core.LiveStreamer, sub s
 		s.endEventsAfterFailure(ctx, stream, sub, since, eventsEnd{reason: "could not read the event log", err: err, through: &through, lag: replay.lag})
 		return
 	}
+	viewer, held := socketViewer(readerCtx)
+	var losses access.Losses
+	if held {
+		if losses, err = access.LossesSince(ctx, s.Deps.Store.Pool, viewer, replay.start); err != nil {
+			s.endEventsAfterFailure(ctx, stream, sub, since, eventsEnd{reason: "could not read whether the reader lost a project", err: err, lag: replay.lag})
+			return
+		}
+		replay.complete = replay.complete && !losses.Any
+	}
 	if stream.SendWait(ctx, liveEventsStart(sub, replay.start, replay.complete)) != nil {
 		return
 	}
-	delivery := socketEventDelivery{server: s, stream: stream, sub: sub, start: replay.start, ctx: readerCtx, epoch: epoch, ended: subscription.Ended}
+	delivery := socketEventDelivery{
+		server: s, stream: stream, sub: sub, start: replay.start, ctx: readerCtx, viewer: viewer, epoch: epoch, ended: subscription.Ended,
+		toldHidings: losses.Hidings,
+	}
 	if !delivery.sendPage(ctx, replay.start, replay.events) {
 		return
 	}
@@ -159,13 +173,15 @@ func (s *server) feedEvents(ctx context.Context, stream core.LiveStreamer, sub s
 }
 
 type socketEventDelivery struct {
-	server *server
-	stream core.LiveStreamer
-	sub    string
-	start  int64
-	ctx    context.Context
-	epoch  <-chan struct{}
-	ended  <-chan struct{}
+	server      *server
+	stream      core.LiveStreamer
+	sub         string
+	start       int64
+	ctx         context.Context
+	viewer      model.Viewer
+	epoch       <-chan struct{}
+	ended       <-chan struct{}
+	toldHidings []int64
 }
 
 func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events []core.RelayedEvent) bool {
@@ -177,6 +193,11 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 		if !d.refresh(ctx) {
 			return false
 		}
+		again, ok := d.followAccessEvent(ctx, event.Event, after)
+		if !ok {
+			return false
+		}
+		resolved = resolved && !again
 		visible, err := d.eventVisible(event.Event)
 		if err != nil {
 			endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not read whether the reader sees the event", err: err})
@@ -216,13 +237,16 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 }
 
 func liveEventNeedsProjection(kind string) bool {
-	return contracts.IsDispatchChildEvent(kind) || contracts.ProjectableDispatchEvent(kind).Needed()
+	return contracts.IsDispatchChildEvent(kind) || contracts.ProjectableDispatchRelationships(kind).Needed()
 }
 
-// eventVisible is whether the reader sees event: a workflow record by its issue's project
-// (workflowRecordVisible), and an event of a direct conversation by the person rule
-// (directConversationEventVisible).
+// eventVisible is whether the reader sees event: a change of a project's access by that project
+// (accessEventVisible), a workflow record by its issue's project (workflowRecordVisible), and an
+// event of a direct conversation by the person rule (directConversationEventVisible).
 func (d *socketEventDelivery) eventVisible(event model.Event) (bool, error) {
+	if !d.accessEventVisible(event) {
+		return false, nil
+	}
 	visible, err := d.workflowRecordVisible(event)
 	if err != nil || !visible {
 		return visible, err
@@ -274,7 +298,7 @@ func (d *socketEventDelivery) workflowRecordVisible(event model.Event) (bool, er
 // row. Every other event, and a reader the rule does not judge or a context that names no caller,
 // reads nothing.
 func (d *socketEventDelivery) directConversationEventVisible(event model.Event) (bool, error) {
-	if event.IssueKey != nil || !strings.HasPrefix(event.Type, "message.") {
+	if event.IssueKey != nil || !strings.HasPrefix(event.Type, "message.") && (event.ArtifactID != nil || !strings.HasPrefix(event.Type, "comment.")) {
 		return true, nil
 	}
 	caller, all, named := d.eventReader()
@@ -344,6 +368,9 @@ func (d *socketEventDelivery) refresh(ctx context.Context) bool {
 		d.ctx, d.epoch, err = d.server.socketViewContext(ctx, d.stream)
 		if err != nil {
 			endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not resolve the socket's viewer", err: err})
+			return false
+		}
+		if !d.follow(ctx, after, nil) {
 			return false
 		}
 		if len(progress.Dropped) == 0 {

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
+	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -68,6 +69,8 @@ type Options struct {
 	PluginRelaunchable   bool
 	NoPluginInstall      func(c supervise.Claim) bool
 	Backend              func(role claim.Role) runtime.Backend
+	AgentRun             func(claim.Token, uint64) bool
+	AgentOrders          AgentOrders
 	Ready                func() bool
 	Stopping             context.Context
 	ProjectReleaseHolds  func() bool
@@ -80,6 +83,8 @@ type Options struct {
 	RepositoryVisibility RepositoryVisibilityReader
 	RepositoryRenames    ghrepo.Renames
 	Serving              func(recorded ghrepo.Repository) ghrepo.Repository
+	PrivateNameRulesFile string
+	LeakCheck            leakguard.Setting
 	Releaser             store.TreeReleaser
 	Trees                TreeLifecycles
 	Experiments          []config.Experiment
@@ -161,6 +166,8 @@ type server struct {
 	pluginRelaunchable       bool
 	noPluginInstall          func(c supervise.Claim) bool
 	backend                  func(role claim.Role) runtime.Backend
+	agentRun                 func(claim.Token, uint64) bool
+	agentOrders              AgentOrders
 	controllerMu             sync.Mutex
 	tokens                   appauth.Source
 	served                   func(ghrepo.Repository) bool
@@ -168,6 +175,8 @@ type server struct {
 	serving                  func(recorded ghrepo.Repository) ghrepo.Repository
 	repositoryVisibilityRead RepositoryVisibilityReader
 	githubAPI                string
+	privateNameRulesFile     string
+	leakCheck                leakguard.Setting
 	grants                   *credential.Grants
 	releaser                 store.TreeReleaser
 	trees                    TreeLifecycles
@@ -264,12 +273,16 @@ func newServer(opts Options) *server {
 		pluginRelaunchable:       opts.PluginRelaunchable,
 		noPluginInstall:          opts.NoPluginInstall,
 		backend:                  opts.Backend,
+		agentRun:                 opts.AgentRun,
+		agentOrders:              opts.AgentOrders,
 		tokens:                   opts.Tokens,
 		served:                   served,
 		renames:                  opts.RepositoryRenames,
 		serving:                  completion.serving,
 		repositoryVisibilityRead: opts.RepositoryVisibility,
 		githubAPI:                opts.GitHubAPI,
+		privateNameRulesFile:     opts.PrivateNameRulesFile,
+		leakCheck:                opts.LeakCheck,
 		releaser:                 opts.Releaser,
 		trees:                    opts.Trees,
 		experiments:              opts.Experiments,
@@ -382,6 +395,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/issues/pod-update", s.issuePodUpdate},
 		{"POST /legion/v1/claims/fresh-session", s.claimFreshSession},
 		{"POST /legion/v1/claims/compact", s.claimCompact},
+		{"POST " + cancelTurnPath, s.claimCancelTurn},
 		{"POST /legion/v1/agents/stop", s.stopAgent},
 		{"POST /legion/v1/agents/retry", s.retryAgent},
 		{"POST /legion/v1/agents/suspend", s.removedSuspensionRoute},

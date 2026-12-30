@@ -69,6 +69,7 @@ func (f *tokenFile) token(session string, now func() time.Time) (*Token, error) 
 		Expiry      time.Time `json:"expires_at"`
 		Session     string    `json:"session"`
 		Path        string    `json:"envoy_path"`
+		PathPlace   *int64    `json:"envoy_path_place"`
 		PathProblem string    `json:"envoy_path_problem"`
 		ListDiffers string    `json:"envoy_list_differs"`
 	}
@@ -83,7 +84,7 @@ func (f *tokenFile) token(session string, now func() time.Time) (*Token, error) 
 	}
 	return &Token{
 		AccessToken: file.AccessToken, TokenType: file.TokenType, Expiry: file.Expiry,
-		Path: file.Path, PathProblem: file.PathProblem, ListDiffers: file.ListDiffers,
+		Path: file.Path, PathPlace: file.PathPlace, PathProblem: file.PathProblem, ListDiffers: file.ListDiffers,
 	}, nil
 }
 

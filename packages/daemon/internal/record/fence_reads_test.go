@@ -89,6 +89,42 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, err := FlowIssueFactsTx(ctx, tx, testpg.Project, time.Now())
 			return err
 		},
+		"record Postgres.PutDispatchIssues": func(ctx context.Context, tx pgx.Tx) error {
+			return records.PutDispatchIssues(ctx, tx, []DispatchReading{
+				{Key: "A-2", Project: "A", Seq: 1, Status: Carry("done"), ClaimedBy: "session-1", ClaimSeq: 1},
+			})
+		},
+		"record Postgres.DispatchIssuesApplied": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.DispatchIssuesApplied(ctx, tx, []string{"A-2"})
+			return err
+		},
+		"record Postgres.BeginDispatchRecovery": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.BeginDispatchRecovery(ctx, tx, "A", "listing")
+			return err
+		},
+		"record Postgres.StageDispatchRecovery": func(ctx context.Context, tx pgx.Tx) error {
+			generation, err := records.BeginDispatchRecovery(ctx, tx, "A", "listing")
+			if err != nil {
+				return err
+			}
+			return records.StageDispatchRecovery(ctx, tx, generation, []DispatchReading{
+				{Key: "A-2", Project: "A", Seq: 1, Status: Carry("done")},
+			})
+		},
+		"record Postgres.PublishDispatchRecovery": func(ctx context.Context, tx pgx.Tx) error {
+			generation, err := records.BeginDispatchRecovery(ctx, tx, "A", "listing")
+			if err != nil {
+				return err
+			}
+			return records.PublishDispatchRecovery(ctx, tx, generation)
+		},
+		"record Postgres.AbandonDispatchRecovery": func(ctx context.Context, tx pgx.Tx) error {
+			return records.AbandonDispatchRecovery(ctx, tx, "A")
+		},
+		"record Postgres.ReclaimDispatchRecovery": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.ReclaimDispatchRecovery(ctx, tx, "A", 1)
+			return err
+		},
 		"record Postgres.RecentClaimIssues": func(ctx context.Context, tx pgx.Tx) error {
 			now := time.Now()
 			_, err := records.RecentClaimIssues(ctx, tx, "TEST", now.Add(-time.Hour), now)
@@ -239,6 +275,10 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, err := records.MarkPauseHeldRows(ctx, tx, "TEST", 1, time.Now())
 			return err
 		},
+		"record Postgres.StartsOfIssueWaitingForPod": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.StartsOfIssueWaitingForPod(ctx, tx, "TEST", "TEST-1")
+			return err
+		},
 		"record Postgres.StartsWaitingForPodSince": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.StartsWaitingForPodSince(ctx, tx, "TEST")
 			return err
@@ -330,6 +370,7 @@ var silentRefusals = []string{
 	"record Postgres.EnqueueProjectController",
 	"record Postgres.EnqueueStart",
 	"record Postgres.EnqueueStateChange",
+	"record Postgres.EnqueueUnder",
 	"record Postgres.EndRun",
 	"record Postgres.EndRunWait",
 	"record Postgres.FillIssueRepository",

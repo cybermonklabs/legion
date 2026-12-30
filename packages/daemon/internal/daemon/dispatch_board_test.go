@@ -83,6 +83,8 @@ type liveDispatch struct {
 	taskPlans         map[string][]dispatch.TaskPlanWrite
 	runLaunches       map[string]map[string][]liveRunLaunch
 	refusesWorkflow   map[string]bool
+	storedPlansOnly   bool
+	selectedPlans     map[string]dispatch.WorkflowPlan
 }
 
 func (b *liveDispatch) refuseNextStatusWrite(key string) {
@@ -119,6 +121,11 @@ func (b *liveDispatch) showsWorkflow(key string) bool {
 
 func (b *liveDispatch) serveWorkflow(key string, req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
+	if b.refusesWorkflow[key] {
+		b.mu.Unlock()
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	snapshot, shown := b.workflows[key]
 	if !shown {
 		snapshot = b.rootWorkflow(key)
@@ -139,6 +146,14 @@ func (b *liveDispatch) rootWorkflow(key string) dispatch.WorkflowSnapshot {
 }
 
 func (b *liveDispatch) takeTaskPlan(key, id string, req *http.Request, w http.ResponseWriter) {
+	b.mu.Lock()
+	_, held := b.issues[key]
+	_, shown := b.workflows[key]
+	b.mu.Unlock()
+	if !held && !shown {
+		answerRefusal(w, http.StatusNotFound, dispatch.IssueNotFound, "issue not found")
+		return
+	}
 	var write dispatch.TaskPlanWrite
 	if err := json.NewDecoder(req.Body).Decode(&write); err != nil {
 		b.t.Errorf("decode the task plan write %s of %s: %v", id, key, err)
@@ -150,8 +165,14 @@ func (b *liveDispatch) takeTaskPlan(key, id string, req *http.Request, w http.Re
 		b.taskPlans = map[string][]dispatch.TaskPlanWrite{}
 	}
 	b.taskPlans[key] = append(b.taskPlans[key], write)
-	b.mu.Unlock()
 	selected := dispatch.WorkflowPlan{ID: id, Generation: int64(write.Generation), Source: write.Source, Group: write.Group, Tasks: write.Tasks}
+	if held, kept := b.selectedPlans[key]; !kept || held.Generation <= selected.Generation {
+		if b.selectedPlans == nil {
+			b.selectedPlans = map[string]dispatch.WorkflowPlan{}
+		}
+		b.selectedPlans[key] = selected
+	}
+	b.mu.Unlock()
 	if err := json.NewEncoder(w).Encode(selected); err != nil && !clientGone(req, err) {
 		b.t.Errorf("write the task plan %s of %s: %v", id, key, err)
 	}
@@ -161,6 +182,13 @@ func (b *liveDispatch) taskPlansOf(key string) []dispatch.TaskPlanWrite {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return slices.Clone(b.taskPlans[key])
+}
+
+func (b *liveDispatch) selectedPlanOf(key string) (dispatch.WorkflowPlan, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	plan, kept := b.selectedPlans[key]
+	return plan, kept
 }
 
 type liveVerification struct {
@@ -576,8 +604,6 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.putPlan(key, strings.TrimPrefix(path, "/api/v1/issues/"+key+"/plans/"), req, w)
 	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v1/issues/"+key+"/attestations/"):
 		b.putAttestation(key, req, w)
-	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key+"/workflow" && b.refusingWorkflow(key):
-		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key+"/workflow" && b.showsWorkflow(key):
 		b.serveWorkflow(key, req, w)
 	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key+"/workflow":
@@ -586,7 +612,7 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.bindRunLaunch(key, path, req, w)
 	case req.Method == http.MethodDelete && key != "" && isRunLaunchPath(path, key):
 		b.retireRunLaunch(key, path, req, w)
-	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/plans/") && b.showsWorkflow(key):
+	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/plans/") && (b.showsWorkflow(key) || b.storedPlansOnly):
 		b.takeTaskPlan(key, strings.TrimPrefix(path, "/api/v2/issues/"+key+"/plans/"), req, w)
 	case req.Method == http.MethodGet && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/runs/") && strings.HasSuffix(path, "/report"):
 		b.showRunReport(key, strings.TrimSuffix(strings.TrimPrefix(path, "/api/v2/issues/"+key+"/runs/"), "/report"), req, w)
@@ -1240,6 +1266,14 @@ func (b *liveDispatch) statusOf(key string) string {
 	return b.issues[key].status
 }
 
+func (b *liveDispatch) issueFacts(key string) (liveDispatchIssue, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	issue, held := b.issues[key]
+	issue.blockedBy = slices.Clone(issue.blockedBy)
+	return issue, held
+}
+
 func issueOfDispatchPath(path string) string {
 	rest, ok := strings.CutPrefix(path, "/api/v1/issues/")
 	if !ok {
@@ -1738,12 +1772,6 @@ func (b *liveDispatch) refuseWorkflowReads(key string, refuse bool) {
 	b.refusesWorkflow[key] = refuse
 }
 
-func (b *liveDispatch) refusingWorkflow(key string) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.refusesWorkflow[key]
-}
-
 // liveRunLaunch is one launch the board binds to a run, as Dispatch's PUT
 // /api/v2/issues/{key}/runs/{run}/launches/{number} binds it (envoy api/workflow_reports.go, bindReportLaunch); a
 // DELETE of the same path retires it.
@@ -1932,6 +1960,11 @@ func (b *liveDispatch) runLaunchesOf(key, run string) []liveRunLaunch {
 //     holds that event; no approvals, asks, waits or notices, which the board holds none of. asks likewise.
 func (b *liveDispatch) answerWorkflow(key string, req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
+	if b.refusesWorkflow[key] {
+		b.mu.Unlock()
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	snapshot, held := b.workflowLocked(key)
 	b.mu.Unlock()
 	if !held {
@@ -2066,7 +2099,7 @@ var livePlanTaskFields = []string{"block_id", "steps", "role", "type", "agent", 
 // workflowPlanLocked answers the issue's plan as planRecord shapes it, or the derived positional default plan.
 func (b *liveDispatch) workflowPlanLocked(key string, issue liveDispatchIssue) map[string]any {
 	stored := b.newestPlanLocked(key)
-	if stored == nil && issue.handed && slices.Contains(liveInFlight, issue.status) {
+	if stored == nil && !b.storedPlansOnly && issue.handed && slices.Contains(liveInFlight, issue.status) {
 		generation := int64(1)
 		for _, step := range b.steps {
 			if step["issue"] == key {
@@ -2218,7 +2251,9 @@ func (b *liveDispatch) workflowLocked(key string) (map[string]any, bool) {
 	}
 	eligible := open && issue.handed && len(blockedBy) == 0 && (issue.status == "todo" || slices.Contains(liveInFlight, issue.status))
 	var plan any
-	if answered := b.workflowPlanLocked(key, issue); answered != nil {
+	if selected, kept := b.selectedPlans[key]; kept && b.storedPlansOnly {
+		plan = selected
+	} else if answered := b.workflowPlanLocked(key, issue); answered != nil {
 		plan = answered
 	}
 	return map[string]any{

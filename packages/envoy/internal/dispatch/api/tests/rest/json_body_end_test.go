@@ -14,18 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
-
-type jsonBodyTail struct{ name, text string }
-
-func jsonBodyTails() []jsonBodyTail {
-	return []jsonBodyTail{
-		{"bracket", "]"},
-		{"brace", "}"},
-		{"brace and words", "} garbage"},
-		{"bracket and object", `] {"body":"A second value."}`},
-	}
-}
 
 func TestAJSONBodyEndsAfterItsFirstValue(t *testing.T) {
 	t.Parallel()
@@ -40,9 +30,9 @@ func TestAJSONBodyEndsAfterItsFirstValue(t *testing.T) {
 			t.Errorf("a value and the blank tail %q: %v, want it read", tail, err)
 		}
 	}
-	for _, tail := range append(jsonBodyTails(), jsonBodyTail{"blanks and bracket", " \n]"}, jsonBodyTail{"second object", "{}"}, jsonBodyTail{"word", "x"}) {
-		if err := read(`{"title":"One."}` + tail.text); refusalCodeOf(err) != "INVALID_JSON" {
-			t.Errorf("a value and a %s: %v, want INVALID_JSON", tail.name, err)
+	for _, tail := range append(apitest.JSONBodyTails(), apitest.JSONBodyTail{Name: "blanks and bracket", Text: " \n]"}, apitest.JSONBodyTail{Name: "second object", Text: "{}"}, apitest.JSONBodyTail{Name: "word", Text: "x"}) {
+		if err := read(`{"title":"One."}` + tail.Text); refusalCodeOf(err) != "INVALID_JSON" {
+			t.Errorf("a value and a %s: %v, want INVALID_JSON", tail.Name, err)
 		}
 	}
 	if err := read(`{"title":"One."}` + strings.Repeat(" ", limit)); !errors.Is(err, core.ErrJSONTooLargeForTest) {
@@ -53,7 +43,7 @@ func TestAJSONBodyEndsAfterItsFirstValue(t *testing.T) {
 func TestEachV2RouteWithAJSONBodyTakesOneJSONValue(t *testing.T) {
 	t.Parallel()
 	walked := 0
-	for _, route := range testserver.ReadOnlyTable() {
+	for _, route := range apptest.ReadOnlyTable() {
 		if route.Version != core.ApiV2ForTest || !core.ApiRouteDecodedForTest(route) || route.Body.Sensitive ||
 			!slices.Contains([]api.BodyKindForTest{core.BodyJSONForTest, core.BodyStateUnionForTest, core.BodyKindUnionForTest}, route.Body.Kind) {
 			continue
@@ -73,9 +63,9 @@ func TestEachV2RouteWithAJSONBodyTakesOneJSONValue(t *testing.T) {
 		if err := read(body + "\n"); err != nil {
 			t.Errorf("%s with the body %s: %v, want it read", name, body, err)
 		}
-		for _, tail := range jsonBodyTails() {
-			if err := read(body + tail.text); refusalCodeOf(err) != "INVALID_JSON" {
-				t.Errorf("%s with a %s after its body: %v, want INVALID_JSON", name, tail.name, err)
+		for _, tail := range apitest.JSONBodyTails() {
+			if err := read(body + tail.Text); refusalCodeOf(err) != "INVALID_JSON" {
+				t.Errorf("%s with a %s after its body: %v, want INVALID_JSON", name, tail.Name, err)
 			}
 		}
 	}
@@ -106,9 +96,9 @@ func TestAWriteTakesOneJSONValueAtEachVersion(t *testing.T) {
 			return response
 		}
 		before := comments()
-		for _, tail := range jsonBodyTails() {
-			if response := send(tail.text); response.Code != http.StatusBadRequest || apitest.GateRefusalOf(response).Code != "INVALID_JSON" {
-				t.Errorf("%s, a %s after the comment = %d %s; want 400 INVALID_JSON", core.VersionPrefixForTest(version), tail.name, response.Code, response.Body.String())
+		for _, tail := range apitest.JSONBodyTails() {
+			if response := send(tail.Text); response.Code != http.StatusBadRequest || apitest.GateRefusalOf(response).Code != "INVALID_JSON" {
+				t.Errorf("%s, a %s after the comment = %d %s; want 400 INVALID_JSON", core.VersionPrefixForTest(version), tail.Name, response.Code, response.Body.String())
 			}
 		}
 		if after := comments(); after != before {

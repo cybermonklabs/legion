@@ -95,6 +95,10 @@ export function ArchitectureSourcesSection(): ReactNode {
       void queryClient.invalidateQueries({ queryKey: architectureSourcesQuery().queryKey }),
   });
   const formHeld = saveSource.isPending || deleteSource.isPending;
+  const refreshing = (source: SourceKey) =>
+    refreshSource.isPending &&
+    refreshSource.variables.project === source.project &&
+    refreshSource.variables.repo === source.repo;
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (formHeld) return;
@@ -162,80 +166,87 @@ export function ArchitectureSourcesSection(): ReactNode {
               {sources.data.length === 0 ? (
                 <TableEmpty colSpan={5}>No architecture sources yet.</TableEmpty>
               ) : (
-                sources.data.map((source) => (
-                  <TableRow key={`${source.project} ${source.repo}`}>
-                    <TableCell tone="primary">
-                      <code className="font-mono">{source.project}</code>
-                    </TableCell>
-                    <TableCell tone="primary">
-                      <code className="font-mono">{source.repo}</code>
-                    </TableCell>
-                    <TableCell tone="secondary">
-                      <code className="font-mono">{source.branch}</code>
-                    </TableCell>
-                    <TableCell tone="secondary">
-                      {source.last_error !== null ? (
-                        <>
-                          <span className={dangerText}>{source.last_error}</span>
-                          {source.last_commit !== null ? (
-                            <div className={textMutedOnSurface}>
-                              Previous model stays up at{" "}
-                              <code className="font-mono">{source.last_commit.slice(0, 12)}</code>
-                              {` · ${componentCount(source.components)}`}
-                            </div>
-                          ) : null}
-                        </>
-                      ) : source.last_commit !== null ? (
-                        <>
-                          Synced{" "}
-                          <code className="font-mono">{source.last_commit.slice(0, 12)}</code>
-                          {` · ${componentCount(source.components)}`}
-                          {source.last_sync_at !== null ? (
-                            <>
-                              {" "}
-                              <Timestamp at={source.last_sync_at} className={textMutedOnSurface} />
-                            </>
-                          ) : null}
-                        </>
-                      ) : (
-                        "Access verified"
-                      )}
-                    </TableCell>
-                    {}
-                    <TableCell align="right">
-                      <div className="flex items-center justify-end gap-4">
-                        <Button
-                          aria-label={`Refresh architecture source ${source.repo} for ${source.project}`}
-                          onClick={
-                            heldPress(formHeld || refreshSource.isPending, () =>
-                              refreshSource.mutate({ project: source.project, repo: source.repo })
-                            ).onClick
-                          }
-                          pending={formHeld || refreshSource.isPending}
-                          variant="link"
-                        >
-                          {refreshSource.isPending &&
-                          refreshSource.variables.project === source.project &&
-                          refreshSource.variables.repo === source.repo
-                            ? "Refreshing…"
-                            : "Refresh"}
-                        </Button>
-                        <Button
-                          aria-label={`Delete architecture source ${source.repo} for ${source.project}`}
-                          onClick={
-                            heldPress(formHeld, () =>
-                              deleteSource.mutate({ project: source.project, repo: source.repo })
-                            ).onClick
-                          }
-                          pending={formHeld}
-                          variant="link-danger"
-                        >
-                          Delete
-                        </Button>
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                ))
+                sources.data.map((source) => {
+                  const busy = formHeld || refreshing(source);
+                  return (
+                    <TableRow key={`${source.project} ${source.repo}`}>
+                      <TableCell tone="primary">
+                        <code className="font-mono">{source.project}</code>
+                      </TableCell>
+                      <TableCell tone="primary">
+                        <code className="font-mono">{source.repo}</code>
+                      </TableCell>
+                      <TableCell tone="secondary">
+                        <code className="font-mono">{source.branch}</code>
+                      </TableCell>
+                      <TableCell tone="secondary">
+                        {source.last_error !== null ? (
+                          <>
+                            <span className={dangerText}>{source.last_error}</span>
+                            {source.last_commit !== null ? (
+                              <div className={textMutedOnSurface}>
+                                Previous model stays up at{" "}
+                                <code className="font-mono">{source.last_commit.slice(0, 12)}</code>
+                                {` · ${componentCount(source.components)}`}
+                              </div>
+                            ) : null}
+                          </>
+                        ) : source.last_commit !== null ? (
+                          <>
+                            Synced{" "}
+                            <code className="font-mono">{source.last_commit.slice(0, 12)}</code>
+                            {` · ${componentCount(source.components)}`}
+                            {source.last_sync_at !== null ? (
+                              <>
+                                {" "}
+                                <Timestamp
+                                  at={source.last_sync_at}
+                                  className={textMutedOnSurface}
+                                />
+                              </>
+                            ) : null}
+                          </>
+                        ) : (
+                          "Access verified"
+                        )}
+                      </TableCell>
+                      {}
+                      <TableCell align="right">
+                        <div className="flex items-center justify-end gap-4">
+                          <Button
+                            aria-label={`Refresh architecture source ${source.repo} for ${source.project}`}
+                            onClick={
+                              heldPress(formHeld || refreshSource.isPending, () =>
+                                refreshSource.mutate({ project: source.project, repo: source.repo })
+                              ).onClick
+                            }
+                            pending={busy}
+                            refused={
+                              busy || !refreshSource.isPending
+                                ? undefined
+                                : "Another source is refreshing."
+                            }
+                            variant="link"
+                          >
+                            {refreshing(source) ? "Refreshing…" : "Refresh"}
+                          </Button>
+                          <Button
+                            aria-label={`Delete architecture source ${source.repo} for ${source.project}`}
+                            onClick={
+                              heldPress(formHeld, () =>
+                                deleteSource.mutate({ project: source.project, repo: source.repo })
+                              ).onClick
+                            }
+                            pending={formHeld}
+                            variant="link-danger"
+                          >
+                            Delete
+                          </Button>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })
               )}
             </TableBody>
           </TableShell>

@@ -2,15 +2,44 @@ name: Full CI
 
 on:
   pull_request:
-    types: [opened, reopened, ready_for_review]
+    types: [opened, ready_for_review, labeled]
 
 permissions:
   contents: read
+  # ci.yaml signs in to the build service with an OIDC token (bazel/remote/README.md).
+  id-token: write
 
 jobs:
+  earlier-run:
+    name: Find an earlier Full CI run
+    if: github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'full-ci')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+    outputs:
+      run: ${{ steps.find.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/scripts/full-ci-earlier-run.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - id: find
+        run: python3 .github/scripts/full-ci-earlier-run.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+
   larger:
     name: Larger package tests
-    if: github.event.pull_request.draft == false
+    needs: earlier-run
+    if: ${{ !cancelled() && needs.earlier-run.result != 'skipped' && needs.earlier-run.outputs.run != 'false' }}
     uses: ./.github/workflows/ci.yaml
     with:
       selection: larger
+    # BUILD_SERVICE is the one secret ci.yaml reads.
+    secrets: inherit
