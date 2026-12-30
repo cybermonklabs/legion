@@ -114,13 +114,29 @@ func TestASessionsCommittedParkOfAnAdmittedRootEndsItsOpenChildsWorkerProcess(t 
 	t.Logf("wall time %s", time.Since(began))
 }
 
+type admittedParkOptions struct {
+	dispatchEnv  []string
+	afterProject func(t *testing.T, board *scratchDispatch, project string)
+	tokenBroker  bool
+}
+
 func newAdmittedParkRig(t *testing.T, names ...string) *admittedParkRig {
+	t.Helper()
+	return newAdmittedParkRigWith(t, admittedParkOptions{}, names...)
+}
+
+func newAdmittedParkRigWith(t *testing.T, options admittedParkOptions, names ...string) *admittedParkRig {
 	t.Helper()
 	p := &admittedParkRig{pids: t.TempDir()}
 	wrapper := filepath.Join(p.pids, "legion")
 	var standIn string
 	p.idleWakeRig = newIdleRigWith(t, idleRigOptions{
-		configure: func(cfg *config.Config) { cfg.AdmissionCap = 4 * len(names) },
+		configure: func(cfg *config.Config) {
+			cfg.AdmissionCap = 4 * len(names)
+			if options.tokenBroker {
+				cfg.DispatchTokenBroker = true
+			}
+		},
 		launchTools: func(o *sandbox.Options) {
 			if o.Tools.Legion == standIn {
 				o.Tools.Legion = wrapper
@@ -133,13 +149,16 @@ func newAdmittedParkRig(t *testing.T, names ...string) *admittedParkRig {
 			if err := execfile.Write(wrapper, []byte(script), 0o755); err != nil {
 				t.Fatalf("write the legion wrapper that records each role process's pid: %v", err)
 			}
-			p.board = startScratchDispatchOn(t, scratchDispatchOptions{natsURL: r.natsURL, env: []string{"ENVOY_URL=" + r.listener.url}})
+			p.board = startScratchDispatchOn(t, scratchDispatchOptions{natsURL: r.natsURL, env: append([]string{"ENVOY_URL=" + r.listener.url}, options.dispatchEnv...)})
 			r.cfg.DispatchURL = p.board.base
 			if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(p.board.token+"\n"), 0o600); err != nil {
 				t.Fatalf("write the scratch Dispatch bearer: %v", err)
 			}
 			dispatchCall(t, p.board.base, http.MethodPost, "/api/v1/projects", map[string]any{"key": r.cfg.Project, "name": "Admitted park"}, nil)
 			dispatchCall(t, p.board.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, nil)
+			if options.afterProject != nil {
+				options.afterProject(t, p.board, r.cfg.Project)
+			}
 			for i, name := range names {
 				tree := admittedParkTree{name: name, root: r.cfg.Project + "-" + strconv.Itoa(i+1),
 					child: r.cfg.Project + "-" + strconv.Itoa(len(names)+i+1)}
