@@ -152,6 +152,8 @@ def related_targets(changed, definitions, script_tests):
         targets['scripts'] = script_tests
     if changed & FENCE_INPUTS:
         targets[FENCE] = {'formal_model_dispatch_fence'}
+    if changed & {'', 'bazel/tools'}:
+        targets['packages/daemon'] = {'worker_omp_pin_test'}
     if 'packages/envoy/natsgrant' in changed:
         targets['packages/envoy/infra/core'] = {'core_test'}
         targets['packages/envoy/infra/gcp'] = {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'}
