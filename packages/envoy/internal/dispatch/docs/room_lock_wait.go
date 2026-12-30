@@ -24,16 +24,16 @@ const (
 )
 
 type roomLockWaits struct {
-	pool      *store.Pool
+	store     *store.Store
 	lockWaits *semaphore.Weighted
 	retries   *semaphore.Weighted
 	mu        sync.Mutex
 	retrying  list.List
 }
 
-func newRoomLockWaits(pool *store.Pool) *roomLockWaits {
+func newRoomLockWaits(database *store.Store) *roomLockWaits {
 	return &roomLockWaits{
-		pool:      pool,
+		store:     database,
 		lockWaits: semaphore.NewWeighted(lockWaitPlaces),
 		retries:   semaphore.NewWeighted(lockRetryPlaces),
 	}
@@ -91,7 +91,7 @@ func (r *roomLockWaits) tryUnderLock(ctx context.Context, wait time.Duration, lo
 		return false, err
 	}
 	defer r.lockWaits.Release(1)
-	tx, err := r.pool.Begin(ctx)
+	tx, err := r.store.Pool.Begin(ctx)
 	if err != nil {
 		return false, err
 	}

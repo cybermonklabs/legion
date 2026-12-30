@@ -87,7 +87,7 @@ func newRoomReread(service *Service) *roomReread {
 		service: service,
 		asked:   make(chan struct{}, 1),
 		keeper:  newRoomKeeper(service),
-		locks:   newRoomLockWaits(service.store.Pool),
+		locks:   newRoomLockWaits(service.store),
 	}
 	limit := math.MaxInt
 	if service.roomCap <= math.MaxInt-issueWorkPlaces {
