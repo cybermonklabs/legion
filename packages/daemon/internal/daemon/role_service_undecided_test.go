@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fleetalert"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/notify/rolestandin"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -50,35 +51,40 @@ func (l *lineForgottenLate) DeleteLine(_ context.Context, line fleetalert.Line) 
 func TestAMessageWithoutADecisionOpensOneAlert(t *testing.T) {
 	t.Parallel()
 	const undecided = record.FaultUndecided
-	forOneSession := func(t *testing.T, reply roleReply) *servedRow {
+	forOneSession := func(t *testing.T, reply rolestandin.Reply) *servedRow {
 		t.Helper()
 		return rowNamed(t, "a merge-conflict notice").served(t, reply)
 	}
 	forTheController := func(t *testing.T, r *servedRow) {
 		t.Helper()
 		registerProjectControllerAs(t, r.runner.pool.Config().ConnString(), "legion", "ses_controller")
-		r.service.holds(legionController, "ses_controller", 0)
+		r.service.Holds(legionController, "ses_controller", notify.StateLive, 0)
 		enqueueOutbox(t, r.runner.pool, r.runner.records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now()))
 	}
 
 	for _, tc := range []struct {
 		name   string
-		reply  roleReply
-		asked  string
+		reply  rolestandin.Reply
+		asked  func(*rolestandin.Service)
 		answer string
 	}{
 		{name: "the question who holds the role gets unavailable", reply: serviceStored, answer: "unavailable",
-			asked: "unavailable"},
+			asked: func(s *rolestandin.Service) { s.AnswersEachQuestion(leaseUnavailable) }},
 		{name: "the question who holds the role gets no answer", reply: serviceStored, answer: "no_answer",
-			asked: notify.AnswerNone},
+			asked: func(s *rolestandin.Service) { s.Mute(true) }},
+		{name: "the question who holds the role gets an answer that cannot be read", reply: serviceStored, answer: "unreadable",
+			asked: func(s *rolestandin.Service) { s.BreaksEachQuestion(rolestandin.Reply{Unheard: true}) }},
 		{name: "the send gets no answer", reply: serviceSilent, answer: "no_answer"},
 		{name: "the send gets unavailable", reply: serviceUnavailable, answer: "unavailable"},
 		{name: "the send gets the error 500", reply: serviceBroken, answer: "error_500"},
+		{name: "the send gets an answer that cannot be read", reply: serviceGarbled, answer: "unreadable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := forOneSession(t, tc.reply)
-			r.service.undecided = tc.asked
+			if tc.asked != nil {
+				tc.asked(r.service)
+			}
 			a := r.alerting(t)
 			a.at(time.Minute)
 			forTheController(t, r)
@@ -89,8 +95,10 @@ func TestAMessageWithoutADecisionOpensOneAlert(t *testing.T) {
 			a.at(70 * time.Minute)
 			a.wantUndecided("after 16 minutes", 2, r.role, tc.answer, time.Minute)
 
-			r.service.undecided = ""
-			r.service.answers(serviceUnclaimed)
+			r.service.Mute(false)
+			r.service.AnswersEachQuestion(nil)
+			r.service.BreaksEachQuestion(rolestandin.Reply{})
+			r.service.Answers(serviceUnclaimed)
 			a.at(80 * time.Minute)
 			a.wantClosed("once the service decides", undecided)
 			a.at(5 * time.Hour)
@@ -107,7 +115,7 @@ func TestAMessageWithoutADecisionOpensOneAlert(t *testing.T) {
 		a := r.alerting(t)
 		a.at(time.Minute)
 		a.at(6 * time.Minute)
-		r.service.answers(serviceSilent)
+		r.service.Answers(serviceSilent)
 		a.at(12 * time.Minute)
 		a.at(15 * time.Minute)
 		a.wantOpened("14 minutes after the first answer", 0)
@@ -134,7 +142,7 @@ func TestAMessageWithoutADecisionOpensOneAlert(t *testing.T) {
 		r := forOneSession(t, serviceCaller)
 		a := r.alerting(t)
 		a.at(time.Minute)
-		r.service.answers(serviceSilent)
+		r.service.Answers(serviceSilent)
 		a.at(20 * time.Minute)
 		a.at(50 * time.Minute)
 		a.wantOpened("while the setup fault stands", 0)
@@ -144,14 +152,14 @@ func TestAMessageWithoutADecisionOpensOneAlert(t *testing.T) {
 			t.Fatalf("the alert is %v, want the one for %s", line, notify.FaultCaller)
 		}
 
-		r.service.answers(serviceUnclaimed)
+		r.service.Answers(serviceUnclaimed)
 		a.at(70 * time.Minute)
 		a.wantClosed("once the service decides", notify.FaultCaller)
-		r.service.answers(serviceSilent)
+		r.service.Answers(serviceSilent)
 		a.at(80 * time.Minute)
 		a.at(96 * time.Minute)
 		a.wantOpened("16 minutes after the first send without an answer", 2)
-		r.service.answers(serviceCaller)
+		r.service.Answers(serviceCaller)
 		a.at(110 * time.Minute)
 		a.wantClosed("once the message waits for the setup", undecided)
 		a.at(165 * time.Minute)
@@ -165,11 +173,11 @@ func TestAMessageWithoutADecisionOpensOneAlert(t *testing.T) {
 		r := forOneSession(t, serviceUnavailable)
 		a := r.alerting(t)
 		a.at(time.Minute)
-		sends := len(r.service.sends())
+		sends := len(r.service.Sends())
 		a.runner.release = releasedMark(t)
 		a.at(6 * time.Minute)
 		a.at(40 * time.Minute)
-		if again := len(r.service.sends()) - sends; again != 0 || sends != 1 || !r.waits(t) {
+		if again := len(r.service.Sends()) - sends; again != 0 || sends != 1 || !r.waits(t) {
 			t.Fatalf("UNKNOWN: %d sends, then %d while the release holds, and the row waits: %t; want one, none and the row waiting", sends, again, r.waits(t))
 		}
 		a.wantOpened("while the release holds the message", 0)
