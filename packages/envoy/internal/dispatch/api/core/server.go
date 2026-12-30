@@ -1749,6 +1749,10 @@ func (s *Server) BeginProjectWrite(ctx context.Context, key string) (pgx.Tx, err
 	})
 }
 
+func (s *Server) BeginMarkInTurn(ctx context.Context, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
+	return s.BeginInTurn(store.WithoutTurnRequest(ctx), opening)
+}
+
 // readyPool is the pool a route reads through before it opens its transaction, with the
 // refusal begin would make when there is no database.
 func (s *Server) ReadyPool() (*store.Pool, error) {
