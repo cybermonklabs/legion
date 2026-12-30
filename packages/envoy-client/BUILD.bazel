@@ -166,7 +166,10 @@ _NATIVE_HUB = [
     "src/__tests__/native-role-links.test.ts",
 ]
 
-_NATIVE_HUB_LIVE = ["src/__tests__/native-roles-hub.test.ts"]
+_NATIVE_HUB_LIVE = [
+    "src/__tests__/native-roles-hub.test.ts",
+    "src/host/transport-path-hub.test.ts",
+]
 
 _NATIVE_ROLE_FAULTS = ["src/__tests__/native-role-mail-runs.test.ts"]
 
@@ -180,6 +183,8 @@ _NATIVE_ROLES = glob(
     ["src/__tests__/native-*.test.ts"],
     exclude = _NATIVE_HUB + _NATIVE_HUB_LIVE + _NATIVE_ROLE_FAULTS + _NATIVE_ROLE_ORDERS + _NATIVE_ROLE_ORDERS_LATER_STARTS + _NATIVE_ROLE_CASES,
 )
+
+_TRANSPORT_PATH = glob(["src/host-*/*.test.ts"])
 
 _DISPATCH_SUBCOMMANDS = [
     "src/__tests__/artifact-delete-command.test.ts",
@@ -213,7 +218,7 @@ _DISPATCH_SUBCOMMANDS = [
         bun_args = [
             "--timeout",
             "45000",
-        ] + ["./" + file for file in files],
+        ] + ["./" + file for file in files] + (["-t", "\"(a CI event shows its text|a CI event without its text|a Stop is answered in time while the session before|a Stop is answered in time while the store is silent|a break of the new connection|a claim that Envoy does not answer|a close that comes while the records are silent|a library that does not start|a library that was not open yet|a line of the old session counts|a list without the session.s own name|a loss that a page has told|a loss that the old session had told|a message that the old session had begun|a message that the old session had shown|a new library that stops|a new session on the relay|a new session that closes before|a program that is killed after the claim|a role.s message right before the claim|a silent connection is two lines|a topic followed on native and ended on the relay|a waiting |a waiting message leaves with the session|an end that Envoy did not take|and lost so again within a minute|any write of the new session lets no message|each of its roles has a word|ends on the native path once|has an end for a role that the session has lost|has its end once, where that program was killed|is claimed once where another|is not claimed by a session that never|is saved before its line shows|its role stands at the new session|losses that differ in their names alone|mail of a session whose end Envoy did not take|moves from a session at work|nor does one that an older session of the chain|one that was told ends with the next connection|only a Stop asks the harness|owes nothing for a role that was given back|silent mail moves again|silent mail that stands still|the connection of the newest sign-in|the envelope alone says who sent|the library starts once the delivery modes|the library.s last receipts|the list, its loss, the line|the listener.s answer ends it|the new session.s record names it|the same answer again|two own gaps on two pages|what a move leaves open|what the session before had handled can come after|what was told belongs to the session|where the old record does not answer a|where the old record does not answer a read)\""] if files == _TRANSPORT_PATH else []),
         candidates = _TEST_SUPPORT,
         data = _TEST_DATA + (["//packages/dispatch-client:dispatch_cli_bundle"] if files in _DISPATCH_BUNDLE_TESTS else []),
         env = {
@@ -228,7 +233,7 @@ _DISPATCH_SUBCOMMANDS = [
             "bun_test",
             glob(
                 ["**/*.test.ts"],
-                exclude = _DELIVERY_TESTS + _DEVICE_LOGIN + _DISPATCH_CLI + _DISPATCH_CONFIG_CLI + _DISPATCH_CONFIG_SHAPES + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _DISPATCH_SUBCOMMANDS + _DISPATCH_TESTS + _CONNECTION_TESTS + _SETTINGS_TESTS + _TRANSPORT_TESTS + _NATS_LIVE + _LONG + _NATIVE_ROLE_FAULTS + _NATIVE_ROLE_ORDERS + _NATIVE_ROLE_ORDERS_LATER_STARTS + _NATIVE_ROLE_CASES + _NATIVE_ROLES + _NATIVE_HUB + _NATIVE_HUB_LIVE + _PACKAGE_EXPORTS + _STACK_TESTS,
+                exclude = _DELIVERY_TESTS + _DEVICE_LOGIN + _DISPATCH_CLI + _DISPATCH_CONFIG_CLI + _DISPATCH_CONFIG_SHAPES + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _DISPATCH_SUBCOMMANDS + _DISPATCH_TESTS + _CONNECTION_TESTS + _SETTINGS_TESTS + _TRANSPORT_TESTS + _NATS_LIVE + _LONG + _NATIVE_ROLE_FAULTS + _NATIVE_ROLE_ORDERS + _NATIVE_ROLE_ORDERS_LATER_STARTS + _NATIVE_ROLE_CASES + _NATIVE_ROLES + _NATIVE_HUB + _NATIVE_HUB_LIVE + _TRANSPORT_PATH + _PACKAGE_EXPORTS + _STACK_TESTS,
             ),
         ),
         ("bun_test_connections", _CONNECTION_TESTS),
@@ -239,6 +244,7 @@ _DISPATCH_SUBCOMMANDS = [
         ("bun_test_native_role_cases", _NATIVE_ROLE_CASES),
         ("bun_test_native_roles", _NATIVE_ROLES),
         ("bun_test_native_role_hub", _NATIVE_HUB),
+        ("bun_test_transport_path", _TRANSPORT_PATH),
         ("bun_test_settings", _SETTINGS_TESTS),
         ("bun_test_transport", _TRANSPORT_TESTS),
         ("bun_test_dispatch", _DISPATCH_TESTS),
@@ -614,7 +620,6 @@ filegroup(
         exclude = [
             "**/*.test.ts",
             "src/__tests__/**",
-            "src/native/**",
         ],
     ) + [
         "bunfig.toml",
