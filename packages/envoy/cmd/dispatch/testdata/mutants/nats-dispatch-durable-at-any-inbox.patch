@@ -1,0 +1,16 @@
+# nats-dispatch-durable-at-any-inbox: Dispatch takes a durable over at an address of nats.go's own, not at one of its connection, so the bus refuses it and no process reads the durable.
+# package: ./cmd/dispatch/
+# must fail: TestEveryDeliveryAddressOfADispatchProcessNamesTheAccountOfItsStore/on-a-hub-without-accounts
+# package: ./internal/dispatch/delivery/
+# must fail: TestATakeOverAfterAFirstDeliveryLeftUnsettledDeliversAtMostTheInFlightWindowAgain/from-the-release-before
+--- a/packages/envoy/internal/dispatch/delivery/held_durable_takeover.go
++++ b/packages/envoy/internal/dispatch/delivery/held_durable_takeover.go
+@@ -36,7 +36,7 @@
+ 
+ func (d *heldDurable) takeOver(ctx context.Context) {
+ 	wanted := d.config(d.tuning)
+-	wanted.DeliverSubject = d.nats.NewInbox()
++	wanted.DeliverSubject = natsgo.NewInbox()
+ 	if d.refusalFresh() {
+ 		wanted = d.fallback(wanted)
+ 	}

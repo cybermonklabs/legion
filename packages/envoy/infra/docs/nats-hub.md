@@ -1376,6 +1376,12 @@ store account's word to `ListenerPermissions`, and so to `ListenerHostPermission
 every hub with a `listener`, `listenerMachineId` or `dispatchMachineId` user and replaces such a
 hub's VM once, with the outage below, and a hub with none of them keeps its VM. A clustered hub
 reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
+Give the hub's users and the auth service that release before you start a listener that takes its
+deliveries under that prefix. Without the right such a listener stays up and not ready, names the
+missing subject in each `notification stream refused by the NATS grant; retrying` line, and starts
+once its login holds the right; the listener of the release before goes on receiving meanwhile. Do
+not take the right back while such a listener's durable stands: a listener of an earlier release
+subscribes where the durable delivers, and is refused there without it.
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no
@@ -2028,7 +2034,8 @@ The notification stream's acknowledgement returns through that service response 
 No stream import or JetStream API import is needed, and the broker's grant admits no stream read or subscription to its wake lane.
 
 At the containment cut a push consumer's deliveries reach `CLIENTS` only under its connection's per-account prefix, so a deployment's clients must use their per-account prefixes before the cut is applied.
-The listener names its inboxes under `_INBOX.` and an edge listener under `_INBOX_envoy_edge_<machine id>`, neither per account.
+A listener takes its deliveries under `_INBOX_envoy.listener.<machine id>.notifications.`, and envoy-dispatch and a host's listener under `_INBOX.notifications.`, for every store they read (`natslayout.AccountOfStore`).
+An edge listener names its inboxes under `_INBOX_envoy_edge_<machine id>`, without an account's word.
 The deliveries cross through the inbox prefixes that the account holding the consumer's stream exports to `CLIENTS`.
 At the first hold `JETSTREAM` exports each inbox root whole: `_INBOX.>`, the reply root's `_INBOX_envoy.>`, and `_INBOX_envoy_edge_<machine id>.>` for each edge listener.
 At the containment cut each inbox export carries the exporting account's word: `notifications` for `JETSTREAM`, and the account's name in lower case for every other.
