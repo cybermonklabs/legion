@@ -14,7 +14,9 @@
 // ", holds the step's script and ends with its "shell: " line and "##[endgroup]"; a script's own group
 // holds no "shell: " line, and its lines count), Bazel's output of a failed test (from
 // "==================== Test output for " to the line of 80 "=" that ends it), and a line that
-// quotes another (a shell's trace "+ ", a diff's "+" or "-", a go test line "    x_test.go:12: ").
+// quotes another (a shell's trace "+ ", a diff's "+" or "-" at the line's start or after a test
+// runner's process prefix "[0] ", a go test line "    x_test.go:12: "). Nor does a line that names
+// an installation ID below 1,000,000, a test's value (testInstallation).
 //
 // It groups the prints of one answer, only by what names it: the same request ID anywhere in the
 // log; a script's copy of its mark and the mark the mark step prints of the same line (the i-th copy
@@ -43,6 +45,7 @@ import (
 	"io"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -95,7 +98,7 @@ var (
 	bareInstallation = []byte("for installation.")
 	requestID        = regexp.MustCompile(`request ID ([0-9A-F]{2,}(?::[0-9A-F]+){3,})|(?i:x-github-request-id):\s*([0-9A-Fa-f]{2,}(?::[0-9A-Fa-f]+){3,})`)
 	jsonMessage      = regexp.MustCompile(`"message":\s*"((?:[^"\\]|\\.)*)"`)
-	quotedLine       = regexp.MustCompile(`^[+-]`)
+	quotedLine       = regexp.MustCompile(`^(?:\[\d+\] )?[+-]`)
 	goTestLine       = regexp.MustCompile(`^\s+\S+_test\.go:\d+: `)
 	statusLine       = regexp.MustCompile(`^(?:< )?HTTP/[\d.]+ \d{3}\b`)
 	headerLine       = regexp.MustCompile(`^(?:< )?(?i:x-ratelimit-[a-z]+|retry-after|x-github-request-id):\s*\S`)
@@ -236,7 +239,7 @@ func (s *scanner) line(n int, at time.Time, text []byte, inMarkStep bool) {
 		stripped = bytes.TrimPrefix(stripped, annotation)
 	}
 	annotated := len(stripped) < len(text)
-	if quotedLine.Match(stripped) || goTestLine.Match(stripped) {
+	if quotedLine.Match(stripped) || goTestLine.Match(stripped) || testInstallation(stripped) {
 		return
 	}
 	if marksNotKept.Match(text) || inMarkStep && (bytes.HasPrefix(text, catWords) && bytes.Contains(text, markFile) || bytes.HasPrefix(text, stepFailed)) {
@@ -553,6 +556,24 @@ func credentialOf(line []byte) string {
 		return "installation"
 	}
 	return UnknownCredential
+}
+
+// realInstallation is the smallest installation ID the reader takes for a real one. The GitHub App
+// installations whose refusals job logs print have nine-digit IDs (161692015, 170684165, 177587497,
+// 177587978); a test's fixture names 1, 7 or 12345.
+const realInstallation = 1_000_000
+
+// testInstallation answers whether the credential a line names (credentialOf) is an installation
+// whose ID is below realInstallation: a test's value, so the line holds no refusal, as a test's diff
+// of its fake git error does (theorem-labs/machcsl-linux-task's job 163520312835, line 2243). A user
+// ID is no installation, and a small one counts.
+func testInstallation(line []byte) bool {
+	id := credentialID.FindSubmatch(line)
+	if id == nil || string(id[1]) != "installation" {
+		return false
+	}
+	n, err := strconv.Atoi(string(id[2]))
+	return err == nil && n < realInstallation
 }
 
 // specificity orders credentials: a mark's or a named id, then an installation with no id, then
