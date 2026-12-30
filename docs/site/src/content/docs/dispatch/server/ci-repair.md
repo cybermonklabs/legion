@@ -2,8 +2,43 @@
 title: CI repair
 ---
 
-Dispatch repairs CI copies that the broker no longer retains.
-It uses a retained receipt to name each missed GitHub object, and publishes GitHub's answer on the CI lane for the intake to apply.
+Dispatch repairs its CI record by one GitHub read of each object that it knows to be missing or incomplete.
+Two things name such an object: the record itself, where a later event proves the object owed, and a retained receipt, where the broker no longer retains the object's copy.
+Dispatch publishes GitHub's answer on the CI lane for the intake to apply.
+It never lists a commit's check runs or statuses, and it reads nothing of a head whose record is whole.
+
+## What the record proves owed
+
+The view `ci_repair_needs` names each owed object, at the head of an open pull request, a former head of one, or the head of a pull request merged in the last 30 days.
+Five things start a read:
+
+- **An overdue object.**
+  A run is not completed though its suite or its newest workflow run attempt is, or is missing or not completed though its workflow job is.
+  A suite is missing or not completed though its workflow run is completed.
+  A workflow run attempt is missing below a newer one, or for a completed suite.
+  At a head that has been quiet for 10 minutes, which can also be a merge group's or the default branch's, one open object is read in each pass.
+
+- **An unresolved run**, whose deliveries disagree.
+
+- **A suite short of its newest attempt's runs.**
+  The read lists that attempt alone (`/check-suites/{id}/check-runs?filter=latest`), one request for each 100 runs.
+
+- **A re-run suite whose runs have no workflow job**, so that nothing places a run in its attempt.
+  It is short of its newest attempt's runs, and the same listing places them.
+
+- **A marker**, which the listener sends in place of an object that is too large for the hub.
+  A commit status is read by its context at the commit.
+
+The read waits 2 minutes after the event that proves the object owed, as the object's own delivery can still arrive, and none for an unresolved run or a marker.
+An answer that leaves the object owed is asked for again, at the earliest 10 minutes later, and each wait doubles up to 6 hours.
+24 hours after the event the repair gives up on an object that it has read: the head then shows the gap `repair_gave_up`, and the pass owes the check states of its pull requests.
+
+While a copy waits for the intake, a pass reads only what fell due before the oldest copy that the intake has not applied, since that copy can complete the object.
+Where the intake has committed nothing for 2 minutes and copies wait, the pass reads no owed object.
+An object is left to the loss recovery where its receipt lies in a proven lost range or a recorded purge, where the recovery has claimed it, or where nothing has covered its receipt for 12 hours, so one lost copy starts one read, not two.
+
+An owed object has no claim and its answer is not stored in `ci_repair_outbox`.
+Where the process stops between the read and the publish, or the intake has not applied the answer when the next pass starts, the next pass reads the object again.
 
 ## What proves a loss
 
@@ -21,17 +56,21 @@ A stream identity change or insufficient receipt coverage leaves the record unkn
 ## How it reads
 
 Each delivery reconcile pass reads each App installation's missed objects apart, one read at a time for each installation, and installations run side by side.
-Three numbers bound what it sends GitHub for one installation:
+Four numbers bound what it sends GitHub for one installation:
 
 - **100 requests in a pass** (`cievents.CIRepairReadsPerPass`), REST and GraphQL together, with token mints, redirects and the lookups of which installation covers a repository.
   `GET /rate_limit` draws on neither limit and does not count.
+
+- **40 of them at most for the objects that the record proves owed** (`cievents.NeedReadsPerPass`), and at most 10 of those by GraphQL (`cievents.NeedGraphQLReadsPerPass`).
+  They go first, so a long recovery cannot starve them, and the lost copies get every request that they leave.
+  Objects that were never read go before those that were, the earliest due first, and the first one that the requests left cannot hold ends them.
 
 - **60% of each limit** (`cievents.CIRepairUsedCeiling`), REST core and GraphQL each on its own.
   A request goes out only while the used count that GitHub named and the repair's own requests that are not yet in it are under 60% of the limit that it draws on.
 
 - **17 passes in 65 minutes** (`cievents.CIRepairPassesPerHour`) that send a request.
   A pass writes its start to the table `ci_repair_passes` once, right before its first request, and deletes the rows that are 65 minutes old.
-  Where 17 rows are left, it sends nothing, leaves every receipt owed, and logs that.
+  Where 17 rows are left, it sends nothing, leaves every object and receipt owed, and logs that.
   Where the write fails, it sends nothing either.
 
 A pass sends its last request at most 5 minutes after its start, so any 60 minutes hold the requests of at most 17 passes: 1,700 for one installation, whatever other callers do, and across restarts and lease moves.
@@ -172,6 +211,21 @@ The down file of migration `20261223055212_ci_stub_rows` serves only a rollback 
 
 ## Logs and metrics
 
+- `dispatch ci repair: owed objects`: for each installation's account with owed objects due in the pass, how many were `due`, how many it `read`, the `requests` that took, and how many are `left` for a later pass.
+
+- `dispatch ci repair: an owed object remains unread`: the read got no answer, or its answer was not published, so the next pass reads the object again.
+  The line names the object and the `need` that started the read.
+
+- `dispatch ci repair: a repository's owed objects remain unread`: the App cannot read the repository, or its lookup failed.
+  The pass spends one lookup on it and its objects stay owed.
+
+- `dispatch ci repair: the intake is stuck or holds no position; no owed object is read this pass`: copies wait and the intake has committed nothing for 2 minutes, or it has recorded no position on the copy stream.
+
+- `dispatch ci repair: gave up`: an object's repair gave up, once for each object in a process, with the object, its `need`, and the event's time (`origin`).
+  A new process logs those of the last 24 hours again.
+
+- `dispatch ci repair: report the objects that gave up` and `dispatch ci repair: read the owed objects` (ERROR): a database or broker read failed, so the pass leaves that part out and the next one tries again.
+
 - `dispatch ci loss recovery: unknown`: the reason Dispatch cannot prove recovery coverage.
 
 - A proven prefix with incomplete receipt coverage uses the existing `dispatch-ci-intake-gap` ERROR alarm, with reason `receipt_window_incomplete`.
@@ -203,7 +257,8 @@ The down file of migration `20261223055212_ci_stub_rows` serves only a rollback 
 
 - `dispatch ci loss recovery: published a stored answer`: a pass published an answer that a read stored and did not see the broker store, as after a process that stopped between the two.
 
-- `dispatch ci loss recovery: a stored answer does not decode and stays unpublished` (ERROR): a row of `ci_repair_outbox` does not decode, so no pass publishes it, and its claim holds no lease, so no pass reads its object again. An operator deletes the row and sets `claimed_at` to `now()` on the receipts whose claim it names (its object, `stream_epoch`, `raw_stream` and `claimed_through`); the first pass 30 minutes later releases the claim and reads the object again.
+- `dispatch ci loss recovery: a stored answer does not decode and stays unpublished` (ERROR): a row of `ci_repair_outbox` does not decode, so no pass publishes it, and its claim holds no lease, so no pass reads its object again.
+  An operator deletes the row and sets `claimed_at` to `now()` on the receipts whose claim it names (its object, `stream_epoch`, `raw_stream` and `claimed_through`); the first pass 30 minutes later releases the claim and reads the object again.
 
 - `dispatch ci loss recovery: receipts of a repository remain unread`: the App is not installed on a repository, or its installation is suspended, so the pass reads none of its receipts and the cursor moves past them.
 
@@ -215,5 +270,8 @@ The down file of migration `20261223055212_ci_stub_rows` serves only a rollback 
   An installation owed nothing has no series, an installation the pass has not named has an empty `installation` label, and a process whose last pass began two pass intervals ago reports none.
   While the delivery reconcile's lease moves between processes, two processes can report; the newest pass is the one to read.
 
-- `envoy_dispatch_ci_repair_answers_total{need, result}`: the answers applied by the CI intake.
-  Receipt recovery uses need `11` and the `envoy-dispatch-ci-repair` user agent.
+- `envoy_dispatch_ci_repair_gave_up_objects{can_hold, head_open}`: the objects whose repair gave up, by whether they can hold the listener's settlement and whether their head is an open pull request's.
+
+- `envoy_dispatch_ci_repair_answers_total{need, result}`: the answers applied by the CI intake, and a listing whose answers could not be published, as `failed`.
+  Owed objects use the needs `1` to `10` of `ci_repair_needs`, and receipt recovery uses need `11`.
+  Both send the `envoy-dispatch-ci-repair` user agent and count under the caller `ci_repair`.

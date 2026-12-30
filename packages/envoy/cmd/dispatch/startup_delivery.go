@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/prclose"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 func (state *startupState) startDelivery() (waitIntakes func()) {
@@ -57,13 +58,13 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		if boot.ParentPullRequestReadEvery > 0 {
 			reconcile.ReadParentPullRequestsEvery(boot.ParentPullRequestReadEvery)
 		}
-		repair, err := ciRepairStep(state.natsClient, database, state.appCfg, boot.GitHubAPIBase, state.gitHubCalls, state.gitHubConditional, cievidence.CopiesStream)
+		repair, err := ciRepairStep(state.natsClient, database, state.appCfg, boot.GitHubAPIBase, state.gitHubCalls, state.gitHubConditional, cievidence.CopiesStream,
+			ciRepairWaits(boot), state.met)
 		if err != nil {
 			slog.Error("dispatch: open the CI repair step", "error", err)
 			state.exitBoot()
 		}
 		if repair != nil {
-			repair.RegisterMetrics(state.met)
 			reconcile.WithCIRepair(repair)
 		}
 		reconcile.RetireJobConsumer(state.natsClient)
@@ -188,7 +189,8 @@ func stopIntakesOnExit(cancel context.CancelFunc, waitIntakes func()) {
 const ciRepairUserAgent = "envoy-dispatch-ci-repair"
 
 func ciRepairStep(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string,
-	counted *githubrate.Counter, conditional *githubapp.ConditionalReads, rawStream string) (*cievents.RepairStep, error) {
+	counted *githubrate.Counter, conditional *githubapp.ConditionalReads, rawStream string, waits cievents.Waits,
+	registry *metrics.Registry) (*cievents.RepairStep, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
@@ -198,5 +200,5 @@ func ciRepairStep(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		return nil, err
 	}
 	publisher := &lanerepair.Publisher{GitHub: github, Bus: natsClient, Readers: cievents.Readers(), RawStream: rawStream}
-	return cievents.NewRepairStep(database.Pool, publisher, slog.Default()), nil
+	return cievents.NewRepairStep(database.Pool, publisher, waits, slog.Default(), registry), nil
 }

@@ -93,6 +93,7 @@ type bootConfig struct {
 	EditNoticeQuiet               time.Duration
 	MigrateTestRetryBudget        time.Duration
 	CIReconcileInterval           time.Duration
+	CIOverdueAfter                time.Duration
 	CIReconcileAtStart            bool
 	CIReconcilePassDeadline       clock.Deadline
 	DBSampleInterval              time.Duration

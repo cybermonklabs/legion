@@ -19,12 +19,14 @@
 //   - record.go reads a head's record (Read): its runs, suites and the attempt each run is placed in,
 //     whether the record knows the head, and the gaps that keep a name from reading as passed
 //     (Head.Missing, Head.Touched), among them a suite short of its newest attempt's runs (Suite.Short).
-//   - repair.go runs bounded receipt recovery in the delivery reconcile pass.
-//     It reads an object only when its unapplied copy is known lost, and publishes
-//     the answer for the intake to apply.
+//   - repair.go runs the bounded repair in the delivery reconcile pass (RepairStep.Run).
+//     It reads an object only when the record proves it incomplete (ci_repair_needs) or its
+//     unapplied copy is known lost, and publishes the answer for the intake to apply.
+//     repair_needs.go chooses the objects that the record owes, repair_needs_read.go reads them, and
+//     repair_gave_up.go reports those that the repair gave up on; repair_loss.go and
+//     repair_receipts.go recover lost copies.
 //     repair_readers.go holds the reader of each object kind (Readers), and repair_budget.go each
-//     installation's allowance, workers and pace in a pass and the report of what it still owes
-//     (RepairStep.Run, RepairStep.RegisterMetrics).
+//     installation's allowance, workers and pace in a pass and the report of what it still owes.
 //   - window.go is the merge window's view of a head's record (WindowView, WindowChecks): each
 //     required check judged as GitHub's required check judges it, every other name by the
 //     selection (cichecks.Select), and a name a gap touches unread.

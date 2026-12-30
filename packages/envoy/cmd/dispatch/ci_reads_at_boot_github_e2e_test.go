@@ -133,15 +133,6 @@ func (g *bootReadsGitHub) set(path string, value any) {
 	g.answers[path] = bootReadsAnswer{status: http.StatusOK, body: string(body)}
 }
 
-func (g *bootReadsGitHub) awaitStatusRead(n int) {
-	g.t.Helper()
-	bootReadsAwait(g.t, fmt.Sprintf("GraphQL read %d of %s at H1", n, bootReadsMarked), func() (string, bool) {
-		g.mu.Lock()
-		defer g.mu.Unlock()
-		return fmt.Sprintf("%d reads", g.statusReads), g.statusReads >= n
-	})
-}
-
 func (g *bootReadsGitHub) answerStatus(status int, value any) {
 	g.t.Helper()
 	g.held <- bootReadsAnswer{status: status, body: bootReadsJSON(g.t, value)}

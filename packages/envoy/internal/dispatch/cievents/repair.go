@@ -63,12 +63,21 @@ const CIRepairCountRetryFor = time.Minute
 // not read again every lease.
 const CIRepairClaimLease = 30 * time.Minute
 
-// RepairStep reads the objects named by unapplied receipts only when their raw
-// copies are proved lost. Delivery reconciliation runs it under its existing
-// lease; the CI intake applies the answers.
+// Waits are the repair's waits: W between two reads of one need and before a quiet head is read, G
+// after the event that proves an object missing, GJob the same after a job's.
+type Waits struct{ W, G, GJob time.Duration }
+
+// DefaultWaits are production's waits.
+var DefaultWaits = Waits{W: 10 * time.Minute, G: 2 * time.Minute, GJob: 2 * time.Minute}
+
+// RepairStep reads the objects that the record proves incomplete (ci_repair_needs), each by one read
+// of that object, and the objects named by unapplied receipts whose raw copies are proved lost.
+// Delivery reconciliation runs it under its existing lease; the CI intake applies the answers. Now is
+// the clock that the needs are due by, the system's where nil.
 type RepairStep struct {
 	Pool            *store.Pool
 	Publisher       *lanerepair.Publisher
+	Waits           Waits
 	ReadsPerPass    int
 	ReadPace        time.Duration
 	CountRetryPace  time.Duration
@@ -76,8 +85,14 @@ type RepairStep struct {
 	ClaimLease      time.Duration
 	AnswerClockSkew time.Duration
 	Logger          *slog.Logger
+	Now             func() time.Time
+
+	answers *metrics.Counter
 
 	mu                sync.Mutex
+	seen              map[giveUpKey]bool
+	primed            bool
+	gaveUp            []metrics.GaugeSample
 	owed              owedReport
 	lastPass          time.Time
 	staleHolds        staleHolds
@@ -88,8 +103,24 @@ type RepairStep struct {
 	publishRefused    func() error
 }
 
-func NewRepairStep(pool *store.Pool, publisher *lanerepair.Publisher, logger *slog.Logger) *RepairStep {
-	return &RepairStep{Pool: pool, Publisher: publisher, Logger: logger}
+// NewRepairStep is a step that reads through publisher and whose needs wait by waits. On registry it
+// keeps its gauges and counts a listing that no intake can count, as its publish failed: the objects
+// that gave up (envoy_dispatch_ci_repair_gave_up_objects), and, from the last pass for up to twice that
+// pass's interval, what each installation owes in proven loss ranges and how long that takes to read
+// (envoy_dispatch_ci_repair_owed_objects, envoy_dispatch_ci_repair_drain_seconds_estimate).
+func NewRepairStep(pool *store.Pool, publisher *lanerepair.Publisher, waits Waits, logger *slog.Logger,
+	registry *metrics.Registry) *RepairStep {
+	s := &RepairStep{Pool: pool, Publisher: publisher, Waits: waits, Logger: logger, answers: RepairAnswers(registry)}
+	s.registerGaveUp(registry)
+	s.registerOwed(registry)
+	return s
+}
+
+func (s *RepairStep) now() time.Time {
+	if s.Now != nil {
+		return s.Now().UTC()
+	}
+	return time.Now().UTC()
 }
 
 func (s *RepairStep) log() *slog.Logger {
@@ -103,6 +134,15 @@ func (s *RepairStep) log() *slog.Logger {
 // from the step's start, which Run also takes as the spacing of passes. Before its reads the pass
 // publishes the answers that earlier reads stored in ci_repair_outbox and did not see the broker
 // store.
+//
+// The objects that the record proves incomplete go first, so a long recovery cannot starve them. They
+// take at most NeedReadsPerPass of an installation's requests in the pass, NeedGraphQLReadsPerPass of
+// them GraphQL (needRoom), and the recovery gets what they leave. Those never read go before those
+// read before, the earliest due first, and the first that the requests left cannot hold ends them. The
+// pass reads none while the intake is stuck, and none whose proof is newer than the oldest copy that the
+// intake has not applied, since that copy may complete the object. An object whose receipt the recovery
+// reads, or has claimed, is left to it. An answer is published on the lane at once and not stored in
+// ci_repair_outbox: a read whose answer is not published or not usable leaves its object owed.
 //
 // Each installation's reads run apart from the others'. A request goes to GitHub only where
 // repairRoom leaves room for it: at most CIRepairReadsPerPass a pass for the installation, REST and
@@ -176,7 +216,7 @@ func (s *RepairStep) log() *slog.Logger {
 // that stopped mid-read. A range the pass reaches with an installation's requests spent keeps its
 // turn, so the next pass reaches it first. After the reads the pass records and logs, for each
 // installation, the objects it still owes and how long they take to read at what its REST window
-// leaves a pass (RegisterMetrics), within 10 seconds of the reads; where it leaves nothing, how long
+// leaves a pass, within 10 seconds of the reads; where it leaves nothing, how long
 // from the window's reset at CIRepairReadsPerPass a pass.
 func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 	if s == nil || s.Pool == nil || s.Publisher == nil {
@@ -192,6 +232,12 @@ func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 		s.log().Error("dispatch ci loss recovery: release lapsed claims", "error", err)
 	}
 	pass := newRepairPass(start, deadline.Sub(start))
+	if err := s.noteGaveUp(ctx, s.now()); err != nil {
+		s.log().Error("dispatch ci repair: report the objects that gave up", "error", err)
+	}
+	if err := s.readNeeds(ctx, pass); err != nil {
+		s.log().Error("dispatch ci repair: read the owed objects", "error", err)
+	}
 	if err := s.recoverLoss(ctx, pass); err != nil {
 		s.log().Error("dispatch ci loss recovery: pass failed", "error", err)
 	}

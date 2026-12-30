@@ -269,7 +269,9 @@ The checks below on an applied copy, a repair and a whole head do not count a `m
 
    - window: no window inside the receipts' 72 hours is reported incomplete;
 
-   - read once: in both counts, each object with a delivery whose copy expired unapplied is read exactly once, even where Dispatch applied an older delivery of it, and an object with no such delivery is read not at all; the one exception is the crash of the third run below: an object whose repair read went out before Dispatch was killed and before the broker stored its answer is read exactly twice;
+   - read once: in both counts, each object with a delivery whose copy expired unapplied is read exactly once, even where Dispatch applied an older delivery of it, and an object with no such delivery is read once where the record proved it owed, and otherwise not at all; the one exception is the crash of the third run below: an object whose repair read went out before Dispatch was killed and before its answer was stored in `ci_repair_outbox` is read exactly twice.
+     The record proves an object owed as [CI repair](/legion/dispatch/server/ci-repair/) says, and the one listing of a suite that is short of its newest attempt's runs is such a read.
+     The repair answer's `need` tells the two apart: `11` for a missed object, `1` to `10` for one that the record proved owed;
 
    - restart: both counts hold after a restart of Dispatch and its next repair pass.
 
@@ -295,7 +297,7 @@ More runs of the release build under proof check what Dispatch does when it cann
 In the first, the receipts of known missed objects age out before Dispatch reads again: their window must read incomplete, and neither count may show a read of those objects.
 In the second, the outage is longer than the drain test's: 48 hours, starting with the reader 1 hour behind, so 37 hours of copies have expired and the oldest receipt has about 23 hours left when Dispatch resumes.
 Its setup check is that at least one receipt present when Dispatch resumes expires during the drain before Dispatch repairs its object; that receipt must make its window read incomplete and name that object, and no head that object belongs to may read whole.
-In the third, Dispatch is killed after a repair's GitHub read went out and before its answer reached the broker, and the run checks that the request was sent and no answer was stored.
+In the third, Dispatch is killed after a repair's GitHub read of a missed object went out and before its answer was stored in `ci_repair_outbox`, and the run checks that the request was sent and no answer was stored.
 The release under proof must claim the object before the read goes out, and must release a claim that has held the object for 30 minutes with no stored answer, so a crash never leaves an object unread for good.
 Until 30 minutes after the claim, Dispatch, restarted, does not read that object again, its receipt stays unanswered, and its window reads incomplete.
 The first repair pass after that reads the object once more, Dispatch applies the answer and settles the receipt, and the window reads whole.

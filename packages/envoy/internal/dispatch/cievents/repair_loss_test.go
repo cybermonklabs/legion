@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -155,7 +156,8 @@ func recoverDedicatedLoss(t *testing.T, discard bool) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}, githubapp.WithRateCounter(githubrate.NewCounter()))
-	step := NewRepairStep(pool, &lanerepair.Publisher{Bus: client, GitHub: app.client, Readers: Readers(), RawStream: cievidence.CopiesStream}, nil)
+	step := NewRepairStep(pool, &lanerepair.Publisher{Bus: client, GitHub: app.client, Readers: Readers(), RawStream: cievidence.CopiesStream},
+		DefaultWaits, nil, metrics.New())
 	pass := func(want int32) {
 		t.Helper()
 		if err := step.recoverLoss(ctx, newRepairPass(time.Now(), time.Minute)); err != nil {
@@ -904,7 +906,7 @@ func coverCIPageReceipts(t *testing.T, rig *exactCIRepairRig, first, last uint64
 func recreateCIPageStep(rig *exactCIRepairRig) {
 	rig.step = NewRepairStep(rig.pool, &lanerepair.Publisher{
 		Bus: rig.step.Publisher.Bus, GitHub: rig.app.client, Readers: Readers(), RawStream: bus.Stream,
-	}, rig.step.Logger)
+	}, DefaultWaits, rig.step.Logger, metrics.New())
 	rig.step.ReadsPerPass = 2
 }
 

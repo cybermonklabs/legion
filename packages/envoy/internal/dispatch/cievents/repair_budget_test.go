@@ -604,7 +604,10 @@ func (g *budgetGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"message":"Server Error"}`, http.StatusBadGateway)
 			return
 		}
-		fmt.Fprintf(w, `{"id":%s,"head_sha":%q,"status":"completed"}`, answerID, readerSHA)
+		ended := time.Now().UTC().Format(time.RFC3339)
+		fmt.Fprintf(w, `{"id":%s,"name":"job %s","head_sha":%q,"status":"completed","conclusion":"success","started_at":%q,"completed_at":%q,`+
+			`"html_url":"https://github.com/acme/app/runs/%s","app":{"id":%d,"slug":"app"},"check_suite":{"id":1}}`,
+			answerID, answerID, readerSHA, ended, ended, answerID, otherApp)
 	case r.Method == http.MethodPost && len(parts) == 1 && parts[0] == "graphql":
 		var query struct {
 			Variables struct {
@@ -878,6 +881,76 @@ func newBudgetRig(t *testing.T, setup budgetSetup, accounts ...*budgetAccount) *
 	return rig
 }
 
+func needsLane(t *testing.T) (client *bus.Client, js natsgo.JetStreamContext, copiesEpoch int64) {
+	t.Helper()
+	_, url := testnats.Start(t)
+	client = bustest.Client(t, url, bustest.Answered(t, bus.WithEnvironment(testnats.SeedOnly("")))...)
+	js, err := client.Connection().JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := bus.StreamConfig()
+	cfg.Replicas, cfg.MaxBytes = 1, 64<<20
+	if _, err := js.AddStream(&cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
+		t.Fatal(err)
+	}
+	copies, err := client.CIStreamInfo(t.Context(), cievidence.CopiesStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client, js, copies.Epoch
+}
+
+func ackCopies(t *testing.T, js natsgo.JetStreamContext) {
+	t.Helper()
+	info, err := js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, err := js.PullSubscribe(info.Config.FilterSubject, "", natsgo.Bind(cievidence.CopiesStream, bus.DispatchCIDurable))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range info.NumPending {
+		msgs, err := sub.Fetch(1, natsgo.Context(t.Context()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := msgs[0].AckSync(natsgo.Context(t.Context())); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func applyAnswers(t *testing.T, js natsgo.JetStreamContext, pool *store.Pool, after uint64) (last uint64, answers []contracts.CIRepair) {
+	t.Helper()
+	info, err := js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for seq := after + 1; seq <= info.State.LastSeq; seq++ {
+		stored, err := js.GetMsg(bus.Stream, seq)
+		if err != nil {
+			t.Fatalf("read message %d: %v", seq, err)
+		}
+		msg, err := Decode(Raw{Subject: stored.Subject, Data: stored.Data, StreamEpoch: bus.StreamEpoch(info.Created), StreamSeq: seq,
+			PublishedAt: stored.Time, CanHold: func() bool { return true }, Hold: func(string, string, func(HeldMessage)) {}})
+		if err != nil {
+			t.Fatalf("decode message %d: %v", seq, err)
+		}
+		if msg.Repair.Need == receiptNeed {
+			continue
+		}
+		msg.PublishedAt = msg.Repair.ReadAt
+		applyEach(t, pool, msg)
+		answers = append(answers, *msg.Repair)
+	}
+	return info.State.LastSeq, answers
+}
+
 func (rig *budgetRig) startProcess() {
 	t := rig.t
 	t.Helper()
@@ -899,12 +972,9 @@ func (rig *budgetRig) startProcess() {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rig.client = client
+	rig.client, rig.metrics = client, metrics.New()
 	rig.step = NewRepairStep(rig.pool, &lanerepair.Publisher{Bus: rig.bus, GitHub: rig.client, Readers: Readers(),
-		RawStream: cievidence.CopiesStream}, nil)
-	rig.step.Logger = slog.New(slog.NewJSONHandler(rig.logs, nil))
-	rig.metrics = metrics.New()
-	rig.step.RegisterMetrics(rig.metrics)
+		RawStream: cievidence.CopiesStream}, DefaultWaits, slog.New(slog.NewJSONHandler(rig.logs, nil)), rig.metrics)
 }
 
 func (rig *budgetRig) seen(a *budgetAccount) {
@@ -969,11 +1039,11 @@ func requests(c budgetCounts) int {
 
 // Two installations' reads, against a fake GitHub that answers every read with the installation's
 // X-RateLimit-Limit, -Remaining, -Used and -Reset. A pass that has seen no answer of either sends
-// each 100 requests, its installation lookup and the token mint the scan makes before its first read
-// among them. A pass whose process has seen each window checks each installation against its own:
-// acme, with 8,000 under the 9,000 ceiling, sends 100; widgets, whose window is 2 requests under the
-// ceiling, sends those 2. Each installation's requests are its own whatever the other's. The control:
-// a step that sends 100 requests a pass for both installations together sends each fewer.
+// each CIRepairReadsPerPass requests, its installation lookup and the token mint the scan makes before
+// its first read among them. A pass whose process has seen each window checks each installation against
+// its own: acme, with 8,000 under the 9,000 ceiling, sends as many; widgets, whose window is 2 requests
+// under the ceiling, sends those 2. Each installation's requests are its own whatever the other's. The
+// control: a step that shares one installation's requests of a pass between both sends each fewer.
 func TestEachInstallationsRepairReadsFollowItsOwnRateWindow(t *testing.T) {
 	t.Parallel()
 	reset := time.Now().Add(10 * time.Minute).Truncate(time.Second)
@@ -1022,18 +1092,21 @@ func TestEachInstallationsRepairReadsFollowItsOwnRateWindow(t *testing.T) {
 
 // A pass at its bound reports, for each installation, what waits: one log line and the two gauges,
 // the distinct objects still owed and the seconds they take at the pass's allowance, a pass spacing
-// for each allowance's worth, where the spacing is at least the 5-minute interval. widgets' window
-// is 500 requests under the 9,000 ceiling, so each pass sends 100 reads (its token already minted) of
-// its 250 objects: 150 owed and two spacings after the first pass, 50 and one after the second, and after the third
-// nothing owed and no series. Every unread receipt stays owed: the count the line names is the
-// database's unclaimed receipts. The control: the old step logs no such line.
+// for each allowance's worth, where the spacing is at least the 5-minute interval. widgets' window has
+// room under the 9,000 ceiling for all its objects, and it owes two and a half passes' worth, its token
+// already minted: one and a half are owed and take two spacings after the first pass, half of one is
+// owed and takes one after the second, and after the third nothing is owed and there is no series.
+// Every unread receipt stays owed: the count the line names is the database's unclaimed receipts. The
+// control: the old step logs no such line.
 func TestAPassAtItsBoundReportsWhatEachInstallationStillOwes(t *testing.T) {
 	t.Parallel()
-	widgets := &budgetAccount{name: "widgets", id: 202, objects: 250, used: ceilingUsed - 500, reset: time.Now().Add(20 * time.Minute).Truncate(time.Second)}
+	const half = CIRepairReadsPerPass / 2
+	widgets := &budgetAccount{name: "widgets", id: 202, objects: 2*CIRepairReadsPerPass + half,
+		used: ceilingUsed - 5*CIRepairReadsPerPass, reset: time.Now().Add(20 * time.Minute).Truncate(time.Second)}
 	rig := newBudgetRig(t, budgetSetup{}, widgets)
 	rig.step.ReadPace = time.Millisecond
 	rig.seen(widgets)
-	for _, want := range []struct{ owed, passes int }{{150, 2}, {50, 1}, {0, 0}} {
+	for _, want := range []struct{ owed, passes int }{{CIRepairReadsPerPass + half, 2}, {half, 1}, {0, 0}} {
 		rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
 		if got := rig.owed("widgets", 0); got != want.owed {
 			t.Fatalf("widgets owes %d unclaimed receipts after the pass, want %d", got, want.owed)
@@ -1065,7 +1138,7 @@ func TestAPassAtItsBoundReportsWhatEachInstallationStillOwes(t *testing.T) {
 	}
 }
 
-// A pass of 100 reads for each of two installations ends inside the reconcile's deadline, against a
+// A pass of CIRepairReadsPerPass reads for each of two installations ends inside the reconcile's deadline, against a
 // fake GitHub that holds each read for its latency. Time runs at a fifth: 50 ms for GitHub's 250, a 20
 // ms pace for CIRepairReadPace's 100 and a 60 s deadline for the 5-minute pass; each read's own
 // Postgres claim and NATS publish run at full time, so the scaled pass is the slower of the two against
@@ -1179,8 +1252,8 @@ func TestARangeLeftWithoutAllowanceGoesFirstNextPass(t *testing.T) {
 // A repository the App is not installed on does not name its installation's window and costs it
 // one lookup and no reads. acme's 5 receipts of a removed repository, alphabetically first of its
 // repositories, come before 150 of a live one. The pass looks the removed repository up once, sends it
-// no read, and reads 99 live objects: its 100 requests less that lookup. The control: a pass that
-// looked it up for each of its receipts reads 95.
+// no read, and reads a live object with each other request. The control: a pass that looked it up for
+// each of its receipts reads four fewer.
 func TestARepositoryTheAppIsNotOnCostsOneLookupAndNoReads(t *testing.T) {
 	t.Parallel()
 	acme := &budgetAccount{name: "acme", id: 101, objects: 150, removed: 5, used: 1, reset: time.Now().Add(10 * time.Minute).Truncate(time.Second)}
@@ -1285,7 +1358,7 @@ func TestARedirectFollowUpWaitsItsTurn(t *testing.T) {
 // window past it. acme's window, seen through its warm token, has 14,990 of 15,000 used; the pass
 // sends no read, no mint and no lookup, its 5 receipts stay owed, and its owed line names the
 // allowance of 0 and a drain counted from the window's reset. The control: the old step, whose
-// floor of 100 overrode the window, reads all 5.
+// floor overrode the window, reads all 5.
 func TestAnInstallationWithTenRequestsLeftSendsNothing(t *testing.T) {
 	t.Parallel()
 	acme := &budgetAccount{name: "acme", id: 101, objects: 5, used: 14990, reset: time.Now().Add(20 * time.Minute).Truncate(time.Second)}

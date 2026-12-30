@@ -17,6 +17,15 @@ import (
 // sends.
 const CIRepairPassesPerHour = 17
 
+// NeedReadsPerPass is how many of an installation's CIRepairReadsPerPass may read the objects that the
+// record proves incomplete, credentials and redirects included. They go first, and what they leave
+// goes to the lost copies.
+const NeedReadsPerPass = 40
+
+// NeedGraphQLReadsPerPass is how many of an installation's NeedReadsPerPass may be GraphQL queries,
+// which only a commit status needs.
+const NeedGraphQLReadsPerPass = 10
+
 // CIRepairPassWindow is an hour and the 5 minutes that a pass may go on sending after it began, so
 // that every request of any 60 minutes belongs to a pass that began in one such window.
 const CIRepairPassWindow = 65 * time.Minute
@@ -35,13 +44,17 @@ func (p *repairPass) begunBefore() int {
 	return p.passesBegun
 }
 
-func (p *repairPass) requestsOf(installation int64) *atomic.Int64 {
+type passCounts struct {
+	requests, needs, queries atomic.Int64
+}
+
+func (p *repairPass) countsOf(installation int64) *passCounts {
 	p.quotaMu.Lock()
 	defer p.quotaMu.Unlock()
-	if p.requests[installation] == nil {
-		p.requests[installation] = &atomic.Int64{}
+	if p.counts[installation] == nil {
+		p.counts[installation] = &passCounts{}
 	}
-	return p.requests[installation]
+	return p.counts[installation]
 }
 
 func (s *RepairStep) beginPass(p *repairPass, r *installationReads) bool {

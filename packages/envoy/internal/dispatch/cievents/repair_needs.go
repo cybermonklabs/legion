@@ -10,10 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-type repairViewOracle struct{ pool *store.Pool }
 
 const (
 	longestWait     = 6 * time.Hour
@@ -37,19 +34,8 @@ func (n owed) key() lanerepair.Object {
 	return receiptObjectKey(o)
 }
 
-func withinBudget(chosen []owed, budget int) []owed {
-	spent := 0
-	for i, n := range chosen {
-		if spent+n.requests > budget {
-			return chosen[:i]
-		}
-		spent += n.requests
-	}
-	return chosen
-}
-
-func (s repairViewOracle) dueNeeds(ctx context.Context, cutoff, now time.Time) ([]owed, error) {
-	rows, err := s.pool.Query(ctx, `select kind, object_id, object_name, repo, head_sha, suite_id, attempt, need,
+func (s *RepairStep) dueNeeds(ctx context.Context, cutoff, now time.Time) ([]owed, error) {
+	rows, err := s.Pool.Query(ctx, `select kind, object_id, object_name, repo, head_sha, suite_id, attempt, need,
 			origin, due, never_read, can_hold, requests
 		from (
 			select n.*, (n.read_at is null or n.read_at < n.origin) as never_read,
@@ -70,16 +56,20 @@ func (s repairViewOracle) dueNeeds(ctx context.Context, cutoff, now time.Time) (
 			and not exists (select 1 from ci_receipt_debts r
 				where r.repo = lower(d.repo) and r.head_sha = d.head_sha and r.kind = d.kind
 					and r.object_id = d.object_id and r.context = d.object_name and r.attempt = d.attempt
-					and d.origin <= r.received_at
-					and (r.claimed_through >= r.raw_seq or
-						r.received_at <= $7 and r.stream_epoch =
-							(select stream_epoch from ci_event_positions where durable = 'dispatch-ci' and worker = 0)
+					and (d.origin <= r.received_at and r.claimed_through >= r.raw_seq
+						or r.stream_epoch = (select stream_epoch from ci_event_positions where durable = $8 and worker = 0)
 						and exists (select 1 from ci_receipt_uncovered u where
 							(u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch, u.delivery_guid) =
-							(r.repo, r.head_sha, r.kind, r.object_id, r.context, r.attempt, r.stream_epoch, r.delivery_guid))))
+							(r.repo, r.head_sha, r.kind, r.object_id, r.context, r.attempt, r.stream_epoch, r.delivery_guid))
+						and (d.origin <= r.received_at and r.received_at <= $7
+							or r.raw_seq > r.claimed_through and not r.recovery_checked
+							and (exists (select 1 from ci_loss_recovery l where l.stream_epoch = r.stream_epoch
+									and l.phase in ('waiting', 'ready') and r.raw_seq between l.first_seq and l.last_seq)
+								or exists (select 1 `+uncapturedPurgeGaps+` and g.stream_epoch = r.stream_epoch
+									and r.raw_seq between g.first_seq and g.last_seq)))))
 		order by d.never_read desc, d.due, d.need`,
-		(10 * time.Minute).Microseconds(), (2 * time.Minute).Microseconds(), (2 * time.Minute).Microseconds(), cutoff, now,
-		longestWait.Microseconds(), cutoff.Add(-12*time.Hour))
+		s.Waits.W.Microseconds(), s.Waits.G.Microseconds(), s.Waits.GJob.Microseconds(), cutoff, now,
+		longestWait.Microseconds(), cutoff.Add(-12*time.Hour), copyPositionKey(s.Publisher.CopyStream()))
 	if err != nil {
 		return nil, err
 	}

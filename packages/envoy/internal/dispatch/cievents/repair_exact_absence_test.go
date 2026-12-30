@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -165,7 +166,7 @@ func newExactCIRepairRig(t *testing.T, receipts ...exactCIReceipt) *exactCIRepai
 		}
 	}, githubapp.WithRateCounter(githubrate.NewCounter()))
 	rig.step = NewRepairStep(pool, &lanerepair.Publisher{Bus: client, GitHub: rig.app.client, Readers: Readers(), RawStream: bus.Stream},
-		slog.New(slog.NewJSONHandler(rig.logs, nil)))
+		DefaultWaits, slog.New(slog.NewJSONHandler(rig.logs, nil)), metrics.New())
 	return rig
 }
 
@@ -580,16 +581,14 @@ func TestCIExactProofKeepsReceiptScanBudget(t *testing.T) {
 
 func TestCIReadableCopiesDoNotSpendRepairRequestAllowance(t *testing.T) {
 	t.Parallel()
-	receipts := make([]exactCIReceipt, 102)
+	const readable, lostID, firstLost = CIRepairReadsPerPass, 91 + CIRepairReadsPerPass, 4 + CIRepairReadsPerPass
+	receipts := make([]exactCIReceipt, readable+2)
 	for i := range receipts {
-		id := int64(i + 91)
-		if i >= 100 {
-			id = 191
-		}
-		receipts[i] = exactCIReceipt{raw: uint64(i + 4), receipt: uint64(i + 106), id: id, guid: fmt.Sprintf("readable-budget-%03d", i)}
+		receipts[i] = exactCIReceipt{raw: uint64(i + 4), receipt: uint64(i + 4 + len(receipts)), id: int64(min(i+91, lostID)),
+			guid: fmt.Sprintf("readable-budget-%03d", i)}
 	}
 	rig := newExactCIRepairRig(t, receipts...)
-	for _, seq := range []uint64{104, 105} {
+	for _, seq := range []uint64{firstLost, firstLost + 1} {
 		if err := rig.js.DeleteMsg(bus.Stream, seq); err != nil {
 			t.Fatal(err)
 		}
@@ -617,27 +616,27 @@ func TestCIReadableCopiesDoNotSpendRepairRequestAllowance(t *testing.T) {
 	mu.Lock()
 	got := slices.Clone(events)
 	mu.Unlock()
-	if len(got) != 103 {
-		t.Errorf("proof events = %v, want 102 exact GETs followed by one snapshot", got)
+	if len(got) != len(receipts)+1 {
+		t.Errorf("proof events = %v, want %d exact GETs followed by one snapshot", got, len(receipts))
 	} else {
-		for i := range 102 {
+		for i := range receipts {
 			if got[i] != uint64(i+4) {
 				t.Errorf("proof event %d = %d, want exact GET %d before the final snapshot", i, got[i], i+4)
 			}
 		}
-		if got[102] != 0 {
-			t.Errorf("last proof event = %d, want final snapshot", got[102])
+		if last := got[len(receipts)]; last != 0 {
+			t.Errorf("last proof event = %d, want final snapshot", last)
 		}
 	}
 	if got := rig.info.Detailed(); got != 1 {
 		t.Errorf("readable-before-deleted pass used %d detailed snapshots, want one", got)
 	}
 	if got := rig.objects.Load(); got != 1 {
-		t.Errorf("deleted copies after 100 readable objects started %d object reads, want one deduplicated repair", got)
+		t.Errorf("deleted copies after %d readable objects started %d object reads, want one deduplicated repair", readable, got)
 	}
 	if requests := rig.app.requests(); len(requests) != 3 ||
-		requests[2].path != "/repos/octo-org/octo-repo/check-runs/191" {
-		t.Errorf("readable-before-deleted pass sent %+v, want credentials and one read of object 191", requests)
+		requests[2].path != fmt.Sprintf("/repos/octo-org/octo-repo/check-runs/%d", lostID) {
+		t.Errorf("readable-before-deleted pass sent %+v, want credentials and one read of object %d", requests, lostID)
 	}
 	rig.applyRepairAnswers(t, 2)
 }
@@ -704,7 +703,7 @@ func TestCIExactProofKeepsCredentialRequestBudget(t *testing.T) {
 					t.Errorf("unknown sequence 5 saved cursor after unsent repair 4: after_raw=%d", after)
 				}
 			} else {
-				rig.step.ReadsPerPass = 100
+				rig.step.ReadsPerPass = CIRepairReadsPerPass
 			}
 			before := len(rig.fault.Reads())
 			err = rig.pass(t)

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -127,7 +128,9 @@ func newRepairRigWithOptions(t *testing.T, options ciRigOptions) *repairRig {
 }
 
 func (rig *repairRig) newStep() *cievents.RepairStep {
-	return cievents.NewRepairStep(rig.pool, rig.publisher, slog.New(slog.NewJSONHandler(rig.stepLogs, nil)))
+	step := cievents.NewRepairStep(rig.pool, rig.publisher, cievents.DefaultWaits, slog.New(slog.NewJSONHandler(rig.stepLogs, nil)), metrics.New())
+	step.Now = rig.clock.Now
+	return step
 }
 
 func (rig *repairRig) answer(w http.ResponseWriter, r *http.Request) {
