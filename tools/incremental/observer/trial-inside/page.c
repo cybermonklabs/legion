@@ -39,16 +39,17 @@ static inline void of_stat(u64 *st, const struct stat *s) {
   st[0] = s->st_dev; st[1] = s->st_ino; st[2] = s->st_mode; st[3] = s->st_size;
   st[4] = s->st_mtime * 1000000000ull + s->st_mtime_nsec; st[5] = s->st_ctime * 1000000000ull + s->st_ctime_nsec;
 }
-static struct slot *claim(void) {
-  struct slot *mine = S->slot[cpu() & 255];
+static struct slot *claim(u32 tid) {
+  u32 group = cpu(); // all taken, by threads that wait or by some that died: the next CPU's
   for (u32 at = 0;; at = (at + 1) & 3) {
-    if (!__atomic_exchange_n(&mine[at].busy, 1, __ATOMIC_ACQUIRE)) return &mine[at];
-    if (at == 3) { asm("pause"); mine = S->slot[cpu() & 255]; }
+    struct slot *one = &S->slot[group & 255][at]; u32 none = 0;
+    if (!__atomic_load_n(&one->busy, RELAXED) && __atomic_compare_exchange_n(&one->busy, &none, tid, 0, __ATOMIC_SEQ_CST, RELAXED)) { one->turn++; return one; }
+    if (at == 3) group++;
   }
 }
 
 // Notes one look, unless this program noted the same look with the same answer before. Says whether there was room.
-static int note(int kind, u32 mode, const char *at, u32 atlen, const char *path, u32 pathlen, int res, const u64 *st, u64 before, u64 after, int *told) {
+static int note(int kind, u32 mode, const char *at, u32 atlen, const char *path, u32 pathlen, int res, const u64 *st, u64 before, u64 after, u32 tid, int *told) {
   struct chunk *c = &S->chunk[L->chunk];
   u64 h = hash(hash(mix(mix(0, (u64)kind << 32 | mode), L->prog), at, atlen), path, pathlen) | 1;
   // Only the recorder writes this table, once it has judged a note: what is in it needs no further one.
@@ -81,7 +82,7 @@ static int note(int kind, u32 mode, const char *at, u32 atlen, const char *path,
   u64 off = __atomic_fetch_add(&S->ring[ring].head, len, RELAXED);
   if (off + len > RING) { __atomic_fetch_add(&S->full, 1, RELAXED); *told = T_FULL; return 0; }
   struct note *n = (struct note *)(S->notes[ring] + off);
-  n->len = len; n->kind = kind; n->mode = mode; n->prog = L->prog; n->chunk = L->chunk; n->tid = PASS(__NR_gettid, 0, 0, 0, 0); n->res = res; n->at = atlen; n->path = pathlen; n->hash = h;
+  n->len = len; n->kind = kind; n->mode = mode; n->prog = L->prog; n->chunk = L->chunk; n->tid = tid; n->res = res; n->at = atlen; n->path = pathlen; n->hash = h;
   n->before = before; n->after = after;
   for (int k = 0; k < 6; k++) n->st[k] = st[k];
   copy(n->text, at, atlen); copy(n->text + atlen, path, pathlen);
@@ -117,8 +118,9 @@ long core(regs *r) {
     return PASS(nr, a, b, c, d);
   default: goto plain;
   }
-  struct slot *slot = claim(); // from here on whoever looks sees that a call began
-  slot->nr = nr; slot->path = (u64)path; slot->who = L->chunk;
+  u32 tid = PASS(__NR_gettid, 0, 0, 0, 0);
+  struct slot *slot = claim(tid); // from here on whoever looks sees that a call began, and whose it is
+  slot->nr = nr; slot->path = (u64)path; slot->chunk = L->chunk;
   u64 before = slot->before = __atomic_load_n(&S->writes, __ATOMIC_ACQUIRE);
   struct stat s, t;
   u64 st[6] = {0};
@@ -168,7 +170,7 @@ long core(regs *r) {
   }
 told:;
   int why = 0;
-  note(kind, mode, at, atlen, path, pathlen, (kind == K_OPEN || kind == K_LIST) && res >= 0 ? 0 : res, st, before, __atomic_load_n(&S->writes, __ATOMIC_ACQUIRE), &why);
+  note(kind, mode, at, atlen, path, pathlen, (kind == K_OPEN || kind == K_LIST) && res >= 0 ? 0 : res, st, before, __atomic_load_n(&S->writes, __ATOMIC_ACQUIRE), tid, &why);
   __atomic_store_n(&slot->busy, 0, __ATOMIC_RELEASE);
   if (why) PLAIN(MAGIC_TOLD, why, path, 0, 0);
   return res;

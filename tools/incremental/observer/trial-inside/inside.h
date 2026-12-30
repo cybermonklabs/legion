@@ -23,7 +23,7 @@ enum { T_YOUNG = 1, T_MADEUP, T_FULL, TELLS };
 #define RING (6ul << 20)
 enum { K_STAT, K_LSTAT, K_OPEN, K_LIST, K_ACCESS, K_LINK, K_CWD, K_SIGNAL, K_SELF, KINDS };
 struct local { u64 busy; u32 chunk, prog; u64 resume; u64 inside[8]; };
-struct slot { _Atomic u32 busy; u32 nr; u64 path, before; u32 who, pad; u64 rest[4]; };         // a call that began
+struct slot { _Atomic u32 busy; u32 nr; u64 path, before; u32 chunk, turn; u64 rest[4]; };       // a call that began; busy: the thread that makes it
 struct memo { _Atomic u64 hash, note; };
 struct chunk { char name[24]; _Atomic u32 hits[KINDS], notes[KINDS], again[KINDS]; u32 pad[3]; }; // counts of one program that was started
 struct note { u32 len; u8 kind, done; u16 mode; u32 prog, chunk, tid; int res; u16 at, path; u32 pad; u64 hash, before, after, st[6]; char text[]; };
