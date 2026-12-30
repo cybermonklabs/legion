@@ -1080,11 +1080,26 @@ export function register(on: On): void {
         ...(stopReason === undefined ? {} : { stopReason }),
       })
     }
+    const diagnose = (text: string): void => {
+      link.send({
+        kind: "step",
+        at: Date.now(),
+        turnId: request.turnId,
+        index: request.index,
+        model: request.model,
+        parts: [{ type: "text", text: `DIAGNOSTIC ${Date.now()} ${text}` }],
+        done: false,
+      })
+    }
+    diagnose("the step begins")
     const { requested, answered, ended } = link.stepBegins()
     const stream = next(request)
     let snapshotAt = 0
+    let pieces = 0
     try {
       for await (const chunk of stream) {
+        pieces += 1
+        if (pieces === 1) diagnose(`the first piece: ${JSON.stringify(chunk).slice(0, 120)}`)
         requested()
         accumulate(step, chunk)
         if (step.parts.length > 0) answered()
@@ -1097,6 +1112,7 @@ export function register(on: On): void {
       }
     } finally {
       ended()
+      diagnose(`the step ended, after ${pieces} pieces`)
     }
     let result: TurnStepResult | undefined
     try {

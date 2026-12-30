@@ -1,8 +1,8 @@
 import { dlopen, FFIType, read as ffiRead } from "bun:ffi"
 import { createHash, type Hash, randomBytes, randomUUID } from "node:crypto"
-import { constants, type Stats } from "node:fs"
+import { appendFileSync, constants, type Stats } from "node:fs"
 import { type FileHandle, mkdir, open, stat } from "node:fs/promises"
-import { dirname, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
@@ -468,6 +468,13 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
   }
 
   async function append(records: readonly HostRecord[], recover: boolean): Promise<HostWrite> {
+    const directory = process.env["LEGION_HOST_RECORDS_PROOF_DIR"]
+    if (directory !== undefined && directory !== "")
+      appendFileSync(
+        join(directory, "events.jsonl"),
+        `${JSON.stringify({ at: Date.now(), operation: "mod-event", kind: "RECORDS", kinds: records.map(({ kind }) => kind), from: new Error("append").stack?.split("\n").slice(2, 9) })}\n`,
+        { mode: 0o600 },
+      )
     return await storage(async (): Promise<HostWrite> => {
       const written = await locked(async (lock): Promise<HostRead<FileDraft>> => {
         const current = await initialize(lock, recover ? records : undefined)
