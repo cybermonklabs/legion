@@ -167,7 +167,7 @@ func writeRoomLoadComment(tb testing.TB, service *Service, artifactID string, in
 		}
 		return service.ProjectMark(ctx, artifactID, markID, MarkRecord{
 			Kind:      "comment",
-			By:        ActorRef(roomLoadActor),
+			By:        MarkAuthorOf(roomLoadActor),
 			CreatedAt: roomLoadCommentCreatedAt,
 			Text:      fmt.Sprintf("Comment %d on this paragraph.", index),
 			Replies:   []MarkReply{},
