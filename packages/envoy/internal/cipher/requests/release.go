@@ -827,9 +827,7 @@ func (m *Machine) beginReleaseFenced(ctx context.Context, set *policy.Set) (*fen
 		return nil, err
 	}
 	var held int
-	if _, err = tx.Exec(ctx, `select set_config('lock_timeout', '10ms', true)`); err == nil {
-		err = tx.QueryRow(ctx, `select 1 from policy_head where singleton for share skip locked`).Scan(&held)
-	}
+	err = tx.QueryRow(ctx, `select 1 from policy_head where singleton for share skip locked`).Scan(&held)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = errPolicyHeadBusy
 	}
