@@ -9,7 +9,7 @@ body: |-
   notification stream's reads by subject and by sequence, the read of a listed key and of the newest
   revision of a bucket's keys, and the read of the stored privacy answer. A repeated send whose first
   copy the server cannot read now counts also where a later message for the same session follows that
-  copy. Where the first copy left the stream, the server is asked for no search.
+  copy. Where the first copy left the stream, the server does not search for it.
   In these places the store error now counts as "no message found": a bucket scan leaves out the one
   key and does not end. A paused session's delivery starts again at the last acknowledged message and
   does not stay paused. Dispatch's CI intake starts, and does not stop at one damaged event. The

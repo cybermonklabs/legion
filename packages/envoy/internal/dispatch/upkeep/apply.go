@@ -38,7 +38,7 @@ func (r *runner) applyIssues(ctx context.Context, tx pgx.Tx, keys []string) (iss
 			}
 		}
 		actions, _ := PlanIssueQueue(state.Start, state.Marks, state.CurrentHash)
-		for _, action := range actions {
+		for i, action := range actions {
 			writers = append(writers, key)
 			if action.Outcome == "clear" {
 				writes.Queue(clearIssueQueue, key)
@@ -58,7 +58,8 @@ func (r *runner) applyIssues(ctx context.Context, tx pgx.Tx, keys []string) (iss
 					applied.queued++
 				}
 			}
-			writes.Queue(enqueueIssue, key, body, *action.Hash, writtenAt, xid, action.Outcome, action.Satisfied)
+			restore := action.Satisfied && i == len(actions)-1 && state.CurrentHash != nil && *action.Hash == *state.CurrentHash
+			writes.Queue(enqueueIssue, key, body, *action.Hash, writtenAt, xid, action.Outcome, action.Satisfied, restore)
 			notify = notify || !action.Satisfied
 		}
 	}
@@ -80,6 +81,11 @@ func (r *runner) applyIssues(ctx context.Context, tx pgx.Tx, keys []string) (iss
 
 const enqueueIssue = `with removed as (
 	delete from embedding_queue where kind = 'issue' and id = $1 and $7
+), restored as (
+	update embeddings set text_snapshot = $2, content_hash = $3, covers = null,
+	  project_key = embeddings_owner_project_key('issue', $1), pending_since = coalesce($4, now())
+	where kind = 'issue' and id = $1 and $8
+	  and (text_snapshot, content_hash, covers) is distinct from ($2::text, $3::text, null::text[])
 ), queued as (
 	insert into embedding_queue (kind, id, text_snapshot, content_hash, project_key, pending_since)
 	select 'issue', $1, $2, $3, embeddings_owner_project_key('issue', $1), coalesce($4, now()) where not $7
