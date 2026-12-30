@@ -125,6 +125,8 @@ func init() {
 	}
 	read("/going-runs/{id}", "/going-runs/$goingRun", `\bfrom\s+going_runs\s+r\s+where\b`)
 	read("/going-runs/{id}/events", "/going-runs/$goingRun/events", `\bfrom\s+going_run_events\b`)
+	read("/going-conversations", "/going-conversations", `\bfrom\s+going_runs\s+c\b`)
+	read("/going-conversations/{id}", "/going-conversations/$goingRun", `\bfrom\s+going_run_events\s+where\s+run_id\s*=\s*any\b`)
 	readRowDrives["GET /api/v2/going-runs/{id}/plan"] = rowDrive{
 		target:    "/api/v2/going-runs/$goingRun/plan",
 		statement: statementOf(`\bfrom\s+going_plans\s+p\b`),

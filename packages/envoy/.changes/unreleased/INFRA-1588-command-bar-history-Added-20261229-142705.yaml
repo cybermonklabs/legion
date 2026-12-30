@@ -1,0 +1,5 @@
+kind: Added
+body: "The command bar has a History at `/command-bar`: your conversations with it, newest saved turn first, each with what you asked, what its newest run is doing, the page you asked it on, the work level and when it last saved. Only you see your conversations, and Dispatch keeps each one for seven days after its last turn. Opening one shows every turn it holds with its plan and each change's result, undoes an earlier turn while the conversation is kept, and approves a plan that still waits. The bar's head has a History button, and `g h` opens the page."
+time: 2026-12-29T14:27:05Z
+custom:
+  Issue: INFRA-1588

@@ -656,6 +656,7 @@ func seededProbePath(pattern string, owned crossProject) string {
 		{"/me/marks/{kind}/{id}", "/me/marks/issue/" + owned.issue},
 		{"/source-maps/{file}", "/source-maps/" + storedSourceMapName},
 		{"/going-runs/{id}", "/going-runs/" + owned.goingRun},
+		{"/going-conversations/{id}", "/going-conversations/" + owned.goingRun},
 		{"/agents/{session_id}/stream/history", "/agents/" + plannerSessionID + "/stream/history"},
 	} {
 		path = strings.ReplaceAll(path, replacement.from, replacement.to)
