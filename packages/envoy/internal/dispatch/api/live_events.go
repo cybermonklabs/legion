@@ -255,29 +255,11 @@ func liveEventNeedsProjection(kind string) bool {
 
 const liveEventReaderSQL = `(select arg from record_visibility)`
 
-<<<<<<< ced94e6c5988983e9dd580dbce5e1b5335c33e57
-// eventReader is the caller the delivery reads for: the socket's, else the request's. all is true
-// for a reader that sees every row, and named is false where the context names no caller at all.
-func (d *socketEventDelivery) eventReader() (caller model.Actor, all, named bool) {
-	if caller, socket := model.SocketReader(d.ctx); socket {
-		return caller, false, true
-	}
-	if core.ViewerFrom(d.ctx).All {
-		return model.Actor{}, true, true
-	}
-	request, ok := d.ctx.Value(core.RequestViewerKey{}).(*core.LazyViewer)
-	if !ok {
-		return model.Actor{}, false, false
-	}
-	return request.Caller, false, true
-}
-=======
 var liveEventVisibleSQL = `(case when e.type in ` + workflowRecordTypesSQL + ` then ` + workflowRecordVisibleSQL + `
 	when e.type = '` + model.UserAgentStateUpdatedEventType + `' then ` + access.SessionClause(`e.payload->>'session_id'`, liveEventReaderSQL) + `
 	when ` + directConversationEventSQL + ` and ` + directConversationSessionSQL + ` is not null then ` + access.SessionContentClause(directConversationSessionSQL, liveEventReaderSQL) + `
 	else ` + access.OpenClause(liveEventReaderSQL) + ` and (not ` + access.ViewerFlag(liveEventReaderSQL, "private") + ` or ` +
 	access.EveryProjectClause(liveEventReaderSQL) + `) end)`
->>>>>>> 833fd55e25473291baca1ef8ab05e90041e9b30b
 
 func (d *socketEventDelivery) hiddenEvents(page []core.RelayedEvent) ([]int64, error) {
 	caller, _ := model.SocketReader(d.ctx)
@@ -353,15 +335,8 @@ func seesEvent(caller model.Actor, viewer model.Viewer, event model.Event) (sees
 	if event.Project == "" {
 		return true, false
 	}
-<<<<<<< ced94e6c5988983e9dd580dbce5e1b5335c33e57
-	arguments := []any{event.ID, event.CreatedAt}
-	condition, judged := directConversationEventVisibleSQL(caller, &arguments, nil)
-	if !judged {
-		return true, nil
-=======
 	if !viewer.Reads(event.Project) {
 		return false, true
->>>>>>> 833fd55e25473291baca1ef8ab05e90041e9b30b
 	}
 	field := contracts.DispatchSecondIssueField(event.Type)
 	if field == "" {

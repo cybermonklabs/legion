@@ -333,19 +333,11 @@ var errOwnerNotAllowed = fmt.Errorf("%w: the new owner is not one", ErrOwnerNotA
 // restored can have given the very next number to another switch before. It appends
 // project.access_changed in tx.
 // Who may switch it is the caller's to decide first: the project's owner or an administrator
-<<<<<<< ced94e6c5988983e9dd580dbce5e1b5335c33e57
-// (api's project_access.go). Private is refused with store.ErrRowSecurityNotReady while a request can
-// still run without the row policies, and tx may hold a project's lock only after store.LockRestriction
-// (LockForAccessWrite). It waits for the project before it shares the row of the row security switch: that
-// lock gives tx a transaction id, and the feed's horizon reads every lock of the server while an older id
-// is open.
-=======
 // (api's project_access.go). A switch from public to private records the project as one each
 // session whose stored listener list names it reached, at the transaction's commit, through the
 // projects table's trigger (projectMadePrivateFunctionBody), so a switch made by an SQL statement
 // alone records them too; it does not withdraw what sessions read while the project was public. A
 // project that has the visibility already gets the switch and no event, since nobody loses it.
->>>>>>> 833fd55e25473291baca1ef8ab05e90041e9b30b
 func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visibility string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	if !slices.Contains(model.ProjectVisibilities, visibility) {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w, not %q", ErrVisibilityInput, visibility)
@@ -526,32 +518,6 @@ func SharedSlackChannel(ctx context.Context, q store.Queryer, key string, channe
 	return channel, other, nil
 }
 
-<<<<<<< ced94e6c5988983e9dd580dbce5e1b5335c33e57
-=======
-// AnyProjectPrivate answers whether any project is private, read live through q: the GitHub
-// client's question before it follows a redirect (githubapp.WithPrivateProjects).
-func AnyProjectPrivate(ctx context.Context, q store.Queryer) (bool, error) {
-	var private bool
-	if err := q.QueryRow(ctx, `select exists (select 1 from projects where visibility = 'private')`).Scan(&private); err != nil {
-		return false, fmt.Errorf("read whether any project is private: %w", err)
-	}
-	return private, nil
-}
-
-// Restricts answers whether anything is hidden from anyone: a project is private or a person is a
-// restricted member.
-func Restricts(ctx context.Context, q store.Queryer) (bool, error) {
-	var restricts bool
-	if err := q.QueryRow(ctx, `
-		select exists (select 1 from projects where visibility = 'private')
-			or exists (select 1 from people where member_kind = 'restricted')
-	`).Scan(&restricts); err != nil {
-		return false, fmt.Errorf("read whether any project or person is restricted: %w", err)
-	}
-	return restricts, nil
-}
-
->>>>>>> 833fd55e25473291baca1ef8ab05e90041e9b30b
 // PrivateProjects answers every private project's Slack channels and when they last changed, by
 // key, read live: the list a later slice serves to the secrets broker. It is [] when no project is
 // private, never nil, since a reader takes anything but an array for the answer being down.
@@ -662,14 +628,10 @@ func AddPrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, 
 }
 
 // RemovePrincipal takes a person or a group off project key's access list; one the list does not
-<<<<<<< ced94e6c5988983e9dd580dbce5e1b5335c33e57
-// name leaves it as it was. It appends project.access_changed in tx.
-=======
 // name leaves it as it was. It appends project.access_changed in tx, whose record names the
 // principal only where the list did, so nobody is told of a loss that they did not have. Each person
 // the list admitted through the principal who no longer sees the project leaves it on every session
 // tied to them as a project it reached (accessrule.RecordReachedProjects).
->>>>>>> 833fd55e25473291baca1ef8ab05e90041e9b30b
 func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, principal string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	name, err := principalOf(kind, principal)
 	if err != nil {
@@ -678,12 +640,8 @@ func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kin
 	if err := lockProject(ctx, tx, key); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
-<<<<<<< ced94e6c5988983e9dd580dbce5e1b5335c33e57
-	var project bool
-=======
 	var project, listed bool
 	var admitted []string
->>>>>>> 833fd55e25473291baca1ef8ab05e90041e9b30b
 	if err := tx.QueryRow(ctx, `
 		with target as (
 			select key from projects where key = $1
@@ -692,16 +650,11 @@ func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kin
 			where project_key = $1 and principal_kind = $2 and principal = $3 and exists (select 1 from target)
 			returning 1
 		)
-<<<<<<< ced94e6c5988983e9dd580dbce5e1b5335c33e57
-		select exists (select 1 from target)
-	`, key, kind, name).Scan(&project); err != nil {
-=======
 		select exists (select 1 from target), exists (select 1 from removed),
 			case when not exists (select 1 from removed) then '{}'::text[]
 				when $2 = 'person' then array[$3::text]
 				else `+admittedGroupMembersSQL("$3")+` end
 	`, key, kind, name).Scan(&project, &listed, &admitted); err != nil {
->>>>>>> 833fd55e25473291baca1ef8ab05e90041e9b30b
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("take a %s off project %s: %w", kind, key, err)
 	}
 	if !project {
