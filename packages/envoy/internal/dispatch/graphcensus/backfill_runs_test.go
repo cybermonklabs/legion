@@ -407,7 +407,7 @@ func requireTheRunFramesLockOrder(t *testing.T) {
 	appendOlderPodFrame(t, database, run, 2, "two.")
 	request := lockstep.HoldRow(t, database, &lockstep.Hold{
 		Name: "the run's going_requests row", Step: lockstep.StepProjection, Taken: true,
-		Statement: graphstore.QuestionRowLockSQL, Unlocked: []string{"going_events", "graph_nodes", "graph_tuples"},
+		Statement: graphstore.QuestionRowLockSQL, Unlocked: []string{"going_events", "graph_tuples"},
 	}, `select 1 from going_requests where id = $1::uuid for update`, run)
 	node := lockstep.HoldRow(t, database, &lockstep.Hold{
 		Name: "the run's interaction node row", Step: lockstep.StepNode, Taken: true,
