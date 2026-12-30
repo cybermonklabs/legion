@@ -101,7 +101,7 @@ const leaderGetsInFlight = 32
 func lastOn(ctx context.Context, legacy nats.JetStreamContext, subject string) (*nats.RawStreamMsg, error) {
 	return bus.AskTwice(func() (*nats.RawStreamMsg, error) {
 		message, err := legacy.GetLastMsg(presenceStream, subject, nats.Context(ctx))
-		eventline.APIError("leaderMessages", "STREAM.MSG.GET", err)
+		eventline.APIError("lastOn", "STREAM.MSG.GET", err)
 		return message, err
 	}, func(message *nats.RawStreamMsg) bool { return message.Subject == subject })
 }
