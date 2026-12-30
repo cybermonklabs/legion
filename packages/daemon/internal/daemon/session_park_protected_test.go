@@ -336,11 +336,12 @@ func (p *protectedParkRig) withheldControllerPark(t *testing.T, tree, other admi
 		t.Fatalf("premise: the park is %s proven %t to %s with status_role %q, want session:%s proven to backlog with status_role controller",
 			park.actor(), park.Actor.Proven, park.Payload.Status, park.Payload.StatusRole, protectedParkControllerA)
 	}
+	project := claimProjectOf(t, p.cfg)
 	recheck := func(session string) bool {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		var current string
-		_ = p.pool.QueryRow(ctx, `select session from controllers where project = $1`, p.cfg.Project).Scan(&current)
+		_ = p.pool.QueryRow(ctx, `select session from controllers where project = $1`, project).Scan(&current)
 		return session == current
 	}
 	record.RecheckController.Store(&recheck)
