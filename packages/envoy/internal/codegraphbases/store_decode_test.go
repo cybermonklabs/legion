@@ -180,7 +180,7 @@ func auditReadRetirementStatus(t *testing.T, body string) error {
 	}
 	defer root.Close()
 	c := Consumer{CodeGraph: retirementStatusCLI(t, "cat <<'RECORD'\n"+strings.ReplaceAll(body, "CHECKOUT", checkout)+"\nRECORD\n")}
-	_, err = c.verifyRetirementContent(t.Context(), checkout, int(root.Fd()), "", "")
+	_, err = c.verifyRetirementContent(t.Context(), checkout, int(root.Fd()), "", nil)
 	return err
 }
 
