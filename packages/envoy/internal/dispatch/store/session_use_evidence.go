@@ -116,32 +116,23 @@ func ReadSessionUseState(ctx context.Context, q Queryer) (SessionUseState, error
 }
 
 func lockSessionUseState(ctx context.Context, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, limitSessionUse); err != nil {
-		return err
-	}
-	return ExecLockWait(ctx, tx, `select from public.session_use_state where singleton for update`)
+	locks := &pgx.Batch{}
+	queueSessionUseLimits(locks)
+	QueueLockWait(locks, "", `select from public.session_use_state where singleton for update`)
+	return tx.SendBatch(ctx, locks).Close()
 }
 
 func lockEvidenceSessions(ctx context.Context, tx pgx.Tx, sessions []string) error {
-	if _, err := tx.Exec(ctx, limitSessionUse); err != nil {
-		return err
-	}
-	sessions = canonicalEvidenceStrings(sessions)
+	locks := &pgx.Batch{}
+	queueSessionUseLimits(locks)
+	sessions = slices.DeleteFunc(canonicalEvidenceStrings(sessions), func(session string) bool { return session == "" })
 	for _, session := range sessions {
-		if session != "" {
-			if err := lockFirstUse(ctx, tx, session); err != nil {
-				return err
-			}
-		}
+		QueueLockWait(locks, "", firstUseLock, SessionLockNamespace, session)
 	}
 	for _, session := range sessions {
-		if session != "" {
-			if err := ExecLockWait(ctx, tx, sessionRowLock, session); err != nil {
-				return err
-			}
-		}
+		QueueLockWait(locks, "", sessionRowLock, session)
 	}
-	return nil
+	return tx.SendBatch(ctx, locks).Close()
 }
 
 func announceSessionUseEvidence(ctx context.Context, tx pgx.Tx) error {
@@ -373,32 +364,35 @@ var historicalSessionEvidenceSQL = `exists(select from public.agent_sessions s w
 		or exists(select from public.events where actor->'act'->>'session'=$1)
 		or exists(select from public.session_owners where session_id=$1))`
 
-func touchEvidenceSession(ctx context.Context, tx pgx.Tx, session string) error {
-	if session == "" {
-		return nil
-	}
-	_, err := tx.Exec(ctx, `insert into public.session_use_sessions(session_id,session_sha256,historical_projects_unknown,historical_person_unknown,historical_project_keys)
+var touchEvidenceSessionSQL = `insert into public.session_use_sessions(session_id,session_sha256,historical_projects_unknown,historical_person_unknown,historical_project_keys)
 		select $1,$2,legacy,legacy,case when legacy then array(
 			select project from public.agent_sessions s cross join lateral unnest(coalesce(s.target_project_keys,'{}')||array[s.project_key]) project where s.id=$1 and project<>''
 			union select actor->>'project' from public.events where actor->>'kind'='session' and actor->>'id'=$1 and actor->>'project'<>''
 			order by 1) else '{}'::text[] end
-		from (select `+historicalSessionEvidenceSQL+` as legacy) evidence
-		where not exists(select from public.session_use_sessions where session_id=$1) on conflict do nothing`, session, evidenceSessionSHA256(session))
+		from (select ` + historicalSessionEvidenceSQL + ` as legacy) evidence
+		where not exists(select from public.session_use_sessions where session_id=$1) on conflict do nothing`
+
+func touchEvidenceSession(ctx context.Context, tx pgx.Tx, session string) error {
+	if session == "" {
+		return nil
+	}
+	_, err := tx.Exec(ctx, touchEvidenceSessionSQL, session, evidenceSessionSHA256(session))
 	return err
 }
 
 func enterEvidenceSessions(ctx context.Context, tx pgx.Tx, sessions []string) error {
+	entries := &pgx.Batch{}
 	for _, session := range sessions {
-		if err := touchEvidenceSession(ctx, tx, session); err != nil {
-			return err
+		if session != "" {
+			entries.Queue(touchEvidenceSessionSQL, session, evidenceSessionSHA256(session))
 		}
 	}
-	_, err := tx.Exec(ctx, `update public.session_use_sessions held set historical_projects_unknown=true,historical_person_unknown=true,
+	entries.Queue(`update public.session_use_sessions held set historical_projects_unknown=true,historical_person_unknown=true,
 		historical_project_keys=array(select distinct p from unnest(held.historical_project_keys||coalesce(s.target_project_keys,'{}')||array[s.project_key]) p where p<>'' order by p)
 		from public.agent_sessions s where held.session_id=any($1::text[]) and s.id=held.session_id and `+usedBeforeRecordsSQL("s")+`
 		and (not (held.historical_projects_unknown and held.historical_person_unknown)
 			or not held.historical_project_keys @> array(select p from unnest(coalesce(s.target_project_keys,'{}')||array[s.project_key]) p where p<>''))`, sessions)
-	return err
+	return tx.SendBatch(ctx, entries).Close()
 }
 
 func ownIdentity(own oauthwire.OwnSessionUse) ([]byte, string, error) {
@@ -421,8 +415,10 @@ func allocateOwnSessionUseIn(ctx context.Context, tx pgx.Tx, own oauthwire.OwnSe
 	if err != nil {
 		return 0, false, err
 	}
-	var existing *int64
-	if err := tx.QueryRow(ctx, `select min(number) from public.session_use_own_records where identity_sha256=$1 and use-'number'=$2::jsonb-'number'`, identity, body).Scan(&existing); err != nil {
+	var existing, next *int64
+	if err := tx.QueryRow(ctx, `select (select min(number) from public.session_use_own_records where identity_sha256=$1 and use-'number'=$2::jsonb-'number'),
+		(select case when own_any<9223372036854775807 then greatest(own_any+1,ceil(extract(epoch from clock_timestamp())*1000000)::bigint) end from public.session_use_state where singleton)`,
+		identity, body).Scan(&existing, &next); err != nil {
 		return 0, false, err
 	}
 	if existing != nil {
@@ -437,13 +433,10 @@ func allocateOwnSessionUseIn(ctx context.Context, tx pgx.Tx, own oauthwire.OwnSe
 			return 0, false, ErrSessionUseOutstandingFull
 		}
 	}
-	if err := tx.QueryRow(ctx, `select case when own_any=9223372036854775807 then null else greatest(own_any+1,ceil(extract(epoch from clock_timestamp())*1000000)::bigint) end from public.session_use_state where singleton`).Scan(&existing); err != nil {
-		return 0, false, err
-	}
-	if existing == nil {
+	if next == nil {
 		return 0, false, errors.New("own session-use number is exhausted")
 	}
-	own.Number = *existing
+	own.Number = *next
 	inserted, err := insertOwnSessionUseIn(ctx, tx, own, brokerConfigured, false)
 	return own.Number, inserted, err
 }
@@ -1083,6 +1076,27 @@ func reconcileBrokerEvidencePlacement(ctx context.Context, tx pgx.Tx, session st
 	return err
 }
 
+// readHeldUse says whether a use is on record already, by the number of its own record or in the broker's words, which
+// have the number zero, and whether the session's row is built from its evidence.
+func readHeldUse(ctx context.Context, tx pgx.Tx, own oauthwire.OwnSessionUse, proven *oauthwire.SessionUse) (number int64, held, whole bool, err error) {
+	body, identity, err := ownIdentity(own)
+	if err != nil {
+		return 0, false, false, err
+	}
+	told, err := json.Marshal(proven)
+	if err != nil {
+		return 0, false, false, err
+	}
+	err = tx.QueryRow(ctx, `select coalesce(case when not told.use then record.number end,0), told.use or record.number is not null,
+			exists(select from public.agent_sessions where id=$1 and session_use_times is not null)
+		from (select exists(select from public.session_use_broker_records where session_id=$1 and kind in ('use','issued_without_yes')
+			and payload->'principal'=$2::jsonb->'principal' and payload->'person'=$2::jsonb->'person' and payload->'service'=$2::jsonb->'service'
+			and payload->'held_for'=$2::jsonb->'held_for' and payload->'project_scope'=$2::jsonb->'project_scope' and payload->'projects'=$2::jsonb->'projects') as use) told
+		cross join (select min(number) as number from public.session_use_own_records where identity_sha256=$3 and use-'number'=$4::jsonb-'number') record`,
+		own.Session, told, identity, body).Scan(&number, &held, &whole)
+	return number, held, whole, err
+}
+
 // RecordOwnSessionUse records a personal/shared use, also in the session's row, and answers its number and what
 // RecordSessionUse says of the row. heldTo is the one project that the credential itself is held to. Unresolved evidence
 // takes no session lock and has no row. The number is zero for a session longer than MaxSessionIDBytes, which holds no
@@ -1097,41 +1111,56 @@ func RecordOwnSessionUse(ctx context.Context, tx pgx.Tx, own oauthwire.OwnSessio
 	if err := validateOwnSessionUse(own, true); err != nil {
 		return 0, false, err
 	}
-	if !own.Unresolved {
-		if err := lockEvidenceSessions(ctx, tx, []string{own.Session}); err != nil {
-			return 0, false, err
-		}
-	}
-	if err := lockSessionUseState(ctx, tx); err != nil {
-		return 0, false, err
-	}
-	if !own.Unresolved {
-		if err := enterEvidenceSessions(ctx, tx, []string{own.Session}); err != nil {
-			return 0, false, err
-		}
-	}
-	number, inserted, err := allocateOwnSessionUseIn(ctx, tx, own, brokerConfigured, 0)
+	number, held, whole, err := readHeldUse(ctx, tx, own, nil)
 	if err != nil {
 		return 0, false, err
+	}
+	repeated, inserted := held && (whole || own.Unresolved), false
+	if !repeated {
+		if !own.Unresolved {
+			if err := lockEvidenceSessions(ctx, tx, []string{own.Session}); err != nil {
+				return 0, false, err
+			}
+		}
+		if err := lockSessionUseState(ctx, tx); err != nil {
+			return 0, false, err
+		}
+		if !own.Unresolved {
+			if err := enterEvidenceSessions(ctx, tx, []string{own.Session}); err != nil {
+				return 0, false, err
+			}
+		}
+		if number, inserted, err = allocateOwnSessionUseIn(ctx, tx, own, brokerConfigured, 0); err != nil {
+			return 0, false, err
+		}
 	}
 	if !own.Unresolved {
 		use := ownUseOf(own)
 		use.Project = heldTo
-		if settled, err = recordSessionUseIn(ctx, tx, use); err != nil {
+		if settled, err = writeEvidencedUse(ctx, tx, use, repeated); err != nil {
 			return 0, false, err
 		}
-	}
-	if inserted {
-		if !own.Unresolved {
+		if !repeated {
 			if err := rebuildSessionUseEvidence(ctx, tx, own.Session); err != nil {
 				return 0, false, err
 			}
 		}
+	}
+	if inserted {
 		if err := announceSessionUseEvidence(ctx, tx); err != nil {
 			return 0, false, err
 		}
 	}
 	return number, settled, nil
+}
+
+// writeEvidencedUse takes no lock for a repeated use: that one changes nothing, so it waits for no writer that names the
+// session. For any other the caller holds the locks.
+func writeEvidencedUse(ctx context.Context, tx pgx.Tx, use SessionUse, repeated bool) (settled bool, err error) {
+	if repeated {
+		return recordSessionUseIn(ctx, tx, use)
+	}
+	return writeSessionUse(ctx, tx, use)
 }
 
 // RecordProvenSessionUse records an actual request or non-edge listener's full broker credential. use is what the session's
@@ -1152,34 +1181,37 @@ func RecordProvenSessionUse(ctx context.Context, tx pgx.Tx, use SessionUse, prov
 	if err := validateEvidenceProjects(proven.Projects); err != nil {
 		return 0, false, err
 	}
-	if err := lockEvidenceSessions(ctx, tx, []string{proven.Session}); err != nil {
+	own := oauthwire.OwnSessionUse{Kind: oauthwire.OwnUseRecord, Session: proven.Session, Person: proven.Person, Projects: proven.Projects, TranscriptSources: json.RawMessage("null")}
+	number, held, whole, err := readHeldUse(ctx, tx, own, &proven)
+	if err != nil {
 		return 0, false, err
 	}
-	if err := lockSessionUseState(ctx, tx); err != nil {
-		return 0, false, err
+	repeated := held && whole
+	if !repeated {
+		if err := lockEvidenceSessions(ctx, tx, []string{proven.Session}); err != nil {
+			return 0, false, err
+		}
+		if err := lockSessionUseState(ctx, tx); err != nil {
+			return 0, false, err
+		}
+		if err := enterEvidenceSessions(ctx, tx, []string{proven.Session}); err != nil {
+			return 0, false, err
+		}
+		if number, held, _, err = readHeldUse(ctx, tx, own, &proven); err != nil {
+			return 0, false, err
+		}
 	}
-	if err := enterEvidenceSessions(ctx, tx, []string{proven.Session}); err != nil {
-		return 0, false, err
-	}
-	if settled, err = recordSessionUseIn(ctx, tx, use); err != nil {
+	if settled, err = writeEvidencedUse(ctx, tx, use, repeated); err != nil {
 		return 0, false, err
 	}
 	if _, err := tx.Exec(ctx, `update public.agent_sessions set broker_use_placement=false where id=$1 and broker_use_placement is distinct from false`, proven.Session); err != nil {
 		return 0, false, err
 	}
-	var told bool
-	identity, err := json.Marshal(proven)
-	if err != nil {
-		return 0, false, err
-	}
-	if err := tx.QueryRow(ctx, `select exists(select from public.session_use_broker_records where session_id=$1 and kind in ('use','issued_without_yes')
-		and payload->'principal'=$2::jsonb->'principal' and payload->'person'=$2::jsonb->'person' and payload->'service'=$2::jsonb->'service'
-		and payload->'held_for'=$2::jsonb->'held_for' and payload->'project_scope'=$2::jsonb->'project_scope' and payload->'projects'=$2::jsonb->'projects')`, proven.Session, identity).Scan(&told); err != nil {
-		return 0, false, err
+	if repeated {
+		return number, settled, nil
 	}
 	inserted := false
-	if !told {
-		own := oauthwire.OwnSessionUse{Kind: oauthwire.OwnUseRecord, Session: proven.Session, Person: proven.Person, Projects: proven.Projects, TranscriptSources: json.RawMessage("null")}
+	if !held {
 		if number, inserted, err = allocateOwnSessionUseIn(ctx, tx, own, brokerConfigured, 0); err != nil {
 			return 0, false, err
 		}

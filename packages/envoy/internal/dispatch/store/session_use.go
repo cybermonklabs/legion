@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -19,11 +20,21 @@ const firstUseLock = `select pg_advisory_xact_lock($1, hashtext($2::text))`
 
 const sessionRowLock = `select from public.agent_sessions where id = $1 for update`
 
-const limitSessionUse = `
-	select set_config('transaction_timeout', '0', true) where current_setting('transaction_timeout')::interval > interval '5 s';
-	select set_config('transaction_timeout', '5s', true) where current_setting('transaction_timeout') = '0';
-	select set_config('lock_timeout', ceil(extract(epoch from current_setting('transaction_timeout')::interval) * 800)::text, true)
-	where current_setting('lock_timeout')::interval not between interval '1 ms' and current_setting('transaction_timeout')::interval * 0.8`
+// sessionUseLimits run in this order: each one reads what the one before it set.
+var sessionUseLimits = []string{
+	`select set_config('transaction_timeout', '0', true) where current_setting('transaction_timeout')::interval > interval '5 s'`,
+	`select set_config('transaction_timeout', '5s', true) where current_setting('transaction_timeout') = '0'`,
+	`select set_config('lock_timeout', ceil(extract(epoch from current_setting('transaction_timeout')::interval) * 800)::text, true)
+	where current_setting('lock_timeout')::interval not between interval '1 ms' and current_setting('transaction_timeout')::interval * 0.8`,
+}
+
+var limitSessionUse = strings.Join(sessionUseLimits, ";\n")
+
+func queueSessionUseLimits(batch *pgx.Batch) {
+	for _, limit := range sessionUseLimits {
+		batch.Queue(limit)
+	}
+}
 
 func lockFirstUse(ctx context.Context, tx pgx.Tx, session string) error {
 	return ExecLockWait(ctx, tx, firstUseLock, SessionLockNamespace, session)
@@ -106,12 +117,12 @@ func RecordSessionUse(ctx context.Context, q Queryer, use SessionUse) (bool, err
 }
 
 func recordSessionUseIn(ctx context.Context, tx pgx.Tx, use SessionUse) (bool, error) {
-	if _, err := tx.Exec(ctx, limitSessionUse); err != nil {
-		return false, fmt.Errorf("limit the transaction that records a use of the session %s: %w", use.Session, err)
-	}
+	opening := &pgx.Batch{}
+	queueSessionUseLimits(opening)
 	var known bool
-	if err := tx.QueryRow(ctx, `select exists (select from public.agent_sessions where id = $1 and not (placed_by_edge and $2))`,
-		use.Session, use.proves()).Scan(&known); err != nil {
+	opening.Queue(`select exists (select from public.agent_sessions where id = $1 and not (placed_by_edge and $2))`,
+		use.Session, use.proves()).QueryRow(func(row pgx.Row) error { return row.Scan(&known) })
+	if err := tx.SendBatch(ctx, opening).Close(); err != nil {
 		return false, fmt.Errorf("read whether the session %s was used before: %w", use.Session, err)
 	}
 	if !known {
@@ -123,6 +134,11 @@ func recordSessionUseIn(ctx context.Context, tx pgx.Tx, use SessionUse) (bool, e
 			return false, err
 		}
 	}
+	return writeSessionUse(ctx, tx, use)
+}
+
+// writeSessionUse is recordSessionUseIn for a caller that holds the limits and both locks of the session.
+func writeSessionUse(ctx context.Context, tx pgx.Tx, use SessionUse) (bool, error) {
 	projects := use.Projects
 	if projects == nil {
 		projects = []string{}
