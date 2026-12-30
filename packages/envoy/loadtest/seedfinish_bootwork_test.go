@@ -69,7 +69,19 @@ func (db *oneWorkDB) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row {
 	if err != nil {
 		return errRow{err}
 	}
-	return fakeRow{n}
+	return owedRow{n}
+}
+
+// owedRow answers how much is owed, or, to a fill that asks whether it is settled, that it is once
+// nothing is.
+type owedRow struct{ n int64 }
+
+func (r owedRow) Scan(dest ...any) error {
+	if settled, ok := dest[0].(*bool); ok {
+		*settled = r.n == 0
+		return nil
+	}
+	return fakeRow{r.n}.Scan(dest...)
 }
 
 func (db *oneWorkDB) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
