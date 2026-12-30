@@ -359,6 +359,55 @@ test("a subagent whose end changed during the pause is said with its last state,
   expect(heard()).toEqual(["Current to-do: Write the importer.", "Subagent Child: failed."]);
 });
 
+const outOfSight = (seq: number) => ({
+  ...idle(seq),
+  reason: "this session has no current turn state",
+  stoppable: false,
+});
+
+test("a turn that the view loses sight of is not said to end until it does", async () => {
+  await liveView([said("Ready.", 1_000, 1), running(2)]);
+  const heard = listen();
+  await onFakeClock(async () => {
+    live(outOfSight(3));
+    live(running(4));
+    await tick(ANNOUNCE_GAP_MS);
+    expect(heard()).toEqual([]);
+    live(idle(5));
+    await tick(ANNOUNCE_GAP_MS);
+    expect(heard()).toEqual([TURN_ENDED]);
+    live(running(6, "turn-2"));
+    live(outOfSight(7));
+    await tick(ANNOUNCE_GAP_MS);
+    expect(heard()).toEqual([TURN_ENDED]);
+    live(idle(8));
+    await tick(ANNOUNCE_GAP_MS);
+  });
+  expect(heard()).toEqual([TURN_ENDED, TURN_ENDED]);
+});
+
+test("the end of a turn that never could be stopped is said", async () => {
+  const unstoppable = { reason: "this session has no stop path", stoppable: false };
+  await liveView([said("Ready.", 1_000, 1), { ...running(2), ...unstoppable }]);
+  const heard = listen();
+  live({ ...idle(3), ...unstoppable });
+  expect(heard()).toEqual([TURN_ENDED]);
+});
+
+test("a turn's end that a replay cleared before it was said is said when it comes again", async () => {
+  await liveView([said("Ready.", 1_000, 1), running(2)]);
+  live(plan(3, "Write the parser"));
+  const heard = listen();
+  await onFakeClock(async () => {
+    live(plan(4, "Write the importer"));
+    live(idle(5));
+    replay([said("Ready.", 1_000, 1), running(6)]);
+    live(idle(7));
+    await tick(ANNOUNCE_GAP_MS);
+  });
+  expect(heard()).toEqual(["Current to-do: Write the importer.", TURN_ENDED]);
+});
+
 test("a turn's end that a replay after a reconnect brings again is said once", async () => {
   await liveView([said("Ready.", 1_000, 1), running(2)]);
   const heard = listen();

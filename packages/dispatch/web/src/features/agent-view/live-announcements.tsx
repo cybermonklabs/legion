@@ -29,7 +29,7 @@ interface News {
   readonly asked: ReadonlySet<string>;
   readonly currentMoved: boolean;
   readonly ended: ReadonlyMap<string, { readonly state: EndedState; readonly title: string }>;
-  readonly turnEnded: boolean;
+  readonly endedTurn: string | undefined;
 }
 
 export interface Announcement {
@@ -45,6 +45,10 @@ function seenOf({ plan, subagents, turn }: AgentConversation): Seen {
     subagentsKnown: subagents !== undefined,
     turn,
   };
+}
+
+function lostSight(before: Seen["turn"], now: Seen["turn"]): boolean {
+  return before?.running === true && before.stoppable && now?.running === false && !now.stoppable;
 }
 
 function waitingQuestions({ historyMessages, messages, results }: AgentConversation): string[] {
@@ -68,14 +72,14 @@ function waitingQuestions({ historyMessages, messages, results }: AgentConversat
 
 function newsBetween(
   before: Seen,
-  conversation: AgentConversation,
+  now: Seen,
+  { subagents }: AgentConversation,
   asked: ReadonlySet<string>,
-  endedTurn: string | undefined
+  saidTurn: string | undefined
 ): News {
-  const now = seenOf(conversation);
   const ended = new Map<string, { state: EndedState; title: string }>();
   if (before.subagentsKnown) {
-    for (const { id, state, title } of conversation.subagents?.subagents ?? []) {
+    for (const { id, state, title } of subagents?.subagents ?? []) {
       const was = before.states.get(id);
       if (
         (state === "completed" || state === "failed") &&
@@ -87,15 +91,16 @@ function newsBetween(
     }
   }
   const { turn } = before;
+  const turnEnded =
+    turn?.running === true &&
+    turn.turnId !== saidTurn &&
+    now.turn !== undefined &&
+    (!now.turn.running || now.turn.turnId !== turn.turnId);
   return {
     asked,
     currentMoved: before.planKnown && now.current !== before.current,
     ended,
-    turnEnded:
-      turn?.running === true &&
-      (turn.turnId === undefined || turn.turnId !== endedTurn) &&
-      now.turn !== undefined &&
-      (!now.turn.running || now.turn.turnId !== turn.turnId),
+    endedTurn: turnEnded ? turn.turnId : undefined,
   };
 }
 
@@ -115,7 +120,7 @@ function merged(earlier: News | null, later: News): News {
     asked: new Set([...earlier.asked, ...later.asked]),
     currentMoved: earlier.currentMoved || later.currentMoved,
     ended: new Map([...earlier.ended, ...later.ended]),
-    turnEnded: earlier.turnEnded || later.turnEnded,
+    endedTurn: later.endedTurn ?? earlier.endedTurn,
   };
 }
 
@@ -148,7 +153,7 @@ function wordsOf(
   const now = news.currentMoved && plan !== undefined ? currentEntry(plan)?.content : undefined;
   const current = now === lastCurrent ? undefined : now;
   if (current !== undefined) words.push(sentence(`Current to-do: ${firstWords(current)}`));
-  if (news.turnEnded) words.push("The agent's turn ended.");
+  if (news.endedTurn !== undefined) words.push("The agent's turn ended.");
   return { current, words };
 }
 
@@ -175,11 +180,11 @@ export function useLiveAnnouncement(
     awaitsPlan: false,
     awaitsSubagents: false,
     conversation,
-    endedTurn: undefined as string | undefined,
     lastCurrent: undefined as string | undefined,
     pending: null as News | null,
     prefix,
     replays,
+    saidTurn: undefined as string | undefined,
     seen: null as Seen | null,
     settle: undefined as number | undefined,
     timer: undefined as number | undefined,
@@ -196,8 +201,9 @@ export function useLiveAnnouncement(
     const asked = new Set(waitingQuestions(conversation).filter((id) => !held.asked.has(id)));
     for (const id of asked) held.asked.add(id);
     const before = held.seen;
-    held.seen = seenOf(conversation);
-    if (held.seen.current === undefined) held.lastCurrent = undefined;
+    const now = seenOf(conversation);
+    held.seen = now;
+    if (now.current === undefined) held.lastCurrent = undefined;
     if (replays !== held.replays) {
       held.replays = replays;
       window.clearTimeout(held.timer);
@@ -214,6 +220,9 @@ export function useLiveAnnouncement(
       }, ANNOUNCE_GAP_MS);
       return;
     }
+    if (before !== null && lostSight(before.turn, now.turn)) {
+      held.seen = { ...now, turn: before.turn };
+    }
     if (before === null || status !== "live") return;
     const takesPlan = held.awaitsPlan && conversation.plan !== previous.plan;
     const takesSubagents = held.awaitsSubagents && conversation.subagents !== previous.subagents;
@@ -224,13 +233,13 @@ export function useLiveAnnouncement(
       planKnown: before.planKnown && !takesPlan,
       subagentsKnown: before.subagentsKnown && !takesSubagents,
     };
-    const news = newsBetween(known, conversation, asked, held.endedTurn);
-    if (news.turnEnded) held.endedTurn = before.turn?.turnId;
+    const news = newsBetween(known, held.seen, conversation, asked, held.saidTurn);
     if (held.pending !== null) held.pending = refreshed(held.pending, conversation);
     const speak = (said: News): boolean => {
       const { current, words } = wordsOf(said, held.conversation, held.lastCurrent);
       if (words.length === 0) return false;
       if (current !== undefined) held.lastCurrent = current;
+      if (said.endedTurn !== undefined) held.saidTurn = said.endedTurn;
       const text = `${held.prefix}${words.join(" ")}`;
       setAnnouncement((previous) => ({ count: previous.count + 1, text }));
       return true;
