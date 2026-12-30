@@ -3,7 +3,6 @@
 package conversations_test
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestMentionedCommentDeliversAndProjectsResolvedMention(t *testing.T) {
@@ -720,10 +720,8 @@ func TestACommentStoredUnderAnotherCaseIsEditableByItsAuthor(t *testing.T) {
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Edit a comment stored in another case", "before")
 	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "before edit"}, "alice")
-	if moved, err := database.Pool.Exec(context.Background(),
-		`update comments set author = jsonb_set(author, '{id}', '"Alice"') where id = $1`, comment.ID); err != nil {
-		t.Fatalf("store the comment under \"Alice\": %v", err)
-	} else if moved.RowsAffected() != 1 {
+	if moved := facts.ExecItems(t, database.Pool,
+		`update comments set author = jsonb_set(author, '{id}', '"Alice"') where id = $1`, comment.ID); moved.RowsAffected() != 1 {
 		t.Fatalf("restated %d comment(s) with id %s, want the comment", moved.RowsAffected(), comment.ID)
 	}
 
@@ -786,11 +784,8 @@ func TestAPIWritesStoredTimestampsInUTC(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Timestamps", "The quick brown fox")
 	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "written first"}, "alice")
 	const written = "2026-10-02T00:00:01.12Z"
-	if _, err := database.Pool.Exec(context.Background(),
-		`update comments set created_at = $2::timestamptz where id = $1`, comment.ID, written,
-	); err != nil {
-		t.Fatalf("stamp the comment: %v", err)
-	}
+	facts.ExecItems(t, database.Pool,
+		`update comments set created_at = $2::timestamptz where id = $1`, comment.ID, written)
 
 	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/comments/"+comment.ID, nil, "alice")
 	if read.Code != http.StatusOK {

@@ -30,5 +30,9 @@ func OpenLatestMigratedTestStore(t *testing.T) *Store {
 	if latest == 0 {
 		t.Fatal("no embedded up migration found")
 	}
-	return openMigratedTestStore(t, latest)
+	guarded := openMigratedTestStore(t, latest)
+	if _, err := guarded.Pool.Exec(t.Context(), guardPrototypeOfTheHead); err != nil {
+		t.Fatal(err)
+	}
+	return guarded
 }
