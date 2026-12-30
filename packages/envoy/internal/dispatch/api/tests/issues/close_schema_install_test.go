@@ -39,8 +39,8 @@ func TestAVerifiedCloseAnInstallOvertakesReadsItsChecksAgain(t *testing.T) {
 	response := rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t))
 	docs.OnTransactionSchemaCheckForTest(nil)
 	testserver.WantCloseRefused(t, response, apicode.CloseCheckPending, "d1")
-	if *checks < 2 {
-		t.Fatalf("the close reached %d commits, want the close that the install overtook and the recorded refusal", *checks)
+	if checks.Load() < 2 {
+		t.Fatalf("the close reached %d commits, want the close that the install overtook and the recorded refusal", checks.Load())
 	}
 	if records, closed := rig.CloseRecords(t), rig.Events(t, "issue.closed"); records != 1 || closed != 0 || rig.Status(t) == "done" {
 		t.Fatalf("%d close answers and %d issue.closed events are stored, status %s; want one answer, no event and an open issue", records, closed, rig.Status(t))
@@ -55,7 +55,7 @@ func TestAStatusCloseAnInstallOvertakesReadsItsChecksAgain(t *testing.T) {
 	response := closeCheckPatch(t, rig.Handler, rig.Issue, "done")
 	docs.OnTransactionSchemaCheckForTest(nil)
 	apitest.CloseCheckRefusal(t, response, http.StatusConflict, apitest.CloseCheckNotPassing, "d1")
-	if *checks == 0 {
+	if checks.Load() == 0 {
 		t.Fatal("the close reached no commit, so no install overtook it")
 	}
 	if closed := rig.Events(t, "issue.closed"); closed != 0 || rig.Status(t) == "done" {
@@ -74,8 +74,8 @@ func TestARepeatedVerifiedCloseReadsGitHubOnce(t *testing.T) {
 	response := rig.requestClose(t)
 	docs.OnTransactionSchemaCheckForTest(nil)
 	testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
-	if *checks < 2 {
-		t.Fatalf("the close reached %d commits, want a repeat after the first", *checks)
+	if checks.Load() < 2 {
+		t.Fatalf("the close reached %d commits, want a repeat after the first", checks.Load())
 	}
 	rig.requireDelivered(t, attempt, true)
 	rig.requireCompares(t, 1)

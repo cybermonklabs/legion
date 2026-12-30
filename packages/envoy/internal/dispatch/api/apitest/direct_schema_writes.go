@@ -4,6 +4,7 @@ package apitest
 
 import (
 	"encoding/json"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -12,19 +13,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-func InstallAtDirectCommit(t *testing.T, schemas ...pmdoc.BlockSchema) *int {
+func InstallAtDirectCommit(t *testing.T, schemas ...pmdoc.BlockSchema) *atomic.Int32 {
 	t.Helper()
-	checks := 0
+	checks := new(atomic.Int32)
 	docs.OnTransactionSchemaCheckForTest(func() {
-		if checks < len(schemas) {
-			if err := pmdoc.Install(schemas[checks]); err != nil {
+		if check := int(checks.Add(1)); check <= len(schemas) {
+			if err := pmdoc.Install(schemas[check-1]); err != nil {
 				t.Errorf("install schema at the transaction commit: %v", err)
 			}
 		}
-		checks++
 	})
 	testcleanup.Add(t, func() { docs.OnTransactionSchemaCheckForTest(nil) })
-	return &checks
+	return checks
 }
 
 func UseServedBlockSchema(t *testing.T) {

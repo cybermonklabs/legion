@@ -56,7 +56,7 @@ func TestACutReadsAVersionsBlockIDsInWorkLinearInItsSize(t *testing.T) {
 		t.Helper()
 		before, after := requirementsVersion(blocks, word, word), requirementsVersion(blocks, word, reworded)
 		var total int64
-		changes, err := api.CompareVersionsForTest(versions.Stored{Text: before}, versions.Stored{Text: after}, func(bytes int) { total += int64(bytes) })
+		changes, err := api.CompareVersionsForTest(t.Context(), versions.Stored{Text: before}, versions.Stored{Text: after}, func(bytes int) { total += int64(bytes) })
 		if err != nil {
 			t.Fatalf("compare two versions of %d requirements: %v", blocks, err)
 		}

@@ -770,8 +770,8 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 type seedSchemaKey struct{}
 
 // WithSeedSchema holds the seed of a document written on ctx to schema, the one its caller judged
-// the text under: where an install overtakes it, the seed answers ErrSeedOvertaken in place of a
-// second run, so the caller judges the text again before it writes.
+// the text under: where an install overtakes it, the seed answers ErrSeedOvertaken in place of
+// another run, so the caller judges the text again before it writes.
 func WithSeedSchema(ctx context.Context, schema pmdoc.Schema) context.Context {
 	return context.WithValue(ctx, seedSchemaKey{}, schema)
 }

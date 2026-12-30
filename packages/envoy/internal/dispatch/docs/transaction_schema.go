@@ -20,26 +20,31 @@ type transactionSchema struct {
 
 // UnderTransactionSchema runs an owning transaction callback. The callback stages its answer,
 // fences its transaction with FenceTransactionSchema, and publishes only after Commit succeeds.
-// Each unsuccessful attempt must roll back and release its resources before returning. An install
-// that overtakes an uncommitted attempt repeats the whole callback once, including its refusals.
+// Each unsuccessful attempt must roll back and release its resources before returning. The whole
+// callback, including its refusals, runs again as often as an install overtakes an uncommitted
+// attempt. Once ctx has ended, an overtaken attempt answers ctx's error in place of another run.
 // An attempt whose COMMIT was sent to the database is final, including an ambiguous commit error.
 func UnderTransactionSchema[T any](ctx context.Context, step func(context.Context) (T, error)) (T, error) {
-	return underTransactionSchema(ctx, 2, step)
-}
-
-func underTransactionSchema[T any](ctx context.Context, attempts int, step func(context.Context) (T, error)) (T, error) {
-	if _, held := ctx.Value(transactionSchemaKey{}).(*transactionSchema); held {
-		return step(ctx)
-	}
-	for range attempts {
-		state := &transactionSchema{schema: pmdoc.ServedSchema()}
-		made, err := step(context.WithValue(ctx, transactionSchemaKey{}, state))
-		if state.final || pmdoc.ServedSchema() == state.schema {
+	for {
+		made, overtaken, err := attemptTransactionSchema(ctx, step)
+		if !overtaken {
 			return made, err
 		}
+		if err := ctx.Err(); err != nil {
+			var zero T
+			return zero, err
+		}
 	}
-	var zero T
-	return zero, ErrSchemaChangedDuringWrite
+}
+
+func attemptTransactionSchema[T any](ctx context.Context, step func(context.Context) (T, error)) (made T, overtaken bool, err error) {
+	if _, held := ctx.Value(transactionSchemaKey{}).(*transactionSchema); held {
+		made, err = step(ctx)
+		return made, false, err
+	}
+	state := &transactionSchema{schema: pmdoc.ServedSchema()}
+	made, err = step(context.WithValue(ctx, transactionSchemaKey{}, state))
+	return made, !state.final && pmdoc.ServedSchema() != state.schema, err
 }
 
 // IsTransactionSchemaChanged reports a confirmed pre-commit schema refusal, not a database

@@ -31,7 +31,7 @@ func TestANoticeCommentAnInstallOvertakesIsJudgedAgain(t *testing.T) {
 	checks := apitest.InstallAtDirectCommit(t, waiting)
 	response := rig.Send("notice-daemon", "", rig.input(newlyWaitingAsk+"\n<!-- legion-outbox:7 -->"))
 	requireNoticeAnswer(t, response, http.StatusBadRequest, "DECISION_BLOCK_IN_BODY")
-	if *checks == 0 {
+	if checks.Load() == 0 {
 		t.Fatal("the notice reached no commit, so no install overtook it")
 	}
 	if after := rig.fingerprint(); after != before {

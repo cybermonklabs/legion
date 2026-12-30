@@ -131,7 +131,6 @@ go_test(
         "room_state_test.go",
         "safe_delete_room_head_test.go",
         "safe_delete_test_hooks_test.go",
-        "schema_changed_twice_test.go",
         "schema_test.go",
         "sha256_commits_test.go",
         "socket_admission_test.go",

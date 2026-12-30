@@ -44,8 +44,8 @@ func TestAPlanSelectionAnInstallOvertakesReadsItsBlocksAgain(t *testing.T) {
 	})
 	docs.OnTransactionSchemaCheckForTest(nil)
 	selected := apitest.DecodeBody[model.PlanRecord](t, apitest.WantStatus(t, "select the plan that an install overtook", response, http.StatusOK))
-	if *checks < 2 {
-		t.Fatalf("the selection reached %d commits, want a repeat after the first", *checks)
+	if checks.Load() < 2 {
+		t.Fatalf("the selection reached %d commits, want a repeat after the first", checks.Load())
 	}
 	stored := testserver.ReadOriginalPullWorkflow(t, rig).Plan
 	if stored == nil || stored.ID != selected.ID {
@@ -99,8 +99,8 @@ func TestATaskTakeAnInstallOvertakesJudgesItsSourceApprovalAgain(t *testing.T) {
 					t.Fatalf("the refusal is %s %s, want the source's missing approval", code, reason)
 				}
 			}
-			if *checks < 1+tc.takes {
-				t.Fatalf("the take reached %d commits, want at least %d", *checks, 1+tc.takes)
+			if checks.Load() < 1+tc.takes {
+				t.Fatalf("the take reached %d commits, want at least %d", checks.Load(), 1+tc.takes)
 			}
 			if attempts := rig.Snapshot(t).Attempts; len(attempts) != tc.takes {
 				t.Fatalf("the take stored %d attempts, want %d", len(attempts), tc.takes)

@@ -132,25 +132,25 @@ The three share one module, which pins their dependency versions, and one image;
   Documents and events are published only after a commit that succeeded, by the caller of `Commit` and not by the queue.
 
 - A schema-dependent document write step returns all of its decisions before it changes shared state.
-  `docs.UnderWriteSchema` checks the schema after the step and repeats the whole step once if an install overtook it, discarding the first result and its staged effects.
+  `docs.UnderWriteSchema` checks the schema after the step and runs the whole step again as often as an install overtakes it, discarding each overtaken result and its staged effects.
+  The runs end, because each further run needs another install that changes the schema; once the caller's context has ended, an overtaken run answers the context's error in place of another run.
+  So an install fails no request by itself, and no install waits for one.
   A repeat that finds the room past the write's read point rebuilds its copy of the document from the stored history, the room's updates that the write stored ahead of its own, and its own updates, so a browser's edit between two operations of a write refuses nothing.
-  A second move returns a retryable 503 and stores none of the request.
-  The issue-create duplicate gate and the seed run under one block schema: an install between them rolls the create back, and the gate and the create then run once more from the start.
+  The issue-create duplicate gate and the seed run under one block schema: an install between them rolls the create back, and the gate and the create then run again from the start, as often as an install overtakes them.
   The gate reads on a connection and a snapshot of its own each time, because a gate that ends at its time limit closes the connection it reads on.
-  The rollback comes before the second gate, so a create never holds two pool connections.
+  The rollback comes before the next gate, so a create never holds two pool connections.
   A create goes past a refusal only with `force`, or where the refusal's record could not be confirmed.
-  A create that went past one for want of its record also goes past a refusal of its second gate, and its record then names a check that was not made, not the refusal.
+  A create that went past one for want of its record also goes past a refusal of a later gate, and nothing records that one.
 
 - A direct write that splits or judges block-schema content owns its schema check at the transaction boundary (`docs.UnderTransactionSchema`, `FenceTransactionSchema`).
-  Its callback stages the whole decision, including refusals, and releases an uncommitted attempt before repeating it once under an installed schema.
-  Two movements refuse the request with retryable 503 and no committed rows or events.
+  Its callback stages the whole decision, including refusals, and releases an uncommitted attempt before it runs again under the installed schema, as often as an install overtakes it.
   The check runs after every other step of the transaction, with only the database's COMMIT left to send, because a step that runs a statement gives an install time to land.
   A real database commit attempt is final, even if its response is lost.
-  A callback can run several times, so it sets again each value that it leaves outside itself.
+  So the callback keeps nothing of an overtaken attempt in a variable that outlives the attempt.
   The callback holds every refusal and every read that block content decides: the checks of a close, the blocks of a selected plan, and the approval that the source of a taken task needs.
   No block schema changes what GitHub answers, so a close and a plan selection read GitHub once and share the answers between their repeats.
   An accepted run report and a merge gate round read GitHub again when they repeat.
-  Background item and document indexes use the same transaction fence but leave overtaken work owed for the next tick after the first movement.
+  Background item and document indexes use the same transaction fence for one attempt alone: an overtaken attempt answers `refs.ErrSchemaOvertaken`, which leaves the work owed for the next tick and counts no failure.
   Edit notices and issue task counts compare the schema directly before their commits: an overtaken notice stays due for the next sweep, and an overtaken batch of counts is counted again in its pass.
   A check-state round writes CI expiry, whole-read requests and supersession marks outside its publication fence, each in a lease-fenced transaction of its own.
   CI expiry and whole-read requests record what the CI record holds, and a head write locks the row before the issue's owner.
@@ -159,9 +159,9 @@ The three share one module, which pins their dependency versions, and one image;
   Decision migration work snapshots and zero-work counts name the effective schema; an install invalidates them even if no document edit was needed.
 
 - The room is the only writer of its rendering; a resident read keeps a rebuilt rendering in its own cache entry and never writes it back into the room.
-  A settlement that one install overtakes before its stamp keeps its pending row and schedules another pass without counting a failure.
-  Where one install lands between the two walks of the stamp, or two overtake the version of a settlement that made no repairs, it stores the stamp alone and schedules that pass.
-  Where two overtake the version of a settlement that has already changed its room through repairs, it runs the version stage once more, and takes the ordinary abandon path if one more overtakes the second run of that stage, because another pass would not recreate the repair events.
+  A settlement that an install overtakes before its stamp keeps its pending row and schedules another pass without counting a failure.
+  Where an install lands between the two walks of the stamp, it stores the stamp alone and schedules that pass.
+  A settlement whose version an install overtakes runs the version stage again, as a write step does, so it keeps the repairs it has already made to its room and their events, which another pass would not recreate.
 
 - `internal/dispatch/asks` alone writes an ask, but for the restore of the decisions step (`internal/dispatch/docs/decision_restore.go`), and hands every other package what it reads of one.
   A write takes the proof that its caller holds the lock of the ask's owner (`store.OwnerLock`), and refuses the ask of any other owner, so no write forgets the lock.

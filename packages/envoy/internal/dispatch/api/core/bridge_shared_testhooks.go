@@ -453,8 +453,8 @@ var ExternalURLForTest = externalURL
 
 var FailedAttemptTimesSQLForTest = failedAttemptTimesSQL
 
-func FootnoteParseOfForTest(markdown, artifactID string, ranged bool) footnoteParse {
-	parse, err := footnoteParseOf(markdown, artifactID, ranged)
+func FootnoteParseOfForTest(ctx context.Context, markdown, artifactID string, ranged bool) footnoteParse {
+	parse, err := footnoteParseOf(ctx, markdown, artifactID, ranged)
 	if err != nil {
 		panic(err)
 	}

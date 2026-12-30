@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"reflect"
@@ -213,7 +212,6 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		return
 	}
 	unlogged := accesslog.ClosedByClient(w, err) || callerLogsFailure(w)
-	// with. refuseSpecForm held it to what r's caller sees (specFormRefusal.heldTo) on the
 	var formRefusal *specFormRefusal
 	if errors.As(err, &formRefusal) {
 		code, status := RefusalPair(r, apicode.SpecForm)
@@ -263,7 +261,6 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteJSON(w, status, deleted.body(code))
 		return
 	}
-	// (refuseOpenForeignChildren in issue_parent.go).
 	var open openForeignChildrenError
 	if errors.As(err, &open) {
 		code, status := RefusalPair(r, apicode.ForeignChildOpen)
@@ -271,7 +268,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		return
 	}
 	if docs.IsTransactionSchemaChanged(err) {
-		WriteError(w, r, apicode.DocServiceUnavailable, docs.ErrSchemaChangedDuringWrite.Error())
+		WriteError(w, r, apicode.DocServiceUnavailable, docs.ErrServiceUnavailable.Error())
 		return
 	}
 	var ambiguousID *refs.ErrPrefixAmbiguous
@@ -279,19 +276,10 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		writeAmbiguousID(w, r, ambiguousID)
 		return
 	}
-	if errors.Is(err, pmdoc.ErrSchemaChangedTwice) && !errors.Is(err, docs.ErrServiceUnavailable) {
-		err = fmt.Errorf("%w: %w", docs.ErrSchemaChangedDuringRead, err)
-	}
 	documentCode, documentError := docs.RefusalCode(err)
 	switch {
 	case documentError && documentCode == apicode.DocServiceUnavailable:
-		message := docs.ErrServiceUnavailable.Error()
-		for _, changed := range []error{docs.ErrSchemaChangedDuringWrite, docs.ErrSchemaChangedDuringRead} {
-			if errors.Is(err, changed) {
-				message = changed.Error()
-			}
-		}
-		WriteError(w, r, documentCode, message)
+		WriteError(w, r, documentCode, docs.ErrServiceUnavailable.Error())
 		return
 	case documentError && documentCode == apicode.DocumentUnloadable:
 		WriteError(w, r, documentCode, docs.ErrDocumentUnloadable.Error())

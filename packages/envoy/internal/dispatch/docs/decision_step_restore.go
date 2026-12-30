@@ -103,7 +103,7 @@ func (s *DecisionStep) RestoreAndConvert(ctx context.Context, project string, co
 				"issue", issue, "touched", len(pass.Done), "dry_run", dryRun)
 			return pass, err
 		}
-		if errors.Is(err, errBlockIndexOwed) || errors.Is(err, ErrSchemaChangedDuringWrite) {
+		if errors.Is(err, errBlockIndexOwed) {
 			s.log().Info("dispatch: decisions step left an issue for a later pass", "issue", issue, "reason", err, "dry_run", dryRun)
 			pass.Left = append(pass.Left, DecisionIssueLeft{Issue: issue, Reason: err})
 			continue
@@ -161,12 +161,9 @@ func (read *decisionRestoreWork) refresh(ctx context.Context) error {
 	if read.schema == pmdoc.ServedSchema() {
 		return nil
 	}
-	made, schema, err := pmdoc.UnderOneSchema(func(schema pmdoc.Schema) ([]graphcensus.RestoreWork, error) {
+	made, schema, err := pmdoc.UnderOneSchema(ctx, func(pmdoc.Schema) ([]graphcensus.RestoreWork, error) {
 		return graphcensus.ReadRestoreWork(ctx, read.service.database.Pool)
 	})
-	if errors.Is(err, pmdoc.ErrSchemaChangedTwice) {
-		return ErrSchemaChangedDuringWrite
-	}
 	if err != nil {
 		return err
 	}

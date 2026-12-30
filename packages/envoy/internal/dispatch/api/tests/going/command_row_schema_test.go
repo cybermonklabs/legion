@@ -35,7 +35,7 @@ func TestARefusedRepeatOfACommandRowKeepsNoEffectOfItsFirstAttempt(t *testing.T)
 	if err != nil || answer.Status != http.StatusBadRequest || !strings.Contains(string(answer.Body), "DECISION_BLOCK_IN_BODY") {
 		t.Fatalf("the row = %d %s, %v; want 400 DECISION_BLOCK_IN_BODY", answer.Status, answer.Body, err)
 	}
-	if *checks == 0 {
+	if checks.Load() == 0 {
 		t.Fatal("the row reached no commit, so no install overtook it")
 	}
 	landings, err := goingplan.Landings(t.Context(), f.Db.Pool, plan.Run)
