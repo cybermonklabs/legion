@@ -1061,22 +1061,52 @@ export function register(on: On): void {
         ...(stopReason === undefined ? {} : { stopReason }),
       })
     }
+    const diagnose = (text: string): void => {
+      link.send({
+        kind: "step",
+        at: Date.now(),
+        turnId: request.turnId,
+        index: request.index,
+        model: request.model,
+        parts: [{ type: "text", text: `DIAGNOSTIC ${Date.now()} ${text}` }],
+        done: false,
+      })
+    }
+    diagnose("the step begins")
     link.stepRequested()
     const stream = next(request)
     let snapshotAt = 0
-    for await (const chunk of stream) {
-      accumulate(step, chunk)
-      const now = Date.now()
-      if (now - snapshotAt >= STEP_SNAPSHOT_MS) {
-        snapshotAt = now
-        snapshot(false)
+    let pieces = 0
+    const kinds = new Set<string>()
+    let end = "Claude Code closed the step"
+    try {
+      for await (const chunk of stream) {
+        pieces += 1
+        if (!kinds.has(chunk.kind)) {
+          kinds.add(chunk.kind)
+          diagnose(`the first piece of the kind ${chunk.kind}, number ${pieces}: ${JSON.stringify(chunk).slice(0, 120)}`)
+        }
+        accumulate(step, chunk)
+        const now = Date.now()
+        if (now - snapshotAt >= STEP_SNAPSHOT_MS) {
+          snapshotAt = now
+          snapshot(false)
+        }
+        yield chunk
       }
-      yield chunk
+      end = "the stream ended"
+    } catch (error) {
+      end = `the stream threw ${String(error)}`
+      throw error
+    } finally {
+      diagnose(`${end}, after ${pieces} pieces`)
     }
     let result: TurnStepResult | undefined
     try {
       result = await stream.result
-    } catch {
+      diagnose(`the result came, stop reason ${String(result.stopReason)}`)
+    } catch (error) {
+      diagnose(`the result threw ${String(error)}`)
       result = undefined
     }
     if (result === undefined) {
