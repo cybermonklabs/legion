@@ -59,6 +59,7 @@ BROWSER_REAL_GROUPS = [
         "specs": [
             "e2e/agent-list-refilling.e2e.ts",
             "e2e/prefix-links.e2e.ts",
+            "e2e/priority-status-keys.e2e.ts",
         ],
     },
     {
