@@ -2465,7 +2465,11 @@ impl World {
     pub fn at_start(&self, unit: &str, files: &[PathBuf]) -> Vec<String> {
         let state = self.state();
         let Some((uses, held)) = state.spans.of_start(unit) else { return Vec::new() };
+        let Some(target) = state.spans.span_of(unit) else { return Vec::new() };
         let files: Vec<&[u8]> = files.iter().map(|at| at.as_os_str().as_encoded_bytes()).collect();
+        // The client answers for a file as it was made. Where a unit beside this one wrote there, nobody can say which one the
+        // start got.
+        let beside = self.changed_beside(&state, target);
         let (mut early, mut late) = (BTreeSet::new(), BTreeSet::new());
         for (place, is_early) in uses {
             let had = &state.answers[place];
@@ -2476,7 +2480,7 @@ impl World {
             let file = had.stamp.map(|(stamp, _)| (stamp.dev, stamp.ino)).or_else(now);
             // What can not be asked any more can be one of those that were held.
             let is_held = file.map_or(!held.is_empty(), |file| held.contains(&file));
-            if is_early && !is_held {
+            if is_early && !is_held && !beside.contains(&had.path) {
                 early.insert(&had.path)
             } else {
                 late.insert(&had.path)

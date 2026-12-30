@@ -330,7 +330,9 @@ impl Watched {
     /// used again after the look is none of these, whoever uses it and by which path. Nor is one that a process of the unit or
     /// of its family still held at the look, since a read of that does not stop: it had it open or mapped, a message that
     /// nobody has taken yet carried it, or a thread was just opening it. The program that such a process runs is not meant.
-    /// Without the look there are none, and also where nobody could tell what was held.
+    /// Nor is one at which a unit beside this one changed anything, before the look or after it: the client answers for the file
+    /// as it was made, and nobody can say which one the start got. Without the look there are none, and also where nobody could
+    /// tell what was held.
     pub fn at_start(&self, unit: &str, files: &[PathBuf]) -> Vec<String> {
         self.world.at_start(unit, files)
     }

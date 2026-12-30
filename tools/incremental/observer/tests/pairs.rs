@@ -233,14 +233,20 @@ fn lies(at: &Path) -> Lies {
 }
 
 /// What a client can answer for itself in the record of a unit: what was not there whenever the unit looked, and the files of its
-/// start that were the same at each use. Each has what lies there now.
-fn answered(worker: &Worker, unit: &str, top: &Path, case: &str) -> Vec<(PathBuf, Lies)> {
+/// start that were the same at each use. Each has what lies there now. What only the start used has none: for that the client
+/// says what it is made of, so it means the file that lay there at first.
+fn answered(worker: &Worker, unit: &str, top: &Path, case: &str) -> Vec<(PathBuf, Option<Lies>)> {
     let root = top.join(case);
     let of_dir = |dir| ["x", "y", "z", "f", "n", "s/n", "s/z", "t/n"].map(|name| root.join(dir).join(name));
     let files = [&["r/d1", "r/l", "r/ll", "r/d2", "r/d1/s"].map(of_dir).concat()[..], &[root.join("r/k")]].concat();
-    let missed = worker.watched.missed(unit, std::slice::from_ref(&root), &[]).into_iter().map(|path| (path, false));
-    let all = missed.chain(worker.watched.unchanged(unit, &files).into_iter().map(|path| (path, true)));
-    all.map(|(path, is_there)| (PathBuf::from(&path), lies(&top.join(path)).filter(|_| is_there))).collect()
+    let at_start = worker.watched.at_start(unit, &files);
+    let mut unchanged = worker.watched.unchanged(unit, &files);
+    unchanged.retain(|path| !at_start.contains(path));
+    let missed =
+        worker.watched.missed(unit, std::slice::from_ref(&root), &[]).into_iter().map(|path| (path, Some(None)));
+    let now = |path: String| (path.clone(), Some(lies(&top.join(path))));
+    let all = missed.chain(unchanged.into_iter().map(now)).chain(at_start.into_iter().map(|path| (path, None)));
+    all.map(|(path, had)| (PathBuf::from(path), had)).collect()
 }
 
 /// One recorder for many cases, each in a directory of its own.
@@ -404,7 +410,7 @@ impl Cases {
         &mut self,
         case: &str,
         states: &[BTreeMap<PathBuf, What>; 2],
-        (gaps, facts, own): (Vec<String>, Vec<Fact>, Vec<(PathBuf, Lies)>),
+        (gaps, facts, own): (Vec<String>, Vec<Fact>, Vec<(PathBuf, Option<Lies>)>),
         saw: Saw,
         always: bool,
     ) -> End {
@@ -417,7 +423,9 @@ impl Cases {
                 continue;
             }
             put_back(root, state);
-            let is_same = |(path, had): &(PathBuf, Lies)| lies(&root.join(path.strip_prefix(case).unwrap())) == *had;
+            let is_same = |(path, had): &(PathBuf, Option<Lies>)| {
+                had.as_ref().is_none_or(|had| lies(&root.join(path.strip_prefix(case).unwrap())) == *had)
+            };
             if on == 0 && !own.iter().all(is_same) {
                 end.gaps.push("something else was there at first, and the client answers for it".to_owned());
             }
