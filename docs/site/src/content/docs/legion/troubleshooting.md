@@ -112,7 +112,7 @@ legion config check --config legion.yaml
 | `control socket path <path> exceeds <n> bytes` | Shorten `state_dir` so the control socket fits the operating system's Unix socket path limit. |
 | `write daemon identity at <path>: …`, `sync daemon identity at <path>: …` or `replace daemon identity at <path>: …` | Check the state directory's permissions and available space. Start cannot publish its process identity until the write succeeds. |
 | `project <PROJECT> is held by another live daemon on this database: <boot>, pid <pid>, host <host>, server session <server pid> since <time>` or `the hold keys of projects <PROJECT> and <OTHER> collide on this database: <boot>, pid <pid>, host <host>, server session <server pid> since <time>` (from `legion start` itself, once its store opened and its tries of the project's hold spanned at least 90 seconds) | Another daemon holds this project on this database, where `<boot>` is the `daemon_boot row <id> (started <time>)` that the holder's session names, `daemon_boot row <id>` alone where its row cannot be read, or `a holder whose session names no boot`, which a daemon that recorded its boot also shows where naming it on its hold failed: if this daemon is to drive the project, stop that one first, with the pid the refusal names, on the pod or host whose name starts with the refusal's host, since the server can cut the host short; a pod and its replacement can share that start and that pid, and the `daemon_boot` row and the server session the refusal names tell the holder apart; where no running daemon is the holder, its server session outlived it, and [Clearing a hold a vanished daemon left](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/one-daemon-of-a-project-on-a-database.md#clearing-a-hold-a-vanished-daemon-left) reads the holder and ends that session; the second text means the holder's session names another project whose key equals this one's on this database, so give one of the two projects a database of its own ([One daemon of a project on a database](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/one-daemon-of-a-project-on-a-database.md#one-daemon-of-a-project-on-a-database)). |
-| `capability <name> is open: <detail>; to record a decision, add to legion.yaml: capabilities.decided.<name>: "<reason>"` (after the `Config OK` line, exit 0) | A report, not a refusal: the deployment leaves a worker capability open. The check names the rows the file alone decides — `resource-limits` while a role lacks CPU and memory in both requests and limits, `secrets` while no broker is configured — and the daemon logs the same line at boot for every open row, `model-fallback` included when the probe read `retry.modelFallback` false under your overlay or could not read it at all (the probe's OK line marks that `model-fallback=unread`, the probe pod's log says why), `pool-capacity` when the image probe pod was Unschedulable before it scheduled (the detail counts the attempts that waited and quotes the scheduler's reason), and `repository-cache-room` when a repository cache's last health read carries a failure for lack of space, logged also at the first controller tick after the row opens (the detail names each such cache with its claim, its room and the step that failed, and says that room comes from growing the cache's claim in place and raising `runtime.kubernetes.repository_cache.volume`). Close the gap, or add the `capabilities.decided.<name>: "<reason>"` line it prints to record your decision. `legion state --json` lists every row under `capabilities`, each deployment row carrying `source` (`configuration` or `boot`, and `caches` on `repository-cache-room`), and the controller's daily report names each open one. In the daemon's log alone (the check prints no such row), a line without the `; to record a decision` tail — `capability <name> is open: pod <sandbox>/<container> (<role>, <issue>): <fact>`, or `pane <window>:<pane>` under tmux — is a live row (`subagents`, `web-search`, `mcp`, `repository-extensions`, `dispatch-envoy-tools`, `github`) that a running session's own check at its start failed: the daemon logs the fact alone, with the claim, role, issue and locator as the line's attributes, as the session reports ready, then this pod-naming form at boot and at the first controller tick after the set of open rows changed, and `legion state` shows the row `open` with that detail, naming each failing session. The fact is what the session measured inside its Oh My Pi (`web_search is not a registered tool`, `not connected: <server> (<error>)`, `agents the prompts dispatch that the task tool does not resolve: <names>`, `not discovered: <paths>`, `Envoy tools missing: <names>`, `dispatch read failed: <stderr>`, `gh viewer login failed: <stderr>`, or `did not finish within 8 s`, which the `github` row follows with the step `legion gh` was in: `did not finish within 8 s; at <step>, <ms> ms after legion gh started`, or `did not finish within 8 s; legion gh wrote no step`). No `capabilities.decided` line applies: fix what the fact names in the session's environment, and the row heals when that process is relaunched with the gap closed or reports anew at its next boot — a session that booted during a Dispatch, GitHub or search-provider outage reads open until then. The session's own report is under `issues.<KEY>.architect.capabilities` or `issues.<KEY>.workers.<role>.claim.capabilities` in `legion state --json`. |
+| `capability <name> is open: <detail>; to record a decision, add to legion.yaml: capabilities.decided.<name>: "<reason>"` (after the `Config OK` line, exit 0) | A report, not a refusal: the deployment leaves a worker capability open. The check names the rows the file alone decides — `resource-limits` while a role lacks CPU and memory in both requests and limits, `secrets` while no broker is configured — and the daemon logs the same line at boot for every open row, `model-fallback` included when the probe read `retry.modelFallback` false under your overlay or could not read it at all (the probe's OK line marks that `model-fallback=unread`, the probe pod's log says why), `pool-capacity` when the image probe pod was Unschedulable before it scheduled (the detail counts the attempts that waited and quotes the scheduler's reason), and `repository-cache-room` when a repository cache's last health read carries a failure for lack of space, logged also at the first controller tick after the row opens (the detail names each such cache with its claim, its room and the step that failed, and says that room comes from growing the cache's claim in place and raising `runtime.kubernetes.repository_cache.volume`). Close the gap, or add the `capabilities.decided.<name>: "<reason>"` line it prints to record your decision. `legion state --json` lists every row under `capabilities`, each deployment row carrying `source` (`configuration` or `boot`, and `caches` on `repository-cache-room`). In the daemon's log alone (the check prints no such row), a line without the `; to record a decision` tail — `capability <name> is open: pod <sandbox>/<container> (<role>, <issue>): <fact>`, or `pane <window>:<pane>` under tmux — is a live row (`subagents`, `web-search`, `mcp`, `repository-extensions`, `dispatch-envoy-tools`, `github`) that a running session's own check at its start failed: the daemon logs the fact alone, with the claim, role, issue and locator as the line's attributes, as the session reports ready, then this pod-naming form at boot and at the first controller tick after the set of open rows changed, and `legion state` shows the row `open` with that detail, naming each failing session. The fact is what the session measured inside its Oh My Pi (`web_search is not a registered tool`, `not connected: <server> (<error>)`, `agents the prompts dispatch that the task tool does not resolve: <names>`, `not discovered: <paths>`, `Envoy tools missing: <names>`, `dispatch read failed: <stderr>`, `gh viewer login failed: <stderr>`, or `did not finish within 8 s`, which the `github` row follows with the step `legion gh` was in: `did not finish within 8 s; at <step>, <ms> ms after legion gh started`, or `did not finish within 8 s; legion gh wrote no step`). No `capabilities.decided` line applies: fix what the fact names in the session's environment, and the row heals when that process is relaunched with the gap closed or reports anew at its next boot — a session that booted during a Dispatch, GitHub or search-provider outage reads open until then. The session's own report is under `issues.<KEY>.architect.capabilities` or `issues.<KEY>.workers.<role>.claim.capabilities` in `legion state --json`. |
 
 **At boot, after the check passes**, the daemon checks its GitHub Apps, the cluster and the image.
 The key proof under the App's JWT mints no token for an owner; every other step of the boot that
@@ -800,13 +800,11 @@ in a provider error; the task is kept and sent again`, which names the model, th
 whether the provider marked the error retryable, and the send that follows it logs `supervise: this
 provider error can clear; the task goes to the same session again after a wait`, with the attempt
 and the wait. The re-sent prompt tells the agent the turn stopped, names the HTTP status the
-provider answered when it answered one, and carries none of the provider's own words. A content
-filter is sent again because Oh My Pi's router has already cooled the model that refused, so the
-next prompt goes to the next model of its fallback chain that is not cooling
-([Starting fresh when a session is lost or wedged](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/starting-fresh-when-a-session-is-lost-or-wedged.md#starting-fresh-when-a-session-is-lost-or-wedged));
-a 429, a 408, a 401, a 403, a 5xx and an error the provider answered no status for are sent again
-too: a credential error is the fleet's rather than this claim's work, so it climbs the ladder like
-any other and the `provider-errors` notice at six (below) is what tells a person. A session that
+provider answered when it answered one, and carries none of the provider's own words.
+A content filter is sent again because Oh My Pi's router has already cooled the model that refused, so while that model is still cooling, the next prompt goes to the next model of its fallback chain that is not cooling ([Starting fresh when a session is lost or wedged](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/starting-fresh-when-a-session-is-lost-or-wedged.md#starting-fresh-when-a-session-is-lost-or-wedged)).
+OpenAI's refusal coded `cyber_policy` is the exception: nothing cools the model for it, so the router chooses the model of the next prompt as it does for any run (below).
+A 429, a 408, a 401, a 403, a 5xx and an error the provider answered no status for are sent again too: a credential error is the fleet's rather than this claim's work, so it climbs the ladder like any other and the `provider-errors` notice at six (below) is what tells a person.
+A session that
 reached Oh My Pi's cost cap (`session.maxCost`; Oh My Pi gives the result the code `cost_cap` and
 sends no request) climbs the ladder too: the re-sent prompt and the notice name the cost cap, and
 the next send after a person raises the cap goes through. A turn that no model the session may
@@ -2089,24 +2087,24 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
 
 ## A pod no reader can read
 
-An issue pod that nothing uses can stay for days, on an old worker image and with an old size,
-because the daemon cannot read its workspace. Read the pod's hold and its records:
+No issue pod stays because no reader can read its workspace.
+The daemon reads no workspace before an update round replaces a pod, or before it closes the pod of an issue that left the workflow.
+So it records no `workspace_unread` or `workspace_no_reader` hold, and no `unowned_` form of either.
+At boot, it ends each `unpushed_work`, `workspace_unread` or `workspace_no_reader` hold, or `unowned_` form of one, that an earlier release recorded.
+It also deletes each `workspace-no-reader` notice that was not sent.
+`legion state --json` no longer has the `podReleaseRecords` key.
+
+The daemon does not shut down an issue's pod for idle time.
+When an issue other than its tree's root leaves the workflow while its tree still runs, the daemon's idle pass, which runs once a minute, closes the issue's pod.
+If that pod still stands, read what keeps it:
 
 ```sh
-legion state --config legion.yaml --json | jq '.issues["WIDGETS-12"] | {podHold, podReleaseRecords}'
+legion state --config legion.yaml --json | jq '.issues["WIDGETS-12"].podHold'
 ```
 
-- **`workspace_unread`** or **`unowned_workspace_unread`**: a read of the workspace failed. It ran
-  out of time, the shim or the launcher refused it, or no launcher of the pod was ready. The
-  daemon reads the pod again after an hour, and a clean read ends the hold.
-- **`workspace_no_reader`** or **`unowned_workspace_no_reader`**: no reader of the pod can read
-  its workspace.
-  [A pod no reader can read](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/a-pod-no-reader-can-read.md#a-pod-no-reader-can-read)
-  says how the daemon decides it, what the `workspace-no-reader` notice and `podReleaseRecords`
-  hold, what ends the hold, and what an operator does. To record a person's confirmation, run
-  `legion issue confirm-pod-release` as
-  [Confirm the release of a pod no reader can read](/legion/legion/running-legion/#confirm-the-release-of-a-pod-no-reader-can-read)
-  shows.
+`reason` names the hold, such as `paused`, `in_turn` or `background_work`.
+For `background_work`, `detail` names the background work that a role reports.
+No confirmation lets a pod go: [Confirm the release of a pod no reader can read](/legion/legion/running-legion/#confirm-the-release-of-a-pod-no-reader-can-read) says what the daemon does instead.
 
 ## The work loops or stops
 
@@ -2986,8 +2984,9 @@ A person can end the repeated line with an edit or move that writes the issue's 
   daemon to reconcile the issue from Dispatch.
 - **`intake: a durable consumer's physical name could not be settled`** (an error line with
   `consumer`, `physical`, `op` and `error`). The daemon runs with `consumer_names: fresh`, so
-  each of its durable consumers, including `legion-go-<project>-dispatch`, `-wake`, `-kept` and
-  the hand-off consumer `legion-go-<token>-answers` (`consumer`), is a physical consumer of its own at each creation,
+  each of its durable consumers, including `legion-go-<project>-dispatch`, `-wake`, `-kept`, the
+  five more that `scoped_nats_intake` opens (`-project`, `-project-access`, `-private-dispatch`,
+  `-private-project` and `-private-wake`) and the hand-off consumer `legion-go-<token>-answers` (`consumer`), is a physical consumer of its own at each creation,
   `<logical>~<id>` (`physical`, empty when none was read), which the logical name's row of the
   daemon's `intake_consumers` table selects. One step of settling that name failed (`op`): `select`
   refuses before anything is made, `create` and `missing_current` are a create, `recover` settles a

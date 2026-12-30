@@ -37,21 +37,25 @@ const (
 	RefuseKindHostRefused = "host_refused"
 )
 
-// Why mail may be missing. Generated from SESSION_MAIL_GAP_KINDS.
+// What a gap tells: that mail may be lost, that a replaced session went back to its old path and gets its mail itself,
+// or that mail went to another session. Generated from SESSION_MAIL_GAP_KINDS.
 const (
 	SessionMailGapKindLost     = "lost"
 	SessionMailGapKindWentBack = "went_back"
+	SessionMailGapKindWentTo   = "went_to"
 )
 
 // The most copies, gaps, copies given again and mailboxes of one page, and the most bytes of a mailbox_id or
-// a log_id. Generated from SESSION_MAIL_PAGE_MAX_COPIES, SESSION_MAIL_PAGE_MAX_GAPS,
-// SESSION_MAIL_PAGE_MAX_GIVEN_AGAIN, SESSION_MAIL_PAGE_MAX_MAILBOXES and SESSION_STORE_ID_MAX_BYTES.
+// a log_id and of a word of a session's calls. Generated from SESSION_MAIL_PAGE_MAX_COPIES,
+// SESSION_MAIL_PAGE_MAX_GAPS, SESSION_MAIL_PAGE_MAX_GIVEN_AGAIN, SESSION_MAIL_PAGE_MAX_MAILBOXES,
+// SESSION_STORE_ID_MAX_BYTES and SESSION_WORD_MAX_BYTES.
 const (
 	SessionMailPageMaxCopies     = 100
 	SessionMailPageMaxGaps       = 32
 	SessionMailPageMaxGivenAgain = 16
-	SessionMailPageMaxMailboxes  = 64
+	SessionMailPageMaxMailboxes  = 65
 	SessionStoreIDMaxBytes       = 97
+	SessionWordMaxBytes          = 64
 )
 
 var (
@@ -65,10 +69,11 @@ const (
 	SessionCallRefusalBadRequest   = "bad_request"
 	SessionCallRefusalOtherMailbox = "other_mailbox"
 	SessionCallRefusalNoList       = "no_list"
+	SessionCallRefusalListTooLarge = "list_too_large"
 )
 
 // sessionCallRefusals is every code, in SESSION_CALL_REFUSALS's order.
-var sessionCallRefusals = []string{SessionCallRefusalUnavailable, SessionCallRefusalBadRequest, SessionCallRefusalOtherMailbox, SessionCallRefusalNoList}
+var sessionCallRefusals = []string{SessionCallRefusalUnavailable, SessionCallRefusalBadRequest, SessionCallRefusalOtherMailbox, SessionCallRefusalNoList, SessionCallRefusalListTooLarge}
 
 // Generated from SESSION_MAIL_COPY_KINDS.
 const (
