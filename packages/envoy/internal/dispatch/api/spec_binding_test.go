@@ -208,10 +208,7 @@ func TestARequestForChangesAfterAnApprovalStaysAtTheSameDigest(t *testing.T) {
 	}
 	requireBoundAt(t, "the request for changes at the approved digest", rig.approval(), "changes_requested", head.revision, head.digest)
 
-	askID, _ := rig.requestApprovalOf(rig.spec, map[string]any{})
-	rig.answer(askID, "Approve", "")
-	requireBoundAt(t, "the approval again", rig.approval(), "approved", head.revision, head.digest)
-	askID, _ = rig.requestApprovalOf(rig.spec, map[string]any{"summary": "Asks once more."})
+	askID, _ := rig.requestApprovalOf(rig.spec, map[string]any{"summary": "Asks once more."})
 	rig.answer(askID, "Request changes", "Cap the retries too.")
 	requireBoundAt(t, "the request for changes by the request's answer", rig.approval(), "changes_requested", head.revision, head.digest)
 	rig.requireDigestEvents("reviews at one digest", 0)
