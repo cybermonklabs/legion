@@ -1785,7 +1785,10 @@ impl World {
         match peer {
             Some(Peer::Inet(address)) => {
                 // Where the work did not say it, the machine does.
-                let says = || std::fs::read("/proc/sys/net/ipv6/bindv6only").is_ok_and(|set| set.starts_with(b"1"));
+                let says = || match std::fs::read("/proc/sys/net/ipv6/bindv6only") {
+                    Ok(set) => set.starts_with(b"1"),
+                    Err(error) => error.kind() != std::io::ErrorKind::NotFound, // then it is of nobody but itself
+                };
                 let of_six = inode.filter(|_| address.is_ipv6());
                 let only_six = of_six.is_some_and(|inode| *state.only_six.entry(inode).or_insert_with(says));
                 state.has_port((protocol, address.port()), OwnPort { ip: address.ip(), only_six, by: target });
@@ -1927,7 +1930,9 @@ impl World {
     /// its output are pipes to the recorder's own client, which says itself what it puts there, and it has only standard
     /// error beside them.
     pub fn inherited(&self, piped: bool) {
-        let open = std::fs::read_dir("/proc/self/fd").into_iter().flatten();
+        let Ok(open) = std::fs::read_dir("/proc/self/fd") else {
+            return self.blind("nobody could see which descriptors the work was born with".to_owned());
+        };
         let mut open: Vec<i32> = open.filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok()).collect();
         open.retain(|fd| !piped || *fd == 2);
         open.sort_unstable();

@@ -684,6 +684,35 @@ fn what_a_helper_read_for_one_unit_counts_for_the_next() {
     );
 }
 
+/// The kernel cuts the name of a program behind 15 bytes, also in the middle of a letter. What is no text then is still a
+/// process, which can hold what it read.
+#[test]
+fn a_helper_whose_name_is_cut_in_the_middle_of_a_letter_counts_as_any_other() {
+    for (program, name) in [("abcdefghijklmno", "helper-named"), ("abcdefghijklmn\u{e9}", "helper-cut")] {
+        for is_first in [true, false] {
+            let (scratch, settings) = ready(name);
+            std::os::unix::fs::symlink("/bin/sh", scratch.at.join(program)).unwrap();
+            let line = "while read what; do test -n \"$kept\" || read kept < $what; echo $kept; done";
+            scratch.write("helper.sh", line);
+            let mut worker = start(&settings, &scratch.at);
+            let starts = format!("starts {} helper.sh", scratch.at.join(program).display());
+            let begins = if is_first { [&*starts, "begin one"] } else { ["begin one", &*starts] };
+            for order in begins.into_iter().chain(["ask a.txt", "end one", "begin two", "ask b.txt", "end two"]) {
+                assert_eq!(worker.ask(order), "ok", "{order}");
+            }
+            let one = worker.watched.seen("one", &[], &[]);
+            let runs_on = one.gaps.iter().any(|gap| gap.contains("left the process"));
+            assert_eq!(runs_on, !is_first, "{program}: {:?}", one.gaps);
+            let mut lists = Lists::default();
+            drop(lists.all(&one));
+            let two = worker.watched.seen("two", &[], &[]);
+            let has = files(&lists.all(&two)).contains(&"a.txt".to_owned());
+            assert!(has, "{program}, started first: {is_first}: `two` got what was in a.txt");
+            worker.end();
+        }
+    }
+}
+
 #[test]
 fn a_helper_that_was_started_while_two_units_were_open_is_found_at_both_ends() {
     let (scratch, settings) = ready("two-open-helper");
