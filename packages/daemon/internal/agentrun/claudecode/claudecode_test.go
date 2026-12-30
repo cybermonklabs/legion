@@ -458,6 +458,7 @@ func TestPlaceOfAMessage(t *testing.T) {
 		"its row before a compaction":         {later: []string{compact}, sought: agentrun.Sought{ID: "r1"}},
 		"the first message of a row":          {later: []string{joined}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("One."), acp.TextBlock("More of it.")}}, want: agentrun.Place{Message: "j1", Row: "j1", Blocks: 2}},
 		"the last message of a row":           {later: []string{joined}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Two.")}}, want: agentrun.Place{Message: "j1", Row: "j1", Block: 2, Blocks: 1}},
+		"a message with one line break less":  {later: []string{row("r6", `[{"type":"text","text":"Stop it.\n"}]`)}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Stop it.")}}, want: agentrun.Place{Message: "s1", Row: "r3", Later: 3}},
 		"parts of two messages of a row":      {later: []string{joined}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("One."), acp.TextBlock("Two.")}}},
 		"the same message after a compaction": {later: []string{compact, row("r6", `[{"type":"text","text":"Do it."}]`)}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Do it.")}}, want: agentrun.Place{Message: "r6", Row: "r6"}},
 	} {

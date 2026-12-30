@@ -578,6 +578,94 @@ func TestAMessageThatATurnDidNotReadGetsATurn(t *testing.T) {
 	})
 }
 
+func TestAMessageThatAppearsSoonAfterItsTurnGetsNoTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := steered(t)
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			text := <-turn.Steers()
+			time.AfterFunc(time.Second, func() { turn.ShowSteered(text) })
+			return agentruntest.Outcome{}
+		}
+		v := r.viewAs(ana, "write")
+		r.turn("m-1", "Do it.").next()
+		pass(time.Second)
+		v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+		pass(time.Hour)
+		wantPrompts(t, r, "Do it.")
+		v.saw("m-1: Do it., by ", "m-1 is saved", "m-81: Use main., by "+ana, "m-81 is saved")
+	})
+}
+
+func (v *viewer) asks(message, text string) string {
+	v.r.t.Helper()
+	v.asked++
+	v.send(map[string]any{"id": v.asked, "method": legionacp.MethodSteering, "params": written(v, message, text, nil)})
+	return fmt.Sprint(v.asked)
+}
+
+func TestARepeatWaitsUntilTheProgramHasTheMessage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		var hangs atomic.Bool
+		goesOn, now := make(chan struct{}), make(chan struct{})
+		close(now)
+		r.agent.Hang = func() <-chan struct{} {
+			if hangs.Load() {
+				return goesOn
+			}
+			return now
+		}
+		r.agent.Steering, r.agent.Unshown = true, true
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			return turn.Hold()
+		}
+		r.launch()
+		v := r.viewAs(ana, "write")
+		r.turn("m-1", "Do it.").next()
+		pass(time.Second)
+		hangs.Store(true)
+		first := v.asks("m-81", "Use main.")
+		pass(time.Second)
+		second := v.asks("m-81", "Use main.")
+		pass(time.Second)
+		v.ended(first, "")
+		v.ended(second, "")
+		close(goesOn)
+		pass(time.Second)
+		v.ended(first, `{"outcome":"injected"}`)
+		v.ended(second, `{"outcome":"injected"}`)
+	})
+}
+
+func TestNoMessageGoesIntoATurnThatIsStopped(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := steered(t)
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			<-turn.Done()
+			time.Sleep(3 * time.Second)
+			return agentruntest.Outcome{Stop: acp.StopReasonCancelled}
+		}
+		v := r.viewAs(ana, "write")
+		turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
+		pass(time.Second)
+		v.stop(turn)
+		pass(time.Second)
+		asked := v.asks("m-81", "Use main.")
+		pass(time.Second)
+		v.ended(asked, "")
+		pass(10 * time.Second)
+		v.ended(asked, `{"outcome":"promptRequired"}`)
+		for _, request := range r.agent.Requests() {
+			if request.Method == legionacp.MethodSteering {
+				t.Fatalf("the program got the message %s during a turn that was stopped", request.Params)
+			}
+		}
+	})
+}
+
 type withholds struct{ agentrun.Program }
 
 func (withholds) Withholds() map[string]string {

@@ -511,8 +511,8 @@ func TestTheClientsHaveTheEndAlsoWhenTheJournalCannotSave(t *testing.T) {
 				if err := r.over(); err == nil {
 					t.Fatal("the end was saved, so this shows nothing")
 				}
-				if took := time.Since(began); took > 10*time.Second {
-					t.Fatalf("the end took %v, want 10 s at most", took)
+				if took := time.Since(began); took < 9*time.Second || took > 10*time.Second {
+					t.Fatalf("the end took %v, want 10 s, in which the journal can come back", took)
 				}
 			})
 		})
@@ -532,6 +532,39 @@ func TestAClientThatReadsNothingDoesNotHoldTheEnd(t *testing.T) {
 		}
 		if took := time.Since(asked); took > 5*time.Second {
 			t.Errorf("the end of the agent took %v, want at most 5 seconds", took)
+		}
+	})
+}
+
+func TestAClientThatReadsNothingHasFiveSecondsAfterALateEnd(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := start(t)
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			return turn.Hold()
+		}
+		v := r.view("watch")
+		stuck := r.clients.dial()
+		if _, err := fmt.Fprintf(stuck, `{"jsonrpc":"2.0","id":1,"method":%q,"params":{}}`+"\n", legionacp.MethodAttach); err != nil {
+			t.Fatal(err)
+		}
+		r.turn("m-1", "Do it.").next()
+		pass(time.Second)
+		back := r.journalAway()
+		r.stop()
+		pass(2 * time.Second)
+		back()
+		for told := false; !told; time.Sleep(time.Millisecond) {
+			v.mu.Lock()
+			told = v.closed
+			v.mu.Unlock()
+		}
+		told := time.Now()
+		if err := r.over(); err != nil {
+			t.Fatal(err)
+		}
+		if had := time.Since(told); had < 4900*time.Millisecond || had > 5*time.Second {
+			t.Errorf("a client that reads nothing had %v after the end, want 5 s", had)
 		}
 	})
 }

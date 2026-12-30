@@ -888,6 +888,31 @@ func TestADroppedMessageStaysSoUntilATurnCompletes(t *testing.T) {
 	}
 }
 
+func TestADroppedMessageGoesInAtANewTime(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		stops bool
+		want  time.Time
+	}{
+		"a person stopped the turn": {true, start.Add(time.Minute)},
+		"the turn was interrupted":  {false, start},
+	} {
+		r := newRig(t)
+		turn := r.begin("message-1")
+		r.must(r.Steer("message-2"))
+		if tc.stops {
+			r.must(r.Stop(turn))
+		}
+		r.end(turn, launcherwire.EndReasonInterrupted)
+		r.at = start.Add(time.Minute)
+		r.begin("message-2")
+		r.reopen()
+		if got := r.Message("message-2").Went; !got.Equal(tc.want) {
+			t.Errorf("%s: the message went in at %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
 func TestAMessageWaitsSinceTheTurnThatItCameIn(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)

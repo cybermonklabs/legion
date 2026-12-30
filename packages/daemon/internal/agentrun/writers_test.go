@@ -48,6 +48,27 @@ func message(delivery, text, writer string, at int64) string {
 	return fmt.Sprintf("%q: %s by %q at %d", delivery, text, writer, at)
 }
 
+func TestTwoEqualMessagesThatAreReadTogetherHaveNoWriterAfterARestart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := steered(t)
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			turn.ShowSteered(<-turn.Steers(), <-turn.Steers())
+			turn.Say("Done.")
+			return agentruntest.Outcome{}
+		}
+		a, b := r.viewAs(ana, "write"), r.viewAs(ben, "write")
+		began := time.Now().UnixMilli()
+		r.turn("m-1", "Do it.").next()
+		pass(time.Second)
+		a.steer("m-2", "Yes.", legionacp.OutcomeInjected)
+		b.steer("m-3", "Yes.", legionacp.OutcomeInjected)
+		pass(time.Minute)
+		r.dies()
+		wantLines(t, r.view("watch").messages(), message("m-1", "Do it.", "", began), message("", "Yes.\n", "", 0), message("", "Yes.", "", 0))
+	})
+}
+
 func TestEachMessageKeepsItsWriterOverARestart(t *testing.T) {
 	for name, tc := range map[string]struct {
 		later    time.Duration
