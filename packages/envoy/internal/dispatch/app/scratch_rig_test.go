@@ -1,0 +1,164 @@
+package app_test
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
+	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchhandlers"
+	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchops"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func scratchRows() app.Module {
+	return app.Module{Name: "scratch", Build: func(core.Deps) app.Built {
+		var rows []core.Route
+		for _, form := range scratchhandlers.Forms(scratchHooks) {
+			rows = append(rows, api.TestRow(form.Binding, form.Row)...)
+		}
+		return app.Built{Rows: rows}
+	}}
+}
+
+const (
+	scratchOrigin = "https://dispatch.test"
+	ofACME        = "a-session-of-acme"
+	readOnly      = "a-reader"
+)
+
+type scratchForms struct {
+	operations, rows http.Handler
+	caller           *ciphertokentest.Caller
+}
+
+func newScratchForms(t *testing.T) scratchForms {
+	t.Helper()
+	broker, caller := ciphertokentest.NewStubBroker(t), ciphertokentest.NewCaller(t)
+	live := ciphertoken.Introspection{
+		Active: true, Session: "a-session", ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)),
+		ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
+	}
+	writer, reader := live, live
+	writer.Person, writer.ProjectScope, writer.Projects, writer.Scope = "alice@example.com", ciphertoken.ProjectScopeNamed, []string{"ACME"}, "dispatch.write"
+	reader.Service, reader.ProjectScope, reader.Scope = "system:serviceaccount:example:reader", ciphertoken.ProjectScopeNone, ciphertoken.ScopeRead
+	broker.Says(ofACME, writer)
+	broker.Says(readOnly, reader)
+	account := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(account, []byte("dispatch-account-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	serve := func(options ...apptest.Option) http.Handler {
+		database := storetest.Open(t)
+		if _, err := database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee, visibility, owner) values
+			('ACME', 'Acme', 'bob', 'public', null), ('BRONZE', 'Bronze', 'bob', 'public', null), ('HIDDEN', 'Hidden', 'bob', 'private', 'bob')`); err != nil {
+			t.Fatal(err)
+		}
+		tokens, err := ciphertoken.New(ciphertoken.Options{
+			BrokerURL: broker.Server.URL, Account: ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", account),
+			Origins: []string{scratchOrigin}, Replay: dpopreplay.NewDPoPProofs(database.Pool), Address: auth.ForwardedAddress,
+			WaitArm: testwait.BoundArm(t), ServesReadOnly: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return apptest.New(t, append(options, apptest.WithDatabase(database), apptest.WithBrokerTokens(tokens))...).Mux
+	}
+	return scratchForms{
+		operations: serve(apptest.WithModule(scratchModule()), apptest.WithSet(scratchops.Operations)),
+		rows:       serve(apptest.WithModule(scratchRows())),
+		caller:     caller,
+	}
+}
+
+type scratchRequest struct {
+	method, path  string
+	person, token string
+	body          string
+	headers       []string
+}
+
+func (forms scratchForms) build(t *testing.T, sent scratchRequest) *http.Request {
+	t.Helper()
+	request := httptest.NewRequestWithContext(t.Context(), sent.method, sent.path, strings.NewReader(sent.body))
+	if sent.body != "" {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	if sent.person != "" {
+		request.Header.Set(identity.UserHeader, sent.person)
+	}
+	if sent.token != "" {
+		signed := forms.caller.Signed(t, sent.method, scratchOrigin+sent.path, sent.token)
+		request.Header.Set("Authorization", signed.Header.Get("Authorization"))
+		request.Header.Set("DPoP", signed.Header.Get("DPoP"))
+	}
+	for index := 0; index < len(sent.headers); index += 2 {
+		request.Header.Set(sent.headers[index], sent.headers[index+1])
+	}
+	return request
+}
+
+type recordedAnswer struct {
+	*httptest.ResponseRecorder
+	flushes []int
+}
+
+func (answer *recordedAnswer) Flush() {
+	answer.ResponseRecorder.Flush()
+	answer.flushes = append(answer.flushes, answer.Body.Len())
+}
+
+func (forms scratchForms) same(t *testing.T, why string, sent scratchRequest) *recordedAnswer {
+	t.Helper()
+	operation, row := &recordedAnswer{ResponseRecorder: httptest.NewRecorder()}, &recordedAnswer{ResponseRecorder: httptest.NewRecorder()}
+	forms.operations.ServeHTTP(operation, forms.build(t, sent))
+	forms.rows.ServeHTTP(row, forms.build(t, sent))
+	if operation.Code != row.Code || operation.Body.String() != row.Body.String() || !reflect.DeepEqual(operation.Header(), row.Header()) {
+		t.Errorf("%s: the operation answered %d %v %q, and its row %d %v %q", why,
+			operation.Code, operation.Header(), operation.Body, row.Code, row.Header(), row.Body)
+	}
+	if !slices.Equal(operation.flushes, row.flushes) {
+		t.Errorf("%s: the operation flushed at the bytes %v, and its row at %v", why, operation.flushes, row.flushes)
+	}
+	return row
+}
+
+func (forms scratchForms) answers(t *testing.T, why string, sent scratchRequest, status int, starting string) *recordedAnswer {
+	t.Helper()
+	row := forms.same(t, why, sent)
+	if row.Code != status || !strings.HasPrefix(row.Body.String(), starting) {
+		t.Errorf("%s: the row answered %d %q, want %d and a body that starts with %q", why, row.Code, row.Body, status, starting)
+	}
+	return row
+}
+
+type signedIn struct{ person string }
+
+func (transport signedIn) RoundTrip(request *http.Request) (*http.Response, error) {
+	request = request.Clone(request.Context())
+	request.Header.Set(identity.UserHeader, transport.person)
+	return http.DefaultTransport.RoundTrip(request)
+}
+
+func (forms scratchForms) called(t *testing.T) (*http.Client, string) {
+	t.Helper()
+	server := httptest.NewServer(forms.operations)
+	testcleanup.Add(t, server.Close)
+	return &http.Client{Transport: signedIn{"alice"}}, server.URL
+}
