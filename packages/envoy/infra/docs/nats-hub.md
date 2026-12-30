@@ -402,7 +402,8 @@ is required: without it nats-server sends each connecting client's token to the 
 unsealed, on `$SYS.REQ.USER.AUTH`. The service connects as `authCallout.serviceUser`, an entry of
 `users` granted, as `permissions`, publish `$SYS._INBOX.>` and subscribe `$SYS.REQ.USER.AUTH`, alone or
 with the queue `envoy-auth`; with `privateProjects` the hub enforces it, refusing a service user of any
-other kind and one granted more (below). There is no `accounts` block: the service places each client in the global
+other kind and one granted more (below), and with `streamsOperatorMade` it refuses one granted more.
+There is no `accounts` block: the service places each client in the global
 account, beside the static users, so turning the callout on moves no stream.
 
 A hub with `authCallout` keeps its own session listener (`listener`, or `gcp:ClusteredNatsHub`'s
@@ -430,8 +431,11 @@ While the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` is `true`, this service k
 whole, and of the logins that the auth service answers, only it and the operator can create or update
 a stream: this service only the streams of the topology table, by name, and it can delete none. A
 static user that holds a copy of the grant does not keep it: with the hub's `streamsOperatorMade`
-input true, the render takes the stream calls out of every static user's rules. So on such a hub, run
-the Job with its service identity.
+input true, the render takes the stream calls out of every static user's rules but the auth service's
+own. So on such a hub, run the Job with its service identity. The auth service's own user renders as
+given, so with that input true the hub refuses it a wider grant than the auth service's, as
+`streamsOperatorMade: callout.serviceUser "<name>": <publish|subscribe>.allow[<i>] "<entry>" is wider
+than the auth service's grant, …`.
 
 The two settings take effect apart. A login that the auth service answered keeps its grant until it
 ends, after 15 minutes at most, and a broker replica that still runs without the setting still
@@ -2751,8 +2755,8 @@ takes the durable over within seconds of the first pod's stop (the delivery leas
 `cmd/listener/README.md`). With a listener build without the delivery lease, whose `/healthz`
 carries no `role`, the second instead waits 135 seconds to bind the durable, then exits, and is
 restarted again and again.
-The durable allows 200 deliveries of a message (`MaxDeliver`). The listener itself makes the 20th
-delivery, or a later one, the last try once its receive term is five minutes old
+The durable sets no limit on the deliveries of a message (`MaxDeliver` is -1). The listener makes the
+20th delivery, or a later one, the last try once its receive term is five minutes old
 (`cmd/listener/README.md`, "The delivery lease").
 The module's README lists the five objects the listener's name carries
 ([The session listener](../README.md#the-session-listener)).
