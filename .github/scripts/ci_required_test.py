@@ -349,6 +349,36 @@ class RequiredTest(RequiredFixture):
                     self.assertEqual(expected, inputs(base, head)[-1])
                     base = head
 
+    def test_design_lint_uses_only_ignore_files_staged_for_biome(self):
+        inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
+        self.write('.gitignore', '*.BACKUP.*\n')
+        for package, sources in [('dispatch', 'web/src'), ('proof-editor', 'src')]:
+            root = f'packages/{package}'
+            self.write(f'{root}/BUILD')
+            self.write(f'{root}/.gitignore', f'/{sources}/parent-ignored.tsx\n!/{sources}/panel.BACKUP.tsx\n')
+            self.write(f'{root}/{sources}/.gitignore', '/source-ignored.tsx\n')
+            base = self.commit()
+            for name, expected in [('parent-ignored.tsx', {'check_biome_design'}),
+                                   ('panel.BACKUP.tsx', set()), ('source-ignored.tsx', set())]:
+                with self.subTest(root=root, name=name), contextlib.chdir(self.root):
+                    path = f'{root}/{sources}/{name}'
+                    self.write(path, 'export const button = <button />;')
+                    self.git('add', '-f', '--', path)
+                    head = self.commit()
+                    self.assertEqual(expected, inputs(base, head)[-1])
+                base = head
+
+    def test_design_plugins_cannot_hide_behind_a_package_boundary(self):
+        inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
+        for boundary in ('BUILD', 'experimental/BUILD.bazel'):
+            with self.subTest(boundary=boundary), contextlib.chdir(self.root):
+                self.git('checkout', '-q', '--detach', self.base)
+                self.write('scripts/biome-design/experimental/uncovered.grit')
+                self.write('scripts/biome-design/' + boundary)
+                head = self.commit()
+                with self.assertRaisesRegex(SystemExit, 'scripts/biome-design'):
+                    inputs(self.base, head)
+
     def test_design_lint_ignores_deleted_sources_and_excluded_files(self):
         inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
         web = 'packages/dispatch/web/src'

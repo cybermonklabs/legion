@@ -18,6 +18,17 @@ delivery_rank_tests()
 # gazelle:exclude nats-census
 # gazelle:exclude red-at-base
 
+[
+    fail("Design plugins must stay in //scripts, not //scripts/%s" % child)
+    for child in subpackages(
+        include = [
+            "biome-design",
+            "biome-design/**",
+        ],
+        allow_empty = True,
+    )
+]
+
 bun_script_test(
     name = "check_biome_design",
     size = "small",
