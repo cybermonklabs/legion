@@ -1703,11 +1703,10 @@ func (m *sessionRelays) relayReturned(ctx context.Context, run *relayRun) {
 // the run's first restart that registration's new epoch would then only wake the run, and the
 // restart's pull would drop the wake (relayRun.dropWake).
 // Each branch starts its call budget (relayRestartCallBudget) on the relay's clock after taking
-// the session's lock. The check of the filter that it wrote runs in what is left of that budget. Where
-// that is less than relaySettleLeast, a restart that succeeded or made a consumer gets that long
-// (settleTime), and the lock is held that much longer. Any other gets no more: its old filter tells the
-// next restart to begin at the floor, and a correction would hide that a waiting pull request has passed
-// a message. The pull it starts is not one of those calls: it lasts as long as the run, so
+// the session's lock. The check of the filter that it wrote runs in what is left of that budget and gets
+// no more: the old filter of a consumer tells the next restart to begin at the floor, and a correction
+// would hide that a waiting pull request has passed a message.
+// The pull it starts is not one of those calls: it lasts as long as the run, so
 // it is started under the run's context, ctx, which only the run's end ends. A pull of a run that
 // has ended sends nothing (bus.SessionConsumers.Pull), and the restart returns relayEnded
 // (restartFailed); a pull started after the budget ran out, which a settle whose read of the
@@ -1721,7 +1720,9 @@ func (m *sessionRelays) relayReturned(ctx context.Context, run *relayRun) {
 // as well. Where a call of this listener on the session's consumer ended since the list began, the
 // relay reads the consumer once more before it starts, for the facts of its start alone: the call can
 // have made the consumer again. No answer of that read ends or delays the start by another restart,
-// which would have a message sent again that another listener's session works on.
+// which would have a message sent again that another listener's session works on. The check after a pause
+// still compares with the listed consumer (probeIncarnationMatches), so it is that check which restarts
+// the relay where the consumer was made again.
 //
 // The observation build holds the restart at relay-before-restart, before the start call and
 // before it takes a turn or the session's lock, and at relay-after-restart-before-pull, once the
@@ -1754,6 +1755,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		start, kept, err := m.delivery.consumers.KeepListed(locked, sessionID, filter, listed)
 		var publish func()
 		if err == nil && kept {
+			run.restarted(run.listedAt, start, filter)
 			known := true
 			if called {
 				reading, cancelRead := clock.WithShownTimeout(m.clk(), locked, storeRequestWaitOr(relayFactReadMost))
@@ -1763,7 +1765,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 			if known {
 				m.looked(ctx, run, start, nil)
 			}
-			start, publish = m.restarted(run, run.listedAt, start, filter)
+			start, publish = m.recordRelayStart(run, start)
 		}
 		unlock()
 		if err == nil && kept {
@@ -1810,7 +1812,6 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	}
 	at := m.delivery.mark()
 	run.attemptedAt.Store(at)
-	callsEnd := m.clk().Now().Add(relayRestartCallBudget())
 	callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 	defer cancel()
 	locked := bus.WithLockHeld(callCtx)
@@ -1832,26 +1833,31 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	if err == nil {
 		run.missingUntil = time.Time{}
 	}
-	if start.Created || err != nil && !consumerCallAnswered(err) {
+	var unconfirmed *bus.UnconfirmedCreateError
+	if start.Created || errors.As(err, &unconfirmed) || err != nil && !consumerCallAnswered(err) {
 		m.delivery.registrations.mark(sessionID)
 	}
 	var holds bool
 	var settleLost error
 	if err == nil || !consumerCallAnswered(err) {
-		settling, cancelSettle := m.settleTime(ctx, callCtx, callsEnd, err)
-		holds, settleLost = m.settleFilter(bus.WithLockHeld(settling), sessionID, revision)
-		cancelSettle()
+		holds, settleLost = m.settleFilter(locked, sessionID, revision)
 	}
 	var publish func()
+	var refused bool
 	if err == nil && settleLost == nil && !holds {
+		run.restarted(at, start, filter)
 		reading, cancelRead := clock.WithShownTimeout(m.clk(), locked, storeRequestWaitOr(relayFactReadMost))
 		start, err = m.cfg.client.OnItsStream(reading, start)
 		cancelRead()
-		if err == nil {
-			start, publish = m.restarted(run, at, start, filter)
+		if refused = err != nil; !refused {
+			start, publish = m.recordRelayStart(run, start)
 		}
 	}
 	unlock()
+	if refused && ctx.Err() == nil {
+		m.stopLost(run)
+		run.dropWake()
+	}
 	switch {
 	case err == nil && (settleLost != nil || holds):
 		if settleLost != nil {
@@ -1899,24 +1905,20 @@ func relayRestartCallBudget() time.Duration {
 	return storeRequestWaitOr(sessionConsumerCallTimeout)
 }
 
-const (
-	relaySettleLeast  = time.Second
-	relayFactReadMost = time.Second
-)
+const relayFactReadMost = time.Second
 
-func (m *sessionRelays) settleTime(ctx, restart context.Context, ends time.Time, err error) (context.Context, context.CancelFunc) {
-	least := storeRequestWaitOr(relaySettleLeast)
-	var created *bus.UnconfirmedCreateError
-	if err != nil && !errors.As(err, &created) || ends.Sub(m.clk().Now()) >= least {
-		return restart, func() {}
-	}
-	return clock.WithShownTimeout(m.clk(), ctx, least)
+func (r *relayRun) restarted(at uint64, start bus.SessionConsumerStart, filter []string) {
+	r.restartedAt.Store(at)
+	r.consumerName, r.consumerCreated, r.filter, r.requestLeft, r.unfollowed = start.Name, start.CreatedAt, filter, time.Time{}, false
 }
 
-func (m *sessionRelays) restarted(run *relayRun, at uint64, start bus.SessionConsumerStart, filter []string) (started bus.SessionConsumerStart, publish func()) {
-	run.restartedAt.Store(at)
-	run.consumerName, run.consumerCreated, run.filter, run.requestLeft, run.unfollowed = start.Name, start.CreatedAt, filter, time.Time{}, false
-	return m.recordRelayStart(run, start)
+func (m *sessionRelays) stopLost(run *relayRun) {
+	if run.lost == nil {
+		return
+	}
+	m.forget(run, relayForgetPullEnd)
+	run.lost.Stop()
+	run.lost = nil
 }
 
 func (m *sessionRelays) storedFilter(ctx context.Context, sessionID string) ([]string, uint64, rebuildRead, error) {
@@ -2620,11 +2622,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	recordCtx, cancelRecord := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 	m.recordLastFloor(recordCtx, sessionID, start)
 	cancelRecord()
-	if run.lost != nil {
-		m.forget(run, relayForgetPullEnd)
-		run.lost.Stop()
-		run.lost = nil
-	}
+	m.stopLost(run)
 	endedByPull := false
 	defer func() {
 		now := m.clk().Now()

@@ -63,11 +63,8 @@ const (
 // lock and no other session's. The count is what the caller's budget can really spend, since the
 // whole loop runs inside the caller's five-second call timeout (sessionConsumerCallTimeout), a
 // relay restart's own calls included: five passes are ten round trips to the server, and that
-// budget covers them at a quarter of a second each with the restart's beside them. Where those
-// calls leave less than relaySettleLeast of it, a restart that succeeded, or that made a consumer
-// and then failed (bus.UnconfirmedCreateError), gives the loop that long instead
-// (sessionRelays.settleTime). A loop a route's client waits for - the repair after a registration,
-// and an unsubscribe's refollow -
+// budget covers them at a quarter of a second each with the restart's beside them. A loop a
+// route's client waits for - the repair after a registration, and an unsubscribe's refollow -
 // runs inside that route's shorter budget (sendRequestBudget), which the repair shares with the
 // registration's store work and its other consumer calls. One writer racing a repair settles in
 // two passes, and five leaves room for the two listeners of a rolling deploy with an unsubscribe
@@ -429,8 +426,7 @@ func lostWaitEnded(ctx context.Context, err error) error {
 }
 
 func consumerCallAnswered(err error) bool {
-	var created *bus.UnconfirmedCreateError
-	if errors.As(err, &created) || errors.Is(err, bus.ErrConsumerWriteUnconfirmed) {
+	if errors.Is(err, bus.ErrConsumerWriteUnconfirmed) {
 		return false
 	}
 	var api *jetstream.APIError
