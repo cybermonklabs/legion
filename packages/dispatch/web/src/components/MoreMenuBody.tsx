@@ -27,6 +27,7 @@ export function MorePanelItem({ "aria-disabled": held, ref, ...props }: PanelIte
       {...props}
       closeOnClick={false}
       disabled={held === true}
+      label={props["aria-label"]}
       ref={(item) => {
         ref.current = item;
       }}
@@ -51,6 +52,7 @@ export function MoreMenuItem({
     "aria-describedby": refusal?.id,
     "aria-label": held ? label : undefined,
     disabled: held,
+    label,
   };
   const press = heldPress(held, onPress).onClick;
   return checked === undefined ? (

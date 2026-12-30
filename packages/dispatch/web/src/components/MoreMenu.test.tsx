@@ -154,17 +154,80 @@ test("Tab and Shift+Tab walk the items, and past either end they shut the menu a
   }
 });
 
-test("a letter goes to the item that starts with it", async () => {
-  const user = userEvent.setup();
-  const view = render(<MoreMenu actions={[action("Mark all read"), action("Upload")]} />);
-  try {
-    await user.click(screen.getByRole("button", { name: "More" }));
-    await user.keyboard("u");
-    expect(screen.getByRole("menuitem", { name: "Upload" })).toHaveFocus();
-  } finally {
-    view.unmount();
-  }
-});
+for (const { key, label, more, role = "menuitem", sign } of [
+  { key: "m", label: "Mark all read", sign: "✓" },
+  { key: "u", label: "Upload", sign: "↑" },
+  { key: "n", label: "New document", sign: "+" },
+  { key: "n", label: "New priority", sign: "+" },
+  { key: "s", label: "Show Icebox", more: { checked: false }, role: "menuitemcheckbox", sign: "✓" },
+  { key: "c", label: "Columns", more: { panel: () => null }, sign: "+" },
+]) {
+  test(`the letter ${key} goes to ${label}, which is drawn after a ${sign}`, async () => {
+    const user = userEvent.setup();
+    const view = render(
+      <MoreMenu
+        actions={[
+          action("Done", { checked: false }),
+          action(label, { ...more, icon: { text: sign } }),
+        ]}
+      />
+    );
+    try {
+      await user.click(screen.getByRole("button", { name: "More" }));
+      expect(screen.getByRole("menuitemcheckbox", { name: "Done" })).toHaveFocus();
+      await user.keyboard(key);
+      expect(screen.getByRole(role, { name: label })).toHaveFocus();
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
+function InboxMore({ marked }: { marked: () => void }): ReactNode {
+  const [done, setDone] = useState(false);
+  return (
+    <MoreMenu
+      actions={[
+        action("Done", { checked: done, onPress: () => setDone((was) => !was) }),
+        action("Mark all read", { onPress: marked }),
+      ]}
+    />
+  );
+}
+
+for (const key of ["Space", "Enter"]) {
+  test(`${key} held down on Done turns it once, and the next press turns it back`, async () => {
+    const user = userEvent.setup();
+    const view = render(<InboxMore marked={() => undefined} />);
+    try {
+      await user.click(screen.getByRole("button", { name: "More" }));
+      const done = screen.getByRole("menuitemcheckbox", { name: "Done" });
+      expect(done).toHaveFocus();
+      await user.keyboard(`[${key}>4/]`);
+      expect(done).toHaveAttribute("aria-checked", "true");
+      await user.keyboard(`[${key}]`);
+      expect(done).toHaveAttribute("aria-checked", "false");
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test(`${key} held down on Mark all read marks once, and the menu stays shut`, async () => {
+    const user = userEvent.setup();
+    const marked = mock(() => {});
+    const view = render(<InboxMore marked={marked} />);
+    try {
+      const more = screen.getByRole("button", { name: "More" });
+      await user.click(more);
+      await user.keyboard(`{ArrowDown}[${key}>4/]`);
+      expect(marked).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(more).toHaveFocus();
+    } finally {
+      view.unmount();
+    }
+  });
+}
 
 test("the keys of the View panel stay in it, and Escape shuts it, then the menu", async () => {
   const user = userEvent.setup();
