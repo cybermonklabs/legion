@@ -101,7 +101,6 @@ if [ -n "${LEGION_SOURCE_TREE:-}" ]; then
   tree=${TEST_TMPDIR:?the source tree is copied under bazel test, which sets TEST_TMPDIR}/checkout
   mkdir -p "$tree"
   cp -RL "$runfiles/_main/." "$tree/"
-  # A remote worker's inputs are read-only and cp keeps their mode, but tests write into this checkout.
   chmod -R u+w "$tree"
   export LEGION_TEST_CHECKOUT=$tree
   if [ "$LEGION_SOURCE_TREE" = git ]; then

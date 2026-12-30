@@ -164,7 +164,6 @@ else
     tar --dereference --no-wildcards "${excludes[@]}" -C "$TEST_SRCDIR/_main" -cf - . |
       tar -C "$ws" -xf -
   fi
-  # A remote worker's inputs are read-only and cp and tar keep their mode, but tests write into this copy.
   chmod -R u+w "$ws"
   for relative in "${overlays[@]}"; do
     cp -RLf --no-preserve=mode "$TEST_SRCDIR/_main/$relative/." "$ws/"

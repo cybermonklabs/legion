@@ -26,7 +26,6 @@ if [ "${LEGION_HARNESS_READONLY_RUNFILES:-}" != yes ]; then
   root=$TEST_TMPDIR/root
   mkdir -p "$root"
   cp -RL "$TEST_SRCDIR/_main/." "$root/"
-  # A remote worker's inputs are read-only and cp keeps their mode, but harnesses write into this copy.
   chmod -R u+w "$root"
 fi
 export HOME=$TEST_TMPDIR/home
