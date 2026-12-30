@@ -18,7 +18,7 @@ import (
 )
 
 // AnchorBlockBackfill counts the comments that were given the block of their mark and those whose
-// mark stands in no block, or in several places.
+// mark stands in no block or in several places, or, once closed, on other words than their quote.
 type AnchorBlockBackfill struct {
 	Comments int
 	Skipped  int
@@ -89,26 +89,25 @@ func (s *Service) backfillAnchorBlock(ctx context.Context, id string) (updated, 
 	}
 
 	var encoded []byte
-	var markType string
+	row := anchoredMark{id: id}
 	switch err := tx.QueryRow(ctx, `
-		select anchor, `+commentMarkType("comments")+`
+		select anchor, `+commentMarkType("comments")+`, not (`+commentsAnchorTarget.open+`)
 		from comments
 		where id = $1 and anchor is not null and nullif(anchor->>'block_id', '') is null
 			and not anchor ? 'cleared_block_id'
-	`, id).Scan(&encoded, &markType); {
+	`, id).Scan(&encoded, &row.markType, &row.closed); {
 	case errors.Is(err, pgx.ErrNoRows):
 		return false, false, nil
 	case err != nil:
 		return false, false, fmt.Errorf("read comment anchor %s under its owner: %w", id, err)
 	}
-	var anchor model.Anchor
-	if err := model.DecodeAnchor(encoded, &anchor); err != nil {
+	if err := model.DecodeAnchor(encoded, &row.anchor); err != nil {
 		return false, false, fmt.Errorf("decode comment anchor block: %w", err)
 	}
 
 	joined, ledger := s.Join(ctx, tx)
 	defer ledger.Discard()
-	blockID, err := s.blockOfTheRowsMark(joined, anchor.ArtifactID, pmdoc.MarkRef{Type: markType, ID: anchor.MarkID})
+	blockID, err := s.blockOfTheRowsMark(joined, row)
 	if err != nil {
 		return false, false, fmt.Errorf("find the mark of comment anchor %s: %w", id, err)
 	}
@@ -131,8 +130,9 @@ func (s *Service) backfillAnchorBlock(ctx context.Context, id string) (updated, 
 	return command.RowsAffected() > 0, false, nil
 }
 
-func (s *Service) blockOfTheRowsMark(ctx context.Context, artifactID string, ref pmdoc.MarkRef) (string, error) {
-	tree, err := s.docTree(ctx, artifactID)
+func (s *Service) blockOfTheRowsMark(ctx context.Context, row anchoredMark) (string, error) {
+	ref := row.markRef()
+	tree, err := s.docTree(ctx, row.anchor.ArtifactID)
 	if err != nil {
 		return "", err
 	}
@@ -140,7 +140,7 @@ func (s *Service) blockOfTheRowsMark(ctx context.Context, artifactID string, ref
 		return "", nil
 	}
 	anchored, err := readAnchored(tree, MarkKind(ref.Type), ref.ID)
-	if errors.Is(err, ErrAnchorMissing) {
+	if errors.Is(err, ErrAnchorMissing) || (err == nil && row.closed && anchored.Quote != row.anchor.Quote) {
 		return "", nil
 	}
 	return anchored.BlockID, err

@@ -17,7 +17,7 @@ type uploadAnchors struct {
 	aligned              *pmdoc.StandIns
 }
 
-func (u uploadAnchors) choose(rows []anchoredMark, found map[pmdoc.MarkRef][]pmdoc.MarkFound) map[pmdoc.MarkRef]pmdoc.MarkFound {
+func (u uploadAnchors) choose(rows []anchoredMark, found map[pmdoc.MarkRef][]pmdoc.MarkFound) (map[pmdoc.MarkRef]pmdoc.MarkFound, error) {
 	named := sync.OnceValue(func() map[string][]pmdoc.Range {
 		ids := make(map[string]struct{}, len(rows))
 		for _, row := range rows {
@@ -31,22 +31,57 @@ func (u uploadAnchors) choose(rows []anchoredMark, found map[pmdoc.MarkRef][]pmd
 	for _, row := range rows {
 		ref := row.markRef()
 		if runs := found[ref]; len(runs) > 0 && chosen[ref].Quote == "" {
-			chosen[ref] = commentPlace(row.anchor, runs, named)
+			places, err := u.placesOf(row.anchor.Quote, runs)
+			if err != nil {
+				return nil, reanchorError(row, err)
+			}
+			chosen[ref] = commentPlace(row.anchor, places, named)
 		}
 	}
-	return chosen
+	return chosen, nil
 }
 
-func commentPlace(anchor model.Anchor, runs []pmdoc.MarkFound, named func() map[string][]pmdoc.Range) pmdoc.MarkFound {
+func (u uploadAnchors) placesOf(quote string, runs []pmdoc.MarkFound) ([]pmdoc.MarkFound, error) {
 	places := make([]pmdoc.MarkFound, 0, len(runs))
+	var pieces []pmdoc.Range
 	for _, run := range runs {
-		if groups := run.BlocksContaining(anchor.Quote); len(groups) > 0 {
+		if groups := run.BlocksContaining(quote); len(groups) > 0 {
 			places = append(places, groups...)
 		} else {
 			places = append(places, run)
 		}
+		for _, piece := range run.EachBlock() {
+			if !holdsQuote(piece, quote) {
+				pieces = append(pieces, piece.Range)
+			}
+		}
 	}
-	quoted := func(place pmdoc.MarkFound) bool { return strings.Contains(anchorQuote(place.Quote), anchor.Quote) }
+	if len(pieces) == 0 {
+		return places, nil
+	}
+	stretches, err := u.liveQuotes.FindPlainOver(quote, pieces)
+	if err != nil {
+		return nil, err
+	}
+	for _, stretch := range stretches {
+		if slices.ContainsFunc(runs, func(run pmdoc.MarkFound) bool { return liesIn(stretch, run.Range) }) {
+			continue
+		}
+		places = slices.DeleteFunc(places, func(place pmdoc.MarkFound) bool { return liesIn(place.Range, stretch) })
+		places = append(places, pmdoc.MarkFound{Range: stretch, Quote: quote, Attrs: runs[0].Attrs})
+	}
+	slices.SortStableFunc(places, func(a, b pmdoc.MarkFound) int { return a.Range.From - b.Range.From })
+	return places, nil
+}
+
+func holdsQuote(place pmdoc.MarkFound, quote string) bool {
+	return strings.Contains(anchorQuote(place.Quote), quote)
+}
+
+func liesIn(inner, outer pmdoc.Range) bool { return outer.From <= inner.From && inner.To <= outer.To }
+
+func commentPlace(anchor model.Anchor, places []pmdoc.MarkFound, named func() map[string][]pmdoc.Range) pmdoc.MarkFound {
+	quoted := func(place pmdoc.MarkFound) bool { return holdsQuote(place, anchor.Quote) }
 	if len(places) == 1 && quoted(places[0]) {
 		return places[0]
 	}

@@ -127,7 +127,7 @@ func (d *placesDocument) uploads(layout string) {
 		text := line[strings.Index(line, ":")+1:]
 		blocks = append(blocks, strings.NewReplacer("[", "", "]", "").Replace(text))
 	}
-	uploadDocumentVersion(d.t, d.service.store, d.service, d.artifactID, strings.Join(blocks, "\n\n")+" of the upload\n")
+	uploadDocumentVersion(d.t, d.service.store, d.service, d.artifactID, strings.Join(blocks, "\n\n")+"\n")
 	settleCurrentGeneration(d.t, d.service, d.artifactID)
 }
 
@@ -297,19 +297,32 @@ func TestAMarkOnSeveralPlacesMovesNoAnchorsBlock(t *testing.T) {
 	}
 }
 
-func TestTheAnchorBlockBackfillLeavesAMarkOnSeveralPlacesWithoutABlock(t *testing.T) {
+func TestTheAnchorBlockBackfillGivesNoBlockOfACopy(t *testing.T) {
 	t.Parallel()
-	document := newPlacesDocument(t, placesResolved, false)
-	document.settles(placesBoth)
-	report, err := document.service.BackfillAnchorBlocks(context.Background())
-	if err != nil {
-		t.Fatalf("backfill the anchor blocks: %v", err)
-	}
-	if report.Comments != 0 || report.Skipped != 1 {
-		t.Errorf("the backfill reports %#v, want the one row skipped", report)
-	}
-	if got := document.reads(); got.block != "" {
-		t.Errorf("the backfill gave the comment the block %q, want none", got.block)
+	for _, row := range []struct {
+		name, layout, block string
+		kind                placesKind
+	}{
+		{name: "both places", layout: placesBoth, kind: placesResolved},
+		{name: "the copy red alone", layout: placesRedOnly, kind: placesResolved},
+		{name: "the copy red alone, for an open comment", layout: placesRedOnly, kind: placesOpenComment, block: "a red"},
+		{name: "its own words alone", layout: "separator:separator|own:the [blue]|tail:tail", kind: placesResolved, block: "the blue"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			document := newPlacesDocument(t, row.kind, false)
+			document.settles(row.layout)
+			report, err := document.service.BackfillAnchorBlocks(context.Background())
+			if err != nil {
+				t.Fatalf("backfill the anchor blocks: %v", err)
+			}
+			if row.block == "" && (report.Comments != 0 || report.Skipped != 1) {
+				t.Errorf("the backfill reports %#v, want the one row skipped", report)
+			}
+			if got := document.reads(); got.block != row.block {
+				t.Errorf("the backfill leaves the comment on the block %q, want %q", got.block, row.block)
+			}
+		})
 	}
 }
 
@@ -380,6 +393,43 @@ func TestAnUploadMarksTheCommentsOwnPlaceAmongSeveral(t *testing.T) {
 		{name: "red directly above, blue twice in its block, after a refresh", layout: "separator:separator|red:one [red]|own:[blue] and [blue]",
 			settled: true, refreshed: "red blue",
 			block: "blue and blue", quote: "red blue", marked: "separator|one [red]|[blue] and blue"},
+		{name: "the middle of blue without the mark", layout: "separator:separator|own:the [b]lu[e]",
+			block: "the blue", quote: "blue", marked: "separator|the [blue]"},
+		{name: "the middle of blue without the mark, after a refresh that wrote no version",
+			before: "red:a red|separator:separator|own:the [b]lu[e]", layout: "red:a red|separator:separator|own:the [b]lu[e]",
+			block: "the blue", quote: "blue", marked: "a red|separator|the [blue]"},
+		{name: "the middle of blue without the mark, a copy above", layout: "red:a [blue]|separator:separator|own:the [b]lu[e]",
+			block: "the blue", quote: "blue", marked: "a blue|separator|the [blue]"},
+		{name: "the middle of blue without the mark, a copy directly below", layout: "separator:separator|own:the [b]lu[e]|red:[blue]",
+			block: "the blue", quote: "blue", marked: "separator|the [blue]|blue"},
+		{name: "the middle of blue without the mark, and the anchor names no block", layout: "separator:separator|own:the [b]lu[e]", noBlock: true,
+			block: "the blue", quote: "blue", marked: "separator|the [blue]"},
+		{name: "Enter before blue, its middle without the mark", layout: "separator:separator|own:the|:[b]lu[e]",
+			block: "blue", quote: "blue", marked: "separator|the|[blue]"},
+		{name: "both halves of blue after Enter, the middle without the mark",
+			before: "separator:separator|own:the [bl]|:[ue] and", layout: "separator:separator|own:the [b]l|:u[e] and",
+			block: "the bl", quote: "bl ue", marked: "separator|the [bl]|[ue] and"},
+		{name: "blue without the mark on its first letter", layout: "separator:separator|own:the b[lue]",
+			block: "the blue", quote: "blue", marked: "separator|the [blue]"},
+		{name: "blue without the mark on its last letter", layout: "separator:separator|own:the [blu]e",
+			block: "the blue", quote: "blue", marked: "separator|the [blue]"},
+		{name: "the whole paragraph blue without the mark on its first letter, a copy directly below", layout: "separator:separator|own:b[lue]|red:[blue]",
+			block: "blue", quote: "blue", marked: "separator|[blue]|blue"},
+		{name: "the whole paragraph blue without the mark on its last letter, a copy directly above", layout: "separator:separator|red:[blue]|own:[blu]e",
+			block: "blue", quote: "blue", marked: "separator|blue|[blue]"},
+		{name: "the whole paragraph blue without the mark on its first letter, its copy red directly below", layout: "separator:separator|own:b[lue]|red:[red]",
+			block: "blue", quote: "blue", marked: "separator|[blue]|red"},
+		{name: "the second ha of three without the mark, the comment on the last two",
+			before: "separator:separator|own:ha [ha ha]", layout: "separator:separator|own:ha ha [ha]",
+			block: "ha ha ha", quote: "ha ha", marked: "separator|ha [ha ha]"},
+		{name: "the mark on the middle alone, in two stretches of its quote",
+			before: "separator:separator|own:[a b a] b a", layout: "separator:separator|own:a b [a] b a",
+			block: "a b a b a", quote: "a", marked: "separator|a b [a] b a"},
+		{name: "beta alone keeps the mark, and the upload changes its paragraph",
+			before: "separator:separator|own:the [beta gamma delta]", layout: "separator:separator|own:the [beta] gamma delta",
+			upload: "separator|our beta gamma delta", block: "our beta gamma delta", quote: "beta gamma delta", marked: "separator|our [beta gamma delta]"},
+		{name: "the middle of blue without the mark and changed", layout: "separator:separator|own:the [b]LU[e]",
+			quote: "blue", marked: "separator|the bLUe"},
 		{name: "a copy above, the upload deletes its block", layout: "red:copied [blue]|separator:separator|own:the [blue]",
 			upload: "copied blue|separator", quote: "blue", marked: "copied blue|separator"},
 		{name: "a copy above, which the upload deletes", layout: "red:copied [blue]|separator:separator|own:the [blue]",
@@ -405,13 +455,13 @@ func TestAnUploadMarksTheCommentsOwnPlaceAmongSeveral(t *testing.T) {
 					t.Fatalf("the refresh left the quote %q, want %q, the first place's text", got, row.refreshed)
 				}
 			}
-			uploaded := layout
+			uploaded := layout + " of the upload"
 			if row.upload != "" {
-				uploaded = row.upload + uploaded[strings.LastIndex(uploaded, "|"):]
+				uploaded = row.upload + tail
 			}
 			document.uploads(uploaded)
 			want := placesAnchor{block: row.block, quote: row.quote, orphaned: !strings.Contains(row.marked, "["),
-				marked: row.marked + "|" + strings.TrimPrefix(layout[strings.LastIndex(layout, "|"):], "|tail:") + " of the upload"}
+				marked: row.marked + "|" + strings.TrimPrefix(uploaded[strings.LastIndex(uploaded, "|"):], "|tail:")}
 			if got := document.reads(); got != want {
 				t.Errorf("the anchor reads %+v, want %+v", got, want)
 			}

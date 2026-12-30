@@ -216,22 +216,56 @@ func (f *QuoteFinder) FindPlainIn(quote string, span Range) (Range, bool, error)
 	if err := f.prepare(); err != nil {
 		return Range{}, false, err
 	}
-	edges := strings.HasPrefix(quote, " ") || strings.HasSuffix(quote, " ")
-	var found Range
-	unique := false
-	for _, match := range exactQuoteMatches(f.text, quote) {
-		if match.From < span.From || match.To > span.To {
-			continue
-		}
-		if edges && (!f.text.ownText(match.textFrom) || !f.text.ownText(match.textTo-1)) {
-			continue
-		}
-		if unique {
-			return Range{}, false, nil
-		}
-		found, unique = match.Range, true
+	matches := f.plainMatches(quote, sort.SearchInts(f.text.positions, span.From), sort.SearchInts(f.text.positions, span.To))
+	if len(matches) != 1 {
+		return Range{}, false, nil
 	}
-	return found, unique, nil
+	return matches[0], true, nil
+}
+
+// FindPlainOver returns, in document order, each literal match that is the only one to hold some piece whole.
+// The pieces stand in document order. FindPlainIn says what the edges of a match are.
+func (f *QuoteFinder) FindPlainOver(quote string, pieces []Range) ([]Range, error) {
+	if err := f.prepare(); err != nil {
+		return nil, err
+	}
+	positions, units := f.text.positions, text.Units16(quote)
+	var found []Range
+	from, to := 0, 0
+	for _, piece := range pieces {
+		start := max(sort.SearchInts(positions, piece.To)-units, 0)
+		if start >= to {
+			found = append(found, f.plainMatches(quote, from, to)...)
+			from = start
+		}
+		to = max(to, min(sort.SearchInts(positions, piece.From)+units, len(positions)))
+	}
+	found = append(found, f.plainMatches(quote, from, to)...)
+	var only []Range
+	for _, piece := range pieces {
+		at := sort.Search(len(found), func(index int) bool { return found[index].To >= piece.To })
+		if at == len(found) || found[at].From > piece.From || (at+1 < len(found) && found[at+1].From <= piece.From) {
+			continue
+		}
+		if len(only) == 0 || only[len(only)-1] != found[at] {
+			only = append(only, found[at])
+		}
+	}
+	return only, nil
+}
+
+func (f *QuoteFinder) plainMatches(quote string, from, to int) []Range {
+	if from >= to {
+		return nil
+	}
+	edges := strings.HasPrefix(quote, " ") || strings.HasSuffix(quote, " ")
+	var found []Range
+	for _, match := range exactQuoteMatchesIn(f.text, quote, from, to) {
+		if !edges || (f.text.ownText(match.textFrom) && f.text.ownText(match.textTo-1)) {
+			found = append(found, match.Range)
+		}
+	}
+	return found
 }
 
 func (f *QuoteFinder) FindListItem(quote string, occurrence *int) (Range, Spelling, error) {
@@ -818,9 +852,14 @@ var (
 )
 
 func exactQuoteMatches(flat flattenedText, quote string) []quoteMatch {
+	return exactQuoteMatchesIn(flat, quote, 0, len(flat.positions))
+}
+
+func exactQuoteMatchesIn(flat flattenedText, quote string, from, to int) []quoteMatch {
 	needle := text.Encode16(quote)
 	var matches []quoteMatch
-	for _, offset := range findAllUnits(flat.units16(), needle) {
+	for _, offset := range findAllUnits(flat.units16()[from:to], needle) {
+		offset += from
 		matches = append(matches, quoteMatch{
 			Range: Range{
 				From: flat.positions[offset],
@@ -1300,6 +1339,15 @@ func (f MarkFound) BlocksFrom(block Range) (MarkFound, bool) {
 		return MarkFound{}, false
 	}
 	return f.blocks(first+1, len(f.later)), true
+}
+
+// EachBlock returns the marked text of each block of f.
+func (f MarkFound) EachBlock() []MarkFound {
+	each := make([]MarkFound, 0, len(f.later)+1)
+	for index := range len(f.later) + 1 {
+		each = append(each, f.blocks(index, index))
+	}
+	return each
 }
 
 func (f MarkFound) blocks(first, last int) MarkFound {

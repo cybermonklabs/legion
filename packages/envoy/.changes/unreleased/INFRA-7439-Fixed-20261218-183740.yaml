@@ -38,6 +38,9 @@ body: |-
   quote, no refresh moves the row to another block: the row keeps its block id while that block
   stands and loses it otherwise. The same holds after an edit that takes a mark off several places
   or off other words than the quote. The quote of an open comment still follows the first place.
+  Marked text of a block that lies in exactly one stretch of text that is the quote stands for
+  that whole stretch, as when some of a comment's words are cut and pasted back and lose their
+  mark.
   An upload over several places marks one of them again: the first place in the comment's block
   that holds the quote; else the only place in that block, where the quote is the words of the
   first place in the document; else the first place that holds the quote, which can be a copy;
@@ -55,7 +58,8 @@ body: |-
   An upload that rewrites a commented paragraph as
   front matter is taken and the comment orphaned, where it was refused with a 400: the two blocks
   differ in type and in text, so nothing stands for the paragraph. `backfill-anchor-blocks` pins
-  a row only to the block that holds its own mark, and pins no row whose mark covers several places. A background pass under the lease
+  a row only to the block that holds its own mark, and pins no row whose mark covers
+  several places, nor a closed row whose mark covers other words than its quote. A background pass under the lease
   `anchor-artifact-spelling-fill` rewrites each anchor whose document id is spelled in a legacy
   form into its canonical spelling, so a process whose roles include worker opens one more
   connection, which the Pulumi component's `dispatchConnectionsPerPod` counts.

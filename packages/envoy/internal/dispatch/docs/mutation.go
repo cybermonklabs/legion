@@ -820,7 +820,10 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 				live: current, target: target, stands: stands, aligned: upload.stands,
 				liveQuotes: valid.QuoteFinder(), uploaded: pmdoc.NewQuoteFinder(target),
 			}
-			marks := placing.choose(anchors, pmdoc.FindMarkPlaces(current, keys))
+			marks, err := placing.choose(anchors, pmdoc.FindMarkPlaces(current, keys))
+			if err != nil {
+				return err
+			}
 			var places map[pmdoc.MarkRef]pmdoc.Range
 			if places, decided, orphans, err = placing.decide(anchors, marks); err != nil {
 				return err
