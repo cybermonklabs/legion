@@ -22,6 +22,12 @@ func TestADeletedPostsStoredTextIsWithheldFromItsEvents(t *testing.T) {
 			EventPost{Kind: ItemComment, ID: "c-1"},
 		},
 		{
+			"a comment whose nested members are stored by length", "comment.edited",
+			`{"id":"c-1","body":"gone","references_changed":[{"id":"k-1","kind":"ask","issue_key":"DSP-1"}]}`,
+			`{"deleted_at":"2026-05-01T12:00:00Z","deleted_by":{"kind":"user","id":"alice"},"edited_at":"2026-05-01T12:00:00Z","id":"c-1","references_changed":[{"id":"k-1","issue_key":"DSP-1","kind":"ask"}]}`,
+			EventPost{Kind: ItemComment, ID: "c-1"},
+		},
+		{
 			"a comment with no anchor", "comment.edited",
 			`{"id":"c-1","body":"gone","anchor":null}`,
 			`{"anchor":null,"deleted_at":"2026-05-01T12:00:00Z","deleted_by":{"kind":"user","id":"alice"},"edited_at":"2026-05-01T12:00:00Z","id":"c-1"}`,
