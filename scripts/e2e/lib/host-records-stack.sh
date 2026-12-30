@@ -114,6 +114,24 @@ if [[ $selected_hosts == *,codex,* ]]; then
   bun "$root/scripts/e2e/lib/host-records-codex-hub.ts" "$work/nats-callout"
   nats_config=(-c "$work/nats-callout/nats.conf")
 fi
+nats_copies=${HOST_RECORDS_NATS_COPIES:-1}
+[[ $nats_copies =~ ^[13]$ ]] || fail "HOST_RECORDS_NATS_COPIES is $nats_copies, not 1 or 3"
+if [ "$nats_copies" = 3 ]; then
+  [ "${#nats_config[@]}" = 0 ] || fail 'three NATS servers have no auth callout, which Codex needs'
+  route_ports=$(python3 -I -c '
+import socket
+held = [socket.create_server(("127.0.0.1", 0)) for _ in range(3)]
+print(*(each.getsockname()[1] for each in held))')
+  read -ra route_ports <<<"$route_ports"
+  routes=$(printf ',nats://127.0.0.1:%s' "${route_ports[@]}")
+  member() { member=(-server_name "host-records-$1" -cluster_name host-records -cluster "nats://127.0.0.1:${route_ports[$1]}" -routes "${routes#,}" -no_advertise); }
+  for each in 1 2; do
+    member "$each"
+    start_process "nats_$each" "$work/bin/natsd" -a 127.0.0.1 -p -1 -js -store_dir "$work/nats-store-$each" "${member[@]}"
+  done
+  member 0
+  nats_config=("${member[@]}")
+fi
 start_process nats "$work/bin/natsd" -a 127.0.0.1 -p -1 -m -1 -js -store_dir "$work/nats-store" "${nats_config[@]}"
 reported_nats() { report_address "$work/logs/nats.log" 'Listening for client connections on '; }
 until_true 30 'NATS to report its bound socket' reported_nats
@@ -123,6 +141,10 @@ nats_url=nats://127.0.0.1:$nats_port
 reported_nats_monitor() { report_address "$work/logs/nats.log" 'Starting http monitor on '; }
 until_true 30 'NATS to report its monitor socket' reported_nats_monitor
 nats_monitor="http://$(reported_nats_monitor)"
+if [ "$nats_copies" = 3 ]; then
+  has_three_servers() { curl -fsS --max-time 5 "$nats_monitor/healthz" && [ "$(curl -fsS --max-time 5 "$nats_monitor/jsz" | jq -r '.meta_cluster | select((.leader // "") != "") | .cluster_size')" = 3 ]; }
+  until_true 60 'the three NATS servers to choose a leader' has_three_servers
+fi
 advertised_nats_port=$nats_port
 if [ "$advertise" != 127.0.0.1 ]; then
   start_held nats_forward advertised_nats_port PROXY_LISTEN_FD --host "$advertise" -- socat ACCEPT-FD:3,fork "TCP:127.0.0.1:$nats_port"
@@ -149,7 +171,8 @@ port_listener=$local_listener_port
 if [ "$advertise" != 127.0.0.1 ]; then
   start_held listener_forward port_listener PROXY_LISTEN_FD --host "$advertise" -- socat ACCEPT-FD:3,fork "TCP:127.0.0.1:$local_listener_port"
 fi
-if [ -n "$access_broker" ]; then broker_listener_env+=(ENVOY_PUBLIC_URL="http://$advertise:$port_listener"); fi
+listener_gate_origins=$(printf ",http://127.0.0.%s:$port_listener" {2..32})
+if [ -n "$access_broker" ]; then broker_listener_env+=(ENVOY_PUBLIC_URL="http://$advertise:$port_listener" ENVOY_PROOF_ORIGINS="${listener_gate_origins#,}"); fi
 start_listener() {
   setting_flags LEGION_E2E_RUN="$work" TMPDIR="$work/tmp" PATH="$PATH" HOME="$work/listener-home" \
     NATS_URLS="$nats_url" ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_ALLOWED_HOSTS="$advertise" \
@@ -158,11 +181,15 @@ start_listener() {
   await_start listener "$listener_pid" 90 'listener health' curl -fsS --max-time 5 "http://127.0.0.1:$local_listener_port/healthz"
 }
 start_listener
-setting_flags LEGION_E2E_RUN="$work" TMPDIR="$work/tmp" PATH="$PATH" HOME="$work/dispatch-listener-home" \
-  NATS_URLS="$nats_url" ENVOY_MACHINE_ID=dispatch ENVOY_CONSUMER_NAMES=fixed \
-  ENVOY_API_TOKEN=host-records-isolated-listener "${dispatch_identity_listener_env[@]}"
-start_held dispatch_listener port_dispatch_listener ENVOY_LISTEN_FD "${setting_flags[@]}" --env 'PORT={port}' -- "$work/bin/envoy-listener"
-await_start dispatch_listener "$dispatch_listener_pid" 90 'Dispatch listener health' curl -fsS --max-time 5 -H 'Authorization: Bearer host-records-isolated-listener' "http://127.0.0.1:$port_dispatch_listener/healthz"
+keep_port dispatch_listener_socket port_dispatch_listener
+start_dispatch_listener() {
+  setting_flags LEGION_E2E_RUN="$work" TMPDIR="$work/tmp" PATH="$PATH" HOME="$work/dispatch-listener-home" \
+    NATS_URLS="$nats_url" ENVOY_MACHINE_ID=dispatch ENVOY_CONSUMER_NAMES=fixed \
+    ENVOY_API_TOKEN=host-records-isolated-listener "${dispatch_identity_listener_env[@]}"
+  start_kept dispatch_listener dispatch_listener_socket ENVOY_LISTEN_FD "${setting_flags[@]}" --env "PORT=$port_dispatch_listener" -- "$work/bin/envoy-listener"
+  await_start dispatch_listener "$dispatch_listener_pid" 90 'Dispatch listener health' curl -fsS --max-time 5 -H 'Authorization: Bearer host-records-isolated-listener' "http://127.0.0.1:$port_dispatch_listener/healthz"
+}
+start_dispatch_listener
 psql_env LEGION_TEST_PG_DSN -Xq -v ON_ERROR_STOP=1 -c "create database \"$database\""
 created=1
 psql_env LEGION_TEST_PG_DSN -Xq -v ON_ERROR_STOP=1 -c "create database \"$sessions\""
@@ -241,6 +268,8 @@ while IFS= read -r line; do
       [ -x "$binary" ] || fail 'the base Dispatch binary is missing'
       start_dispatch "$binary"
       ;;
+    listeners-stop) stop_pid "$listener_pid"; stop_pid "$dispatch_listener_pid" ;;
+    listeners-start) start_listener; start_dispatch_listener ;;
     listener-stop) stop_pid "$listener_pid" ;;
     listener-start) start_listener ;;
     listeners-pause) kill -STOP "$listener_pid" "$dispatch_listener_pid" ;;
