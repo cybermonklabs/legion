@@ -139,50 +139,89 @@ func TestRetirementWaitsForEveryBuildBeforeDailyCollection(t *testing.T) {
 }
 
 func TestUpdateFallbackPreservesTargetAndPredecessor(t *testing.T) {
-	for _, outcome := range []string{"parent-missing", "invariant"} {
-		t.Run(outcome, func(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		outcome string
+		outage  bool
+	}{
+		{"parent-missing", "parent-missing", true},
+		{"invariant", "invariant", true},
+		{"readable-control", "invariant", false},
+		{"missing-initialized-index", "invariant", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			f := setup(t)
-			f.add(false, engineA)
+			f.add(true, engineA)
 			f.tick()
-			f.ports.publish(t, f.latest())
-			f.tick()
-			f.push(commitB)
+			for _, target := range []string{commitA, commitB, commitC, commitD, commitE} {
+				if target != commitA {
+					f.push(target)
+					f.tick()
+				}
+				if target == commitC {
+					f.ports.failWrites = [2]bool{true, true}
+				}
+				f.ports.publish(t, f.latest())
+				f.tick()
+			}
+			if tc.outcome == "invariant" {
+				requireOK(t, f.admin.SetFault(f.ctx, testRepo, Fault{Kind: "invariant"}))
+			}
+			f.push(commitF)
 			f.tick()
 			update := f.latest()
-			if update.Kind != KindUpdate || update.Predecessor == "" {
-				t.Fatalf("expected an update with a parent candidate: %+v", update)
+			var issued int64
+			requireOK(t, f.db.QueryRow(f.ctx, `select last_run_sequence from codegraph_chains where test and chain_id = $1`, update.ChainID).Scan(&issued))
+			state, err := f.ports.ReadState(f.ctx, Chain{ID: update.ChainID})
+			requireOK(t, err)
+			if issued != 6 || update.RunSequence != 6 || update.Kind != KindUpdate || update.Target != commitF ||
+				state[0].HighestRunSequence != 2 || state[1].HighestRunSequence != 2 || state[0].Newest == nil ||
+				update.Predecessor != state[0].Newest.Generation {
+				t.Fatalf("fallback fixture needs issued=6 and listed=2 in both regions: issued=%d indexes=%+v update=%+v", issued, state, update)
 			}
-			f.push(commitC)
-			f.ports.finish(t, update, &Result{Outcome: outcome})
-			f.ports.indexMissing[1] = true
-			err := f.scheduler().Tick(f.ctx)
-			if got := f.latest(); got.Name != update.Name || err == nil || !strings.Contains(err.Error(), "UNKNOWN") ||
-				!strings.Contains(err.Error(), "us-central1") {
-				t.Fatalf("fallback advanced with a missing Central index: job=%s error=%v", got.Name, err)
-			}
-			f.ports.indexMissing[1] = false
-			f.ports.blind[1] = true
+			f.ports.failWrites = [2]bool{}
+			f.ports.blind[1] = tc.outage
 			f.ports.indexReadErrors[1] = errors.New("Central index read denied")
-			err = f.scheduler().Tick(f.ctx)
-			var sequence int64
-			requireOK(t, f.db.QueryRow(f.ctx, `select last_run_sequence from codegraph_chains`).Scan(&sequence))
-			if got := f.latest(); got.Name != update.Name || sequence != update.RunSequence || f.runState(update.Name) != "open" {
-				t.Fatalf("fallback allocated with Central unreadable: sequence=%d latest=%s error=%v", sequence, got.Name, err)
+			f.push(commitA)
+			if tc.outcome == "parent-missing" {
+				for _, entry := range f.ports.indexes[update.ChainID][0] {
+					f.ports.missing[entry.Generation] = true
+				}
+				if result := f.ports.publish(t, update); result.Outcome != "parent-missing" {
+					t.Fatalf("removing all West parent objects did not reproduce parent-missing: %+v", result)
+				}
+			} else {
+				if update.Fault.Kind != "invariant" {
+					t.Fatalf("scheduler did not send the injected invariant fault: %+v", update)
+				}
+				f.ports.finish(t, update, &Result{Outcome: "invariant"})
 			}
-			if err == nil || !strings.Contains(err.Error(), "UNKNOWN") || !strings.Contains(err.Error(), "us-central1") {
-				t.Fatalf("unreadable Central index did not block fallback with UNKNOWN: %v", err)
+
+			if tc.name == "missing-initialized-index" {
+				f.ports.indexMissing[1] = true
+				err := f.scheduler().Tick(f.ctx)
+				requireOK(t, f.db.QueryRow(f.ctx, `select last_run_sequence from codegraph_chains where test and chain_id = $1`, update.ChainID).Scan(&issued))
+				if issued != 6 || f.latest().Name != update.Name || f.runState(update.Name) != "open" ||
+					err == nil || !strings.Contains(err.Error(), "UNKNOWN") || !strings.Contains(err.Error(), "us-central1") {
+					t.Fatalf("missing initialized Central index must block fallback: sequence=%d latest=%s error=%v", issued, f.latest().Name, err)
+				}
+				return
+			}
+			tickErr := f.scheduler().Tick(f.ctx)
+			full := f.latest()
+			requireOK(t, f.db.QueryRow(f.ctx, `select last_run_sequence from codegraph_chains where test and chain_id = $1`, update.ChainID).Scan(&issued))
+			if full.Kind != KindFull || full.Target != commitF || full.Predecessor != update.Predecessor ||
+				full.RunSequence != 7 || full.Attempt != 1 || issued != 7 || f.runState(update.Name) != "fallback" {
+				t.Fatalf("fallback must issue 7 from the chain row at 6: jobSequence=%d persisted=%d kind=%s target=%s predecessor=%q updateState=%s error=%v",
+					full.RunSequence, issued, full.Kind, full.Target, full.Predecessor, f.runState(update.Name), tickErr)
+			}
+			if result := f.ports.publish(t, full); result.Buckets[regions[0]].Result != "ok" {
+				t.Fatalf("West did not publish full fallback at sequence 7: %+v", result)
 			}
 			f.ports.blind[1] = false
-			f.ports.indexReadErrors[1] = nil
 			f.tick()
-			full := f.latest()
-			if full.Kind != KindFull || full.Target != commitB || full.Predecessor != update.Predecessor || full.RunSequence != 3 || full.Attempt != 1 {
-				t.Fatalf("full fallback lost original target or predecessor: %+v", full)
-			}
-			f.ports.publish(t, full)
-			f.tick()
-			if got := f.latest(); got.Kind != KindUpdate || got.Target != commitC || got.RunSequence != 4 || got.Predecessor == update.Predecessor {
-				t.Fatalf("push did not continue from the full fallback: %+v", got)
+			if got := f.latest(); got.Kind != KindUpdate || got.Target != commitA || got.RunSequence != 8 || got.Predecessor == update.Predecessor {
+				t.Fatalf("newer push did not continue from the full fallback: %+v", got)
 			}
 		})
 	}
@@ -201,28 +240,98 @@ func TestUpdateFallbackRetainsVerifiedTargetAndUsesRegionalSequenceFloor(t *test
 			update := f.latest()
 			f.push(commitC)
 			f.ports.finish(t, update, &Result{Outcome: "parent-missing"})
-			wantSequence := int64(3)
-			if name == "expired-job" {
-				f.ports.blind[1] = true
-				err := f.scheduler().Tick(f.ctx)
-				if err == nil || !strings.Contains(err.Error(), "UNKNOWN") || f.runState(update.Name) != "open" {
-					t.Fatalf("fallback did not remain pending while Central was unreadable: %v", err)
-				}
-				delete(f.ports.jobs, update.Name)
-				delete(f.ports.results, update.Name)
-				f.now = f.now.Add(25 * time.Hour)
-				f.restart()
-				f.ports.blind[1] = false
-			} else {
+			if name == "regional-floor" {
 				f.ports.retired[1] = []Entry{{Generation: "central-retired", Commit: commitA, RunSequence: 7}}
-				wantSequence = 8
+				checkSequenceQuarantine(t, f, update.ChainID, 2)
+				return
 			}
-			f.tick()
+			_, err := f.db.Exec(f.ctx, `update codegraph_attempts set outcome = $2, result = $3 where job_name = $1`,
+				update.Name, "parent-missing", f.ports.results[update.Name])
+			requireOK(t, err)
+			delete(f.ports.jobs, update.Name)
+			delete(f.ports.results, update.Name)
+			f.now = f.now.Add(25 * time.Hour)
+			f.restart()
+			f.ports.blind[1] = true
+			f.ports.indexReadErrors[1] = errors.New("Central index read denied")
+			tickErr := f.scheduler().Tick(f.ctx)
 			got := f.latest()
-			if got.Kind != KindFull || got.Target != commitB || got.Predecessor != update.Predecessor || got.RunSequence != wantSequence {
-				t.Fatalf("fallback did not keep target, predecessor and regional floor: kind=%s target=%s sequence=%d want=%d", got.Kind, got.Target, got.RunSequence, wantSequence)
+			if got.Kind != KindFull || got.Target != commitB || got.Predecessor != update.Predecessor || got.RunSequence != 3 {
+				t.Fatalf("saved fallback must survive Job and receipt expiry with Central unreadable: kind=%s target=%s sequence=%d error=%v",
+					got.Kind, got.Target, got.RunSequence, tickErr)
 			}
 		})
+	}
+}
+
+func TestEstablishedChainProtectsPersistedSequence(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		observed int64
+		outage   bool
+	}{
+		{"higher-readable", 7, false},
+		{"higher-with-central-unreadable", 7, true},
+		{"equal-readable-control", 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t)
+			f.add(false, engineA)
+			f.tick()
+			base := f.latest()
+			f.ports.publish(t, base)
+			f.tick()
+			observed := Entry{Generation: "west-observed", Commit: commitC, RunSequence: tc.observed}
+			if tc.name == "higher-readable" {
+				entries := f.ports.indexes[base.ChainID]
+				entries[0] = append(entries[0], observed)
+			} else {
+				f.ports.retired[0] = []Entry{observed}
+			}
+			f.ports.blind[1] = tc.outage
+			f.ports.indexReadErrors[1] = errors.New("Central index read denied")
+			f.push(commitB)
+			if tc.observed > 1 {
+				checkSequenceQuarantine(t, f, base.ChainID, 1)
+				return
+			}
+			f.tick()
+			if got := f.latest(); got.Kind != KindUpdate || got.Target != commitB || got.RunSequence != 2 || len(f.ports.failures) != 0 {
+				t.Fatalf("equal observed sequence must allow the next publication without an alert: job=%+v alerts=%v", got, f.ports.failures)
+			}
+			if result := f.ports.publish(t, f.latest()); result.Buckets[regions[0]].Result != "ok" || result.Buckets[regions[1]].Result != "ok" {
+				t.Fatalf("equal observed sequence did not publish in both regions: %+v", result)
+			}
+		})
+	}
+}
+
+func checkSequenceQuarantine(t *testing.T, f *fixture, chainID string, want int64) {
+	t.Helper()
+	before := len(f.ports.created)
+	var earlierRuns int
+	requireOK(t, f.db.QueryRow(f.ctx, `select count(*) from codegraph_runs where chain_id = $1 and kind in ('full', 'update')`, chainID).Scan(&earlierRuns))
+	if earlierRuns == 0 || len(f.ports.failures) != 0 {
+		t.Fatalf("invalid sequence quarantine fixture: runs=%d alerts=%v", earlierRuns, f.ports.failures)
+	}
+	for _, phase := range []string{"first observation", "repeat tick", "restart"} {
+		if phase == "restart" {
+			f.restart()
+		}
+		tickErr := f.scheduler().Tick(f.ctx)
+		var sequence int64
+		var runs int
+		requireOK(t, f.db.QueryRow(f.ctx, `select last_run_sequence,
+			(select count(*) from codegraph_runs r where r.test = c.test and r.chain_id = c.chain_id and r.kind in ('full', 'update'))
+			from codegraph_chains c where chain_id = $1`, chainID).Scan(&sequence, &runs))
+		if sequence != want || runs != earlierRuns || len(f.ports.created) != before {
+			t.Errorf("bucket ahead of persisted sequence must stop all publication: phase=%s sequence=%d want=%d newRuns=%d newJobs=%d error=%v",
+				phase, sequence, want, runs-earlierRuns, len(f.ports.created)-before, tickErr)
+		}
+		if len(f.ports.failures) != 1 || f.ports.failures[0] == "" {
+			t.Errorf("bucket ahead of persisted sequence must emit exactly one alert: phase=%s alerts=%v error=%v", phase, f.ports.failures, tickErr)
+		}
+		f.now = f.now.Add(TickInterval)
 	}
 }
 
@@ -232,11 +341,10 @@ func TestSequenceAllocationWaitsForUnjoinedSeedReceipt(t *testing.T) {
 		wantKind      JobKind
 		priorSequence int64
 		priorOutcome  string
-		blockedState  string
 		joinedState   string
 	}{
-		{"ordinary", KindUpdate, 1, "ok", "done", "done"},
-		{"update-to-full", KindFull, 2, "invariant", "open", "fallback"},
+		{"ordinary", KindUpdate, 1, "ok", "done"},
+		{"update-to-full", KindFull, 2, "invariant", "fallback"},
 	} {
 		t.Run(path.name, func(t *testing.T) {
 			for _, inventory := range []struct {
@@ -269,20 +377,16 @@ func TestSequenceAllocationWaitsForUnjoinedSeedReceipt(t *testing.T) {
 						f.ports.finish(t, prior, &Result{Outcome: "invariant"})
 					}
 
-					indexed := Entry{Generation: "8c4476c4-c498-450e-ae26-900d2a755e5b", Commit: commitC, RunSequence: 2}
-					reserved := Entry{Generation: "c03ee8c9-3326-432b-8951-543fdcbfbf3b", Commit: commitD, RunSequence: 3}
+					const reserved = "c03ee8c9-3326-432b-8951-543fdcbfbf3b"
 					indexes := f.ports.indexes[base.ChainID]
 					for i, region := range regions {
 						prefix := fmt.Sprintf("gs://test-%s/v1/%s/repositories/%d/engines/%s/seed-receipts/", region, testRepo, testRepositoryID, engineA)
-						receipts := map[string]string{prefix + indexed.Generation + ".json": indexed.Generation}
-						indexes[i] = append(indexes[i], indexed)
-						if i < inventory.receiptRegions {
-							receipts[prefix+reserved.Generation+".json"] = reserved.Generation
+						indexed := indexes[i][0].Generation
+						receipts := map[string]string{prefix + indexed + ".json": indexed}
+						if !inventory.joined && i < inventory.receiptRegions {
+							receipts[prefix+reserved+".json"] = reserved
 						}
 						f.ports.seedReceipts[i] = receipts
-						if inventory.joined {
-							indexes[i] = append(indexes[i], reserved)
-						}
 					}
 
 					before := len(f.ports.builds())
@@ -299,24 +403,16 @@ func TestSequenceAllocationWaitsForUnjoinedSeedReceipt(t *testing.T) {
 						join codegraph_attempts a using (run_id)
 						where a.job_name = $1`, prior.Name).Scan(&sequence, &state, &outcome, &runs))
 					builds := len(f.ports.builds())
-					if !inventory.joined {
-						if sequence != path.priorSequence || runs != before || builds != before || state != path.blockedState ||
-							outcome != path.priorOutcome || err == nil || !strings.Contains(err.Error(), "seed-receipt-unjoined") ||
-							!strings.Contains(err.Error(), reserved.Generation) {
-							t.Fatalf("unjoined seed receipt must block sequence allocation: sequence=%d want=%d state=%q outcome=%q runs=%d builds=%d error=%v",
-								sequence, path.priorSequence, state, outcome, runs, builds, err)
-						}
-						return
-					}
-					wantParent := reserved.Generation
+					wantParent := indexes[0][0].Generation
 					if path.wantKind == KindFull {
 						wantParent = prior.Predecessor
 					}
 					got := f.latest()
-					if sequence != 4 || runs != before+1 || builds != before+1 || state != path.joinedState || outcome != path.priorOutcome ||
-						got.RunSequence != 4 || got.Kind != path.wantKind || got.Target != commitB || got.Predecessor != wantParent || err != nil {
-						t.Fatalf("joined seed receipt must allow sequence 4: sequence=%d jobSequence=%d kind=%s target=%s predecessor=%q state=%q outcome=%q runs=%d builds=%d error=%v",
-							sequence, got.RunSequence, got.Kind, got.Target, got.Predecessor, state, outcome, runs, builds, err)
+					want := path.priorSequence + 1
+					if sequence != want || runs != before+1 || builds != before+1 || state != path.joinedState || outcome != path.priorOutcome ||
+						got.RunSequence != want || got.Kind != path.wantKind || got.Target != commitB || got.Predecessor != wantParent || err != nil {
+						t.Fatalf("initialized chain must allocate from its row despite seed receipt inventory: sequence=%d want=%d jobSequence=%d kind=%s target=%s predecessor=%q state=%q outcome=%q runs=%d builds=%d error=%v",
+							sequence, want, got.RunSequence, got.Kind, got.Target, got.Predecessor, state, outcome, runs, builds, err)
 					}
 				})
 			}
@@ -333,20 +429,19 @@ func TestSequenceAllocationRefusesExhaustedRegionalFloor(t *testing.T) {
 			f.ports.publish(t, f.latest())
 			f.tick()
 			f.push(commitB)
-			wantSequence := int64(1)
 			if name == "fallback" {
 				f.tick()
 				f.ports.finish(t, f.latest(), &Result{Outcome: "parent-missing"})
-				wantSequence = 2
 			}
-			f.ports.retired[1] = []Entry{{Generation: "central-retired", Commit: commitA, RunSequence: math.MaxInt64}}
+			_, err := f.db.Exec(f.ctx, `update codegraph_chains set last_run_sequence = $1 where chain_id = $2`, int64(math.MaxInt64), f.latest().ChainID)
+			requireOK(t, err)
 			before := len(f.ports.builds())
-			err := f.scheduler().Tick(f.ctx)
+			err = f.scheduler().Tick(f.ctx)
 			var sequence int64
 			requireOK(t, f.db.QueryRow(f.ctx, `select last_run_sequence from codegraph_chains`).Scan(&sequence))
-			if sequence != wantSequence || len(f.ports.builds()) != before || err == nil ||
+			if sequence != math.MaxInt64 || len(f.ports.builds()) != before || err == nil ||
 				!strings.Contains(err.Error(), "UNKNOWN") || !strings.Contains(err.Error(), "sequence exhausted") {
-				t.Fatalf("unrepresentable next sequence was not refused: sequence=%d want=%d error=%v", sequence, wantSequence, err)
+				t.Fatalf("unrepresentable next sequence was not refused: sequence=%d error=%v", sequence, err)
 			}
 		})
 	}

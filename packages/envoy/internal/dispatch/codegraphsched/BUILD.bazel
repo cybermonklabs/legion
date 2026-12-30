@@ -5,6 +5,7 @@ go_test(
     srcs = [
         "admin_test.go",
         "disk_profile_test.go",
+        "expiry_restart_test.go",
         "holds_test.go",
         "maintenance_test.go",
         "probe_test.go",
@@ -25,6 +26,7 @@ go_test(
         "scheduler_test.go",
         "source_bundle_identity_test.go",
         "source_bundle_test.go",
+        "stale_engine_retry_test.go",
     ],
     embed = [":codegraphsched"],
     services = ["postgres_dispatch"],  # keep

@@ -103,9 +103,10 @@ func (f Fault) String() string {
 }
 
 type Chain struct {
-	ID     string
-	Source Source
-	Engine Engine
+	ID                  string
+	Source              Source
+	Engine              Engine
+	InitializerReadback *JobRequest `json:"-"`
 }
 
 type ChainFailure struct {
@@ -201,6 +202,7 @@ type MismatchRecheck struct {
 // JobSpecMismatch describes a Job owned by the attempt whose observed spec differs from the expected spec.
 type JobSpecMismatch struct {
 	UID, ExpectedHash, ObservedHash, ObservedAnnotation string
+	LeaseGeneration                                     int64 `json:",omitempty"`
 }
 
 func (m *JobSpecMismatch) Error() string {
@@ -208,10 +210,11 @@ func (m *JobSpecMismatch) Error() string {
 }
 
 type BucketResult struct {
-	Result  string `json:"result"`
-	Entry   string `json:"entry,omitempty"`
-	Receipt string `json:"receipt,omitempty"`
-	Reason  string `json:"reason,omitempty"`
+	Result                string `json:"result"`
+	Entry                 string `json:"entry,omitempty"`
+	Receipt               string `json:"receipt,omitempty"`
+	Reason                string `json:"reason,omitempty"`
+	ObservedIndexSequence int64  `json:"-"`
 	// InitializerReportedOK records a receipt whose index has not passed fresh readback.
 	InitializerReportedOK bool `json:"-"`
 }
@@ -236,6 +239,7 @@ type Result struct {
 // Both return ErrJobRefused for a terminal refusal or JobSpecMismatch for a same-owner spec mismatch.
 // DeleteMismatchedJob rechecks the persisted mismatch against the exact UID before deletion.
 // RunResult returns nil, nil only after proving absence in both buckets.
+// A maintenance result with a scan error carries verified regional evidence without settling the attempt.
 type Ports interface {
 	Head(context.Context, Source) (string, error)
 	ReadState(context.Context, Chain) ([2]BucketState, error)

@@ -154,13 +154,17 @@ func (s *Scheduler) observeRetirementEvidence(ctx context.Context, chain Chain, 
 		return nil, err
 	}
 	pending, err := historicalInitializerReadbacks(ctx, s.db, chain)
-	if err != nil || len(pending) == 0 {
+	if err != nil {
 		return nil, err
 	}
-	if err := s.requireInitializerIndexReadback(ctx, chain); err != nil {
-		return nil, err
+	var verified []string
+	for _, request := range pending {
+		if err := s.requireInitializerIndexReadback(ctx, chain, request); err != nil {
+			return nil, err
+		}
+		verified = append(verified, request.Name)
 	}
-	return pending, nil
+	return verified, nil
 }
 
 func (s *Scheduler) confirmClosedMaintenance(ctx context.Context, chain Chain, ownsLease func() error) error {
@@ -239,8 +243,8 @@ func retirementReady(ctx context.Context, tx pgx.Tx, chain Chain, readbacks []st
 	if err != nil {
 		return false, err
 	}
-	for _, name := range pending {
-		if !slices.Contains(readbacks, name) {
+	for _, request := range pending {
+		if !slices.Contains(readbacks, request.Name) {
 			return false, fmt.Errorf("chain %s: UNKNOWN: retirement requires current initializer index readback", chain.ID)
 		}
 	}
