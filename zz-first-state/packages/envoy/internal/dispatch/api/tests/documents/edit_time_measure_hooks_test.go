@@ -526,7 +526,7 @@ func (s *editServer) uploadWarmUp(t *testing.T) editedDocument {
 
 func filledShape(t *testing.T, shape editShape) storetest.Filled {
 	t.Helper()
-	return storetest.Filled{Key: "edit time: " + shape.name, Fill: func(_ context.Context, database *store.Store) error {
+	return storetest.Filled{Key: "edit time: " + plansAsFilled + shape.name, Fill: func(_ context.Context, database *store.Store) error {
 		start := time.Now()
 		server := newEditServer(t, database, nil)
 		server.linkIssues(t)
@@ -545,6 +545,10 @@ func filledShape(t *testing.T, shape editShape) storetest.Filled {
 		server.replaceStored(t, document, server.stored(t, document))
 		fmt.Printf("SHAPE shape=%s stored=%d took=%.1fs\n", shape.name, server.storedBytes(t, document), time.Since(start).Seconds())
 		server.stop()
+		if plansAsFilled != "" {
+			fmt.Println("AS FILLED")
+			return nil
+		}
 		analyseTheShape(t, database)
 		return nil
 	}}
@@ -676,7 +680,8 @@ func warmUp(t *testing.T, rig *editRig, document editedDocument) timedEdit {
 
 func (m *editTimeMeasure) edits(t *testing.T, cell editCell, shape editShape, run int) {
 	t.Helper()
-	rig := newEditRig(t, storetest.OpenFilled(t, filledShape(t, shape)))
+	rig := newEditRig(t, explainedEdits(t, storetest.OpenFilled(t, filledShape(t, shape))))
+	defer printStatistics(t, rig.database, "after")
 	loadsFirst := warmUp(t, rig, rig.named(t, warmUpDocument)).loadedBeforeTheLock()
 	document := rig.named(t, measuredDocument)
 	places := placesOf(t, rig.stored(t, document))
