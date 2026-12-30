@@ -4,7 +4,8 @@ body: |-
   `GET /api/v2/agents`, the position parameters `after` and `before` (`<last_seen>,<session_id>`),
   `offset`'s maximum 0 and `400 INVALID_OFFSET` for an `offset` above 0, `400 POSITION_INVALID` for
   a malformed position, and `503 DATABASE_UNAVAILABLE` for when the listener answered and Dispatch
-  could not store that answer.
+  could not store that answer. On `GET /api/v2/me/marks` it says that a thread's mark is listed only
+  while the caller can still see the thread.
 time: 2026-12-03T18:45:03Z
 custom:
   Issue: pr6945

@@ -159,8 +159,6 @@ type DepsInput struct {
 	RewriteDefine            *core.RewriteDefine
 	Events                   *events.Broker
 	ResolveWriteDestinations core.WriteDestinationResolver
-	// InboxMuteEnabled is DISPATCH_INBOX_MUTE_ENABLED. See Deps.InboxMuteEnabled.
-	InboxMuteEnabled bool
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
 	Files files.Store
 
@@ -255,7 +253,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 	}
 	var directory envoy.Directory
 	if envoyURL := strings.TrimSpace(input.EnvoyURL); envoyURL != "" {
-		options := []envoy.Option{envoy.WithToken(input.EnvoyToken)}
+		options := []envoy.Option{envoy.WithToken(input.EnvoyToken), envoy.WithSessionCopyForm(input.PostsDepsInput.SessionCopyForm)}
 		if input.EnvoyAccountTokenFile != "" {
 			options = append(options, envoy.WithAccountTokenFile(input.EnvoyAccountTokenFile))
 		}
@@ -309,7 +307,6 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		Envoy:                    directory,
 		Events:                   input.Events,
 		ResolveWriteDestinations: input.ResolveWriteDestinations,
-		InboxMuteEnabled:         input.InboxMuteEnabled,
 		GithubDeps:               gitHub,
 		ArchitectureDeps:         newArchitectureDeps(input.Store, gitHub.GitHub, input.Events, input.BuildCommit),
 		DeliveryDeps:             newDeliveryDeps(input.DeliveryDepsInput),

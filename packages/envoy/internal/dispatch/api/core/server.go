@@ -81,10 +81,12 @@ type ServiceTokenVerifier interface {
 // (*bus.Client) where the deployment has NATS, and in dispatchd-test, the testhooks build, an
 // AgentPublishRecorder in a process that has none.
 type AgentPublisher interface {
-	// PublishReportingDuplicateWithin publishes the envelope and returns once the stream has
-	// acknowledged it, reporting whether the stream already held it. ctx bounds the whole publish,
-	// and a publish whose ctx has ended sends nothing.
-	PublishReportingDuplicateWithin(context.Context, contracts.Envelope) (bool, error)
+	// PublishSessionCopy publishes the envelope on subject, one of its session's own, under the
+	// message id msgID, and returns once the stream has acknowledged it, reporting whether the
+	// stream already held it. A copy that leaves less than native.OriginHeaderRoomBytes free under the
+	// server's max payload is bus.ErrTooLarge. ctx bounds the whole publish, and a publish whose
+	// ctx has ended sends nothing.
+	PublishSessionCopy(ctx context.Context, subject string, envelope contracts.Envelope, msgID string) (duplicate bool, err error)
 }
 
 // WriteDestinationResolver reads destinations for stored events without publishing them. It asks
@@ -141,8 +143,6 @@ type Deps struct {
 	Envoy                    envoy.Directory
 	Events                   *events.Broker
 	ResolveWriteDestinations WriteDestinationResolver
-	// InboxMuteEnabled allows new Inbox mutes. Existing mutes can always be restored.
-	InboxMuteEnabled bool
 	// Files holds uploaded files' bytes outside Postgres (cmd/dispatch: DISPATCH_FILE_STORE_BUCKET);
 	// nil keeps them in each version's row, and a row that still holds bytes is served from the
 	// row either way (files.BackfillRows moves them).

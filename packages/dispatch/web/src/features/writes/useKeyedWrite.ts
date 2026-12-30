@@ -150,7 +150,6 @@ export interface KeptSurfaceWrite {
   readonly refusal: SendStoppedError;
   readonly refused?: Error;
   readonly method: WriteMethod;
-  readonly path: string;
   readonly body: unknown;
   readonly retry: () => void;
   readonly discard: () => boolean;
@@ -742,7 +741,6 @@ export function useSubjectWrites<TData>({
       },
       id,
       method: keptRequest.method,
-      path: keptRequest.path,
       refusal,
       refused,
       retry: () => {

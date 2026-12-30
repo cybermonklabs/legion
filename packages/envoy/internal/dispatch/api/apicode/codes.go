@@ -342,8 +342,6 @@ var (
 	SourceMapNotFound = v2Only("SOURCE_MAP_NOT_FOUND", http.StatusNotFound, "The file names no source map a dashboard build stored: it is no chunk's map, named <chunk>.js.map, no build stored it, or this server holds no dashboard build's files.")
 
 	SourceMapsBusy = v2Only("SOURCE_MAPS_BUSY", http.StatusServiceUnavailable, "The process's source map reads are at capacity, or the store's read did not end in time. Retry after the seconds Retry-After gives.")
-
-	InboxMuteHeld = v2Only("INBOX_MUTE_HELD", http.StatusServiceUnavailable, "This server creates no new Inbox mute while its setting for them is off, so nothing was muted. A mute that exists stays, and restoring its thread still ends it.")
 	//carry:part legion_codes.go
 )
 

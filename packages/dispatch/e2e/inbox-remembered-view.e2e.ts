@@ -32,6 +32,7 @@ import {
 } from "./inbox-threads";
 import { chooseView, drawnIds, openField } from "./inbox-view";
 import { pressOnceTheShellListens } from "./keyboard";
+import { inboxRead } from "./pick-writes";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -622,10 +623,8 @@ test("after a refused refresh of the replies, the Project list says its rows did
   try {
     const page = await context.newPage();
     let refuse = false;
-    await page.route("**/api/v1/me/replies**", (route) =>
-      refuse && route.request().method() === "GET"
-        ? route.fulfill({ json: { code: "TEST_REFUSED" }, status: 403 })
-        : route.fallback()
+    await page.route(inboxRead, (route) =>
+      refuse ? route.fulfill({ json: { code: "TEST_REFUSED" }, status: 403 }) : route.fallback()
     );
     await page.goto("/");
     const rows = page.locator("[data-inbox-row]");
@@ -710,7 +709,7 @@ test("while Done's second page of dismissed threads is out, the Project list say
   try {
     const page = await context.newPage();
     const release = Promise.withResolvers<void>();
-    await page.route("**/api/v2/me/inbox/dismissed**", async (route) => {
+    await page.route("**/api/v1/me/replies**", async (route) => {
       if (new URL(route.request().url()).searchParams.has("cursor")) await release.promise;
       await route.fallback();
     });
@@ -719,7 +718,7 @@ test("while Done's second page of dismissed threads is out, the Project list say
     await expect(more).toHaveText("Show more");
     const held = page.waitForRequest(
       (request) =>
-        request.url().includes("/api/v2/me/inbox/dismissed") &&
+        request.url().includes("/api/v1/me/replies") &&
         new URL(request.url()).searchParams.has("cursor")
     );
     await more.evaluate((button: HTMLElement) => button.focus({ preventScroll: true }));

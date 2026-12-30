@@ -31,6 +31,7 @@ import {
 } from "@legion/contracts/dispatch-api-constants";
 import {
   DISPATCH_AGENT_HISTORY_PROBE_HEADER,
+  DISPATCH_AS_OF_HEADER,
   DISPATCH_ASKS_HEADER,
   type DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
   type DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
@@ -45,7 +46,7 @@ import {
   WEB_CAPABILITY_SEND_AT_COMMIT,
   WEB_CAPABILITY_UNSUBSCRIBE_REQUEST,
 } from "@legion/contracts/dispatch-api-limits";
-import type { CommentBodyInput, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
+import type { CommentBodyInput, CommentBodyV2, MeInbox } from "@legion/contracts/dispatch-api-v2";
 
 import {
   type BrowserRequestTiming,
@@ -695,12 +696,6 @@ export function inboxDismissRequest(body: Body<"/api/v1/me/inbox/dismiss", "post
   return writeRequest("post", "/api/v1/me/inbox/dismiss", {}, body);
 }
 
-export const INBOX_MUTE_PATH = "/api/v2/me/inbox/mute";
-
-export function inboxMuteRequest(body: Body<typeof INBOX_MUTE_PATH, "post">) {
-  return writeRequest("post", INBOX_MUTE_PATH, {}, body);
-}
-
 export function markInboxReadByTypeRequest(body: Body<"/api/v1/me/inbox/read-by-type", "post">) {
   return writeRequest("post", "/api/v1/me/inbox/read-by-type", {}, body);
 }
@@ -1030,6 +1025,10 @@ function statesOfList(
     });
 }
 
+export interface MyInboxRead {
+  readonly answer: MeInbox;
+  readonly asOf: string;
+}
 export class DispatchApiClient {
   constructor(
     private readonly fetchImpl: FetchImplementation,
@@ -1627,6 +1626,25 @@ export class DispatchApiClient {
     return this.read("/api/v1/inbox", {});
   }
 
+  getMyInbox(
+    query: { readonly waiting_on?: string; readonly shape?: "counts" | "list" } = {}
+  ): Promise<MyInboxRead> {
+    return this.exchange(
+      routeUrl("/api/v2/me/inbox", {}, query),
+      {},
+      undefined,
+      async (response) => {
+        const asOf = response.headers.get(DISPATCH_AS_OF_HEADER);
+        if (asOf === null) {
+          throw new Error(
+            `GET /api/v2/me/inbox answered without its ${DISPATCH_AS_OF_HEADER} header`
+          );
+        }
+        return { answer: (await response.json()) as MeInbox, asOf };
+      }
+    );
+  }
+
   getAsksWaitingCount() {
     return this.read("/api/v1/me/asks/waiting-count", {});
   }
@@ -1793,31 +1811,12 @@ export class DispatchApiClient {
     return this.read("/api/v1/people/{login}/nodes", { login }, page);
   }
 
-  async listMyReplies(
+  listMyReplies(
     page: Omit<Query<"/api/v1/me/replies", "get">, "kind"> & {
       kind?: readonly InboxThreadKind[];
     }
   ) {
-    const kind = page.kind?.join(",");
-    if (page.state === "dismissed") {
-      try {
-        return await this.read(
-          "/api/v2/me/inbox/dismissed",
-          {},
-          { artifact: page.artifact, cursor: page.cursor, issue: page.issue, kind }
-        );
-      } catch (error) {
-        if (!isNotOfferedYet(error)) throw error;
-        const legacy = await this.read("/api/v1/me/replies", {}, { ...page, kind });
-        delete legacy.mute_held;
-        return legacy;
-      }
-    }
-    return this.read("/api/v1/me/replies", {}, { ...page, kind });
-  }
-
-  getInboxMuteStatus(kind: InboxThreadKind, id: string, signal: AbortSignal) {
-    return this.get("/api/v2/me/inbox/dismissed/{kind}/{id}", { id, kind }, undefined, { signal });
+    return this.read("/api/v1/me/replies", {}, { ...page, kind: page.kind?.join(",") });
   }
 
   async markThreadRead(threadId: string, readThrough: string, bounds: WriteBounds): Promise<void> {

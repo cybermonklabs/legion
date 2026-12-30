@@ -1125,9 +1125,9 @@ const (
 		where login = $1 and ($2::text is null or issue_key = $2) order by issue_key`
 	frozenDocumentMarks = `select artifact_id::text, version, read_at from user_document_reads
 		where login = $1 and ($2::text is null or artifact_id::text = $2) order by artifact_id`
-	frozenThreadMarks = `select thread_id::text, read_through, dismissed_at, version, muted from user_threads
+	frozenThreadMarks = `select thread_id::text, read_through, dismissed_at, version from user_threads
 		where login = $1 and ($2::text is null or thread_id::text = $2) order by thread_id`
-	frozenMessageMarks = `select message_id::text, dismissed_at, muted from user_agent_thread_dismissed
+	frozenMessageMarks = `select message_id::text, dismissed_at from user_agent_thread_dismissed
 		where login = $1 and ($2::text is null or message_id::text = $2) order by message_id`
 	frozenAskMarks = `select ask_id::text, snoozed_until from user_ask_snooze
 		where login = $1 and ($2::text is null or ask_id::text = $2) order by ask_id`
@@ -1260,16 +1260,14 @@ func frozenMarks(t *testing.T, database *store.Store, login string) []listedMark
 		var readThrough time.Time
 		var dismissed *time.Time
 		var version int64
-		var muted bool
-		err := row.Scan(&id, &readThrough, &dismissed, &version, &muted)
-		return listedMark{"thread", id, fmt.Sprintf("read_through=%s dismissed_at=%s muted=%v version=%d", stamp(&readThrough), stamp(dismissed), muted, version)}, err
+		err := row.Scan(&id, &readThrough, &dismissed, &version)
+		return listedMark{"thread", id, fmt.Sprintf("read_through=%s dismissed_at=%s version=%d", stamp(&readThrough), stamp(dismissed), version)}, err
 	}, login, nil)...)
 	marks = append(marks, read("message", frozenMessageMarks, func(row pgx.CollectableRow) (listedMark, error) {
 		var id string
 		var at time.Time
-		var muted bool
-		err := row.Scan(&id, &at, &muted)
-		return listedMark{"message", id, fmt.Sprintf("dismissed_at=%s muted=%v", stamp(&at), muted)}, err
+		err := row.Scan(&id, &at)
+		return listedMark{"message", id, "dismissed_at=" + stamp(&at)}, err
 	}, login, nil)...)
 	return append(marks, read("ask", frozenAskMarks, func(row pgx.CollectableRow) (listedMark, error) {
 		var id string
@@ -1300,7 +1298,6 @@ type markItem struct {
 	ReadVersion   *int    `json:"read_version"`
 	ReadAt        *string `json:"read_at"`
 	DismissedAt   *string `json:"dismissed_at"`
-	Muted         bool    `json:"muted"`
 	Version       *int64  `json:"version"`
 	SnoozedUntil  *string `json:"snoozed_until"`
 }
@@ -1315,10 +1312,10 @@ func (item markItem) listed() listedMark {
 	case "document":
 		return listedMark{item.Kind, item.ID, fmt.Sprintf("read_version=%d read_at=%s", orZero(item.ReadVersion), answeredStamp(item.ReadAt))}
 	case "thread":
-		return listedMark{item.Kind, item.ID, fmt.Sprintf("read_through=%s dismissed_at=%s muted=%v version=%d",
-			answeredStamp(item.ReadThrough), answeredStamp(item.DismissedAt), item.Muted, orZero(item.Version))}
+		return listedMark{item.Kind, item.ID, fmt.Sprintf("read_through=%s dismissed_at=%s version=%d",
+			answeredStamp(item.ReadThrough), answeredStamp(item.DismissedAt), orZero(item.Version))}
 	case "message":
-		return listedMark{item.Kind, item.ID, fmt.Sprintf("dismissed_at=%s muted=%v", answeredStamp(item.DismissedAt), item.Muted)}
+		return listedMark{item.Kind, item.ID, "dismissed_at=" + answeredStamp(item.DismissedAt)}
 	case "ask":
 		return listedMark{item.Kind, item.ID, "snoozed_until=" + answeredStamp(item.SnoozedUntil)}
 	}
@@ -1503,15 +1500,15 @@ func TestTheV2MarksPageListsAndCountsOnlyTheThreadsItsCallerSees(t *testing.T) {
 	for _, caller := range callers {
 		testserver.SeedMember(t, database, deps, caller.login, caller.kind, caller.project)
 		apitest.SeedExec(t, database, caller.name+"'s thread marks", `
-			insert into user_threads (login, thread_id, kind, project_key, read_through, dismissed_at, muted, version)
+			insert into user_threads (login, thread_id, kind, project_key, read_through, dismissed_at, version)
 			select $1::text, md5('thread sight/' || n)::uuid, 'comment', case when n % 2 = 0 and $6 then $2::text else $3::text end,
 			       $4::timestamptz + n * interval '1 second',
-			       case when n % 6 < 2 then $4::timestamptz + n * interval '1 second' + interval '1 hour' end, n % 12 < 2, n
+			       case when n % 6 < 2 then $4::timestamptz + n * interval '1 second' + interval '1 hour' end, n
 			from generate_series(1, $5::int) n`,
 			caller.login, listseed.ListsProject, listseed.SecondProject, time.Date(2026, time.March, 1, 0, 0, 0, 0, time.UTC), threadSightMarks, len(caller.seen) > 0)
 		apitest.SeedExec(t, database, caller.name+"'s message mark", `
-			insert into user_agent_thread_dismissed (login, message_id, dismissed_at, muted)
-			values ($1::text, md5('thread sight/message')::uuid, $2::timestamptz, true)`,
+			insert into user_agent_thread_dismissed (login, message_id, dismissed_at)
+			values ($1::text, md5('thread sight/message')::uuid, $2::timestamptz)`,
 			caller.login, time.Date(2026, time.March, 2, 0, 0, 0, 0, time.UTC))
 	}
 	if _, err := apitest.VacuumUntilAllVisible(ctx, database.Pool); err != nil {

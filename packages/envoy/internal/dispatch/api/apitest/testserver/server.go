@@ -178,7 +178,6 @@ type TestServerOptions struct {
 	Relay                  bool
 	Metrics                *metrics.Registry
 	Shares                 *accesslog.Shares
-	InboxMuteEnabled       bool
 	ListenerRosterUncached bool
 	Notices                *pglisten.Hub
 	OutboxPublisher        outbox.Publisher
@@ -354,7 +353,6 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		DashboardAssets:        options.DashboardAssets,
 		Metrics:                options.Metrics,
 		Shares:                 options.Shares,
-		InboxMuteEnabled:       options.InboxMuteEnabled,
 		DeploysDepsInput:       deploysTestInput(options.deploysTestOptions),
 		ProjectsDepsInput:      projectsTestInput(options.projectsTestOptions),
 		ListenerRosterUncached: options.ListenerRosterUncached,

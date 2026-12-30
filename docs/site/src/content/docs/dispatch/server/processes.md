@@ -33,16 +33,6 @@ The deployment owner confirms that a compatible process is ready, fences incompa
 Until the deployment records that confirmation, Dispatch refuses a new need into another issue with `400 PLAN_INPUT` and refuses a take of a task that needs another issue with `503 TASK_TAKE_FLEET_BEHIND`.
 After confirmation, the database refuses registration below block schema 25, even after qualified authoring is disabled or all qualified needs are removed.
 
-**Inbox Mute has a preparatory release.**
-Leave `DISPATCH_INBOX_MUTE_ENABLED` unset or `off` during that release.
-Its server can label existing mutes in Done, suppress ordinary write receipts for their readers, and restore them through Move to Inbox.
-It refuses to create a mute while the setting is off, and it can still answer a retry of a mute already committed under the same idempotency key.
-
-Before setting it to `on`, verify that every server and web build serving the deployment, including the rollback target, has the preparatory behavior.
-With the preparatory migrations applied, the earlier server respects the database's read and dismissal marks, but its Done response cannot show mute state and its direct Agent reply receipt can name a muted reader.
-The new web client warns if it has to read Done from that server.
-Turning off new Mute requests leaves existing marks in place, so a rollback after activation must still use a prepared build.
-
 **A rollout that adds a project to `DISPATCH_PARENT_STATUS_RULE_PROJECTS` leaves a window until the last process of the previous configuration stops.**
 An older build, or any build that does not list the project, can still accept writes that break the rule there after the new process repairs its trees.
 The next `envoy-dispatch migrate` run, step-off start, or step-on start of a process whose roles include `worker` repairs them ([The parent status repair](#parent-status-repair)).
@@ -285,14 +275,20 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   - If the newest block-schema migration is `20261222142100`, its down file and deletion of its `schema_migrations` row run in one transaction to restore schema 21 without deleting nodes or tuples.
     Do not use that procedure after `20261224021908`: its `component` and `conclusion` remain at version 23, which the schema reader takes as the maximum.
 
-  - This build serves and creates manifest version 25.
+  - This build serves and creates manifest version 26.
     A `plan_task`'s `fixes_defect` names the UUID of a defect report and is readable from version 24.
     Its `role`, `agent` and `model` are readable from version 25.
     Each field's `since` prevents an older build from issuing a writable document that would drop the field on an edit.
 
+  - An image's `link` and `linkTitle` are read and created from version 26, with no version that only reads them, so every document editor is read-only while a process of 25 serves beside one of 26.
+    A process of 25 stores a linked image's text without the link, and its edits leave both attributes in the live document, so the next process of 26 that reads or writes the document writes the link again.
+    Where a process of 25 replaces the whole text, the link is lost.
+    A stored version declares the version its text needs, without the image's attributes, so a process of 25 reads it, such as the approved version that it compares an edit with.
+
   - Keep an element readable while stored documents may hold it.
     A replacement or rebuild of a document refused as `DOC_NEWER_CONTENT` is refused too, because this build cannot read all of it: serve it with a compatible build.
     A document socket admitted read-only does not become writable on that connection; reload to obtain a new admission after the incompatible build leaves.
+    A page that sends no `schema_creatable` is admitted read-only: the version it presents is one it fetched, which does not say what the page itself can keep.
 
 - **Stored documents: renderings.**
   A renderer change and a reference-grammar change are reader-first too, so an unchanged document is not versioned merely for a different rendering and a rewrite preserves references to unknown node kinds.
@@ -387,8 +383,8 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   It takes no lock on `server_processes` or `dashboard_builds`.
   After five minutes, cancellation or a failed observation, the migration refuses without drops or a recorded contract version.
   Let the transactions its error lists finish, then retry the same migrate or boot command.
-  An older `dispatch-migrate` reading this migration from an external directory requires the recorded retirement and no other open user transaction in that database, including one whose start PostgreSQL hides.
-  Otherwise its SQL guard refuses before any drop; use the current runner or let those transactions finish and retry.
+  A `dispatch-migrate` built before this migration, reading it from an external directory, requires the recorded retirement and no other open user transaction in that database, including one whose start PostgreSQL hides.
+  Otherwise its SQL guard refuses before any drop; use `envoy-dispatch migrate` of a release that holds this migration, or let those transactions finish and retry.
   An isolated fresh copy needs no newer tool.
 
 

@@ -93,13 +93,6 @@ func counterMessageRows() []counterRow {
 			write: func(t *testing.T, rig *testserver.CounterRig) { rig.Reply(t, rig.AliceRoot.ID, "And one more thing.") },
 		},
 		{
-			name: "a session's reply in a conversation the person muted, which is recorded as read (migration 20261229043146)",
-			setup: func(t *testing.T, rig *testserver.CounterRig) {
-				update(t, rig, `insert into user_agent_thread_dismissed (login, message_id, dismissed_at, muted) values ('alice', $1, now(), true)`, rig.AliceRoot.ID)
-			},
-			write: func(t *testing.T, rig *testserver.CounterRig) { rig.Reply(t, rig.AliceRoot.ID, "And one last thing.") },
-		},
-		{
 			name:  "a session's reply under a chain of 65 of the person's own replies to her direct message",
 			moves: apitest.MovedPairs("alice", apitest.CounterSession),
 			setup: func(t *testing.T, rig *testserver.CounterRig) {

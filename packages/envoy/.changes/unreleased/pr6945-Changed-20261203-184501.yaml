@@ -37,7 +37,8 @@ body: |-
   serving. The six new tables declare their row classes in the schema inventory. While
   the deployment holds a private project, both agent lists count a session's open asks and read its
   last activity from `asks` and `events` in the request, as before, because a kept total cannot leave
-  out what its reader may not see.
+  out what its reader may not see. `GET /api/v2/me/marks` leaves out, and does not count, the
+  mark of a thread in a project that the caller can no longer see.
 time: 2026-12-03T18:45:01Z
 custom:
   Issue: pr6945
