@@ -265,8 +265,10 @@ func TestPlanDependencyRemovalKeepsPrivateArchitectOutOfPublicNotice(t *testing.
 		name              string
 		privateDependency bool
 		privateWaiter     bool
+		removedOverV1     bool
 	}{
 		{name: "public dependency"},
+		{name: "public dependency, over v1", removedOverV1: true},
 		{name: "inaccessible dependency", privateDependency: true},
 		{name: "inaccessible waiting issue", privateWaiter: true},
 	} {
@@ -330,8 +332,11 @@ func TestPlanDependencyRemovalKeepsPrivateArchitectOutOfPublicNotice(t *testing.
 
 			removeID := uuid.NewString()
 			for range 2 {
-				apitest.WantStatus(t, "remove the original dependency and repeat the selection", tour.Serve(
-					producer.Selection(t, removeID, 2, apitest.GraphTask("remaining"))), http.StatusOK)
+				removal := producer.Selection(t, removeID, 2, apitest.GraphTask("remaining"))
+				if test.removedOverV1 {
+					removal.URL.Path = strings.Replace(removal.URL.Path, "/api/v2/", "/api/v1/", 1)
+				}
+				apitest.WantStatus(t, "remove the original dependency and repeat the selection", tour.Serve(removal), http.StatusOK)
 			}
 			waiter.AssertSelected(t, waitPlan)
 			var waiting int

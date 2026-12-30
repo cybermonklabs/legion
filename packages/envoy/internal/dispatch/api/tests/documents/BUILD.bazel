@@ -130,6 +130,7 @@ go_test(
         "main_test.go",
         "markdown_round_trip_hooks_test.go",
         "markdown_round_trip_test.go",
+        "named_version_routes_test.go",
         "node_facts_test.go",
         "object_node_address_test.go",
         "object_node_lock_steps_test.go",
