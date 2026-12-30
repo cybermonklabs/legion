@@ -1668,6 +1668,47 @@ export async function codexResumeSharedTopic(
   await host.capture("after-the-resume");
 }
 
+/**
+ * After `/new` Codex keeps the earlier thread for a while, and the later session's own Envoy tools start only once that
+ * thread's server has exited. This measures how long an agent's follow and an agent's send are refused.
+ */
+export async function codexToolsAfterNew(scenarios: CodexScenarios, dir: string): Promise<void> {
+  const host = scenarios.host(join(dir, "tools-after-new"));
+  const note = (step: string, value: Json): void =>
+    record(join(host.dir, "tools-after-new.jsonl"), { at: Date.now(), step, ...value });
+  await asSetup(host.start());
+  const back = host.id;
+  await asSetup(scenarios.handled(host, marker("in-the-earlier-session")));
+  await asSetup(host.idle());
+  const began = Date.now();
+  await asSetup(host.newSession());
+  note("the-later-session", { afterMs: Date.now() - began });
+  const waiting = new Map<string, () => string>([
+    ["FOLLOW", () => `notifications.team.host-records-probe-${randomUUID()}`],
+    ["SEND", () => `${back}.${randomUUID()}`],
+  ]);
+  const answerTo = (key: string): string | undefined => {
+    const row = host
+      .rollouts()
+      .flatMap(({ rows }) => rows.map((each) => each.row as Json))
+      .find((each) => each.payload?.type === "function_call_output" && each.payload.call_id === `call_${key}`);
+    return row === undefined ? undefined : JSON.stringify(row.payload.output);
+  };
+  while (waiting.size > 0 && Date.now() - began < 4 * MOVE_MS) {
+    for (const [asked, named] of [...waiting]) {
+      const name = named();
+      const askedAfterMs = Date.now() - began;
+      await asSetup(host.prompt(`HOST-RECORDS-${asked}:${name}`));
+      const answer = await reached("the tool's answer", () => answerTo(`${asked}_${name}`), TAKEN_MS);
+      note("asked", { asked, askedAfterMs, isEarlierUnloaded: isUnloaded(host, back), answer });
+      if (!answer.includes("Envoy is not ready")) waiting.delete(asked);
+    }
+    await Bun.sleep(1_000);
+  }
+  await host.capture("tools-after-new");
+  assert.equal(waiting.size, 0, `Four minutes after /new this was still refused: ${[...waiting.keys()].join(", ")}`);
+}
+
 interface ClientFrame {
   readonly size: number;
   readonly text: string;

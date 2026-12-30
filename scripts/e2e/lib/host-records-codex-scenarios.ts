@@ -49,6 +49,7 @@ import {
   codexQueueHistoryUnreadableOnce,
   codexResumeHookCut,
   codexResumeSharedTopic,
+  codexToolsAfterNew,
   codexSourceEventUnderAnotherEnvelope,
   codexWorkerKilledBeforeTheAdd,
   codexWorkerPluginRestart,
@@ -855,6 +856,9 @@ export class CodexScenarios {
           break;
         case "follows/resume-hook-cut":
           await codexResumeHookCut(this, dir);
+          break;
+        case "follows/tools-after-new":
+          await codexToolsAfterNew(this, dir);
           break;
         case "follows/resume-shared-topic":
           await codexResumeSharedTopic(this, dir, false);

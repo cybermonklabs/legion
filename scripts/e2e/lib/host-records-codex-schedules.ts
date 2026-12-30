@@ -29,6 +29,7 @@ export const codexSchedules: readonly CodexSchedule[] = [
   },
   { host: "codex", case: "follows", name: "resume-hook-cut", placement: ["local"] },
   { host: "codex", case: "follows", name: "resume-shared-topic", placement: ["local"] },
+  { host: "codex", case: "follows", name: "tools-after-new", placement: ["local"] },
   { host: "codex", case: "follows", name: "resume-shared-topic-role", placement: ["local"] },
   { host: "codex", case: "upgrade", name: "torn-sent-upgrade", placement: ["local"], base: true },
   { host: "codex", case: "upgrade", name: "torn-sent-return-and-back", placement: ["local"], base: true },
