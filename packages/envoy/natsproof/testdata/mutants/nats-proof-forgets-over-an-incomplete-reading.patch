@@ -9,7 +9,7 @@
  	for _, r := range readings {
  		maps.Copy(files, r.files)
  		if !r.complete {
-+			if r.files != nil {
++			if len(r.files) > 0 {
 +				seen = map[place]sight{}
 +			}
  			continue

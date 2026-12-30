@@ -280,8 +280,7 @@ func TestLiveAccountsOfAnotherSetOfServersAreNotCompared(t *testing.T) {
 		r.servers = []string{"n1", "n2", "n3"}
 		r.cluster.Servers[1].Stop(t)
 		require.Contains(t, r.requireRefusedInTime(t, r.hub(), false), `"n2" did not answer`)
-	})
-	t.Run("one on another file beside it", func(t *testing.T) {
+
 		r.give(t, 2, named(t, configMap, "# an older text\n"+string(r.file)))
 		refused := r.requireRefusedInTime(t, r.hub(), true)
 		require.Regexp(t, `: "n3" \(nats-server 2\.[^;]* runs another file[^;]*; and could not compare: .*"n2" did not answer`, refused)

@@ -262,38 +262,41 @@ func TestLiveAccountsAreNotProvedByAReadingThatTheTimeCutsOff(t *testing.T) {
 			delete(servers[1].Accounts, "EXAMPLE_B")
 		}, unnamed, nil}, []string{`"n1" (nats-server 1.2.3) lacks the account "EXAMPLE_A"; and could not compare: "n2" gave no id; no second reading shows again that "n2"`}, true},
 	} {
-		for file, readable := range map[string]bool{"the file can be read": true, "the file cannot be read": false} {
-			t.Run(name+"/"+file, func(t *testing.T) {
-				t.Parallel()
-				ctx, end := context.WithCancel(testwait.Context(t))
-				defer end()
-				hub, readings := answeringHub(t, openFile(t), func(reading int, servers []natscensus.ServerAccounts) {
-					if change := row.readings[reading-1]; change != nil {
-						change(servers)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			for file, readable := range map[string]bool{"the file can be read": true, "the file cannot be read": false} {
+				t.Run(file, func(t *testing.T) {
+					t.Parallel()
+					ctx, end := context.WithCancel(testwait.Context(t))
+					defer end()
+					hub, readings := answeringHub(t, openFile(t), func(reading int, servers []natscensus.ServerAccounts) {
+						if change := row.readings[reading-1]; change != nil {
+							change(servers)
+						}
+					})
+					read, get := hub.Read, hub.File
+					hub.Read = func(ctx context.Context) ([]natscensus.ServerAccounts, error) {
+						servers, err := read(ctx)
+						if *readings == len(row.readings) {
+							end()
+						}
+						return servers, errors.Join(err, ctx.Err())
 					}
+					hub.File = func(ctx context.Context) ([]byte, error) {
+						if !readable && ctx.Err() != nil {
+							return nil, ctx.Err()
+						}
+						return get(ctx)
+					}
+					refused := refusal(t, ctx, hub, row.differs)
+					require.Equal(t, len(row.readings), *readings)
+					for _, says := range row.says {
+						require.Contains(t, refused, says)
+					}
+					require.NotContains(t, refused, "read the hub's file again")
 				})
-				read, get := hub.Read, hub.File
-				hub.Read = func(ctx context.Context) ([]natscensus.ServerAccounts, error) {
-					servers, err := read(ctx)
-					if *readings == len(row.readings) {
-						end()
-					}
-					return servers, errors.Join(err, ctx.Err())
-				}
-				hub.File = func(ctx context.Context) ([]byte, error) {
-					if !readable && ctx.Err() != nil {
-						return nil, ctx.Err()
-					}
-					return get(ctx)
-				}
-				refused := refusal(t, ctx, hub, row.differs)
-				require.Equal(t, len(row.readings), *readings)
-				for _, says := range row.says {
-					require.Contains(t, refused, says)
-				}
-				require.NotContains(t, refused, "read the hub's file again")
-			})
-		}
+			}
+		})
 	}
 }
 
