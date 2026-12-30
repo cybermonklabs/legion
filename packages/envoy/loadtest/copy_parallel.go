@@ -48,6 +48,11 @@ func copyVectorTriggers() []string {
 // replica's review is its source's, and check_state_serials holds what the source owes.
 var copyOwedTriggers = []string{"check_states_owe_verification_approval"}
 
+// copyWrittenVersionTriggers fill in the version a comment or an ask was written at
+// (written_version) where its insert names none, from what its document or its approval request says
+// now. A replica's is its source's, and a source that names none does not know it.
+var copyWrittenVersionTriggers = []string{"asks_written_version", "comments_written_version"}
+
 // pauseQuietTriggers commits the triggers' pause, which every connection of the multiply then
 // reads, and keeps the mode of each for resumeQuietTriggers.
 func (mp *copyMultiplier) pauseQuietTriggers(ctx context.Context) error {
@@ -55,7 +60,7 @@ func (mp *copyMultiplier) pauseQuietTriggers(ctx context.Context) error {
 		if _, err := tx.Exec(ctx, "create table loadtest_copy.paused_triggers (table_name text, name text, enabled text)"); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, "insert into loadtest_copy.paused_triggers "+copyQuietTriggersSQL, copyQuietTables, slices.Concat(copyVectorTriggers(), copyOwedTriggers)); err != nil {
+		if _, err := tx.Exec(ctx, "insert into loadtest_copy.paused_triggers "+copyQuietTriggersSQL, copyQuietTables, slices.Concat(copyVectorTriggers(), copyOwedTriggers, copyWrittenVersionTriggers)); err != nil {
 			return fmt.Errorf("list the triggers the multiply pauses: %w", err)
 		}
 		return eachPausedTrigger(ctx, tx, func(p pausedTrigger) string { return "disable" })
