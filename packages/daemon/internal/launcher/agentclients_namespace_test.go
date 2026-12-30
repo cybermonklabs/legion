@@ -90,7 +90,8 @@ func TestTheSocketOfTheClientsIsHidden(t *testing.T) {
 			defer cancel()
 			active := &child{generation: 5, unproven: make(chan struct{}), done: make(chan struct{}), agentSpawned: make(chan struct{})}
 			process, err := (&agentHost{m: r.m, generation: 5, active: active}).Start(ctx, agentrun.Command{
-				Argv: []string{self}, Environment: append(os.Environ(), openSocketsEnv+"="+strings.Join(paths, string(filepath.ListSeparator))),
+				Argv:        []string{"/usr/bin/env", openSocketsEnv + "=" + strings.Join(paths, string(filepath.ListSeparator)), self},
+				Environment: os.Environ(),
 			})
 			if err != nil {
 				t.Fatal(err)
