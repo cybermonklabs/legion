@@ -853,7 +853,7 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
         behind();
         await at(35_000);
         intermediate = inspect();
-        await at(65_000);
+        await at(60_001);
         verified = inspect();
         break;
       }
@@ -1114,7 +1114,7 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
     if (!baseline && name === 'workflow-prefix-invalidation') {
       expect(invalidatedAfterUpstream).toBe(true);
       expect(cardHits().some((hit) => hit.at >= started + 27_000 && hit.path.endsWith('&page=2') && hit.proxy === 'stored')).toBe(true);
-      expect(intermediate?.checks).not.toBe('failure');
+      expect(intermediate?.checks).toBe('pending');
       expect(failedAfterChange).toBe(false);
       expect(verified?.checks).toBe('success');
       expect(end.checks).toBe('success');
