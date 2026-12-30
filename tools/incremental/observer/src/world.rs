@@ -185,6 +185,22 @@ pub struct World {
     /// How many such calls ever came.
     moved: AtomicUsize,
     ways: Mutex<Ways>,
+    met: Mutex<Met>,
+}
+
+/// The directories that the work met. A process holds the one in which it is and each one that it has open, also when somebody moves it.
+/// A new run looks for it under the old name, and another one can be there.
+#[derive(Default)]
+struct Met {
+    /// By the device and the inode.
+    dirs: HashMap<(u64, u64), Known>,
+}
+
+struct Known {
+    /// When it was made.
+    born: (i64, u32),
+    /// The names under which the work came to it.
+    names: Vec<Vec<u8>>,
 }
 
 /// The calls that go from the directory of their process, and those that change it. The recorder reads that directory before the kernel
@@ -265,6 +281,7 @@ impl World {
             moving: AtomicUsize::new(0),
             moved: AtomicUsize::new(0),
             ways: Mutex::default(),
+            met: Mutex::default(),
         }
     }
 
@@ -577,6 +594,9 @@ impl World {
         let is_shut = Cell::new(false);
         self.ask(tid, path, FILE, &|_, had| {
             if had.file.is_some() || had.stamp.is_some() {
+                if matches!(&had.file, Some(Got::Found(what)) if what == answer::kind(S_IFDIR)) {
+                    self.meets(&had.path);
+                }
                 return by_way_of_proc(had.is_by_way_of_proc); // for each unit that asks
             }
             let (moves, there) = match &there {
@@ -613,7 +633,12 @@ impl World {
                         None => had.file = Some(Got::Unknown),
                     }
                 }
-                _ => had.file = Some(answer::file(&had.path, &there)),
+                _ => {
+                    had.file = Some(answer::file(&had.path, &there));
+                    if there.is_ok_and(|there| there.st_mode & S_IFMT == S_IFDIR) {
+                        self.meets(&had.path);
+                    }
+                }
             }
             had.is_by_way_of_proc = is_by_way_of_proc(&had.path, &there, true);
             by_way_of_proc(had.is_by_way_of_proc)
@@ -682,6 +707,9 @@ impl World {
                 let still = there.as_ref().ok().filter(|there| !is_moving(&moves, answer::stamp(there)));
                 had.link_at = still.and_then(|there| link_at(&had.path, there));
                 had.link = Some(answer::link(&had.path, &there));
+            }
+            if there.is_ok_and(|there| there.st_mode & S_IFMT == S_IFDIR) {
+                self.meets(&had.path);
             }
             let is_file = there.is_ok_and(|there| there.st_mode & S_IFMT == S_IFREG);
             file.set(there.ok().filter(|_| is_file).map(|there| (moves.is_empty().then_some(moved), there)));
@@ -1394,10 +1422,11 @@ impl World {
         let number = std::str::from_utf8(who).ok().and_then(|who| who.parse().ok());
         let is_itself = who == b"self" || who == b"thread-self" || number.map(mem::group) == Some(mem::group(tid));
         let stays = match what {
-            b"cwd" | b"root" | b"fd" | b"map_files" => {
+            b"root" | b"fd" | b"map_files" => {
                 is_itself && !self.shares.load(Relaxed) && mem::status(tid, "Threads") == Some(1)
             }
-            b"exe" => is_itself,
+            // Where another one changes the directory, both are asked for ([`World::turns`]).
+            b"cwd" | b"exe" => is_itself,
             _ => true,
         };
         if !stays {
@@ -1499,7 +1528,10 @@ impl World {
             return None; // a pipe, a socket: how it came to be was seen
         }
         Some(match names.next() {
-            Some(rest) => join(&to, rest),
+            Some(rest) => {
+                mem::goes_from(&to);
+                join(&to, rest)
+            }
             None => to,
         })
     }
@@ -1512,9 +1544,88 @@ impl World {
         let mut turns = self.comes(call);
         let mut read = mem::based(|| self.surely(call, || self.read(call)));
         let texts = std::mem::take(&mut read.texts);
+        self.holds(call.tid, &read.from);
         turns.extend(self.was_read(call.tid, read.is_used.then(|| texts.clone())));
         if read.is_used {
             turns.iter().for_each(|to| self.read_from(call, &texts, to));
+        }
+    }
+
+    fn met(&self) -> MutexGuard<'_, Met> {
+        self.met.lock().unwrap_or_else(|held| held.into_inner())
+    }
+
+    /// The work comes to a directory by this path.
+    pub fn meets(&self, path: &[u8]) {
+        let Some((number, born)) = answer::directory(path) else { return };
+        if self
+            .met()
+            .dirs
+            .get(&number)
+            .is_some_and(|known| known.born == born && known.names.iter().any(|had| had == path))
+        {
+            return;
+        }
+        let Some(name) = mem::realpath(path) else { return };
+        let mut met = self.met();
+        let known = met.dirs.entry(number).or_insert_with(|| Known { born, names: vec![name.clone()] });
+        let is_there = |had: &Vec<u8>| answer::directory(had).is_some_and(|(there, _)| there == number);
+        if !known.names.contains(&name) {
+            // Under a second name it was moved, unless one that it had still leads there too.
+            if known.names.iter().any(is_there) {
+                known.names.push(name);
+            } else if known.born != born {
+                // The number of one that is gone was given again. Where the file system is a layered one, the first write into a
+                // directory from below gives that a new time too, so there nobody knows.
+                known.names = if mem::has_the_kernels_clock(path) { vec![name] } else { Vec::new() };
+            }
+        }
+        known.born = born;
+    }
+
+    /// A call was read that goes from directories which the process holds. Each has to have a name by which the work came to it. This is
+    /// asked after the looks, so that they were at the right directory, and once for each name in a unit: one that is moved has
+    /// another name from then on. Where it comes back, or another one gets its name, the end of the unit shows it ([`World::left`]).
+    fn holds(&self, tid: i32, from: &[Vec<u8>]) {
+        // Nobody gives the root another name, and a process can go from there without ever having come to it (`/proc/self/root`).
+        for name in from.iter().filter(|name| !name.starts_with(b"/proc/") && name[..] != *b"/") {
+            let mut state = self.state();
+            let target = state.spans.target(tid);
+            if target == GONE || state.spans.targets[target].held.contains_key(name) {
+                continue;
+            }
+            drop(state);
+            let number = answer::directory(name).map(|(number, _)| number);
+            let is_right = number
+                .is_some_and(|number| self.met().dirs.get(&number).is_some_and(|known| known.names.contains(name)));
+            let mut state = self.state();
+            state.spans.targets[target].held.insert(name.clone(), number.filter(|_| is_right));
+            if is_right {
+                continue;
+            }
+            let at = name.strip_suffix(b" (deleted)").filter(|_| number.is_none()).unwrap_or(name);
+            self.was_moved(&mut state, target, at);
+        }
+    }
+
+    /// This is another directory now than the one that the work had, or none.
+    fn was_moved(&self, state: &mut State, target: usize, at: &[u8]) {
+        // What the unit made it can move and take away itself.
+        if matches!(state.owner(at, LINK, target), Owner::Outside) {
+            let named = self.named(at);
+            let what = format!("{named}: somebody else moved this directory or took it away while the work was in it");
+            state.spans.gap(target, "moved", b"", what);
+        }
+    }
+
+    /// A unit is over, and its answers are looked at once more after this. Each directory from which it went has to be at its name
+    /// still. Else what they rest on can be of the one that is there now.
+    fn left(&self, target: usize) {
+        let held = std::mem::take(&mut self.state().spans.targets[target].held);
+        for (name, number) in held.into_iter().filter(|(_, number)| number.is_some()) {
+            if answer::directory(&name).map(|(number, _)| number) != number {
+                self.was_moved(&mut self.state(), target, &name);
+            }
         }
     }
 
@@ -1744,6 +1855,7 @@ impl World {
             }),
             SYS_getdents | SYS_getdents64 => match mem::fd_path(tid, args[0] as i32) {
                 Ok(path) => {
+                    mem::goes_from(&path);
                     if let Some(path) = self.own_view(tid, &path) {
                         self.names(tid, &path);
                     }
@@ -2684,6 +2796,7 @@ impl World {
             seen.names.extend(names);
         }
         drop(state);
+        shared.iter().chain((target != SHARED).then_some(&target)).for_each(|whose| self.left(*whose));
         for (whose, name, items) in new {
             seen.knows_root.extend(programs(&items));
             let (facts, moved) = self.facts(&items, whose, if target == SHARED { results } else { &[] });

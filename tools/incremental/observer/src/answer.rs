@@ -104,6 +104,20 @@ pub fn stat(path: &[u8], follow: bool) -> Result<stat64, i32> {
     Ok(there)
 }
 
+/// Which directory is at a path: its device and its inode, and when it was made, or nothing where the file system does not say it.
+pub fn directory(path: &[u8]) -> Option<((u64, u64), (i64, u32))> {
+    let name = cstr(path)?;
+    let mut there: statx = unsafe { std::mem::zeroed() };
+    let asks = STATX_TYPE | STATX_INO | STATX_BTIME;
+    let got = unsafe { statx(AT_FDCWD, name.as_ptr(), AT_NO_AUTOMOUNT, asks, &raw mut there) };
+    if got != 0 || u32::from(there.stx_mode) & S_IFMT != S_IFDIR {
+        return None;
+    }
+    let born =
+        if there.stx_mask & STATX_BTIME == 0 { (0, 0) } else { (there.stx_btime.tv_sec, there.stx_btime.tv_nsec) };
+    Some(((makedev(there.stx_dev_major, there.stx_dev_minor), there.stx_ino), born))
+}
+
 /// The stamp of what a look found.
 pub fn stamp(there: &stat64) -> Stamp {
     Stamp {

@@ -244,6 +244,9 @@ pub struct Target {
     own_looks: HashSet<Vec<u8>>,
     /// The directories that it made and listed itself, where all that was in them was its own.
     pub own_listed: BTreeSet<Vec<u8>>,
+    /// The directories which its processes held when a call went from there, each by its name and with its device and its inode. Nothing
+    /// where nobody asks for it again.
+    pub held: HashMap<Vec<u8>, Option<(u64, u64)>>,
     /// The facts of the machine among them, each with what it was at the first use, where it can change while work runs.
     pub hosts: BTreeMap<Cow<'static, str>, Option<Got>>,
     /// What was not seen, and how often.
@@ -274,6 +277,7 @@ impl Default for Target {
             crossed: Some(HashMap::new()),
             own_looks: HashSet::new(),
             own_listed: BTreeSet::new(),
+            held: HashMap::new(),
             hosts: BTreeMap::new(),
             gaps: BTreeMap::new(),
             root: None,

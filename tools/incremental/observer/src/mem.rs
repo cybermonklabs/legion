@@ -57,6 +57,15 @@ pub struct Based {
     on: Option<Vec<u8>>,
     /// The paths that the call gave, each with its address.
     pub texts: Vec<(u64, Vec<u8>)>,
+    /// The directories from which it goes, by the names that they have now.
+    pub from: Vec<Vec<u8>>,
+}
+
+/// A call goes from this directory, which the process holds.
+pub fn goes_from(dir: &[u8]) {
+    BASED.with_borrow_mut(|based| {
+        based.iter_mut().filter(|based| based.on.is_none()).for_each(|based| based.from.push(dir.to_vec()));
+    });
 }
 
 thread_local! {
@@ -99,6 +108,9 @@ pub fn path(tid: i32, dir: i32, at: u64) -> Result<(Vec<u8>, bool, bool), i32> {
         return Ok((clean(&text), follows, true));
     }
     let mut base = if dir == AT_FDCWD { cwd(tid)? } else { fd_path(tid, dir)? };
+    if dir != AT_FDCWD {
+        goes_from(&base);
+    }
     base.push(b'/');
     base.extend_from_slice(&text);
     Ok((clean(&base), follows, false))
@@ -369,7 +381,12 @@ pub fn cwd(tid: i32) -> Result<Vec<u8>, i32> {
         based.is_used = true;
         based.on.clone()
     });
-    on.map_or_else(|| proc_link(tid, b"cwd"), Ok)
+    if let Some(on) = on {
+        return Ok(on);
+    }
+    let dir = proc_link(tid, b"cwd")?;
+    goes_from(&dir);
+    Ok(dir)
 }
 
 /// Whether two threads have one directory, so that each changes it for the other one. `can` counts where the kernel does not say.
@@ -1044,7 +1061,7 @@ pub fn tells(path: &[u8], t: (i64, i64)) -> bool {
 
 /// Whether the file system at this path is one that takes its times from this kernel's clock. A layered one (overlayfs) has those
 /// of the file system below it, and does not say which one that is.
-fn has_the_kernels_clock(path: &[u8]) -> bool {
+pub fn has_the_kernels_clock(path: &[u8]) -> bool {
     // Those of f2fs and XFS have no name in `libc` for every target.
     const F2FS: i64 = 0xF2F5_2010;
     const XFS: i64 = 0x5846_5342;

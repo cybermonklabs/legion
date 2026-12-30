@@ -285,14 +285,16 @@ pub fn cases() -> Vec<Case> {
         changed("file s/b"),
     );
     all.push(threads.setup(both(file("s/b", "old"), file("s/f", "old"))).change(file("s/b", "new")));
-    // Between the look of the recorder and the call, somebody else changes where that link leads.
+    // Somebody else changes where that link leads, also between the look of the recorder and the call. Both places are asked for.
     for who in ["thread", "process"] {
-        let line = odd(
-            "a link that it made to what changes",
-            &["beside", who, "{d}/s", "{d}/t", "b", "9"],
-            gap("can change what"),
-        );
-        all.push(line.setup(both(file("s/b", "old"), file("t/b", "other"))));
+        for place in ["s/b", "t/b"] {
+            let line = odd(
+                "a link that it made to what changes",
+                &["beside", who, "{d}/s", "{d}/t", "b", "9"],
+                changed(&format!("file {place}")),
+            );
+            all.push(line.setup(both(file("s/b", "old"), file("t/b", "other"))).change(file(place, "new")));
+        }
     }
     let probes = ["sched_rr_get_interval", "tgkill", "rt_sigqueueinfo", "rt_tgsigqueueinfo"];
     for call in probes {

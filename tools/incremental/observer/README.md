@@ -218,8 +218,10 @@ worker.
   recorder. Nobody has tried that here.
 - **A descriptor that another thread closes or puts something else in, while a call goes from it** (`openat`). The recorder looks where
   it leads before the kernel makes the call, and `close` and `dup2` do not come to it. The record can then have a file of the old
-  directory, though the work read the one of the new. For the directory of the process itself that is not so: who changes it is held
-  too, and a call that is on its way then counts for both directories.
+  directory, though the work read the one of the new, and its result can be kept wrongly. Such a program races with itself: also
+  without a recorder nobody can say which of the two files it reads. To see it, each `close` would have to stop, and so each file that is
+  opened. For the directory of the process itself that is not so: who changes it is held too, and a call that is on its way then counts
+  for both directories.
 - **Files on another machine's clock.** The times of a file say whether it changed while the work ran, and a file that changed
   just now is waited for until the clock of the files has moved on. ext4, XFS, Btrfs, F2FS and tmpfs take their times from the
   kernel that the recorder runs on. Of any other file system the recorder does not know that. There a file that is younger than
@@ -230,6 +232,8 @@ worker.
   something else or was another one for a while, are other ones at the end, by their time, and the record is incomplete also where they
   say what they said. So it is where a stranger only gave the file another name or other rights meanwhile, and the unit runs again
   without need.
+  - A directory in which the work is, or that it has open, is still the same one for the work after somebody moved it or took it away. A
+    new run looks for it by its name and can find another one. So the record is incomplete where a call goes from such a directory.
   - Goes unnoticed: a directory on the way that was moved away, had another one in its place and was moved back; a name that came to a
     listed directory and went, or went and came back; and something that was there for a while where the unit found nothing. There the
     record compares what was found and not when it changed.
