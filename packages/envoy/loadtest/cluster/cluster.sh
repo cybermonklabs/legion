@@ -975,7 +975,12 @@
 #       fill. A migrated dump's paused fill is resumed once with its recorded backup reference,
 #       at multiple 1 and again at the chosen multiple if paused; state.json and prepare.json
 #       record those resumes. A paused seed fill still refuses. Then dispatch-fill is stopped and
-#       deleted (fill); every meaning graph its pass built, each HNSW index
+#       deleted (fill). Before the multiply, loadgen copy-fills -before-multiply counts the rows of
+#       search_items by kind, the live items that ought to have one and those still queued
+#       (prepare.json's search_items_before_multiply, which says so where the server is older than
+#       the table). Counts that differ stop nothing, since the copy's search_items is written anew;
+#       prepare stops only where search_items holds a kind that the copy does not fill. Then
+#       every meaning graph its pass built, each HNSW index
 #       on a partition of meaning_vectors, is dropped, the list, its query and each
 #       drop in prepare.json's meaning_graphs_dropped (drop-meaning-graphs); the tool's clone of the
 #       instance, PART-m1, whose --m1-life defaults to 12h and may be given in whole minutes or hours
