@@ -1386,6 +1386,18 @@ test("each route's document states how finely it reads a time, and the compariso
     "INVALID_QUERY",
     "from and to must name whole milliseconds: a comparison cuts each selection into 4 exact periods",
   ]);
+  // Only the compared selection's bounds fall inside a millisecond, so the baseline's check passes
+  // and the compared selection's must refuse it on its own.
+  const compared = await get(model, comparisonPath, {
+    ...comparison,
+    compare_from: "2026-12-26T08:00:00.000000001Z",
+    compare_to: "2026-12-26T16:00:00.000000001Z",
+  });
+  expect([compared.status, compared.body.code, compared.body.detail]).toEqual([
+    400,
+    "INVALID_QUERY",
+    "compare_from and compare_to must name whole milliseconds: a comparison cuts each selection into 4 exact periods",
+  ]);
 });
 
 /** One measured session with an hour of work, tool time and cost, its calls read through the day. */
