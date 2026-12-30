@@ -10,6 +10,8 @@ body: |-
   Private-list freshness counts from read start and expires on either monotonic or wall age.
   Failed missing-project writes keep older saved allows invalid, and remembered refusals still apply after saved reads exhaust their budget.
   Stored automatic sender metadata follows the destination's scope, and own-session mutations retain their unavailable-store exception without dropping private projects.
+  A sender that repeats its message under one idempotency key gets its own message back, also where it never registered; a key that another message took answers with no word and no topic of that message.
+  The stop of a session answers 503 while the known-session store cannot be read and only the session's entry holds a project that Dispatch refused.
   Deploy Cipher and all listeners with this contract before enabling private-project switching.
 time: 2026-12-29T09:00:00Z
 custom:
