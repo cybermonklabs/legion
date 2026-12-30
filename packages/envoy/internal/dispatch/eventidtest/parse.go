@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	pganalyze "github.com/pganalyze/pg_query_go/v6"
+	pgquery "github.com/wasilibs/go-pgquery"
 	pgparser "github.com/wasilibs/go-pgquery/parser"
 )
 
@@ -50,11 +51,11 @@ func isFatalParserError(err error) bool {
 }
 
 func parseSQLJSON(sql string) (string, error) {
-	return parseWithRecovery(theParser().sql, sql)
+	return parseWithRecovery(pgparser.ParseToJSON, sql)
 }
 
 func parsePLpgSQLJSON(source string) (string, error) {
-	return parseWithRecovery(theParser().plpgsql, source)
+	return parseWithRecovery(pgparser.ParsePlPgSqlToJSON, source)
 }
 
 func parseWithRecovery(parse func(string) (string, error), input string) (tree string, err error) {
@@ -601,7 +602,7 @@ func scanWithRecovery(input string) (result *pganalyze.ScanResult, err error) {
 			err = &parserPanicError{value: value}
 		}
 	}()
-	return theParser().scan(input)
+	return pgquery.Scan(input)
 }
 
 func (w *sqlWalker) walkPLValue(raw json.RawMessage) error {
