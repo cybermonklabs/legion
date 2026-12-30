@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -42,33 +43,33 @@ type issueWorkflowRead struct {
 
 func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	if !s.requireIssueV2(w, r, key) {
+	if !s.RequireIssueV2(w, r, key) {
 		return
 	}
-	caller, ok := s.actingReader(w, r)
+	caller, ok := s.ActingReader(w, r)
 	if !ok {
 		return
 	}
-	project, _, err := s.callerProject(r)
+	project, _, err := s.CallerProject(r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	answer, err := s.readIssueWorkflowFor(taskDependencyContext(r.Context(), project), key, &caller)
+	answer, err := s.readIssueWorkflowFor(core.TaskDependencyContext(r.Context(), project), key, &caller)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader := issueWriter{actor: caller, credential: caller.Credential, callerProject: project}
-	seen := referenceSeen(r.Context())
+	reader := core.IssueWriter{Actor: caller, Credential: caller.Credential, CallerProject: project}
+	seen := core.ReferenceSeen(r.Context())
 	visibleTeam := func(teamProject string) bool {
 		return teamProject == answer.TaskWorkflow.Project || teamProject == project || seen(teamProject)
 	}
-	if err := answer.TaskWorkflow.ProjectNativeSteps(r.Context(), s.deps.Store.Pool, nil, visibleTeam); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := answer.TaskWorkflow.ProjectNativeSteps(r.Context(), s.Deps.Store.Pool, nil, visibleTeam); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if !reader.provesProjectDaemon(answer.TaskWorkflow.Project) {
+	if !reader.ProvesProjectDaemon(answer.TaskWorkflow.Project) {
 		answer.People.Waits = slices.DeleteFunc(answer.People.Waits, func(wait workflowstore.WorkflowWait) bool {
 			if wait.TaskWait == nil {
 				return false
@@ -78,10 +79,10 @@ func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		})
 		answer.TaskWorkflow.FilterTaskTeamIdentity(visibleTeam)
 	}
-	answer.TaskWorkflow.ExposeOutsideLaunchBindings(reader.provesProjectDaemon)
+	answer.TaskWorkflow.ExposeOutsideLaunchBindings(reader.ProvesProjectDaemon)
 	answer.TaskWorkflow.Tasks = answer.TaskWorkflow.VisibleTaskSlots()
-	if wantsDisplayTrees(r) {
-		trees := builtDisplayTrees(true)
+	if core.WantsDisplayTrees(r) {
+		trees := core.BuiltDisplayTrees(true)
 		read := issueWorkflowRead{
 			issueWorkflowSnapshot: answer,
 			People:                newWorkflowPeopleRead(answer.People, trees),
@@ -91,19 +92,19 @@ func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 			if wait := ask.Wait; wait != nil {
 				read.Asks[index].Wait = &workflowIssueWaitRead{
 					workflowIssueWait: *wait,
-					Answer:            newAskAnswerWithTree(wait.Answer, trees),
+					Answer:            core.NewAskAnswerWithTree(wait.Answer, trees),
 				}
 			}
 		}
-		trees.resolve()
+		trees.Resolve()
 		// workflowIssueAsks keeps the same ask rows in the same order and adds their waits.
 		for index := range read.Asks {
 			read.Asks[index].workflowAskRead = read.People.Asks[index]
 		}
-		WriteJSON(w, http.StatusOK, read)
+		core.WriteJSON(w, http.StatusOK, read)
 		return
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) readIssueWorkflow(ctx context.Context, key string) (answer issueWorkflowSnapshot, err error) {
@@ -111,7 +112,7 @@ func (s *server) readIssueWorkflow(ctx context.Context, key string) (answer issu
 }
 
 func (s *server) readIssueWorkflowFor(ctx context.Context, key string, caller *model.Actor) (answer issueWorkflowSnapshot, err error) {
-	pool, err := s.readyPool()
+	pool, err := s.ReadyPool()
 	if err != nil {
 		return answer, err
 	}
@@ -129,7 +130,7 @@ func (s *server) readIssueWorkflowFor(ctx context.Context, key string, caller *m
 		answer.TaskWorkflow = workflow
 		answer.OpeningPullRequest = workflow.OpeningGitHubReference.PullRequest()
 		if workflow.Plan != nil {
-			plan := planRecord(*workflow.Plan)
+			plan := core.PlanRecord(*workflow.Plan)
 			answer.Plan = &plan
 		}
 		answer.WorkflowIssueFacts, err = readWorkflowIssueFacts(ctx, tx, workflow)
@@ -174,11 +175,11 @@ func (s *server) readIssueWorkflowFor(ctx context.Context, key string, caller *m
 func taskWriteError(err error) error {
 	switch {
 	case errors.Is(err, workflowstore.ErrTaskMissing):
-		return errorf(apicode.RunReportMissing, "%s", err)
+		return core.Errorf(apicode.RunReportMissing, "%s", err)
 	case errors.Is(err, workflowstore.ErrTaskStale):
-		return errorf(apicode.RunReportConflict, "%s", err)
+		return core.Errorf(apicode.RunReportConflict, "%s", err)
 	case errors.Is(err, workflowstore.ErrTaskReportInput):
-		return errorf(apicode.RunReportInput, "%s", err)
+		return core.Errorf(apicode.RunReportInput, "%s", err)
 	case errors.Is(err, workflowstore.ErrTaskReportHeld):
 		return errReportHeld
 	default:
@@ -189,64 +190,64 @@ func taskWriteError(err error) error {
 // A take may acquire the executing issue's native plan in the same transaction.
 type taskGrantWithNativePlan struct{ workflowstore.TaskGrant }
 
-func (s *server) mutateTask(w http.ResponseWriter, r *http.Request, teamIssue string, personAllowed bool, run func(context.Context, pgx.Tx, issueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) {
+func (s *server) mutateTask(w http.ResponseWriter, r *http.Request, teamIssue string, personAllowed bool, run func(context.Context, pgx.Tx, core.IssueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) {
 	s.mutateTaskGraph(w, r, teamIssue, personAllowed, false, run)
 }
 
-func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, teamIssue string, personAllowed, graphWrite bool, run func(context.Context, pgx.Tx, issueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) {
-	writer, err := s.requestWriter(r, nil)
+func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, teamIssue string, personAllowed, graphWrite bool, run func(context.Context, pgx.Tx, core.IssueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) {
+	writer, err := s.RequestWriter(r, nil)
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+		s.WriteAuthenticationError(w, r, err)
 		return
 	}
-	if !writer.provesProjectDaemon(writer.callerProject) && !(personAllowed && writer.credential.IsPerson()) {
-		s.writeHandlerError(w, r, errReportDaemon)
+	if !writer.ProvesProjectDaemon(writer.CallerProject) && !(personAllowed && writer.Credential.IsPerson()) {
+		s.WriteHandlerError(w, r, errReportDaemon)
 		return
 	}
 	ctx, key := r.Context(), r.PathValue("key")
-	if hidesIssue(ctx, key) {
-		writeError(w, r, apicode.IssueNotFound, "issue not found")
+	if core.HidesIssue(ctx, key) {
+		core.WriteError(w, r, apicode.IssueNotFound, "issue not found")
 		return
 	}
-	tx, err := s.begin(ctx)
+	tx, err := s.Begin(ctx)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-	if teamIssue != "" && teamIssue != key && legionProjectOf(teamIssue) != writer.callerProject {
-		s.writeHandlerError(w, r, errorf(apicode.RunReportForbidden, "the executing daemon must name its own team's issue"))
+	if teamIssue != "" && teamIssue != key && core.LegionProjectOf(teamIssue) != writer.CallerProject {
+		s.WriteHandlerError(w, r, core.Errorf(apicode.RunReportForbidden, "the executing daemon must name its own team's issue"))
 		return
 	}
 	lock := store.LockDeliveryEvidence
 	if graphWrite {
-		lock = lockDeploymentIssueDependencies
+		lock = core.LockDeploymentIssueDependencies
 	}
 	if err := lock(ctx, tx); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if err := store.LockOwners(ctx, tx, taskTakeOwners(key, teamIssue)...); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	err = taskSourceScope(ctx, tx, writer, key)
+	err = core.TaskSourceScope(ctx, tx, writer, key)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	workflow, err := workflowstore.ReadTaskWorkflow(taskDependencyContext(ctx, writer.callerProject), tx, key)
+	workflow, err := workflowstore.ReadTaskWorkflow(core.TaskDependencyContext(ctx, writer.CallerProject), tx, key)
 	if errors.Is(err, pgx.ErrNoRows) {
-		err = errorf(apicode.IssueNotFound, "issue not found")
+		err = core.Errorf(apicode.IssueNotFound, "issue not found")
 	}
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	taskKey := r.PathValue("task")
 	answer, changed, err := run(ctx, tx, writer, workflow, taskKey)
 	if err != nil {
-		s.writeHandlerError(w, r, taskWriteError(err))
+		s.WriteHandlerError(w, r, taskWriteError(err))
 		return
 	}
 	var appending []model.Event
@@ -255,44 +256,44 @@ func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, teamIss
 		if slot, _ := workflow.MatchTask(taskKey); slot != nil {
 			changedTask = slot.ID
 		}
-		event, err := s.deps.Events.Append(ctx, tx, issueOwner(key).event(report.TaskChangedEvent, writer.actor, report.TaskChanged{Task: changedTask}))
+		event, err := s.Deps.Events.Append(ctx, tx, core.IssueOwner(key).Event(report.TaskChangedEvent, writer.Actor, report.TaskChanged{Task: changedTask}))
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		appending = append(appending, event)
 	}
 	if take, ok := answer.(taskGrantWithNativePlan); ok {
-		event, err := s.deps.Events.Append(ctx, tx, issueOwner(teamIssue).event(report.TaskChangedEvent, writer.actor,
+		event, err := s.Deps.Events.Append(ctx, tx, core.IssueOwner(teamIssue).Event(report.TaskChangedEvent, writer.Actor,
 			report.TaskChanged{Task: workflowstore.PlanningTaskKey}))
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		appending = append(appending, event)
 		answer = take.TaskGrant
 	}
 	if err := tx.Commit(ctx); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.publish(ctx, appending...)
-	WriteJSON(w, http.StatusOK, answer)
+	s.Publish(ctx, appending...)
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) takeTask(w http.ResponseWriter, r *http.Request) {
-	input := v2Body[report.TaskTake](r)
+	input := core.V2Body[report.TaskTake](r)
 	requireArchitectSession := s.requiresOutsideTaskArchitectSession(r)
-	s.mutateTask(w, r, input.TeamIssue, false, func(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, task string) (any, bool, error) {
+	s.mutateTask(w, r, input.TeamIssue, false, func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, task string) (any, bool, error) {
 		var err error
-		if input.TeamRun, err = runReportUUID("team_run", input.TeamRun); err != nil {
+		if input.TeamRun, err = core.RunReportUUID("team_run", input.TeamRun); err != nil {
 			return nil, false, err
 		}
-		if input.RequestID, err = runReportUUID("request_id", input.RequestID); err != nil {
+		if input.RequestID, err = core.RunReportUUID("request_id", input.RequestID); err != nil {
 			return nil, false, err
 		}
 		if input.ReadinessRevision < 1 {
-			return nil, false, errorf(apicode.RunReportInput, "readiness_revision must be positive")
+			return nil, false, core.Errorf(apicode.RunReportInput, "readiness_revision must be positive")
 		}
 		slot, definition := workflow.MatchTask(task)
 		if slot == nil || definition == nil || slot.Key != definition.TaskKey() {
@@ -310,7 +311,7 @@ func (s *server) takeTask(w http.ResponseWriter, r *http.Request) {
 		}
 		if !workflow.Open && workflow.HeldRetro(held) && held.TeamIssue == workflow.Issue &&
 			(input.TeamIssue == "" || input.TeamIssue == workflow.Issue) && input.Capability == nil &&
-			writer.provesProjectDaemon(held.TeamProject) {
+			writer.ProvesProjectDaemon(held.TeamProject) {
 			authority, err = held.Authority, requireCurrentTaskLaunchTeam(ctx, tx, workflow, held)
 		} else {
 			authority, err = authorizeTaskTake(ctx, tx, writer, workflow, *definition, input, &tookNativePlan, requireArchitectSession)
@@ -318,11 +319,11 @@ func (s *server) takeTask(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, false, err
 		}
-		grant, changed, err := workflow.Take(ctx, tx, task, writer.callerProject, input, authority, func() error {
+		grant, changed, err := workflow.Take(ctx, tx, task, writer.CallerProject, input, authority, func() error {
 			if !workflow.Open && held != nil && held.TeamIssue != "" && held.TeamIssue != workflow.Issue {
 				// A closed source can recover a saved outside grant on its executing issue.
 				if latest := held.LatestLaunch(); latest != nil {
-					target := runReportTarget{issue: workflow.Issue, run: held.ID}
+					target := core.RunReportTarget{Issue: workflow.Issue, Run: held.ID}
 					if err := requireUnstoppedTaskLaunch(ctx, tx, target, latest.Number, held.TeamIssue); err != nil {
 						return err
 					}
@@ -343,21 +344,21 @@ func (s *server) takeTask(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func observeOutsideTaskGrant(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, slot *workflowstore.TaskSlot, input workflowstore.TaskTake, requireArchitectSession bool) (workflowstore.TaskGrant, error) {
+func observeOutsideTaskGrant(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, slot *workflowstore.TaskSlot, input workflowstore.TaskTake, requireArchitectSession bool) (workflowstore.TaskGrant, error) {
 	if input.TeamIssue == "" || input.TeamIssue == workflow.Issue {
-		return workflowstore.TaskGrant{}, errorf(apicode.RunReportInput, "held_attempt requires an outside team")
+		return workflowstore.TaskGrant{}, core.Errorf(apicode.RunReportInput, "held_attempt requires an outside team")
 	}
-	id, err := runReportUUID("held_attempt", input.HeldAttempt)
+	id, err := core.RunReportUUID("held_attempt", input.HeldAttempt)
 	if err != nil {
 		return workflowstore.TaskGrant{}, err
 	}
-	plan, err := authorizedOutsideTeamPlan(ctx, tx, input, writer.callerProject, requireArchitectSession)
+	plan, err := authorizedOutsideTeamPlan(ctx, tx, input, writer.CallerProject, requireArchitectSession)
 	if err != nil {
 		return workflowstore.TaskGrant{}, err
 	}
 	attempt := workflow.Attempt(slot.Attempt)
 	if plan == "" || !workflow.Open || slot.Ready || slot.ClosedAt != nil || slot.Cancelled || attempt == nil || !attempt.Current || attempt.ID != id ||
-		attempt.TeamProject != writer.callerProject || attempt.TeamIssue != input.TeamIssue || attempt.TeamRun != input.TeamRun ||
+		attempt.TeamProject != writer.CallerProject || attempt.TeamIssue != input.TeamIssue || attempt.TeamRun != input.TeamRun ||
 		attempt.Authority.TeamPlanAttempt != plan {
 		return workflowstore.TaskGrant{}, workflowstore.ErrTaskStale
 	}
@@ -370,7 +371,7 @@ func observeOutsideTaskGrant(ctx context.Context, tx pgx.Tx, writer issueWriter,
 	return workflowstore.TaskGrant{Task: slot.Key, Attempt: attempt.ID, TeamRun: attempt.TeamRun}, nil
 }
 
-func heldTaskRelease(writer issueWriter, workflow *workflowstore.TaskWorkflow, task, team string) (*workflowstore.TaskSlot, error) {
+func heldTaskRelease(writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, task, team string) (*workflowstore.TaskSlot, error) {
 	slot, plan := workflow.MatchTask(task)
 	if slot == nil || plan == nil || slot.Key != plan.TaskKey() {
 		return nil, workflowstore.ErrTaskMissing
@@ -379,14 +380,14 @@ func heldTaskRelease(writer issueWriter, workflow *workflowstore.TaskWorkflow, t
 		return nil, workflowstore.ErrTaskStale
 	}
 	owner := workflow.ReleaseOwner(slot)
-	if owner == nil || owner.TeamRun != team || !writer.credential.IsPerson() && !writer.provesProjectDaemon(owner.TeamProject) {
+	if owner == nil || owner.TeamRun != team || !writer.Credential.IsPerson() && !writer.ProvesProjectDaemon(owner.TeamProject) {
 		return nil, workflowstore.ErrTaskStale
 	}
 	return slot, nil
 }
 
-func untakenTaskRelease(writer issueWriter, workflow *workflowstore.TaskWorkflow, task string) (*workflowstore.TaskSlot, error) {
-	if !writer.credential.IsPerson() && !writer.provesProjectDaemon(workflow.Project) {
+func untakenTaskRelease(writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, task string) (*workflowstore.TaskSlot, error) {
+	if !writer.Credential.IsPerson() && !writer.ProvesProjectDaemon(workflow.Project) {
 		return nil, errReportDaemon
 	}
 	slot := workflow.SelectedTaskSlot(task)
@@ -400,22 +401,22 @@ func untakenTaskRelease(writer issueWriter, workflow *workflowstore.TaskWorkflow
 }
 
 func (s *server) closeTask(w http.ResponseWriter, r *http.Request) {
-	s.mutateTask(w, r, "", true, func(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, task string) (any, bool, error) {
-		input := v2Body[report.TaskCloseInput](r)
+	s.mutateTask(w, r, "", true, func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, task string) (any, bool, error) {
+		input := core.V2Body[report.TaskCloseInput](r)
 		var release string
 		if input.ReleaseID != "" {
-			if !writer.provesProjectDaemon(writer.callerProject) {
+			if !writer.ProvesProjectDaemon(writer.CallerProject) {
 				return nil, false, errReportDaemon
 			}
 			var err error
-			release, err = runReportUUID("release_id", input.ReleaseID)
+			release, err = core.RunReportUUID("release_id", input.ReleaseID)
 			if err != nil {
 				return nil, false, err
 			}
 		}
 		if input.TeamRun == "" && input.Attempt == "" {
 			if release != "" {
-				return nil, false, errorf(apicode.RunReportInput, "release_id requires a held task attempt")
+				return nil, false, core.Errorf(apicode.RunReportInput, "release_id requires a held task attempt")
 			}
 			slot, err := untakenTaskRelease(writer, workflow, task)
 			if err != nil {
@@ -423,7 +424,7 @@ func (s *server) closeTask(w http.ResponseWriter, r *http.Request) {
 			}
 			return workflow.CloseTask(ctx, tx, slot, "")
 		}
-		team, err := runReportUUID("team_run", input.TeamRun)
+		team, err := core.RunReportUUID("team_run", input.TeamRun)
 		if err != nil {
 			return nil, false, err
 		}
@@ -431,7 +432,7 @@ func (s *server) closeTask(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, false, err
 		}
-		attempt, err := runReportUUID("attempt", input.Attempt)
+		attempt, err := core.RunReportUUID("attempt", input.Attempt)
 		if err != nil {
 			return nil, false, err
 		}
@@ -439,7 +440,7 @@ func (s *server) closeTask(w http.ResponseWriter, r *http.Request) {
 			return nil, false, workflowstore.ErrTaskStale
 		}
 		closed, changed, err := workflow.CloseTask(ctx, tx, slot, release)
-		if err == nil && closed.ClosedAt != nil && writer.credential.IsPerson() {
+		if err == nil && closed.ClosedAt != nil && writer.Credential.IsPerson() {
 			closed.StopProofLaunches = workflow.TaskStopProofLaunches(closed)
 		}
 		return closed, changed, err
@@ -447,23 +448,23 @@ func (s *server) closeTask(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) openTask(w http.ResponseWriter, r *http.Request) {
-	s.mutateTask(w, r, "", true, func(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, task string) (any, bool, error) {
-		input := v2Body[report.TaskOpenInput](r)
+	s.mutateTask(w, r, "", true, func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, task string) (any, bool, error) {
+		input := core.V2Body[report.TaskOpenInput](r)
 		team := ""
 		if input.TeamRun != "" {
 			var err error
-			team, err = runReportUUID("team_run", input.TeamRun)
+			team, err = core.RunReportUUID("team_run", input.TeamRun)
 			if err != nil {
 				return nil, false, err
 			}
 		}
-		release, err := runReportUUID("release_id", input.ReleaseID)
+		release, err := core.RunReportUUID("release_id", input.ReleaseID)
 		if err != nil {
 			return nil, false, err
 		}
 		if team == "" {
 			if input.VerifiedTeamStop {
-				return nil, false, errorf(apicode.RunReportInput, "verified_team_stop requires a held task")
+				return nil, false, core.Errorf(apicode.RunReportInput, "verified_team_stop requires a held task")
 			}
 			slot, err := untakenTaskRelease(writer, workflow, task)
 			if err != nil {
@@ -475,61 +476,61 @@ func (s *server) openTask(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, false, err
 		}
-		person := writer.credential.IsPerson()
+		person := writer.Credential.IsPerson()
 		if input.VerifiedTeamStop && !person ||
 			slot.ClosedAt != nil && person && !input.VerifiedTeamStop {
-			return nil, false, errorf(apicode.RunReportConflict, "a person must verify the executing daemon and the task processes have stopped before attesting a release")
+			return nil, false, core.Errorf(apicode.RunReportConflict, "a person must verify the executing daemon and the task processes have stopped before attesting a release")
 		}
 		return workflow.OpenTask(ctx, tx, slot, release, input.Ended, input.VerifiedTeamStop)
 	})
 }
 
 func (s *server) getTaskLaunch(w http.ResponseWriter, r *http.Request) {
-	writer, err := s.requestWriter(r, nil)
+	writer, err := s.RequestWriter(r, nil)
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+		s.WriteAuthenticationError(w, r, err)
 		return
 	}
-	target, err := runReportTargetOf(r)
+	target, err := core.RunReportTargetOf(r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if hidesIssue(r.Context(), target.issue) {
-		writeError(w, r, apicode.IssueNotFound, "issue not found")
+	if core.HidesIssue(r.Context(), target.Issue) {
+		core.WriteError(w, r, apicode.IssueNotFound, "issue not found")
 		return
 	}
 	number, err := runReportLaunchNumber(r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	err = s.authorizeTaskLaunch(r.Context(), target, number, v2Query[report.TaskLaunchQuery](r).Task, writer, r.Header)
+	err = s.authorizeTaskLaunch(r.Context(), target, number, core.V2Query[report.TaskLaunchQuery](r).Task, writer, r.Header)
 	if errors.Is(err, pgx.ErrNoRows) {
-		err = errorf(apicode.IssueNotFound, "issue not found")
+		err = core.Errorf(apicode.IssueNotFound, "issue not found")
 	}
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, report.TaskLaunchEligibility{Eligible: true})
+	core.WriteJSON(w, http.StatusOK, report.TaskLaunchEligibility{Eligible: true})
 }
 
-func (s *server) authorizeTaskLaunch(ctx context.Context, target runReportTarget, number int64, task string, writer issueWriter, headers http.Header) error {
-	pool, err := s.readyPool()
+func (s *server) authorizeTaskLaunch(ctx context.Context, target core.RunReportTarget, number int64, task string, writer core.IssueWriter, headers http.Header) error {
+	pool, err := s.ReadyPool()
 	if err != nil {
 		return err
 	}
-	ctx = taskDependencyContext(ctx, writer.callerProject)
+	ctx = core.TaskDependencyContext(ctx, writer.CallerProject)
 	return pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		if err := taskSourceScope(ctx, tx, writer, target.issue); err != nil {
+		if err := core.TaskSourceScope(ctx, tx, writer, target.Issue); err != nil {
 			return err
 		}
-		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, target.issue)
+		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, target.Issue)
 		if err != nil {
 			return err
 		}
-		attempt := workflow.Attempt(target.run)
+		attempt := workflow.Attempt(target.Run)
 		slot, _ := workflow.MatchTask(task)
 		if attempt == nil || slot == nil || attempt.TaskKey != slot.Key {
 			return errReportMissing
@@ -539,7 +540,7 @@ func (s *server) authorizeTaskLaunch(ctx context.Context, target runReportTarget
 		if slot.Attempt != attempt.ID || slot.Cancelled || slot.ClosedAt != nil || !attempt.Current || workflow.RevokedByFold(attempt) || attempt.Report != nil ||
 			latest == nil || latest.Number != number || latest.Retired || latest.ScopeEndedAt != nil ||
 			!workflow.Open && !workflow.HeldRetro(attempt) && !retainedOutside {
-			return errReportStale
+			return core.ErrReportStale
 		}
 		ready := slot.LaunchReady || workflow.RetainedOutsideLaunchReady(attempt, number)
 		if err := authorizeTaskLaunchSession(ctx, tx, target, number, writer, attempt, latest, ready, headers); err != nil {
@@ -550,13 +551,13 @@ func (s *server) authorizeTaskLaunch(ctx context.Context, target runReportTarget
 		}
 		teamIssue := attempt.TeamIssue
 		if teamIssue == "" {
-			teamIssue = target.issue
+			teamIssue = target.Issue
 		}
 		return requireUnstoppedTaskLaunch(ctx, tx, target, number, teamIssue)
 	})
 }
 
-func requireUnstoppedTaskLaunch(ctx context.Context, tx pgx.Tx, target runReportTarget, number int64, teamIssue string) error {
+func requireUnstoppedTaskLaunch(ctx context.Context, tx pgx.Tx, target core.RunReportTarget, number int64, teamIssue string) error {
 	var eligible bool
 	err := tx.QueryRow(ctx, `
 		with lifecycle as (
@@ -570,44 +571,44 @@ func requireUnstoppedTaskLaunch(ctx context.Context, tx pgx.Tx, target runReport
 				and not exists (select 1 from lifecycle where stops_work and id > l.team_lifecycle_event_id)))
 		from issues team left join workflow_run_launches l on l.issue_key = $1 and l.run_id = $2 and l.launch = $3
 		where team.key = $4`,
-		target.issue, target.run, number, teamIssue).Scan(&eligible)
+		target.Issue, target.Run, number, teamIssue).Scan(&eligible)
 	if err != nil {
 		return err
 	}
 	if !eligible {
-		return errReportStale
+		return core.ErrReportStale
 	}
 	return nil
 }
 
-func authorizeTaskLaunchSession(ctx context.Context, tx pgx.Tx, target runReportTarget, number int64, writer issueWriter,
+func authorizeTaskLaunchSession(ctx context.Context, tx pgx.Tx, target core.RunReportTarget, number int64, writer core.IssueWriter,
 	attempt *workflowstore.TaskAttempt, latest *workflowstore.AttemptLaunch, launchReady bool, headers http.Header) error {
 	session := headers.Get("X-Dispatch-Task-Session")
 	team := headers.Get("X-Dispatch-Task-Team")
 	binding := headers.Get("X-Dispatch-Task-Binding")
-	if attempt.TeamIssue != "" && writer.callerProject != attempt.TeamProject {
-		return errReportSession
+	if attempt.TeamIssue != "" && writer.CallerProject != attempt.TeamProject {
+		return core.ErrReportSession
 	}
 	if session == "" && team == "" && binding == "" {
 		// The bound worker can still receive a notice that its inputs changed.
-		if latest.Session == "" || latest.Session != writer.caller.ID {
-			return errReportSession
+		if latest.Session == "" || latest.Session != writer.Caller.ID {
+			return core.ErrReportSession
 		}
 		return nil
 	}
-	if !writer.provesProjectDaemon(attempt.TeamProject) || team == "" || attempt.TeamRun != team ||
+	if !writer.ProvesProjectDaemon(attempt.TeamProject) || team == "" || attempt.TeamRun != team ||
 		session == "" || latest.Session != session || binding == "" {
-		return errReportSession
+		return core.ErrReportSession
 	}
 	if !launchReady {
-		return errReportStale
+		return core.ErrReportStale
 	}
-	launch, err := workflowstore.ReadTaskLaunch(ctx, tx, target.issue, attempt.ID, number)
+	launch, err := workflowstore.ReadTaskLaunch(ctx, tx, target.Issue, attempt.ID, number)
 	if err != nil {
 		return err
 	}
 	if subtle.ConstantTimeCompare([]byte(launch.BindingID), []byte(binding)) != 1 {
-		return errReportSession
+		return core.ErrReportSession
 	}
 	return nil
 }
@@ -618,40 +619,40 @@ type taskLaunchHead struct {
 }
 
 func (s *server) prepareTaskLaunchHead(write *runReportWrite) error {
-	input := v2Body[report.Binding](write.request)
+	input := core.V2Body[report.Binding](write.request)
 	if input.TeamRun == "" || input.Revision != "" || input.PullRequest != 0 {
 		return nil
 	}
-	team, err := runReportUUID("team_run", input.TeamRun)
+	team, err := core.RunReportUUID("team_run", input.TeamRun)
 	if err != nil {
 		return err
 	}
-	if _, err := runReportUUID("binding_id", input.BindingID); err != nil {
+	if _, err := core.RunReportUUID("binding_id", input.BindingID); err != nil {
 		return err
 	}
 	number, err := runReportLaunchNumber(write.request)
 	if err != nil {
 		return err
 	}
-	ctx := taskDependencyContext(write.request.Context(), write.writer.callerProject)
-	pool, err := s.readyPool()
+	ctx := core.TaskDependencyContext(write.request.Context(), write.writer.CallerProject)
+	pool, err := s.ReadyPool()
 	if err != nil {
 		return err
 	}
 	repository := ""
 	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, write.issue)
+		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, write.Issue)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		if err := taskSourceScope(ctx, tx, write.writer, write.issue); err != nil {
+		if err := core.TaskSourceScope(ctx, tx, write.writer, write.Issue); err != nil {
 			return err
 		}
-		attempt := workflow.Attempt(write.run)
-		if attempt == nil || attempt.TeamRun != team || !write.writer.provesProjectDaemon(attempt.TeamProject) ||
+		attempt := workflow.Attempt(write.Run)
+		if attempt == nil || attempt.TeamRun != team || !write.writer.ProvesProjectDaemon(attempt.TeamProject) ||
 			attempt.Definition.Workspace == nil || *attempt.Definition.Workspace == "issue" ||
 			attempt.Definition.PullRequest != 0 || retainedTaskLaunch(attempt, number) != nil ||
 			attempt.LatestLaunch() == nil && number != 1 {
@@ -682,20 +683,20 @@ func (s *server) prepareTaskLaunchHead(write *runReportWrite) error {
 	}
 	owner, name, err := refs.SplitGitHubRepo(repository)
 	if err != nil {
-		return errorf(apicode.RunReportInput, "the placement repository must name a GitHub repository")
+		return core.Errorf(apicode.RunReportInput, "the placement repository must name a GitHub repository")
 	}
-	client := s.deps.GitHub
+	client := s.Deps.GitHub
 	token, err := client.RepositoryToken(ctx, owner, name)
 	if err != nil {
-		return errorf(apicode.RunReportInput, "cannot read the default branch of %s", repository)
+		return core.Errorf(apicode.RunReportInput, "cannot read the default branch of %s", repository)
 	}
 	repo, err := client.Repository(ctx, token, owner, name)
 	if err != nil {
-		return errorf(apicode.RunReportInput, "cannot read the default branch of %s", repository)
+		return core.Errorf(apicode.RunReportInput, "cannot read the default branch of %s", repository)
 	}
 	revision, err := client.Branch(ctx, token, owner, name, repo.DefaultBranch)
 	if err != nil {
-		return errorf(apicode.RunReportInput, "cannot read the head of %s's default branch", repository)
+		return core.Errorf(apicode.RunReportInput, "cannot read the head of %s's default branch", repository)
 	}
 	write.defaultHead = taskLaunchHead{repository: repository, revision: revision}
 	return nil
@@ -735,7 +736,7 @@ func retainedTaskLaunch(a *workflowstore.TaskAttempt, number int64) *workflowsto
 func taskLaunchRepository(workflow *workflowstore.TaskWorkflow, task workflowstore.PlanTask, requested string) (string, error) {
 	if task.Repository != "" {
 		if requested != "" && !strings.EqualFold(requested, task.Repository) {
-			return "", errReportStale
+			return "", core.ErrReportStale
 		}
 		return strings.ToLower(task.Repository), nil
 	}
@@ -754,7 +755,7 @@ func taskLaunchCapabilityRepository(workflow *workflowstore.TaskWorkflow, attemp
 	if task == nil || task.TaskKey() != attempt.TaskKey || task.Role != capability.Role ||
 		!strings.EqualFold(taskSourceRepository(workflow, *task), capability.Repository) ||
 		requested != "" && !strings.EqualFold(requested, capability.Repository) {
-		return "", errReportStale
+		return "", core.ErrReportStale
 	}
 	return capability.Repository, nil
 }
@@ -764,7 +765,7 @@ func requireCurrentTaskLaunchTeam(ctx context.Context, tx pgx.Tx, workflow *work
 		held := workflow.Attempt(workflow.PlanCustody.Attempt)
 		if held == nil || !held.Current || held.ID != attempt.Authority.TeamPlanAttempt ||
 			held.TeamProject != attempt.TeamProject || held.TeamRun != attempt.TeamRun {
-			return errReportStale
+			return core.ErrReportStale
 		}
 		return nil
 	}
@@ -780,44 +781,44 @@ func requireTaskLaunchSourceApproval(ctx context.Context, tx pgx.Tx, workflow *w
 	}
 	task := workflow.PlanTask(slot.ID)
 	if slot.Attempt != attempt.ID || task == nil || task.TaskKey() != attempt.TaskKey {
-		return errReportStale
+		return core.ErrReportStale
 	}
 	approval.ID = task.ID
 	return requireTaskSourceApproval(ctx, tx, workflow, approval)
 }
 
 func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, binding string) (any, error) {
-	ctx := taskDependencyContext(write.request.Context(), write.writer.callerProject)
-	workflow, err := workflowstore.ReadTaskWorkflow(ctx, write.tx, write.issue)
+	ctx := core.TaskDependencyContext(write.request.Context(), write.writer.CallerProject)
+	workflow, err := workflowstore.ReadTaskWorkflow(ctx, write.tx, write.Issue)
 	if err != nil {
 		return nil, err
 	}
-	a := workflow.Attempt(write.run)
+	a := workflow.Attempt(write.Run)
 	if a == nil {
 		return nil, errReportMissing
 	}
-	team, err := runReportUUID("team_run", input.TeamRun)
+	team, err := core.RunReportUUID("team_run", input.TeamRun)
 	if err != nil {
 		return nil, err
 	}
-	if !write.writer.provesProjectDaemon(a.TeamProject) {
+	if !write.writer.ProvesProjectDaemon(a.TeamProject) {
 		return nil, errReportDaemon
 	}
 	if a.TeamRun != team || !a.Current {
-		return nil, errReportStale
+		return nil, core.ErrReportStale
 	}
 	slot := workflow.Slot(a.TaskKey)
 	if slot == nil || input.ReadinessRevision != slot.ReadinessRevision {
-		return nil, errReportStale
+		return nil, core.ErrReportStale
 	}
 	if err := requireCurrentTaskLaunchTeam(ctx, write.tx, workflow, a); err != nil {
 		return nil, err
 	}
 	teamIssue := a.TeamIssue
 	if teamIssue == "" {
-		teamIssue = write.issue
+		teamIssue = write.Issue
 	}
-	if err := requireUnstoppedTaskLaunch(ctx, write.tx, write.runReportTarget, number, teamIssue); err != nil {
+	if err := requireUnstoppedTaskLaunch(ctx, write.tx, write.RunReportTarget, number, teamIssue); err != nil {
 		return nil, err
 	}
 	plan := workflow.Plan
@@ -829,7 +830,7 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	}
 	if input.Start != 0 || input.Session != "" && !text.IsSessionID(input.Session) ||
 		input.AgentKey != "" && !contracts.StepAgentTextHolds(input.AgentKey) {
-		return nil, errorf(apicode.RunReportInput, "the task launch has an invalid session, agent, or legacy start ordinal")
+		return nil, core.Errorf(apicode.RunReportInput, "the task launch has an invalid session, agent, or legacy start ordinal")
 	}
 	opening := taskLaunchOpeningPull(workflow, a)
 	placement, err := taskLaunchPlacement(ctx, write.tx, workflow, a, input, number, opening, write.defaultHead)
@@ -837,10 +838,10 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 		return nil, err
 	}
 	if !workflow.CheckInputRevisionMatches(a, placement) {
-		return nil, errReportStale
+		return nil, core.ErrReportStale
 	}
 	if input.Session != "" {
-		if err := requireTaskArchitect(ctx, write.tx, write.issue, input.Session, a); err != nil {
+		if err := requireTaskArchitect(ctx, write.tx, write.Issue, input.Session, a); err != nil {
 			return nil, err
 		}
 	}
@@ -856,7 +857,7 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	if workflowstore.GeneratedMerger(a.TaskKey) && retainedTaskLaunch(a, number) == nil {
 		identity, ok := workflow.MergerLaunchPullIdentity(a, placement)
 		if !ok {
-			return nil, errReportStale
+			return nil, core.ErrReportStale
 		}
 		if identity.Known() {
 			current, err := readLockedTaskPullHead(ctx, write.tx, placement.Repository, placement.PullRequest)
@@ -866,11 +867,11 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 			if current.Ambiguous || current.State != "open" || current.Head != placement.Revision ||
 				current.InRepository == nil || !*current.InRepository ||
 				current.RepositoryID != identity.RepositoryID || current.PullRequestID != identity.PullID {
-				return nil, errReportStale
+				return nil, core.ErrReportStale
 			}
 			if a.PreparedPlacement != nil && number == 1 &&
 				(placement.RepositoryID != identity.RepositoryID || placement.PullID != identity.PullID) {
-				return nil, errReportStale
+				return nil, core.ErrReportStale
 			}
 			placement.RepositoryID, placement.PullID = identity.RepositoryID, identity.PullID
 		}
@@ -878,7 +879,7 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	agent := workflowstore.TaskLaunchAgent(input, a.Definition)
 	launch := workflowstore.RunLaunch{Run: a.ID, Number: number, BindingID: binding, Session: input.Session, AgentKey: agent,
 		Placement: placement, ReadinessRevision: slot.ReadinessRevision,
-		DurableReports: v2Query[runLaunchBindingQuery](write.request).ReportWriteRoute != nil}
+		DurableReports: core.V2Query[runLaunchBindingQuery](write.request).ReportWriteRoute != nil}
 	confirmation, err := workflow.ConfirmTaskLaunch(ctx, write.tx, a, launch, write.reviewComparison, write.reviewComparisonSupported)
 	if err != nil {
 		return nil, taskWriteError(err)
@@ -901,7 +902,7 @@ func (write *runReportWrite) anchorTaskPlacement(placement *report.Placement) er
 	pull := report.ResultPullRequest{Repository: placement.Repository, Number: placement.PullRequest}
 	if read := write.pullRead; read != nil {
 		if read.pull != pull || !read.launch {
-			return errReportStale
+			return core.ErrReportStale
 		}
 		placement.RepositoryID, placement.PullID = read.id.RepositoryID, read.id.PullID
 		return nil
@@ -916,7 +917,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		return nil, err
 	}
 	if opening != nil && !strings.EqualFold(taskSourceRepository(workflow, workflowstore.PlanTask(a.Definition)), opening.Repository) {
-		return nil, errReportStale
+		return nil, core.ErrReportStale
 	}
 	assigned := opening
 	if assigned == nil && a.Definition.PullRequest > 0 {
@@ -926,7 +927,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	if production {
 		if delivery == nil || !commitid.Valid(merge) || commitid.Zero(merge) ||
 			requested != "" && !strings.EqualFold(requested, delivery.Repository) {
-			return nil, errReportStale
+			return nil, core.ErrReportStale
 		}
 		assigned = &report.ResultPullRequest{Repository: delivery.Repository, Number: delivery.Number}
 		requested = delivery.Repository
@@ -934,10 +935,10 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	if a.PreparedPlacement != nil && number == 1 {
 		if production || assigned == nil || assigned.Number != a.PreparedPlacement.PullRequest ||
 			!strings.EqualFold(assigned.Repository, a.PreparedPlacement.Repository) {
-			return nil, errReportStale
+			return nil, core.ErrReportStale
 		}
 		if !assigned.MatchesIdentity(a.PreparedPlacement.RepositoryID, a.PreparedPlacement.PullID) {
-			return nil, errReportStale
+			return nil, core.ErrReportStale
 		}
 		return preparedTaskLaunchPlacement(ctx, tx, workflow.Issue, a, input)
 	}
@@ -954,7 +955,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 				current.InRepository == nil || !*current.InRepository ||
 				!assigned.MatchesIdentity(pull.RepositoryID, pull.PullID) ||
 				!assigned.MatchesIdentity(current.RepositoryID, current.PullRequestID) {
-				return nil, errReportStale
+				return nil, core.ErrReportStale
 			}
 		}
 		if pull != nil && strings.EqualFold(pull.HeadRepository, assigned.Repository) &&
@@ -969,13 +970,13 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		p := latest.Placement
 		if p == nil || input.Repository != "" && !strings.EqualFold(input.Repository, p.Repository) ||
 			input.Revision != "" && input.Revision != p.Revision || input.PullRequest != 0 && input.PullRequest != p.PullRequest {
-			return nil, errReportStale
+			return nil, core.ErrReportStale
 		}
 		active := !latest.Retired && latest.Number == number && latest.Session != "" && latest.Session == input.Session
 		if assigned != nil && (p.PullRequest != assigned.Number || !strings.EqualFold(p.Repository, assigned.Repository) ||
 			!assigned.MatchesIdentity(p.RepositoryID, p.PullID) ||
 			(production || !active) && (!commitid.Valid(currentHead) || p.Revision != currentHead)) {
-			return nil, errReportStale
+			return nil, core.ErrReportStale
 		}
 		return p, nil
 	}
@@ -996,7 +997,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		if !strings.EqualFold(place.Repository, assigned.Repository) ||
 			input.PullRequest != 0 && input.PullRequest != assigned.Number ||
 			!commitid.Valid(currentHead) || input.Revision != "" && input.Revision != currentHead {
-			return nil, errReportStale
+			return nil, core.ErrReportStale
 		}
 		place.Repository, place.PullRequest, place.Revision = strings.ToLower(assigned.Repository), assigned.Number, currentHead
 		place.RepositoryID, place.PullID = assigned.RepositoryID, assigned.PullID
@@ -1004,14 +1005,14 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		slices.ContainsFunc(a.Inputs, func(input workflowstore.AttemptInput) bool { return input.Attests }) {
 		pull := workflow.ReviewInputPull(a, place)
 		if input.PullRequest != 0 && (pull == nil || input.PullRequest != pull.Number) {
-			return nil, errReportStale
+			return nil, core.ErrReportStale
 		}
 		if pull != nil {
 			place.PullRequest, place.Revision = pull.Number, pull.Head
 		}
 	} else if pull := workflow.Pull(place.Repository, place.PullRequest); pull != nil {
 		if place.Revision != "" && place.Revision != pull.Head {
-			return nil, errReportStale
+			return nil, core.ErrReportStale
 		}
 		place.Revision = pull.Head
 	}
@@ -1023,7 +1024,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	}
 	if place.Revision != "" && !commitid.Valid(place.Revision) || place.PullRequest < 0 ||
 		place.PullRequest > 0 && place.Repository == "" || workspace != "issue" && (place.Revision == "" || place.Repository == "") {
-		return nil, errorf(apicode.RunReportInput, "the placement requires a valid repository, revision and pull request where applicable")
+		return nil, core.Errorf(apicode.RunReportInput, "the placement requires a valid repository, revision and pull request where applicable")
 	}
 	return place, nil
 }
@@ -1036,11 +1037,11 @@ func preparedTaskLaunchPlacement(ctx context.Context, tx pgx.Tx, issue string, a
 		input.Repository != "" && !strings.EqualFold(input.Repository, placement.Repository) ||
 		input.Revision != "" && input.Revision != placement.Revision ||
 		input.PullRequest != 0 && input.PullRequest != placement.PullRequest {
-		return nil, errReportStale
+		return nil, core.ErrReportStale
 	}
 	if latest != nil && (latest.Number != 1 || latest.Retired ||
 		latest.Placement == nil || *latest.Placement != *placement) {
-		return nil, errReportStale
+		return nil, core.ErrReportStale
 	}
 	current, err := readLockedTaskPullHead(ctx, tx, placement.Repository, placement.PullRequest)
 	if err != nil {
@@ -1051,7 +1052,7 @@ func preparedTaskLaunchPlacement(ctx context.Context, tx pgx.Tx, issue string, a
 		current.InRepository == nil || !*current.InRepository ||
 		placement.RepositoryID != 0 && placement.RepositoryID != current.RepositoryID ||
 		placement.PullID != 0 && placement.PullID != current.PullRequestID) {
-		return nil, errReportStale
+		return nil, core.ErrReportStale
 	}
 	return placement, nil
 }
@@ -1064,7 +1065,7 @@ func readLockedTaskPullHead(ctx context.Context, tx pgx.Tx, repository string, n
 		return workflowstore.TaskPullHead{}, err
 	}
 	if !locked {
-		return workflowstore.TaskPullHead{}, errReportStale
+		return workflowstore.TaskPullHead{}, core.ErrReportStale
 	}
 	return workflowstore.ReadTaskPullHead(ctx, tx, repository, number)
 }
@@ -1075,31 +1076,31 @@ func readLockedTaskPullHead(ctx context.Context, tx pgx.Tx, repository string, n
 func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, placement *report.Placement, facts report.Facts, historical, liveSubmission bool) (report.TaskDecision, int64, []string, error) {
 	task := workflowstore.PlanTask(a.Definition)
 	if facts.ReturnTo != nil || facts.Verdict != "" && facts.Verdict != "pass" && facts.Verdict != "fail" {
-		return "", 0, nil, errorf(apicode.RunReportInput, "a task report has a pass or fail verdict and no positional return")
+		return "", 0, nil, core.Errorf(apicode.RunReportInput, "a task report has a pass or fail verdict and no positional return")
 	}
 	if facts.Commit != "" && !commitid.Valid(facts.Commit) || task.ProducesWork() && facts.Commit == "" {
-		return "", 0, nil, errorf(apicode.RunReportInput, "the task requires an exact commit")
+		return "", 0, nil, core.Errorf(apicode.RunReportInput, "the task requires an exact commit")
 	}
 	if source, production := workflow.ProductionSource(a); production {
 		if source == nil {
-			return "", 0, nil, errReportStale
+			return "", 0, nil, core.ErrReportStale
 		}
 		_, merge, _ := workflow.ProductionMerge(a)
 		if merge == "" || placement.Revision != merge {
-			return "", 0, nil, errReportStale
+			return "", 0, nil, core.ErrReportStale
 		}
 		if facts.Commit != merge {
 			if liveSubmission && !historical {
-				return "", 0, nil, errorf(apicode.RunReportInput, "the production report must name its recorded merge commit %s", merge)
+				return "", 0, nil, core.Errorf(apicode.RunReportInput, "the production report must name its recorded merge commit %s", merge)
 			}
-			return "", 0, nil, errReportStale
+			return "", 0, nil, core.ErrReportStale
 		}
 		if facts.Verdict == "" {
-			return "", 0, nil, errorf(apicode.RunReportInput, "the production check requires its verdict")
+			return "", 0, nil, core.Errorf(apicode.RunReportInput, "the production check requires its verdict")
 		}
 		if facts.Verdict == "fail" {
 			if len(facts.FailedTasks) != 0 && !slices.Equal(facts.FailedTasks, []string{source.Task}) {
-				return "", 0, nil, errorf(apicode.RunReportInput, "the production check must name the task it checked")
+				return "", 0, nil, core.Errorf(apicode.RunReportInput, "the production check must name the task it checked")
 			}
 			return report.TaskFail, 0, []string{source.ID}, nil
 		}
@@ -1107,17 +1108,17 @@ func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 	}
 	reviewing := report.IsReviewTaskRole(task.Role, task.Type)
 	if reviewing && placement.Revision != "" && facts.Commit == "" {
-		return "", 0, nil, errorf(apicode.RunReportInput, "a review task requires the commit it reviewed")
+		return "", 0, nil, core.Errorf(apicode.RunReportInput, "a review task requires the commit it reviewed")
 	}
 	checking := reviewing || task.Checking()
 	if checking && !task.ProducesWork() && placement.Revision != "" && facts.Commit != "" && facts.Commit != placement.Revision {
 		if liveSubmission && !historical && !task.Testing() && a.Report == nil && workflow.InputsCurrent(a) {
-			return "", 0, nil, errorf(apicode.RunReportInput, "the check report must name the commit bound to this launch")
+			return "", 0, nil, core.Errorf(apicode.RunReportInput, "the check report must name the commit bound to this launch")
 		}
-		return "", 0, nil, errReportStale
+		return "", 0, nil, core.ErrReportStale
 	}
 	if checking && !task.Testing() && facts.Verdict == "" {
-		return "", 0, nil, errorf(apicode.RunReportInput, "a review or acceptance task requires its verdict")
+		return "", 0, nil, core.Errorf(apicode.RunReportInput, "a review or acceptance task requires its verdict")
 	}
 	decision, serial := report.TaskPass, int64(0)
 	if facts.Verdict == "fail" {
@@ -1136,7 +1137,7 @@ func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 	}
 	failed, valid := workflowstore.TaskFailureTargets(workflow, a, facts.FailedTasks)
 	if !valid {
-		return "", 0, nil, errorf(apicode.RunReportInput, "the failing task must name the attested tasks it failed")
+		return "", 0, nil, core.Errorf(apicode.RunReportInput, "the failing task must name the attested tasks it failed")
 	}
 	return decision, serial, failed, nil
 }
@@ -1147,7 +1148,7 @@ func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *wor
 	merger := attempt.Definition.Role == "merger" && slot != nil && slot.Serves != nil
 	if !merger || placement.PullRequest == 0 {
 		if recordedMerge {
-			return errorf(apicode.RunReportInput, "only a merger reporting its assigned pull request may send merge_commit")
+			return core.Errorf(apicode.RunReportInput, "only a merger reporting its assigned pull request may send merge_commit")
 		}
 		return nil
 	}
@@ -1157,25 +1158,25 @@ func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *wor
 	if !recordedMerge || !commitid.Valid(submitted.MergeCommit) ||
 		!strings.EqualFold(submitted.Repository, placement.Repository) || submitted.Number != placement.PullRequest ||
 		facts.Verdict != "" || facts.ReturnTo != nil || len(facts.FailedTasks) != 0 {
-		return errorf(apicode.RunReportInput, "a merger report requires the head and merge commit of its assigned pull request, "+
+		return core.Errorf(apicode.RunReportInput, "a merger report requires the head and merge commit of its assigned pull request, "+
 			"or returns the work it merges with a failed verdict, its head and no pull_request")
 	}
 	pull := workflow.Pull(submitted.Repository, submitted.Number)
 	if pull == nil || pull.State == "open" {
-		return errorf(apicode.RunReportConflict, "Dispatch has not recorded the assigned pull request's merge yet")
+		return core.Errorf(apicode.RunReportConflict, "Dispatch has not recorded the assigned pull request's merge yet")
 	}
 	if !pull.Protected || pull.Head != facts.Commit || pull.Merge != submitted.MergeCommit {
-		return errorf(apicode.RunReportInput, "the merger report must match the assigned pull request's protected merge")
+		return core.Errorf(apicode.RunReportInput, "the merger report must match the assigned pull request's protected merge")
 	}
 	source := workflow.TaskResultAttempt(workflow.Slot(*slot.Serves))
 	if source != nil && workflow.JoinedDeliveryOwed(pull, source.Report) {
-		return errorf(apicode.RunReportConflict, "Dispatch has not verified the reviewed component content in the assigned protected merge")
+		return core.Errorf(apicode.RunReportConflict, "Dispatch has not verified the reviewed component content in the assigned protected merge")
 	}
 	if !slices.ContainsFunc(attempt.Inputs, func(input workflowstore.AttemptInput) bool {
 		source := workflow.Attempt(input.Attempt)
 		return source != nil && source.TaskKey == *slot.Serves && source.Delivered && workflow.ReportedPull(source) == pull
 	}) {
-		return errReportStale
+		return core.ErrReportStale
 	}
 	var attributed bool
 	err := q.QueryRow(ctx, `
@@ -1190,7 +1191,7 @@ func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *wor
 		return err
 	}
 	if !attributed {
-		return errorf(apicode.RunReportConflict, "Dispatch has not recorded protected finalization for this issue and pull request")
+		return core.Errorf(apicode.RunReportConflict, "Dispatch has not recorded protected finalization for this issue and pull request")
 	}
 	return nil
 }
@@ -1200,22 +1201,22 @@ func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *wor
 func validateMergerReturn(workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, placement *report.Placement, facts report.Facts) error {
 	source, pull, failed := workflow.MergerReturnChecks(attempt)
 	if source == nil || source.Report == nil || !source.Current || source.Delivered || source.Decision != report.TaskPass {
-		return errorf(apicode.RunReportConflict, "the work this merger merges is no longer current and passing, so it has no unmerged work to return")
+		return core.Errorf(apicode.RunReportConflict, "the work this merger merges is no longer current and passing, so it has no unmerged work to return")
 	}
 	if pull == nil || pull.State != "open" || !strings.EqualFold(pull.Repository, placement.Repository) || pull.Number != placement.PullRequest {
-		return errorf(apicode.RunReportConflict, "a merger returns only the unmerged work of its assigned open pull request")
+		return core.Errorf(apicode.RunReportConflict, "a merger returns only the unmerged work of its assigned open pull request")
 	}
 	if facts.Commit != pull.Head {
-		return errorf(apicode.RunReportInput, "a merger's return names the assigned pull request's head %s", pull.Head)
+		return core.Errorf(apicode.RunReportInput, "a merger's return names the assigned pull request's head %s", pull.Head)
 	}
 	if len(facts.FailedTasks) > 1 || len(facts.FailedTasks) == 1 && facts.FailedTasks[0] != source.Task && facts.FailedTasks[0] != source.TaskKey {
-		return errorf(apicode.RunReportInput, "a merger's return names no task other than the one it merges, %s", source.TaskKey)
+		return core.Errorf(apicode.RunReportInput, "a merger's return names no task other than the one it merges, %s", source.TaskKey)
 	}
 	if source.Report.Commit != pull.Head {
-		return errorf(apicode.RunReportConflict, "the assigned head %s is not the merged work's head %s, so the merger repairs what its base merge changed", pull.Head, source.Report.Commit)
+		return core.Errorf(apicode.RunReportConflict, "the assigned head %s is not the merged work's head %s, so the merger repairs what its base merge changed", pull.Head, source.Report.Commit)
 	}
 	if len(failed) == 0 && !workflow.MergerHasCurrentConflict(source, pull, placement) {
-		return errorf(apicode.RunReportConflict, "Dispatch has recorded no required check that failed at %s; "+
+		return core.Errorf(apicode.RunReportConflict, "Dispatch has recorded no required check that failed at %s; "+
 			"a merger reports an incidental defect without returning work", pull.Head)
 	}
 	return nil
@@ -1231,14 +1232,14 @@ type taskReportWrite struct {
 }
 
 func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts report.Facts) (*taskReportWrite, error) {
-	ctx := taskDependencyContext(write.request.Context(), write.writer.callerProject)
-	workflow, err := workflowstore.ReadTaskWorkflow(ctx, write.tx, write.issue)
+	ctx := core.TaskDependencyContext(write.request.Context(), write.writer.CallerProject)
+	workflow, err := workflowstore.ReadTaskWorkflow(ctx, write.tx, write.Issue)
 	if err != nil {
 		return nil, err
 	}
-	a := workflow.Attempt(write.run)
+	a := workflow.Attempt(write.Run)
 	if a == nil || launch.Session == "" || launch.Placement == nil {
-		return nil, errReportStale
+		return nil, core.ErrReportStale
 	}
 	slot := workflow.Slot(a.TaskKey)
 	latest := a.LatestLaunch()
@@ -1247,36 +1248,36 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 	historical := workflow.RevokedByFold(a) || launch.Retired || !workflow.Open && !(current && workflow.HeldRetro(a)) && !retainedOutside ||
 		slot != nil && (slot.ClosedAt != nil || slot.Cancelled)
 	if !historical && !current {
-		return nil, errReportStale
+		return nil, core.ErrReportStale
 	}
 	if !historical {
 		if err := requireTaskReportTeam(ctx, write.tx, workflow, a, slot); err != nil {
 			return nil, err
 		}
 		if retainedOutside {
-			target := runReportTarget{issue: write.issue, run: write.run}
+			target := core.RunReportTarget{Issue: write.Issue, Run: write.Run}
 			if err := requireUnstoppedTaskLaunch(ctx, write.tx, target, launch.Number, a.TeamIssue); err != nil {
 				return nil, err
 			}
 		}
-		if err := requireTaskArchitect(ctx, write.tx, write.issue, launch.Session, a); err != nil {
+		if err := requireTaskArchitect(ctx, write.tx, write.Issue, launch.Session, a); err != nil {
 			return nil, err
 		}
 	}
 	if refused := report.ValidateRating(a.Definition.Role == "retro", facts); refused != nil {
-		return nil, errorf(apicode.RunReportInput, "%s", refused.Message)
+		return nil, core.Errorf(apicode.RunReportInput, "%s", refused.Message)
 	}
 	if strings.TrimSpace(facts.Summary) == "" {
-		return nil, errorf(apicode.RunReportInput, "summary is required")
+		return nil, core.Errorf(apicode.RunReportInput, "summary is required")
 	}
 	role := a.Definition.Role
 	phase := report.HandoffPhase(role)
 	if facts.Body == "" && phase != "" && role != "joiner" || facts.Body != "" && phase == "" {
-		return nil, errorf(apicode.RunReportInput, "the task report's handoff body does not match its role")
+		return nil, core.Errorf(apicode.RunReportInput, "the task report's handoff body does not match its role")
 	}
 	if facts.Body != "" {
 		if refusal := report.ValidateBody(facts.Body); refusal != nil {
-			return nil, errorf(apicode.RunReportInput, "%s", refusal.Message)
+			return nil, core.Errorf(apicode.RunReportInput, "%s", refusal.Message)
 		}
 	}
 	if err := validateTaskMergeReport(ctx, write.tx, workflow, a, slot, launch.Placement, facts); err != nil {
@@ -1314,7 +1315,7 @@ func requireTaskReportTeam(ctx context.Context, tx pgx.Tx, workflow *workflowsto
 			manager != nil && manager.Current && manager.TaskKey == workflowstore.PlanningTaskKey &&
 			manager.Previous == original.ID &&
 			manager.TeamIssue != "" && manager.TeamIssue != workflow.Issue {
-			return requireActiveTaskIssue(ctx, tx, workflow.Issue)
+			return core.RequireActiveTaskIssue(ctx, tx, workflow.Issue)
 		}
 	}
 	return requireCurrentTaskLaunchTeam(ctx, tx, workflow, attempt)
@@ -1328,7 +1329,7 @@ func (s *server) historicalTaskReport(write *runReportWrite, launch workflowstor
 	if existing := task.attempt.Report; existing != nil && existing.Launch == input.Launch {
 		return report.Receipt{}, errReportHeld
 	}
-	receipt := report.Receipt{Issue: write.issue, Run: write.run, Launch: input.Launch, Session: launch.Session, Status: report.Historical, Facts: input.Facts}
+	receipt := report.Receipt{Issue: write.Issue, Run: write.Run, Launch: input.Launch, Session: launch.Session, Status: report.Historical, Facts: input.Facts}
 	id, err := workflowstore.InsertHistoricalRunReport(ctx, write.tx, receipt, afterReceipt)
 	if err != nil {
 		return report.Receipt{}, err
@@ -1339,18 +1340,18 @@ func (s *server) historicalTaskReport(write *runReportWrite, launch workflowstor
 			return report.Receipt{}, err
 		}
 	}
-	event, err := s.appendEvent(ctx, write.tx, issueOwner(write.issue).event(
+	event, err := s.AppendEvent(ctx, write.tx, core.IssueOwner(write.Issue).Event(
 		report.TaskChangedEvent, author, report.TaskChanged{Task: task.attempt.Task}))
 	if err != nil {
 		return report.Receipt{}, err
 	}
 	write.events = append(write.events, event)
-	return receipt, bindRequestKeyRecovery(ctx, write.tx, runReportRecovery{Receipt: receipt.ID, Answer: &receipt})
+	return receipt, core.BindRequestKeyRecovery(ctx, write.tx, core.RunReportRecovery{Receipt: receipt.ID, Answer: &receipt})
 }
 
 func (s *server) noticeUndecidedHistoricalTest(write *runReportWrite, attempt *workflowstore.TaskAttempt, receipt report.Receipt, placement *report.Placement) error {
 	ctx := write.request.Context()
-	architect, err := currentTaskArchitect(ctx, write.tx, write.issue)
+	architect, err := core.CurrentTaskArchitect(ctx, write.tx, write.Issue)
 	if err != nil || architect == "" {
 		return err
 	}
@@ -1359,7 +1360,7 @@ func (s *server) noticeUndecidedHistoricalTest(write *runReportWrite, attempt *w
 		reason = fmt.Sprintf("the applicable check states at revision `%s` were inconclusive", head)
 	}
 	body := fmt.Sprintf("Dispatch kept tester report `%s` for task `%s` as history because %s. Dispatch will leave this report undecided.", receipt.ID, attempt.Task, reason)
-	events, err := appendTaskNotices(ctx, write.tx, s.deps.Events, write.issue, []taskNoticeMessage{{session: architect, body: body}})
+	events, err := appendTaskNotices(ctx, write.tx, s.Deps.Events, write.Issue, []taskNoticeMessage{{session: architect, body: body}})
 	write.events = append(write.events, events...)
 	return err
 }
@@ -1371,12 +1372,12 @@ func requireTaskArchitect(ctx context.Context, q store.Queryer, issue, session s
 	if attempt.TeamIssue != "" {
 		issue = attempt.TeamIssue
 	}
-	assigned, err := currentTaskArchitect(ctx, q, issue)
+	assigned, err := core.CurrentTaskArchitect(ctx, q, issue)
 	if err != nil {
 		return err
 	}
 	if session != assigned {
-		return errorf(apicode.RunReportForbidden, "this task belongs to the issue's assigned architect")
+		return core.Errorf(apicode.RunReportForbidden, "this task belongs to the issue's assigned architect")
 	}
 	return nil
 }

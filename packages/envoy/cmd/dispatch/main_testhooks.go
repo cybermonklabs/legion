@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
@@ -33,7 +34,7 @@ func testHookAgentStream() agentstream.Source {
 	return agentstream.NewMemory()
 }
 
-func testHookAgentPublisher() api.AgentPublisher {
+func testHookAgentPublisher() core.AgentPublisher {
 	if testHooksOff {
 		return nil
 	}
@@ -100,7 +101,7 @@ func recordRequestStarts(handler http.Handler) http.Handler {
 	return accesslog.RecordRequestStart(handler)
 }
 
-func repairTestHooks(deps *api.Deps) {
+func repairTestHooks(deps *core.Deps) {
 	if testHooksOff {
 		return
 	}

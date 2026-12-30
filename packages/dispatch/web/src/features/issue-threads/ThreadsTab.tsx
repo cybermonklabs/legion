@@ -1,12 +1,29 @@
 import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  createContext,
+  memo,
+  type ReactNode,
+  use,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { flushSync } from "react-dom";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 
 import { whoAmIQuery } from "../../api/queries";
 import type { MyReplyRow } from "../../api/types";
-import { compactInboxRowAge } from "../../components/list/InboxRowFrame";
+import {
+  compactInboxRowAge,
+  HostedRowContext,
+  InboxRowShell,
+} from "../../components/list/InboxRowFrame";
 import { QueryError } from "../../components/QueryError";
+import { FIRST_CARDS, type NearCards, useCardNear, useNearCards } from "../../lib/near-cards";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, linkHoverText, linkText } from "../../theme/shell-classes";
 import { AskShortRow } from "../inbox/AskShortRow";
@@ -16,7 +33,7 @@ import { type InboxListRow, rowId, rowLastActivityAt } from "../inbox/list-row";
 import { PaneDivider } from "../inbox/PaneDivider";
 import { type PhoneMore, PhoneReadingView, type ReadingItem } from "../inbox/PhoneReadingView";
 import { PANE_SCROLLER_SELECTOR } from "../inbox/ReadingView";
-import { sectionOf } from "../inbox/sections";
+import { type InboxSection, sectionOf } from "../inbox/sections";
 import { ThreadPane } from "../inbox/ThreadPane";
 import { ThreadShortRow } from "../inbox/ThreadShortRow";
 import {
@@ -26,10 +43,11 @@ import {
   useListWidth,
 } from "../inbox/useInboxLayout";
 import { buildIssuePath, THREADS_TAB } from "../refs/page-routes";
+import { isEditableTarget } from "../shell/keymap";
 import { INBOX_PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { HandoffPane } from "./HandoffPane";
 import { HandoffShortRow } from "./HandoffShortRow";
-import { handoffRowId, type ThreadsRow, threadsRowId } from "./handoff-rows";
+import { handoffRowId, handoffTitle, type ThreadsRow, threadsRowId } from "./handoff-rows";
 import { useHeldThread } from "./held-thread";
 import type { IssueOfThreads } from "./issue-thread-rows";
 import { ThreadsControls } from "./ThreadsControls";
@@ -108,6 +126,23 @@ function useFocusKeptInList(box: HTMLElement | null, ids: readonly string[]): vo
         : box.querySelector<HTMLElement>(`[data-inbox-row="${CSS.escape(next)}"]`);
     (row ?? listOf(box))?.focus({ preventScroll: true });
   });
+}
+
+function useRowInFocus(box: HTMLElement | null): string | undefined {
+  const [id, setId] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    if (box === null) return;
+    const note = (event: FocusEvent) => {
+      const row =
+        event.target instanceof Element && box.contains(event.target)
+          ? event.target.closest<HTMLElement>("[data-inbox-row]")
+          : null;
+      setId(row?.dataset.inboxRow);
+    };
+    document.addEventListener("focusin", note);
+    return () => document.removeEventListener("focusin", note);
+  }, [box]);
+  return id;
 }
 
 function useSingleView(
@@ -207,6 +242,156 @@ function paneNote(opened: IssueThreadOpening | undefined, looped: boolean): Reac
   return note("Opening the thread…");
 }
 
+const ROW_RELEASE = "400% 0px";
+
+const REVEAL_ABOVE = 2;
+
+const ROW_GUESS = 56;
+
+const HELD = "data-inbox-row-held";
+
+function onScreen(list: HTMLElement | null, box: DOMRect): boolean {
+  const scroller = list?.closest(LIST_SCROLLER)?.getBoundingClientRect();
+  return scroller !== undefined && box.bottom > scroller.top && box.top < scroller.bottom;
+}
+
+const HeldHeightOf = createContext<(id: string) => number>(() => ROW_GUESS);
+
+function heldHeight(heights: ReadonlyMap<string, number>, id: string): number {
+  const known = heights.get(id);
+  if (known !== undefined) return known;
+  if (heights.size === 0) return ROW_GUESS;
+  let sum = 0;
+  for (const height of heights.values()) sum += height;
+  return sum / heights.size;
+}
+
+function firstBelow(rows: HTMLCollection, top: number): number {
+  let low = 0;
+  let high = rows.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if ((rows[middle]?.getBoundingClientRect().bottom ?? 0) <= top) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+function heldNear(list: HTMLElement, screen: DOMRect): string[] {
+  const rows = list.children;
+  const shown: string[] = [];
+  for (
+    let index = firstBelow(rows, screen.top - REVEAL_ABOVE * screen.height);
+    index < rows.length;
+    index += 1
+  ) {
+    const row = rows[index];
+    if (row === undefined || row.getBoundingClientRect().top >= screen.bottom) break;
+    const id = row.getAttribute("data-inbox-row");
+    if (id !== null && row.hasAttribute(HELD)) shown.push(id);
+  }
+  return shown;
+}
+
+function heldText(row: ThreadsRow): string {
+  if (row.kind === "handoff") return handoffTitle(row.handoff);
+  if (row.kind === "ask") return row.ask.question;
+  return row.kind === "thread" ? row.thread.subject : "";
+}
+
+const ThreadsListRow = memo(function ThreadsListRow({
+  age,
+  always,
+  cards,
+  first,
+  heights,
+  issueKey,
+  list,
+  onSelect,
+  phone,
+  row,
+  section,
+  selected,
+  viewer,
+}: {
+  readonly age: string | undefined;
+  readonly always: boolean;
+  readonly cards: NearCards;
+  readonly first: boolean;
+  readonly heights: Map<string, number>;
+  readonly issueKey: string;
+  readonly list: HTMLElement | null;
+  readonly onSelect: (selectId: string) => void;
+  readonly phone: boolean;
+  readonly row: ThreadsRow;
+  readonly section: InboxSection;
+  readonly selected: boolean;
+  readonly viewer: string;
+}): ReactNode {
+  const id = threadsRowId(row);
+  const rowElement = () => list?.querySelector(`[data-inbox-row="${CSS.escape(id)}"]`);
+  const near = useCardNear(cards, id, first, undefined, () => {
+    const drawn = rowElement();
+    if (drawn instanceof HTMLElement) heights.set(id, drawn.getBoundingClientRect().height);
+  });
+  const held = !near && !always;
+  const heightOf = held ? use(HeldHeightOf) : undefined;
+  useLayoutEffect(() => {
+    const drawn = rowElement();
+    if (drawn == null) return;
+    const box = drawn.getBoundingClientRect();
+    if (!held) heights.set(id, box.height);
+    else if (onScreen(list, box)) cards.keep(id);
+  }, [held, list]);
+  const content = held ? (
+    <p className={`truncate text-sm ${textMutedOnCanvas}`}>{heldText(row)}</p>
+  ) : row.kind === "handoff" ? (
+    <HandoffShortRow handoff={row.handoff} onSelect={onSelect} phone={phone} selected={selected} />
+  ) : row.kind === "ask" ? (
+    <InAskRowContext value>
+      <AskShortRow
+        age={age}
+        ask={row.ask}
+        group="threads"
+        onSelect={onSelect}
+        ordinal={undefined}
+        phone={phone}
+        row={row}
+        section={section}
+        selected={selected}
+        viewer={viewer}
+        withinIssue={issueKey}
+      />
+    </InAskRowContext>
+  ) : row.kind !== "thread" ? null : (
+    <ThreadShortRow
+      group="threads"
+      onSelect={onSelect}
+      ordinal={undefined}
+      phone={phone}
+      row={row}
+      section="human"
+      selected={selected}
+      thread={row.thread}
+      titleOpensRow
+      withinIssue={issueKey}
+    />
+  );
+  return (
+    <InboxRowShell
+      group="threads"
+      hold={heightOf?.(id)}
+      id={id}
+      onRelease={undefined}
+      onSelect={onSelect}
+      section={section}
+      selected={selected}
+    >
+      <HostedRowContext value>{content}</HostedRowContext>
+    </InboxRowShell>
+  );
+});
+
 function threadRow(thread: MyReplyRow): InboxListRow {
   return { kind: "thread", thread };
 }
@@ -248,6 +433,57 @@ export default function ThreadsTab({
   const openedShown = openedRow !== undefined || openedHandoff !== undefined;
   const looped = useHeldThread(issueKey, record, opened);
   const [box, boxRef, width] = useBox();
+  const [listElement, setListElement] = useState<HTMLUListElement | null>(null);
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
+  const cards = useNearCards(listElement, {
+    attribute: "data-inbox-row",
+    release: ROW_RELEASE,
+    root: scroller,
+  });
+  useLayoutEffect(() => {
+    if (listElement === null || scroller === null) return;
+    const reveal = () => {
+      const shown = heldNear(listElement, scroller.getBoundingClientRect());
+      if (shown.length === 0) return;
+      const atEnd = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1;
+      flushSync(() => {
+        for (const id of shown) cards.show(id);
+      });
+      if (atEnd) scroller.scrollTop = scroller.scrollHeight;
+    };
+    const jump = (event: KeyboardEvent) => {
+      if (event.key !== "Home" && event.key !== "End") return;
+      if (event.altKey || event.metaKey || event.shiftKey || isEditableTarget(event.target)) return;
+      event.preventDefault();
+      scroller.scrollTop = event.key === "Home" ? 0 : scroller.scrollHeight;
+    };
+    scroller.addEventListener("scroll", reveal, { passive: true });
+    scroller.addEventListener("keydown", jump);
+    return () => {
+      scroller.removeEventListener("scroll", reveal);
+      scroller.removeEventListener("keydown", jump);
+    };
+  }, [cards, listElement, scroller]);
+  const [heights] = useState(() => new Map<string, number>());
+  const [heightOf, setHeightOf] = useState(() => (id: string) => heldHeight(heights, id));
+  useLayoutEffect(() => {
+    if (listElement === null || typeof ResizeObserver !== "function") return;
+    let width = listElement.clientWidth;
+    const resized = new ResizeObserver(() => {
+      if (listElement.clientWidth === width) return;
+      width = listElement.clientWidth;
+      heights.clear();
+      for (const row of listElement.children) {
+        const id = row.getAttribute("data-inbox-row");
+        if (id !== null && !row.hasAttribute(HELD)) {
+          heights.set(id, row.getBoundingClientRect().height);
+        }
+      }
+      setHeightOf(() => (id: string) => heldHeight(heights, id));
+    });
+    resized.observe(listElement);
+    return () => resized.disconnect();
+  }, [heights, listElement]);
   const columns = width !== undefined && width >= SPLIT_WIDTH;
   const phone = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY);
   const entryOf = new Map(list.rows.map((entry) => [threadsRowId(entry.row), entry]));
@@ -279,6 +515,7 @@ export default function ThreadsTab({
     factsOf
   );
   useFocusKeptInList(box, shown.map(threadsRowId));
+  const inFocus = useRowInFocus(box);
   const shownRecords = shown.flatMap((row) => {
     const shownRecord = recordOf(threadsRowId(row));
     return shownRecord === undefined ? [] : [shownRecord];
@@ -322,6 +559,11 @@ export default function ThreadsTab({
     return next === undefined ? undefined : () => open(next, true);
   };
   const clock = Date.now();
+  const selecting = useRef<(selectId: string) => void>(() => undefined);
+  useLayoutEffect(() => {
+    selecting.current = (selectId) => open(recordOf(selectId));
+  });
+  const select = useCallback((selectId: string) => selecting.current(selectId), []);
   const showMore =
     list.more === undefined && !list.loadingMore ? null : (
       <div className="flex flex-wrap items-center gap-2">
@@ -341,59 +583,33 @@ export default function ThreadsTab({
       </div>
     );
   const rows = (
-    <ul aria-label="Threads" className="flex flex-col gap-3" tabIndex={-1}>
-      {shown.map((row) => {
-        const id = threadsRowId(row);
-        const rowRecord = recordOf(id);
-        const onSelect = (selectId: string) => open(recordOf(selectId));
-        const selected = rowRecord !== undefined && rowRecord === record;
-        if (row.kind === "handoff") {
+    <ul aria-label="Threads" className="flex flex-col gap-3" ref={setListElement} tabIndex={-1}>
+      <HeldHeightOf value={heightOf}>
+        {shown.map((row, index) => {
+          const id = threadsRowId(row);
+          const rowRecord = recordOf(id);
+          const selected = rowRecord !== undefined && rowRecord === record;
           return (
-            <HandoffShortRow
-              handoff={row.handoff}
+            <ThreadsListRow
+              age={row.kind === "handoff" ? undefined : compactInboxRowAge(atOf(row), clock)}
+              always={index === 0 || selected || id === inFocus}
+              cards={cards}
+              first={index < FIRST_CARDS}
+              heights={heights}
+              issueKey={issueKey}
               key={id}
-              onSelect={onSelect}
+              list={listElement}
+              onSelect={select}
               phone={!columns}
+              row={row}
+              section={row.kind === "ask" ? (sectionOf(row, clock) ?? "human") : "human"}
               selected={selected}
+              viewer={viewer ?? ""}
             />
           );
-        }
-        if (row.kind === "ask") {
-          return (
-            <InAskRowContext key={id} value>
-              <AskShortRow
-                age={compactInboxRowAge(atOf(row), clock)}
-                ask={row.ask}
-                group="threads"
-                onSelect={onSelect}
-                ordinal={undefined}
-                phone={!columns}
-                row={row}
-                section={sectionOf(row, clock) ?? "human"}
-                selected={selected}
-                viewer={viewer ?? ""}
-                withinIssue={issueKey}
-              />
-            </InAskRowContext>
-          );
-        }
-        return row.kind !== "thread" ? null : (
-          <ThreadShortRow
-            group="threads"
-            key={id}
-            onSelect={onSelect}
-            ordinal={undefined}
-            phone={!columns}
-            row={row}
-            section="human"
-            selected={selected}
-            thread={row.thread}
-            titleOpensRow
-            withinIssue={issueKey}
-          />
-        );
-      })}
-      {showMore === null ? null : <li>{showMore}</li>}
+        })}
+      </HeldHeightOf>
+      {showMore === null ? null : <li className="[overflow-anchor:none]">{showMore}</li>}
     </ul>
   );
   const listRows = (
@@ -413,7 +629,11 @@ export default function ThreadsTab({
   const listBody = list.pending ? (
     <p className={`text-sm ${textMutedOnCanvas}`}>Loading threads…</p>
   ) : list.error ? (
-    <QueryError message="Couldn't load this issue's threads." onRetry={list.retry} />
+    <QueryError
+      message="Couldn't load this issue's threads."
+      onRetry={list.retry}
+      retrying={list.retrying}
+    />
   ) : (
     <>
       {list.partFailed || list.detailFailed ? (
@@ -425,6 +645,7 @@ export default function ThreadsTab({
                 : "Couldn't load the state of some threads."
             }
             onRetry={list.retry}
+            retrying={list.retrying}
           />
         </div>
       ) : null}
@@ -478,6 +699,7 @@ export default function ThreadsTab({
             <div
               className="col-start-1 row-start-3 min-h-0 min-w-0 overflow-y-auto"
               data-issue-threads-scroller=""
+              ref={setScroller}
             >
               {listBody}
             </div>
@@ -495,7 +717,11 @@ export default function ThreadsTab({
                 {controls}
               </div>
             ) : null}
-            <div className="min-h-0 flex-1 overflow-y-auto" data-issue-threads-scroller="">
+            <div
+              className="min-h-0 flex-1 overflow-y-auto"
+              data-issue-threads-scroller=""
+              ref={setScroller}
+            >
               {pane ?? listBody}
             </div>
           </>
