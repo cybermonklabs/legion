@@ -42,6 +42,7 @@ const (
 type mixReplayOptions struct {
 	mixPath, copyPath      string
 	rate, sessions         float64
+	registered             float64
 	hour                   string
 	changes                []string
 	only                   string
@@ -58,6 +59,7 @@ type mixReplayOptions struct {
 type mixFlags struct {
 	mix, copy, hour, only  *string
 	rate, sessions         *float64
+	registered             *float64
 	changes                *mixChangeFlags
 	createProject          *string
 	phaseCopies            *int
@@ -75,9 +77,11 @@ func registerMixFlags(fs *flag.FlagSet) *mixFlags {
 		hour:          fs.String("mix-hour", mixHourPeak, "the mix's hour: day (day's mean), peak (busiest hour), or HH (00 to 23); with -schedule, defaults to its hour and must match it"),
 		only:          fs.String("mix-only", "", "run this one entry of the mix alone, by its name in summary.json mix.entries (\"GET /api/v2/issues/{key}?exclude=artifacts\")"),
 		createProject: fs.String("mix-create-project", "", "send issue creates to this existing copy project. Empty keeps the saved project spread. Other draws stay unchanged"),
-		rate:          fs.Float64("rate-multiple", 1, "r: every route of the mix at its rate of -mix-hour times r"),
-		sessions:      fs.Float64("session-multiple", 1, "s: the live sessions, the answers polls and the browser and document sockets times s"),
-		changes:       &mixChangeFlags{},
+		rate:          fs.Float64("rate-multiple", 1, "r: every route of the mix, the answers polls among them, at its rate of -mix-hour times r"),
+		sessions:      fs.Float64("session-multiple", 1, "s: the live sessions, which share the answers polls out in turn, and the browser and document sockets times s"),
+		registered: fs.Float64("registered-session-multiple", 0, "the sessions that register with the listener times this, in place of s, at most s: each has a consumer of its own on "+
+			"the bus. Every session that writes or that a request names is one of them, but the polls' and the readers are of all; 0, the default, registers all"),
+		changes: &mixChangeFlags{},
 		phaseCopies: fs.Int("phase-copies", 0, "the pre-window phase's multiple M: send the mix's writes alone, each arrival M times at its offset, "+
 			"copy k to replica k of its item with a marker of its own (1 writes to replica 0 alone); 0, the default, replays a window"),
 		credentialFiles: map[string]*string{},
@@ -95,7 +99,7 @@ func registerMixFlags(fs *flag.FlagSet) *mixFlags {
 }
 
 func (f *mixFlags) options(rngSeed uint64) (mixReplayOptions, error) {
-	o := mixReplayOptions{mixPath: *f.mix, copyPath: *f.copy, rate: *f.rate, sessions: *f.sessions, hour: *f.hour,
+	o := mixReplayOptions{mixPath: *f.mix, copyPath: *f.copy, rate: *f.rate, sessions: *f.sessions, registered: *f.registered, hour: *f.hour,
 		changes: slices.Clone(*f.changes), only: *f.only, createProject: *f.createProject, rngSeed: rngSeed, phaseCopies: *f.phaseCopies,
 		credentialFiles: map[string]string{}, brokerKeyFile: *f.brokerKeyFile, daemonBrokerTokensFile: *f.daemonBrokerTokensFile}
 	for kind, path := range f.credentialFiles {
@@ -110,6 +114,8 @@ func (f *mixFlags) options(rngSeed uint64) (mixReplayOptions, error) {
 		return o, fmt.Errorf("-rate-multiple must be more than 0, not %g", o.rate)
 	case !finite(o.sessions) || o.sessions <= 0:
 		return o, fmt.Errorf("-session-multiple must be more than 0, not %g", o.sessions)
+	case !finite(o.registered) || o.registered < 0 || o.registered > o.sessions:
+		return o, fmt.Errorf("-registered-session-multiple must be from 0 to -session-multiple's %g, not %g", o.sessions, o.registered)
 	case o.phaseCopies < 0:
 		return o, fmt.Errorf("-phase-copies must be at least 1, or 0 for a window, not %d", o.phaseCopies)
 	}
@@ -120,7 +126,7 @@ func (f *mixFlags) options(rngSeed uint64) (mixReplayOptions, error) {
 }
 
 func mixFlagNames() []string {
-	names := []string{"mix", "copy", "mix-hour", "mix-only", "mix-create-project", "rate-multiple", "session-multiple", "mix-change", "phase-copies", mixBrokerKeyFlag, mixDaemonTokensFlag}
+	names := []string{"mix", "copy", "mix-hour", "mix-only", "mix-create-project", "rate-multiple", "session-multiple", "registered-session-multiple", "mix-change", "phase-copies", mixBrokerKeyFlag, mixDaemonTokensFlag}
 	for _, c := range mixCredentialFiles {
 		names = append(names, c.flag)
 	}
@@ -244,6 +250,7 @@ type mixSetup struct {
 	redraws          map[string]*mixRedraw
 	leftOut          []mixLeftOut
 	sessions         int
+	registered       int
 	pollsPerSecond   float64
 	liveSockets      int
 	docSockets       int
@@ -563,7 +570,8 @@ func (s *mixSetup) planPopulations() {
 		peak = s.doc.Sessions.Hours[s.hour].Peak
 	}
 	s.sessions = int(math.Round(peak * s.opt.sessions))
-	s.pollsPerSecond = s.sessionStat().AnswersPollsPerSecond * s.opt.sessions
+	s.registered = int(math.Round(peak * cmp.Or(s.opt.registered, s.opt.sessions)))
+	s.pollsPerSecond = s.sessionStat().AnswersPollsPerSecond * s.opt.rate
 	s.liveSockets = s.socketsOf(accesslog.LiveSocketRoute)
 	s.docSockets = s.socketsOf(mixDocSocketRoute)
 }
