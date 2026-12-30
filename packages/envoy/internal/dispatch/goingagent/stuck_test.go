@@ -83,7 +83,8 @@ func TestTheAgentExitsOnceThreeStoppedRunsIgnoredTheirContext(t *testing.T) {
 
 // TestARunWorksPastAnyTimeWithItsLeaseKept: a run that works a day on the agent's clock keeps its
 // lease at each renewal and ends done, and its calls carry no deadline, so no time bounds a run
-// on the real clock either.
+// on the real clock either. The first renewal the test reads after the day may name the leases
+// the agent held before it held this run, so the test reads the three after it.
 func TestARunWorksPastAnyTimeWithItsLeaseKept(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -116,6 +117,13 @@ func TestARunWorksPastAnyTimeWithItsLeaseKept(t *testing.T) {
 		}
 		clock.advance(24 * time.Hour)
 		after.Store(true)
+		select {
+		case <-renewedAfter:
+		case <-ctx.Done():
+			return agentwire.CallAnswer{}, ctx.Err()
+		case <-time.After(10 * time.Second):
+			t.Error("the agent stopped renewing")
+		}
 		for range 3 {
 			select {
 			case held := <-renewedAfter:
