@@ -178,7 +178,7 @@ export function putTheBoxAt(scroller: HTMLElement | null, top: number): void {
   thePageLeftIt(scroller);
 }
 
-function placingPort(scroller: HTMLElement | null): Pick<DOMRect, "bottom" | "top"> {
+export function placingPort(scroller: HTMLElement | null): Pick<DOMRect, "bottom" | "top"> {
   const style = window.getComputedStyle(scroller ?? document.documentElement);
   const top = scrollportTop(scroller);
   return {

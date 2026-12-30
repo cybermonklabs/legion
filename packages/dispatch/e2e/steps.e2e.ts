@@ -162,13 +162,9 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
   await expect(other.getByRole("table")).toHaveCount(0);
 });
 
-// SLOW(>=2s): Opens the runs of one task by hand and then by its address.
-test("a task that serves many requirements shows its runs when they open @phone", async ({
-  page,
-}) => {
-  await page.setViewportSize({ height: 664, width: 390 });
-  await createProject({ key: "MANY", name: "Many requirements" });
-  const issue = await createIssue({ project: "MANY", title: "One task serves them all" });
+async function manyRequirements(project: string, tasks: readonly string[]) {
+  await createProject({ key: project, name: "Many requirements" });
+  const issue = await createIssue({ project, title: "Every task serves them all" });
   const served = Array.from({ length: 14 }, (_, index) => `r${index + 1}`);
   const serves = served.map((id) => `dispatch://${issue.key}/artifact/plan-md#b-${id}`).join(" ");
   const { artifact } = await createIssueArtifact(issue.key, {
@@ -177,7 +173,7 @@ test("a task that serves many requirements shows its runs when they open @phone"
         (id) =>
           `:::requirement{#${id}}\nRequirement ${id} keeps what the reader opened inside the window of a phone.\n:::`
       ),
-      ...["t1", "t2"].map(
+      ...tasks.map(
         (id) => `:::plan_task{#${id} serves="${serves}"}\nMeet every requirement, part ${id}.\n:::`
       ),
     ].join("\n\n"),
@@ -185,10 +181,7 @@ test("a task that serves many requirements shows its runs when they open @phone"
   });
   await putPlan(
     issue.key,
-    [
-      { id: "t1", needs: [], steps: ["implementer"] },
-      { id: "t2", needs: ["t1"], steps: ["implementer"] },
-    ],
+    tasks.map((id) => ({ id, needs: [], steps: ["implementer"] })),
     artifact.id
   );
   await putStep(issue.key, crypto.randomUUID(), {
@@ -203,21 +196,65 @@ test("a task that serves many requirements shows its runs when they open @phone"
     task: "t1",
     type: "implementation",
   });
-  const task = page.getByRole("tabpanel", { name: "Plan" }).locator('[data-plan-task="t1"]');
-  const runs = task.getByText("Steps and runs", { exact: true });
-  const table = task.getByRole("table", { name: "Steps of task t1" });
+  return issue;
+}
+
+function taskCard(page: Page, id: string) {
+  const card = page.getByRole("tabpanel", { name: "Plan" }).locator(`[data-plan-task="${id}"]`);
+  const runs = card.getByText("Steps and runs", { exact: true });
+  return {
+    fromTheTop: () => runs.evaluate((element) => Math.round(element.getBoundingClientRect().top)),
+    runs,
+    serves: card.getByTestId("plan-task-serves"),
+    table: card.getByRole("table", { name: `Steps of task ${id}` }),
+  };
+}
+
+// SLOW(>=2s): Opens the runs of one task by hand and then by its address.
+test("a task that serves many requirements shows its runs when they open @phone", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 664, width: 390 });
+  const issue = await manyRequirements("MANY", ["t1", "t2"]);
+  const task = taskCard(page, "t1");
   const landed = async () => {
-    await expect(table).toBeVisible();
-    await expect(task.getByTestId("plan-task-serves")).toContainText("Requirement r14 keeps");
-    await expect
-      .poll(() => runs.evaluate((element) => Math.round(element.getBoundingClientRect().top)))
-      .toBe(16);
+    await expect(task.table).toBeVisible();
+    await expect(task.serves).toContainText("Requirement r14 keeps");
+    await expect.poll(task.fromTheTop).toBe(16);
   };
   await page.goto(`/issues/${issue.key}/plan`);
-  await runs.click();
+  await task.runs.click();
   await landed();
   await page.goto(`/issues/${issue.key}/plan?task=t1`);
   await landed();
+});
+
+// SLOW(>=2s): Seeds a plan of four tasks and holds the read of its names.
+test("the runs that a reader opens keep the page from the task that the address names", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 400, width: 1280 });
+  const issue = await manyRequirements("PRESS", ["t1", "t2", "t3", "t4"]);
+  const addressed = taskCard(page, "t1");
+  const pressed = taskCard(page, "t2");
+  const read = Promise.withResolvers<void>();
+  await page.route("**/api/v1/reference-targets?*", async (route) => {
+    await read.promise;
+    await route.continue();
+  });
+  await page.goto(`/issues/${issue.key}/plan?task=t1`);
+  await expect(addressed.table).toBeVisible();
+  await pressed.runs.click();
+  await expect.poll(pressed.fromTheTop).toBe(16);
+  read.resolve();
+  await expect(addressed.serves).toContainText("Requirement r14 keeps");
+  await expect(pressed.runs).toBeInViewport();
+
+  await addressed.runs.click();
+  await expect(addressed.table).toHaveCount(0);
+  await addressed.runs.click();
+  await expect(addressed.table).toBeVisible();
+  await expect.poll(addressed.fromTheTop).toBe(16);
 });
 
 async function historicalTask(steps = ["reviewer"]) {
