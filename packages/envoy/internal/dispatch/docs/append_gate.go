@@ -214,19 +214,12 @@ func storedHistoryHolds(ctx context.Context, logger *slog.Logger, q store.Querye
 	if err != nil {
 		return false, err
 	}
-	doc, err := documentThrough(ctx, logger, room, version, storedUpdates(ctx, q, room, version, cuts), maxPending)
+	doc, err := documentThrough(ctx, logger, room, version, storedUpdates(q, room, version, cuts), maxPending)
 	if err != nil || doc == nil {
 		return false, err
 	}
 	defer doc.Destroy()
-	guarded, err := cuts.guarded()
-	if err != nil {
-		return false, err
-	}
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	if err := restoreGuardedScratch(doc, guarded); err != nil {
+	if err := cuts.restore(ctx, doc); err != nil {
 		return false, err
 	}
 	if parksOrGuards(doc) {
