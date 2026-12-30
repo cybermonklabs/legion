@@ -104,7 +104,7 @@ func TestABatchReadsABacklogOnceWhenTheQueueWasAnalyzedAlmostEmpty(t *testing.T)
 	}
 	defer tx.Rollback(ctx)
 	before := rowsReadOf(t, ctx, tx, "search_items_queue")
-	batch, err := DrainSearchItemsQueueIn(ctx, tx, versions.HeadForm, SearchItemsQueueBatch)
+	batch, err := DrainSearchItemsQueueIn(ctx, tx, versions.HeadForm, true, SearchItemsAsk{Rows: SearchItemsQueueBatch})
 	if err != nil || batch.Taken != SearchItemsQueueBatch {
 		t.Fatalf("a batch took %d rows (%v), want %d", batch.Taken, err, SearchItemsQueueBatch)
 	}
@@ -133,7 +133,7 @@ func TestTheSearchItemsDrainGoesOnWithFewerRowsAfterTheLimitEndedABatch(t *testi
 		if err != nil {
 			t.Fatal(err)
 		}
-		batch, err := DrainSearchItemsQueueIn(ctx, tx, versions.HeadForm, SearchItemsQueueBatch)
+		batch, err := DrainSearchItemsQueueIn(ctx, tx, versions.HeadForm, true, SearchItemsAsk{Rows: SearchItemsQueueBatch})
 		_ = tx.Rollback(ctx)
 		if err == nil || ReadCancellation(ctx, err) != TimedOut || batch.Taken != 12 {
 			t.Fatalf("control: attempt %d of a full batch took %d rows and answered %v, want 12 rows and the statement_timeout", attempt+1, batch.Taken, err)
