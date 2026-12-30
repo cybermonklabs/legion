@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -35,7 +36,9 @@ var abilities = []string{"aside", "steer"}
 
 // Settings is what the program knows before it joins the agent.
 type Settings struct {
-	Socket      string
+	Socket string
+	// AgentSocket is where the envoy command of the agent asks. Empty offers nothing.
+	AgentSocket string
 	ListenerURL string
 	NATSURLs    []string
 	DispatchURL string
@@ -61,6 +64,14 @@ func Run(ctx context.Context, s Settings) error {
 		ended <- conversation.Run(ctx)
 		stop()
 	}()
+	agent := &local{joined: make(chan struct{})}
+	if s.AgentSocket != "" {
+		go func() {
+			if err := agent.serve(ctx, s.AgentSocket); ctx.Err() == nil {
+				s.Log.Error("the envoy command of the agent gets no answer", "error", err)
+			}
+		}()
+	}
 	session, err := conversation.Session(ctx)
 	if err != nil {
 		return <-ended
@@ -70,11 +81,14 @@ func Run(ctx context.Context, s Settings) error {
 		return err
 	}
 	l := &link{
-		Settings: s, session: session, sources: conversation.Sources, instance: id.New(), changed: make(chan struct{}, 1),
+		Settings: s, session: session, sources: conversation.Sources, put: conversation.Put, instance: id.New(), changed: make(chan struct{}, 1),
 		http: &http.Client{Transport: transport, Timeout: callTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
+	if l.asked, err = readAsked(s.askedFile()); err != nil {
+		s.Log.Error("what the agent asked of Envoy earlier cannot be read", "error", err)
+	}
 	l.mail = NewMail(MailConfig{
-		Session: session, Names: s.namesFile(session), Put: conversation.Put, Stored: l.stored, Log: s.Log,
+		Session: session, Names: s.namesFile(session), Put: conversation.Put, Stored: l.stored, Unfollowed: l.unfollowed, Log: s.Log,
 		Refused: func(e listenerwire.Envelope, reason string) bool { return l.refused(ctx, e, reason) },
 		Reply: func(subject, word string) {
 			if err := l.hub.Publish(subject, []byte(word)); err != nil {
@@ -91,8 +105,13 @@ func Run(ctx context.Context, s Settings) error {
 	if _, err := l.hub.Subscribe(bus.DeliverSubject(session), l.mail.Receive); err != nil {
 		return err
 	}
+	for _, one := range l.asked.News {
+		l.say(one)
+	}
 	go l.mail.Run(ctx)
 	go l.keepRegistered(ctx)
+	agent.link = l
+	close(agent.joined)
 	return <-ended
 }
 
@@ -112,7 +131,14 @@ type link struct {
 	http     *http.Client
 	mail     *Mail
 	sources  func() json.RawMessage
+	put      func(Message, func(refused string))
 	changed  chan struct{}
+
+	// changing is held for one registration or change at a time, mu for the fields.
+	changing sync.Mutex
+	mu       sync.Mutex
+	asked    asked
+	trouble  error
 }
 
 func (l *link) connection(up bool, err error) {
@@ -121,6 +147,11 @@ func (l *link) connection(up bool, err error) {
 		return
 	}
 	l.mail.Reconnected()
+	l.again()
+}
+
+// again has the session registered again.
+func (l *link) again() {
 	select {
 	case l.changed <- struct{}{}:
 	default:
@@ -154,27 +185,60 @@ type registration struct {
 	TranscriptSources json.RawMessage `json:"transcript_sources"`
 }
 
-// register keeps the topics that the listener knows of the session: it adds the ones named to them.
 func (l *link) register(ctx context.Context) error {
+	l.changing.Lock()
+	defer l.changing.Unlock()
+	_, err := l.registerNow(ctx, nil)
+	return err
+}
+
+// fault is why the session is not registered as the agent asked, or empty.
+func (l *link) fault() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.trouble == nil {
+		return ""
+	}
+	return l.trouble.Error()
+}
+
+// registerNow keeps the topics that the listener knows of the session, adds those that the agent asked
+// for and takes off those that it left. asking are the topics of the agent's request, which hears of a
+// refusal by the answer. The caller holds l.changing.
+func (l *link) registerNow(ctx context.Context, asking []string) (warnings []string, err error) {
+	defer func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.trouble = err
+	}()
+	if !l.hub.IsConnected() {
+		return nil, errNotConnected
+	}
 	// The listener sends as soon as it answers, so the hub must have the subscription before.
 	flushed, stop := context.WithTimeout(ctx, callTimeout)
 	defer stop()
 	if err := l.hub.FlushWithContext(flushed); err != nil {
-		return err
+		return nil, err
 	}
 	var answer listenerwire.SubscribeResponse
-	err := l.call(ctx, http.MethodPost, l.ListenerURL+"/v1/interests/subscribe", registration{TranscriptSources: l.sources(), SubscribeRequest: listenerwire.SubscribeRequest{
-		SessionID: l.session, Dir: l.Dir, Title: l.Title, Topics: []string{}, Capabilities: abilities,
+	err = l.call(ctx, http.MethodPost, l.ListenerURL+"/v1/interests/subscribe", registration{TranscriptSources: l.sources(), SubscribeRequest: listenerwire.SubscribeRequest{
+		SessionID: l.session, Dir: l.Dir, Title: l.Title, Topics: forms(l.wants().Topics), Capabilities: abilities,
 		SelfSubscribed: true, Plugin: programName, PluginVersion: l.Version, ClientInstanceID: l.instance, Delivery: l.mail.Registration(),
 	}}, &answer)
+	if err != nil && l.refusedTopics(err, asking) {
+		return l.registerNow(ctx, asking)
+	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if answer.Delivery == nil || answer.Delivery.Mode != "consumer" {
-		return errors.New("the listener gives the session no consumer")
+		return nil, errors.New("the listener gives the session no consumer")
 	}
-	l.mail.Registered(answer.Delivery, answer.Topics)
-	return nil
+	l.mail.Registered(answer.Delivery, without(answer.Topics, forms(l.wants().Leaving)))
+	if err := l.leave(ctx); err != nil {
+		return nil, err
+	}
+	return answer.Warnings, l.keepRole(ctx)
 }
 
 // stored asks Dispatch, with the agent's login, for a message to the agent. The route answers with the

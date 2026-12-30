@@ -50,9 +50,11 @@ type MailConfig struct {
 	Reply func(subject, word string)
 	// Stored reads a message from Dispatch, and answers nil where Dispatch has none for this agent.
 	// An error is no answer, and the message waits.
-	Stored   func(ctx context.Context, id string) (*StoredMessage, error)
-	AskAgain time.Duration
-	Log      *slog.Logger
+	Stored func(ctx context.Context, id string) (*StoredMessage, error)
+	// Unfollowed ends subscriptions that a person took from the agent.
+	Unfollowed func(topics []string)
+	AskAgain   time.Duration
+	Log        *slog.Logger
 }
 
 // Mail takes the messages that Envoy's listener sends to the agent's session, and confirms each one
@@ -73,6 +75,57 @@ type Mail struct {
 	follows   []string
 	confirmed []listenerwire.GapKey
 	sentGap   *listenerwire.GapKey
+	// recent holds the newest messages first, for the agent's inbox.
+	recent []*Received
+}
+
+// Received is a message as the agent's inbox shows it.
+type Received struct {
+	ID    string `json:"id"`
+	At    string `json:"at"`
+	From  string `json:"from"`
+	Topic string `json:"topic"`
+	Text  string `json:"text"`
+	// State is "waiting", or "saved" once the conversation has it.
+	State string `json:"state"`
+}
+
+// Recent answers the newest messages of this process, the newest first.
+func (m *Mail) Recent(most int) []Received {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := []Received{}
+	for _, each := range m.recent[:min(most, len(m.recent))] {
+		out = append(out, *each)
+	}
+	return out
+}
+
+func (m *Mail) received(d *delivery, message Message) {
+	m.forget(message.ID)
+	one := &Received{
+		ID: message.ID, At: time.UnixMilli(d.envelope.IssuedAt).UTC().Format(time.RFC3339), From: firstOf(message.Writer, d.envelope.Source),
+		Topic: d.topic, Text: message.Blocks[0].Text.Text, State: "waiting",
+	}
+	m.recent = slices.Insert(m.recent, 0, one)
+	m.recent = m.recent[:min(recentMost, len(m.recent))]
+}
+
+func (m *Mail) forget(id string) {
+	m.recent = slices.DeleteFunc(m.recent, func(each *Received) bool { return each.ID == id })
+}
+
+func (m *Mail) settled(id, refused string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if refused != "" && refused != "taken_back" {
+		m.forget(id)
+	}
+	for _, each := range m.recent {
+		if each.ID == id {
+			each.State = "saved"
+		}
+	}
 }
 
 // delivery is one message of the listener that is not confirmed. A repeat adds its reply subject.
@@ -177,6 +230,9 @@ func (m *Mail) take(d *delivery, data []byte) {
 			m.close(d)
 			return
 		}
+		if d.event.Type == "subscription.removed" {
+			m.cfg.Unfollowed(d.event.Payload.Topics)
+		}
 		if d.event.personsMessage() {
 			m.persons = append(m.persons, d)
 			select {
@@ -199,7 +255,9 @@ func (m *Mail) take(d *delivery, data []byte) {
 // put hands a message over. The caller holds m.mu.
 func (m *Mail) put(d *delivery, message Message) {
 	message.Waits, message.Dropped = m.names.wasDropped(message.ID), func() { m.names.drop(message.ID) }
+	m.received(d, message)
 	m.cfg.Put(message, func(refused string) {
+		m.settled(message.ID, refused)
 		// A message that a person took back was in the conversation.
 		if e := d.envelope; refused != "" && refused != "taken_back" && fromAgent(e) {
 			go func() {

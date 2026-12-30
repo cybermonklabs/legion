@@ -1,0 +1,311 @@
+package beside
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/stretchr/testify/require"
+)
+
+const team = "notifications.team.infra.all"
+
+// ask is a request of the agent's envoy command. It waits while the program restarts, as the command does.
+func (p *pod) ask(t *testing.T, method, path string, body, into any) int {
+	t.Helper()
+	client := &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return new(net.Dialer).DialContext(ctx, "unix", p.agentSocket)
+		},
+		DisableKeepAlives: true,
+	}}
+	var sent []byte
+	if body != nil {
+		var err error
+		sent, err = json.Marshal(body)
+		require.NoError(t, err)
+	}
+	var status int
+	testwait.Eventually(t, "the program to answer "+path, func() bool {
+		request, err := http.NewRequestWithContext(testwait.Context(t), method, "http://envoy"+path, bytes.NewReader(sent))
+		require.NoError(t, err)
+		response, err := client.Do(request)
+		if err != nil {
+			return false
+		}
+		defer func() { _ = response.Body.Close() }()
+		raw, err := io.ReadAll(response.Body)
+		require.NoError(t, err)
+		require.NoError(t, json.Unmarshal(raw, into), "%s", raw)
+		status = response.StatusCode
+		return true
+	})
+	return status
+}
+
+func (p *pod) described(t *testing.T) sessionAnswer {
+	t.Helper()
+	var said sessionAnswer
+	require.Equal(t, http.StatusOK, p.ask(t, http.MethodGet, "/session", nil, &said))
+	return said
+}
+
+func (p *pod) publish(t *testing.T, topic, text string) {
+	t.Helper()
+	status, answer := p.call(t, http.MethodPost, "/v1/messages/publish", map[string]any{
+		"topic": topic, "source": "agent", "source_session": "session-2", "message": text, "idempotency_key": text,
+	})
+	require.Equal(t, http.StatusOK, status, "%s", answer)
+}
+
+func TestASubscriptionHoldsAfterARestart(t *testing.T) {
+	p := startPod(t, http.NotFoundHandler())
+	p.begin()
+	var said struct {
+		Added, Already, Removed, Kept, Warnings []string
+		Refused                                 []TopicRefusal
+		RegistrationError                       string `json:"registration_error"`
+	}
+	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/subscribe", map[string]any{"topics": []string{team}}, &said))
+	require.Equal(t, []string{team}, said.Added)
+	require.Empty(t, said.RegistrationError)
+	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/subscribe", map[string]any{"topics": []string{team}}, &said))
+	require.Equal(t, []string{team}, said.Already)
+	p.publish(t, team, "for the team")
+	p.awaitWaiting(t, 1)
+
+	p.killProgram(t)
+	p.startProgram(t)
+	testwait.Eventually(t, "the topic to be followed again", func() bool {
+		return slices.Contains(p.described(t).Topics, followed{team, "both"})
+	})
+	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/unsubscribe", map[string]any{}, &said))
+	require.Equal(t, []string{team}, said.Removed)
+	own := contracts.AgentTopicPrefix + hubSession
+	require.Equal(t, []string{own}, said.Kept)
+	require.Equal(t, []string{own}, p.registered(t).Topics)
+}
+
+func TestASubscriptionWithoutAConnectionHoldsFromTheNextOne(t *testing.T) {
+	p := startPod(t, http.NotFoundHandler())
+	p.wire.Cut()
+	testwait.Eventually(t, "the program to miss its connection", func() bool { return !p.described(t).Connected })
+	var said map[string]any
+	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/subscribe", map[string]any{"topics": []string{team}}, &said))
+	require.Equal(t, errNotConnected.Error(), said["registration_error"])
+	require.Contains(t, p.described(t).Topics, followed{team, "live"})
+	p.wire.Restore()
+	testwait.Eventually(t, "the listener to know the topic", func() bool { return slices.Contains(p.registered(t).Topics, team) })
+}
+
+func TestARoleReplacesTheEarlierOne(t *testing.T) {
+	p := startPod(t, http.NotFoundHandler())
+	claim := func(session, role string) int {
+		status, _ := p.call(t, http.MethodPost, "/v1/roles/set", listenerwire.RoleSetRequest{SessionID: session, Role: role})
+		return status
+	}
+	status, answer := p.call(t, http.MethodPost, "/v1/interests/subscribe", listenerwire.SubscribeRequest{
+		SessionID: "session-2", Topics: []string{}, Capabilities: []string{}, SelfSubscribed: true,
+		Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "1"},
+	})
+	require.Equal(t, http.StatusOK, status, "%s", answer)
+	require.Equal(t, http.StatusOK, claim("session-2", "held"))
+
+	var said map[string]any
+	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": "first"}, &said))
+	require.NotContains(t, said, "released")
+	require.Equal(t, http.StatusConflict, p.ask(t, http.MethodPost, "/role", map[string]any{"role": "held"}, &said))
+	require.Equal(t, "role_held", said["code"])
+	require.Contains(t, said["error"], "session-2")
+	require.Equal(t, "first", p.described(t).Role)
+	said = nil
+	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": "second"}, &said))
+	require.Equal(t, "first", said["released"])
+	require.Equal(t, []string{"second"}, p.registered(t).Roles)
+
+	p.killProgram(t)
+	p.startProgram(t)
+	require.Equal(t, "second", p.described(t).Role)
+}
+
+func TestTheInboxNamesTheSenderAndTheState(t *testing.T) {
+	p := startPod(t, http.NotFoundHandler())
+	p.begin()
+	p.send(t, 2)
+	p.awaitWaiting(t, 2)
+	var inbox struct{ Messages []Received }
+	require.Equal(t, http.StatusOK, p.ask(t, http.MethodGet, "/inbox?limit=1", nil, &inbox))
+	require.Len(t, inbox.Messages, 1)
+	require.Equal(t, "agent:session-2", inbox.Messages[0].From)
+	require.Contains(t, inbox.Messages[0].Text, "message 2.")
+	require.Equal(t, "waiting", inbox.Messages[0].State)
+	p.save()
+	testwait.Eventually(t, "both to be saved", func() bool {
+		p.ask(t, http.MethodGet, "/inbox", nil, &inbox)
+		return len(inbox.Messages) == 2 && !slices.ContainsFunc(inbox.Messages, func(m Received) bool { return m.State != "saved" })
+	})
+}
+
+func TestARequestThatCannotBeRead(t *testing.T) {
+	p := startPod(t, http.NotFoundHandler())
+	for path, body := range map[string]any{
+		"/subscribe": map[string]any{"topics": []string{}}, "/role": map[string]any{}, "/unsubscribe": map[string]any{"topics": []string{""}},
+	} {
+		var said map[string]any
+		require.Equal(t, http.StatusBadRequest, p.ask(t, http.MethodPost, path, body, &said), path)
+		require.Equal(t, "invalid", said["code"], path)
+	}
+	var said map[string]any
+	require.Equal(t, http.StatusBadRequest, p.ask(t, http.MethodPost, "/subscribe", map[string]any{"topics": []string{"not a topic"}}, &said))
+	require.NotContains(t, p.described(t).Topics, followed{"not a topic", "live"}, "a topic that is not valid stays, and refuses every later registration")
+}
+
+// startLink registers at a stand-in for the listener, where a test needs an answer that the real one
+// gives only to a login with projects, or after another agent took a role.
+func startLink(t *testing.T, state string, answer func(path string, body map[string]any) (int, any)) (*link, *testwait.Stream[Message]) {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		status, said := answer(r.URL.Path, body)
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(said)
+	}))
+	t.Cleanup(server.Close)
+	told := new(testwait.Stream[Message])
+	_, hub := testnats.Start(t)
+	l := &link{
+		Settings: Settings{ListenerURL: server.URL, StateDir: state, Log: slog.New(slog.DiscardHandler)}, session: ownSession, instance: "instance-1",
+		http: server.Client(), hub: testnats.Connect(t, hub), changed: make(chan struct{}, 1), sources: func() json.RawMessage { return nil },
+		put: func(m Message, _ func(string)) { told.Add(m) }, mail: NewMail(MailConfig{}),
+	}
+	var err error
+	l.asked, err = readAsked(l.askedFile())
+	require.NoError(t, err)
+	return l, told
+}
+
+func registeredAnswer(topics ...string) listenerwire.SubscribeResponse {
+	return listenerwire.SubscribeResponse{Interest: listenerwire.Interest{Topics: topics}, Delivery: &listenerwire.DeliveryAnswer{Mode: "consumer", StreamID: stream}}
+}
+
+func TestARefusedTopicLeavesTheOthers(t *testing.T) {
+	const private = "notifications.github.example.private.pr.7.>"
+	l, told := startLink(t, t.TempDir(), func(_ string, body map[string]any) (int, any) {
+		if topics := body["topics"].([]any); slices.Contains(topics, any(private)) {
+			return http.StatusForbidden, listenerwire.EdgeRefusal{Error: "no", Reason: "repository_not_in_project", Refused: []string{private}}
+		}
+		return http.StatusOK, registeredAnswer(team)
+	})
+	answer, err := l.subscribe(t.Context(), []string{team, private})
+	require.NoError(t, err)
+	raw, err := json.Marshal(answer)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"added":["`+team+`"],"already":[],"refused":[{"topic":"`+private+`","reason":"repository_not_in_project"}],"warnings":[]}`, string(raw))
+	require.Zero(t, told.Len(), "the answer said it already")
+
+	require.NoError(t, l.change(func(a *asked) { a.Topics, a.Refused = append(a.Topics, private), nil }))
+	require.NoError(t, l.register(t.Context()))
+	notice := testwait.Next(t, "the agent to hear of the later refusal", told, func(Message) bool { return true })
+	require.True(t, notice.Waits)
+	require.Contains(t, text(notice), private)
+	require.Contains(t, text(notice), "repository_not_in_project")
+	require.Equal(t, []string{team}, l.wants().Topics)
+}
+
+func TestALostRoleIsToldOnceAlsoAfterARestart(t *testing.T) {
+	state := t.TempDir()
+	answer := func(path string, _ map[string]any) (int, any) {
+		switch path {
+		case "/v1/roles/lead":
+			return http.StatusOK, listenerwire.RoleHolder{Role: "lead", Holder: "session-2"}
+		case "/v1/roles/set":
+			return http.StatusConflict, listenerwire.RoleRefusal{Error: "held", Holder: "session-2"}
+		}
+		return http.StatusOK, registeredAnswer()
+	}
+	l, told := startLink(t, state, answer)
+	require.NoError(t, l.change(func(a *asked) { a.Role, a.Session = "lead", ownSession }))
+	for range 2 {
+		require.NoError(t, l.register(t.Context()))
+	}
+	require.Equal(t, 1, told.Len())
+	notice := testwait.Next(t, "the agent to hear of its lost role", told, func(Message) bool { return true })
+	require.Contains(t, text(notice), "lead is held by session session-2")
+	require.Empty(t, l.wants().Role)
+
+	// The program ended before the conversation had the news.
+	again, _ := startLink(t, state, answer)
+	require.Equal(t, []news{{notice.ID, text(notice)}}, again.wants().News)
+	again.put = func(_ Message, settled func(string)) { settled("") }
+	again.say(again.wants().News[0])
+	require.Empty(t, again.wants().News)
+}
+
+func TestANewConversationTakesTheRoleOver(t *testing.T) {
+	var previous any
+	l, _ := startLink(t, t.TempDir(), func(path string, body map[string]any) (int, any) {
+		switch path {
+		case "/v1/roles/lead":
+			return http.StatusOK, listenerwire.RoleHolder{Role: "lead", Holder: "session-0"}
+		case "/v1/roles/set":
+			previous = body["previous_session_id"]
+			return http.StatusOK, registeredAnswer()
+		}
+		return http.StatusOK, registeredAnswer()
+	})
+	require.NoError(t, l.change(func(a *asked) { a.Role, a.Session = "lead", "session-0" }))
+	require.NoError(t, l.register(t.Context()))
+	require.Equal(t, "session-0", previous)
+	require.Equal(t, ownSession, l.wants().Session)
+}
+
+func TestARemovedSubscriptionIsNotRegisteredAgain(t *testing.T) {
+	const issue = "notifications.dispatch.issue.INFRA-1.>"
+	var left []any
+	l, _ := startLink(t, t.TempDir(), func(path string, body map[string]any) (int, any) {
+		if path == "/v1/interests/unsubscribe" {
+			left = body["topics"].([]any)
+			return http.StatusOK, listenerwire.UnsubscribeResponse{}
+		}
+		return http.StatusOK, registeredAnswer()
+	})
+	require.NoError(t, l.change(func(a *asked) { a.Topics = []string{team, issue} }))
+	i := startMail(t)
+	i.cfg.Unfollowed = l.unfollowed
+	payload, err := json.Marshal(map[string]any{
+		"id": 1, "type": "subscription.removed", "issue_key": "INFRA-1", "actor": map[string]any{"kind": "user", "id": "ana@example.com"},
+		"payload": map[string]any{"session_id": ownSession, "topics": []string{"notifications.dispatch.issue.INFRA-1", issue}},
+	})
+	require.NoError(t, err)
+	i.Receive(frame(t, 1, listenerwire.Envelope{EventID: "e1", Source: "dispatch", Topic: "notifications.agent." + ownSession, Payload: string(payload)}))
+	require.Equal(t, []string{team}, l.wants().Topics)
+	require.Len(t, l.changed, 1, "the listener hears of it only at the next heartbeat")
+	require.NoError(t, l.register(t.Context()))
+	require.Equal(t, []any{"notifications.dispatch.issue.INFRA-1", issue}, left)
+	require.Empty(t, l.wants().Leaving)
+}
+
+func TestBeforeTheAgentHasAConversation(t *testing.T) {
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	at := &local{joined: make(chan struct{})}
+	response := httptest.NewRecorder()
+	stop()
+	at.handle(func(context.Context, *link, *http.Request) (any, error) { return nil, errors.New("not reached") })(
+		response, httptest.NewRequestWithContext(ctx, http.MethodGet, "/session", nil))
+	require.Equal(t, http.StatusServiceUnavailable, response.Code)
+	require.Contains(t, response.Body.String(), `"no_session"`)
+}

@@ -32,7 +32,7 @@ func main() {
 
 func run(log *slog.Logger) error {
 	settings := beside.Settings{
-		Socket: os.Getenv(legionacp.SocketVariable), ListenerURL: address("ENVOY_URL"), DispatchURL: address("DISPATCH_URL"),
+		Socket: os.Getenv(legionacp.SocketVariable), AgentSocket: os.Getenv("ENVOY_AGENT_SOCKET"), ListenerURL: address("ENVOY_URL"), DispatchURL: address("DISPATCH_URL"),
 		Title: os.Getenv("ENVOY_SESSION_TITLE"), StateDir: os.Getenv("AGENT_ACP_STATE_DIR"), Version: buildversion.String(), Login: login, Log: log,
 	}
 	hub := os.Getenv("ENVOY_NATS_URL")

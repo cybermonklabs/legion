@@ -3,7 +3,9 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "beside",
     srcs = [
+        "asked.go",
         "conversation.go",
+        "local.go",
         "mail.go",
         "names.go",
         "pictures.go",
@@ -30,6 +32,7 @@ go_test(
     srcs = [
         "conversation_test.go",
         "hub_test.go",
+        "local_test.go",
         "mail_test.go",
         "program_test.go",
     ],

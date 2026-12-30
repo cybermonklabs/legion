@@ -1,0 +1,338 @@
+package beside
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire"
+)
+
+const (
+	conversationWait = 10 * time.Second
+	recentMost       = 50
+)
+
+var errNotConnected = errors.New("not connected to Envoy: this holds from the next connection")
+
+// fault is an answer of the local interface that is not a success.
+type fault struct {
+	status int
+	Code   string `json:"code"`
+	Text   string `json:"error"`
+}
+
+func (f *fault) Error() string { return f.Text }
+
+// local answers the envoy command of the agent. A request names no session and no sender, so it always
+// acts for this agent.
+type local struct {
+	joined chan struct{}
+	link   *link
+}
+
+func (s *local) serve(ctx context.Context, socket string) error {
+	if err := os.Remove(socket); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	listener, err := new(net.ListenConfig).Listen(ctx, "unix", socket)
+	if err != nil {
+		return err
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /session", s.handle(func(ctx context.Context, l *link, _ *http.Request) (any, error) { return l.describe(ctx), nil }))
+	mux.HandleFunc("POST /subscribe", s.handle(topics((*link).subscribe)))
+	mux.HandleFunc("POST /unsubscribe", s.handle(topics((*link).unsubscribe)))
+	mux.HandleFunc("POST /role", s.handle(func(ctx context.Context, l *link, r *http.Request) (any, error) {
+		var body struct {
+			Role string `json:"role"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Role == "" {
+			return nil, &fault{http.StatusBadRequest, "invalid", `the request must be {"role":"<name>"}`}
+		}
+		return l.takeRole(ctx, body.Role)
+	}))
+	mux.HandleFunc("GET /inbox", s.handle(func(_ context.Context, l *link, r *http.Request) (any, error) {
+		limit := recentMost
+		if asked := r.URL.Query().Get("limit"); asked != "" {
+			var err error
+			if limit, err = strconv.Atoi(asked); err != nil || limit < 1 {
+				return nil, &fault{http.StatusBadRequest, "invalid", "limit must be a number from 1"}
+			}
+		}
+		return map[string]any{"messages": l.mail.Recent(limit)}, nil
+	}))
+	server := &http.Server{Handler: mux, ReadHeaderTimeout: callTimeout}
+	context.AfterFunc(ctx, func() { _ = server.Close() })
+	return server.Serve(listener)
+}
+
+func topics(act func(*link, context.Context, []string) (any, error)) func(context.Context, *link, *http.Request) (any, error) {
+	return func(ctx context.Context, l *link, r *http.Request) (any, error) {
+		var body struct {
+			Topics []string `json:"topics"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || slices.Contains(body.Topics, "") {
+			return nil, &fault{http.StatusBadRequest, "invalid", `the request must be {"topics":["<topic>"]}`}
+		}
+		return act(l, ctx, body.Topics)
+	}
+}
+
+func (s *local) handle(act func(context.Context, *link, *http.Request) (any, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var answer any
+		err := error(&fault{http.StatusServiceUnavailable, "no_session", "the agent has no conversation yet"})
+		select {
+		case <-s.joined:
+			answer, err = act(r.Context(), s.link, r)
+		case <-r.Context().Done():
+		case <-time.After(conversationWait):
+		}
+		status := http.StatusOK
+		if err != nil {
+			f := &fault{http.StatusInternalServerError, "failed", err.Error()}
+			_ = errors.As(err, &f)
+			status, answer = f.status, f
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(answer)
+	}
+}
+
+type followed struct {
+	Topic  string `json:"topic"`
+	Source string `json:"source"`
+}
+
+type sessionAnswer struct {
+	Session           string         `json:"session"`
+	Title             string         `json:"title"`
+	MachineID         string         `json:"machine_id"`
+	Dir               string         `json:"dir"`
+	Role              string         `json:"role,omitempty"`
+	Connected         bool           `json:"connected"`
+	Topics            []followed     `json:"topics"`
+	Refused           []TopicRefusal `json:"refused"`
+	RegistrationError string         `json:"registration_error,omitempty"`
+}
+
+func (l *link) describe(ctx context.Context) sessionAnswer {
+	listed, _ := l.listed(ctx)
+	trouble := l.fault()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	answer := sessionAnswer{
+		Session: l.session, Title: l.Title, MachineID: listed.MachineID, Dir: l.Dir, Role: l.asked.Role,
+		Connected: trouble == "" && l.hub.IsConnected(), Topics: []followed{}, Refused: append([]TopicRefusal{}, l.asked.Refused...), RegistrationError: trouble,
+	}
+	if answer.Role == "" && len(listed.Roles) > 0 {
+		answer.Role = listed.Roles[0]
+	}
+	following := forms(l.asked.Topics)
+	for _, topic := range listed.Topics {
+		source := "registry"
+		if slices.Contains(following, topic) {
+			source = "both"
+		}
+		answer.Topics = append(answer.Topics, followed{topic, source})
+	}
+	for _, topic := range following {
+		if !slices.Contains(listed.Topics, topic) {
+			answer.Topics = append(answer.Topics, followed{topic, "live"})
+		}
+	}
+	return answer
+}
+
+func (l *link) listed(ctx context.Context) (listenerwire.SessionInfo, error) {
+	var info listenerwire.SessionInfo
+	err := l.call(ctx, http.MethodGet, l.ListenerURL+"/v1/registry/"+url.PathEscape(l.session), nil, &info)
+	return info, err
+}
+
+func (l *link) subscribe(ctx context.Context, topics []string) (any, error) {
+	if len(topics) == 0 {
+		return nil, &fault{http.StatusBadRequest, "invalid", "name at least one topic"}
+	}
+	l.changing.Lock()
+	defer l.changing.Unlock()
+	before := l.wants()
+	added, already := []string{}, []string{}
+	err := l.change(func(a *asked) {
+		for _, topic := range topics {
+			if slices.Contains(a.Topics, topic) {
+				already = append(already, topic)
+				continue
+			}
+			added = append(added, topic)
+			a.Topics = append(a.Topics, topic)
+		}
+		a.Leaving = without(a.Leaving, topics)
+		a.Refused = slices.DeleteFunc(a.Refused, func(r TopicRefusal) bool { return slices.Contains(topics, r.Topic) })
+	})
+	if err != nil {
+		return nil, err
+	}
+	warnings, err := l.registerNow(ctx, topics)
+	var refused *refusal
+	if errors.As(err, &refused) && refused.status == http.StatusBadRequest {
+		return nil, errors.Join(l.change(func(a *asked) { *a = before }), &fault{http.StatusBadRequest, "invalid", refused.text()})
+	}
+	answer := struct {
+		Added             []string       `json:"added"`
+		Already           []string       `json:"already"`
+		Refused           []TopicRefusal `json:"refused"`
+		Warnings          []string       `json:"warnings"`
+		RegistrationError string         `json:"registration_error,omitempty"`
+	}{Already: already, Refused: []TopicRefusal{}, Warnings: append([]string{}, warnings...), RegistrationError: l.fault()}
+	for _, r := range l.wants().Refused {
+		if slices.Contains(topics, r.Topic) {
+			answer.Refused = append(answer.Refused, r)
+			added = without(added, []string{r.Topic})
+		}
+	}
+	answer.Added = added
+	return answer, nil
+}
+
+func (l *link) unsubscribe(ctx context.Context, topics []string) (any, error) {
+	l.changing.Lock()
+	defer l.changing.Unlock()
+	listed, _ := l.listed(ctx)
+	mine := l.wants().Topics
+	all := slices.Concat(mine, without(listed.Topics, forms(mine)))
+	if len(topics) == 0 {
+		topics = all
+	}
+	removed, kept := []string{}, []string{}
+	for _, topic := range topics {
+		_, own := contracts.PerSessionFormOf(topic)
+		switch {
+		case own || strings.HasPrefix(topic, contracts.RoleTopicPrefix):
+			kept = append(kept, topic)
+		case slices.Contains(all, topic):
+			removed = append(removed, topic)
+		}
+	}
+	err := l.change(func(a *asked) {
+		a.Topics = without(a.Topics, topics)
+		a.Leaving = append(a.Leaving, removed...)
+		a.Refused = slices.DeleteFunc(a.Refused, func(r TopicRefusal) bool { return slices.Contains(topics, r.Topic) })
+	})
+	if err != nil {
+		return nil, err
+	}
+	_, _ = l.registerNow(ctx, nil)
+	return struct {
+		Removed           []string `json:"removed"`
+		Kept              []string `json:"kept"`
+		RegistrationError string   `json:"registration_error,omitempty"`
+	}{removed, kept, l.fault()}, nil
+}
+
+func (l *link) takeRole(ctx context.Context, role string) (any, error) {
+	l.changing.Lock()
+	defer l.changing.Unlock()
+	listed, err := l.listed(ctx)
+	if err != nil {
+		return nil, &fault{http.StatusServiceUnavailable, "not_connected", "Envoy does not answer: " + err.Error()}
+	}
+	earlier := l.wants().Role
+	if given := without(listed.Roles, []string{earlier, role}); len(given) > 0 {
+		return nil, &fault{http.StatusConflict, "role_fixed", "Legion gave this agent the role " + given[0] + ", and it stays"}
+	}
+	answer, err := l.claim(ctx, role, false)
+	if err != nil {
+		return nil, err
+	}
+	err = l.change(func(a *asked) {
+		a.Role, a.Session = role, l.session
+		if earlier != "" && earlier != role {
+			a.Leaving = append(a.Leaving, contracts.RoleTopicPrefix+earlier)
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	taken := struct {
+		Role     string   `json:"role"`
+		Released string   `json:"released,omitempty"`
+		Warnings []string `json:"warnings"`
+	}{Role: role, Warnings: append([]string{}, answer.Warnings...)}
+	if earlier != "" && earlier != role {
+		taken.Released = earlier
+		_, _ = l.registerNow(ctx, nil)
+	}
+	return taken, nil
+}
+
+type roleAnswer struct {
+	Warnings []string `json:"warnings"`
+}
+
+// claim asks the listener for a role. A soft claim takes no role from another agent.
+func (l *link) claim(ctx context.Context, role string, soft bool) (roleAnswer, error) {
+	var answer roleAnswer
+	previous := ""
+	if was := l.wants(); was.Role == role && was.Session != l.session {
+		previous = was.Session
+	}
+	err := l.call(ctx, http.MethodPost, l.ListenerURL+"/v1/roles/set", listenerwire.RoleSetRequest{
+		SessionID: l.session, Role: role, Soft: soft, PreviousSessionID: previous, ClientInstanceID: l.instance,
+	}, &answer)
+	var refused *refusal
+	switch {
+	case err == nil && previous != "":
+		return answer, l.change(func(a *asked) { a.Session = l.session })
+	case err == nil:
+		return answer, nil
+	case !errors.As(err, &refused):
+		return answer, &fault{http.StatusServiceUnavailable, "not_connected", "Envoy does not answer: " + err.Error()}
+	}
+	switch refused.status {
+	case http.StatusBadRequest:
+		return answer, &fault{http.StatusBadRequest, "invalid", refused.text()}
+	case http.StatusForbidden:
+		return answer, &fault{http.StatusForbidden, "refused", refused.text()}
+	case http.StatusConflict:
+		return answer, &fault{http.StatusConflict, "role_held", refused.held(role)}
+	}
+	return answer, &fault{http.StatusServiceUnavailable, "not_connected", refused.text()}
+}
+
+// text is the listener's own reason.
+func (r *refusal) text() string {
+	var said listenerwire.APIError
+	if json.Unmarshal([]byte(r.body), &said) == nil && said.Error != "" {
+		return said.Error
+	}
+	return r.Error()
+}
+
+func (r *refusal) held(role string) string {
+	var said listenerwire.RoleRefusal
+	if json.Unmarshal([]byte(r.body), &said) != nil || said.Holder == "" {
+		return r.text()
+	}
+	text := fmt.Sprintf("%s is held by session %s", role, said.Holder)
+	if said.LastSeen != nil {
+		text += ", last seen " + time.UnixMilli(*said.LastSeen).UTC().Format(time.RFC3339)
+	}
+	return text
+}
+
+func without(from, drop []string) []string {
+	return slices.DeleteFunc(slices.Clone(from), func(each string) bool { return slices.Contains(drop, each) })
+}

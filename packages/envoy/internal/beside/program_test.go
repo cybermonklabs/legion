@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerservertest"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -35,6 +36,7 @@ const (
 	natsVar     = "BESIDE_TEST_NATS"
 	dispatchVar = "BESIDE_TEST_DISPATCH"
 	stateVar    = "BESIDE_TEST_STATE"
+	agentVar    = "BESIDE_TEST_AGENT"
 )
 
 // TestMain runs the program instead of the tests in a process that a test started for it.
@@ -42,7 +44,7 @@ func TestMain(m *testing.M) {
 	if os.Getenv(socketVar) != "" {
 		err := Run(context.Background(), Settings{
 			Socket: os.Getenv(socketVar), ListenerURL: os.Getenv(listenerVar), NATSURLs: []string{os.Getenv(natsVar)},
-			DispatchURL: os.Getenv(dispatchVar), StateDir: os.Getenv(stateVar), Title: "INFRA-12 implementer", Dir: "/work", Version: "test",
+			DispatchURL: os.Getenv(dispatchVar), StateDir: os.Getenv(stateVar), AgentSocket: os.Getenv(agentVar), Title: "INFRA-12 implementer", Dir: "/work", Version: "test",
 			Login: func(string) (http.RoundTripper, []bus.DialOption, error) { return bearer{}, nil, nil },
 			Log:   slog.New(slog.NewTextHandler(os.Stderr, nil)),
 		})
@@ -64,13 +66,14 @@ func (bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 // pod is an agent's launcher and its program, on a real listener. Dispatch is a stand-in.
 type pod struct {
 	*hub
-	server   *listenerservertest.Server
-	wire     *testnats.Proxy
-	dispatch *httptest.Server
-	socket   string
-	state    string
-	program  *cmdtest.Process
-	sent     []string
+	server      *listenerservertest.Server
+	wire        *testnats.Proxy
+	dispatch    *httptest.Server
+	socket      string
+	state       string
+	agentSocket string
+	program     *cmdtest.Process
+	sent        []string
 }
 
 func startPod(t *testing.T, dispatch http.Handler) *pod {
@@ -78,7 +81,7 @@ func startPod(t *testing.T, dispatch http.Handler) *pod {
 	p := &pod{hub: startHub(t), server: listenerservertest.Start(t), dispatch: httptest.NewServer(dispatch)}
 	t.Cleanup(p.dispatch.Close)
 	p.wire = testnats.StartProxy(t, p.server.NATSURL())
-	p.socket, p.state = p.listen(), t.TempDir()
+	p.socket, p.state, p.agentSocket = p.listen(), t.TempDir(), testtmp.Socket(t, "agent")
 	p.startProgram(t)
 	testwait.Eventually(t, "the agent to be registered", func() bool { return p.registered(t).SessionID == hubSession })
 	return p
@@ -89,7 +92,7 @@ func (p *pod) startProgram(t *testing.T) {
 	self, err := os.Executable()
 	require.NoError(t, err)
 	cmd := exec.Command(self)
-	cmd.Env = append(os.Environ(), socketVar+"="+p.socket, listenerVar+"="+p.server.URL, natsVar+"="+p.wire.URL(), dispatchVar+"="+p.dispatch.URL, stateVar+"="+p.state)
+	cmd.Env = append(os.Environ(), socketVar+"="+p.socket, listenerVar+"="+p.server.URL, natsVar+"="+p.wire.URL(), dispatchVar+"="+p.dispatch.URL, stateVar+"="+p.state, agentVar+"="+p.agentSocket)
 	p.program = cmdtest.Start(t, "the program", cmd)
 	t.Cleanup(func() {
 		if t.Failed() {
