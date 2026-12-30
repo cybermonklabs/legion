@@ -355,8 +355,8 @@ _CI_REQUIRED_PARTS = [
         args = [".github/scripts"] + suites,
         data = [
             ".github/changelog-packages",
-            ".github/scripts/ci-merge.py",
             ".github/scripts/ci-larger-parts.py",
+            ".github/scripts/ci-merge.py",
             ".github/scripts/ci-package-parts.py",
             ".github/scripts/ci-required.py",
             ".github/scripts/ci_package_parts_test.py",
