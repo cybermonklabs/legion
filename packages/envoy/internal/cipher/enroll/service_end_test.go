@@ -469,6 +469,7 @@ func TestWhatAnEndEnds(t *testing.T) {
 			met := r.end(t, podEnd(endingPod))
 			require.EqualValues(t, 4, met.Enrollments, "call %d counts the enrollments that the pod's end has ended", call+1)
 			require.Empty(t, met.Logins, "call %d names a login of another pod", call+1)
+			require.Equal(t, [][2]int{{0, 4}, {0, 0}}[call], [2]int{met.NewLogins, met.NewEnrollments}, "call %d counts the logins and the enrollments that it ended itself", call+1)
 		}
 		for name, enrolled := range map[string]Enrollment{"dormant": dormant, "plain": plain, "slot": slot, "lapsed": lapsed} {
 			require.Equal(t, carryState{Ended: true}, func() carryState {
@@ -502,6 +503,7 @@ func TestWhatAnEndEnds(t *testing.T) {
 		for call := range 2 {
 			met := r.end(t, podEnd(endingPod))
 			require.Equal(t, []EndedLogin{{ID: daemon.ID, Subject: launcherAccount, Host: daemon.Host, Sessions: 1}}, met.Logins, "call %d", call+1)
+			require.Equal(t, [][2]int{{1, 0}, {0, 0}}[call], [2]int{met.NewLogins, met.NewEnrollments}, "call %d counts the logins and the enrollments that it ended itself", call+1)
 			require.Zero(t, met.Enrollments)
 		}
 		require.False(t, r.serves(t, daemon))
@@ -549,6 +551,7 @@ func TestWhatAnEndEnds(t *testing.T) {
 		for call := range 2 {
 			met := r.end(t, accountEnd(cutoff))
 			require.Equal(t, inOrder(ending[0].ID, ending[1].ID, ending[2].ID), loginIDs(met), "call %d", call+1)
+			require.Equal(t, [][2]int{{2, 0}, {0, 0}}[call], [2]int{met.NewLogins, met.NewEnrollments}, "call %d counts the live logins that it ended itself, and not the one that had run out", call+1)
 			for _, login := range met.Logins {
 				want := int64(0)
 				if login.ID == ending[0].ID {
