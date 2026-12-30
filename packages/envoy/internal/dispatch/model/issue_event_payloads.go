@@ -1,6 +1,7 @@
 package model
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -8,9 +9,9 @@ import (
 
 // These declarations bind the issue.* writers and readers to their payload types.
 var (
-	IssueCreated                       = declareEventPayload[IssueEventPayload]("issue.created")
-	IssueUpdated                       = declareEventPayload[IssueEventPayload]("issue.updated")
-	IssueClosed                        = declareEventPayload[IssueEventPayload]("issue.closed")
+	IssueCreated                       = declareEventPayloadRead("issue.created", readIssueEventPayload)
+	IssueUpdated                       = declareEventPayloadRead("issue.updated", readIssueEventPayload)
+	IssueClosed                        = declareEventPayloadRead("issue.closed", readIssueEventPayload)
 	IssueClaimed                       = declareEventPayload[IssueClaimEventPayload]("issue.claimed")
 	IssueReleased                      = declareEventPayload[IssueClaimEventPayload]("issue.released")
 	IssueStopped                       = declareEventPayload[IssueStoppedEventPayload](contracts.DispatchIssueStopped)
@@ -106,4 +107,21 @@ type ChildStatusEventPayload struct {
 	ChildKey string `json:"child_key"`
 	From     string `json:"from"`
 	To       string `json:"to"`
+}
+
+func readIssueEventPayload(raw []byte) (payload IssueEventPayload, err error) {
+	stored := struct {
+		*IssueEventPayload
+		Title            *string         `json:"title"`
+		ResolvedPriority json.RawMessage `json:"resolved_priority"`
+	}{IssueEventPayload: &payload}
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		return payload, err
+	}
+	payload.Title, payload.NoTitle = storedText(stored.Title)
+	payload.NoResolvedPriority = stored.ResolvedPriority == nil
+	if !payload.NoResolvedPriority {
+		err = json.Unmarshal(stored.ResolvedPriority, &payload.ResolvedPriority)
+	}
+	return payload, err
 }

@@ -2,7 +2,6 @@ package textversions
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -65,13 +64,6 @@ type postPayload struct {
 	BodyTruncated bool
 }
 
-func decodePayload(e event, payload any) error {
-	if err := json.Unmarshal(e.Payload, payload); err != nil {
-		return fmt.Errorf("%w: %v", errUnreadablePayload, err)
-	}
-	return nil
-}
-
 func declaredPayload[T any](e event) (T, error) {
 	var zero T
 	stored, err := model.DecodeEventPayload(e.Type, e.Payload)
@@ -83,11 +75,6 @@ func declaredPayload[T any](e event) (T, error) {
 		return zero, fmt.Errorf("%w: a %s holds no %T", errUnreadablePayload, e.Type, zero)
 	}
 	return payload, nil
-}
-
-func holds(object json.RawMessage, member string) bool {
-	value := model.StoredPayloadMembers(object)[member]
-	return value != nil && string(value) != "null"
 }
 
 func missing(field string) error {
@@ -147,7 +134,7 @@ func issueCreated(e event, _ latestVersion) (version, bool, error) {
 	if err != nil {
 		return version{}, false, err
 	}
-	if !holds(e.Payload, "title") {
+	if p.NoTitle {
 		return version{}, false, missing("title")
 	}
 	primary, err := primaryDocumentOf(p)
@@ -175,7 +162,7 @@ func issueRetitled(e event, latest latestVersion) (version, bool, error) {
 	if err != nil {
 		return version{}, false, err
 	}
-	if !holds(e.Payload, "title") {
+	if p.NoTitle {
 		return version{}, false, missing("title")
 	}
 	primary, err := primaryDocumentOf(p)
@@ -206,14 +193,18 @@ func primaryDocumentVersion(e event, latest latestVersion) (version, bool, error
 	if err != nil {
 		return version{}, false, err
 	}
-	if !holds(e.Payload, "artifact_id") {
+	if p.NoArtifactID {
 		return version{}, false, missing("artifact_id")
 	}
 	if !isUUID(p.ArtifactID) {
 		return version{}, false, notUUID("artifact_id")
 	}
-	if !holds(model.StoredPayloadMembers(e.Payload)["version"], "number") {
+	if p.NoVersionNumber {
 		return version{}, false, missing("version.number")
+	}
+	number := int32(p.Version.Number)
+	if int(number) != p.Version.Number {
+		return version{}, false, fmt.Errorf("%w: its version.number %d is out of range", errUnreadablePayload, p.Version.Number)
 	}
 	key := *e.IssueKey
 	prior := latest(kindIssue, key)
@@ -224,7 +215,6 @@ func primaryDocumentVersion(e event, latest latestVersion) (version, bool, error
 	if err != nil {
 		return version{}, false, err
 	}
-	number := int32(p.Version.Number)
 	v.SpecArtifactID, v.SpecVersion = &p.ArtifactID, &number
 	if prior != nil {
 		v.Body, v.BodyFrom = prior.Body, prior.BodyFrom

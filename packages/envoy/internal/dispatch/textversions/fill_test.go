@@ -994,6 +994,7 @@ func TestAnEventStartsAVersionOnlyWithItsStoredText(t *testing.T) {
 	}{
 		{"body", []string{"comment.created", "comment.edited", "message.created", "message.edited"}},
 		{"question", []string{"ask.opened", "ask.edited", "ask.answered"}},
+		{"title", []string{"issue.created", "issue.updated", "issue.closed"}},
 	} {
 		for _, kind := range read.kinds {
 			for _, tc := range []struct {
@@ -1024,6 +1025,41 @@ func TestAnEventStartsAVersionOnlyWithItsStoredText(t *testing.T) {
 		stored := event{Type: kind, Project: "KEYS", IssueKey: new("KEYS-1"), Payload: []byte(`{"id":"p-1"}`)}
 		if started, starts, err := versionRules[kind](stored, noLatest); err != nil || !starts || started.Body != "" {
 			t.Errorf("%s with no body: version %+v (%t), %v; want an empty version", kind, started, starts, err)
+		}
+	}
+}
+
+func TestAVersionEventMovesTheSpecOnlyWithItsDocumentAndNumber(t *testing.T) {
+	t.Parallel()
+	const document = `"artifact_id":"8f14e45f-ceea-467a-9c1e-000000000001"`
+	for _, tc := range []struct{ name, payload, missing string }{
+		{"no document", `{"version":{"number":2}}`, "artifact_id"},
+		{"a null document", `{"artifact_id":null,"version":{"number":2}}`, "artifact_id"},
+		{"no version", `{` + document + `}`, "version.number"},
+		{"a null version", `{` + document + `,"version":null}`, "version.number"},
+		{"no number", `{` + document + `,"version":{"named":true}}`, "version.number"},
+		{"a null number", `{` + document + `,"version":{"number":null}}`, "version.number"},
+		{"both", `{` + document + `,"version":{"named":true,"number":2}}`, ""},
+	} {
+		stored := event{Type: "artifact.version", Project: "KEYS", IssueKey: new("KEYS-1"), Payload: []byte(tc.payload)}
+		started, starts, err := versionRules[stored.Type](stored, noLatest)
+		if tc.missing != "" {
+			if starts || !errors.Is(err, errUnreadablePayload) || !strings.HasSuffix(err.Error(), "it has no "+tc.missing) {
+				t.Errorf("%s: version %+v (%t), %v; want an unreadable payload that has no %s", tc.name, started, starts, err, tc.missing)
+			}
+			continue
+		}
+		if err != nil || !starts || started.SpecVersion == nil || *started.SpecVersion != 2 {
+			t.Errorf("%s: version %+v (%t), %v; want the spec at version 2", tc.name, started, starts, err)
+		}
+	}
+	for _, tc := range []struct{ name, payload, fault string }{
+		{"an empty document", `{"artifact_id":"","version":{"number":2}}`, "its artifact_id is not a uuid"},
+		{"a number above 32 bits", `{` + document + `,"version":{"number":4294967298}}`, "its version.number 4294967298 is out of range"},
+	} {
+		stored := event{Type: "artifact.version", Project: "KEYS", IssueKey: new("KEYS-1"), Payload: []byte(tc.payload)}
+		if started, starts, err := versionRules[stored.Type](stored, noLatest); starts || !errors.Is(err, errUnreadablePayload) || !strings.HasSuffix(err.Error(), tc.fault) {
+			t.Errorf("%s: version %+v (%t), %v; want an unreadable payload: %s", tc.name, started, starts, err, tc.fault)
 		}
 	}
 }

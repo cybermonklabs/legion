@@ -247,7 +247,7 @@ func issueEventP0(eventType string, stored json.RawMessage) (key string, p0, dec
 	switch {
 	case issue.Status == "done":
 		return issue.Key, false, true
-	case model.StoredPayloadMembers(stored)["resolved_priority"] != nil:
+	case !issue.NoResolvedPriority:
 		return issue.Key, isPriorityZero(issue.ResolvedPriority), true
 	case issue.Priority != nil:
 		return issue.Key, *issue.Priority == 0, true

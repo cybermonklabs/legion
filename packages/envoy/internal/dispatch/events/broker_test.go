@@ -144,7 +144,7 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 		{
 			name:  "a named version whose payload does not decode",
 			event: model.Event{Type: "artifact.version", Actor: agent, Payload: model.UndecodedEventPayload(`{"version":{"named":true,"number":"2"}}`)},
-			quiet: true,
+			quiet: false,
 		},
 		{
 			name: "an issue update of a board move between equal neighbours",

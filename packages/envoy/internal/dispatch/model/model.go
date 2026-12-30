@@ -1087,8 +1087,13 @@ type AskAnsweredEventPayload struct {
 // near-copy refusal would have stopped it: Past names the issues that refusal named, and is the
 // empty list when the check did not answer. A forced create the refusal would not have stopped
 // carries no Forced at all, so the three states are told apart (dispatch://INFRA-1160/spec#b-r3).
+//
+// NoTitle marks a payload read from a stored one whose title is absent or null, and
+// NoResolvedPriority one that names no resolved_priority at all: null is an issue with none.
 type IssueEventPayload struct {
 	Issue
+	NoTitle            bool `json:"-"`
+	NoResolvedPriority bool `json:"-"`
 	ReferenceChangesPayload
 	Changed                  []string                `json:"changed,omitzero"`
 	Reason                   *string                 `json:"reason,omitempty"`

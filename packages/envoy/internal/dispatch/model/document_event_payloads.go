@@ -1,9 +1,11 @@
 package model
 
+import "encoding/json"
+
 // These declarations bind the writers and readers of a document's events to their payload types.
 var (
 	ArtifactCreated          = declareEventPayload[ArtifactCreatedEventPayload]("artifact.created")
-	ArtifactVersion          = declareEventPayload[ArtifactVersionEventPayload]("artifact.version")
+	ArtifactVersion          = declareEventPayloadRead("artifact.version", readArtifactVersionEventPayload)
 	ArtifactRenamed          = declareEventPayload[ArtifactRenamedEventPayload]("artifact.renamed")
 	ArtifactRemoved          = declareEventPayload[ArtifactRemovalEventPayload]("artifact.removed")
 	ArtifactRestored         = declareEventPayload[ArtifactRemovalEventPayload]("artifact.restored")
@@ -25,13 +27,35 @@ type ArtifactCreatedEventPayload struct {
 
 // ArtifactVersionEventPayload is the payload of artifact.version: the version a write added to a
 // document or file, the diff from the named version before it, absent where the writer made none, and
-// what the write moved in the reference graph.
+// what the write moved in the reference graph. NoArtifactID and NoVersionNumber mark a payload read
+// from a stored one in which that member is absent or null.
 type ArtifactVersionEventPayload struct {
-	ArtifactID string  `json:"artifact_id"`
-	Name       string  `json:"name"`
-	Version    Version `json:"version"`
-	Diff       *string `json:"diff,omitempty"`
+	ArtifactID      string  `json:"artifact_id"`
+	NoArtifactID    bool    `json:"-"`
+	Name            string  `json:"name"`
+	Version         Version `json:"version"`
+	NoVersionNumber bool    `json:"-"`
+	Diff            *string `json:"diff,omitempty"`
 	ReferenceChangesPayload
+}
+
+func readArtifactVersionEventPayload(raw []byte) (payload ArtifactVersionEventPayload, err error) {
+	var version struct {
+		*Version
+		Number *int `json:"number"`
+	}
+	version.Version = &payload.Version
+	stored := struct {
+		*ArtifactVersionEventPayload
+		ArtifactID *string `json:"artifact_id"`
+		Version    any     `json:"version"`
+	}{ArtifactVersionEventPayload: &payload, Version: &version}
+	err = json.Unmarshal(raw, &stored)
+	payload.ArtifactID, payload.NoArtifactID = storedText(stored.ArtifactID)
+	if payload.NoVersionNumber = version.Number == nil; !payload.NoVersionNumber {
+		payload.Version.Number = *version.Number
+	}
+	return payload, err
 }
 
 // ArtifactRenamedEventPayload is the payload of artifact.renamed: the document under its new name, and

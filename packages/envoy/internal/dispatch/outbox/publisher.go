@@ -2702,24 +2702,3 @@ func textOf(value *string) string {
 	}
 	return *value
 }
-
-func payloadString(payload any, key string) string {
-	values, ok := payload.(map[string]any)
-	if !ok {
-		return ""
-	}
-	value, _ := values[key].(string)
-	return value
-}
-
-func payloadStrings(payload any, key string) []string {
-	values, _ := payload.(map[string]any)
-	items, _ := values[key].([]any)
-	found := make([]string, 0, len(items))
-	for _, item := range items {
-		if value, ok := item.(string); ok {
-			found = append(found, value)
-		}
-	}
-	return found
-}
