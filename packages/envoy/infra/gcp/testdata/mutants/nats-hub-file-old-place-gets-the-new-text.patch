@@ -1,0 +1,14 @@
+# nats-hub-file-old-place-gets-the-new-text: the deploy that brings the accounts writes the new file into the old place too, and the servers that still read it there reload it.
+# package: ./infra/gcp/
+# must fail: TestHubFileLeavesTheSharedConfigMapAsItIs
+--- a/packages/envoy/infra/gcp/clusteredhub_file.go
++++ b/packages/envoy/infra/gcp/clusteredhub_file.go
+@@ -99,7 +99,7 @@
+ 
+ func sharedConfigMapOptions(s clusteredHubSettings, opts pulumi.ResourceOptions) pulumi.ResourceOptions {
+ 	opts.RetainOnDelete = true
+-	if s.fileConfigMap != "" && !s.dropSharedAuthConf {
++	if s.fileConfigMap == "" && s.dropSharedAuthConf {
+ 		opts.IgnoreChanges = append(slices.Clone(opts.IgnoreChanges), "data")
+ 	}
+ 	return opts

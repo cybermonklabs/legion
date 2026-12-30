@@ -1,0 +1,14 @@
+# nats-hub-file-own-tag-compared-as-text: the number in our tag is compared as text, so the tenth build comes before the fifth.
+# package: ./natsversion/
+# must fail: TestAnImageCarriesWhatTheBuildInItCarries
+--- a/packages/envoy/natsversion/hubbuild.go
++++ b/packages/envoy/natsversion/hubbuild.go
+@@ -203,7 +203,7 @@
+ func tagFrom(name, first string) bool {
+ 	tag, ok := legionTagOf(name)
+ 	since, sinceOK := legionTagOf(first)
+-	return ok && sinceOK && slices.Compare(tag[:], since[:]) >= 0
++	return ok && sinceOK && fmt.Sprint(tag) >= fmt.Sprint(since)
+ }
+ 
+ func legionTagOf(name string) (tag [4]int, ok bool) {

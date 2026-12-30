@@ -61,7 +61,9 @@ func TestFinalConfigTransformResolvesDataAndPreservesOtherProperties(t *testing.
 				require.NotNil(t, got)
 				require.Equal(t, metadata, got.Props["metadata"])
 				require.Equal(t, pulumi.Bool(false), got.Props["immutable"])
-				require.Equal(t, args.Opts, got.Opts)
+				opts := args.Opts
+				opts.RetainOnDelete = true
+				require.Equal(t, opts, got.Opts)
 				require.Equal(t, data, props["data"], "the transform must not mutate its input")
 				resolved, err := internals.UnsafeAwaitOutput(ctx.Context(), pulumi.ToOutput(got.Props["data"]))
 				if row.wantErr == "" {

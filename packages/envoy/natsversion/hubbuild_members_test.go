@@ -94,15 +94,16 @@ func TestHubRuleCarriesOnlyMarkedPatchedBuilds(t *testing.T) {
 	}
 }
 
-// A deploy knows its image and no build, so it asks by the image's digest. It answers yes only for a
-// digest that a mark lists, whose build is a listed patched build and carries the member, whatever the
-// name before the digest is.
+// A deploy knows its image and no build, so it asks by the image's reference. A tag of our own vouches
+// for the image from the first build with the member on, by version first and then by its number. A digest
+// vouches where a mark lists it, whose build is a listed patched build and carries the member, whatever
+// the name before the digest is.
 func TestAnImageCarriesWhatTheBuildInItCarries(t *testing.T) {
 	t.Parallel()
 	build := HubBuild{Version: "2.15.4", GitCommit: "abc1234"}
 	other := HubBuild{Version: "2.15.4", GitCommit: "def5678"}
 	digest, otherDigest := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
-	rebuilt := "sha256:" + strings.Repeat("c", 64)
+	rebuilt, unknown := "sha256:"+strings.Repeat("c", 64), "sha256:"+strings.Repeat("d", 64)
 	rule := HubRule{
 		Patched: []HubBuild{build, other},
 		Marks: []HubBuildMark{
@@ -122,15 +123,33 @@ func TestAnImageCarriesWhatTheBuildInItCarries(t *testing.T) {
 		{"the listed digest under another name", rule, "mirror.example.com:5000/a/nats:2@" + digest, true},
 		{"a second image of the build", rule, "example.com/nats@" + rebuilt, true},
 		{"an image of a build without the member", rule, "example.com/nats@" + otherDigest, false},
-		{"a digest that no mark lists", rule, "example.com/nats@sha256:" + strings.Repeat("d", 64), false},
+		{"a digest that no mark lists", rule, "example.com/nats@" + unknown, false},
 		{"the digest of a build that is no patched build", unlisted, "example.com/nats@" + digest, false},
-		{"a tag", rule, "example.com/nats:2.15.4", false},
+		{"a tag of NATS's own", rule, "example.com/nats:2.15.4", false},
+		{"a tag of NATS's own beside a digest", rule, "example.com/nats:2.15.6-alpine@" + unknown, false},
+		{"our tag alone", rule, "example.com/nats:2.15.4-legion.5", true},
+		{"our tag beside a digest that no mark lists", rule, "example.com/nats:2.15.4-legion.5@" + unknown, true},
+		{"our tag with no rule", HubRule{}, "registry.example.com:5000/a/nats:2.15.4-legion.6@" + unknown, true},
+		{"our tenth build", rule, "example.com/nats:2.15.4-legion.10@" + unknown, true},
+		{"our first build of a later version", rule, "example.com/nats:2.15.5-legion.1@" + unknown, true},
+		{"our first build of a later minor version", rule, "example.com/nats:2.16.0-legion.1@" + unknown, true},
+		{"our build before the first with the member", rule, "example.com/nats:2.15.4-legion.4@" + unknown, false},
+		{"our later build of an earlier version", rule, "example.com/nats:2.15.3-legion.9@" + unknown, false},
+		{"an earlier tag of ours beside a listed digest", rule, "example.com/nats:2.15.4-legion.4@" + digest, true},
+		{"our tag without a number", rule, "example.com/nats:2.15.4-legion@" + unknown, false},
+		{"our tag with a word for a number", rule, "example.com/nats:2.15.4-legion.x@" + unknown, false},
+		{"our tag with more behind the number", rule, "example.com/nats:2.15.4-legion.5-test@" + unknown, false},
+		{"our tag with a leading zero", rule, "example.com/nats:2.15.4-legion.05@" + unknown, false},
+		{"our tag's words in the name", rule, "example.com/2.15.4-legion.5/nats@" + unknown, false},
 		{"no image", rule, "", false},
 		{"no rule", HubRule{}, "example.com/nats@" + digest, false},
 	} {
 		if got := row.rule.ImageCarries(row.image, MemberGlobalAccount); got != row.want {
 			t.Errorf("%s: ImageCarries(%q) = %v, want %v", row.name, row.image, got, row.want)
 		}
+	}
+	if rule.ImageCarries("example.com/nats:2.15.4-legion.5@"+unknown, "fix-another-member") {
+		t.Error("our tag vouches for a member other than the one that the tag is known for")
 	}
 	cloned := rule.clone()
 	cloned.Marks[0].Images[0] = "changed"

@@ -48,3 +48,43 @@ func TestFileEntryChangesNoAnswerOfTheReads(t *testing.T) {
 		}
 	}
 }
+
+// A hub with accounts and no level names its file too. Where the hub runs such a file, the expected
+// render is one, or both are, each read answers as it does for the same files without the name: the
+// barrier read refuses the hub's file, and the step read the expected render.
+func TestFileEntryOfAFileWithAccountsAndNoLevel(t *testing.T) {
+	named := func(text string) string {
+		file, err := natslayout.WithFileEntry(hubConfigMap, []byte(text))
+		require.NoError(t, err)
+		return string(file)
+	}
+	noLevel, level := stepRenderAt(t, nil), stepRender(t)
+	for _, row := range []struct {
+		name, live, expected string
+		rules                map[string]Rule
+	}{
+		{"both", noLevel, noLevel, map[string]Rule{"barrier-read": RuleAuthConfBelowLevel, "step-read": RuleExpectedRenderBelowLevel}},
+		{"the hub runs it", noLevel, level, map[string]Rule{"barrier-read": RuleAuthConfBelowLevel}},
+		{"the expected render is one", level, noLevel, map[string]Rule{"step-read": RuleExpectedRenderBelowLevel}},
+	} {
+		for _, name := range sortedRows(both) {
+			t.Run(name+"/"+row.name, func(t *testing.T) {
+				for _, live := range []string{row.live, named(row.live)} {
+					for _, expected := range []string{row.expected, named(row.expected)} {
+						s := newRolledStack(t, live, row.live, mainRender(t))
+						require.NoError(t, os.WriteFile(s.in.ExpectedRender, []byte(expected), 0o600))
+						result, err := both[name](s)
+						rule, refused := row.rules[name]
+						if !refused {
+							requirePassed(t, result, err)
+							continue
+						}
+						var refusal *Refusal
+						require.ErrorAs(t, err, &refusal)
+						require.Equal(t, rule, refusal.Rule)
+					}
+				}
+			})
+		}
+	}
+}

@@ -68,7 +68,7 @@ and `instanceGroup`, the group's name.
 | `machineType` | `e2-small` | The VM's machine type. |
 | `diskType` | `pd-balanced` | The type of the data disk the group creates for the hub's first VM: `pd-balanced` or `pd-ssd`, the types whose documented read rates the first boot's read of the disk is timed by (see [The first boot's read](#the-first-boots-read)). |
 | `diskSizeGb` | `20` | The size, in GB, of that disk: at most 252 for `pd-balanced` and 506 for `pd-ssd`, the largest whose first-boot read fits the group's initial delay. |
-| `natsImage` | required | The NATS server image, pinned by digest: `<name>@sha256:<64 lowercase hex digits>`. Its entrypoint takes nats-server's arguments, as the official `nats` image's does. |
+| `natsImage` | required | The NATS server image, pinned by digest: `<name>@sha256:<64 lowercase hex digits>`, where `<name>` may end in a tag. Its entrypoint takes nats-server's arguments, as the official `nats` image's does. |
 | `tailscaleImage` | required | Tailscale's image, pinned the same way. The unit configures it through containerboot's `TS_*` variables, as Tailscale's own image reads them. |
 | `tailnetDnsName` | unset | The tailnet's DNS name, one label under `ts.net` (`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.ts\.net$`), such as `example-tailnet.ts.net`. Required for a hub with a `listener`, since the hub renders the address that listener answers on, `<h>.<tailnetDnsName>`, from it into the listener's `ENVOY_ALLOWED_HOSTS`; a hub without a listener may leave it unset. A plain value the program knows when it runs, never another resource's output. |
 | `network` | created | The name or self link of the VPC network the VM and the firewall rule are in. Unset, the hub creates one, which has no firewall rule but the hub's. The VM has an external address and takes the network's rules for all its instances, so on a network whose firewall admits SSH from anywhere, as the default network's `default-allow-ssh` does, its sshd is reachable from the internet: see [The VM's external address](#the-vms-external-address). May come from another resource or stack. |
@@ -1796,9 +1796,15 @@ and 6 gets past it, the "unheld restore" the command warns of on every `check` r
 the coming server-side hold lands, which leaves no writer but the operator a connection.
 
 The rendered `auth.conf` is a key of the chart's ConfigMap `<n>-config`, beside `nats.conf`, which
-includes it; like the VM's metadata, the ConfigMap holds it in the clear, public keys only.
+includes it, or stands in a ConfigMap of its own on a hub with a layout step
+([A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)). Like the VM's
+metadata, the ConfigMap holds it in the clear, public keys only.
 
 ### A reload, not a replacement
+
+A hub with a layout step (`accountLayout`) takes each change of its file by a restart
+([A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)). This section is
+about a clustered hub without one.
 
 A users change replaces the VM of a `gcp:NatsHub` (see [Updating a hub](#updating-a-hub)). On the
 clustered hub it rewrites `auth.conf` in place, since the hub's own provider updates ConfigMaps
@@ -1971,7 +1977,7 @@ With a step, an id that is empty or holds a wildcard, a space or a control chara
 
 Before it writes a step's text, the renderer runs the layout's verifier (`packages/envoy/natslayout/verify`) on that step's declaration with the grants of the hub's static users, and then its own check of the text, read back with nats-server's parser: its imports, and a name of its accounts, exports or imports that nats-server would read as a wildcard; a refusal of either names `accountLayout` with each rule and subject it refuses, and the hub renders nothing.
 At the containment step the verifier judges `natslayout/reviewed`'s cut writer sets, the grants each cut leaves its writers, not the rendered listener grants, which hold more; a static user that the hub renders is judged by its rendered grant.
-The step's tag is one of the callout's lines, so a change of `accountLayout` rolls the pods through the callout annotation and leaves the deny digest unchanged ([A reload, not a replacement](#a-reload-not-a-replacement)).
+From the first step on, each change of the file rolls the pods ([A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)).
 `envoy-infra step-read` runs first in each step's apply (`envoy-infra barrier-read` and `step-read`).
 A `gcp:NatsHub` has no `accountLayout`: no layout step and no barrier capture runs on a VM hub.
 
@@ -2003,7 +2009,8 @@ A clustered hub's `auth.conf` names itself where it has a login level or a layou
 Its `server_metadata` line then holds the entry `envoy-file`: the name of the ConfigMap that holds the file, and the SHA-256 of the file without the entry.
 Each server reports the entry at `/varz`, as `metadata."envoy-file"`, and in its answers to the system account.
 So a server that has not taken the file of now names another one.
-The entry changes with every change of the file and rolls no pod.
+The entry changes with every change of the file.
+On a hub without a layout step it rolls no pod.
 A program that changes the text of the file writes the entry anew with `natslayout.RenewFileEntry`, which keeps the name.
 
 **Before the component writes the entry on a stack,** run a release that knows it everywhere the hub's file is read: `barrier-read`, `step-read` and the legacy-subjects gate.
@@ -2048,6 +2055,77 @@ A refusal names each server, each account and the kind of what differs:
     A file with `mappings` there declares no account `$G`, since nats-server makes that account from them.
 - No server reports an export's `response_threshold`, the `leafnodes` block, the users, or what it kept of an earlier file at a reload, such as a limit of `$SYS`.
   For these, only the entry `envoy-file` speaks.
+
+### A file with accounts comes by a restart
+
+A server that takes a new account in at a reload does not learn what clients on the other servers follow in it, and then loses messages that no store keeps.
+So on a hub with a layout step (`accountLayout`) no server reloads a changed file: each change of `auth.conf` or `nats.conf` restarts the servers one after another.
+
+- `auth.conf` stands alone in an immutable ConfigMap, `<name>-config-<hash>`.
+  The hash is the SHA-256 of the file without its entry `envoy-file`, so one text always has one name.
+- `nats.conf` is the pod template's annotation `envoy-infra.sjawhar.dev/nats-conf`.
+- Each pod mounts both in its volume `hub-file`, so a server never starts with one file of a deploy and the other file of another.
+- The config reloader stays beside each server and acts on a renewed WebSocket certificate alone.
+- A change that this page describes as a reload, such as a user or a stage of `routeAuthorization`, restarts the servers too.
+
+Find the file with `infra/hubfile`, or by hand in the StatefulSet's volume `hub-file`, which is `config` on a hub with no layout step.
+`<name>-config` does not hold it.
+
+**The first roll.** The servers that still have the old pod template read `auth.conf` in `<name>-config`, and reload it when it changes.
+So the component leaves the data of `<name>-config` as it was, in the deploy that brings the first step and in each deploy after it.
+
+1. Apply one deploy with this release while the hub has no step.
+   From it on, Pulumi never deletes `<name>-config`.
+2. Set `accountLayout` and apply.
+   The servers restart one after another.
+3. After the last server has restarted, compare the servers' accounts with the file ([The file that each server runs](#the-file-that-each-server-runs)).
+   A comparison that passes writes the key `layout` into `envoy-deny-proofs`.
+4. Set `dropSharedAuthConf: true` and apply.
+   `<name>-config` then has no `auth.conf`, and a program that still reads it there fails and does not judge an old text.
+
+Before the last server has restarted, a server without the new pod template could not start again if the text were gone.
+So `dropSharedAuthConf` is refused, in the preview too:
+
+- on a hub without a layout step;
+- while `<name>-config` holds `auth.conf` and the StatefulSet still tells the servers to read it there;
+- while `<name>-config` holds `auth.conf` and the key `layout` is missing, or is not the digest of the file that the StatefulSet names.
+
+For this the component reads the cluster, in the preview too, while `<name>-config` holds `auth.conf`.
+So the account that runs the preview needs `get` on the StatefulSet and on the ConfigMaps `<name>-config` and `envoy-deny-proofs`.
+Change the file in another deploy: otherwise the account also needs `get` on the ConfigMap of the file before, whose name nobody knows in advance.
+
+Once the text is gone, no later deploy asks for the key, so leave the setting on.
+A hub that begins with a layout step has no `auth.conf` in `<name>-config` from the start.
+
+**A held roll.** The component sets no `partition` on the StatefulSet, and keeps one that a stack sets with a Pulumi transform.
+A server below the partition keeps its file, also when it restarts.
+
+**Going back.** Apply the earlier configuration.
+The earlier text has the earlier name, and the component takes over the ConfigMap that still has it, or makes it again.
+A server that still runs that file does not restart.
+To go back to a file without a step, unset `accountLayout` and `dropSharedAuthConf` in one deploy.
+`<name>-config` gets the file before the first server restarts.
+
+**Old ConfigMaps stay.** Nothing deletes a `<name>-config-<hash>`, because a server that needs it could not start.
+Delete one by hand when no pod and no ControllerRevision of the StatefulSet names it.
+Pulumi makes one that is needed again.
+
+**A file by hand,** in a repair: use `kubectl apply --server-side`.
+Without `--server-side`, `kubectl` writes the whole text into an annotation too, and Kubernetes refuses more than 256 KiB of annotations.
+
+**The size.** Kubernetes takes at most 1 MiB in one ConfigMap.
+The component refuses a larger file in the preview, with its size.
+On a hub without a layout step, `nats.conf` and `auth.conf` count together.
+
+**The server's image.** NATS's own nats-server does not start with a file whose `accounts` block names `$G`.
+With such a file, the component refuses a `natsImage` unless one of these says that its build takes the file:
+
+- The tag beside the digest, `<version>-legion.<n>`, is `2.15.4-legion.5` or a later one.
+  A repaired image needs only this tag, and no release of this module.
+- `natsversion` lists the digest, for an image that the stack names by its digest alone.
+
+Kubernetes pulls by the digest, and nothing compares the tag with it.
+So change both together.
 
 ### The login level
 

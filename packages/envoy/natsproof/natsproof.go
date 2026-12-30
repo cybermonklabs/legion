@@ -25,14 +25,15 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/natscensus"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 const (
 	// ProofsConfigMap is the name of the ConfigMap that holds the proof.
-	ProofsConfigMap = "envoy-deny-proofs"
+	ProofsConfigMap = natslayout.ProofsConfigMap
 	// LayoutKey is the key of the proof: the digest natslayout.DeclaredGraphDigestOf of the file whose
 	// accounts every server was last shown to run. A ConfigMap without it holds no proof.
-	LayoutKey = "layout"
+	LayoutKey = natslayout.LayoutProofKey
 	// LayoutRunKey is a random value of the run that last removed LayoutKey. Kubernetes keeps an
 	// object's version where a write changes nothing, so without the value two runs that both find no
 	// LayoutKey would hold one version, and the older could write its proof after the newer one failed.

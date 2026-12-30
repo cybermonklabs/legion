@@ -31,6 +31,11 @@ type HubBuildMark struct {
 // releases refuse such a file.
 const MemberGlobalAccount = "global-account-in-accounts"
 
+// FirstTagWithGlobalAccount is the first tag <version>-legion.<n> of our own images whose build carries
+// MemberGlobalAccount. Each later one carries it too, so a repaired image needs no entry in a list here
+// before a hub can run it.
+const FirstTagWithGlobalAccount = "2.15.4-legion.5"
+
 // A HubRule is which hub builds carry the fix of nats-server's LoadLastSeq fault, which answers
 // "not found" for a block it cannot read, so a write that expects an empty subject can be stored
 // over a live one (https://github.com/nats-io/nats-server/issues/9072), and, through its Marks,
@@ -78,7 +83,10 @@ func (s Service) Known() bool {
 // of this package holds it to Invalid.
 var hubRule = HubRule{}
 
-var imageDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+var (
+	imageDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	legionTag   = regexp.MustCompile(`:([0-9]+)\.([0-9]+)\.([0-9]+)-legion\.([0-9]+)$`)
+)
 
 // ErrHubNotFixed is what HubRefusal answers, wrapped, for a build the rule does not pass, and
 // ErrHubUnread for a build it could not read: no INFO of the connection's server, or no server
@@ -178,13 +186,37 @@ func (r HubRule) Carries(build HubBuild, member string) bool {
 	return false
 }
 
-// ImageCarries is whether image, a reference pinned by digest, is one that a mark lists for a build
-// that carries member. The name before the digest does not count, since a mirror serves the same image.
+// ImageCarries is whether something vouches that the build in image, an image reference, carries member:
+// for MemberGlobalAccount a tag of our own from FirstTagWithGlobalAccount on, and for each member the
+// digest, where a mark lists it for a build that carries member. The name does not count, since a mirror
+// serves the same image.
 func (r HubRule) ImageCarries(image, member string) bool {
-	_, digest, pinned := strings.Cut(image, "@")
-	return pinned && slices.ContainsFunc(r.Marks, func(mark HubBuildMark) bool {
+	name, digest, _ := strings.Cut(image, "@")
+	if member == MemberGlobalAccount && tagFrom(name, ":"+FirstTagWithGlobalAccount) {
+		return true
+	}
+	return slices.ContainsFunc(r.Marks, func(mark HubBuildMark) bool {
 		return slices.Contains(mark.Images, digest) && r.Carries(mark.Build, member)
 	})
+}
+
+func tagFrom(name, first string) bool {
+	tag, ok := legionTagOf(name)
+	since, sinceOK := legionTagOf(first)
+	return ok && sinceOK && slices.Compare(tag[:], since[:]) >= 0
+}
+
+func legionTagOf(name string) (tag [4]int, ok bool) {
+	parts := legionTag.FindStringSubmatch(name)
+	if parts == nil {
+		return tag, false
+	}
+	for i := range tag {
+		if tag[i], ok = component(parts[i+1]); !ok {
+			return tag, false
+		}
+	}
+	return tag, true
 }
 
 // SetFor is whether r checks the hub of service: once it names a Minimum, or lists a patched build
@@ -195,11 +227,10 @@ func (r HubRule) SetFor(service Service) bool {
 }
 
 // Invalid is why no release may carry r, or nil: a mark of a build Patched does not list, a second
-// mark of one build, a mark with an empty or repeated member, or an image that is no digest or that is
-// listed twice; a general value or a hold that
-// rests on no patched build, which would refuse every hub to the services it applies to; a hold of
-// a service that is none of the hub's; or a hold that names one of catch-up and fan-out without the
-// other, since the two release together.
+// mark of one build, a mark with an empty or repeated member, or an image that is no digest or is
+// listed twice; a general value or a hold that rests on no patched build, which would refuse every hub
+// to the services it applies to; a hold of a service that is none of the hub's; or a hold that names
+// one of catch-up and fan-out without the other, since the two release together.
 func (r HubRule) Invalid() error {
 	for i, mark := range r.Marks {
 		if !slices.Contains(r.Patched, mark.Build) {

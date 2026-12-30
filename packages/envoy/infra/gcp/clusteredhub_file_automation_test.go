@@ -1,0 +1,486 @@
+//go:build gcpautomation
+
+package gcp_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/pulumi/pulumi/sdk/v3/go/auto"
+	"github.com/pulumi/pulumi/sdk/v3/go/auto/optup"
+	"github.com/pulumi/pulumi/sdk/v3/go/common/tokens"
+	"github.com/pulumi/pulumi/sdk/v3/go/common/workspace"
+	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
+
+	"github.com/sjawhar/envoy/infra/gcp"
+	"github.com/sjawhar/envoy/infra/hubfile"
+	"github.com/sjawhar/envoy/infra/internal/natschart"
+	"github.com/sjawhar/envoy/infra/nats"
+	"github.com/sjawhar/envoy/natslayout"
+)
+
+const (
+	sharedPath      = "/api/v1/namespaces/envoy/configmaps/envoy-nats-config"
+	proofsPath      = "/api/v1/namespaces/envoy/configmaps/envoy-deny-proofs"
+	statefulSetPath = "/apis/apps/v1/namespaces/envoy/statefulsets/envoy-nats"
+)
+
+type hubAPI struct {
+	mu      sync.Mutex
+	objects map[string]map[string]any
+	created map[string]bool
+	writes  []string
+}
+
+var hubAPIKinds = map[string]map[string]string{
+	"v1":                           {"configmaps": "ConfigMap", "services": "Service", "namespaces": "Namespace", "pods": "Pod"},
+	"apps/v1":                      {"statefulsets": "StatefulSet"},
+	"policy/v1":                    {"poddisruptionbudgets": "PodDisruptionBudget"},
+	"networking.k8s.io/v1":         {"networkpolicies": "NetworkPolicy"},
+	"monitoring.googleapis.com/v1": {"podmonitorings": "PodMonitoring"},
+}
+
+func (a *hubAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	answer := func(code int, value any) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(code)
+		_ = json.NewEncoder(w).Encode(value)
+	}
+	refuse := func(code int, reason, message string) {
+		answer(code, map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": reason, "message": message, "code": code})
+	}
+	at := r.URL.Path
+	switch {
+	case at == "/version":
+		answer(200, map[string]string{"major": "1", "minor": "35", "gitVersion": "v1.35.0"})
+		return
+	case at == "/api":
+		answer(200, map[string]any{"kind": "APIVersions", "apiVersion": "v1", "versions": []string{"v1"}})
+		return
+	case at == "/apis":
+		var groups []any
+		for _, version := range slices.Sorted(maps.Keys(hubAPIKinds)) {
+			if group := path.Dir(version); group != "." {
+				served := map[string]string{"groupVersion": version, "version": "v1"}
+				groups = append(groups, map[string]any{"name": group, "versions": []any{served}, "preferredVersion": served})
+			}
+		}
+		answer(200, map[string]any{"kind": "APIGroupList", "apiVersion": "v1", "groups": groups})
+		return
+	case at == "/openapi/v2":
+		w.Header().Set("Content-Type", "application/octet-stream")
+		return
+	}
+	if kinds, listed := hubAPIKinds[strings.TrimPrefix(strings.TrimPrefix(at, "/apis/"), "/api/")]; listed {
+		var resources []any
+		for name, kind := range kinds {
+			resources = append(resources, map[string]any{"name": name, "namespaced": kind != "Namespace", "kind": kind, "verbs": []string{"get", "list", "create", "update", "patch", "delete", "watch"}})
+		}
+		answer(200, map[string]any{"kind": "APIResourceList", "apiVersion": "v1", "groupVersion": strings.TrimPrefix(strings.TrimPrefix(at, "/apis/"), "/api/"), "resources": resources})
+		return
+	}
+	held, exists := a.objects[at]
+	switch r.Method {
+	case http.MethodGet:
+		if !exists {
+			refuse(404, "NotFound", at+" is not there")
+			return
+		}
+		answer(200, held)
+		return
+	case http.MethodDelete:
+		a.writes = append(a.writes, "DELETE "+at)
+		delete(a.objects, at)
+		answer(200, map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Success", "code": 200})
+		return
+	}
+	body, err := io.ReadAll(r.Body)
+	var object map[string]any
+	if err == nil {
+		err = yaml.Unmarshal(body, &object)
+	}
+	metadata, _ := object["metadata"].(map[string]any)
+	if err != nil || metadata == nil {
+		refuse(400, "BadRequest", fmt.Sprintf("no object: %v", err))
+		return
+	}
+	if r.Method == http.MethodPost {
+		at = path.Join(at, metadata["name"].(string))
+		if held, exists = a.objects[at]; exists {
+			refuse(409, "AlreadyExists", at+" exists")
+			return
+		}
+	}
+	if exists && held["immutable"] == true && !reflect.DeepEqual(held["data"], object["data"]) {
+		refuse(422, "Invalid", at+": data: field is immutable when `immutable` is set")
+		return
+	}
+	dryRun := r.URL.Query().Get("dryRun") != ""
+	if dryRun && a.created[at] {
+		before := volumeKinds(held)
+		for name, kind := range volumeKinds(object) {
+			if was, there := before[name]; there && was != kind {
+				refuse(422, "Invalid", fmt.Sprintf("%s: the volume %q: may not specify more than 1 volume type: %s and %s", at, name, was, kind))
+				return
+			}
+		}
+	}
+	metadata["uid"], metadata["resourceVersion"], metadata["generation"] = "uid-"+path.Base(at), fmt.Sprint(len(a.writes)+1), 1
+	if !dryRun {
+		a.writes = append(a.writes, "WRITE "+at)
+		a.objects[at], a.created[at] = object, r.Method == http.MethodPost
+	}
+	answer(200, object)
+}
+
+func volumeKinds(object map[string]any) map[string]string {
+	spec, _ := object["spec"].(map[string]any)
+	template, _ := spec["template"].(map[string]any)
+	pod, _ := template["spec"].(map[string]any)
+	volumes, _ := pod["volumes"].([]any)
+	kinds := map[string]string{}
+	for _, volume := range volumes {
+		for key := range volume.(map[string]any) {
+			if key != "name" {
+				kinds[volume.(map[string]any)["name"].(string)] = key
+			}
+		}
+	}
+	return kinds
+}
+
+func (a *hubAPI) held(at string) map[string]any {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	encoded, err := json.Marshal(a.objects[at])
+	if err != nil {
+		panic(err)
+	}
+	var object map[string]any
+	if err := json.Unmarshal(encoded, &object); err != nil {
+		panic(err)
+	}
+	return object
+}
+
+func (a *hubAPI) data(at string) map[string]any {
+	data, _ := a.held(at)["data"].(map[string]any)
+	return data
+}
+
+func (a *hubAPI) put(at string, object map[string]any) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.objects[at] = object
+}
+
+func (a *hubAPI) remove(at string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.objects, at)
+}
+
+func (a *hubAPI) writesOf(deploy func()) []string {
+	a.mu.Lock()
+	before := len(a.writes)
+	a.mu.Unlock()
+	deploy()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.writes[before:])
+}
+
+type hubStack struct {
+	t         *testing.T
+	api       *hubAPI
+	stack     auto.Stack
+	args      *gcp.ClusteredNatsHubArgs
+	partition int
+}
+
+func newHubStack(t *testing.T) *hubStack {
+	t.Helper()
+	api := &hubAPI{objects: map[string]map[string]any{}, created: map[string]bool{}}
+	server := httptest.NewServer(api)
+	t.Cleanup(server.Close)
+	h := newHubStackOn(t, fmt.Sprintf(`{"apiVersion": "v1", "kind": "Config", "current-context": "hub", "contexts": [{"name": "hub", "context": {"cluster": "hub", "user": "hub"}}],
+		"clusters": [{"name": "hub", "cluster": {"server": %q}}], "users": [{"name": "hub", "user": {"token": "example-token"}}]}`, server.URL))
+	h.api = api
+	return h
+}
+
+func newHubStackOn(t *testing.T, kubeconfig string) *hubStack {
+	t.Helper()
+	h := &hubStack{t: t}
+	home := t.TempDir()
+	plugin := os.Getenv("ENVOY_INFRA_KUBERNETES_PLUGIN")
+	require.NotEmpty(t, plugin, "the target must declare the pinned Kubernetes v4.35.0 provider")
+	if runfiles := os.Getenv("TEST_SRCDIR"); runfiles != "" && !filepath.IsAbs(plugin) {
+		plugin = filepath.Join(runfiles, plugin)
+	}
+	install := exec.CommandContext(t.Context(), "pulumi", "plugin", "install", "resource", "kubernetes", "v4.35.0", "--file", plugin)
+	install.Env = append(os.Environ(), "PULUMI_HOME="+home, "PULUMI_DISABLE_AUTOMATIC_PLUGIN_ACQUISITION=true", "PULUMI_SKIP_UPDATE_CHECK=true")
+	output, err := install.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+	program := func(ctx *pulumi.Context) error {
+		h.args.Kubeconfig = pulumi.String(kubeconfig)
+		_, err := gcp.NewClusteredNatsHub(ctx, "envoy-nats", h.args, pulumi.Transforms([]pulumi.ResourceTransform{withoutAwait, h.partitioned}))
+		return err
+	}
+	ws, err := auto.NewLocalWorkspace(t.Context(), auto.Program(program), auto.WorkDir(t.TempDir()),
+		auto.Project(workspace.Project{Name: tokens.PackageName("hub-file"), Runtime: workspace.NewProjectRuntimeInfo("go", nil)}),
+		auto.EnvVars(map[string]string{
+			"PULUMI_HOME": home, "PULUMI_BACKEND_URL": "file://" + t.TempDir(), "PULUMI_CONFIG_PASSPHRASE": "test",
+			"PULUMI_DISABLE_AUTOMATIC_PLUGIN_ACQUISITION": "true", "PULUMI_DISABLE_REGISTRY_RESOLVE": "true",
+			"PULUMI_IGNORE_AMBIENT_PLUGINS": "true", "PULUMI_SKIP_UPDATE_CHECK": "true",
+		}))
+	require.NoError(t, err)
+	h.stack, err = auto.NewStack(t.Context(), "test", ws)
+	require.NoError(t, err)
+	return h
+}
+
+func (h *hubStack) partitioned(_ context.Context, args *pulumi.ResourceTransformArgs) *pulumi.ResourceTransformResult {
+	spec, ok := args.Props["spec"].(pulumi.Map)
+	if !ok || args.Type != "kubernetes:apps/v1:StatefulSet" {
+		return nil
+	}
+	spec, props := maps.Clone(spec), maps.Clone(args.Props)
+	spec["updateStrategy"] = pulumi.Map{"type": pulumi.String("RollingUpdate"), "rollingUpdate": pulumi.Map{"partition": pulumi.Int(h.partition)}}
+	props["spec"] = spec
+	return &pulumi.ResourceTransformResult{Props: props, Opts: args.Opts}
+}
+
+func withoutAwait(_ context.Context, args *pulumi.ResourceTransformArgs) *pulumi.ResourceTransformResult {
+	metadata, ok := args.Props["metadata"].(pulumi.Map)
+	if !ok || args.Type != "kubernetes:apps/v1:StatefulSet" && args.Type != "kubernetes:core/v1:Service" && args.Type != "kubernetes:policy/v1:PodDisruptionBudget" {
+		return nil
+	}
+	metadata, props := maps.Clone(metadata), maps.Clone(args.Props)
+	annotations := pulumi.Map{}
+	if given, ok := metadata["annotations"].(pulumi.Map); ok {
+		annotations = maps.Clone(given)
+	}
+	annotations["pulumi.com/skipAwait"] = pulumi.String("true")
+	metadata["annotations"], props["metadata"] = annotations, metadata
+	return &pulumi.ResourceTransformResult{Props: props, Opts: args.Opts}
+}
+
+func (h *hubStack) deploy(args *gcp.ClusteredNatsHubArgs) (configMap, authConf string, writes []string) {
+	h.t.Helper()
+	var settings gcp.ClusteredNatsHubSettings
+	writes = h.api.writesOf(func() { settings = h.apply(args) })
+	name, err := hubfile.ConfigMapName("envoy-nats", []byte(settings.AuthConf))
+	require.NoError(h.t, err)
+	return "/api/v1/namespaces/envoy/configmaps/" + name, settings.AuthConf, writes
+}
+
+func (h *hubStack) apply(args *gcp.ClusteredNatsHubArgs) gcp.ClusteredNatsHubSettings {
+	h.t.Helper()
+	settings, err := gcp.ResolveClusteredNatsHub(args)
+	require.NoError(h.t, err)
+	h.args = args
+	_, err = h.stack.Preview(h.t.Context())
+	require.NoError(h.t, err)
+	_, err = h.stack.Up(h.t.Context(), optup.Parallel(4))
+	require.NoError(h.t, err)
+	return settings
+}
+
+func (h *hubStack) refused(args *gcp.ClusteredNatsHubArgs, wants ...string) {
+	h.t.Helper()
+	h.args = args
+	for _, run := range []func() error{
+		func() error { _, err := h.stack.Preview(h.t.Context()); return err },
+		func() error { _, err := h.stack.Up(h.t.Context()); return err },
+	} {
+		err := run()
+		for _, want := range wants {
+			require.ErrorContains(h.t, err, want)
+		}
+	}
+}
+
+func (h *hubStack) refusedUnwritten(args *gcp.ClusteredNatsHubArgs, wants ...string) {
+	h.t.Helper()
+	require.Empty(h.t, h.api.writesOf(func() { h.refused(args, wants...) }), "a refused deploy writes nothing")
+}
+
+func flatHub(subjects ...string) *gcp.ClusteredNatsHubArgs {
+	args := closedLimitHubArgs()
+	args.Users[0].Permissions.Publish.Allow = append(args.Users[0].Permissions.Publish.Allow, subjects...)
+	args.Users = append(args.Users, gcp.NATSUserArgs{
+		Name: "example-auth", NKey: "UCNPQVMRWOOJWCD7XDVLH6MEOVFBMTV4LAQSKZYROSETYJVFAWDMNKVA",
+		Permissions: &gcp.PermissionsArgs{
+			Publish:   nats.RulesArgs{Allow: []string{"example-auth.>"}},
+			Subscribe: nats.RulesArgs{Allow: []string{"$SYS.REQ.USER.AUTH"}},
+		},
+	})
+	args.AuthCallout = &nats.AuthCalloutArgs{
+		Issuer:      "AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G",
+		XKey:        "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL",
+		ServiceUser: "example-auth",
+	}
+	return args
+}
+
+func accountsHub(subjects ...string) *gcp.ClusteredNatsHubArgs {
+	args := flatHub(subjects...)
+	args.AccountLayout = string(natslayout.StepFirstHold)
+	return args
+}
+
+func before(t *testing.T, writes []string, first, second string) {
+	t.Helper()
+	at, then := slices.Index(writes, "WRITE "+first), slices.Index(writes, "WRITE "+second)
+	require.True(t, at >= 0 && then > at, "%s is written, and before %s: %q", first, second, writes)
+}
+
+// TestHubFileByPulumi deploys hubs with the pinned Pulumi plugin, against an API that refuses what
+// Kubernetes refuses: an object whose name exists, new data in an immutable ConfigMap, and another kind for
+// a volume of the same name in the preview of the first change after an object's creation. The plugin
+// creates an object under one field manager and previews that change under another, so the API server keeps
+// the volume's old source beside the new one.
+//
+// A hub goes from no accounts to a file A with accounts, to B, back to A and to B again, each by an
+// ordinary deploy. A's object stands from its first deploy, or somebody has deleted it. The pod template
+// of A is the same each time, so a server that runs A does not restart for it. Pulumi deletes no file. A
+// partition that the stack sets on the StatefulSet holds in the first roll and in each later one. The old
+// place keeps its data from before the first accounts, through a changed value of the chart too.
+//
+// The setting takes auth.conf out of the old place in the deploy after the comparison that wrote the
+// key, and no later deploy needs the key. A file without accounts brings it back there before the first
+// server restarts.
+//
+// A hub that begins with accounts never has auth.conf in the old place, until a file without accounts comes,
+// which can be the first change after the hub's creation. On a hub without accounts, nats.conf counts too
+// in the limit of one ConfigMap: over it, the preview fails, and an update starts no server.
+func TestHubFileByPulumi(t *testing.T) {
+	t.Cleanup(func() { require.NoError(t, natschart.Close()) })
+	t.Run("forward, back and forward again", hubFileForwardBackAndForwardAgain)
+	t.Run("the old place after the comparison", hubFileLeavesTheOldPlaceAfterTheComparison)
+	t.Run("a new hub", hubFileOfANewHub)
+}
+
+func hubFileForwardBackAndForwardAgain(t *testing.T) {
+	t.Parallel()
+	h := newHubStack(t)
+	_, _, writes := h.deploy(flatHub())
+	before(t, writes, sharedPath, statefulSetPath)
+	old := h.api.held(sharedPath)
+	require.Contains(t, h.api.data(sharedPath), "auth.conf")
+
+	templates := map[string]any{}
+	files := map[string]string{}
+	for i, step := range []struct {
+		file    string
+		deleted bool
+	}{{"example.a", false}, {"example.b", false}, {"example.a", false}, {"example.b", true}, {"example.a", true}} {
+		args := accountsHub(step.file)
+		if i > 0 {
+			args.MaxFileStoreGb = pulumi.IntRef(9)
+		}
+		if step.deleted {
+			h.api.remove(files[step.file])
+		}
+		h.partition = 2 - i%3
+		configMap, authConf, writes := h.deploy(args)
+		require.Equal(t, map[string]any{"auth.conf": authConf}, h.api.data(configMap))
+		require.Equal(t, true, h.api.held(configMap)["immutable"])
+		before(t, writes, configMap, statefulSetPath)
+		require.Equal(t, old["data"], h.api.data(sharedPath), "deploy %d leaves the old place as it is", i)
+		for _, write := range writes {
+			require.NotContains(t, write, "DELETE")
+		}
+		spec := h.api.held(statefulSetPath)["spec"].(map[string]any)
+		require.Equal(t, map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"partition": float64(h.partition)}}, spec["updateStrategy"], "deploy %d holds the roll where the stack says", i)
+		template := spec["template"]
+		if first, seen := templates[step.file]; seen && i > 1 {
+			require.Equal(t, first, template)
+		}
+		if i > 0 {
+			templates[step.file] = template
+		}
+		files[step.file] = configMap
+	}
+	require.NotEqual(t, files["example.a"], files["example.b"])
+	for _, file := range files {
+		require.NotEmpty(t, h.api.data(file), "the object of each text stays")
+	}
+}
+
+func hubFileLeavesTheOldPlaceAfterTheComparison(t *testing.T) {
+	t.Parallel()
+	h := newHubStack(t)
+	h.deploy(flatHub())
+	_, authConf, _ := h.deploy(accountsHub())
+	setting := func(args *gcp.ClusteredNatsHubArgs) *gcp.ClusteredNatsHubArgs {
+		args.DropSharedAuthConf = true
+		return args
+	}
+	h.refusedUnwritten(setting(accountsHub()), "dropSharedAuthConf", "has no key layout")
+	digest, err := natslayout.DeclaredGraphDigestOf([]byte(authConf))
+	require.NoError(t, err)
+	proofs := func(data map[string]any) {
+		h.api.put(proofsPath, map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "envoy-deny-proofs", "namespace": "envoy"}, "data": data})
+	}
+	proofs(map[string]any{"layout": strings.Repeat("0", 64)})
+	h.refusedUnwritten(setting(accountsHub()), "dropSharedAuthConf", "is not its digest")
+	proofs(map[string]any{"layout": digest})
+	h.deploy(setting(accountsHub()))
+	require.NotContains(t, h.api.data(sharedPath), "auth.conf")
+	require.Contains(t, h.api.data(sharedPath), "nats.conf")
+	proofs(map[string]any{})
+	h.deploy(setting(accountsHub("example.later")))
+	require.NotContains(t, h.api.data(sharedPath), "auth.conf")
+
+	_, flat, writes := h.deploy(flatHub())
+	require.Equal(t, flat, h.api.data(sharedPath)["auth.conf"])
+	before(t, writes, sharedPath, statefulSetPath)
+}
+
+func hubFileOfANewHub(t *testing.T) {
+	t.Parallel()
+	h := newHubStack(t)
+	h.deploy(accountsHub())
+	require.NotContains(t, h.api.data(sharedPath), "auth.conf")
+	_, flat, writes := h.deploy(flatHub())
+	require.Equal(t, flat, h.api.data(sharedPath)["auth.conf"])
+	before(t, writes, sharedPath, statefulSetPath)
+
+	empty := newHubStack(t)
+	resolved := func(args *gcp.ClusteredNatsHubArgs) int {
+		settings, err := gcp.ResolveClusteredNatsHub(args)
+		require.NoError(t, err)
+		return len(settings.AuthConf)
+	}
+	const limit = 1 << 20
+	args := flatHub()
+	one := resolved(flatHub("example."+strings.Repeat("x", 100))) - resolved(args)
+	for i := range (limit - resolved(args)) / one {
+		subject := fmt.Sprintf("example.%06d", i)
+		args.Users[0].Permissions.Publish.Allow = append(args.Users[0].Permissions.Publish.Allow, subject+strings.Repeat("x", 108-len(subject)))
+	}
+	require.LessOrEqual(t, resolved(args), limit, "auth.conf alone is within the limit")
+	writes = empty.api.writesOf(func() { empty.refused(args, "at most 1048576") })
+	require.NotContains(t, writes, "WRITE "+sharedPath)
+	require.NotContains(t, writes, "WRITE "+statefulSetPath)
+}
