@@ -99,7 +99,7 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
 
 - A [sign-in issuer](/legion/dispatch/server/identity/) or [service-account issuer](/legion/dispatch/server/credentials-and-scopes/#bearer-credentials) that cannot be reached is discovered in the background.
   Until then only what needs it answers `503`.
-  `/healthz` reports `nats`, `missing_streams`, `signin` and `service_tokens`, and none of these fields fails the probe.
+  `/healthz` reports `nats`, `missing_streams`, `role_service_replies`, `signin` and `service_tokens`, and none of these fields fails the probe.
   `missing_streams` is `[]` when the last accepted stream read found `ENVOY_NOTIFICATIONS`, `["ENVOY_NOTIFICATIONS"]` when it found no stream, and `null` when presence is unknown or NATS is disabled.
 
 Document rooms use Postgres, not NATS, so a bus outage alone does not stop room sync.
