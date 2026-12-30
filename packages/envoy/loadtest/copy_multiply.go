@@ -732,6 +732,9 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 	if err != nil {
 		return err
 	}
+	if err := setKeyTriggers(ctx, database.Pool, false); err != nil {
+		return err
+	}
 	mp := &copyMultiplier{db: database, progress: progress, rec: rec, meta: meta, writeWorkers: cmp.Or(opts.WriteWorkers, copyWriteWorkers), serverCommit: opts.ServerCommit, imageMigrated: opts.ImageMigrated}
 	if opts.StopAfterSteps > 0 {
 		mp.stopper = &copyStopper{left: opts.StopAfterSteps}
@@ -742,9 +745,6 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 		mp.boundaries = copyBoundaryTables(meta)
 	}
 	if err := mp.refuseStepsWithoutBoundaries(ctx); err != nil {
-		return err
-	}
-	if err := setKeyTriggers(ctx, database.Pool, false); err != nil {
 		return err
 	}
 
