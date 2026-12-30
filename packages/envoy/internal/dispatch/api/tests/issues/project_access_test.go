@@ -348,17 +348,48 @@ func TestAnAdminReachesEveryProjectsAccessRecordAndNoneOfItsContent(t *testing.T
 	t.Parallel()
 	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{})
 	issue := f.Project(t, "HIDDEN")
+	public := f.Send(t, http.MethodGet, "/api/v2/projects/HIDDEN/access", nil, apitest.AccessAdmin)
+	apitest.WantAccess(t, "the administrator reads HIDDEN's access while it is public", public, http.StatusOK, apicode.Code{})
 	f.MakePrivate(t, "HIDDEN")
 	read := f.Send(t, http.MethodGet, "/api/v2/projects/HIDDEN/access", nil, apitest.AccessAdmin)
 	apitest.WantAccess(t, "the administrator reads HIDDEN's access", read, http.StatusOK, apicode.Code{})
+	if want := strings.Replace(public.Body.String(), `"visibility":"public"`, `"visibility":"private"`, 1); read.Body.String() != want {
+		t.Errorf("the administrator read %s, want %s: what they read while HIDDEN was public, now private", read.Body, want)
+	}
 	if record := apitest.DecodeBody[model.ProjectAccess](t, read); record.Owner != apitest.AccessOwner || record.Visibility != model.ProjectPrivate {
 		t.Errorf("the administrator read %+v, want HIDDEN private and owned by %s", record, apitest.AccessOwner)
 	}
 	apitest.WantAccess(t, "the administrator reads HIDDEN's issue", f.Send(t, http.MethodGet, "/api/v2/issues/"+issue, nil, apitest.AccessAdmin),
 		http.StatusNotFound, apicode.Code{})
 
-	apitest.WantAccess(t, "a full member reads HIDDEN's access", f.Send(t, http.MethodGet, "/api/v2/projects/HIDDEN/access", nil, apitest.AccessFull),
-		http.StatusNotFound, apicode.ProjectNotFound)
+	const person = "/access/persons/" + apitest.AccessRestricted
+	for _, sent := range []struct {
+		method, path string
+		body         any
+	}{
+		{http.MethodGet, "/access", nil}, {http.MethodPut, "/access", map[string]any{"visibility": model.ProjectPublic}},
+		{http.MethodPut, person, nil}, {http.MethodDelete, person, nil},
+	} {
+		hidden := f.Send(t, sent.method, "/api/v2/projects/HIDDEN"+sent.path, sent.body, apitest.AccessFull)
+		missing := f.Send(t, sent.method, "/api/v2/projects/NOPE"+sent.path, sent.body, apitest.AccessFull)
+		apitest.WantAccess(t, "a full member sends "+sent.method+" "+sent.path+" of HIDDEN", hidden, http.StatusNotFound, apicode.ProjectNotFound)
+		if want := strings.ReplaceAll(missing.Body.String(), "NOPE", "HIDDEN"); hidden.Code != missing.Code || hidden.Body.String() != want {
+			t.Errorf("a full member's %s %s of HIDDEN: %d %s; of a key no project holds: %d %s", sent.method, sent.path, hidden.Code, hidden.Body, missing.Code, want)
+		}
+	}
+	for _, write := range []struct {
+		method string
+		people []string
+	}{
+		{http.MethodPut, []string{apitest.AccessRestricted}},
+		{http.MethodDelete, []string{}},
+	} {
+		written := f.Send(t, write.method, "/api/v2/projects/HIDDEN"+person, nil, apitest.AccessAdmin)
+		apitest.WantAccess(t, "the administrator sends "+write.method+" of a person on HIDDEN's list", written, http.StatusOK, apicode.Code{})
+		if record := apitest.DecodeBody[model.ProjectAccess](t, written); !slices.Equal(record.People, write.people) {
+			t.Errorf("the administrator's %s left the people %v on HIDDEN's list, want %v", write.method, record.People, write.people)
+		}
+	}
 
 	given := f.Send(t, http.MethodPut, "/api/v2/projects/HIDDEN/access", map[string]any{"owner": apitest.AccessFull}, apitest.AccessAdmin)
 	apitest.WantAccess(t, "the administrator gives HIDDEN to the full member", given, http.StatusOK, apicode.Code{})
@@ -905,4 +936,42 @@ func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
 				http.MethodGet, target, nil, other.MintMethod(t, apitest.ServiceTokenAudience)), http.StatusUnauthorized, apicode.Unauthorized)
 		}
 	})
+}
+
+// A removal from SHARED's list reaches every session of the person, also one of a project that the owner who removes
+// them does not see: each keeps SHARED as a project it reached. OPEN's session is the control that the owner sees.
+func TestARemovalReachesSessionsThatItsWriterDoesNotSee(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{})
+	for _, key := range []string{"SHARED", "OPEN", "UNSEEN"} {
+		f.Project(t, key)
+	}
+	apitest.AccessWrite(t, f.Database, "give UNSEEN to the full member", func(tx pgx.Tx) error {
+		_, _, err := access.SetOwner(t.Context(), tx, f.Deps.Events, "UNSEEN", apitest.AccessFull, model.Actor{Kind: "user", ID: apitest.AccessOwner})
+		return err
+	})
+	f.MakePrivate(t, "SHARED")
+	f.MakePrivate(t, "UNSEEN")
+	apitest.WantAccess(t, "SHARED's owner reads UNSEEN's access", f.Send(t, http.MethodGet, "/api/v2/projects/UNSEEN/access", nil, apitest.AccessOwner),
+		http.StatusNotFound, apicode.ProjectNotFound)
+	const person = "/api/v2/projects/SHARED/access/persons/" + apitest.AccessRestricted
+	apitest.RequireTaken(t, "the owner lists the limited member", f.Send(t, http.MethodPut, person, nil, apitest.AccessOwner), http.StatusOK)
+	apitest.SeedExec(t, f.Database, "a session of OPEN and one of UNSEEN", `
+		insert into agent_sessions (id, project_key, placed_by_broker, person)
+		values ('ses-open', 'OPEN', true, $1), ('ses-unseen', 'UNSEEN', true, $1)`, apitest.AccessRestricted)
+	apitest.SeedExec(t, f.Database, "the sessions' person", `
+		insert into session_owners (session_id, login) values ('ses-open', $1), ('ses-unseen', $1)`, apitest.AccessRestricted)
+
+	apitest.RequireTaken(t, "the owner takes the limited member off", f.Send(t, http.MethodDelete, person, nil, apitest.AccessOwner), http.StatusOK)
+	var reached []string
+	var owed bool
+	if err := f.Database.Pool.QueryRow(t.Context(), `
+		select array(select session_id from session_reached_projects where project_key = 'SHARED' order by session_id),
+			exists (select from machine_login_revocations where email = $1 and done_at is null)
+	`, apitest.AccessRestricted).Scan(&reached, &owed); err != nil {
+		t.Fatalf("read what the removal recorded: %v", err)
+	}
+	if want := []string{"ses-open", "ses-unseen"}; !slices.Equal(reached, want) || !owed {
+		t.Errorf("after the removal SHARED is reached by the sessions %q and a revocation of machine logins is owed=%t; want %q and true", reached, owed, want)
+	}
 }

@@ -5,12 +5,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/projects/{key}/access/persons/{email}", Caller: core.CallerRule{Kind: core.CallerPersonApproveForAPI},
 		Sight: core.SightPathForAPI, AdminsReach: true,
+		OwnerRules: []store.OwnerRule{store.OwnerManagesProjectAccess},
 		Description: "Name the person {email} on the project's list, as its owner or an administrator (DISPATCH_ADMINS), " +
 			"each a full member; an administrator's agent credential writes only a project its own list names. The person " +
 			"sees the project from then on, a restricted member included, once they have signed in. A person the list " +

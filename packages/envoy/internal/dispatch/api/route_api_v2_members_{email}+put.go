@@ -6,12 +6,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/members/{email}", Caller: core.CallerRule{Kind: core.CallerAdminApproveForAPI},
-		Sight: core.SightOpenOnlyForAPI,
+		Sight:      core.SightOpenOnlyForAPI,
+		OwnerRules: []store.OwnerRule{store.OwnerManagesProjectAccess},
 		Description: "Make the person {email} a full or a restricted member, as an administrator (DISPATCH_ADMINS) signed in " +
 			"as themselves; an agent credential acting for one, whatever its project list, is 403 ADMIN_REQUIRED, as is any " +
 			"other caller. A restricted member sees only the projects whose lists name them. member_kind restricted is " +

@@ -427,6 +427,8 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 			row(http.MethodGet, "/me/widgets", core.CallerSignedInForTest, "", core.SightOwnForTest), "its path names a project's row"},
 		{"an open-only row names no row", session(row(http.MethodPost, "/agents/{session_id}/artifacts", core.CallerSignedInForTest, core.ScopeSessionForTest, core.SightOpenOnlyForTest)),
 			session(row(http.MethodPost, "/agents/{session_id}/artifacts", core.CallerSignedInForTest, core.ScopeSessionForTest, core.SightPathForTest)), "which sightOpenOnly serves"},
+		{"a service report keeps admission before its project lookup", row(http.MethodGet, "/projects/{key}/issues", core.CallerSignedInForTest, "", core.SightOpenOnlyForTest),
+			row(http.MethodGet, "/projects/{key}/exclusion-roster", core.CallerSignedInForTest, "", core.SightOpenOnlyForTest), "which sightOpenOnly serves"},
 		{"a filtered row names no row", row(http.MethodGet, "/comments/{id}/widgets", core.CallerSignedInForTest, "", core.SightFilteredForTest),
 			row(http.MethodGet, "/comments/{id}/widgets", core.CallerSignedInForTest, "", core.SightPathForTest), "which sightFiltered serves"},
 		{"an administrator reaches a project's access record alone", reach("/projects/{key}/issues", true),

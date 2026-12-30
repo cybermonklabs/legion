@@ -39,6 +39,8 @@ var sightBlindExempt = map[string]string{
 		"403 SERVICE_CALLER_REQUIRED before anything is read",
 	"GET /api/v2/access/projects/{key}/repositories": "a listed reader's alone: every person, the control viewer among them, is refused " +
 		"403 PROJECT_REPOSITORY_READER_REQUIRED before anything is read",
+	"GET /api/v2/projects/{key}/exclusion-roster": "the service's alone that is configured for the project: every person, the control viewer among them, is " +
+		"refused 403 SERVICE_CALLER_REQUIRED before anything is read; TestProjectExclusionRosterOfAPrivateProject uses that service as the control",
 	"GET /api/v1/members": "an administrator's alone: every other person, the control viewer among them, is refused 403 ADMIN_REQUIRED " +
 		"before anything is read, and a member is a person, no project's row",
 	"GET /api/v2/members": "an administrator's alone: every other person, the control viewer among them, is refused 403 ADMIN_REQUIRED " +

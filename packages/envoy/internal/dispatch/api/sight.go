@@ -242,7 +242,8 @@ func sightClassRefusals(routes []core.ApiRoute) []string {
 				", which does not hold the row its path names to its caller (sightPath)")
 		case addressed && sightHoldsNoRow(route.Sight):
 			refused = append(refused, name+": its path names a project's row, which no "+route.Sight.String()+" route reads")
-		case addressed && (route.Sight == core.SightOpenOnlyForAPI || route.Sight == core.SightFilteredForAPI):
+		case addressed && (route.Sight == core.SightOpenOnlyForAPI || route.Sight == core.SightFilteredForAPI) &&
+			(route.Sight != core.SightOpenOnlyForAPI || !slices.Contains(serviceAnswerRoutes, name)):
 			refused = append(refused, name+": its path names a row, which "+route.Sight.String()+
 				" serves without reading whether its caller sees that row (sightPath)")
 		case route.AdminsReach && !slices.Contains(adminsReachRows, reachPath(route)):
@@ -262,6 +263,7 @@ func sightClassRefusals(routes []core.ApiRoute) []string {
 var (
 	adminsReachRows         = []string{"/projects/{key}/access", "/projects/{key}/access/persons/{email}"}
 	accessAccountsReachRows = []string{"/projects/{key}/membership"}
+	serviceAnswerRoutes     = []string{http.MethodGet + " /api/v2/projects/{key}/exclusion-roster"}
 	privacyStoresReachRows  = map[string]string{core.ProjectPrivacyStatePattern: http.MethodGet, core.ProjectPrivacyAckPattern: http.MethodPut}
 )
 

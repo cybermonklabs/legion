@@ -4,9 +4,12 @@ package issues_test
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -65,4 +68,44 @@ func TestProjectExclusionRosterAdmitsOnlyTheProjectReader(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A private project's own service reads the same roster as while the project is public. Another project's service gets
+// one refusal for both, and a project that does not exist is not found for the service that is configured for it.
+func TestProjectExclusionRosterOfAPrivateProject(t *testing.T) {
+	t.Parallel()
+	const service, otherService, owner = "receipt-worker", "other-worker", "owner@example.org"
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
+		ExclusionRosterReaders: map[string]string{"ACME": service, "ABSENT": service, "OTHER": otherService},
+	})
+	apitest.CreateTestProject(t, rig.Handler, "ACME", "OTHER")
+	apitest.SeedExec(t, rig.Database, "ACME's owner and guest", `
+		insert into people (email, member_kind) values ('owner@example.org', 'full');
+		update projects set name = 'Acme Work', owner = 'owner@example.org' where key = 'ACME';
+		insert into project_access (project_key, principal_kind, principal, added_by) values
+			('ACME', 'person', 'guest@example.org', '{"kind":"user","id":"owner@example.org"}');`)
+	read := func(project, reader string) *httptest.ResponseRecorder {
+		t.Helper()
+		caller := testserver.NewBrokerCaller(t)
+		answer := apitest.ReadOnlyToken(caller.Jkt)
+		answer.Service, answer.Session = reader, reader
+		token := "roster-" + uuid.NewString()
+		rig.Broker.Says(token, answer)
+		return rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/projects/"+project+"/exclusion-roster", token, nil))
+	}
+
+	public, refused := read("ACME", service), read("ACME", otherService)
+	apitest.RequireTaken(t, "ACME's service while ACME is public", public, http.StatusOK)
+	if body := public.Body.String(); !strings.Contains(body, "Acme Work") || !strings.Contains(body, owner) || !strings.Contains(body, "guest@example.org") {
+		t.Fatalf("ACME's roster while it is public leaves out its name or a member: %s", body)
+	}
+	apitest.RequireTaken(t, "another project's service while ACME is public", refused, http.StatusForbidden)
+
+	apitest.MakeProjectPrivateTo(t, rig.Database, rig.Deps.Events, "ACME", owner)
+	for reader, want := range map[string]*httptest.ResponseRecorder{service: public, otherService: refused} {
+		if got := read("ACME", reader); got.Code != want.Code || got.Body.String() != want.Body.String() {
+			t.Errorf("%s reads private ACME: %d %s; want %d %s as while it was public", reader, got.Code, got.Body, want.Code, want.Body)
+		}
+	}
+	apitest.WantAccess(t, "the service of a project that does not exist", read("ABSENT", service), http.StatusNotFound, apicode.ProjectNotFound)
 }

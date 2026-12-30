@@ -111,6 +111,8 @@ func (e *MemberOwns) Message(sees func(project string) bool) string {
 // project they no longer see once restricted stays, on every session tied to them, a project it
 // reached (recordReachedProjects), and where they lost one, the revocation of their machine
 // logins is owed (store.RecordMachineLoginRevocation), as a removal from an access list owes it.
+// It reads the person's projects under store.OwnerManagesProjectAccess, so one that tx's viewer does
+// not see counts too.
 // Every change announces itself (store.AnnounceAccessChange), so each open socket resolves what its
 // caller sees again. Its errors name the read or the write that failed and never the person
 // (TestNoAccessErrorNamesAPerson).
@@ -130,7 +132,11 @@ func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.Memb
 		if err := store.LockMachineLoginApprovals(ctx, tx, login); err != nil {
 			return model.Member{}, err
 		}
-		if seen, err = lockProjectsSeenAsFull(ctx, tx, login); err != nil {
+		if err := store.AsOwner(ctx, tx, store.OwnerManagesProjectAccess, func(tx pgx.Tx) error {
+			var err error
+			seen, err = lockProjectsSeenAsFull(ctx, tx, login)
+			return err
+		}); err != nil {
 			return model.Member{}, err
 		}
 		if err := store.RequireRowSecurity(ctx, tx); err != nil {
@@ -151,10 +157,12 @@ func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.Memb
 	}
 	if kind == model.MemberRestricted {
 		var owned MemberOwns
-		if err := tx.QueryRow(ctx, `
-			select array(select key from projects where owner = $1 order by key collate "C"),
-				array(select name from access_groups where owner = $1 order by name collate "C")
-		`, login).Scan(&owned.Projects, &owned.Groups); err != nil {
+		if err := store.AsOwner(ctx, tx, store.OwnerManagesProjectAccess, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `
+				select array(select key from projects where owner = $1 order by key collate "C"),
+					array(select name from access_groups where owner = $1 order by name collate "C")
+			`, login).Scan(&owned.Projects, &owned.Groups)
+		}); err != nil {
 			return model.Member{}, fmt.Errorf("read the projects and groups a member owns: %w", err)
 		}
 		if len(owned.Projects) > 0 || len(owned.Groups) > 0 {
@@ -165,15 +173,20 @@ func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.Memb
 		return model.Member{}, fmt.Errorf("write a member's kind: %w", err)
 	}
 	if len(seen) > 0 {
-		if err := recordReachedProjects(ctx, tx, seen, []string{login}); err != nil {
-			return model.Member{}, err
-		}
 		var lost bool
-		if err := tx.QueryRow(ctx, `
-			select exists (select 1 from projects p where p.key = any($2) and not coalesce(`+
-			accessrule.PersonSeesProjectSQL("$1", "'restricted'", "p")+`, false))
-		`, login, seen).Scan(&lost); err != nil {
-			return model.Member{}, fmt.Errorf("read whether a member made restricted lost a project: %w", err)
+		if err := store.AsOwner(ctx, tx, store.OwnerManagesProjectAccess, func(tx pgx.Tx) error {
+			if err := recordReachedProjects(ctx, tx, seen, []string{login}); err != nil {
+				return err
+			}
+			if err := tx.QueryRow(ctx, `
+				select exists (select 1 from projects p where p.key = any($2) and not coalesce(`+
+				accessrule.PersonSeesProjectSQL("$1", "'restricted'", "p")+`, false))
+			`, login, seen).Scan(&lost); err != nil {
+				return fmt.Errorf("read whether a member made restricted lost a project: %w", err)
+			}
+			return nil
+		}); err != nil {
+			return model.Member{}, err
 		}
 		if lost {
 			if err := store.RecordMachineLoginRevocation(ctx, tx, login); err != nil {

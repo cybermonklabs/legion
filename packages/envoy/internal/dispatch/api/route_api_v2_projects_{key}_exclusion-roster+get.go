@@ -8,12 +8,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/projects/{key}/exclusion-roster", Caller: core.CallerRule{Kind: core.CallerExclusionRosterReaderForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight:       core.SightUntilPrivateForAPI,
+		Sight:       core.SightOpenOnlyForAPI,
+		OwnerRules:  []store.OwnerRule{store.OwnerReadsProjectExclusionRoster},
 		Read:        core.ReadNoHistory,
 		Description: "Read a project's key, name and explicit member emails: its owner, directly listed people, and full members of listed groups. The array is empty when none are listed; public visibility does not add members. Only the read-only broker service configured for that project can read the roster. A restricted member gets 403 RESTRICTED_MEMBER, and every other authenticated caller 403 SERVICE_CALLER_REQUIRED, before any project lookup.",
 		Handler:     (&server{Server: s}).getProjectExclusionRoster,
@@ -63,7 +65,9 @@ func (s *server) getProjectExclusionRoster(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var roster projectExclusionRoster
-	if err := pool.QueryRow(r.Context(), projectExclusionRosterSQL, key).Scan(&roster.Project, &roster.Name, &roster.Emails); err != nil {
+	if err := store.AsOwnerIn(r.Context(), pool, store.OwnerReadsProjectExclusionRoster, func(q store.Queryer) error {
+		return q.QueryRow(r.Context(), projectExclusionRosterSQL, key).Scan(&roster.Project, &roster.Name, &roster.Emails)
+	}); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			err = core.ErrProjectNotFound()
 		}

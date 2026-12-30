@@ -60,14 +60,17 @@ func TestTheProjectRepositoriesAreWhatItsIssuesResolveToForAListedReader(t *test
 	apitest.CreateTestProject(t, rig.Handler, "EMPTY")
 	token := issuer.MintAs(t, apitest.ProjectRepositoryReader)
 
-	for _, read := range []struct{ project, body string }{
-		{"PRIV", `{"project":"PRIV","repositories":["acme/gadgets","acme/widgets","other/thing"]}`},
-		{"EMPTY", `{"project":"EMPTY","repositories":[]}`},
-	} {
-		target := "/api/v2/access/projects/" + read.project + "/repositories"
-		response := apitest.AgentRequest(t, rig.Handler, http.MethodGet, target, nil, token)
-		if response.Code != http.StatusOK || response.Body.String() != read.body+"\n" {
-			t.Errorf("GET %s answered %d %q, want 200 %q", target, response.Code, response.Body.String(), read.body)
+	for _, visibility := range []string{model.ProjectPrivate, model.ProjectPublic} {
+		apitest.SeedExec(t, rig.Database, "PRIV "+visibility, `update projects set visibility = $1 where key = 'PRIV'`, visibility)
+		for _, read := range []struct{ project, body string }{
+			{"PRIV", `{"project":"PRIV","repositories":["acme/gadgets","acme/widgets","other/thing"]}`},
+			{"EMPTY", `{"project":"EMPTY","repositories":[]}`},
+		} {
+			target := "/api/v2/access/projects/" + read.project + "/repositories"
+			response := apitest.AgentRequest(t, rig.Handler, http.MethodGet, target, nil, token)
+			if response.Code != http.StatusOK || response.Body.String() != read.body+"\n" {
+				t.Errorf("GET %s with PRIV %s answered %d %q, want 200 %q", target, visibility, response.Code, response.Body.String(), read.body)
+			}
 		}
 	}
 	const v1 = "/api/v1/access/projects/PRIV/repositories"
