@@ -1,0 +1,21 @@
+# nats-proof-writes-without-the-version: a run writes its proof whatever was written to the ConfigMap since it began.
+# package: ./natsproof/
+# must fail: TestLiveAccountsAreProvedByTheRunThatBeganLast
+--- a/packages/envoy/natsproof/natsproof.go
++++ b/packages/envoy/natsproof/natsproof.go
+@@ -201,13 +201,13 @@
+ 	if err != nil {
+ 		return fmt.Errorf("natsproof: write the proof: read %s: %w", ProofsConfigMap, err)
+ 	}
+-	if version == "" || object.Version != version {
++	if version == "" {
+ 		return fmt.Errorf("natsproof: write the proof: %s has changed since this run removed the last proof, so another run may have begun", ProofsConfigMap)
+ 	}
+ 	data := map[string]string{}
+ 	maps.Copy(data, object.Data)
+ 	data[LayoutKey] = digest
+-	if _, err := proofs.Update(ctx, ConfigMap{Version: version, Data: data}); err != nil {
++	if _, err := proofs.Update(ctx, ConfigMap{Version: object.Version, Data: data}); err != nil {
+ 		return fmt.Errorf("natsproof: write the proof to %s: %w", ProofsConfigMap, err)
+ 	}
+ 	return nil

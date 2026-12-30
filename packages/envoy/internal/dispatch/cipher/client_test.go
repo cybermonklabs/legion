@@ -17,8 +17,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
@@ -51,7 +51,7 @@ func serveCapturingAnswer(t *testing.T, write func(http.ResponseWriter)) (*httpt
 		captured.Path = r.URL.RequestURI()
 		captured.Auth = r.Header.Get("Authorization")
 		captured.Body = body
-		captured.Browser = r.Header.Values(wire.HeaderApproverBrowser)
+		captured.Browser = r.Header.Values(cipherwire.HeaderApproverBrowser)
 		write(w)
 	}))
 	return server, captured
@@ -262,7 +262,7 @@ func TestABrokerAnswerKeepsItsRetryAfter(t *testing.T) {
 		{"a 503 asking 90 s", "90"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			outage := unreadablekeysettest.Read(t).JSONRoute.Asking(row.retryAfter)
+			outage := ciphertest.ReadUnreadableKeySet(t).JSONRoute.Asking(row.retryAfter)
 			server, _ := serveCapturingAnswer(t, outage.Write)
 			defer server.Close()
 

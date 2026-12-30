@@ -211,6 +211,7 @@ func TestEveryStoringRouteRefusesANulInItsText(t *testing.T) {
 		{"upload issue file: summary", nulRequest{method: http.MethodPost, target: issue + "/artifacts", form: map[string]string{"name": "notes.md", "summary": nulText}, file: []byte("# Notes\n")}, "summary"},
 		{"upload issue file: markdown", nulRequest{method: http.MethodPost, target: issue + "/artifacts", form: map[string]string{"name": "notes.md"}, file: []byte(nulText)}, "file"},
 		{"upload issue file: actor id", nulRequest{method: http.MethodPost, target: issue + "/artifacts", bearer: true, form: map[string]string{"name": "notes.md", "actor": `{"kind":"session","id":"a\u0000b"}`}, file: []byte("# Notes\n")}, "actor.id"},
+		{"upload issue file on v2: actor id", nulRequest{method: http.MethodPost, target: "/api/v2/issues/" + f.issue + "/artifacts", bearer: true, form: map[string]string{"name": "notes.md", "actor": `{"kind":"session","id":"a\u0000b"}`}, file: []byte("# Notes\n")}, "actor.id"},
 		{"upload project document: content", nulRequest{method: http.MethodPost, target: "/api/v1/projects/TEST/artifacts", body: map[string]any{"name": "other.md", "content": nulText}}, "content"},
 		{"upload project file: markdown", nulRequest{method: http.MethodPost, target: "/api/v1/projects/TEST/artifacts", form: map[string]string{"name": "other.md"}, file: []byte(nulText)}, "file"},
 

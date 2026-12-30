@@ -2166,6 +2166,13 @@ func (r *dispatchBrokerRig) daemonTaskScript(client *dispatch.HTTPClient, daemon
 			}
 			return err
 		})
+		call("TaskLaunchText", true, func() error {
+			word, err := client.TaskLaunchText(ctx, launch, session, proof)
+			if err == nil && !word.Eligible {
+				return fmt.Errorf("Dispatch does not call %s's exact confirmed launch eligible beside its text", refs.issue)
+			}
+			return err
+		})
 		call("PutTaskLaunchExecution", false, func() error {
 			return client.PutTaskLaunchExecution(ctx, refs.issue, grant.Attempt, 1, report.LaunchExecution{
 				TeamRun: team, BindingID: proof.BindingID, ExecutionModel: new("anthropic/claude-opus-5-5"),
@@ -2217,19 +2224,43 @@ func (r *dispatchBrokerRig) daemonTaskScript(client *dispatch.HTTPClient, daemon
 	submission := report.Submission{Launch: 3,
 		BindingID: uuid.NewSHA1(uuid.MustParse(refs.stepBinding), []byte("3")).String(), Session: refs.worker,
 		Facts: report.Facts{Summary: "The retained worker reports its change.", Commit: rigCommit, Body: `{}`}}
-	submit := func() error {
+	call("SubmitRunReport", false, func() error {
 		receipt, err := client.SubmitRunReport(ctx, refs.steps, refs.step, submission)
 		if err == nil {
 			refs.receipt = receipt
 		}
 		return err
-	}
-	call("SubmitRunReport", false, submit)
+	})
 	call("ReturnRunReport", false, func() error {
 		return client.ReturnRunReport(ctx, refs.steps, refs.step, refs.receipt.ID, "The worker must record the corrected summary.")
 	})
 	submission.AfterReceipt, submission.Summary = refs.receipt.ID, "The retained worker reports its corrected change."
-	call("SubmitRunReport", false, submit)
+	call("SubmitRunReportBody", false, func() error {
+		body, err := json.Marshal(submission)
+		if err != nil {
+			return err
+		}
+		key, err := dispatch.ForwardReportKey(refs.steps, refs.step, submission)
+		if err != nil {
+			return err
+		}
+		answer, err := client.SubmitRunReportBody(ctx, refs.steps, refs.step, key, body)
+		if err != nil {
+			return err
+		}
+		if answer.Status != http.StatusOK {
+			return fmt.Errorf("report body submission returned HTTP %d with body %s", answer.Status, answer.Body)
+		}
+		if !answer.Echoed {
+			return errors.New("report body submission did not echo the request key")
+		}
+		var receipt report.Receipt
+		if err := json.Unmarshal(answer.Body, &receipt); err != nil {
+			return err
+		}
+		refs.receipt = receipt
+		return nil
+	})
 	call("ApplyRunReport", false, func() error { return client.ApplyRunReport(ctx, refs.steps, refs.step, refs.receipt.ID) })
 	call("RunReport", true, func() error { _, err := client.RunReport(ctx, refs.steps, refs.step); return err })
 	call("RunReportReceipt", true, func() error {
@@ -2498,8 +2529,8 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	for _, name := range []string{
 		"TakeTask", "ConfirmTaskLaunch", "CloseTaskRelease", "OpenTaskRelease", "PutTaskLaunchExecution",
 		"DeclareTaskWait", "EndTaskWait", "EndTaskCheckoutMismatch", "BindReportLaunch", "RetireReportLaunch",
-		"CancelReportLaunch", "SubmitRunReport", "ApplyRunReport", "ReturnRunReport", "CheckPreparedPull",
-		"ImportTaskWorkflow", "ContinueTaskWorkflow",
+		"CancelReportLaunch", "SubmitRunReport", "SubmitRunReportBody", "ApplyRunReport", "ReturnRunReport",
+		"CheckPreparedPull", "ImportTaskWorkflow", "ContinueTaskWorkflow",
 	} {
 		refusedRows[name] = struct{ code, rule string }{
 			"RUN_REPORT_FORBIDDEN", "the token proves neither this project's daemon nor this launch's bound worker",

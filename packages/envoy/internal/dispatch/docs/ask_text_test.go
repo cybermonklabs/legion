@@ -69,34 +69,32 @@ func requireNoAskServerAttributes(t *testing.T, document, markdown string) {
 
 func seedAnsweredAskBlock(t *testing.T, service *Service, artifactID string) string {
 	t.Helper()
-	serveTwoBuilds(t, service.store)
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n\nContext.\n")
 	service.settleRoom(artifactID, 0)
 	answer := answerBlockAsk(t, service, artifactID)
+	writeEarlierReleasesAskAttributes(t, service, artifactID)
 	return ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"answered\" answered_by=\"alice\" answered_at=\"" +
 		answer.At.Format(time.RFC3339Nano) + "\" selected=\"[]\"}\nShip it?\n:::\n\nContext.\n"
 }
 
-// While another build serves, settlement keeps the server-owned attributes of an ask block in step
-// with its asks row in the live document, for that build's pages (rollWindowAskAttributes), and
-// the text routes take them off all the same (TextWithAsks): read through the room that holds the
-// document and through the cache once no room does, with its blocks and without, the markdown an
-// agent reads holds none of them, the blocks' byte ranges index that markdown, the token is the
-// document's own, and the answer reads in the asks member. The kept form a reader of a release
-// before reads (KeptText) takes off only the answer's words and selection, keeps the state, the
-// answerer and the time as the live document holds them, and answers the same token, blocks that
-// index its own markdown, and the same asks.
+// The live document can hold every server-owned attribute of an ask block, as an earlier release
+// wrote them, and the text routes take them off all the same (TextWithAsks): read through the
+// room that holds the document and through the cache once no room does, with its blocks and
+// without, the markdown an agent reads holds none of them, the blocks' byte ranges index that
+// markdown, the token is the document's own, and the answer reads in the asks member. The kept
+// form (KeptText) takes off only the answer's words and selection, keeps the state, the answerer
+// and the time as the live document holds them, and answers the same token, blocks that index its
+// own markdown, and the same asks.
 // If this test fails because it is brittle, delete it.
-func TestTheTextAnAgentReadsHoldsNoServerOwnedAskAttributeWhileAnotherBuildServes(t *testing.T) {
+func TestTheTextAnAgentReadsHoldsNoServerOwnedAskAttributeTheLiveDocumentHolds(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	ctx := context.Background()
 	repaired := seedAnsweredAskBlock(t, service, artifactID)
-	service.settleRoom(artifactID, 0)
 	live, token, err := service.TextWithToken(ctx, artifactID)
 	if err != nil || live != repaired {
-		t.Fatalf("the live document reads %q (%v), want the roll window's attributes on its ask block:\n%s", live, err, repaired)
+		t.Fatalf("the live document reads %q (%v), want an earlier release's attributes on its ask block:\n%s", live, err, repaired)
 	}
 	answeredAt := strings.Split(strings.Split(repaired, `answered_at="`)[1], `"`)[0]
 	const served = ":::ask{#ask-block urgency=\"med\" multiple=\"false\"}\nShip it?\n:::\n\nContext.\n"

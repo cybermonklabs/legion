@@ -1,0 +1,152 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"runtime"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+type fillablePipe struct {
+	read, write *os.File
+	filler      int
+	copied      <-chan struct{}
+}
+
+func newFillablePipe(t *testing.T) *fillablePipe {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skip("the test fills Dispatch's standard error through /proc/self/fd")
+	}
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("make Dispatch's standard-error pipe: %v", err)
+	}
+	t.Cleanup(func() { _, _ = read.Close(), write.Close() })
+	filler, err := syscall.Open(fmt.Sprintf("/proc/self/fd/%d", write.Fd()), syscall.O_WRONLY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("open Dispatch's standard-error pipe to fill it: %v", err)
+	}
+	pipe := &fillablePipe{read: read, write: write, filler: filler}
+	t.Cleanup(func() { _ = pipe.closeFiller() })
+	return pipe
+}
+
+func (f *fillablePipe) closeFiller() error {
+	if f.filler < 0 {
+		return nil
+	}
+	filler := f.filler
+	f.filler = -1
+	return syscall.Close(filler)
+}
+
+func (f *fillablePipe) follow(p *dispatchProcess) {
+	copied := make(chan struct{})
+	f.copied = copied
+	go func() {
+		defer close(copied)
+		_, _ = io.Copy(p.Output, f.read)
+	}()
+}
+
+func (f *fillablePipe) block(t *testing.T) {
+	t.Helper()
+	if err := f.read.SetReadDeadline(time.Now()); err != nil {
+		t.Fatalf("stop reading Dispatch's standard error: %v", err)
+	}
+	testwait.Receive(t, "the last read of Dispatch's standard error before the hold", f.copied)
+	f.fill(t)
+}
+
+func (f *fillablePipe) fill(t *testing.T) (took int) {
+	t.Helper()
+	for {
+		_, err := syscall.Write(f.filler, []byte("\n"))
+		switch {
+		case err == nil:
+			took++
+		case errors.Is(err, syscall.EAGAIN):
+			return took
+		case !errors.Is(err, syscall.EINTR):
+			t.Fatalf("fill Dispatch's standard-error pipe: %v", err)
+		}
+	}
+}
+
+func (f *fillablePipe) resume(t *testing.T, p *dispatchProcess) {
+	t.Helper()
+	if err := f.read.SetReadDeadline(time.Time{}); err != nil {
+		t.Fatalf("read Dispatch's standard error again: %v", err)
+	}
+	f.follow(p)
+}
+
+func TestAFullLogPipeHoldsNoReadThatEnrollsTheBrokerSession(t *testing.T) {
+	t.Parallel()
+	pipe := newFillablePipe(t)
+	database := storetest.Open(t)
+	var brokerReads atomic.Int32
+	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer "+comparisonTestToken {
+			brokerReads.Add(1)
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(github.Close)
+	podToken := comparisonPodToken("blocked-log-reader")
+	p := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{
+		Env: map[string]string{
+			"DISPATCH_SERVER_URL":                       "http://127.0.0.1",
+			"DISPATCH_GITHUB_API_BASE":                  github.URL,
+			"DISPATCH_AGENT_SECRETS_URL":                windowTestReadBroker(t, podToken),
+			"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": writeFile(t, "projected-token", podToken),
+			"DISPATCH_GITHUB_READ_BROKER_PROFILE":       comparisonTestProfile,
+			"DISPATCH_GITHUB_READ_BROKER_SERVICE":       comparisonTestService,
+			"DISPATCH_GITHUB_READ_REPOSITORY":           windowOffRepo,
+		},
+		Stderr: pipe.write,
+	})
+	pipe.follow(p)
+	p.waitHealthy(t)
+	server := &rulesServer{process: p, database: database}
+	server.project(t, "FLP", windowOffRepo)
+	issue := server.issue(t, "FLP", "A broker session behind a full log pipe", "", rulesCheckBlock("c-pipe", "", "The server builds at the head."))
+
+	pipe.block(t)
+	if early := brokerReads.Load(); early != 0 {
+		t.Fatalf("GitHub took %d reads with the broker's token before the log pipe was full, want the session unenrolled until then", early)
+	}
+	answered, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	answer, err := p.trySendWithin(answered, http.MethodPost, "/api/v1/issues/"+issue+"/results/dry-run",
+		encodedBody(t, map[string]string{"check": "c-pipe", "verdict": "fail", "commit": strings.Repeat("c", 40)}), asUser(dispatchTestLogin))
+	if err != nil || answer.status != http.StatusOK {
+		t.Errorf("a result's dry run that enrolls the broker session answered %d (%v), want 200: %s", answer.status, err, answer.body)
+	}
+	if brokerReads.Load() == 0 {
+		t.Error("GitHub took no read with the broker's token, so the dry run enrolled no session")
+	}
+
+	p.Terminate(t)
+	select {
+	case <-p.Exited:
+	case <-time.After(stopGrace):
+		t.Fatalf("Dispatch still ran %s after SIGTERM, with its log pipe full", stopGrace)
+	}
+	if code := p.Cmd.ProcessState.ExitCode(); code != 0 {
+		t.Errorf("Dispatch exited %d after SIGTERM, want 0", code)
+	}
+}

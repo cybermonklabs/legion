@@ -329,8 +329,8 @@ def _public_modes(modes):
     }
 
 
-def print_aims(classes, count, *, out=print):
-    writer = PublicOutput(out)
+def print_aims(classes, count):
+    writer = PublicOutput(print)
     writer.line(message("First aimed classes: {}", join(choice(name, CLASSES, "aimed class") for name in classes)
                         if classes else phrase("none")))
     writer.line(message("Gate runs: {}", count))
@@ -360,13 +360,13 @@ def print_leave_out(numbers, query_set, left_out):
     writer.line(message("Scored tuning query IDs: {}", tuning_ids_text(kept)))
 
 
-def start_check(issue, classes, *, out=print):
+def start_check(issue, classes):
     """Read the kept classes and count before a build starts, without scoring or writing."""
     classes = aimed_classes(classes)
     client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
     first, count = gate_history(SetArtifacts(issue, client=client))
     kept = first or classes
-    print_aims(kept, count, out=out)
+    print_aims(kept, count)
     return kept, count
 
 

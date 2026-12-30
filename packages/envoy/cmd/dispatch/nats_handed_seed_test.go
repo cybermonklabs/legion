@@ -34,12 +34,12 @@ func TestDispatchConnectsAsTheSeedItReadThroughItsTable(t *testing.T) {
 	natsURL := testnats.StartNkeyAuthorized(t, pubA)
 	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{Environment: bootEnvironment(map[string]string{"NATS_NKEY_SEED": seedA}).lookup})
 
-	connectAllThree := func(t *testing.T, env settingValues, boot bootConfig) {
+	connectBoth := func(t *testing.T, env settingValues, boot bootConfig) {
 		t.Helper()
 		urls := []string{natsURL}
 
 		pubLog := &cmdtest.LockedBuffer{}
-		pubOpts, err := dispatchPublisherOptions(boot, env)
+		pubOpts, err := dispatchClientOptions(boot, env, "dispatch")
 		if err != nil {
 			t.Fatalf("publisher options: %v", err)
 		}
@@ -72,34 +72,16 @@ func TestDispatchConnectsAsTheSeedItReadThroughItsTable(t *testing.T) {
 		if err := relay.Flush(); err != nil {
 			t.Fatalf("agent relay flush: %v", err)
 		}
-
-		intakeLog := &cmdtest.LockedBuffer{}
-		intakeOpts, err := dispatchIntakeOptions(boot, env, "dispatch-test-intake")
-		if err != nil {
-			t.Fatalf("intake options: %v", err)
-		}
-		intake, err := bus.Connect(urls, append(intakeOpts, bus.WithLogger(slog.New(slog.NewJSONHandler(intakeLog, nil))))...)
-		if err != nil {
-			t.Fatalf("connect intake: %v", err)
-		}
-		t.Cleanup(intake.Close)
-		testwait.Until(t, "intake to connect and read the stream as user A", func() (string, bool) {
-			if !intake.Connected() {
-				return fmt.Sprintf("connected=%t log=%s", intake.Connected(), intakeLog.String()), false
-			}
-			_, err := intake.JS().StreamInfo(bus.Stream)
-			return fmt.Sprintf("StreamInfo err=%v", err), err == nil
-		})
 	}
 
-	t.Run("user A connects on publisher, relay and intake", func(t *testing.T) {
+	t.Run("user A connects on publisher and relay", func(t *testing.T) {
 		seedFile := writeFile(t, "user-a.seed", "  "+seedA+"\n")
 		env := bootEnvironment(map[string]string{"NATS_NKEY_SEED_FILE": seedFile})
 		boot, err := resolveBootConfig(env)
 		if err != nil {
 			t.Fatalf("resolveBootConfig: %v", err)
 		}
-		connectAllThree(t, env, boot)
+		connectBoth(t, env, boot)
 	})
 
 	t.Run("user B is refused", func(t *testing.T) {
@@ -110,7 +92,7 @@ func TestDispatchConnectsAsTheSeedItReadThroughItsTable(t *testing.T) {
 			t.Fatalf("resolveBootConfig: %v", err)
 		}
 		logged := &cmdtest.LockedBuffer{}
-		pubOpts, err := dispatchPublisherOptions(boot, env)
+		pubOpts, err := dispatchClientOptions(boot, env, "dispatch")
 		if err != nil {
 			t.Fatalf("publisher options: %v", err)
 		}
@@ -138,10 +120,10 @@ func TestDispatchConnectsAsTheSeedItReadThroughItsTable(t *testing.T) {
 		if err := os.WriteFile(seedFile, []byte(seedB+"\n"), 0o600); err != nil {
 			t.Fatalf("overwrite seed file with user B: %v", err)
 		}
-		connectAllThree(t, env, boot)
+		connectBoth(t, env, boot)
 	})
 
-	t.Run("FIFO written once and closed connects publisher, relay and intake", func(t *testing.T) {
+	t.Run("FIFO written once and closed connects publisher and relay", func(t *testing.T) {
 		fifoPath := filepath.Join(t.TempDir(), "server-seed.fifo")
 		if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
 			t.Fatalf("mkfifo: %v", err)
@@ -183,7 +165,7 @@ func TestDispatchConnectsAsTheSeedItReadThroughItsTable(t *testing.T) {
 		if res.err != nil {
 			t.Fatalf("resolveBootConfig over FIFO: %v", res.err)
 		}
-		connectAllThree(t, env, res.boot)
+		connectBoth(t, env, res.boot)
 	})
 }
 
@@ -226,7 +208,7 @@ func TestTheServerStartHandsEveryConnectionTheSeedItReadOnce(t *testing.T) {
 		if err := testwait.Receive(t, "the FIFO's one writer to finish", writeErr); err != nil {
 			t.Fatalf("write the seed to the FIFO: %v", err)
 		}
-		for _, name := range []string{"dispatch", "dispatch-outbox", "dispatch-agent-stream", "dispatch-ci-intake", "dispatch-ci-record-watch", "dispatch-legion-intake"} {
+		for _, name := range []string{"dispatch", "dispatch-outbox", "dispatch-agent-stream", "dispatch-rooms", "dispatch-ci-intake", "dispatch-ci-record-watch", "dispatch-legion-intake"} {
 			process.awaitLoggedLine(t, logLine("envoy nats connected", "name", name))
 		}
 		process.awaitLoggedLine(t, logLine("dispatch: listening"))
@@ -267,7 +249,7 @@ func TestTheServerStartHandsEveryConnectionTheSeedItReadOnce(t *testing.T) {
 			SkipProvision: true,
 			Env:           environment,
 		})
-		for _, name := range []string{"dispatch", "dispatch-outbox", "dispatch-agent-stream", "dispatch-intake", "dispatch-job-intake", "dispatch-ci-intake", "dispatch-legion-intake", "dispatch-private-projects"} {
+		for _, name := range []string{"dispatch", "dispatch-outbox", "dispatch-agent-stream", "dispatch-rooms", "dispatch-intake", "dispatch-job-intake", "dispatch-ci-intake", "dispatch-legion-intake", "dispatch-private-projects"} {
 			process.awaitLoggedLine(t, logLine("envoy nats connected", "name", name))
 		}
 		process.waitHealthy(t)
