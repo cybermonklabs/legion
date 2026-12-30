@@ -158,7 +158,11 @@ func RecordProjectRepository(ctx context.Context, pool *store.Pool, broker *even
 		recordProjectRepositoryIDs(ctx, pool, repo, answer.ID))
 }
 
-func lockRepositoryHeadWrites(ctx context.Context, tx pgx.Tx, repositories []string) error {
+// LockRepositoryHeadWrites takes, in tx, the lock of each of repositories that a write of a pull
+// request's head shares and the write of the repository's default branch holds alone, to tx's end.
+// The default branch's write then takes owner locks, so a transaction that takes this lock and owner
+// locks takes this lock first, and before LockPullRequestHead's.
+func LockRepositoryHeadWrites(ctx context.Context, tx pgx.Tx, repositories []string) error {
 	_, err := advisorystore.LockRepositoryHeadWrites(repositories).Exec(ctx, tx)
 	return err
 }
