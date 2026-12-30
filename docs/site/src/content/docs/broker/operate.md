@@ -4901,7 +4901,13 @@ boots and still serves; its listener redials for as long as it runs. Every conne
 opens sends `default_transaction_isolation = 'read committed'` in its startup message, so a pooler on
 that path must pass that parameter: PgBouncer refuses a startup parameter it does not track unless
 `track_extra_parameters` names it, and a name in `ignore_startup_parameters` drops it, which leaves
-the broker at the database's default isolation.
+the broker at the database's default isolation. The two pools above also send `enable_seqscan = 'off'`.
+PgBouncer refuses that one with `unsupported startup parameter: enable_seqscan`, and then no session
+gets in at the hub, and with `BROKER_NATS_HOLD_READ=true` nobody but the operator. The log has the error
+in the warning
+`the NATS login's database: connections without the statements of a login`.
+With the name in `ignore_startup_parameters` sessions get in, but a sign-in can read whole tables by a
+plan from the time when they were nearly empty.
 
 **A reread that reaches every pod, draining ones included.** `POST /v1/secrets/{name}/reread`
 rereads the secret on the pod the load balancer picked and then, once that pod has put the tags it
