@@ -34,6 +34,9 @@ type lineField struct {
 }
 
 func parseLineFields(text string) ([]lineField, error) {
+	if isJSONLine(text) {
+		return parseJSONLineFields(text)
+	}
 	fields := make([]lineField, 0, 24)
 	for i := 0; i < len(text); {
 		if text[i] == ' ' {
@@ -69,6 +72,18 @@ func parseLineFields(text string) ([]lineField, error) {
 			i += end
 		}
 		fields = append(fields, lineField{Key: key, Value: value})
+	}
+	return fields, nil
+}
+
+func parseJSONLineFields(text string) ([]lineField, error) {
+	values, err := jsonLineFields(text)
+	if err != nil {
+		return nil, err
+	}
+	fields := make([]lineField, 0, len(values))
+	for _, key := range sortedKeys(values) {
+		fields = append(fields, lineField{Key: key, Value: values[key]})
 	}
 	return fields, nil
 }
