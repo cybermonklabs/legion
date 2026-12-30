@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/rerank"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -733,3 +734,22 @@ func ServerRecordRelatedCheckForTest(s *Server, ctx context.Context, source sugg
 		record:      relatedRecord{project: project, terms: terms, crossProject: outcome},
 	})
 }
+
+const SearchStepRerankForTest = searchStepRerank
+
+type SearchPageForTest = searchPage
+
+type SearchPageFieldsForTest struct {
+	SearchResponse displaymodel.SearchResponse
+	Inputs         []rerank.Input
+	PassageIDs     []string
+	Leads          int
+}
+
+func NewSearchPageForTest(f SearchPageFieldsForTest) *searchPage {
+	return &searchPage{SearchResponse: f.SearchResponse, inputs: f.Inputs, passageIDs: f.PassageIDs, leads: f.Leads}
+}
+
+func SearchPageInputsForTest(v *searchPage) *[]rerank.Input { return &v.inputs }
+
+var SearchRerankingFinishPageForTest = SearchReranking.finishPage

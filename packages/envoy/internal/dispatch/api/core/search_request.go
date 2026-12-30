@@ -39,6 +39,7 @@ type SearchParameters struct {
 	KeywordsOnly   bool        `json:"-" dispatch:"private"`
 	WaitForMeaning bool        `json:"-" dispatch:"private"`
 	Trees          bool        `json:"-" dispatch:"private"`
+	RerankAsked    bool        `json:"-" dispatch:"private"`
 	Display        bool        `json:"-" dispatch:"private"`
 	ownKeys        []string
 	stopWordsOnly  bool
@@ -47,6 +48,7 @@ type SearchParameters struct {
 	Versions       *store.TextVersions `json:"-" dispatch:"private"`
 	missingIndexes store.SearchIndexSet
 	builtin        bool
+	rerank         bool
 	Who            model.Actor  `json:"-" dispatch:"private"`
 	Viewer         model.Viewer `json:"-" dispatch:"private"`
 	LogKey         string       `json:"-" dispatch:"private"`

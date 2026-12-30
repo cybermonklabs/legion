@@ -275,6 +275,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		return boot
 	}
 	boot.Writing = resolveWritingSettings(env, problems)
+	boot.Reranker = collectReranker(env, problems)
 	signInHasNoReader(env, boot.Embedder.Place, problems)
 	// The dev embedder's vectors mean nothing beyond the words a text and a query share, so a
 	// deployment that set it would answer meaning search with them and never know.

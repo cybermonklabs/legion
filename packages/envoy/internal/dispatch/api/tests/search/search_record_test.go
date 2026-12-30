@@ -514,7 +514,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 			IdleUS: new(int64(math.MaxInt64)), Headers: headers, OtherHeaders: others}
 	}
 	for _, step := range []string{core.SearchStepIndexesForTest, core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, core.SearchStepMeaningSlotForTest, core.SearchStepEmbedForTest, core.SearchStepBM25ReadForTest, core.SearchStepEmbedWaitForTest, core.SearchStepStatementForTest, core.SearchStepKeywordFallbackForTest,
-		core.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest} {
+		core.SearchStepRerankForTest, core.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest} {
 		switch step {
 		case core.SearchStepIndexesForTest:
 			core.SearchStepClockEndForTest(core.SearchTraceStartForTest(trace, step), contracts.SearchDegradedIndexesBuilding)

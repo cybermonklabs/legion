@@ -2999,7 +2999,9 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
     example: { query: "astrolabe" },
     description:
       "Search issues, documents, comments, asks and messages before filing work or to find where something was written. Results link to each match. " +
-      "An issue key alone puts that issue first.\n\n" +
+      "An issue key alone puts that issue first. " +
+      "If the server configures a reranker, it can reorder the top 50 results of a live search, but a named issue stays first. " +
+      "If the reranker fails or times out, Dispatch keeps the original order.\n\n" +
       "A live query of plain words can match any query word, or match by meaning alone. A phrase, exclusion or OR filters both kinds of match. " +
       "Each OR alternative has its own conditions. In `alpha OR beta gamma`, `alpha` alone can match. " +
       `If no item matches the conditions and a search by the positive words finds hits, Dispatch can drop the conditions and print: "${SEARCH_BROADENED_NOTICE}" ` +

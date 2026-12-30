@@ -14,6 +14,7 @@ func newSearchDeps(input SearchDepsInput) core.SearchDeps {
 		EmbedKeepWarmIdentity: input.EmbedKeepWarmIdentity,
 		SearchHedgeAfter:      input.SearchHedgeAfter,
 		SearchAddedIssues:     input.SearchAddedIssues,
+		SearchReranking:       input.SearchReranking,
 		SearchItemsWorkerRuns: input.SearchItemsWorkerRuns,
 	}
 }
@@ -32,6 +33,7 @@ type SearchDepsInput struct {
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
 	SearchHedgeAfter  time.Duration
 	SearchAddedIssues bool
+	SearchReranking   core.SearchReranking
 	// SearchItemsWorkerRuns says a worker process of the same database runs RunSearchItemsWorker. See Deps.SearchItemsWorkerRuns.
 	SearchItemsWorkerRuns bool
 }
