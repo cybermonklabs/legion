@@ -1,14 +1,14 @@
 # service-end-restored-deletes-the-sign-ins: the persons' sign-ins are deleted, so the next request with the same key makes a new one.
 # package: ./cmd/cipherd/
 # must fail: TestARestoredBackupGivesNoRight/the_key_of_an_ended_sign-in_is_refused
---- a/packages/envoy/internal/cipher/enroll/restored_rights.go
-+++ b/packages/envoy/internal/cipher/enroll/restored_rights.go
-@@ -172,7 +172,7 @@
- 		return 0, err
- 	}
- 	for _, in := range signIns {
--		if _, err := s.endSignIn(ctx, tx, in.ID, in.Person, RestoredActor, restoredReason); err != nil {
-+		if _, err := tx.Exec(ctx, `delete from person_signins where id = $1`, in.ID); err != nil {
- 			return 0, err
- 		}
- 	}
+--- a/packages/envoy/internal/cipher/store/person_signin.go
++++ b/packages/envoy/internal/cipher/store/person_signin.go
+@@ -181,7 +181,7 @@
+ // RevokeAllPersonSignInsTx revokes every live sign-in in tx and answers how many. Their tokens and machine
+ // logins are its caller's to end.
+ func RevokeAllPersonSignInsTx(ctx context.Context, tx pgx.Tx) (int, error) {
+-	tag, err := tx.Exec(ctx, `update person_signins set revoked_at = clock_timestamp() where revoked_at is null`)
++	tag, err := tx.Exec(ctx, `delete from person_signins where revoked_at is null`)
+ 	return int(tag.RowsAffected()), err
+ }
+ 

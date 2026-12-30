@@ -178,6 +178,13 @@ func RevokePersonSignInTx(ctx context.Context, tx pgx.Tx, id, person string) (Re
 	return revoked, nil
 }
 
+// RevokeAllPersonSignInsTx revokes every live sign-in in tx and answers how many. Their tokens and machine
+// logins are its caller's to end.
+func RevokeAllPersonSignInsTx(ctx context.Context, tx pgx.Tx) (int, error) {
+	tag, err := tx.Exec(ctx, `update person_signins set revoked_at = clock_timestamp() where revoked_at is null`)
+	return int(tag.RowsAffected()), err
+}
+
 const restoredMachine = "restored"
 
 // StoreRevokedSignInTx stores the key thumbprint of person as a revoked sign-in in tx, and answers false and
