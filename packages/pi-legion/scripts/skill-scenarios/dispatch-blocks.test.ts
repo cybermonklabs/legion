@@ -16,13 +16,11 @@ import {
   openDispatchBlocks,
 } from "./dispatch-blocks";
 import { BUILD_ENVIRONMENT } from "./dispatch-blocks-environment";
+import { GO_MOD, plantedEnvoyModule } from "./dispatch-blocks-fixture";
 import {
   ADMITTED_CALLER_GLUE,
   admittedCallerGlue,
-  COVERAGE_GLUE,
-  coverageGlue,
   DOCUMENT_TEXT_GLUE,
-  docsGlueForm,
   documentTextGlue,
   LAYOUT_GLUE,
   layoutGlue,
@@ -31,8 +29,7 @@ import {
   preparedUploadGlue,
   READ_BACK_GLUE,
   readBackGlue,
-  SEARCHES_GLUE,
-  searchesGlue,
+  selectParserBuild,
   UPLOAD_PRECONDITION_GLUE_SOURCES,
   uploadPreconditionGlue,
   VERSION_BLOCKS_GLUE,
@@ -47,54 +44,74 @@ import { PARSER_BUILD, rowWithLimit, VCS_COMMAND } from "./test-limit";
 const fresh = temporaryDirectories("skill-scenarios-dispatch-blocks");
 
 const DISPATCH = "github.com/sjawhar/envoy/internal/dispatch";
-const GO_MOD = ["module github.com/sjawhar/envoy", "", "go 1.27.3"];
 
 const built = repositoryParser();
 
-test("uncommitted parser sources have distinct stable kept-build keys", () => {
-  const directory = fresh();
-  const env = {
-    ...gitEnvironment,
-    GIT_AUTHOR_NAME: "Fixture Author",
-    GIT_AUTHOR_EMAIL: "fixture@example.invalid",
-    GIT_COMMITTER_NAME: "Fixture Committer",
-    GIT_COMMITTER_EMAIL: "fixture@example.invalid",
-  };
-  const git = (...args: string[]) => {
-    const result = spawnWithin(VCS_COMMAND, ["git", "-c", "core.hooksPath=/dev/null", ...args], {
-      cwd: directory,
-      env,
-    });
-    expect(result.exitCode, result.stderr.toString()).toBe(0);
-  };
-  const module = path.join(directory, "envoy");
-  mkdirSync(module);
-  const source = path.join(directory, "glue.go");
-  const tracked = path.join(module, "parser.go");
-  writeFileSync(tracked, "package parser\n");
-  writeFileSync(source, "package glue\n");
-  git("init", "--quiet", "--template=");
-  git("add", ".");
-  git("commit", "--quiet", "-m", "Fixture sources");
-  const clean = parserCheckoutKey(module, [source]);
-  expect(clean.key).toBe(clean.commit);
-  writeFileSync(tracked, "package changed\n");
-  const changed = parserCheckoutKey(module, [source]);
-  expect(changed.commit).toBe(clean.commit);
-  expect(changed.key).not.toBe(clean.key);
-  expect(parserCheckoutKey(module, [source])).toEqual(changed);
-  git("add", ".");
-  expect(parserCheckoutKey(module, [source])).toEqual(changed);
-  const untracked = path.join(module, "extra.go");
-  writeFileSync(untracked, "package extra\n");
-  const added = parserCheckoutKey(module, [source]);
-  expect(added.key).not.toBe(changed.key);
-  writeFileSync(untracked, "package different\n");
-  const revised = parserCheckoutKey(module, [source]);
-  expect(revised.key).not.toBe(added.key);
-  writeFileSync(source, "package anotherglue\n");
-  expect(parserCheckoutKey(module, [source]).key).not.toBe(revised.key);
-});
+for (const layout of ["nested", "root"] as const) {
+  test(`uncommitted ${layout} parser sources and owning module pins have distinct stable kept-build keys`, () => {
+    const directory = fresh();
+    const env = {
+      ...gitEnvironment,
+      GIT_AUTHOR_NAME: "Fixture Author",
+      GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+      GIT_COMMITTER_NAME: "Fixture Committer",
+      GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+    };
+    const git = (...args: string[]) => {
+      const result = spawnWithin(VCS_COMMAND, ["git", "-c", "core.hooksPath=/dev/null", ...args], {
+        cwd: directory,
+        env,
+      });
+      expect(result.exitCode, result.stderr.toString()).toBe(0);
+    };
+    const module = path.join(directory, "envoy");
+    mkdirSync(module);
+    const pins = layout === "nested" ? module : directory;
+    writeFileSync(path.join(pins, "go.mod"), "module example.test/parser\n\ngo 1.24.0\n");
+    writeFileSync(path.join(pins, "go.sum"), "");
+    const source = path.join(directory, "glue.go");
+    const tracked = path.join(module, "parser.go");
+    writeFileSync(tracked, "package parser\n");
+    writeFileSync(source, "package glue\n");
+    git("init", "--quiet", "--template=");
+    git("add", ".");
+    git("commit", "--quiet", "-m", "Fixture sources");
+    const clean = parserCheckoutKey(module, [source]);
+    expect(clean.key).toBe(clean.commit);
+    writeFileSync(tracked, "package changed\n");
+    const changed = parserCheckoutKey(module, [source]);
+    expect(changed.commit).toBe(clean.commit);
+    expect(changed.key).not.toBe(clean.key);
+    expect(parserCheckoutKey(module, [source])).toEqual(changed);
+    git("add", ".");
+    expect(parserCheckoutKey(module, [source])).toEqual(changed);
+    const untracked = path.join(module, "extra.go");
+    writeFileSync(untracked, "package extra\n");
+    const added = parserCheckoutKey(module, [source]);
+    expect(added.key).not.toBe(changed.key);
+    writeFileSync(untracked, "package different\n");
+    const revised = parserCheckoutKey(module, [source]);
+    expect(revised.key).not.toBe(added.key);
+    writeFileSync(source, "package anotherglue\n");
+    expect(parserCheckoutKey(module, [source]).key).not.toBe(revised.key);
+    git("add", ".");
+    const shared = parserCheckoutKey(module, [source]);
+    for (const pin of ["go.mod", "go.sum"]) {
+      const file = path.join(pins, pin);
+      const original = readFileSync(file, "utf8");
+      writeFileSync(file, `${original}\n`);
+      const changedPin = parserCheckoutKey(module, [source]);
+      expect(changedPin.key).not.toBe(shared.key);
+      expect(parserCheckoutKey(module, [source])).toEqual(changedPin);
+      git("add", ".");
+      expect(parserCheckoutKey(module, [source])).toEqual(changedPin);
+      writeFileSync(file, original);
+      expect(parserCheckoutKey(module, [source])).toEqual(shared);
+    }
+    writeFileSync(path.join(directory, "unrelated.txt"), "not a parser input\n");
+    expect(parserCheckoutKey(module, [source])).toEqual(shared);
+  });
+}
 
 function apiModule(...declarations: string[]): string {
   const module = fresh();
@@ -116,6 +133,10 @@ test(
   "a module the program does not build against is a rig error naming the build's error",
   ...rowWithLimit(() => {
     const module = apiModule(WITH_REQUEST);
+    writeFileSync(
+      path.join(module, "internal/dispatch/api/asks.go"),
+      'package api\nfunc parseAskListState(r *http.Request) (string, error) { return "all", nil }\nfunc (s *server) anchorBlock(ctx context.Context, anchor *model.Anchor) (model.AnchorPosition, error) { return model.AnchorPosition{}, nil }\n'
+    );
     const docs = path.join(module, "internal/dispatch/docs");
     mkdirSync(docs, { recursive: true });
     writeFileSync(
@@ -136,44 +157,6 @@ test(
     );
   }, PARSER_BUILD)
 );
-
-function docsModule(...names: string[]): string {
-  const module = fresh();
-  const docs = path.join(module, "internal", "dispatch", "docs");
-  mkdirSync(docs, { recursive: true });
-  const declared = names.map((name) => {
-    const [owner, method] = name.split(".");
-    return method === undefined ? `func ${name}() {}` : `func (s *${owner}) ${method}() {}`;
-  });
-  writeFileSync(path.join(docs, "mutation.go"), ["package docs", "", ...declared, ""].join("\n"));
-  return module;
-}
-
-test("the docs glue's form is the one whose names the module's docs package declares, and a module that declares some of them is a rig error", () => {
-  const commit = "d".repeat(40);
-  expect(
-    docsGlueForm(
-      docsModule(
-        "Service.SeedRendering",
-        "Service.ReplacementRendering",
-        "refuseCICheckText",
-        "introducedCIChecks"
-      ),
-      commit
-    )
-  ).toBe("SeedRendering and ReplacementRendering of the service");
-  const forms =
-    "SeedRendering and ReplacementRendering, SeedRendering and ReplacementRendering of the service, SeedText's and ReplaceText's steps";
-  const mixed = docsModule(
-    "SeedRendering",
-    "Service.ReplacementRendering",
-    "refuseCICheckText",
-    "introducedCIChecks"
-  );
-  expect(() => docsGlueForm(mixed, commit)).toThrow(
-    `dispatch-blocks.go does not build against ${mixed} at ${commit}: no one form of its docs glue (${forms}) matches what ${path.join(mixed, "internal", "dispatch", "docs")} declares of SeedRendering, ReplacementRendering, refuseCICheckText, introducedCIChecks: SeedRendering, refuseCICheckText, introducedCIChecks, Service.ReplacementRendering`
-  );
-});
 
 function fakeBuild(builds: string[], commit: string) {
   return (binary: string) => {
@@ -295,6 +278,34 @@ test("the parser runs with PATH alone, and its build keeps only the configuratio
     restore();
   }
 });
+
+function expectGoBuildEnding(script: string, ended: string) {
+  const restore = captureEnvironment(["PATH"]);
+  const directory = fresh();
+  try {
+    const bin = path.join(directory, "bin");
+    mkdirSync(bin);
+    writeFileSync(path.join(bin, "go"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    process.env.PATH = `${bin}:${process.env.PATH}`;
+    expect(() =>
+      buildDispatchBlocks(ENVOY_MODULE, "e".repeat(40), path.join(directory, "built"))
+    ).toThrow(new RegExp(`: ${ended}$`));
+  } finally {
+    restore();
+  }
+}
+
+test.if(process.platform === "linux")(
+  "a go build that ends by a signal Bun reports by number names how it ended",
+  () => expectGoBuildEnding("kill -36 $$", "go build was killed by 36")
+);
+
+test.each([
+  ["a signal Bun reports by name", "kill -TERM $$", "go build was killed by SIGTERM"],
+  ["exit 143, which no signal ended", "exit 143", "go build exited 143"],
+])("a go build that ends by %s names how it ended", (_, script, ended) =>
+  expectGoBuildEnding(script, ended)
+);
 
 function runProbe(module: string) {
   const result = spawnWithin(
@@ -455,7 +466,7 @@ const STUB_PACKAGES = {
     "",
     'import "errors"',
     "",
-    "type Node struct{ Type string }",
+    "type Node struct{ Type string; Attrs map[string]any }",
     "type BlockOffset struct{}",
     "type Layout struct{}",
     "type ValidDocument struct{ Text string }",
@@ -482,17 +493,7 @@ const ERROR_TEXT_HELPER = [
 ];
 
 function plantedModule(files: Readonly<Record<string, readonly string[]>>): string {
-  const module = fresh();
-  const planted = {
-    "go.mod": GO_MOD,
-    ...STUB_PACKAGES,
-    ...files,
-  };
-  for (const [file, lines] of Object.entries(planted)) {
-    mkdirSync(path.dirname(path.join(module, file)), { recursive: true });
-    writeFileSync(path.join(module, file), `${lines.join("\n")}\n`);
-  }
-  return module;
+  return plantedEnvoyModule({ ...STUB_PACKAGES, ...files }, fresh());
 }
 
 function probedModule(
@@ -607,8 +608,6 @@ const LAYOUT_DECLARATIONS = {
     "func refuseCICheckBlocks(ctx context.Context, tx pgx.Tx, artifactID string, tree, prior *pmdoc.Node) error { return nil }",
   refuseIntroducedCIChecks:
     "func refuseCICheckBlocks(ctx context.Context, tx pgx.Tx, artifactID string, introduced []introducedCICheck) error { return nil }",
-  searchedRenderTreeWithLayout:
-    'func (w writeSearches) renderTreeWithLayout(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) { return "searched " + tree.Type, nil, nil, nil }',
 } as const;
 
 function layoutModule(...names: (keyof typeof LAYOUT_DECLARATIONS)[]): string {
@@ -649,7 +648,7 @@ function layoutModule(...names: (keyof typeof LAYOUT_DECLARATIONS)[]): string {
 
 test("the layout glue selects buildable forms and refuses a mix", () => {
   const commit = "b".repeat(40);
-  const { declared, searched, undeclared } = LAYOUT_GLUE.forms;
+  const { declared, undeclared } = LAYOUT_GLUE.forms;
   const withTrees = layoutModule(
     "renderTreeWithLayout",
     "adviseRemovedPreconditionBlock",
@@ -660,18 +659,15 @@ test("the layout glue selects buildable forms and refuses a mix", () => {
     "adviseRemovedPreconditionBlock",
     "refuseIntroducedCIChecks"
   );
-  const withSearches = layoutModule(
-    "searchedRenderTreeWithLayout",
-    "adviseRemovedPreconditionBlock",
-    "refuseIntroducedCIChecks"
-  );
   const none = layoutModule();
-  expect(
-    [withTrees, withIntroduced, withSearches, none].map((module) => layoutGlue(module, commit))
-  ).toEqual([declared.source, declared.source, searched.source, undeclared.source]);
+  expect([withTrees, withIntroduced, none].map((module) => layoutGlue(module, commit))).toEqual([
+    declared.source,
+    declared.source,
+    undeclared.source,
+  ]);
   const mix = layoutModule("renderTreeWithLayout", "adviseRemovedPreconditionBlock");
   expect(() => layoutGlue(mix, commit)).toThrow(
-    `dispatch-blocks.go does not build against ${mix} at ${commit}: no one form of its layout glue matches what ${path.join(mix, "internal", "dispatch", "docs")} declares of renderTreeWithLayout, writeSearches.renderTreeWithLayout, adviseRemovedPreconditionBlock, refuseCICheckBlocks: ${LAYOUT_DECLARATIONS.renderTreeWithLayout}; ${LAYOUT_DECLARATIONS.adviseRemovedPreconditionBlock}`
+    `dispatch-blocks.go does not build against ${mix} at ${commit}: no one form of its layout glue matches what ${path.join(mix, "internal", "dispatch", "docs")} declares of renderTreeWithLayout, adviseRemovedPreconditionBlock, refuseCICheckBlocks: ${LAYOUT_DECLARATIONS.renderTreeWithLayout}; ${LAYOUT_DECLARATIONS.adviseRemovedPreconditionBlock}`
   );
   const probe = (module: string, source: string) =>
     runProbe(probedModule(module, [[LAYOUT_GLUE.placed, source]], "docs"));
@@ -758,7 +754,7 @@ function readBackModule(...names: (keyof typeof READ_BACK_DECLARATIONS)[]): stri
 
 test("the read-back glue selects buildable forms and refuses a mix", () => {
   const commit = "c".repeat(40);
-  const { declared, rendered, searched, undeclared } = READ_BACK_GLUE.forms;
+  const { declared, rendered, undeclared } = READ_BACK_GLUE.forms;
   const both = readBackModule("editBatch.readBack", "EditOutcome.Written");
   const native = readBackModule("editBatch.readBackOffsets", "EditOutcome.Written");
   const none = readBackModule();
@@ -767,20 +763,6 @@ test("the read-back glue selects buildable forms and refuses a mix", () => {
     rendered.source,
     undeclared.source,
   ]);
-  const withSearches = readBackModule("editBatch.readBackOffsets", "EditOutcome.Written");
-  writeFileSync(
-    path.join(withSearches, "internal", "dispatch", "docs", "searches.go"),
-    [
-      "package docs",
-      "",
-      "type writeSearches struct{}",
-      "",
-      "func (w writeSearches) documentRendering(valid pmdoc.ValidDocument) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {",
-      '\treturn "", nil, nil, nil',
-      "}",
-    ].join("\n")
-  );
-  expect(readBackGlue(withSearches, commit)).toBe(searched.source);
   const unrelated = readBackModule();
   for (const declaration of [
     "func (other) readBack() {}",
@@ -797,11 +779,11 @@ test("the read-back glue selects buildable forms and refuses a mix", () => {
   const docs = (module: string) => path.join(module, "internal", "dispatch", "docs");
   const methodOnly = readBackModule("editBatch.readBack");
   expect(() => readBackGlue(methodOnly, commit)).toThrow(
-    `dispatch-blocks.go does not build against ${methodOnly} at ${commit}: no one form of its read-back glue matches what ${docs(methodOnly)} declares of editBatch.readBack, EditOutcome.Written, writeSearches.documentRendering: ${READ_BACK_DECLARATIONS["editBatch.readBack"]}`
+    `dispatch-blocks.go does not build against ${methodOnly} at ${commit}: no one form of its read-back glue matches what ${docs(methodOnly)} declares of editBatch.readBack, EditOutcome.Written: ${READ_BACK_DECLARATIONS["editBatch.readBack"]}`
   );
   const memberOnly = readBackModule("EditOutcome.Written");
   expect(() => readBackGlue(memberOnly, commit)).toThrow(
-    `dispatch-blocks.go does not build against ${memberOnly} at ${commit}: no one form of its read-back glue matches what ${docs(memberOnly)} declares of editBatch.readBack, EditOutcome.Written, writeSearches.documentRendering: Written string`
+    `dispatch-blocks.go does not build against ${memberOnly} at ${commit}: no one form of its read-back glue matches what ${docs(memberOnly)} declares of editBatch.readBack, EditOutcome.Written: Written string`
   );
   const mixed = readBackModule(
     "editBatch.readBack",
@@ -973,7 +955,7 @@ function admittedCallerModule(declaration?: keyof typeof ADMITTED_CALLER_DECLARA
 test("the admitted-caller glue selects buildable forms that carry a caller on each key the api package declares, and refuses another declaration", () => {
   const commit = "4".repeat(40);
   const { declared, undeclared } = ADMITTED_CALLER_GLUE.forms;
-  expect(admittedCallerGlue(ENVOY_MODULE, commit)).toBe(declared.source);
+  expect(selectParserBuild(ENVOY_MODULE, commit).forms.admittedCallerGlue).toBeNull();
   const declaring = admittedCallerModule("declared");
   const none = admittedCallerModule();
   expect([declaring, none].map((module) => admittedCallerGlue(module, commit))).toEqual([
@@ -1013,13 +995,28 @@ test("the prepared-upload glue takes the form whose upload readers the api packa
   const { prepare, read, other } = PREPARED_UPLOAD_DECLARATIONS;
   const module = (...declarations: string[]) =>
     plantedModule({ "internal/dispatch/api/artifacts.go": ["package api", "", ...declarations] });
-  expect(preparedUploadGlue(ENVOY_MODULE, commit)).toBe(declared.source);
+  expect(selectParserBuild(ENVOY_MODULE, commit).forms.preparedUploadGlue).toBeNull();
   expect(preparedUploadGlue(module(prepare, read), commit)).toBe(declared.source);
   expect(preparedUploadGlue(module(), commit)).toBe(undeclared.source);
   for (const declarations of [[other, read], [prepare]]) {
     expect(() => preparedUploadGlue(module(...declarations), commit)).toThrow(
       `declares of prepareArtifactUpload, readPreparedArtifactUpload: ${declarations.join("; ")}`
     );
+  }
+});
+
+test("the split parser decodes typed request bodies in both API packages", () => {
+  expect(built.glue).toBe("WriteHandlerError(w, r, err)");
+  const parser = built.under(caseBlockSchema(JSON.parse(built.embeddedSchema())).staged);
+  for (const [route, body, invalid] of [
+    ["POST /api/v1/issues", '{"project":"example"}', '{"project":42}'],
+    ["POST /api/v1/issues/{key}/claim", '{"force":true}', '{"force":42}'],
+  ] as const) {
+    expect(parser.readBody(route, body)).toEqual({ refusal: undefined, untyped: false });
+    expect(parser.readBody(route, invalid)).toMatchObject({
+      refusal: { status: 400, body: { code: "INVALID_JSON" } },
+      untyped: false,
+    });
   }
 });
 
@@ -1082,106 +1079,4 @@ test("a quote in a plan task that holds a stored size is anchored, not refused",
       id: "ses-owner",
     })
   ).toEqual({ quote: "open asks", block_id: body?.id });
-});
-
-const COVERAGE_DECLARATIONS = {
-  unguarded: [
-    "type EditOutcome struct {",
-    "\tApplied         int",
-    "\tUnguardedBlocks []model.EditBlockPrecondition",
-    "}",
-    "",
-    "func requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string) (unguarded []model.EditBlockPrecondition, err error) {",
-    '\tif precondition.Document == "refused" {',
-    '\t\treturn nil, errors.New("requirePreconditionCoverage refused " + ops[0].Op)',
-    "\t}",
-    '\treturn []model.EditBlockPrecondition{{ID: ops[0].Op, Token: "read " + precondition.Document}}, nil',
-    "}",
-  ],
-  searched: [
-    "type EditOutcome struct {",
-    "\tApplied         int",
-    "\tUnguardedBlocks []model.EditBlockPrecondition",
-    "}",
-    "",
-    "type writeSearches struct{}",
-    "",
-    "func requirePreconditionCoverage(w writeSearches, tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string) (unguarded []model.EditBlockPrecondition, err error) {",
-    "\treturn nil, nil",
-    "}",
-  ],
-} as const;
-
-function coverageModule(form: keyof typeof COVERAGE_DECLARATIONS): string {
-  return plantedModule({
-    "internal/dispatch/model/edits.go": [
-      "package model",
-      "",
-      "type EditBlockPrecondition struct {",
-      "\tID    string",
-      "\tToken string",
-      "}",
-    ],
-    "internal/dispatch/docs/edits.go": [
-      "package docs",
-      "",
-      `import (\n\t"errors"\n\n\t"${DISPATCH}/model"\n)`,
-      "",
-      "var _ = errors.New",
-      "",
-      "type batchTree struct{}",
-      "type SkillScenariosTokens struct {",
-      "\tDocument string",
-      "\tBlocks map[string]string",
-      "}",
-      "type ErrPreconditionFailed struct { Unguarded []model.EditBlockPrecondition }",
-      'func (*ErrPreconditionFailed) Error() string { return "precondition failed" }',
-      "",
-      ...COVERAGE_DECLARATIONS[form],
-    ],
-    "internal/dispatch/docs/probe.go": [
-      "package docs",
-      "",
-      `import "${DISPATCH}/model"`,
-      "",
-      "func Probe() []any {",
-      "\tanswers := []any{}",
-      '\tfor _, guard := range []string{"refused", "taken"} {',
-      '\t\tunguarded, err := skillScenariosCoverage(&batchTree{}, []model.EditOp{{Op: "replace"}}, model.EditPrecondition{Document: guard}, SkillScenariosTokens{})',
-      "\t\tanswers = append(answers, text(err), skillScenariosUnguarded(EditOutcome{Applied: 1}, unguarded))",
-      "\t}",
-      "\treturn answers",
-      "}",
-      "",
-      ...ERROR_TEXT_HELPER,
-    ],
-  });
-}
-
-test("searched coverage is selected only for the declaration that takes the write's searches", () => {
-  const commit = "8".repeat(40);
-  expect(coverageGlue(coverageModule("searched"), commit)).toBe(
-    COVERAGE_GLUE.forms.searched.source
-  );
-  expect(coverageGlue(coverageModule("unguarded"), commit)).toBe(
-    COVERAGE_GLUE.forms.unguarded.source
-  );
-});
-
-test("the searches glue is the one whose renderTree the docs package declares", () => {
-  const commit = "9".repeat(40);
-  const { searched, unsearched } = SEARCHES_GLUE.forms;
-  const withSearches = docsModule("renderTree");
-  const docs = path.join(withSearches, "internal", "dispatch", "docs");
-  writeFileSync(
-    path.join(docs, "searches.go"),
-    "package docs\n\nfunc (w writeSearches) renderTree(tree *pmdoc.Node) (string, error) {}\n"
-  );
-  expect(searchesGlue(withSearches, commit)).toBe(searched.source);
-  expect(searchesGlue(docsModule("renderTree"), commit)).toBe(unsearched.source);
-  writeFileSync(
-    path.join(docs, "searches.go"),
-    "package docs\n\nfunc (w writeSearches) renderTree(tree *pmdoc.Node) string {}\n"
-  );
-  expect(() => searchesGlue(withSearches, commit)).toThrow(/no one form of its searches glue/);
 });

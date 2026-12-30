@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -150,7 +152,7 @@ func seedAcceptanceRun(t *testing.T, pool *store.Pool, key, task string, starts 
 			return fmt.Errorf("the acceptance's run %+v does not name attempt %d under %s at generation 1", run, starts, agent)
 		}
 		ref := run.Ref
-		if _, err := tx.Exec(ctx, `update step_starts set started_at = $7, record = jsonb_set(record, '{started_at}', to_jsonb($7::timestamptz))
+		if _, err := tx.Exec(ctx, `update retained_runs set started_at = $7, record = jsonb_set(record, '{started_at}', to_jsonb($7::timestamptz))
 			where issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`,
 			ref.Issue(), int64(ref.Generation()), ref.Task().String(), ref.Kind(), ref.Position(), ref.Starts(), started); err != nil {
 			return err
@@ -168,7 +170,7 @@ func seedAcceptanceRun(t *testing.T, pool *store.Pool, key, task string, starts 
 	}
 }
 
-func ownerRunner(pool *store.Pool, records record.Store, publisher outboxNotices, sup *supervisor, now func() time.Time) *outbox {
+func ownerRunner(pool *store.Pool, records record.Store, publisher notify.Roles, sup *supervisor, now func() time.Time) *outbox {
 	return &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
 		project: "legion", now: now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: now}
 }
@@ -274,7 +276,7 @@ func TestATakenOwnerStepTaskRecordsWhomTheStepReached(t *testing.T) {
 			t.Fatalf("apply the owner's ready %s: %v", id, err)
 		}
 	}
-	write := func(t *testing.T, r *acceptanceRig, confirmed bool) {
+	put := func(t *testing.T, r *acceptanceRig, confirmed bool, kept []byte) error {
 		t.Helper()
 		c, found, err := r.st.ReadClaim(r.ctx, r.token)
 		if err != nil || !found {
@@ -282,19 +284,24 @@ func TestATakenOwnerStepTaskRecordsWhomTheStepReached(t *testing.T) {
 		}
 		run := supervise.OwnerStepRun{Task: r.task, Kind: "step", Place: 5, Starts: 1}
 		d := supervise.Delivery{ID: "outbox:9", Task: "Accept the widget.", Phase: phase.Accepting, Generation: 1, OwnerStep: &run,
-			MinPluginContract: 1, QueuedAt: base.Add(-time.Second)}
+			MinPluginContract: 1, QueuedAt: base.Add(-time.Second), Kept: kept}
 		if confirmed {
 			d.ConfirmedAt = base
 		}
 		c.Pending = &d
-		if _, err := recordingOwnerTold(r.st, r.records).PutClaimAndDelivery(r.ctx, supervise.StoredClaim(c), d); err != nil {
+		_, err = recordingOwnerTold(r.st, r.records).PutClaimAndDelivery(r.ctx, supervise.StoredClaim(c), d)
+		return err
+	}
+	write := func(t *testing.T, r *acceptanceRig, confirmed bool, kept []byte) {
+		t.Helper()
+		if err := put(t, r, confirmed, kept); err != nil {
 			t.Fatalf("write the owner's claim with its owner-step task: %v", err)
 		}
 	}
 	t.Run("a relaunch that resumed the session", func(t *testing.T) {
 		t.Parallel()
 		r := newOwnerRig(t, idle)
-		write(t, r, true)
+		write(t, r, true, nil)
 		ready(r, "ready-2", 2)
 		if told := r.told(); told != 0 {
 			t.Fatalf("the ready of the session that took the owner-step task queued %d owner-steps, want none", told)
@@ -303,7 +310,7 @@ func TestATakenOwnerStepTaskRecordsWhomTheStepReached(t *testing.T) {
 	t.Run("a fresh session", func(t *testing.T) {
 		t.Parallel()
 		r := newOwnerRig(t, idle)
-		write(t, r, true)
+		write(t, r, true, nil)
 		r.exec(`update claims set session = 'ses-fresh' where token = $1`, string(r.token))
 		ready(r, "ready-2", 2)
 		if told := r.told(); told != 1 {
@@ -313,9 +320,9 @@ func TestATakenOwnerStepTaskRecordsWhomTheStepReached(t *testing.T) {
 	t.Run("a task no turn confirmed records nothing", func(t *testing.T) {
 		t.Parallel()
 		r := newOwnerRig(t, idle)
-		write(t, r, false)
+		write(t, r, false, nil)
 		var session string
-		if err := r.pool.QueryRow(r.ctx, `select owner_told_session from step_starts where issue = $1 and kind = 'step' and place = 5 and starts = 1`,
+		if err := r.pool.QueryRow(r.ctx, `select owner_told_session from retained_runs where issue = $1 and kind = 'step' and place = 5 and starts = 1`,
 			r.issue.Key).Scan(&session); err != nil {
 			t.Fatalf("read whom the owner step reached: %v", err)
 		}
@@ -323,6 +330,36 @@ func TestATakenOwnerStepTaskRecordsWhomTheStepReached(t *testing.T) {
 			t.Fatalf("the write of an unconfirmed owner-step task recorded the step reached session %q, want nobody", session)
 		}
 	})
+	for held, pass := range longPasses {
+		t.Run("a task that holds a person's answer too, during a pass "+held, func(t *testing.T) {
+			t.Parallel()
+			r := newOwnerRig(t, idle)
+			answer := record.DecisionMark{Issue: r.issue.Key, Ref: "dispatch://" + r.issue.Key + "/ask/1", At: base,
+				Decision: record.DecisionAskAnswered, Actor: "user:alice"}
+			if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+				return r.records.AddParkedDecision(ctx, tx, answer.Parked())
+			}); err != nil {
+				t.Fatalf("keep the person's answer: %v", err)
+			}
+			kept, err := json.Marshal(record.KeptDecisions{Decisions: []record.DecisionMark{answer}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			write(t, r, false, kept)
+			if err := duringAPass(t, r.st.Pool(), pass, func() error { return put(t, r, true, kept) }); err != nil {
+				t.Fatalf("confirm the owner's task: %v", err)
+			}
+			var owed int
+			var session string
+			if err := r.pool.QueryRow(r.ctx, `select (select count(*) from parked_decisions), owner_told_session from retained_runs
+				where issue = $1 and kind = 'step' and place = 5 and starts = 1`, r.issue.Key).Scan(&owed, &session); err != nil {
+				t.Fatalf("read what the task told: %v", err)
+			}
+			if owed != 0 || session == "" {
+				t.Fatalf("the confirmed task leaves %d answers owed and records the step reached session %q, want none owed and the owner's session", owed, session)
+			}
+		})
+	}
 }
 
 func markOwnerStepTold(ctx context.Context, tx pgx.Tx, records record.Store, issue string, notice record.NoticeStep, told record.OwnerTold) error {

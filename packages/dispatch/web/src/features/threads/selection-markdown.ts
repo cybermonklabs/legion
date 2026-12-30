@@ -75,7 +75,7 @@ export function escapeMarkdownText(text: string): string {
     if (char === "_") {
       const intraword = word.test(text.charAt(index - 1)) && word.test(text.charAt(index + 1));
       out += intraword ? "_" : "\\_";
-    } else if ("\\`*[]~!".includes(char)) {
+    } else if ("\\`*[]~".includes(char)) {
       out += `\\${char}`;
     } else if (char === "<" && /[A-Za-z/!?]/.test(text.charAt(index + 1))) {
       out += "\\<";
@@ -102,26 +102,11 @@ function codeSpan(text: string): string {
   return `${fence}${pad}${text}${pad}${fence}`;
 }
 
-function escapeLiteralText(value: string): string {
-  return value
-    .replace(/&(?=#?\w+;)/g, "&amp;")
-    .replace(/\\/g, "\\\\")
-    .replace(/\n/g, "&#10;")
-    .replace(/\r/g, "&#13;");
+function destination(href: string): string {
+  return /[\s()<>]/.test(href) ? `<${href.replace(/[<>]/g, encodeURIComponent)}>` : href;
 }
 
-function destination(href: string, title = ""): string {
-  const escaped = escapeLiteralText(href);
-  const address = /[\s()<>]/.test(href)
-    ? `<${escaped.replace(/[<>]/g, encodeURIComponent)}>`
-    : escaped;
-  if (title === "") return address;
-  return `${address} "${escapeLiteralText(title).replace(/"/g, '\\"')}"`;
-}
-
-function pictureAlt(text: string): string {
-  return escapeMarkdownText(text).replace(/\r/g, "&#13;");
-}
+const LINKED_PICTURE = "img[data-link], [data-dispatch-picture], [data-dispatch-doc-picture]";
 
 interface Context {
   readonly prefix: string;
@@ -297,7 +282,7 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
   };
 
   const codeBlock = (pre: Element, ctx: Context): void => {
-    const code = selectedText(pre).replace(/\r\n?/g, "\n").replace(/\n+$/, "");
+    const code = selectedText(pre).replace(/\n+$/, "");
     if (code.trim() === "") return;
     const language =
       pre.getAttribute("data-language") ??
@@ -305,42 +290,36 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
       "";
     const longest = Math.max(0, ...[...code.matchAll(/`{3,}/g)].map((run) => run[0].length));
     const fence = "`".repeat(Math.max(3, longest + 1));
-    writer.block(`${fence}${escapeLiteralText(language)}\n${code}\n${fence}`, ctx);
+    writer.block(`${fence}${language}\n${code}\n${fence}`, ctx);
   };
 
   const link = (anchor: Element, ctx: Context): void => {
     const reference = anchor.getAttribute("data-dispatch-ref");
-    const picture = anchor.querySelector(
-      reference === null
-        ? "img, [data-dispatch-picture]"
-        : "img[data-link], [data-dispatch-picture]"
-    );
-    const image = picture?.tagName === "IMG" ? picture : picture?.querySelector("img");
-    const selectedPicture =
-      picture !== null &&
-      (image != null
-        ? range.intersectsNode(image)
-        : range.intersectsNode(picture) && selectedText(picture) === picture.textContent);
-    if (reference !== null && !selectedPicture) {
+    const linked = anchor.querySelector(LINKED_PICTURE);
+    if (reference !== null && linked === null) {
       writer.append(reference, ctx);
       return;
     }
     const href =
-      (selectedPicture ? anchor.getAttribute("data-dispatch-href") : null) ??
-      reference ??
-      (selectedPicture ? anchor.getAttribute("data-dispatch-missing") : null) ??
-      anchor.getAttribute("data-dispatch-href") ??
-      anchor.getAttribute("href") ??
-      "";
-    if (
-      selectedPicture &&
-      href !== "" &&
-      anchor.hasAttribute("data-dispatch-href") &&
-      !picture.hasAttribute("data-link") &&
-      (picture.getAttribute("src") ?? "").startsWith("blob:")
-    ) {
+      reference ?? anchor.getAttribute("data-dispatch-href") ?? anchor.getAttribute("href") ?? "";
+    if (linked !== null) {
+      const image = linked.matches("img") ? linked : linked.querySelector("img");
+      const source =
+        linked.getAttribute("data-dispatch-picture") ??
+        linked.getAttribute("data-dispatch-doc-picture") ??
+        linked.getAttribute("src") ??
+        "";
+      const alt = escapeMarkdownText(
+        image?.getAttribute("alt") ?? linked.getAttribute("data-picture-caption") ?? ""
+      );
+      const picture = `![${alt}](${destination(source)})`;
+      writer.append(href === "" ? picture : `[${picture}](${destination(href)})`, ctx);
+      return;
+    }
+    const picture = anchor.querySelector("img");
+    if (picture !== null && href !== "") {
       writer.append(
-        `![${pictureAlt(picture.getAttribute("alt") ?? "")}](${destination(href, picture.getAttribute("title") ?? "")})`,
+        `![${escapeMarkdownText(picture.getAttribute("alt") ?? "")}](${destination(href)})`,
         ctx
       );
       return;
@@ -349,52 +328,28 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
     children(anchor, ctx);
     if (href === "") return;
     const plain = selectedText(anchor).trim();
-    if (
-      !selectedPicture &&
-      plain === href &&
-      !/[\n\r]/.test(href) &&
-      /^(https?:|mailto:|dispatch:)/.test(href)
-    ) {
+    if (plain === href && /^(https?:|mailto:|dispatch:)/.test(href)) {
       writer.replaceSince(start, href);
       return;
     }
-    writer.wrapSince(
-      start,
-      "[",
-      `](${destination(href, selectedPicture ? (anchor.getAttribute("title") ?? "") : "")})`
-    );
+    writer.wrapSince(start, "[", `](${destination(href)})`);
   };
 
   const marked = (node: Element, tag: string, ctx: Context, inner: Context): boolean => {
-    const picture = node.getAttribute("data-dispatch-picture");
-    const image = picture === null ? null : node.querySelector("img");
-    if (
-      picture !== null &&
-      (image === null ? selectedText(node) === node.textContent : range.intersectsNode(image))
-    ) {
-      const alt = pictureAlt(
-        node.getAttribute("data-picture-alt") ?? node.getAttribute("data-picture-caption") ?? ""
-      );
-      writer.append(
-        `![${alt}](${destination(picture, node.getAttribute("data-picture-title") ?? "")})`,
-        ctx
-      );
-      return true;
-    }
     if (tag === "PRE") {
       codeBlock(node, ctx);
       return true;
     }
     if (CODE_TAGS[tag] === true) {
-      const code = selectedText(node).replace(/\s*[\n\r]\s*/g, " ");
+      const code = selectedText(node).replace(/\s*\n\s*/g, " ");
       if (code !== "") writer.append(codeSpan(code), ctx);
       return true;
     }
     if (tag === "IMG") {
-      const src = node.getAttribute("src") ?? node.getAttribute("data-held-image-src") ?? "";
+      const src = node.getAttribute("src") ?? "";
       if (src !== "") {
-        const alt = pictureAlt(node.getAttribute("alt") ?? "");
-        writer.append(`![${alt}](${destination(src, node.getAttribute("title") ?? "")})`, ctx);
+        const alt = escapeMarkdownText(node.getAttribute("alt") ?? "");
+        writer.append(`![${alt}](${destination(src)})`, ctx);
       }
       return true;
     }

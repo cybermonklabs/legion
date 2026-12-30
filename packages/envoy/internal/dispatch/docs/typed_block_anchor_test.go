@@ -362,8 +362,7 @@ func TestEveryAnchorInsideATypedBlockLandsBesideIt(t *testing.T) {
 }
 
 func routeAnswer(tree *pmdoc.Node, op model.EditOp) (*pmdoc.Node, EditOutcome, error) {
-	w := testSearches()
-	batch, err := applyBatch(w, newBatchTree(tree), []model.EditOp{op}, nil, "")
+	batch, err := applyBatch(newBatchTree(tree), []model.EditOp{op}, nil, "", notInTransaction)
 	if err != nil {
 		return nil, EditOutcome{}, err
 	}
@@ -373,7 +372,7 @@ func routeAnswer(tree *pmdoc.Node, op model.EditOp) (*pmdoc.Node, EditOutcome, e
 		return nil, EditOutcome{}, err
 	}
 	if outcome.Changed {
-		markdown, offsets, _, err := w.documentRendering(written)
+		markdown, offsets, err := documentMarkdownValidWithOffsets(written)
 		if err != nil {
 			return nil, EditOutcome{}, err
 		}

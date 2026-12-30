@@ -13,9 +13,47 @@ import { agentIn, livePath, messageTurn, runCurrent, runId, seed, writer } from 
 import { setLiveSessions } from "./agents";
 import { createIssue, createMessage, createProject } from "./api";
 import { askCard } from "./inbox-pane";
+import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 
+const abortsUnanswered = knownMisses(
+  {
+    project: "stub",
+    request: "GET //stub/api/v1/agents/e2e-run-agent/messages",
+    row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
+  },
+  {
+    project: "stub",
+    request:
+      "GET //stub/api/v1/reference-reads?read=%2Fapi%2Fv1%2Fasks%2F472be0c6-bd42-445d-a0f6-5ad75e9d1ffb&read=%2Fapi%2Fv1%2Fasks%2F6a073b84-a5ee-4610-ad95-2c954b612605",
+    row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
+  },
+  {
+    project: "stub",
+    request:
+      "PUT //stub/api/v1/me/documents/ecb1807d-bdbf-4076-8c89-bccd9fca6d6f/read body:2430f1a2ad2982d0067885488a4c89e21ad1d7c83b115ba8f1b20acc88dfaea8",
+    row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
+  },
+  {
+    project: "stub-phone",
+    request: "GET //stub/api/v1/agents/e2e-run-agent/messages",
+    row: "a tap on a board card's agent link opens the agent rather than dragging the card @phone @phone-only",
+  },
+  {
+    project: "stub-phone",
+    request: "GET //stub/api/v1/issues?open=true&project=AGT",
+    row: "a tap on a board card's agent link opens the agent rather than dragging the card @phone @phone-only",
+  },
+  {
+    project: "stub-phone",
+    request: "GET //stub/api/v1/agents/e2e-run-agent/messages",
+    row: "on a phone the ask card's asker still opens its copy handles, and the live link beside it opens the conversation @phone @phone-only",
+  }
+);
+
 const test = stubbed(seed);
+
+test.use({ abortsUnanswered });
 
 const longNameTest = stubbed(async () => {
   const title = "INFRA_440_implementer_round_2_resumed_ok";

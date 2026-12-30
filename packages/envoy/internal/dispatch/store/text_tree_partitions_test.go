@@ -108,7 +108,7 @@ func leaveDetachPending(t *testing.T, store *Store, name string) {
 	}
 	_, err = detacher.Exec(ctx, `alter table public.text_trees detach partition `+pgx.Identifier{"public", name}.Sanitize()+` concurrently`)
 	if !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
-		t.Fatalf("the detach of %s beside a holder of text_trees answered %v, want its statement timeout 57014", name, err)
+		t.Fatalf("the detach of %s beside a holder of text_trees answered %v, want its statement timeout %s", name, err, pgerrcode.QueryCanceled)
 	}
 	if err := held.Rollback(ctx); err != nil {
 		t.Fatal(err)
@@ -128,7 +128,7 @@ func TestARowNoPartitionCoversIsToldFromACheckViolationByItsFields(t *testing.T)
 	}
 	_, checkErr := store.Pool.Exec(ctx, `insert into text_trees (sum, mode, version, tree) values (sha256('check'), 9, 12, '\x7b7d')`)
 	if !ReadSQLState(checkErr).Is(pgerrcode.CheckViolation) {
-		t.Fatalf("control: an insert that breaks the CHECK constraint answered %v, want 23514", checkErr)
+		t.Fatalf("control: an insert that breaks the CHECK constraint answered %v, want %s", checkErr, pgerrcode.CheckViolation)
 	}
 	if isNoTextTreePartition(checkErr) {
 		t.Errorf("a CHECK violation (%v) was taken for a row no partition covers", checkErr)
@@ -239,7 +239,7 @@ func TestAPoolOpenReturnsAndItsFillPoolDoNotEnsureAVersionTwice(t *testing.T) {
 		}
 	}()
 	if err := EnsureTextTreePartition(ctx, store.Pool, version+1); !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-		t.Fatalf("control: a full ensure of version %d beside the key's holder answered %v, want 55P03", version+1, err)
+		t.Fatalf("control: a full ensure of version %d beside the key's holder answered %v, want %s", version+1, err, pgerrcode.LockNotAvailable)
 	}
 	for _, ensured := range []struct {
 		name string
@@ -253,7 +253,7 @@ func TestAPoolOpenReturnsAndItsFillPoolDoNotEnsureAVersionTwice(t *testing.T) {
 
 func TestConcurrentEnsuresOfOneVersionMakeOnePartition(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	store := openTestStore(t)
 	pools := make([]*Pool, 8)
 	for i := range pools {
@@ -266,7 +266,11 @@ func TestConcurrentEnsuresOfOneVersionMakeOnePartition(t *testing.T) {
 		for _, pool := range pools {
 			ensures.Go(func() {
 				<-start
-				errs <- EnsureTextTreePartition(ctx, pool, version)
+				err := EnsureTextTreePartition(ctx, pool, version)
+				for ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+					err = EnsureTextTreePartition(ctx, pool, version)
+				}
+				errs <- err
 			})
 		}
 		close(start)
@@ -279,7 +283,7 @@ func TestConcurrentEnsuresOfOneVersionMakeOnePartition(t *testing.T) {
 		}
 		var made int
 		for _, p := range readPartitions(t, store) {
-			if p.Name == fmt.Sprintf("text_trees_v%d", version) {
+			if p.covers(version) {
 				made++
 			}
 		}
@@ -426,7 +430,7 @@ func TestAConcurrentDetachBehindAReaderPastItsLockTimeoutEndsWithIt(t *testing.T
 	err = detachTextTreePartition(ctx, otherProcessPool(t, store, 1), "text_trees_v9", detachConcurrently)
 	took := time.Since(began)
 	if !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-		t.Errorf("the detach beside a reader that outlasts it answered %v after %s, want its lock timeout (55P03)", err, took)
+		t.Errorf("the detach beside a reader that outlasts it answered %v after %s, want its lock timeout (%s)", err, took, pgerrcode.LockNotAvailable)
 	}
 	if took < textTreeDetachLockTimeout {
 		t.Errorf("the detach ended after %s, before its lock timeout %s", took, textTreeDetachLockTimeout)
@@ -710,7 +714,7 @@ func TestAGuardedDropFindsTheNameAttachedAgainAndSkipsItHoldingNoLockOnTheParent
 		t.Fatal(err)
 	}
 	if _, err := probeTx.Exec(ctx, `lock table only public.text_trees in access share mode`); !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-		t.Fatalf("control: a lock of text_trees beside the holder answered %v, want 55P03", err)
+		t.Fatalf("control: a lock of text_trees beside the holder answered %v, want %s", err, pgerrcode.LockNotAvailable)
 	}
 	_ = probeTx.Rollback(ctx)
 

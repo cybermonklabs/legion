@@ -11,12 +11,14 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/pmezard/go-difflib/difflib"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -33,15 +35,16 @@ import (
 )
 
 type subcommand struct {
-	name string
-	run  func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int
+	name        string
+	run         func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int
+	writesLines bool
 }
 
 var subcommands = []subcommand{
-	{"ci-purge", ciPurge},
-	{"ci-backfill", ciBackfill},
-	{"ci-lane", ciLane},
-	{"backfill-block-ids", func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
+	{name: "ci-purge", writesLines: true, run: ciPurge},
+	{name: "ci-backfill", writesLines: true, run: ciBackfill},
+	{name: "ci-lane", writesLines: true, run: ciLane},
+	{name: "backfill-block-ids", run: func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
 		origins, err := rebuildRefsOrigins(env, loadServerURL(env))
 		if err != nil {
 			fmt.Fprintf(stdout, "backfill-block-ids: %v\n", err)
@@ -49,7 +52,7 @@ var subcommands = []subcommand{
 		}
 		return backfillBlockIDs(ctx, env.get("DATABASE_URL"), specRootsSetting(env), origins, stdout)
 	}},
-	{"backfill-anchor-blocks", func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
+	{name: "backfill-anchor-blocks", run: func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
 		origins, err := rebuildRefsOrigins(env, loadServerURL(env))
 		if err != nil {
 			fmt.Fprintf(stdout, "backfill-anchor-blocks: %v\n", err)
@@ -57,18 +60,18 @@ var subcommands = []subcommand{
 		}
 		return backfillAnchorBlocks(ctx, env.get("DATABASE_URL"), specRootsSetting(env), origins, stdout)
 	}},
-	{"backfill-graph-store", func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
+	{name: "backfill-graph-store", run: func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
 		return backfillGraphStore(ctx, env.get("DATABASE_URL"), stdout)
 	}},
 	// kept for one release: decisions-step
-	{"restore-answered-asks", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+	{name: "restore-answered-asks", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return runDecisionsStep(ctx, "restore-answered-asks", false, args, env, stdout, stderr)
 	}},
 	// kept for one release: decisions-step
-	{"convert-decisions", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+	{name: "convert-decisions", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return runDecisionsStep(ctx, "convert-decisions", true, args, env, stdout, stderr)
 	}},
-	{"rebuild-refs", func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
+	{name: "rebuild-refs", run: func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
 		serverURL := loadServerURL(env)
 		origins, err := rebuildRefsOrigins(env, serverURL)
 		if err != nil {
@@ -77,64 +80,82 @@ var subcommands = []subcommand{
 		}
 		return rebuildRefs(ctx, env.get("DATABASE_URL"), serverURL, origins, stdout)
 	}},
-	{"redeliver-webhooks", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
+	{name: "redeliver-webhooks", writesLines: true, run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return redeliverWebhooks(ctx, args, env, stdout)
 	}},
-	{"census", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+	{name: "census", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return census(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
-	{"versions", func(ctx context.Context, _ []string, env settingValues, stdout, stderr io.Writer) int {
+	{name: "versions", run: func(ctx context.Context, _ []string, env settingValues, stdout, stderr io.Writer) int {
 		return versions(ctx, env.get("DATABASE_URL"), stdout, stderr)
 	}},
-	{"backfill-files", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
+	{name: "backfill-files", run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return backfillFiles(ctx, args, env.get("DATABASE_URL"), strings.TrimSpace(env.get("DISPATCH_FILE_STORE_BUCKET")), files.Open, stdout)
 	}},
-	{"lens-kind-add", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+	{name: "lens-kind-add", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return lensKindAdd(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
-	{"premortem-convert", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+	{name: "premortem-convert", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return premortemConvert(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
-	{"keyword-versions-restore", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
+	{name: "keyword-versions-restore", run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return keywordVersionsRestore(ctx, args, env.get("DATABASE_URL"), stdout)
 	}},
-	{"stored-order", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
+	{name: "refill-issue-list-times", run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
+		return refillIssueListTimes(ctx, args, env.get("DATABASE_URL"), stdout)
+	}},
+	{name: "stored-order", run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return storedOrder(ctx, args, env.get("DATABASE_URL"), stdout)
 	}},
-	{"load-card-corpus", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+	{name: "load-card-corpus", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return loadCardCorpus(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
-	{"delivery-audit", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+	{name: "delivery-audit", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return deliveryAudit(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
-	{"project-owner", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+	{name: "project-owner", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return giveProject(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
-	{"config", configCommand},
-	{"migrate", migrateCommand},
-	{"issue-records", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+	{name: "recount-search-words", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return recountSearchWords(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+	}},
+	{name: "config", run: configCommand},
+	{name: "migrate", run: migrateCommand},
+	{name: "issue-records", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return issueRecords(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
-	{"merge-window-tail", mergeWindowTail},
-	{"settings", func(_ context.Context, _ []string, _ settingValues, stdout, stderr io.Writer) int {
+	{name: "merge-window-tail", run: mergeWindowTail},
+	{name: "versions-repack-check", run: versionsRepackCheck},
+	{name: "settings", run: func(_ context.Context, _ []string, _ settingValues, stdout, stderr io.Writer) int {
 		if err := writeSettings(stdout); err != nil {
 			fmt.Fprintf(stderr, "settings: %v\n", err)
 			return 1
 		}
 		return 0
 	}},
-	{"routes", func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
+	{name: "routes", run: func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
 		return writeRouteIndex(args, stdout, stderr)
 	}},
-	{"mounted-paths", func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
+	{name: "route-declarations", run: func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
+		return writeRouteDeclarations(args, stdout, stderr)
+	}},
+	{name: "mounted-paths", run: func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
 		return writeMountedPaths(args, stdout, stderr)
 	}},
-	{"operating-limits", func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
+	{name: "operating-limits", run: func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
 		return writeOperatingLimits(args, stdout, stderr)
 	}},
-	{"openapi", func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
+	{name: "openapi", run: func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
 		return writeOpenAPIDocument(args, stdout, stderr)
 	}},
+}
+
+func subcommandNamed(name string) (subcommand, bool) {
+	i := slices.IndexFunc(subcommands, func(sub subcommand) bool { return sub.name == name })
+	if i < 0 {
+		return subcommand{}, false
+	}
+	return subcommands[i], true
 }
 
 func writeRegistry[T any](name, key string, args []string, rows func() []T, stdout, stderr io.Writer) int {
@@ -150,11 +171,11 @@ func writeRegistry[T any](name, key string, args []string, rows func() []T, stdo
 }
 
 func runSubcommand(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+	if sub, ok := subcommandNamed(args[0]); ok {
+		return sub.run(ctx, args[1:], env, stdout, stderr)
+	}
 	names := make([]string, len(subcommands))
 	for i, sub := range subcommands {
-		if sub.name == args[0] {
-			return sub.run(ctx, args[1:], env, stdout, stderr)
-		}
 		names[i] = sub.name
 	}
 	fmt.Fprintf(stderr, "envoy-dispatch: unknown subcommand %q; the subcommands are %s, and envoy-dispatch with no argument serves\n", args[0], strings.Join(names, ", "))
@@ -176,7 +197,7 @@ func writeRouteIndex(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "routes: --version %d: the API's versions are 1 and 2\n", *version)
 		return 2
 	}
-	if err := api.WriteRouteIndex(stdout, *version); err != nil {
+	if err := app.WriteRouteIndex(stdout, *version); err != nil {
 		fmt.Fprintf(stderr, "routes: %v\n", err)
 		return 1
 	}
@@ -186,7 +207,7 @@ func writeRouteIndex(args []string, stdout, stderr io.Writer) int {
 func writeOpenAPIDocument(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("openapi", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	version := flags.Int("version", 0, "the version of the API whose document alone to write or check: 1 or 2; both where it is left out")
+	version := flags.Int("version", 0, "the version of the API whose public document alone to write or check: 1 or 2; every document of this build where it is left out")
 	out := flags.String("out", "", "write the --version document to this path instead of its entries (- for stdout); with --check, compare this file")
 	check := flags.Bool("check", false, "compare committed entries with a fresh render, write nothing, and exit 1 on a difference")
 	if err := flags.Parse(args); err != nil {
@@ -213,7 +234,10 @@ func writeOpenAPIDocument(args []string, stdout, stderr io.Writer) int {
 		if *version != 0 && file.Version != *version {
 			continue
 		}
-		path, fix := *out, "envoy-dispatch openapi"
+		path, fix := *out, "`envoy-dispatch openapi`"
+		if file.Path == api.OpenAPITestHooksDocumentPath {
+			fix = "`go run -tags testhooks ./cmd/dispatch openapi` in packages/envoy"
+		}
 		if path == "" {
 			found, err := committedOpenAPIPath(file.Path)
 			if err != nil {
@@ -222,12 +246,12 @@ func writeOpenAPIDocument(args []string, stdout, stderr io.Writer) int {
 			}
 			path = found
 		} else {
-			fix = fmt.Sprintf("envoy-dispatch openapi --version %d --out %s", file.Version, path)
+			fix = fmt.Sprintf("`envoy-dispatch openapi --version %d --out %s`", file.Version, path)
 		}
 		if *out == "" {
 			if *check {
 				if err := openapifiles.Check(path, file.Bytes); err != nil {
-					fmt.Fprintln(stderr, err)
+					fmt.Fprintf(stderr, "%v\nRegenerate with %s and commit the entries.\n", err, fix)
 					stale = true
 				}
 				continue
@@ -259,7 +283,7 @@ func writeOpenAPIDocument(args []string, stdout, stderr io.Writer) int {
 				return 1
 			}
 			fmt.Fprint(stdout, diff)
-			fmt.Fprintf(stderr, "%s is stale: run `%s`.\n", path, fix)
+			fmt.Fprintf(stderr, "%s is stale: run %s.\n", path, fix)
 			stale = true
 		case path == "-":
 			if _, err := stdout.Write(file.Bytes); err != nil {
@@ -303,6 +327,11 @@ func openMigrated(ctx context.Context, label, databaseURL string, out io.Writer)
 	if !ok {
 		return nil, false
 	}
+	if err := events.RaiseIDs(ctx, database.Pool); err != nil {
+		fmt.Fprintf(out, "%s: raise event ids: %v\n", label, err)
+		database.Pool.Close()
+		return nil, false
+	}
 	if err := schemanodes.InstallFromStore(poolguard.WithTransactionTracking(ctx), database.Pool); err != nil {
 		fmt.Fprintf(out, "%s: install the block schema from the store: %v\n", label, err)
 		database.Pool.Close()
@@ -316,12 +345,12 @@ func openMigratedWithoutBlockSchema(ctx context.Context, label, databaseURL stri
 		fmt.Fprintln(out, label+": DATABASE_URL is required")
 		return nil, false
 	}
-	database, err := store.Open(ctx, databaseURL)
+	database, err := store.Open(ctx, databaseURL, store.WithIndexBuildBudget(store.SmallIndexBuildBudget))
 	if err != nil {
 		fmt.Fprintf(out, "%s: open database: %v\n", label, err)
 		return nil, false
 	}
-	if err := database.MigrateForServing(ctx); err != nil {
+	if err := database.Migrate(ctx); err != nil {
 		fmt.Fprintf(out, "%s: migrate database: %v\n", label, err)
 		database.Pool.Close()
 		return nil, false
@@ -335,7 +364,7 @@ func openUnmigrated(ctx context.Context, label, databaseURL string, out io.Write
 		fmt.Fprintln(out, label+": DATABASE_URL is required")
 		return nil, false
 	}
-	check, err := store.CheckRequiredVersions(ctx, databaseURL)
+	check, err := store.CheckVersions(ctx, databaseURL)
 	if err != nil {
 		fmt.Fprintf(out, "%s: read which migrations the database has still to apply: %v\n", label, err)
 		return nil, false
@@ -645,22 +674,21 @@ func bucketlessProcesses(ctx context.Context, database *store.Store) ([]string, 
 }
 
 const keywordVersionsRestoreUsage = `usage: envoy-dispatch keyword-versions-restore
-The rollback of the keyword table's spec vectors (migration 20261202072449): it writes each issue version
+Undoes the narrowing of the keyword table's spec vectors (migration 20261202072449): it writes each issue version
 that the keyword fill's pass stored with its spec's vector once (marked 'version' in
 search_text_versions_spec) whole again, ts_filter(search, '{a}') || setweight(artifact_versions.search, 'C'),
 and deletes its mark in the same statement, in batches of at most 200 rows and 2 MB of vectors, each one
 transaction that first waits, for 1 s at most, for a batch of the keyword fill or of its pass under way;
 then it deletes every 'row' mark. A mark of a table a reset has since emptied, whose token is not the
 keyword fill's cursor row's, it deletes and writes no row.
-Run it before a rollback to a build before that migration, and roll back only once it exits 0 with failed=0.
+Every narrowed version is whole again only once it exits 0 with failed=0.
 It prints the line keyword-versions-restore: written=<n> failed=<n> stale=<n>, stale counting the marks of
 a table a reset emptied that it deleted and wrote no row for, with failed_rows= naming the first ten
 versions it could not write (whose spec version's vector is gone, or whose rebuilt whole vector's parts
 reach the 1,000,000-byte size guard): each keeps its narrowed vector and its mark, and the run exits 1.
 Where it refuses or stops, a second line says why, and the run exits 1.
-It refuses, with exit 1, while a live server process of this build serves and no process of an earlier
-build is in the fleet, since that process's pass would narrow each version again: start a process of the
-build you roll back to first, whose row holds that pass, or stop every process, then run it again.
+It refuses, with exit 1, while a live server process of this build serves, since that process's pass
+would narrow each version again: stop every process that serves, then run it again.
 It opens and migrates the database DATABASE_URL names, and can be run again at any time.
 `
 
@@ -695,8 +723,8 @@ func keywordVersionsRestore(ctx context.Context, args []string, databaseURL stri
 	var refused *textversions.RestoreRefusedError
 	switch {
 	case errors.As(err, &refused):
-		report += fmt.Sprintf("\nkeyword-versions-restore: refused: %v. Start a process of the build you roll back to, whose row holds "+
-			"their pass, or stop each of them, then run keyword-versions-restore again", err)
+		report += fmt.Sprintf("\nkeyword-versions-restore: refused: %v. Stop each of them, then run "+
+			"keyword-versions-restore again", err)
 		code = 1
 	case err != nil:
 		report += fmt.Sprintf("\nkeyword-versions-restore: stopped: %v", err)
@@ -766,7 +794,7 @@ func writeRebuildRefsReport(out io.Writer, report refs.Rebuild) {
 }
 
 func writeAnchorBlockBackfillReport(out io.Writer, result docs.AnchorBlockBackfill) {
-	fmt.Fprintf(out, "backfill-anchor-blocks: asks=%d comments=%d skipped=%d\n", result.Asks, result.Comments, result.Skipped)
+	fmt.Fprintf(out, "backfill-anchor-blocks: comments=%d skipped=%d\n", result.Comments, result.Skipped)
 }
 
 func writeBlockIDBackfillReport(out io.Writer, report docs.BlockIDBackfill) bool {

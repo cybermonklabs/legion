@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 type AuthCallout struct {
@@ -23,15 +24,8 @@ const calloutPingLines = "# a replica of the auth service that answers nothing i
 
 const privateProjectsTagLines = privateProjectsTagComment + "server_tags: [\"" + natsgrant.PrivateProjectsServerTag + "\"]\n"
 
-// privateProjectsTagComment is privateProjectsTagLines' comment line, which a private hub's step
-// render writes before its one server_tags line too (stepTagLines).
 const privateProjectsTagComment = "# this hub is rendered with privateProjects: nats-server names this tag in each authorization request it sends the auth service\n"
 
-// stepTagLines are the lines a layout step's render ends with in place of privateProjectsTagLines:
-// the step's tag (natslayout.StepTag), which Cipher's placement reads from each authorization
-// request, in one server_tags line beside the private-projects tag when the hub has one, since
-// nats-server's parser keeps only the last of two server_tags keys (conf/parse.go at v2.15.4).
-// They are part of CalloutLines, so a change of step rolls the clustered hub's pods.
 func stepTagLines(step natslayout.Step, private bool) string {
 	comment := "# this hub renders the account layout step " + string(step) + ": nats-server names its tag in each authorization request it sends the auth service\n"
 	tags := []string{natslayout.StepTag(step)}
@@ -82,6 +76,16 @@ func (a Authorization) validateCallout() error {
 		if err := a.Callout.validate(a); err != nil {
 			return err
 		}
+		if a.StreamsOperatorMade {
+			if err := a.refuseWiderService("streamsOperatorMade"); err != nil {
+				return err
+			}
+		}
+		for i, u := range a.Users {
+			if a.StreamsOperatorMade && u.NKey != "" && u.Name != a.Callout.ServiceUser && len(a.renderedPublish(u).Allow) == 0 {
+				return fmt.Errorf("%s %q: beside a callout, with the streams operator-made (streamsOperatorMade), a static user publishes no stream create, update, delete or restore, and it holds nothing else to publish; nats-server reads an empty publish allow list as every subject", u.label(i), u.Name)
+			}
+		}
 	}
 	if !a.PrivateProjects {
 		return nil
@@ -94,10 +98,8 @@ func (a Authorization) validateCallout() error {
 			return InputErrorf("privateProjects", "privateProjects: %s %q is noAuthUser: a client presenting no credential would become it while a project is private", u.label(i), u.Name)
 		}
 	}
-	service, _ := a.user(a.Callout.ServiceUser)
-	if field, entry, wide := serviceGrantRefusal(service); wide {
-		return InputErrorf("privateProjects", "privateProjects: callout.serviceUser %q: %s %q is wider than the auth service's grant, which subscribes %s and publishes only its replies under %s; with a wider grant the service user is a client that connects past the auth service",
-			service.Name, field, entry, calloutRequestSubject, calloutReplyPrefix)
+	if err := a.refuseWiderService("privateProjects"); err != nil {
+		return err
 	}
 	for i, u := range a.Users {
 		if u.Name == a.Callout.ServiceUser {
@@ -108,6 +110,23 @@ func (a Authorization) validateCallout() error {
 			what = "a static client user"
 		}
 		return InputErrorf("privateProjects", "privateProjects: %s %q: %s while a project is private; every client connects through the auth service, so callout.serviceUser %q is the only user", u.label(i), u.Name, what, a.Callout.ServiceUser)
+	}
+	return nil
+}
+
+func (a Authorization) renderedPublish(u User) *Rules {
+	if a.Callout == nil || !a.StreamsOperatorMade || u.Name == a.Callout.ServiceUser {
+		return u.Publish
+	}
+	narrowed := natsgrant.ForCallout(natsgrant.Permissions{Publish: u.Publish.Allow, PublishDeny: u.Publish.Deny})
+	return &Rules{Allow: narrowed.Publish, Deny: narrowed.PublishDeny}
+}
+
+func (a Authorization) refuseWiderService(setting string) error {
+	service, _ := a.user(a.Callout.ServiceUser)
+	if field, entry, wide := serviceGrantRefusal(service); wide {
+		return InputErrorf(setting, "%s: callout.serviceUser %q: %s %q is wider than the auth service's grant, which subscribes %s and publishes only its replies under %s; with a wider grant the service user is a client that connects past the auth service",
+			setting, service.Name, field, entry, calloutRequestSubject, calloutReplyPrefix)
 	}
 	return nil
 }
@@ -144,15 +163,18 @@ func (a Authorization) calloutParts() (block, tail, timeout string) {
 	case a.PrivateProjects:
 		tail += privateProjectsTagLines
 	}
-	return a.Callout.block(a.Users, account), tail, "  timeout: 2\n"
+	return a.Callout.block(a.Users, account, a.LoginLevel), tail + a.loginLevelMetadata(), "  timeout: 2\n"
 }
 
-func (c AuthCallout) block(users []User, account string) string {
+func (c AuthCallout) block(users []User, account string, level *int) string {
 	keys := []string{}
 	for _, u := range users {
 		if u.NKey != "" {
 			keys = append(keys, u.NKey)
 		}
+	}
+	if level != nil {
+		keys = append(keys, natslevel.UserName(*level))
 	}
 	ascii := PyJSONOptions{EnsureASCII: true}
 	text := "  auth_callout {\n" +

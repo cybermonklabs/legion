@@ -7,6 +7,7 @@ BROWSER_REAL_GROUPS = [
             "e2e/activity.e2e.ts",
             "e2e/ask-card-rewrite-instructions.e2e.ts",
             "e2e/reference-picker.e2e.ts",
+            "e2e/stock-browser-audio.e2e.ts",
         ],
     },
     {
@@ -31,8 +32,12 @@ BROWSER_REAL_GROUPS = [
     {
         "seconds": 35,
         "specs": [
+            "e2e/agent-activity.e2e.ts",
             "e2e/agent-codex-kinds.e2e.ts",
+            "e2e/agent-tool-parts.e2e.ts",
+            "e2e/agent-tool-runs.e2e.ts",
             "e2e/done.e2e.ts",
+            "e2e/issue-threads-tab.e2e.ts",
             "e2e/threads-order.e2e.ts",
         ],
     },
@@ -513,9 +518,10 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 35,
+        "seconds": 50,
         "specs": [
             "e2e/followers.e2e.ts",
+            "e2e/removal-request.e2e.ts",
             "e2e/tester-details-history-chord-probe.e2e.ts",
             "e2e/tester-details-subscribers-probe.e2e.ts",
             "e2e/tester-held-compose-reveal-probe.e2e.ts",
@@ -824,6 +830,11 @@ BROWSER_SPLIT_SPECS = {
             2020,
         ],
     },
+    "e2e/comment-focus.e2e.ts": {
+        "seconds": 35,
+        "size": "small",
+        "shards": [2208],
+    },
     "e2e/csp.e2e.ts": {
         "seconds": 51,
         "shards": [
@@ -980,6 +991,24 @@ BROWSER_SPLIT_SPECS = {
         "shards": [
             2100,
             2101,
+        ],
+    },
+    "e2e/links.e2e.ts": {
+        "seconds": 178,
+        "size": "small",
+        "shards": [
+            2196,
+            2197,
+            2198,
+            2199,
+            2200,
+            2201,
+            2202,
+            2203,
+            2204,
+            2205,
+            2206,
+            2207,
         ],
     },
     "e2e/markdown-table-width.e2e.ts": {

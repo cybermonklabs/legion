@@ -752,7 +752,8 @@ func endedGrantOf(conn AirlockConnection, ends grantEnds) error {
 // release makes besides — the approval chain, the policy re-evaluation, the max-grant and the
 // profile fingerprint — are AirlockValues's, once per grant per pod.
 //
-// Its two ends, the restricted member's and the project rule's, are written only under the policy
+// A restricted member, a project rule refusal, or the loss of a role reader's placement or group
+// membership ends the grant only under the policy
 // set the connection captured at its start, in a fenced transaction of their own (endFenced),
 // which reads the head for share and compares it with that set before it writes: a process behind
 // the committed head takes its one catch-up load and checks the connection again under the set
@@ -825,7 +826,7 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 		return AirlockConnection{}, err
 	}
 	if conn.Names, err = m.proxyNamesOf(ctx, set, conn.GrantID, decidedBy, held, withheld, enr); err != nil {
-		return AirlockConnection{}, asEndedGrant(conn.GrantID, err)
+		return AirlockConnection{}, err
 	}
 	if len(conn.Names) == 0 {
 		return AirlockConnection{}, ErrAirlockNoNames
@@ -860,8 +861,28 @@ func (m *Machine) proxyNamesOf(ctx context.Context, set *policy.Set, grantID, de
 		}
 		names[name] = AirlockGrantName{Slots: slots, Type: set.Secrets[name].Type()}
 	}
-	if err := m.airlockProjectRule(ctx, grantID, enr, slices.Collect(maps.Keys(names)), set); err != nil {
-		return nil, err
+	visible := slices.Collect(maps.Keys(names))
+	if namesNeedPlacement(set, visible) {
+		requester.Operator = deref(m.operatorOf(enr))
+		role, err := m.placementRole(ctx, m.Store.Pool, enr, requester.Operator)
+		if err != nil {
+			return nil, err
+		}
+		requester.PlacementRole = role
+		for _, name := range visible {
+			if set.Secrets[name].RequesterRole == "" {
+				continue
+			}
+			switch set.RequesterRestriction(name, requester) {
+			case policy.ReasonRequesterNotListed:
+				return nil, asEndedGrant(grantID, m.endFenced(ctx, set, projectFacts{}, grantID, requesterNotListed(name)))
+			case policy.ReasonRequesterGroupUnread:
+				return nil, ErrGrantNotLive
+			}
+		}
+	}
+	if err := m.airlockProjectRule(ctx, grantID, enr, visible, set); err != nil {
+		return nil, asEndedGrant(grantID, err)
 	}
 	return names, nil
 }
@@ -1085,8 +1106,11 @@ func (m *Machine) airlockProjectRule(ctx context.Context, grantID string, enr en
 // slots, when the broker must read or mint it again, the policy type that says what the slots
 // are, and for an azure-login name the application and tenant its document names.
 type AirlockSecret struct {
-	Slots   map[string]string // slot -> the real value that slot's placeholder stands for
-	Expires time.Time         // zero for a stored value, which no clock ends
+	Slots map[string]string // slot -> the real value that slot's placeholder stands for
+	// Expires is when the broker must read or mint the value again, and zero for a value with no
+	// expiry of its own, such as a stored value: the proxy holds such a value ten minutes from
+	// its read, and a minted capability's until its grant ends.
+	Expires time.Time
 	Type    string
 	// GitHubValue is the profile's github.value, or empty for a name without a GitHub block.
 	// The proxy uses it to hold an App's JSON Web Token to the GitHub API's /app routes.
@@ -1099,6 +1123,11 @@ type AirlockSecret struct {
 	// Channels, under Limited, are the Slack channel ids every private project the credential
 	// names allows: the intersection of their owners' lists, sorted, never nil.
 	Channels []string
+	// ChannelsOnly says the secret serves the Legion Slack bot token
+	// (policy.Secret.ServesLegionSlackBotToken), whoever's grant it is: Legion posts only in Slack
+	// channels, so the proxy carries only a short list of reads, a post to a channel and a file's
+	// download of it (proxy's slackChannelsOnly).
+	ChannelsOnly bool
 	// Azure is the tenant and the application an azure-login name's own document names, which
 	// the proxy holds every exchange of its federated token to, and zero for every other type.
 	// The two travel as fields of their own rather than as slots or as the document whole. Not
@@ -1135,8 +1164,7 @@ type AirlockSecret struct {
 // which every release of that scope, of this grant or another, is served once one of them has
 // minted it (scope_tokens.go), after its own checks have passed. The proxy calls this for the
 // first value generation of a grant on its own pod, and for each generation after it (proxy's
-// valuesFor); a session's release that minted a value for its check hands that value to the
-// generation in its place (HandedValues.Read), so that generation mints nothing of it again.
+// valuesFor).
 //
 // It answers beside the values the policy version those checks ran under. The proxy holds the
 // two together and asks PolicyVersion whether that version still stands, which is what makes a
@@ -1160,16 +1188,6 @@ type AirlockSecret struct {
 // minted kinds' branch (mintedValues) releases a capability of oauthstore's tokens, not a policy
 // grant, and is no part of the fence.
 func (m *Machine) AirlockValues(ctx context.Context, grantID string) (map[string]AirlockSecret, string, error) {
-	return m.airlockValues(ctx, grantID, nil)
-}
-
-// airlockValues is AirlockValues, taking each name handed holds from handed rather than minting
-// it (HandedValues.Read): only while the policy version the checks run under is the one the
-// hand-off was minted under, since a value minted under another policy is no value this one
-// releases. Every handed value this read does not answer goes back to its upstream, so a read that
-// failed, or found the policy moved, leaves no handed token live with nobody holding it.
-func (m *Machine) airlockValues(ctx context.Context, grantID string, handed *HandedValues) (map[string]AirlockSecret, string, error) {
-	defer handed.GiveBack()
 	if kind, id, minted := m.mintedKindOfGrant(grantID); minted {
 		return m.mintedValues(ctx, kind, id)
 	}
@@ -1178,20 +1196,19 @@ func (m *Machine) airlockValues(ctx context.Context, grantID string, handed *Han
 		version string
 	}
 	got, err := fenced(ctx, m, func(ctx context.Context) (held, error) {
-		values, version, err := m.airlockValuesUnder(ctx, m.Policy.Get(), grantID, handed)
+		values, version, err := m.airlockValuesUnder(ctx, m.Policy.Get(), grantID)
 		return held{values, version}, err
 	})
 	return got.values, got.version, err
 }
 
-// airlockValuesUnder is one run of airlockValues under set, the set it captured, taking the names
-// handed holds from it.
-func (m *Machine) airlockValuesUnder(ctx context.Context, set *policy.Set, grantID string, handed *HandedValues) (map[string]AirlockSecret, string, error) {
+// airlockValuesUnder is one run of AirlockValues under set, the set it captured.
+func (m *Machine) airlockValuesUnder(ctx context.Context, set *policy.Set, grantID string) (map[string]AirlockSecret, string, error) {
 	checked, err := m.preflight(ctx, set, grantID, "", "airlock")
 	if err != nil {
 		return nil, "", err
 	}
-	read, err := m.readRelease(ctx, grantID, checked, releaseRead{airlockOnly: true, handed: handed})
+	read, err := m.readRelease(ctx, grantID, checked, releaseRead{airlockOnly: true})
 	if err != nil {
 		return nil, "", err
 	}
@@ -1211,6 +1228,7 @@ func (m *Machine) airlockValuesUnder(ctx context.Context, set *policy.Set, grant
 			Slots: released.split.values, Expires: expires, Type: released.secretType,
 			GitHubValue: released.gitHubValue, Azure: released.split.azure, Installations: released.split.installations,
 			GitHubScopes: gitHubScopesBySlot(released.gitHubValue, released.scopes),
+			ChannelsOnly: checked.set.Secrets[released.name].ServesLegionSlackBotToken(),
 		}
 		if checked.set.Secrets[released.name].ProjectChannels == policy.ProjectChannelsSlack {
 			if limited {
@@ -1222,7 +1240,7 @@ func (m *Machine) airlockValuesUnder(ctx context.Context, set *policy.Set, grant
 		}
 		values[released.name] = value
 	}
-	if err := m.auditGrantUsed(ctx, grantID, checked, grantUse{names: releasedNames(read), airlock: true}); err != nil {
+	if err := m.auditGrantUsed(ctx, grantID, checked, grantUse{names: releasedNames(read), airlock: true}, read); err != nil {
 		m.giveBack(ctx, read)
 		return nil, "", err
 	}

@@ -1,0 +1,16 @@
+# nats-session-path-request-without-a-time-as-1970: a hub request that names no time is read as one of 1970, so its login has ended when it begins.
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheServiceTakesAHubRequestThatNamesNoTime/without_its_time
+--- a/packages/envoy/internal/cipher/natscallout/callout.go
++++ b/packages/envoy/internal/cipher/natscallout/callout.go
+@@ -410,9 +410,7 @@
+ 		ServerTags: claims.Server.Tags,
+ 		Received:   received.now,
+ 	}
+-	if claims.IssuedAt > 0 {
+-		req.IssuedAt = time.Unix(claims.IssuedAt, 0)
+-	}
++	req.IssuedAt = time.Unix(claims.IssuedAt, 0)
+ 	kind := credentialKind(req)
+ 	var decision Decision
+ 	var refused *Refusal

@@ -1,17 +1,13 @@
+import { Button } from "@legion/design/ui";
 import { type ReactNode, useRef } from "react";
 
-import { heldPress } from "../../components/held-press";
-import { primaryButtonDisabled, textPrimaryOnSurface } from "../../theme/classes";
+import { armHeldClick } from "../../components/held-press";
+import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   backdrop50,
   borderDefault,
   card,
   dangerText,
-  primaryButtonBg,
-  primaryButtonEnabledHoverBg,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { useDialog } from "../shell/useDialog";
@@ -70,23 +66,18 @@ export function ConfirmDialog({
             </p>
           )}
           <div className="flex items-center justify-end gap-2">
-            <button
-              className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
-              onClick={onCancel}
-              type="button"
-            >
-              Cancel
-            </button>
-            <button
-              className={`min-h-11 rounded-lg px-3 py-2 text-sm font-semibold ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
-              {...heldPress(busyLabel !== undefined, () => {
-                if (confirmRef.current !== null) onConfirm(confirmRef.current);
-              })}
+            <Button onClick={onCancel}>Cancel</Button>
+            <Button
+              onClick={(event) => {
+                armHeldClick(event);
+                onConfirm(event.currentTarget);
+              }}
+              pending={busyLabel !== undefined}
               ref={confirmRef}
-              type="button"
+              variant="primary"
             >
               {busyLabel ?? confirmLabel}
-            </button>
+            </Button>
           </div>
         </div>
       </div>

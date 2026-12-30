@@ -30,11 +30,7 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 		newRankReadersCommand(stdout),
 		newLegionsCommand(stdout, own),
 		newStatusCommand(stdout, own),
-		clicmd.Group(&cobra.Command{Use: "issue", Short: "the operator's hand on an issue: its Dispatch status, and the release of its pod"},
-			newIssueStatusCommand(stdout, own),
-			newIssueConfirmPodReleaseCommand(stdout, own),
-			newIssuePodReleaseRecordsCommand(stdout, own),
-		),
+		clicmd.Group(&cobra.Command{Use: "issue", Short: "the operator's hand on an issue: no command is left under it"}),
 		newRestartCommand(own),
 		newClaimsCommand(stdout, own),
 		newIntakeCommand(stdout, own),
@@ -44,7 +40,9 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 		clicmd.Group(&cobra.Command{Use: "sessions", Short: "copy recorded session files into Oh My Pi's session database (runtime.kubernetes.session_store postgres)"},
 			newSessionsImportCommand(stdout, own),
 		),
-		clicmd.Group(&cobra.Command{Use: "controller", Short: clicmd.ControllerShort}),
+		clicmd.Group(&cobra.Command{Use: "controller", Short: "start the controller or run a command in an issue pod"},
+			newControllerExecCommand(stderr),
+		),
 		newWorkerShimCommand(stdout, own),
 		newLauncherCommand(stdout, stderr),
 		newClaudeBridgeCommand(stdout, stderr),
@@ -53,6 +51,7 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 		newProbeImageCommand(stdout, own),
 		newWorkspaceInitCommand(stdout, own, ws),
 		newReviewReadCommand(stdout, ws),
+		newCIHistoryCommand(stdout, own),
 		newWorkingCopyCommand(stdout, ws),
 		newCodexWorkspaceJjCommand(stdout, ws),
 		passThrough("git-credential", "git's credential helper in every shared clone: answers git with the token of the owner the repository's path names, or of a fork's parent's or source's owner where the path's owner has no gh directory (git runs it, never a person)", runGitCredential, stdout, own),
@@ -143,10 +142,6 @@ func movedForm(args []string) (string, bool) {
 		}
 	case "config-reference":
 		return `legion config-reference: config-reference is now "legion config reference"`, true
-	case "status":
-		if len(args) >= 3 && !strings.HasPrefix(args[1], "-") && !strings.HasPrefix(args[2], "-") {
-			return fmt.Sprintf(`legion status: setting an issue's status is now "legion issue status %s %s --sequence <n>", where <n> is the last_seq of your newest reading of %s`, args[1], args[2], args[1]), true
-		}
 	}
 	return "", false
 }

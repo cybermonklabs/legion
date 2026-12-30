@@ -23,10 +23,23 @@ A link title holding a carriage return: [![x](i.png)](https://u.com "a&#13;b")
 | Linked image | Cell |
 | --- | --- |
 | [![x](i.png "image \| title")](https://u.com/a\|b "link \| title") | after |
+| [![x](i.png)](https://u.com) | after |
+| [![x](i.png "image title")](https://u.com) | after |
+| [![x](i.png)](https://u.com "link title") | after |
+| [![x](i.png "image title")](https://u.com "link title") | after |
 
+- An item [![x](i.png)](https://u.com)
+- An item [![x](i.png "image title")](https://u.com)
 - An item [![x](i.png)](https://u.com "link title")
+- An item [![x](i.png "image title")](https://u.com "link title")
 
+> A quote [![x](i.png)](https://u.com)
+>
+> A quote [![x](i.png "image title")](https://u.com)
+>
 > A quote [![x](i.png)](https://u.com "link title")
+>
+> A quote [![x](i.png "image title")](https://u.com "link title")
 
 Wow\![![x](i.png)](https://u.com)
 

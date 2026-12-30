@@ -1,32 +1,147 @@
-import { expect, test } from "bun:test";
-import { waitFor } from "@testing-library/react";
-
+import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, waitFor } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
+import { TEST_ORIGIN } from "../../__tests__/register-dom";
+import { ApiError, api } from "../../api/client";
+import type { CommentRead, IssueReferenceSummary } from "../../api/types";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { Publisher, publishedNames } from "../issue-page/projection-fixture";
 import { RowText } from "../issue-page/RowText";
-import {
-  body,
-  CITATION,
-  COMMENT,
-  COMMENT_BODY,
-  COMMENT_ID,
-  COMMENT_PAGE,
-  copy,
-  markup,
-  PERSON,
-  page,
-  paragraph,
-  setupCopyReferences,
-  whole,
-} from "./copy-references-fixture";
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
+import { warmMarkdownRenderer } from "./markdown-engine";
 import type { CitedPost } from "./post-citation";
 import { ReferenceNamesProvider } from "./reference-names";
 import { WHOLE_TEXT } from "./task-comments";
 
-setupCopyReferences();
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+const COMMENT_ID = "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f";
+const COMMENT = `dispatch://CORE-1/comment/${COMMENT_ID}`;
+const COMMENT_PAGE = `${TEST_ORIGIN}/issues/CORE-1/comments/${COMMENT_ID}`;
+const CITATION = "CORE-1 · comment by alice";
+const PERSON = "dispatch://person/dana@example.test";
+
+const COMMENT_BODY = "Hold the deploy until the mirror replays the whole ledger.";
+
+const CORE_1: IssueReferenceSummary = {
+  documents: [],
+  key: "CORE-1",
+  project: "CORE",
+  status: "in_progress",
+  title: "Replay the mirror",
+};
+
+function commentRead(): CommentRead {
+  return {
+    comment: {
+      anchor: null,
+      answers: null,
+      artifact_id: null,
+      ask_id: null,
+      author: { id: "alice", kind: "user" },
+      body: COMMENT_BODY,
+      body_tree: displayTree(COMMENT_BODY),
+      created_at: "2026-11-01T00:00:00Z",
+      deleted_at: null,
+      deleted_by: null,
+      deliveries: [],
+      edited_at: null,
+      id: COMMENT_ID,
+      issue_key: "CORE-1",
+      mentions: [],
+      reply_block: null,
+      reply_to: null,
+      resolved: false,
+      resolved_at: null,
+      resolved_by: null,
+      suggestion: null,
+      turn: null,
+    },
+    replies: [],
+  } as unknown as CommentRead;
+}
+
+const spies: { mockRestore(): void }[] = [];
+
+beforeEach(() => {
+  spies.push(
+    spyOn(api, "getComment").mockResolvedValue(commentRead()),
+    spyOn(api, "getIssueSummary").mockResolvedValue(CORE_1),
+    spyOn(api, "getReferences").mockRejectedValue(
+      new ApiError(404, { code: "NOT_FOUND", error: "no block" })
+    ),
+    spyOn(api, "listUsers").mockResolvedValue([{ login: "dana@example.test" }])
+  );
+});
+
+afterEach(() => {
+  document.getSelection()?.removeAllRanges();
+  for (const spy of spies.splice(0)) {
+    spy.mockRestore();
+  }
+});
+
+function page(content: ReactNode) {
+  return render(
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
+      <MemoryRouter>{content}</MemoryRouter>
+    </QueryClientProvider>
+  );
+}
+
+function body(markdown: string) {
+  return page(<MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />);
+}
+
+function paragraph(container: HTMLElement, n = 0): HTMLParagraphElement {
+  const found = container.querySelectorAll("p")[n];
+  if (found === undefined) {
+    throw new Error(`The body drew no paragraph ${n}.`);
+  }
+  return found;
+}
+
+function copy(range: Range) {
+  const selection = document.getSelection();
+  if (selection === null) {
+    throw new Error("The page has no selection.");
+  }
+  selection.removeAllRanges();
+  selection.addRange(range);
+  const start =
+    range.startContainer instanceof Element
+      ? range.startContainer
+      : range.startContainer.parentElement;
+  const clipboardData = new DataTransfer();
+  const event = new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData });
+  start?.dispatchEvent(event);
+  return {
+    html: clipboardData.getData("text/html"),
+    prevented: event.defaultPrevented,
+    text: clipboardData.getData("text/plain"),
+    types: [...clipboardData.types],
+  };
+}
+
+function whole(node: Node): Range {
+  const range = document.createRange();
+  range.selectNodeContents(node);
+  return range;
+}
+
+function markup(html: string): HTMLElement {
+  const element = document.createElement("div");
+  element.innerHTML = html;
+  return element;
+}
 
 test("a bare address of a comment is copied as its address in the text, and as a link to its page drawn as its citation in the rich text", async () => {
   const view = body(`See ${COMMENT} first.`);

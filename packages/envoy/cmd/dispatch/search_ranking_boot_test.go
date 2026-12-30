@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -133,10 +134,10 @@ func (p *dispatchProcess) stopped(t *testing.T) {
 
 func (p *dispatchProcess) requireBuiltinRanking(t *testing.T, reason string) {
 	t.Helper()
-	if lines := p.logLines(`msg="` + searchRanksBuiltinLine + `"`); len(lines) != 1 || !strings.Contains(lines[0], ` reason="`+reason+`"`) {
+	if lines := p.linesMatching(logLine(searchRanksBuiltinLine)); len(lines) != 1 || !logLine(searchRanksBuiltinLine, "reason", reason).holds(lines[0]) {
 		t.Errorf("the boot logged %q as its built-in ranking; want one line with the reason %q", lines, reason)
 	}
-	if lines := p.logLines(`msg="` + searchRanksBM25Line + `"`); len(lines) != 0 {
+	if lines := p.linesMatching(logLine(searchRanksBM25Line)); len(lines) != 0 {
 		t.Errorf("the boot logged %q; want no line of BM25", lines)
 	}
 }
@@ -158,20 +159,6 @@ const (
 		"Below version 1.6.0, also set pg_textsearch.compress_segments to off. Restart the server, then " +
 		"restart Dispatch"
 )
-
-const builtinRankingVersion = 20261225134546
-
-func rollBackBuiltinRanking(t *testing.T, conn *pgx.Conn) {
-	t.Helper()
-	migrations, err := store.EmbeddedMigrations()
-	if err != nil {
-		t.Fatal(err)
-	}
-	at := slices.IndexFunc(migrations, func(migration pgmigrate.Migration) bool { return migration.Version == builtinRankingVersion })
-	if _, err := conn.Exec(testwait.Context(t), migrations[at].Down); err != nil {
-		t.Fatalf("run %s: %v", migrations[at].DownName, err)
-	}
-}
 
 func (p *dispatchProcess) seedOfEveryKind(t *testing.T, databaseURL string) []rankedItem {
 	t.Helper()
@@ -218,23 +205,6 @@ func TestABootLeavesAnOlderVectorThatAnotherRoleOwns(t *testing.T) {
 	}
 }
 
-func TestABootAfterTheRollbackRanksWithTheBuiltinSearch(t *testing.T) {
-	t.Parallel()
-	dispatchSlots.reserve(t, 1)
-	server := initOwnedPostgres(t, "DISPATCH_TEST_POSTGRES17")
-	server.start(t, "")
-	databaseURL := server.dispatchDatabase(t, "dispatch_owner")
-	process := startDispatchProcessWith(t, databaseURL, devEmbedderOptions)
-	process.waitHealthy(t)
-	process.stopped(t)
-	conn := connectEventStoreDatabase(t, databaseURL)
-	rollBackBuiltinRanking(t, conn)
-	upgraded := startDispatchProcessWith(t, databaseURL, devEmbedderOptions)
-	upgraded.waitHealthy(t)
-	upgraded.requireBuiltinRanking(t, serverOffersNoTextsearch)
-	requireBuiltinRecord(t, conn, true, "after the upgrade that follows a rollback")
-}
-
 func TestABootRefusesADatabaseWhoseServerNoLongerLoadsPgTextsearch(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 1)
@@ -246,7 +216,7 @@ func TestABootRefusesADatabaseWhoseServerNoLongerLoadsPgTextsearch(t *testing.T)
 	process.waitHealthy(t)
 	items := process.seedOfEveryKind(t, databaseURL)
 	process.stopped(t)
-	const pending int64 = builtinRankingVersion
+	const pending = 20261225134546
 	conn := connectEventStoreDatabase(t, databaseURL)
 	requirePending := func(after string) {
 		t.Helper()
@@ -262,7 +232,14 @@ func TestABootRefusesADatabaseWhoseServerNoLongerLoadsPgTextsearch(t *testing.T)
 	}
 	leavePending := func(when string) {
 		t.Helper()
-		rollBackBuiltinRanking(t, conn)
+		migrations, err := store.EmbeddedMigrations()
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := slices.IndexFunc(migrations, func(migration pgmigrate.Migration) bool { return migration.Version == pending })
+		if _, err := conn.Exec(ctx, migrations[at].Down); err != nil {
+			t.Fatalf("run %s: %v", migrations[at].DownName, err)
+		}
 		requirePending(when)
 	}
 
@@ -348,9 +325,9 @@ func TestARefusedCreationOfPgTextsearchTakesTheBuiltinPathAndSaysWhy(t *testing.
 	for _, row := range []struct{ name, login, before, reason string }{
 		{"a login that may not create it", "dispatch_owner", "",
 			"the server loads pg_textsearch and Dispatch's login may not create it. To rank with BM25, run " +
-				"CREATE EXTENSION pg_textsearch in this database as an administrator, then restart Dispatch"},
+				"CREATE EXTENSION pg_textsearch WITH SCHEMA public in this database as an administrator, then restart Dispatch"},
 		{"a type of the extension's name in the way", ownedSuperuser, "create type public.bm25vector as (x int)",
-			`the server loads pg_textsearch and refused to create it: ERROR: type \"bm25vector\" already exists (SQLSTATE 42710)`},
+			`the server loads pg_textsearch and refused to create it: ERROR: type "bm25vector" already exists (SQLSTATE ` + pgerrcode.DuplicateObject + `)`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

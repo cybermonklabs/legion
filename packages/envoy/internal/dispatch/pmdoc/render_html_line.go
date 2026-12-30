@@ -27,17 +27,8 @@ func (r *renderer) htmlProbeHead() string {
 	return opener.String()
 }
 
-func (r *renderer) writeInlineHTML(value, prefix string, onBreakLine, htmlBlock bool) {
+func (r *renderer) writeInlineHTML(value, prefix string, onBreakLine bool) {
 	first, rest, multiline := strings.Cut(value, "\n")
-	if multiline && prefix != "" {
-		if htmlBlock {
-			r.writeSyntax(first)
-			for line := range strings.SplitSeq(rest, "\n") {
-				r.writeSyntax("\n" + prefix + line)
-			}
-			return
-		}
-	}
 	if !multiline || !onBreakLine {
 		r.writeSyntax(value)
 		return
@@ -46,12 +37,12 @@ func (r *renderer) writeInlineHTML(value, prefix string, onBreakLine, htmlBlock 
 	r.writeSyntax(first)
 	r.indentHTMLLine()
 	head := r.htmlProbeHead()
-	kinds := blockKindsIn(head, r.budget)
+	kinds := blockKinds(head)
 	indented := prefix + pastAnyBlock
 	var probe []byte
 	continues := func(above []byte, form, line string) bool {
 		probe = append(append(append(append(append(append(probe[:0], head...), '\n'), above...), '\n'), form...), line...)
-		root, err := blockReader.parse(probe, false, r.budget.reading(readBackBudget()), fromStart)
+		root, err := blockReader.parse(probe, false, readBackBudget(), fromStart)
 		if err != nil || refuseBlocks(root, probe, fromStart.line) != nil {
 			return false
 		}
@@ -82,7 +73,7 @@ func (r *renderer) writeInlineHTML(value, prefix string, onBreakLine, htmlBlock 
 		aboveTo := r.b.Len()
 		r.writeSyntax("\n")
 		r.htmlLine = r.b.Len()
-		above := r.heldEscaped(aboveFrom, aboveTo)
+		above := r.b.Bytes()[aboveFrom:aboveTo]
 		bare := strings.TrimLeft(line, " \t")
 		switch {
 		case held || bare == "":
@@ -120,22 +111,28 @@ func htmlOnBreakLines(doc, written *Node) map[*Node]bool {
 			if node.Type == "heading" && HeadingLevel(node) > 2 {
 				return
 			}
-			next := 0
-			walkBreakLines(node.Children, writtenLineEnd, func(index int, open bool) {
-				if node.Children[index].Type != "html" {
-					return
-				}
-				for written.Children[next].Type != "html" {
-					next++
-				}
-				if open {
-					if found == nil {
-						found = map[*Node]bool{}
+			open, next := false, 0
+			for _, child := range node.Children {
+				switch child.Type {
+				case "hardbreak":
+					open = !attrsOf[HardbreakAttrs](child.Attrs.Core).IsInline.Value()
+				case "text":
+					open = open && !strings.Contains(child.Text, "\n")
+				case "html":
+					for written.Children[next].Type != "html" {
+						next++
 					}
-					found[written.Children[next]] = true
+					if open {
+						if found == nil {
+							found = map[*Node]bool{}
+						}
+						found[written.Children[next]] = true
+					}
+					next++
+					value := attrsOf[HTMLAttrs](child.Attrs.Core).Value.Value()
+					open = open && !strings.Contains(value, "\n")
 				}
-				next++
-			})
+			}
 		default:
 			for index, child := range node.Children {
 				if !isInlineNodeType(child.Type) {
@@ -146,28 +143,6 @@ func htmlOnBreakLines(doc, written *Node) map[*Node]bool {
 	}
 	walk(doc, written)
 	return found
-}
-
-func walkBreakLines(children []*Node, ends func(*Node) bool, on func(index int, open bool)) {
-	open := false
-	for index, child := range children {
-		on(index, open)
-		if child.Type == "hardbreak" {
-			open = !attrsOf[HardbreakAttrs](child.Attrs.Core).IsInline.Value()
-		} else if open {
-			open = !ends(child)
-		}
-	}
-}
-
-func writtenLineEnd(node *Node) bool {
-	switch node.Type {
-	case "text":
-		return strings.Contains(node.Text, "\n")
-	case "html":
-		return strings.Contains(attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value(), "\n")
-	}
-	return false
 }
 
 const pastAnyBlock = "    "
@@ -184,10 +159,10 @@ func (r *renderer) indentHTMLLine() {
 	}
 	const before = "x\\\n"
 	probe := make([]byte, 0, len(before)+len(line))
-	if !refusesBlockHTML(append(append(probe, before...), line...), r.budget) {
+	if !refusesBlockHTML(append(append(probe, before...), line...)) {
 		return
 	}
-	r.writeSyntax(pastAnyBlock)
+	r.b.WriteString(pastAnyBlock)
 	written := r.b.Bytes()
 	copy(written[at+len(pastAnyBlock):], written[at:len(written)-len(pastAnyBlock)])
 	copy(written[at:], pastAnyBlock)
@@ -195,8 +170,8 @@ func (r *renderer) indentHTMLLine() {
 	r.htmlLine = markdownLineStart(written, at)
 }
 
-func refusesBlockHTML(source []byte, u *spellBudget) bool {
-	root, err := blockReader.parse(source, false, u.reading(readBackBudget()), fromStart)
+func refusesBlockHTML(source []byte) bool {
+	root, err := blockReader.parse(source, false, readBackBudget(), fromStart)
 	if err == nil {
 		err = refuseBlocks(root, source, fromStart.line)
 	}

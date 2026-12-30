@@ -149,6 +149,7 @@ interface DeliverySubscription {
   readonly view: DeliveryLiveView;
   seq: string | null;
   revs: DeliveryLiveRevs | null;
+  failed: boolean;
   pending: PendingLoad | null;
 }
 
@@ -224,7 +225,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   const subscribeFrame = (sub: Subscription): LiveSubscribe => {
     switch (sub.kind) {
       case "delivery":
-        return sub.seq !== null && sub.revs !== null
+        return sub.seq !== null && sub.revs !== null && !sub.failed
           ? {
               type: "subscribe",
               sub: sub.id,
@@ -283,6 +284,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     if (sub === undefined) return;
     sub.seq = frame.seq;
     sub.revs = frame.revs;
+    sub.failed = false;
     queryClient.setQueryData(sub.queryKey, frame.body);
     sub.pending?.resolve(frame.body);
     sub.pending = null;
@@ -301,6 +303,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     );
     sub.seq = frame.seq;
     sub.revs = applyRevs(sub.revs, frame.revs);
+    sub.failed = false;
   };
 
   const onAgent = (frame: LiveAgentFrame, receivedAt: number, roundTrip: SocketRoundTrip) => {
@@ -330,6 +333,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   };
 
   const failDelivery = (sub: DeliverySubscription, frame: LiveError) => {
+    sub.failed = true;
     const failure = new ApiError(ERROR_STATUS[frame.code] ?? 500, {
       code: frame.code,
       error: frame.message,
@@ -638,6 +642,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       const pending = Promise.withResolvers<DeliveryLiveBody>();
       const sub: DeliverySubscription = {
         kind: "delivery",
+        failed: false,
         hash,
         id: newId(),
         pending,

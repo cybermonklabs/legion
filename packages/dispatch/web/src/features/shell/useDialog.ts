@@ -26,6 +26,9 @@ export const PHONE_VIEWPORT_QUERY = "(max-width: 767px)";
 export const NARROW_OR_SHORT_VIEWPORT_QUERY = `${PHONE_VIEWPORT_QUERY}, (max-height: 500px)`;
 export const MD_VIEWPORT_QUERY = "(min-width: 48rem)";
 export const READING_PANE_QUERY = "(min-width: 80rem)";
+export const INBOX_SPLIT_WIDTH = 1024;
+export const INBOX_PHONE_VIEWPORT_QUERY = "(width < 1024px)";
+export const INBOX_TIGHT_HEAD_QUERY = "(width >= 1024px) and (width < 80rem)";
 
 function isTextField(element: HTMLElement): boolean {
   return takesText(element) || element.matches("[role=searchbox],[role=textbox]");
@@ -348,6 +351,7 @@ export function useDialog<T extends HTMLElement>({
       if (event.key !== "Tab" || container === null) {
         return;
       }
+      const active = document.activeElement;
       const elements = focusableIn(container);
       const first = elements[0];
       const last = elements[elements.length - 1];
@@ -355,15 +359,12 @@ export function useDialog<T extends HTMLElement>({
         event.preventDefault();
         return;
       }
-      if (document.activeElement === container) {
+      const [end, further] = event.shiftKey
+        ? [first, Node.DOCUMENT_POSITION_PRECEDING]
+        : [last, Node.DOCUMENT_POSITION_FOLLOWING];
+      if (active === container || ((active?.compareDocumentPosition(end) ?? 0) & further) === 0) {
         event.preventDefault();
         (event.shiftKey ? last : first).focus();
-      } else if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
       }
     };
     container?.addEventListener("keydown", handleTab);

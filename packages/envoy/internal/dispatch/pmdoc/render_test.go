@@ -95,6 +95,118 @@ func TestRenderHardBreakUsesBackslash(t *testing.T) {
 	}
 }
 
+func TestALineBreakThatEndsItsTextblockIsLeftOut(t *testing.T) {
+	t.Parallel()
+	hello, inside := typedText("hello"), []*Node{typedText("a"), typedLineBreak, typedText("b")}
+	italic := []*Node{typedText("hello "), typedText("there", typedItalic)}
+	storesAndReadsBack(t, []typedRow{
+		{"a paragraph", "x\n", []*Node{hello, typedLineBreak}, "hello\n", []*Node{hello}},
+		{"a quote", "> x\n", []*Node{hello, typedLineBreak}, "> hello\n", []*Node{hello}},
+		{"a list item", "- x\n- next\n", []*Node{hello, typedLineBreak}, "- hello\n- next\n", []*Node{hello}},
+		{"a table cell", "| h |\n| --- |\n| x |\n", []*Node{hello, typedLineBreak}, "| h |\n| --- |\n| hello |\n", []*Node{hello}},
+		{"two breaks", "x\n", []*Node{hello, typedLineBreak, typedLineBreak}, "hello\n", []*Node{hello}},
+		{"last words in italic", "x\n", append(slices.Clone(italic), typedLineBreak), "hello *there*\n", italic},
+		{"a break inside too", "x\n", append(slices.Clone(inside), typedLineBreak), "a\\\nb\n", inside},
+		{"a level-one heading", "# x\n", []*Node{hello, typedLineBreak}, "# hello\n", []*Node{hello}},
+		{"a level-one heading with a break inside too", "# x\n", append(slices.Clone(inside), typedLineBreak), "a\\\nb\n===\n", inside},
+		{"a level-two heading", "## x\n", []*Node{hello, typedLineBreak}, "## hello\n", []*Node{hello}},
+		{"a level-three heading", "### x\n", []*Node{hello, typedLineBreak}, "### hello\n", []*Node{hello}},
+		{"a level-six heading", "###### x\n", []*Node{hello, typedLineBreak}, "###### hello\n", []*Node{hello}},
+		{"nothing else in a document", "x\n", []*Node{typedLineBreak}, "", nil},
+		{"nothing else in a list item", "- x\n- next\n", []*Node{typedLineBreak, typedLineBreak}, "- \n- next\n", nil},
+		{"nothing else in a heading", "# x\n", []*Node{typedLineBreak}, "# \n", nil},
+	})
+	html := func(value string) *Node {
+		return &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(value)}}}
+	}
+	tag := html("<br>")
+	for _, row := range []typedRow{
+		{"a tag, which alone on its line is block HTML", "x\n", []*Node{tag, typedLineBreak}, "<br>\\\n\n", nil},
+		{"a tag alone in a list item, and two breaks", "- x\n- next\n", []*Node{tag, typedLineBreak, typedLineBreak}, "- <br>\\\n  \\\n  \n- next\n", nil},
+		{"a tag alone in a heading", "# x\n", []*Node{tag, typedLineBreak}, "# <br>\n", nil},
+		{"a tag of two lines in a heading, which no heading of one line holds", "# x\n", []*Node{hello, html("<b\nc>"), typedLineBreak}, "hello<b\nc>\\\n\n===\n", nil},
+		{"a tag and a word", "x\n", []*Node{tag, hello, typedLineBreak}, "<br>hello\n", nil},
+	} {
+		row.stores(t)
+	}
+}
+
+var (
+	typedLineBreak = &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}
+	typedBold      = Mark{Type: "strong", Attrs: MarkAttrs{Core: StrongAttrs{Marker: Some("*")}}}
+	typedStruck    = Mark{Type: "strike_through"}
+	typedItalic    = Mark{Type: "emphasis", Attrs: MarkAttrs{Core: EmphasisAttrs{Marker: Some("*")}}}
+)
+
+type typedRow struct {
+	name, place string
+	typed       []*Node
+	stored      string
+	reads       []*Node
+}
+
+func typedText(value string, marks ...Mark) *Node {
+	return &Node{Type: "text", Text: value, Marks: marks}
+}
+
+func (row typedRow) holding(t *testing.T, inline []*Node) *Node {
+	t.Helper()
+	doc, err := Parse(row.place)
+	if err != nil {
+		t.Fatalf("%s: Parse(%q): %v", row.name, row.place, err)
+	}
+	Walk(doc, func(node *Node) bool {
+		if len(node.Children) == 1 && node.Children[0].Text == "x" {
+			node.Children = inline
+			return false
+		}
+		return true
+	})
+	return doc
+}
+
+func (row typedRow) stores(t *testing.T) string {
+	t.Helper()
+	stored := mustRender(t, row.holding(t, row.typed))
+	if stored != row.stored {
+		t.Errorf("%s is stored as %q, want %q", row.name, stored, row.stored)
+	}
+	return stored
+}
+
+func storesAndReadsBack(t *testing.T, rows []typedRow) {
+	t.Helper()
+	stored := make([]string, len(rows))
+	for index, row := range rows {
+		stored[index] = row.stores(t)
+	}
+	readings := engineReadings(t, stored)
+	for index, row := range rows {
+		want := row.holding(t, row.reads)
+		document, documentErr := Parse(stored[index])
+		upload, uploadErr := ParseForWrite(stored[index], nil)
+		for _, reading := range []struct {
+			by   string
+			tree *Node
+			err  error
+		}{{"the document reader", document, documentErr}, {"the upload's reader", upload, uploadErr}, {"the browser editor", readings[index], nil}} {
+			if reading.tree == nil {
+				t.Errorf("%s: %s does not read %q (%v)", row.name, reading.by, stored[index], reading.err)
+			} else if err := autolinkReadsBack(want, reading.tree); err != nil {
+				t.Errorf("%s: %s reads %q otherwise than it was typed: %v", row.name, reading.by, stored[index], err)
+			}
+		}
+		if document != nil {
+			again := mustRender(t, document)
+			if back, err := Parse(again); err != nil {
+				t.Errorf("%s: what the document reader reads in %q is written as %q, which it does not read: %v", row.name, stored[index], again, err)
+			} else if err := autolinkReadsBack(document, back); err != nil {
+				t.Errorf("%s: what the document reader reads in %q is written as %q, which reads otherwise: %v", row.name, stored[index], again, err)
+			}
+		}
+	}
+}
+
 func TestRenderTableCellEscapesPipes(t *testing.T) {
 	t.Parallel()
 	doc := &Node{Type: "doc", Children: []*Node{{
@@ -136,7 +248,7 @@ var typedFenceRun = regexp.MustCompile(`(?m)^(\s*):{3,}`)
 func plain(markdown string) string {
 	markdown = typedFenceRun.ReplaceAllString(markdown, "$1:::")
 	markdown = emptyAttribute.ReplaceAllString(markdown, "$1")
-	markdown = setextEquals.ReplaceAllString(markdown, "$1")
+	markdown = setextEquals.ReplaceAllString(markdown, "$1=")
 	markdown = html.UnescapeString(markdown)
 	markdown = orderedMarker.ReplaceAllString(markdown, "")
 	markdown = spanTag.ReplaceAllString(markdown, "")
@@ -449,15 +561,6 @@ func TestRenderEscapesImageDelimiters(t *testing.T) {
 	}
 }
 
-// A linked image is written inside its link: `[`, the image as an image is written, and the closer
-// a text link with the same address and title is written with. Each shape of
-// testdata/corpus/linked-images.md renders as its row gives it and reads back through
-// ParseForWrite as the same tree. A line feed in a link title is written in its shortest faithful
-// spelling (writeTitle) in a paragraph, a heading, a table cell, a list item and a quote: raw where
-// the line it opens reads on, `&#10;` where a raw one would end the cell or make a blank line, and
-// a level-two heading setext where that is shorter. A carriage return is `&#13;`. A text link's
-// title and an image's own title holding the same characters are written by the same writer, in
-// the same spelling, and each rendering reads back as its tree.
 func TestRenderWritesALinkedImage(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, markdown, want string }{
@@ -468,12 +571,12 @@ func TestRenderWritesALinkedImage(t *testing.T) {
 		{"an angle destination", "[![x](i.png)](<https://u.com/a b>)\n", "[![x](i.png)](<https://u.com/a b>)\n"},
 		{"titles holding a quote, a backslash and an ampersand", "[![x](i.png \"a \\\"q\\\" \\\\ & b\")](https://u.com \"c \\\"q\\\" \\\\ & d\")\n", "[![x](i.png \"a \\\"q\\\" \\\\ & b\")](https://u.com \"c \\\"q\\\" \\\\ & d\")\n"},
 		{"a link title holding a character reference's characters", "[![x](i.png)](https://u.com \"a \\&amp; b\")\n", "[![x](i.png)](https://u.com \"a \\&amp; b\")\n"},
-		{"a link title holding one line feed written with its references", "[![x](i.png)](https://u.com \"a&#10;b\")\n", "[![x](i.png)](https://u.com \"a&#10;b\")\n"},
+		{"a link title holding one line feed", "[![x](i.png)](https://u.com \"a&#10;b\")\n", "[![x](i.png)](https://u.com \"a&#10;b\")\n"},
 		{"a link title holding two line feeds in a row", "[![x](i.png)](https://u.com \"a&#10;&#10;b\")\n", "[![x](i.png)](https://u.com \"a&#10;&#10;b\")\n"},
 		{"a link title holding a carriage return", "[![x](i.png)](https://u.com \"a&#13;b\")\n", "[![x](i.png)](https://u.com \"a&#13;b\")\n"},
-		{"a link title holding a raw line feed", "[![x](i.png)](https://u.com \"a\nb\")\n", "[![x](i.png)](https://u.com \"a\nb\")\n"},
+		{"a link title holding a raw line feed", "[![x](i.png)](https://u.com \"a\nb\")\n", "[![x](i.png)](https://u.com \"a&#10;b\")\n"},
+		{"an image title holding two line feeds in a row", "[![x](i.png \"a&#10;&#10;b\")](https://u.com)\n", "[![x](i.png \"a&#10;&#10;b\")](https://u.com)\n"},
 		{"a heading", "## A heading [![x](i.png \"image title\")](https://u.com \"link&#10;title\")\n", "## A heading [![x](i.png \"image title\")](https://u.com \"link&#10;title\")\n"},
-		{"a setext heading", "A heading [![x](i.png \"image title\")](https://u.com \"link\ntitle\")\n---\n", "A heading [![x](i.png \"image title\")](https://u.com \"link\ntitle\")\n---\n"},
 		{"a table cell", "| Linked image | Cell |\n| --- | --- |\n| [![x](i.png \"image \\| title\")](https://u.com/a\\|b \"link \\| title\") | after |\n", "| Linked image | Cell |\n| --- | --- |\n| [![x](i.png \"image \\| title\")](https://u.com/a\\|b \"link \\| title\") | after |\n"},
 		{"a list item", "- An item [![x](i.png)](https://u.com \"link title\")\n", "- An item [![x](i.png)](https://u.com \"link title\")\n"},
 		{"a quote", "> A quote [![x](i.png)](https://u.com \"link title\")\n", "> A quote [![x](i.png)](https://u.com \"link title\")\n"},
@@ -500,20 +603,12 @@ func TestRenderWritesALinkedImage(t *testing.T) {
 			}
 		})
 	}
-	blocks := []struct {
-		name, template string
-		want           func(inline, spelled string, setext bool) string
-	}{
-		{"paragraph", "X\n", func(inline, _ string, _ bool) string { return inline + "\n" }},
-		{"heading", "## X\n", func(inline, _ string, setext bool) string {
-			if setext {
-				return inline + "\n---\n"
-			}
-			return "## " + inline + "\n"
-		}},
-		{"table cell", "| h |\n| --- |\n| X |\n", func(inline, _ string, _ bool) string { return "| h |\n| --- |\n| " + inline + " |\n" }},
-		{"list item", "- X\n", func(inline, _ string, _ bool) string { return "- " + inline + "\n" }},
-		{"quote", "> X\n", func(inline, _ string, _ bool) string { return "> " + inline + "\n" }},
+	blocks := []struct{ name, template string }{
+		{"paragraph", "X\n"},
+		{"heading", "## X\n"},
+		{"table cell", "| h |\n| --- |\n| X |\n"},
+		{"list item", "- X\n"},
+		{"quote", "> X\n"},
 	}
 	in := func(t *testing.T, template, inline string, set func(*Node)) *Node {
 		t.Helper()
@@ -527,55 +622,49 @@ func TestRenderWritesALinkedImage(t *testing.T) {
 		})
 		return doc
 	}
-	for _, title := range []struct {
-		value, lines, cell string
-		setext             bool
-	}{
-		{"a\nb", "a\nb", "a&#10;b", true},
-		{"a\n\nb", "a\n&#10;b", "a&#10;&#10;b", true},
-		{"a\rb", "a&#13;b", "a&#13;b", false},
+	for _, title := range []struct{ value, written string }{
+		{"a\nb", "a&#10;b"},
+		{"a\n\nb", "a&#10;&#10;b"},
+		{"a\rb", "a&#13;b"},
 	} {
 		for _, block := range blocks {
-			t.Run(block.name+"/"+title.cell, func(t *testing.T) {
-				spelled := title.lines
-				if block.name == "table cell" {
-					spelled = title.cell
+			t.Run(block.name+"/"+title.written, func(t *testing.T) {
+				linked := in(t, block.template, "[![x](i.png)](https://u.com)", func(node *Node) {
+					if node.Type == "image" {
+						node.Attrs = attrsWithJSONValue(t, node, "linkTitle", title.value)
+					}
+				})
+				want := strings.Replace(block.template, "X", "[![x](i.png)](https://u.com \""+title.written+"\")", 1)
+				markdown, err := Render(linked)
+				if err != nil || markdown != want {
+					t.Fatalf("the linked image renders %q, %v, want %q", markdown, err, want)
 				}
-				for _, writer := range []struct {
-					name, inline, written string
-					set                   func(*Node)
+				back, err := ParseForWrite(markdown, nil)
+				if err != nil || !back.Equal(linked) {
+					got, _ := back.JSON()
+					wanted, _ := linked.JSON()
+					t.Fatalf("ParseForWrite(%q) = %s, %v, want %s", markdown, got, err, wanted)
+				}
+				for _, other := range []struct {
+					name, inline, want string
+					set                func(*Node)
 				}{
-					{"a linked image's link title", "[![x](i.png)](https://u.com)", "[![x](i.png)](https://u.com \"" + spelled + "\")", func(node *Node) {
-						if node.Type == "image" {
-							node.Attrs = attrsWithJSONValue(t, node, "linkTitle", title.value)
-						}
-					}},
-					{"a text link's title", "[x](https://u.com)", "[x](https://u.com \"" + spelled + "\")", func(node *Node) {
+					{"a text link's title", "[x](https://u.com)", "[x](https://u.com \"" + title.written + "\")", func(node *Node) {
 						for index, mark := range node.Marks {
 							if mark.Type == "link" {
 								node.Marks[index].Attrs = MarkAttrs{Core: LinkAttrs{Href: Some("https://u.com"), Title: Some(title.value)}}
 							}
 						}
 					}},
-					{"an image's own title", "![x](i.png)", "![x](i.png \"" + spelled + "\")", func(node *Node) {
+					{"an image's own title", "![x](i.png)", "![x](i.png \"" + title.written + "\")", func(node *Node) {
 						if node.Type == "image" {
-							core := attrsOf[ImageAttrs](node.Attrs.Core)
-							core.Title = Some(title.value)
-							node.Attrs.Core = core
+							node.Attrs = attrsWithJSONValue(t, node, "title", title.value)
 						}
 					}},
 				} {
-					tree := in(t, block.template, writer.inline, writer.set)
-					want := block.want(writer.written, spelled, title.setext)
-					markdown, err := Render(tree)
-					if err != nil || markdown != want {
-						t.Fatalf("%s renders %q, %v, want %q", writer.name, markdown, err, want)
-					}
-					back, err := ParseForWrite(markdown, nil)
-					if err != nil || !back.Equal(tree) {
-						got, _ := back.JSON()
-						wanted, _ := tree.JSON()
-						t.Fatalf("%s: ParseForWrite(%q) = %s, %v, want %s", writer.name, markdown, got, err, wanted)
+					want := strings.Replace(block.template, "X", other.want, 1)
+					if markdown, err := Render(in(t, block.template, other.inline, other.set)); err != nil || markdown != want {
+						t.Errorf("%s renders %q, %v, want %q", other.name, markdown, err, want)
 					}
 				}
 			})

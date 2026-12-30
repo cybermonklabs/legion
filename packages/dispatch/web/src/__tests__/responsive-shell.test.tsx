@@ -5,13 +5,15 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
-import type { Agent, IssueDetails, UserAgentState } from "../api/types";
+import type { Agent, IssueDetails, UserAgentState, UserAgentStates } from "../api/types";
 import { AuthGate } from "../app";
 import { CONTROL } from "../components/control-names";
+import { armHeldControl, pressArmed, pressOfWrite, pressWriteOut } from "../components/focus-place";
 import { controlBar } from "./chips-line";
 import { commentThreadPage } from "./comment-fixture";
-import { jump, onFakeClock } from "./fake-clock";
+import { jump, onFakeClock, onRealTurns } from "./fake-clock";
 import { nextFrame } from "./frames";
+import { tabComesBackTo } from "./held-press";
 import { statesOf } from "./registry-states";
 import { installResizeObserver } from "./scroll-box";
 import { answerAgentStates } from "./send-answers";
@@ -24,6 +26,7 @@ import "../features/margin/Margin";
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { COMPACT_VIEWPORT_QUERY } from "../features/shell/useDialog";
+import { FIRST_BACKOFF_MS } from "../features/writes/keyed-write";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -256,14 +259,13 @@ test("compact top bar draws the count read's number", async () => {
   expect(await screen.findByText("Inbox 1")).not.toBeNull();
 });
 
-test("the compact header's one Inbox link counts the unread threads too and opens the Inbox", async () => {
+test("the compact header's one Inbox link counts the unread threads too, opens the Inbox, and stands alone", async () => {
   api.getMyAgentState = async () => ({ planner: { unread_replies: 1 } });
   renderShellAt(800, 0, 2);
 
   const inbox = await screen.findByRole("link", { name: "Inbox 2" });
   expect(inbox).toHaveAttribute("href", "/");
-  const agents = screen.getByRole("link", { name: "New reply 1" });
-  expect(inbox.nextElementSibling).toBe(agents);
+  expect(screen.queryByRole("link", { name: "New reply 1" })).toBeNull();
 });
 
 test("the compact header's Inbox link is plain while nothing waits and nothing is unread", async () => {
@@ -355,6 +357,161 @@ test("a pin write Dispatch refuses leaves the browser's old key as it was", asyn
   }
 });
 
+test("the shell leaves out an old pin whose id cannot be marked, says nothing of it, and moves the others once", async () => {
+  const user = userEvent.setup();
+  const states: UserAgentStates = {};
+  const putAgentState = answerAgentStates().mockImplementation(async (session, { pinned }) => {
+    if (session === "hidden-session" || pinned !== true) {
+      throw new ApiError(400, { code: "INVALID_STATE", error: "this id cannot be marked" });
+    }
+    const state = { pinned_at: "2026-09-14T12:00:01Z", unread_replies: 0 };
+    states[session] = state;
+    return state;
+  });
+  const old = ["planner-session", "hidden-session", "reviewer-session"];
+  window.localStorage.setItem(PINS_KEY, JSON.stringify(old));
+  api.getMyAgentState = async () => ({ ...states });
+
+  try {
+    renderShellAt(1280);
+    await waitFor(() => expect(window.localStorage.getItem(PINS_KEY)).toBeNull());
+    expect(putAgentState.mock.calls.map(([session]) => session)).toEqual(old);
+    expect(Object.keys(states)).toEqual(["planner-session", "reviewer-session"]);
+    expect(screen.queryByText(/^Not saved: /)).toBeNull();
+
+    cleanup();
+    renderShellAt(1280, 0, 0, [agent("planner-session", "Planner")]);
+    const unpin = await screen.findByRole("button", { name: "Unpin Planner from the sidebar" });
+    expect(putAgentState).toHaveBeenCalledTimes(3);
+
+    await user.click(unpin);
+    expect(await screen.findByText(/^Not saved: Unpin Planner — /)).toBeTruthy();
+  } finally {
+    window.localStorage.removeItem(PINS_KEY);
+    putAgentState.mockRestore();
+  }
+});
+
+test("an old pin that Dispatch cannot judge now holds the later ones back until its retry lands", async () => {
+  const asked: string[] = [];
+  let silent = true;
+  const putAgentState = answerAgentStates().mockImplementation(async (session) => {
+    asked.push(session);
+    if (session === "waiting-session" && silent) {
+      throw new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "the listener is silent" });
+    }
+    return { pinned_at: "2026-09-14T12:00:01Z", unread_replies: 0 };
+  });
+  window.localStorage.setItem(
+    PINS_KEY,
+    JSON.stringify(["planner-session", "waiting-session", "reviewer-session"])
+  );
+  api.getMyAgentState = async () => ({});
+
+  try {
+    await onFakeClock(async () => {
+      renderShellAt(1280);
+      await onRealTurns(() => asked.includes("waiting-session"), "the second old pin is sent");
+      await jump(FIRST_BACKOFF_MS / 2);
+      expect(asked).toEqual(["planner-session", "waiting-session"]);
+      expect(window.localStorage.getItem(PINS_KEY)).toBe(
+        JSON.stringify(["waiting-session", "reviewer-session"])
+      );
+
+      silent = false;
+      await jump(FIRST_BACKOFF_MS);
+      await onRealTurns(
+        () => window.localStorage.getItem(PINS_KEY) === null,
+        "every old pin lands"
+      );
+      expect(asked).toEqual([
+        "planner-session",
+        "waiting-session",
+        "waiting-session",
+        "reviewer-session",
+      ]);
+    });
+  } finally {
+    window.localStorage.removeItem(PINS_KEY);
+    putAgentState.mockRestore();
+  }
+});
+
+test("an old pin refused for good after one landed stays in the browser's old key with the later ones", async () => {
+  const putAgentState = answerAgentStates().mockImplementation(async (session) => {
+    if (session === "refused-session") {
+      throw new ApiError(403, { code: "FORBIDDEN", error: "Dispatch refused it" });
+    }
+    return { pinned_at: "2026-09-14T12:00:01Z", unread_replies: 0 };
+  });
+  window.localStorage.setItem(
+    PINS_KEY,
+    JSON.stringify(["planner-session", "refused-session", "reviewer-session"])
+  );
+  api.getMyAgentState = async () => ({});
+
+  try {
+    renderShellAt(1280);
+    expect(await screen.findByText(/^Not saved: Pin .* — Dispatch refused it/)).toBeTruthy();
+    await onFakeClock(() => jump(50));
+    expect(putAgentState.mock.calls.map(([session]) => session)).toEqual([
+      "planner-session",
+      "refused-session",
+    ]);
+    expect(window.localStorage.getItem(PINS_KEY)).toBe(
+      JSON.stringify(["refused-session", "reviewer-session"])
+    );
+  } finally {
+    window.localStorage.removeItem(PINS_KEY);
+    putAgentState.mockRestore();
+  }
+});
+
+for (const [name, left, asked] of [
+  [
+    "the shell moves no old pin that another tab moved meanwhile",
+    JSON.stringify(["reviewer-session"]),
+    ["planner-session", "reviewer-session"],
+  ],
+  [
+    "the shell stops moving old pins where another tab removed the browser's old key",
+    null,
+    ["planner-session"],
+  ],
+] as const) {
+  test(name, async () => {
+    const planner = Promise.withResolvers<UserAgentState>();
+    const putAgentState = answerAgentStates().mockImplementation(async (session) =>
+      session === "planner-session"
+        ? planner.promise
+        : { pinned_at: "2026-09-14T12:00:01Z", unread_replies: 0 }
+    );
+    window.localStorage.setItem(
+      PINS_KEY,
+      JSON.stringify(["planner-session", "tester-session", "reviewer-session"])
+    );
+    api.getMyAgentState = async () => ({});
+
+    try {
+      renderShellAt(1280);
+      await waitFor(() => expect(putAgentState).toHaveBeenCalledTimes(1));
+      if (left === null) window.localStorage.removeItem(PINS_KEY);
+      else window.localStorage.setItem(PINS_KEY, left);
+
+      await act(async () => {
+        planner.resolve({ pinned_at: "2026-09-14T12:00:00Z", unread_replies: 0 });
+        await planner.promise;
+      });
+      await onFakeClock(() => jump(50));
+      await waitFor(() => expect(window.localStorage.getItem(PINS_KEY)).toBeNull());
+      expect(putAgentState.mock.calls.map(([session]) => session)).toEqual([...asked]);
+    } finally {
+      window.localStorage.removeItem(PINS_KEY);
+      putAgentState.mockRestore();
+    }
+  });
+}
+
 test("a phone finds the pinned agents in the sidebar sheet", async () => {
   const user = userEvent.setup();
   api.getMyAgentState = async () => ({
@@ -410,6 +567,104 @@ test("a phone gives open agents their own sheet and sleeps a linked second pane"
       name: "Unpin Planner from the sidebar",
     })
   ).toBeInTheDocument();
+});
+
+test.each([
+  ["with no other agent open, takes the focus, says why and opens nothing", ["planner-session"]],
+  ["with another agent open, opens it in the right pane", ["planner-session", "reviewer-session"]],
+] as const)("Open next agent to the side, %s", async (_, open) => {
+  const user = userEvent.setup();
+  api.getMyAgentState = async () => ({});
+  api.listAgentMessages = async () => [];
+  window.sessionStorage.setItem("dispatch.agents.open:alice", JSON.stringify(open));
+  const rect = Element.prototype.getBoundingClientRect;
+  const wide = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return this.getAttribute("data-testid") === "agent-pane-area"
+      ? new DOMRect(0, 0, 1000, 900)
+      : rect.call(this);
+  });
+  try {
+    renderShellAt(
+      1440,
+      0,
+      0,
+      [agent("planner-session", "Planner"), agent("reviewer-session", "Reviewer")],
+      "/agents/planner-session/live"
+    );
+    const beside = await screen.findByRole("button", { name: "Open next agent to the side" });
+    const reason = open.length === 1 ? "Open another agent first." : "";
+    expect(beside).toHaveAccessibleDescription(reason);
+    expect(beside.title).toBe(reason);
+    expect(beside.getAttribute("aria-disabled")).toBe(open.length === 1 ? "true" : null);
+    expect(await tabComesBackTo(user, beside)).toBe(open.length === 2);
+    act(() => beside.focus());
+    expect(beside).toHaveFocus();
+    await user.keyboard("{Enter}");
+    if (open.length === 1) {
+      expect(screen.queryByRole("region", { name: "Right pane" })).not.toBeInTheDocument();
+      expect(beside).toHaveFocus();
+    } else {
+      expect(await screen.findByRole("region", { name: "Right pane" })).toHaveAttribute(
+        "data-session-id",
+        "reviewer-session"
+      );
+    }
+  } finally {
+    wide.mockRestore();
+  }
+});
+
+test("Open next agent to the side keeps the focus and says why when, on a wide window, the room for the panes becomes too narrow for two", async () => {
+  api.getMyAgentState = async () => ({});
+  api.listAgentMessages = async () => [];
+  window.sessionStorage.setItem(
+    "dispatch.agents.open:alice",
+    JSON.stringify(["planner-session", "reviewer-session"])
+  );
+  const { happyDOM, innerWidth: windowWidth } = window as unknown as {
+    happyDOM: { setViewport(size: { width: number }): void };
+    innerWidth: number;
+  };
+  const sizes = installResizeObserver();
+  let areaWidth = 1000;
+  const rect = Element.prototype.getBoundingClientRect;
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return this.getAttribute("data-testid") === "agent-pane-area"
+      ? new DOMRect(0, 0, areaWidth, 900)
+      : rect.call(this);
+  });
+  try {
+    renderShellAt(
+      1440,
+      0,
+      0,
+      [agent("planner-session", "Planner"), agent("reviewer-session", "Reviewer")],
+      "/agents/planner-session/live"
+    );
+    const beside = await screen.findByRole("button", { name: "Open next agent to the side" });
+    expect(beside).toHaveAccessibleDescription("");
+    act(() => beside.focus());
+    expect(beside).toHaveFocus();
+
+    areaWidth = 700;
+    act(() => {
+      happyDOM.setViewport({ width: windowWidth - 300 });
+      sizes.resize();
+    });
+    await waitFor(() =>
+      expect(beside).toHaveAccessibleDescription("The window is too narrow for two views.")
+    );
+    await act(() => nextFrame());
+    expect(beside).toHaveFocus();
+  } finally {
+    act(() => happyDOM.setViewport({ width: windowWidth }));
+    boxes.mockRestore();
+    sizes.restore();
+  }
 });
 
 // If this test fails because it is brittle, delete it.
@@ -523,3 +778,63 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
     for (const read of outlineReads) read.mockRestore();
   }
 });
+
+function answerInboxAndSettings(): void {
+  api.getInbox = async () => [];
+  api.getCredentialCapabilities = async () => ({
+    dispatch_sign_in: false,
+    machine_code_page: false,
+  });
+  api.getDeliverySettings = async () => null;
+  api.getLegionDaemon = async () => null;
+  api.getPushPublicKey = async () => ({ public_key: null });
+  api.getSignIns = async () => ({ signins: [] });
+  api.listAgentTokens = async () => [];
+  api.listArchitectureSources = async () => [];
+  api.listProjectDefaultAssignees = async () => [];
+}
+
+const GO_TO = [
+  { at: "/", keys: "gi", page: "Inbox", stays: true },
+  { at: "/settings", keys: "gs", page: "Settings", stays: true },
+  { at: "/", keys: "gs", page: "Inbox", stays: false },
+] as const;
+
+for (const { at, keys, page, stays } of GO_TO) {
+  test(`${keys} at ${at}, pressed while a write is out, ${stays ? "leaves the focus to be handed on when the landing takes its control away" : "ends the press before the next page is drawn"}`, async () => {
+    const user = userEvent.setup();
+    answerInboxAndSettings();
+    const client = renderShellAt(1440, 0, 0, [], at);
+    try {
+      await screen.findByRole("heading", { level: 1, name: page });
+      const main = screen.getByRole("main");
+      const line = document.createElement("div");
+      for (const label of ["One", "Two", "Three"]) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = label;
+        line.append(button);
+      }
+      main.append(line);
+      const pressed = within(line).getByRole("button", { name: "Two" });
+      act(() => pressed.focus());
+      expect(pressed).toHaveFocus();
+      armHeldControl(pressed);
+      const landed = pressWriteOut(pressOfWrite());
+
+      await user.keyboard(keys);
+      expect(pressArmed()).toBe(stays);
+
+      await act(async () => {
+        pressed.remove();
+        landed();
+        await nextFrame();
+      });
+      expect(document.activeElement?.textContent === "Three").toBe(stays);
+      line.remove();
+    } finally {
+      cleanup();
+      client.clear();
+    }
+  });
+}

@@ -1,6 +1,5 @@
 import type { ReferenceReading } from "@legion/contracts";
 
-import { HELD_IMAGE_SOURCE } from "./held-markdown";
 import { markdownClassName } from "./markdown-engine";
 import type { ReferenceAnchor } from "./RefLink";
 import { buildDispatchReference } from "./routes";
@@ -34,17 +33,11 @@ export function registerBodyReferences(
   references: readonly ReferenceAnchor[]
 ): () => void {
   return registerCopiedReferences(root, () =>
-    references.flatMap(({ anchor, holdsPicture, reads, route }) =>
-      holdsPicture
-        ? []
-        : [
-            {
-              address: buildDispatchReference(route),
-              element: anchor,
-              reads,
-            },
-          ]
-    )
+    references.map(({ anchor, reads, route }) => ({
+      address: buildDispatchReference(route),
+      element: anchor,
+      reads,
+    }))
   );
 }
 
@@ -62,9 +55,7 @@ function copyReferences(event: ClipboardEvent): void {
     return;
   }
   const range = selection.getRangeAt(0);
-  const inert = document.implementation.createHTMLDocument("");
   const copied = new Map<Element, CopiedReference>();
-  const pictures = new Map<Element, HTMLElement>();
   const whole = range.cloneRange();
   for (const [root, read] of registered) {
     if (!range.intersectsNode(root)) {
@@ -86,100 +77,18 @@ function copyReferences(event: ClipboardEvent): void {
         whole.setEndAfter(element);
       }
     }
-    for (const placeholder of root.querySelectorAll<HTMLElement>("[data-dispatch-picture]")) {
-      const image = placeholder.querySelector("img[data-picture-image][src]");
-      if (image === null && !placeholder.hasAttribute("data-picture-held")) continue;
-      const selected = document.createRange();
-      const caption = placeholder.firstChild;
-      if (image === null) {
-        selected.selectNodeContents(
-          placeholder.childNodes.length === 1 && caption instanceof Text ? caption : placeholder
-        );
-      } else {
-        selected.selectNode(image);
-      }
-      if (
-        range.compareBoundaryPoints(Range.START_TO_START, selected) > 0 ||
-        range.compareBoundaryPoints(Range.END_TO_END, selected) < 0
-      ) {
-        continue;
-      }
-      const link = wholePictureLink(placeholder);
-      const element = link ?? placeholder;
-      pictures.set(element, copiedPicture(placeholder, link, inert));
-    }
-    for (const image of root.querySelectorAll<HTMLImageElement>(`img[${HELD_IMAGE_SOURCE}]`)) {
-      const selected = document.createRange();
-      selected.selectNode(image);
-      if (
-        range.compareBoundaryPoints(Range.START_TO_START, selected) > 0 ||
-        range.compareBoundaryPoints(Range.END_TO_END, selected) < 0
-      ) {
-        continue;
-      }
-      const picture = inert.importNode(image, true);
-      picture.setAttribute("src", picture.getAttribute(HELD_IMAGE_SOURCE) ?? "");
-      picture.removeAttribute(HELD_IMAGE_SOURCE);
-      pictures.set(image, picture);
-    }
   }
-  if (copied.size === 0 && pictures.size === 0) {
+  if (copied.size === 0) {
     return;
   }
   data.setData(
     "text/plain",
-    renderedText(
-      cloneSelected(whole, (element) => plainReference(copied.get(element), inert), inert)
-    )
+    renderedText(cloneSelected(whole, (element) => plainReference(copied.get(element))))
   );
-  const rich = whole.cloneRange();
-  for (const element of pictures.keys()) {
-    if (element.contains(rich.startContainer)) rich.setStartBefore(element);
-    if (element.contains(rich.endContainer)) rich.setEndAfter(element);
-  }
-  const markup = inert.createElement("div");
-  markup.append(cloneSelected(rich, (element) => pictures.get(element), inert));
-  data.setData("text/html", absoluteAddresses(markup).innerHTML.replaceAll("\r", "&#13;"));
+  const markup = document.createElement("div");
+  markup.append(whole.cloneContents());
+  data.setData("text/html", absoluteAddresses(markup).innerHTML);
   event.preventDefault();
-}
-
-function wholePictureLink(picture: HTMLElement): HTMLAnchorElement | undefined {
-  const outer = picture.parentElement;
-  return outer instanceof HTMLAnchorElement &&
-    (outer.getAttribute("href") ?? "").trim() !== "" &&
-    outer.childNodes.length === 1 &&
-    outer.firstChild === picture
-    ? outer
-    : undefined;
-}
-
-function copiedPicture(
-  placeholder: HTMLElement,
-  link: HTMLAnchorElement | undefined,
-  inert: Document
-): HTMLElement {
-  const picture = inert.createElement("img");
-  picture.setAttribute("src", placeholder.getAttribute("data-dispatch-picture") ?? "");
-  picture.setAttribute(
-    "alt",
-    placeholder.getAttribute("data-picture-alt") ??
-      placeholder.getAttribute("data-picture-caption") ??
-      ""
-  );
-  picture.setAttribute("title", placeholder.getAttribute("data-picture-title") ?? "");
-  const href =
-    link?.getAttribute("data-dispatch-href") ??
-    link?.getAttribute("data-dispatch-ref") ??
-    link?.getAttribute("href");
-  if (!href) return picture;
-  const title = link?.getAttribute("title") ?? "";
-  picture.setAttribute("data-link", href);
-  picture.setAttribute("data-link-title", title);
-  const anchor = inert.createElement("a");
-  anchor.setAttribute("href", href);
-  anchor.setAttribute("title", title);
-  anchor.append(picture);
-  return anchor;
 }
 
 function holdsSelectedWords(range: Range, element: Element): boolean {
@@ -194,29 +103,25 @@ function holdsSelectedWords(range: Range, element: Element): boolean {
   return !words.collapsed && words.toString() !== "";
 }
 
-function plainReference(reference: CopiedReference | undefined, inert: Document): Node | undefined {
+function plainReference(reference: CopiedReference | undefined): Node | undefined {
   if (reference === undefined) {
     return undefined;
   }
   const { address, element, reads } = reference;
   if (reads === "name") {
-    return inert.createTextNode(address);
+    return document.createTextNode(address);
   }
-  const words = inert.createElement("span");
-  words.append(
-    ...Array.from(element.childNodes, (node) => inert.importNode(node, true)),
-    ` (${address})`
-  );
+  const words = document.createElement("span");
+  words.append(...Array.from(element.childNodes, (node) => node.cloneNode(true)), ` (${address})`);
   return words;
 }
 
 function cloneSelected(
   range: Range,
-  swap: (element: Element) => Node | undefined,
-  inert: Document
+  swap: (element: Element) => Node | undefined
 ): DocumentFragment {
-  const fragment = inert.createDocumentFragment();
-  const top = cloneWithin(range.commonAncestorContainer, range, swap, inert);
+  const fragment = document.createDocumentFragment();
+  const top = cloneWithin(range.commonAncestorContainer, range, swap);
   if (top instanceof Text) {
     fragment.append(top);
   } else if (top !== undefined) {
@@ -228,13 +133,12 @@ function cloneSelected(
 function cloneWithin(
   node: Node,
   range: Range,
-  swap: (element: Element) => Node | undefined,
-  inert: Document
+  swap: (element: Element) => Node | undefined
 ): Node | undefined {
   if (node instanceof Text) {
     const start = node === range.startContainer ? range.startOffset : 0;
     const end = node === range.endContainer ? range.endOffset : node.data.length;
-    return inert.createTextNode(node.data.slice(start, end));
+    return document.createTextNode(node.data.slice(start, end));
   }
   if (!(node instanceof Element)) {
     return undefined;
@@ -243,9 +147,9 @@ function cloneWithin(
   if (swapped !== undefined) {
     return swapped;
   }
-  const copy = inert.importNode(node, false);
+  const copy = node.cloneNode(false);
   for (const child of node.childNodes) {
-    const inner = range.intersectsNode(child) ? cloneWithin(child, range, swap, inert) : undefined;
+    const inner = range.intersectsNode(child) ? cloneWithin(child, range, swap) : undefined;
     if (inner !== undefined) {
       copy.appendChild(inner);
     }
@@ -254,10 +158,6 @@ function cloneWithin(
 }
 
 function renderedText(copy: DocumentFragment): string {
-  for (const image of copy.querySelectorAll("img")) {
-    image.removeAttribute("src");
-    image.removeAttribute("srcset");
-  }
   const scratch = document.createElement("div");
   scratch.className = markdownClassName;
   scratch.setAttribute("aria-hidden", "true");
@@ -273,25 +173,15 @@ function renderedText(copy: DocumentFragment): string {
   }
 }
 
-function absoluteAddress(raw: string): string {
-  try {
-    return new URL(raw, document.baseURI).href;
-  } catch {
-    return raw;
-  }
-}
-
 function absoluteAddresses(markup: HTMLElement): HTMLElement {
   for (const link of markup.querySelectorAll<HTMLAnchorElement>("a[href]")) {
-    const href = link.getAttribute("href") ?? "";
-    if (href !== "") {
-      link.setAttribute("href", absoluteAddress(href));
+    if (link.getAttribute("href") !== "") {
+      link.setAttribute("href", link.href);
     }
   }
   for (const picture of markup.querySelectorAll<HTMLImageElement>("img[src]")) {
-    const src = picture.getAttribute("src") ?? "";
-    if (src !== "") {
-      picture.setAttribute("src", absoluteAddress(src));
+    if (picture.getAttribute("src") !== "") {
+      picture.setAttribute("src", picture.src);
     }
   }
   return markup;

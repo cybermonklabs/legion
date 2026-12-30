@@ -2,7 +2,6 @@ package pmdoc
 
 import (
 	"bytes"
-	"fmt"
 	"regexp"
 	"strings"
 
@@ -47,59 +46,25 @@ func (reader markdownReader) parse(source []byte, unclosedFrontmatter bool, budg
 	if err != nil {
 		return nil, err
 	}
+	made := budget.elements.made
 	count.weigh(root, source)
+	sent := budget.elements.made
 	if refusal := count.refusal(source, at.line); refusal != nil {
 		return nil, refusal
 	}
 	if err, _ := pc.Get(tablePaddingErrorKey).(error); err != nil {
 		return nil, err
 	}
-	if reader.options.inlineReferenceLinks {
-		if start, refused := pc.Get(longReferenceParagraphKey).(int); refused {
-			line := at.line + bytes.Count(source[:min(start, len(source))], []byte("\n"))
-			return nil, fmt.Errorf("%w: line %d opens a paragraph of more than %d lines holding link reference definitions; put a blank line between definitions and the prose after them, or write the links inline",
-				ErrSchema, line, maxReferenceLines)
-		}
-		if err := budget.chargeReferenceSpelling(root, source, at); err != nil {
-			return nil, err
-		}
-		took := removeLinkReferenceDefinitions(root)
-		if reader.tookDefinitions != nil {
-			*reader.tookDefinitions = took
-		}
+	if !reader.written {
+		return root, nil
 	}
-	if reader.options.decodeLanguages {
-		decodeLanguages(root)
+	if *reader.definitions, err = readLinkDefinitions(root, source, pc, budget, at); err != nil || !reader.definitions.found {
+		return root, err
 	}
-	if reader.options.readBlockHTML {
-		root.SetAttribute(blocksOfHTMLReadAttr, true)
-	}
-	return root, nil
-}
-
-var decodedLanguagesAttr = []byte("pmdoc-decoded-languages")
-
-func decodeLanguages(root ast.Node) {
-	root.SetAttribute(decodedLanguagesAttr, true)
-}
-
-func languagesDecoded(node ast.Node) bool {
-	_, decoded := parseRoot(node).Attribute(decodedLanguagesAttr)
-	return decoded
-}
-
-var blocksOfHTMLReadAttr = []byte("pmdoc-blocks-of-html-read")
-
-func blocksOfHTMLRead(node ast.Node) bool {
-	_, read := parseRoot(node).Attribute(blocksOfHTMLReadAttr)
-	return read
-}
-
-func parseRoot(node ast.Node) ast.Node {
-	for node.Parent() != nil {
-		node = node.Parent()
-	}
-	return node
+	budget.elements.made = made
+	count.weigh(root, source)
+	budget.elements.made = max(budget.elements.made, sent)
+	return root, count.refusal(source, at.line)
 }
 
 func (reader markdownReader) read(source []byte, unclosedFrontmatter bool, budget *WriteBudget, server int) (ast.Node, *parseCount, parser.Context, error) {
@@ -122,14 +87,7 @@ func (reader markdownReader) readContext(unclosedFrontmatter bool, budget *Write
 	if reader.written {
 		pc.Set(writtenTextKey, true)
 	}
-	if reader.options.inlineReferenceLinks {
-		pc.Set(inlineReferenceLinksKey, true)
-	}
 	pc.Set(writeBudgetKey, budget)
-	withSpelling(pc, budget.spelling)
-	if budget.tally != nil {
-		pc.Set(tallyKey, budget.tally)
-	}
 	return pc, budget.elements.countParse(pc, server)
 }
 
@@ -537,16 +495,8 @@ func parseSource(p parser.Parser, source []byte, context parser.Context) (ast.No
 }
 
 func readSource(p parser.Parser, source []byte, context parser.Context) ast.Node {
-	spellParseWork.Add(uint64(len(source)))
-	spelling, _ := context.Get(spellingKey).(*spellBudget)
-	spelling.count(len(source))
 	tab := bytes.IndexByte(source, '\t')
 	scanWork.Add(indexByteWork(len(source), tab))
-	tally := tallyOf(context)
-	if tally != nil {
-		tally.parsed += uint64(len(source))
-		tally.scan(indexByteWork(len(source), tab))
-	}
 	context.Set(tabFreeKey, tab < 0)
 	reader := &lastLineColumns{Reader: gmtext.NewReader(source)}
 	root := p.Parse(reader, parser.WithContext(context))
@@ -556,9 +506,6 @@ func readSource(p parser.Parser, source []byte, context parser.Context) ast.Node
 	}
 	if recorded := context.Get(htmlFlowLinesKey); recorded != nil {
 		root.SetAttribute(htmlFlowLinesAttr, recorded)
-	}
-	if tally != nil {
-		root.SetAttribute(tallyAttr, tally)
 	}
 	return root
 }

@@ -32,7 +32,7 @@ func containsMark(marks []Mark, markType string) bool {
 }
 
 func withoutMark(marks []Mark, markType string) []Mark {
-	out := make([]Mark, 0, len(marks))
+	out := marks[:0]
 	for _, mark := range marks {
 		if mark.Type != markType {
 			out = append(out, mark)
@@ -500,7 +500,7 @@ func writtenAsItsText(mark Mark, runs []*Node) bool {
 }
 
 func lineMarkdown(paragraph *Node) string {
-	markdown, _, err := RenderUnsearched(&Node{Type: "doc", Children: []*Node{paragraph}})
+	markdown, err := Render(&Node{Type: "doc", Children: []*Node{paragraph}})
 	if err != nil {
 		return ""
 	}
@@ -540,24 +540,12 @@ func visibleMarks(marks []Mark) []Mark {
 	if len(out) == 0 {
 		return nil
 	}
-	if ranksAscend(out) {
-		return out
-	}
 	if kept {
 		out = slices.Clone(out)
 	}
 	sortMarks(out)
 	orderByRank(out)
 	return out
-}
-
-func ranksAscend(marks []Mark) bool {
-	for i := 1; i < len(marks); i++ {
-		if renderMarkRank(marks[i].Type) <= renderMarkRank(marks[i-1].Type) {
-			return false
-		}
-	}
-	return true
 }
 
 func sharedMarks(left, right []Mark) int {
@@ -631,10 +619,13 @@ func openMark(mark Mark) string {
 	}
 }
 
-func closeMark(mark Mark) string {
+func closeMark(mark Mark, escapePipes bool) string {
+	if mark.Type == "link" {
+		link := attrsOf[LinkAttrs](mark.Attrs.Core)
+		return "](" + escapeLinkDestination(link.Href.Value(), escapePipes) + titleSuffix(link.Title.Value(), escapePipes) + ")"
+	}
 	return openMark(mark)
 }
-
 func withoutSameMark(marks []Mark, mark Mark) []Mark {
 	out := make([]Mark, 0, len(marks))
 	for _, other := range marks {

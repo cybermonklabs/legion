@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -19,19 +20,6 @@ import (
 //go:embed schema/blocks.json
 var blockSchemaJSON []byte
 
-// The schema's shape - BlockSchema, BlockSchemaNode, BlockSchemaElement, BlockTypeSchema,
-// BlockAttributeSchema, BlockElementVersions, BlockContentRule and the attribute kinds - is
-// declared in packages/contracts/schemas/block-schema.schema.json and generated into
-// schema_generated.go, which blocks.json above is read into (manifest.go, compileManifest). The
-// manifest names the nodes and marks of the Proof schema beside the typed blocks Dispatch adds to
-// it, and every element of it - a node, a node's attribute, a mark, a typed block, a typed block's
-// attribute, an enum attribute's choice - may say from which schema version a build reads it
-// (since) and from which a build may create it (creatable_since); both are 1 when it says neither.
-// This build reads every element the installed manifest declares and creates those whose
-// creatable_since is at most Version (SchemaVersion). The installed manifest is the store's once
-// the server has read it (Install): the typed blocks the store's supertag nodes declare, beside
-// this build's own nodes, their attributes and its marks. blocks.json is what those nodes were
-// seeded from, and what is installed until then.
 func LinkKinds() []string {
 	return slices.Clone(active.Load().linkKinds)
 }
@@ -304,7 +292,7 @@ func validateAttributeValue(typeName, name string, attr BlockAttributeSchema, va
 		if !ok {
 			return fmt.Errorf("must be an array of block references, got %T", value)
 		}
-		if err := validateBlockPointerValues(items); err != nil {
+		if err := validateBlockPointerValues(items, planNeedAttribute(typeName, name, attr)); err != nil {
 			return err
 		}
 		return parentCount(name, items)
@@ -344,6 +332,10 @@ func validateIssueReference(value string) error {
 }
 
 func ParseBlockPointerValue(raw string) ([]string, error) {
+	return parseBlockPointerValue(raw, false)
+}
+
+func parseBlockPointerValue(raw string, allowIssueNeeds bool) ([]string, error) {
 	if raw == "" {
 		return []string{}, nil
 	}
@@ -351,13 +343,13 @@ func ParseBlockPointerValue(raw string) ([]string, error) {
 		return nil, fmt.Errorf("%q must be block references separated by exactly one space, with none leading or trailing", raw)
 	}
 	values := strings.Split(raw, " ")
-	if err := validateBlockPointerValues(values); err != nil {
+	if err := validateBlockPointerValues(values, allowIssueNeeds); err != nil {
 		return nil, err
 	}
 	return values, nil
 }
 
-func validateBlockPointerValues(values []string) error {
+func validateBlockPointerValues(values []string, allowIssueNeeds bool) error {
 	seen := make(map[string]struct{}, len(values))
 	for _, value := range values {
 		if ref, ok := text.ParseRef(value, text.Origins{}); ok && ref.Kind == "block" && ref.Item != "" {
@@ -367,8 +359,14 @@ func validateBlockPointerValues(values []string) error {
 			}
 			return fmt.Errorf("%q is a block of %s %s: a block[] attribute points only at a block of a document", value, article, ref.Item)
 		}
-		if _, ok := text.CanonicalBlockRef(value); !ok {
-			return fmt.Errorf("%q is not a block reference as Dispatch writes one: dispatch://<ISSUE>/spec#b-<id>, or dispatch://<ISSUE or PROJECT>/artifact/<slug>#b-<id>, the id percent-encoded in upper-case hex except ASCII letters, digits and -, optionally pinned @v<N>", value)
+		if _, block := text.CanonicalBlockRef(value); !block {
+			if allowIssueNeeds {
+				if _, issue := issuePlanNeedTarget(value); !issue {
+					return fmt.Errorf("%q must name a canonical document block, issue, or default task (dispatch://<ISSUE>/tasks/default/<task>)", value)
+				}
+			} else {
+				return fmt.Errorf("%q is not a block reference as Dispatch writes one: dispatch://<ISSUE>/spec#b-<id>, or dispatch://<ISSUE or PROJECT>/artifact/<slug>#b-<id>, the id percent-encoded in upper-case hex except ASCII letters, digits and -, optionally pinned @v<N>", value)
+			}
 		}
 		if _, repeated := seen[value]; repeated {
 			return fmt.Errorf("names %q twice", value)
@@ -376,6 +374,24 @@ func validateBlockPointerValues(values []string) error {
 		seen[value] = struct{}{}
 	}
 	return nil
+}
+
+var planNeedTaskID = regexp.MustCompile(contracts.StepTaskPattern)
+
+func issuePlanNeedTarget(value string) (text.Ref, bool) {
+	address, qualified := strings.CutPrefix(value, "dispatch://")
+	issue, suffix, hasPath := strings.Cut(address, "/")
+	if !qualified || !text.IsIssueKey(issue) {
+		return text.Ref{}, false
+	}
+	if hasPath {
+		task, canonical := strings.CutPrefix(suffix, "tasks/default/")
+		if !canonical || !planNeedTaskID.MatchString(task) {
+			return text.Ref{}, false
+		}
+	}
+	target := text.Ref{Kind: "issue", ID: issue, IssueKey: issue}
+	return target, text.InBound(target)
 }
 
 func parseTypedAttributeValue(typeName, name string, attr BlockAttributeSchema, raw any) (any, error) {
@@ -416,7 +432,7 @@ func parseTypedAttributeValue(typeName, name string, attr BlockAttributeSchema, 
 		}
 		return value, nil
 	case BlockAttributeBlockList:
-		pointers, err := ParseBlockPointerValue(text)
+		pointers, err := parseBlockPointerValue(text, planNeedAttribute(typeName, name, attr))
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrBlockPointer, err)
 		}
@@ -476,24 +492,22 @@ func writtenDefault(typ BlockTypeSchema, attr BlockAttribute) (any, bool) {
 }
 
 func hasWrittenDefault(typ BlockTypeSchema, attr BlockAttribute) bool {
-	return attr.Default != nil && !attr.Server && creatable(Element{Kind: AttributeElement, Block: typ.Name, Name: attr.Name})
+	return active.Load().writesDefault(typ.Name, attr)
 }
 
 func nullReadsAbsent(typ BlockTypeSchema, attr BlockAttribute, value any) bool {
 	return value == nil && !hasWrittenDefault(typ, attr)
 }
 
-func withWrittenDefaults(typ BlockTypeSchema, attrs BlockValues) BlockValues {
+func (m *compiledManifest) withWrittenDefaults(typ BlockTypeSchema, attrs BlockValues) BlockValues {
 	for _, attr := range typ.Attributes {
-		if _, present := attrs[attr.Name]; present {
+		if _, present := attrs[attr.Name]; present || !m.writesDefault(typ.Name, attr) {
 			continue
 		}
-		if value, ok := writtenDefault(typ, attr); ok {
-			if attrs == nil {
-				attrs = make(BlockValues, len(typ.Attributes))
-			}
-			attrs[attr.Name] = value
+		if attrs == nil {
+			attrs = make(BlockValues, len(typ.Attributes))
 		}
+		attrs[attr.Name] = cloneSchemaValue(attr.Default)
 	}
 	return attrs
 }

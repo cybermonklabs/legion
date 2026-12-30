@@ -29,6 +29,15 @@ type editInFlight struct {
 
 func startEditInFlight(t *testing.T, service *Service, artifactID string, ops ...model.EditOp) *editInFlight {
 	t.Helper()
+	edit := joinEditInFlight(t, service, artifactID)
+	if _, err := service.ApplyOps(edit.ctx, artifactID, ops, lostEditAgent, nil); err != nil {
+		t.Fatalf("apply agent operations: %v", err)
+	}
+	return edit
+}
+
+func joinEditInFlight(t *testing.T, service *Service, artifactID string) *editInFlight {
+	t.Helper()
 	ctx := context.Background()
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
@@ -40,9 +49,6 @@ func startEditInFlight(t *testing.T, service *Service, artifactID string, ops ..
 	}
 	joined, ledger := service.Join(ctx, tx)
 	testcleanup.Add(t, ledger.Discard)
-	if _, err := service.ApplyOps(joined, artifactID, ops, lostEditAgent, nil); err != nil {
-		t.Fatalf("apply agent operations: %v", err)
-	}
 	return &editInFlight{service: service, artifactID: artifactID, ctx: joined, tx: tx, ledger: ledger}
 }
 
@@ -217,7 +223,7 @@ func TestAnEditThatSurvivesAConcurrentChangeStillReportsSuccess(t *testing.T) {
 			if _, err := service.SnapshotVersion(edit.ctx, artifactID, lostEditAgent); err != nil {
 				t.Fatalf("snapshot a surviving edit: %v", err)
 			}
-			if err := edit.ledger.commit(context.Background()); err != nil {
+			if err := edit.ledger.writes.Commit(context.Background()); err != nil {
 				t.Fatalf("commit a surviving edit: %v", err)
 			}
 			edit.ledger.publish()
@@ -247,7 +253,7 @@ func TestADeletingOperationIsNeverReportedLost(t *testing.T) {
 	if _, err := service.SnapshotVersion(edit.ctx, artifactID, lostEditAgent); err != nil {
 		t.Fatalf("snapshot a deleting edit met by the same deletion: %v", err)
 	}
-	if err := edit.ledger.commit(context.Background()); err != nil {
+	if err := edit.ledger.writes.Commit(context.Background()); err != nil {
 		t.Fatalf("commit: %v", err)
 	}
 	edit.ledger.publish()
@@ -269,7 +275,7 @@ func TestAnEditReportsTextTheRoomLostBetweenTheVersionAndThePublish(t *testing.T
 	if !version.Wrote {
 		t.Fatal("snapshot wrote no version, so there is no second window to test")
 	}
-	if err := edit.ledger.commit(context.Background()); err != nil {
+	if err := edit.ledger.writes.Commit(context.Background()); err != nil {
 		t.Fatalf("commit the edit: %v", err)
 	}
 	edit.browserWrites(t, withoutTopLevelBlock("Alpha paragraph."))
@@ -300,7 +306,7 @@ func TestAnUncontendedEditPublishesAnEmptyLossVerdict(t *testing.T) {
 	if _, err := service.SnapshotVersion(edit.ctx, artifactID, lostEditAgent); err != nil {
 		t.Fatalf("snapshot: %v", err)
 	}
-	if err := edit.ledger.commit(context.Background()); err != nil {
+	if err := edit.ledger.writes.Commit(context.Background()); err != nil {
 		t.Fatalf("commit: %v", err)
 	}
 	edit.ledger.publish()
@@ -370,7 +376,7 @@ func TestAnAcceptedSuggestionIsRefusedWhenAConcurrentChangeRemovesItsText(t *tes
 			if _, err := service.NamedVersion(joined, artifactID, "Accepted suggestion", human); err != nil {
 				t.Fatalf("named version: %v", err)
 			}
-			if err := ledger.commit(context.Background()); err != nil {
+			if err := ledger.writes.Commit(context.Background()); err != nil {
 				t.Fatalf("commit: %v", err)
 			}
 			deleteTheParagraph()
@@ -471,7 +477,7 @@ func TestAnEditAfterItsForkIsRebuiltIsRefusedWhenItsTextIsLost(t *testing.T) {
 	edit := startEditInFlight(t, service, artifactID, model.EditOp{
 		Op: "replace", Find: "Alpha paragraph.", With: "Alpha paragraph edited.",
 	})
-	heavy := model.Actor{Kind: "session", ID: "s" + strings.Repeat("a", maxAnchorBytes)}
+	heavy := model.Actor{Kind: "user", ID: "s" + strings.Repeat("a", maxAnchorBytes)}
 	if _, err := service.MarkQuote(edit.ctx, artifactID, MarkSpec{Kind: MarkComment, ID: "c-heavy", By: heavy}, "Bravo", nil); !errors.Is(err, ErrDocumentTooLarge) {
 		t.Fatalf("the heavy mark answered %v, want the growth refusal that abandons the fork", err)
 	}
@@ -572,7 +578,7 @@ func TestAnEditThatInsertsNothingStillReachesAVerdict(t *testing.T) {
 			if _, err := service.SnapshotVersion(edit.ctx, artifactID, lostEditAgent); err != nil {
 				t.Fatalf("snapshot: %v", err)
 			}
-			if err := edit.ledger.commit(context.Background()); err != nil {
+			if err := edit.ledger.writes.Commit(context.Background()); err != nil {
 				t.Fatalf("commit: %v", err)
 			}
 			edit.ledger.publish()
@@ -585,4 +591,88 @@ func TestAnEditThatInsertsNothingStillReachesAVerdict(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAnOperationRefusedAfterItWroteTextAnswersForThatTextInTheWritesLossVerdict(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		earlier bool
+		browse  bool
+	}{
+		{name: "the write's one operation"},
+		{name: "after an operation the version holds", earlier: true},
+		{name: "after an operation the version holds, with a browser's change before the version", earlier: true, browse: true},
+	} {
+		for _, room := range []string{"warm", "cold"} {
+			if row.browse && room == "cold" {
+				continue
+			}
+			t.Run(row.name+" in a "+room+" room", func(t *testing.T) {
+				service, id := lostEditService(t)
+				if room == "cold" {
+					closeDocumentRoom(t, service, id)
+				}
+				versions, _ := documentRowCounts(t, service, id)
+				edit := joinEditInFlight(t, service, id)
+				if row.earlier {
+					if _, err := service.ApplyOps(edit.ctx, id, []model.EditOp{{
+						Op: "replace", Find: "Alpha paragraph.", With: "Alpha paragraph edited.",
+					}}, lostEditAgent, nil); err != nil {
+						t.Fatalf("apply the earlier operation: %v", err)
+					}
+				}
+				_, err := service.ApplyOps(edit.ctx, id, []model.EditOp{insertRefusedAfterItsText}, lostEditAgent, nil)
+				var invalid *ErrInvalidCICheck
+				if !errors.As(err, &invalid) || invalid.BlockID != "refused-check" || invalid.Attribute != "ci_check" {
+					t.Fatalf("the insert of a check naming ci-ok answered %v, want the written tree's ci_check refusal", err)
+				}
+				if row.browse {
+					edit.browserWrites(t, withoutTopLevelBlock("Bravo paragraph."))
+				}
+				if row.earlier {
+					version, err := service.SnapshotVersion(edit.ctx, id, lostEditAgent)
+					switch {
+					case row.browse && (!errors.Is(err, errForkReleased) || version.Wrote):
+						t.Fatalf("snapshot after the browser's change = %+v, %v; want %v and no version: the refused operation released the fork and the room moved past its point", version, err, errForkReleased)
+					case !row.browse && (err != nil || !version.Wrote):
+						t.Fatalf("snapshot = %+v, %v; want the earlier operation's version written", version, err)
+					}
+				}
+				if err := edit.ledger.Commit(context.Background()); err != nil {
+					t.Fatalf("commit the write: %v", err)
+				}
+				if lost, known := edit.ledger.LostOps(id); !known || !reflect.DeepEqual(lost, []int{0}) {
+					t.Errorf("published verdict = %v (known %t), want [0]: the refused operation's text is in no stored state", lost, known)
+				}
+				wantVersions := versions
+				if row.earlier && !row.browse {
+					wantVersions++
+				}
+				if got, _ := documentRowCounts(t, service, id); got != wantVersions {
+					t.Errorf("the write left %d versions, want %d", got, wantVersions)
+				}
+				live, err := service.Text(context.Background(), id)
+				if err != nil || strings.Contains(live, "The refused check's text.") || strings.Contains(live, "Alpha paragraph edited.") != row.earlier || row.browse && strings.Contains(live, "Bravo paragraph.") {
+					t.Errorf("document after the write = %q (%v), want the earlier operation's text alone, where there is one", live, err)
+				}
+			})
+		}
+	}
+}
+
+var insertRefusedAfterItsText = model.EditOp{
+	Op: "insert", After: "end",
+	Markdown: ":::check{#refused-check negative_control=\"Break the build and watch the run fail.\" ci_check=\"ci-ok\"}\nThe refused check's text.\n:::\n",
+}
+
+func documentRowCounts(t *testing.T, service *Service, id string) (versions, updates int) {
+	t.Helper()
+	if err := service.store.Pool.QueryRow(context.Background(), `
+		select (select count(*) from artifact_versions where artifact_id = $1),
+		       (select count(*) from doc_updates where artifact_id = $1)
+	`, id).Scan(&versions, &updates); err != nil {
+		t.Fatalf("count the document's versions and updates: %v", err)
+	}
+	return versions, updates
 }

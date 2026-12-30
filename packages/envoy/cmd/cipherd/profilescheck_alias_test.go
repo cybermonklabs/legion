@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -67,6 +69,32 @@ func TestProfilesCheckRefusesAnAliasOfAnOwnerlessLoginAsTheLoadDoes(t *testing.T
 			if code, _, stderr := runCheck(t, profilesFile(t, file), "--secrets-json", gcloudList(t, []memory.Secret{ownerless})); code != 1 ||
 				!strings.Contains(stderr, `secret "LOGIN": `+policy.ReasonOwnerTagMissing+"\n") {
 				t.Fatalf("the check of an ownerless login = exit %d, stderr %q; want exit 1 refusing the secret %s", code, stderr, policy.ReasonOwnerTagMissing)
+			}
+		})
+	}
+}
+
+// TestProfilesCheckReportsAnAliasTakingItsSourcesName: setting replacesSource on a login alias takes
+// the source's own name out of service, so `profiles check --against` reports it as a change of
+// the alias, and the same file against itself reports nothing changed.
+func TestProfilesCheckReportsAnAliasTakingItsSourcesName(t *testing.T) {
+	t.Parallel()
+	store := gcloudList(t, []memory.Secret{policytest.TypeSecret("LOGIN", faultOwner, policy.TierAgent, policy.TypeSlackLogin, policytest.TypeValue(policy.TypeSlackLogin))})
+	file := func(generation int, flags string) string {
+		return profilesFile(t, fmt.Sprintf(`{"generation": %d, "profiles": [{"name": "OWNER_LOGIN", "source": "LOGIN", "loginAlias": true%s}]}`, generation, flags))
+	}
+	alias := file(1, "")
+	for _, c := range []struct {
+		name, now, want string
+	}{
+		{"replacesSource set", file(2, `, "replacesSource": true`), `profile "OWNER_LOGIN": loginAlias yes → yes, in place of its source's name`},
+		{"the same file", alias, "profiles check: nothing changed"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			code, stdout, stderr := runCheck(t, append([]string{c.now, "--against", alias, "--secrets-json", store}, configFlags(t)...)...)
+			if code != 0 || !slices.Contains(strings.Split(stdout, "\n"), c.want) {
+				t.Fatalf("profiles check --against = exit %d, stdout %q, stderr %q; want exit 0 and the line %q", code, stdout, stderr, c.want)
 			}
 		})
 	}

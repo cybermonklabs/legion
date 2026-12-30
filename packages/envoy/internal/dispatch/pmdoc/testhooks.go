@@ -1,11 +1,13 @@
+//go:build testhooks
+
 package pmdoc
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync/atomic"
 )
 
@@ -14,14 +16,23 @@ import (
 // installs the manifest again at each wake, leaves it as it is.
 var createStaged atomic.Bool
 
+func createsStaged() bool { return createStaged.Load() }
+
 // CreateStagedForTest makes this process create each element its manifest reads but stages for
 // the next version, until restore is called: refuseUncreatable refuses none. It changes what a
-// write may create and nothing a reader is told (SchemaCreatable, the editor's offer). Dispatch's
-// test setting DISPATCH_TEST_CREATE_STAGED calls it, and only beside DISPATCH_TEST_HOOKS=1, so a
-// test process can write what the next release creates. restore may be called more than once.
+// write may create and nothing a reader is told (SchemaCreatable, the editor's offer). dispatchd-test's
+// setting DISPATCH_TEST_CREATE_STAGED calls it (cmd/dispatch/main_testhooks.go), so a test
+// process can write what the next release creates. restore may be called more than once.
 func CreateStagedForTest() (restore func()) {
 	previous := createStaged.Swap(true)
 	return func() { createStaged.Store(previous) }
+}
+
+// ForgetDisplayTreesForTest empties this process's cache of display trees (displayCache), so the
+// next read of each text looks for its tree as a process that holds no tree does. The cache is the
+// whole process's, so a test calls it only where no other test of its process runs beside it.
+func ForgetDisplayTreesForTest() {
+	displayCache().DeleteFunc(func(displayCacheKey) bool { return true })
 }
 
 // UseManifestForTest makes manifest, a schema manifest in blocks.json's format, the one this
@@ -30,7 +41,9 @@ func CreateStagedForTest() (restore func()) {
 // numbers it differently. GET /api/v1/schema/blocks keeps serving what it served before
 // (SchemaJSON), the embedded file unless something installed another. The manifest is one
 // atomic value, so a swap races no reader, but an operation that reads it twice may read both
-// manifests: a test installs it before it starts what reads it.
+// manifests: a test installs it before it starts what reads it. restore puts the manifest before
+// back: only a test restores an older manifest, and production installs only through Install, so
+// a manifest a process served before never becomes the served one again there (ServedSchema).
 func UseManifestForTest(manifest []byte) (restore func(), err error) {
 	compiled, err := compileManifest(manifest)
 	if err != nil {
@@ -38,7 +51,7 @@ func UseManifestForTest(manifest []byte) (restore func(), err error) {
 	}
 	previous := active.Load()
 	compiled.json = previous.json
-	compiled.install()
+	compiled.succeed()
 	return previous.install, nil
 }
 
@@ -137,6 +150,9 @@ func BothWaitingSchemaForTest(name string) (BlockSchema, error) {
 	return value, nil
 }
 
+// SetBlockSchemaForTest installs value, as Install would without its store reading, until restore
+// is called, which puts the manifest before back: only a test restores an older manifest
+// (UseManifestForTest).
 func SetBlockSchemaForTest(value BlockSchema) (restore func(), err error) {
 	encoded, err := json.Marshal(value)
 	if err != nil {
@@ -147,7 +163,7 @@ func SetBlockSchemaForTest(value BlockSchema) (restore func(), err error) {
 		return nil, fmt.Errorf("test block schema: %w", err)
 	}
 	previous := active.Load()
-	compiled.install()
+	compiled.succeed()
 	return previous.install, nil
 }
 
@@ -160,27 +176,24 @@ func SetBlockSchemaForTest(value BlockSchema) (restore func(), err error) {
 // raised because an element is read from the version that introduces it, and this build's own
 // version introduces the elements it ships.
 func UseStagedBlockForTest(name string, creatable bool) (restore func(), err error) {
-	var manifest map[string]any
+	var manifest BlockSchema
 	if err := json.Unmarshal(SchemaJSON(), &manifest); err != nil {
 		return nil, fmt.Errorf("decode the embedded manifest: %w", err)
 	}
-	version, ok := manifest["version"].(float64)
-	if !ok {
-		return nil, errors.New("the embedded manifest declares no version")
-	}
-	types, ok := manifest["types"].([]any)
-	if !ok {
-		return nil, errors.New("the embedded manifest declares no types array")
-	}
-	staged := int(version) + 1
+	staged := manifest.Version + 1
 	creatableSince := staged + 1
 	if creatable {
 		creatableSince = staged
 	}
-	manifest["version"] = staged
-	manifest["types"] = append(types, map[string]any{
-		"name": name, "content": "block+", "render": "host", "attributes": map[string]any{},
-		"since": staged, "creatable_since": creatableSince,
+	manifest.Version = staged
+	for index := range manifest.Types {
+		slices.SortFunc(manifest.Types[index].Attributes, func(a, b BlockAttribute) int {
+			return strings.Compare(a.Name, b.Name)
+		})
+	}
+	manifest.Types = append(manifest.Types, BlockTypeSchema{
+		Name: name, Content: BlockContentBlocks, Render: "host", Attributes: BlockAttributes{},
+		Since: staged, CreatableSince: creatableSince,
 	})
 	encoded, err := json.Marshal(manifest)
 	if err != nil {

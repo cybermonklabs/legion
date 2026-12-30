@@ -2,11 +2,15 @@ package envoybus
 
 import (
 	"context"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 const RoomSubjectPrefix string = bus.RoomSubjectPrefix
+
+const roomWriteDeadline = 5 * time.Second
 
 var (
 	ErrNotRoomSubject     error = bus.ErrNotRoomSubject
@@ -23,9 +27,13 @@ type Rooms struct {
 	rooms *bus.Rooms
 }
 
-func ConnectRooms(name string, urls []string, environment func(string) (string, bool), keys [][]byte) (*Rooms, error) {
-	rooms, err := bus.ConnectRooms(urls, keys, bus.WithName(name), bus.WithEnvironment(environment),
-		bus.WithConnectInBackground(), bus.WithSilentCutDetection())
+func ConnectRooms(name string, urls []string, environment func(string) (string, bool), credential natscred.Credential, keys [][]byte) (*Rooms, error) {
+	option, err := bus.WithProcessCredential(credential)
+	if err != nil {
+		return nil, err
+	}
+	options := append(connectOptions(name, environment), bus.WithWriteDeadline(roomWriteDeadline), option)
+	rooms, err := bus.ConnectRooms(urls, keys, options...)
 	if err != nil {
 		return nil, err
 	}

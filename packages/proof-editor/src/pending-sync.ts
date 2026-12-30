@@ -67,7 +67,9 @@ export const NOTHING_DROPPED: Readonly<RefusalOutcome> = Object.freeze({
 export interface PendingSync {
   socketOpened(): void;
   frameWritten(frame: Uint8Array): void;
-  filterOutgoing(frame: Uint8Array): Uint8Array | undefined;
+  filterOutgoing<Frame extends Uint8Array>(
+    frame: Frame
+  ): Frame | Uint8Array<ArrayBuffer> | undefined;
   frameReceived(frame: Uint8Array): Promise<void>;
   authenticated(readOnly: boolean): void;
   synced(): Promise<void>;
@@ -123,38 +125,39 @@ function keyText(key: PendingKey): string {
   return `${key[1]}:${key[2]}`;
 }
 
-const IMAGE_LINK_ATTRIBUTES = ["link", "linkTitle"] as const;
-
-function holdsValue(value: unknown): boolean {
-  return value !== undefined && value !== null && value !== "";
+interface PictureCount {
+  linked: number;
+  unlinked: number;
 }
 
-function linkedImages(scratch: Y.Doc): Map<Y.XmlElement, string[]> {
-  const linked = new Map<Y.XmlElement, string[]>();
+function countPictures(scratch: Y.Doc): Map<string, PictureCount> {
+  const pictures = new Map<string, PictureCount>();
   const walk = (parent: Y.XmlFragment | Y.XmlElement) => {
     for (const child of parent.toArray()) {
       if (!(child instanceof Y.XmlElement)) {
         continue;
       }
       if (child.nodeName === "image") {
-        const held = IMAGE_LINK_ATTRIBUTES.filter((name) => holdsValue(child.getAttribute(name)));
-        if (held.length > 0) {
-          linked.set(child, held);
-        }
+        const picture = JSON.stringify(
+          ["src", "alt", "title"].map((name) => child.getAttribute(name) ?? "")
+        );
+        const count = pictures.get(picture) ?? { linked: 0, unlinked: 0 };
+        count[child.getAttribute("link") ? "linked" : "unlinked"] += 1;
+        pictures.set(picture, count);
       }
       walk(child);
     }
   };
   walk(scratch.getXmlFragment(FRAGMENT_NAME));
-  return linked;
+  return pictures;
 }
 
-function removesALink(linked: Map<Y.XmlElement, string[]>): boolean {
-  for (const [image, held] of linked) {
-    if (image._item?.deleted) {
-      continue;
-    }
-    if (held.some((name) => image.getAttribute(name) === undefined)) {
+// An editor built before linked images writes a picture again without its link, in place or in a
+// new element, and changes nothing else of it.
+function tookALink(before: Map<string, PictureCount>, after: Map<string, PictureCount>): boolean {
+  for (const [picture, was] of before) {
+    const is = after.get(picture);
+    if (is !== undefined && is.linked < was.linked && is.unlinked > was.unlinked) {
       return true;
     }
   }
@@ -854,7 +857,17 @@ export function startPendingSync({
             send(row.update);
           }
         }
-        let scratch = scratchOf(doc);
+        let deletesALink = false;
+        const watchedScratch = (): Y.Doc => {
+          const copy = scratchOf(doc);
+          copy.on("afterTransaction", (transaction: Y.Transaction) => {
+            Y.iterateDeletedStructs(transaction, transaction.deleteSet, (item) => {
+              deletesALink ||= item instanceof Y.Item && item.parentSub === "link";
+            });
+          });
+          return copy;
+        };
+        let scratch = watchedScratch();
         let ordinary = 0;
         let applied = 0;
         for (const row of restored) {
@@ -864,13 +877,16 @@ export function startPendingSync({
           if (pause !== undefined && ordinary > 0) {
             await pause(applied);
             if (destroyed || readOnly) break;
-            scratch = scratchOf(doc);
+            scratch = watchedScratch();
           }
           ordinary += 1;
-          const linked = linkedImages(scratch);
-          if (addsParking(scratch, row.update) || removesALink(linked)) {
+          deletesALink = false;
+          if (
+            addsParking(scratch, row.update) ||
+            (deletesALink && tookALink(countPictures(doc), countPictures(scratch)))
+          ) {
             parked.push(row.key);
-            scratch = scratchOf(doc);
+            scratch = watchedScratch();
             continue;
           }
           nextOrdinal += 1;

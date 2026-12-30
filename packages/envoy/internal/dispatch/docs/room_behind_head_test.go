@@ -9,23 +9,25 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
-	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -67,11 +69,24 @@ func savedVersion(t *testing.T, database *store.Store, artifactID string) int {
 
 func storedMarkdown(t *testing.T, database *store.Store, artifactID string) string {
 	t.Helper()
-	markdown, err := renderTree(persistedProofTree(t, database, artifactID))
+	markdown, err := readStoredMarkdown(t, context.Background(), database, artifactID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return markdown
+}
+
+func readStoredMarkdown(t *testing.T, ctx context.Context, database *store.Store, artifactID string) (string, error) {
+	t.Helper()
+	tree, err := readPersistedProofTree(t, ctx, database, artifactID)
+	if err != nil {
+		return "", err
+	}
+	markdown, err := renderTree(tree)
 	if err != nil {
 		t.Fatalf("render the stored document: %v", err)
 	}
-	return markdown
+	return markdown, nil
 }
 
 func latestVersionOf(t *testing.T, database *store.Store, artifactID string) (markdown string, cursor int64) {
@@ -166,130 +181,6 @@ func TestASettlementFromARoomBehindTheHeadCatchesItUpAndTheNextSettlesBoth(t *te
 	}
 	if err := pair.taskA.roomFailure(pair.artifactID); err != nil {
 		t.Fatalf("task A's room failed: %v", err)
-	}
-}
-
-// A settlement whose room a close retires while the settlement holds the document's lock to catch
-// that room up to the head, a close that moves no room generation - ygo's idle sweep, the close of
-// the room at its issue's reopen, a repeated close of a record that already reads closed; the test
-// closes the room through ygo (CloseRoom), which moves none - finds the room gone (catchUpGone),
-// and no load of the document follows to arm its settlement again: the timer that ran it was its
-// only arming. It stops short (errRoomReplaced), its rollback lets the close finish, and its retry
-// loads the room at the head and settles both processes' text.
-func TestASettlementWhoseRoomClosedBeforeItsCatchUpIsArmedAgain(t *testing.T) {
-	t.Parallel()
-	pair := newProcessPair(t)
-	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
-	pair.leaveTaskABehind(t, 2, bob, "Bob's paragraph.\n")
-	versions := latestVersionNumber(t, pair.taskA, pair.artifactID)
-	room := pair.taskA.srv.GetDoc(pair.artifactID)
-	wait := roomWait(t)
-	var closed atomic.Bool
-	pair.taskA.afterSettleLock = func(artifactID string) {
-		if artifactID != pair.artifactID || !closed.CompareAndSwap(false, true) {
-			return
-		}
-		go func() { _ = pair.taskA.srv.CloseRoom(artifactID, true) }()
-		if !testwait.Holds(wait, testwait.Poll, func() bool { return pair.taskA.srv.GetDoc(artifactID) != room }) {
-			t.Error("task A's room was never closed")
-		}
-	}
-	pair.taskA.settle = 20 * time.Millisecond
-	pair.taskA.scheduleSettle(pair.artifactID)
-	waitFor(t, wait, "the document whose room closed under its settlement's catch-up to settle", func() bool {
-		owed, err := settlementPending(context.Background(), pair.database.Pool, pair.artifactID)
-		return err == nil && !owed
-	})
-	if !closed.Load() {
-		t.Fatal("no settlement reached its catch-up holding the document's lock")
-	}
-	if now := latestVersionNumber(t, pair.taskA, pair.artifactID); now != versions+1 {
-		t.Fatalf("latest version = %d after the retried settlement, want %d", now, versions+1)
-	}
-	if markdown, _ := latestVersionOf(t, pair.database, pair.artifactID); !strings.Contains(markdown, "Bob's paragraph.") {
-		t.Fatalf("the settled version = %q, want it to hold task B's paragraph", markdown)
-	}
-	if err := pair.taskA.roomFailure(pair.artifactID); err != nil {
-		t.Fatalf("task A's room failed: %v", err)
-	}
-}
-
-// A settlement from a room behind the head keeps its room, catches it up and writes no version
-// while this process still has work in flight on it - an open live write, which arms the
-// settlement when it ends, or an append the room's persistence has not stored, whose settlement is
-// armed again - and once the work is done the document settles both processes' text at the head.
-// A shutdown's settlement catches its room up and settles it then and there, since nothing about
-// the room is left for the next process.
-func TestASettlementFromARoomBehindTheHeadKeepsItsRoomWithWorkInFlightOnIt(t *testing.T) {
-	t.Parallel()
-	for _, inFlight := range []struct {
-		name string
-		hold func(t *testing.T, pair processPair) (end func())
-	}{
-		{"an open live write", func(t *testing.T, pair processPair) func() {
-			write, err := pair.taskA.openLiveWrite(context.Background(), &Ledger{}, pair.artifactID)
-			if err != nil {
-				t.Fatalf("open a live write on task A's room: %v", err)
-			}
-			return func() { pair.taskA.finishLiveWrite(write) }
-		}},
-		{"an append its persistence has not stored", func(t *testing.T, pair processPair) func() {
-			var once sync.Once
-			var state *roomState
-			pair.taskA.afterSettleLock = func(room string) {
-				once.Do(func() {
-					state = pair.taskA.room(room)
-					state.durableAppends.Add(1)
-				})
-			}
-			return func() {
-				if state == nil {
-					t.Fatal("the settlement never reached its gate, so no append was put in flight")
-				}
-				state.durableAppends.Add(-1)
-			}
-		}},
-		{"a shutdown", func(t *testing.T, pair processPair) func() {
-			pair.taskA.shutdownRooms.Store(pair.artifactID, struct{}{})
-			testcleanup.Add(t, func() { pair.taskA.shutdownRooms.Delete(pair.artifactID) })
-			return nil
-		}},
-	} {
-		t.Run(inFlight.name, func(t *testing.T) {
-			pair := newProcessPair(t)
-			bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
-			pair.leaveTaskABehind(t, 1, bob, "Bob's paragraph.\n")
-			versions := latestVersionNumber(t, pair.taskA, pair.artifactID)
-			room := pair.taskA.srv.GetDoc(pair.artifactID)
-			pair.taskA.settle = 20 * time.Millisecond
-			end := inFlight.hold(t, pair)
-
-			settleCurrentGeneration(t, pair.taskA, pair.artifactID)
-			if pair.taskA.srv.GetDoc(pair.artifactID) != room {
-				t.Fatal("the settlement closed task A's room")
-			}
-			if err := pair.taskA.roomFailure(pair.artifactID); err != nil {
-				t.Fatalf("the settlement failed task A's room: %v", err)
-			}
-			if roomBehind(t, pair.taskA, pair.artifactID) {
-				t.Fatal("task A's room is still behind the head after its settlement")
-			}
-			if end != nil {
-				if now := latestVersionNumber(t, pair.taskA, pair.artifactID); now != versions {
-					t.Fatalf("task A's settlement wrote version %d with work in flight on its room", now)
-				}
-				end()
-			}
-			waitFor(t, 30*time.Second, "the document to settle", func() bool {
-				owed, err := settlementPending(context.Background(), pair.database.Pool, pair.artifactID)
-				return err == nil && !owed
-			})
-			if markdown, cursor := latestVersionOf(t, pair.database, pair.artifactID); !strings.Contains(markdown, "Bob's paragraph.") ||
-				cursor != storedHead(t, pair.database, pair.artifactID) {
-				t.Fatalf("the settled version = %q at cursor %d, want Bob's paragraph at the head %d",
-					markdown, cursor, storedHead(t, pair.database, pair.artifactID))
-			}
-		})
 	}
 }
 
@@ -828,149 +719,6 @@ func TestACloseOfAReplacedRoomHoldsItAgainstTheIdleSweep(t *testing.T) {
 	waitForNoLiveDocument(t, service, artifactID)
 }
 
-// A write that opens while a settlement runs moves the room's generation, which ends that
-// settlement, so the write takes it over and arms it when the write ends - also when the write
-// changed nothing, which publishes no update whose observer would arm one. Here the settlement
-// meets the write at its gate, on a room behind the head that it catches up there: a settlement
-// that handed itself to such a write only when it found the write still open left nothing armed
-// for one that had ended, and the document stayed owed until the minute-old resumption came back
-// for it. The first row is the control, a write still open; the second is the take-over of a
-// settlement already running (settling).
-func TestAWriteOpenedWhileASettlementRunsArmsItWhenItEnds(t *testing.T) {
-	t.Parallel()
-	for _, writer := range []struct {
-		name string
-		open func(t *testing.T, pair processPair) (end func())
-	}{
-		{"still open at the gate (control)", func(t *testing.T, pair processPair) func() {
-			write, err := pair.taskA.openLiveWrite(context.Background(), &Ledger{}, pair.artifactID)
-			if err != nil {
-				t.Errorf("open a live write on task A's room: %v", err)
-				return nil
-			}
-			return func() { pair.taskA.finishLiveWrite(write) }
-		}},
-		{"ended having changed nothing before the gate", func(t *testing.T, pair processPair) func() {
-			write, err := pair.taskA.openLiveWrite(context.Background(), &Ledger{}, pair.artifactID)
-			if err != nil {
-				t.Errorf("open a live write on task A's room: %v", err)
-				return nil
-			}
-			pair.taskA.finishLiveWrite(write)
-			return nil
-		}},
-	} {
-		t.Run(writer.name, func(t *testing.T) {
-			pair := newProcessPair(t)
-			pair.leaveTaskABehind(t, 1, model.Actor{Kind: "user", ID: "bob-on-task-b"}, "Bob's paragraph.\n")
-			versions := latestVersionNumber(t, pair.taskA, pair.artifactID)
-			stale := pair.taskA.srv.GetDoc(pair.artifactID)
-			pair.taskA.settle = 20 * time.Millisecond
-			var once sync.Once
-			var end func()
-			pair.taskA.afterSettleLock = func(room string) {
-				if room == pair.artifactID {
-					once.Do(func() { end = writer.open(t, pair) })
-				}
-			}
-
-			settleCurrentGeneration(t, pair.taskA, pair.artifactID)
-			if end != nil {
-				if live := pair.taskA.srv.GetDoc(pair.artifactID); live != stale {
-					t.Fatal("the settlement closed task A's room with a write open on it")
-				}
-				if now := latestVersionNumber(t, pair.taskA, pair.artifactID); now != versions {
-					t.Fatalf("task A's settlement wrote version %d with a write open on its room", now)
-				}
-				end()
-			}
-			waitFor(t, 30*time.Second, "the settlement the write took over to settle the document", func() bool {
-				owed, err := settlementPending(context.Background(), pair.database.Pool, pair.artifactID)
-				return err == nil && !owed
-			})
-			if err := pair.taskA.roomFailure(pair.artifactID); err != nil {
-				t.Fatalf("task A's room failed: %v", err)
-			}
-			markdown, cursor := latestVersionOf(t, pair.database, pair.artifactID)
-			if !strings.Contains(markdown, "Bob's paragraph.") || cursor != storedHead(t, pair.database, pair.artifactID) {
-				t.Fatalf("the settled version = %q at cursor %d, want Bob's paragraph at the head %d",
-					markdown, cursor, storedHead(t, pair.database, pair.artifactID))
-			}
-		})
-	}
-}
-
-// A write that opens as a settlement starts - its timer fired and its callback not yet past the
-// generation it compares, or the last browser leaving and settleLastPeer having taken the timer -
-// ends that settlement too, and takes it over though no timer is left to stop: a fired timer is
-// still registered until its callback returns, and settleLastPeer counts its settlement running
-// from the moment it takes the timer. Taking over only the timer it stopped, the write that changed
-// nothing armed nothing, and the document stayed owed until the minute-old resumption.
-func TestAWriteOpenedAsASettlementStartsArmsItWhenItEnds(t *testing.T) {
-	t.Parallel()
-	for _, start := range []struct {
-		name string
-		fire func(t *testing.T, service *Service, artifactID string, browser *docstest.Peer)
-	}{
-		{"its timer fired", func(t *testing.T, service *Service, artifactID string, _ *docstest.Peer) {
-			service.scheduleSettle(artifactID)
-		}},
-		{"the last browser left", func(t *testing.T, _ *Service, _ string, browser *docstest.Peer) {
-			browser.Close()
-		}},
-	} {
-		t.Run(start.name, func(t *testing.T) {
-			service, artifactID := newTestService(t)
-			service.settle = time.Hour
-			seedServiceText(t, service, artifactID, "before")
-			server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
-			testcleanup.Add(t, server.Close)
-			browser := connectPeer(t, server.URL, artifactID, "alice")
-			waitFor(t, 10*time.Second, "the browser to join the document's room", func() bool {
-				return service.srv.GetDoc(artifactID) != nil
-			})
-			editLiveTree(t, service, artifactID, replaceRun("before", "after"))
-			waitForLandedAppends(t, service, artifactID)
-			if owed, err := settlementPending(context.Background(), service.store.Pool, artifactID); err != nil || !owed {
-				t.Fatalf("the document owes a settlement = %v (%v), want true", owed, err)
-			}
-			versions := latestVersionNumber(t, service, artifactID)
-
-			var once sync.Once
-			service.beforeSettleStart = func(room string) {
-				if room != artifactID {
-					return
-				}
-				once.Do(func() {
-					write, err := service.openLiveWrite(context.Background(), &Ledger{}, artifactID)
-					if err != nil {
-						t.Errorf("open a live write as the settlement starts: %v", err)
-						return
-					}
-					service.finishLiveWrite(write)
-				})
-			}
-			service.settle = 20 * time.Millisecond
-			state := service.room(artifactID)
-			state.mu.Lock()
-			armed := service.isSettleTimerArmed(state.settle)
-			state.mu.Unlock()
-			if !armed {
-				t.Fatal("the edit armed no settlement, so no settlement starts for a write to take over")
-			}
-
-			start.fire(t, service, artifactID, browser)
-			waitFor(t, 10*time.Second, "the settlement the write took over to settle the document", func() bool {
-				owed, err := settlementPending(context.Background(), service.store.Pool, artifactID)
-				return err == nil && !owed
-			})
-			if now := latestVersionNumber(t, service, artifactID); now != versions+1 {
-				t.Fatalf("the document's latest version is %d, want %d: one settlement of the edit", now, versions+1)
-			}
-		})
-	}
-}
-
 // A named version on a process whose room stands behind the head records the stored document,
 // which holds the other process's paragraph, at the head it records. Rendered from the room it
 // recorded text missing Bob's paragraph at a cursor saying it held it, so no later settlement saw
@@ -1263,7 +1011,7 @@ func TestARoomWritesAgainAfterASupersededSettlementAppendsItsRepair(t *testing.T
 		}
 		superseded = true
 		state := service.lockState(room)
-		service.supersedeLocked(state)
+		state.roomGeneration = service.nextRoomGeneration()
 		service.unlockState(room, state)
 	}
 	versions := latestVersionNumber(t, service, artifactID)
@@ -1367,10 +1115,11 @@ func TestABrowserAppendQueuedBehindThisProcessesWriteIsNotRefused(t *testing.T) 
 	}
 }
 
-// A browser's append raises the document's head when it commits and takes that version into its
-// room's cursor a moment later, both inside the document's advisory lock
-// (PgVersioned.appendUpdate). A write that reads the cursor and the head without that lock lands
-// between the two and reads a healthy room as one another process left behind, so it forks from
+// A browser's append raises the document's head when it commits, and the lock it held passes on
+// at that commit, so the next holder takes it while the batch is still recording what it stored:
+// its run stands in flight on the room's cursor until the commit has answered and its state is
+// held until the run is marked (appendRoomTx). A write that read the cursor and the head there
+// without waiting would read a healthy room as one another process left behind, and fork from
 // the stored document rather than from the room (forkLive). The store of a room still writing
 // holds less than that room - what its persistence worker has not appended yet - and takes what
 // it does hold in the order the room's update observers fired, not the order the room applied
@@ -1389,30 +1138,12 @@ func TestAWriteDoesNotForkFromTheStoreInsideAnAppendsCursorWindow(t *testing.T) 
 		t.Fatalf("load the room: %v", err)
 	}
 	waitForLandedAppends(t, service, artifactID)
-	appends, ok := service.persistence.(*PgVersioned)
-	if !ok {
-		t.Fatalf("the service appends through %T, which holds no window between a commit and its cursor", service.persistence)
-	}
-	committed, release := make(chan struct{}), make(chan struct{})
-	var opened, closed sync.Once
-	releaseWindow := func() { closed.Do(func() { close(release) }) }
-	testcleanup.Add(t, releaseWindow)
-	appends.afterAppendCommit = func(room string, _ persistence.Version) {
-		held := false
-		if room == artifactID {
-			opened.Do(func() { held = true })
-		}
-		if !held {
-			return
-		}
-		close(committed)
-		<-release
-	}
+	window := holdBatchWindow(t, service, artifactID)
 
 	if err := browserStyleWrite(service, artifactID, appendBlocks(t, "Alpha paragraph.\n"), make(chan struct{})); err != nil {
 		t.Fatalf("the browser's first edit: %v", err)
 	}
-	testwait.Receive(t, "the browser's append to commit, which opens the window", committed)
+	testwait.Receive(t, "the browser's batch to read its run", window.measured)
 	if err := browserStyleWrite(service, artifactID, appendBlocks(t, "Bravo paragraph.\n"), make(chan struct{})); err != nil {
 		t.Fatalf("the browser's second edit: %v", err)
 	}
@@ -1438,7 +1169,10 @@ func TestAWriteDoesNotForkFromTheStoreInsideAnAppendsCursorWindow(t *testing.T) 
 		})
 	}()
 	waitForLockWait(t, context.Background(), service.store, "%pg_advisory_xact_lock%", written)
-	releaseWindow()
+	window.releaseMeasure()
+	testwait.Receive(t, "the browser's batch to commit", window.committed)
+	waitForResolutionWaiters(t, service, artifactID, 1, written)
+	window.releaseCommit()
 	if err := <-written; err != nil {
 		t.Fatalf("a mark projection made inside the window: %v", err)
 	}
@@ -1450,19 +1184,22 @@ func TestAWriteDoesNotForkFromTheStoreInsideAnAppendsCursorWindow(t *testing.T) 
 	}
 }
 
-// A read made inside an append's cursor window answers with the room's own text, which the stored
-// document at that head does not hold. The window is the same one a write must not fork the store
-// in (the test above): a browser's append raises the head when it commits and takes that version
-// into its room's cursor a moment later, and a read compares the head it reads without the
-// document's lock against that cursor (heldTree, docTree), so inside the window it finds a healthy
-// room one version behind the head. The store at that head holds less than the room - the
-// keystroke the room took while the append was committing has not been appended yet - so a read
-// that took the stored document alone would answer without text the room has already sent the
-// browser that typed it. That is how TestDeleteColumnWithAListedColumnRemovesThatCell (package
-// api) read a document holding only its intro paragraph after a browser peer had added a table
-// the room answered its sync with (CI run 41548117572). The read merges what only the room holds
-// into the stored document instead (storedWithUpdates), so it holds both, and once the room's
-// appends have landed the stored document holds both by itself.
+// A read made inside an append's cursor window waits on the room's state while the batch's commit
+// holds it, and answers once the batch has let it go, with the room's own keystroke. The window is
+// the same one a write must not fork the store in (the test above): the batch has committed, so
+// the head has risen, and it holds the room's state and its run in flight from before its commit
+// until it has recorded what it stored (appendRoomTx). The store at that head holds less than the
+// room - the keystroke the room took while the append was committing has not been appended yet -
+// so a read that took the stored document alone would answer without text the room has already
+// sent the browser that typed it.
+//
+// Both reads take the room's state before they read the room (awaitRoomRecovery, from
+// heldDocument for the text and from the room's Apply for the tree, allowInjectOf). The window is
+// let go only once each read's own goroutine is blocked on that lock and has not answered; the
+// reads then read the room once its run has landed. A read that answered inside the window would
+// have read a room behind the head, and held the keystroke only through the merge of what only the
+// room holds into the stored document (storedWithUpdates). Once the room's appends have landed the
+// stored document holds both paragraphs by itself.
 func TestAReadInsideAnAppendsCursorWindowHoldsTheRoomsKeystroke(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -1472,33 +1209,17 @@ func TestAReadInsideAnAppendsCursorWindowHoldsTheRoomsKeystroke(t *testing.T) {
 		t.Fatalf("load the room: %v", err)
 	}
 	waitForLandedAppends(t, service, artifactID)
-	appends, ok := service.persistence.(*PgVersioned)
-	if !ok {
-		t.Fatalf("the service appends through %T, which holds no window between a commit and its cursor", service.persistence)
-	}
-	committed, release := make(chan struct{}), make(chan struct{})
-	var opened, closed sync.Once
-	releaseWindow := func() { closed.Do(func() { close(release) }) }
-	testcleanup.Add(t, releaseWindow)
-	appends.afterAppendCommit = func(room string, _ persistence.Version) {
-		held := false
-		if room == artifactID {
-			opened.Do(func() { held = true })
-		}
-		if !held {
-			return
-		}
-		close(committed)
-		<-release
-	}
+	window := holdBatchWindow(t, service, artifactID)
 
 	if err := browserStyleWrite(service, artifactID, appendBlocks(t, "Alpha paragraph.\n"), make(chan struct{})); err != nil {
 		t.Fatalf("the browser's first edit: %v", err)
 	}
-	testwait.Receive(t, "the browser's append to commit, which opens the window", committed)
+	testwait.Receive(t, "the browser's batch to read its run", window.measured)
 	if err := browserStyleWrite(service, artifactID, appendBlocks(t, "Bravo paragraph.\n"), make(chan struct{})); err != nil {
 		t.Fatalf("the browser's second edit: %v", err)
 	}
+	window.releaseMeasure()
+	testwait.Receive(t, "the browser's batch to commit", window.committed)
 	if !roomBehind(t, service, artifactID) {
 		t.Fatal("the room stands at the head inside its own append's cursor window, so nothing here is tested")
 	}
@@ -1506,24 +1227,85 @@ func TestAReadInsideAnAppendsCursorWindowHoldsTheRoomsKeystroke(t *testing.T) {
 		t.Fatalf("the stored document = %q, want it without the keystroke the room took inside the window", stored)
 	}
 
-	text, err := service.Text(context.Background(), artifactID)
-	if err != nil {
-		t.Fatalf("a read inside the window: %v", err)
+	var text string
+	reads := []*windowRead{
+		{name: "the text", started: make(chan uint64, 1), answered: make(chan error, 1)},
+		{name: "the block of the room's keystroke", started: make(chan uint64, 1), answered: make(chan error, 1)},
+	}
+	go func() {
+		reads[0].started <- goroutinetest.ID()
+		var err error
+		text, err = service.Text(context.Background(), artifactID)
+		reads[0].answered <- err
+	}()
+	go func() {
+		reads[1].started <- goroutinetest.ID()
+		_, err := service.BlockForQuote(context.Background(), artifactID, "Bravo paragraph.")
+		reads[1].answered <- err
+	}()
+	for _, read := range reads {
+		id := testwait.Receive(t, "the goroutine of the read of "+read.name+" to start", read.started)
+		testwait.Until(t, "the read of "+read.name+" to wait on the room's state the batch holds across its commit", func() (string, bool) {
+			read.requireUnanswered(t)
+			return waitsOnRoomState(id)
+		})
+	}
+	for _, read := range reads {
+		read.requireUnanswered(t)
+	}
+	window.releaseCommit()
+	for _, read := range reads {
+		if err := testwait.Receive(t, "the read of "+read.name+" made inside the window to answer", read.answered); err != nil {
+			t.Fatalf("the read of %s made inside the window: %v; want the room's own keystroke", read.name, err)
+		}
 	}
 	for _, want := range []string{"Alpha paragraph.", "Bravo paragraph."} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("a read inside the window = %q, want the room's own %q", text, want)
 		}
 	}
-	if _, err := service.BlockForQuote(context.Background(), artifactID, "Bravo paragraph."); err != nil {
-		t.Fatalf("docTree inside the window: %v; want the block the room holds", err)
-	}
 
-	releaseWindow()
 	waitForLandedAppends(t, service, artifactID)
 	if text, err := service.Text(context.Background(), artifactID); err != nil || !strings.Contains(text, "Bravo paragraph.") {
 		t.Fatalf("a read once the room's appends landed = %q, %v; want both paragraphs", text, err)
 	}
+}
+
+type windowRead struct {
+	name     string
+	started  chan uint64
+	answered chan error
+}
+
+func (r *windowRead) requireUnanswered(t *testing.T) {
+	t.Helper()
+	select {
+	case err := <-r.answered:
+		t.Fatalf("the read of %s answered (%v) while the batch's commit held the room's state; want it to wait on that state until the batch lets it go", r.name, err)
+	default:
+	}
+}
+
+func waitsOnRoomState(id uint64) (string, bool) {
+	header := fmt.Sprintf("goroutine %d ", id)
+	for _, trace := range goroutinetest.Traces() {
+		if !strings.HasPrefix(trace, header) {
+			continue
+		}
+		state, frames, _ := strings.Cut(trace, "\n")
+		if !strings.Contains(state, " [sync.Mutex.Lock") {
+			return trace, false
+		}
+		for frame := range strings.Lines(frames) {
+			if strings.HasPrefix(frame, "\t") || strings.HasPrefix(frame, "runtime.") ||
+				strings.HasPrefix(frame, "sync.") || strings.HasPrefix(frame, "internal/sync.") {
+				continue
+			}
+			return trace, strings.Contains(frame, ".(*Service).lookUpState(") && strings.Contains(frames, ".(*Service).awaitRoomRecovery(")
+		}
+		return trace, false
+	}
+	return "", false
 }
 
 type recordedClasses struct {
@@ -1793,10 +1575,11 @@ func TestAMarginWriteFromAWarmForkKeepsTheRenderingOfTheRoomItWasForkedFrom(t *t
 
 // A room that loads while this process's own write commits is not born behind the head. ygo
 // publishes no document for a room that is still loading (Server.GetDoc), so the commit finds no
-// cursor of that room to record its version on and the publish that would is behind the load: the
-// version goes to the record the load leaves its instance (roomLoad, tookResidentVersion), and the
-// room the load starts stands at the head. Born one behind, that room's derived writes would be
-// refused until a catch-up read back from the store an update the room was about to receive.
+// cursor of that room to record its version on and the publish that would is behind the load:
+// the version goes to the record the load leaves its instance (roomLoad, tookResidentVersions),
+// and the room the load starts stands at the head. Born one behind, that room's derived writes
+// would be refused until a catch-up read back from the store an update the room was about to
+// receive.
 func TestARoomLoadingWhileThisProcessesWriteCommitsStandsAtTheHead(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -1804,14 +1587,16 @@ func TestARoomLoadingWhileThisProcessesWriteCommitsStandsAtTheHead(t *testing.T)
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	closeDocumentRoom(t, service, artifactID)
 
-	entered, release := make(chan struct{}), make(chan struct{})
+	entered, hold := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(hold) })
+	defer release()
 	var once sync.Once
 	load := service.srv.OnLoadDocument
 	service.srv.OnLoadDocument = func(ctx context.Context, room string, doc *crdt.Doc) error {
 		if room == artifactID {
 			once.Do(func() {
 				close(entered)
-				<-release
+				<-hold
 			})
 		}
 		return load(ctx, room, doc)
@@ -1838,27 +1623,38 @@ func TestARoomLoadingWhileThisProcessesWriteCommitsStandsAtTheHead(t *testing.T)
 	}
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
+	defer release()
 	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{
 		{Op: "insert", Markdown: "Agent's paragraph.", After: "Second."},
 	}, model.Actor{Kind: "session", ID: "agent-session"}, nil); err != nil {
 		t.Fatalf("apply the write while the room loads: %v", err)
 	}
-	if write := joinedLiveWrite(joined, artifactID); write == nil || !write.cold {
+	write := joinedLiveWrite(joined, artifactID)
+	if write == nil || !write.cold {
 		t.Fatal("the write forked the loading room, so nothing here is tested")
 	}
-	if err := ledger.commit(ctx); err != nil {
+	if err := ledger.writes.Commit(ctx); err != nil {
 		t.Fatalf("commit the write while the room loads: %v", err)
+	}
+	if write.unsharedFork() {
+		t.Fatal("the commit installed no shadow for the room whose load was under way, so that room's updates are not measured against the write")
 	}
 	if head := storedHead(t, service.store, artifactID); head != read+1 {
 		t.Fatalf("the document's head is %d after the write, want %d: the load read %d", head, read+1, read)
 	}
 
-	close(release)
+	release()
 	if err := <-loaded; err != nil {
 		t.Fatalf("load the room while the write committed: %v", err)
 	}
 	if roomBehind(t, service, artifactID) {
 		t.Fatal("the room that loaded while this process's write committed stands behind the head")
+	}
+	state := service.lockState(artifactID)
+	window := state.shadowWindowLocked()
+	service.unlockState(artifactID, state)
+	if window.shadow != write.shadow || window.cursor != service.cursorOf(service.srv.GetDoc(artifactID)) {
+		t.Fatal("the write's shadow does not measure the room whose load it was installed for")
 	}
 	ledger.publish()
 	requireRoomStillWrites(t, service, artifactID, 1)
@@ -1875,7 +1671,7 @@ func TestARoomLoadingWhileThisProcessesWriteCommitsStandsAtTheHead(t *testing.T)
 // shape - is written into one room instance before it is appended (applySuppressed), and nothing
 // replays it into a room that loaded since but that room's own catch-up: such a room would hold
 // none of the repair, stand behind the head, and have to be refused its derived writes, since
-// crediting it with the version (tookResidentVersion, which a live write's commit does call
+// crediting it with the version (tookResidentVersions, which a live write's commit does call
 // because its publish then applies the update to the room it reaches) would let its catch-up skip
 // the repair and this process version text it never saw.
 //
@@ -1895,6 +1691,7 @@ func TestAFailedRoomsEvictionWaitsForTheStampsCommitAndReloadsIt(t *testing.T) {
 	appends := &failingBrowserAppendStore{VersionedStore: NewPgVersioned(database)}
 	service := New(Deps{Store: database, Persistence: appends, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
@@ -1908,7 +1705,7 @@ func TestAFailedRoomsEvictionWaitsForTheStampsCommitAndReloadsIt(t *testing.T) {
 		service.failRoom(artifactID, errors.New("test: the stamped room failed under the backfill"))
 		go func() { recovered <- service.awaitRoomRecovery(context.Background(), artifactID) }()
 		if !testwait.Holds(roomWait(t), testwait.Poll, func() bool {
-			waits, err := storetest.CountLockWaits(context.Background(), service.store, "%pg_advisory_lock(hashtext%")
+			waits, err := storetest.CountLockWaits(context.Background(), service.store, "%pg_advisory_xact_lock(hashtext%")
 			return err == nil && waits > 0
 		}) {
 			t.Error("the failed room's eviction never queued on the document's advisory lock")
@@ -1994,11 +1791,18 @@ func TestARoomBehindTheHeadKeepsWritingAndCatchesUp(t *testing.T) {
 // path again - the whole stored document decoded under the document's lock for each - until a
 // notification or a settlement found the history replaced and closed it, which can take tens of
 // seconds while the listener redials. So the room is closed once that append is stored, with no
-// room sync running here, and the browser's next keystroke reaches a room loaded at the head.
+// room sync running here, and the browser's next keystroke reaches a room loaded at the head. That
+// decoding takes longer here than a transaction may sit idle, and the keystroke is stored all the same.
 func TestARoomIsReloadedOnceAKeystrokeLandsOnAHistoryACompactionFolded(t *testing.T) {
 	t.Parallel()
+	const idleBound = 2 * time.Second
 	ctx := context.Background()
-	database := storetest.Open(t)
+	plain := storetest.Open(t)
+	gate := storetest.NewStatementGate()
+	database := storetest.Reopened(t, plain, func(config *pgxpool.Config) {
+		config.ConnConfig.Tracer = gate
+		config.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = strconv.FormatInt(idleBound.Milliseconds(), 10)
+	})
 	artifactID := createDocument(t, database, "before")
 	service, server := newTestServiceInstance(t, database)
 	seedServiceText(t, service, artifactID, "before")
@@ -2017,7 +1821,7 @@ func TestARoomIsReloadedOnceAKeystrokeLandsOnAHistoryACompactionFolded(t *testin
 	head := storedHead(t, database, artifactID)
 	room := service.srv.GetDoc(artifactID)
 
-	holder, err := database.Pool.Begin(ctx)
+	holder, err := plain.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the transaction that holds the document's lock: %v", err)
 	}
@@ -2028,9 +1832,21 @@ func TestARoomIsReloadedOnceAKeystrokeLandsOnAHistoryACompactionFolded(t *testin
 	typeOver(t, alice, "before", "first keystroke")
 	storetest.WaitForLockWaiters(t, holder, 1)
 	foldHistoryPastRoom(t, holder, artifactID, head)
+	reading, decoded := make(chan struct{}), make(chan struct{})
+	decode := sync.OnceFunc(func() { close(decoded) })
+	testcleanup.Add(t, decode)
+	gate.Arm(func(data pgx.TraceQueryStartData) bool {
+		return strings.Contains(data.SQL, readsStoredUpdates)
+	}, func(context.Context, *pgx.Conn) {
+		close(reading)
+		<-decoded
+	})
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("release the document's lock: %v", err)
 	}
+	testwait.Receive(t, "the append to read the stored document", reading)
+	testwait.Span(t, 2*idleBound, "the wait is the decoding that the append's transaction sits idle for")
+	decode()
 	waitFor(t, roomWait(t), "alice's first keystroke to be stored", func() bool {
 		return strings.Contains(storedMarkdown(t, database, artifactID), "first keystroke")
 	})

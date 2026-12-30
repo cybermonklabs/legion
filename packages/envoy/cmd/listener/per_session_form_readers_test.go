@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/mergestate"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -145,31 +146,34 @@ func formsEnvelope(t *testing.T, data []byte) contracts.Envelope {
 
 func dispatchFormCopy(t *testing.T, project, session string) formsCopy {
 	t.Helper()
-	item := formsEnvelope(t, routed(t, issueEvent(project, "comment.created", comment(project+"-1", "The build is green.")),
-		contracts.AgentSubject(project, session), "dispatch-form-"+project))
+	item := formsEnvelope(t, dispatchComment(t, project, "The build is green.", contracts.AgentSubject(project, session), "dispatch-form-"+project))
 	return newFormsCopy(t, formSubject(t, project, session), byDispatch, fixedIDs(item, "forms-dispatch-"+project), nil)
+}
+
+func mergeStateFormCopy(t *testing.T, session string) formsCopy {
+	t.Helper()
+	conflict := mergestate.Copy(mergestate.PullRequest{Owner: formsOwner, Repo: formsRepo, Number: formsPull},
+		mergestate.Event{Head: "4f1c2a3b4d5e4f608a1b2c3d4e5f6a7b8c9d0e1f", Base: "main", ConfirmedAt: payloadCreated.UnixMilli()}, session)
+	subject, err := native.MergeStateSubject(formsOwner, formsRepo, formsPull, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return newFormsCopy(t, subject, byWebhook, fixedIDs(conflict, "forms-merge-state"), nil)
 }
 
 func ownFormCopies(t *testing.T, session string) []formsCopy {
 	t.Helper()
-	direct := formsEnvelope(t, withTopic(t, edgeDispatchPayloadTo(t, session,
-		apiEvent("", "message.created", message("", "Look at the build.", "session:"+session)),
-		map[string]any{"attempt": 1, "mode": "steer"}, "m-1:steer", ""), contracts.AgentSubject(contracts.NoProject, session)))
+	direct := formsEnvelope(t, withTopic(t, personsSend(t, session, session, "", "Look at the build.", "", "m-1:steer"),
+		contracts.AgentSubject(contracts.NoProject, session)))
 	direct.SourceEventID = "forms-direct-message"
-	conflict := mergestate.Copy(mergestate.PullRequest{Owner: formsOwner, Repo: formsRepo, Number: formsPull},
-		mergestate.Event{Head: "4f1c2a3b4d5e4f608a1b2c3d4e5f6a7b8c9d0e1f", Base: "main", ConfirmedAt: payloadCreated.UnixMilli()}, session)
 	secret := `{"type":"secret-request","request_id":"req-forms-1","state":"approved"}`
 	wake := contracts.AgentSendEnvelope(session, "secret-request-req-forms-1", contracts.Message{Source: "envoy", Text: "secret request approved", Payload: &secret})
 	wake.SourceEventID = "forms-broker-wake"
 	notice := contracts.Envelope{
 		Source: "envoy", SourceEventID: "forms-dropped-role-copy", Topic: contracts.LegacyAgentSubject(session),
-		DedupeKey:      deadLetterKeyPrefix + payloadPrivRole + ".4",
+		DedupeKey:      rolenotice.KeyPrefix + payloadPrivRole + ".4",
 		PayloadSummary: "Envoy dropped your message to role " + payloadPrivRole + ": no session took it.",
 		Payload:        "Envoy dropped a message that you published to role " + payloadPrivRole + ".\nThe event ID of the message is forms-dropped-role-copy.",
-	}
-	mergeState, err := native.MergeStateSubject(formsOwner, formsRepo, formsPull, session)
-	if err != nil {
-		t.Fatal(err)
 	}
 	brokerWake, err := native.BrokerWakeSubject(session)
 	if err != nil {
@@ -182,7 +186,7 @@ func ownFormCopies(t *testing.T, session string) []formsCopy {
 	return []formsCopy{
 		dispatchFormCopy(t, formsProject, session),
 		newFormsCopy(t, formSubject(t, contracts.NoProject, session), byDispatch, fixedIDs(direct, "forms-dispatch-none"), nil),
-		newFormsCopy(t, mergeState, byWebhook, fixedIDs(conflict, "forms-merge-state"), nil),
+		mergeStateFormCopy(t, session),
 		newFormsCopy(t, brokerWake, byListener, fixedIDs(wake, "forms-broker-wake"), native.BrokerWakeMessageID),
 		newFormsCopy(t, noticeLane, byListener, fixedIDs(notice, "forms-notice"), native.NoticeKeptMessageID),
 	}
@@ -197,7 +201,7 @@ func agentSubjectCopy(t *testing.T, session string) formsCopy {
 
 func issueOfProject(t *testing.T) formsCopy {
 	t.Helper()
-	item := formsEnvelope(t, routed(t, issueEvent(formsProject, "comment.created", comment(formsProject+"-1", "A comment on the issue.")),
+	item := formsEnvelope(t, dispatchComment(t, formsProject, "A comment on the issue.",
 		contracts.DispatchIssueSubject(formsProject, formsProject+"-1", "comment.created"), "dispatch-issue"))
 	return newFormsCopy(t, item.Topic, byDispatch, fixedIDs(item, "forms-issue-event"), nil)
 }
@@ -455,18 +459,23 @@ func TestEachPerSessionFormReachesOnlyTheSessionItNames(t *testing.T) {
 			t.Fatalf("record the interest row A left: %v", err)
 		}
 		consumer := "listener-forms-" + id.New()
-		subscription, err := startListenerSubscription(t.Context(), client, consumer, jetStreamDeliveryHandler(cfg), nil)
+		subscription, err := startListenerSubscription(t.Context(), client, consumer, uncancelled(jetStreamDeliveryHandler(cfg)), nil)
 		if err != nil {
 			t.Fatalf("start the durable: %v", err)
 		}
 		t.Cleanup(func() { _ = subscription.Unsubscribe() })
 
-		forward := formsEnvelope(t, routed(t, issueEvent(formsProject, "comment.created", comment(formsProject+"-1", "Kept for the role.")),
-			contracts.RoleSubject(formsProject, "forms-role"), "dispatch-forward"))
+		forward := formsEnvelope(t, dispatchComment(t, formsProject, "Kept for the role.", contracts.RoleSubject(formsProject, "forms-role"), "dispatch-forward"))
+		mergeState := mergeStateFormCopy(t, formsA)
+		misnamed := formsEnvelope(t, mergeState.data)
+		misnamed.Topic = contracts.LegacyAgentSubject(formsB)
+		misnamed.DedupeKey += ".misnamed"
 		copies := []formsCopy{
 			agentSubjectCopy(t, formsA),
 			dispatchFormCopy(t, formsProject, formsA),
 			newFormsCopy(t, formSubject(t, formsProject, formsA), byDispatch, fixedIDs(forward, "forms-dispatch-forward"), nil),
+			mergeState,
+			newFormsCopy(t, mergeState.subject, byWebhook, fixedIDs(misnamed, "forms-merge-state-that-names-b"), nil),
 		}
 		seqs := server.storeAll(t, copies)
 		last := slices.Max(seqs)

@@ -42,6 +42,7 @@ type Hub struct {
 	server               *testnats.Server
 	adminKey, serviceKey string
 	adminSign            nats.SignatureHandler
+	adminSeedFile        string
 	log                  *logtest.Buffer
 	registry             *metrics.Registry
 	settings             natscallout.Settings
@@ -60,10 +61,6 @@ func Start(t testing.TB, services string, verify Verifier, options ...Option) *H
 	listed, err := config.ParseNATSServices(services, identityboot.Settings{})
 	if err != nil {
 		t.Fatalf("testnatscallout: read the services the hub lists: %v", err)
-	}
-	protected, err := calloutinventory.Of(listed)
-	if err != nil {
-		t.Fatalf("testnatscallout: read the protected-consumer inventory: %v", err)
 	}
 	keys := testnats.NewCalloutKeys(t)
 	adminSeed, adminKey := testnats.User(t)
@@ -86,13 +83,12 @@ func Start(t testing.TB, services string, verify Verifier, options ...Option) *H
 	registry := metrics.New()
 	h := &Hub{
 		url: url, server: server,
-		adminKey: adminKey, serviceKey: keys.ServicePublic, adminSign: admin.Sign,
+		adminKey: adminKey, serviceKey: keys.ServicePublic, adminSign: admin.Sign, adminSeedFile: write("admin.seed", adminSeed),
 		log: log, registry: registry,
 		settings: natscallout.Settings{
 			URLs:     []string{url},
 			SeedFile: write("service.seed", keys.ServiceSeed), IssuerSeedFile: write("issuer.seed", keys.IssuerSeed),
 			XKeySeedFile: write("xkey.seed", keys.XKeySeed), Services: listed,
-			Protected: protected,
 		},
 	}
 	h.deps = natscallout.Deps{
@@ -116,11 +112,30 @@ func Start(t testing.TB, services string, verify Verifier, options ...Option) *H
 	for _, option := range options {
 		option(t, &h.deps)
 	}
+	h.settings.Protected, err = calloutinventory.Of(listed, h.deps.DaemonProjects)
+	if err != nil {
+		t.Fatalf("testnatscallout: read the protected-consumer inventory: %v", err)
+	}
 	h.StartService(t)
 	return h
 }
 
 type Option func(testing.TB, *natscallout.Deps)
+
+func DaemonProjects(account string, projects ...string) Option {
+	return func(_ testing.TB, deps *natscallout.Deps) {
+		others := deps.DaemonProjects
+		deps.DaemonProjects = func(caller, provider string) ([]string, bool) {
+			if caller == account {
+				return slices.Clone(projects), true
+			}
+			if others == nil {
+				return nil, false
+			}
+			return others(caller, provider)
+		}
+	}
+}
 
 func Held() Option {
 	return func(t testing.TB, deps *natscallout.Deps) {
@@ -160,6 +175,9 @@ const (
 	adminConnectTimeout = 10 * time.Second
 	adminReconnectWait  = 100 * time.Millisecond
 )
+
+// AdminSeedFile names the file of the admin's seed, for a program that a test starts on the hub.
+func (h *Hub) AdminSeedFile() string { return h.adminSeedFile }
 
 func (h *Hub) StaticKeys() []string { return []string{h.adminKey, h.serviceKey} }
 

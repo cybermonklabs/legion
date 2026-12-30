@@ -46,7 +46,7 @@ func tscSnapshot(ctx context.Context, root string) (string, error) {
 	if len(args) == len(options) {
 		return twin, nil
 	}
-	out, err := command(ctx, root, nil, "cp", append(args, twin)...)
+	out, err := command(ctx, run.Work{Step: "snapshot"}, root, nil, "cp", append(args, twin)...)
 	if err != nil {
 		return twin, &run.Unreadable{Reason: fmt.Sprintf("tsc snapshot of %s: %v", root, err)}
 	}
@@ -79,7 +79,7 @@ func tscRunAt(ctx context.Context, compiler, root string, steps tscSteps) ([]tsc
 	var buffer [32 * 1024]byte
 	err := tscEach(steps.Check, func(i int, check tscCheck) error {
 		args := append([]string{compiler, "-p", check.Program}, check.Flags...)
-		out, err := command(ctx, root, nil, "bun", append(args, "--listFiles")...)
+		out, err := command(ctx, run.Work{Step: "check", Program: check.Program}, root, nil, "bun", append(args, "--listFiles")...)
 		if err != nil {
 			return err
 		}
@@ -207,7 +207,7 @@ func tscIdentity(ctx context.Context, compiler, root, twin string) (tscRelocatio
 	const encode = `const ts = require(process.env.QUALITY_TSC_LIBRARY);
 const roots = JSON.parse(process.env.QUALITY_TSC_ROOTS);
 console.log(JSON.stringify(roots.map(root => [root, ...[34, 39, 96].flatMap(quote => [ts.escapeString(root, quote), ts.escapeNonAsciiString(root, quote)])])));`
-	out, err := command(ctx, root, []string{
+	out, err := command(ctx, run.Work{Step: "path-identity"}, root, []string{
 		"QUALITY_TSC_LIBRARY=" + filepath.Join(compilerDir, "typescript.js"),
 		"QUALITY_TSC_ROOTS=" + string(encodedRoots),
 	}, "bun", "-e", encode)

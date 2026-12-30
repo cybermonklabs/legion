@@ -346,6 +346,10 @@ test("heading and list folds are reader-local and preserve remote edits", async 
     await page.keyboard.press(`${key.mod}+Alt+f`);
     const nested = editor.locator("li > ul");
     await expect(nested).toHaveAttribute("hidden", "until-found");
+    await expect(nested, "the browser's Find reaches a folded list").toHaveCSS("display", "block", {
+      timeout: 0,
+    });
+    await expect(nested).toHaveCSS("content-visibility", "hidden", { timeout: 0 });
     await expect(peer.locator("li > ul")).not.toHaveAttribute("hidden");
     const sectionFold = await blockControl(
       page,
@@ -581,6 +585,42 @@ test("a closed issue cannot be changed by the new shortcuts, paste or gutter but
   expect(after.markdown).toBe(before.markdown);
 });
 
+// SLOW(>=2s): a closed issue's document opened, its fold handle pressed by key and by pointer.
+test("a held Enter, a held Space and a click each fold or unfold a closed issue's heading once", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "## Heading\n\nBelow the heading.\n",
+    title: "One press, one fold",
+  });
+  await patchIssue(issue.key, { status: "done" });
+  await openSpec(page, issue.key, "Below the heading.");
+  const editor = documentEditor(page);
+  await expect(editor).toHaveAttribute("contenteditable", "false");
+  await editor.getByText("Heading", { exact: true }).hover();
+  const handle = page.locator(".proof-outline-controls:visible").getByRole("button");
+  await expect(handle).toHaveAccessibleName("Fold block");
+  await handle.evaluate((button) => {
+    const folds: string[] = [];
+    new MutationObserver(() => {
+      folds.push(button.getAttribute("aria-expanded") ?? "none");
+      button.setAttribute("data-folds", folds.join(" "));
+    }).observe(button, { attributeFilter: ["aria-expanded"] });
+  });
+  await handle.focus();
+  for (const _ of [1, 2, 3]) await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  await expect(handle).toHaveAttribute("data-folds", "false");
+  await expect(handle).toBeFocused();
+  for (const _ of [1, 2, 3]) await page.keyboard.down("Space");
+  await page.keyboard.up("Space");
+  await expect(handle).toHaveAttribute("data-folds", "false true");
+  await handle.click();
+  await expect(handle).toHaveAttribute("data-folds", "false true false");
+});
+
 // SLOW(>=2s): Uses a real browser whose user agent selects the same Mac key convention as the shell.
 test("the Mac platform uses Cmd-Shift arrows, not Alt-Shift arrows, to move a block", async ({
   browser,
@@ -753,4 +793,26 @@ test("a comment on a block a fold hides stands at the fold in the margin, not be
   await (await blockControl(page, folded, "Unfold block")).click();
   await expect(item).toBeVisible();
   await expect.poll(async () => Math.abs((await top(card)) - openCard) < 4).toBe(true);
+});
+
+// SLOW(>=2s): It opens a spec and reads the outline handle beside a paragraph and a heading, open and folded.
+test("the outline handle shows ⠿ beside a block, ▾ beside an open heading and ▸ beside a folded one", async ({
+  page,
+}) => {
+  const { editor } = await openOutliner(page, "# Section\n\nBody text\n", "Body text");
+  const sign = (handle: Locator) =>
+    handle.evaluate((element) => getComputedStyle(element, "::before").content);
+  const moveHandle = await blockControl(page, editor.getByText("Body text", { exact: true }));
+  await expect.poll(() => sign(moveHandle)).toBe('"⠿"');
+  const fold = await blockControl(
+    page,
+    editor.getByRole("heading", { name: "Section" }),
+    "Fold block"
+  );
+  await expect.poll(() => sign(fold)).toBe('"▾"');
+  await fold.click();
+  const unfold = page
+    .locator(".proof-outline-controls:visible")
+    .getByRole("button", { name: "Unfold block", exact: true });
+  await expect.poll(() => sign(unfold)).toBe('"▸"');
 });

@@ -329,7 +329,7 @@ func carryVerdict(input carryInput) (string, bool, error) {
 }
 
 func carryVerdictOver(input carryInput, cases []carryCase) (string, bool, error) {
-	approvedText, _, err := pmdoc.RenderUnsearched(input.approved)
+	approvedText, err := pmdoc.Render(input.approved)
 	if err != nil || approvedText != input.approvedText && !input.approvedOtherRenderer {
 		return "", false, err
 	}
@@ -384,14 +384,16 @@ func (input carryInput) neutral(cases []carryCase, skipped []bool) (approved, ve
 
 var turnCases = []carryCase{attributeRemovalCase}
 
-func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string, earlier, number int, stored versions.Stored, tree *pmdoc.Node) (bool, error) {
-	logger := ledgerFrom(ctx).logger()
+func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string, earlier, number int, stored versions.Stored, tree *pmdoc.Node, overtaken bool) (bool, error) {
+	logger, served := ledgerFrom(ctx).logger(), pmdoc.ServedSchema()
 	if tree == nil {
 		parsed, err := stored.Tree()
 		if err != nil {
 			return false, skipUnreadableVersion(logger, artifactID, number, err)
 		}
-		tree = parsed
+		tree, overtaken = parsed, false
+	} else if overtaken && !textSaysTree(stored.Text, tree) {
+		return false, nil
 	}
 	shown, agrees, err := asksAgreeWithTheirNodes(ctx, tx, artifactID, tree)
 	if err != nil || !agrees || len(shown.nodes) == 0 {
@@ -402,18 +404,30 @@ func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string
 		return false, err
 	}
 	_, alone, err := carryVerdictOver(carryInput{approved: approved, approvedText: approvedText, approvedOtherRenderer: otherRenderer, version: tree}, turnCases)
+	if overtaken && pmdoc.ServedSchema() != served {
+		return false, nil
+	}
 	if err != nil {
 		return false, skipUnreadableVersion(logger, artifactID, number, err)
 	}
 	return alone, nil
 }
 
+func textSaysTree(markdown string, tree *pmdoc.Node) bool {
+	parsed, err := pmdoc.ParseRendering(markdown)
+	if err != nil {
+		return false
+	}
+	same, err := renderSame(parsed, tree)
+	return err == nil && same
+}
+
 func renderSame(a, b *pmdoc.Node) (bool, error) {
-	aText, _, err := pmdoc.RenderUnsearched(pmdoc.AtFirstChoices(a))
+	aText, err := pmdoc.Render(a)
 	if err != nil {
 		return false, err
 	}
-	bText, _, err := pmdoc.RenderUnsearched(pmdoc.AtFirstChoices(b))
+	bText, err := pmdoc.Render(b)
 	return err == nil && aText == bText, err
 }
 

@@ -14,6 +14,7 @@ type Cache[K comparable] struct {
 	mu       sync.RWMutex
 	entries  map[Key[K]]entry
 	forwards map[string]stored
+	turns    uint64
 	ttl      time.Duration
 	clock    func() time.Time
 	stop     chan struct{}
@@ -22,6 +23,7 @@ type Cache[K comparable] struct {
 type entry struct {
 	at       time.Time
 	sequence uint64
+	turn     uint64
 }
 
 type stored struct {
@@ -61,14 +63,16 @@ func (c *Cache[K]) Stored(message K, sessionID string) (uint64, bool) {
 	return e.sequence, true
 }
 
-func (c *Cache[K]) Record(message K, sessionID string) {
-	c.RecordStored(message, sessionID, 0)
+func (c *Cache[K]) Record(message K, sessionID string) (turn uint64) {
+	return c.RecordStored(message, sessionID, 0)
 }
 
-func (c *Cache[K]) RecordStored(message K, sessionID string, sequence uint64) {
+func (c *Cache[K]) RecordStored(message K, sessionID string, sequence uint64) (turn uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.entries[Key[K]{Message: message, SessionID: sessionID}] = entry{at: c.clock(), sequence: sequence}
+	c.turns++
+	c.entries[Key[K]{Message: message, SessionID: sessionID}] = entry{at: c.clock(), sequence: sequence, turn: c.turns}
+	return c.turns
 }
 
 func (c *Cache[K]) RecordForward(request, sessionID string, sequence uint64) {
@@ -91,6 +95,16 @@ func (c *Cache[K]) Clear(message K, sessionID string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.entries, Key[K]{Message: message, SessionID: sessionID})
+}
+
+// ClearTurn clears the entry that the record of that turn made, and leaves a later one.
+func (c *Cache[K]) ClearTurn(message K, sessionID string, turn uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	key := Key[K]{Message: message, SessionID: sessionID}
+	if c.entries[key].turn == turn {
+		delete(c.entries, key)
+	}
 }
 
 func (c *Cache[K]) Len() int {

@@ -35,7 +35,7 @@ import { withIssuePage } from "./issue-page-option";
 import { issueHeader } from "./issue-page-p";
 import { answerTo, outage, pendingWrites, watchWrites } from "./keyed-writes";
 import { stopTrying } from "./pick-writes";
-import { READING_PANE_WIDTH } from "./reading-pane";
+import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { safariPress } from "./safari-press";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, type Route, test } from "./test";
@@ -57,7 +57,7 @@ const changesReason = [
 ].join("\n");
 const approvalRefusal =
   "Dispatch refused this approval, because 1 text breaks the form of The Spec.";
-const CARD_WIDTH = READING_PANE_WIDTH - 180;
+const CARD_WIDTH = PHONE_LAYOUT_WIDTH;
 const agent = { actor: { id: cliSession, kind: "session" as const }, as: "agent" as const };
 
 function spec(statement: string): string {

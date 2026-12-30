@@ -7,12 +7,18 @@ Usage:
 
 shared prints each path changed between BASE and HEAD that shapes how every test builds or runs
 while no target declares it, so a change to it must select every target: any *.bazelrc and the
-files .bazelrc imports, .bazelversion, tools/bazel, WORKSPACE files, REPO.bazel, MODULE.bazel,
-MODULE.bazel.lock and module includes (toolchain registration can change the compiler without
-changing a target's hash), go.work (the Go SDK version), the workflows that run the tests and
-the files their steps read outside Bazel: the setup-bazel action, the CI tool pins and their reader,
-the platform identity, the isolated test Docker, the staged change base, the selector helpers and
-the division of main's selection into parts.
+files .bazelrc imports, .bazelversion, tools/bazel, WORKSPACE files, REPO.bazel, module includes,
+MODULE.bazel.lock, go.work (the Go SDK version), the workflows that run the tests and
+the files their steps read outside Bazel: the setup-bazel action, the CI tool pins' reader, the
+platform identity, the isolated test Docker, the staged change base, the selector helpers and the
+division of main's selection into parts. The CI tool pins count where a row that those steps fetch,
+or a key beside the row lists, differs: Bazel-diff follows the file itself to every target that
+holds it or uses a tool that a repository rule fetches by it.
+MODULE.bazel counts where a statement changes that Bazel-diff cannot follow (module_shared):
+toolchain registration can change the compiler without changing a target's hash, and a module
+dependency or override changes the rules themselves. A statement that only defines or imports
+repositories that targets name by label does not count: Bazel-diff hashes each repository's
+definition into a node that every target naming the repository depends on.
 Imports and includes are followed at both commits, so a path that either commit reads counts.
 
 run-under prints the label of each program HEAD's .bazelrc (and the files it imports) runs tests
@@ -25,16 +31,22 @@ cannot be followed, the mode prints //... to select every target.
 """
 
 import ast
+import collections
+import re
 import shlex
 import subprocess
 import sys
 from pathlib import PurePosixPath
 
+import yaml
+
+CI_TOOLS = '.github/ci-tools.yaml'
+CI_TOOLS_READER = '.github/scripts/ci-tools.sh'
 SHARED_FILES = {
     '.bazelrc',
     '.bazelversion',
     'tools/bazel',
-    'MODULE.bazel',
+    # MODULE.bazel counts by the statements that change (module_shared), its includes whole.
     'MODULE.bazel.lock',
     'REPO.bazel',
     'WORKSPACE',
@@ -42,17 +54,47 @@ SHARED_FILES = {
     'WORKSPACE.bzlmod',
     'go.work',
     '.github/workflows/ci.yaml',
+    '.github/workflows/ci-full.yaml',
     '.github/workflows/main-cache.yaml',
-    '.github/ci-tools.yaml',
+    CI_TOOLS,
+    '.github/scripts/build-service.sh',
     '.github/scripts/ci-build-and-test.sh',
+    '.github/scripts/ci-disk-floor.py',
     '.github/scripts/ci-selection-inputs.py',
-    '.github/scripts/ci-tools.sh',
+    CI_TOOLS_READER,
     '.github/scripts/main-cache-parts.py',
+    '.github/scripts/ci-larger-parts.py',
     'bazel/sh/platform-identity.sh',
     'bazel/tools/test-docker.sh',
     'bazel/stage-change-base.py',
 }
 SHARED_DIRECTORIES = ('.github/actions/setup-bazel/',)
+# Statements of MODULE.bazel and its includes that a change selects every target by: the module,
+# its dependencies and their overrides, toolchain and platform registration, and includes.
+MODULE_SHARED_CALLS = {
+    'module', 'bazel_dep', 'include', 'register_toolchains', 'register_execution_platforms',
+    'single_version_override', 'multiple_version_override', 'archive_override', 'git_override',
+    'local_path_override',
+}
+# Extensions of other modules whose repositories targets reach only by label, with the tags that
+# only define those repositories. Another module can register toolchains from its own extension's
+# repositories, which no query reaches, so a tag of another module's extension counts only here.
+LABEL_ONLY_EXTENSION_TAGS = {
+    ('@gazelle//:extensions.bzl', 'go_deps'): {
+        'archive_override', 'config', 'from_file', 'gazelle_default_attributes', 'gazelle_override',
+        'module', 'module_override',
+    },
+    ('@rules_oci//oci:extensions.bzl', 'oci'): {'pull'},
+}
+# The rc options whose main-repository labels can make a toolchain of any repository.
+RC_TOOLCHAIN_OPTIONS = ('--extra_toolchains', '--extra_execution_platforms')
+REPOSITORY_LABEL = re.compile(r'@@?([\w.+~-]+)//')
+
+# In a shell script: a call of CI_TOOLS_READER, and a whole word that is a literal or one variable.
+CI_TOOLS_CALL = re.compile(r'\bci_tools_\w+[ \t]*')
+WORD_END = r'(?=[\s;&|<>)`]|$)'
+LITERAL = re.compile(r"""(["']?)([\w.-]+)\1""" + WORD_END)
+VARIABLE = re.compile(r'("?)\$(\{)?(\w+)(?(2)\})\1' + WORD_END)
 
 
 def git(*args):
@@ -146,14 +188,151 @@ def module_includes(text):
 
 
 def module_files(commit):
-    """MODULE.bazel and its transitive includes."""
-    seen, pending = set(), ['MODULE.bazel']
+    """MODULE.bazel and its transitive includes, each path with its text."""
+    files, pending = {}, ['MODULE.bazel']
     while pending:
         path = pending.pop()
-        if path not in seen:
-            seen.add(path)
-            pending.extend(module_includes(read_config(commit, path)))
-    return seen
+        if path not in files:
+            files[path] = read_config(commit, path)
+            pending.extend(module_includes(files[path]))
+    return files
+
+
+def literal(node):
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+
+def call_names(call):
+    """The value of each name argument of a call, None for one that is not a literal string."""
+    return {literal(keyword.value) for keyword in call.keywords if keyword.arg == 'name'}
+
+
+def module_records(files):
+    """Describe each statement of the module files as (key, kind, binding, tag, names).
+
+    kind is 'shared' for MODULE_SHARED_CALLS, 'rule' for the call of a use_repo_rule binding, 'tag'
+    for a tag of a use_extension binding, 'use_repo', 'binding' for the assignment of either
+    binding, and None for any other statement. binding is ('rule' or 'extension', .bzl label, name)
+    for the binding the statement assigns or uses, and tag the tag's name. names holds the
+    repositories the statement defines or imports, or None where a name is not literal. key holds
+    the statement without its position, with its file and binding, so a statement counts as changed
+    where the binding it uses does.
+    """
+    records = []
+    for path, text in files.items():
+        bindings = {}
+        for statement in ast.parse(text).body:
+            kind, binding, tag, names = None, None, None, set()
+            call = statement.value if isinstance(statement, (ast.Expr, ast.Assign)) else None
+            func = call.func if isinstance(call, ast.Call) else None
+            if (isinstance(statement, ast.Assign) and isinstance(func, ast.Name)
+                    and func.id in ('use_extension', 'use_repo_rule')
+                    and len(statement.targets) == 1 and isinstance(statement.targets[0], ast.Name)):
+                args = [literal(arg) for arg in call.args]
+                if len(args) == 2 and None not in args:
+                    kind = 'binding'
+                    binding = ('rule' if func.id == 'use_repo_rule' else 'extension', *args)
+                bindings[statement.targets[0].id] = binding
+            elif isinstance(statement, ast.Expr) and isinstance(func, ast.Name):
+                binding = bindings.get(func.id)
+                if func.id in MODULE_SHARED_CALLS:
+                    kind, binding = 'shared', None
+                elif func.id == 'use_repo' and call.args and isinstance(call.args[0], ast.Name):
+                    kind, binding = 'use_repo', bindings.get(call.args[0].id)
+                    names = ({literal(arg) for arg in call.args[1:]}
+                             | {keyword.arg for keyword in call.keywords}
+                             | {literal(keyword.value) for keyword in call.keywords})
+                elif binding is not None and binding[0] == 'rule':
+                    kind = 'rule'
+                    names = call_names(call)
+                    names = names if len(names) == 1 else {None}
+                else:
+                    binding = None
+            elif (isinstance(statement, ast.Expr) and isinstance(func, ast.Attribute)
+                    and isinstance(func.value, ast.Name)):
+                binding = bindings.get(func.value.id)
+                if binding is not None and binding[0] == 'extension':
+                    kind, tag = 'tag', func.attr
+                    names = call_names(call)
+                else:
+                    binding = None
+            names = None if None in names else names
+            records.append(((path, binding, ast.dump(statement)), kind, binding, tag, names))
+    return records
+
+
+def registered_repositories(module_sides, rc_sides):
+    """The repositories that the module files or the rc files of either commit can make a toolchain
+    or platform of, or None where a main-repository label could make one of any repository."""
+    names = set()
+    for files in module_sides:
+        for text in files.values():
+            for statement in ast.parse(text).body:
+                call = statement.value if isinstance(statement, ast.Expr) else None
+                func = call.func if isinstance(call, ast.Call) else None
+                if not (isinstance(func, ast.Name)
+                        and func.id in ('register_toolchains', 'register_execution_platforms')):
+                    continue
+                for arg in call.args:
+                    match = REPOSITORY_LABEL.match(literal(arg) or '')
+                    if not match:
+                        return None
+                    names.add(match.group(1))
+    for files in rc_sides:
+        for text in files.values():
+            for words in rc_lines(text or ''):
+                for word, following in zip(words, words[1:] + ['']):
+                    names |= set(REPOSITORY_LABEL.findall(word))
+                    option, separator, value = word.partition('=')
+                    if option in RC_TOOLCHAIN_OPTIONS:
+                        for label in (value if separator else following).split(','):
+                            if not REPOSITORY_LABEL.match(label):
+                                return None
+    return names
+
+
+def module_shared(base_files, head_files, rc_sides):
+    """Whether a statement of the module files changed between the commits that Bazel-diff cannot
+    follow.
+
+    Bazel-diff hashes each repository's definition, as `bazel mod show_repo` prints it, into a node
+    that every target naming the repository by label depends on. So it follows a statement that
+    only defines or imports repositories: the call of a repository rule, a tag of this module's own
+    extension or one LABEL_ONLY_EXTENSION_TAGS names, and their use_repo and bindings. No query
+    shows which toolchain a target resolves, so each of these counts where a toolchain or platform
+    can be made of a repository it names, as do MODULE_SHARED_CALLS (in order: the first
+    registered toolchain that matches wins) and every other statement.
+    """
+    sides = module_records(base_files), module_records(head_files)
+    shared_calls = [[key for key, kind, *_ in side if kind == 'shared'] for side in sides]
+    if shared_calls[0] != shared_calls[1]:
+        return True
+    registered = registered_repositories((base_files, head_files), rc_sides)
+    if registered is None:
+        return True
+    counts = [collections.Counter(key for key, *_ in side) for side in sides]
+    changed_keys = (counts[0] - counts[1]) | (counts[1] - counts[0])
+    imports = collections.defaultdict(set)
+    for side in sides:
+        for _, kind, binding, _, names in side:
+            if kind == 'use_repo':
+                imports[binding] |= {None} if names is None else names
+    for side in sides:
+        for key, kind, binding, tag, names in side:
+            if key not in changed_keys:
+                continue
+            if kind not in ('rule', 'tag', 'use_repo', 'binding') or binding is None:
+                return True
+            if binding[0] == 'extension':
+                tags = LABEL_ONLY_EXTENSION_TAGS.get(binding[1:])
+                if not binding[1].startswith(('//', '@//', '@@//')) and (
+                        tags is None or kind == 'tag' and tag not in tags):
+                    return True
+                if names is not None:
+                    names = names | imports[binding]
+            if names is None or None in names or names & registered:
+                return True
+    return False
 
 
 def rc_lines(text):
@@ -249,10 +428,99 @@ def run_under(head):
                    for label in rc_run_under(text)})
 
 
+def shell_scripts(path, text):
+    """The shell scripts in a file, and the variables that a workflow or action sets for them."""
+    suffix = PurePosixPath(path).suffix
+    if suffix in ('', '.sh'):
+        return [text], set()
+    scripts, environment = [], set()
+    nodes = [yaml.safe_load(text)] if suffix in ('.yaml', '.yml') else []
+    for node in nodes:
+        if isinstance(node, list):
+            nodes.extend(node)
+        elif isinstance(node, dict):
+            nodes.extend(node.values())
+            environment.update(node.get('env') or ())
+            if isinstance(node.get('run'), str):
+                scripts.append(node['run'])
+    return scripts, environment
+
+
+def assigned_literals(script, variable):
+    """The literals that a script assigns to a variable; none if it can also hold another value."""
+    literals = set()
+    script = re.sub(rf'\$(?:{variable}\b|\{{{variable}\}})', '', script)
+    # A loop, `read` and `${name:=word}` also set a variable, so any other mention counts as one.
+    for mention in re.finditer(rf'\b{variable}\b(=?)', script):
+        literal = LITERAL.match(script, mention.end())
+        if not mention[1] or not literal:
+            return set()
+        literals.add(literal[2])
+    return literals
+
+
+def ci_tools_step_rows(commit):
+    """The names of the rows that the job's own steps give CI_TOOLS_READER."""
+    names = set()
+    paths = git('ls-tree', '-r', '--name-only', commit, '--', *SHARED_FILES, *SHARED_DIRECTORIES)
+    for path in paths.decode().splitlines():
+        if path == CI_TOOLS_READER:
+            continue
+        scripts, environment = shell_scripts(path, read_config(commit, path))
+        for script in scripts:
+            script = re.sub(r'^\s*#.*', '', script, flags=re.MULTILINE)
+            for call in CI_TOOLS_CALL.finditer(script):
+                literal = LITERAL.match(script, call.end())
+                variable = VARIABLE.match(script, call.end())
+                if literal:
+                    named = {literal[2]}
+                elif variable and variable[3] not in environment:
+                    named = assigned_literals(script, variable[3])
+                else:
+                    named = set()
+                if not named:
+                    line = script[call.start():].partition('\n')[0]
+                    raise ValueError(f'{path} has a call whose row this script cannot find: {line}')
+                names |= named
+    if not names:
+        raise ValueError(f'no shared file has a call of {CI_TOOLS_READER}')
+    return names
+
+
+def ci_tools_step_pins(commit, names):
+    """What CI_TOOLS says to the job's own steps: the named rows and the keys beside the row lists."""
+    manifest = yaml.safe_load(read_config(commit, CI_TOOLS))
+    if not isinstance(manifest, dict):
+        raise ValueError(f'{CI_TOOLS} is no mapping at {commit}')
+    tools, unread = (manifest.pop(section, None) for section in ('tools', 'no_second_source'))
+    for rows in (tools, unread):
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise ValueError(f'{CI_TOOLS} holds a section that is no list of rows at {commit}')
+    named = [row.get('name') for row in tools]
+    if not all(isinstance(name, str) for name in named) or len(set(named)) != len(named):
+        raise ValueError(f'{CI_TOOLS} holds a tool without a name of its own at {commit}')
+    if not names <= set(named):
+        missing = ', '.join(sorted(names - set(named)))
+        raise ValueError(f'{CI_TOOLS} holds no tool {missing} at {commit}, and a step names it')
+    # The steps read a value as text, and 2, 2.0 and True differ there though 2 == 2.0.
+    return repr((manifest, [row for row in tools if row['name'] in names]))
+
+
 def shared(base, head):
     paths = changed(base, head)
-    named = (SHARED_FILES | module_files(base) | module_files(head)
-             | rc_files(base).keys() | rc_files(head).keys())
+    if CI_TOOLS in paths:
+        # A change to the files that name the rows selects every target by itself, so HEAD's do.
+        names = ci_tools_step_rows(head)
+        if ci_tools_step_pins(base, names) == ci_tools_step_pins(head, names):
+            paths.remove(CI_TOOLS)
+    rcs = rc_files(base), rc_files(head)
+    modules = module_files(base), module_files(head)
+    # A module include counts whole: a test that reads one through @registry_head_bazel declares
+    # MODULE.bazel alone (tools/moves/registry/BUILD.bazel).
+    named = (SHARED_FILES | rcs[0].keys() | rcs[1].keys()
+             | modules[0].keys() - {'MODULE.bazel'} | modules[1].keys() - {'MODULE.bazel'})
+    if 'MODULE.bazel' in paths and module_shared(*modules, rcs):
+        named.add('MODULE.bazel')
     return sorted(
         path for path in paths
         if path in named or path.endswith('.bazelrc') or path.startswith(SHARED_DIRECTORIES)
@@ -266,7 +534,7 @@ def main():
     function, _ = modes[sys.argv[1]]
     try:
         lines = function(*sys.argv[2:])
-    except (SyntaxError, ValueError) as error:
+    except (SyntaxError, ValueError, yaml.YAMLError) as error:
         print(f'Cannot follow shared Bazel inputs: {error}', file=sys.stderr)
         lines = ['//...']
     for line in lines:

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/poolguard"
 )
 
 type catchUpNotes struct {
@@ -110,7 +108,7 @@ func awaitCatchUpLane(t *testing.T, service *Service) {
 	}
 }
 
-func replaceStoredHistory(t *testing.T, database *store.Store, artifactID, markdown string) {
+func rebuiltSeed(t *testing.T, markdown string) []byte {
 	t.Helper()
 	tree, err := parseInput(markdown)
 	if err != nil {
@@ -120,6 +118,54 @@ func replaceStoredHistory(t *testing.T, database *store.Store, artifactID, markd
 	if err != nil {
 		t.Fatalf("encode the rebuilt document: %v", err)
 	}
+	return seed
+}
+
+func rebuildAsTheBuildBefore(t *testing.T, database *store.Store, artifactID, markdown string) {
+	t.Helper()
+	seed := rebuiltSeed(t, markdown)
+	ctx := testwait.Context(t)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the build before's rebuild: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
+		t.Fatalf("lock the document for the build before's rebuild: %v", err)
+	}
+	stored, err := readHistoryHead(ctx, tx, artifactID)
+	if err != nil {
+		t.Fatalf("read the head the build before's rebuild replaces: %v", err)
+	}
+	head := stored.head + 1
+	for _, deletion := range []string{
+		`delete from doc_updates where artifact_id = $1`,
+		`delete from doc_checkpoints where artifact_id = $1`,
+		`delete from doc_snapshots where artifact_id = $1`,
+		`delete from doc_guarded_ranges where artifact_id = $1`,
+		`delete from doc_compaction_owed where artifact_id = $1`,
+	} {
+		if _, err := tx.Exec(ctx, deletion, artifactID); err != nil {
+			t.Fatalf("%s for the build before's rebuild: %v", deletion, err)
+		}
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into doc_updates (artifact_id, version, update, content_changed)
+		values ($1, $2, $3, true)
+	`, artifactID, head, seed); err != nil {
+		t.Fatalf("seed the build before's rebuild: %v", err)
+	}
+	if _, err := tx.Exec(ctx, announceAsTheBuildBefore, artifactID, head, "the-build-before"); err != nil {
+		t.Fatalf("announce the build before's rebuild: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the build before's rebuild: %v", err)
+	}
+}
+
+func replaceStoredHistory(t *testing.T, database *store.Store, artifactID, markdown string) {
+	t.Helper()
+	seed := rebuiltSeed(t, markdown)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -129,16 +175,19 @@ func replaceStoredHistory(t *testing.T, database *store.Store, artifactID, markd
 	if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
 		t.Fatalf("lock the document: %v", err)
 	}
-	persist := NewPgVersioned(database)
-	head, err := persist.head(ctx, tx, artifactID)
+	persist := newTakingProcess(database)
+	stored, err := readHistoryHead(ctx, tx, artifactID)
 	if err != nil {
-		t.Fatalf("read the head the rebuild replaces: %v", err)
+		t.Fatalf("read the head and the generation the rebuild replaces: %v", err)
 	}
-	if _, err := persist.RebuildTx(ctx, tx, artifactID, head, seed); err != nil {
+	if _, err := persist.RebuildTx(ctx, tx, artifactID, persistence.Version(stored.head), stored.generation, seed, judged(t, persist, tx, artifactID)); err != nil {
 		t.Fatalf("rebuild the stored history: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the rebuild: %v", err)
+	}
+	if err := persist.owners.ReleaseAll(ctx, database.Pool); err != nil {
+		t.Fatalf("give up the rebuilt document: %v", err)
 	}
 }
 
@@ -147,7 +196,7 @@ func TestAWriteOnTheOtherProcessReachesThisProcessesBrowserWithoutAClose(t *test
 	pair := newProcessPair(t)
 	runCatchUps(t, pair.taskA)
 	browser := connectPeer(t, pair.serverA.URL, pair.artifactID, "alice")
-	if err := browser.WaitForText(peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID), 10*time.Second); err != nil {
+	if err := browser.AwaitText(t, peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID)); err != nil {
 		t.Fatal(err)
 	}
 	room := pair.taskA.srv.GetDoc(pair.artifactID)
@@ -160,7 +209,7 @@ func TestAWriteOnTheOtherProcessReachesThisProcessesBrowserWithoutAClose(t *test
 	if !strings.Contains(stored, "Bob writes on the other process.") {
 		t.Fatalf("the stored document after the other process's write = %q, want its paragraph", stored)
 	}
-	if err := browser.WaitForText(peerMarkdown, stored, roomWait(t)); err != nil {
+	if err := browser.AwaitText(t, peerMarkdown, stored); err != nil {
 		t.Fatalf("the browser on task A never saw task B's write: %v", err)
 	}
 	t.Logf("task B's write reached the browser on task A %v after it began", time.Since(started).Round(time.Millisecond))
@@ -176,31 +225,6 @@ func TestAWriteOnTheOtherProcessReachesThisProcessesBrowserWithoutAClose(t *test
 		return !roomBehind(t, pair.taskA, pair.artifactID)
 	})
 	requireRoomStillWrites(t, pair.taskA, pair.artifactID, 3)
-}
-
-func TestAHeadAnnouncementFromThisProcessReadsNothing(t *testing.T) {
-	t.Parallel()
-	pair := newProcessPair(t)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	editAsConnectedPeer(t, pair.taskA, pair.artifactID, 1, alice, appendBlocks(t, "Alice types once.\n"))
-	waitForLandedAppends(t, pair.taskA, pair.artifactID)
-	notes := runCatchUps(t, pair.taskA)
-	drain(notes.decided)
-
-	for keystroke := range 3 {
-		editAsConnectedPeer(t, pair.taskA, pair.artifactID, 1, alice, appendBlocks(t, "Alice types again.\n"))
-		waitForLandedAppends(t, pair.taskA, pair.artifactID)
-		waitNote(t, notes.decided, pair.artifactID, fmt.Sprintf("keystroke %d's head announcement", keystroke))
-		waitNote(t, notes.decided, pair.artifactID, fmt.Sprintf("keystroke %d's bare announcement", keystroke))
-	}
-	awaitCatchUpLane(t, pair.taskA)
-	if reads := countNotes(notes.reads, pair.artifactID); reads != 0 {
-		t.Fatalf("task A's own appends cost %d catch-up reads, want none", reads)
-	}
-
-	editAsBrowserPeer(t, pair.taskB, pair.artifactID, 2, model.Actor{Kind: "user", ID: "bob"}, appendBlocks(t, "Bob writes.\n"))
-	waitForLandedAppends(t, pair.taskB, pair.artifactID)
-	waitNote(t, notes.reads, pair.artifactID, "the other process's append")
 }
 
 func TestOwnAppendsMadeWhileBehindFoldIntoTheCursor(t *testing.T) {
@@ -326,15 +350,14 @@ func TestARemoteUpdateCreditsNoLocalPeerAndAttributesNoAskBlock(t *testing.T) {
 	state.mu.Lock()
 	credited := state.creditSeq.Load() - before
 	inflight := len(state.inflight)
-	lastActor := state.lastActor
 	_, observed := state.askBlocks["bob-ask"]
 	author, attributed := state.askAuthors["bob-ask"]
 	state.mu.Unlock()
 	if credited != 0 || inflight != 0 {
 		t.Fatalf("the catch-up credited %d edit(s) to task A's peers (%d in flight), want none", credited, inflight)
 	}
-	if lastActor != nil && actorKey(*lastActor) == actorKey(alice) {
-		t.Fatalf("task A's latest edit source is %+v, the connected peer who wrote nothing", *lastActor)
+	if source := pendingSettlementActor(t, pair.taskA, pair.artifactID); source != nil && actorKey(*source) == actorKey(alice) {
+		t.Fatalf("the document's latest edit source is %+v, the connected peer who wrote nothing", *source)
 	}
 	if !observed {
 		t.Fatal("task A's room did not observe the ask block the catch-up brought in, so nothing here is tested")
@@ -347,28 +370,42 @@ func TestARemoteUpdateCreditsNoLocalPeerAndAttributesNoAskBlock(t *testing.T) {
 	}
 }
 
+// TestARebuildOnTheOtherProcessClosesAResidentRoom: a rebuild by either build closes the room this
+// process holds. The build before raises no generation and its head goes up, so there the lowest
+// stored version is the only sign that the history the room holds is gone.
 func TestARebuildOnTheOtherProcessClosesAResidentRoom(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
-	runCatchUps(t, pair.taskA)
-	browser := connectPeer(t, pair.serverA.URL, pair.artifactID, "alice")
-	if err := browser.WaitForText(peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID), 10*time.Second); err != nil {
-		t.Fatal(err)
-	}
+	for _, build := range []struct {
+		name       string
+		rebuild    func(t *testing.T, database *store.Store, artifactID, markdown string)
+		generation int64
+	}{
+		{"this build's rebuild", replaceStoredHistory, 1},
+		{"the build before's rebuild", rebuildAsTheBuildBefore, 0},
+	} {
+		t.Run(build.name, func(t *testing.T) {
+			t.Parallel()
+			pair := newProcessPair(t)
+			runCatchUps(t, pair.taskA)
+			browser := connectPeer(t, pair.serverA.URL, pair.artifactID, "alice")
+			if err := browser.AwaitText(t, peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID)); err != nil {
+				t.Fatal(err)
+			}
+			cursor := pair.taskA.cursorOf(pair.taskA.srv.GetDoc(pair.artifactID))
+			if cursor == nil {
+				t.Fatal("this process holds no room of the document its browser reads")
+			}
+			through := cursor.heldThrough()
 
-	replaceStoredHistory(t, pair.database, pair.artifactID, "Rebuilt elsewhere.\n")
-	select {
-	case <-browser.Ended:
-	case <-testwait.Context(t).Done():
-		t.Fatalf("the browser's socket was still open after the rebuild at the test's give-up; its copy holds %q", peerMarkdown(browser))
-	}
-	waitForNoLiveDocument(t, pair.taskA, pair.artifactID)
-	again := connectPeer(t, pair.serverA.URL, pair.artifactID, "alice")
-	if err := again.WaitForText(peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID), 10*time.Second); err != nil {
-		t.Fatal(err)
-	}
-	if markdown := peerMarkdown(again); !strings.Contains(markdown, "Rebuilt elsewhere.") {
-		t.Fatalf("the reloaded room serves %q, want the rebuilt document", markdown)
+			build.rebuild(t, pair.database, pair.artifactID, "Rebuilt elsewhere.\n")
+			if generation, _ := docRoomStateRow(t, pair.database, pair.artifactID); generation != build.generation {
+				t.Fatalf("the rebuild left generation %d, want %d", generation, build.generation)
+			}
+			if low, head := lowestStoredVersion(t, pair.database, pair.artifactID), storedHead(t, pair.database, pair.artifactID); low != through+1 || head != through+1 {
+				t.Fatalf("the rebuilt history runs from version %d to %d, want the one version %d, just past the room's %d", low, head, through+1, through)
+			}
+			requireSocketEndedAndReloadsNewHistory(t, pair, browser, build.name, "Rebuilt elsewhere.\n", "First.")
+		})
 	}
 }
 
@@ -382,7 +419,7 @@ func TestACompactionLeavesACurrentRoomOpen(t *testing.T) {
 	for keystroke := range 3 {
 		requireRoomStillWrites(t, pair.taskA, pair.artifactID, uint64(keystroke+1))
 	}
-	if deleted, err := pair.taskB.persistence.Compact(context.Background(), pair.artifactID, 1); err != nil || deleted == 0 {
+	if deleted, err := takeFromAnyOwner(pair.taskB.persistence.pgVersioned()).Compact(context.Background(), pair.artifactID, 1); err != nil || deleted == 0 {
 		t.Fatalf("compact the document on task B = %d rows, %v, want some folded", deleted, err)
 	}
 
@@ -452,7 +489,6 @@ func TestACatchUpInsideThisProcessesOwnCommitWindowClosesNothing(t *testing.T) {
 func TestACatchUpInsideARepairingSettlementsCommitWindowClosesNothing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	serveTwoBuilds(t, database)
 	artifactID := createDocument(t, database, "# First")
 	service, _ := newTestServiceInstance(t, database)
 	holdRoomsResident(t, service)
@@ -473,6 +509,7 @@ func TestACatchUpInsideARepairingSettlementsCommitWindowClosesNothing(t *testing
 	room := service.srv.GetDoc(artifactID)
 
 	caught := make(chan struct{})
+	var endedInWindow, closedInWindow, lockWaited bool
 	service.beforeSettleCommit = func(settling string) {
 		if settling != artifactID {
 			return
@@ -482,12 +519,29 @@ func TestACatchUpInsideARepairingSettlementsCommitWindowClosesNothing(t *testing
 			defer close(caught)
 			service.catchUps.catchUp(context.Background(), artifactID)
 		}()
-		waitFor(t, roomWait(t), "the catch-up to confirm its verdict under the document's lock", func() bool {
-			return waitingAdvisoryLocks(t, database) > 0
+		waitFor(t, roomWait(t), "the catch-up to end or to wait on the document's lock", func() bool {
+			select {
+			case <-caught:
+				endedInWindow = true
+				return true
+			default:
+			}
+			lockWaited = waitingAdvisoryLocks(t, database) > 0
+			return lockWaited
 		})
+		closedInWindow = endedInWindow && service.srv.GetDoc(artifactID) != room
 	}
 	settleCurrentGeneration(t, service, artifactID)
 	testwait.Receive(t, "the catch-up to finish once the settlement committed", caught)
+	if lockWaited {
+		t.Fatal("the catch-up inside the settlement's commit window waited on the document's lock: it counted the repair's in-flight versions as held")
+	}
+	if !endedInWindow {
+		t.Fatal("the catch-up did not end inside the settlement's commit window")
+	}
+	if closedInWindow {
+		t.Fatal("the catch-up inside the settlement's commit window closed the room")
+	}
 	if service.srv.GetDoc(artifactID) != room {
 		t.Fatal("the room was closed under this process's own repairing settlement")
 	}
@@ -513,36 +567,59 @@ func waitingAdvisoryLocks(t *testing.T, database *store.Store) int {
 	return waiting
 }
 
+type failingCatchUpReads struct{ armed atomic.Bool }
+
+func (f *failingCatchUpReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if f.armed.Load() && (data.SQL == catchUpStatement || data.SQL == guardedCatchUpStatement) {
+		ended, cancel := context.WithCancel(ctx)
+		cancel()
+		return ended
+	}
+	return ctx
+}
+
+func (*failingCatchUpReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
 func TestAFailedCatchUpReadIsTriedAgainWithBackoff(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
-	catchUps := pair.taskA.catchUps
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "First.\n")
+	failing := &failingCatchUpReads{}
+	service, _ := newTestServiceInstance(t, storetest.TracedStore(t, database, failing))
+	holdRoomsResident(t, service)
+	other, _ := newTestServiceInstance(t, database)
+	seedServiceText(t, service, artifactID, "First.\n")
+	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+		t.Fatalf("load the room: %v", err)
+	}
+	editAsBrowserPeer(t, other, artifactID, 1, model.Actor{Kind: "user", ID: "bob"}, appendBlocks(t, "Bob's paragraph.\n"))
+	waitForLandedAppends(t, other, artifactID)
+	catchUps := service.catchUps
 	now := time.Now()
 	catchUps.now = func() time.Time { return now }
-	pair.leaveTaskABehind(t, 1, model.Actor{Kind: "user", ID: "bob"}, "Bob's paragraph.\n")
-
-	blind, release := poolguard.HoldsConnection(context.Background())
-	defer release()
-	catchUps.catchUp(blind, pair.artifactID)
+	failing.armed.Store(true)
+	testcleanup.Add(t, func() { failing.armed.Store(false) })
+	catchUps.catchUp(context.Background(), artifactID)
 	want := []time.Duration{
 		2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, time.Minute, time.Minute,
 	}
 	waits := []time.Duration{catchUps.wakeIn()}
 	for len(waits) < len(want) {
 		now = now.Add(waits[len(waits)-1])
-		catchUps.woke(blind)
+		catchUps.woke(context.Background())
 		waits = append(waits, catchUps.wakeIn())
 	}
 	if !slices.Equal(waits, want) {
 		t.Fatalf("a read that keeps failing is tried again after %v, want %v", waits, want)
 	}
-	if !roomBehind(t, pair.taskA, pair.artifactID) {
+	if !roomBehind(t, service, artifactID) {
 		t.Fatal("task A's room stands at the head, so the retries had nothing to do")
 	}
 
+	failing.armed.Store(false)
 	now = now.Add(waits[len(waits)-1])
 	catchUps.woke(context.Background())
-	if roomBehind(t, pair.taskA, pair.artifactID) {
+	if roomBehind(t, service, artifactID) {
 		t.Fatal("the retry with the reads answering again did not catch task A's room up")
 	}
 	if wake := catchUps.wakeIn(); wake != 0 {
@@ -597,9 +674,10 @@ func TestARoomLeftBehindWhileTheListenerWasDownIsCaughtUpOnTheReconnect(t *testi
 	pair.leaveTaskABehind(t, 2, model.Actor{Kind: "user", ID: "bob"}, "Bob writes while the listener is redialing.\n")
 	close(up)
 	testwait.Receive(t, "the room sync to reconnect", connected)
-	if roomBehind(t, pair.taskA, pair.artifactID) {
-		t.Fatal("task A's room is still behind the head after the reconnect's sweep")
-	}
+	testwait.Until(t, "task A's room to reach the stored head after the reconnect", func() (string, bool) {
+		behind := roomBehind(t, pair.taskA, pair.artifactID)
+		return fmt.Sprintf("task A's room behind the stored head: %t", behind), !behind
+	})
 	if pair.taskA.srv.GetDoc(pair.artifactID) != room {
 		t.Fatal("task A's room was replaced rather than caught up")
 	}
@@ -615,60 +693,6 @@ func waitForCatchUpsIdle(t *testing.T, service *Service, artifactID string) {
 		_, deferred := catchUps.deferred[artifactID]
 		return !catchUps.pending[artifactID] && !loading && !deferred
 	})
-}
-
-func TestABurstOfBareAnnouncementsCostsOneCatchUp(t *testing.T) {
-	t.Parallel()
-	pair := newProcessPair(t)
-	if err := pair.taskA.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
-		t.Fatalf("load task A's room: %v", err)
-	}
-	waitForLandedAppends(t, pair.taskA, pair.artifactID)
-	notes := runCatchUps(t, pair.taskA)
-	catchUps := pair.taskA.catchUps
-	catchUps.mu.Lock()
-	lane := catchUps.lane
-	catchUps.mu.Unlock()
-	held := make(chan struct{})
-	release := sync.OnceFunc(func() { close(held) })
-	testcleanup.Add(t, release)
-	holding := make(chan struct{})
-	lane.push(func(context.Context) {
-		close(holding)
-		<-held
-	})
-	testwait.Receive(t, "the lane to run the task that holds it", holding)
-
-	const burst = 5
-	update := paragraphUpdate()
-	for range burst {
-		if _, err := pair.database.Pool.Exec(context.Background(), `
-			with appended as (
-				insert into doc_updates (artifact_id, version, update, content_changed)
-				select $1, coalesce(max(version), 0) + 1, $2, true from doc_updates where artifact_id = $1
-			)
-			select pg_notify('`+documentChangedChannel+`', $3)
-		`, pair.artifactID, update, pair.artifactID); err != nil {
-			t.Fatalf("append as an old build: %v", err)
-		}
-	}
-	waitFor(t, roomWait(t), "the burst's announcements to queue on the lane", func() bool {
-		lane.mu.Lock()
-		defer lane.mu.Unlock()
-		return len(lane.queue) >= burst
-	})
-	release()
-	for range burst {
-		waitNote(t, notes.decided, pair.artifactID, "the burst's announcements")
-	}
-	waitNote(t, notes.reads, pair.artifactID, "the burst's catch-up")
-	awaitCatchUpLane(t, pair.taskA)
-	if reads := countNotes(notes.reads, pair.artifactID); reads != 0 {
-		t.Fatalf("a burst of %d bare announcements cost %d catch-up reads, want one", burst, reads+1)
-	}
-	if roomBehind(t, pair.taskA, pair.artifactID) {
-		t.Fatal("task A's room is behind the head after the burst's catch-up")
-	}
 }
 
 type documentHeadNotification struct {
@@ -717,7 +741,7 @@ func listenForDocumentChanges(t *testing.T, database *store.Store) <-chan docume
 
 const listenerRedialed = "(the test's listener redialed)"
 
-func requireAnnouncement(t *testing.T, heard <-chan documentHeadNotification, artifactID string, head int64, sender, what string) {
+func requireAnnouncement(t *testing.T, heard <-chan documentHeadNotification, artifactID string, head, generation int64, sender, what string) {
 	t.Helper()
 	for _, want := range []string{documentHeadChannel, documentChangedChannel} {
 		got := testwait.Receive(t, what+": the "+want+" announcement", heard)
@@ -734,8 +758,12 @@ func requireAnnouncement(t *testing.T, heard <-chan documentHeadNotification, ar
 		if err := json.Unmarshal([]byte(got.payload), &announced); err != nil {
 			t.Fatalf("%s: decode the head announcement %q: %v", what, got.payload, err)
 		}
-		if announced != (documentHead{R: artifactID, V: head, P: sender}) {
-			t.Fatalf("%s: the head announcement is %+v, want %+v", what, announced, documentHead{R: artifactID, V: head, P: sender})
+		if announced.G == nil {
+			t.Fatalf("%s: the head announcement %+v carries no generation, want %d", what, announced, generation)
+		}
+		if announced.R != artifactID || announced.V != head || announced.P != sender || *announced.G != generation {
+			t.Fatalf("%s: the head announcement is {R:%s V:%d P:%s G:%d}, want {R:%s V:%d P:%s G:%d}",
+				what, announced.R, announced.V, announced.P, *announced.G, artifactID, head, sender, generation)
 		}
 	}
 }
@@ -754,6 +782,20 @@ func requireNoAnnouncement(t *testing.T, database *store.Store, heard <-chan doc
 	}
 }
 
+type announcementFence struct {
+	persist    *PgVersioned
+	artifactID string
+}
+
+const fenceSender = "the-fence"
+
+func newAnnouncementFence(t *testing.T, database *store.Store) *announcementFence {
+	t.Helper()
+	persist := NewPgVersioned(database)
+	persist.processID = fenceSender
+	return &announcementFence{persist: persist, artifactID: createIssueDocument(t, database, 900, "# Fence")}
+}
+
 func TestADurableAppendIsAnnouncedOnlyWhenItsTransactionCommits(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -768,6 +810,7 @@ func TestADurableAppendIsAnnouncedOnlyWhenItsTransactionCommits(t *testing.T) {
 		if err != nil {
 			t.Fatalf("begin the append: %v", err)
 		}
+		defer func() { _ = tx.Rollback(ctx) }()
 		version, err := persist.AppendUpdateTx(ctx, tx, artifactID, paragraphUpdate(), true)
 		if err != nil {
 			t.Fatalf("append an update: %v", err)
@@ -783,7 +826,7 @@ func TestADurableAppendIsAnnouncedOnlyWhenItsTransactionCommits(t *testing.T) {
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatalf("commit the append: %v", err)
 		}
-		requireAnnouncement(t, heard, artifactID, int64(version), "process-under-test", "a committed append")
+		requireAnnouncement(t, heard, artifactID, int64(version), 0, "process-under-test", "a committed append")
 		requireNoAnnouncement(t, database, heard, "after the committed append's one announcement")
 	}
 }
@@ -800,7 +843,7 @@ func TestAJoinedTransactionAnnouncesEachDocumentOnceWithItsLastVersion(t *testin
 	if err != nil {
 		t.Fatalf("begin the transaction: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
 	agent := model.Actor{Kind: "session", ID: "agent-session"}
@@ -818,8 +861,53 @@ func TestAJoinedTransactionAnnouncesEachDocumentOnceWithItsLastVersion(t *testin
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit: %v", err)
 	}
-	requireAnnouncement(t, heard, artifactID, last, service.ProcessID(), "the joined transaction's commit")
+	requireAnnouncement(t, heard, artifactID, last, 0, service.ProcessID(), "the joined transaction's commit")
 	requireNoAnnouncement(t, service.store, heard, "after the commit's one announcement")
+}
+
+func TestOneJoinedTransactionAnnouncesEachDocumentOnce(t *testing.T) {
+	t.Parallel()
+	service, firstID := newTestService(t)
+	service.settle = time.Hour
+	secondID := createIssueDocument(t, service.store, 2, "# Second")
+	for _, artifactID := range []string{firstID, secondID} {
+		seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
+	}
+	heard := listenForDocumentChanges(t, service.store)
+	ctx := context.Background()
+	tx, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	joined, ledger := service.Join(ctx, tx)
+	defer ledger.Discard()
+	agent := model.Actor{Kind: "session", ID: "agent-session"}
+	last := map[string]int64{}
+	for _, artifactID := range []string{firstID, secondID} {
+		for _, paragraph := range []string{"Agent's first.", "Agent's second."} {
+			if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "insert", Markdown: paragraph, After: "Second."}}, agent, nil); err != nil {
+				t.Fatalf("apply %q to %s: %v", paragraph, artifactID, err)
+			}
+		}
+		write := joinedLiveWrite(joined, artifactID)
+		if write == nil || len(write.versions) != 2 {
+			t.Fatalf("the transaction did not append twice to %s, so nothing here is tested", artifactID)
+		}
+		last[artifactID] = int64(write.versions[1])
+	}
+	requireNoAnnouncement(t, service.store, heard, "before the commit")
+	if err := ledger.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	requireAnnouncement(t, heard, firstID, last[firstID], 0, service.ProcessID(), "the first document's announcement")
+	requireAnnouncement(t, heard, secondID, last[secondID], 0, service.ProcessID(), "the second document's announcement")
+	requireNoAnnouncement(t, service.store, heard, "after the commit's one announcement per document")
+	for _, artifactID := range []string{firstID, secondID} {
+		if generation, head := docRoomStateRow(t, service.store, artifactID); generation != 0 || head != last[artifactID] {
+			t.Fatalf("the room state row of %s is (%d, %d), want (0, %d)", artifactID, generation, head, last[artifactID])
+		}
+	}
 }
 
 func TestARebuildAnnouncesTheDocumentsChange(t *testing.T) {
@@ -827,7 +915,10 @@ func TestARebuildAnnouncesTheDocumentsChange(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before\n")
 	service := New(Deps{Store: database, Persistence: &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	heard := listenForDocumentChanges(t, database)
 
 	replacement := "Rebuilt.\n"
@@ -835,7 +926,7 @@ func TestARebuildAnnouncesTheDocumentsChange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("rebuild the document: %v", err)
 	}
-	requireAnnouncement(t, heard, artifactID, report.Head, "", "the rebuild")
+	requireAnnouncement(t, heard, artifactID, report.Head, 1, service.ProcessID(), "the rebuild")
 }
 
 func paragraphUpdate() []byte {

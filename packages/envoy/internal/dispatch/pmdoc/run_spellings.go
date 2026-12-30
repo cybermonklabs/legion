@@ -18,16 +18,14 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 		return
 	}
 	labels, signature := referencedLabels(nodes), inlineSignature(nodes)
-	firstReads := r.memo.readsBackUnder(r.b.Bytes()[from:], prefix, labels, signature, r.budget)
+	firstReads := readsBackUnder(r.b.Bytes()[from:], prefix, labels, signature)
 	if firstReads == readBackReaderCount {
 		return
 	}
 	written := string(r.b.Bytes()[from:])
 	var segments *runSegments
 	if firstReads == 0 {
-		if segments = newRunSegments(nodes, prefix); segments != nil {
-			segments.memo, segments.budget = r.memo, r.budget
-		}
+		segments = newRunSegments(nodes, prefix)
 	}
 	readsByBytes := map[[sha256.Size]byte]int{sha256.Sum256(r.b.Bytes()[from:]): firstReads}
 	keepsDeeper := func(spellings []runSpelling) bool {
@@ -50,7 +48,7 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 			if !read {
 				count = bound
 				if bound > 0 && !segments.readWhole() {
-					count = r.memo.readsBackUnder(r.b.Bytes()[from:], prefix, labels, signature, r.budget)
+					count = readsBackUnder(r.b.Bytes()[from:], prefix, labels, signature)
 				}
 				if count == readBackReaderCount {
 					return true
@@ -78,7 +76,11 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 		return
 	}
 	r.b.Truncate(from)
-	r.writeSyntax(written)
+	if firstReads == 0 && (needs.colons || needs.dots) && (needs.held == delimitersTildes || escapesNearAddress(written)) {
+		r.writeBesideAddresses(nodes, prefix, context)
+		return
+	}
+	r.b.WriteString(written)
 }
 
 type runNeeds struct {
@@ -512,10 +514,6 @@ func writesAddressSyntax(nodes []*Node) (colons, dots, ats bool) {
 }
 
 func readsBackUnder(written []byte, prefix string, labels, signature []string) int {
-	return readsBackUnderIn(written, prefix, labels, signature, nil)
-}
-
-func readsBackUnderIn(written []byte, prefix string, labels, signature []string, u *spellBudget) int {
 	var lines strings.Builder
 	lines.Grow(len(written))
 	for start := 0; start < len(written); {
@@ -524,12 +522,11 @@ func readsBackUnderIn(written []byte, prefix string, labels, signature []string,
 		start = next
 	}
 	source := lines.String()
-	spellCopyWork.Add(uint64(len(source)))
 	readsBack := func(reader inlineReader) (bool, bool) {
 		if readBackObserver != nil {
 			readBackObserver(source, reader)
 		}
-		parsed, diverged, err := parseInlineWithDefinitionsIn(source, labels, reader, u)
+		parsed, diverged, err := parseInlineWithDefinitions(source, labels, reader)
 		return err == nil && slices.Equal(inlineSignature(parsed), signature), diverged
 	}
 	reads, diverged := readsBack(inlineMarkdown)

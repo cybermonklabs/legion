@@ -3,8 +3,8 @@
 # must fail: TestTheVerifierRefuses/map-partial-overlap
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -73,7 +73,7 @@
- // family asks it, so a crossing that meets a family in one subject refuses.
+@@ -74,7 +74,7 @@
+ 
  func reaches(pattern string, f reviewed.Family) bool {
  	meet, ok := natsgrant.SubjectsMeet(pattern, f.Pattern)
 -	return ok && !slices.ContainsFunc(f.Except, func(e string) bool { return subjectUnder(meet, e) })

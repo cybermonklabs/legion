@@ -96,7 +96,7 @@ func newRelayLiveRig(t *testing.T, options relayLiveOptions) *relayLiveRig {
 		grants[machineID] = grant
 	}
 	rig.edgeLiveHub = startEdgeLiveHub(t, grants, relayLiveDispatch, bus.ListenerBuckets())
-	observer, err := testnats.ConnectSeed(t, rig.uri, rig.seeds[relayLiveObserver])
+	observer, err := testnats.AwaitConnectSeed(t, rig.uri, rig.seeds[relayLiveObserver])
 	if err != nil {
 		t.Fatalf("connect the observer's user: %v", err)
 	}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,8 @@ import (
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -26,11 +29,13 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
-	aloneProcessWindow      = time.Hour
-	aloneProcessAckWait     = 2 * aloneProcessWindow
+	aloneProcessWindow      = 10 * time.Second
+	alonePublishAckWait     = time.Hour
+	aloneProcessAckWait     = 2 * time.Hour
 	processStoreRequestWait = 2 * time.Hour
 	aloneWindow             = 20 * time.Millisecond
 	aloneMachineA           = "alone-a"
@@ -262,7 +267,7 @@ type aloneException struct {
 
 func exceptionEventID(data []byte) string {
 	var exception contracts.Envelope
-	var payload deliveryExceptionPayload
+	var payload listenerwire.RoleLaneException
 	if json.Unmarshal(data, &exception) != nil || json.Unmarshal([]byte(exception.Payload), &payload) != nil {
 		return ""
 	}
@@ -310,16 +315,16 @@ func aloneListenerBinary(t *testing.T) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{
 		Name: "envoy-listener",
-		Flags: []string{"-ldflags", "-X main.publishAckWaitBuild=" + aloneProcessWindow.String() +
+		Flags: []string{"-ldflags", "-X main.publishAckWaitBuild=" + alonePublishAckWait.String() +
 			" -X main.consumerAckWaitBuild=" + aloneProcessAckWait.String() + " -X main.storeRequestWaitBuild=" + processStoreRequestWait.String() +
 			" -X main.sendRequestBudgetBuild=" + processStoreRequestWait.String()},
 	})
 }
 
-func startAloneListener(t *testing.T, binary, uri, name, machineID string) *aloneListener {
+func startAloneListener(t *testing.T, binary, uri, name, machineID string, env ...string) *aloneListener {
 	t.Helper()
 	return &aloneListener{
-		listenerProcess: startListenerProcess(t, binary, uri, machineID, "ENVOY_UNPLACEABLE_RETRY_WINDOW="+aloneProcessWindow.String()),
+		listenerProcess: startListenerProcess(t, binary, uri, machineID, append([]string{"ENVOY_UNPLACEABLE_RETRY_WINDOW=" + aloneProcessWindow.String()}, env...)...),
 		name:            name,
 		durable:         bus.ListenerDurable(machineID),
 	}
@@ -428,6 +433,20 @@ func (r *processRig) requireAcknowledged(t *testing.T, listener *aloneListener, 
 	}
 }
 
+func (r *processRig) requireEachWaited(t *testing.T, seq uint64, listeners ...*aloneListener) {
+	t.Helper()
+	for _, listener := range listeners {
+		r.requireWaited(t, listener, seq)
+	}
+}
+
+func (r *processRig) requireEachDecided(t *testing.T, seq uint64, listeners ...*aloneListener) {
+	t.Helper()
+	for _, listener := range listeners {
+		r.requireAcknowledged(t, listener, seq, 2)
+	}
+}
+
 func (r *processRig) requireHeld(t *testing.T, listener *aloneListener, seq, delivered uint64) {
 	t.Helper()
 	if answer := r.acks.answer(t, listener.durable, seq, delivered); !answer.waited(consumerCopyHold) {
@@ -462,7 +481,7 @@ func (l *aloneListener) awaitOutput(t *testing.T) {
 
 func (r *aloneRig) publishExceptionMarker(t *testing.T, marker contracts.Envelope) {
 	t.Helper()
-	if err := publishDeliveryException(r.publisher, marker, "delivery_failed", ""); err != nil {
+	if err := publishTestException(r.publisher, marker, "delivery_failed", ""); err != nil {
 		t.Fatalf("publish an exception of %s on %s's lane: %v", marker.EventID, marker.Topic, err)
 	}
 	lane := bus.ExceptionTopicPrefix + marker.Topic
@@ -525,11 +544,66 @@ func (r *aloneRig) stopCleanly(t *testing.T, listener *aloneListener, sessionID 
 func (r *aloneRig) awaitUnlisted(t *testing.T, sessionID string) {
 	t.Helper()
 	for _, listener := range r.listeners() {
-		testwait.Until(t, fmt.Sprintf("listener %s to list %s no more", listener.name, sessionID), func() (string, bool) {
-			status, body := callListener(t, listener.port, http.MethodGet, "/v1/sessions", "")
-			return fmt.Sprintf("%d %s", status, body), status == http.StatusOK && !strings.Contains(body, `"`+sessionID+`"`)
+		listener.awaitUnlisted(t, sessionID)
+	}
+}
+
+func (l *aloneListener) awaitUnlisted(t *testing.T, sessionID string) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("listener %s to list %s no more", l.name, sessionID), func() (string, bool) {
+		status, body := callListener(t, l.port, http.MethodGet, "/v1/sessions", "")
+		return fmt.Sprintf("%d %s", status, body), status == http.StatusOK && !strings.Contains(body, `"`+sessionID+`"`)
+	})
+}
+
+func (r *aloneRig) requireRouteWakeAlone(t *testing.T, sessionID string) (contracts.Envelope, uint64) {
+	t.Helper()
+	status, body := callListener(t, r.a.port, http.MethodPost, "/v1/messages/send",
+		`{"target_session":"`+sessionID+`","message":"a message while the session is stopped"}`)
+	var answer struct {
+		EventID string `json:"event_id"`
+		State   string `json:"state"`
+	}
+	if status != http.StatusOK || json.Unmarshal([]byte(body), &answer) != nil || answer.State != "stopped" {
+		t.Fatalf("the send to the stopped %s answered %d %s, want 200 with state stopped", sessionID, status, body)
+	}
+	subject := contracts.LegacyAgentSubject(sessionID)
+	stored, err := r.publisher.JS().GetLastMsg(bus.Stream, subject)
+	if err != nil {
+		t.Fatalf("read the stored copy on %s: %v", subject, err)
+	}
+	var item contracts.Envelope
+	if err := json.Unmarshal(stored.Data, &item); err != nil || item.EventID != answer.EventID {
+		t.Fatalf("the stream holds %s on %s, want the sent event %s", stored.Data, subject, answer.EventID)
+	}
+	wakeLines := func(listener *aloneListener, line string) int {
+		return countRecords(listener.listenerProcess, line, func(record map[string]any) bool {
+			return record["kind"] == wakeKindAgent && record["session"] == sessionID
 		})
 	}
+	const published = "legion wake report published"
+	testwait.Until(t, "the send route's line that it published the wake report of "+sessionID, func() (int, bool) {
+		reports := wakeLines(r.a, published)
+		return reports, reports > 0
+	})
+
+	r.requireEachWaited(t, stored.Sequence, r.listeners()...)
+	requireWakes(t, r.storedWakes(t, sessionID), 1)
+	r.requireEachDecided(t, stored.Sequence, r.listeners()...)
+	requireWakes(t, r.storedWakes(t, sessionID), 1)
+	r.awaitOutput(t)
+	if got := wakeLines(r.a, published) + wakeLines(r.b, published); got != 1 {
+		t.Errorf("the listeners published the wake report of %s %d times, want once, from the send route", sessionID, got)
+	}
+	for _, listener := range r.listeners() {
+		if got := wakeLines(listener, "legion wake report was already stored"); got != 1 {
+			t.Errorf("listener %s logged the wake of %s already stored %d times, want once: its durable's report is the route's", listener.name, sessionID, got)
+		}
+		requireOneWakeLine(t, listener, item, sessionID)
+		requireWakeAfterOneWait(t, listener, item)
+	}
+	r.requireQuiet(t, item, "listener send")
+	return item, stored.Sequence
 }
 
 func putRecord(t *testing.T, client *bus.Client, sessionID string, entry session.SessionEntry) {
@@ -626,13 +700,13 @@ func startAloneDelivery(t *testing.T, harness listenerDeliveryHarness, sessionID
 	t.Helper()
 	cfg := harness.config
 	cfg.unplaceableRetryWindow = aloneWindow
-	if cfg.clock == nil {
+	if cfg.clock == harness.clock {
 		cfg.clock = heldToTheGiveUp(t)
 	}
 	handler := jetStreamDeliveryHandler(cfg)
 	seen := &aloneDeliveries{}
 	item := listenerTestEnvelope(contracts.LegacyAgentSubject(sessionID), "l1-"+sessionID)
-	run := startEnvelopeDeliveryThrough(t, harness, func(msg *natsgo.Msg) {
+	run := startEnvelopeDeliveryThrough(t, harness, func(ctx context.Context, msg *natsgo.Msg) {
 		meta, err := msg.Metadata()
 		if err != nil {
 			t.Errorf("read the metadata of a delivery of %s: %v", sessionID, err)
@@ -641,7 +715,7 @@ func startAloneDelivery(t *testing.T, harness listenerDeliveryHarness, sessionID
 		if before != nil && !before(msg, meta) {
 			return
 		}
-		handler(msg)
+		handler(ctx, msg)
 		seen.add(meta)
 		if after != nil {
 			after(meta)
@@ -667,7 +741,7 @@ func holdUntil(t *testing.T, delivered uint64, released <-chan struct{}) func(*n
 func requireNoException(t *testing.T, run unplaceableDeliveryRun) {
 	t.Helper()
 	marker := listenerTestEnvelope(run.item.Topic, "l1-exception-marker-"+id.New())
-	if err := publishDeliveryException(run.harness.client, marker, "delivery_failed", ""); err != nil {
+	if err := publishTestException(run.harness.client, marker, "delivery_failed", ""); err != nil {
 		t.Fatalf("publish the marker exception on %s's lane: %v", marker.Topic, err)
 	}
 	message, err := run.exceptions.NextMsgWithContext(testwait.Context(t))
@@ -690,12 +764,12 @@ func storedWakeCount(t *testing.T, client *bus.Client) int {
 
 func sessionReadDenied() string {
 	bucket := "KV_" + bus.SessionBucket
-	return listenerGrant("$JS.API.DIRECT.GET."+bucket, "$JS.API.DIRECT.GET."+bucket+".>", "$JS.API.STREAM.MSG.GET."+bucket)
+	return listenerGrantConfig("$JS.API.DIRECT.GET."+bucket, "$JS.API.DIRECT.GET."+bucket+".>", "$JS.API.STREAM.MSG.GET."+bucket)
 }
 
 func lateAcknowledgementRig(t *testing.T) (listenerDeliveryHarness, *bus.Client, *testnats.Proxy, *ackWatch) {
 	t.Helper()
-	_, uri := testnats.StartConfig(t, listenerGrant(), []string{"-js"}, false)
+	_, uri := testnats.StartConfig(t, listenerGrantConfig(), []string{"-js"}, false)
 	uri = asListenerUser(t, uri)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
 		bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
@@ -739,38 +813,95 @@ func lateAcknowledgement(t *testing.T, client *bus.Client, proxy *testnats.Proxy
 	proxy.Restore()
 }
 
+func durableOutcomesOf(t *testing.T, lines *eventlinetest.Lines, durable string, stream, delivered uint64) []string {
+	t.Helper()
+	var outcomes []string
+	for _, entry := range lines.Entries(t) {
+		if entry["event"] == "envoy.durable_ack" && entry["durable"] == durable && entry["stream_seq"] == float64(stream) && entry["delivery_count"] == float64(delivered) {
+			outcomes = append(outcomes, fmt.Sprint(entry["outcome"]))
+		}
+	}
+	return outcomes
+}
+
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestAnAgentMessageWhoseWakeIsNeverStoredIsGivenUpAtTheHandlersLastTry(t *testing.T) {
+	lines := eventlinetest.Install(t, eventline.Listener, "wake-not-stored", time.Hour)
+	_, uri := testnats.StartConfig(t, listenerGrantConfig(bus.LegionWakeTopic), []string{"-js"}, false)
+	uri = asListenerUser(t, uri)
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
+		bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+	if err != nil {
+		t.Fatalf("connect the listener's user: %v", err)
+	}
+	t.Cleanup(client.Close)
+	harness := newListenerDeliveryHarnessOn(t, client)
+	acks := watchAcks(t, uri)
+	sessionID := "ses_l1_h_" + id.New()
+	run, seen := startAloneDelivery(t, harness, sessionID, func(msg *natsgo.Msg, meta *natsgo.MsgMetadata) bool {
+		if meta.NumDelivered < consumerMaxDeliver {
+			if err := msg.Nak(); err != nil {
+				t.Errorf("send back an early delivery of %s: %v", sessionID, err)
+			}
+			return false
+		}
+		return true
+	}, nil)
+	if answer := acks.answer(t, run.consumer, run.seq, consumerMaxDeliver); !answer.acknowledged() {
+		t.Fatalf("the handler sent %s, want an acknowledgement of its last try, whose report was not stored", answer)
+	}
+	seen.awaitSeen(t, 1)
+
+	if got := storedWakeCount(t, client); got != 0 {
+		t.Errorf("the stream holds %d wake reports while the grant leaves the wake subject out, want none", got)
+	}
+	warned := deliveryRecords(t, harness.logs.String(), aloneWakeNotStored)
+	if len(warned) != 1 || warned[0].Level != "WARN" || warned[0].SessionID != sessionID || warned[0].EventID != run.item.EventID || warned[0].Error == "" {
+		t.Errorf("want one WARN %q naming %s, event %s and the publish's error, got %+v", aloneWakeNotStored, sessionID, run.item.EventID, warned)
+	}
+	if got := durableOutcomesOf(t, lines, bus.ListenerDurable("test-machine"), run.seq, consumerMaxDeliver); !slices.Equal(got, []string{"give_up"}) {
+		t.Errorf("the lines say the handler's last try ended as %v, want one give_up", got)
+	}
+	awaitDurableState(t, client, run.consumer, 0, run.seq)
+}
+
 func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 	t.Parallel()
 	rig := startAloneRig(t)
+
+	woken := func(t *testing.T, sessionID string) (contracts.Envelope, uint64) {
+		t.Helper()
+		item, seq := rig.store(t, sessionID)
+		rig.requireEachWaited(t, seq, rig.listeners()...)
+		requireWakes(t, rig.storedWakes(t, sessionID), 0)
+		rig.requireEachDecided(t, seq, rig.listeners()...)
+		requireWakes(t, rig.storedWakes(t, sessionID), 1)
+		rig.awaitOutput(t)
+		for _, listener := range rig.listeners() {
+			requireOneWakeLine(t, listener, item, sessionID)
+			requireWakeAfterOneWait(t, listener, item)
+		}
+		rig.requireQuiet(t, item)
+		return item, seq
+	}
+
+	resumes := func(t *testing.T, sessionID string, item contracts.Envelope, seq uint64) {
+		t.Helper()
+		standIn := startSessionStandIn(t, rig.uri, sessionID, answerDone)
+		postListener(t, rig.a.port, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-2"))
+		requireFrames(t, standIn.receive(t, 1), item)
+		rig.noneThroughMarkerOnceAcked(t, standIn, sessionID, seq, "a marker after "+item.EventID)
+	}
 
 	stopped := func(t *testing.T, sessionID string, stop func(t *testing.T)) {
 		postListener(t, rig.a.port, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1"))
 		rig.b.awaitSessionMachine(t, sessionID, aloneMachineA)
 		stop(t)
 		rig.b.awaitInterest(t, sessionID, aloneMachineA)
-		item, seq := rig.store(t, sessionID)
-
-		rig.requireAcknowledged(t, rig.b, seq, 1)
-		first := rig.requireWaited(t, rig.a, seq)
-		requireWakes(t, rig.storedWakes(t, sessionID), 0)
-		rig.acks.redeliverNow(t, first)
-		rig.requireAcknowledged(t, rig.a, seq, 2)
-		requireWakes(t, rig.storedWakes(t, sessionID), 1)
-		rig.awaitOutput(t)
-		requireOneWakeLine(t, rig.a, item, sessionID)
-		requireWakeAfterOneWait(t, rig.a, item)
-		if got := aloneLines(rig.b.listenerProcess, "listener agent wake reported", sessionID, ""); got != 0 {
-			t.Errorf("listener B, whose row names A, reported the wake of %s %d times, want never", sessionID, got)
+		item, seq := woken(t, sessionID)
+		if !t.Failed() {
+			resumes(t, sessionID, item, seq)
 		}
-		rig.requireQuiet(t, item)
-		if t.Failed() {
-			return
-		}
-
-		standIn := startSessionStandIn(t, rig.uri, sessionID, answerDone)
-		postListener(t, rig.a.port, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-2"))
-		requireFrames(t, standIn.receive(t, 1), item)
-		rig.noneThroughMarkerOnceAcked(t, standIn, sessionID, seq, "a marker after "+item.EventID)
 	}
 
 	t.Run("a: a session that stopped cleanly wakes once after the wait", func(t *testing.T) {
@@ -794,31 +925,9 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		})
 	})
 
-	unowned := func(t *testing.T, sessionID string) {
-		item, seq := rig.store(t, sessionID)
-		var firsts []ackRecord
-		for _, listener := range rig.listeners() {
-			firsts = append(firsts, rig.requireWaited(t, listener, seq))
-		}
-		requireWakes(t, rig.storedWakes(t, sessionID), 0)
-		for _, first := range firsts {
-			rig.acks.redeliverNow(t, first)
-		}
-		for _, listener := range rig.listeners() {
-			rig.requireAcknowledged(t, listener, seq, 2)
-		}
-		requireWakes(t, rig.storedWakes(t, sessionID), 1)
-		rig.awaitOutput(t)
-		for _, listener := range rig.listeners() {
-			requireOneWakeLine(t, listener, item, sessionID)
-			requireWakeAfterOneWait(t, listener, item)
-		}
-		rig.requireQuiet(t, item)
-	}
-
 	t.Run("c: a session with no record and no row is woken through each listener and stores one wake", func(t *testing.T) {
 		t.Parallel()
-		unowned(t, "ses_l1_c_"+id.New())
+		woken(t, "ses_l1_c_"+id.New())
 	})
 
 	t.Run("d: a session whose record is past the gone horizon wakes as one with no record", func(t *testing.T) {
@@ -832,7 +941,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		putRecord(t, rig.publisher, fence, session.SessionEntry{MachineID: aloneNoListener, UpdatedAt: time.Now().UnixMilli()})
 		rig.a.awaitSessionMachine(t, fence, aloneNoListener)
 		rig.b.awaitSessionMachine(t, fence, aloneNoListener)
-		unowned(t, sessionID)
+		woken(t, sessionID)
 	})
 
 	t.Run("e: a session that registers again during the wait raises no wake", func(t *testing.T) {
@@ -936,77 +1045,22 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		}
 	})
 
-	t.Run("i: a send to a stopped session wakes it from the route and its durable stores no second wake", func(t *testing.T) {
+	t.Run("i: a send to a stopped session wakes it from the route and no durable stores a second wake", func(t *testing.T) {
 		t.Parallel()
 		sessionID := "ses_l1_i_" + id.New()
 		postListener(t, rig.a.port, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1"))
 		rig.b.awaitSessionMachine(t, sessionID, aloneMachineA)
 		rig.stopCleanly(t, rig.a, sessionID)
 		rig.b.awaitInterest(t, sessionID, aloneMachineA)
-
-		status, body := callListener(t, rig.a.port, http.MethodPost, "/v1/messages/send",
-			`{"target_session":"`+sessionID+`","message":"a message while the session is stopped"}`)
-		var answer struct {
-			EventID string `json:"event_id"`
-			State   string `json:"state"`
+		item, seq := rig.requireRouteWakeAlone(t, sessionID)
+		if !t.Failed() {
+			resumes(t, sessionID, item, seq)
 		}
-		if status != http.StatusOK || json.Unmarshal([]byte(body), &answer) != nil || answer.State != "stopped" {
-			t.Fatalf("the send to the stopped %s answered %d %s, want 200 with state stopped", sessionID, status, body)
-		}
-		subject := contracts.LegacyAgentSubject(sessionID)
-		storedMsg, err := rig.publisher.JS().GetLastMsg(bus.Stream, subject)
-		if err != nil {
-			t.Fatalf("read the stored copy on %s: %v", subject, err)
-		}
-		var item contracts.Envelope
-		if err := json.Unmarshal(storedMsg.Data, &item); err != nil || item.EventID != answer.EventID {
-			t.Fatalf("the stream holds %s on %s, want the sent event %s", storedMsg.Data, subject, answer.EventID)
-		}
-		seq := storedMsg.Sequence
-		routeReports := func() int {
-			return countRecords(rig.a.listenerProcess, "legion wake report published", func(record map[string]any) bool {
-				return record["kind"] == wakeKindAgent && record["session"] == sessionID
-			})
-		}
-		testwait.Until(t, "the send route's line that it published the wake report of "+sessionID, func() (int, bool) {
-			reports := routeReports()
-			return reports, reports > 0
-		})
-
-		rig.requireAcknowledged(t, rig.b, seq, 1)
-		first := rig.requireWaited(t, rig.a, seq)
-		requireWakes(t, rig.storedWakes(t, sessionID), 1)
-		rig.acks.redeliverNow(t, first)
-		rig.requireAcknowledged(t, rig.a, seq, 2)
-		requireWakes(t, rig.storedWakes(t, sessionID), 1)
-		rig.awaitOutput(t)
-		if got := routeReports(); got != 1 {
-			t.Errorf("the send route reported the wake of %s %d times, want once", sessionID, got)
-		}
-		if got := countRecords(rig.a.listenerProcess, "legion wake report was already stored", func(record map[string]any) bool {
-			return record["kind"] == wakeKindAgent && record["session"] == sessionID
-		}); got != 1 {
-			t.Errorf("listener A logged the wake of %s already stored %d times, want once: its durable's report is the route's", sessionID, got)
-		}
-		requireOneWakeLine(t, rig.a, item, sessionID)
-		requireWakeAfterOneWait(t, rig.a, item)
-		if got := aloneLines(rig.b.listenerProcess, "listener agent wake reported", sessionID, ""); got != 0 {
-			t.Errorf("listener B, whose row names A, reported the wake of %s %d times, want never", sessionID, got)
-		}
-		rig.requireQuiet(t, item, "listener send")
-		if t.Failed() {
-			return
-		}
-
-		standIn := startSessionStandIn(t, rig.uri, sessionID, answerDone)
-		postListener(t, rig.a.port, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-2"))
-		requireFrames(t, standIn.receive(t, 1), item)
-		rig.noneThroughMarkerOnceAcked(t, standIn, sessionID, seq, "a marker after "+item.EventID)
 	})
 
 	t.Run("g: a wake report the stream did not store is tried again after the wait", func(t *testing.T) {
 		t.Parallel()
-		server, uri := testnats.StartConfig(t, listenerGrant(bus.LegionWakeTopic), []string{"-js"}, false)
+		server, uri := testnats.StartConfig(t, listenerGrantConfig(bus.LegionWakeTopic), []string{"-js"}, false)
 		uri = asListenerUser(t, uri)
 		client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
 			bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
@@ -1033,7 +1087,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 				t.Fatalf("the handler sent %s, want a NAK asking the server to wait the agent wait, %s", answer, aloneWindow)
 			}
 		}
-		if err := server.Reload(t, listenerGrant()); err != nil {
+		if err := server.Reload(t, listenerGrantConfig()); err != nil {
 			t.Fatalf("give the listener's user the wake subject: %v", err)
 		}
 		close(granted)
@@ -1051,46 +1105,9 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 			t.Errorf("want one wake line naming %s and event %s, got %+v", sessionID, run.item.EventID, reports)
 		}
 		if got := deliveryRecords(t, logs, aloneWakeNotStored); len(got) != 0 {
-			t.Errorf("%d lines say a report was not stored, want none below the stream's last delivery", len(got))
+			t.Errorf("%d lines say a report was not stored, want none below the handler's last try", len(got))
 		}
 		requireNoException(t, run)
-	})
-
-	t.Run("h: a wake report the stream never stored is logged once at the stream's last delivery", func(t *testing.T) {
-		t.Parallel()
-		_, uri := testnats.StartConfig(t, listenerGrant(bus.LegionWakeTopic), []string{"-js"}, false)
-		uri = asListenerUser(t, uri)
-		client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
-			bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
-		if err != nil {
-			t.Fatalf("connect the listener's user: %v", err)
-		}
-		t.Cleanup(client.Close)
-		harness := newListenerDeliveryHarnessOn(t, client)
-		acks := watchAcks(t, uri)
-		sessionID := "ses_l1_h_" + id.New()
-		run, seen := startAloneDelivery(t, harness, sessionID, func(msg *natsgo.Msg, meta *natsgo.MsgMetadata) bool {
-			if meta.NumDelivered < consumerMaxDeliver {
-				if err := msg.Nak(); err != nil {
-					t.Errorf("send back an early delivery of %s: %v", sessionID, err)
-				}
-				return false
-			}
-			return true
-		}, nil)
-		if answer := acks.answer(t, run.consumer, run.seq, consumerMaxDeliver); !answer.acknowledged() {
-			t.Fatalf("the handler sent %s, want an acknowledgement of the stream's last delivery, whose report was not stored", answer)
-		}
-		seen.awaitSeen(t, 1)
-
-		if got := storedWakeCount(t, client); got != 0 {
-			t.Errorf("the stream holds %d wake reports while the grant leaves the wake subject out, want none", got)
-		}
-		lines := deliveryRecords(t, harness.logs.String(), aloneWakeNotStored)
-		if len(lines) != 1 || lines[0].Level != "WARN" || lines[0].SessionID != sessionID || lines[0].EventID != run.item.EventID || lines[0].Error == "" {
-			t.Errorf("want one WARN %q naming %s, event %s and the publish's error, got %+v", aloneWakeNotStored, sessionID, run.item.EventID, lines)
-		}
-		awaitDurableState(t, client, run.consumer, 0, run.seq)
 	})
 
 	t.Run("k: a wake report the stream acknowledges late is stored once and its message acknowledged", func(t *testing.T) {
@@ -1143,7 +1160,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		t.Parallel()
 		unreadRig := func(t *testing.T, sessionID string, fake *clocktest.Fake) (*testnats.Server, *bus.Client, listenerDeliveryHarness, *ackWatch) {
 			t.Helper()
-			server, uri := testnats.StartConfig(t, listenerGrant(), []string{"-js"}, false)
+			server, uri := testnats.StartConfig(t, listenerGrantConfig(), []string{"-js"}, false)
 			uri = asListenerUser(t, uri)
 			client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
 				bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
@@ -1197,7 +1214,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 			if got := storedWakeCount(t, client); got != 0 {
 				t.Errorf("the stream holds %d wake reports while the read fails, want none", got)
 			}
-			if err := server.Reload(t, listenerGrant()); err != nil {
+			if err := server.Reload(t, listenerGrantConfig()); err != nil {
 				t.Fatalf("give the session bucket's reads back: %v", err)
 			}
 			close(granted)
@@ -1218,7 +1235,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 			requireNoException(t, run)
 		})
 
-		t.Run("the read still fails at the stream's last delivery", func(t *testing.T) {
+		t.Run("the read still fails at the handler's last try", func(t *testing.T) {
 			t.Parallel()
 			sessionID := "ses_l1_j_fails_" + id.New()
 			fake := clocktest.New(time.Unix(0, 0))
@@ -1237,7 +1254,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 				t.Fatalf("the handler sent %s while the read failed, want a NAK asking the server to wait the agent wait, %s", answer, aloneWindow)
 			}
 			if answer := acks.answer(t, run.consumer, run.seq, consumerMaxDeliver); !answer.acknowledged() {
-				t.Fatalf("the handler sent %s, want an acknowledgement of the stream's last delivery, whose report was stored", answer)
+				t.Fatalf("the handler sent %s, want an acknowledgement of the handler's last try, whose report was stored", answer)
 			}
 			seen.awaitSeen(t, 2)
 
@@ -1251,7 +1268,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 			awaitDurableState(t, client, run.consumer, 0, run.seq)
 		})
 
-		t.Run("the first unanswered read is at the stream's last delivery", func(t *testing.T) {
+		t.Run("the first unanswered read is at the handler's last try", func(t *testing.T) {
 			t.Parallel()
 			sessionID := "ses_l1_j_last_" + id.New()
 			fake := clocktest.New(time.Unix(0, 0))
@@ -1267,7 +1284,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 			}, nil)
 			endUnansweredReads(t, fake, 1)
 			if answer := acks.answer(t, run.consumer, run.seq, consumerMaxDeliver); !answer.acknowledged() {
-				t.Fatalf("the handler sent %s, want an acknowledgement of the stream's last delivery, whose report was stored", answer)
+				t.Fatalf("the handler sent %s, want an acknowledgement of the handler's last try, whose report was stored", answer)
 			}
 			seen.awaitSeen(t, 1)
 

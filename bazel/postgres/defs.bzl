@@ -8,7 +8,10 @@ def postgres_server(
         postgres = "//bazel/postgres:bin_postgres",
         tree = "//bazel/postgres:postgres",
         init_sql = None,
-        visibility = None):
+        snapshot = None,
+        shm_mib = 512,
+        visibility = None,
+        medium_shm_mib = None):
     """An itest_service of a PostgreSQL server, a new cluster on the port svcinit assigns it.
 
     The settings are those of CI's job services (pg_server.sh says which). The port is svcinit's
@@ -19,6 +22,19 @@ def postgres_server(
     after the test process ended, so none is left; 10 seconds leaves the checkpoint of a shutdown
     room before the SIGKILL.
 
+    The launcher uses /dev/shm when it has room for the reservation.
+    Small tests use shm_mib, and medium tests use medium_shm_mib when the server sets it.
+    Other tests keep the server in their own directory.
+    Servers of all kinds record their reservations in /dev/shm/legion-test-servers-<uid>
+    using directory names of the form <MiB>.<random>.
+    The launcher leaves free space for the portion of each active reservation not yet written.
+
+    A healthy server can take more than it reserves, such as one that a test gives 200 MiB of
+    history. So the launcher stops a server only when its files pass twice its reservation, as a guard
+    against a runaway, and that fails the server's own test. Until then such a server takes up to as
+    much again, and what it writes between two checks a second apart, from the room that others
+    reserved. Where that fills /dev/shm, any server there can fail, of another kind too.
+
     Args:
       name: the service's name.
       args: options for postgres' command line after pg_server.sh's settings; a later -c wins.
@@ -26,25 +42,40 @@ def postgres_server(
       tree: the files of the tree that postgres runs from.
       init_sql: a file of statements run in template1 before the server starts, one on each line,
         since single-user mode ends a statement at the line's end.
+      snapshot: optional stopped-cluster archive to unpack into a private writable data directory.
+      shm_mib: the MiB that the server reserves in /dev/shm. A server that takes about 1 GiB or more
+        names more than the default, so that it uses the disk where /dev/shm is that small.
       visibility: the service's visibility.
+      medium_shm_mib: the MiB that a medium test's server reserves in /dev/shm. Choose a value
+        from a measured peak. The default leaves the server in the test's directory.
     """
+    data = [
+        "//bazel/postgres:bin_pg_isready",
+        "//bazel/postgres:locale_ctype",
+        postgres,
+        tree,
+    ] + ([init_sql] if init_sql else [])
+    env = {
+        "INIT_SQL": "$(rlocationpath %s)" % init_sql if init_sql else "",
+        "LOCALE_CTYPE": "$(rlocationpath //bazel/postgres:locale_ctype)",
+        "PG_SHM": "/dev/shm",
+        "PG_SHM_MIB": str(shm_mib),
+        "PG_SHM_MEDIUM_MIB": str(medium_shm_mib) if medium_shm_mib else "",
+        "PORT": "$${PORT}",
+        "POSTGRES": "$(rlocationpath %s)" % postgres,
+    }
+    if snapshot != None:
+        tar = "@bsd_tar_toolchains//:resolved_target_toolchain"
+        data += [snapshot, tar]
+        env["PG_SNAPSHOT_ARCHIVE"] = "$(rlocationpath %s)" % snapshot
+        env["PG_SNAPSHOT_TAR"] = "$(rlocationpath %s)" % tar
     itest_service(
         name = name,
         args = args,
         autoassign_port = True,
-        data = [
-            "//bazel/postgres:bin_pg_isready",
-            "//bazel/postgres:locale_ctype",
-            postgres,
-            tree,
-        ] + ([init_sql] if init_sql else []),
-        env = {
-            "INIT_SQL": "$(rlocationpath %s)" % init_sql if init_sql else "",
-            "LOCALE_CTYPE": "$(rlocationpath //bazel/postgres:locale_ctype)",
-            "PORT": "$${PORT}",
-            "POSTGRES": "$(rlocationpath %s)" % postgres,
-        },
-        exe = "//bazel/postgres:pg_server",
+        data = data,
+        env = env,
+        exe = "//bazel/postgres:pg_server_in_memory",
         health_check = "//bazel/postgres:pg_ready",
         health_check_args = [
             "$${PORT}",
@@ -54,5 +85,6 @@ def postgres_server(
         hygienic = False,
         shutdown_timeout = "10s",
         so_reuseport_aware = False,
+        testonly = snapshot != None,
         visibility = visibility,
     )

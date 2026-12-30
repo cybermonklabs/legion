@@ -1,21 +1,10 @@
 package pmdoc
 
-import (
-	"strings"
-	"sync/atomic"
-
-	"github.com/yuin/goldmark/ast"
-	"github.com/yuin/goldmark/parser"
-)
+import "sync/atomic"
 
 var parseWork atomic.Uint64
 var renderWork atomic.Uint64
 var updateWork atomic.Uint64
-
-var spellRenderWork atomic.Uint64
-var spellParseWork atomic.Uint64
-var spellScanWork atomic.Uint64
-var spellCopyWork atomic.Uint64
 
 // scanWork holds the process total for tab, tilde delimiter, and HTML comment scans.
 var scanWork atomic.Uint64
@@ -39,6 +28,10 @@ func RenderWork() uint64 { return renderWork.Load() }
 // the items counted here from ygo's work.
 func UpdateWork() uint64 { return updateWork.Load() }
 
+// findWork holds the process total of what a search for a quote reads again for its places: the 64-rune words of a text that checks
+// of the quote's marks read, and the bytes that the walk to the surroundings of its candidates passes.
+var findWork atomic.Uint64
+
 // ScanWork returns the bytes that scans read apart from ParseWork and RenderWork.
 // The tab scan in readSource counts through the first tab or to the end of the source.
 // tildeParser counts the run of tildes read by Goldmark's delimiter scan, even if the run is too long
@@ -47,63 +40,6 @@ func UpdateWork() uint64 { return updateWork.Load() }
 // headlineTagReader's search for the `-->` that ends a comment (commentCloser). Coverage does not
 // count the bytes of these scans.
 func ScanWork() uint64 { return scanWork.Load() }
-
-var settleReuses atomic.Uint64
-var parseReuses atomic.Uint64
-
-// SettleReuses returns how many spellings of the process took, for their settle, the settle that a
-// search of the same tree in the same place made already through the write's Spellings
-// (Spellings.SpellBeside), rather than settling the tree again.
-func SettleReuses() uint64 { return settleReuses.Load() }
-
-// ParseReuses returns how many parses of the process a write's Spellings answered with a parse of
-// the same bytes by the same reader it made already (writeMemo.read), rather than parsing them
-// again.
-func ParseReuses() uint64 { return parseReuses.Load() }
-
-type parseTally struct {
-	parsed, scanned, walked, spellScanned, spellCopied uint64
-}
-
-func (t *parseTally) charge(spelling *spellBudget) {
-	spellParseWork.Add(t.parsed)
-	spelling.count(int(t.parsed))
-	scanWork.Add(t.scanned)
-	parseWork.Add(t.walked)
-	spellScanWork.Add(t.spellScanned)
-	spellCopyWork.Add(t.spellCopied)
-}
-
-func (t *parseTally) scan(bytes uint64) {
-	if t != nil {
-		t.scanned += bytes
-	}
-}
-
-func (t *parseTally) spellScan(bytes uint64) {
-	if t != nil {
-		t.spellScanned += bytes
-	}
-}
-
-func (t *parseTally) spellCopy(bytes uint64) {
-	if t != nil {
-		t.spellCopied += bytes
-	}
-}
-
-func tallyOf(context parser.Context) *parseTally {
-	tally, _ := context.Get(tallyKey).(*parseTally)
-	return tally
-}
-
-var tallyAttr = []byte("pmdoc-tally")
-
-func tallyIn(node ast.Node) *parseTally {
-	value, _ := parseRoot(node).Attribute(tallyAttr)
-	tally, _ := value.(*parseTally)
-	return tally
-}
 
 // indexByteWork counts the bytes an IndexByte search reaches, including a match if it finds one.
 func indexByteWork(length, found int) uint64 {
@@ -116,16 +52,4 @@ func indexWork(length, found, matchLength int) uint64 {
 		return uint64(length)
 	}
 	return uint64(found + matchLength)
-}
-
-func spellIndexByte(value string, char byte) int {
-	found := strings.IndexByte(value, char)
-	spellScanWork.Add(indexByteWork(len(value), found))
-	return found
-}
-
-func spellContains(value, part string) bool {
-	found := strings.Index(value, part)
-	spellScanWork.Add(indexWork(len(value), found, len(part)))
-	return found >= 0
 }

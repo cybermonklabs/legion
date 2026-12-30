@@ -15,7 +15,7 @@ var (
 )
 
 func recordHTMLFlowLine(kind ast.HTMLBlockType, continued bool, start int, pc parser.Context) {
-	if kind == 0 || continued && !interruptsAParagraph(kind) {
+	if kind == 0 || kind == ast.HTMLBlockType7 && continued {
 		return
 	}
 	recorded, _ := pc.Get(htmlFlowLinesKey).(map[int]ast.HTMLBlockType)
@@ -27,7 +27,10 @@ func recordHTMLFlowLine(kind ast.HTMLBlockType, continued bool, start int, pc pa
 }
 
 func htmlFlowLines(node ast.Node) map[int]ast.HTMLBlockType {
-	recorded, _ := parseRoot(node).Attribute(htmlFlowLinesAttr)
+	for node.Parent() != nil {
+		node = node.Parent()
+	}
+	recorded, _ := node.Attribute(htmlFlowLinesAttr)
 	lines, _ := recorded.(map[int]ast.HTMLBlockType)
 	return lines
 }
@@ -69,11 +72,6 @@ func readAloneBeforeABlankLine(node ast.Node) bool {
 	}
 	next := node.NextSibling()
 	return next == nil || next.HasBlankPreviousLines()
-}
-
-func browserReadsBlockOfHTML(block *ast.HTMLBlock, source []byte) bool {
-	first := block.Lines().At(0)
-	return htmlFlowKind(source[first.Start:first.Stop], 0) == block.HTMLBlockType
 }
 
 func htmlFlowKind[T string | []byte](line T, column int) ast.HTMLBlockType {
@@ -166,28 +164,7 @@ func htmlFlowKind[T string | []byte](line T, column int) ast.HTMLBlockType {
 
 func htmlBlockStart(line string, interrupt bool) bool {
 	kind := htmlFlowKind(line, 0)
-	return kind != 0 && (!interrupt || interruptsAParagraph(kind))
-}
-
-func interruptsAParagraph(kind ast.HTMLBlockType) bool {
-	return kind != 0 && kind != ast.HTMLBlockType7
-}
-
-func htmlFlowEnds(kind ast.HTMLBlockType, line string) bool {
-	switch kind {
-	case ast.HTMLBlockType1:
-		line = strings.ToLower(line)
-		return strings.Contains(line, "</script>") || strings.Contains(line, "</pre>") || strings.Contains(line, "</style>") || strings.Contains(line, "</textarea>")
-	case ast.HTMLBlockType2:
-		return strings.Contains(line, "-->")
-	case ast.HTMLBlockType3:
-		return strings.Contains(line, "?>")
-	case ast.HTMLBlockType4:
-		return strings.Contains(line, ">")
-	case ast.HTMLBlockType5:
-		return strings.Contains(line, "]]>")
-	}
-	return false
+	return kind != 0 && !(interrupt && kind == ast.HTMLBlockType7)
 }
 
 func completeAttributes[T string | []byte](line T, at *int) bool {

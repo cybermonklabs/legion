@@ -32,6 +32,7 @@ The time covers the test action, not compilation, runner wait or the whole job.
 
 Run one package by hand, on a development machine or another runner, and select the test to diagnose.
 Run it in the package's Go module, such as `packages/daemon` or `packages/envoy`, and start each service the test needs.
+In `packages/envoy`, pass `-tags testhooks` too, the tag Bazel builds that module's tests with (`packages/envoy/README.md`).
 In CI, a test target that names `services = ["postgres"]` gets one server through `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL` (`bazel/go/services.bzl`), so set all three to one server.
 [The server `LEGION_TEST_PG_DSN` names](the-server-legion_test_pg_dsn-names.md) says how to start that server on a development machine.
 

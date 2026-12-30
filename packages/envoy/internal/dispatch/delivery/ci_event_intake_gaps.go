@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package delivery
 
 import (
@@ -249,6 +248,19 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 	var counted []ciGap
 	changed := false
 	for _, gap := range finding.gaps {
+		if gap.reason == ciGapRetentionPrefix {
+			// ci-purge records its loss as a closed operator row before it deletes the copies, so
+			// a prefix that row covers is that recorded loss: it writes no row and extends none.
+			var covered bool
+			if err := tx.QueryRow(ctx, `select exists (select 1 from ci_event_gaps
+				where stream_epoch = $1 and operator_purge and first_seq <= $2 and last_seq >= $3)`,
+				gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq)).Scan(&covered); err != nil {
+				return nil, nil, false, err
+			}
+			if covered {
+				continue
+			}
+		}
 		var id int64
 		var updated bool
 		// Once a lost prefix is recorded, observing the same range again does not

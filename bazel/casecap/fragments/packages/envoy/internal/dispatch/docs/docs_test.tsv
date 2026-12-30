@@ -17,7 +17,6 @@
 ["TestABlockPathReadThatCannotWaitFailsFastOnAFailedRoom"]	300
 ["TestABlockReferenceBatchThatWaitedOnARetirementWritesNoRowOfTheRetiredDocument"]	300
 ["TestABlockThatFailsTheStrictReadKeepsOnlyWhatItsAsksNodeHolds"]	300
-["TestABootRunsTheAskPassesPastARowWhoseNodeStandsInAnotherProject"]	300
 ["TestABootWaitsForNoPassOfTheThirdPhase"]	300
 ["TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow"]	300
 ["TestABrowserAppendFromARoomBehindTheHeadIsStoredAndTheRoomNeverFails"]	300
@@ -62,12 +61,8 @@
 ["TestAChangeOfACheckMarkAloneDoesNotJudgeTheChecksCICheckAgain"]	300
 ["TestAClonedForkAndItsRoomAreIndependent"]	300
 ["TestACloseForADeleteClosesTheRoomOfADocumentStillDeleted"]	300
-["TestACloseForARefusedAppendLeavesThePendingSettlementRowTheRoomThatLoadedInBetweenWrote"]	300
 ["TestACloseForARefusedAppendLeavesTheRecordOfTheRoomThatLoadedInBetweenAlone"]	300
 ["TestACloseForARefusedAppendLeavesTheRoomThatLoadedInBetweenAlone"]	300
-["TestACloseForARefusedAppendWritesNoPendingSettlementRowASettlementTookWhileItWaited"]	300
-["TestACloseForARefusedAppendWritesNoPendingSettlementRowWhereItsSnapshotReadNone"]	300
-["TestACloseForARefusedAppendWritesNoPendingSettlementRowWhereTheRecordsSourceAloneMoved"]	300
 ["TestACloseOfAReplacedRoomHoldsItAgainstTheIdleSweep"]	300
 ["TestACloseOfAReplacedRoomIsNotRefusedByItsClosedIssue"]	300
 ["TestACloseOfAReplacedRoomLeavesTheRoomThatReplacedIt"]	300
@@ -305,7 +300,7 @@
 ["TestAReadBesideAStaleRoomAnswersTheStoredDocument"]	300
 ["TestAReadInsideAnAppendsCursorWindowHoldsTheRoomsKeystroke"]	300
 ["TestAReadOfARoomBehindTheHeadHoldingItsOwnUpdateReadsTheStoreAndThatUpdate"]	300
-["TestAReadOfARoomBehindTheStoredHeadReadsTheStoreAndOfACurrentOneReadsTheRoom"]	300
+["TestAReadOfARoomBehindTheStoredHeadAddsTheNewerRowsAndOfACurrentOneReadsTheRoom"]	300
 ["TestAReadOnlyConnectionIsNoEditsAuthor"]	300
 ["TestAReadPointAndForkHoldWhatACommitParked"]	300
 ["TestAReadPointDeliversEveryCommitBeforeIt"]	300
@@ -372,9 +367,6 @@
 ["TestAResidentReadAfterACommitTakesNoRenderingOfTheVersionBefore"]	300
 ["TestAResidentReadAfterTwoUndrainedCommitsAnswersTheSecond"]	300
 ["TestAResidentRoomRendersOncePerVersion"]	300
-["TestARestorationOfACopysSourceSettlesTheCopyAgain"]	300
-["TestARestorationRefusesAnAskAnsweredSinceItsPlan"]	300
-["TestARestorationTakesNoQuietResolutionForADecision"]	300
 ["TestARestoreAloneLeavesASectionAboutAnAskTheSpecHoldsWithItsLinksForTheConversion"]	300
 ["TestARestoreOfACarriedVersionNamesTheVersionWhoseTextItHolds"]	300
 ["TestARestoreThatRewindsTheOwedTableLeavesNoDrift"]	300
@@ -406,7 +398,6 @@
 ["TestARoomALateSettlementLoadedStaysForAWriterThatTookItUp"]	300
 ["TestARoomALateSettlementLoadedStaysForAWriterThatTookItUpWhileItLoaded"]	300
 ["TestARoomAnswerTooLargeForOneNotificationIsSplitIntoParts"]	300
-["TestARoomAppendWhoseUnlockDoesNotFreeTheLockClosesItsConnection"]	300
 ["TestARoomBehindTheHeadKeepsWritingAndCatchesUp"]	300
 ["TestARoomChangeAfterAWritesReadCostsItsVersionNoRender"]	300
 ["TestARoomCloseCompactionFoldsOnlyTheRowsOlderThanTheTail"]	300
@@ -440,7 +431,7 @@
 ["TestARoomWritesAgainAfterASupersededSettlementAppendsItsRepair"]	300
 ["TestARoomWritesAgainAfterItsOwnBrowserAppend"]	300
 ["TestARoomWritesAgainAfterItsSettlementAppendsARepair"]	300
-["TestARoomsAppendBatchHoldsItsXidForItsWritesPipelineAlone"]	300
+["TestARoomsAppendBatchHoldsItsXidForItsWritesAndItsCommitAlone"]	300
 ["TestARoomsAwarenessFiresItsObserversWithItsLockReleased"]	300
 ["TestARoomsHeldUpdatesStayBoundedAcrossManyAppendsAndAnUpload"]	300
 ["TestARoomsParkedOnlyCommitIsStoredAndReplaysFromItsLog"]	300
@@ -471,7 +462,6 @@
 ["TestASettlementHoldingTheRoomLockFailsFastOnItsFailedRoom"]	300
 ["TestASettlementLogsEachBlockItTakesForACopyOnce"]	300
 ["TestASettlementOnTheOtherProcessNamesTheTypistWhoseAppendLandedLast"]	300
-["TestASettlementRestoresADecidedAskAnEarlierReleaseReworded"]	300
 ["TestASettlementStampsASizedTaskWhoseIDIsRepeated"]	300
 ["TestASettlementStartingAsASettlementRoomRetiresTakesUpNoRoomTheCloseTakesAway"]	300
 ["TestASettlementThatAbandonsAfterWritingItsVersionReleasesWhatItRemembered"]	300
@@ -619,7 +609,6 @@
 ["TestAnAnchoredCommentOnAClosedIssueIsWrittenWhileItsRoomHoldsAnUnstoredUpdate"]	300
 ["TestAnAnchoredCommentOnAClosedIssuePinsAStoredVersionWhileItsRoomHoldsAnUnstoredUpdate"]	300
 ["TestAnAnchoredCommentOnAClosedIssueWithNoRoomFailsNoRoom"]	300
-["TestAnAnswerLeftOutOfItsBlockForWantOfRoomCarriesTheApproval"]	300
 ["TestAnAnswerOrResolutionOfACopysSourceAfterARewordingOpensTheCopysOwnAsk"]	300
 ["TestAnAnswerToABlockAddedSinceTheApprovalCarriesIt"]	300
 ["TestAnAnsweredAskBlockIndexesAsALiveNodeAndTheCensusAgrees"]	300
@@ -642,8 +631,6 @@
 ["TestAnAskEditKeepsInlineCodeInItsOptionsAndItsQuestion"]	300
 ["TestAnAskEditKeepsWhatItsBlockAlreadyHolds"]	300
 ["TestAnAskInTheRoomBeforeASettlementsTakeKeepsItsAuthor"]	300
-["TestAnAskOpenedBesideARepairIsCausedByItsOwnEvent"]	300
-["TestAnAskOpenedBesideAWithheldAnswerIsCausedByItsOwnEvent"]	300
 ["TestAnAskResolutionsRowAndNodeHoldTheMomentItsCallerTakesInUTC"]	300
 ["TestAnAskRowHoldingARawCRStillAsksWhatItsBlockAsks"]	300
 ["TestAnAskWhoseTextHoldsWebAddressesSettlesAsWritten"]	300
@@ -701,14 +688,12 @@
 ["TestAnInsertLandsInsideTheListItemOrQuoteHoldingItsAnchor"]	300
 ["TestAnInsertLandsInsideTheTypedBlockHoldingItsAnchor"]	300
 ["TestAnInsertRetryBeforeAskReadingsRespectsAnswerState"]	300
-["TestAnInterruptedAsksPassReportsWhatItCommittedAndNoUncountedRemaining"]	300
 ["TestAnIssueCloseEndsItsRoomsSettlementFailures"]	300
 ["TestAnIssueCloseReachesTheRoomsWhileAnotherRoomSyncLaneHoldsAConnection"]	300
 ["TestAnIssueClosedWhileASocketLoadsAdmitsItReadOnly"]	300
 ["TestAnIssueClosedWhileTheListenerWasDownClosesItsRoomsOnTheReconnect"]	300
 ["TestAnIssueOwedTwiceIsCountedOnceAndBothRowsGo"]	300
 ["TestAnIssuesCloseClosesARoomWhoseRecordAlreadyReadsItsIssueClosed"]	300
-["TestAnIssuesCloseWritesNoPendingSettlementRowASettlementTookInsideItsSnapshot"]	300
 ["TestAnItemWrittenBeforeThisChangeGetsWindowsFromOnePass"]	300
 ["TestAnOlderBuildsVersionWriteIsIndexedWithNoCommand"]	300
 ["TestAnOpenAskIsNotRetractedByASettlementFromARoomBehindTheHead"]	300
@@ -805,6 +790,7 @@
 ["TestApplyOperationReplaceRefusesAWriteTheDocumentReadsBackOtherwise"]	300
 ["TestApplyOperationReplaceRefusesBlocksAnOpenAnchorCannotQuote"]	300
 ["TestApplyOperationReplaceRefusesBlocksWhereNoBlockCanStand"]	300
+["TestApplyOperationReplaceRefusesHTMLThatOpensABlockWhereItLands"]	300
 ["TestApplyOperationReplaceSetsAHeadingLevelOnlyFromALevelNamingFind"]	300
 ["TestApplyOperationReplaceSettlesTheBlocksItWrote"]	300
 ["TestApplyOperationReplaceStoresBlockSyntaxEscaped"]	300
@@ -899,7 +885,6 @@
 ["TestClosingAnIssueOnATrackedContextPersistsEveryDocumentsCredit"]	300
 ["TestClosingAnIssueOnOneProcessClosesEveryProcessesRoomsAndReopeningMakesThemWritable"]	300
 ["TestClosingAnIssueReleasesItsUnsettledDocuments"]	300
-["TestColdLoadTimeoutIsServiceUnavailable"]	300
 ["TestColdReadAfterAnEditSeesTheEdit"]	300
 ["TestColdReadCacheEvictsTheLeastRecentlyReadDocument"]	300
 ["TestColdReadDoesNotLeakCallerMutations"]	300
@@ -1042,21 +1027,14 @@
 ["TestInsertRefusalNamesTheCallersLineAtATableCell"]	300
 ["TestIssueCloseClosesOpenDocumentConnection"]	300
 ["TestIssueReopenClosesADocumentConnectionAdmittedWhileClosed"]	300
-["TestKeepAskBlockInStepWritesTheAnswersWordsOnlyWhileAnotherBuildServes"]	300
+["TestKeepAskBlockInStepWritesWhoAnsweredAndWhenWithoutTheAnswersWords"]	300
 ["TestLastPeerDisconnectSettlesDocumentBeforeEviction"]	300
-["TestLedgerBatchReturnsItsFirstFailingStatement"]	300
-["TestLedgerBatchStopsAtARefusingCallbackAndRollsBack"]	300
-["TestLedgerDiscardRunsNothingItQueued"]	300
 ["TestLedgerObservesOnlySuccessfullyCommittedEvents"]	300
-["TestLedgerQueueRunsItsStepsInOrderAtCommit"]	300
-["TestLedgerQueueStopsAtTheFirstFailingStepAndRollsBack"]	300
 ["TestLedgerReadContextResolvesARowTheLedgerHasOnlyQueued"]	300
-["TestLedgerRollbackHonorsCallerCancellation"]	300
 ["TestLiveUpdateIsNotBlockedByTheOwnerLock"]	300
 ["TestLiveVersionsDoNotStoreLoneCR"]	300
 ["TestLiveWriterKeepsOneWriterSlotAfterItsRoomHasGone"]	300
 ["TestLoadAfterClosingThePoolErrors"]	300
-["TestLoadAnchorRefreshedAskAnswersOverAnAnchorArtifactIDThatDoesNotCast"]	300
 ["TestLoadFailureMakesDocumentServiceUnavailable"]	300
 ["TestLoggedFaultKeepsOnlyFixedClassesAndDatabaseMetadata"]	300
 ["TestMarkOnlyUpdateSweepsUnrecordedMarksWithoutCanonicalizingLegacyTable"]	300
@@ -1169,13 +1147,11 @@
 ["TestReplacementBrokePassesAPanicOnAsAnError"]	300
 ["TestReplacesInOneBlockReadItBackOnceEachAndRenderTheDocumentOnce"]	300
 ["TestRepositoryApplicabilityForOrdinaryChecks"]	300
-["TestRestoreDecidedWordingsCommitsEachAskOnItsOwn"]	300
 ["TestRestoringADecidedWordingDropsAnOptionTheDecisionNeverHeld"]	300
 ["TestResumptionSettlesAnOwedDocumentNobodyOpens"]	300
 ["TestRetirementReachesEachWholeTextRowThroughItsPrimaryKey"]	300
 ["TestRetirementSpendsOneBudgetAcrossTheKindsAndKeepsEveryKindsCursor"]	300
 ["TestRetirementWaitsForACurrentWindow"]	300
-["TestRewritingAnApprovalAskWithNoLedgerIsRefusedAndRewordsNothing"]	300
 ["TestRolledBackWriteNeverReachesTheRoom"]	300
 ["TestRoomLoadDiagnosticSmokeOfEachFailedLoad"]	300
 ["TestRoomsTheAPIOpenedReleaseTheCapOnceIdle"]	300
@@ -1255,7 +1231,6 @@
 ["TestSettlementVersionsCodeWithAPipeAfterABackslashInATableCellWithThePipeAfterTheCode"]	300
 ["TestSettlementVersionsTheTreeOfAStampThatMintedNothing"]	300
 ["TestSettlementWhoseRoomWasReplacedLeavesTheDocumentToTheReplacement"]	300
-["TestSettlementWithholdsOnlyTheAnswerWordsItsRepairsWrite"]	300
 ["TestSettlementWritesNoVersionForAnotherRendererVersionsSpellingOfTheSameTree"]	300
 ["TestSettlementWritingNoVersionNamesTheOneItLeavesTheDocumentAt"]	300
 ["TestSettlementsAskOpenedOfANewQuestionBlockNamesItsDocument"]	300
@@ -1336,9 +1311,7 @@
 ["TestTextsWithAsksReadsPastADocumentServedFromItsStoredTextOverAnUnloadableHead"]	300
 ["TestTheAdapterReportsEachUpdateAsStoredOrNot"]	300
 ["TestTheAppendGateClosesARoomWhoseRecordAlreadyReadsItsIssueClosed"]	300
-["TestTheAppendGatesCloseMovesTheRecordsLatestEditSourceToThePendingSettlementRow"]	300
 ["TestTheAppendGatesCloseStandsOverASocketAdmittedWhileItRan"]	300
-["TestTheAppendGatesCloseWritesNoPendingSettlementRowASettlementTookInsideItsSnapshot"]	300
 ["TestTheAsksArmsAnswerEachRowOnce"]	300
 ["TestTheAsksOfADocumentPastTheBoundCanStillBeAnsweredAndResolved"]	300
 ["TestTheBackfillsStaleMarkLeavesARetiredDocumentUnmarked"]	300
@@ -1357,7 +1330,6 @@
 ["TestTheBlockIndexTickRechecksAResetBeforeCapturingItsCursor"]	300
 ["TestTheBlockIndexTickReportsTheBacklogAndTheAgeOfItsOldestDocument"]	300
 ["TestTheBlockParentCensusReachesZeroAfterTheBackfill"]	300
-["TestTheBootsRestorationSettlesTheRestoredAsksOwnDocument"]	300
 ["TestTheBootstrapQueueRestoresTextStoredBeforeTheReleaseAndClearsTheLiveRowToo"]	300
 ["TestTheCatchUpOfARollForwardAfterARollbackStatesWhatTheReleaseBeforeWroteInBetween"]	300
 ["TestTheCatchUpStatesAWriteCommittedBetweenItsReadAndItsLock"]	300
@@ -1424,7 +1396,6 @@
 ["TestTheExcerptReconciliationRecordsUnderTheOwnersLock"]	300
 ["TestTheFirstKeystrokeOfARoomLoadedOnAStrandedPruneFinishesIt"]	300
 ["TestTheFirstTickWithAProvenHorizonOwesTheObjectPassThoughATickBeforeAnyHorizonRanIt"]	300
-["TestTheFleetGuardReadsAnotherBuildByTheSchemaVersionTheProcessesRegister"]	300
 ["TestTheFormsDrainDoesNotRereadALiveAheadDocumentUntilItMoves"]	300
 ["TestTheFormsDrainIndexesADocumentAnOlderBuildIndexedFirst"]	300
 ["TestTheFormsDrainIndexesTextAnOlderBuildStored"]	300
@@ -1490,7 +1461,7 @@
 ["TestTheStoredRowsOfARoomFoldToItsDocumentWhenAPeerUpdateParks"]	300
 ["TestTheTaskCountOfACreationAndAnUploadComesFromTheWritesTree"]	300
 ["TestTheTaskProgressWorkerHooksAreOffWithoutTheTestHooks"]	300
-["TestTheTextAnAgentReadsHoldsNoServerOwnedAskAttributeWhileAnotherBuildServes"]	300
+["TestTheTextAnAgentReadsHoldsNoServerOwnedAskAttributeTheLiveDocumentHolds"]	300
 ["TestTheTextsAsksReadTheAnswerOffTheAsksNodeNotItsRow"]	300
 ["TestTheTextsAsksRefuseAnAnswerStateTheNodeHoldsOutsideTheThree"]	300
 ["TestTheTokenOfARoomBehindTheHeadHoldingItsOwnUpdateIsTheWholeDocuments"]	300
@@ -1539,8 +1510,8 @@
 ["TestWritesReturnWhileTheCompactionQueueIsInsideTheirDocumentsFold"]	300
 ["TestWritingAReopensAskStatesBackLeavesNoVersionToWrite"]	300
 ["TestWritingIssueAskStatesLeavesTheLatestEditSourceAlone"]	300
-["TestWritingIssueAskStatesMarksABlockRepeatingAnAsksIDByItsPlace"]	300
 ["TestWritingIssueAskStatesNeedsAJoinedTransaction"]	300
 ["TestWritingIssueAskStatesOnARunTheCloseCutsStoresNothing"]	300
 ["TestWritingIssueAskStatesReachesAClosedIssuesDocuments"]	300
 ["TestWritingIssueAskStatesReachesTheAsksBlocksAndTheirCopiesAlone"]	300
+["TestWritingIssueAskStatesWritesTheFirstOfTwoBlocksUnderAnAsksID"]	300

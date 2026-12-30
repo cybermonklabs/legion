@@ -227,8 +227,7 @@ func askBytes(node *pmdoc.Node) (string, error) {
 
 // kept for one release: decisions-step
 func blockMarkdown(node *pmdoc.Node) (string, error) {
-	markdown, _, err := pmdoc.RenderUnsearched(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{pmdoc.AtFirstChoices(node)}})
-	return markdown, err
+	return pmdoc.Render(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{node}})
 }
 
 // kept for one release: decisions-step

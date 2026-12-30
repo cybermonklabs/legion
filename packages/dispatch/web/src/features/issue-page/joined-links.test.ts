@@ -238,16 +238,16 @@ for (const { name, first, second } of [
       expect(quoted.firstChild?.child(0).attrs).toEqual({
         alt: "A",
         link: "https://u.test",
-        linkTitle: "L",
+        linkTitle: null,
         src: first,
-        title: "a",
+        title: null,
       });
       expect(quoted.firstChild?.child(1).attrs).toEqual({
         alt: "B",
         link: "https://u.test",
-        linkTitle: "L",
+        linkTitle: null,
         src: second,
-        title: "b",
+        title: null,
       });
     } finally {
       body.remove();

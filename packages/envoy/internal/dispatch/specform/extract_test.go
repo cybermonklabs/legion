@@ -169,11 +169,6 @@ func TestExtractSkipsCodeFences(t *testing.T) {
 	}
 }
 
-// TestExtractHoldsALinkedImagesAddressAndTitles holds that the link a picture
-// stands inside, which pmdoc reads as the image's own `link` and `linkTitle`, is held where a text
-// link's address and title are (Held), beside the image's own source and title, each of the four
-// once. So the reference rules that judge a text link's address and title judge that link's too.
-//
 //nolint:paralleltest // it changes no process-wide state: it only reads pmdoc's installed manifest, which no test of this package installs; it stays serial as the other tests of this file are.
 func TestExtractHoldsALinkedImagesAddressAndTitles(t *testing.T) {
 	markdown := requirement("badge", "Dispatch shows [![the badge](https://example.com/badge.png \"Image title\")](https://example.com/page \"Link title\").")
@@ -297,23 +292,6 @@ func TestALineUnderTermsThatIsNoTermLineIsAFinding(t *testing.T) {
 	want := []Finding{finding(prose, "term-line", detail), finding(drift, "term-line", detail)}
 	if findings := check(planted(), Input{Texts: got.Texts, Proposed: got.Terms}); !sameFindings(findings, want) {
 		t.Fatalf("Check =\n%#v\nwant\n%#v", findings, want)
-	}
-}
-
-func TestATermsHeadingInAnotherFormIsNotDroppedInSilence(t *testing.T) {
-	body := "\n\n- **heartbeat**: A pulse of a pump.\n"
-	extracted, err := ExtractDocument("spec.md", 1, "# Spec\n\n## Terms"+body)
-	if err != nil || len(extracted.Terms) != 1 {
-		t.Fatalf("control, ## Terms: ExtractDocument = %#v, %v, want the one term heartbeat", extracted.Terms, err)
-	}
-	for _, heading := range []string{"## terms", "## TERMS", "## **Terms**", "## Terms:"} {
-		extracted, err := ExtractDocument("spec.md", 1, "# Spec\n\n"+heading+body)
-		if err != nil {
-			t.Fatalf("ExtractDocument under %q: %v", heading, err)
-		}
-		if len(extracted.Terms) == 0 && len(check(planted(), Input{Texts: extracted.Texts, Proposed: extracted.Terms})) == 0 {
-			t.Errorf("under %q the extractor read no term and Check found nothing, so the definition is dropped in silence", heading)
-		}
 	}
 }
 

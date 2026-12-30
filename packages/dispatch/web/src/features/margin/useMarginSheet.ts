@@ -18,7 +18,8 @@ import { writePin } from "../issue/pin-write";
 import { eventItemId } from "../issue/pins";
 import { useIssuePageChoice } from "../issue-page/choice";
 import { useMarginDrawer } from "../issue-page/margin-slot";
-import { parseIssuePath, parseProjectPath, unknownToShell } from "../refs/page-routes";
+import { marginlessThreads, parseIssuePath, parseProjectPath } from "../refs/page-routes";
+import { focusOnDocument } from "../shell/roving";
 import { COMPACT_VIEWPORT_QUERY, PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import type { MarginComposer } from "./CommentsTab";
 import type { MarginSheetModel } from "./MarginSheet";
@@ -113,7 +114,7 @@ export function useMarginSheet(
     readerNavigation.current = false;
   });
   const newPage = useIssuePageChoice()[0] === "outline";
-  const issueRoute = unknownToShell(pathname, newPage)
+  const issueRoute = marginlessThreads(pathname, newPage)
     ? undefined
     : parseIssuePath(pathname, search);
   const projectRoute = parseProjectPath(pathname, search);
@@ -248,7 +249,7 @@ export function useMarginSheet(
     [issueArtifacts, primaryArtifactId, readIssueKey]
   );
   const {
-    actionFailure,
+    actionFailures,
     answeredAsksPending,
     commentsError,
     commentsFetching,
@@ -277,6 +278,7 @@ export function useMarginSheet(
     issue: decisionDocuments,
     issueClosed: issue.data?.closed,
     newPage,
+    pathname,
   });
   const onEdit = useCallback<SaveCommentEdit>(
     async (id, save) => {
@@ -416,11 +418,30 @@ export function useMarginSheet(
     [closeThread, grantComposeFocus, ownerId, reach, sheetExpanded, visibleArtifactId]
   );
   const closeComposer = useCallback(
-    (composer: MarginComposer) => {
-      if (composer.seq !== undefined) cancelCompose(composer.anchor.artifact, composer.seq);
-      store.discard(marginComposeSendKey(composer.anchor.artifact));
+    (composer: MarginComposer, returnToDocument = false) => {
+      const { artifact } = composer.anchor;
+      const atComposer =
+        focusOnDocument() || document.activeElement?.closest("[data-margin-composer]") != null;
+      if (
+        returnToDocument &&
+        composer.kind === "comment" &&
+        documentBridge?.artifactId === artifact &&
+        documentBridge.focusComment !== undefined &&
+        atComposer &&
+        sheetThreadKey === undefined
+      ) {
+        // Move the caret before the box disappears so its focus handoff has nothing to restore.
+        documentBridge.focusComment(composer.anchor);
+        if (window.matchMedia(COMPACT_VIEWPORT_QUERY).matches) {
+          readerClosed.current.review = false;
+          setExpandedOwnerId(undefined);
+          drawer?.setOpen(false, "automatic");
+        }
+      }
+      if (composer.seq !== undefined) cancelCompose(artifact, composer.seq);
+      store.discard(marginComposeSendKey(artifact));
     },
-    [cancelCompose, store]
+    [cancelCompose, documentBridge, drawer, sheetThreadKey, store]
   );
   const handledShownCompose = useRef<number | undefined>(undefined);
   useEffect(() => {
@@ -666,7 +687,7 @@ export function useMarginSheet(
     },
     composer: shownComposer,
     items: {
-      actionFailure,
+      actionFailures,
       answeredAsksPending,
       arriving,
       commentsError,

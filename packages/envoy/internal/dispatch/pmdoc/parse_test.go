@@ -152,12 +152,6 @@ func TestParseReadsAFootnoteDefinitionInsideATypedBlockAsTheBrowserDoes(t *testi
 	}
 }
 
-// A link around one whole image, a README badge, is read as the browser editor stores it
-// (linkedImage): the image, holding the link's address and title as its own `link` and
-// `linkTitle`, with no link mark, rendered back as it was written. A mark around the link keeps the
-// link and drops the mark. Every other shape of a link and an image is stored as the release before
-// stores it, the image without the link. The rule holds in every parse, so Parse and the display
-// read read what the write reads.
 func TestParseKeepsALinkedImagesLink(t *testing.T) {
 	t.Parallel()
 	images := func(doc *Node) []*Node {
@@ -199,6 +193,9 @@ func TestParseKeepsALinkedImagesLink(t *testing.T) {
 		{"[![x](i.png \"it\")](https://u.com \"lt\")\n", "[![x](i.png \"it\")](https://u.com \"lt\")\n", "https://u.com", "lt", "it"},
 		{"[![x](i.png)](https://u.com/a\\_b?c=1&amp;d)\n", "[![x](i.png)](https://u.com/a_b?c=1&d)\n", "https://u.com/a_b?c=1&d", "", ""},
 		{"- **[![x](i.png)](https://u.com)**\n", "- [![x](i.png)](https://u.com)\n", "https://u.com", "", ""},
+		{"[![x](i.png)](a&#9;b)\n", "[![x](i.png)](a&#9;b)\n", "a\tb", "", ""},
+		{"[![x](i.png)](a\x01b)\n", "![x](i.png)\n", "", "", ""},
+		{"[![x](i.png)](<a\x7fb> \"t\")\n", "![x](i.png)\n", "", "", ""},
 	} {
 		got, err := ParseForWrite(test.markdown, nil)
 		if err != nil {

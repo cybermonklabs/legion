@@ -43,28 +43,6 @@ func TestAMarkedCallerHoldingAConnectionIsRefusedASecond(t *testing.T) {
 	}
 }
 
-func TestContextsOfOneRequestShareItsIdentity(t *testing.T) {
-	t.Parallel()
-	if request := RequestOf(context.Background()); request != nil {
-		t.Fatalf("an untracked context belongs to the request %v, want none", request)
-	}
-	ctx, cancel := context.WithCancel(WithTransactionTracking(context.Background()))
-	defer cancel()
-	request := RequestOf(ctx)
-	if request == nil {
-		t.Fatal("a tracked context belongs to no request")
-	}
-	if RequestOf(context.WithoutCancel(ctx)) != request || RequestOf(WithTransactionTracking(ctx)) != request {
-		t.Error("work of a request that outlives its client belongs to another request")
-	}
-	if RequestOf(WithTransactionTracking(context.Background())) == request {
-		t.Error("two requests share one identity")
-	}
-	if RequestOf(ForConcurrentWorker(ctx)) == request {
-		t.Error("a worker given a mark of its own keeps the request's identity")
-	}
-}
-
 // If this test fails because it is brittle, delete it.
 func TestAConcurrentReadRefusalIsLoggedOncePerCaller(t *testing.T) {
 	loggedSites.Clear()

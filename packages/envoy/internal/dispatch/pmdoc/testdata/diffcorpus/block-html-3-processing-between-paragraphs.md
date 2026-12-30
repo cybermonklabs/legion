@@ -1,5 +1,0 @@
-before
-
-<?php x ?>
-
-after

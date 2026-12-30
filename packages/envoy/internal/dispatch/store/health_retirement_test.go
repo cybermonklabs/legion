@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -88,7 +88,6 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 		})
 		ctx := context.Background()
 
-		// Warm health connection 1.
 		if err := database.Pool.PingHealthWithin(ctx, time.Second); err != nil {
 			t.Fatalf("warm health connection 1: %v", err)
 		}
@@ -354,19 +353,18 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 			})
 			before := counter.Count()
 			_, err := database.Pool.HealthyWithin(context.Background(), time.Second)
-			var pgErr *pgconn.PgError
-			if !errors.As(err, &pgErr) || pgErr.Code != "42P01" {
-				t.Fatalf("HealthyWithin on empty database = %v; want PgError 42P01", err)
+			if !store.ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
+				t.Fatalf("HealthyWithin on empty database = %v; want PgError %s", err, pgerrcode.UndefinedTable)
 			}
 			if got := counter.Count() - before; got != 1 {
-				t.Fatalf("statements attempted on PgError 42P01 = %d; want 1 (no retry)", got)
+				t.Fatalf("statements attempted on PgError %s = %d; want 1 (no retry)", pgerrcode.UndefinedTable, got)
 			}
 		})
 
 		t.Run("server-ended idle connection retries once under same context", func(t *testing.T) {
 			for _, ended := range []struct{ code, message string }{
-				{"57P01", "terminating connection due to administrator command"},
-				{"57P05", "terminating connection due to idle-session timeout"},
+				{pgerrcode.AdminShutdown, "terminating connection due to administrator command"},
+				{pgerrcode.IdleSessionTimeout, "terminating connection due to idle-session timeout"},
 			} {
 				t.Run(ended.code, func(t *testing.T) {
 					counter := &storetest.StatementCounter{}
@@ -481,7 +479,6 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 			}
 		}
 
-		// Now let Pool.Close finish closing the shared pool, health pool, and any retirement.
 		releaseShared()
 		testwait.Receive(t, "Pool.Close to finish closing health and retirements", closed)
 

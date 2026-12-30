@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const docsTestParallelism = 6
@@ -43,23 +42,11 @@ func TestMain(m *testing.M) {
 	if os.Getenv(heapPeerChildEnv) == "1" {
 		os.Exit(runHeapPeerChild())
 	}
-	if os.Getenv(rowGroupsGuardChildEnv) != "" {
-		os.Exit(testwait.Run(m))
-	}
 	if err := flag.Set("test.parallel", strconv.Itoa(docsTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	CheckSpellPlacesForTest()
 	code := storetest.Main(m)
 	if reportLeakedServices() && code == 0 {
-		code = 1
-	}
-	if violations := pmdoc.SearchViolations(); len(violations) > 0 {
-		fmt.Fprintf(os.Stderr, "searches for spellings ran outside a place or under a lock:\n%s\n", strings.Join(violations, "\n\n"))
-		code = 1
-	}
-	if faults := SpellPlaceFaultsForTest(); len(faults) > 0 {
-		fmt.Fprintf(os.Stderr, "%d asks for a spelling place broke its rule (CheckSpellPlacesForTest):\n%s\n", len(faults), strings.Join(faults, "\n"))
 		code = 1
 	}
 	os.Exit(code)

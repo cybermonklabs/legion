@@ -66,23 +66,38 @@ func (r *sizedRig) store(t *testing.T, subject string, item contracts.Envelope, 
 
 func (r *sizedRig) handOver(t *testing.T, role, previous, successor string) {
 	t.Helper()
-	ctx := testwait.Context(t)
-	registerScoped(t, r.cfg.known, "person:ada@example.com", nil, previous, successor)
+	handOverMail(t, r.harness.client, r.cfg, role, previous, successor)
+}
+
+func handOverMail(t *testing.T, client *bus.Client, cfg listenerDeliveryHandlerConfig, role, previous, successor string) {
+	t.Helper()
+	registerScoped(t, cfg.known, "person:ada@example.com", nil, previous, successor)
+	passHandover(t, client, cfg, role, previous, successor)
+}
+
+func passHandover(t *testing.T, client *bus.Client, cfg listenerDeliveryHandlerConfig, role, previous, successor string) {
+	t.Helper()
 	subject := bus.HandoverSubject(role, previous, successor)
-	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: r.cfg.now().UnixMilli(), FloorMissed: true}
-	if err := r.harness.client.WriteHandoverRecord(ctx, subject, record); err != nil {
+	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: cfg.now().UnixMilli(), FloorMissed: true}
+	if err := client.WriteHandoverRecord(testwait.Context(t), subject, record); err != nil {
 		t.Fatalf("write %s's handover record: %v", previous, err)
 	}
-	records, err := r.harness.client.TakeoverRecords(ctx, role)
+	runPassOfRecord(t, client, cfg, role, subject)
+}
+
+func runPassOfRecord(t *testing.T, client *bus.Client, cfg listenerDeliveryHandlerConfig, role, subject string) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	records, err := client.TakeoverRecords(ctx, role)
 	if err != nil {
-		t.Fatalf("read the handover records of %s: %v", role, err)
+		t.Fatalf("read the records of %s: %v", role, err)
 	}
 	at := slices.IndexFunc(records, func(stored bus.StoredTakeoverRecord) bool { return stored.Subject == subject })
 	if at < 0 {
-		t.Fatalf("%s has no handover record of %s", role, previous)
+		t.Fatalf("%s has no record on %s", role, subject)
 	}
-	if _, err := runTakeoverPass(ctx, r.cfg, records[at]); err != nil {
-		t.Fatalf("the hand-over pass of %s: %v", previous, err)
+	if _, err := runTakeoverPass(ctx, cfg, records[at]); err != nil {
+		t.Fatalf("the pass of %s: %v", subject, err)
 	}
 }
 
@@ -223,13 +238,6 @@ func TestTheOriginHeaderAloneStopsNoCopy(t *testing.T) {
 			topic := contracts.RoleTopicPrefix + role
 			return rig.harness, routeSend(rig, publishRoute, bus.KeptRoleSubject(role), topic, roleFields(topic), http.StatusAccepted)
 		}},
-		{"the send route's role keep", originCopyKeep, 1, func(t *testing.T) (listenerDeliveryHarness, sizedSend) {
-			const role, target = "sized-send-keep", "ses_sized_target"
-			rig := newSizedRoutes(t)
-			rig.live(t, target, nil)
-			return rig.harness, routeSend(rig, sendRoute, bus.KeptRoleForSubject(2*time.Hour, role), contracts.LegacyAgentSubject(target),
-				map[string]any{"target_session": target, "source": "dispatch", "role": role, "keep_for": "2h"}, http.StatusAccepted)
-		}},
 		{"the forward retry", originCopyRoute, 1, sizedRetry},
 		{"the kept lane's drain", originCopyDrain, 1, drain},
 		{"the takeover copy", originCopyTakeover, 1, takeover(asWired)},
@@ -241,7 +249,7 @@ func TestTheOriginHeaderAloneStopsNoCopy(t *testing.T) {
 				item := listenerCopy(role, sizedSender, "a relayed message")
 				item.Payload = payload
 				stored := rig.store(t, holder, item, item.DedupeKey, topic)
-				if err := relayCopyFrame(testwait.Context(t), rig.cfg, role, item, stored.Sequence, takenFrameKeep(stored.Keep, item, stored.Time)); err != nil {
+				if _, err := relayCopyFrame(testwait.Context(t), rig.cfg, role, item, stored.Sequence, takenFrameKeep(stored.Keep, item, stored.Time)); err != nil {
 					t.Fatalf("copy the relayed frame to the kept lane: %v", err)
 				}
 				return bus.KeptRoleSubject(role), item.EventID, topic
@@ -275,6 +283,11 @@ func TestTheOriginHeaderAloneStopsNoCopy(t *testing.T) {
 				var item contracts.Envelope
 				if err := json.Unmarshal(raw.Data, &item); err != nil || item.Payload != payload {
 					t.Fatalf("%s is stored with a payload of %d bytes (%v), want it whole at %d", what, len(item.Payload), err, len(payload))
+				}
+				if role, forward := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix); forward && strings.HasPrefix(on, contracts.AgentTopicPrefix) {
+					requireFrameEpoch(t, what, raw.Data, epochLeaderClaim(t, harness.registry, role).HolderEpoch())
+				} else if item.HolderEpoch != nil {
+					t.Fatalf("%s on %s names holder epoch %d, want none: only a role's forward to its holder names one", what, on, *item.HolderEpoch)
 				}
 				var want []string
 				if header {
@@ -644,6 +657,7 @@ func TestARoleMessageWhoseHeaderAloneNamesItsProjectEndsAndTellsItsSender(t *tes
 					strings.Contains(said, text) || strings.Contains(said, sizedPayload(8)) {
 					t.Errorf("the dead letter is %+v, want one from envoy naming %s and role %s and none of the message's text", letter, large.EventID, role)
 				}
+				requireOriginLetter(t, letter, "role "+role, letterText{hides: []string{sizedHolder}, role: true})
 			}
 			if lines := linesIn(rig.harness.logs.String(), originCopyTooLargeLine, map[string]any{"level": level, "path": originCopyLane, "event_id": large.EventID, "origin_subject": arrival}); len(lines) != 2 {
 				t.Errorf("the two listeners logged %v, want one %s line each", lines, level)
@@ -693,7 +707,8 @@ func TestARoleMessageOnAPrivateAgentSubjectNeverLosesItsProject(t *testing.T) {
 		item := listenerTestEnvelope(subject, "agent-topic."+id.New())
 		item.Role, item.Payload = role, sizedPayload(length)
 		stored := rig.store(t, subject, item, item.DedupeKey, "")
-		return item, relayCopyFrame(testwait.Context(t), rig.cfg, role, item, stored.Sequence, takenFrameKeep(stored.Keep, item, stored.Time))
+		_, err := relayCopyFrame(testwait.Context(t), rig.cfg, role, item, stored.Sequence, takenFrameKeep(stored.Keep, item, stored.Time))
+		return item, err
 	}
 	first, err := relayed(calibration)
 	if err != nil {

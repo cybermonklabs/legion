@@ -18,11 +18,14 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygsync "github.com/reearth/ygo/sync"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
@@ -90,11 +93,11 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		}
 		var lines []string
 		for _, line := range routeLines(rig.logged, "/api/v1/me/documents/{id}/read") {
-			if strings.Contains(line, "method=PUT ") {
+			if accesslogtest.Field(line, "method") == http.MethodPut {
 				lines = append(lines, line)
 			}
 		}
-		if len(lines) != 1 || !strings.Contains(lines[0], "caller_kind=token ") || !strings.Contains(lines[0], "caller="+agentBearerOwner+" ") {
+		if len(lines) != 1 || accesslogtest.Field(lines[0], "caller_kind") != "token" || accesslogtest.Field(lines[0], "caller") != agentBearerOwner {
 			t.Fatalf("the page write's access-log lines are %q, want one naming the bearer: caller_kind=token caller=%s", lines, agentBearerOwner)
 		}
 
@@ -281,7 +284,7 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		const token = "a-broker-token-acting-for-the-owner"
 		answer := rig.ownerBrokerToken(caller, token)
 		approveOnly, cut := answer, answer
-		approveOnly.Scope = ciphertoken.ScopeApprove
+		approveOnly.Scope = cipheroauth.ScopeApprove
 		cut.ProjectScope, cut.Scope, cut.AsOf = "read-person", "read person", "2026-11-18T09:30:00.123456Z"
 		for _, limited := range []struct {
 			name, code string
@@ -734,7 +737,7 @@ func newAgentBearerRigWithCheck(t *testing.T, fake *clocktest.Fake, check time.D
 		People:     people,
 		Sessions:   sessions,
 		Identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions,
-			Membership: &identity.Membership{People: people, Sessions: sessions, SignIn: flow, Rule: rule}},
+			Membership: &identity.Membership{People: people, SignIn: flow, Rule: rule}},
 		SignIn:       flow,
 		SignInRule:   rule,
 		Store:        database,
@@ -752,7 +755,7 @@ func newAgentBearerRigWithCheck(t *testing.T, fake *clocktest.Fake, check time.D
 		ctx.apiDeps.LiveSocketClock = clocktest.Held()
 		ctx.apiDeps.LiveSocketPingClock = clocktest.Held()
 	}
-	handler, background := New(ctx, roles.All)
+	handler, background := New(ctx, api.Register, roles.All)
 	cleanupRouterBackground(t, background)
 	server := httptest.NewServer(handler)
 	t.Cleanup(func() { testwait.Returns(t, "the rig's HTTP server to close", server.Close) })
@@ -973,8 +976,8 @@ func (rig *agentBearerRig) dialDocument(t *testing.T, document string, header ht
 func (rig *agentBearerRig) ownerBrokerToken(caller *ciphertokentest.Caller, token string) ciphertoken.Introspection {
 	answer := ciphertoken.Introspection{
 		Active: true, Session: "ses_b1c2d3e4f5a6", Person: agentBearerOwner,
-		ProjectScope: ciphertoken.ProjectScopePerson, Scope: "dispatch.write",
-		ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
+		ProjectScope: cipheroauth.ProjectScopePerson, Scope: "dispatch.write",
+		ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: cipheroauth.ExchangeClientID, Thumbprint: caller.JKT(),
 		ValidFor: new(int64(5)),
 	}
 	rig.broker.Says(token, answer)

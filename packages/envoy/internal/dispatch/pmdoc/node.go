@@ -21,15 +21,10 @@ type Node struct {
 	Text     string
 	Marks    []Mark
 	Children []*Node
-	source   sourceRungs
 }
 
 var ErrSchema = errors.New("outside Proof schema")
 
-// ErrBlockHTML is the refusal of HTML that markdown reads as a block: Parse's and a body's reader's
-// of each block of HTML, and every reader's of a line only the browser editor's parser opens one
-// on (htmlFlowRefusal). A document's read takes a block of HTML goldmark opens as a paragraph
-// holding one html node (blocksOfHTMLRead), the inline atom the Proof schema carries.
 var ErrBlockHTML = fmt.Errorf("%w: block HTML is not accepted by Proof", ErrSchema)
 
 var ErrUnknownElement = errors.New("element this build does not know")
@@ -305,6 +300,14 @@ func validateTypedBlock(n *Node, typ BlockTypeSchema) error {
 		if err := validateAttributeValue(n.Type, name, definition, value); err != nil {
 			return fmt.Errorf("%w: typed block %q attribute %q: %w", ErrSchema, n.Type, name, err)
 		}
+		if planNeedAttribute(n.Type, name, definition) && !rolePlanTask(n) {
+			values, _ := stringSlice(value)
+			for _, need := range values {
+				if _, issue := issuePlanNeedTarget(need); issue {
+					return fmt.Errorf("%w: %w: plan_task needs %q require a task that declares a role without steps or an owner", ErrSchema, ErrBlockPointer, need)
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -316,6 +319,14 @@ func keepsAnyOrder(name string) bool {
 func admitsBlocksAfterContent(name string) bool {
 	return len(active.Load().admitted[name]) > 0
 }
+
+type typedParagraphsError struct {
+	block *Node
+	err   error
+}
+
+func (e *typedParagraphsError) Error() string { return e.err.Error() }
+func (e *typedParagraphsError) Unwrap() error { return e.err }
 
 func typedContentError(n *Node, typ BlockTypeSchema) error {
 	var requires string
@@ -336,7 +347,11 @@ func typedContentError(n *Node, typ BlockTypeSchema) error {
 	if err := misplacedBlock(content); err != nil {
 		return err
 	}
-	return fmt.Errorf("%w: typed block %q content %q requires %s", ErrSchema, n.Type, typ.Content, requires)
+	err := fmt.Errorf("%w: typed block %q content %q requires %s", ErrSchema, n.Type, typ.Content, requires)
+	if typ.Content == BlockContentParagraphs {
+		return &typedParagraphsError{block: n, err: err}
+	}
+	return err
 }
 
 func writtenContentError(doc *Node) error {

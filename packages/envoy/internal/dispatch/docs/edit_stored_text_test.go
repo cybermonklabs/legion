@@ -5,14 +5,12 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 const misreadSpelled = "*(***&#120;*y***"
@@ -43,7 +41,7 @@ func TestAnEditWhoseTextWouldReadBackOtherwiseIsRefusedAsAnUploadOfItIs(t *testi
 		name, markdown, field, reason string
 		op                            model.EditOp
 	}{
-		{"block HTML", "Intro.\n\nfoo <div\tclass=\"note\">x</div> bar\n", "find", "cannot be read back", model.EditOp{Op: "delete", Find: "foo "}},
+		{"block HTML", "Intro.\n\nfoo <div>x</div> bar\n", "find", "cannot be read back", model.EditOp{Op: "delete", Find: "foo "}},
 		{"emptied task", "- [ ] Done\n\nBody.\n", "with", "a task item reads back as a plain list item", model.EditOp{Op: "replace", Find: "Done", With: ""}},
 	} {
 		for _, conditional := range []bool{false, true} {
@@ -95,7 +93,7 @@ func TestStoredTextRefusalWarningsMatchTheEditVerdict(t *testing.T) {
 				_, serviceLogger := testLogger(slog.LevelWarn)
 				service, artifactID := newTestServiceTo(t, serviceLogger)
 				service.settle = time.Hour
-				seedServiceText(t, service, artifactID, "Intro.\n\nfoo <div\tclass=\"note\">x</div> bar\n\nBody.\n\n- [ ] Done\n")
+				seedServiceText(t, service, artifactID, "Intro.\n\nfoo <div>x</div> bar\n\nBody.\n\n- [ ] Done\n")
 				if test.damaged {
 					editLiveTree(t, service, artifactID, deleteRun("foo "))
 				}
@@ -171,18 +169,16 @@ func TestAnEditThatRemovesAnOldUnreadableBlockBesideAStaleSpreadIsStored(t *test
 			t.Run(fmt.Sprintf("%s/conditional=%v", test.name, conditional), func(t *testing.T) {
 				service, artifactID := newTestService(t)
 				service.settle = time.Hour
-				seedServiceText(t, service, artifactID, "- Body.\n- two\n\nfoo <div\tclass=\"note\">x</div> bar\n\nqux <p\tclass=\"note\">y</p> end\n")
+				seedServiceText(t, service, artifactID, "- Body.\n- two\n\nfoo <div>x</div> bar\n\nqux <p>y</p> end\n")
 				browserSpreadsSecondItem(t, service, artifactID)
 				for _, damage := range test.damage {
 					editLiveTree(t, service, artifactID, damage)
 				}
 				before := documentText(t, service, artifactID)
-				tree := liveTree(t, service, artifactID)
-				if base, err := pmdoc.LossyAsBaseBytes(tree); err != nil {
-					t.Fatal(err)
-				} else if _, err := pmdoc.ParseForWrite(base, nil); err == nil {
-					t.Fatalf("the browser's text as the release before writes it, %q, has no refused block", base)
+				if _, err := pmdoc.ParseForWrite(before, nil); err == nil {
+					t.Fatalf("the browser's text %q has no refused block", before)
 				}
+				tree := liveTree(t, service, artifactID)
 				var precondition *model.EditPrecondition
 				if conditional {
 					token, err := nodeToken(tree)
@@ -194,7 +190,7 @@ func TestAnEditThatRemovesAnOldUnreadableBlockBesideAStaleSpreadIsStored(t *test
 				if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "delete", Block: tree.Children[1].ID()}}, editingSession, precondition); err != nil {
 					t.Fatalf("the delete of the old unreadable block returned %v, want it stored", err)
 				}
-				want := strings.Replace(before, "\\<div\tclass=\"note\">x</div> bar\n\n", "", 1)
+				want := strings.Replace(before, "<div>x</div> bar\n\n", "", 1)
 				if got := documentText(t, service, artifactID); want == before || got != want {
 					t.Fatalf("the delete stored %q, want %q", got, want)
 				}
@@ -263,63 +259,4 @@ func browserSpreadsSecondItem(t *testing.T, service *Service, artifactID string)
 		return tree
 	})
 	return id
-}
-
-func countBlockReadBacks(t *testing.T) *atomic.Int64 {
-	t.Helper()
-	count := &atomic.Int64{}
-	if !blockReadBacksCounted.CompareAndSwap(nil, count) {
-		t.Fatal("another test is counting block read-backs")
-	}
-	testcleanup.Add(t, func() { blockReadBacksCounted.Store(nil) })
-	return count
-}
-
-//nolint:paralleltest // it installs process-wide render and block read-back counters.
-func TestReplacesInOneBlockReadItBackOnceEachAndRenderTheDocumentOnce(t *testing.T) {
-	const replaces = 4
-	words := make([]string, 2000)
-	for index := range words {
-		words[index] = fmt.Sprintf("w%04d", index)
-	}
-	large := strings.Join(words, " ") + "."
-	ops := make([]model.EditOp, replaces)
-	for index := range ops {
-		word := words[100*(index+1)]
-		ops[index] = model.EditOp{Op: "replace", Find: word, With: "v" + word[1:]}
-	}
-	for _, conditional := range []bool{false, true} {
-		t.Run(fmt.Sprintf("conditional=%v", conditional), func(t *testing.T) {
-			service, artifactID := newTestService(t)
-			service.settle = time.Hour
-			seedServiceText(t, service, artifactID, "Intro.\n\n"+large+"\n")
-			settleCurrentGeneration(t, service, artifactID)
-			if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Intro.", With: "Intro, warmed."}}, editingSession, nil); err != nil {
-				t.Fatal(err)
-			}
-			var precondition *model.EditPrecondition
-			if conditional {
-				block := liveTree(t, service, artifactID).Children[1]
-				token, err := nodeToken(block)
-				if err != nil {
-					t.Fatal(err)
-				}
-				precondition = &model.EditPrecondition{Blocks: []model.EditBlockPrecondition{{ID: block.ID(), Token: token}}}
-			}
-			readBacks := countBlockReadBacks(t)
-			renders := countRenders(t)
-			outcome, err := joinedApplyOps(service, artifactID, ops, editingSession, precondition)
-			rendered := renders()
-			if err != nil || !outcome.Changed {
-				t.Fatalf("apply replaces: outcome=%+v error=%v", outcome, err)
-			}
-			if got := readBacks.Load(); got > replaces+1 {
-				t.Errorf("%d replaces read the block back %d times, want at most %d", replaces, got, replaces+1)
-			}
-			stored := documentText(t, service, artifactID)
-			if len(rendered) != 1 || rendersOf(rendered, stored) != 1 {
-				t.Errorf("rendered %d documents, %d the stored text, want only that one", len(rendered), rendersOf(rendered, stored))
-			}
-		})
-	}
 }

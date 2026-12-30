@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import {
   ID_AMBIGUOUS,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
@@ -18,10 +18,10 @@ import {
   fakeDocumentRuntime,
   markedText,
 } from "../../__tests__/document-runtime";
-import { onFakeClock, tick } from "../../__tests__/fake-clock";
+import { onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { heldNotDisabled } from "../../__tests__/held-press";
+import { heldNotDisabled, tabComesBackTo } from "../../__tests__/held-press";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { answerIssuePageReads } from "../../__tests__/issue-page-reads";
 import { pickIn, pickRepo } from "../../__tests__/issue-picks";
@@ -32,15 +32,25 @@ import { createQueryClient } from "../../__tests__/proof-document";
 import { statesOf } from "../../__tests__/registry-states";
 import { coverageRow, drawRequirement } from "../../__tests__/requirement-blocks";
 import { answerIssuePatches } from "../../__tests__/send-answers";
+import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { AGENT_LIST_REFILLING, AnswerNotKeptError, ApiError, api } from "../../api/client";
+import {
+  AGENT_LIST_REFILLING,
+  AnswerNotKeptError,
+  ApiError,
+  api,
+  NetworkError,
+} from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
-import { issueCoverageQuery } from "../../api/queries";
+import { legionIssueQuery } from "../../api/legion-issue";
+import { issueCoverageQuery, standingResultsQuery } from "../../api/queries";
+import { APP_QUERY_DEFAULTS, DispatchQueryClient, readOut } from "../../api/query-client";
 import type {
   Agent,
   ApprovalGateLine,
   Ask,
   IssueAskRow,
+  IssueCheckResults,
   IssueCoverage,
   IssueDetails,
   RequirementCoverage,
@@ -50,13 +60,22 @@ import type {
 } from "../../api/types";
 import * as conversationCards from "../conversation/ConversationCards";
 import * as conversationTurns from "../conversation/ConversationTurns";
+import configuredFalse from "../dashboard/fixtures/legion-issue/configured-false.json";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { DocumentRuntime } from "../doc/runtime";
+import { artifact } from "../issue-page/decisions-filter/decisions-fixtures";
+import {
+  COMMIT,
+  check,
+  result,
+  VERIFICATION_SLUG,
+} from "../issue-page/verification-filter/verification-fixtures";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { writesOf } from "../writes/write-store";
 import { IssuePage } from "./IssuePage";
 
 beforeAll(async () => {
@@ -859,7 +878,13 @@ test("IssuePage disables Unsubscribe and explains why for a subscriber reachable
     const subscribed = await openSubscribedAgents(1);
     expect(within(subscribed).getByText("via notifications.dispatch.>")).toBeDefined();
     const unsubscribeButton = within(subscribed).getByRole("button", { name: "Unsubscribe" });
-    expect(unsubscribeButton).toHaveProperty("disabled", true);
+    expect(unsubscribeButton).toHaveAttribute("aria-disabled", "true");
+    expect(unsubscribeButton).toHaveAccessibleDescription(
+      "Subscribed only via notifications.dispatch.>, which also covers other issues and documents — cannot unsubscribe just this one"
+    );
+    await userEvent.click(unsubscribeButton);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(await tabComesBackTo(userEvent.setup(), unsubscribeButton)).toBe(false);
   } finally {
     view.unmount();
     restore();
@@ -1210,32 +1235,37 @@ test("IssuePage says the agent list is refilling and counts no subscribers from 
   }
 });
 
-test("IssuePage unsubscribes an agent after confirming the dialog", async () => {
+test("IssuePage requests an agent's unsubscribe after confirming the dialog, and keeps the agent, marked", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
-  let currentSubscribers = [subscriber("0123456789abcdef", "Planner (live)")];
+  let currentSubscribers: Subscriber[] = [subscriber("0123456789abcdef", "Planner (live)")];
   api.getIssueSubscribers = async () => currentSubscribers;
-  const unsubscribeCalls: [string, string][] = [];
-  api.unsubscribeIssueSession = async (key, sessionId) => {
-    unsubscribeCalls.push([key, sessionId]);
-    currentSubscribers = [];
-  };
+  const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockImplementation(async () => {
+    currentSubscribers = currentSubscribers.map((row) => ({ ...row, unsubscribe_requested: true }));
+  });
   const view = renderIssuePage();
 
   try {
     const subscribed = await openSubscribedAgents(1);
     await within(subscribed).findByText("Planner (live)");
-    await user.click(within(subscribed).getByRole("button", { name: "Unsubscribe" }));
+    const button = within(subscribed).getByRole("button", { name: "Unsubscribe" });
+    expect(await tabComesBackTo(user, button)).toBe(true);
+    await user.click(button);
 
     const dialog = await screen.findByRole("dialog", { name: "Unsubscribe" });
     await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
 
-    await waitFor(() => expect(unsubscribeCalls).toEqual([["CORE-1", "0123456789abcdef"]]));
     await waitFor(() =>
-      expect(screen.queryByRole("region", { name: "Subscribed agents" })).not.toBeInTheDocument()
+      expect(unsubscribe.mock.calls.map(([key, session]) => [key, session])).toEqual([
+        ["CORE-1", "0123456789abcdef"],
+      ])
     );
+    expect(await within(subscribed).findByText("Unsubscribe requested")).toBeVisible();
+    expect(within(subscribed).getByText("Planner (live)")).toBeVisible();
+    expect(within(subscribed).queryByRole("button", { name: "Unsubscribe" })).toBeNull();
   } finally {
     view.unmount();
+    unsubscribe.mockRestore();
     restore();
   }
 });
@@ -1243,10 +1273,7 @@ test("IssuePage unsubscribes an agent after confirming the dialog", async () => 
 test("IssuePage cancels an unsubscribe confirmation without calling the mutation", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue, [], [subscriber("0123456789abcdef", "Planner (live)")]);
-  let unsubscribeCalled = false;
-  api.unsubscribeIssueSession = async () => {
-    unsubscribeCalled = true;
-  };
+  const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockResolvedValue(undefined);
   const view = renderIssuePage();
 
   try {
@@ -1256,10 +1283,11 @@ test("IssuePage cancels an unsubscribe confirmation without calling the mutation
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
 
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(unsubscribeCalled).toBe(false);
+    expect(unsubscribe).not.toHaveBeenCalled();
     expect(within(subscribed).getByText("Planner (live)")).toBeDefined();
   } finally {
     view.unmount();
+    unsubscribe.mockRestore();
     restore();
   }
 });
@@ -1671,6 +1699,133 @@ test("IssuePage opens the Spec tab and leaves open asks out of the main column",
     restore();
   }
 });
+
+test.each([
+  { tab: "Dashboard", pass: "1/1", unread: "0/1" },
+  { tab: "Verification", pass: "yes", unread: "unknown" },
+] as const)(
+  "legacy $tab rereads issue results when reopened without a check event",
+  async ({ tab, pass, unread }) => {
+    const verification = {
+      ...artifact("artifact-verification", VERIFICATION_SLUG),
+      role: "verification",
+    } as const;
+    const restore = stubIssuePage({
+      ...issue,
+      artifacts: [...issue.artifacts, verification],
+      verification_artifact_id: verification.id,
+    });
+    const run = "browser-tests";
+    const block = check({ block_id: "c-ci", ci_check: run, run: "" });
+    const recorded = result({
+      actor: { kind: "github_app", id: "github-actions" },
+      check_block_id: block.block_id,
+      id: "ci-run:9001",
+      role: "ci",
+      run,
+      session: "",
+    });
+    const ci = { commit: COMMIT, repo: "acme/widgets", run };
+    let available = true;
+    let requests = 0;
+    answerRequests(
+      http.get(`/api/v1/issues/${issue.key}/results`, () => {
+        requests++;
+        return Response.json({
+          checks: [
+            available
+              ? {
+                  ...block,
+                  ci: {
+                    ...ci,
+                    case: "success",
+                    detail: `CI run ${run} passed.`,
+                    line: `- Check ${block.block_id} passed`,
+                    result: recorded.id,
+                    state: "pass",
+                  },
+                  pass_stands: { answer: "yes", roles: ["ci"] },
+                  results: [recorded],
+                }
+              : {
+                  ...block,
+                  ci: {
+                    ...ci,
+                    case: "read_failed",
+                    detail: `Dispatch could not read CI run ${run}.`,
+                    line: `- Check ${block.block_id} has no result (read_failed)`,
+                    state: "unread",
+                  },
+                  pass_stands: { answer: "unknown", reason: "read_failed" },
+                },
+          ],
+          issue: issue.key,
+          verification_artifact_id: verification.id,
+        } satisfies IssueCheckResults);
+      }),
+      http.get("/api/v1/reference-targets", () => Response.json({ targets: [] }))
+    );
+    const client = new DispatchQueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
+    client.setQueryData(legionIssueQuery(issue.key).queryKey, {
+      ...configuredFalse,
+      issue: issue.key,
+      project: issue.project,
+    });
+    const key = standingResultsQuery(issue.key, tab === "Verification").queryKey;
+    const user = userEvent.setup();
+    const view = renderIssuePage(`/issues/${issue.key}/spec`, undefined, undefined, client);
+
+    function statusElement(panel: HTMLElement): HTMLElement {
+      const contents = within(panel);
+      return tab === "Dashboard"
+        ? contents.getByRole("meter", { name: "Checks passed" })
+        : contents.getByTestId("verification-check");
+    }
+
+    function statusOf(panel: HTMLElement) {
+      const status = statusElement(panel);
+      return tab === "Dashboard"
+        ? `${status.getAttribute("aria-valuenow")}/${status.getAttribute("aria-valuemax")}`
+        : status.getAttribute("data-pass-stands");
+    }
+
+    async function reopen(panel: HTMLElement, canRead: boolean) {
+      const before = requests;
+      const drawn = statusElement(panel);
+      await user.click(screen.getByRole("tab", { name: "Spec" }));
+      await screen.findByRole("tab", { name: "Spec", selected: true });
+      expect(panel).not.toBeVisible();
+      expect(drawn).toBeInTheDocument();
+      available = canRead;
+      await user.click(screen.getByRole("tab", { name: tab }));
+      await screen.findByRole("tab", { name: tab, selected: true });
+      await act(async () => {
+        await readOut(client, key);
+      });
+      return { requests: requests - before, status: statusOf(panel) };
+    }
+
+    try {
+      await user.click(await screen.findByRole("tab", { name: tab }));
+      const panel = await screen.findByRole("tabpanel", { name: tab });
+      await waitFor(() => {
+        expect(statusOf(panel)).toBe(pass);
+        expect(requests).toBe(1);
+      });
+
+      const duringOutage = await reopen(panel, false);
+      const afterRecovery = await reopen(panel, true);
+      expect({ duringOutage, afterRecovery }).toEqual({
+        duringOutage: { requests: 1, status: unread },
+        afterRecovery: { requests: 1, status: pass },
+      });
+    } finally {
+      view.unmount();
+      client.clear();
+      restore();
+    }
+  }
+);
 
 test("IssuePage opens the Activity tab with the t v chord", async () => {
   const user = userEvent.setup();
@@ -2536,6 +2691,70 @@ test("IssuePage reports an ambiguous historical quote as changed text", async ()
   }
 });
 
+test("an upload stopped while Dispatch refuses every read keeps the page, the file, its summary and its key", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const restore = stubIssuePage(issue);
+  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([]);
+  const getIssueReferences = spyOn(api, "getIssueReferences").mockResolvedValue({
+    linked_from: [],
+    links: [],
+    members: [],
+    truncated: false,
+  });
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(
+    new NetworkError("/api/v1/issues/CORE-1/artifacts", new TypeError("Failed to fetch"))
+  );
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = renderIssuePage("/issues/CORE-1/artifacts", undefined, undefined, queryClient);
+  const upload = () =>
+    within(screen.getByText("data.bin").parentElement as HTMLElement).getByRole("button", {
+      name: "Upload",
+    });
+
+  try {
+    await tick(0);
+    await user.upload(screen.getByLabelText("Upload artifact"), [new File(["b"], "data.bin")]);
+    await tick(0);
+    await user.type(screen.getByLabelText("Summary (optional)"), "First draft");
+    await user.click(upload());
+    await untilAttempted(uploadArtifact, 1);
+
+    const down = new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" });
+    api.getIssue = async () => Promise.reject(down);
+    api.getMyState = async () => Promise.reject(down);
+    listArtifacts.mockRejectedValue(down);
+    getIssueReferences.mockRejectedValue(down);
+    await stopTheLateWrite(queryClient);
+
+    expect(screen.getByText("data.bin")).toBeInTheDocument();
+    expect(screen.getByLabelText("Summary (optional)")).toHaveValue("First draft");
+    expect(screen.getByText(/^Dispatch has not confirmed the upload/)).toHaveAttribute(
+      "role",
+      "alert"
+    );
+    expect(screen.getByText("Could not load artifacts.")).toBeInTheDocument();
+
+    const attempts = uploadArtifact.mock.calls.length;
+    await user.click(upload());
+    await untilAttempted(uploadArtifact, attempts + 1);
+    const [first] = uploadArtifact.mock.calls;
+    const again = uploadArtifact.mock.calls.at(-1);
+    expect(again?.[2].key).toBe(first?.[2].key);
+    expect(again?.[1].summary).toBe("First draft");
+  } finally {
+    view.unmount();
+    writesOf(queryClient).clear();
+    uploadArtifact.mockRestore();
+    getIssueReferences.mockRestore();
+    listArtifacts.mockRestore();
+    restore();
+    realClock();
+  }
+});
+
 test("IssuePage renders an image artifact in the Artifacts tab", async () => {
   const imageArtifact = {
     created_at: "2026-09-09T01:00:00Z",
@@ -3200,7 +3419,14 @@ test("IssuePage updates whose turn when a human clarification is latest", async 
   const view = renderIssuePage("/issues/CORE-1", undefined, undefined, queryClient);
 
   try {
-    expect(await screen.findByText("Waiting on you (1)")).not.toBeNull();
+    const waiting = await screen.findByText("Waiting on you (1)");
+    expect([...waiting.classList]).toEqual(
+      expect.arrayContaining([
+        "border-page-waiting",
+        "bg-page-waiting-tint",
+        "text-page-waiting-text",
+      ])
+    );
     act(() => {
       queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
         ...waitingIssue,

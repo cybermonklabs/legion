@@ -2,7 +2,11 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "natscensus",
-    srcs = ["census.go"],
+    srcs = [
+        "accounts.go",
+        "census.go",
+        "readers.go",
+    ],
     importpath = "github.com/sjawhar/envoy/natscensus",
     visibility = ["//visibility:public"],
     deps = [
@@ -16,9 +20,13 @@ go_test(
     name = "natscensus_test",
     size = "small",
     srcs = [
+        "accounts_live_test.go",
+        "census_answers_test.go",
         "census_live_test.go",
         "census_test.go",
         "export_test.go",
+        "readers_live_test.go",
+        "readers_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":natscensus"],

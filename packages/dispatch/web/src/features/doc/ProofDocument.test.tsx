@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { onRealTurns, settle } from "../../__tests__/fake-clock";
+import { settle } from "../../__tests__/fake-clock";
 import { answerRequests } from "../../__tests__/network";
 import {
   answerTextReadsWithTheSeededText,
@@ -427,7 +427,6 @@ test("ProofDocument highlights a routed search term again after route and docume
 });
 
 test("ProofDocument opens a hover card for a dispatch:// link in the live editor and navigates in-app", async () => {
-  const user = userEvent.setup();
   const issue: IssueDetails = {
     route_status: null,
     route_holder: null,
@@ -499,7 +498,9 @@ test("ProofDocument opens a hover card for a dispatch:// link in the live editor
     });
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
 
-    await user.click(anchor);
+    const openLink = editors[0]?.options.openLink;
+    if (openLink === undefined) throw new Error("editor received no link opener");
+    act(() => openLink("dispatch://CORE-1", { newTab: false, source: anchor }));
     expect(within(view.container).getByTestId("current-route").textContent).toBe("/issues/CORE-1");
   } finally {
     getIssue.mockRestore();
@@ -508,22 +509,15 @@ test("ProofDocument opens a hover card for a dispatch:// link in the live editor
 });
 
 test("ProofDocument opens an explicit link to a long-named document in-app", async () => {
-  const user = userEvent.setup();
   const slug = "a".repeat(2683);
   const { editors, sync, view } = renderProofDocument();
 
   try {
     await sync();
     await waitFor(() => expect(editors).toHaveLength(1));
-    const root = editors[0]?.root;
-    if (root === undefined) throw new Error("editor root missing");
-    act(() => {
-      root.innerHTML = `<p><a href="" data-dispatch-href="dispatch://CORE-1/artifact/${slug}">design</a></p>`;
-    });
-    const anchor = root.querySelector("a");
-    if (anchor === null) throw new Error("anchor missing");
-
-    await user.click(anchor);
+    const openLink = editors[0]?.options.openLink;
+    if (openLink === undefined) throw new Error("editor received no link opener");
+    act(() => openLink(`dispatch://CORE-1/artifact/${slug}`, { newTab: false }));
     expect(within(view.container).getByTestId("current-route").textContent).toBe(
       `/issues/CORE-1/artifacts/${slug}`
     );
@@ -570,14 +564,11 @@ test("ProofDocument reports connection status and pending edits through the tool
 });
 
 test("the margin's wait for this browser's edits is answered by a report taken after it, and by its bound", async () => {
-  const { margin, pending, sync, view } = renderProofDocument();
+  const { margin, pending, placed, sync, view } = renderProofDocument();
 
   try {
     await sync();
-    await onRealTurns(
-      () => margin.current?.placementsReported === true,
-      "the margin's initial placement report"
-    );
+    await placed();
     const bridge = margin.current?.documentBridge;
     if (bridge === undefined) throw new Error("expected a registered document");
 
@@ -1015,19 +1006,6 @@ test("a selection-bar action opens the margin composer for the mark and settles 
     expect(margin.current?.composes.get(artifact.id)?.open?.kind).toBe("ask");
     act(() => margin.current?.cancelCompose(artifact.id, openCompose().seq));
     await expect(ask).rejects.toThrow("composer closed");
-
-    let unsupported: unknown;
-    try {
-      const outcome = onMarkAction({ kind: "resolve", markId: "m-9" });
-      if (outcome instanceof Promise) {
-        void outcome.catch(() => {});
-      }
-    } catch (error) {
-      unsupported = error;
-    }
-    expect(unsupported).toEqual(
-      new Error("Dispatch renders mark threads in the margin; popover action resolve cannot fire")
-    );
   } finally {
     view.unmount();
     createComment.mockRestore();

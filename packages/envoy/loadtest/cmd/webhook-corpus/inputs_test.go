@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"flag"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -340,4 +341,47 @@ func TestTheGeneratorRefusesAnUnscrubbedLogin(t *testing.T) {
 		{name: "a bot email's local part", file: "check_run-created.json", old: `"text": null`, new: `"text": "1000001+example[bot]@example.invalid"`, names: []string{"1000001+example[bot]", ".check_run.output.text"}},
 		{name: "a mention", file: "issue_comment-created.json", old: "You are totally right!", new: "You are totally right, @octocat!", names: []string{"octocat", ".comment.body"}},
 	})
+}
+
+func TestEachWebhookCorpusCommandsHelpDescribesEachFlagOnStdout(t *testing.T) {
+	t.Parallel()
+	mix, _, _, _ := mixFlags()
+	for _, c := range []struct {
+		args  []string
+		usage string
+		flags *flag.FlagSet
+	}{
+		{nil, "Usage: webhook-corpus -mix ", generateFlags(new(generateConfig))},
+		{[]string{"mix"}, "Usage: webhook-corpus mix ", mix},
+		{[]string{"scan"}, "Usage: webhook-corpus scan ", scanFlags()},
+	} {
+		for _, help := range []string{"-h", "--help"} {
+			args := append(slices.Clone(c.args), help)
+			var stdout, stderr bytes.Buffer
+			if code := run(args, &stdout, &stderr); code != 0 || stderr.Len() != 0 || !strings.HasPrefix(stdout.String(), c.usage) {
+				t.Errorf("webhook-corpus %q: exit %d, stdout %q, stderr %q; want exit 0 and the usage on stdout alone", args, code, &stdout, &stderr)
+				continue
+			}
+			header, _, _ := strings.Cut(stdout.String(), "\n  -")
+			if _, description, _ := strings.Cut(header, "\n"); strings.TrimSpace(description) == "" {
+				t.Errorf("webhook-corpus %q: no description under the first line: %q", args, header)
+			}
+			stanzas := strings.Split(stdout.String(), "\n  -")[1:]
+			c.flags.VisitAll(func(f *flag.Flag) {
+				if strings.TrimSpace(f.Usage) == "" {
+					t.Errorf("webhook-corpus %q: -%s has no description", args, f.Name)
+					return
+				}
+				_, usage := flag.UnquoteUsage(f)
+				want := strings.Join(strings.Fields(usage), " ")
+				for _, stanza := range stanzas {
+					words := strings.Fields(stanza)
+					if len(words) > 0 && words[0] == f.Name && strings.Contains(strings.Join(words[1:], " "), want) {
+						return
+					}
+				}
+				t.Errorf("webhook-corpus %q: -%s and its description %q are not in the usage: %q", args, f.Name, usage, &stdout)
+			})
+		}
+	}
 }

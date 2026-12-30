@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -28,6 +29,7 @@ const serverVisibility = `{"all":true}`
 // pay for none of their writes.
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
+	storetest.SetDefaultDecorators(asof.Decorate)
 	os.Exit(storetest.MainEager(m, answersTemplate, messageDeliveriesTemplate))
 }
 
@@ -602,6 +604,64 @@ func TestCommandAnswersRespectTheCut(t *testing.T) {
 	}
 }
 
+// An agent's answers at a cut list a post whose attempt to the agent had been sent by the cut: one
+// whose attempt failed after it, which the present read leaves out, and one whose attempt began
+// less than an hour before the window, on a comment written inside it. They leave out a post sent
+// to another agent.
+func TestTheAnswersAtACutListWhatHadReachedTheSessionByThen(t *testing.T) {
+	t.Parallel()
+	f := newCommandAnswersFixture(t)
+	f.exec(`insert into projects (key, name, default_assignee) values ('AN', 'Answers', 'alice')`)
+	f.issue("AN-1", 1, "What reached the session", nil, nil)
+	cut := f.now.Add(-time.Hour)
+	since := cut.Add(-72 * time.Hour)
+	mention := func(session, state string, at, attempted time.Time) *writtenComment {
+		comment := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "@" + session + ", look at this.", at: at})
+		f.commentCreated(comment)
+		f.commentDelivery(comment, session, state, attempted)
+		f.commentReceipt(comment, session, "sent", attempted)
+		return comment
+	}
+	sent := cut.Add(-10 * time.Minute)
+	failedMention := mention(answersReader, "failed", sent, sent)
+	f.commentReceipt(failedMention, answersReader, "failed", cut.Add(5*time.Minute))
+	early := mention(answersReader, "sent", since.Add(10*time.Minute), since.Add(-30*time.Minute))
+	mention(answersAsker, "sent", sent, sent)
+	failedMessage := f.message(fixtureMessage{author: alice, body: "Are you free?", target: new("session:" + answersReader), at: sent})
+	f.messageCreated(failedMessage)
+	f.messageDelivery(failedMessage, answersReader, "steer", "failed", sent)
+	for state, at := range map[string]time.Time{"sent": sent, "failed": cut.Add(5 * time.Minute)} {
+		f.event(failedMessage.owner, "message.delivery", alice, model.MessageDeliveryEventPayload{
+			MessageID: failedMessage.ID, Attempt: 1, Delivery: "steer", SessionID: answersReader, State: state,
+		}, at)
+	}
+	f.send()
+
+	for _, read := range []struct {
+		name string
+		ctx  context.Context
+		want []string
+	}{
+		{"at the cut", asof.WithCut(t.Context(), asof.CutAt(cut)), []string{failedMention.ID, failedMessage.ID, early.ID}},
+		{"at the present", t.Context(), []string{early.ID}},
+	} {
+		items, err := List(read.ctx, f.database.Pool, *model.ServerViewer, answersReader, since, false)
+		if err != nil {
+			t.Fatalf("%s: %v", read.name, err)
+		}
+		var listed []string
+		for _, item := range items {
+			listed = append(listed, item.ID)
+		}
+		slices.Sort(listed)
+		slices.Sort(read.want)
+		if !slices.Equal(listed, read.want) {
+			t.Errorf("%s the answers list %v, want %v (the mention that failed later is %s, the message %s, the mention from before the window %s)",
+				read.name, listed, read.want, failedMention.ID, failedMessage.ID, early.ID)
+		}
+	}
+}
+
 // Each statement of the read at a cut can use the same destination index as the present read, but
 // with both bounds of the window: the read of the publication evidence (cutPublicationQuery) and
 // the read of the items (cutQuery). A server viewer can read all projects and sessions, so the
@@ -615,7 +675,9 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 	cut := asof.CutAt(time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC))
 	since := cut.Time().Add(-72 * time.Hour)
 	// The target topic has rows just outside both bounds. The window itself contains many
-	// other sessions' events. Only one unconfirmed event matches both index keys.
+	// other sessions' events. Only one unconfirmed event matches both index keys, and every other
+	// event is published, as in a deployment's log: with none published, an index on published_at
+	// would be empty, and the cheapest read of any statement that bounds published_at.
 	if _, err := database.Pool.Exec(ctx, `
 		with project as (
 			insert into projects (key, name, default_assignee, visibility)
@@ -631,15 +693,16 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 			insert into messages (issue_key, author, body, created_at)
 			select key, created_by, 'The private publication.', $1 from issue returning *
 		)
-		insert into events (issue_key, type, actor, payload, notify, created_at, published_destinations, seq)
+		insert into events (issue_key, type, actor, payload, notify, created_at, published_at, published_destinations, seq)
 		select case when n = 6000 then message.issue_key end, 'message.created', message.author,
-		       case when n = 6000 then to_jsonb(message) else '{}'::jsonb end, false,
-		       case when n < 3000 then $1::timestamptz - interval '1 microsecond'
-		            when n < 6000 then $2::timestamptz + interval '1 microsecond'
-		            else $1::timestamptz end,
+		       case when n = 6000 then to_jsonb(message) else '{}'::jsonb end, false, at.created,
+		       case when n <> 6000 then at.created end,
 		       array[case when n < 6000 or n = 6000 then $3::text else $3 || '-other-' || n % 80 end],
 		       case when n = 6000 then 2 else 0 end
 		from generate_series(0, 17999) n cross join message
+		cross join lateral (select case when n < 3000 then $1::timestamptz - interval '1 microsecond'
+		                                when n < 6000 then $2::timestamptz + interval '1 microsecond'
+		                                else $1::timestamptz end as created) at
 	`, since, cut.Time(), topic); err != nil {
 		t.Fatalf("seed the window and surrounding events: %v", err)
 	}
@@ -720,11 +783,11 @@ var messageDeliveriesTemplate = storetest.Filled{Key: "the message deliveries fi
 // every snapshot in the database sees the insert committed and its commit is flushed, so a server
 // with synchronous_commit off (the seed's commit not yet flushed when VACUUM reaches its pages), or
 // a snapshot older than the seed in this database, such as an autovacuum worker's, leaves none
-// marked. So the seed is written frozen: COPY FREEZE, which writes only into a table its own
-// transaction created or truncated, marks each page all-visible as it fills it, whatever any
-// snapshot or the WAL flush says. The VACUUM then truncates the empty pages COPY's bulk extension
-// leaves past the last row, as many as the server's buffer settings make it, and ANALYZE gathers
-// the statistics. The test reads its window's start off its own clock once the tests run, which
+// marked. So the seed is written frozen, by COPY FREEZE, which writes only into a table its own
+// transaction created or truncated: VACUUM marks the page of a frozen row whatever any snapshot or
+// the WAL flush says. COPY marks no page itself, because the table has a trigger before each row.
+// VACUUM FULL drops the empty pages that COPY's bulk extension leaves past the last row, which a
+// plain VACUUM keeps where they are few, and ANALYZE gathers the statistics. The test reads its window's start off its own clock once the tests run, which
 // moves it by far less than the hour between two rows. Every connection the Fill takes goes back
 // to the store's pool before it returns, its transaction committed or rolled back.
 func writeMessageDeliveries(ctx context.Context, database *store.Store) error {
@@ -761,8 +824,10 @@ func writeMessageDeliveries(ctx context.Context, database *store.Store) error {
 	if err := seed.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the seed: %w", err)
 	}
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum analyze message_deliveries`); err != nil {
-		return fmt.Errorf("vacuum deliveries: %w", err)
+	for _, statement := range []string{`vacuum full message_deliveries`, `vacuum analyze message_deliveries`} {
+		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, statement); err != nil {
+			return fmt.Errorf("%s: %w", statement, err)
+		}
 	}
 	return nil
 }

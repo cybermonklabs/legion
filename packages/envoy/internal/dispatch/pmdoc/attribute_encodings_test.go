@@ -123,8 +123,8 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 			capture.recordRecapture(base, names, reason)
 		} else {
 			readAttributeCaptureJSON(t, attributeCapturePath, &capture)
-			_, inputs = attributeWireInputs(t)
 		}
+		_, inputs = attributeWireInputs(t)
 		if capture.Base == nil {
 			t.Fatalf("%s is missing its base field", attributeCapturePath)
 		}
@@ -151,7 +151,7 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 	seenBuilt := make(map[string]bool, len(built))
 	for i := range capture.Inputs {
 		input := &capture.Inputs[i]
-		if partial && (input.Source != "in-memory-ygo" || !selected[input.Name]) {
+		if partial && !selected[input.Name] {
 			continue
 		}
 		if path == "" && input.CapturedAt != "" {
@@ -266,8 +266,8 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 	}
 	if partial {
 		for _, name := range slices.Sorted(maps.Keys(selected)) {
-			if !seenBuilt[name] {
-				t.Fatalf("no in-memory capture row %q", name)
+			if !slices.ContainsFunc(capture.Inputs, func(input attributeEncodingInput) bool { return input.Name == name }) {
+				t.Fatalf("no capture row %q", name)
 			}
 		}
 	} else if len(seenBuilt) != len(built) {
@@ -315,10 +315,8 @@ func attributeWireInputs(t *testing.T) ([]attributeEncodingRef, map[attributeEnc
 		Name   string `json:"name"`
 		Update []byte `json:"yjs_update_v1_b64"`
 	}
-	var frozen struct {
-		Fixtures []wireFixture `json:"fixtures"`
-	}
-	readAttributeCaptureJSON(t, "testdata/attribute-encoding-fixtures.json", &frozen)
+	var fixtures []wireFixture
+	readAttributeCaptureJSON(t, "testdata/fixtures.json", &fixtures)
 	var browser struct {
 		Fixtures []wireFixture `json:"fixtures"`
 	}
@@ -326,7 +324,7 @@ func attributeWireInputs(t *testing.T) ([]attributeEncodingRef, map[attributeEnc
 	for _, source := range []struct {
 		name string
 		rows []wireFixture
-	}{{"fixtures.json", frozen.Fixtures}, {"browser-attributes.json", browser.Fixtures}} {
+	}{{"fixtures.json", fixtures}, {"browser-attributes.json", browser.Fixtures}} {
 		for _, row := range source.rows {
 			add(attributeEncodingRef{Source: source.name, Name: row.Name}, row.Update)
 		}

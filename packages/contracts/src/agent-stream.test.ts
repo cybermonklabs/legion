@@ -2,10 +2,13 @@ import { describe, expect, test } from "bun:test";
 import stop from "../fixtures/agent-stream-stop.json";
 import eventBodies from "../fixtures/dispatch-event-body.json";
 import {
+  AGENT_STREAM_HISTORY_CURSOR_BYTES,
   AGENT_STREAM_HISTORY_TIE_PATTERN,
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_TRUNCATION_SUFFIX,
+  AGENT_STREAM_WORK_LIMITS,
   agentStreamCardOrigin,
+  agentStreamSubagentEnded,
   capAgentStreamText,
   compareAgentStreamHistoryPosition,
   completedShellOutput,
@@ -13,12 +16,16 @@ import {
   formatAgentStreamDeliveredMessage,
   formatAgentStreamPiCardText,
   isAgentStreamHistoryTie,
+  isAgentStreamPlanFrame,
+  isAgentStreamSubagentsFrame,
   isAgentStreamTurnFrame,
   isShellCommandReport,
   isTypableCommandName,
+  parseAgentStreamHistoryRequest,
   parseAgentStreamInterrupt,
   parseAgentStreamInterruptAnswer,
   readAgentStreamDeliveredMessage,
+  readShellCommandReport,
   shellCommandFrom,
   shellCommandReportOutput,
   splitAgentStreamPiCardText,
@@ -257,6 +264,18 @@ test.each([
   ["stopped", "The command printed nothing.\n\nThe command was stopped."],
   ["killed", "The command printed nothing.\n\nThe command was killed by SIGTERM."],
   [
+    "killed by a signal whose name holds a digit",
+    "The command printed nothing.\n\nThe command was killed by SIGUSR1.",
+  ],
+  [
+    "killed by a real-time signal named with an offset",
+    "The command printed nothing.\n\nThe command was killed by SIGRTMIN+2.",
+  ],
+  [
+    "killed by a signal Bun gives as a number",
+    "The command printed nothing.\n\nThe command was killed by 36.",
+  ],
+  [
     "cut, timed out and withheld",
     [
       "```\nhello\n```",
@@ -282,6 +301,80 @@ test("a spawn failure with multiline details is not a completed report", () => {
   }
 });
 
+test("a signal status names a signal or a positive number", () => {
+  const body = "!wait";
+  for (const signal of ["0", "036", "-36", "36a", "SIG", "sigterm"]) {
+    const output = `The command printed nothing.\n\nThe command was killed by ${signal}.`;
+    expect(completedShellOutput(`${body}\n\n${output}`, body)).toBeUndefined();
+  }
+});
+
+const NOTHING = "The command printed nothing.";
+
+test.each([
+  ["printed and ended well", "```\nhello\n```", { exitCode: 0, notes: [], output: "hello" }],
+  [
+    "nested fences",
+    "````\n```text\nhello\n```\n````",
+    { exitCode: 0, notes: [], output: "```text\nhello\n```" },
+  ],
+  ["silent", NOTHING, { exitCode: 0, notes: [NOTHING] }],
+  [
+    "nonzero exit",
+    `${NOTHING}\n\nThe command ended with exit status 3.`,
+    { exitCode: 3, notes: [NOTHING] },
+  ],
+  [
+    "exit status past a safe number",
+    `${NOTHING}\n\nThe command ended with exit status 99999999999999999999.`,
+    { notes: [NOTHING, "The command ended with exit status 99999999999999999999."] },
+  ],
+  [
+    "killed",
+    `${NOTHING}\n\nThe command was killed by SIGTERM.`,
+    { notes: [NOTHING, "The command was killed by SIGTERM."] },
+  ],
+  [
+    "cut, timed out and withheld",
+    [
+      "```\nhello\n```",
+      "The output was cut at 8000 characters.",
+      "The command was stopped after 120000 ms.",
+      "The agent was not handed this output: this session is no longer the one open here.",
+    ].join("\n\n"),
+    {
+      notes: [
+        "The output was cut at 8000 characters.",
+        "The command was stopped after 120000 ms.",
+        "The agent was not handed this output: this session is no longer the one open here.",
+      ],
+      output: "hello",
+    },
+  ],
+  [
+    "failed to start",
+    `${NOTHING}\n\nThe command could not start: shell not found.`,
+    { notes: [NOTHING, "The command could not start: shell not found."] },
+  ],
+])(
+  "a %s report reads as what the command printed, its exit code and its notes",
+  (_, report, read) => {
+    expect(readShellCommandReport(report)).toEqual(read);
+  }
+);
+
+test("a report that does not complete reads as nothing", () => {
+  for (const report of [
+    "Not a report.",
+    "```\nhello",
+    "```\nhello\n```\n\nThe command ended with exit status null.",
+    `${NOTHING}\n\nThe command could not start: shell not found\nCheck settings.`,
+    `${NOTHING}\n\nThe command was killed by 036.`,
+  ]) {
+    expect(readShellCommandReport(report)).toBeUndefined();
+  }
+});
+
 for (const { name, valid, value } of stop.turnFrames) {
   test(`turn frame: ${name}`, () => {
     expect(isAgentStreamTurnFrame(value)).toBe(valid);
@@ -299,3 +392,94 @@ for (const { name, valid, value } of stop.interruptAnswers) {
     expect<unknown>(parseAgentStreamInterruptAnswer(value)).toEqual(valid ? value : null);
   });
 }
+
+describe("the to-do list frame", () => {
+  const plan = {
+    entries: [
+      { content: "Read the notes", phase: "Research", status: "completed" },
+      { blocker: "no key", content: "Call the API", status: "blocked" },
+    ],
+    kind: "plan",
+    seq: 4,
+    v: 1,
+  };
+
+  test("a list is read whole, an empty one and one with entries left out included", () => {
+    expect(isAgentStreamPlanFrame(plan)).toBe(true);
+    expect(isAgentStreamPlanFrame({ ...plan, entries: [] })).toBe(true);
+    expect(isAgentStreamPlanFrame({ ...plan, omitted: 3 })).toBe(true);
+  });
+
+  test("a list with an entry, a count or an envelope this reader does not know is refused", () => {
+    const entry = { content: "x", status: "pending" };
+    const refused = [
+      { ...plan, v: 2 },
+      { ...plan, kind: "subagents" },
+      { ...plan, seq: "4" },
+      { ...plan, omitted: -1 },
+      { ...plan, entries: undefined },
+      { ...plan, entries: [{ ...entry, status: "paused" }] },
+      { ...plan, entries: [{ status: "pending" }] },
+      { ...plan, entries: [{ ...entry, blocker: 1 }] },
+      { ...plan, entries: [{ ...entry, phase: null }] },
+      { ...plan, entries: Array(AGENT_STREAM_WORK_LIMITS.planEntries + 1).fill(entry) },
+      { ...plan, entries: [{ ...entry, content: "x".repeat(1_000) }] },
+    ];
+    expect(refused.filter(isAgentStreamPlanFrame)).toEqual([]);
+  });
+});
+
+describe("the subagents frame", () => {
+  const child = { id: "Scout", state: "running", title: "Read the code" };
+  const frame = { kind: "subagents", seq: 4, subagents: [child], v: 1 };
+
+  test("a subagent is read with its figures and without them", () => {
+    const figures = { activity: "grep", agent: "scout", endedAt: 9, startedAt: 5, toolCount: 0 };
+    expect(isAgentStreamSubagentsFrame(frame)).toBe(true);
+    expect(isAgentStreamSubagentsFrame({ ...frame, subagents: [{ ...child, ...figures }] })).toBe(
+      true
+    );
+    expect(isAgentStreamSubagentsFrame({ ...frame, omitted: 1, subagents: [] })).toBe(true);
+  });
+
+  test("a subagent's transcript cursor is read when a history request takes it as its cursor", () => {
+    const longest = "é".repeat(AGENT_STREAM_HISTORY_CURSOR_BYTES / 2);
+    for (const transcriptCursor of ["child.Scout", longest]) {
+      const subagents = [{ ...child, transcriptCursor }];
+      expect(isAgentStreamSubagentsFrame({ ...frame, subagents })).toBe(true);
+      expect(
+        parseAgentStreamHistoryRequest({ before: transcriptCursor, type: "history", v: 1 })
+      ).not.toBeNull();
+    }
+  });
+
+  test("a subagent this reader does not know refuses the frame", () => {
+    const refused = [
+      { ...frame, kind: "plan" },
+      { ...frame, subagents: {} },
+      { ...frame, subagents: Array(AGENT_STREAM_WORK_LIMITS.subagents + 1).fill(child) },
+      ...[
+        { state: "napping" },
+        { title: undefined },
+        { id: 3 },
+        { startedAt: "5" },
+        { endedAt: Number.NaN },
+        { toolCount: 1.5 },
+        { activity: "x".repeat(1_000) },
+        { transcriptCursor: "" },
+        { transcriptCursor: 7 },
+        { transcriptCursor: "é".repeat(AGENT_STREAM_HISTORY_CURSOR_BYTES / 2 + 1) },
+      ].map((change) => ({ ...frame, subagents: [{ ...child, ...change }] })),
+    ];
+    expect(refused.filter(isAgentStreamSubagentsFrame)).toEqual([]);
+  });
+
+  test("a subagent has ended once it is neither pending nor running", () => {
+    const states = ["pending", "running", "completed", "failed", "incomplete"] as const;
+    expect(states.filter((state) => agentStreamSubagentEnded({ state }))).toEqual([
+      "completed",
+      "failed",
+      "incomplete",
+    ]);
+  });
+});

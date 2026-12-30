@@ -17,6 +17,7 @@ import (
 func TestAnUnsettledApprovalKeepsQueueAndStaleReadPrecedence(t *testing.T) {
 	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.Evaluator.FactWait = -1
 	h.Issue("ACME-1", "ACME", 1, "A")
 	h.Issue("ACME-2", "ACME", 2, "A")
 	base := h.Origin.SHA("main")
@@ -90,8 +91,8 @@ func TestAnUnsettledApprovalKeepsQueueAndStaleReadPrecedence(t *testing.T) {
 
 	h.Dequeue(1)
 	unsettle("dequeued")
-	if run := posted("dequeued, its reviews unread", one); run.Conclusion != "failure" || run.Title != "Not judged: the reviews of #1" {
-		t.Fatalf("#1's run out of the queue with its reviews unread = %+v, want failure Not judged: the reviews of #1", run)
+	if run := posted("dequeued, its reviews unread", one); run.Conclusion != "failure" || run.Title != "Not judged: #1 waits for its reviews" {
+		t.Fatalf("#1's run out of the queue with its reviews unread = %+v, want failure Not judged: #1 waits for its reviews", run)
 	}
 
 	h.Clock.Advance(mergewindow.GitHubReadBound + time.Second)

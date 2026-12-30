@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	internal "github.com/sjawhar/envoy/internal/cipherclient"
 )
 
@@ -17,6 +18,13 @@ type (
 	LifetimeBoundError     = internal.LifetimeBoundError
 	GrantNeverEndsError    = internal.GrantNeverEndsError
 	SuccessorNotLaterError = internal.SuccessorNotLaterError
+	AccountSession         = internal.AccountSession
+	AccountSessionConfig   = internal.AccountSessionConfig
+	AirlockRelease         = internal.AirlockRelease
+	GitHubInstallation     = internal.GitHubInstallation
+	GitHubRepositoryTarget = internal.GitHubRepositoryTarget
+	PolicyRetry            = internal.PolicyRetry
+	ProjectedToken         = internal.ProjectedToken
 )
 
 const GrantRequiresLifetimeCode = internal.GrantRequiresLifetimeCode
@@ -88,3 +96,31 @@ func LifetimeBound(body []byte) *LifetimeBoundError { return internal.LifetimeBo
 func GrantNeverEnds(body []byte) *GrantNeverEndsError { return internal.GrantNeverEnds(body) }
 
 func SuccessorNotLater(body []byte) *SuccessorNotLaterError { return internal.SuccessorNotLater(body) }
+
+var ErrInvalidPodService = internal.ErrInvalidPodService
+
+func NewAccountSession(cfg AccountSessionConfig) (*AccountSession, error) {
+	return internal.NewAccountSession(cfg)
+}
+
+func NewGitHubRepositoryTarget(repository string) (GitHubRepositoryTarget, error) {
+	return internal.NewGitHubRepositoryTarget(repository)
+}
+
+func IsPolicyStale(status int, code string) bool { return internal.IsPolicyStale(status, code) }
+
+func NewPolicyRetry() PolicyRetry { return internal.NewPolicyRetry() }
+
+func NewProjectedToken(path string) *ProjectedToken { return internal.NewProjectedToken(path) }
+
+func TrustedBrokerURL(raw string) bool { return internal.TrustedBrokerURL(raw) }
+
+func WithoutTrailingSlashes(raw string) string { return internal.WithoutTrailingSlashes(raw) }
+
+func ValidService(service string) bool { return record.ValidService(service) }
+
+// MayDecide is record.MayDecide for a decider whose groups are not read: Dispatch relays decisions
+// and reads no group of the broker's.
+func MayDecide(kind, approver, service, login string) bool {
+	return record.MayDecide(kind, approver, service, login, nil)
+}

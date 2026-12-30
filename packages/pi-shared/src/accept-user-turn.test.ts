@@ -17,6 +17,7 @@ import {
 import { settledInRealTime, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { settled } from "@legion/test-fixtures/wait";
 import { type CommentOwner, commentFrame } from "../test/comment-frames";
+import { RecordedDispatch } from "../test/recorded-dispatch";
 import {
   ACCEPT_WITHDRAWN,
   type AcceptedUserTurnDelivery,
@@ -249,6 +250,92 @@ test("keeps the record when the accept fails, and the frame keeps its card", asy
   );
 });
 
+test.each([
+  { code: "ACCEPT_ALREADY_ACCEPTED", status: 409, keeps: false },
+  { code: "INTERNAL", status: 500, keeps: true },
+])("a kept request that Dispatch answers with $code is kept: $keeps", async (refused) => {
+  const session = host({
+    accept: () => {
+      throw new DispatchServiceError(refused.code, refused.status, "attempt 1 was refused");
+    },
+  });
+  const forgotten: string[] = [];
+  const accepting = acceptUserTurn({
+    rendered: renderInbound(personSends("Ship it?"), SESSION, DIRECT),
+    retained: {
+      forget: async ({ id, attempt }) => {
+        forgotten.push(`${id}#${attempt}`);
+      },
+      request: async (_delivery, create) => create?.(),
+    },
+    ...session,
+  });
+
+  if (refused.keeps) {
+    await expect(accepting).rejects.toThrow("attempt 1 was refused");
+    expect(session.refusals).toEqual([]);
+  } else {
+    expect(await accepting).toBeUndefined();
+    expect(session.refusals.map(({ reason }) => reason)).toEqual(["failed"]);
+  }
+  expect(forgotten).toEqual(refused.keeps ? [] : [`${MESSAGE}#1`]);
+});
+
+for (const [kind, frame] of [
+  ["message", personSends("!make deploy")],
+  ["post", personPosts("!make deploy")],
+] as const) {
+  test.each([
+    { ending: "is the turn when its kept request is sent again", isKept: true },
+    { ending: "is a card, and no turn, once that request is gone", isKept: false },
+  ])(`a ${kind} whose take lost its answer $ending`, async ({ isKept }) => {
+    const stored = new RecordedDispatch();
+    stored.stores(frame);
+    let losesAnswers = true;
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      const answer = await stored.answer(new URL(String(input)), init);
+      if (answer === undefined) throw new Error(`no route for ${String(input)}`);
+      if (losesAnswers) throw new TypeError("The socket connection was closed unexpectedly");
+      return answer;
+    }) as typeof fetch;
+    const dispatch = async (deadlineMs: number) =>
+      new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl, {
+        deadlineMs,
+        writeRetry: { ...DISPATCH_WRITE_RETRY, pause: async () => undefined },
+      });
+    let kept: RetainedUserTurnRequest | undefined;
+    const frameComes = (session: ReturnType<typeof host>) =>
+      acceptUserTurn({
+        ...session,
+        rendered: renderInbound(frame, SESSION, DIRECT),
+        retained: {
+          request: async (_delivery, create) => {
+            kept ??= create?.();
+            return kept;
+          },
+          forget: async () => {
+            kept = undefined;
+          },
+        },
+      });
+
+    const first = host({ dispatch });
+    await expect(frameComes(first)).rejects.toBeInstanceOf(DispatchWriteUnsettledError);
+    losesAnswers = false;
+    if (!isKept) kept = undefined;
+    const takes = stored.accepts.length;
+    const back = host({ dispatch, handledAlready: isKept ? [...first.recorded] : [] });
+    const accepted = taken(await frameComes(back));
+
+    expect(stored.accepts).toHaveLength(takes + 1);
+    expect(accepted?.turn).toEqual(
+      isKept ? { body: "!make deploy", messageId: MESSAGE, mode: "steer" } : undefined
+    );
+    expect(back.refusals.map(({ reason }) => reason)).toEqual(isKept ? [] : ["failed"]);
+    expect(kept === undefined).toBe(!isKept);
+  });
+}
+
 test("an attempt this session already handled is never accepted twice", async () => {
   const session = host({ handledAlready: [`${MESSAGE}#1`] });
   const accepted = await acceptUserTurn({
@@ -291,6 +378,30 @@ test("an accept that landed with no answer keeps the card under its own reason",
     expect(session.order).toEqual([`handle:${MESSAGE}#1`, `accept:${MESSAGE}#1`, "warn:landed"]);
     const refusal = session.refusals[0];
     expect(refusal?.reason === "landed" ? refusal.error : undefined).toBe(landed);
+  }
+});
+
+test("a take that Dispatch accepts of an attempt that a Stop withdrew is withdrawn, not a turn, and its request is forgotten", async () => {
+  const withdrawn = {
+    body: "Ship it.",
+    delivery: "steer",
+    withdrawn_at: "2026-09-30T00:00:01Z",
+  } as const;
+  for (const [frame, route, id] of [
+    [personSends("Ship it?"), "accept", "message_id"],
+    [personPosts("Ship it?"), "take", "comment_id"],
+  ] as const) {
+    const session = host({ [route]: () => ({ ...withdrawn, [id]: MESSAGE }) });
+    const accepted = await acceptUserTurn({
+      rendered: renderInbound(frame, SESSION, DIRECT),
+      ...session,
+    });
+    expect(accepted).toBe("withdrawn");
+    expect(session.order).toEqual([
+      `handle:${MESSAGE}#1`,
+      `${route}:${MESSAGE}#1`,
+      "warn:withdrawn",
+    ]);
   }
 });
 
@@ -696,7 +807,7 @@ describe("a person's direct post", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("a retained take that lost its answer stays pending when the frame comes again and finds no route, and is the turn once the route answers", async () => {
+  test("a retained take that lost its answer stays pending when the frame comes again and finds no route, though the session forgot the attempt, and is the turn once the route answers", async () => {
     const storedAt = "2026-12-03T04:05:06.123456789Z";
     let kept: RetainedUserTurnRequest | undefined;
     let forgotten = 0;
@@ -713,9 +824,9 @@ describe("a person's direct post", () => {
     let answer: () => Response = connectionLost;
     const { dispatch, sent } = wire(() => answer());
     const session = host({ dispatch });
-    const frameComes = (elapsedMs: number) =>
+    const frameComes = (elapsedMs: number, taker = session) =>
       acceptUserTurn({
-        ...session,
+        ...taker,
         frame: { storedAt, receivedAtMonotonicMs: performance.now() - elapsedMs },
         rendered: renderInbound(personPosts("Ship it?"), SESSION, DIRECT),
         retained,
@@ -731,6 +842,8 @@ describe("a person's direct post", () => {
 
     answer = noRoute;
     await expect(frameComes(500)).rejects.toBeInstanceOf(DispatchNoRouteError);
+    expect(kept).toBe(first);
+    await expect(frameComes(700, host({ dispatch }))).rejects.toBeInstanceOf(DispatchNoRouteError);
     expect(kept).toBe(first);
 
     answer = () =>

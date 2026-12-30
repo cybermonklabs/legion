@@ -405,10 +405,6 @@ func TestRenderKeepsAsterisksAndUnderscoresThatWouldPair(t *testing.T) {
 	}
 }
 
-// The read back a run's writing is held to (readsBackUnder, inlineSignature) holds a linked
-// image's link and link title: a writing that drops the link, drops its
-// title, moves the title onto the image or names another address reads back as another run, under
-// no reader, so the writer keeps none of them; the run's own writing reads back under every reader.
 func TestTheReadBackFailsARenderingThatLosesALinkedImagesLink(t *testing.T) {
 	t.Parallel()
 	nodes := []*Node{
@@ -638,10 +634,6 @@ func TestRenderLeavesABlockFinalBackslashAlone(t *testing.T) {
 	}
 }
 
-// A `]` inside link text closes the link's label early: `[a]b](url)` reads back as plain text
-// with the link gone, and text like `[x]: /u` makes the line a link reference definition that
-// Parse refuses and the write parse drops. The image case already escapes `]` in alt text for the
-// same reason.
 func TestRenderEscapesBracketsInLinkText(t *testing.T) {
 	t.Parallel()
 	for _, text := range []string{

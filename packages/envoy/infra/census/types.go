@@ -53,10 +53,9 @@ func (result Result) Validate() error {
 }
 func reasonCode(code ReasonCode) bool {
 	switch code {
-	case ReasonInvalidInput, ReasonReadFailed, ReasonRunningCensus, ReasonJobFailed, ReasonJobDeadline, ReasonLayoutUnreadable, ReasonLayoutHold,
-		ReasonLayoutChanged, ReasonLayoutRecentRelease, ReasonHoldUnreadable, ReasonHoldActive, ReasonHoldChanged, ReasonHoldRecentRelease,
-		ReasonTokenMint, ReasonTokenExpiry, ReasonCensusOutput, ReasonServerMissing, ReasonServerRecentChange, ReasonClosedRecent,
-		ReasonClosedWindow, ReasonServerBuild, ReasonGateChanged:
+	case ReasonInvalidInput, ReasonReadFailed, ReasonRunningCensus, ReasonJobFailed, ReasonJobDeadline, ReasonHoldUnreadable, ReasonHoldActive,
+		ReasonHoldInactive, ReasonHoldChanged, ReasonHoldRecentRelease, ReasonTokenMint, ReasonTokenExpiry, ReasonCensusOutput, ReasonServerMissing,
+		ReasonServerRecentChange, ReasonClosedRecent, ReasonClosedWindow, ReasonServerBuild:
 		return true
 	default:
 		return false
@@ -64,20 +63,35 @@ func reasonCode(code ReasonCode) bool {
 }
 
 type Provenance struct{ RunID, Attempt, Commit string }
+
+// Hub is the hub that a census read: the namespace and the name of its StatefulSet, and which object of
+// that name it was, at which generation.
+type Hub struct {
+	Namespace   string `json:"namespace"`
+	StatefulSet string `json:"statefulSet"`
+	UID         string `json:"uid"`
+	Generation  int64  `json:"generation"`
+}
+
+func (h Hub) String() string { return h.Namespace + "/" + h.StatefulSet }
+
 type Reading struct {
+	Hub                Hub             `json:"hub,omitzero"`
 	StartedAt          string          `json:"startedAt"`
 	FinishedAt         string          `json:"finishedAt"`
 	GuardLookbackNanos string          `json:"guardLookbackNanos"`
 	Servers            []ServerReading `json:"servers"`
+	Hold               *HoldReading    `json:"hold,omitempty"`
 }
 type ServerReading struct {
-	Name         string       `json:"name"`
-	ID           string       `json:"id"`
-	VarzBefore   *Varz        `json:"varzBefore"`
-	VarzAfter    *Varz        `json:"varzAfter"`
-	Healthz      Health       `json:"healthz"`
-	ClosedWindow ClosedWindow `json:"closedWindow"`
-	Connections  []Connection `json:"connections"`
+	Name         string        `json:"name"`
+	ID           string        `json:"id"`
+	VarzBefore   *Varz         `json:"varzBefore"`
+	VarzAfter    *Varz         `json:"varzAfter"`
+	Healthz      Health        `json:"healthz"`
+	ClosedWindow ClosedWindow  `json:"closedWindow"`
+	Connections  []Connection  `json:"connections"`
+	Login        *LoginReading `json:"login,omitempty"`
 }
 type Varz struct {
 	Version        string `json:"version"`
@@ -107,4 +121,6 @@ type Connection struct {
 	Start          string          `json:"start"`
 	Stop           string          `json:"stop"`
 	Reason         string          `json:"reason"`
+	LoginLevel     *int            `json:"loginLevel,omitempty"`
+	Named          bool            `json:"named,omitempty"`
 }

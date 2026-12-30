@@ -11,10 +11,22 @@ import (
 
 const legionTokenAlphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
 
+// The subjects of an operator's two calls to the catch-up service.
+const (
+	CatchupOperatorReportSubject    = CatchupPrefix + "report.operator"
+	CatchupOperatorGiveAgainSubject = CatchupPrefix + "give_again.operator"
+)
+
 func ValidSubjectToken(token string) bool {
 	return token != "" && utf8.ValidString(token) && !strings.ContainsFunc(token, func(r rune) bool {
 		return r == '.' || r == '*' || r == '>' || unicode.IsSpace(r) || unicode.IsControl(r)
 	})
+}
+
+// ValidRole reports whether role is one subject token of at most RoleMaxBytes bytes, a role that
+// some project's mailbox subject can name.
+func ValidRole(role string) bool {
+	return len(role) <= RoleMaxBytes && ValidSubjectToken(role)
 }
 
 func ValidNativeSessionID(sid string) bool {
@@ -137,8 +149,21 @@ func SessionServiceSubject(verb, sid, ctx string) (string, error) {
 	return bounded(subject)
 }
 
-func RoleCatchupSubject(sid, ctx string) (string, error) {
-	return underContext(RoleServicePrefix+"catchup.session.", sid, ctx)
+// RoleCallSubject is the subject of a session's call to the role service: a RoleCallVerb of a session
+// that holds a role or claims one.
+func RoleCallSubject(verb, sid, ctx string) (string, error) {
+	if !slices.Contains(roleCallVerbs, verb) {
+		return "", fmt.Errorf("native: %q is not a role call", verb)
+	}
+	return underContext(RoleServicePrefix+verb+".session.", sid, ctx)
+}
+
+// RoleHoldersSubject is the subject on which Dispatch, signed in as identity, reads every held role.
+func RoleHoldersSubject(identity string) (string, error) {
+	if !ValidSubjectToken(identity) {
+		return "", fmt.Errorf("native: identity %q is not one subject token", identity)
+	}
+	return bounded(RoleHoldersPrefix + identity)
 }
 
 const roleChainPrefix = RoleServicePrefix + RoleChainVerb + "."
@@ -179,6 +204,17 @@ func ParseRoleChainSubject(subject string) (caller, identity string, ok bool) {
 
 func SessionReplyPrefix(sid, ctx string) (string, error) {
 	return underContext(SessionInboxPrefix, sid, ctx)
+}
+
+// SessionServiceReplyPrefix is the prefix of the replies that a session's context takes from the read
+// service, whose requests SessionServiceSubject names. The read service may publish none of the
+// context's other replies.
+func SessionServiceReplyPrefix(sid, ctx string) (string, error) {
+	prefix, err := SessionReplyPrefix(sid, ctx)
+	if err != nil {
+		return "", err
+	}
+	return prefix + "." + CatchupReplyToken, nil
 }
 
 func CopyFenceSubject(partition uint64) string {

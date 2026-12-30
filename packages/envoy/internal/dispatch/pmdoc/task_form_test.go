@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/parser"
 	gmtext "github.com/yuin/goldmark/text"
@@ -324,16 +325,6 @@ func taskFormNearRefusesHTML(name string) bool {
 	return name != "inline-escaped-box" && name != "inline-two-spaces" && name != "task-form-typed-plan_role" && name != "plan-role-outside-task"
 }
 
-func renderingReadsBack(t *testing.T, doc *Node) bool {
-	t.Helper()
-	markdown, err := Render(doc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	read, err := ParseRendering(markdown)
-	return err == nil && read.Equal(doc)
-}
-
 func expectTaskFormSource(t *testing.T, markdown string, oracle *Node) {
 	t.Helper()
 	blocks, err := VersionSource(markdown)
@@ -513,7 +504,7 @@ func TestTaskFormReadings(t *testing.T) {
 				} {
 					t.Run(spelling.name, func(t *testing.T) {
 						t.Run("Parse", func(t *testing.T) {
-							doc, err := Parse(LineFeeds(spelling.markdown))
+							doc, err := Parse(lineending.ToLF(spelling.markdown))
 							if refused {
 								if !errors.Is(err, ErrBlockHTML) {
 									t.Fatalf("Parse = %v, want ErrBlockHTML", err)
@@ -544,9 +535,9 @@ func TestTaskFormReadings(t *testing.T) {
 						})
 						t.Run("ParseWritten", func(t *testing.T) {
 							doc, readback, err := ParseWritten(spelling.markdown, nil)
-							if refused && !renderingReadsBack(t, oracle) {
-								if !errors.Is(err, ErrMisreadRendering) {
-									t.Fatalf("ParseWritten = %v, want the refusal of its rendering (ErrMisreadRendering)", err)
+							if refused {
+								if !errors.Is(err, ErrBlockHTML) {
+									t.Fatalf("ParseWritten = %v, want ErrBlockHTML", err)
 								}
 								return
 							}
@@ -597,6 +588,12 @@ func TestTaskFormReadings(t *testing.T) {
 							})
 						}
 						t.Run("VersionSource", func(t *testing.T) {
+							if refused {
+								if _, err := VersionSource(spelling.markdown); !errors.Is(err, ErrBlockHTML) {
+									t.Fatalf("VersionSource = %v, want ErrBlockHTML", err)
+								}
+								return
+							}
 							expectTaskFormSource(t, spelling.markdown, oracle)
 						})
 					})

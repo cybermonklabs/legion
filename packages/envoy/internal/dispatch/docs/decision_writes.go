@@ -26,7 +26,7 @@ func (r *issueRestore) writeDecisionsDocument(ctx context.Context) (int64, error
 	dropped := func(node *pmdoc.Node) bool {
 		return drop[node.ID()]
 	}
-	err := r.applyDecisionsStep(ctx, r.decisions.id, func(doc *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction)), form pmdoc.Form) error {
+	err := r.applyDecisionsStep(ctx, r.decisions.id, func(doc *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
 		tree := current.Node()
 		if tree == nil {
 			return fmt.Errorf("the decisions document of %s is outside the Proof schema, so the decisions step cannot read its sections", r.issue)
@@ -46,7 +46,7 @@ func (r *issueRestore) writeDecisionsDocument(ctx context.Context) (int64, error
 		if err != nil {
 			return err
 		}
-		_, err = rewriteLive(doc, nil, form, r.service.spellerOf(ctx, r.decisions.id, form, pathDecisionsStep), func(live *pmdoc.Node) bool {
+		_, err = rewriteLive(doc, func(live *pmdoc.Node) bool {
 			next, took := withoutBlocksFilled(live, dropped)
 			if !took {
 				return false
@@ -122,7 +122,7 @@ func (r *issueRestore) writeSpec(ctx context.Context) (int64, error) {
 	var refused error
 	var pointerLine string
 	var headingAdded bool
-	err = r.applyDecisionsStep(ctx, r.spec.id, func(doc *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction)), form pmdoc.Form) error {
+	err = r.applyDecisionsStep(ctx, r.spec.id, func(doc *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
 		if current.Node() == nil {
 			return fmt.Errorf("the spec of %s is outside the Proof schema, so the decisions step cannot write into it", r.issue)
 		}
@@ -131,7 +131,7 @@ func (r *issueRestore) writeSpec(ctx context.Context) (int64, error) {
 		if err != nil {
 			return err
 		}
-		_, err = rewriteLive(doc, nil, form, r.service.spellerOf(ctx, r.spec.id, form, pathDecisionsStep), func(live *pmdoc.Node) bool {
+		_, err = rewriteLive(doc, func(live *pmdoc.Node) bool {
 			for _, block := range added {
 				id := block.ID()
 				if blockIDHeld(live, id) {
@@ -288,7 +288,7 @@ func (r *issueRestore) writePresentDocuments(ctx context.Context) error {
 		}
 		document := r.documents[id]
 		edits := r.present[id]
-		err := r.applyDecisionsStep(ctx, id, func(doc *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction)), form pmdoc.Form) error {
+		err := r.applyDecisionsStep(ctx, id, func(doc *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
 			if current.Node() == nil {
 				return fmt.Errorf("%s is outside the Proof schema, so the decisions step cannot write into it", document.address)
 			}
@@ -297,7 +297,7 @@ func (r *issueRestore) writePresentDocuments(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			_, err = rewriteLive(doc, nil, form, r.service.spellerOf(ctx, id, form, pathDecisionsStep), func(live *pmdoc.Node) bool {
+			_, err = rewriteLive(doc, func(live *pmdoc.Node) bool {
 				return r.writePresent(id, live, edits, withAsk)
 			})
 			return err
@@ -358,7 +358,7 @@ func withDecisionsPartBlocks(children, blocks []*pmdoc.Node, pointer func(*pmdoc
 
 // kept for one release: decisions-step
 func (r *issueRestore) restoredAskBlock(ctx context.Context, restore *restoredBlock, nodes map[string]askNodeAnswer) (*pmdoc.Node, error) {
-	decided := model.NewAskEditPrevious(restore.row)
+	decided := restore.row.Previous()
 	attrs := pmdoc.Attrs{BlockID: pmdoc.Some(restore.id)}
 	values := pmdoc.AskOfValues(&attrs.Block)
 	values.SetUrgency(pmdoc.AskUrgency(decided.Urgency))
@@ -389,28 +389,23 @@ func (r *issueRestore) restoredAskBlock(ctx context.Context, restore *restoredBl
 	if err != nil {
 		return nil, err
 	}
-	w := r.service.searchesOf(ctx)
 	if source != nil {
 		content, _ := pmdoc.TypedContent(source)
-		block, asks, err := askBlockFrom(w, typ, attrs, content, readings, decided)
-		if errors.Is(err, errSpellBeforeLock) {
-			return nil, err
-		}
-		if err == nil && asks {
+		if block, asks, err := askBlockFrom(typ, attrs, content, readings, decided); err == nil && asks {
 			return kept(block), nil
 		}
 	}
 	budget := pmdoc.NewWriteBudget()
-	content, err := questionBlocks(w, normalizeAskQuestion(decided.Question), budget, inlineWithHardBreaks)
+	content, err := questionBlocks(normalizeAskQuestion(decided.Question), budget, inlineWithHardBreaks)
 	if err != nil {
 		return nil, fmt.Errorf("write the question of ask %s: %w", restore.row.ID, err)
 	}
-	if list, err := editedOptionList(w, nil, normalizeAskOptions(decided.Options), budget, inlineWithHardBreaks); err != nil {
+	if list, err := editedOptionList(nil, normalizeAskOptions(decided.Options), budget, inlineWithHardBreaks); err != nil {
 		return nil, fmt.Errorf("write the options of ask %s: %w", restore.row.ID, err)
 	} else if list != nil {
 		content = append(content, list)
 	}
-	block, asks, err := askBlockFrom(w, typ, attrs, content, readings, decided)
+	block, asks, err := askBlockFrom(typ, attrs, content, readings, decided)
 	if err != nil {
 		return nil, fmt.Errorf("write the block of ask %s: %w", restore.row.ID, err)
 	}
@@ -435,10 +430,10 @@ func restoredBlockType(ask string, source *pmdoc.Node, indexed string) (string, 
 }
 
 // kept for one release: decisions-step
-func askBlockFrom(w writeSearches, typ string, attrs pmdoc.Attrs, content, readings []*pmdoc.Node, decided model.AskEditPrevious) (*pmdoc.Node, bool, error) {
+func askBlockFrom(typ string, attrs pmdoc.Attrs, content, readings []*pmdoc.Node, decided model.AskEditPrevious) (*pmdoc.Node, bool, error) {
 	children := append(slices.Clone(content), readings...)
 	attrs.Block = maps.Clone(attrs.Block)
-	block, err := parsedTypedBlock(w, &pmdoc.Node{Type: typ, Attrs: attrs, Children: children})
+	block, err := parsedTypedBlock(&pmdoc.Node{Type: typ, Attrs: attrs, Children: children})
 	if err != nil {
 		return nil, false, err
 	}
@@ -580,7 +575,7 @@ func (r *issueRestore) movedBlockOf(ctx context.Context, restore *restoredBlock)
 		restore.shape = restoredShape{added: pointers}
 	}
 	// kept for one release: stored-ask-state
-	blocks, _ := readableAskBlocks(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{node}})
+	blocks := readableAskBlocks(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{node}})
 	read, err := readBlockAsks(ctx, r.tx, r.spec.id, nil, blocks, readCopiedAskSources)
 	if err != nil {
 		return nil, err
@@ -601,12 +596,12 @@ func (r *issueRestore) movedBlockOf(ctx context.Context, restore *restoredBlock)
 	default:
 		withoutStoredAskAttributes(node)
 	}
-	return movedAskBlock(r.service.searchesOf(ctx), node, restore)
+	return movedAskBlock(node, restore)
 }
 
 // kept for one release: decisions-step
-func movedAskBlock(w writeSearches, node *pmdoc.Node, restore *restoredBlock) (*pmdoc.Node, error) {
-	block, err := parsedTypedBlock(w, node)
+func movedAskBlock(node *pmdoc.Node, restore *restoredBlock) (*pmdoc.Node, error) {
+	block, err := parsedTypedBlock(node)
 	if err != nil {
 		return nil, fmt.Errorf("write the ask block %s of the decisions document, which no row names, into the spec: %w", restore.work.BlockID, err)
 	}

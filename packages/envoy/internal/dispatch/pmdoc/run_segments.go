@@ -64,8 +64,6 @@ type runSegments struct {
 	at                           []int
 	fused                        []bool
 	broken                       bool
-	memo                         *spellMemo
-	budget                       *spellBudget
 	groups                       []int
 	groupLabels, groupSignatures [][]string
 	readings                     []segmentReading
@@ -285,7 +283,7 @@ func (s *runSegments) read(written []byte, spelling runSpelling, whole map[[sha2
 				depth, read = whole[sha256.Sum256(written)]
 			}
 			if !read {
-				depth = s.memo.readsBackUnder(written[start:end], s.prefix, s.groupLabels[group], s.groupSignatures[group], s.budget)
+				depth = readsBackUnder(written[start:end], s.prefix, s.groupLabels[group], s.groupSignatures[group])
 			}
 			reading := segmentReading{depth: depth}
 			if depth < readBackReaderCount {
@@ -368,7 +366,7 @@ func (r *renderer) spellBySegment(s *runSegments, from int, context inlineContex
 		}
 	}
 	if !read {
-		depth = s.memo.readsBackUnder(written, s.prefix, labels, signature, s.budget)
+		depth = readsBackUnder(written, s.prefix, labels, signature)
 	}
 	return depth > 0
 }
@@ -412,7 +410,7 @@ func (s *runSegments) segmentDepth(reading segmentReading, first, last, segment 
 		nodes = s.nodesOf(segment, segment+1)
 		s.segmentNodes[segment] = nodes
 	}
-	depth := s.memo.readsBackUnder(written, s.prefix, referencedLabels(nodes), inlineSignature(nodes), s.budget)
+	depth := readsBackUnder(written, s.prefix, referencedLabels(nodes), inlineSignature(nodes))
 	s.segmentReads[key] = depth
 	return depth
 }

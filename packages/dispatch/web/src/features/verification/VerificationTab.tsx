@@ -300,7 +300,15 @@ function Heads({ check }: { check: CheckBlock }): ReactNode {
   );
 }
 
-function Check({ check, issueKey }: { check: CheckBlock; issueKey: string }): ReactNode {
+function Check({
+  active,
+  check,
+  issueKey,
+}: {
+  active: boolean;
+  check: CheckBlock;
+  issueKey: string;
+}): ReactNode {
   const stands = check.pass_stands.answer;
   const label = PASS_STANDS_LABELS[stands];
   const tone = PASS_STANDS_TEXT[stands];
@@ -361,16 +369,27 @@ function Check({ check, issueKey }: { check: CheckBlock; issueKey: string }): Re
         </Fact>
       </dl>
       <BlockReferences reference={check.ref} />
-      <CheckResults check={check} issueKey={issueKey} />
+      <CheckResults active={active} check={check} issueKey={issueKey} />
     </li>
   );
 }
 
-function CheckResults({ check, issueKey }: { check: CheckBlock; issueKey: string }): ReactNode {
+function CheckResults({
+  active,
+  check,
+  issueKey,
+}: {
+  active: boolean;
+  check: CheckBlock;
+  issueKey: string;
+}): ReactNode {
   const kept = check.results ?? [];
   const earlier = Math.max(0, (check.result_count ?? kept.length) - kept.length);
   const [open, setOpen] = useState(false);
-  const history = useQuery({ ...checkHistoryQuery(issueKey, check.block_id), enabled: open });
+  const history = useQuery({
+    ...checkHistoryQuery(issueKey, check.block_id),
+    enabled: active && open,
+  });
   const opened = open
     ? history.data?.checks?.find((row) => row.block_id === check.block_id)
     : undefined;
@@ -423,8 +442,20 @@ function CheckResults({ check, issueKey }: { check: CheckBlock; issueKey: string
   );
 }
 
-function Checks({ issueKey, markEmpty }: { issueKey: string; markEmpty: boolean }): ReactNode {
-  const results = useQuery(standingResultsQuery(issueKey, true));
+function Checks({
+  active,
+  issueKey,
+  markEmpty,
+}: {
+  active: boolean;
+  issueKey: string;
+  markEmpty: boolean;
+}): ReactNode {
+  const results = useQuery({
+    ...standingResultsQuery(issueKey, true),
+    enabled: active,
+    staleTime: 0,
+  });
 
   if (results.isPending) {
     return (
@@ -456,13 +487,14 @@ function Checks({ issueKey, markEmpty }: { issueKey: string; markEmpty: boolean 
   return (
     <ul aria-label="Checks" className="space-y-3" data-testid="verification-checks">
       {(results.data.checks ?? []).map((check) => (
-        <Check check={check} issueKey={issueKey} key={check.block_id} />
+        <Check active={active} check={check} issueKey={issueKey} key={check.block_id} />
       ))}
     </ul>
   );
 }
 
 export function VerificationTab({
+  active = true,
   artifact,
   children,
   documentHasWords,
@@ -489,7 +521,7 @@ export function VerificationTab({
   return (
     <section className="space-y-4" data-testid="verification-tab">
       {children}
-      <Checks issueKey={issueKey} markEmpty={documentHasWords === false} />
+      <Checks active={active} issueKey={issueKey} markEmpty={documentHasWords === false} />
     </section>
   );
 }

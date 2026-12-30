@@ -1,3 +1,0 @@
-[^n]: <style>
-    x
-    </style>

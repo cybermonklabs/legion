@@ -7,7 +7,7 @@ want=4
 work=${TEST_TMPDIR:?Bazel sets TEST_TMPDIR}/entry-test-contract
 rm -rf "$work"
 src=$work/runfiles
-mkdir -p "$src/_main/$package/entries" "$src/_main/fake/pkg/pkg_test_" \
+mkdir -p "$src/_main/$package/entries" "$src/_main/fake/pkg/pkg_test_" "$src/_main/fake/more/more_test_" \
   "$src/_main/fake/pkg/testdata/fuzz/FuzzStub" "$src/_main/stub" "$work/bin"
 printf 'go test fuzz v1\nuint64(1)\n' > "$src/_main/fake/pkg/testdata/fuzz/FuzzStub/seed-1"
 : > "$src/_main/$package/entries/step-stub.json"
@@ -58,6 +58,12 @@ esac
 EOF
 cat > "$src/_main/fake/pkg/pkg_test_/pkg_test" <<'EOF'
 #!/usr/bin/env bash
+if [ "${GO_TEST_WRAP:-0}" = 1 ] && [ "${BINARY_STUB:-seeds}" != unreported ]; then
+  [ "${BINARY_STUB:-seeds}" != case-fails ] || case_failure='<failure message="Failed"></failure>'
+  printf '<testsuites>\n\t<testsuite name="fake/pkg.TestStub">\n\t\t<testcase name="TestStub">%s</testcase>\n\t</testsuite>\n</testsuites>' \
+    "${case_failure:-}" > "$XML_OUTPUT_FILE"
+  [ -z "${case_failure:-}" ] || exit 1
+fi
 case ${BINARY_STUB:-seeds} in
   replay)
     [[ ! ${LEANCOPY_SEED+x} && ! ${LEANCOPY_DURATION+x} && ! ${LEANCOPY_COUNT+x} &&
@@ -65,13 +71,13 @@ case ${BINARY_STUB:-seeds} in
     [ -f testdata/fuzz/FuzzStub/seed-1 ] || exit 2
     printf '{"Action":"%s","Package":"fake/pkg","Test":"FuzzStub/seed-1"}\n' "$REPLAY_RESULT"
     ;;
-  seeds | noplant)
+  seeds | noplant | unreported)
     if [ -n "${LEANCOPY_COUNT:-}" ] && [ -n "${LEANCOPY_DURATION:-}" ]; then
       echo "    stub_test.go:2: LEANCOPY_COUNT and LEANCOPY_DURATION are both set"
       exit 1
     fi
     count=${LEANCOPY_COUNT:-5}
-    if [ "${LEANCOMPARE_PLANT:-}" = 1 ] && [ "${BINARY_STUB:-seeds}" = seeds ]; then
+    if [ "${LEANCOMPARE_PLANT:-}" = 1 ] && [ "${BINARY_STUB:-seeds}" != noplant ]; then
       echo "$LEANCOPY_SEED" >> "$LEANCOPY_FAILURES"
       echo "    stub_test.go:3: seed $LEANCOPY_SEED: events[0]: Generation is 2 in Go and 1 in the copy"
       echo "    stub_test.go:4: leancopy seeds: first=$LEANCOPY_SEED count=$count"
@@ -89,16 +95,22 @@ case ${BINARY_STUB:-seeds} in
     ;;
 esac
 EOF
-cat > "$work/bin/go" <<'EOF'
+cat > "$src/_main/fake/more/more_test_/more_test" <<'EOF'
+#!/usr/bin/env bash
+[ "${GO_TEST_WRAP:-0}" != 1 ] || printf '<testsuites><testsuite name="fake/more.TestMore"><testcase name="TestMore"></testcase></testsuite></testsuites>' > "$XML_OUTPUT_FILE"
+EOF
+cat > "$src/_main/stub/test2json" <<'EOF'
 #!/usr/bin/env bash
 cat
 EOF
-chmod +x "$src/_main/stub/leancores" "$src/_main/stub/fuzz" "$src/_main/fake/pkg/pkg_test_/pkg_test" "$work/bin/go"
+chmod +x "$src/_main/stub/leancores" "$src/_main/stub/fuzz" "$src/_main/fake/pkg/pkg_test_/pkg_test" \
+  "$src/_main/fake/more/more_test_/more_test" "$src/_main/stub/test2json"
 
 failed=0
 pass() { echo "PASS: $*"; }
 fail() { echo "FAIL: $*" >&2; failed=1; }
 
+more=()
 run() {
   local name=$1 mode_args
   read -r -a mode_args <<< "$2"
@@ -107,10 +119,10 @@ run() {
   mkdir -p "$dir/tmp" "$dir/outputs"
   status=0
   env -i "PATH=$work/bin:$PATH" "TEST_SRCDIR=$src" "TEST_TMPDIR=$dir/tmp" "TEST_TIMEOUT=60" \
-    "TEST_UNDECLARED_OUTPUTS_DIR=$dir/outputs" "LEANCORES=_main/stub/leancores" \
+    "TEST_UNDECLARED_OUTPUTS_DIR=$dir/outputs" "LEANCORES=_main/stub/leancores" "TEST2JSON=_main/stub/test2json" \
     "FUZZ_BINARY=_main/stub/fuzz" "FUZZ_RECORD=$dir/record" "LEANCOMPARE_TARGET=step_stub_${mode_args[0]}_compare" "$@" \
     bash "$script" "${mode_args[@]}" "_main/$package/entries/step-stub.json" \
-    _main/fake/pkg/pkg_test_/pkg_test > "$dir/out" 2> "$dir/err" || status=$?
+    _main/fake/pkg/pkg_test_/pkg_test ${more[@]+"${more[@]}"} > "$dir/out" 2> "$dir/err" || status=$?
   last=$(tail -n 1 "$dir/out")
   record=$dir/record
 }
@@ -153,7 +165,7 @@ for failure in new none; do
   mkdir -p "$run/tmp" "$run/outputs"
   status=0
   env -i "PATH=$work/bin:$PATH" "TEST_SRCDIR=$src" "TEST_TMPDIR=$run/tmp" "TEST_TIMEOUT=60" \
-    "TEST_UNDECLARED_OUTPUTS_DIR=$run/outputs" "LEANCORES=_main/stub/leancores" \
+    "TEST_UNDECLARED_OUTPUTS_DIR=$run/outputs" "LEANCORES=_main/stub/leancores" "TEST2JSON=_main/stub/test2json" \
     "FUZZ_BINARY=_main/stub/fuzz" "FUZZ_FAILURE=$failure" "FUZZ_RECORD=$run/record" \
     bash "$script" fuzz "_main/$package/entries/step-stub.json" \
     _main/fake/pkg/pkg_test_/pkg_test > "$run/out" 2>&1 || status=$?
@@ -259,6 +271,27 @@ else
   fail "fixed-blind: no failure names the control"
 fi
 
+reported() {
+  local dir=$work/run-$1 cases roots
+  cases=$(grep -c '<testcase ' "$dir/test.xml" 2> /dev/null || true)
+  roots=$(grep -o '</\?testsuites>' "$dir/test.xml" 2> /dev/null | tr -d '\n' || true)
+  if [ "${cases:-0}" != "$2" ] || { [ "$2" = 0 ] && [ -e "$dir/test.xml" ]; } ||
+    { [ "$2" != 0 ] && [ "$roots" != '<testsuites></testsuites>' ]; }; then
+    fail "$1: the target's report holds '${cases:-no}' cases under '$roots', want $2 under one root (0 is no report)"
+    cat "$dir/test.xml" "$dir/out" "$dir/err" >&2 || true
+  else
+    pass "$1: the target's report holds $2 cases"
+  fi
+}
+for result in clean:zero:1 wrong-base:nonzero:0 case-fails:nonzero:1 unreported:zero:0 clean-more:zero:2 unreported-more:zero:0; do
+  IFS=: read -r stub code cases <<< "$result"
+  more=()
+  [ "$stub" = "${stub%-more}" ] || more=(_main/fake/more/more_test_/more_test)
+  run "report-$stub" 'fixed-seed 100 5 ^TestStub$' "${fixed[@]}" "XML_OUTPUT_FILE=$work/run-report-$stub/test.xml" "BINARY_STUB=$(sed -e 's/-more$//' -e 's/^clean$/seeds/' <<< "$stub")"
+  exits "report-$stub" "$code"
+  reported "report-$stub" "$cases"
+done
+
 for result in skip pass duplicate missing; do
   replay_result=$result
   case $result in
@@ -272,11 +305,11 @@ for result in skip pass duplicate missing; do
       rm "$overlay/seed-1" "$src/_main/fake/pkg/testdata/fuzz/FuzzStub/seed-1"
       ;;
   esac
-  run=$work/replay-$result
+  run=$work/run-replay-$result
   mkdir -p "$run/tmp"
   status=0
-  env -i "PATH=$work/bin:$PATH" "TEST_SRCDIR=$src" "TEST_TMPDIR=$run/tmp" \
-    "LEANCORES=_main/stub/leancores" "REPLAY_RESULT=$replay_result" BINARY_STUB=replay \
+  env -i "PATH=$work/bin:$PATH" "TEST_SRCDIR=$src" "TEST_TMPDIR=$run/tmp" "XML_OUTPUT_FILE=$run/test.xml" \
+    "LEANCORES=_main/stub/leancores" "TEST2JSON=_main/stub/test2json" "REPLAY_RESULT=$replay_result" BINARY_STUB=replay \
     LEANCOPY_SEED=1 LEANCOPY_DURATION=1h LEANCOPY_COUNT=12 LEANCOPY_FAILURES=ignore LEANCOMPARE_PLANT=1 \
     bash "$script" entry 2100 "_main/$package/entries/step-stub.json" \
     _main/fake/pkg/pkg_test_/pkg_test > "$run/out" 2>&1 || status=$?
@@ -299,5 +332,8 @@ for result in skip pass duplicate missing; do
       failed=1
       ;;
   esac
+  cases=0
+  [ "$result" != pass ] || cases=1
+  reported "replay-$result" "$cases"
 done
 exit "$failed"

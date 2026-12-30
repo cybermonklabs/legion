@@ -9,11 +9,36 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// OwnerLockNamespace is apart from the Legion fence's gate (legion.FenceGateNamespace, "FENC")
+// and its activation lock (legion.FenceActivationNamespace, "FENA"), so an owner lock never waits
+// on either.
 const OwnerLockNamespace int32 = 0x4F574E52
 
 const OwnerLockProtocol = 1
 
 const OwnerLockLegacyWindow = 10 * time.Minute
+
+const deploymentDeliveryEvidenceLock = `hashtext('dispatch-delivery-evidence-deployment'), 0`
+
+// LockDeliveryEvidenceForAdmission excludes concurrent evidence writes through the admission
+// commit. Acquire it after the existing graph lock and before taking issue owner locks.
+func LockDeliveryEvidenceForAdmission(ctx context.Context, tx pgx.Tx) error {
+	if err := ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(`+deploymentDeliveryEvidenceLock+`)`); err != nil {
+		return fmt.Errorf("lock delivery evidence for checked admission: %w", err)
+	}
+	return nil
+}
+
+// LockDeliveryEvidence lets evidence writers run together and excludes checked admission until
+// their writes commit. Take it before repository, pull request or owner locks, and before the
+// transaction's first write, so that the wait itself adds no transaction id. A transaction
+// that already takes the graph lock exclusively has the required hold.
+func LockDeliveryEvidence(ctx context.Context, tx pgx.Tx) error {
+	if err := ExecLockWait(ctx, tx, `select pg_advisory_xact_lock_shared(`+deploymentDeliveryEvidenceLock+`)`); err != nil {
+		return fmt.Errorf("lock delivery evidence for write: %w", err)
+	}
+	return nil
+}
 
 type OwnerKind string
 
@@ -55,20 +80,21 @@ type OwnerLocker interface {
 
 const (
 	ownerLock        = `select pg_advisory_xact_lock($1, hashtext($2::text)) as owner_lock`
-	ownersLock       = `select locked_key from public.owner_lock('exclusive', $1, $2::text[], 0, 0) as owner_lock`
-	ownersLockShared = `select locked_key from public.owner_lock('shared', $1, $2::text[], 0, 0) as owner_lock`
-	ownersTryLock    = `select locked_key from public.owner_lock('try', $1, $2::text[], 0, 0) as owner_lock`
+	ownersLock       = `select locked_key from public.owner_lock('exclusive'::pg_catalog.text, $1::pg_catalog.int4, $2::pg_catalog.text[], 0::pg_catalog.float8, 0::pg_catalog.float8) as owner_lock`
+	ownersLockShared = `select locked_key from public.owner_lock('shared'::pg_catalog.text, $1::pg_catalog.int4, $2::pg_catalog.text[], 0::pg_catalog.float8, 0::pg_catalog.float8) as owner_lock`
+	ownersTryLock    = `select locked_key from public.owner_lock('try'::pg_catalog.text, $1::pg_catalog.int4, $2::pg_catalog.text[], 0::pg_catalog.float8, 0::pg_catalog.float8) as owner_lock`
 )
 
 type ownerLockLevel struct {
 	statement string
 	skips     bool
 	named     string
+	mode      turnMode
 }
 
 var (
-	ownerLockExclusive = &ownerLockLevel{statement: ownersLock}
-	ownerLockShared    = &ownerLockLevel{statement: ownersLockShared, named: " for share"}
+	ownerLockExclusive = &ownerLockLevel{statement: ownersLock, mode: turnExclusive}
+	ownerLockShared    = &ownerLockLevel{statement: ownersLockShared, named: " for share", mode: turnShared}
 	ownerLockTry       = &ownerLockLevel{statement: ownersTryLock, skips: true, named: " without waiting"}
 )
 
@@ -116,24 +142,18 @@ func LockOwners(ctx context.Context, q OwnerLocker, owners ...Owner) error {
 }
 
 func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, owners []Owner, read *guardedRead) ([]Owner, error) {
-	keys := lockKeys(owners)
-	var (
-		observer OwnerLockObserver
-		take     int
-	)
-	if len(owners) > 0 {
-		if observer, _ = ctx.Value(ownerLockObserverKey{}).(OwnerLockObserver); observer != nil {
-			take = observer.OwnerLockTaking()
-		}
+	if turn := openingTurn(q); turn != nil && !level.skips {
+		return owners, turn.take(ctx, q, ownerTurnLocks(owners), level.mode, read)
 	}
+	if watch := watchedTurns.Load(); watch != nil && !level.skips {
+		watch.locks(q, owners)
+	}
+	keys := lockKeys(owners)
 	if level.skips {
 		rows, err := q.Query(ctx, level.statement, OwnerLockNamespace, keys)
 		var held []Owner
 		if err == nil {
 			held, err = level.scan(rows, owners, keys)
-		}
-		if observer != nil {
-			observer.OwnerLockTaken(take, err == nil && len(held) > 0)
 		}
 		if err != nil {
 			return nil, level.failed(owners, err)
@@ -147,9 +167,6 @@ func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, own
 	}
 	results := q.SendBatch(ctx, batch)
 	held, err := level.waitFor(results, owners, keys)
-	if observer != nil {
-		observer.OwnerLockTaken(take, err == nil && len(held) > 0)
-	}
 	if err != nil {
 		_ = results.Close()
 		return nil, level.failed(owners, err)
@@ -178,70 +195,44 @@ func (level *ownerLockLevel) waitFor(results pgx.BatchResults, owners []Owner, k
 	return held, nil
 }
 
-// OwnerLockObserver hears of each take of an owner lock made on a context that carries it
-// (WithOwnerLockObserver), and of each rollback to a savepoint begun on such a context
-// (BeginSavepoint), so that it can tell when the transaction may hold a lock: from before a
-// take's statement, since a statement taking several keys holds the first while it waits for a
-// later one, to where the take lets go of what it took. Its methods run on the goroutine of the
-// take or the rollback, which waits for them.
-type OwnerLockObserver interface {
-	// OwnerLockTaking is called before a take's statement is sent, and answers the take's number,
-	// which OwnerLockTaken is called with.
-	OwnerLockTaking() (take int)
-	// OwnerLockTaken is called once the take's statement has returned. held says the take holds a
-	// lock from now on; where it does not, the statement failed, which let go of what it took while
-	// it waited, or a try took none.
-	OwnerLockTaken(take int, held bool)
-	// OwnerLockSavepoint is called as a savepoint begins, and answers its mark, which
-	// OwnerLocksRolledBack is called with.
-	OwnerLockSavepoint() (mark int)
-	// OwnerLocksRolledBack is called once a rollback to the savepoint marked has let go of every
-	// owner lock taken since it began. A lock the transaction held before it began stays held.
-	OwnerLocksRolledBack(mark int)
+// OwnerLock says that a transaction holds an owner's lock, alone and until it ends. HoldOwner and
+// HoldOwnerAndRead give one out. The zero value covers no owner.
+type OwnerLock struct {
+	tx    pgx.Tx
+	owner Owner
 }
 
-type ownerLockObserverKey struct{}
+// ErrOwnerNotLocked answers a write whose OwnerLock is not of the written row's owner in the
+// write's own transaction.
+var ErrOwnerNotLocked = errors.New("store: the write needs its owner's lock, taken in its own transaction")
 
-// WithOwnerLockObserver is ctx carrying observer, which hears of each take of an owner lock made
-// on ctx: LockOwner, LockOwners, LockOwnerAndRead, LockOwnersAndRead, LockOwnersShared and
-// TryLockOwners. QueueLockOwner, which takes again a lock its transaction already holds, tells it
-// nothing. A context without one costs a take one lookup.
-func WithOwnerLockObserver(ctx context.Context, observer OwnerLockObserver) context.Context {
-	return context.WithValue(ctx, ownerLockObserverKey{}, observer)
-}
-
-// BeginSavepoint begins a savepoint of tx (pgx.Tx.Begin) under which a take may lock an owner.
-// Postgres lets go of the advisory locks taken under a savepoint when a rollback undoes it, so
-// where ctx carries an observer (WithOwnerLockObserver), the savepoint's Rollback tells it so.
-func BeginSavepoint(ctx context.Context, tx pgx.Tx) (pgx.Tx, error) {
-	observer, _ := ctx.Value(ownerLockObserverKey{}).(OwnerLockObserver)
-	if observer == nil {
-		return tx.Begin(ctx)
+// Covers returns nil where l is the lock of owner in tx. A lock taken in a savepoint covers
+// that savepoint alone, since Postgres gives the lock up when the savepoint is rolled back. A
+// savepoint that is sent as SQL, and not opened with tx.Begin, is not noticed.
+func (l OwnerLock) Covers(tx pgx.Tx, owner Owner) error {
+	if l.tx == nil || l.tx != tx || l.owner != owner {
+		return ErrOwnerNotLocked
 	}
-	mark := observer.OwnerLockSavepoint()
-	savepoint, err := tx.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return &observedSavepoint{Tx: savepoint, observer: observer, mark: mark}, nil
+	return nil
 }
 
-type observedSavepoint struct {
-	pgx.Tx
-	observer OwnerLockObserver
-	mark     int
+// HoldOwner takes the owner's lock in tx. A transaction that has the lock already waits for
+// nothing, and gets the proof of it.
+func HoldOwner(ctx context.Context, tx pgx.Tx, owner Owner) (OwnerLock, error) {
+	if err := LockOwner(ctx, tx, owner); err != nil {
+		return OwnerLock{}, err
+	}
+	return OwnerLock{tx: tx, owner: owner}, nil
 }
 
-// Rollback rolls the savepoint back and tells the observer. A savepoint that had already ended
-// (pgx.ErrTxClosed) tells nothing; one whose rollback failed tells it too, since pgx closes the
-// savepoint either way, and a rollback that fails to reach the server leaves no transaction to
-// hold a lock.
-func (s *observedSavepoint) Rollback(ctx context.Context) error {
-	err := s.Tx.Rollback(ctx)
-	if !errors.Is(err, pgx.ErrTxClosed) {
-		s.observer.OwnerLocksRolledBack(s.mark)
+// HoldOwnerAndRead is HoldOwner with a read in the same round trip, which sees what the lock
+// waited for. A read that finds no row returns its error beside the lock.
+func HoldOwnerAndRead(ctx context.Context, tx pgx.Tx, owner Owner, read string, args []any, dest ...any) (OwnerLock, error) {
+	err := LockOwnerAndRead(ctx, tx, owner, read, args, dest...)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return OwnerLock{}, err
 	}
-	return err
+	return OwnerLock{tx: tx, owner: owner}, err
 }
 
 func LockOwnerAndRead(ctx context.Context, tx pgx.Tx, owner Owner, read string, args []any, dest ...any) error {
@@ -267,7 +258,12 @@ func (read *guardedRead) scan(results pgx.BatchResults) error {
 	return err
 }
 
+// QueueLockOwner waits for nothing where its transaction already holds the owner's lock exclusive,
+// because PostgreSQL grants a transaction again at once an advisory lock that it holds.
 func QueueLockOwner(b *WriteBatch, owner Owner) {
+	if watchedTurns.Load() != nil {
+		b.watched = append(b.watched, owner)
+	}
 	b.QueueLockWait(fmt.Sprintf("lock %s %s", owner.Kind, owner.Key), ownerLock, OwnerLockNamespace, owner.LockKey())
 }
 

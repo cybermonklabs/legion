@@ -320,6 +320,7 @@ const TABLE: readonly TableRow[] = [
       "read: an issue named owner/repo#n",
       "read: an issue's log, with bodies its events cut",
     ],
+    calledAtACutBy: ["doc-read: --version"],
   },
   { routes: ["GET /api/v1/artifacts/{id}/events"], kind: "answers" },
   { routes: ["GET /api/v1/events/log"], kind: "answers" },
@@ -427,7 +428,16 @@ const TABLE: readonly TableRow[] = [
   {
     routes: ["GET /api/v1/projects/{key}/artifacts"],
     kind: "answers",
-    calledBy: [
+    calledAtACutBy: [
+      "read: --project",
+      "read: a project document's summary",
+      "doc-read: a project document",
+    ],
+  },
+  {
+    routes: ["GET /api/v2/projects/{key}/artifacts"],
+    kind: "no history",
+    calledAtThePresentBy: [
       "read: --project",
       "read: a project document's summary",
       "doc-read: a project document",
@@ -509,6 +519,11 @@ const TABLE: readonly TableRow[] = [
   { routes: ["GET /api/v2/me/inbox"], kind: "answers", calledBy: ["inbox: the person's Inbox"] },
   { routes: ["GET /api/v1/whoami"], kind: "caller now" },
   { routes: ["GET /api/v1/references"], kind: "no history" },
+  {
+    routes: ["GET /api/v1/artifacts/{id}/reviews"],
+    kind: "no history",
+    calledAtThePresentBy: ["doc-read: --version"],
+  },
   { routes: ["GET /api/v1/issues/{key}/references"], kind: "no history" },
   { routes: ["GET /api/v1/issues/{key}/coverage"], kind: "no history" },
   { routes: ["GET /api/v1/agents"], kind: "no history" },
@@ -772,6 +787,29 @@ function answerFor(
       return answer(ISSUE_ARTIFACTS.find((candidate) => candidate.slug === params.slug));
     case "GET /api/v1/projects/{key}/artifacts":
       return Response.json(PROJECT_ARTIFACTS);
+    case "GET /api/v2/projects/{key}/artifacts": {
+      const reference = query.get("reference");
+      const matching = PROJECT_ARTIFACTS.filter(
+        (artifact) =>
+          reference === null ||
+          artifact.id === reference ||
+          artifact.slug === reference ||
+          artifact.name === reference
+      );
+      return Response.json({
+        items: matching.map(({ versions, ...artifact }) => ({
+          ...artifact,
+          latest_version: 1,
+          latest_version_at: AT,
+          latest_version_size: null,
+          version_count: versions.length,
+          unsettled: null,
+        })),
+        limit: 200,
+        offset: 0,
+        total: matching.length,
+      });
+    }
     case "GET /api/v1/projects/{key}/artifacts/{slug}":
       return answer(
         PROJECT_ARTIFACTS.find((candidate) => candidate.slug === params.slug) ??
@@ -808,6 +846,8 @@ function answerFor(
       }
       return NOT_FOUND();
     }
+    case "GET /api/v1/artifacts/{id}/reviews":
+      return DOCUMENTS.has(id) ? Response.json([]) : NOT_FOUND();
     case "GET /api/v1/issues/{key}/artifacts/{slug}/blocks":
       return Response.json([SPEC_BLOCK]);
     case "GET /api/v1/projects/{key}/artifacts/{slug}/blocks":

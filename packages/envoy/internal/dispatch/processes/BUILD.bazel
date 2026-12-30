@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "processes",
     srcs = [
+        "legion_fence.go",
         "operating_limits.go",
         "processes.go",
     ],
@@ -23,15 +24,16 @@ go_library(
 go_test(
     name = "processes_test",
     srcs = [
-        "dashboard_build_test.go",
         "excerpt_registration_test.go",
         "heartbeat_rollback_cancellation_test.go",
         "keyword_registration_test.go",
+        "legion_fence_test.go",
         "lock_waits_test.go",
         "processes_refusal_test.go",
         "processes_test.go",
         "register_rollback_cancellation_test.go",
         "register_stop_mid_statement_test.go",
+        "version_forms_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/processes/processes_test.tsv",
     data = [
@@ -39,21 +41,20 @@ go_test(
     ],
     embed = [":processes"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     tools = ["postgresql"],  # keep
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/dispatch/auth",
-        "//packages/envoy/internal/dispatch/dashboard",
         "//packages/envoy/internal/dispatch/processes/processestest",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/hubtest",
         "//packages/envoy/internal/testwait",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )

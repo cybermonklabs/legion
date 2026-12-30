@@ -27,6 +27,7 @@ go_test(
     name = "verify_test",
     size = "small",
     srcs = [
+        "native_buckets_test.go",
         "scan_test.go",
         "verify_test.go",
     ],
@@ -42,6 +43,7 @@ go_test(
         "//packages/envoy/natslayout",
         "//packages/envoy/natslayout/reviewed",
         "//packages/envoy/topology",
+        "@com_github_nats_io_nats_server_v2//server",
         "@com_github_stretchr_testify//require",
     ],
 )

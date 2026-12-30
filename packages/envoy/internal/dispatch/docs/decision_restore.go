@@ -7,7 +7,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
@@ -116,7 +115,7 @@ const issueDocumentColumns = `a.id::text, a.ref_key, a.issue_key, coalesce(a.pro
 // kept for one release: decisions-step
 type restoredBlock struct {
 	work     graphcensus.RestoreWork
-	row      model.Ask
+	row      asks.Ask
 	rowless  bool
 	joins    bool
 	id       string
@@ -185,11 +184,10 @@ type issueRestore struct {
 	tx                pgx.Tx
 	issue             string
 	convert           bool
-	idNamespace       uuid.UUID
 	at                time.Time
 	spec              issueDocument
 	decisions         *issueDocument
-	rows              map[string]model.Ask
+	rows              map[string]asks.Ask
 	answered          map[string]bool
 	specBlocks        map[string]bool
 	documents         map[string]issueDocument
@@ -233,11 +231,11 @@ func (r *issueRestore) presentIn(document string) *presentEdits {
 var errBlockIndexOwed = errors.New("docs: a document of the issue owes its block index, so the decisions step leaves the issue for a later pass")
 
 // kept for one release: decisions-step
-func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue string, work []graphcensus.RestoreWork, convert bool, idNamespace uuid.UUID) (DecisionIssue, error) {
+func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue string, work []graphcensus.RestoreWork, convert bool) (DecisionIssue, error) {
 	result := DecisionIssue{Issue: issue}
 	ctx = withOwnerVerified(ctx)
 	r := &issueRestore{
-		service: s, tx: tx, issue: issue, convert: convert, idNamespace: idNamespace, result: &result, present: map[string]*presentEdits{},
+		service: s, tx: tx, issue: issue, convert: convert, result: &result, present: map[string]*presentEdits{},
 		shapedAdded: map[string]map[string][]string{}, readingsWritten: map[string]map[string]bool{},
 	}
 	if err := tx.QueryRow(ctx, `select now()`).Scan(&r.at); err != nil {
@@ -366,7 +364,7 @@ func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue st
 // kept for one release: decisions-step
 func (r *issueRestore) readState(ctx context.Context, settleDecisions bool) error {
 	rows, err := r.tx.Query(ctx, `
-		select `+AskColumns+` from asks a
+		select `+asks.Columns+` from asks a
 		where a.issue_key = $1 and a.kind = 'question'
 		order by a.id
 		for no key update
@@ -374,9 +372,9 @@ func (r *issueRestore) readState(ctx context.Context, settleDecisions bool) erro
 	if err != nil {
 		return fmt.Errorf("read the asks of %s: %w", r.issue, err)
 	}
-	r.rows = map[string]model.Ask{}
+	r.rows = map[string]asks.Ask{}
 	for rows.Next() {
-		ask, err := ScanAsk(rows)
+		ask, err := asks.Scan(rows)
 		if err != nil {
 			rows.Close()
 			return fmt.Errorf("read an ask of %s: %w", r.issue, err)
@@ -495,7 +493,7 @@ func (r *issueRestore) readState(ctx context.Context, settleDecisions bool) erro
 // kept for one release: decisions-step
 func (r *issueRestore) holdDecisionsRoomRemovals(ctx context.Context) error {
 	var live *pmdoc.Node
-	err := r.service.applyLiveOperation(ctx, r.decisions.id, DecisionStepActor, liveWriteOptions{path: pathDecisionsStep}, func(_ *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction)), _ pmdoc.Form) error {
+	err := r.service.applyLive(ctx, r.decisions.id, DecisionStepActor, func(_ *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
 		live = current.Node()
 		return nil
 	})
@@ -589,7 +587,7 @@ func (r *issueRestore) indexHeldVersion(ctx context.Context, document issueDocum
 	}
 	held := written.held
 	published, err := r.service.indexStoredVersion(ctx, r.tx, artifactOwner{IssueKey: &r.issue}, document.id,
-		written.Version.Number, written.Version.CreatedAt, held.markdown, offsetBlocks(held.offsets), held.tree)
+		written.Version.Number, written.Version.CreatedAt, held.markdown, held.offsets, held.tree)
 	if err != nil {
 		return fmt.Errorf("index version %d of %s: %w", written.Version.Number, document.address, err)
 	}

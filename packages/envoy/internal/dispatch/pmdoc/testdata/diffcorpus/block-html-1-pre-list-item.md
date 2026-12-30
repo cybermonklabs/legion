@@ -1,5 +1,0 @@
-- item
-
-  <pre>
-  x
-  </pre>

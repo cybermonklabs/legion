@@ -370,7 +370,6 @@ func (a SuggestionMarkAttrs) equalMark(other CoreMarkAttrs) bool {
 type attrDecl struct {
 	name          string
 	editorDefault any
-	hasDefault    bool
 	omit          bool
 	liveNone      any
 }
@@ -439,7 +438,7 @@ func coreWidths(v any) ([]float64, bool) {
 }
 
 func def(name string, value any, omit bool) attrDecl {
-	return attrDecl{name: name, editorDefault: value, hasDefault: true, omit: omit}
+	return attrDecl{name: name, editorDefault: value, omit: omit}
 }
 
 func (d attrDecl) live(none string) attrDecl {
@@ -623,8 +622,8 @@ func imageFields(a ImageAttrs, v attrVisit) (ImageAttrs, attrVisit) {
 	visitAttr(&v, def("src", "", true), &a.Src, valueAs[string])
 	visitAttr(&v, def("alt", "", true), &a.Alt, valueAs[string])
 	visitAttr(&v, def("title", "", true).live(""), &a.Title, valueAs[string])
-	visitAttr(&v, def("link", "", false).live(""), &a.Link, valueAs[string])
-	visitAttr(&v, def("linkTitle", "", false).live(""), &a.LinkTitle, valueAs[string])
+	visitAttr(&v, def("link", nil, true), &a.Link, valueAs[string])
+	visitAttr(&v, def("linkTitle", nil, true), &a.LinkTitle, valueAs[string])
 	return a, v
 }
 

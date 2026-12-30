@@ -10,25 +10,35 @@ import {
 
 import { takesText } from "../features/shell/keymap";
 import { inputMethodKey } from "../hooks/inputMethodKey";
-import { armHeldControl, holdHandOff, pressIsArmedOwn, type WritePress } from "./focus-place";
+import {
+  armAcceptedPress,
+  armHeldControl,
+  holdHandOff,
+  pressIsArmedOwn,
+  type WritePress,
+} from "./focus-place";
 
-export function armHeldClick(event: MouseEvent<HTMLElement>): void {
+function armClick(event: MouseEvent<HTMLElement>, arm: (control: Element) => void): void {
   const { currentTarget, detail } = event;
   const focused = document.activeElement;
   if (detail === 0 && focused !== currentTarget && pressIsArmedOwn(focused)) return;
-  armHeldControl(currentTarget);
+  arm(currentTarget);
+}
+
+export function armHeldClick(event: MouseEvent<HTMLElement>): void {
+  armClick(event, armAcceptedPress);
 }
 
 export function heldPress(
   held: boolean,
-  press: () => void
+  press: (control?: HTMLElement) => void
 ): { "aria-disabled": true | undefined; onClick: (event: MouseEvent<HTMLElement>) => void } {
   return {
     "aria-disabled": held || undefined,
     onClick: (event) => {
       if (held) return;
       armHeldClick(event);
-      press();
+      press(event.currentTarget);
     },
   };
 }
@@ -48,6 +58,13 @@ export function heldOrDisabled(
   };
 }
 
+export function refusedFor<Reason>(reason: Reason | undefined): {
+  refused: Reason | undefined;
+  tabIndex: -1 | undefined;
+} {
+  return { refused: reason, tabIndex: reason === undefined ? undefined : -1 };
+}
+
 export function heldChoice(
   held: boolean,
   change: (event: ChangeEvent<HTMLInputElement>) => void
@@ -56,7 +73,7 @@ export function heldChoice(
     "aria-disabled": held || undefined,
     onChange: (event) => {
       if (held) return;
-      armHeldControl(event.currentTarget);
+      armAcceptedPress(event.currentTarget);
       change(event);
     },
   };
@@ -70,7 +87,7 @@ export function heldField(held: boolean): {
 } {
   return {
     "aria-disabled": held || undefined,
-    onClickCapture: held ? undefined : armHeldClick,
+    onClickCapture: held ? undefined : (event) => armClick(event, armHeldControl),
     onKeyDownCapture: held
       ? undefined
       : ({ currentTarget, key, nativeEvent, ctrlKey, metaKey }) => {
@@ -80,7 +97,7 @@ export function heldField(held: boolean): {
               (currentTarget instanceof HTMLInputElement || ctrlKey || metaKey)) ||
             ((key === "Enter" || key === " ") && !takesText(currentTarget))
           ) {
-            armHeldControl(currentTarget);
+            armAcceptedPress(currentTarget);
           }
         },
     readOnly: held,

@@ -20,8 +20,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -69,7 +68,6 @@ var bootReadsLoops = []bootReadsLoop{
 
 func bootReadsTestSettings() map[string]string {
 	settings := map[string]string{}
-	settings["DISPATCH_TEST_HOOKS"] = "1"
 	settings["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"] = "5s"
 	settings["DISPATCH_TEST_REDELIVERY_INTERVAL"] = "2s"
 	settings["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
@@ -140,6 +138,7 @@ type bootReadsServer struct {
 	short, partial, unplaced             bootReadsRerun
 	restartSeq                           uint64
 	repairFloor                          uint64
+	repairCopyTail                       uint64
 	firstMetrics                         string
 	readsBeforeResults, readsAfterWindow []string
 	preBindSeq                           uint64
@@ -152,7 +151,7 @@ func newBootReadsServer(t *testing.T, files []string) *bootReadsServer {
 	s := &bootReadsServer{t: t, database: database, databaseURL: databaseURLOf(t, database), base: time.Now().UTC().Add(bootReadsBaseAhead).Truncate(time.Second)}
 	cluster := testnats.LargeFileStoreLimit.StartCluster(t, 3)
 	s.natsURL = cluster.Servers[0].URL()
-	bustest.ProvisionURL(t, s.natsURL, 3)
+	envoybustest.ProvisionURL(t, s.natsURL, 3)
 	conn := testnats.Connect(t, s.natsURL)
 	t.Cleanup(conn.Close)
 	changes, err := topologyapply.Apply(testwait.Context(t), conn, hubtopology.Declared())
@@ -162,17 +161,27 @@ func newBootReadsServer(t *testing.T, files []string) *bootReadsServer {
 	for _, change := range changes {
 		t.Logf("the hub's topology: %s", change)
 	}
-	bustest.ProvisionStream(t, []string{s.natsURL}, testnatsstream.Settings{})
+	envoybustest.ProvisionStream(t, []string{s.natsURL}, testnatsstream.Settings{})
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	if _, err := js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable); err != nil {
+	if _, err := js.ConsumerInfo(cievidence.CopiesStream, envoybustest.DispatchCIDurable); err != nil {
 		t.Fatalf("dispatch-ci must already exist on the copy stream before startup: %v", err)
 	}
 	s.lane = &bootReadsLane{t: t, js: js, stream: cievidence.CopiesStream}
-	s.preBindSeq = s.lane.checkRun("completed", bootReadsRunObject(bootReadsH1, bootReadsRunR0, bootReadsSuiteZ, bootReadsWorkflowZ, "pre-bind",
-		s.base, s.base.Add(time.Minute), "success"))
+	// R0, its suite and its workflow run are published before the server binds. The topology's
+	// dispatch-ci delivers every message on the copy stream, so the server consumes them once it
+	// binds. Each carries the times GitHub's payloads carry: a run with no source time holds its head
+	// as made before the lane's activation, and a suite the record does not hold reads as still running.
+	s.lane.workflowRun(bootReadsWorkflowRunObject(bootReadsH1, bootReadsWorkflowZ, bootReadsSuiteZ, 1, "success",
+		s.base, s.base.Add(time.Minute)))
+	preBind := bootReadsRunObject(bootReadsH1, bootReadsRunR0, bootReadsSuiteZ, bootReadsWorkflowZ, "pre-bind",
+		s.base, s.base.Add(time.Minute), "success")
+	preBind["check_suite"] = map[string]any{"id": bootReadsSuiteZ, "created_at": bootReadsGitHubTime(s.base)}
+	s.preBindSeq = s.lane.checkRun("completed", preBind)
+	s.lane.checkSuite(bootReadsSuiteObject(bootReadsH1, bootReadsPulls[0].number, bootReadsSuiteZ, 1, "success",
+		s.base, s.base.Add(time.Minute)))
 	s.github = newBootReadsGitHub(t)
 	s.buildReruns()
 	s.owe()
@@ -224,7 +233,7 @@ func (s *bootReadsServer) seed() {
 func (s *bootReadsServer) start(label string) *dispatchProcess {
 	s.t.Helper()
 	process := startDispatchProcessWith(s.t, s.databaseURL, dispatchOptions{NATSURL: s.natsURL, SkipProvision: true, Env: s.env,
-		Binary: s.binary, Without: []string{"DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY", "DISPATCH_TEST_POOL_BUDGET"}})
+		Binary: s.binary, Without: []string{"DISPATCH_TEST_HOOKS", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY", "DISPATCH_TEST_POOL_BUDGET"}})
 	if process.budget > 0 {
 		s.t.Fatalf("this Postgres cannot serve production's pool sizes (the harness's budget is %d); run it on a full-size server", process.budget)
 	}
@@ -257,7 +266,7 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 	s.lane.awaitApplied(s.lane.status(bootReadsStatusBody(bootReadsMergeGroupHead, bootReadsMergeGrouped, "success", 9101, s.base, bootReadsTrustedSender())))
 	var checkpoint, epoch int64
 	if err := s.database.Pool.QueryRow(t.Context(), `select last_applied_seq, stream_epoch from ci_event_positions
-		where durable = $1 and worker = 0`, bus.DispatchCICopiesPosition).Scan(&checkpoint, &epoch); err != nil {
+		where durable = $1 and worker = 0`, envoybustest.DispatchCICopiesPosition).Scan(&checkpoint, &epoch); err != nil {
 		t.Fatalf("read the durable checkpoint before the purge: %v", err)
 	}
 	s.firstMetrics = bootReadsMetrics(t, first)
@@ -271,7 +280,7 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 	grouped := s.lane.status(bootReadsStatusBody(bootReadsMergeGroupHead, bootReadsMergeGrouped, "failure", 9102, s.base.Add(time.Minute), bootReadsTrustedSender()))
 	s.sendRun(bootReadsRunObject(bootReadsH1, bootReadsRunR2, bootReadsSuiteU, bootReadsWorkflowU, bootReadsNameR2,
 		s.base.Add(time.Minute), s.base.Add(3*time.Minute), "success"))
-	notice, err := s.lane.js.StreamInfo(bus.Stream)
+	notice, err := s.lane.js.StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,10 +312,10 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 	if err != nil {
 		t.Fatalf("read stream after the purge: %v", err)
 	}
-	if epoch == 0 || bus.StreamEpoch(stream.Created) != epoch || checkpoint < 0 || uint64(checkpoint)+1 >= stream.State.FirstSeq ||
+	if epoch == 0 || envoybustest.StreamEpoch(stream.Created) != epoch || checkpoint < 0 || uint64(checkpoint)+1 >= stream.State.FirstSeq ||
 		stream.State.FirstSeq != cutoff || receipt.RawEpoch != epoch {
 		t.Fatalf("want same-epoch lost prefix ending at %d with receipt %d retained: checkpoint %d/%d, stream epoch %d %+v",
-			raw, msg.Sequence, epoch, checkpoint, bus.StreamEpoch(stream.Created), stream.State)
+			raw, msg.Sequence, epoch, checkpoint, envoybustest.StreamEpoch(stream.Created), stream.State)
 	}
 	if _, err := s.lane.js.GetMsg(cievidence.CopiesStream, raw); !errors.Is(err, nats.ErrMsgNotFound) {
 		t.Fatalf("read purged raw sequence %d: %v, want message not found", raw, err)
@@ -332,6 +341,11 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 		run, held := bootReadsRunIn(head, bootReadsRunR2)
 		return fmt.Sprintf("held %t: %+v", held, run), held && !run.Unresolved && run.Status == "completed" && run.Conclusion == "success"
 	})
+	copies, err := s.lane.js.StreamInfo(cievidence.CopiesStream)
+	if err != nil {
+		t.Fatalf("read the copy stream once R2 resolved: %v", err)
+	}
+	s.repairCopyTail = copies.State.LastSeq
 }
 
 func (s *bootReadsServer) purge(seq uint64) string {
@@ -563,7 +577,7 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 	requests := s.github.counter.Requests()
 	t.Logf("the fake's requests by kind and caller: %s", s.github.counter.Summary())
 
-	t.Run("the server runs the hooks and the five test settings, and no other", func(t *testing.T) {
+	t.Run("the server runs the five test settings, and no other", func(t *testing.T) {
 		want := bootReadsTestSettings()
 		var unwanted []string
 		for _, entry := range s.process.Cmd.Env {
@@ -665,10 +679,13 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 		}
 		answer := repairs[0]
 		read := answer.read
+		// The boundary is a sequence of the copy stream, in its epoch; the answer is a message of the
+		// notification stream, so the copy stream's last sequence when R2 resolved, not the answer's
+		// sequence, bounds it.
 		if read.Kind != contracts.GithubCheckRun || read.ObjectID != bootReadsRunR2 || read.Repo != bootReadsRepo ||
 			read.HeadSHA != bootReadsH1 || read.Status != http.StatusOK ||
-			read.BoundaryEpoch != s.lostRunEpoch || read.Boundary < s.lostRun.RawSequence || read.Boundary >= answer.seq {
-			t.Fatalf("unexpected repair answer at sequence %d: %+v", answer.seq, read)
+			read.BoundaryEpoch != s.lostRunEpoch || read.Boundary < s.lostRun.RawSequence || read.Boundary > s.repairCopyTail {
+			t.Fatalf("unexpected repair answer at sequence %d: %+v (the copy stream ended at %d when R2 resolved)", answer.seq, read, s.repairCopyTail)
 		}
 		rows := bootReadsRows(t, s.database.Pool, bootReadsH1)
 		if stored := rows[fmt.Sprintf("check_run %d", bootReadsRunR2)]; stored.delivery != answer.id {
@@ -704,7 +721,7 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 			if err := json.Unmarshal(msg.Data, &envelope); err != nil {
 				t.Fatalf("decode the copy that wrote %s: %v", key, err)
 			}
-			if msg.Subject != contracts.GithubSubject(bootReadsOwner, bootReadsName, suffix) ||
+			if msg.Subject != contracts.GitHubCICopyReferenceStreamSubject(contracts.GithubSubject(bootReadsOwner, bootReadsName, suffix)) ||
 				envelope.SourceEventID != row.delivery || !strings.HasPrefix(row.delivery, "results-rules-") {
 				t.Errorf("%s carries %+v, but message %d is %s (delivery %q), want its signed webhook copy", key, row, row.seq, msg.Subject, envelope.SourceEventID)
 			}
@@ -723,23 +740,25 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 		}
 	})
 
-	t.Run("dispatch-ci is the intake's own, made at its first bind with Dispatch's filters, and no message published before the bind reached the record", func(t *testing.T) {
-		filters, want := slices.Sorted(slices.Values(s.bound.Config.FilterSubjects)), slices.Sorted(slices.Values(contracts.DispatchCIFilterSubjects()))
-		if !slices.Equal(filters, want) {
-			t.Errorf("dispatch-ci filters %v, want %v", filters, want)
+	t.Run("dispatch-ci is the topology's consumer of the copy stream, and R0, its suite and its workflow run, published before the bind, reached the record", func(t *testing.T) {
+		if s.bound.Config.FilterSubject != cievidence.CopiesSubjects || len(s.bound.Config.FilterSubjects) != 0 {
+			t.Errorf("dispatch-ci filters %q and %v, want only %q", s.bound.Config.FilterSubject, s.bound.Config.FilterSubjects, cievidence.CopiesSubjects)
 		}
-		if s.bound.Config.DeliverPolicy != nats.DeliverNewPolicy || s.bound.Delivered.Stream < s.preBindSeq {
-			t.Errorf("dispatch-ci was made with deliver policy %v, delivered to stream sequence %d, want new messages only, past R0's %d",
-				s.bound.Config.DeliverPolicy, s.bound.Delivered.Stream, s.preBindSeq)
+		if s.bound.Config.DeliverPolicy != nats.DeliverAllPolicy {
+			t.Errorf("dispatch-ci has deliver policy %v, want every message", s.bound.Config.DeliverPolicy)
 		}
-		var rows int
-		if err := s.database.Pool.QueryRow(context.Background(), `select (select count(*) from ci_check_runs where check_run_id = $1)
-			+ (select count(*) from ci_check_suites where check_suite_id = $2) + (select count(*) from ci_workflow_runs where run_id = $3)`,
-			bootReadsRunR0, bootReadsSuiteZ, bootReadsWorkflowZ).Scan(&rows); err != nil {
-			t.Fatalf("read R0's rows: %v", err)
+		var seq int64
+		var suiteCreated *time.Time
+		var suites, workflowRuns int
+		if err := s.database.Pool.QueryRow(context.Background(), `select stream_seq, check_suite_created_at,
+				(select count(*) from ci_check_suites where check_suite_id = $2), (select count(*) from ci_workflow_runs where run_id = $3)
+			from ci_check_runs where check_run_id = $1`,
+			bootReadsRunR0, bootReadsSuiteZ, bootReadsWorkflowZ).Scan(&seq, &suiteCreated, &suites, &workflowRuns); err != nil {
+			t.Fatalf("read R0's row: %v", err)
 		}
-		if rows != 0 {
-			t.Errorf("the record holds %d rows of R0, its suite or its workflow run, published at stream sequence %d before the bind", rows, s.preBindSeq)
+		if seq != int64(s.preBindSeq) || suiteCreated == nil || !suiteCreated.Equal(s.base) || suites != 1 || workflowRuns != 1 {
+			t.Errorf("R0's row has stream sequence %d and suite time %v, with %d suite and %d workflow run rows; want %d, %v, 1 and 1",
+				seq, suiteCreated, suites, workflowRuns, s.preBindSeq, s.base)
 		}
 	})
 

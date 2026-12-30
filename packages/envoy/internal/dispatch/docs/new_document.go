@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -61,15 +60,13 @@ func ScanArtifact(row pgx.Row, extra ...any) (model.Artifact, error) {
 	return artifact, nil
 }
 
-// NewArtifact is the row a write that creates an artifact inserts: its id, which a request makes
-// once for all its tries (SpellingTries), its owner (an issue with its project, a project alone,
-// or an agent's conversation alone), what the owner's artifacts' ref_key holds before `/<slug>`
-// (RefPrefix: the issue's key, the project's, or the conversation's owner key), the slug the write
-// took for it within that owner, its name, its kind (doc, image or file), the role its slug gives
-// it (nil for none) and who created it. The row is never primary: an issue's spec is created with
-// the issue, by the issue's own write.
+// NewArtifact is the row a write that creates an artifact inserts: its owner (an issue with its
+// project, a project alone, or an agent's conversation alone), what the owner's artifacts'
+// ref_key holds before `/<slug>` (RefPrefix: the issue's key, the project's, or the
+// conversation's owner key), the slug the write took for it within that owner, its name, its
+// kind (doc, image or file), the role its slug gives it (nil for none) and who created it. The
+// row is never primary: an issue's spec is created with the issue, by the issue's own write.
 type NewArtifact struct {
-	ID        string
 	IssueKey  *string
 	Project   *string
 	Session   *string
@@ -137,11 +134,14 @@ func QueueNewArtifact(ctx context.Context, ledger *Ledger, row NewArtifact) (mod
 		return model.Artifact{}, graphstore.Uncaused{}, fmt.Errorf("encode JSON: %w", err)
 	}
 	artifact := model.Artifact{
-		ID: row.ID, IssueKey: row.IssueKey, Project: stringOf(row.Project), SessionID: row.Session,
+		IssueKey: row.IssueKey, Project: stringOf(row.Project), SessionID: row.Session,
 		RefKey: row.RefPrefix + "/" + row.Slug, Slug: row.Slug, Name: row.Name, Kind: row.Kind, Role: stringOf(row.Role),
 	}
 	if err := json.Unmarshal(createdBy, &artifact.CreatedBy); err != nil {
 		return model.Artifact{}, graphstore.Uncaused{}, fmt.Errorf("decode artifact author: %w", err)
+	}
+	if err := ledger.tx.QueryRow(ctx, `select gen_random_uuid()::text`).Scan(&artifact.ID); err != nil {
+		return model.Artifact{}, graphstore.Uncaused{}, err
 	}
 	if artifact.CreatedAt, err = graphstore.StatementTime(ctx, ledger.tx, graphstore.KindArtifact, artifact.RefKey); err != nil {
 		return model.Artifact{}, graphstore.Uncaused{}, err
@@ -281,9 +281,9 @@ func WriteDocumentText(ctx context.Context, documents API, artifactID, markdown 
 }
 
 // CreateDocument creates a markdown document with no request behind it: it queues row's insert
-// (whose ID it mints and whose Kind it sets to doc) and writes markdown as the document's first
-// version, as an upload of a new document does (QueueNewArtifact, then WriteDocumentText). ctx is
-// the context Join returned, and the caller queues the document's `artifact.created` event
+// (whose Kind it sets to doc) and writes markdown as the document's first version, as an upload
+// of a new document does (QueueNewArtifact, then WriteDocumentText). ctx is the context Join
+// returned, and the caller queues the document's `artifact.created` event
 // (ArtifactCreatedEventPayload) after them, appends under it what the document's node write and
 // its block index stated (WrittenText.Node and Blocks, graphstore.QueueCaused), commits through
 // the ledger and then schedules the document's settlement where the answer says the document
@@ -301,7 +301,7 @@ func CreateDocument(ctx context.Context, documents API, row NewArtifact, markdow
 	if _, joined := txFromContext(ctx); !joined {
 		return model.Artifact{}, WrittenText{}, errUnjoined
 	}
-	row.ID, row.Kind = uuid.NewString(), "doc"
+	row.Kind = "doc"
 	artifact, node, err := QueueNewArtifact(ctx, ledger, row)
 	if err != nil {
 		return model.Artifact{}, WrittenText{}, err

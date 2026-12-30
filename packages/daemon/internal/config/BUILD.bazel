@@ -1,4 +1,9 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# keep
+TLS_TESTS = [
+    "TestDaemonTLSConfiguration",
+]
 
 exports_files(
     ["keytable.go"],
@@ -8,6 +13,7 @@ exports_files(
 go_library(
     name = "config",
     srcs = [
+        "acproles.go",
         "answers.go",
         "backends.go",
         "capabilities.go",
@@ -30,8 +36,6 @@ go_library(
         "roleconfig.go",
         "roles.go",
         "stage3.go",
-        "stallbackstop.go",
-        "stalldefaults.go",
         "tmux.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/config",
@@ -70,6 +74,7 @@ go_library(
 go_test(
     name = "config_test",
     srcs = [
+        "acproles_test.go",
         "admission_p0_bound_test.go",
         "answers_paths_test.go",
         "answers_paths_written_test.go",
@@ -77,7 +82,6 @@ go_test(
         "answers_test.go",
         "answers_websearch_test.go",
         "backends_test.go",
-        "blocker_merge_test.go",
         "childenv_test.go",
         "claimbound_test.go",
         "config_test.go",
@@ -94,7 +98,6 @@ go_test(
         "files_test.go",
         "git_origin_relative_test.go",
         "git_origin_test.go",
-        "github_graphql_share_test.go",
         "goal_check_interval_test.go",
         "hooks_test.go",
         "kubernetes_test.go",
@@ -117,6 +120,7 @@ go_test(
         "providerkeys_test.go",
         "repository_renames_test.go",
         "retired_pod_release_test.go",
+        "retired_timer_keys_test.go",
         "review_on_github_test.go",
         "role_keys_test.go",
         "roleconfig_test.go",
@@ -127,17 +131,17 @@ go_test(
         "session_evidence_test.go",
         "spendattrs_test.go",
         "staged_join_test.go",
-        "stallbackstop_test.go",
-        "stalldefaults_test.go",
-        "stalled_tree_notice_hours_test.go",
         "state_dir_line_break_test.go",
         "test_postgres_disk_test.go",
         "tmux_test.go",
         "token_refusals_test.go",
         "virtual_test.go",
         "volume_trim_test.go",
-        "worker_silence_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(TLS_TESTS),
+    ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/config/config_test.tsv",
     data = [
         "//:deploy/kubernetes/daemon/controller.yaml.example",  # keep
@@ -168,6 +172,7 @@ go_test(
         "//packages/envoy/consumernames",
         "//packages/envoy/testexec",
         "@io_k8s_api//core/v1:core",
+        "@org_golang_x_net//http/httpproxy",
     ] + select({
         "@rules_go//go/platform:android": [
             "//packages/envoy/testopen",
@@ -177,4 +182,18 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# The tls_cert_file and tls_key_file keys run in a small part, since PR ci runs no medium test.
+go_test_part(
+    name = "config_tls_test",
+    size = "small",
+    timeout = "short",
+    of = "config_test",
+    args = [
+        "-test.run",
+        anchored(TLS_TESTS),
+    ],
+    deadline = 60,
+    tags = ["x86_64"],
 )

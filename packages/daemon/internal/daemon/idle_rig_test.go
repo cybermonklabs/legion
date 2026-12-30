@@ -100,11 +100,9 @@ type idleRigIssue struct {
 }
 
 type idleRigOptions struct {
-	holdAPIPort              bool
 	idleTick                 time.Duration
 	storeTracer              pgx.QueryTracer
 	orphanSweep              time.Duration
-	entrySweep               time.Duration
 	outboxSweep              time.Duration
 	podLoadSettle            time.Duration
 	noWakeJitter             bool
@@ -267,7 +265,6 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 		if child {
 			tree = rig.issue(parent).key
 		}
-		rig.pods.addIssueWorkspace(keys[i])
 		rig.issues = append(rig.issues, rig.seed(seed, keys[i], i, tree))
 	}
 	if options.controllerPlan != nil {
@@ -434,7 +431,7 @@ func (r *idleWakeRig) podReady(cluster *issueSandboxAPI, pod, uid string, roles 
 			return ready(ctx)
 		}
 	}
-	r.pods.podReady(cluster.prefix, pod, uid, key, wanted, prepare, func(role, dir string, _ *idleRigPodProcesses) { r.agents.setPrivate(key, role, dir) })
+	r.pods.podReady(cluster.prefix, pod, uid, wanted, prepare, func(role, dir string, _ *idleRigPodProcesses) { r.agents.setPrivate(key, role, dir) })
 }
 
 func (r *idleWakeRig) podGone(cluster *issueSandboxAPI, pod string) {
@@ -574,7 +571,7 @@ func (r *idleWakeRig) boot() {
 	o := overrides{
 		listen: heldSocketListen(r.apiSocket, r.cfg.Port), streamListen: heldSocketListen(r.streamSocket, r.cfg.WorkerStreamPort), runtime: r.newRuntime,
 		clock: r.clock, idleTick: idleRigTick, orphanSweep: r.options.orphanSweep,
-		entrySweep: r.options.entrySweep, outboxSweep: idleRigOutboxSweep,
+		outboxSweep:    idleRigOutboxSweep,
 		workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: r.github(), owedRest: testOwedPassRest,
 		podStartClock: supervise.RealClock{},
 		podLoadSettle: r.options.podLoadSettle,
@@ -595,7 +592,7 @@ func (r *idleWakeRig) boot() {
 	r.stopMu.Lock()
 	r.stop, r.done = cancel, done
 	r.stopMu.Unlock()
-	r.owner().Cleanup(r.stopDaemon)
+	r.owner().Cleanup(r.stopDaemonAtCleanup)
 	if r.options.StageBound == 0 {
 		awaitHealthz(r.t, r.cfg, done)
 	} else {
@@ -646,7 +643,7 @@ func (r *idleWakeRig) awaitBoundedHealthz(done chan error) {
 func (r *idleWakeRig) observeStage(what string, read func(context.Context) (bool, string)) {
 	r.t.Helper()
 	r.t.Logf("image drift: waiting for %s", what)
-	bound := testwait.Bounded(r.t, r.options.StageBound, testwait.Margin)
+	bound := testwait.Bounded(r.t, r.options.StageBound, testwait.Margin())
 	ctx, cancel := context.WithTimeout(r.t.Context(), bound)
 	defer cancel()
 	var last string
@@ -744,23 +741,70 @@ func idleRigLogTail(name string) (tail string, omitted int64, err error) {
 }
 
 func (r *idleWakeRig) stopDaemon() {
+	done := r.detachDaemon()
+	if done == nil {
+		return
+	}
+	if r.options.StageBound != 0 {
+		bound := testwait.Bounded(r.t, r.options.StageBound, testwait.Margin())
+		reportRunError(r.t, testwait.ReceiveWithin(r.t, bound, "image drift: daemon stop", r.diagnose(), done))
+		return
+	}
+	reportRunError(r.t, testwait.Receive(r.t, "the daemon's run to return after its stop", done))
+}
+
+func (r *idleWakeRig) stopDaemonAtCleanup() {
+	if done := r.detachDaemon(); done != nil {
+		awaitStopAtTeardown(r.t, r.options.StageBound, done, r.diagnose)
+	}
+}
+
+func (r *idleWakeRig) detachDaemon() <-chan error {
 	r.stopMu.Lock()
 	stop, done := r.stop, r.done
 	r.stop, r.done = nil, nil
 	r.stopMu.Unlock()
 	if stop == nil {
-		return
+		return nil
 	}
 	stop()
-	if r.options.StageBound != 0 {
-		bound := testwait.Bounded(r.t, r.options.StageBound, testwait.Margin)
-		if err := testwait.ReceiveWithin(r.t, bound, "image drift: daemon stop", r.diagnose(), done); err != nil {
-			r.t.Errorf("run: %v", err)
-		}
+	return done
+}
+
+func awaitStopAtTeardown(t testing.TB, bound time.Duration, done <-chan error, diagnose func() string) {
+	ctx, cancel := stopAtTeardownContext(t, bound)
+	defer cancel()
+	select {
+	case err := <-done:
+		reportRunError(t, err)
 		return
+	case <-ctx.Done():
 	}
-	if err := testwait.Receive(r.t, "the daemon's run to return after its stop", done); err != nil {
-		r.t.Errorf("run: %v", err)
+	select {
+	case err := <-done:
+		reportRunError(t, err)
+	default:
+		end, _ := ctx.Deadline()
+		t.Errorf("the daemon's run had not returned after its stop by its cleanup deadline %s\n%s", end.UTC().Format(time.RFC3339Nano), diagnose())
+	}
+}
+
+func stopAtTeardownContext(t testing.TB, bound time.Duration) (context.Context, context.CancelFunc) {
+	ctx, cancel := testwait.TeardownContext(t)
+	if bound == 0 {
+		return ctx, cancel
+	}
+	bounded, cancelBound := context.WithTimeout(ctx, bound)
+	return bounded, func() {
+		cancelBound()
+		cancel()
+	}
+}
+
+func reportRunError(t testing.TB, err error) {
+	t.Helper()
+	if err != nil {
+		t.Errorf("run: %v", err)
 	}
 }
 
@@ -770,7 +814,7 @@ func (r *idleWakeRig) restart() {
 	r.boot()
 }
 
-func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener, address string, tokens appauth.Source, roleApps appauth.RoleApps,
+func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source, roleApps appauth.RoleApps,
 	_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
 	held func() bool,
 ) (legionruntime.Runtime, error) {
@@ -820,7 +864,6 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 		return nil, fmt.Errorf("sandbox.New: %w", err)
 	}
 	listener.SetLauncherResolver(rt.LauncherResolver())
-	_ = tokens
 	if r.options.wrapRuntime != nil {
 		return r.options.wrapRuntime(rt), nil
 	}

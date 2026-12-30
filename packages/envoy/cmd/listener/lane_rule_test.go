@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -111,6 +113,10 @@ func TestALaneReReadThatFailsHoldsTheMessage(t *testing.T) {
 		return bus.StoredMessage{Sequence: seq, Subject: subject, Data: data, HeaderBlock: writersBlock(msgID)}, nil
 	}
 	frame := bus.SessionMessage{Subject: wake, StreamSeq: 7, Data: data}
+	read, err := roleframe.Read(data)
+	if err != nil {
+		t.Fatalf("read the lane message's frame: %v", err)
+	}
 
 	for name, answer := range answers {
 		t.Run("the relay gives back "+name, func(t *testing.T) {
@@ -119,7 +125,7 @@ func TestALaneReReadThatFailsHoldsTheMessage(t *testing.T) {
 			met := metrics.New()
 			m := &sessionRelays{cfg: listenerDeliveryHandlerConfig{storedReader: reader, laneRefused: newLaneRefusedCounter(met)}, logger: logging.New("test")}
 			ctx := testwait.Context(t)
-			verdict, taken := m.judgeFrame(ctx, session, frame, m.laneVerdict(ctx, session, frame), nil)
+			verdict, taken := m.judgeFrame(ctx, session, "", frame, read, m.laneVerdict(ctx, session, frame), nil)
 			if taken.handled || verdict.action != frameGiveBack {
 				t.Fatalf("the relay's verdict on a frame whose re-read failed = {action %d, reason %q}, handled %t; want it given back (frameGivesBack)", verdict.action, verdict.reason, taken.handled)
 			}
@@ -150,6 +156,61 @@ func TestALaneReReadThatFailsHoldsTheMessage(t *testing.T) {
 				t.Fatalf("the durable path counted a lane message whose re-read failed as refused: %q", series)
 			}
 		})
+
+		for _, delivered := range []uint64{consumerMaxDeliver, 201} {
+			t.Run(fmt.Sprintf("the durable path ends %s at delivery %d of an old term", name, delivered), func(t *testing.T) {
+				t.Parallel()
+				harness := unplaceableHarness(t)
+				addStreamSubject(t, harness.client.JS(), native.BrokerWakePrefix+">")
+				acks := watchHarnessAcks(t)
+				cfg := harness.config
+				cfg.storedReader = &laneReReadStandIn{answer: answer}
+				cfg.undecided.begin(0, 0, cfg.now().Add(-undecidedDelayMax))
+				handler := jetStreamDeliveryHandler(cfg)
+				lastTry := func(ctx context.Context, msg *natsgo.Msg) {
+					reply := strings.Split(msg.Reply, ".")
+					reply[4] = strconv.FormatUint(delivered, 10)
+					msg.Reply = strings.Join(reply, ".")
+					handler(ctx, msg)
+				}
+				run := startStoredDeliveryThrough(t, harness, lastTry, session, wake, item, natsgo.Header{natsgo.MsgIdHdr: []string{msgID}})
+				if answer := acks.answer(t, run.consumer, run.seq, delivered); !answer.acknowledged() {
+					t.Fatalf("the durable path sent %s to a lane message whose re-read failed on its last try, want an acknowledgement", answer)
+				}
+				if ended := linesIn(harness.logs.String(), lastTryFailedLine, map[string]any{"level": "WARN", "stream_seq": float64(run.seq), "delivered": float64(delivered)}); len(ended) != 1 {
+					t.Fatalf("the durable path logged %v for the lane message it ended, want one WARN %q:\n%s", ended, lastTryFailedLine, harness.logs.String())
+				}
+				if givenUp := linesIn(harness.logs.String(), laneReadGivenUpLine, map[string]any{"level": "WARN"}); len(givenUp) != 1 {
+					t.Fatalf("the durable path logged %v for the lane message whose wake it gave up, want one WARN %q:\n%s", givenUp, laneReadGivenUpLine, harness.logs.String())
+				}
+			})
+		}
+
+		for _, delivered := range []uint64{consumerMaxDeliver, 201} {
+			t.Run(fmt.Sprintf("the durable path in a new term, %s at delivery %d", name, delivered), func(t *testing.T) {
+				t.Parallel()
+				harness := unplaceableHarness(t)
+				addStreamSubject(t, harness.client.JS(), native.BrokerWakePrefix+">")
+				acks := watchHarnessAcks(t)
+				cfg := harness.config
+				cfg.storedReader = &laneReReadStandIn{answer: answer}
+				cfg.undecided.begin(0, 0, cfg.now())
+				handler := jetStreamDeliveryHandler(cfg)
+				spent := func(ctx context.Context, msg *natsgo.Msg) {
+					reply := strings.Split(msg.Reply, ".")
+					reply[4] = strconv.FormatUint(delivered, 10)
+					msg.Reply = strings.Join(reply, ".")
+					handler(ctx, msg)
+				}
+				run := startStoredDeliveryThrough(t, harness, spent, session, wake, item, natsgo.Header{natsgo.MsgIdHdr: []string{msgID}})
+				got := acks.answer(t, run.consumer, run.seq, delivered)
+				ended := len(linesIn(harness.logs.String(), lastTryFailedLine, map[string]any{"level": "WARN"}))
+				givenUp := len(linesIn(harness.logs.String(), laneReadGivenUpLine, map[string]any{"level": "WARN"}))
+				if !got.waited(durableRetryDelay) || ended != 0 || givenUp != 0 {
+					t.Fatalf("the durable path sent %s and logged %d ends and %d lane give-ups, want the message sent back for %s and neither line", got, ended, givenUp, durableRetryDelay)
+				}
+			})
+		}
 	}
 
 	t.Run("control: a re-read that answers the writer's message at its sequence passes", func(t *testing.T) {
@@ -157,7 +218,7 @@ func TestALaneReReadThatFailsHoldsTheMessage(t *testing.T) {
 		reader := &laneReReadStandIn{answer: writers}
 		m := &sessionRelays{cfg: listenerDeliveryHandlerConfig{storedReader: reader}, logger: logging.New("test")}
 		ctx := testwait.Context(t)
-		if verdict, taken := m.judgeFrame(ctx, session, frame, m.laneVerdict(ctx, session, frame), nil); taken.handled || verdict.action != framePass {
+		if verdict, taken := m.judgeFrame(ctx, session, "", frame, read, m.laneVerdict(ctx, session, frame), nil); taken.handled || verdict.action != framePass {
 			t.Fatalf("the relay's verdict on the writer's message = {action %d, reason %q}, handled %t; want it passed", verdict.action, verdict.reason, taken.handled)
 		}
 	})
@@ -280,7 +341,7 @@ func (s *laneStorer) request(t *testing.T, conn *natsgo.Conn, subject, reply str
 	if err := conn.PublishRequest(subject, reply, body); err != nil {
 		t.Fatalf("send %s with its reply on %s: %v", subject, reply, err)
 	}
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush %s: %v", subject, err)
 	}
 }
@@ -454,12 +515,13 @@ func laneDurable(t *testing.T, client *bus.Client, handler natsgo.MsgHandler, se
 		t.Fatalf("subscribe the delivery handler on %s: %v", inbox, err)
 	}
 	t.Cleanup(func() { _ = subscription.Unsubscribe() })
-	if err := client.Conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the delivery subscription: %v", err)
 	}
 	consumer := "listener-lanes-" + strings.ReplaceAll(session, "_", "-")
 	config := natsgo.ConsumerConfig{Durable: consumer, DeliverSubject: inbox}
-	applyListenerConsumerPolicy(&config, []string{brokerWakeOf(t, session), native.NoticePrefix + "*." + session})
+	applyListenerConsumerPolicy(&config)
+	config.FilterSubject, config.FilterSubjects = "", []string{brokerWakeOf(t, session), native.NoticePrefix + "*." + session}
 	config.AckWait = time.Hour
 	if _, err := client.JS().AddConsumer(bus.Stream, &config); err != nil {
 		t.Fatalf("create the durable %s over %s's lanes: %v", consumer, session, err)
@@ -518,7 +580,7 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 			}
 			acks := watchAcks(t, srv.admin)
 			wakes := agentWakeProbe(t, harness)
-			consumer := laneDurable(t, client, jetStreamDeliveryHandler(cfg), session)
+			consumer := laneDurable(t, client, uncancelled(jetStreamDeliveryHandler(cfg)), session)
 			stored := c.store(t, &laneStorer{srv: srv, client: client}, session)
 			own, woken := len(writers(stored)), 0
 			testwait.Until(t, fmt.Sprintf("a wake report naming %s for each of its %d writer's messages", session, own), func() (int, bool) {
@@ -544,7 +606,7 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 			if woken != own {
 				t.Fatalf("%d wake reports named %s, want %d, one for each writer's message", woken, session, own)
 			}
-			requireNoWake(t, newWakeReporter(t.Context(), client), wakes, wakeKindAgent, session)
+			requireNoWake(t, newTestWakeReporter(t, client), wakes, wakeKindAgent, session)
 			requireLaneRefusals(t, harness.metrics, laneRefusedDurable, stored, false)
 		})
 
@@ -749,8 +811,8 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 				header := bus.RelayFrameHeader(agent, answer.stored.Sequence, streamID, 1, answer.stored.Time, gap, bus.RelayGapRetention)
 				bus.MarkRelayScope(header, answer.lane)
 				headerBytes := int64(bus.MessageBytes(&natsgo.Msg{Header: header}))
-				notice, _, err := relayTooLargeNotice(bus.SessionMessage{StreamSeq: answer.stored.Sequence, Subject: agent, Data: answer.stored.Data}, streamID,
-					int64(len(answer.stored.Data))+headerBytes, laneEdgeLimit, laneEdgeLimit-headerBytes, relayNoticeTestIssuedAt)
+				notice, _, err := newTooLargeMessage(bus.SessionMessage{StreamSeq: answer.stored.Sequence, Subject: agent, Data: answer.stored.Data}, streamID,
+					int64(len(answer.stored.Data))+headerBytes, laneEdgeLimit, relayNoticeTestIssuedAt).fitting(laneEdgeLimit - headerBytes)
 				if err != nil {
 					t.Fatalf("build the notice of %s: %v", answer.what, err)
 				}
@@ -761,7 +823,7 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 				if err != nil {
 					t.Fatalf("watch the notice's receipt: %v", err)
 				}
-				if err := publisher.FlushWithContext(testwait.Context(t)); err != nil {
+				if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 					t.Fatalf("flush the receipt's watch: %v", err)
 				}
 				if err := publisher.PublishMsg(&natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: reply, Header: header, Data: notice}); err != nil {

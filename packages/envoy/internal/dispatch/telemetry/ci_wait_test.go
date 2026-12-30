@@ -111,13 +111,8 @@ func runStoreCases(t *testing.T, store *telemetrytest.Store, cases ...storeCase)
 func resetEventRows(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	store.Settle(t)
-	const tables = `SELECT DISTINCT table FROM system.parts
-WHERE active AND database = 'events' AND table != 'legion_schema_versions'`
-	admin := store.Client(telemetrytest.Admin)
-	for table := range strings.FieldsSeq(store.Query(t, telemetrytest.Admin, tables)) {
-		if err := admin.Exec(t.Context(), "TRUNCATE TABLE events."+table+" SYNC"); err != nil {
-			t.Fatalf("reset events.%s: %v", table, err)
-		}
+	if err := telemetrytest.EmptyTables(t.Context(), store.Client(telemetrytest.Admin)); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -676,7 +671,7 @@ FROM numbers(8000)`
 		t.Fatal(err)
 	}
 	const query = "SELECT job_count, observed_queue_seconds, observed_run_seconds, observed_unsplit_seconds FROM events.issue_ci_totals(project = 'TL', issue_key = 'TL-97')"
-	if got, want := timelineRows(t, store, query), "8000\t8000\t8000\t0"; got != want {
+	if got, want := store.Query(t, telemetrytest.DispatchReader, query), "8000\t8000\t8000\t0"; got != want {
 		t.Errorf("many-job union = %q, want %q", got, want)
 	}
 }

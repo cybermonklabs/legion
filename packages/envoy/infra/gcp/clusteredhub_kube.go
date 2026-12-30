@@ -29,14 +29,17 @@ const (
 	clusteredHubExporterPortName       = "prom-metrics"
 	clusteredHubKeptConsumerMark       = "__tmp_kept_consumer"
 	clusteredHubMaxFileStoreAnnotation = "envoy-infra.sjawhar.dev/max-file-store"
+	clusteredHubSyncIntervalAnnotation = "envoy-infra.sjawhar.dev/sync-interval"
 	clusteredHubWebsocketAnnotation    = "envoy-infra.sjawhar.dev/websocket"
 	clusteredHubAuthConf               = "auth.conf"
 	statefulSetType                    = "kubernetes:apps/v1:StatefulSet"
 	clusteredHubDependsOnAnnotation    = "config.kubernetes.io/depends-on"
 )
 
+func clusteredHubConfigMap(release string) string { return release + "-config" }
+
 func clusteredHubConfigMapRef(namespace, release string) string {
-	return "/namespaces/" + namespace + "/ConfigMap/" + release + "-config"
+	return "/namespaces/" + namespace + "/ConfigMap/" + clusteredHubConfigMap(release)
 }
 
 func clusteredHubTailnetSelector(release string) map[string]string {
@@ -115,11 +118,6 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 	return newClusteredHubListener(ctx, s, classRead, child...)
 }
 
-// newClusteredHubChart registers the hub's nats chart, the component's child, from values, once
-// the chart's values pass the JetStream domain rule (core.ChartJetStreamDomainRefusal): the
-// flow-control deny names the domain token a server with no domain writes, so values the bundled
-// chart would give a domain, or that the rule cannot read, are refused, naming the path, and no
-// chart registers. It passes values to the chart unchanged.
 func newClusteredHubChart(ctx *pulumi.Context, s clusteredHubSettings, values pulumi.Map, opts ...pulumi.ResourceOption) error {
 	plain, err := plainChartValues(values)
 	if err == nil {
@@ -142,8 +140,6 @@ func newClusteredHubChart(ctx *pulumi.Context, s clusteredHubSettings, values pu
 	return err
 }
 
-// plainChartValues is values, the chart's values the hub builds, as the plain values the chart
-// reads (plainChartValue).
 func plainChartValues(values pulumi.Map) (map[string]any, error) {
 	plain, err := plainChartValue(values, "")
 	if err != nil {
@@ -152,9 +148,6 @@ func plainChartValues(values pulumi.Map) (map[string]any, error) {
 	return plain.(map[string]any), nil
 }
 
-// plainChartValue is value, a chart value at path, as the plain value the chart reads: a map, a
-// list, a string, a bool or a number. Any other input, an unknown or computed one among them, is
-// refused as opaque, since the domain rule cannot read what it holds.
 func plainChartValue(value pulumi.Input, path string) (any, error) {
 	at := func(key string) string {
 		if path == "" {
@@ -244,7 +237,7 @@ func protectClusteredHubStatefulSet(_ context.Context, args *pulumi.ResourceTran
 }
 
 func clusteredHubChartTransform(release string) pulumi.ResourceTransform {
-	configMapName := release + "-config"
+	configMapName := clusteredHubConfigMap(release)
 	return func(ctx context.Context, args *pulumi.ResourceTransformArgs) *pulumi.ResourceTransformResult {
 		if args.Type != "kubernetes:core/v1:ConfigMap" {
 			return protectClusteredHubStatefulSet(ctx, args)
@@ -302,9 +295,15 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 			"maxSkew": pulumi.Int(1), "whenUnsatisfiable": pulumi.String("DoNotSchedule"), "minDomains": pulumi.Int(clusteredHubServers),
 		}},
 	}
-	podMerge := pulumi.Map{}
+	podMerge, podSpec := pulumi.Map{}, pulumi.Map{}
 	if s.priorityClassName != "" {
-		podMerge["spec"] = pulumi.Map{"priorityClassName": pulumi.String(s.priorityClassName)}
+		podSpec["priorityClassName"] = pulumi.String(s.priorityClassName)
+	}
+	if s.natsComputeClassName != "" {
+		podSpec["nodeSelector"] = pulumi.Map{"cloud.google.com/compute-class": pulumi.String(s.natsComputeClassName)}
+	}
+	if len(podSpec) > 0 {
+		podMerge["spec"] = podSpec
 	}
 	annotations := pulumi.Map{clusteredHubMaxFileStoreAnnotation: gibibytes(s.size.maxFileStoreGb)}
 	for key, value := range s.podAnnotations {
@@ -313,6 +312,15 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 	websocket := clusteredHubWebsocketValues(s)
 	if websocket != nil {
 		annotations[clusteredHubWebsocketAnnotation] = pulumi.String(chartValuesDigest(websocket))
+	}
+	jetstream := pulumi.Map{
+		"enabled":     pulumi.Bool(true),
+		"fileStore":   pulumi.Map{"pvc": jetstreamPVC, "maxSize": gibibytes(s.size.maxFileStoreGb)},
+		"memoryStore": pulumi.Map{"enabled": pulumi.Bool(false)},
+	}
+	if s.syncAlways {
+		jetstream["merge"] = pulumi.Map{"sync_interval": pulumi.String("always")}
+		annotations[clusteredHubSyncIntervalAnnotation] = pulumi.String("always")
 	}
 	podMerge["metadata"] = pulumi.Map{"annotations": annotations}
 	podTemplate["merge"] = podMerge
@@ -325,14 +333,10 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 		maps.Copy(env, s.route.env(s.name, s.namespace))
 	}
 	config := pulumi.Map{
-		"cluster": clusteredHubCluster(s),
-		"jetstream": pulumi.Map{
-			"enabled":     pulumi.Bool(true),
-			"fileStore":   pulumi.Map{"pvc": jetstreamPVC, "maxSize": gibibytes(s.size.maxFileStoreGb)},
-			"memoryStore": pulumi.Map{"enabled": pulumi.Bool(false)},
-		},
-		"monitor": pulumi.Map{"enabled": pulumi.Bool(true), "port": pulumi.Int(monitorPort)},
-		"merge":   pulumi.Map{"$include": pulumi.String(clusteredHubAuthConf)},
+		"cluster":   clusteredHubCluster(s),
+		"jetstream": jetstream,
+		"monitor":   pulumi.Map{"enabled": pulumi.Bool(true), "port": pulumi.Int(monitorPort)},
+		"merge":     pulumi.Map{"$include": pulumi.String(clusteredHubAuthConf)},
 	}
 	if websocket != nil {
 		config["websocket"] = websocket
@@ -343,6 +347,9 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 		"config":           config,
 		"configMap":        pulumi.Map{"merge": pulumi.Map{"data": pulumi.Map{clusteredHubAuthConf: pulumi.String(s.authConf)}}},
 		"container": pulumi.Map{
+			"startupProbe": pulumi.Map{
+				"periodSeconds": pulumi.Int(10), "failureThreshold": pulumi.Int(540),
+			},
 			"image":     pulumi.Map{"fullImageName": pulumi.String(s.images.nats)},
 			"resources": chartResources(s.size.natsCPU, s.size.natsMemory),
 			"env":       env,

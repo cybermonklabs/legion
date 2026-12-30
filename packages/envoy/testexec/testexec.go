@@ -104,16 +104,3 @@ func runHeldOpen(t testing.TB) error {
 	defer held.Close()
 	return exec.Command(path).Run()
 }
-
-func RequireGuarded(t testing.TB, root string) {
-	t.Helper()
-	offences, err := Unguarded(root)
-	if err != nil {
-		t.Fatalf("read the module's Go files: %v", err)
-	}
-	if len(offences) > 0 {
-		t.Fatalf("%d writes of a file that runs can meet a fork beside it:\n\t%s\n"+
-			"write each with programfile.Write, or with testexec.WriteFile in a test (docs/testing/a-file-a-test-runs.md at the repository's root, \"A file a test runs\")",
-			len(offences), strings.Join(offences, "\n\t"))
-	}
-}

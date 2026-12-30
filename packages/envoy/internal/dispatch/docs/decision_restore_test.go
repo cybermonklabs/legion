@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"reflect"
 	"slices"
 	"strconv"
@@ -72,11 +71,6 @@ type restoreIssue struct {
 
 func newRestoreIssue(t *testing.T, markdown string) *restoreIssue {
 	t.Helper()
-	return newRestoreIssueTo(t, markdown, nil)
-}
-
-func newRestoreIssueTo(t *testing.T, markdown string, logger *slog.Logger) *restoreIssue {
-	t.Helper()
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into projects (key, name, default_assignee) values ('DOC', 'Documents', 'alice');
@@ -85,7 +79,7 @@ func newRestoreIssueTo(t *testing.T, markdown string, logger *slog.Logger) *rest
 	`); err != nil {
 		t.Fatalf("create the issue: %v", err)
 	}
-	service := newTestServiceOnTo(t, database, logger)
+	service := newTestServiceOn(t, database)
 	service.settle = time.Hour
 	issue := &restoreIssue{t: t, database: database, service: service, key: "DOC-1"}
 	issue.spec = issue.document("spec", "spec.md", true, "", markdown)
@@ -284,10 +278,81 @@ func (issue *restoreIssue) askRow(ask string) (string, string) {
 func TestTheConversionTurnsEachSectionIntoANodeOrARuleDeletesIt(t *testing.T) {
 	t.Parallel()
 	issue, decisions, store, format := newConversionIssue(t)
+	beforeVersions := map[string]int{
+		issue.spec: latestVersionNumber(t, issue.service, issue.spec),
+		decisions:  latestVersionNumber(t, issue.service, decisions),
+	}
+	var beforeEvent int64
+	if err := issue.database.Pool.QueryRow(context.Background(), `select coalesce(max(id), 0) from events`).Scan(&beforeEvent); err != nil {
+		t.Fatalf("read the event before the conversion: %v", err)
+	}
 
 	result := issue.run(true)
 	if len(result.Restored) != 2 || result.Readings != 1 || result.Dropped != 1 || result.Decisions != 2 || result.Left != 0 || !result.Retired {
 		t.Fatalf("the conversion did %+v, want two asks restored, one reading, one section dropped, two decisions, none left, the document retired", result)
+	}
+	wantVersions := map[string]int{issue.spec: result.SpecVersion, decisions: result.DecisionsVersion}
+	if result.SpecVersion == 0 || result.DecisionsVersion == 0 || result.OtherVersions != 0 {
+		t.Fatalf("the conversion reported versions %+v and %d other versions, want both documents and no other", wantVersions, result.OtherVersions)
+	}
+	written := map[string]int{}
+	for document, before := range beforeVersions {
+		rows, err := issue.database.Pool.Query(context.Background(), `select number from artifact_versions where artifact_id = $1 and number > $2`, document, before)
+		if err != nil {
+			t.Fatalf("read the versions the conversion wrote to %s: %v", document, err)
+		}
+		count := 0
+		for rows.Next() {
+			var number int
+			if err := rows.Scan(&number); err != nil {
+				t.Fatal(err)
+			}
+			count++
+			written[document] = number
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		if count != 1 {
+			t.Errorf("the conversion wrote %d versions of %s, want the one it reported", count, document)
+		}
+	}
+	if !reflect.DeepEqual(written, wantVersions) {
+		t.Errorf("the conversion wrote versions %v, want its reported versions %v", written, wantVersions)
+	}
+	rows, err := issue.database.Pool.Query(context.Background(), `
+		select payload->>'artifact_id', (payload->'version'->>'number')::int, coalesce(issue_key, ''), actor
+		from events where id > $1 and type = 'artifact.version'
+	`, beforeEvent)
+	if err != nil {
+		t.Fatalf("read the conversion's version events: %v", err)
+	}
+	announced := map[string]int{}
+	wantActor := model.Actor{Kind: "system", ID: "dispatch-decisions-step"}
+	count := 0
+	for rows.Next() {
+		var document, issueKey string
+		var actor model.Actor
+		var number int
+		if err := rows.Scan(&document, &number, &issueKey, &actor); err != nil {
+			t.Fatal(err)
+		}
+		count++
+		announced[document] = number
+		if issueKey != "DOC-1" {
+			t.Errorf("version %d of %s names issue %q, want DOC-1", number, document, issueKey)
+		}
+		if !reflect.DeepEqual(actor, wantActor) {
+			t.Errorf("version %d of %s names actor %+v, want %+v", number, document, actor, wantActor)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if count != len(wantVersions) || !reflect.DeepEqual(announced, wantVersions) {
+		t.Errorf("the conversion announced %d version events %v, want one for each reported version %v", count, announced, wantVersions)
 	}
 	spec := issue.latest(issue.spec)
 	part := spec[strings.Index(spec, "## Decisions"):]
@@ -738,6 +803,7 @@ func TestTheConversionCarriesAKeepOfASectionAnotherRendererVersionSpelled(t *tes
 // If this test fails because it is brittle, delete it.
 func TestTheRestoreGivesACollidingAskAFreshBlockIDInEachShape(t *testing.T) {
 	t.Parallel()
+	ctx := context.Background()
 	const callouts = ":::callout{#q-left kind=\"note\" title=\"\"}\nThe readings name their database.\n:::\n\n" +
 		":::callout{#q-doc kind=\"note\" title=\"\"}\nA moved block keeps a line.\n:::\n"
 	issue := newRestoreIssue(t, "# Spec\n\n:::ask{#q-left urgency=\"high\" multiple=\"false\"}\nWhere do the readings come from?\n:::\n")
@@ -760,6 +826,38 @@ func TestTheRestoreGivesACollidingAskAFreshBlockIDInEachShape(t *testing.T) {
 	movedBlock, movedDocument := issue.askRow(moved)
 	if leftBlock == "q-left" || movedBlock == "q-doc" || leftDocument != issue.spec || movedDocument != issue.spec {
 		t.Fatalf("the rows name %s of %s and %s of %s, want fresh ids in the spec %s", leftBlock, leftDocument, movedBlock, movedDocument, issue.spec)
+	}
+	tx, err := issue.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin reading the restored asks' nodes: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	nodeAnswers, err := askNodeAnswers(ctx, tx, []string{left, moved})
+	if err != nil {
+		t.Fatalf("read the restored answers from their nodes: %v", err)
+	}
+	for ask, want := range map[string]string{left: "The test database.", moved: "The census names each move."} {
+		var user, text string
+		if err := issue.database.Pool.QueryRow(context.Background(), `select answer->>'user', answer->>'text' from asks where id = $1`, ask).Scan(&user, &text); err != nil {
+			t.Fatalf("read the restored answer of ask %s: %v", ask, err)
+		}
+		if user != "alice" || text != want {
+			t.Errorf("ask %s holds answer %q by %q after the restore, want %q by alice", ask, text, user, want)
+		}
+		node, named := nodeAnswers[ask]
+		if !named || !node.Named {
+			t.Fatalf("ask %s names no graph node after the restore", ask)
+		}
+		var read asks.Ask
+		node.ApplyTo(&read)
+		if read.State != asks.StateAnswered || read.Answer == nil || read.Answer.User != "alice" ||
+			read.Answer.Text == nil || *read.Answer.Text != want {
+			answer, err := json.Marshal(read.Answer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Errorf("ask %s's node reads state %q answer %s after the restore, want %q by alice", ask, read.State, answer, want)
+		}
 	}
 	spec := issue.latest(issue.spec)
 	for _, want := range []string{"#q-left kind=", "#q-doc kind=", "#" + leftBlock + " urgency=", "#" + movedBlock + " urgency="} {
@@ -845,17 +943,10 @@ func TestEveryVersionTheRestoreWritesHoldsNoneOfTheEightOnABlockWithNoAskRowThat
 	const rowless = "q-closed"
 	const block = "\n:::ask{#" + rowless + " urgency=\"med\" multiple=\"false\"}\nWas this asked after the close?\n:::\n"
 	const resolved = `state="resolved"`
-	alice := model.Actor{Kind: "user", ID: "alice"}
 	closeAMinuteAhead := func(t *testing.T, issue *restoreIssue) {
 		t.Helper()
 		if _, err := issue.database.Pool.Exec(context.Background(), `update issues set closed_at = now() + interval '1 minute' where key = 'DOC-1'`); err != nil {
 			t.Fatalf("close DOC-1 in the database alone: %v", err)
-		}
-	}
-	serveOneBuild := func(t *testing.T, issue *restoreIssue) {
-		t.Helper()
-		if _, err := issue.database.Pool.Exec(context.Background(), `delete from server_processes where commit in ('the-release-before', 'this-release')`); err != nil {
-			t.Fatalf("leave a fleet of one build: %v", err)
 		}
 	}
 	droppedSpec := func(t *testing.T) (*restoreIssue, *docstest.Peer) {
@@ -869,7 +960,7 @@ func TestEveryVersionTheRestoreWritesHoldsNoneOfTheEightOnABlockWithNoAskRowThat
 		name  string
 		write func(t *testing.T) (*restoreIssue, string)
 	}{
-		{"settled on a fleet of one build", func(t *testing.T) (*restoreIssue, string) {
+		{"settled by this release", func(t *testing.T) (*restoreIssue, string) {
 			issue, browser := droppedSpec(t)
 			closeAMinuteAhead(t, issue)
 			editAsBrowser(t, issue.service, issue.spec, browser, head+block)
@@ -879,42 +970,31 @@ func TestEveryVersionTheRestoreWritesHoldsNoneOfTheEightOnABlockWithNoAskRowThat
 			}
 			return issue, issue.spec
 		}},
-		{"settled resolved while the release before served", func(t *testing.T) (*restoreIssue, string) {
+		{"left resolved in the version an earlier release settled", func(t *testing.T) (*restoreIssue, string) {
 			issue, browser := droppedSpec(t)
 			closeAMinuteAhead(t, issue)
-			serveTwoBuilds(t, issue.database)
 			editAsBrowser(t, issue.service, issue.spec, browser, head+block)
 			settleCurrentGeneration(t, issue.service, issue.spec)
+			writeBlockState(t, issue.service, issue.spec, rowless, pmdoc.AskStateResolved)
+			storeLiveTextAsTheLatestVersion(t, issue.service, issue.spec)
 			if settled := openerOf(issue.latest(issue.spec), rowless); !strings.Contains(settled, resolved) {
-				t.Fatalf("the closed issue's settlement saved alice's block as %q while the release before served, want it %s", settled, resolved)
+				t.Fatalf("the version holds alice's block as %q, want it %s", settled, resolved)
 			}
-			serveOneBuild(t, issue)
 			return issue, issue.spec
 		}},
-		{"left in the decisions document, resolved by the close's sweep while the release before served", func(t *testing.T) (*restoreIssue, string) {
+		{"left resolved in the decisions document by an earlier release's sweep", func(t *testing.T) (*restoreIssue, string) {
 			const section = "\n## Which line names a moved block\n\n:::ask{#q-doc urgency=\"low\" multiple=\"false\"}\nWhich line names a block that moved?\n:::\n"
 			issue := newRestoreIssue(t, head)
 			decisions := issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n"+section)
 			issue.answer(decisions, "q-doc", "The census names each move.")
 			browser := connectBrowser(t, newTestServer(t, issue.service).URL, decisions, "alice")
-			serveTwoBuilds(t, issue.database)
 			editAsBrowser(t, issue.service, decisions, browser, "# Decisions\n"+block+section)
 			waitForLandedAppends(t, issue.service, decisions)
 			closeAMinuteAhead(t, issue)
-			if err := joinedWrite(issue.service, func(ctx context.Context) error {
-				tx, _ := txFromContext(ctx)
-				if _, _, err := lockArtifactOwner(ctx, tx, decisions); err != nil {
-					return err
-				}
-				_, err := issue.service.WriteIssueAskStates(ctx, "DOC-1", nil, alice, true)
-				return err
-			}); err != nil {
-				t.Fatalf("run the close's final sweep: %v", err)
-			}
+			writeBlockState(t, issue.service, decisions, rowless, pmdoc.AskStateResolved)
 			if live := openerOf(residentRoomMarkdown(t, issue.service, decisions), rowless); !strings.Contains(live, resolved) {
-				t.Fatalf("the close's sweep left alice's block as %q in the decisions document's room, want it %s", live, resolved)
+				t.Fatalf("the decisions document's room holds alice's block as %q, want it %s", live, resolved)
 			}
-			serveOneBuild(t, issue)
 			return issue, decisions
 		}},
 	} {
@@ -1032,17 +1112,15 @@ func TestAVersionWrittenOnAFleetOfOneBuildHoldsNoneOfTheEightOnABlockWithNoAskRo
 	if _, err := issue.database.Pool.Exec(ctx, `update issues set closed_at = now() + interval '1 minute' where key = 'DOC-1'`); err != nil {
 		t.Fatalf("close DOC-1 in the database alone: %v", err)
 	}
-	serveTwoBuilds(t, issue.database)
 	editAsBrowser(t, issue.service, issue.spec, alice, head+"\n:::ask{#"+rowless+" urgency=\"med\" multiple=\"false\"}\nWas this asked after the close?\n:::\n")
 	settleCurrentGeneration(t, issue.service, issue.spec)
+	writeBlockState(t, issue.service, issue.spec, rowless, pmdoc.AskStateResolved)
+	storeLiveTextAsTheLatestVersion(t, issue.service, issue.spec)
 	if settled := openerOf(issue.latest(issue.spec), rowless); !strings.Contains(settled, `state="resolved"`) {
-		t.Fatalf("the closed issue's settlement saved alice's block as %q while the release before served, want it resolved", settled)
+		t.Fatalf("the version holds alice's block as %q, want it resolved, as an earlier release's settlement saved it", settled)
 	}
 	if rows := askRowCount(t, issue.service, issue.spec, rowless); rows != 0 {
 		t.Fatalf("alice's block has %d ask rows, want none", rows)
-	}
-	if _, err := issue.database.Pool.Exec(ctx, `delete from server_processes where commit in ('the-release-before', 'this-release')`); err != nil {
-		t.Fatalf("leave a fleet of one build: %v", err)
 	}
 	typeOverRecorded(t, issue.service, issue.spec, alice, "Spec", retitled)
 	waitFor(t, roomWait(t), "the spec's room to take alice's keystroke", func() bool {
@@ -1619,14 +1697,15 @@ func TestTheRestoreSupersedesAnApprovalOverAShapedPointerAnAgentGaveTheBlock(t *
 		return ":::ask{#q-tie urgency=\"med\" multiple=\"false\"" + shaped + "}\nWhich store holds the corpus?\n:::\n"
 	}
 	for _, test := range []struct {
-		name            string
-		approved, given string
-		restated        bool
-		approval        string
+		name              string
+		approved, given   string
+		restated, convert bool
+		approval          string
 	}{
-		{"a pointer an agent gave the block after the approval", "", tied, false, "superseded"},
-		{"a pointer the block held when the person approved it", tied, tied, false, "carried"},
-		{"a pointer the step's own write gives the block from the section that restates its ask", "", "", true, "carried"},
+		{"a pointer an agent gave the block after the approval", "", tied, false, false, "superseded"},
+		{"a pointer the block held when the person approved it", tied, tied, false, false, "carried"},
+		{"a pointer the conversion gives the block from the section that restates its ask", "", "", true, true, "carried"},
+		{"a pointer the restore alone gives the block from the section that restates its ask", "", "", true, false, "carried"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			issue := newRestoreIssue(t, head+block(test.approved))
@@ -1642,12 +1721,15 @@ func TestTheRestoreSupersedesAnApprovalOverAShapedPointerAnAgentGaveTheBlock(t *
 					"Decided in dispatch://DOC-1/ask/"+ask+".\n")
 			}
 
-			result := issue.run(test.restated)
+			result := issue.run(test.convert)
 			if len(result.Restored) != 1 || result.SpecApproval != test.approval {
 				t.Fatalf("the restore did %+v, want the ask restored and the approval of version %d %s", result, approved, test.approval)
 			}
 			if opener := openerOf(issue.latest(issue.spec), "q-tie"); !strings.Contains(opener, tied) {
 				t.Fatalf("the restored block of q-tie opens %q, want it holding%s", opener, tied)
+			}
+			if shaped := issue.askShaped(ask); !slices.Equal(shaped, []string{issue.refKey(issue.spec) + "#r1"}) {
+				t.Errorf("ask %s's node states shaped %v, want the section's link to r1", ask, shaped)
 			}
 			if test.approval == "superseded" {
 				reported := false
@@ -1775,7 +1857,7 @@ func (issue *restoreIssue) answerArmingCopies(document, blockID, text string) (s
 	change.Who, change.At = alice, at
 	if err := joinedWrite(issue.service, func(ctx context.Context) error {
 		tx, _ := txFromContext(ctx)
-		answered, err := asks.Settle(ctx, tx, ask.ID, change)
+		answered, err := asks.SettleAtOnce(ctx, tx, ask.ID, change)
 		if err != nil {
 			return err
 		}

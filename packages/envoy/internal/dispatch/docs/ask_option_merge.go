@@ -5,11 +5,12 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-func editedOptionList(w writeSearches, list *pmdoc.Node, options []model.AskOption, budget *pmdoc.WriteBudget, lines lineWriter) (*pmdoc.Node, error) {
+func editedOptionList(list *pmdoc.Node, options []model.AskOption, budget *pmdoc.WriteBudget, lines lineWriter) (*pmdoc.Node, error) {
 	merged := mergeAskOptions(list, options, lines)
 	if len(merged) == 0 {
 		return nil, nil
@@ -22,7 +23,7 @@ func editedOptionList(w writeSearches, list *pmdoc.Node, options []model.AskOpti
 		return nil, err
 	}
 	if sent := callerSentItems(merged); len(sent.Children) > 0 {
-		if _, refusal, err := parsedBlockBody(w, []*pmdoc.Node{sent}, budget); err != nil {
+		if _, refusal, err := parsedBlockBody([]*pmdoc.Node{sent}, budget); err != nil {
 			return nil, err
 		} else if refusal != "" {
 			return nil, &ErrAskBlockUnrepresentable{Field: "options", Reason: refusal}
@@ -35,7 +36,7 @@ func editedOptionList(w writeSearches, list *pmdoc.Node, options []model.AskOpti
 	for _, option := range merged {
 		written.Children = append(written.Children, option.written)
 	}
-	rebuilt, refusal, err := parsedBlockBody(w, []*pmdoc.Node{written}, pmdoc.NewWriteBudget())
+	rebuilt, refusal, err := parsedBlockBody([]*pmdoc.Node{written}, pmdoc.NewWriteBudget())
 	if err != nil {
 		return nil, err
 	}
@@ -226,7 +227,7 @@ func optionOfItem(item *pmdoc.Node) model.AskOption {
 	if len(item.Children) == 0 {
 		return model.AskOption{}
 	}
-	label, description, found := strings.Cut(strings.TrimSpace(pmdoc.LineFeeds(pmdoc.TextContent(item.Children[0]))), ": ")
+	label, description, found := strings.Cut(strings.TrimSpace(lineending.ToLF(pmdoc.TextContent(item.Children[0]))), ": ")
 	if !found {
 		description = ""
 	}

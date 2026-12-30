@@ -76,15 +76,17 @@ func cutRanges(update []byte, ranges map[crdt.ClientID][]crdt.ClockRange) (kept,
 	return kept, cut, nil
 }
 
-func readGuardedCuts(ctx context.Context, q store.Queryer, room string, through int64) (*guardedCuts, error) {
-	rows, err := q.Query(ctx, `
-		select retained.version, g.client, g.clock, g.length
-		from doc_guarded_ranges g
+const retainedGuardsSQL = `doc_guarded_ranges g
 		cross join lateral (
 			select version from doc_updates
 			where artifact_id = g.artifact_id and version >= g.version
 			order by version limit 1
-		) retained
+		) retained`
+
+func readGuardedCuts(ctx context.Context, q store.Queryer, room string, through int64) (*guardedCuts, error) {
+	rows, err := q.Query(ctx, `
+		select retained.version, g.client, g.clock, g.length
+		from `+retainedGuardsSQL+`
 		where g.artifact_id = $1 and g.version <= $2 and retained.version <= $2
 	`, room, through)
 	if err != nil {
@@ -150,7 +152,7 @@ func (c *guardedCuts) guarded() ([]byte, error) {
 }
 
 type guardedLoadResult struct {
-	persistence.LoadResult
+	StoredLoad
 	guarded []byte
 }
 
@@ -158,10 +160,10 @@ type guardedLoadKey struct{}
 
 func loadRoomHistory(ctx context.Context, store VersionedStore, room string) (guardedLoadResult, error) {
 	sink := new([]byte)
-	result, err := store.Load(context.WithValue(ctx, guardedLoadKey{}, sink), room)
+	result, err := store.LoadRoom(context.WithValue(ctx, guardedLoadKey{}, sink), room)
 	guarded := *sink
 	*sink = nil
-	return guardedLoadResult{LoadResult: result, guarded: guarded}, err
+	return guardedLoadResult{StoredLoad: result, guarded: guarded}, err
 }
 
 func stateWithGuarded(state, guarded []byte, maxPending int) ([]byte, error) {

@@ -9,6 +9,8 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -74,7 +76,7 @@ func recordInsertedText(
 	}
 	if check := newLossCheck(live.clientID, since, blocks(candidates), inserted); check != nil {
 		check.suggestion, check.rejected = suggestion, rejected
-		live.loss = check
+		ledgerFrom(ctx).stageLoss(live, check)
 	}
 	return nil
 }
@@ -93,9 +95,14 @@ func (s *Service) refuseLostWrite(ctx context.Context, room string, write *liveW
 			return err
 		}
 	}
-	answers, _, err := s.roomQueries.ask(ctx, s.queryFrom(ctx), room, roomQueryShare)
+	standing, err := roomowner.Read(ctx, s.queryFrom(ctx), room)
 	if err != nil {
-		return err
+		return fmt.Errorf("read the document's owner to judge the write: %w", err)
+	}
+	answers, askErr := s.askRoomOwner(ctx, standing, roombus.QueryShare)
+	if askErr != nil {
+		s.log().Warn("dispatch: judge a lost write with the room answers received before the owner's query ended",
+			"room", room, "error", askErr)
 	}
 	if len(lost) == 0 {
 		judged := merged
@@ -145,7 +152,7 @@ func lostWithSharedUpdates(logger *slog.Logger, room string, check *lossCheck, b
 }
 
 func (s *Service) mergedSinceRead(write *liveWrite) (*crdt.Doc, error) {
-	live := s.residentRoomAt(write.artifactID, write.deletes)
+	live := s.residentRoomForWrite(write)
 	if live == nil || !s.committedSince(write.artifactID, live, write.point) {
 		return nil, nil
 	}

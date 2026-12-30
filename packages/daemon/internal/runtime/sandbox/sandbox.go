@@ -9,7 +9,6 @@ import (
 	"maps"
 	"math"
 	"net"
-	"net/netip"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -99,6 +98,7 @@ type Runtime struct {
 	slowCommandTimeout                       time.Duration
 	tokens                                   ProvisionTokens
 	newGitHubBundles                         func() *appauth.Bundles
+	githubRepositoryCredential               appauth.RepositoryCredential
 	controllerCredential                     runtime.ControllerCredential
 	gitHubDirs                               func(repo ghrepo.Repository, roles []appauth.AppRole) []string
 	store                                    Store
@@ -394,7 +394,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook, launchMarkRefused: opts.LaunchMarkRefused,
 		launchAfterTemplate: opts.LaunchAfterTemplate, launchBeforeRunning: opts.LaunchBeforeRunning,
 		memoryGuard: opts.MemoryGuard, earlierMemoryGuard: earlierMemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
-		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, controllerCredential: opts.ControllerCredential, prepushRepositories: ghconfig.RenderPrepushRepositories(opts.PrepushRepositories),
+		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, githubRepositoryCredential: opts.GitHubRepositoryCredential, controllerCredential: opts.ControllerCredential, prepushRepositories: ghconfig.RenderPrepushRepositories(opts.PrepushRepositories),
 		gitHubDirs: opts.GitHubDirs,
 		store:      opts.Store, conns: opts.Conns, projectReleaseHolds: opts.ProjectReleaseHolds, now: opts.Now, log: opts.Log, marks: opts.MarkClient,
 		changed: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},
@@ -417,7 +417,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		r.log = slog.Default()
 	}
 	r.launchers = newLaunchers(opts.LeakCheckSetting, opts.LeakCheck, opts.KeptPodStart, opts.MemoryGuardKilled,
-		opts.ControllerMemoryGuardKilled, opts.VolumeReported, r.log)
+		opts.ControllerMemoryGuardKilled, opts.VolumeReported, opts.AgentRuns, r.log)
 	r.launchers.reported = r.launcherReported
 	r.podShapes = podShapes(r)
 	return r, nil
@@ -616,6 +616,9 @@ func (r *Runtime) notify(obj any, gone bool) {
 	default:
 		return
 	}
+	if pod != nil && (gone || pod.DeletionTimestamp != nil) {
+		r.guestBoots.forget(pod.UID)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if event != nil {
@@ -688,28 +691,6 @@ func (r *Runtime) storedPod(name string) *corev1.Pod {
 		return nil
 	}
 	return obj.(*corev1.Pod)
-}
-
-func (r *Runtime) PodAt(addr netip.Addr) (runtime.CallerPod, bool) {
-	for _, obj := range r.pods.GetStore().List() {
-		pod, ok := obj.(*corev1.Pod)
-		if !ok || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
-			continue
-		}
-		held := append([]corev1.PodIP{{IP: pod.Status.PodIP}}, pod.Status.PodIPs...)
-		for _, ip := range held {
-			if parsed, err := netip.ParseAddr(ip.IP); err == nil && parsed.Unmap() == addr.Unmap() {
-				caller := runtime.CallerPod{UID: string(pod.UID)}
-				if issue, provisioned := podIssue(pod); provisioned {
-					caller.Issue = issue
-				} else if kind, err := podKindOf(pod.Labels); err == nil {
-					_, caller.Controller = kind.(controllerPod)
-				}
-				return caller, true
-			}
-		}
-	}
-	return runtime.CallerPod{}, false
 }
 
 func ownedBy(p *corev1.Pod, uid types.UID) bool {
@@ -892,6 +873,88 @@ func (r *Runtime) Stop(ctx context.Context, loc runtime.Locator) error {
 	defer cancel()
 	if err := r.launchers.stop(stopping, loc.Claim, loc.Sandbox.PodUID, r.stopFrame(loc.Sandbox.Generation)); err != nil {
 		return fmt.Errorf("suspend %s: %w", loc.Claim, err)
+	}
+	r.forgetIf(loc)
+	return nil
+}
+
+func (r *Runtime) TaskScopeEnd(ctx context.Context, loc runtime.Locator, generation uint64) (bool, error) {
+	if err := r.checkLocator(loc); err != nil {
+		return false, err
+	}
+	if loc.Sandbox.Generation != generation {
+		return false, fmt.Errorf("task %s: a different sandbox generation was recorded", loc.Claim)
+	}
+	state, connected := r.launchers.state(loc.Claim, loc.Sandbox.PodUID)
+	if connected {
+		return state.LastExit != nil && state.LastExit.Generation == generation && state.LastExit.ScopeEnded, nil
+	}
+	pod, err := r.kube.CoreV1().Pods(r.namespace).Get(ctx, loc.Sandbox.Name, metav1.GetOptions{})
+	if err != nil {
+		return false, fmt.Errorf("task %s: cannot read the recorded pod %s: %w", loc.Claim, loc.Sandbox.PodUID, err)
+	}
+	if string(pod.UID) != loc.Sandbox.PodUID {
+		return false, fmt.Errorf("task %s: pod %s is not the recorded pod %s", loc.Claim, pod.UID, loc.Sandbox.PodUID)
+	}
+	status := containerStatus(pod, loc.Sandbox.Container)
+	return terminal(pod) && status != nil && status.State.Terminated != nil, nil
+}
+
+func (r *Runtime) NativeIssuePod(ctx context.Context, issue string) (string, error) {
+	name, err := r.issueSandbox(issue)
+	if err != nil {
+		return "", err
+	}
+	pod, err := r.apiPod(ctx, name)
+	if err != nil || pod == nil {
+		return "", err
+	}
+	return string(pod.UID), nil
+}
+
+// NativeTaskScopeEnd reads the current Pod and the authenticated launcher for an exact task launch.
+// The roles container runs the launcher as PID 1. A container restart ends its old scope
+// when the Pod leaves ShareProcessNamespace and HostPID disabled.
+func (r *Runtime) NativeTaskScopeEnd(ctx context.Context, loc runtime.Locator, generation uint64, launchRecordedAt *time.Time) (bool, error) {
+	if err := r.checkLocator(loc); err != nil {
+		return false, err
+	}
+	if loc.Sandbox.Generation != generation || loc.Sandbox.Container != runtime.IssuePodContainer {
+		return false, fmt.Errorf("native task %s: the locator does not name the requested issue process generation", loc.Claim)
+	}
+	pod, err := r.apiPod(ctx, loc.Sandbox.Name)
+	if err != nil {
+		return false, err
+	}
+	if pod == nil || string(pod.UID) != loc.Sandbox.PodUID {
+		return false, runtime.ErrPodGone
+	}
+	status := containerStatus(pod, loc.Sandbox.Container)
+	if terminal(pod) && status != nil && status.State.Terminated != nil {
+		return true, nil
+	}
+	privatePID := !pod.Spec.HostPID && (pod.Spec.ShareProcessNamespace == nil || !*pod.Spec.ShareProcessNamespace)
+	restarted := privatePID && launchRecordedAt != nil && status != nil && status.RestartCount > 0 &&
+		status.State.Running != nil && status.State.Running.StartedAt.Time.After(*launchRecordedAt)
+	return r.launchers.nativeScopeEnded(loc.Claim, loc.Sandbox.PodUID, generation, restarted), nil
+}
+
+func (r *Runtime) StopTaskScope(ctx context.Context, loc runtime.Locator, generation uint64) error {
+	ended, err := r.TaskScopeEnd(ctx, loc, generation)
+	if err != nil {
+		return err
+	}
+	if ended {
+		r.forgetIf(loc)
+		return nil
+	}
+	stopping, cancel := context.WithTimeout(ctx, r.bootTimeout+r.terminationGrace)
+	defer cancel()
+	command := r.stopFrame(generation)
+	command.ID = "prove-" + command.ID
+	command.ProveScope = true
+	if err := r.launchers.stop(stopping, loc.Claim, loc.Sandbox.PodUID, command); err != nil {
+		return err
 	}
 	r.forgetIf(loc)
 	return nil

@@ -14,6 +14,7 @@ import (
 	"github.com/yuin/goldmark/parser"
 	"github.com/yuin/goldmark/util"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -23,6 +24,9 @@ const (
 	DisplayLatest DisplayMode = iota
 	DisplayVersion
 	DisplayBody
+	// DisplayAnswer reads the answer of a short card, whose page draws each single line break in a
+	// paragraph as a break where every other mode reads a space.
+	DisplayAnswer
 )
 
 func ReadForDisplay(markdown string, mode DisplayMode) *Node {
@@ -41,7 +45,7 @@ func displayModeSteps(doc *Node, mode DisplayMode) *Node {
 
 func readForDisplay(markdown string, mode DisplayMode, visit displayVisitor) *Node {
 	unmarked, _ := text.WithoutLeadingMark(markdown)
-	return displayDocument(nulAsReplacement(LineFeeds(unmarked)), mode, visit)
+	return displayDocument(nulAsReplacement(lineending.ToLF(unmarked)), mode, visit)
 }
 
 type displayVisitor interface {
@@ -118,6 +122,9 @@ func displayRoot(body []byte, unclosedFrontmatter bool, budget *WriteBudget) (as
 	if refusal := count.refusal(body, 1); refusal != nil {
 		return nil, nil, refusal
 	}
+	if !budget.spendDisplayLinks(root) {
+		return nil, nil, ErrTooManyElements
+	}
 	return root, context, nil
 }
 
@@ -129,8 +136,8 @@ func displayChildren(body []byte, root ast.Node, context parser.Context, mode Di
 		return nil, err
 	}
 	drawDisplayBlocks(root, body, mode)
-	if mode != DisplayBody {
-		decodeLanguages(root)
+	if mode == DisplayAnswer {
+		keepLineBreaks(root)
 	}
 	if err := displayRefusals(root, body); err != nil {
 		return nil, err
@@ -296,12 +303,6 @@ func drawDisplayBlocks(parent ast.Node, source []byte, mode DisplayMode) {
 			drawDisplayDirective(parent, block, source)
 		case *ast.HTMLBlock:
 			drawDisplayHTML(parent, block, source, mode)
-		case *ast.LinkReferenceDefinition:
-			if mode == DisplayBody {
-				parent.ReplaceChild(parent, child, displayTextOf(child, source))
-			} else {
-				parent.RemoveChild(parent, child)
-			}
 		default:
 			drawn := child.Kind() == kindDisplayText || child.Kind() == kindDisplayHTML
 			if child.Type() == ast.TypeBlock && !convertedBlocks[child.Kind()] && !drawn {
@@ -310,6 +311,22 @@ func drawDisplayBlocks(parent ast.Node, source []byte, mode DisplayMode) {
 		}
 		child = next
 	}
+}
+
+var keptLineBreakAttr = []byte("keptLineBreak")
+
+func keepLineBreaks(root ast.Node) {
+	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+		if line, ok := node.(*ast.Text); ok && entering && (line.SoftLineBreak() || line.HardLineBreak()) {
+			line.SetAttribute(keptLineBreakAttr, true)
+		}
+		return ast.WalkContinue, nil
+	})
+}
+
+func keepsLineBreak(line *ast.Text) bool {
+	_, kept := line.Attribute(keptLineBreakAttr)
+	return kept
 }
 
 func entersDisplayBlocks(node ast.Node) bool {

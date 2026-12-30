@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -47,7 +49,7 @@ func mergeRunOf(t *testing.T, pool *store.Pool, records record.Store, issue stri
 	return run
 }
 
-func requireWaitOnMergeRun(t *testing.T, reader string, view *api.WaitView, id string, run record.Run) {
+func requireWaitOnMergeRun(t *testing.T, reader string, view *api.WaitView, id string, run record.Run, wakeAt time.Time) {
 	t.Helper()
 	want := api.WaitView{ID: id, Issue: run.Ref.Issue(), Generation: run.Ref.Generation(), Task: run.Ref.Task().String(),
 		Kind: record.PlaceMerge, Position: run.Ref.Position(), Attempt: run.Ref.Starts(), Claim: run.Claim}
@@ -58,6 +60,9 @@ func requireWaitOnMergeRun(t *testing.T, reader string, view *api.WaitView, id s
 		Position: view.Position, Attempt: view.Attempt, Claim: view.Claim}
 	if got != want {
 		t.Fatalf("%s names the wait %+v, want %+v", reader, got, want)
+	}
+	if view.WaitingOn != mergeWindow || !view.WakeAt.Equal(wakeAt) {
+		t.Fatalf("%s names reason %q and wake %v, want %q at %v", reader, view.WaitingOn, view.WakeAt, mergeWindow, wakeAt)
 	}
 }
 
@@ -109,7 +114,7 @@ func TestADeclaredWaitOfALiveClaimSendsItsTimeTaskToTheRunningSession(t *testing
 		t.Fatal(err)
 	}
 	declared := r.clock.Now().UTC().Add(-time.Minute)
-	r.applyFact("api", "wait-declared:live-wait", intake.WaitDeclared{Run: run.Ref, Claim: implementer.Token, Session: implementer.Session,
+	r.applyFact("api", "wait-declared:live-wait", intake.WaitDeclared{Run: run.Ref, Claim: implementer.Token, Generation: implementer.Generation, Session: implementer.Session,
 		ID: "live-wait", WaitingOn: waitingOn, At: declared, WakeAt: declared.Add(time.Minute), TakenEntry: run.Entry.Entry})
 
 	prompt := promptWithin(t, sh, 10*time.Second)
@@ -128,16 +133,20 @@ func TestADeclaredWaitOfALiveClaimSendsItsTimeTaskToTheRunningSession(t *testing
 func TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun(t *testing.T) {
 	t.Parallel()
 	const session = "ses-merger-window"
+	const delivery = "retained-merge-delivery"
 	r := newLeftRig(t)
-	r.put(record.Issue{Key: leftRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
-		Tree: leftRoot, Title: "root", Phase: phase.Merging, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true,
-		LastDispatchSeq: 5})
+	recordtest.Seed(t, r.pool, mergeWaitIssue(), phase.Merging)
+	holdSlot(t, r.pool, leftRoot)
 	recordPullRequest(t, r.pool, r.records, leftRoot, "legion/"+leftRoot, 42, "head", record.PullRequestOpen)
 	token := r.launch(leftRoot, leftRoot, claim.RoleMerger)
 	secret := r.registersThroughTheAPI(token, session)
-	r.runStarts(leftRoot, claim.RoleMerger)
-	r.takeTask(token)
 	run := mergeRunOf(t, r.pool, r.records, leftRoot, token)
+	r.must(token, supervise.RequestDeliver{Claim: token, ID: delivery, Phase: phase.Merging, Role: claim.RoleMerger,
+		Generation: run.Ref.Generation(), PlanTask: run.Ref.Task().String(), Entry: run.Entry.Entry, Task: "Merge the change."})
+	if pending := r.machine(token).Claim().Pending; pending == nil || pending.ID != delivery {
+		t.Fatalf("the merger holds %+v, want the retained run's delivery %s", pending, delivery)
+	}
+	r.takeTask(token)
 	recordedWaits := func() []*api.WaitView {
 		t.Helper()
 		recorder := r.call(http.MethodGet, "/legion/v1/issues/"+leftRoot+"/record", nil, leftOperatorToken)
@@ -156,8 +165,9 @@ func TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun(t *testing.T) {
 		t.Fatalf("the record of %s names the waits %+v before the merger declares, want none", leftRoot, waits)
 	}
 
+	wakeAt := time.Now().UTC().Truncate(time.Second).Add(time.Hour)
 	declared := r.call(http.MethodPost, "/legion/v1/claims/wait", api.WaitRequest{ClaimToken: token, SessionID: session, Secret: secret,
-		WaitingOn: mergeWindow, WakeAt: time.Now().UTC().Add(time.Hour).Format(time.RFC3339)}, "")
+		WaitingOn: mergeWindow, WakeAt: wakeAt.Format(time.RFC3339)}, "")
 
 	if declared.Code != http.StatusOK {
 		t.Fatalf("the merger's declaration = %d, want 200; body %s", declared.Code, declared.Body)
@@ -170,16 +180,16 @@ func TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun(t *testing.T) {
 		t.Fatalf("the declaration's answer %+v names no wait", answer)
 	}
 	id := answer.Wait.ID
-	requireWaitOnMergeRun(t, "the declaration's answer", answer.Wait, id, run)
+	requireWaitOnMergeRun(t, "the declaration's answer", answer.Wait, id, run, wakeAt)
 	if stored := mergeRunOf(t, r.pool, r.records, leftRoot, token); stored.Ref != run.Ref || stored.Wait == nil || stored.Wait.ID != id ||
-		stored.Wait.Session != session || stored.Wait.EndedAt != nil {
+		stored.Wait.Session != session || stored.Wait.EndedAt != nil || stored.Wait.WaitingOn != mergeWindow || !stored.Wait.WakeAt.Equal(wakeAt) {
 		t.Fatalf("the merge run after the declaration is %+v, want the standing wait %s of session %s on %v", stored, id, session, run.Ref)
 	}
 	waits := recordedWaits()
 	if len(waits) != 1 {
 		t.Fatalf("the record of %s names the waits %+v, want the merger's one", leftRoot, waits)
 	}
-	requireWaitOnMergeRun(t, "read_record", waits[0], id, run)
+	requireWaitOnMergeRun(t, "read_record", waits[0], id, run, wakeAt)
 	owed := r.call(http.MethodPost, "/legion/v1/claims/owed", api.OwedRequest{ClaimToken: token, SessionID: session, Secret: secret}, "")
 	if owed.Code != http.StatusOK {
 		t.Fatalf("the merger's owed answer = %d, want 200; body %s", owed.Code, owed.Body)
@@ -188,7 +198,97 @@ func TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun(t *testing.T) {
 	if err := json.Unmarshal(owed.Body.Bytes(), &told); err != nil {
 		t.Fatalf("decode the merger's owed answer: %v", err)
 	}
-	requireWaitOnMergeRun(t, "the owed answer", told.Wait, id, run)
+	requireWaitOnMergeRun(t, "the owed answer", told.Wait, id, run, wakeAt)
+}
+
+func mergeWaitIssue() record.Issue {
+	return record.Issue{Key: leftRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+		Tree: leftRoot, Title: "root", Phase: phase.Merging, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true,
+		LastDispatchSeq: 5}
+}
+
+type mergerWaitDispatch struct {
+	dispatch.Client
+	dispatch.TaskWorkflowClient
+	dispatch.TaskWaitClient
+	snapshot dispatch.WorkflowSnapshot
+	launch   store.SavedTaskLaunch
+}
+
+func (d *mergerWaitDispatch) WorkflowSnapshot(_ context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
+	if issue != d.snapshot.Issue {
+		return dispatch.WorkflowSnapshot{}, errors.New("unexpected issue for the merge task's snapshot")
+	}
+	return d.snapshot, nil
+}
+
+func (d *mergerWaitDispatch) TaskLaunchEligible(_ context.Context, launch claim.TaskLaunch, session string, proof claim.TaskLaunchProof) (bool, error) {
+	return launch == d.launch.TaskLaunch && session == d.launch.Session && proof == d.launch.TaskLaunchProof, nil
+}
+
+func (d *mergerWaitDispatch) DeclareTaskWait(_ context.Context, issue, id string, input report.TaskWaitDeclaration) (report.TaskWait, error) {
+	if issue != d.launch.Issue || input.TaskWaitProof != d.launch.TaskWaitProof() || id == "" {
+		return report.TaskWait{}, errors.New("unexpected task launch proof for the merge wait")
+	}
+	wait := report.TaskWait{ID: id, Task: input.Task, Attempt: input.Attempt, Launch: input.Launch,
+		Session: input.Session, WaitingOn: input.WaitingOn, WakeAt: input.WakeAt, Current: true, DeclaredAt: time.Now().UTC()}
+	d.snapshot.People = &dispatch.WorkflowPeople{Waits: []dispatch.WorkflowWait{{TaskWait: &wait}}}
+	return wait, nil
+}
+
+func TestAMergersTaskWaitIsOwedOnItsExactLaunch(t *testing.T) {
+	t.Parallel()
+	const session = "ses-merger-task-wait"
+	r := newLeftRig(t)
+	r.put(mergeWaitIssue())
+	holdSlot(t, r.pool, leftRoot)
+	token := r.token(leftRoot, claim.RoleMerger)
+	setPhaseTaskDeps(r.st, r.sup)
+	task := newPhaseTaskFixture(t, r.st, r.runner, leftRoot, dispatch.WorkflowTask{
+		ID: "merge", Role: "merger", Agent: "merger", Type: "merge", Repository: "acme/widgets", Text: "Merge the change."})
+	secret := r.registersThroughTheAPI(token, session)
+	launch := task.give(1, session)
+	authority := &mergerWaitDispatch{snapshot: task.snapshot, launch: launch, TaskWorkflowClient: task.board}
+	r.api = api.NewServer("127.0.0.1", 8437, api.Options{
+		Supervisor: r.sup, Pool: r.pool, Record: r.records, Project: "legion", DispatchProject: "LEGION",
+		Dispatch: authority, Handlers: r.runner.handlers, Log: quietLogger(),
+	}).Handler
+
+	readOwed := func() api.OwedResponse {
+		t.Helper()
+		response := r.call(http.MethodPost, "/legion/v1/claims/owed",
+			api.OwedRequest{ClaimToken: token, SessionID: session, Secret: secret}, "")
+		var answer api.OwedResponse
+		if err := json.Unmarshal(response.Body.Bytes(), &answer); response.Code != http.StatusOK || err != nil {
+			t.Fatalf("read the merger's owed work: code=%d body=%s error=%v", response.Code, response.Body, err)
+		}
+		return answer
+	}
+	owed := readOwed()
+	if !owed.Owes || owed.Wait != nil {
+		t.Fatalf("the merger owes %+v before declaring a wait, want its task with no wait", owed)
+	}
+
+	wakeAt := time.Now().UTC().Truncate(time.Second).Add(time.Hour)
+	response := r.call(http.MethodPost, "/legion/v1/claims/wait", api.WaitRequest{ClaimToken: token, SessionID: session, Secret: secret,
+		WaitingOn: mergeWindow, WakeAt: wakeAt.Format(time.RFC3339)}, "")
+	var answer api.WaitResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &answer); response.Code != http.StatusOK || err != nil || answer.Wait == nil {
+		t.Fatalf("declare the merge wait: code=%d body=%s error=%v", response.Code, response.Body, err)
+	}
+	owed = readOwed()
+	if !owed.Owes {
+		t.Fatalf("the merger's task is no longer owed while its wait stands: %+v", owed)
+	}
+	want := api.WaitView{ID: answer.Wait.ID, Issue: leftRoot, Task: "merge", Kind: "task", Claim: token,
+		TaskAttempt: launch.Attempt, TaskLaunch: 1, WaitingOn: mergeWindow, WakeAt: wakeAt}
+	for name, got := range map[string]*api.WaitView{"declaration": answer.Wait, "owed": owed.Wait} {
+		if got == nil || got.ID == "" || got.ID != want.ID || got.Issue != want.Issue || got.Claim != want.Claim ||
+			got.Kind != want.Kind || got.Task != want.Task || got.TaskAttempt != want.TaskAttempt || got.TaskLaunch != want.TaskLaunch ||
+			got.WaitingOn != want.WaitingOn || !got.WakeAt.Equal(want.WakeAt) {
+			t.Errorf("the %s names the wait %+v, want %+v", name, got, want)
+		}
+	}
 }
 
 func promptWithin(t *testing.T, sh *shim, d time.Duration) shimwire.Prompt {

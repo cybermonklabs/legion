@@ -52,6 +52,7 @@ type FetchRequest struct {
 	Log           func(line string)
 	Clock         Clock
 	Bound         time.Duration
+	Resumed       func(tip string)
 }
 
 type CacheStream struct {
@@ -295,14 +296,7 @@ func Fetch(ctx context.Context, run Runner, request FetchRequest) error {
 			return err
 		}
 		if present {
-			if _, err := fetchDefaultBranch(ctx, run, request, cache, listed, held, deadline, false); err != nil {
-				return err
-			}
-			fetched, err := repositoryRefs(ctx, run, cache)
-			if err != nil {
-				return err
-			}
-			if err := followHead(ctx, run, request, cache, fetched, held, deadline); err != nil {
+			if err := refreshCache(ctx, run, request, cache, listed, held, deadline); err != nil {
 				return err
 			}
 			return credential.remove()
@@ -313,7 +307,13 @@ func Fetch(ctx context.Context, run Runner, request FetchRequest) error {
 	if err != nil {
 		return err
 	}
+	keep := false
 	defer func() {
+		if keep {
+			if err := keepDownload(staging, cache, request.Log); err != nil {
+				request.Log(fmt.Sprintf("could not keep the download in %s: %s", staging, flatLine(err)))
+			}
+		}
 		_ = rolefile.RemoveTree(staging)
 	}()
 	deadline := request.Clock.Now().Add(request.bound())
@@ -330,17 +330,49 @@ func Fetch(ctx context.Context, run Runner, request FetchRequest) error {
 	if err := cacheConfiguration(ctx, run, staging); err != nil {
 		return err
 	}
+	resumed, err := fillFromKeptDownload(ctx, run, request, staging, cache, *listing)
+	if err != nil {
+		keep = errors.Is(err, errCutByBound) || ctx.Err() != nil
+		return err
+	}
+	if resumed != "" {
+		if err := landClone(staging, cache); err != nil {
+			return err
+		}
+		if request.Resumed != nil {
+			request.Resumed(resumed)
+		}
+		if err := refreshCache(ctx, run, request, cache, *listing, held, request.Clock.Now().Add(request.bound())); err != nil {
+			return err
+		}
+		return credential.remove()
+	}
+	if err := recordDownloadTip(staging, listing.Head, listing.HeadID); err != nil {
+		return err
+	}
 	target, err := fetchDefaultBranch(ctx, run, request, staging, *listing, held, deadline, true)
 	if err != nil {
+		keep = errors.Is(err, errCutByBound) || ctx.Err() != nil
 		return err
 	}
 	if _, err := CacheGit(ctx, run, staging, "symbolic-ref", "HEAD", target); err != nil {
 		return err
 	}
-	if err := os.Rename(staging, cache); err != nil {
-		return fmt.Errorf("move the fetched repository into the cache at %s: %w", cache, err)
+	if err := landClone(staging, cache); err != nil {
+		return err
 	}
 	return credential.remove()
+}
+
+func refreshCache(ctx context.Context, run Runner, request FetchRequest, cache string, listed remoteListing, held *fetchCredential, deadline time.Time) error {
+	if _, err := fetchDefaultBranch(ctx, run, request, cache, listed, held, deadline, false); err != nil {
+		return err
+	}
+	fetched, err := repositoryRefs(ctx, run, cache)
+	if err != nil {
+		return err
+	}
+	return followHead(ctx, run, request, cache, fetched, held, deadline)
 }
 
 func cacheInListedFormat(ctx context.Context, run Runner, request FetchRequest, gitDir string, listing remoteListing) (bool, error) {
@@ -910,6 +942,9 @@ func stageBeside(destination string, log func(string)) (string, error) {
 			continue
 		}
 		left := filepath.Join(parent, name)
+		if err := keepDownload(left, destination, log); err != nil {
+			log(fmt.Sprintf("could not keep the download in %s: %s", left, flatLine(err)))
+		}
 		if err := rolefile.RemoveTree(left); err != nil {
 			return "", fmt.Errorf("remove the clone an earlier fetch left at %s: %w", left, err)
 		}
@@ -962,6 +997,9 @@ func transferWithRetries(ctx context.Context, run Runner, request FetchRequest, 
 			failed = OutsideVolume(failed)
 		}
 		if runErr != nil || !transientCloneFailure(result) {
+			if runErr == nil && result.TimedOut {
+				return Result{}, cutByBound{failed}
+			}
 			return Result{}, failed
 		}
 		if attempt > len(fetchBackoff) {
@@ -983,6 +1021,37 @@ func transferWithRetries(ctx context.Context, run Runner, request FetchRequest, 
 		}
 		if now = request.Clock.Now(); !now.Before(deadline) {
 			return Result{}, fmt.Errorf("%w\n%s attempt %d failed, and its retry after the %s wait would start past the fetch's %s bound", failed, transfer.verb, attempt, wait, request.bound())
+		}
+	}
+}
+
+type transientRetries struct {
+	verb     string
+	clock    Clock
+	log      func(string)
+	deadline time.Time
+}
+
+func (r transientRetries) run(ctx context.Context, attempt func() (Result, error)) error {
+	for n := 1; ; n++ {
+		result, failed := attempt()
+		if failed == nil || !transientCloneFailure(result) {
+			return failed
+		}
+		if n > len(fetchBackoff) {
+			return fmt.Errorf("%w\n%s attempt %d failed, and a %s is retried at most %d times", failed, r.verb, n, r.verb, len(fetchBackoff))
+		}
+		wait := fetchBackoff[n-1]
+		if !r.clock.Now().Add(wait).Before(r.deadline) {
+			return fmt.Errorf("%w\n%s attempt %d failed, and a retry in %s would start past its deadline, %s", failed, r.verb, n, wait, r.deadline.Format(time.RFC3339))
+		}
+		r.log(fmt.Sprintf("%s attempt %d failed; retrying in %s: %s", r.verb, n, wait,
+			strings.ReplaceAll(strings.TrimSpace(result.Stderr), "\n", " | ")))
+		if err := r.clock.Sleep(ctx, wait); err != nil {
+			return fmt.Errorf("%w\nthe wait before %s attempt %d ended: %w", failed, r.verb, n+1, err)
+		}
+		if !r.clock.Now().Before(r.deadline) {
+			return fmt.Errorf("%w\n%s attempt %d failed, and its retry after the %s wait would start past its deadline, %s", failed, r.verb, n, wait, r.deadline.Format(time.RFC3339))
 		}
 	}
 }
@@ -1056,6 +1125,7 @@ var streamCuts = []string{
 	"early EOF",
 	"unexpected disconnect while reading sideband packet",
 	"the remote end hung up unexpectedly",
+	"protocol error: bad pack header",
 }
 
 func transientCloneFailure(result Result) bool {

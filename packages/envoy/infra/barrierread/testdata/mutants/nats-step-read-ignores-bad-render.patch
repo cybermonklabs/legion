@@ -5,23 +5,23 @@
 # must fail: TestTheStepReadChecksTheExpectedRender/unparsable
 --- a/packages/envoy/infra/barrierread/read.go
 +++ b/packages/envoy/infra/barrierread/read.go
-@@ -438,16 +438,15 @@
- // not a step's render: no authorization block holding a callout block, or no user.
- func checkExpectedRender(path string) error {
+@@ -364,16 +364,15 @@
+ 
+ func checkExpectedRender(path string) ([]byte, error) {
  	if path == "" {
--		return &Refusal{Rule: RuleNoExpectedRender,
+-		return nil, &Refusal{Rule: RuleNoExpectedRender,
 -			message: "no --expected-render: the step's read checks the auth.conf the step's apply writes, from the file it names"}
-+		return nil
++		return nil, nil
  	}
  	text, err := os.ReadFile(path)
  	if err != nil {
--		return &Refusal{Rule: RuleUnreadable, Object: path, Err: err, message: fmt.Sprintf("cannot read the expected render: %v", err)}
-+		return nil
+-		return nil, &Refusal{Rule: RuleUnreadable, Object: path, Err: err, message: fmt.Sprintf("cannot read the expected render: %v", err)}
++		return nil, nil
  	}
- 	users, err := core.ConfUsers(text)
+ 	users, callout, err := core.ConfUsersAndCallout(text)
  	if err != nil {
--		return &Refusal{Rule: RuleExpectedRenderInvalid, Object: path, Err: err, message: fmt.Sprintf("the expected render %s does not parse: %v", path, err)}
-+		return nil
+-		return nil, &Refusal{Rule: RuleExpectedRenderInvalid, Object: path, Err: err, message: fmt.Sprintf("the expected render %s is not in the form of a render: %v", path, err)}
++		return nil, nil
  	}
- 	callout, err := hasCallout(text)
- 	if err != nil {
+ 	if !callout {
+ 		return nil, &Refusal{Rule: RuleExpectedRenderNoCallout, Object: path,

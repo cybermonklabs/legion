@@ -1,5 +1,0 @@
-- item
-
-  <style>
-  x
-  </style>

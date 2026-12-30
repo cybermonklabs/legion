@@ -646,10 +646,10 @@ func MoveBlock(doc *Node, blockID string, target Range, after bool) (*Node, erro
 	if err != nil {
 		return nil, err
 	}
-	return valid.MoveBlock(blockID, target, after, AgreeWithReadBack)
+	return valid.MoveBlock(blockID, target, after)
 }
 
-func (d ValidDocument) MoveBlock(blockID string, target Range, after bool, agree Agreement) (*Node, error) {
+func (d ValidDocument) MoveBlock(blockID string, target Range, after bool) (*Node, error) {
 	if d.doc == nil {
 		return nil, wantsDocument("MoveBlock")
 	}
@@ -661,7 +661,7 @@ func (d ValidDocument) MoveBlock(blockID string, target Range, after bool, agree
 	if target.From < target.To && target.From >= moved.From && target.To <= moved.To {
 		return nil, fmt.Errorf("%w: block %q", ErrMoveInsideItself, blockID)
 	}
-	if out, relocated, err := moveListItem(doc, path, blockID, target, after, agree); err != nil || relocated {
+	if out, relocated, err := moveListItem(doc, path, blockID, target, after); err != nil || relocated {
 		return out, err
 	}
 	if node := nodeAtPath(doc, path); !isBlockNodeType(node.Type) {
@@ -721,10 +721,10 @@ func (d ValidDocument) MoveBlock(blockID string, target Range, after bool, agree
 	if holder.Type == "list_item" {
 		landed = top
 	}
-	return agreeAtTops(agree, doc, out, landed, left)
+	return agreeAtTops(doc, out, landed, left), nil
 }
 
-func agreeAtTops(agree Agreement, doc, out *Node, tops ...*Node) (*Node, error) {
+func agreeAtTops(doc, out *Node, tops ...*Node) *Node {
 	first, last := len(out.Children), -1
 	for _, top := range tops {
 		if top == nil {
@@ -735,9 +735,9 @@ func agreeAtTops(agree Agreement, doc, out *Node, tops ...*Node) (*Node, error) 
 		}
 	}
 	if first > last {
-		return out, nil
+		return out
 	}
-	return agree(doc, out, first, last, false)
+	return AgreeWithReadBack(doc, out, first, last, false, nil)
 }
 
 type MoveDoesNotFitError struct {
@@ -800,7 +800,7 @@ func (d ValidDocument) InsertInto(blockID string, parse func(parent string) (*No
 	return out, fragment, nil
 }
 
-func moveListItem(doc *Node, path []int, blockID string, target Range, after bool, agree Agreement) (*Node, bool, error) {
+func moveListItem(doc *Node, path []int, blockID string, target Range, after bool) (*Node, bool, error) {
 	if target.From == target.To {
 		return nil, false, nil
 	}
@@ -844,8 +844,7 @@ func moveListItem(doc *Node, path []int, blockID string, target Range, after boo
 	if err := out.Validate(); err != nil {
 		return nil, true, err
 	}
-	out, err := agreeAtTops(agree, doc, out, landed, left)
-	return out, true, err
+	return agreeAtTops(doc, out, landed, left), true, nil
 }
 
 func listItemOfOnlyChild(doc *Node, path []int) ([]int, bool) {

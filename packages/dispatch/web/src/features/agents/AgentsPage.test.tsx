@@ -26,6 +26,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
+import { pressArms } from "../../__tests__/armed-press";
 import { controlBar } from "../../__tests__/chips-line";
 import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
@@ -66,7 +67,7 @@ import type {
 } from "../../api/types";
 import { AuthGate } from "../../app";
 import type { BroadcastRequest } from "./broadcast-plan";
-import { messageDeliveryFields } from "./delivery-fixture";
+import { messageDeliveryFields, momentOnPage } from "./delivery-fixture";
 import "../agent-view/AgentConversationPage";
 import "../margin/Margin";
 import "./BroadcastPage";
@@ -915,6 +916,43 @@ test("a bound session without a machine label shows its pod telemetry", async ()
     expect(line.querySelector("[data-pod-spend]")?.textContent).toBe("spend $804.28");
     expect(line.querySelector("[data-pod-logs]")?.getAttribute("href")).toBe(row.logs_url);
     expect(card(region, "Planner").querySelector("[data-agent-pod]")).toBe(null);
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("a pod whose disk use is not measured shows ? against its disk's limit", async () => {
+  const pod: Agent = { ...agents[1], host: "example-pod-a", machine_label: "" };
+  const row: AgentPodRow = {
+    cpu_cores: 0.4,
+    cpu_limit_cores: 4,
+    disk_bytes: null,
+    disk_limit_bytes: 50 * 2 ** 30,
+    last_turn_at: null,
+    logs_url: null,
+    measured_at: "2026-12-22T17:01:00Z",
+    memory_bytes: 692_527_104,
+    memory_limit_bytes: 16 * 2 ** 30,
+    pod: "example-pod-a",
+    restarts: 0,
+    session_id: pod.session_id,
+    spend_read_at: null,
+    spend_usd: null,
+    state: "running",
+    turns_read_at: null,
+  };
+  const page = renderAgents({ listedAgents: [agents[0], pod], pods: [row] });
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    const line = await waitFor(() => {
+      const found = card(region, "Reviewer").querySelector("[data-agent-pod]");
+      if (found === null) throw new Error("no pod line yet");
+      return found;
+    });
+
+    expect(line.querySelector("[data-pod-disk]")?.textContent).toBe("disk ?/50.0 GiB");
   } finally {
     page.view.unmount();
     page.restore();
@@ -1928,7 +1966,7 @@ for (const [name, session, read, headline, retries] of [
       }),
       replies: [],
     },
-    "Delivered to Planner's conversation (Aside)",
+    "Accepted by Planner (Aside), not yet confirmed in its conversation",
     0,
   ],
   [
@@ -1946,7 +1984,7 @@ for (const [name, session, read, headline, retries] of [
         }),
       ],
     },
-    "Delivered to Planner's conversation (Send)",
+    "Accepted by Planner (Send), not yet confirmed in its conversation",
     0,
   ],
   [
@@ -1965,7 +2003,25 @@ for (const [name, session, read, headline, retries] of [
       }),
       replies: [],
     },
-    "Delivered to Planner's conversation (Aside)",
+    `Failed: ${RECEIPT_TIMEOUT_CAUSE}`,
+    0,
+  ],
+  [
+    "a turn the session accepted and then answered with an error",
+    "Planner",
+    {
+      message: message("Where is the dashboard?", {
+        deliveries: [
+          sentAttempt("message-1", "aside", {
+            ...accepted,
+            error: "The session refused the turn",
+            state: "failed",
+          }),
+        ],
+      }),
+      replies: [],
+    },
+    "Failed: The session refused the turn",
     0,
   ],
   [
@@ -2000,7 +2056,7 @@ for (const [name, session, read, headline, retries] of [
   string,
   number,
 ])[]) {
-  test(`Agents shows ${name} as ${retries === 0 ? "delivered to the conversation" : "sent, awaiting a reply"}`, async () => {
+  test(`Agents shows ${name} as "${headline}"`, async () => {
     const user = userEvent.setup();
     const page = renderAgents({
       messages: [
@@ -2015,9 +2071,9 @@ for (const [name, session, read, headline, retries] of [
       const target = card(await screen.findByRole("region", { name: "Agents" }), session);
       await expand(user, target, session);
       await within(target).findByText(wholeText(headline));
-      expect(within(target).queryAllByRole("button", { name: "Use BTW instead" })).toHaveLength(
-        retries
-      );
+      expect(
+        within(target).queryAllByRole("button", { name: /^(Send again as BTW|Use BTW instead)$/ })
+      ).toHaveLength(retries);
     } finally {
       page.view.unmount();
       page.restore();
@@ -2094,7 +2150,7 @@ test("Agents shows only the newest exchange and folds the rest behind Show N old
   }
 });
 
-test("an agent's unread reply shows on its row and in the navigation until its conversation is opened", async () => {
+test("an agent's unread reply shows on its row until its conversation is opened, and in no second count of the navigation", async () => {
   const user = userEvent.setup();
   const page = renderAgents({
     agentState: { "planner-session": { unread_replies: 1 } },
@@ -2108,10 +2164,11 @@ test("an agent's unread reply shows on its row and in the navigation until its c
 
   try {
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
-    await expect(screen.findByRole("link", { name: "New reply 1" })).resolves.toBeTruthy();
     expect(within(planner).queryByText("At /dash.")).not.toBeInTheDocument();
 
     const opener = await within(planner).findByRole("button", { name: "New reply 1 from Planner" });
+    expect(screen.getByRole("link", { name: /^Inbox/ })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: /^New repl/ })).not.toBeInTheDocument();
     const releaseReads = page.holdAgentStateReads();
     await user.click(opener);
     await expect(within(planner).findByText("At /dash.")).resolves.toBeTruthy();
@@ -2190,7 +2247,6 @@ test("a reply from a session that has ended keeps a row that opens its conversat
   });
 
   try {
-    await expect(screen.findByRole("link", { name: "New reply 1" })).resolves.toBeTruthy();
     const region = await screen.findByRole("region", { name: "Replied, no longer connected" });
     const open = within(region).getByRole("link", { name: "session:01a0e52e…" });
     expect(open).toHaveAttribute("href", `/agents/${ended}/live`);
@@ -2329,14 +2385,14 @@ test("Agents Clear hides every exchange up to now for this viewer and persists t
     const cleared = within(planner).getByText(/^Cleared/);
     expect(cleared.querySelector("time")?.getAttribute("datetime")).toBe("2026-09-14T02:00:00Z");
     await releaseReads();
-    const showAnyway = within(planner).getByRole("button", { name: "Show anyway" });
+    const showAnyway = within(planner).getByRole("button", { name: "Show anyway", pressed: false });
 
     await user.click(showAnyway);
     const conversation = within(planner).getByRole("list", { name: "Conversation with Planner" });
     await expect(within(conversation).findByText("Second question")).resolves.toBeTruthy();
     expect(within(planner).getByRole("button", { name: "Show 1 older" })).toBeTruthy();
     expect(page.putAgentState).toHaveBeenCalledTimes(1);
-    await user.click(within(planner).getByRole("button", { name: "Hide again" }));
+    await user.click(within(planner).getByRole("button", { name: "Hide again", pressed: true }));
     expect(within(planner).queryByText("Second question")).not.toBeInTheDocument();
     expect(within(planner).getByRole("textbox", { name: "Comment" })).toBeTruthy();
   } finally {
@@ -2362,10 +2418,12 @@ test("Clear conversation, held while its write is out, keeps the focus, and a se
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
     await expand(user, planner, "Planner");
     const clear = await within(planner).findByRole("button", { name: "Clear conversation" });
+    expect(clear).not.toHaveAttribute("aria-busy");
     await pressHeld(user, clear, {
       name: "Clear conversation",
       sent: () => page.putAgentState.mock.calls.length,
     });
+    expect(clear).toHaveAttribute("aria-busy", "true");
   } finally {
     await act(async () => {
       answer.resolve();
@@ -2727,6 +2785,58 @@ test("a reply inherits the mode of the exchange's newest attempt even within one
         undefined
       )
     );
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("a message to a role that nobody took names the role on the row of the session its send named", async () => {
+  const user = userEvent.setup();
+  const failed = {
+    ...messageDeliveryFields(),
+    attempt: 1,
+    created_at: "2026-12-27T10:02:00Z",
+    delivery: "steer",
+    envelope_id: null,
+    error: `${NO_LIVE_SESSION} planner-session`,
+    first_tried_at: "2026-12-27T10:02:30Z",
+    reply_id: null,
+    session_id: "planner-session",
+    state: "failed",
+    stopped_at: "2026-12-28T10:02:42Z",
+  } as const;
+  const page = renderAgents({
+    messages: [
+      {
+        message: message("Can this ship?", {
+          deliveries: [{ ...failed, message_id: "message-1" }],
+          target: "role:reviewer",
+        }),
+        replies: [],
+      },
+      {
+        message: message("Where is the dashboard?", {
+          deliveries: [{ ...failed, message_id: "message-2" }],
+          id: "message-2",
+        }),
+        replies: [],
+      },
+    ],
+  });
+
+  try {
+    const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
+    await expand(user, planner, "Planner");
+    const turnOf = async (body: string) =>
+      (await within(planner).findByText(body)).closest("[data-turn]")?.textContent;
+    const toRole = await turnOf("Can this ship?");
+    expect(toRole).toContain("to role:reviewer");
+    expect(toRole).toContain(
+      `Failed: ${NO_LIVE_SESSION} planner-session. First tried at ${momentOnPage(failed.first_tried_at)}. Dispatch gave up after 24 hours, at ${momentOnPage(failed.stopped_at)}.`
+    );
+    await user.click(within(planner).getByRole("button", { name: "Show 1 older" }));
+    expect(await turnOf("Where is the dashboard?")).not.toContain("role:");
   } finally {
     page.view.unmount();
     page.restore();
@@ -3140,7 +3250,7 @@ test("Restore draft refuses, and says why on screen, while the composer holds a 
     await user.click(planner);
     expect(restore.getAttribute("aria-disabled")).toBeNull();
     expect(within(sends).queryByText(reason)).not.toBeInTheDocument();
-    await user.click(restore);
+    expect(await pressArms(() => user.click(restore))).toBe(true);
     expect(message()).toHaveProperty("value", "Keep this.");
     expect(planner).toHaveProperty("checked", true);
     expect(screen.queryByRole("region", { name: "Sends" })).not.toBeInTheDocument();
@@ -4261,7 +4371,9 @@ test("an open row a collapsed group hides marks nothing read, and opening the gr
     await within(staleCard).findByText("Yes, still here.");
     await tick(20);
     expect(page.putAgentState).not.toHaveBeenCalled();
-    expect(screen.getByRole("link", { name: "New reply 1" })).toBeTruthy();
+    expect(
+      within(staleCard).getByRole("button", { hidden: true, name: "New reply 1 from Stale" })
+    ).toBeTruthy();
 
     await user.click(fold);
     await waitFor(() =>
@@ -5111,6 +5223,14 @@ async function renderPlannerLiveView(listedAgents: Agent[] = agents) {
   return page;
 }
 
+async function pickLiveViewMode(user: UserEvent, label: string): Promise<void> {
+  const mode = screen.getByRole("combobox", { name: "Delivery mode" });
+  await user.click(mode);
+  const modes = await screen.findByRole("listbox", { name: "Delivery modes" });
+  await user.click(within(modes).getByRole("option", { name: label }));
+  await waitFor(() => expect(mode.textContent).toBe(label));
+}
+
 async function sendFromLiveView(user: UserEvent, body: string): Promise<void> {
   await type(user, within(screen.getByTestId("agent-composer")).getByRole("textbox"), body);
   await user.click(
@@ -5231,10 +5351,10 @@ test("the session's Agents row shows a live-view send as its own turn and can st
 test("the Agents row's Retry of a live-view send re-sends it as it was", async () => {
   const both: Agent = { ...agents[0], capabilities: ["aside", "steer"] };
   const page = await renderPlannerLiveView([both, agents[1]]);
-  const mode = screen.getByRole("combobox", { name: "Delivery mode" }) as HTMLSelectElement;
-  await waitFor(() => expect(mode.value).toBe("steer"));
-  await userEvent.setup().selectOptions(mode, "aside");
-  await waitFor(() => expect(mode.value).toBe("aside"));
+  await waitFor(() =>
+    expect(screen.getByRole("combobox", { name: "Delivery mode" }).textContent).toBe("Send")
+  );
+  await pickLiveViewMode(userEvent.setup(), "Aside");
   jest.useFakeTimers();
   const user = userOnFakeClock();
 
@@ -5307,9 +5427,7 @@ test("the Agents row's composer warns about its own message, not a live-view sen
   const page = await renderPlannerLiveView();
   const plainNotice = /does not advertise Send/;
   try {
-    const mode = screen.getByRole("combobox", { name: "Delivery mode" }) as HTMLSelectElement;
-    await user.selectOptions(mode, "btw");
-    await waitFor(() => expect(mode.value).toBe("btw"));
+    await pickLiveViewMode(user, "BTW");
     page.createAgentMessage.mockRejectedValueOnce(
       new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused the message" })
     );

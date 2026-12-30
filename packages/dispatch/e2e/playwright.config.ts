@@ -17,7 +17,6 @@ import {
   timingFileWithoutProject,
   verifiedGithubSpecs,
 } from "./configurations";
-import { supervisedStackVariable } from "./cross-build-channel";
 import { expectTimeout } from "./expect-timeout";
 import { baseUrlOf } from "./harness-ports";
 import { binaryB, harnessProcessCount } from "./harness-processes";
@@ -390,15 +389,16 @@ const stubLayerProjects = [
 
 function shardWeightsFile(): string | undefined {
   if (harnessProcessCount !== 2) return undefined;
-  if (harnessSignIn === "oidc") return "verified-github-shard-weights.json";
+  if (harnessSignIn === "oidc") {
+    const lane = process.env.DISPATCH_E2E_GITHUB_EVENTS === "1" ? "events" : "ui";
+    return `verified-github-${lane}-shard-weights.json`;
+  }
   if (process.env.DISPATCH_E2E_DASHBOARD_SHARD === "1") return "multiprocess-shard-weights.json";
   return undefined;
 }
 
 export default defineConfig({
-  build: process.env[supervisedStackVariable]
-    ? { external: ["**/packages/contracts/dist/**"] }
-    : undefined,
+  build: { external: ["**/packages/contracts/dist/**"] },
   captureGitInfo: { commit: false, diff: false },
   metadata: process.env.DISPATCH_E2E_LEG_ROWS_DIR ? { ci: {} } : undefined,
   testDir: ".",
@@ -407,13 +407,13 @@ export default defineConfig({
   outputDir: "test-results",
   fullyParallel: true,
   workers: 1,
-  retries: process.env.CI ? 1 : 0,
+  retries: 0,
   reporter: [
     ["list"],
     [fileURLToPath(new URL("./failure-reporter.ts", import.meta.url))],
     [
       fileURLToPath(new URL("./shard-reporter.ts", import.meta.url)),
-      { weightsFile: shardWeightsFile() },
+      { listsEveryCase: harnessSignIn === "oidc", weightsFile: shardWeightsFile() },
     ],
     ...(measuring
       ? [[fileURLToPath(new URL("./measure-reporter.ts", import.meta.url))] as const]

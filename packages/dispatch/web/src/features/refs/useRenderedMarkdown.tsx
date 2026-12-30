@@ -1,11 +1,11 @@
 import { drawCellLineWidths, type ProseMirrorNode } from "@legion/proof-editor/display";
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
-import { replaceEqualDeep } from "@tanstack/react-query";
 import {
-  type ReactElement,
+  type ReactNode,
   type RefObject,
   useContext,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -46,7 +46,6 @@ import {
   type ReferenceAnchor,
   type ReferenceLinking,
   RefLink,
-  rejectReferenceLink,
 } from "./RefLink";
 import {
   type PaintOutlet,
@@ -58,6 +57,7 @@ import { hostLinksReferences, type ReferenceHost, useReferenceHost } from "./ref
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import { buildDispatchReference } from "./routes";
 import type { TaskCommentScope } from "./task-comments";
+import { sameDisplayTree } from "./tree-fragment";
 
 const NO_ANCHORS: readonly ReferenceAnchor[] = [];
 const NO_PICTURES: readonly PictureAnchor[] = [];
@@ -119,7 +119,7 @@ export interface RenderedMarkdown {
   isFallback: boolean;
   isPending: boolean;
   isSource: boolean;
-  portals: ReactElement[];
+  portals: ReactNode;
 }
 
 export type DecorateMarkdown = (element: HTMLElement) => void;
@@ -260,7 +260,7 @@ function prepareDraftMarkdown(body: ParentNode): void {
       link.protocol === "dispatch:" ||
       (link.getAttribute("href")?.startsWith("#") !== true && origins.includes(link.origin))
     ) {
-      rejectReferenceLink(link);
+      link.replaceWith(...link.childNodes);
     }
   }
 }
@@ -469,7 +469,7 @@ class PreservingPaintRunner {
 export function useRenderedMarkdown(
   root: RefObject<HTMLElement | null>,
   markdown: string,
-  tree: DisplayTree | undefined,
+  incomingTree: DisplayTree | undefined,
   paint: PaintMarkdown,
   {
     pictures = "block",
@@ -488,6 +488,15 @@ export function useRenderedMarkdown(
     transformReferences,
   }: RenderedMarkdownOptions
 ): RenderedMarkdown {
+  const previousTree = useRef(incomingTree);
+  const tree = useMemo(
+    () =>
+      sameDisplayTree(previousTree.current, incomingTree) ? previousTree.current : incomingTree,
+    [incomingTree]
+  );
+  useLayoutEffect(() => {
+    previousTree.current = tree;
+  }, [tree]);
   const preserving = buildInSlices !== undefined;
   const onRenderedRef = useRef(onRendered);
   const onPaintFailedRef = useRef(onPaintFailed);
@@ -608,9 +617,7 @@ export function useRenderedMarkdown(
       drawing.current = undefined;
       const replacesPending = wasPending.current;
       if (runner === undefined) wasPending.current = owed();
-      const first =
-        painted.current !== markdown ||
-        replaceEqualDeep(paintedTree.current, tree) !== paintedTree.current;
+      const first = painted.current !== markdown || !sameDisplayTree(paintedTree.current, tree);
       let releaseTheirPlace: (() => void) | undefined;
       const releasePlace = (): void => {
         const release = releaseTheirPlace;
@@ -866,17 +873,11 @@ export function useRenderedMarkdown(
 
   useLayoutEffect(() => {
     const element = root.current;
-    for (const { anchor } of pictureAnchors) {
-      anchor.toggleAttribute("data-picture-held", held);
-    }
-    if (
-      element === null ||
-      (referenceAnchors.length === 0 && pictureAnchors.length === 0 && !held)
-    ) {
+    if (element === null || referenceAnchors.length === 0) {
       return;
     }
     return registerBodyReferences(element, referenceAnchors);
-  }, [held, pictureAnchors, referenceAnchors, root]);
+  }, [referenceAnchors, root]);
 
   const portals = useHeldMarkdown(referenceAnchors, pictureAnchors);
 
@@ -903,13 +904,13 @@ export function useRenderedMarkdown(
             preserving ? `ref-${portalKey(host)}` : key
           )
       ),
-      ...portals.pictures.map(({ anchor, caption, key, linked, route, title }) =>
+      ...portals.pictures.map(({ anchor, caption, key, linked, linkRoute, route }) =>
         createPortal(
           <DispatchPicture
             caption={caption}
             linked={linked}
+            linkRoute={linkRoute}
             route={route}
-            title={title}
             variant={pictures}
           />,
           anchor,

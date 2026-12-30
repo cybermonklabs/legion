@@ -1,5 +1,3 @@
-//go:build e2e
-
 package main
 
 import (
@@ -198,7 +196,7 @@ func TestResultsRulesImportTheMapInEventMode(t *testing.T) {
 			commit := rulesCommitEvent(0x10 + index)
 			server.github.setMain(commit, malformed.text)
 			server.sync(t, "RRI", commit)
-			refused := server.process.logLines(`msg="dispatch: refused the CI checks map"`, "repo="+rulesRepoEvent, "commit="+commit)
+			refused := server.process.linesMatching(logLine("dispatch: refused the CI checks map", "repo", rulesRepoEvent, "commit", commit))
 			t.Logf("the process's lines of the refusal: %q", refused)
 			if len(refused) != 1 {
 				t.Errorf("the process logged %d lines refusing the CI checks map of %s at %s, want 1", len(refused), rulesRepoEvent, commit)
@@ -298,8 +296,8 @@ func TestResultsRulesImportTheMapInEventMode(t *testing.T) {
 	})
 
 	retiredLines := func() int {
-		return len(server.process.logLines(`msg="dispatch: retired the CI checks map no source on its default branch refreshes"`,
-			"repo="+rulesRepoEvent, "default_branch=main"))
+		return len(server.process.linesMatching(logLine("dispatch: retired the CI checks map no source on its default branch refreshes",
+			"repo", rulesRepoEvent, "default_branch", "main")))
 	}
 	t.Run("once the source of main is disabled, a sync of release retires the head row until a sync of main writes it again", func(t *testing.T) {
 		before := retiredLines()

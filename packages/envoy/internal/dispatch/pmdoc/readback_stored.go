@@ -21,29 +21,8 @@ func (s storedReading) misread() misread {
 	return misread{kind: "doc", reason: s.difference}
 }
 
-func (s storedReading) setAside(cut map[string]bool) storedReading {
-	if len(cut) == 0 || len(s.found) == 0 {
-		return s
-	}
-	var kept []misread
-	for _, found := range s.found {
-		if !cut[found.id] {
-			kept = append(kept, found)
-		}
-	}
-	if len(kept) == 0 {
-		s.difference = ""
-	}
-	s.found = kept
-	return s
-}
-
-func storedMisread(doc *Node, markdown string) (reading storedReading, refused error, err error) {
-	return storedMisreadIn(doc, markdown, nil)
-}
-
-func storedMisreadIn(doc *Node, markdown string, q *searcher) (reading storedReading, refused error, err error) {
-	read, err := readStoredIn(doc, markdown, q)
+func storedMisread(doc *Node, markdown string, kept *WrittenReadBack) (reading storedReading, refused error, err error) {
+	read, err := readKept(doc, markdown, kept)
 	if err != nil {
 		if errors.Is(err, ErrSchema) {
 			return storedReading{}, err, nil
@@ -68,22 +47,17 @@ type StoredVerdict struct {
 	Excused []StoredMisread
 }
 
-func RefuseMisreadStored(before *Node, previous string, after *Node, markdown string) (StoredVerdict, error) {
-	return refuseMisreadStoredIn(before, previous, after, markdown, nil)
-}
-
-func refuseMisreadStoredIn(before *Node, previous string, after *Node, markdown string, q *searcher) (StoredVerdict, error) {
-	reading, refused, err := storedMisreadIn(after, markdown, q)
+func RefuseMisreadStored(before *Node, previous string, after *Node, markdown string, kept *WrittenReadBack) (StoredVerdict, error) {
+	reading, refused, err := storedMisread(after, markdown, kept)
 	switch {
 	case err != nil:
 		return StoredVerdict{}, err
 	case refused != nil:
-		return refusedStoredVerdict(before, previous, after, refused, q)
-	}
-	if reading = reading.setAside(q.cut(after, maxSpanCells)); reading.difference == "" {
+		return refusedStoredVerdict(before, previous, after, refused)
+	case reading.difference == "":
 		return StoredVerdict{}, nil
 	}
-	known, err := storedMisreadsOf(before, previous, q)
+	known, err := storedMisreadsOf(before, previous)
 	if err != nil {
 		return StoredVerdict{}, err
 	}
@@ -103,18 +77,18 @@ func refuseMisreadStoredIn(before *Node, previous string, after *Node, markdown 
 	return verdict, nil
 }
 
-func refusedStoredVerdict(before *Node, previous string, after *Node, refused error, q *searcher) (StoredVerdict, error) {
+func refusedStoredVerdict(before *Node, previous string, after *Node, refused error) (StoredVerdict, error) {
 	if before == nil {
 		return StoredVerdict{Refusal: refuseMisread(misread{}, refused, nil)}, nil
 	}
-	_, previousRefused, err := storedMisreadIn(before, previous, q)
+	_, previousRefused, err := storedMisread(before, previous, nil)
 	if err != nil {
 		return StoredVerdict{}, err
 	}
 	if previousRefused == nil {
 		return StoredVerdict{Refusal: refuseMisread(misread{}, refused, nil)}, nil
 	}
-	rest, parts, blocking, err := setAside(after, refusedBefore(before, q), q)
+	rest, parts, blocking, err := setAside(after, refusedBefore(before))
 	if err != nil {
 		return StoredVerdict{}, err
 	}
@@ -125,11 +99,11 @@ func refusedStoredVerdict(before *Node, previous string, after *Node, refused er
 	if len(rest.Children) == 0 {
 		return StoredVerdict{Excused: parts}, nil
 	}
-	r, err := renderIn(rest, maxSpanCells, q)
+	markdown, err := Render(rest)
 	if err != nil {
 		return StoredVerdict{}, err
 	}
-	verdict, err := refuseMisreadStoredIn(before, previous, rest, r.b.String(), q)
+	verdict, err := RefuseMisreadStored(before, previous, rest, markdown, nil)
 	if err != nil {
 		return StoredVerdict{}, err
 	}
@@ -139,10 +113,10 @@ func refusedStoredVerdict(before *Node, previous string, after *Node, refused er
 
 const setAsideText = "Set aside."
 
-func setAside(doc *Node, excusable func(part *Node, refusal error) (bool, error), q *searcher) (rest *Node, parts []StoredMisread, blocking string, err error) {
+func setAside(doc *Node, excusable func(part *Node, refusal error) (bool, error)) (rest *Node, parts []StoredMisread, blocking string, err error) {
 	rest = &Node{Type: doc.Type, Attrs: doc.Attrs, Children: make([]*Node, 0, len(doc.Children))}
 	for _, block := range doc.Children {
-		refusal, err := refusedAlone(block, q)
+		refusal, err := refusedAlone(block)
 		if err != nil {
 			return nil, nil, "", err
 		}
@@ -151,12 +125,12 @@ func setAside(doc *Node, excusable func(part *Node, refusal error) (bool, error)
 			continue
 		}
 		if !isTextblock(block.Type) {
-			narrowed, inner, blocking, err := setAsideTextblocks(block, excusable, q)
+			narrowed, inner, blocking, err := setAsideTextblocks(block, excusable)
 			if err != nil || blocking != "" {
 				return nil, nil, blocking, err
 			}
 			if len(inner) > 0 {
-				again, err := refusedAlone(narrowed, q)
+				again, err := refusedAlone(narrowed)
 				if err != nil {
 					return nil, nil, "", err
 				}
@@ -175,10 +149,10 @@ func setAside(doc *Node, excusable func(part *Node, refusal error) (bool, error)
 	return rest, parts, "", nil
 }
 
-func setAsideTextblocks(node *Node, excusable func(part *Node, refusal error) (bool, error), q *searcher) (*Node, []StoredMisread, string, error) {
+func setAsideTextblocks(node *Node, excusable func(part *Node, refusal error) (bool, error)) (*Node, []StoredMisread, string, error) {
 	cell := node.Type == "table_header" || node.Type == "table_cell"
 	if isTextblock(node.Type) || cell {
-		refusal, err := refusedAlone(node, q)
+		refusal, err := refusedAlone(node)
 		if err != nil || refusal == nil {
 			return node, nil, "", err
 		}
@@ -206,7 +180,7 @@ func setAsideTextblocks(node *Node, excusable func(part *Node, refusal error) (b
 		if isInlineNodeType(child.Type) {
 			continue
 		}
-		narrowed, inner, blocking, err := setAsideTextblocks(child, excusable, q)
+		narrowed, inner, blocking, err := setAsideTextblocks(child, excusable)
 		if err != nil || blocking != "" {
 			return nil, nil, blocking, err
 		}
@@ -222,7 +196,7 @@ func setAsideTextblocks(node *Node, excusable func(part *Node, refusal error) (b
 	return out, parts, "", nil
 }
 
-func refusedAlone(node *Node, q *searcher) (refusal, err error) {
+func refusedAlone(node *Node) (refusal, err error) {
 	if node.Type == "table_header" || node.Type == "table_cell" {
 		other := &Node{Type: "table_cell", Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: setAsideText}}}}}
 		header, body := node, other
@@ -235,14 +209,14 @@ func refusedAlone(node *Node, q *searcher) (refusal, err error) {
 			{Type: "table_row", Children: []*Node{body}},
 		}}
 	}
-	alone := readBackBlockIn(node, q).Read
+	alone := ReadBackBlock(node).Read
 	if alone == nil || errors.Is(alone, ErrSchema) {
 		return alone, nil
 	}
 	return nil, alone
 }
 
-func refusedBefore(before *Node, q *searcher) func(part *Node, refusal error) (bool, error) {
+func refusedBefore(before *Node) func(part *Node, refusal error) (bool, error) {
 	var held map[string]*Node
 	return func(part *Node, refusal error) (bool, error) {
 		id := part.ID()
@@ -262,7 +236,7 @@ func refusedBefore(before *Node, q *searcher) func(part *Node, refusal error) (b
 		if !ok {
 			return false, nil
 		}
-		staleRefusal, err := refusedAlone(stale, q)
+		staleRefusal, err := refusedAlone(stale)
 		if err != nil || staleRefusal == nil {
 			return false, err
 		}
@@ -287,25 +261,25 @@ type storedMisreads struct {
 	before, after map[string]*Node
 }
 
-func storedMisreadsOf(before *Node, previous string, q *searcher) (*storedMisreads, error) {
+func storedMisreadsOf(before *Node, previous string) (*storedMisreads, error) {
 	known := &storedMisreads{}
 	if before == nil {
 		return known, nil
 	}
-	reading, refused, err := storedMisreadIn(before, previous, q)
+	reading, refused, err := storedMisread(before, previous, nil)
 	if err != nil {
 		return known, err
 	}
 	if refused != nil {
-		rest, _, _, err := setAside(before, anyRefusedPart, q)
+		rest, _, _, err := setAside(before, anyRefusedPart)
 		if err != nil || len(rest.Children) == 0 {
 			return known, err
 		}
-		r, err := renderIn(rest, maxSpanCells, q)
+		markdown, err := Render(rest)
 		if err != nil {
 			return known, err
 		}
-		if reading, refused, err = storedMisreadIn(rest, r.b.String(), q); err != nil || refused != nil {
+		if reading, refused, err = storedMisread(rest, markdown, nil); err != nil || refused != nil {
 			return known, err
 		}
 		before = rest

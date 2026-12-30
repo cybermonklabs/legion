@@ -49,8 +49,9 @@ codex_pack() {
 
 codex_envoy() {
   told "$1"
+  dialled "$1"
   mkdir -p "$2/.config/legion"
-  jq -n --arg url "$ENVOY_URL" --arg nats "$NATS_URLS" --argjson named "$told_file" \
+  jq -n --arg url "$ENVOY_URL" --arg nats "$dial_url" --argjson named "$told_file" \
     '{envoy: ({enabled: true, url: $url, natsUrls: [$nats]} + (if $named then {natsAuth: "broker"} else {} end)),
       dispatch: {enabled: false}}' >"$2/.config/legion/envoy.json"
 }
@@ -72,9 +73,9 @@ codex_start_standins() {
     client_fifo "$label"
     (close_held_fifos && cd -- "$base/cwd" &&
       exec env -i PATH="$PATH" HOME="$base/home" TMPDIR="$scratch" CODEX_HOME="$base/codex-home" \
-        ENVOY_HEARTBEAT_MS="$heartbeat_ms" "${broker_env[@]}" "${told_env[@]}" \
+        ENVOY_HEARTBEAT_MS="$heartbeat_ms" "${broker_env[@]}" "${dial_env[@]}" "${told_env[@]}" \
         "$work/codex-bin/codex" --plugin "$installed" --cwd "$base/cwd" \
-        --stderr "$work/logs/$label-server.err" --hook-log "$work/logs/$label-hooks.jsonl" "${flags[@]}") \
+        --stderr "$work/logs/$label-server.err" --hook-log "$base/hooks.jsonl" "${flags[@]}") \
       <"$work/$label.stdin" >"${client_out[$label]}" 2>"$work/logs/$label.err" &
     scenario_pids+=($!)
   done
@@ -107,7 +108,7 @@ codex_start_real() {
     sock=$codex_tmux_dir/$label
     (isolated PATH="$PATH" HOME="$base/home" CODEX_HOME="$base/codex-home" TMPDIR="$base/tmp" \
       TERM=xterm-256color LANG=C.UTF-8 NCS_CODEX_MODEL_KEY="$(<"$work/codex-model-key")" \
-      ENVOY_HEARTBEAT_MS="$heartbeat_ms" "${broker_env[@]}" "${told_env[@]}" -- \
+      ENVOY_HEARTBEAT_MS="$heartbeat_ms" "${broker_env[@]}" "${dial_env[@]}" "${told_env[@]}" -- \
       "$tmux_bin" -S "$sock" -f /dev/null new-session -d -s codex -x 200 -y 50 -c "$base/cwd" \
       "$codex_bin" --dangerously-bypass-hook-trust) >>"$work/logs/$label-tmux.log" 2>&1 ||
       refuse "tmux did not start Codex for $label; see $work/logs/$label-tmux.log"
@@ -288,9 +289,12 @@ codex_reap() {
 }
 
 codex_clean() {
-  local transcript
+  local transcript hooks
   for transcript in "$work"/codex-*/codex-home/sessions/*/*/*/rollout-*.jsonl; do
     [ -f "$transcript" ] && cp "$transcript" "$evidence/client-logs/"
+  done
+  for hooks in "$work"/codex-*/hooks.jsonl; do
+    [ -f "$hooks" ] && cp "$hooks" "$evidence/client-logs/$(basename "$(dirname "$hooks")")-hooks.jsonl"
   done
   case ${codex_root:-} in
     */ncs-codex.??????) rm -rf -- "$codex_root" ;;

@@ -10,7 +10,7 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { test } from "../../__tests__/unmounting-test";
 import { ApiError, api } from "../../api/client";
-import { agentMessagesQuery, inboxThreadsQuery, issueQuery } from "../../api/queries";
+import { agentMessagesQuery, inboxQuery, inboxThreadsQuery, issueQuery } from "../../api/queries";
 import type {
   Agent,
   Comment,
@@ -288,8 +288,18 @@ test("an Agent row's card draws the message, the session's reply and the compose
   await waitFor(() => expect(body.querySelector("[data-inbox-agent-composer]")).not.toBeNull());
 });
 
-function readReplyAcceptedAsTurn(withdrawnAt?: string): void {
+function readReplyAcceptedAsTurn(
+  withdrawnAt?: string,
+  answer?: "the attempt's stored reply" | "a session reply to it",
+  refused?: string,
+  envelopeId: string | null = "envelope-1"
+): void {
   listed([session]);
+  const answered = message("reply-2", "The build is green.", {
+    author: { id: "planner", kind: "session" },
+    created_at: "2026-10-12T01:02:00Z",
+    in_reply_to: answer === "a session reply to it" ? "reply-1" : "message-1",
+  });
   spy("listAgentMessages", [
     {
       message: message("message-1", "Have a look at the build"),
@@ -304,17 +314,18 @@ function readReplyAcceptedAsTurn(withdrawnAt?: string): void {
               attempt: 1,
               created_at: "2026-10-12T01:00:01Z",
               delivery: "steer",
-              envelope_id: "envelope-1",
-              error: null,
+              envelope_id: envelopeId,
+              error: refused ?? null,
               message_id: "reply-1",
-              reply_id: null,
+              reply_id: answer === "the attempt's stored reply" ? answered.id : null,
               session_id: "planner",
-              state: "sent",
+              state: refused === undefined ? "sent" : "failed",
               ...(withdrawnAt === undefined ? {} : { withdrawn_at: withdrawnAt }),
             },
           ],
           in_reply_to: "message-1",
         }),
+        ...(answer === undefined ? [] : [answered]),
       ],
     } satisfies MessageRead,
   ]);
@@ -325,10 +336,26 @@ test("a reply the session took as a user turn says so and links the live view", 
   readReplyAcceptedAsTurn();
 
   const note = await screen.findByTestId("agent-reply-accepted");
-  expect(note.textContent).toBe("Taken as a turn of the live conversation.");
+  expect(note.textContent).toBe(
+    "Accepted as a turn of the live conversation, not yet confirmed in it."
+  );
   const live = screen.getByRole("link", { name: "Live view" });
   expect(live.getAttribute("href")).toBe("/agents/planner/live");
 });
+
+test.each(["the attempt's stored reply", "a session reply to it"] as const)(
+  "a reply the session took as a user turn and answered with %s says it was accepted, not that it is unconfirmed, and links the live view",
+  async (answer) => {
+    readReplyAcceptedAsTurn(undefined, answer);
+
+    const note = await screen.findByTestId("agent-reply-accepted");
+    expect(note.textContent).toBe("Accepted as a turn of the live conversation.");
+    expect(screen.getByRole("link", { name: "Live view" })).toHaveAttribute(
+      "href",
+      "/agents/planner/live"
+    );
+  }
+);
 
 test("a reply a stop withdrew says so in place of the taken-as-a-turn line", async () => {
   readReplyAcceptedAsTurn("2026-10-12T01:00:06Z");
@@ -340,6 +367,28 @@ test("a reply a stop withdrew says so in place of the taken-as-a-turn line", asy
     "href",
     "/agents/planner/live"
   );
+});
+
+test("a reply the session accepted as a user turn and then answered with an error shows that answer in place of the accept", async () => {
+  readReplyAcceptedAsTurn(undefined, undefined, "The session refused the turn");
+
+  expect(await screen.findByTestId("agent-reply-refused")).toHaveTextContent(
+    "The session answered: The session refused the turn"
+  );
+  expect(screen.queryByTestId("agent-reply-accepted")).not.toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Live view" })).toHaveAttribute(
+    "href",
+    "/agents/planner/live"
+  );
+});
+
+test("a reply whose accepted attempt failed before Dispatch stored its receipt shows the stored error", async () => {
+  readReplyAcceptedAsTurn(undefined, undefined, "The session refused the turn", null);
+
+  expect(await screen.findByTestId("agent-reply-refused")).toHaveTextContent(
+    "Accepted as a turn of the live conversation. The attempt failed: The session refused the turn"
+  );
+  expect(screen.queryByTestId("agent-reply-accepted")).not.toBeInTheDocument();
 });
 
 test("a session the live list no longer holds says so and offers no composer", async () => {
@@ -657,8 +706,6 @@ test("a near Inbox reply reads its snippet without replacing a focused link", as
     snippet: {
       commit: "0123456789abcdef0123456789abcdef01234567",
       lines: ["const afterFocus = true;"],
-      // The answer's path picks the colouring: a file the highlighter draws plain, so no
-      // worker's colours replace the code the row reads.
       path: "guide.txt",
     },
   });
@@ -689,50 +736,26 @@ test("a near Inbox reply reads its snippet without replacing a focused link", as
   expect(anchor.isConnected).toBe(true);
 });
 
-for (const { name, markdown, link } of [
-  {
-    name: "a Markdown image",
-    markdown: (src: string) => `![Viewport diagram](${src})`,
-    link: null,
-  },
-  {
-    name: "a linked Markdown image",
-    markdown: (src: string) =>
-      `[![Viewport diagram](${src})](https://example.test/report "Report")`,
-    link: { href: "https://example.test/report", title: "Report" },
-  },
-]) {
-  test(`an offscreen earlier reply does not load ${name} until near`, async () => {
-    const viewport = installIntersectionObserver();
-    restores.push({ mockRestore: viewport.restore });
-    const src = "https://example.test/viewport-image.png";
-    spy("getIssue", { closed_at: null });
-    const data = cachedThread("comment-1", markdown(src));
-    serveCommentThread([data.comment, ...data.replies]);
-    renderCard(commentRow());
-    await userEvent
-      .setup()
-      .click(await screen.findByRole("button", { name: "Show 1 earlier reply" }));
-    const picture = await screen.findByRole("img", { name: "Viewport diagram" });
-    const card = viewport.observed().find((element) => element.contains(picture));
-    if (card === undefined) throw new Error("the earlier reply is not watched");
-    expect(picture).not.toHaveAttribute("src");
-    if (link !== null) {
-      const anchor = picture.closest("a");
-      expect(anchor).toHaveAttribute("href", link.href);
-      expect(anchor).toHaveAttribute("title", link.title);
-    }
-    await act(async () => viewport.show(card));
-    await waitFor(() =>
-      expect(screen.getByRole("img", { name: "Viewport diagram" })).toHaveAttribute("src", src)
-    );
-    if (link !== null) {
-      const anchor = screen.getByRole("img", { name: "Viewport diagram" }).closest("a");
-      expect(anchor).toHaveAttribute("href", link.href);
-      expect(anchor).toHaveAttribute("title", link.title);
-    }
-  });
-}
+test("an offscreen earlier reply does not load a Markdown image until near", async () => {
+  const viewport = installIntersectionObserver();
+  restores.push({ mockRestore: viewport.restore });
+  const src = "https://example.test/viewport-image.png";
+  spy("getIssue", { closed_at: null });
+  const data = cachedThread("comment-1", `![Viewport diagram](${src})`);
+  serveCommentThread([data.comment, ...data.replies]);
+  renderCard(commentRow());
+  await userEvent
+    .setup()
+    .click(await screen.findByRole("button", { name: "Show 1 earlier reply" }));
+  const picture = await screen.findByRole("img", { name: "Viewport diagram" });
+  const card = viewport.observed().find((element) => element.contains(picture));
+  if (card === undefined) throw new Error("the earlier reply is not watched");
+  expect(picture).not.toHaveAttribute("src");
+  await act(async () => viewport.show(card));
+  await waitFor(() =>
+    expect(screen.getByRole("img", { name: "Viewport diagram" })).toHaveAttribute("src", src)
+  );
+});
 
 function PausedPageReads() {
   usePageReadsPending(true);
@@ -1110,24 +1133,22 @@ test("the same ask card drawn without what its thread is on names no issue in it
 test("an inbox thread marks an edited message and reads a deleted one as deleted", async () => {
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   const onIssue = { issue_key: "CORE-1", target: null };
-  spy("listIssueMessages", [
-    {
-      message: message("message-1", "Have a look at the build", {
+  spy("getMessage", {
+    message: message("message-1", "Have a look at the build", {
+      ...onIssue,
+      edited_at: "2026-10-12T00:30:00Z",
+    }),
+    replies: [
+      message("reply-1", "", {
         ...onIssue,
-        edited_at: "2026-10-12T00:30:00Z",
+        author: { id: "bob", kind: "user" },
+        created_at: "2026-10-12T01:00:00Z",
+        deleted_at: "2026-10-12T01:05:00Z",
+        deleted_by: { id: "bob", kind: "user" },
+        in_reply_to: "message-1",
       }),
-      replies: [
-        message("reply-1", "", {
-          ...onIssue,
-          author: { id: "bob", kind: "user" },
-          created_at: "2026-10-12T01:00:00Z",
-          deleted_at: "2026-10-12T01:05:00Z",
-          deleted_by: { id: "bob", kind: "user" },
-          in_reply_to: "message-1",
-        }),
-      ],
-    } satisfies MessageRead,
-  ]);
+    ],
+  } satisfies MessageRead);
   renderCard(
     commentRow({ kind: "message", ref: "/issues/CORE-1?message=message-1", thread_id: "message-1" })
   );
@@ -1358,7 +1379,8 @@ test("an Agent reply on a phone keeps its row, drawn read, and its reading view,
     expect(screen.queryByText("This item left your Inbox.")).not.toBeInTheDocument();
     expect(rowIds()).toEqual(["agent:message-1", "agent:message-2"]);
     expect(shortRow("agent:message-1").querySelector('[aria-label="Unread"]')).toBeNull();
-    expect(getInbox).toHaveBeenCalledTimes(1);
+    expect(queryClient.getQueryState(inboxQuery().queryKey)?.dataUpdateCount).toBe(1);
+    expect(getInbox).toHaveBeenCalledTimes(inboxThreadReads());
     expect(
       invalidate.mock.calls.filter(
         ([filters]) =>
@@ -1492,6 +1514,31 @@ test("an Inbox comment item reads its own thread, not the issue's comments", asy
   expect(await screen.findByText(reply.body)).toBeTruthy();
   expect(wide).not.toHaveBeenCalled();
   expect(thread.mock.calls[0]?.[0]).toBe(root.id);
+});
+
+test("an Inbox message item reads its own conversation, not the issue's messages", async () => {
+  const onIssue = { issue_key: "CORE-1", target: null };
+  const root = message("message-1", "Only this conversation.", onIssue);
+  const reply = message("message-2", "A reply in this conversation.", {
+    ...onIssue,
+    created_at: "2026-10-12T01:00:00Z",
+    in_reply_to: root.id,
+  });
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  const wide = spyOn(api, "listIssueMessages").mockResolvedValue([
+    { message: root, replies: [reply] },
+  ]);
+  const conversation = spyOn(api, "getMessage").mockResolvedValue({
+    message: root,
+    replies: [reply],
+  });
+  restores.push(wide, conversation);
+  renderCard(
+    commentRow({ kind: "message", ref: "/issues/CORE-1?message=message-1", thread_id: root.id })
+  );
+  expect(await screen.findByText(reply.body)).toBeTruthy();
+  expect(wide).not.toHaveBeenCalled();
+  expect(conversation.mock.calls[0]?.slice(0, 2)).toEqual(["CORE-1", root.id]);
 });
 
 test("opening earlier Inbox replies updates the button before drawing the replies", async () => {

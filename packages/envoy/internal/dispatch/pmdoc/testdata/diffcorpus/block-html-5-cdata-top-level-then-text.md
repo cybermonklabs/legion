@@ -1,2 +1,0 @@
-<![CDATA[ x ]]>
-after

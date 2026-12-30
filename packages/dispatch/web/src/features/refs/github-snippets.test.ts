@@ -229,7 +229,6 @@ test("a successful source answer keeps a linked Dispatch picture's placeholder b
     const placeholder = root.querySelector("[data-dispatch-picture]");
     expect(placeholder?.getAttribute("data-dispatch-picture"), markdown).toBe(source);
     expect(placeholder?.getAttribute("data-picture-caption"), markdown).toBe("chart");
-    expect(placeholder?.getAttribute("data-picture-title"), markdown).toBe("image title");
     expect(placeholder?.closest("a")?.getAttribute("href"), markdown).toBe(NOTES);
     expect(placeholder?.closest("a")?.getAttribute("title"), markdown).toBe("link title");
   }

@@ -160,9 +160,24 @@ func TestTheConversionMakesADecisionOfEachSectionItCannotPlaceUnderOneAsk(t *tes
 		section     func(asks []string) string
 		asks        func(issue *restoreIssue) []string
 		words       []string
+		replaced    bool
 	}{
 		{
 			name: "a section citing two answered asks", cause: unplacedAsks,
+			section: func(asks []string) string {
+				return "Both rest on one choice, dispatch://DOC-1/ask/" + asks[0] + " and dispatch://DOC-1/ask/" + asks[1] +
+					", which shapes dispatch://DOC-1/spec#b-r1.\n"
+			},
+			asks: func(issue *restoreIssue) []string {
+				return []string{
+					issue.answer(issue.spec, "q-store", "The seeded database."),
+					issue.answer(issue.spec, "q-format", "One line for each measurement."),
+				}
+			},
+			words: []string{"Both rest on one choice"},
+		},
+		{
+			name: "a replaced section citing two answered asks", cause: unplacedAsks, replaced: true,
 			section: func(asks []string) string {
 				return "Both rest on one choice, dispatch://DOC-1/ask/" + asks[0] + " and dispatch://DOC-1/ask/" + asks[1] +
 					", which shapes dispatch://DOC-1/spec#b-r1.\n"
@@ -210,8 +225,11 @@ func TestTheConversionMakesADecisionOfEachSectionItCannotPlaceUnderOneAsk(t *tes
 			ctx := context.Background()
 			issue := newRestoreIssue(t, spec)
 			asked := test.asks(issue)
-			decisions := issue.document("decisions-md", "decisions.md", false, "decisions",
-				"# Decisions\n\n## "+title+"\n\n"+test.section(asked))
+			prefix := "# Decisions\n\n## "
+			if test.replaced {
+				prefix += "Replaced\n\n### "
+			}
+			decisions := issue.document("decisions-md", "decisions.md", false, "decisions", prefix+title+"\n\n"+test.section(asked))
 			heading := issue.headingID(decisions, title)
 
 			result := issue.run(true)
@@ -219,6 +237,9 @@ func TestTheConversionMakesADecisionOfEachSectionItCannotPlaceUnderOneAsk(t *tes
 				t.Fatalf("the conversion did %+v, want the section a decision, nothing else, the document retired", result)
 			}
 			issue.requireUnplacedDecision(decisions, heading, test.cause, []string{"r1"}, asked, test.words)
+			if replaced := issue.value(issue.refKey(issue.spec)+"#"+heading, refs.ValueReplaced) == "true"; replaced != test.replaced {
+				t.Errorf("the converted decision is replaced %t, want %t", replaced, test.replaced)
+			}
 			for _, ask := range asked {
 				tuples, err := graphstore.CurrentOut(ctx, issue.database.Pool, graphstore.KindAsk, ask, []string{refs.TupleShaped})
 				if err != nil || slices.ContainsFunc(tuples, func(tuple graphstore.Tuple) bool { return tuple.Asserted }) {
@@ -537,8 +558,7 @@ func TestTheConversionLeavesOutOfADecisionAPartItCannotHoldAndCitesTheSection(t 
 	}
 	restore := func(indexed map[string]refs.BlockChange) (*convertedSection, error) {
 		r := &issueRestore{
-			service: testSearches().service, issue: "DOC-1", convert: true,
-			spec:      issueDocument{address: "dispatch://DOC-1/spec"},
+			issue: "DOC-1", convert: true, spec: issueDocument{address: "dispatch://DOC-1/spec"},
 			decisions: &issueDocument{address: testDecisionsAddress}, specBlocks: map[string]bool{},
 			indexedVersion: 3, indexedBlocks: indexed,
 		}

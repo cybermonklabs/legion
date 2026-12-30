@@ -50,26 +50,22 @@ type creditState struct {
 	connected []string
 	creditSeq uint64
 	inflight  []string
-	lastActor string
-	unsettled bool
 	asks      int
 }
 
 func (s creditState) String() string {
-	return fmt.Sprintf("connected=%v creditSeq=%d inflight=%v lastActor=%s unsettled=%t askAuthors=%d",
-		s.connected, s.creditSeq, s.inflight, s.lastActor, s.unsettled, s.asks)
+	return fmt.Sprintf("connected=%v creditSeq=%d inflight=%v askAuthors=%d",
+		s.connected, s.creditSeq, s.inflight, s.asks)
 }
 
 func readCreditState(service *Service, room string) creditState {
 	state := service.lockExistingState(room)
 	if state == nil {
-		return creditState{lastActor: "none"}
+		return creditState{}
 	}
 	defer service.unlockState(room, state)
 	snapshot := creditState{
 		creditSeq: state.creditSeq.Load(),
-		lastActor: describeActor(state.lastActor),
-		unsettled: state.unsettled,
 		asks:      len(state.askAuthors),
 	}
 	for _, actor := range state.connected {
@@ -357,8 +353,9 @@ func testANilOriginCommitThatChangesTheText(t *testing.T) {
 	beforePending := pendingAuthorRows(t, service.store, artifactID)
 	t.Logf("before the nil-origin commit, the room: %s", before)
 	t.Logf("before the nil-origin commit, the durable pending authors: %v", actorKeysOf(beforePending))
-	if before.lastActor != actorKey(reuseAlice) {
-		t.Fatalf("the room's latest edit source is %s, want the browser that typed alone, %s", before.lastActor, actorKey(reuseAlice))
+	beforeSource := describeActor(pendingSettlementActor(t, service, artifactID))
+	if beforeSource != actorKey(reuseAlice) {
+		t.Fatalf("the document's latest edit source is %s, want the browser that typed alone, %s", beforeSource, actorKey(reuseAlice))
 	}
 
 	m := sh.measure()
@@ -391,9 +388,6 @@ func testANilOriginCommitThatChangesTheText(t *testing.T) {
 	if !slices.Equal(after.inflight, before.inflight) {
 		t.Errorf("the room's in-flight credits are %v, were %v", after.inflight, before.inflight)
 	}
-	if after.lastActor != before.lastActor {
-		t.Errorf("the nil-origin commit left the room's latest edit source %s, want %s unchanged", after.lastActor, before.lastActor)
-	}
 	if after.asks != before.asks {
 		t.Errorf("the nil-origin commit left %d ask-block authors, were %d", after.asks, before.asks)
 	}
@@ -405,6 +399,9 @@ func testANilOriginCommitThatChangesTheText(t *testing.T) {
 	if !slices.Equal(actorKeysOf(afterPending), actorKeysOf(beforePending)) {
 		t.Errorf("the durable pending authors moved from %v to %v: the nil-origin commit owes no one",
 			actorKeysOf(beforePending), actorKeysOf(afterPending))
+	}
+	if source := describeActor(pendingSettlementActor(t, service, artifactID)); source != beforeSource {
+		t.Errorf("the nil-origin commit left the document's latest edit source %s, want %s unchanged", source, beforeSource)
 	}
 
 	alice.send(func(txn *crdt.Transaction) { typed.Insert(txn, typed.Len(), "!", nil) })

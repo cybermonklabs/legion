@@ -12,11 +12,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
 func verdictTimeCommand() subcommand {
-	command := newSubcommand("verdict-time", "Checks that Dispatch decides each event that can change a verdict within 30s at the 95th percentile: every event, read from its own source, has a decided row in the merge window's journal; a Dispatch row carries Dispatch's time, not GitHub's; while the CI gate writes labels, each changed verdict that the held label does not match gets Dispatch's label write.\nEvidence: an independent source manifest for the full UTC day; the journal (GET /api/v2/merge-window/decisions) and the day's label writes; GitHub's repository activity, each pull request's issue events, reviews, and the runs at its heads of the checks main's rulesets required then; Dispatch's event log, plan and acceptance writes, design-gate changes, stagings by start and by end day, and all pull requests credited to the issues named by those sources.",
+	command := newSubcommand("verdict-time", "Checks that Dispatch decides each source event within 30 seconds at the 95th percentile. While the label writer is deployed, checks the required held-label state or a qualifying App repair for each decision, including unchanged verdicts. Checks that the App leaves the held label alone during a peer-read gap. Unresolved label evidence gives UNKNOWN.\nEvidence: an independent source manifest for the full UTC day, the merge-window decisions and label-write journals, GitHub repository activity, issue events, reviews, checks required at each head, the Dispatch event log, plan and acceptance writes, design-gate changes, stagings by start and end day, and the pull requests credited to the issues named by those sources.",
 		collectVerdictTime, checkVerdictTime)
 	command.flags = func(fs *flag.FlagSet, o *options) {
 		fs.StringVar(&o.sourceManifest, "source-manifest", "", "JSON file with repo, day and every independently captured source event for that UTC day; required for a live verdict")
@@ -37,7 +38,6 @@ const (
 	workflowWriteLag = 2 * time.Second
 	heldLabel        = "merge-window:held"
 	labelWriterAppID = legionAppID
-	zeroSHA          = "0000000000000000000000000000000000000000"
 	attributionEvent = delivery.AttributionEventType
 )
 
@@ -52,39 +52,47 @@ var (
 )
 
 type verdictTimeRecord struct {
-	Repo              string                    `json:"repo"`
-	Day               string                    `json:"day"`
-	Decisions         []journalRow              `json:"decisions"`
-	LabelWrites       []labelWrite              `json:"label_writes"`
-	LabelsAbsent      bool                      `json:"labels_absent,omitempty"`
-	LabelWriter       *labelWriter              `json:"label_writer,omitempty"`
-	ReadErrors        []string                  `json:"read_errors,omitempty"`
-	DesignGateChanges []designGateChange        `json:"design_gate_changes"`
-	WorkflowChanges   []workflowChange          `json:"workflow_changes"`
-	Events            []dispatchEvent           `json:"events"`
-	IssueAssociations map[string][]issuePull    `json:"issue_associations"`
-	SourceManifest    []verdictManifestEvent    `json:"source_manifest"`
-	IssuePulls        map[string]*issuePull     `json:"issue_pulls"`
-	StagingsStarted   []stagingSpan             `json:"stagings_started"`
-	StagingsEnded     []stagingSpan             `json:"stagings_ended"`
-	Activity          []repoActivity            `json:"activity"`
-	HeadActivity      map[string][]repoActivity `json:"head_activity,omitempty"`
-	Rulesets          []dayRuleset              `json:"rulesets"`
-	PullRequests      []dayPull                 `json:"pull_requests"`
+	Repo                 string                    `json:"repo"`
+	Day                  string                    `json:"day"`
+	CollectionStartedAt  time.Time                 `json:"collection_started_at,omitzero"`
+	Decisions            []journalRow              `json:"decisions"`
+	LabelWrites          []labelWrite              `json:"label_writes"`
+	LabelsAbsent         bool                      `json:"labels_absent,omitempty"`
+	LabelWriter          *labelWriter              `json:"label_writer,omitempty"`
+	ReadErrors           []string                  `json:"read_errors,omitempty"`
+	DesignGateChanges    []designGateChange        `json:"design_gate_changes"`
+	WorkflowChanges      []workflowChange          `json:"workflow_changes"`
+	Events               []dispatchEvent           `json:"events"`
+	IssueAssociations    map[string][]issuePull    `json:"issue_associations"`
+	SourceManifest       []verdictManifestEvent    `json:"source_manifest"`
+	SourceManifestPath   string                    `json:"source_manifest_path,omitempty"`
+	SourceManifestSHA256 string                    `json:"source_manifest_sha256,omitempty"`
+	IssuePulls           map[string]*issuePull     `json:"issue_pulls"`
+	StagingsStarted      []stagingSpan             `json:"stagings_started"`
+	StagingsEnded        []stagingSpan             `json:"stagings_ended"`
+	Activity             []repoActivity            `json:"activity"`
+	HeadActivity         map[string][]repoActivity `json:"head_activity,omitempty"`
+	Rulesets             []dayRuleset              `json:"rulesets"`
+	PullRequests         []dayPull                 `json:"pull_requests"`
 }
 
 type journalRow struct {
-	Number    int        `json:"number"`
-	Head      string     `json:"head"`
-	Kind      string     `json:"kind"`
-	Source    string     `json:"source"`
-	SourceID  string     `json:"source_id"`
-	EventAt   time.Time  `json:"event_at"`
-	DecidedAt *time.Time `json:"decided_at"`
-	Verdict   string     `json:"verdict"`
-	Changed   bool       `json:"changed"`
-	Mergeable string     `json:"mergeable"`
-	Holders   []pullHead `json:"holders"`
+	Number        int        `json:"number"`
+	Head          string     `json:"head"`
+	Kind          string     `json:"kind"`
+	Source        string     `json:"source"`
+	SourceID      string     `json:"source_id"`
+	EventAt       time.Time  `json:"event_at"`
+	DecidedAt     *time.Time `json:"decided_at"`
+	Verdict       string     `json:"verdict"`
+	Changed       bool       `json:"changed"`
+	Mergeable     string     `json:"mergeable"`
+	Holders       []pullHead `json:"holders"`
+	PeerReadUntil *time.Time `json:"peer_read_until,omitempty"`
+}
+
+func (row journalRow) inPeerGap() bool {
+	return row.Verdict == "unread" && row.PeerReadUntil != nil && row.DecidedAt != nil && row.DecidedAt.Before(*row.PeerReadUntil)
 }
 
 type pullHead struct {
@@ -292,7 +300,7 @@ func (p dayPull) pushes(activity []repoActivity) []repoActivity {
 	var pushes []repoActivity
 	ref := "refs/heads/" + p.HeadRef
 	for _, entry := range activity {
-		if entry.Ref == ref && slices.Contains(branchPushTypes, entry.ActivityType) && entry.After != zeroSHA &&
+		if entry.Ref == ref && slices.Contains(branchPushTypes, entry.ActivityType) && !commitid.Zero(entry.After) &&
 			(p.ClosedAt == nil || !entry.Timestamp.After(*p.ClosedAt)) {
 			pushes = append(pushes, entry)
 		}
@@ -313,7 +321,7 @@ func (p dayPull) headAt(pushes []repoActivity, t time.Time) string {
 			if i > 0 {
 				return pushes[i-1].After
 			}
-			if push.Before != zeroSHA {
+			if !commitid.Zero(push.Before) {
 				return push.Before
 			}
 			return p.Head
@@ -364,6 +372,9 @@ func (e sourceEvent) String() string {
 
 func checkVerdictTime(r *verdictTimeRecord, _ options) result {
 	var out result
+	if r.SourceManifestSHA256 != "" {
+		out.summary = append(out.summary, fmt.Sprintf("independent source manifest %q SHA-256 %s", r.SourceManifestPath, r.SourceManifestSHA256))
+	}
 	day, err := time.Parse(time.DateOnly, r.Day)
 	if err != nil {
 		out.unread("verdict-time day %q is unreadable", r.Day)
@@ -427,6 +438,10 @@ func checkVerdictTime(r *verdictTimeRecord, _ options) result {
 			out.fail("no decision for %s", event)
 			continue
 		}
+		if row.DecidedAt.IsZero() {
+			out.unread("invalid decision time for %s", event)
+			continue
+		}
 		took := row.DecidedAt.Sub(event.at)
 		if len(times) == 0 || took > largest {
 			largest, slowest = took, event
@@ -447,11 +462,8 @@ func checkVerdictTime(r *verdictTimeRecord, _ options) result {
 		out.summary = append(out.summary, labelsNote)
 		return out
 	}
-	if len(r.LabelWrites) == 0 {
-		out.summary = append(out.summary, "the CI gate wrote no label that day, so no label write is required")
-		return out
-	}
-	r.checkLabelWrites(day, end, pulls, &out)
+	out.decisiveFailure = len(out.failures) > 0 && len(out.unknown) == 0
+	r.checkLabelWrites(day, end, pulls, pushes, &out)
 	return out
 }
 
@@ -532,11 +544,7 @@ func (r *verdictTimeRecord) githubEvents(day, end time.Time, pushes map[int][]re
 			if !slices.Contains(journalIssueEvents, e.Event) || !inDay(e.CreatedAt) {
 				continue
 			}
-			event := sourceEvent{source: "github", kind: e.Event, head: p.headAt(branch, e.CreatedAt), number: p.Number, at: e.CreatedAt}
-			if e.DismissedReview != nil {
-				event.sourceID = strconv.FormatInt(e.DismissedReview.ReviewID, 10)
-			}
-			events = append(events, event)
+			events = append(events, p.issueSource(branch, e))
 		}
 		for _, review := range p.Reviews {
 			kind, ok := reviewKinds[strings.ToUpper(review.State)]
@@ -553,6 +561,14 @@ func (r *verdictTimeRecord) githubEvents(day, end time.Time, pushes map[int][]re
 		}
 	}
 	return events
+}
+
+func (p dayPull) issueSource(branch []repoActivity, e issueEvent) sourceEvent {
+	event := sourceEvent{source: "github", kind: e.Event, head: p.headAt(branch, e.CreatedAt), number: p.Number, at: e.CreatedAt}
+	if e.DismissedReview != nil {
+		event.sourceID = strconv.FormatInt(e.DismissedReview.ReviewID, 10)
+	}
+	return event
 }
 
 func (r *verdictTimeRecord) dispatchEvents(day, end time.Time, pulls map[int]*dayPull, pushes map[int][]repoActivity) ([]sourceEvent, error) {
@@ -629,20 +645,27 @@ func (r *verdictTimeRecord) dispatchEvents(day, end time.Time, pulls map[int]*da
 func joinRow(event sourceEvent, rows []journalRow, used []bool) int {
 	best, gap := -1, time.Duration(0)
 	for i, row := range rows {
-		if used[i] || row.Source != event.source || row.Kind != event.kind || row.Number != event.number {
-			continue
-		}
-		if event.sourceID != "" && row.SourceID != "" {
-			if row.SourceID == event.sourceID {
-				return i
-			}
-			continue
-		}
-		if d := row.EventAt.Sub(event.at).Abs(); row.Head == event.head && d <= verdictJoinSlack && (best < 0 || d < gap) {
+		d, ok := joinGap(event, row)
+		switch {
+		case used[i] || !ok:
+		case event.sourceID != "" && row.SourceID != "":
+			return i
+		case best < 0 || d < gap:
 			best, gap = i, d
 		}
 	}
 	return best
+}
+
+func joinGap(event sourceEvent, row journalRow) (time.Duration, bool) {
+	if row.Source != event.source || row.Kind != event.kind || row.Number != event.number {
+		return 0, false
+	}
+	if event.sourceID != "" && row.SourceID != "" {
+		return 0, row.SourceID == event.sourceID
+	}
+	d := row.EventAt.Sub(event.at).Abs()
+	return d, row.Head == event.head && d <= verdictJoinSlack
 }
 
 func clockFault(event sourceEvent, row journalRow, events []sourceEvent) string {
@@ -658,58 +681,4 @@ func clockFault(event sourceEvent, row journalRow, events []sourceEvent) string 
 
 func nearestRank(sorted []time.Duration, q float64) time.Duration {
 	return sorted[max(int(math.Ceil(q*float64(len(sorted))))-1, 0)]
-}
-
-func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*dayPull, out *result) {
-	type pass struct {
-		number int
-		at     time.Time
-	}
-	checked := map[pass]bool{}
-	for _, row := range r.Decisions {
-		if row.DecidedAt == nil || !row.Changed || row.Verdict == "" || row.Number == 0 || !within(row.EventAt, day, end) {
-			continue
-		}
-		decided := pass{row.Number, *row.DecidedAt}
-		if checked[decided] {
-			continue
-		}
-		checked[decided] = true
-		p := pulls[row.Number]
-		if p == nil {
-			out.unread("#%d has a changed decision at %s but is not among the day's pull requests", row.Number, decided.at.Format(time.RFC3339Nano))
-			continue
-		}
-		held := row.Verdict == "held"
-		if p.labeledAt(decided.at) == held {
-			continue
-		}
-		write := "unlabeled"
-		if held {
-			write = "labeled"
-		}
-		if !p.labelWriteFollows(write, decided.at) {
-			out.fail("#%d changed to %s at %s, and no %s %s by App %d follows it in its timeline",
-				row.Number, row.Verdict, decided.at.Format(time.RFC3339Nano), heldLabel, write, labelWriterAppID)
-		}
-	}
-	out.summary = append(out.summary, fmt.Sprintf("the CI gate wrote %d labels that day; %d changed decisions were held to its label", len(r.LabelWrites), len(checked)))
-}
-
-func (p dayPull) labeledAt(at time.Time) bool {
-	labeled, last := false, time.Time{}
-	for _, e := range p.IssueEvents {
-		if e.Label != nil && e.Label.Name == heldLabel && (e.Event == "labeled" || e.Event == "unlabeled") &&
-			e.CreatedAt.Before(at) && !e.CreatedAt.Before(last) {
-			labeled, last = e.Event == "labeled", e.CreatedAt
-		}
-	}
-	return labeled
-}
-
-func (p dayPull) labelWriteFollows(write string, decided time.Time) bool {
-	return slices.ContainsFunc(p.IssueEvents, func(e issueEvent) bool {
-		return e.Event == write && e.Label != nil && e.Label.Name == heldLabel && e.App != nil && e.App.ID == labelWriterAppID &&
-			!e.CreatedAt.Before(decided.Truncate(time.Second))
-	})
 }

@@ -64,15 +64,11 @@ func loadFixtureFile(t *testing.T, name string) []fixture {
 }
 
 func FromJSON(b []byte) (*Node, error) {
-	return decodeJSON(b, true)
-}
-
-func decodeJSON(b []byte, normalizeImageLinks bool) (*Node, error) {
 	var j jsonNode
 	if err := json.Unmarshal(b, &j); err != nil {
 		return nil, fmt.Errorf("pmdoc: decode json: %w", err)
 	}
-	n := j.toNode(normalizeImageLinks)
+	n := j.toNode()
 	sortNodeMarks(n)
 	if err := n.Validate(); err != nil {
 		return nil, err
@@ -80,16 +76,13 @@ func decodeJSON(b []byte, normalizeImageLinks bool) (*Node, error) {
 	return n, nil
 }
 
-func (j *jsonNode) toNode(normalizeImageLinks bool) *Node {
-	if normalizeImageLinks && j.Type == "image" {
-		normalizeImageLinkAttrs(j.Attrs)
-	}
+func (j *jsonNode) toNode() *Node {
 	n := &Node{Type: j.Type, Attrs: decodeNodeAttrs(j.Type, j.Attrs, false, false), Text: j.Text}
 	for _, m := range j.Marks {
 		n.Marks = append(n.Marks, Mark{Type: m.Type, Attrs: decodeMarkAttrs(m.Type, m.Attrs, false)})
 	}
 	for _, c := range j.Content {
-		n.Children = append(n.Children, c.toNode(normalizeImageLinks))
+		n.Children = append(n.Children, c.toNode())
 	}
 	return n
 }
@@ -184,7 +177,7 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 		"item-unclosed-callout-paragraph-ending-in-a-blank-line", "items-spaced-around-callouts-holding-an-unclosed-fence",
 		"lazy-lines-holding-only-an-html-tag", "leaf-marks-in-one-document",
 		"link-addresses-after-a-bracket-no-link-opens", "link-delimiters", "linked-images",
-		"links-after-an-address-written-in-full", "links-followed-by-a-word-or-an-email", "links-holding-an-autolink",
+		"links-after-an-address-written-in-full", "links-around-more-than-one-image", "links-followed-by-a-word-or-an-email", "links-holding-an-autolink",
 		"links", "list-item-code-blank-lines",
 		"list-item-headings-with-hard-breaks", "list-item-opening-with-a-code-block-after-words",
 		"list-item-opening-with-a-quote-after-words", "list-item-with-lazy-lines-and-brackets",
@@ -299,7 +292,7 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 		"witness-L-unchecked-rule-only", "witness-L-unchecked-rule-siblings",
 		"witness-L-unchecked-table-only", "witness-L-unchecked-table-siblings",
 		"witness-T-header-delete-type", "witness-control-observer", "witness-control-store-gate",
-		"writer-spellings", "writer-spells-a-flanked-letter-after-a-backslash",
+		"writer-spells-a-flanked-letter-after-a-backslash",
 	}
 	if len(fixtures) != len(wantNames) {
 		t.Fatalf("fixture count = %d, want %d", len(fixtures), len(wantNames))

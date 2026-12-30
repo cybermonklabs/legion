@@ -1,6 +1,9 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")
 load(":defs.bzl", "postgres_server")
+load(":snapshot.bzl", "postgres_snapshot")
 
 alias(
     name = "postgres",
@@ -26,7 +29,10 @@ alias(
         "@platforms//cpu:aarch64": "@postgresql_aarch64//:locale",
         "@platforms//cpu:x86_64": "@postgresql_x86_64//:locale",
     }),
-    visibility = ["//packages/envoy/deploy/scripts:__pkg__"],
+    visibility = [
+        "//bazel/images/postgres:__pkg__",
+        "//packages/envoy/deploy/scripts:__pkg__",
+    ],
 )
 
 alias(
@@ -121,7 +127,27 @@ alias(
 sh_binary(
     name = "pg_server",
     srcs = ["pg_server.sh"],
-    data = [":locale"],
+    data = [
+        "bin/locale",
+        ":locale",
+    ],
+)
+
+sh_binary(
+    name = "pg_server_in_memory",
+    srcs = ["pg_server_in_memory.sh"],
+    data = [":pg_server"],
+    env = {"PG_SERVER": "$(rlocationpath :pg_server)"},
+)
+
+sh_test(
+    name = "pg_server_in_memory_test",
+    size = "small",
+    srcs = ["pg_server_in_memory.test.sh"],
+    data = [
+        "pg_server_in_memory.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
 )
 
 sh_binary(
@@ -132,6 +158,90 @@ sh_binary(
 
 postgres_server(
     name = "server",
+    visibility = ["//visibility:public"],
+)
+
+cc_binary(
+    name = "libfixed_clock.so",
+    srcs = ["fixed_clock.c"],
+    linkopts = ["-ldl"],
+    linkshared = True,
+)
+
+postgres_snapshot(
+    name = "dispatch_snapshot",
+    builder = "//packages/envoy/internal/dispatch/store/storetest/cmd/buildtemplate",
+)
+
+postgres_snapshot(
+    name = "dispatch_snapshot_client",
+    builder = "//packages/envoy/internal/dispatch/store/storetest/cmd/buildtemplate",
+    client = True,
+)
+
+_DISPATCH_SNAPSHOT_INPUTS = [
+    "pg_snapshot.sh",
+    "pg_server.sh",
+    ":bin_postgres",
+    ":locale_ctype",
+    ":libfixed_clock.so",
+    "//packages/envoy/internal/dispatch/store/storetest/cmd/buildtemplate",
+    "@bsd_tar_toolchains//:resolved_target_toolchain",
+]
+
+sh_test(
+    name = "dispatch_snapshot_bytes_test",
+    size = "small",
+    srcs = ["dispatch_snapshot_bytes.test.sh"],
+    args = ["$(rootpath %s)" % file for file in [":dispatch_snapshot"] + _DISPATCH_SNAPSHOT_INPUTS],
+    data = _DISPATCH_SNAPSHOT_INPUTS + [
+        "bin/locale",
+        ":dispatch_snapshot",
+        ":locale",
+        ":postgres",
+    ],
+)
+
+sh_test(
+    name = "pg_server_other_libc_test",
+    size = "small",
+    srcs = ["pg_server_other_libc.test.sh"],
+    args = ["$(rootpath %s)" % file for file in [
+        "pg_server.sh",
+        ":bin_postgres",
+        ":locale_ctype",
+        "@bsd_tar_toolchains//:resolved_target_toolchain",
+    ]],
+    data = [
+        "bin/locale",
+        "pg_server.sh",
+        ":bin_postgres",
+        ":locale",
+        ":locale_ctype",
+        ":postgres",
+        "@bsd_tar_toolchains//:resolved_target_toolchain",
+    ],
+)
+
+harness_test(
+    name = "dispatch_server_clock_test",
+    size = "small",
+    src = "dispatch_server_clock.test.sh",
+    data = [":bin_postgres"],
+    env = {"POSTGRES": "$(rlocationpath :bin_postgres)"},
+    services = ["postgres_dispatch"],
+)
+
+postgres_server(
+    name = "server_dispatch",
+    medium_shm_mib = 2048,
+    snapshot = ":dispatch_snapshot",
+    visibility = ["//visibility:public"],
+)
+
+postgres_server(
+    name = "server_dispatch_client",
+    snapshot = ":dispatch_snapshot_client",
     visibility = ["//visibility:public"],
 )
 
@@ -153,6 +263,13 @@ postgres_server(
         "-c",
         "autovacuum_naptime=1s",
     ],
+    snapshot = ":dispatch_snapshot",
+    visibility = ["//visibility:public"],
+)
+
+postgres_server(
+    name = "server_large",
+    shm_mib = 2048,
     visibility = ["//visibility:public"],
 )
 
@@ -164,6 +281,7 @@ postgres_server(
         "-c",
         "max_connections=200",
     ],
+    snapshot = ":dispatch_snapshot",
     visibility = ["//visibility:public"],
 )
 
@@ -185,6 +303,7 @@ sh_binary(
     name = "pg_schema",
     srcs = ["pg_schema.sh"],
     data = [
+        "bin/locale",
         "pg_server.sh",
         ":bin_postgres",
         ":locale",

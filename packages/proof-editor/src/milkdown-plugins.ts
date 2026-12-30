@@ -14,6 +14,7 @@ import { frontmatterSpec } from "./editor/schema/frontmatter";
 import {
   linkedImageLinkSpec,
   linkedImageNodeSpec,
+  type NativeLinkPath,
   withoutImageLinkMarks,
 } from "./editor/schema/linked-image";
 import { proofMarkSpecs } from "./editor/schema/proof-marks";
@@ -39,16 +40,16 @@ export const sublistOnMarkerLineSchema = extendListItemSchemaForTask.extendSchem
   (previous) => (ctx) => sublistOnMarkerLine(previous(ctx))
 );
 
-/** The commonmark preset's link and image schemas, each replaced in place, so `link` keeps its
- *  rank: the image gains `link` and `linkTitle` (./editor/schema/linked-image.ts). */
-export const linkedImageSchemas = [
-  linkSchema.extendSchema((previous) => (ctx) => linkedImageLinkSpec(previous(ctx))),
-  imageSchema.extendSchema(
-    (previous) => (ctx) => linkedImageNodeSpec(previous(ctx), ctx.get(imageAttr.key))
-  ),
-].flat();
+export function linkedImageSchemas(nativePath?: NativeLinkPath): MilkdownPlugin[] {
+  const link = nativePath === undefined ? linkSchema : nativeDispatchLinkSchema(nativePath);
+  return [
+    link.extendSchema((previous) => (ctx) => linkedImageLinkSpec(previous(ctx))),
+    imageSchema.extendSchema(
+      (previous) => (ctx) => linkedImageNodeSpec(previous(ctx), ctx.get(imageAttr.key), nativePath)
+    ),
+  ].flat();
+}
 
-/** A pasted or dropped picture holds no link mark (./editor/schema/linked-image.ts). */
 export const linkedImagePastePlugin = $prose(
   () =>
     new Plugin({
@@ -67,8 +68,51 @@ export function blockSchemaPlugins(
   );
 }
 
-export function configureDispatchLinks(ctx: Ctx): void {
-  ctx.set(linkAttr.key, (mark) => dispatchHrefAttribute(mark.attrs.href));
+function nativeDispatchLinkSchema(resolve: NativeLinkPath) {
+  return linkSchema.extendSchema((previous) => (ctx) => {
+    const base = previous(ctx);
+    const draw = base.toDOM;
+    if (draw === undefined) return base;
+    return {
+      ...base,
+      parseDOM: [
+        {
+          tag: "a[data-dispatch-href][href]",
+          getAttrs(dom) {
+            if (!(dom instanceof HTMLElement)) return false;
+            const reference = dom.dataset.dispatchHref;
+            if (!reference || resolve(reference) !== dom.getAttribute("href")) return false;
+            return { href: reference, title: dom.getAttribute("title") };
+          },
+        },
+        ...(base.parseDOM ?? []),
+      ],
+      toDOM(mark, inline) {
+        const output = draw(mark, inline);
+        const reference = dispatchHrefAttribute(mark.attrs.href)["data-dispatch-href"];
+        const path = reference === undefined ? undefined : resolve(reference);
+        if (path === undefined || !Array.isArray(output)) return output;
+        const attrs: unknown = output[1];
+        if (typeof attrs !== "object" || attrs === null) return output;
+        return ["a", { ...attrs, href: path }];
+      },
+    };
+  });
+}
+
+export function configureDispatchLinks(
+  ctx: Ctx,
+  webLinkReference: ((href: string) => string | undefined) | undefined
+): void {
+  ctx.set(linkAttr.key, (mark) => {
+    const href: unknown = mark.attrs.href;
+    const attributes = dispatchHrefAttribute(href);
+    const reference =
+      typeof href === "string" && /^https?:\/\//iu.test(href)
+        ? webLinkReference?.(href)
+        : undefined;
+    return reference === undefined ? attributes : { ...attributes, "data-dispatch-ref": reference };
+  });
 }
 
 export function milkdownRemarkPlugins(

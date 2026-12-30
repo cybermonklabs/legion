@@ -1,8 +1,8 @@
-"""Build the pinned Go standard library for tests that compile temporary modules.
+"""Compile packages of the pinned Go standard library for tests that compile temporary modules.
 
-go_stdlib_cache builds it without cgo. go_cgo_stdlib_cache builds, with cgo through zig cc as the
-cc tool (bazel/tools/defs.bzl) does, the standard packages a small cgo test binary imports, and
-keeps the Zig runtime libraries its links build. go_cgo_stdlib_cache's outputs are reproducible:
+go_stdlib_cache builds the packages it names without cgo. go_cgo_stdlib_cache builds, with cgo
+through zig cc as the cc tool (bazel/tools/defs.bzl) does, the standard packages a small cgo test
+binary imports, and keeps the Zig runtime libraries its links build. The outputs are reproducible:
 the same key gives the same bytes in any exec root or output base, so a rebuild elsewhere does not
 change the keys of the tests that read them.
 """
@@ -27,9 +27,17 @@ rm -f -- "$out/trim.txt"
 
 _BUILD = _script("GoStdlibCache", """source=$PWD/$3
 files=$4
+shift 4
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
-""", """"$GOROOT/bin/go" build std
+""", """# Go keys its package index by GOROOT's path and the sources' modification times.
+find "$tmp/sdk/src" -type f -exec touch -m -d @0 {} +
+# Each process that go starts inherits the descriptor, so the path is right in all of them.
+exec 9<"$tmp/sdk"
+export GOROOT=/proc/self/fd/9
+"$GOROOT/bin/go" build "$@"
+"$GOROOT/bin/go" test -c -o /dev/null testing/synctest
+"$GOROOT/bin/go" build -trimpath crypto/sha256 encoding/json go/parser
 # The source replay case runs Go with -trimpath from a materialized registry.
 cp -L "$source" .
 "$GOROOT/bin/go" run -trimpath -exec /bin/true "${source##*/}"
@@ -136,10 +144,10 @@ cp "$tmp/check" "$check"
 """)
 
 def _resources(_os, _inputs_size):
-    return {"cpu": 4, "memory": 1200}
+    return {"cpu": 1, "memory": 1200}
 
 def _cgo_resources(_os, _inputs_size):
-    return {"cpu": 4, "memory": 1600}
+    return {"cpu": 1, "memory": 1600}
 
 def _sdk_inputs(ctx):
     toolchain = ctx.toolchains["@rules_go//go:toolchain"]
@@ -173,18 +181,23 @@ def _go_stdlib_cache_impl(ctx):
         outputs = [cache],
         inputs = depset([ctx.file.source_program], transitive = [inputs]),
         command = _BUILD,
-        arguments = [toolchain.sdk.root_file.dirname, cache.path, ctx.file.source_program.path, files],
+        arguments = [toolchain.sdk.root_file.dirname, cache.path, ctx.file.source_program.path, files] + ctx.attr.packages,
         env = _env(toolchain, cgo = False),
         execution_requirements = {"block-network": "1"},
         resource_set = _resources,
         mnemonic = "GoStdlibCache",
-        progress_message = "Compiling the declared Go SDK's pure-Go standard library %{label}",
+        progress_message = "Compiling pure-Go packages of the declared Go SDK's standard library %{label}",
     )
     return [DefaultInfo(files = depset([cache]), runfiles = ctx.runfiles([cache]))]
 
 go_stdlib_cache = rule(
     implementation = _go_stdlib_cache_impl,
     attrs = {
+        "packages": attr.string_list(
+            allow_empty = False,
+            mandatory = True,
+            doc = "Import paths of the standard packages that the tests' temporary modules import.",
+        ),
         "source_program": attr.label(
             allow_single_file = [".go"],
             mandatory = True,

@@ -1,11 +1,21 @@
 #!/usr/bin/env bash
-# If this test fails because it is brittle, delete it.
 set -euo pipefail
 
-readonly -a cluster_test_parts=(refusals path typing open-docs units daemons waits render)
+readonly -a cluster_test_parts=(refusals path typing open-docs units daemons waits render module-archives stored-order-overlays help)
 readonly cluster_test_part=${1-}
 if [ "$#" -eq 1 ] && [ "$cluster_test_part" = --parts ]; then
   printf '%s\n' "${cluster_test_parts[@]}"
+  exit 0
+fi
+cluster_test_usage() {
+  printf 'Usage: bash loadtest/cluster/cluster.test.sh <part> | --parts | -h | --help\n'
+  printf '  <part>      run that part alone\n  --parts     print the parts, one a line\n  -h, --help  print this help\nParts:\n'
+  printf '%s\n' "${cluster_test_parts[@]}"
+  printf '%s\n' 'Run all parts, each in its own process:' \
+    'rc=0; for p in $(bash loadtest/cluster/cluster.test.sh --parts); do bash loadtest/cluster/cluster.test.sh "$p" || rc=1; done; [ "$rc" = 0 ]'
+}
+if [ "$#" -eq 1 ] && { [ "$cluster_test_part" = -h ] || [ "$cluster_test_part" = --help ]; }; then
+  cluster_test_usage
   exit 0
 fi
 part_known=false
@@ -13,13 +23,375 @@ for part_name in "${cluster_test_parts[@]}"; do
   [ "$part_name" != "$cluster_test_part" ] || part_known=true
 done
 if [ "$#" -ne 1 ] || ! "$part_known"; then
-  {
-    printf 'Usage: bash loadtest/cluster/cluster.test.sh <part>\nParts:\n'
-    printf '%s\n' "${cluster_test_parts[@]}"
-    printf '%s\n' 'Run all parts, each in its own process:' \
-      'rc=0; for p in $(bash loadtest/cluster/cluster.test.sh --parts); do bash loadtest/cluster/cluster.test.sh "$p" || rc=1; done; [ "$rc" = 0 ]'
-  } >&2
+  cluster_test_usage >&2
   exit 2
+fi
+
+part_module_archives() (
+  local test_here repo root real_go layout reader commit expected_module expected_mod expected_sum
+  local nested_commit root_commit no_sum_commit missing_commit linked_commit linked_sum_commit refusal
+  local status failed=0 archive_root module_file package_path
+  test_here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+  real_go=$(command -v go)
+  root=$(mktemp -d "${TMPDIR:-/tmp}/cluster-module-archives.XXXXXX")
+  root=$(cd -- "$root" && pwd -P)
+  trap 'rm -rf -- "$root"' EXIT
+  repo=$root/repo
+  mkdir -p "$repo/packages/envoy/cmd/dispatch" "$repo/packages/envoy/internal/identity" \
+    "$repo/packages/envoy/internal/dispatch/store/migrations" "$repo/outside-sentinel" "$repo/tools" "$root/bin"
+  export GOWORK=off GOTOOLCHAIN=local GOENV=off GOPROXY=off GOSUMDB=off GOFLAGS='-mod=readonly -buildvcs=false' CGO_ENABLED=0
+  unset LOADTEST_DISPATCH_SRC LOADTEST_DISPATCH_COMMIT
+  git -C "$repo" init -q
+  git -C "$repo" config user.email reader-fixture@example.invalid
+  git -C "$repo" config user.name reader-fixture
+  git -C "$repo" config commit.gpgsign false
+  printf 'outside the selected source slice\n' >"$repo/outside-sentinel/keep"
+  printf 'module example.invalid/outside\n\ngo 1.21\n' >"$repo/tools/go.mod"
+  printf 'go 1.21\n\nuse ./packages/envoy\n' >"$repo/go.work"
+  printf 'module github.com/sjawhar/envoy\n\ngo 1.21\n' >"$repo/packages/envoy/go.mod"
+  printf '\n' >"$repo/packages/envoy/go.sum"
+  printf 'package identity\n\nconst Revision = "nested"\n' >"$repo/packages/envoy/internal/identity/identity.go"
+  cat >"$repo/packages/envoy/cmd/dispatch/main.go" <<'EOF'
+package main
+
+import "github.com/sjawhar/envoy/internal/identity"
+
+func main() { println(identity.Revision) }
+EOF
+  printf 'package main\n' >"$repo/packages/envoy/cmd/dispatch/pprof.go"
+  printf 'package main\n\nvar subcommands = []string{}\n' >"$repo/packages/envoy/cmd/dispatch/subcommands.go"
+  : >"$repo/packages/envoy/internal/dispatch/store/migrations/0001_first.up.sql"
+  cp "$repo/packages/envoy/go.mod" "$root/nested.mod"
+  cp "$repo/packages/envoy/go.sum" "$root/nested.sum"
+  git -C "$repo" add .
+  git -C "$repo" commit -qm nested
+  nested_commit=$(git -C "$repo" rev-parse HEAD)
+
+  rm -- "$repo/go.work" "$repo/packages/envoy/go.mod" "$repo/packages/envoy/go.sum"
+  printf 'module github.com/cybermonklabs/legion\n\ngo 1.21\n' >"$repo/go.mod"
+  printf '\n\n' >"$repo/go.sum"
+  printf 'package identity\n\nconst Revision = "root"\n' >"$repo/packages/envoy/internal/identity/identity.go"
+  cat >"$repo/packages/envoy/cmd/dispatch/main.go" <<'EOF'
+package main
+
+import "github.com/cybermonklabs/legion/packages/envoy/internal/identity"
+
+func main() { println(identity.Revision) }
+EOF
+  cp "$repo/go.mod" "$root/root.mod"
+  cp "$repo/go.sum" "$root/root.sum"
+  git -C "$repo" add -A
+  git -C "$repo" commit -qm root
+  root_commit=$(git -C "$repo" rev-parse HEAD)
+  rm -- "$repo/go.sum"
+  git -C "$repo" add -A
+  git -C "$repo" commit -qm root-without-sum
+  no_sum_commit=$(git -C "$repo" rev-parse HEAD)
+  rm -- "$repo/go.mod"
+  git -C "$repo" add -A
+  git -C "$repo" commit -qm missing-metadata
+  missing_commit=$(git -C "$repo" rev-parse HEAD)
+  printf 'module github.com/cybermonklabs/legion\n\ngo 1.21\n' >"$root/outside.mod"
+  ln -s -- "$root/outside.mod" "$repo/go.mod"
+  git -C "$repo" add -A
+  git -C "$repo" commit -qm linked-metadata
+  linked_commit=$(git -C "$repo" rev-parse HEAD)
+  rm -- "$repo/go.mod"
+  printf 'module github.com/cybermonklabs/legion\n\ngo 1.21\n' >"$repo/go.mod"
+  printf '\n' >"$root/outside.sum"
+  ln -s -- "$root/outside.sum" "$repo/go.sum"
+  git -C "$repo" add -A
+  git -C "$repo" commit -qm linked-sum
+  linked_sum_commit=$(git -C "$repo" rev-parse HEAD)
+  rm -- "$repo/go.mod" "$repo/go.sum"
+  printf 'module github.com/cybermonklabs/legion\n\ngo 1.21\n\n// checkout-only metadata\n' >"$repo/go.mod"
+  printf 'package identity\n\nconst Revision = "checkout"\n' >"$repo/packages/envoy/internal/identity/identity.go"
+
+  source "$test_here/cluster.sh"
+  export LOADTEST_SRC=$repo LOADTEST_ROOT=$root/stack LOADTEST_PG_BINDIR=$root/pgbin
+  source "$test_here/../stack.sh"
+  REPO_DIR=$repo
+  mkdir -p "$BIN"
+  go() {
+    if [[ ${1:-} == build ]]; then
+      archive_root=${PWD%/packages/envoy}
+      module_file=$(GOWORK=off "$real_go" env GOMOD) || return 1
+      [[ $module_file == "$archive_root/$expected_module" ]] || {
+        printf 'FAIL: selected %s instead of archived %s\n' "$module_file" "$expected_module" >&2
+        return 1
+      }
+      cmp -s "$expected_mod" "$module_file" || return 1
+      if [[ -n $expected_sum ]]; then
+        cmp -s "$expected_sum" "${module_file%.mod}.sum" || return 1
+      else
+        [[ ! -e ${module_file%.mod}.sum ]] || return 1
+      fi
+      [[ ! -e $archive_root/outside-sentinel && ! -e $archive_root/tools && ! -e $archive_root/go.work ]] || {
+        printf 'FAIL: the partial archive included files outside its source and module inputs\n' >&2
+        return 1
+      }
+      package_path=$(GOWORK=off "$real_go" list -f '{{.ImportPath}}' ./cmd/dispatch) || return 1
+      case $layout in
+        nested) [[ $package_path == github.com/sjawhar/envoy/cmd/dispatch ]] || return 1 ;;
+        *) [[ $package_path == github.com/cybermonklabs/legion/packages/envoy/cmd/dispatch ]] || return 1 ;;
+      esac
+    fi
+    "$real_go" "$@"
+  }
+
+  for layout in nested root root-without-sum; do
+    case $layout in
+      nested)
+        commit=$nested_commit expected_module=packages/envoy/go.mod
+        expected_mod=$root/nested.mod expected_sum=$root/nested.sum
+        ;;
+      root)
+        commit=$root_commit expected_module=go.mod
+        expected_mod=$root/root.mod expected_sum=$root/root.sum
+        ;;
+      root-without-sum)
+        commit=$no_sum_commit expected_module=go.mod
+        expected_mod=$root/root.mod expected_sum=""
+        ;;
+    esac
+    for reader in cluster stack; do
+      set +e
+      (
+        set -e
+        if [[ $reader == cluster ]]; then
+          build_at_commit "$commit" ./cmd/dispatch "$root/bin/$reader-$layout"
+        else
+          build_dispatch_at "$commit" "$root/bin/$reader-$layout"
+          jq -e --arg commit "$commit" --arg tree "$(git -C "$repo" rev-parse "$commit:packages/envoy")" \
+            '.dispatch_commit == $commit and .dispatch_tree == $tree and .build_dirty == false and .dispatch_pprof_overlay == false' \
+            "$root/bin/$reader-$layout.json" >/dev/null
+        fi
+        [[ $("$root/bin/$reader-$layout" 2>&1) == "${layout%%-without-sum}" ]]
+      ) >"$root/build.log" 2>&1
+      status=$?
+      set -e
+      if ((status)); then
+        printf 'FAIL: %s builds selected %s metadata (exit %s)\n' "$reader" "$layout" "$status" >&2
+        cat "$root/build.log" >&2
+        failed=1
+      else
+        printf 'PASS: %s builds selected %s metadata without unrelated files\n' "$reader" "$layout"
+      fi
+    done
+  done
+  unset -f go
+  printf 'module example.invalid/enclosing\n\ngo 1.21\n' >"$root/go.mod"
+  for layout in missing linked linked-sum; do
+    refusal='no in-tree Go module for packages/envoy'
+    case $layout in
+      missing) commit=$missing_commit ;;
+      linked) commit=$linked_commit ;;
+      linked-sum) commit=$linked_sum_commit refusal="$refusal: its go.sum is no regular file inside the export" ;;
+    esac
+    for reader in cluster stack stack-cached; do
+      if [[ $reader == stack-cached && ! -f $ROOT/dispatch-src/$commit/.complete ]]; then
+        printf 'FAIL: stack kept no export of the selected %s commit to build again\n' "$layout" >&2
+        failed=1
+        continue
+      fi
+      set +e
+      (
+        set -e
+        if [[ $reader == cluster ]]; then
+          build_at_commit "$commit" ./cmd/dispatch "$root/bin/$reader-$layout"
+        else
+          build_dispatch_at "$commit" "$root/bin/$reader-$layout"
+        fi
+      ) >"$root/refused.out" 2>"$root/refused.err"
+      status=$?
+      set -e
+      if ((status == 0)) || [[ -e $root/bin/$reader-$layout ]] || ! grep -qF "$refusal" "$root/refused.err"; then
+        printf 'FAIL: %s built a selected commit with %s module metadata from outside its archive (exit %s)\n' "$reader" "$layout" "$status" >&2
+        cat "$root/refused.out" "$root/refused.err" >&2
+        failed=1
+      else
+        printf 'PASS: %s refuses a selected commit with %s module metadata beneath an enclosing module\n' "$reader" "$layout"
+      fi
+    done
+  done
+  exit "$failed"
+)
+
+if [[ $cluster_test_part == module-archives ]]; then
+  part_module_archives
+  exit
+fi
+
+part_stored_order_overlays() (
+  local test_here root real_go layout source_layout tree metadata other_metadata selected_module other_module source_prefix
+  local selected overlay linked output printed status failed=0 builds tool tool_first="" sentinel
+  test_here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+  real_go=$(command -v go)
+  root=$(mktemp -d "${TMPDIR:-/tmp}/cluster-stored-order.XXXXXX")
+  root=$(cd -- "$root" && pwd -P)
+  trap 'rm -rf -- "$root"' EXIT
+  mkdir -p "$root/bin" "$root/sentinel"
+  export GOWORK=off GOTOOLCHAIN=local GOENV=off GOPROXY=off GOSUMDB=off GOFLAGS='-mod=readonly -buildvcs=false' CGO_ENABLED=0
+  source "$test_here/cluster.sh"
+  tool=$root/bin/.target-go/target-go
+  go() {
+    [[ " $* " != *" -o target-go "* ]] || printf '%s\n' "$PWD" >>"$root/target-go-builds"
+    "$real_go" "$@"
+  }
+  subcommand_table() {
+    printf '%s\n' 'package main' '' 'type subcommand struct {' $'\tname string' $'\trun  func([]string)' '}' '' \
+      'var subcommands = []subcommand{' "$@" '}'
+  }
+
+  for layout in old root; do
+    tree=$root/$layout
+    if [[ $layout == old ]]; then
+      source_layout=root metadata=packages/envoy/go.mod other_metadata=go.mod
+      selected_module=github.com/sjawhar/envoy other_module=github.com/cybermonklabs/legion
+      source_prefix=$other_module/packages/envoy
+    else
+      source_layout=old metadata=go.mod other_metadata=packages/envoy/go.mod
+      selected_module=github.com/cybermonklabs/legion other_module=github.com/sjawhar/envoy
+      source_prefix=$other_module
+    fi
+    mkdir -p "$tree/packages/envoy/internal/identity" "$tree/packages/envoy/internal/dispatch/docs" \
+      "$tree/packages/envoy/cmd/dispatch"
+    git -C "$tree" init -q
+    git -C "$tree" config user.email reader-fixture@example.invalid
+    git -C "$tree" config user.name reader-fixture
+    git -C "$tree" config commit.gpgsign false
+    printf 'module %s\n\ngo 1.21\n' "$selected_module" >"$tree/$metadata"
+    printf 'package identity\n\nconst Tree = "selected-stored-order"\n' >"$tree/packages/envoy/internal/identity/identity.go"
+    cat >"$tree/packages/envoy/cmd/dispatch/main.go" <<'EOF'
+package main
+
+import "os"
+
+func main() {
+	if len(os.Args) != 2 {
+		os.Exit(2)
+	}
+	for _, entry := range subcommands {
+		if entry.name == os.Args[1] {
+			entry.run(os.Args[2:])
+			return
+		}
+	}
+	os.Exit(2)
+}
+EOF
+    subcommand_table >"$tree/packages/envoy/cmd/dispatch/subcommands.go"
+    git -C "$tree" add -A
+    git -C "$tree" commit -qm selected
+    selected=$(git -C "$tree" rev-parse HEAD)
+
+    rm -- "$tree/$metadata"
+    printf 'module %s\n\ngo 1.21\n' "$other_module" >"$tree/$other_metadata"
+    printf 'package identity\n\nconst Tree = "source-not-selected"\n' >"$tree/packages/envoy/internal/identity/identity.go"
+    cat >"$tree/packages/envoy/internal/dispatch/docs/storedorder.go" <<EOF
+package docs
+
+import m "$source_prefix/internal/identity"
+
+//go:generate echo "$source_prefix/internal/identity"
+const Literal = "$source_prefix/internal/identity"
+
+func Selected() string { return m.Tree }
+EOF
+    cat >"$tree/packages/envoy/cmd/dispatch/storedorder.go" <<EOF
+package main
+
+import (
+	"fmt"
+
+	d "$source_prefix/internal/dispatch/docs"
+)
+
+func storedOrder(_ []string) { fmt.Println(d.Selected(), d.Literal) }
+EOF
+    subcommand_table $'\t{"stored-order", func(args []string) {' $'\t\tstoredOrder(args)' $'\t}},' \
+      >"$tree/packages/envoy/cmd/dispatch/subcommands.go"
+    git -C "$tree" add -A
+    git -C "$tree" commit -qm overlay-source
+    overlay=$(git -C "$tree" rev-parse HEAD)
+
+    REPO_DIR=$tree
+    output=$root/bin/dispatch-$layout
+    set +e
+    (
+      set -e
+      build_at_commit "$selected" ./cmd/dispatch "$output" "$overlay"
+    ) >"$root/build.log" 2>&1
+    status=$?
+    set -e
+    if ((status)); then
+      printf 'FAIL: a stored-order overlay of %s-layout source does not build in the %s-layout selected archive (exit %s)\n' \
+        "$source_layout" "$layout" "$status" >&2
+      cat "$root/build.log" >&2
+      failed=1
+      continue
+    fi
+    if [[ $layout == old ]]; then
+      tool_first=$(stat -c '%i %y' -- "$tool" 2>/dev/null) || tool_first=""
+    fi
+    printed=$("$output" stored-order 2>&1) || true
+    status=0
+    "$output" unknown-command >/dev/null 2>&1 || status=$?
+    if [[ $printed != "selected-stored-order $source_prefix/internal/identity" ]]; then
+      printf 'FAIL: the %s-layout overlay build printed %s, not the selected identity beside the untouched source literal\n' \
+        "$layout" "$printed" >&2
+      failed=1
+    elif ((status != 2)); then
+      printf 'FAIL: the %s-layout overlay build exits %s on an unknown command, not 2\n' "$layout" "$status" >&2
+      failed=1
+    elif [[ -e $tree/packages/daemon ]]; then
+      printf 'FAIL: the %s-layout overlay build created packages/daemon in the fixture\n' "$layout" >&2
+      failed=1
+    else
+      printf 'PASS: a stored-order overlay of %s-layout source compiles in the %s-layout selected archive\n' "$source_layout" "$layout"
+    fi
+  done
+
+  builds=0
+  [[ ! -f $root/target-go-builds ]] || builds=$(wc -l <"$root/target-go-builds")
+  if [[ $builds != 1 || $(<"$root/target-go-builds") != "$root/bin/.target-go" || -z $tool_first ||
+    $(stat -c '%i %y' -- "$tool") != "$tool_first" ]]; then
+    printf 'FAIL: the two overlay builds did not share one target-go rewriter in %s (%s builds)\n' "$root/bin/.target-go" "$builds" >&2
+    cat "$root/target-go-builds" >&2 2>/dev/null || true
+    failed=1
+  else
+    printf 'PASS: overlay builds into one output directory build the target-go rewriter once and reuse it\n'
+  fi
+
+  sentinel=$root/sentinel/storedorder.go
+  mv -- "$tree/packages/envoy/internal/dispatch/docs/storedorder.go" "$sentinel"
+  cp -- "$sentinel" "$root/sentinel.want"
+  ln -s -- "$sentinel" "$tree/packages/envoy/internal/dispatch/docs/storedorder.go"
+  git -C "$tree" add -A
+  git -C "$tree" commit -qm linked-overlay-source
+  linked=$(git -C "$tree" rev-parse HEAD)
+  output=$root/bin/dispatch-linked
+  set +e
+  (
+    set -e
+    build_at_commit "$selected" ./cmd/dispatch "$output" "$linked"
+  ) >"$root/linked.log" 2>&1
+  status=$?
+  set -e
+  if ((status == 0)) || [[ -e $output ]] || ! cmp -s -- "$root/sentinel.want" "$sentinel" ||
+    ! grep -qE '^target-go: overlay source "[^"]*/packages/envoy/internal/dispatch/docs/storedorder\.go" is not a regular file$' "$root/linked.log"; then
+    printf 'FAIL: build_at_commit followed a linked overlay file out of the archive (exit %s)\n' "$status" >&2
+    cat "$root/linked.log" >&2
+    failed=1
+  else
+    printf 'PASS: build_at_commit refuses an overlay file that links out of the archive and leaves the file it names unchanged\n'
+  fi
+  exit "$failed"
+)
+
+if [[ $cluster_test_part == stored-order-overlays ]]; then
+  part_stored_order_overlays
+  exit
 fi
 
 part_render() (
@@ -95,8 +467,64 @@ EOF
   printf 'PASS: the vendored NATS chart renders offline, and a changed chart or wrong Helm is refused\n'
 )
 
+part_help() (
+  local here tmp script flag status flags want named
+  here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+  # shellcheck source=packages/envoy/loadtest/parser-flags.sh
+  # shellcheck disable=SC1091
+  source "$here/../parser-flags.sh"
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/cluster-help.XXXXXX")
+  trap 'rm -rf -- "$tmp"' EXIT
+  help_fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
+  mkdir -- "$tmp/bin"
+  cat >"$tmp/bin/kubectl" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >>"$tmp/kubectl.log"
+exit 1
+EOF
+  chmod +x -- "$tmp/bin/kubectl"
+  for script in cluster.sh render-nats.sh; do
+    flags=$(parser_flags "$here/$script")
+    for want in --help -h; do
+      grep -qx -- "$want" <<<"$flags" || help_fail "$script: its parser takes no $want: $flags"
+    done
+    for flag in --help -h; do
+      status=0
+      PATH=$tmp/bin:$PATH LOADTEST_PG_DISK_MIN_FREE_PCT=invalid LOADTEST_CLUSTER_ROOT=$tmp/root \
+        "$here/$script" "$flag" >"$tmp/out" 2>"$tmp/err" || status=$?
+      ((status == 0)) || help_fail "$script $flag exited $status: $(<"$tmp/err")"
+      [ ! -s "$tmp/err" ] || help_fail "$script $flag wrote to stderr: $(<"$tmp/err")"
+      [ ! -e "$tmp/kubectl.log" ] && [ ! -e "$tmp/root" ] ||
+        help_fail "$script $flag called kubectl or made a run directory before it printed its help"
+      head -n 1 "$tmp/out" | grep -qF -- "$script" ||
+        help_fail "$script $flag does not open with its usage: $(head -n 1 "$tmp/out")"
+      while read -r want; do
+        grep -qE -- "(^|[^-A-Za-z0-9])$want([^-A-Za-z0-9]|\$)" "$tmp/out" ||
+          help_fail "$script $flag: the help names no $want, which its parser accepts"
+      done <<<"$flags"
+    done
+    printf 'PASS: %s --help and -h print a help that names each flag its parser accepts, before any kubectl call\n' "$script"
+  done
+  awk '
+    /^cmd_[a-z]/ { name = $1; sub(/^cmd_/, "", name); sub(/\(\).*/, "", name); gsub(/_/, "-", name); print name >all }
+    name != "" && /^ *parse "/ { if ($0 !~ /^ *parse "([^"]* )?run[ "]/) print name >without; name = "" }
+  ' all="$tmp/all" without="$tmp/without" "$here/cluster.sh"
+  want=$(sort -u "$tmp/without")
+  "$here/cluster.sh" --help >"$tmp/out"
+  awk '/^ *--run ID /{ print; on = 1; next } !/^ {12}/{ on = 0 } on' "$tmp/out" | tr -cs 'a-z-' '\n' >"$tmp/words"
+  named=$(sort -u "$tmp/all" | comm -12 - <(sort -u "$tmp/words"))
+  [ "$named" = "$want" ] ||
+    help_fail "cluster.sh --help: the entry of --run names these subcommands: ${named//$'\n'/ }; the ones that do not take it: ${want//$'\n'/ }"
+  printf 'PASS: cluster.sh --help names the subcommands that take no --run\n'
+)
+
 if [[ $cluster_test_part == render ]]; then
   part_render
+  exit
+fi
+
+if [[ $cluster_test_part == help ]]; then
+  part_help
   exit
 fi
 
@@ -124,12 +552,14 @@ own_steps() {
   while read -r pid; do
     grep -qzxF -- "FAKE_DIR=$fake" "/proc/$pid/environ" 2>/dev/null || continue
     printf '%s %s\n' "$pid" "$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null)"
-  done < <(pgrep -f -- "$cluster step --namespace $ns ")
+  done < <(pgrep -f -- "$cluster step --namespace $ns " | sort -un)
 }
 
 part_processes_gone() {
   local action=$1 proc pid cmdline pending=0
-  grep -lszxF -- "CLUSTER_TEST_MARK=$mark" /proc/[0-9]*/environ >"$scan" || true
+  local -a listed=(/proc/[0-9]*/environ) environs=()
+  mapfile -d '' -t environs < <(printf '%s\0' "${listed[@]}" | uniq -z)
+  grep -lszxF -- "CLUSTER_TEST_MARK=$mark" "${environs[@]}" >"$scan" || true
   while IFS= read -r proc; do
     pid=${proc#/proc/}
     pid=${pid%/environ}
@@ -473,13 +903,6 @@ case $verb in
       *pg_stat_bgwriter*) echo '{"at": "2026-10-28T12:00:00+00:00", "bgwriter": {"buffers_clean": 0, "maxwritten_clean": 0}}' ;;
       *"select version()"*) echo 'PostgreSQL 18.6 (fake)' ;;
       *"show all"*) echo 'max_connections|800|Sets the maximum number of concurrent connections.' ;;
-      *"public.search_coverage_filled"*)
-        if [ "${FAKE_RETIRED_FILLS-0}" = error ]; then
-          echo 'ERROR:  relation "public.session_titles_backfill" does not exist' >&2
-          exit 1
-        fi
-        printf '%s\n' "${FAKE_RETIRED_FILLS-0}"
-        ;;
       *"select coalesce(json_agg(version order by version)"*) echo '[121,20261101182501]' ;;
       *"max(version)"*) echo 20261101182501 ;;
       # The seed's counts: every key of common.sh's SEED_COUNTS_SQL (FAKE_DIR/seed-counts.sql) is
@@ -491,6 +914,13 @@ case $verb in
           echo '{"projects": 4, "issues": 1000, "comments": 2000, "artifacts": 300, "artifact_versions": 900, "ref_targets": 20, "ref_target_versions": 60, "ref_sources": 5, "artifact_refs": 40, "events": 8000}'
         else
           echo '{"projects": 4, "issues": 1000}'
+        fi
+        ;;
+      # Dispatch's migrations give its role a 30 s statement_timeout, which a vacuum of a whole seed passes.
+      psql*"vacuum analyze" | psql*loadtest_event_commits*)
+        if [[ $c != *" -c set statement_timeout = 0 -c "* ]]; then
+          echo 'ERROR:  canceling statement due to statement timeout' >&2
+          exit 1
         fi
         ;;
       psql*) ;;
@@ -737,14 +1167,10 @@ DISPATCH
 fi
 cat >"$out" <<'LOADGEN'
 #!/usr/bin/env bash
-# up's checks of what loadgen takes (loadgen_mints, loadgen_finishes): oidc-mint -h and
-# seed-finish -h print their usage without adding a subcommand to loadgen.log.
+# up's check of what loadgen takes (loadgen_mints): oidc-mint -h prints its usage without adding a
+# subcommand to loadgen.log.
 if [ "$*" = "oidc-mint -h" ]; then
   echo 'usage: loadgen oidc-mint -issuer <url> -audience <aud> -lifetime <duration> -sub <subject>=<file> [-sub <subject>=<file>]...' >&2
-  exit 0
-fi
-if [ "$*" = "seed-finish -h" ]; then
-  [ -n "${FAKE_LOADGEN_NO_BOOT_FILLS:-}" ] || echo '  -boot-fills string' >&2
   exit 0
 fi
 printf '%s\n' "$*" >>"$FAKE_DIR/loadgen.log"
@@ -891,20 +1317,13 @@ cat >"$bin/git" <<'EOF'
 #!/usr/bin/env bash
 # The fake git: the git store holds a commit SHA when FAKE_DIR/git-trees/SHA lists its tree's files,
 # and its tree holds each listed file and each directory above one, each file empty unless
-# FAKE_DIR/git-files/SHA/<path> holds its content; `cat-file -p SHA:PATH` prints a file, and
+# FAKE_DIR/git-files/SHA/<path> holds its content; `cat-file -p SHA:PATH` prints a file,
+# `ls-tree --name-only SHA:DIR` names the files under DIR and fails when there is none,
+# `ls-tree --name-only SHA -- PATH...` prints those PATHs that the tree lists, and
 # `archive SHA PATH...` writes a tar of those files under the PATHs.
 printf '%s\n' "$*" >>"$FAKE_DIR/git.log"
 [ "${1:-}" != -C ] || shift 2
 case ${1:-} in
-  ls-tree)
-    tree=$FAKE_DIR/git-trees/${!#}
-    tree=${tree%:packages/envoy/internal/dispatch/store/migrations}
-    [ -f "$tree" ] || exit 1
-    while IFS= read -r file; do
-      [[ $file == packages/envoy/internal/dispatch/store/migrations/* ]] || continue
-      printf '%s\n' "${file##*/}"
-    done <"$tree"
-    ;;
   cat-file)
     obj=$3
     case $2:$obj in
@@ -924,6 +1343,30 @@ case ${1:-} in
         ;;
       *) exit 1 ;;
     esac
+    ;;
+  ls-tree)
+    shift
+    [ "${1:-}" != --name-only ] || shift
+    if [[ $1 == *:* ]]; then
+      dir=${1#*:}/ found=''
+      while IFS= read -r file; do
+        [[ $file != "$dir"* ]] || { printf '%s\n' "${file##*/}" && found=1; }
+      done < <(cat -- "$FAKE_DIR/git-trees/${1%%:*}" 2>/dev/null)
+      [ -n "$found" ] || {
+        echo "fatal: Not a valid object name $1" >&2
+        exit 128
+      }
+      exit
+    fi
+    sha=$1
+    shift
+    [ "${1:-}" != -- ] || shift
+    [ -f "$FAKE_DIR/git-trees/$sha" ] || exit 128
+    for path in "$@"; do
+      if grep -qxF -- "$path" "$FAKE_DIR/git-trees/$sha"; then
+        printf '%s\n' "$path"
+      fi
+    done
     ;;
   archive)
     [ -f "$FAKE_DIR/git-trees/$2" ] || {
@@ -1036,7 +1479,7 @@ unset FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER \
   FAKE_PG_DF_SEQ FAKE_PG_DF_DELAY FAKE_RC_UNTIL_STOP FAKE_RC_UNTIL_KILL \
   FAKE_RUNNER_EXEC_FAIL FAKE_RUNNER_EXEC_FAIL_AT_STOP FAKE_RUNNER_EXEC_FAIL_AT_KILL FAKE_RUNNER_EXEC_FAIL_AT_START \
   FAKE_SLEEP_GATE FAKE_SLEEP_HOLD FAKE_MINT_TOKEN FAKE_DAEMON_START_NAPS \
-  FAKE_DRIVE_SAMPLED FAKE_RETIRED_FILLS
+  FAKE_DRIVE_SAMPLED
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
 export DISPATCH_URL=http://dispatch.invalid DISPATCH_TOKEN_FILE=$fake/token
 export LOADTEST_REPLAY_ISSUE=INFRA-639
@@ -1240,8 +1683,10 @@ write_lock() {
 readonly other_run=lt-20261028t080000-beef
 
 session_live() {
-  local stat line state sid pid found=1
+  local stat line state sid pid last='' found=1
   for stat in /proc/[0-9]*/stat; do
+    [ "$stat" != "$last" ] || continue
+    last=$stat
     { read -r line <"$stat"; } 2>/dev/null || continue
     read -r state _ _ sid _ <<<"${line##*) }"
     if [ "$sid" != "$1" ] || [ "$state" = Z ]; then continue; fi
@@ -1354,14 +1799,6 @@ grep -qF -- "67ac05a4" "$tmp/out" || fail "up's refusal of a browsertype without
 no_create || fail "up created something before refusing a browsertype without -person"
 [ ! -f "$fake/lock.json" ] || fail "up took the lock before refusing a browsertype without -person"
 pass "up refuses a browsertype with no -person before the lock, naming the flag and the commit that has it"
-
-reset_fake
-FAKE_LOADGEN_NO_BOOT_FILLS=1 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
-((RC != 0)) || fail "up accepted a loadgen whose seed-finish takes no -boot-fills"
-grep -qF -- "takes no 'seed-finish -boot-fills'" "$tmp/out" || fail "up's refusal of a loadgen without seed-finish -boot-fills does not say so: $(tail -3 "$tmp/out")"
-no_create || fail "up created something before refusing a loadgen without seed-finish -boot-fills"
-[ ! -f "$fake/lock.json" ] || fail "up took the lock before refusing a loadgen without seed-finish -boot-fills"
-pass "up refuses a loadgen whose seed-finish takes no -boot-fills before the lock, not when the seed ends"
 
 reset_fake
 write_lock "$other_run" "$(date -u -d "@$((clock_start - 120))" +%Y-%m-%dT%H:%M:%SZ)"
@@ -1526,37 +1963,17 @@ grep -qF "step smoke: stored-order (envoy-dispatch of dispatch commit aaaaaaaaaa
 [ ! -e "$run_dir/steps/smoke/stored-order-evidence" ] || fail "a clean stored-order run wrote stored-order-evidence/"
 
 logged_after() { awk -v m="$1" -v p="$2" 'NR > m && index($0, p) { found = 1 } END { exit !found }' "$fake/kubectl.log"; }
-for answer in 1 error; do
-  mark=$(wc -l <"$fake/kubectl.log")
-  FAKE_QUIET=1 FAKE_RETIRED_FILLS=$answer run_cluster replay-prepare --namespace "$ns" --manifest "$seeded"
-  ((RC != 0)) || fail "replay-prepare took a seed whose fills answer '$answer'"
-  grep -qF 'legion-envoy-v45.3.0' "$tmp/out" || fail "the refusal of a seed whose fills answer '$answer' does not say how to finish them"
-  logged_after "$mark" pg_restore || fail "replay-prepare refused before it restored the seed, so this case never asked the seed for its fills"
-  ! logged_after "$mark" 'scale deployment dispatch --replicas 1' || fail "replay-prepare started the build under test on a seed whose fills answer '$answer'"
-  { [ ! -e "$run_dir/replay-prepared.json" ] && [ ! -e "$fake/replay-template" ]; } ||
-    fail "replay-prepare left a template of a seed whose fills answer '$answer'"
-done
-
+mark=$(wc -l <"$fake/kubectl.log")
 FAKE_QUIET=1 run_cluster replay-prepare --namespace "$ns" --manifest "$seeded"
 ((RC == 0)) || fail "replay-prepare exited $RC"
+logged_after "$mark" pg_restore || fail "replay-prepare made its template without restoring the seed"
 prepared=$(<"$run_dir/replay-prepared.json")
-for answer in 1 error; do
-  FAKE_RETIRED_FILLS=$answer run_cluster replay-prepare --namespace "$ns" --manifest "$seeded"
-  ((RC != 0)) || fail "replay-prepare reused a template whose fills answer '$answer'"
-  grep -qF 'legion-envoy-v45.3.0' "$tmp/out" || fail "the refusal of a template whose fills answer '$answer' does not say how to finish them"
-  { [ -e "$fake/replay-template" ] && [ "$(<"$run_dir/replay-prepared.json")" = "$prepared" ]; } ||
-    fail "replay-prepare changed the template or its record when the fills answered '$answer'"
-  FAKE_RETIRED_FILLS=$answer run_cluster replay --namespace "$ns" unfinished
-  ((RC != 0)) || fail "replay took a template whose fills answer '$answer'"
-  grep -qF 'cluster.sh replay-prepare' "$tmp/out" || fail "replay's refusal of a template whose fills answer '$answer' does not name replay-prepare"
-  [ ! -e "$run_dir/steps/unfinished" ] || fail "replay made its step directory before it refused a template whose fills answer '$answer'"
-done
 mark=$(wc -l <"$fake/kubectl.log")
 run_cluster replay-prepare --namespace "$ns" --manifest "$seeded"
-((RC == 0)) || fail "replay-prepare of a finished template exited $RC"
+((RC == 0)) || fail "replay-prepare of an existing template exited $RC"
 { ! logged_after "$mark" pg_restore && [ "$(<"$run_dir/replay-prepared.json")" = "$prepared" ]; } ||
-  fail "replay-prepare did not reuse a finished template"
-pass "replay-prepare starts no Dispatch on a seed whose retired one-time fills are unfinished or cannot be read, replay-prepare and replay refuse a template in either state and leave it and its record as they are, and a finished template is reused"
+  fail "replay-prepare did not reuse the template"
+pass "replay-prepare makes the template once and reuses it, with no second restore"
 
 FAKE_STORED_ORDER=nosummary run_cluster replay --namespace "$ns" r16
 ((RC == 0)) || fail "replay r16 exited $RC"
@@ -1569,7 +1986,7 @@ grep -qF 'stored-order: open database: failed to connect' "$run_dir/steps/r16/st
 start=$(grep '^replay-r16 ' "$fake/runner-starts") || fail "replay r16 started no loadgen run in the runner"
 for want in "env LOADTEST_ROOT=/work/root LOADTEST_GOMAXPROCS=16 /work/loadgen run -allow-foreign -source replay " \
   "-events 0 -requests 0 -replay-inputs /work/bundle -replay-rate 1 -replay-from 0 -replay-to 39m -rng-seed 1 -warmup 30s " \
-  "-copy-meta /work/meta/r16.json" "-pprof http://dispatch-pprof.$ns.svc:6061" "-metrics http://dispatch-metrics.$ns.svc:6062" \
+  "-copy-meta /work/meta/r16.json" "-pprof http://dispatch-pprof.$ns.svc:6061" "-metrics http://dispatch.$ns.svc:8766" \
   "-nats-server-name nats-0"; do
   [[ $start == *"$want"* ]] || fail "replay r16's loadgen run lacks '$want': $start"
 done
@@ -1875,34 +2292,15 @@ part_units() {
   local_trace=$RUN_DIR/actions
   deployed=1111111111111111111111111111111111111111
   redeployed=2222222222222222222222222222222222222222
-  fill_creators=(
-    '20261101182501 document_search_backfill'
-    '20261109120100 embeddings_project_key_backfill'
-    '20261117100016 session_titles_backfill'
-    '20261124011834 search_coverage_filled'
-    '20261201082431 search_items_fill'
-    '20261203101734 priority_members_fill'
-    '20261204124952 issue_sessions_fill'
-    '20261205103102 issue_resolved_fill'
-    '20261206010102 priority_members_fields_fill'
-    '20261206095644 priority_members_order_fill'
-  )
   current_ledger='[114,20261101182501,20261109120100,20261117100016,20261124011834,20261201082431,20261203101734,20261204124952,20261205103102,20261206010102,20261206095644,20261225111033]'
   creator_gap='[114,20261206095644,20261225111033]'
   seed_ledger=$current_ledger
   databases='dispatch_seed dispatch_replay'
   existence_answers=()
-  declare -A fills=()
 
   deploy() { printf '{"dispatch_commit":"%s"}\n' "$1" >"$STATE"; }
   build_holds() {
     printf 'packages/envoy/internal/dispatch/store/migrations/%s_fixture.up.sql\n' "${@:2}" >"$fake/git-trees/$1"
-  }
-  finish_fills() {
-    fills=([session_titles_backfill]='' [issue_sessions_fill]='' [search_coverage_filled]=row
-      [document_search_backfill]=done [embeddings_project_key_backfill]=done [search_items_fill]=done
-      [issue_resolved_fill]=done [priority_members_fill]=done [priority_members_fields_fill]=done
-      [priority_members_order_fill]=done)
   }
   unexpected_sql() {
     printf '%s\n' "$*" >>"$RUN_DIR/unexpected-sql"
@@ -1921,25 +2319,6 @@ part_units() {
     printf '%s\n' "${answer%|*}"
     return "${answer##*|}"
   }
-  read_fills() {
-    local rest=$1 term='select (count\(\*\)|1) from public\.([a-z_]+)( where done)?\)' what table rows unfinished=0
-    while [[ $rest =~ $term ]]; do
-      what=${BASH_REMATCH[1]}${BASH_REMATCH[3]} table=${BASH_REMATCH[2]}
-      rest=${rest#*"${BASH_REMATCH[0]}"}
-      if [[ ! -v fills[$table] ]]; then
-        printf 'ERROR:  relation "public.%s" does not exist\n' "$table" >&2
-        return 1
-      fi
-      read -ra rows <<<"${fills[$table]}"
-      case $what in
-        'count(*)') unfinished=$((unfinished + ${#rows[@]})) ;;
-        1) ((${#rows[@]} > 0)) || unfinished=$((unfinished + 1)) ;;
-        '1 where done') [[ " ${rows[*]} " == *' done '* ]] || unfinished=$((unfinished + 1)) ;;
-      esac
-    done
-    [[ $rest != *'from public.'* ]] || unexpected_sql "$1" || return 1
-    printf '%s\n' "$unfinished"
-  }
   psql_at() {
     local db=$1 sql=$2 name
     if [ "$db" = postgres ] && [[ $sql == "select count(*) from pg_database where datname = '"*"'" ]]; then
@@ -1951,7 +2330,6 @@ part_units() {
     case $sql in
       "select coalesce(json_agg(version order by version), '[]'::json) from public.schema_migrations") printf '%s\n' "$seed_ledger" ;;
       'select max(version) from schema_migrations') jq max <<<"$seed_ledger" ;;
-      "$RETIRED_FILLS_SQL") read_fills "$sql" ;;
       *) unexpected_sql "$db: $sql" ;;
     esac
   }
@@ -2057,7 +2435,6 @@ part_units() {
 
   build_holds "$deployed" 114 20261101182501
   seed_ledger=$current_ledger
-  finish_fills
   replay_seed_at 114
   replay_prepared
   refuses 'a replay manifest below a creator the build holds' 20261101182501 cached_prepare
@@ -2069,57 +2446,42 @@ part_units() {
   refuses 'a replay-prepare whose template lookup fails' 'holds database dispatch_replay' cached_prepare
   existence_answers=()
 
-  accepts 'a current build on a cached replay template with finished fills' '' cached_prepare
-  accepts 'a replay of a current build with finished fills' "$replay_actions" replay_step current
+  accepts 'a current build on a cached replay template' '' cached_prepare
+  accepts 'a replay of a current build' "$replay_actions" replay_step current
   databases=dispatch
-  accepts 'a current build on a restored replay seed with finished fills' "$restore_actions"$'\nchecked' restored_prepare
-  fills=()
+  accepts 'a current build on a restored replay seed' "$restore_actions"$'\nchecked' restored_prepare
+  seed_ledger=$creator_gap
   run_guarded restored_prepare
-  ((ISOLATED_RC != 0)) || fail 'replay-prepare took a restored seed that lacks the progress tables of the build under test'
+  ((ISOLATED_RC != 0)) || fail 'replay-prepare took a restored seed that lacks a creator the build holds'
   [ "$(<"$local_trace")" = "$restore_actions" ] || fail "replay-prepare went on after it refused a restored seed: $(<"$local_trace")"
-  grep -qF 'not confirmed finished in database dispatch' "$RUN_DIR/error" || fail "replay-prepare's refusal of a restored seed does not name its unfinished fills: $(<"$RUN_DIR/error")"
+  grep -qF 20261101182501 "$RUN_DIR/error" || fail "replay-prepare's refusal of a restored seed does not name the creator it lacks: $(<"$RUN_DIR/error")"
+  seed_ledger=$current_ledger
   databases='dispatch_seed dispatch_replay'
   replay_prepared
-  for entry in "${fill_creators[@]}"; do
-    creator=${entry% *} table=${entry#* }
-    build_holds "$deployed" 114 "$creator"
-    finish_fills
-    if [ "$table" = search_coverage_filled ]; then fills[$table]=''; else fills[$table]=pending; fi
-    refuses "a replay template with $table unfinished for a build that holds $creator" 'not confirmed finished' cached_prepare
-  done
-  build_holds "$deployed" 114 20261101182501
-  finish_fills
-  fills[priority_members_order_fill]=''
-  refuses 'a replay template with an empty progress table' 'not confirmed finished' cached_prepare
-  refuses 'a replay on a template with an empty progress table' 'not confirmed finished' replay_step empty
-  unset 'fills[priority_members_order_fill]'
-  refuses 'a replay template with a missing progress table' 'not confirmed finished' cached_prepare
-  refuses 'a replay on a template with a missing progress table' 'not confirmed finished' replay_step missing
 
   build_holds "$deployed" 1 114
   seed_ledger='[1,114]'
-  fills=()
   replay_seed_at 114
   accepts 'a matching old build on its cached replay template' '' cached_prepare
   accepts 'a replay of a matching old build and seed' "$replay_actions" replay_step old
   seed_ledger=error
   refuses 'an old build on a replay template with an unreadable ledger' 'invalid schema_migrations ledger' cached_prepare
-  run_guarded replay_step old-unreadable
-  ((ISOLATED_RC != 0)) || fail 'a replay of an old build took a template with an unreadable ledger'
-  [ "$(<"$local_trace")" = $'daemons\nloadgen' ] || fail "a replay reset the copy from a template with an unreadable ledger: $(<"$local_trace")"
+  refuses 'a replay of an old build on a template with an unreadable ledger' 'invalid schema_migrations ledger' replay_step old-unreadable
   seed_ledger='[1,114]'
   databases=dispatch
   accepts 'a matching old build on its restored replay seed' "$restore_actions"$'\nchecked' restored_prepare
   databases='dispatch_seed dispatch_replay'
   replay_prepared
-  finish_fills
   rm -- "$fake/git-trees/$deployed"
   refuses 'a replay-prepare for a build whose migrations cannot be read' "$deployed" cached_prepare
   refuses 'a replay of a build whose migrations cannot be read' "$deployed" replay_step unread
-  echo packages/envoy/go.mod >"$fake/git-trees/$deployed"
+  existence_answers=('0|0')
+  refuses 'a seed by a build whose migrations cannot be read' "$deployed" seed_run
+  existence_answers=()
+  printf '%s\n' packages/envoy/go.mod packages/envoy/internal/dispatch/store/migrations/README.md >"$fake/git-trees/$deployed"
   refuses 'a replay-prepare for a build with no migrations' 'migration set' cached_prepare
   refuses 'a replay of a build with no migrations' 'migration set' replay_step no-migrations
-  for name in empty missing unread no-migrations; do
+  for name in old-unreadable unread no-migrations; do
     [ ! -e "$RUN_DIR/steps/$name" ] || fail "the refused replay $name left a step directory"
   done
   [ ! -s "$RUN_DIR/unexpected-sql" ] || fail "a guard read something else: $(<"$RUN_DIR/unexpected-sql")"
@@ -2185,57 +2547,7 @@ part_units() {
   grep -qF 'skipped phase replay r16' "$RUN_DIR/notes" && grep -qF 'skipped phase replay r4' "$RUN_DIR/notes" ||
     fail 'all did not report both default replay skips'
 )
-pass "seed lookups, creator membership and one-time fills are checked before reset, redeploy, seed and replay change the copy, and matching old builds still reset and replay"
-
-(
-  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
-  source "$cluster"
-  RUN_DIR=$tmp/seed-boot-fills
-  STATE=$RUN_DIR/state.json
-  NS=$ns RUN=seed-boot-fills
-  mkdir -p -- "$RUN_DIR/logs"
-  db_exists() { return 1; }
-  ensure_daemons() { printf 'daemons\n' >>"$RUN_DIR/actions"; }
-  wait_dispatch_healthy() { :; }
-  put_loadgen() { :; }
-  runner_start() { printf '%s\n' "$*" >>"$RUN_DIR/actions"; }
-  runner_wait() { echo 0; }
-  kube_read() { echo '{}'; }
-  psql_at() { case $2 in 'select max(version)'*) echo 114 ;; *) echo '{}' ;; esac; }
-  psql_write() { :; }
-  stop_copy() { :; }
-  build() {
-    local sha=$1 store=packages/envoy/internal/dispatch/store seeder=packages/envoy/cmd/dispatch-seed
-    printf '%s\n' packages/envoy/cmd/dispatch/main.go "$seeder/settle.go" "$store/fill.go" "$store/fill_test.go" >"$fake/git-trees/$sha"
-    mkdir -p -- "$fake/git-files/$sha/$store" "$fake/git-files/$sha/$seeder"
-    printf 'package main\n\nconst settled = "update issue_resolved_fill set done = true"\n' >"$fake/git-files/$sha/$seeder/settle.go"
-    printf 'package store\n\nconst kept = "issue_resolved_fill"\n' >"$fake/git-files/$sha/$store/fill_test.go"
-    printf 'package store\n\n%s\n' "$2" >"$fake/git-files/$sha/$store/fill.go"
-  }
-  seed_at() {
-    printf '{"dispatch_commit":"%s"}\n' "$1" >"$STATE"
-    rm -f -- "$RUN_DIR/seed.json"
-    : >"$RUN_DIR/actions"
-    seed_run 2>"$RUN_DIR/notes"
-  }
-  finished_with() {
-    [[ "$(grep '/work/loadgen seed-finish' "$RUN_DIR/actions") " == *" -boot-fills $1 "* ]] ||
-      fail "the seed of $2 was not finished with -boot-fills $1: $(<"$RUN_DIR/actions")"
-  }
-  still_fills=3333333333333333333333333333333333333333
-  fills_nothing=4444444444444444444444444444444444444444
-  build "$still_fills" 'var fills = []string{"priority_members_fill", "priority_members_order_fill"}'
-  build "$fills_nothing" '// priority_members_fill stays for the build before this one.'
-  seed_at "$still_fills"
-  finished_with priority_members_fill,priority_members_order_fill 'an image whose commit runs two boot fills'
-  seed_at "$fills_nothing"
-  finished_with none 'an image whose commit runs no boot fill'
-  unknown=5555555555555555555555555555555555555555
-  if (seed_at "$unknown"); then fail 'the seed took an image whose commit this checkout does not hold'; fi
-  grep -qF "$unknown" "$RUN_DIR/notes" || fail "the refusal does not name the commit: $(<"$RUN_DIR/notes")"
-  [ ! -s "$RUN_DIR/actions" ] || fail "the seed changed the copy before it refused the commit: $(<"$RUN_DIR/actions")"
-)
-pass "the seed waits for the boot fills that the image's own commit runs, for none where it runs none, and refuses a commit it cannot read before it changes the copy"
+pass "seed lookups and creator membership are checked before reset, redeploy, seed and replay change the copy, and matching old builds still reset and replay"
 
 for case_ in fail shape; do
   reset_fake

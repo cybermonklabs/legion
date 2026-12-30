@@ -366,9 +366,9 @@
 #                                 a key=value connection string: services_up refuses one, since
 #                                 the batch can take a password out of a URL alone. It must hold
 #                                 no sslpassword parameter, a client key's passphrase, its key
-#                                 percent-decoded as safe_url decodes it (`%73slpassword=` is
-#                                 `sslpassword=`): services_up refuses one, since pg_sql takes
-#                                 only the password out of the URL it gives psql, and every user
+#                                 percent-decoded (`%73slpassword=` is `sslpassword=`):
+#                                 services_up refuses one, as pg-url.sh does,
+#                                 since libpq reads one from no environment variable, and every user
 #                                 of this machine can read psql's arguments. It must be the
 #                                 Postgres on this machine: services_up reads the URL with
 #                                 require_loopback_env (scripts/e2e/lib/loopback-dsn.sh) before
@@ -471,8 +471,8 @@
 #                                 directory's label-texts/ (cmd_source_features) and each
 #                                 checkout's directory under it (load_label), so the original head
 #                                 read before the controls is not built again for `head`
-#   SKILL_SCENARIOS_PREBUILT_TEXTS  absolute directory of the current checkout's three e2e-tagged
-#                                 Go test executables, named workflow.test, daemon.test and api.test
+#   SKILL_SCENARIOS_PREBUILT_TEXTS  absolute directory of the current checkout's three Go test
+#                                 executables, named workflow.test, daemon.test and api.test
 #   SKILL_SCENARIOS_PREBUILT_KEY   label-texts.sh key of the tree the executables and plugin
 #                                 archives were built from
 #   SKILL_SCENARIOS_PREBUILT_LISTENER, SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS,
@@ -1644,7 +1644,8 @@ start_dispatch() {
       printf '%s\n' '#!/usr/bin/env bash' 'unset ENVOY_ACCOUNT_TOKEN_FILE DISPATCH_NATS_DISABLED'
       printf 'ENVOY_TOKEN=$(<%q) || exit 1\n' "$token_file"
       printf '%s\n' 'export ENVOY_TOKEN NATS_URLS="$RIG_DISPATCH_NATS_URL"' 'unset RIG_DISPATCH_NATS_URL'
-      printf 'exec %q\n' "$binary"
+      printf 'export ENVOY_MACHINE_ID=%q\n' "$tag"
+      printf 'exec %q "$@"\n' "$binary"
     } >"$driver"
     chmod u+x "$driver"
     server=$driver
@@ -1654,7 +1655,7 @@ start_dispatch() {
   DATABASE_URL=$url FAKE_ENVOY_PORT=$port FAKE_GITHUB_PORT=1 FAKE_BROKER_PORT=$broker_port \
     DISPATCH_E2E_SERVER_BIN="$server" \
     start_listening dispatch "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to report its port" \
-    'msg="dispatch: listening" addr=127\.0\.0\.1:([0-9]+)' dispatch_port bash "$checkout/packages/dispatch/e2e/run-server.sh"
+    'dispatch: listening".*["=]127\.0\.0\.1:([0-9]+)' dispatch_port bash "$checkout/packages/dispatch/e2e/run-server.sh"
   await_start dispatch "$dispatch_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to answer /api/v1/whoami" \
     curl -fsS -o /dev/null -H 'Authorization: Bearer e2e-token' "http://127.0.0.1:$dispatch_port/api/v1/whoami"
 }
@@ -1678,8 +1679,7 @@ given_services() {
 }
 
 safe_url() {
-  local url scheme rest user='' kept='' param key
-  local -a params=()
+  local url
   case $1 in
   postgres://* | postgresql://*) ;;
   *)
@@ -1691,22 +1691,7 @@ safe_url() {
     printf '%s\n' '<a Postgres URL pg-url.sh refuses>'
     return
   fi
-  scheme=${url%%://*} rest=${url#*://}
-  if [[ ${rest%%/*} == *@* ]]; then
-    user=${rest%%@*}@
-    rest=${rest#*@}
-  fi
-  case $rest in *\?*)
-    IFS='&' read -ra params <<<"${rest#*\?}"
-    rest=${rest%%\?*}
-    ;;
-  esac
-  for param in "${params[@]}"; do
-    key=${param%%=*}
-    printf -v key '%b' "${key//%/\\x}"
-    [ "$key" = sslpassword ] || kept+="&$param"
-  done
-  printf '%s://%s%s%s\n' "$scheme" "$user" "$rest" "${kept:+?${kept#&}}"
+  printf '%s\n' "$url"
 }
 
 pg_sql() {
@@ -1790,15 +1775,15 @@ services_up() {
       key=${param%%=*}
       printf -v key '%b' "${key//%/\\x}"
       [ "$key" != sslpassword ] ||
-        fail "SKILL_SCENARIOS_POSTGRES_URL holds an sslpassword parameter, a client key's passphrase, whose value this line does not print: pg_sql takes only the password out of the URL it gives psql, so psql's arguments, which every user of this machine can read, would hold the passphrase"
+        fail "SKILL_SCENARIOS_POSTGRES_URL holds an sslpassword parameter, a client key's passphrase, whose value this line does not print: libpq reads one from no environment variable, so psql's arguments, which every user of this machine can read, would hold it"
     done
-    pg_url_without_password "$SKILL_SCENARIOS_POSTGRES_URL" >/dev/null ||
-      fail "SKILL_SCENARIOS_POSTGRES_URL is a URL pg-url.sh refuses, for the reason on the line above: pg_sql and safe_url take its password out with pg-url.sh, so the batch could neither reach that server nor name it"
     for tool in psql python3; do
       command -v "$tool" >/dev/null ||
         fail "$tool is not on PATH: a batch given SKILL_SCENARIOS_POSTGRES_URL reads that URL with python3 and libpq, and reaches the server with psql"
     done
     require_loopback_env pg_host SKILL_SCENARIOS_POSTGRES_URL "each run creates a database there" || fail "$pg_host"
+    pg_url_run "$SKILL_SCENARIOS_POSTGRES_URL" true ||
+      fail "SKILL_SCENARIOS_POSTGRES_URL is a URL pg-url.sh refuses, for the reason on the line above: pg_sql and safe_url take its password out with pg-url.sh, so the batch could neither reach that server nor name it"
     run_database_url_env run_url SKILL_SCENARIOS_POSTGRES_URL run_placeholder "each run's Dispatch opens its database there" || fail "$run_url"
     [[ $SKILL_SCENARIOS_NATS_URL != *,* ]] ||
       fail "SKILL_SCENARIOS_NATS_URL names a list of servers (it holds a ','), and nats.go would dial any of them: the batch provisions one NATS of its own with every bucket a listener copies, so give it that server alone"

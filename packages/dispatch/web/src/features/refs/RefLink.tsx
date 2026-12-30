@@ -16,7 +16,6 @@ import { isDocumentBlock } from "./block-reference";
 import type { TextExtent } from "./code-ranges";
 import { issueReferenceName } from "./issue-reference-name";
 import { isPartyRoute } from "./party-references";
-import { authoredPaintAttribute, suppressPaintedAttributes } from "./reconcile-markdown";
 import { showReferenceEllipsis } from "./reference-punctuation";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import { useReferenceHref, useReferenceLabel, useReferenceTarget } from "./reference-target";
@@ -99,24 +98,12 @@ export function RefLink({
       anchor.setAttribute("href", href);
     }
   }, [anchor, href, missing]);
-  const linkedPicture = anchor !== undefined && holdsPicture ? wholeLinkPicture(anchor) : undefined;
   useLayoutEffect(() => {
     if (anchor === undefined || !missing) {
       return;
     }
-    return unlinkMissingReference(anchor, holdsPicture);
-  }, [anchor, holdsPicture, missing]);
-  useLayoutEffect(() => {
-    if (linkedPicture === undefined || !missing) {
-      return;
-    }
-    return suppressPaintedAttributes(linkedPicture, PICTURE_LINK_ATTRIBUTES);
-  }, [linkedPicture, missing]);
-  useLayoutEffect(() => {
-    if (anchor === undefined || !holdsPicture || !missing) return;
-    const authored = authoredPaintAttribute(anchor, "data-dispatch-href");
-    if (authored !== undefined) anchor.setAttribute("data-dispatch-missing", authored);
-  });
+    return unlinkMissingReference(anchor);
+  }, [anchor, missing]);
   const wordedMarked = useContext(WordedLinksMarked);
   const issueKey = issueOfRoute(route);
   const issue: IssueMark | undefined =
@@ -274,36 +261,24 @@ function markedWords(text: string, marked: readonly WordStretch[]): ReactNode {
 }
 
 const LINK_ATTRIBUTES = ["href", "data-dispatch-ref", "data-dispatch-href", "data-markdown-link"];
-const PICTURE_LINK_ATTRIBUTES = ["data-link", "data-link-title"];
 
-function wholeLinkPicture(anchor: HTMLElement): HTMLImageElement | undefined {
-  const picture = anchor.firstChild;
-  return anchor.childNodes.length === 1 && picture instanceof HTMLImageElement
-    ? picture
-    : undefined;
-}
-
-function unlinkMissingReference(anchor: HTMLElement, holdsPicture: boolean): () => void {
+function unlinkMissingReference(anchor: HTMLElement): () => void {
+  const saved = LINK_ATTRIBUTES.flatMap((name) => {
+    const value = anchor.getAttribute(name);
+    return value === null ? [] : [[name, value] as const];
+  });
   const reference =
-    (holdsPicture ? anchor.getAttribute("data-dispatch-href") : null) ??
-    anchor.getAttribute("data-dispatch-ref") ??
-    anchor.getAttribute("data-dispatch-href") ??
-    "";
-  const restoreLink = suppressPaintedAttributes(anchor, LINK_ATTRIBUTES);
+    anchor.getAttribute("data-dispatch-ref") ?? anchor.getAttribute("data-dispatch-href") ?? "";
+  for (const name of LINK_ATTRIBUTES) {
+    anchor.removeAttribute(name);
+  }
   anchor.setAttribute("data-dispatch-missing", reference);
   return () => {
     anchor.removeAttribute("data-dispatch-missing");
-    restoreLink();
+    for (const [name, value] of saved) {
+      anchor.setAttribute(name, value);
+    }
   };
-}
-
-/** Unwraps a link that the body does not keep, clearing any link metadata on its picture. */
-export function rejectReferenceLink(anchor: HTMLAnchorElement): void {
-  const picture = wholeLinkPicture(anchor);
-  if (picture !== undefined) {
-    for (const name of PICTURE_LINK_ATTRIBUTES) picture.removeAttribute(name);
-  }
-  anchor.replaceWith(...anchor.childNodes);
 }
 
 const excludedRefAncestorTags: Record<string, true> = { A: true, CODE: true, PRE: true };
@@ -579,8 +554,8 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
       ? referenceRouteFromHref(href, appOrigins)
       : nodeRouteFromHref(href, appOrigins);
     if (route === undefined) {
-      if (/^\s*dispatch:\/\//i.test(href)) {
-        rejectReferenceLink(anchor);
+      if (href.startsWith("dispatch://")) {
+        anchor.replaceWith(...anchor.childNodes);
         continue;
       }
       const shown = anchor.getAttribute("href") ?? "";
@@ -591,14 +566,6 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
       continue;
     }
     const holdsPicture = anchor.querySelector("img, [data-dispatch-picture]") !== null;
-    const only = anchor.firstChild;
-    if (
-      anchor.childNodes.length === 1 &&
-      only instanceof Element &&
-      only.matches("img[data-link], [data-dispatch-picture]")
-    ) {
-      anchor.setAttribute("data-dispatch-href", href);
-    }
     const reads = holdsPicture
       ? "words"
       : referenceReading({
@@ -611,7 +578,7 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
     const marked = markedStretches(anchor);
     const path = referenceHref(route);
     if (path === undefined && (reads === "words" || !namedWithoutPage(route))) {
-      rejectReferenceLink(anchor);
+      anchor.replaceWith(...anchor.childNodes);
       continue;
     }
     let link: HTMLElement = anchor;

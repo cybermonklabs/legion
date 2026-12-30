@@ -853,7 +853,7 @@ function linkedImageOf(doc: Y.Doc): Y.XmlElement {
   return image;
 }
 
-test("a restored row that takes an image's link away parks with the row built on it, and a row that keeps the link applies", async () => {
+test("a restored row that takes only an image's link away parks with the row built on it, and a row that keeps the link applies", async () => {
   const artifact = artifactId();
   const server = serverWithLinkedImage(100);
   const [old, built] = await savedChanges(
@@ -893,6 +893,38 @@ test("a restored row that takes an image's link away parks with the row built on
     undefined,
   ]);
   expect(states.at(-1)).toMatchObject({ count: 1, kept: 2, readOnly: false });
+});
+
+test("a restored row that writes a linked image again in a new paragraph, without its link, parks", async () => {
+  const artifact = artifactId();
+  const server = serverWithLinkedImage(100);
+  const [split] = await savedChanges(artifact, server, (browser) =>
+    browser.transact(() => {
+      firstParagraph(browser).delete(1, 1);
+      const image = new Y.XmlElement("image");
+      for (const [name, value] of [
+        ["src", "i.png"],
+        ["alt", "x"],
+        ["title", "t"],
+      ] as const) {
+        image.setAttribute(name, value);
+      }
+      const paragraph = new Y.XmlElement("paragraph");
+      paragraph.insert(0, [image]);
+      browser.getXmlFragment("prosemirror").insert(1, [paragraph]);
+    })
+  );
+  if (split === undefined) {
+    throw new Error("one change saves one row");
+  }
+  const { doc, sent, states, sync } = await scripted(artifact, Y.encodeStateAsUpdate(server));
+
+  await admit(sync, false);
+
+  expect(linkedImageOf(doc).getAttribute("link")).toBe("https://u.com");
+  expect(sent).toEqual([]);
+  expect((await storedRowsOf(artifact)).map((row) => row.parked)).toEqual([true]);
+  expect(states.at(-1)).toMatchObject({ count: 0, kept: 1 });
 });
 
 test("a restored row that deletes a linked image whole applies", async () => {
@@ -941,7 +973,7 @@ for (const [name, src] of [
     });
     expect(firstParagraph(browser).get(1)).toBe(element);
     expect(element.getAttribute("src")).toBe(src);
-    expect(element.getAttribute("link")).toBe("");
+    expect(element.getAttribute("link")).toBeUndefined();
     expect(updates.length).toBeGreaterThan(0);
     const store = await storeFor(artifact, browser.clientID);
     const keys: PendingKey[] = [];
@@ -956,7 +988,7 @@ for (const [name, src] of [
 
     const image = linkedImageOf(doc);
     expect(image.getAttribute("src")).toBe(src);
-    expect(image.getAttribute("link")).toBe("");
+    expect(image.getAttribute("link")).toBeUndefined();
     expect(sent).toEqual(updates);
     expect((await storedRowsOf(artifact)).map((row) => row.parked)).toEqual(
       keys.map(() => undefined)

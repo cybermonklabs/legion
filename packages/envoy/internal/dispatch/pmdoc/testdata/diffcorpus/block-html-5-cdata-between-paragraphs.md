@@ -1,5 +1,0 @@
-before
-
-<![CDATA[ x ]]>
-
-after

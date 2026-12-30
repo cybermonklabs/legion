@@ -179,7 +179,13 @@ function relayTakes(word: string): word is RelayTake {
 }
 
 function isRequestTimeout(error: unknown): boolean {
-  return (error as { readonly code?: unknown } | undefined)?.code === "TIMEOUT";
+  return error instanceof Error && error.name === "TimeoutError";
+}
+
+function isNoResponders(error: unknown): boolean {
+  return (
+    error instanceof Error && error.cause instanceof Error && error.cause.name === "NoResponders"
+  );
 }
 
 function relayFrameHeaders(frame: RelayFrame): RelayFrameHeaders {
@@ -330,7 +336,7 @@ async function relayCapturingStreams(connection: RelayConnection): Promise<strin
         new TextEncoder().encode(JSON.stringify({ subject, offset: names.length }))
       );
     } catch (error) {
-      if (names.length === 0 && error instanceof Error && "code" in error && error.code === "503") {
+      if (names.length === 0 && isNoResponders(error)) {
         return names;
       }
       throw new Error(`list the NATS server's streams on ${subject}: ${String(error)}`);
@@ -440,6 +446,8 @@ export async function writeStandinProfile(
       ...providers.map(({ provider }) => `  - ${provider}/*`),
       ...registered.map((provider) => `  - ${provider}/*`),
       "disabledProviders: [amazon-bedrock, bedrock-mantle, google, google-vertex, ollama, llama.cpp, lm-studio]",
+      "composer:",
+      "  predictions: false",
       "modelRoles:",
       ...STANDIN_MODEL_ROLES.map((name) => `  ${name}: ${role}`),
       ...config,
@@ -839,6 +847,18 @@ export function isSummarization(request: Request): boolean {
   return JSON.stringify(system ?? null).includes(
     "Summarize user–AI coding-assistant conversations"
   );
+}
+
+/** Calls a plugin's tool in the form its request offers: the tool itself, a write to `xd://`, or a command of `bash`. */
+export function pluginCall(request: Request, name: string, input: Record<string, unknown>): Block {
+  const { tools } = request.body;
+  if (Array.isArray(tools) && tools.some((tool) => tool?.name === name)) {
+    return { type: "tool_use", name, input };
+  }
+  const json = JSON.stringify(input);
+  return systemText(request).includes("xd://")
+    ? call("write", { path: `xd://${name}`, content: json })
+    : call("bash", { command: `${name} --json '${json.replaceAll("'", "'\\''")}'` });
 }
 
 export function systemText(request: Request): string {

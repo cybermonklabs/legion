@@ -5,6 +5,7 @@ set -euo pipefail
 : "${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel must supply a test output directory}"
 export DISPATCH_E2E_PG_BIN="$PGBIN" TZ=UTC DISPATCH_E2E_GROUP_BROKER=0
 output="$TEST_UNDECLARED_OUTPUTS_DIR/test-results"
+export DISPATCH_E2E_PG_TEMPLATE="${TEST_SRCDIR:?}/${BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE:?the target must declare the prebuilt PostgreSQL cluster}"
 
 browser=(bun x playwright test --config e2e/playwright.config.ts --project=chromium --workers=1)
 no_model='without an answer model'

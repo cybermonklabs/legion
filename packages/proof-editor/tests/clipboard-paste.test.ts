@@ -229,8 +229,16 @@ for (const target of ["a caret in a table cell", "a selected table cell"] as con
       textLinked: false,
     },
     {
-      name: "a marked image with its own link inside a text link",
-      html: '<a href="https://text.example/page" title="text link"><strong><span data-proof="comment" data-id="comment-1" data-by="user:alice">before <img src="https://image.example/chart.png" alt="chart" title="picture" data-link="https://image.example/page" data-link-title="picture link"> after</span></strong></a>',
+      name: "an anchor around one image that did not load, as Chromium copies it",
+      html: '<a href="https://image.example/page" title="picture link"><img src="https://image.example/chart.png" alt="chart" title="picture"><span id="alttext-container"><br class="Apple-interchange-newline"><img id="alttext-image" width="16" height="16" align="left"><span id="alttext">chart</span></span></a>',
+      link: "https://image.example/page",
+      linkTitle: "picture link",
+      marks: [],
+      textLinked: false,
+    },
+    {
+      name: "a marked image with its own link between marked text links",
+      html: '<strong><span data-proof="comment" data-id="comment-1" data-by="user:alice"><a href="https://text.example/page" title="text link">before </a><a href="https://image.example/page" title="picture link"><img src="https://image.example/chart.png" alt="chart" title="picture" data-link="https://image.example/page" data-link-title="picture link"></a><a href="https://text.example/page" title="text link"> after</a></span></strong>',
       link: "https://image.example/page",
       linkTitle: "picture link",
       marks: ["proofComment", "strong"],
@@ -239,8 +247,8 @@ for (const target of ["a caret in a table cell", "a selected table cell"] as con
     {
       name: "a marked image with no link inside a text link",
       html: '<a href="https://text.example/page" title="text link"><strong><span data-proof="comment" data-id="comment-1" data-by="user:alice">before <img src="https://image.example/chart.png" alt="chart" title="picture"> after</span></strong></a>',
-      link: "",
-      linkTitle: "",
+      link: null,
+      linkTitle: null,
       marks: ["proofComment", "strong"],
       textLinked: true,
     },
@@ -299,11 +307,11 @@ for (const target of ["a caret in a table cell", "a selected table cell"] as con
 
         const cellDom = view.nodeDOM(body) as HTMLElement;
         expect(cellDom.querySelectorAll("a a")).toHaveLength(0);
-        expect(cellDom.querySelectorAll("a img")).toHaveLength(link === "" ? 0 : 1);
+        expect(cellDom.querySelectorAll("a img")).toHaveLength(link === null ? 0 : 1);
         const image = cellDom.querySelector("img");
         expect(image?.getAttribute("src")).toBe("https://image.example/chart.png");
-        expect(image?.closest("a")?.getAttribute("href") ?? "").toBe(link);
-        expect(image?.closest("a")?.getAttribute("title") ?? "").toBe(linkTitle);
+        expect(image?.closest("a")?.getAttribute("href") ?? null).toBe(link);
+        expect(image?.closest("a")?.getAttribute("title") ?? null).toBe(linkTitle);
         expect(
           Array.from(cellDom.querySelectorAll("a"))
             .filter((anchor) => anchor.querySelector("img") === null)

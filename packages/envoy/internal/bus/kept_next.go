@@ -1,0 +1,210 @@
+package bus
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/clock"
+)
+
+const leaderAskBound = time.Second
+
+// KeptPosition is one kept message: its stream sequence and its stored time, which tells it from
+// the message stored at that sequence after the stream lost its newest messages.
+type KeptPosition struct {
+	Sequence uint64
+	Stored   time.Time
+}
+
+// Is reports whether stored is the message at p.
+func (p KeptPosition) Is(stored StoredMessage) bool {
+	return stored.Sequence == p.Sequence && stored.Time.Equal(p.Stored)
+}
+
+// KeptMessageAt reads the kept message at, and reports whether the stream still holds it.
+func (c *Client) KeptMessageAt(ctx context.Context, at KeptPosition) (StoredMessage, bool, error) {
+	if at.Sequence == 0 {
+		return StoredMessage{}, false, nil
+	}
+	stored, err := c.NextStoredMessage(ctx, KeptFilter(), at.Sequence)
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return StoredMessage{}, false, nil
+	}
+	if err != nil {
+		return StoredMessage{}, false, fmt.Errorf("read back the kept message at %d: %w", at.Sequence, err)
+	}
+	return stored, at.Is(stored), nil
+}
+
+// StreamLeader is one term of a server as the notification stream's leader. A search passes over a
+// message that is damaged on the leader's own disk, so what one leader's reads left out, another
+// can answer, and so can the same server when it leads again.
+type StreamLeader struct {
+	Name  string
+	Since time.Time
+}
+
+// Is reports whether l and other are one term. Two reads of a leader that gives no time are not,
+// unless it holds the stream's only copy.
+func (l StreamLeader) Is(other StreamLeader) bool {
+	return l.Name != "" && l.Name == other.Name && l.Since.Equal(other.Since)
+}
+
+func (i leaderStreamInfo) leader() StreamLeader {
+	switch {
+	case i.Cluster.LeaderSince != nil:
+		return StreamLeader{Name: i.Cluster.Leader, Since: *i.Cluster.LeaderSince}
+	case len(i.Cluster.Replicas) == 0:
+		return StreamLeader{Name: i.Cluster.Leader}
+	}
+	return StreamLeader{}
+}
+
+// StreamLeader reads which server leads the notification stream, and since when. The same term before
+// and after a read says that the leader did not change in between. It gives up after one second, half
+// of what Dispatch's outbox gives one search, so that a leader slow to say so costs a reader little of
+// its own time.
+func (c *Client) StreamLeader(ctx context.Context) (StreamLeader, error) {
+	ctx, cancel := clock.WithShownTimeout(c.ownClock(), ctx, leaderAskBound)
+	defer cancel()
+	info, err := c.leaderStreamInfo(ctx, "info", struct{}{})
+	if err != nil {
+		return StreamLeader{}, err
+	}
+	return info.leader(), nil
+}
+
+// NewestKeptPosition is the newest kept message, or the zero position where the stream's leader
+// lists none, and that leader, as it stood before the message was read.
+func (c *Client) NewestKeptPosition(ctx context.Context) (KeptPosition, StreamLeader, error) {
+	end, err := c.storedEnd(ctx, storedRead{subject: KeptFilter(), read: "end"})
+	return KeptPosition{Sequence: end.seq, Stored: end.time}, end.leader, err
+}
+
+// KeptSearch is how far a search for the messages of one kept subject past After got: none of them
+// lies at or before Through, for as long as the stream holds Witness and Leader leads it. One that
+// the server could not read can lie there where pastUnread is set, so only a search that still cannot
+// read the subject's newest message goes on from it.
+type KeptSearch struct {
+	After, Through uint64
+	Witness        KeptPosition
+	Leader         StreamLeader
+	pastUnread     bool
+}
+
+// Covers reports whether a search from past after can go on from s.
+func (s KeptSearch) Covers(after uint64) bool {
+	return s.After <= after && after < s.Through
+}
+
+// NextKeptMessage answers for subject, a subject or a pattern under KeptTopicPrefix, what
+// NextStoredMessage answers from the sequence past after, and how far the search got, with an error
+// too. It goes on from searched where that covers after and its leader still leads.
+//
+// nats-server answers a search by subject under its stream's lock, which every publish waits for,
+// and loads each block from the search's start to its match, however rare the subject. A search from
+// the stream's start is no exception: the server's index can still name the block of a message on
+// subject that has left. So this reads from one kept message of any subject to the next.
+//
+// The stream can lose its newest messages between two of those reads and give their sequences to
+// others, and a leader that was frozen answers for a stream that ends too early until it learns of
+// its successor. So the search rests on the newest message of subject, read before anything is
+// crossed: it answers a message only while the stream holds that one, and else starts again past
+// after. Where the server cannot read that message, the newest kept message of any subject stands in
+// for it, so that one damaged message does not hide the whole ones before it. A newest message at or
+// before after can be a former leader's answer, so the search ends there only once the end, read
+// again behind the leader's own answer, lies there too.
+//
+// Two leaders can each pass over a message that the other one reads. So an answer that lies past a
+// crossed message counts only while the leader that the search began under still leads. A search
+// that no leader answers for in time begins past after, answers what it read, and keeps no progress.
+func (c *Client) NextKeptMessage(ctx context.Context, subject string, after uint64, searched KeptSearch) (StoredMessage, KeptSearch, error) {
+	if role, _, ok := ParseKeptRoleSubject(subject); ok {
+		ctx = WithStoredReadOwner(ctx, KeptRoleReadOwner, role)
+	}
+	var unread error
+	endOf := subject
+	newest, err := c.LastStoredMessage(ctx, endOf)
+	if errors.Is(err, ErrUnreadableSubject) {
+		unread, endOf = err, KeptFilter()
+		newest, err = c.LastStoredMessage(ctx, endOf)
+	}
+	if err != nil {
+		return StoredMessage{}, searched, err
+	}
+	witness := KeptPosition{Sequence: newest.Sequence, Stored: newest.Time}
+	if witness.Sequence <= after {
+		end, err := c.storedEnd(ctx, storedRead{subject: endOf, read: "end"})
+		if err != nil {
+			return StoredMessage{}, searched, err
+		}
+		if end.seq <= after {
+			return StoredMessage{}, searched, nats.ErrMsgNotFound
+		}
+		witness = KeptPosition{Sequence: end.seq, Stored: end.time}
+	}
+	var leader StreamLeader
+	var messages uint64
+	asked, cancel := clock.WithShownTimeout(c.ownClock(), ctx, leaderAskBound)
+	info, err := c.filteredStreamInfo(asked, subject, 0)
+	cancel()
+	if err == nil {
+		leader = info.leader()
+		for _, on := range info.State.Subjects {
+			messages += on
+		}
+	}
+	if unread == nil && messages == 1 && info.State.LastSeq >= witness.Sequence {
+		stored, stands, err := c.KeptMessageAt(ctx, witness)
+		if stands || err != nil {
+			return stored, searched, err
+		}
+		return c.NextKeptMessage(ctx, subject, after, KeptSearch{})
+	}
+	next := after + 1
+	if searched.Covers(after) && (unread != nil || !searched.pastUnread) && searched.Leader.Is(leader) {
+		_, stands, err := c.KeptMessageAt(ctx, searched.Witness)
+		if err != nil {
+			return StoredMessage{}, searched, err
+		}
+		if stands {
+			next = searched.Through + 1
+		}
+	}
+	for {
+		stored, err := c.NextStoredMessage(ctx, KeptFilter(), next)
+		if err == nil && !SubjectContains(subject, stored.Subject) {
+			if leader.Name != "" {
+				searched = KeptSearch{After: after, Through: stored.Sequence, Witness: witness, Leader: leader, pastUnread: unread != nil}
+			}
+			next = stored.Sequence + 1
+			if unread != nil && next > witness.Sequence {
+				return StoredMessage{}, searched, unread
+			}
+			continue
+		}
+		if unread != nil && errors.Is(err, nats.ErrMsgNotFound) {
+			return StoredMessage{}, searched, unread
+		}
+		stands := err == nil && witness.Is(stored)
+		if err == nil && !stands {
+			_, stands, err = c.KeptMessageAt(ctx, witness)
+		}
+		switch {
+		case stands:
+			if next > after+1 && leader.Name != "" {
+				if now, err := c.StreamLeader(ctx); err != nil || !now.Is(leader) {
+					return c.NextKeptMessage(ctx, subject, after, searched)
+				}
+			}
+			return stored, searched, nil
+		case err != nil && !errors.Is(err, nats.ErrMsgNotFound):
+			return StoredMessage{}, searched, err
+		}
+		return c.NextKeptMessage(ctx, subject, after, KeptSearch{})
+	}
+}

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { SUBJECT_TOKEN_TYPE_GITHUB } from "@legion/cipher-client/wire";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts";
@@ -91,6 +91,17 @@ function stubDispatch(
           }
           return Response.json({ session_id: "example", sandbox_uid: "example" }, { status: 201 });
         }
+        // one code word, two statuses: the case a reader cannot settle from the word
+        case "/api/v1/outside-its-schema":
+          return Response.json(
+            { code: "DOC_SCHEMA", error: "the stored tree is outside its schema" },
+            { status: 409 }
+          );
+        case "/api/v1/schema-failed":
+          return Response.json(
+            { code: "DOC_SCHEMA", error: "the stored tree is outside its schema" },
+            { status: 500 }
+          );
         case "/api/v1/foreign":
           return Response.json(FOREIGN_JSON, { status: 503 });
         case "/api/v1/nothing":
@@ -116,6 +127,44 @@ function stubDispatch(
           return fileVersion(BINARY, "application/octet-stream");
         case "/api/v1/cut":
           return new Response(CUT_JSON, { headers: { "Content-Type": "application/json" } });
+        case "/api/v1/duplicate-top":
+          return new Response('{"kind":"user","kind":"agent"}', {
+            headers: { "Content-Type": "application/json" },
+          });
+        case "/api/v1/duplicate-nested":
+          return new Response('{"actors":[{"kind":"user","k\\u0069nd":"agent"}]}', {
+            headers: { "Content-Type": "application/json" },
+          });
+        case "/api/v1/duplicate-long":
+          return new Response(`{"label":"${"x".repeat(8 * 1024 * 1024)}","kind":1,"kind":2}`, {
+            headers: { "Content-Type": "application/json" },
+          });
+        case "/api/v1/duplicate-control":
+          return new Response('{"kind":"agent"}', {
+            headers: { "Content-Type": "application/json" },
+          });
+        case "/api/v1/duplicate-scopes":
+          return new Response('{"kind":"agent","actors":[{"kind":"user"},{"kind":"agent"}]}', {
+            headers: { "Content-Type": "application/json" },
+          });
+        case "/api/v1/duplicate-proof": {
+          const key = JSON.stringify(request.headers.get("DPoP"));
+          return new Response(`{${key}:1,${key}:2}`, {
+            status: 400,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        case "/api/v1/duplicate-write":
+          return new Response('{"kind":"user","kind":"agent"}', {
+            status: Number(url.searchParams.get("status")),
+            headers: { "Content-Type": "application/json" },
+          });
+        case "/api/v1/duplicate-escaped-proof": {
+          const proof = JSON.stringify(request.headers.get("DPoP")).replace("e", "\\u0065");
+          return new Response(`{"proof":${proof},"kind":"user","kind":"agent"}`, {
+            headers: { "Content-Type": "application/json" },
+          });
+        }
         case "/api/v1/empty":
           return new Response("", { headers: { "Content-Type": "application/json" } });
         case "/api/v1/accepted":
@@ -283,6 +332,83 @@ describe("a request", () => {
     expect(sent?.headers.get(IDEMPOTENCY_KEY_HEADER)).toBeNull();
   });
 
+  test.each(["top", "nested", "long"])("refuses duplicate JSON keys (%s)", async (scope) => {
+    const broker = stubBroker(300);
+    const server = stubDispatch();
+    const ran = await dispatch(
+      ["api", "--path", `/api/v1/duplicate-${scope}`],
+      sessionEnvironment(broker.url, server.url, tempDir())
+    );
+
+    expect(ran.code, ran.stdout.slice(-160)).toBe(1);
+    expect(ran.stdout).toContain('duplicate JSON key "kind"');
+  });
+
+  test("keeps the presented proof out of a duplicate JSON key error", async () => {
+    const broker = stubBroker(300);
+    const server = stubDispatch();
+    const ran = await dispatch(
+      ["api", "--path", "/api/v1/duplicate-proof"],
+      sessionEnvironment(broker.url, server.url, tempDir())
+    );
+    const proof = server.sent[0]?.headers.get("DPoP") ?? "";
+
+    expect(proof.length > 0).toBe(true);
+    expect(ran.code).toBe(1);
+    expect(ran.stdout.includes(proof)).toBe(false);
+    expect(ran.stdout).toContain("duplicate JSON key");
+  });
+
+  test.each([200, 500, 503])(
+    "warns that a write may have taken effect after HTTP %i with a duplicate JSON key",
+    async (status) => {
+      const broker = stubBroker(300);
+      const server = stubDispatch();
+      const ran = await dispatch(
+        ["api", "--method", "POST", "--path", `/api/v1/duplicate-write?status=${status}`],
+        sessionEnvironment(broker.url, server.url, tempDir())
+      );
+
+      expect(ran.code, ran.stdout).toBe(1);
+      expect(ran.stdout).toContain('duplicate JSON key "kind"');
+      expect(ran.stdout).toContain("it may or may not have taken effect");
+      expect(server.sent).toHaveLength(1);
+    }
+  );
+
+  test("reports an escaped credential before a duplicate JSON key in the same response", async () => {
+    const broker = stubBroker(300);
+    const server = stubDispatch();
+    const ran = await dispatch(
+      ["api", "--path", "/api/v1/duplicate-escaped-proof"],
+      sessionEnvironment(broker.url, server.url, tempDir())
+    );
+    const proof = server.sent[0]?.headers.get("DPoP") ?? "";
+
+    expect(proof.startsWith("e")).toBe(true);
+    expect(ran.code).toBe(1);
+    expect(ran.stdout.includes(proof)).toBe(false);
+    expect(ran.stdout).toStartWith("CREDENTIAL_ECHOED:");
+  });
+
+  test.each([
+    ["control", { kind: "agent" }],
+    ["scopes", { kind: "agent", actors: [{ kind: "user" }, { kind: "agent" }] }],
+  ] as const)(
+    "accepts the duplicate JSON key %s with one key per object",
+    async (scenario, expected) => {
+      const broker = stubBroker(300);
+      const server = stubDispatch();
+      const ran = await dispatch(
+        ["api", "--path", `/api/v1/duplicate-${scenario}`],
+        sessionEnvironment(broker.url, server.url, tempDir())
+      );
+
+      expect(ran.code, ran.stdout).toBe(0);
+      expect(JSON.parse(ran.stdout)).toEqual(expected);
+    }
+  );
+
   test.each([400, 429, 201])(
     "a reservation response with status %d cannot disclose its body",
     async (status) => {
@@ -303,6 +429,23 @@ describe("a request", () => {
       expect(output).toContain(String(status));
     }
   );
+
+  test("a note of the command's own goes to standard error, so standard output holds the answer alone", async () => {
+    const broker = stubBroker(300);
+    const server = stubDispatch();
+    const state = tempDir();
+    // A session directory that cannot be written makes the command report a ledger problem,
+    // which must not reach standard output: a reader there takes every byte as the answer.
+    const unwritable = join(state, "sessions");
+    mkdirSync(unwritable, { recursive: true, mode: 0o500 });
+    const ran = await dispatch(
+      ["api", "--path", "/api/v1/whoami"],
+      sessionEnvironment(broker.url, server.url, state)
+    );
+    expect(JSON.parse(ran.stdout)).toEqual(WHOAMI);
+    expect(ran.stdout.trimEnd().endsWith("}")).toBe(true);
+    chmodSync(unwritable, 0o700);
+  });
 
   test("POST /api/v2/session-moves carries stdin and the caller's Dispatch credential", async () => {
     const broker = stubBroker(300);
@@ -432,6 +575,35 @@ describe("a request", () => {
     expect(ran.stdout).not.toStartWith("UPSTREAM_DOWN");
   });
 
+  test.each([
+    ["with no host", jobEnvironment],
+    ["under Claude Code", claudeEnvironment],
+  ])(
+    "one code word with two statuses is told apart by the line, not the word: %s",
+    async (_, environment) => {
+      const said: Record<number, { out: string; err: string }> = {};
+      for (const [route, status] of [
+        ["/api/v1/outside-its-schema", 409],
+        ["/api/v1/schema-failed", 500],
+      ] as const) {
+        const broker = stubBroker(300);
+        const server = stubDispatch();
+        const ran = await dispatch(
+          ["api", "--path", route],
+          environment(broker.url, server.url, tempDir())
+        );
+        expect(ran.code, ran.stdout).toBe(1);
+        said[status] = { out: ran.stdout, err: ran.stderr };
+      }
+      // the words are the same on both, which is why the word cannot decide
+      expect(said[409]?.out).toBe(said[500]?.out);
+      expect(said[409]?.out).toContain("DOC_SCHEMA");
+      // and the line is not
+      expect(said[409]?.err).toBe("dispatch: status: 409\n");
+      expect(said[500]?.err).toBe("dispatch: status: 500\n");
+    }
+  );
+
   test("/api/v1 itself is sent", async () => {
     const broker = stubBroker(300);
     const server = stubDispatch();
@@ -486,6 +658,9 @@ interface AnswerKind {
   readonly stdout: string | Uint8Array | ((url: string) => string);
   readonly ledger: Readonly<Record<string, unknown>> | "refusal";
   readonly bearer?: boolean;
+  /** The status `dispatch api` states on standard error for a refusal, whether the answer carried
+   * it or the command refused with a status of its own. An answer it could use states none. */
+  readonly status?: number;
 }
 
 function bodyDetails(
@@ -598,11 +773,13 @@ const ANSWER_KINDS: readonly AnswerKind[] = [
     code: 1,
     stdout: "NOT_FOUND: no route for GET /api/v1/no-such-route; GET /api/v1 lists every route\n",
     ledger: "refusal",
+    status: 404,
   },
   {
     kind: "a gateway's page is refused naming its status",
     argv: ["--path", "/api/v1/proxied"],
     code: 1,
+    status: 502,
     stdout: (url) =>
       `HTTP_502: GET ${url}/api/v1/proxied answered 502 Bad Gateway with a body that is not Dispatch's error JSON ("502 Bad Gateway"), which looks like a proxy or gateway page rather than Dispatch's own answer, so a retry may succeed.\n`,
     ledger: "refusal",
@@ -637,7 +814,12 @@ describe("each kind of answer", () => {
     expect(createHash("sha256").update(ran.bytes).digest("hex")).toBe(
       createHash("sha256").update(expected).digest("hex")
     );
-    expect(ran.stderr).toBe("");
+    // Standard error carries the status of an answer this command could not use, and nothing
+    // else; standard output above is unchanged either way, which is what a reader of the answer
+    // depends on.
+    expect(ran.stderr).toBe(
+      answer.status === undefined ? "" : `dispatch: status: ${answer.status}\n`
+    );
     expect(server.sent.map((sent) => sent.method)).toEqual([methodOf(answer.argv)]);
     const headers = server.sent[0]?.headers;
     const token = bearer ?? broker.trades[0]?.token;
@@ -686,8 +868,10 @@ describe("each kind of answer", () => {
 
     const whoami = await dispatch(["api", "--path", "/api/v1/whoami"], env, "", cwd);
     expect(whoami.code, whoami.stdout).toBe(0);
-    expect(whoami.stdout).toBe(`${picture.stderr}${JSON.stringify(WHOAMI, null, 2)}\n`);
-    expect(whoami.stderr).toBe("");
+    // `api` writes one machine-readable answer, so the warning goes to standard error and
+    // standard output holds the answer alone.
+    expect(whoami.stdout).toBe(`${JSON.stringify(WHOAMI, null, 2)}\n`);
+    expect(whoami.stderr).toBe(picture.stderr);
   });
 });
 
@@ -806,7 +990,8 @@ describe("with no host", () => {
       DISPATCH_STATE_DIR: tempDir(),
     });
     expect(ran.code).toBe(2);
-    expect(ran.stdout).toBe(
+    expect(ran.stdout).toBe("");
+    expect(ran.stderr).toBe(
       "dispatch api was not called: no Dispatch is set; set DISPATCH_URL, and a credential (DISPATCH_TOKEN, DISPATCH_TOKEN_FILE, DISPATCH_BROKER_TOKEN_FILE and DISPATCH_BROKER_DPOP_KEY_FILE, or the broker's AGENT_SECRETS_URL and AGENT_SECRETS_MACHINE_IDENTITY)\n"
     );
   });
@@ -997,7 +1182,11 @@ describe("the session's ledger", () => {
       expect(ran.code).toBe(2);
       expect(server.sent).toHaveLength(0);
       expect(ledgerOf(stateDir, session)).toEqual([
-        { at: expect.any(String), tool: "dispatch_api", error: ran.stdout.trimEnd() },
+        {
+          at: expect.any(String),
+          tool: "dispatch_api",
+          error: `${ran.stdout}${ran.stderr}`.trimEnd(),
+        },
       ]);
     }
   );
@@ -1070,9 +1259,7 @@ describe("each write method", () => {
 test("dispatch --help lists dispatch api, and dispatch api --help gives its flags", async () => {
   const all = await dispatch(["--help"], {});
   expect(all.code).toBe(0);
-  expect(all.stdout).toMatch(
-    /\n {2}api +Call a Dispatch HTTP API route under \/api\/v1/
-  );
+  expect(all.stdout).toMatch(/\n {2}api +Call a Dispatch HTTP API route under \/api\/v1/);
   const api = await dispatch(["api", "--help"], {});
   expect(api.code).toBe(0);
   expect(api.stdout).toStartWith("Usage: dispatch api [flags]\n");

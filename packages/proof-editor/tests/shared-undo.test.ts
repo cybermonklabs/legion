@@ -206,8 +206,8 @@ for (const landed of [false, true]) {
           src: landed ? stored : pending,
           alt: "shot.png",
           title: "",
-          link: "",
-          linkTitle: "",
+          link: null,
+          linkTitle: null,
         });
         expect(addresses).toHaveLength(1);
       },

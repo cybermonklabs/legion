@@ -16,7 +16,7 @@ import { endOfParagraph, SHARED_UNDO, withTwoEditors } from "./two-editors";
 const CELL = "Before\n\n| H |\n| --- |\n| Blank |\n| Other |";
 
 function active(view: EditorView): string | null | undefined {
-  return menu(view)?.querySelector('[role="menuitem"][data-active]')?.textContent;
+  return menu(view)?.querySelector('[role="menuitem"][data-highlighted]')?.textContent;
 }
 
 function inEmptyLine(run: (editor: MarksEditor) => void | Promise<void>): Promise<void> {
@@ -362,8 +362,8 @@ test("A15/P26: Image removes its trigger, then inserts at the caret before calli
             src: insertions[0].picture.address,
             alt: file.name,
             title: "",
-            link: "",
-            linkTitle: "",
+            link: null,
+            linkTitle: null,
           });
           calls.push(insertions);
         },

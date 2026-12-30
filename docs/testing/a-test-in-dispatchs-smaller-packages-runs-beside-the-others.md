@@ -18,7 +18,7 @@ These packages of `packages/envoy` hold to [the rule above](a-test-in-a-package-
 
 Those whose tests open a database (architecture, duty, events, files, mergebotstore, processes, redeliver, routes, sessionanswers, startup, dpopreplay, peoplestore, projectowners, textversions and pglisten) run 4 at once:
 each `TestMain` calls `storetest.SetDefaultParallel` before `storetest.Main`, `storetest.MainEager`, `storetest.MainEagerBuilt`, `storetest.Run`, `storetest.RunEager` or `storetest.RunEagerBuilt`, and `storetest.DefaultParallel` says why it is 4.
-Each test has a database of its own (`storetest.Open`), a NATS account of its own (`testnats`, in redeliver), or nothing it shares.
+Each test has a database of its own (`storetest.Open`), a NATS server of its own (`testnats`, in redeliver), or nothing it shares.
 In textversions, the startup and idle tests run beside the others.
 They use `synctest` to advance time while the server has not started or the fill has no work.
 Only tests that ask for a filled template build one.
@@ -29,7 +29,7 @@ Seven of its tests stay serial, each with its comment:
 the grammar re-index's xid window (`Measure` needs the process to itself), the statement timings, the excerpt statement plans, three resolver tests that replace the default logger, and `TestAKindComparesTheAuthorOrTheCredentialItsEntryStates` (`visibility_comparison_test.go`), which adds two kinds to the process's node registry.
 
 `internal/dispatch/cireconcile` also runs 4 at once through `storetest.SetDefaultParallel`.
-Each harness has its own database, GitHub stand-in and NATS account on the package's shared server.
+Each harness has its own database, GitHub stand-in and NATS server.
 A test that needs to advance a pass deadline gives the reconciler a `clocktest.Fake` through its unexported `passClock` (`clock.Clock`) field.
 The harness's wrapper checks the configured `PassTimeout`; the fake preserves `context.DeadlineExceeded`.
 The listener's summary loop runs on the harness's `ciClock` at `cmd/listener`'s 5 s debounce and 1 s tick, and a test that waits for what the loop writes moves that clock (`driveLoop`, `drivenUntil`).
@@ -42,6 +42,11 @@ Each shard owns its PostgreSQL server and runs up to eight tests at once unless 
 The wall-clock and transaction-ID checks run in `dispatch_alone_test`, `dispatch_autovacuum_test`, `dispatch_process_bounds_test`, and `dispatch_migrate_bounds_test`.
 A test there that starts Dispatch processes holds one process slot for each (`dispatchSlots`, at most `testlimits.MaxProcessesAtOnce`), and a parallel test that runs several at once reserves them before its first start (`dispatchSlots.reserve`).
 `TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget` (`connection_budget_test.go`) stays serial and reserves all `testlimits.MaxProcessesAtOnce` slots before its shared `cmdtest.Build`, so no start sets `requireRunsAlone`'s environment marker and every start's memo lookup sees the environment of that build.
+The held-lines stop tests of `log_exit_hooks_test.go` run beside no other test, each in a part of its own (`dispatch_signalled_stop_test`, `dispatch_failed_serve_stop_test`), since their ordered stop must end before the Log's drain deadline, which another Dispatch's work beside them can push it past.
+The rows of the failed-serve test run beside each other.
+Their held-lines builds pass a full, unread pipe onto actual standard error before the event Log starts.
+The event Log keeps its normal handler and pipe-write path; only these builds send queued diagnostics to standard output, so startup and deferred cleanup can finish while event output remains blocked.
+The signalled-stop test observes the end of `runDispatch`'s deferred cleanup, all but the emptying of the diagnostic and stop-report queues, before the final Log drain, and requires that endpoint to leave at least half a second of its grace.
 
 `TestAnOlderBuildServesOverANewerStoreSchema` builds an overlaid Dispatch binary under `go test`.
 Under Bazel, `dispatch_checkout_builds_test` gives it that binary from the build graph (`dispatch_checkout_builds`, `packages/envoy/cmd/dispatch/server_variants.bzl`, named by `DISPATCH_CHECKOUT_BUILDS`), and gives `TestLegionObservationsProcess` a stamped binary and the commit it is stamped with, so neither test runs a go command there.
@@ -60,7 +65,7 @@ Each test takes its binary from `cmdtest`'s memo, waits there for a build still 
 Each test reads the same memo's keys and generation error, but keeps its own GitHub stand-in, clients and mutable state.
 
 A test stays serial when it, or a helper it calls, changes something the whole test process shares:
-the environment (`t.Setenv`, and the S3 helpers `filestest.ServeS3` and `tests3.Start` through it), the default logger or the log package's output (`logtest.SetDefault`), or a package variable (`fixJitter`'s `duty.JitterN`, `redeliver.FixJitter`, processes' `HeartbeatInterval`, `PruneInterval` and `LiveWindow` through `setInterval` and `quickRegistry`, contracts' `githubEventKinds`).
+the environment (`t.Setenv`, and the S3 helpers `filestest.ServeS3` and `tests3.Start` through it), the default logger or the log package's output (`logtest.SetDefault`), or a package variable (`fixJitter`'s `duty.JitterN`, `redeliver.FixJitter`, processes' `HeartbeatInterval`, `PruneInterval` and `LiveWindow` through `setInterval`, contracts' `githubEventKinds`).
 It also stays serial when it holds a wall-clock bound, a quiet window or a step a sleep orders, which the parallel tests' load could make it miss on a correct product or pass with the defect present; the comment names the span.
 A seam that takes the deciding clock out lets the test run beside the others.
 A wait for an event takes `testwait` (`Receive`, `Until`, `Context`), bounded only by the test binary's deadline, and a product bound the test does not mean to race takes `testwait.PastTheRun`.

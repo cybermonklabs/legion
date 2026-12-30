@@ -3,16 +3,20 @@ import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-ap
 import {
   ApiError,
   goesUnderKey,
+  type SentRequest,
   WRITE_METHODS,
   type WriteMethod,
   type WriteRequest,
 } from "../../api/client";
 import {
   keySpent,
+  leftOpenBy,
+  SendAnewError,
   SendExpiredError,
   SendInterruptedError,
   SendStoppedError,
   stoppedErrorFor,
+  type Unseen,
 } from "./keyed-write";
 import { entryNames, pageStorage, readEntry, removeEntry, type Shape, shape } from "./tab-storage";
 import { DEFAULT_MADE } from "./write-words";
@@ -52,7 +56,10 @@ export type KeptField =
   | { readonly name: string; readonly value: string }
   | { readonly name: string; readonly file: true };
 
-export type KeptRequest = Pick<WriteRequest, "ifMatch" | "messageSource" | "method" | "path"> &
+export type KeptRequest = Pick<
+  WriteRequest,
+  "ifMatch" | "messageSource" | "method" | "path" | "underKey"
+> &
   ({ readonly body?: unknown } | { readonly form: readonly KeptField[] });
 
 export interface KeptWrite {
@@ -67,6 +74,7 @@ export interface KeptWrite {
   readonly request: KeptRequest | null;
   readonly sent: boolean;
   readonly carried: WriteMethod | null;
+  readonly unseen?: Unseen;
   readonly issue?: string | null;
   readonly keyed: boolean;
   readonly made: string;
@@ -101,6 +109,7 @@ const keptRequestFields = {
   messageSource: shape.optional(shape.oneOf(DISPATCH_LIVE_VIEW_MESSAGE_SOURCE)),
   method: shape.oneOf(...WRITE_METHODS),
   path: shape.string,
+  underKey: shape.optional(shape.oneOf(true)),
 };
 
 const keptRequestShape = shape.either(
@@ -132,6 +141,7 @@ const keptEntryShape = shape.record({
   state: keptStateShape,
   subject: shape.optional(shape.string),
   target: shape.nullable(shape.string),
+  unseen: shape.optional(shape.oneOf("elsewhere", "under-key")),
   version: shape.oneOf(FORMAT_VERSION),
 }) satisfies Shape<KeptEntry>;
 
@@ -147,16 +157,28 @@ export function keptRefusal(error: Error): KeptRefusal {
 export function refusalFrom(
   kept: KeptRefusal,
   key: string,
-  carried: WriteMethod | null,
-  now: number
+  carried: SentRequest | null,
+  now: number,
+  unseen?: Unseen
 ): Error {
-  const spent = keySpent(carried, key, now);
+  const refusal = rebuiltRefusal(kept, key, carried, now, unseen);
+  return unseen === undefined ? refusal : leftOpenBy(refusal, unseen);
+}
+
+function rebuiltRefusal(
+  kept: KeptRefusal,
+  key: string,
+  carried: SentRequest | null,
+  now: number,
+  unseen: Unseen | undefined
+): Error {
   switch (kept.kind) {
     case "interrupted":
-      if (spent) return new SendExpiredError();
-      return carried === null ? new SendInterruptedError() : stoppedErrorFor(carried);
     case "stopped":
-      return spent ? new SendExpiredError() : stoppedErrorFor(carried);
+      if (keySpent(carried, key, now)) return new SendExpiredError();
+      if (carried !== null) return stoppedErrorFor(carried);
+      if (unseen === "elsewhere") return new SendAnewError();
+      return kept.kind === "interrupted" ? new SendInterruptedError() : new SendStoppedError();
     case "api":
       return new ApiError(kept.status, { code: kept.code ?? undefined, error: kept.message });
     case "error":
@@ -249,11 +271,11 @@ export class WriteStorage {
       const { carried: keptCarried, keyed, made, subject, version: _version, ...write } = entry;
       const derived = write.sent && write.request !== null ? write.request.method : null;
       const carried = keptCarried === undefined ? derived : keptCarried;
-      const method = write.request?.method ?? carried;
+      const request = write.request ?? (carried === null ? null : { method: carried });
       loaded.push({
         ...write,
         carried,
-        keyed: keyed ?? (method === null || goesUnderKey(method)),
+        keyed: keyed ?? (request === null || goesUnderKey(request)),
         made: made ?? DEFAULT_MADE,
         ...(subject === undefined ? {} : { subject }),
       });

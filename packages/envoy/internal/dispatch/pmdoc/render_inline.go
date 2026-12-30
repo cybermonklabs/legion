@@ -3,11 +3,15 @@ package pmdoc
 import (
 	"bytes"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/parser"
+	"github.com/yuin/goldmark/text"
+	"github.com/yuin/goldmark/util"
 )
 
 type inlineContext struct {
@@ -15,17 +19,14 @@ type inlineContext struct {
 	startsLine bool
 	heading    bool
 	paragraph  bool
-	htmlBlock  bool
-	spelling   *spellBudget
 }
 
 func (r *renderer) setextInline(nodes []*Node, prefix string) {
 	r.inlineWithEscapes(nodes, prefix, inlineContext{startsLine: true})
 }
 
-func (r *renderer) paragraphInline(paragraph *Node, prefix string) {
-	_, kind := r.blockOfHTML(paragraph)
-	r.inlineWithEscapes(paragraph.Children, prefix, inlineContext{startsLine: true, paragraph: true, htmlBlock: kind != 0})
+func (r *renderer) paragraphInline(nodes []*Node, prefix string) {
+	r.inlineWithEscapes(nodes, prefix, inlineContext{startsLine: true, paragraph: true})
 }
 
 func (r *renderer) headingInline(nodes []*Node, prefix string) {
@@ -162,16 +163,16 @@ func delimiterRunAfter(nodes []*Node, index int, next, following []Mark) bool {
 }
 
 func opensLabel(marks, following []Mark, after *Node) bool {
-	switch after.Type {
-	case "footnote_reference":
+	if after.Type == "footnote_reference" || after.Type == "image" && linkedImageNode(after) {
 		return len(marks) == 0
-	case "image":
-		if _, _, linked := imageLink(after); linked {
-			return len(marks) == 0
-		}
 	}
 	shared := sharedMarks(marks, following)
 	return shared == len(marks) && shared < len(following) && following[shared].Type == "link"
+}
+
+func linkedImageNode(node *Node) bool {
+	_, _, linked := imageLink(node)
+	return linked
 }
 
 func imageLink(node *Node) (link, linkTitle string, linked bool) {
@@ -217,14 +218,118 @@ func (r *renderer) writeInlineRun(nodes []*Node, prefix string, context inlineCo
 	r.escapedOpeners = escaped
 	r.markRuns = r.markRuns[:0]
 	r.segments.reset(from)
+	r.addresses.reset()
 	fused = r.writeInlineNodes(nodes, prefix, context, spelling)
 	r.escapedOpeners = nil
 	return fused
 }
 
+type angleOpener struct {
+	at     int
+	node   *Node
+	offset int
+}
+
+func autolinkAt(after []byte) bool {
+	end := 0
+	for end < len(after) && after[end] > ' ' && after[end] != '<' && after[end] != '>' && after[end] != 0x7f {
+		end++
+	}
+	if end == 0 || end == len(after) || after[end] != '>' {
+		return false
+	}
+	address := after[:end]
+	return util.FindURLIndex(address) == end || util.FindEmailIndex(address) == end
+}
+
+var rawHTMLParser = inlineRawHTMLParser{parser.NewRawHTMLParser()}
+
+var openTagPattern = regexp.MustCompile("^<[A-Za-z][A-Za-z0-9-]*" +
+	`(?:[\r\n \t]+[a-zA-Z_:][a-zA-Z0-9:._-]*(?:[\r\n \t]*=[\r\n \t]*(?:[^"'=<>` + "`" + `\t\n\r ]+|'[^']*'|"[^"]*"))?)*` +
+	`(?:[ \t]|(?:\r\n|\n){0,1})*/?>`)
+
+const (
+	htmlEndUnasked = 0
+	htmlEndNone    = -1
+)
+
+type rawHTMLScan struct {
+	written []byte
+	from    int
+	prefix  string
+	lines   text.Segments
+	reader  walkedLines
+	line    int
+	ends    [htmlCloserKinds]int
+}
+
+func (s *rawHTMLScan) opensAt(at int) bool {
+	if at+1 >= len(s.written) || !opensAngleConstruct(s.written[at+1]) {
+		return false
+	}
+	if s.reader.Reader == nil {
+		s.readLines()
+	}
+	for s.lines.At(s.line).Stop <= at {
+		s.line++
+	}
+	s.reader.SetPosition(s.line, text.NewSegment(at, s.lines.At(s.line).Stop))
+	line, _ := s.reader.Reader.PeekLine()
+	kind := rawHTMLCloser(line)
+	if kind != htmlNoCloser {
+		switch end := s.ends[kind]; {
+		case end == htmlEndNone:
+			return false
+		case end != htmlEndUnasked && at < end:
+			return true
+		}
+	}
+	if isASCIILetter(s.written[at+1]) {
+		return s.reader.Match(openTagPattern)
+	}
+	html := rawHTMLParser.parseWalk(nil, &s.reader, nil, kind)
+	if kind != htmlNoCloser {
+		s.ends[kind] = htmlEndNone
+		if html != nil {
+			segments := html.(*ast.RawHTML).Segments
+			s.ends[kind] = segments.At(segments.Len() - 1).Stop
+		}
+	}
+	return html != nil
+}
+
+func (s *rawHTMLScan) readLines() {
+	for start := s.from; start < len(s.written); {
+		stop, next := blockLine(s.written, start, s.prefix)
+		s.lines.Append(text.NewSegment(start, stop))
+		start = next
+	}
+	s.reader.Reader = text.NewBlockReader(s.written, &s.lines)
+}
+
+func blockLine(written []byte, start int, prefix string) (stop, next int) {
+	end := bytes.IndexByte(written[start:], '\n')
+	if end < 0 {
+		return len(written), len(written)
+	}
+	stop = start + end + 1
+	next = stop
+	if len(written)-next >= len(prefix) && string(written[next:next+len(prefix)]) == prefix {
+		next += len(prefix)
+	}
+	return stop, next
+}
+
+func (r *renderer) escapesOpener(node *Node, offset int) bool {
+	if len(r.escapedOpeners) == 0 || r.escapedOpeners[0].node != node || r.escapedOpeners[0].offset != offset {
+		return false
+	}
+	r.escapedOpeners = r.escapedOpeners[1:]
+	return true
+}
+
 func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inlineContext, spelling runSpelling) (fused bool) {
 	escapePipes := context.tableCell
-	r.inlinePrefix = prefix
 	ahead := &marksAhead{nodes: nodes, escapePipes: escapePipes}
 	r.htmlLine = 0
 	var active []Mark
@@ -251,7 +356,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				common = sharedMarks(active, next)
 				marksFrom := r.b.Len()
 				for i := len(active) - 1; i >= common; i-- {
-					r.closeInlineMark(active[i], context)
+					r.closeInlineMark(active[i], escapePipes)
 				}
 				closed := r.b.Len()
 				if fusesRuns(active, next, common) {
@@ -316,7 +421,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			text.spell(first, hasLink, bareURL)
 			r.writeInlineText(n, &position, prefix, text)
 		case "hardbreak":
-			r.closeMarks(active, context)
+			r.closeMarks(active, escapePipes)
 			active = nil
 			if r.endsWith('\\') {
 				r.writeSyntax("  ")
@@ -330,33 +435,26 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			}
 			position = inlinePosition{atLineStart: true, atTextStart: true, afterLine: true}
 		case "image":
-			r.closeMarks(active, context)
+			r.closeMarks(active, escapePipes)
 			active = nil
 			image := attrsOf[ImageAttrs](n.Attrs.Core)
 			src, alt, title := image.Src.Value(), image.Alt.Value(), image.Title.Value()
-			link, linkTitle, linked := imageLink(n)
-			if linked {
-				r.writeSyntax("[")
-			}
-			altContext := context
-			altContext.spelling = r.budget
-			r.writeSyntax("![" + imageAlt(alt, altContext) + "](" + escapeImageSource(src, escapePipes))
-			r.writeTitle(title, context)
-			r.writeSyntax(")")
-			if linked {
-				r.writeSyntax("](" + escapeLinkDestination(link, escapePipes))
-				r.writeTitle(linkTitle, context)
-				r.writeSyntax(")")
+			picture := "![" + imageAlt(alt, context) + "](" + escapeImageSource(src, escapePipes)
+			if link, linkTitle, linked := imageLink(n); linked {
+				r.writeSyntax("[" + picture + titleSuffix(title, escapePipes) + ")](" +
+					escapeLinkDestination(link, escapePipes) + titleSuffix(linkTitle, escapePipes) + ")")
+			} else {
+				r.writeSyntax(picture + titleSuffix(title, escapePipes) + ")")
 			}
 			position.atLineStart, position.atTextStart = false, false
 		case "html":
-			r.closeMarks(active, context)
+			r.closeMarks(active, escapePipes)
 			active = nil
 			value := attrsOf[HTMLAttrs](n.Attrs.Core).Value.Value()
-			r.writeInlineHTML(escapeTableHTMLPipes(value, escapePipes), prefix, r.breakLineHTML[n], context.htmlBlock)
+			r.writeInlineHTML(escapeTableHTMLPipes(value, escapePipes), prefix, r.breakLineHTML[n])
 			position.atLineStart, position.atTextStart = false, false
 		case "footnote_reference":
-			r.closeMarks(active, context)
+			r.closeMarks(active, escapePipes)
 			active = nil
 			label := attrsOf[FootnoteAttrs](n.Attrs.Core).Label.Value()
 			r.writeSyntax("[^" + escapeFootnoteLabel(label) + "]")
@@ -365,7 +463,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			r.err = fmt.Errorf("%w: cannot render inline %q", ErrSchema, n.Type)
 		}
 	}
-	r.closeMarks(active, context)
+	r.closeMarks(active, escapePipes)
 	r.endLine(false)
 	return fused
 }
@@ -380,6 +478,9 @@ func (r *renderer) endLine(continues bool) {
 	written := r.b.Bytes()
 	lineFrom := markdownLineStart(written, candidate.at)
 	line := string(written[lineFrom:])
+	if candidate.char == '[' && !taskCheckboxText(line, candidate.at-lineFrom) && !strings.Contains(line, "]:") {
+		return
+	}
 	width := utf8.RuneLen(candidate.char)
 	escape := escaped(candidate.char)
 	refused := candidate.paragraph && candidate.char == ':' && r.refusedByTheBrowserReading(written, lineFrom, candidate)
@@ -388,19 +489,11 @@ func (r *renderer) endLine(continues bool) {
 		if candidate.afterLine && lineFrom > 0 {
 			readFrom = markdownLineStart(written, lineFrom-1)
 			before = string(written[readFrom:lineFrom])
-			if r.mode != renderBase && !quotedBy(before, candidate.prefix) &&
-				(readFrom != r.footnoteLineAt || r.footnoteLabel == "") {
-				before = candidate.prefix + before
-			}
 		}
 		offset := candidate.at - lineFrom
 		judged, rewritten := line, line[:offset]+escape+line[offset+width:]
 		if continues {
-			next := "\n" + candidate.prefix + "x"
-			if r.mode == renderBase {
-				next = "\nx"
-			}
-			judged, rewritten = judged+next, rewritten+next
+			judged, rewritten = judged+"\nx", rewritten+"\nx"
 		}
 		htmlBlock := candidate.char == '<' && candidate.firstOnLine && htmlBlockStart(line[offset:], candidate.afterLine)
 		var reads bool
@@ -408,26 +501,13 @@ func (r *renderer) endLine(continues bool) {
 		case htmlBlock:
 		case readFrom != lineFrom && readFrom == r.htmlLine && r.htmlLine > 0:
 			head := r.htmlProbeHead() + "\n" + before
-			key := lineKey{before: head, judged: judged, rewritten: rewritten, afterHTML: true}
-			held := false
-			if reads, held = r.memo.lineReads(key); !held {
-				reads = slices.Equal(blockKindsIn(head+judged, r.budget), blockKindsIn(head+rewritten, r.budget))
-				r.memo.keepLine(key, reads)
-			}
+			reads = slices.Equal(blockKinds(head+judged), blockKinds(head+rewritten))
 		default:
 			var footnote string
 			if readFrom == r.footnoteLineAt && r.footnoteLabel != "" {
 				footnote = r.footnoteLabel
 			}
-			if r.mode != renderBase && before != "" && readFrom > markdownLineStart(written, r.textFrom) {
-				before = candidate.prefix + "x\n" + before
-			}
-			key := lineKey{before: before, judged: judged, rewritten: rewritten, prefix: candidate.prefix, footnote: footnote}
-			held := false
-			if reads, held = r.memo.lineReads(key); !held {
-				reads = lineReadsAsText(before, judged, rewritten, candidate.prefix, footnote, r.budget)
-				r.memo.keepLine(key, reads)
-			}
+			reads = lineReadsAsText(before, judged, rewritten, candidate.prefix, footnote)
 		}
 		if reads {
 			return
@@ -435,8 +515,8 @@ func (r *renderer) endLine(continues bool) {
 	}
 	tail := line[candidate.at-lineFrom+width:]
 	r.b.Truncate(candidate.at)
-	r.writeSyntax(escape)
-	r.writeSyntax(tail)
+	r.b.WriteString(escape)
+	r.b.WriteString(tail)
 	r.shiftOffsets(candidate.at, len(escape)-width)
 }
 
@@ -449,6 +529,7 @@ func (r *renderer) shiftOffsets(after, by int) {
 		r.markRuns[index].end += by
 	}
 	r.segments.shift(after, by)
+	r.addresses.shift(after, by)
 }
 
 func (r *renderer) refusedByTheBrowserReading(written []byte, lineFrom int, candidate *lineCandidate) bool {
@@ -467,10 +548,10 @@ func (r *renderer) refusedByTheBrowserReading(written []byte, lineFrom int, cand
 	return refused
 }
 
-func (r *renderer) closeMarks(marks []Mark, context inlineContext) {
+func (r *renderer) closeMarks(marks []Mark, escapePipes bool) {
 	from := r.b.Len()
 	for i := len(marks) - 1; i >= 0; i-- {
-		r.closeInlineMark(marks[i], context)
+		r.closeInlineMark(marks[i], escapePipes)
 	}
 	r.recordMarkRuns(from, r.b.Len())
 }
@@ -486,25 +567,16 @@ func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int, alone boo
 	if alone {
 		nodes, index = nodes[index:index+1], 0
 	}
-	value := inlineCodeText(nodes, index)
-	r.inlineCodeFence, r.inlineCodePadded = r.rungs.codeFence(r.topBlock, value), inlineCodePadding(value)
+	r.inlineCodeFence, r.inlineCodePadded = inlineCodeFence(nodes, index)
 	r.writeSyntax(r.inlineCodeFence)
 	if r.inlineCodePadded {
 		r.writeSyntax(" ")
 	}
 }
 
-func (r *renderer) closeInlineMark(mark Mark, context inlineContext) {
-	if mark.Type == "link" {
-		link := attrsOf[LinkAttrs](mark.Attrs.Core)
-		href, title := link.Href.Value(), link.Title.Value()
-		r.writeSyntax("](" + escapeLinkDestination(href, context.tableCell))
-		r.writeTitle(title, context)
-		r.writeSyntax(")")
-		return
-	}
+func (r *renderer) closeInlineMark(mark Mark, escapePipes bool) {
 	if mark.Type != "inlineCode" {
-		r.writeSyntax(closeMark(mark))
+		r.writeSyntax(closeMark(mark, escapePipes))
 		return
 	}
 	if r.inlineCodePadded {
@@ -516,22 +588,15 @@ func (r *renderer) closeInlineMark(mark Mark, context inlineContext) {
 }
 
 func inlineCodeFence(nodes []*Node, index int) (string, bool) {
-	value := inlineCodeText(nodes, index)
-	return strings.Repeat("`", longestRun(value, '`')+1), inlineCodePadding(value)
-}
-
-func inlineCodeText(nodes []*Node, index int) string {
-	if index+1 == len(nodes) || !isCodeText(nodes[index+1]) {
-		return nodes[index].Text
-	}
 	var content strings.Builder
 	for _, node := range nodes[index:] {
-		if !isCodeText(node) {
+		if node.Type != "text" || !HasMark(node, "inlineCode") {
 			break
 		}
 		content.WriteString(node.Text)
 	}
-	return content.String()
+	value := content.String()
+	return strings.Repeat("`", longestRun(value, '`')+1), inlineCodePadding(value)
 }
 
 func inlineCodePadding(value string) bool {
@@ -570,8 +635,6 @@ func codeLineOpensHTML(rest string) bool {
 
 func (r *renderer) writeSyntax(value string) {
 	r.b.WriteString(value)
-	spellRenderWork.Add(uint64(len(value)))
-	r.budget.count(len(value))
 }
 
 func (r *renderer) endsWith(char byte) bool {
@@ -581,8 +644,6 @@ func (r *renderer) endsWith(char byte) bool {
 
 func (r *renderer) writeText(value string) {
 	r.b.WriteString(value)
-	spellRenderWork.Add(uint64(len(value)))
-	r.budget.count(len(value))
 }
 
 const leadingMarkReference = "&#xFEFF;"
@@ -631,6 +692,9 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 		context.textLineStart = textLineStart
 		context.afterMarker = position.afterMarker
 		escape := needsInlineEscape(value, byteOffset, char, context) || char == '<' && r.escapesOpener(node, byteOffset)
+		if r.addresses != nil {
+			escape = r.escapesTyped(node, byteOffset, char, value[segmentStart:byteOffset], escape)
+		}
 		if lineStart >= 0 && r.heldLineStart == nil {
 			switch lineStartOf(value, lineStart, byteOffset, char, escape, context.paragraph) {
 			case lineStartEscaped:
@@ -644,8 +708,7 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 				lineStart = -1
 			}
 		}
-		flank := byteOffset == 0 && context.flankFirst || byteOffset+width == len(value) && context.flankLast
-		if flank {
+		if byteOffset == 0 && context.flankFirst || byteOffset+width == len(value) && context.flankLast {
 			r.writeText(value[segmentStart:byteOffset])
 			if context.pairBackslash && escapedByBackslashes(r.b.Bytes(), r.b.Len()) {
 				r.writeSyntax(`\`)

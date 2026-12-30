@@ -1,8 +1,8 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:by_hand.bzl", "go_test_by_hand")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
 
-# The measurements on a seeded database that benchtime.DatabaseURLEnv names, which no CI
-# configuration gives: refs_test skips them and refs_measurements_test, tagged manual, runs them
-# by hand, so no CI run reports their skips as a pass.
+# gazelle:build_tags testhooks
+
 # keep
 MEASUREMENTS = [
     "TestExcerptStatementPlans",
@@ -41,6 +41,7 @@ go_library(
         "item_blocks.go",
         "kept_counts.go",
         "kept_counts_worker.go",
+        "nohooks_reindex.go",
         "one_source_seed.go",
         "pending.go",
         "prefix.go",
@@ -48,24 +49,30 @@ go_library(
         "pull_request_lock.go",
         "question_blocks_cache.go",
         "question_map.go",
+        "question_source.go",
         "reader_access.go",
         "reasoning_nodes.go",
         "rebuild.go",
         "refs.go",
         "reply_blocks.go",
+        "reply_blocks_of.go",
         "repos.go",
         "resolver.go",
         "result_nodes.go",
         "retired_document.go",
+        "role_document.go",
         "scope.go",
         "scope_column.go",
         "scope_evidence.go",
         "short_card_sources.go",
         "source_access.go",
         "stale_lenses.go",
+        "status_comments.go",
         "target_prefixes.go",
         "target_texts.go",
+        "testhooks_reindex.go",
         "typed_facts.go",
+        "version_nodes.go",
         "version_texts.go",
         "visibility.go",
     ],
@@ -80,11 +87,14 @@ go_library(
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/reponame",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/sqlstate",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/text/mentions",
         "//packages/envoy/internal/dispatch/versions",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@org_golang_x_sync//singleflight",
@@ -99,6 +109,7 @@ go_test(
         "ask_anchor_artifact_test.go",
         "ask_anchor_spelling_test.go",
         "ask_answer_cases_test.go",
+        "ask_block_held_hooks_test.go",
         "ask_block_held_test.go",
         "ask_blocks_test.go",
         "author_private_reads_test.go",
@@ -113,12 +124,16 @@ go_test(
         "block_parent_test.go",
         "block_ref_target_bound_test.go",
         "block_stale_links_test.go",
+        "block_text_reads_test.go",
+        "block_text_store_test.go",
         "blocks_test.go",
         "caused_lock_steps_test.go",
         "changed_by_run_edges_test.go",
         "closure_hidden_nodes_test.go",
+        "closure_in_cost_test.go",
         "closure_in_readers_test.go",
         "closure_in_rows_test.go",
+        "closure_in_targets_test.go",
         "closure_link_kinds_test.go",
         "closure_moved_lens_test.go",
         "closure_test.go",
@@ -133,6 +148,7 @@ go_test(
         "excerpt_oracle_test.go",
         "excerpt_owed_test.go",
         "excerpt_statement_plans_test.go",
+        "excerpt_window_test.go",
         "excerpt_writes_test.go",
         "excerpts_database_clock_test.go",
         "excerpts_test.go",
@@ -152,15 +168,19 @@ go_test(
         "kept_counts_cases_test.go",
         "kept_counts_test.go",
         "kept_counts_worker_test.go",
+        "loader_read_cost_test.go",
+        "loaders_main_c38ec898_test.go",
         "lock_waits_test.go",
         "moment_seams_test.go",
         "node_access_test.go",
+        "node_loads_one_trip_test.go",
         "one_hop_fixture_test.go",
         "outgoing_rows_test.go",
         "owner_lock_test.go",
         "prefix_test.go",
         "project_repositories_test.go",
         "question_blocks_cache_test.go",
+        "question_blocks_schema_install_test.go",
         "reader_access_test.go",
         "rebuild_race_test.go",
         "refs_decisions_forms_owed_test.go",
@@ -173,8 +193,8 @@ go_test(
         "refs_result_forms_owed_test.go",
         "refs_store_forms_owed_test.go",
         "refs_test.go",
-        "renderer_callers_crafted_test.go",
-        "repos_test.go",
+        "reindex_schema_install_test.go",
+        "reply_blocks_cost_test.go",
         "resolver_test.go",
         "restated_block_state_test.go",
         "scope_evidence_test.go",
@@ -191,10 +211,11 @@ go_test(
         "visibility_census_seed_test.go",
         "visibility_census_test.go",
         "visibility_comparison_test.go",
+        "window_enqueue_test.go",
         "windows_owed_backfill_test.go",
         "withheld_names_test.go",
+        "writes_mention_test.go",
     ],
-    # Every test but MEASUREMENTS, which refs_measurements_test runs by hand.
     args = [
         "-test.skip",
         anchored(MEASUREMENTS),
@@ -208,12 +229,13 @@ go_test(
     ],
     embed = [":refs"],
     embedsrcs = [
+        "testdata/enqueue_each_window.sql",
         "testdata/refs_one_source_seed_sample.sql",
         "testdata/unbatched_one_source_seed.sql",
     ],
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},  # keep
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     # The kept count's restore cases dump and restore the database with the postgresql tool's
     # pg_dump and pg_restore, of the test server's major version.
     tools = ["postgresql"],  # keep
@@ -222,7 +244,6 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
-        "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/events",
@@ -234,8 +255,12 @@ go_test(
         "//packages/envoy/internal/dispatch/model/answercases",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
+        "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/refs/refstest",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/dbcompare",
+        "//packages/envoy/internal/dispatch/store/kepttriggers",
+        "//packages/envoy/internal/dispatch/store/sqlstate",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/text/fencecases",
@@ -248,6 +273,7 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
@@ -255,24 +281,11 @@ go_test(
     ],
 )
 
-# MEASUREMENTS, by hand only: tagged manual, so no CI selection names it.
 # keep
-go_test_part(
-    name = "refs_measurements_test",
+go_test_by_hand(
+    name = "refs_measurements",
     of = "refs_test",
-    args = [
-        "-test.run",
-        anchored(MEASUREMENTS),
-    ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/refs/refs_measurements_test.tsv",
-    env_inherit = [
-        "DISPATCH_BENCH_DATABASE_URL",
-        "DISPATCH_EXCERPT_REPAIR_PLANS",
-    ],
-    tags = [
-        "ci-excluded",
-        "manual",
-    ],
+    tests = MEASUREMENTS,
 )
 
 # The file the Bun tests of //packages/contracts read by relative path

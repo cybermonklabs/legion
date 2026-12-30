@@ -8,75 +8,10 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/yuin/goldmark/ast"
-
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 )
 
-// RendererVersion numbers what this build writes of a document: its rendering (Render,
-// RenderWithBlockOffsets) and the token a read answers beside it (EncodeTokenJSON). A stored
-// rendering is served in place of rendering the document again only while the version that stored
-// it was written by a build standing at this number (docs' TextWithToken), so a change to either
-// raises it and every stored rendering made before it is rendered again. The stamp does not
-// rewrite numbered historical versions. The golden testdata/renderer-version.json holds it beside
-// a hash of the corpus's renderings and one of the corpus's document tokens, and
-// TestRendererVersionGoldenHoldsTheCorpus holds this build to both.
-// A hash also moves when the corpus itself gains or loses a document, which changes nothing a
-// stored rendering holds: that writes the new hash and leaves this number where it is. Only a
-// change to what the renderer writes of a document raises it, whether or not the corpus holds such
-// a document, and a change to the parser can be one: the writer keeps a run's spelling only where
-// the run reads back as written (inlineWithEscapes), so a parser change that moves what a run
-// reads back as moves what the renderer writes of it, and raises this number too.
-//
-// Builds of a writer change that this build does not hold stamped version 11, so the next change
-// to what the renderer writes takes 12 or above, never 11 again.
-//
-// Version 13 writes the five writers that write their text as it stands so that a tree markdown
-// spells reads back as written: a link's or an image's title holding a line feed in its shortest
-// faithful spelling (writeTitle), a level-1 or level-2 heading setext where a code span or an HTML
-// value in it holds a line feed or where that is shorter for a title, and a code block's language
-// with each character its info string cannot hold as a reference or behind a backslash
-// (spelledLanguage), which a document's read decodes, where versions 10 and 12 moved a language's
-// lines after its first line ending into the code. A shape no markdown spells it writes in its
-// nearest spelling (Spell). A title or a code span a parse read keeps the spelling its markdown
-// wrote, where that is one of its faithful spellings and reads back. It writes an image's `link`
-// and `linkTitle` as the link around the image, and the write parse spells a reference-style link
-// inline.
-//
-// Version 12 writes a plan task's size as the plain integer the plan document spells (size="90"),
-// since block schema 19 creates size; builds at version 10 of block schema 16 to 18 wrote it in its
-// stored form, the minutes and one `m` (size="90m"), which a write of a build that creates size
-// refuses (parseTypedAttributeValue).
-//
-// Version 10 writes a U+FEFF a text starts with as the reference `&#xFEFF;` where it would be the
-// rendering's first character, since the parser now drops a U+FEFF a whole text starts with as a
-// byte order mark (text.WithoutLeadingMark), as the browser editor's parser does.
-//
-// Version 9 writes a lone carriage return in code, raw HTML and front matter as a line feed, where
-// every reader of stored text reads it as a line ending.
-//
-// Version 8 writes a carriage return as `&#13;` in a text node outside code, in a link or image
-// title and in an image alt, where earlier versions wrote the character, which a reader that
-// normalizes line endings (LineFeeds) reads as a line feed. It writes a literal backslash as `\\`
-// right before a carriage return in text, right before any control character in a destination and
-// right before white space in a footnote label, each written as a reference, so that the backslash
-// does not escape the reference's `&`.
-//
-// Version 7 writes a hard break before inline HTML in a setext heading as in a paragraph.
-//
-// Version 6 writes a paragraph line with its colon escaped where the browser editor's reading
-// would refuse it as a directive after whitespace it trims, such as a no-break space.
-//
-// Version 5 writes inline HTML right after a hard break in a paragraph four columns in where Go's
-// reader would read that line at its start as a block of HTML (indentHTMLLine), and judges each
-// later line of such a value after the line above it (writeInlineHTML). Earlier builds at version 4
-// wrote every one of those lines as the tree holds them and later ones as version 5 does, so a
-// rendering stamped 4 can hold either.
-//
-// Version 4 writes each blank line between two items of a list once; versions 1 and 3 wrote two
-// lines for each blank line they counted there, the first carrying its containers' prefix with the
-// space after it. Version 2 was that change alone, on a build without version 3's.
-const RendererVersion = 13
+const RendererVersion = 14
 
 type renderer struct {
 	b                                  bytes.Buffer
@@ -90,6 +25,7 @@ type renderer struct {
 	breakLineHTML                      map[*Node]bool
 	openers, escapedOpeners            []angleOpener
 	segments                           *runSegments
+	addresses                          *typedAddresses
 	markRuns                           []markRun
 	footnoteLineAt                     int
 	footnoteLabel                      string
@@ -103,16 +39,7 @@ type renderer struct {
 	err                                error
 	blockOffsets                       []BlockOffset
 	layout                             *Layout
-	mode                               renderMode
-	inlinePrefix                       string
-	rungs                              *spellRungs
-	topBlock                           int
-	tops                               []topRange
-	memo                               *spellMemo
-	budget                             *spellBudget
 }
-
-type topRange struct{ from, to int }
 
 type BlockOffset struct {
 	ID         string
@@ -130,8 +57,8 @@ func Render(doc *Node) (string, error) {
 	return r.b.String(), nil
 }
 
-func renderSpanlessIn(doc *Node, q *searcher) (string, error) {
-	r, err := renderAsGivenIn(doc, 0, q)
+func renderSpanless(doc *Node) (string, error) {
+	r, err := render(doc, 0)
 	if err != nil {
 		return "", err
 	}
@@ -173,103 +100,34 @@ func render(doc *Node, spanCells int) (*renderer, error) {
 	return renderDocument(doc, spanCells, true, false)
 }
 
-func renderIn(doc *Node, spanCells int, q *searcher) (*renderer, error) {
-	return renderDocumentIn(doc, spanCells, true, false, q)
-}
-
-type renderMode int
-
-const (
-	renderSpelled renderMode = iota
-	renderAsGiven
-	renderBase
-)
-
 func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *renderer, err error) {
-	return renderDocumentIn(doc, spanCells, validate, recordLayout, nil)
-}
-
-func renderDocumentIn(doc *Node, spanCells int, validate, recordLayout bool, q *searcher) (r *renderer, err error) {
 	defer recoverPanic(&r, &err, "rendering a document")
-	if err := checkedDoc(doc, validate); err != nil {
-		return nil, err
-	}
-	if !HoldsCandidate(doc) {
-		return writeDocument(doc, spanCells, recordLayout, renderSpelled, nil)
-	}
-	if q != nil {
-		searched, err := q.settled(doc, spanCells)
-		if err != nil {
-			return nil, err
+	if doc == nil || doc.Type != "doc" {
+		if doc == nil {
+			return nil, fmt.Errorf("%w: Render wants a doc, got nil", ErrSchema)
 		}
-		return searched.speller.r, nil
-	}
-	s := newDocumentSpeller(doc, spanCells, recordLayout)
-	if err := s.settle(); err != nil {
-		return nil, err
-	}
-	return s.r, nil
-}
-
-func renderDocumentWith(doc *Node, spanCells int, validate, recordLayout bool, mode renderMode, u *spellBudget) (r *renderer, err error) {
-	defer recoverPanic(&r, &err, "rendering a document")
-	if err := checkedDoc(doc, validate); err != nil {
-		return nil, err
-	}
-	return writeDocumentDeciding(doc, spanCells, recordLayout, mode, nil, true, u)
-}
-
-func renderAsGivenIn(doc *Node, spanCells int, q *searcher) (r *renderer, err error) {
-	defer recoverPanic(&r, &err, "rendering a document")
-	if err := checkedDoc(doc, true); err != nil {
-		return nil, err
-	}
-	rungs, err := asGivenRungsIn(doc, spanCells, q)
-	if err != nil {
-		return nil, err
-	}
-	return writeDocumentDeciding(doc, spanCells, false, renderAsGiven, rungs, true, nil)
-}
-
-func checkedDoc(doc *Node, validate bool) error {
-	if doc == nil {
-		return fmt.Errorf("%w: Render wants a doc, got nil", ErrSchema)
-	}
-	if doc.Type != "doc" {
-		return fmt.Errorf("%w: Render wants a doc, got %q", ErrSchema, doc.Type)
+		return nil, fmt.Errorf("%w: Render wants a doc, got %q", ErrSchema, doc.Type)
 	}
 	if validate {
-		return doc.Validate()
+		if err := doc.Validate(); err != nil {
+			return nil, err
+		}
 	}
-	return nil
-}
-
-func writeDocument(doc *Node, spanCells int, recordLayout bool, mode renderMode, rungs *spellRungs) (*renderer, error) {
-	return writeDocumentDeciding(doc, spanCells, recordLayout, mode, rungs, true, nil)
-}
-
-func writeDocumentDeciding(doc *Node, spanCells int, recordLayout bool, mode renderMode, rungs *spellRungs, decide bool, u *spellBudget) (*renderer, error) {
 	written := asWritten(doc)
-	if mode == renderBase {
-		written = languagesAsTheBaseWrites(written)
-	}
 	breakLineHTML := htmlOnBreakLines(doc, written)
 	doc = written
 	if holdsOnlyAnEmptyParagraph(doc) {
-		r := &renderer{spanBudget: spanCells, rungs: rungs}
-		if rungs != nil {
-			r.tops = []topRange{{}}
-		}
+		r = &renderer{spanBudget: spanCells}
 		if recordLayout {
 			r.layout = onlyAnEmptyParagraphLayout()
 		}
 		return r, nil
 	}
 	labels := definedFootnoteLabels(doc)
-	r := renderBlocks(doc, labels, breakLineHTML, false, spanCells, recordLayout, mode, rungs, u)
+	r = renderBlocks(doc, labels, breakLineHTML, false, spanCells, recordLayout)
 	blankEmptyCode := r.wroteBlankEmptyCode
-	if decide && r.err == nil && r.wroteBlankEmptyCode && holdsBrowserOnlyShape(r.b.Bytes(), u) {
-		r = renderBlocks(doc, labels, breakLineHTML, true, spanCells, recordLayout, mode, rungs, u)
+	if r.err == nil && r.wroteBlankEmptyCode && holdsBrowserOnlyShape(r.b.Bytes()) {
+		r = renderBlocks(doc, labels, breakLineHTML, true, spanCells, recordLayout)
 	}
 	if r.err != nil {
 		return nil, r.err
@@ -280,8 +138,8 @@ func writeDocumentDeciding(doc *Node, spanCells int, recordLayout bool, mode ren
 	return r, nil
 }
 
-func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool, mode renderMode, rungs *spellRungs, u *spellBudget) *renderer {
-	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells, mode: mode, rungs: rungs, budget: u}
+func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool) *renderer {
+	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells}
 	if recordLayout {
 		r.layout = newLayout(len(doc.Children))
 	}
@@ -289,21 +147,17 @@ func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bo
 	if r.err != nil {
 		return r
 	}
-	r.openingRule(doc)
-	return r
-}
-
-func (r *renderer) openingRule(doc *Node) {
 	if doc.Children[0].Type == "hr" {
 		if front, _, _ := parseFrontmatterBlock(r.b.Bytes()); front != nil || holdsAContainerTheBrowserDrops(doc) {
 			copy(r.b.Bytes(), "***")
 		}
 	}
+	return r
 }
 
-func holdsBrowserOnlyShape(markdown []byte, u *spellBudget) bool {
+func holdsBrowserOnlyShape(markdown []byte) bool {
 	_, rest, unclosed := parseFrontmatterBlock(markdown)
-	root, err := blockReader.parse(markdown[rest:], unclosed, u.reading(readBackBudget()), fromStart)
+	root, err := blockReader.parse(markdown[rest:], unclosed, readBackBudget(), fromStart)
 	return err == nil && browserOnlyShape(root) != ""
 }
 
@@ -362,12 +216,7 @@ func (r *renderer) blocks(nodes []*Node, prefix string) {
 		}
 		r.otherListMarker = otherMarkers[i]
 		spans := r.spanBudget
-		r.topBlock = i
-		from := r.b.Len()
 		r.block(n, prefix)
-		if r.rungs != nil {
-			r.tops = append(r.tops, topRange{from, r.b.Len()})
-		}
 		if r.layout != nil {
 			r.layout.record(r, n, otherMarkers[i], spans)
 		}
@@ -437,7 +286,7 @@ func (r *renderer) block(n *Node, prefix string) {
 	}
 	switch n.Type {
 	case "paragraph":
-		r.paragraphInline(n, prefix)
+		r.paragraphInline(n.Children, prefix)
 	case "heading":
 		r.heading(n, prefix)
 	case "blockquote":
@@ -451,9 +300,6 @@ func (r *renderer) block(n *Node, prefix string) {
 	case "code_block":
 		language := attrsOf[CodeBlockAttrs](n.Attrs.Core).Language.Value()
 		fence := codeBlockFence(n)
-		if r.mode != renderBase {
-			language = spelledLanguage(language, fence[0])
-		}
 		if emptyCode(n) && r.emptyCodeWrittenBare() {
 			r.writeSyntax(fence + language + "\n" + prefix + fence)
 			return
@@ -574,90 +420,23 @@ func typedFence(n *Node, column int) int {
 
 func (r *renderer) heading(n *Node, prefix string) {
 	level := HeadingLevel(n)
-	if holdsHardBreak(n.Children) {
-		if level <= 2 {
-			r.setextHeading(n.Children, prefix, level)
-			return
+	if !holdsHardBreak(n.Children) {
+		r.writeSyntax(strings.Repeat("#", level) + " ")
+		r.headingInline(n.Children, prefix)
+		return
+	}
+	switch level {
+	case 1, 2:
+		underline := "---"
+		if level == 1 {
+			underline = "==="
 		}
+		r.setextInline(n.Children, prefix)
+		r.writeSyntax("\n" + prefix + underline)
+	default:
 		r.writeSyntax(strings.Repeat("#", level) + " ")
 		r.headingInline(hardBreaksAsSpaces(n.Children), prefix)
-		return
 	}
-	if r.mode != renderBase && level <= 2 {
-		switch {
-		case holdsCodeLineFeed(n.Children):
-			if r.mode != renderAsGiven || r.rungs.writesSetext(r.topBlock, n) {
-				r.setextHeading(n.Children, prefix, level)
-				return
-			}
-		case r.mode != renderAsGiven && holdsHTMLLineFeed(n.Children):
-			r.setextHeading(n.Children, prefix, level)
-			return
-		case holdsTitleLineBreak(n.Children) && (len(n.Children) == 0 || n.Children[0].Type != "html"):
-			r.shorterHeading(n, prefix, level)
-			return
-		case r.rungs.otherHeadingForm(r.topBlock, n):
-			r.setextHeading(n.Children, prefix, level)
-			return
-		}
-	}
-	r.writeSyntax(strings.Repeat("#", level) + " ")
-	r.headingInline(n.Children, prefix)
-}
-
-func (r *renderer) setextHeading(nodes []*Node, prefix string, level int) {
-	underline := "---"
-	if level == 1 {
-		underline = "==="
-	}
-	r.setextInline(nodes, prefix)
-	r.writeSyntax("\n" + prefix + underline)
-}
-
-func (r *renderer) shorterHeading(n *Node, prefix string, level int) {
-	start := r.b.Len()
-	r.setextHeading(n.Children, prefix, level)
-	if r.err != nil {
-		return
-	}
-	setext := string(r.b.Bytes()[start:])
-	r.b.Truncate(start)
-	r.writeSyntax(strings.Repeat("#", level) + " ")
-	r.headingInline(n.Children, prefix)
-	if r.err == nil && len(setext) < r.b.Len()-start {
-		r.b.Truncate(start)
-		r.writeSyntax(setext)
-	}
-}
-
-func holdsCodeLineFeed(nodes []*Node) bool {
-	for _, node := range nodes {
-		if isCodeText(node) && strings.IndexByte(node.Text, '\n') >= 0 {
-			return true
-		}
-	}
-	return false
-}
-
-func holdsHTMLLineFeed(nodes []*Node) bool {
-	for _, node := range nodes {
-		if node.Type == "html" && strings.IndexByte(attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value(), '\n') >= 0 {
-			return true
-		}
-	}
-	return false
-}
-
-func holdsTitleLineBreak(nodes []*Node) bool {
-	for _, node := range nodes {
-		if node.Type == "image" && imageTitleLineFeed(node) {
-			return true
-		}
-		if _, titled := titledLink(node); node.Type == "text" && titled {
-			return true
-		}
-	}
-	return false
 }
 
 func (r *renderer) list(n *Node, prefix string) {
@@ -729,7 +508,9 @@ func opensWithUnwrittenParagraph(item *Node) bool {
 
 func opensWithEmptyParagraph(item *Node) bool {
 	children := item.Children
-	return len(children) > 0 && children[0].Type == "paragraph" && len(children[0].Children) == 0
+	return len(children) > 0 && children[0].Type == "paragraph" && !slices.ContainsFunc(children[0].Children, func(child *Node) bool {
+		return child.Type != "hardbreak" || attrsOf[HardbreakAttrs](child.Attrs.Core).IsInline.Value()
+	})
 }
 
 func (r *renderer) itemBlocks(blocks []*Node, spread bool, prefix, indent string, firstRule bool) {
@@ -739,9 +520,8 @@ func (r *renderer) itemBlocks(blocks []*Node, spread bool, prefix, indent string
 		if index > 0 {
 			blanks := 0
 			previous := blocks[index-1]
-			joins := afterParagraph && (r.interruptsParagraph(child) || r.closedHTMLBlock(previous))
-			if spread || afterParagraph && child.Type == "paragraph" && !joins || previous.Type == "table" && continuesTable(child) ||
-				!opensAfterBlock(previous, child) && blockEndsInParagraph(previous) && !joins || mergesIntoQuote(previous, child) {
+			if spread || afterParagraph && child.Type == "paragraph" || previous.Type == "table" && continuesTable(child) ||
+				!opensAfterBlock(previous, child) && blockEndsInParagraph(previous) || mergesIntoQuote(previous, child) {
 				blanks = 1
 			}
 			if isList(previous) {
@@ -769,25 +549,6 @@ func (r *renderer) itemBlocks(blocks []*Node, spread bool, prefix, indent string
 		r.otherListMarker = otherMarkers[index]
 		r.block(child, indent)
 	}
-}
-
-func (r *renderer) interruptsParagraph(paragraph *Node) bool {
-	_, kind := r.blockOfHTML(paragraph)
-	return interruptsAParagraph(kind)
-}
-
-func (r *renderer) closedHTMLBlock(paragraph *Node) bool {
-	value, kind := r.blockOfHTML(paragraph)
-	return htmlFlowEnds(kind, value[strings.LastIndexByte(value, '\n')+1:])
-}
-
-func (r *renderer) blockOfHTML(paragraph *Node) (string, ast.HTMLBlockType) {
-	if r.mode == renderBase || paragraph.Type != "paragraph" || len(paragraph.Children) != 1 || paragraph.Children[0].Type != "html" {
-		return "", 0
-	}
-	value := attrsOf[HTMLAttrs](paragraph.Children[0].Attrs.Core).Value.Value()
-	first, _, _ := strings.Cut(value, "\n")
-	return value, htmlFlowKind(first, 0)
 }
 
 func (r *renderer) writeCodeText(node *Node, prefix string) {
@@ -984,191 +745,33 @@ func asciiControl(char rune) bool {
 	return char < ' ' || char == 0x7f
 }
 
-func (r *renderer) writeTitle(title string, context inlineContext) {
+func titleSuffix(title string, escapePipes bool) string {
 	if title == "" {
-		return
+		return ""
 	}
-	escapePipes := context.tableCell
-	references := r.rungs.titleReferences(r.topBlock, title)
-	if !references && (r.mode == renderBase || strings.IndexByte(title, '\n') < 0) {
-		r.writeSyntax(quotedTitle(title, '"', escapePipes))
-		return
-	}
-	oneLine := references || context.tableCell || context.heading
-	var lineSoFar string
-	if !oneLine {
-		lineSoFar = r.titleLine()
-	}
-	key := titleKey{title: title, lineSoFar: lineSoFar, escapePipes: escapePipes, oneLine: oneLine, inContainer: len(r.scopes) > 0}
-	written, held := r.memo.spelledTitle(key)
-	switch {
-	case held:
-	case oneLine:
-		written = oneLineTitle(title, escapePipes)
-	case r.titleLinesReadOn(lineSoFar, title, escapePipes):
-		written = quotedTitle(title, '"', escapePipes)
-	default:
-		for _, delimiter := range []byte{'"', '\'', '('} {
-			if spelled := r.spelledTitle(lineSoFar, title, delimiter, escapePipes); written == "" || len(spelled) < len(written) {
-				written = spelled
-			}
-		}
-	}
-	if !held {
-		r.memo.keepTitle(key, written)
-	}
-	r.writeSyntax(written)
-}
-
-func quotedTitle(title string, delimiter byte, escapePipes bool) string {
-	return " " + string(delimiter) + titleText(title, 0, len(title), delimiter, escapePipes) + string(titleCloser(delimiter))
-}
-
-func titleCloser(delimiter byte) byte {
-	if delimiter == '(' {
-		return ')'
-	}
-	return delimiter
-}
-
-func titleText(title string, from, to int, delimiter byte, escapePipes bool) string {
 	var written strings.Builder
-	written.Grow(to - from)
-	for index := from; index < to; index++ {
+	written.Grow(len(title) + len(` ""`))
+	written.WriteString(` "`)
+	for index := range len(title) {
 		char := title[index]
 		switch {
-		case char == '\\' || char == delimiter || delimiter == '(' && char == ')' || char == '|' && escapePipes:
+		case char == '\\' || char == '"' || char == '|' && escapePipes:
 			written.WriteByte('\\')
 		case char == '&':
 			if _, _, ok := characterReferenceAt(title, index); ok {
 				written.WriteByte('\\')
 			}
 		case char == '\r':
-			written.WriteString(numericEntity('\r'))
+			written.WriteString("&#13;")
+			continue
+		case char == '\n':
+			written.WriteString("&#10;")
 			continue
 		}
 		written.WriteByte(char)
 	}
+	written.WriteByte('"')
 	return written.String()
-}
-
-func titleLines(title string, delimiter byte, escapePipes bool) []string {
-	var lines []string
-	for from := 0; ; {
-		end := strings.IndexByte(title[from:], '\n')
-		if end < 0 {
-			return append(lines, titleText(title, from, len(title), delimiter, escapePipes))
-		}
-		lines = append(lines, titleText(title, from, from+end, delimiter, escapePipes))
-		from += end + 1
-	}
-}
-
-func (r *renderer) titleLinesReadOn(lineSoFar, title string, escapePipes bool) bool {
-	lines := titleLines(title, '"', escapePipes)
-	before := titleHead(lineSoFar, lines[0], '"')
-	for index := 1; index < len(lines); index++ {
-		line := lines[index]
-		if index == len(lines)-1 {
-			line += `")`
-		}
-		if !r.titleLineReadsOn(before, line) {
-			return false
-		}
-		before = appendToLine("", lines[index])
-	}
-	return true
-}
-
-func (r *renderer) titleLine() string {
-	written := r.b.Bytes()
-	start := markdownLineStart(written, len(written))
-	line := r.heldEscaped(start, min(len(written), start+len(r.inlinePrefix)+lineBeforeBytes))
-	return strings.TrimPrefix(string(line), r.inlinePrefix)
-}
-
-func titleHead(line, first string, delimiter byte) string {
-	if len(line) >= lineBeforeBytes {
-		return line[:lineBeforeBytes]
-	}
-	var head strings.Builder
-	head.Grow(min(len(line)+2+len(first), lineBeforeBytes+1))
-	head.WriteString(line)
-	head.WriteByte(' ')
-	head.WriteByte(delimiter)
-	head.WriteString(first[:min(len(first), max(lineBeforeBytes-head.Len(), 0))])
-	return head.String()[:min(head.Len(), lineBeforeBytes)]
-}
-
-func (r *renderer) heldEscaped(from, to int) []byte {
-	written := r.b.Bytes()[from:to]
-	if held := r.heldLineStart; r.mode != renderBase && held != nil && held.at >= from && held.at < to {
-		return slices.Concat(written[:held.at-from], []byte{'\\'}, written[held.at-from:])
-	}
-	return written
-}
-
-func (r *renderer) titleLineReadsOn(before, line string) bool {
-	if line == "" || line[0] == ' ' || line[0] == '\t' {
-		return false
-	}
-	return !paragraphLineOpens(func() string { return before }, line, len(r.scopes) > 0, r.budget)
-}
-
-func oneLineTitle(title string, escapePipes bool) string {
-	var written string
-	for _, delimiter := range []byte{'"', '\'', '('} {
-		lines := titleLines(title, delimiter, escapePipes)
-		spelled := " " + string(delimiter) + strings.Join(lines, numericEntity('\n')) + string(titleCloser(delimiter))
-		if written == "" || len(spelled) < len(written) {
-			written = spelled
-		}
-	}
-	return written
-}
-
-func (r *renderer) spelledTitle(lineSoFar, title string, delimiter byte, escapePipes bool) string {
-	lines := titleLines(title, delimiter, escapePipes)
-	closer := string(titleCloser(delimiter))
-	var written strings.Builder
-	written.WriteString(" " + string(delimiter) + lines[0])
-	before := titleHead(lineSoFar, lines[0], delimiter)
-	for index := 1; index < len(lines); index++ {
-		next, tail := lines[index], ""
-		if index == len(lines)-1 {
-			tail = closer + ")"
-		}
-		if before != "" {
-			if next == "" || r.titleLineReadsOn(before, next+tail) {
-				written.WriteString("\n" + next)
-				before = appendToLine("", next)
-				continue
-			}
-			if line, ok := titleBackslashed(next); ok && r.titleLineReadsOn(before, line+tail) {
-				written.WriteString("\n" + line)
-				before = appendToLine("", line)
-				continue
-			}
-		}
-		written.WriteString(numericEntity('\n') + next)
-		before = appendToLine(before, numericEntity('\n'), next)
-	}
-	written.WriteString(closer)
-	return written.String()
-}
-
-func titleBackslashed(line string) (string, bool) {
-	digits := 0
-	for digits < len(line) && digits < 9 && line[digits] >= '0' && line[digits] <= '9' {
-		digits++
-	}
-	if digits > 0 && digits < len(line) && (line[digits] == '.' || line[digits] == ')') {
-		return line[:digits] + `\` + line[digits:], true
-	}
-	if isASCIIPunctuation(line[0]) && line[0] != '\\' {
-		return `\` + line, true
-	}
-	return "", false
 }
 
 func escapeTablePipes(value string, escapePipes bool) string {
@@ -1235,7 +838,7 @@ func writtenTree(node *Node, lineBreaks, alike bool) *Node {
 	if marksKept && childrenKept {
 		return node
 	}
-	return &Node{Type: node.Type, Attrs: node.Attrs, Text: node.Text, Marks: marks, Children: children, source: node.source}
+	return &Node{Type: node.Type, Attrs: node.Attrs, Text: node.Text, Marks: marks, Children: children}
 }
 
 func renderedMarks(marks []Mark) ([]Mark, bool) {
@@ -1286,7 +889,7 @@ func childrenAsWritten(node *Node, lineBreaks, alike bool) ([]*Node, bool) {
 			copy(out, children[:index])
 		}
 		if mergeable {
-			out[len(out)-1] = &Node{Type: "text", Attrs: previous.Attrs, Marks: previous.Marks, Children: previous.Children, source: previous.source}
+			out[len(out)-1] = &Node{Type: "text", Attrs: previous.Attrs, Marks: previous.Marks, Children: previous.Children}
 			run.WriteString(previous.Text)
 			run.WriteString(clean.Text)
 			merged = true
@@ -1312,7 +915,25 @@ func childrenAsWritten(node *Node, lineBreaks, alike bool) ([]*Node, bool) {
 		out = writtenLineBreaks(out)
 		kept = false
 	}
+	if last := len(out) - 1; textblock && last >= 0 && out[last].Type == "hardbreak" {
+		end := last
+		for end > 0 && out[end-1].Type == "hardbreak" {
+			end--
+		}
+		if !breakHoldsHTML(node, out[:end]) {
+			out, kept = out[:end:end], false
+		}
+	}
 	return out, kept
+}
+
+func breakHoldsHTML(textblock *Node, nodes []*Node) bool {
+	if textblock.Type == "paragraph" {
+		return len(nodes) == 1 && nodes[0].Type == "html"
+	}
+	return slices.ContainsFunc(nodes, func(node *Node) bool {
+		return node.Type == "html" && strings.Contains(attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value(), "\n")
+	})
 }
 
 func holdsLineBreakToWrite(nodes []*Node) bool {
@@ -1391,7 +1012,7 @@ func charactersWrittenTree(node *Node, literalBlocks bool) *Node {
 	case holdsNul(node):
 		written = withNulsWritten(node, children)
 	case !kept:
-		written = &Node{Type: node.Type, Attrs: node.Attrs, Text: node.Text, Marks: node.Marks, Children: children, source: node.source}
+		written = &Node{Type: node.Type, Attrs: node.Attrs, Text: node.Text, Marks: node.Marks, Children: children}
 	}
 	return literalLineFeeds(written)
 }
@@ -1402,7 +1023,7 @@ func literalLineFeeds(node *Node) *Node {
 		if !HasMark(node, "inlineCode") || !HoldsALoneCR(node.Text) {
 			return node
 		}
-		return &Node{Type: node.Type, Attrs: node.Attrs, Text: LoneCRLineFeeds(node.Text), Marks: node.Marks, Children: node.Children, source: node.source}
+		return &Node{Type: node.Type, Attrs: node.Attrs, Text: LoneCRLineFeeds(node.Text), Marks: node.Marks, Children: node.Children}
 	case "html":
 		value, held := attrsOf[HTMLAttrs](node.Attrs.Core).Value.Get()
 		if !held || !HoldsALoneCR(value) {
@@ -1410,10 +1031,10 @@ func literalLineFeeds(node *Node) *Node {
 		}
 		attrs := node.Attrs
 		attrs.Core = HTMLAttrs{Value: Some(LoneCRLineFeeds(value))}
-		return &Node{Type: node.Type, Attrs: attrs, Text: node.Text, Marks: node.Marks, Children: node.Children, source: node.source}
+		return &Node{Type: node.Type, Attrs: attrs, Text: node.Text, Marks: node.Marks, Children: node.Children}
 	case "frontmatter":
 		if children, changed := textLineFeeds(node.Children); changed {
-			return &Node{Type: node.Type, Attrs: node.Attrs, Text: node.Text, Marks: node.Marks, Children: children, source: node.source}
+			return &Node{Type: node.Type, Attrs: node.Attrs, Text: node.Text, Marks: node.Marks, Children: children}
 		}
 	case "code_block":
 		return codeBlockLineFeeds(node)
@@ -1423,62 +1044,33 @@ func literalLineFeeds(node *Node) *Node {
 
 func codeBlockLineFeeds(node *Node) *Node {
 	children, changed := textLineFeeds(node.Children)
-	if !changed {
-		return node
-	}
-	return &Node{Type: node.Type, Attrs: node.Attrs, Text: node.Text, Marks: node.Marks, Children: children, source: node.source}
-}
-
-func languagesAsTheBaseWrites(node *Node) *Node {
-	if node.Type == "code_block" {
-		return languageLinesAsCode(node)
-	}
-	var children []*Node
-	for index, child := range node.Children {
-		written := languagesAsTheBaseWrites(child)
-		if written == child {
-			continue
-		}
-		if children == nil {
-			children = slices.Clone(node.Children)
-		}
-		children[index] = written
-	}
-	if children == nil {
-		return node
-	}
-	return &Node{Type: node.Type, Attrs: node.Attrs, Text: node.Text, Marks: node.Marks, Children: children, source: node.source}
-}
-
-func languageLinesAsCode(node *Node) *Node {
 	core := attrsOf[CodeBlockAttrs](node.Attrs.Core)
 	language, held := core.Language.Get()
 	if !held || !strings.ContainsAny(language, "\r\n") {
-		return node
+		if !changed {
+			return node
+		}
+		return &Node{Type: node.Type, Attrs: node.Attrs, Text: node.Text, Marks: node.Marks, Children: children}
 	}
-	first, rest := languageLines(language)
-	core.Language = Some(first)
+	first, rest, _ := strings.Cut(LoneCRLineFeeds(language), "\n")
+	core.Language = Some(strings.TrimSuffix(first, "\r"))
 	attrs := node.Attrs
 	attrs.Core = core
 	moved := rest
 	if !emptyCode(node) {
 		moved += "\n"
 	}
-	children := node.Children
 	switch {
 	case len(children) > 0 && children[0].Type == "text":
-		children = slices.Clone(children)
+		if !changed {
+			children = slices.Clone(children)
+		}
 		text := children[0]
 		children[0] = &Node{Type: text.Type, Attrs: text.Attrs, Text: moved + text.Text, Marks: text.Marks, Children: text.Children}
 	case moved != "":
 		children = append([]*Node{{Type: "text", Text: moved}}, children...)
 	}
-	return &Node{Type: node.Type, Attrs: attrs, Text: node.Text, Marks: node.Marks, Children: children, source: node.source}
-}
-
-func languageLines(language string) (first, rest string) {
-	first, rest, _ = strings.Cut(LoneCRLineFeeds(language), "\n")
-	return strings.TrimSuffix(first, "\r"), rest
+	return &Node{Type: node.Type, Attrs: attrs, Text: node.Text, Marks: node.Marks, Children: children}
 }
 
 func textLineFeeds(nodes []*Node) ([]*Node, bool) {
@@ -1490,7 +1082,7 @@ func textLineFeeds(nodes []*Node) ([]*Node, bool) {
 		if !changed {
 			out, changed = slices.Clone(nodes), true
 		}
-		out[index] = &Node{Type: node.Type, Attrs: node.Attrs, Text: LoneCRLineFeeds(node.Text), Marks: node.Marks, Children: node.Children, source: node.source}
+		out[index] = &Node{Type: node.Type, Attrs: node.Attrs, Text: LoneCRLineFeeds(node.Text), Marks: node.Marks, Children: node.Children}
 	}
 	return out, changed
 }
@@ -1519,7 +1111,7 @@ func LoneCRLineFeeds(text string) string {
 
 func withNulsWritten(node *Node, children []*Node) *Node {
 	attrs, _ := node.Attrs.mapStrings(node.Type, false, nulAsReplacement)
-	out := &Node{Type: node.Type, Attrs: attrs, Text: nulAsReplacement(node.Text), Marks: slices.Clone(node.Marks), Children: children, source: node.source}
+	out := &Node{Type: node.Type, Attrs: attrs, Text: nulAsReplacement(node.Text), Marks: slices.Clone(node.Marks), Children: children}
 	for i := range out.Marks {
 		mark := &out.Marks[i]
 		mark.Attrs, _ = mark.Attrs.mapStrings(mark.Type, false, nulAsReplacement)
@@ -1529,15 +1121,15 @@ func withNulsWritten(node *Node, children []*Node) *Node {
 
 func writtenLineBreaks(nodes []*Node) []*Node {
 	out := make([]*Node, 0, len(nodes))
-	appendText := func(text string, marks []Mark, source sourceRungs) {
+	appendText := func(text string, marks []Mark) {
 		if text == "" {
 			return
 		}
 		if last := len(out) - 1; last >= 0 && out[last].Type == "text" && marksEqual(out[last].Marks, marks) {
-			out[last] = &Node{Type: "text", Text: out[last].Text + text, Marks: marks, source: out[last].source}
+			out[last] = &Node{Type: "text", Text: out[last].Text + text, Marks: marks}
 			return
 		}
-		out = append(out, &Node{Type: "text", Text: text, Marks: marks, source: source})
+		out = append(out, &Node{Type: "text", Text: text, Marks: marks})
 	}
 	onlyWhitespaceAfter := make([]bool, len(nodes))
 	whitespace := true
@@ -1549,7 +1141,7 @@ func writtenLineBreaks(nodes []*Node) []*Node {
 	for index, node := range nodes {
 		switch {
 		case node.Type == "hardbreak" && attrsOf[HardbreakAttrs](node.Attrs.Core).IsInline.Value():
-			appendText(" ", nil, sourceRungs{})
+			appendText(" ", nil)
 		case node.Type == "text" && !HasMark(node, "inlineCode") && strings.Contains(node.Text, "\n"):
 			value := node.Text
 			lastNonWhitespace := len(strings.TrimRightFunc(value, unicode.IsSpace))
@@ -1557,20 +1149,20 @@ func writtenLineBreaks(nodes []*Node) []*Node {
 			for {
 				lineEnd := strings.IndexByte(value[lineStart:], '\n')
 				if lineEnd < 0 {
-					appendText(value[lineStart:], node.Marks, node.source)
+					appendText(value[lineStart:], node.Marks)
 					break
 				}
 				lineEnd += lineStart
-				appendText(value[lineStart:lineEnd], node.Marks, node.source)
+				appendText(value[lineStart:lineEnd], node.Marks)
 				if lastNonWhitespace <= lineEnd+1 && onlyWhitespaceAfter[index] {
-					appendText("\n", node.Marks, node.source)
+					appendText("\n", node.Marks)
 				} else {
 					out = append(out, &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}})
 				}
 				lineStart = lineEnd + 1
 			}
 		case node.Type == "text":
-			appendText(node.Text, node.Marks, node.source)
+			appendText(node.Text, node.Marks)
 		default:
 			out = append(out, node)
 		}

@@ -1,3 +1,0 @@
-- [x] WORDS
-
-  <![CDATA[ x ]]>

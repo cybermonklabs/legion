@@ -179,7 +179,7 @@ func (c *client) doStatus(ctx context.Context, method, url string, body []byte, 
 			envelope.AnswerID = resp.Header.Get(answerIDHeader)
 		}
 		var retryAfter time.Duration
-		if resp.StatusCode == http.StatusServiceUnavailable {
+		if resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusTooManyRequests {
 			retryAfter, _ = serverwait.Read(resp.Header, time.Now())
 			if !cipherclient.IsPolicyStale(resp.StatusCode, envelope.Code) {
 				retryAfter = min(retryAfter, maxRetryAfter)
@@ -280,6 +280,7 @@ type RequestResult struct {
 	Approver        *string          `json:"approver"`
 	LifetimeSeconds *int             `json:"lifetime_seconds"`
 	Coalesced       bool             `json:"coalesced,omitempty"`
+	FreshGrant      bool             `json:"fresh_grant,omitempty"`
 	Detail          *string          `json:"detail"`
 	ApproveURL      string           `json:"approve_url"`
 	// JudgeDeciding is true while the model judge holds the request: no person is asked unless
@@ -288,29 +289,29 @@ type RequestResult struct {
 	JudgeDeciding bool `json:"judge_deciding"`
 }
 
-// createRequestBody carries the signed request, the optional session identifier for wake and
-// diagnostics, and the optional predecessor grant identifier for renewal.
 type createRequestBody struct {
-	Request   string  `json:"request"`
-	SessionID *string `json:"session_id"`
-	Replaces  string  `json:"replaces,omitempty"`
+	Request    string  `json:"request"`
+	SessionID  *string `json:"session_id"`
+	Replaces   string  `json:"replaces,omitempty"`
+	FreshGrant bool    `json:"fresh_grant,omitempty"`
 }
 
 func (c *client) CreateRequest(ctx context.Context, signer Signer, names []string, reason string, lifetimeSeconds *int, sessionID string, locations []string) (RequestResult, []byte, error) {
-	return c.createRequest(ctx, signer, names, reason, lifetimeSeconds, sessionID, locations, "")
+	return c.createRequest(ctx, signer, names, reason, lifetimeSeconds, sessionID, locations, createRequestBody{})
 }
 
-func (c *client) createRequest(ctx context.Context, signer Signer, names []string, reason string, lifetimeSeconds *int, sessionID string, locations []string, replaces string) (RequestResult, []byte, error) {
+func (c *client) createRequest(ctx context.Context, signer Signer, names []string, reason string, lifetimeSeconds *int, sessionID string, locations []string, body createRequestBody) (RequestResult, []byte, error) {
+	if sessionID != "" {
+		body.SessionID = &sessionID
+	}
 	build := func() ([]byte, error) {
 		requestObject, err := signer.SignRequestObject(c.baseURL, names, reason, lifetimeSeconds, locations)
 		if err != nil {
 			return nil, fmt.Errorf("sign request object: %w", err)
 		}
-		var sessionIDPtr *string
-		if sessionID != "" {
-			sessionIDPtr = &sessionID
-		}
-		return json.Marshal(createRequestBody{Request: requestObject, SessionID: sessionIDPtr, Replaces: replaces})
+		signed := body
+		signed.Request = requestObject
+		return json.Marshal(signed)
 	}
 	raw, err := cipherclient.RetryPolicyStale(ctx, nil, "request a grant", func(ctx context.Context) ([]byte, error) {
 		_, raw, err := c.doProofBuilt(ctx, signer, http.MethodPost, "/v1/requests", build)
@@ -322,6 +323,9 @@ func (c *client) createRequest(ctx context.Context, signer Signer, names []strin
 	var result RequestResult
 	if err := c.decode(raw, &result, "decode create request response"); err != nil {
 		return RequestResult{}, nil, err
+	}
+	if body.FreshGrant && (!result.FreshGrant || result.Coalesced || result.RequestID == "") {
+		return RequestResult{}, nil, errors.New("the broker did not confirm a fresh grant for the selected identity")
 	}
 	return result, raw, nil
 }

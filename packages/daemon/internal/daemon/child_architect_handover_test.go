@@ -10,12 +10,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
+// This test fails on main and is kept failing on purpose.
+// It fails at "the supervisor holds no planner claim": the test expects a
+// planner to run in the child's planning phase, and the child never reaches that phase.
+// Since dispatch://INFRA-3570, admission marks a first-phase child in_progress and leaves it in
+// the admitted phase; nothing moves it to planning. Do not make this test pass by seeding plan rows
+// that move the child to planning: it would then test the old admission path, not a child that the
+// task workflow runs. dispatch://INFRA-10356 holds the open product question; INFRA-9179 the rig.
 func TestAHandedOverChildKeepsItsArchitectsSession(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
 	token := mustClaimToken(t, doorChild, claim.RoleArchitect)
 
-	rig.written("release", childAt("todo", 2))
+	rig.personMoves("release", childAt("todo", 2), doorRootArchitect)
 	rig.drain()
 	first := launchesSince(rig.rt, token, 0)
 	if len(first) != 1 || first[0].Method != "Spawn" {

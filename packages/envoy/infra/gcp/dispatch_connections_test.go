@@ -38,6 +38,10 @@ func TestDispatchConnectionsPerPodIsTheServers(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, store.LeaseCallersFor(mask), leaseCallersFor(mask), word)
 		require.Equal(t, store.ConnectionsFor(mask, store.PoolSizes{}), dispatchRoleDemand(mask, nil), word)
+		for i, row := range &dispatchPoolTable {
+			require.Equal(t, server[i].FloorFor(mask), row.floorFor(mask), "%s floor for %s", row.name, word)
+			require.Equal(t, server[i].DefaultFor(mask), row.defaultFor(mask), "%s default for %s", row.name, word)
+		}
 		t.Run(word, func(t *testing.T) {
 			for i, row := range &dispatchPoolTable {
 				if !row.configurable || mask&row.roles == 0 {
@@ -54,6 +58,15 @@ func TestDispatchConnectionsPerPodIsTheServers(t *testing.T) {
 	}
 }
 
+// An entry whose roles include worker counts the background index builds' pool in its shared
+// size, set or not, as envoy-dispatch does: a worker entry that sets shared to 16 opens the 107
+// connections it opened before the builds had a pool of their own. The control is a demand that
+// keeps a set size as set, 113.
+func TestAWorkerEntrysSharedSizeHoldsTheBackgroundIndexBuildsPool(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, 107, dispatchRoleDemand(roles.Of(roles.Worker), &DispatchPoolSizesArgs{Shared: pulumi.IntRef(16)}))
+}
+
 func TestTheREADMEsConnectionBaselineIsThisBuilds(t *testing.T) {
 	t.Parallel()
 	readme, err := os.ReadFile("../docs/gcp-dispatch-inputs.md")
@@ -66,8 +79,8 @@ func TestTheREADMEsConnectionBaselineIsThisBuilds(t *testing.T) {
 	for _, sentence := range []string{
 		"`roles.server` is 5 times `dispatchConnectionsPerPod`: raise it with that constant.",
 		fmt.Sprintf("The instance's budget is 800 less 165 less 3, %d.", today),
-		fmt.Sprintf("the account holds 5 × `dispatchConnectionsPerPod` + 4, which this build's constant puts above %d", today),
-		fmt.Sprintf("This account assumes `migrateStep` off: with it on, the migrate Job is a sixth process, `roles.server` is 6 times `dispatchConnectionsPerPod`, %d in this build, the account and the `maxConnections` that covers it each grow by one `dispatchConnectionsPerPod`, and the app pods and the migrate Job render `DISPATCH_CONNECTION_PROCESSES=6`.", 6*dispatchConnectionsPerPod),
+		fmt.Sprintf("the account holds 5 × `dispatchConnectionsPerPod` + 7, which this build's constant puts above %d", today),
+		fmt.Sprintf("This account assumes `migrateStep` off: with it on, the two migrate Jobs are a sixth and a seventh process, `roles.server` is 7 times `dispatchConnectionsPerPod`, %d in this build, the account and the `maxConnections` that covers it each grow by two `dispatchConnectionsPerPod`, and the app pods and the migrate Job render `DISPATCH_CONNECTION_PROCESSES=7`.", 7*dispatchConnectionsPerPod),
 		"the app pods render `roles.server` as `DISPATCH_CONNECTION_BUDGET`, and `DISPATCH_CONNECTION_PROCESSES=5`.",
 		"while the `leases` pool stays at its entry's lease callers, its floor;",
 	} {
@@ -96,8 +109,8 @@ func TestTheREADMEsConnectionBaselineIsThisBuilds(t *testing.T) {
 	for _, p := range b.OtherProcesses {
 		others += p.Count * p.Connections
 	}
-	require.Equal(t, 4, others, "infra/docs/gcp-dispatch-inputs.md's block declares %d other connections; its sentence says 4", others)
-	require.Greater(t, server+others, today, "infra/docs/gcp-dispatch-inputs.md says 5 × dispatchConnectionsPerPod + 4 passes %d; at this build's %d it is %d", today, dispatchConnectionsPerPod, server+others)
+	require.Equal(t, 7, others, "infra/docs/gcp-dispatch-inputs.md's block declares %d other connections; its sentence says 7", others)
+	require.Greater(t, server+others, today, "infra/docs/gcp-dispatch-inputs.md says 5 × dispatchConnectionsPerPod + 7 passes %d; at this build's %d it is %d", today, dispatchConnectionsPerPod, server+others)
 	budget := &DispatchConnectionBudgetArgs{MaxConnections: b.MaxConnections, OtherDatabases: b.OtherDatabases, Roles: b.Roles}
 	for _, p := range b.OtherProcesses {
 		budget.OtherProcesses = append(budget.OtherProcesses, DispatchProcessArgs{Kind: p.Kind, Count: p.Count, Connections: p.Connections})
@@ -110,18 +123,18 @@ func TestTheREADMEsConnectionBaselineIsThisBuilds(t *testing.T) {
 
 	require.Equal(t, server, got.budget, "the app pods render roles.server, %d", server)
 
-	withJob := *budget
-	withJob.MaxConnections += dispatchConnectionsPerPod
-	withJob.Roles = maps.Clone(b.Roles)
-	withJob.Roles[dispatchServerRole] += dispatchConnectionsPerPod
+	withJobs := *budget
+	withJobs.MaxConnections += 2 * dispatchConnectionsPerPod
+	withJobs.Roles = maps.Clone(b.Roles)
+	withJobs.Roles[dispatchServerRole] += 2 * dispatchConnectionsPerPod
 	settings.migrateStep = true
-	budgets, err = newDispatchConnectionBudget(&withJob, settings)
-	require.NoError(t, err, "infra/docs/gcp-dispatch-inputs.md says its block, with roles.server and maxConnections each one dispatchConnectionsPerPod higher, holds the migrate Job; it is refused")
+	budgets, err = newDispatchConnectionBudget(&withJobs, settings)
+	require.NoError(t, err, "infra/docs/gcp-dispatch-inputs.md says its block, with roles.server and maxConnections each two dispatchConnectionsPerPod higher, holds the two migrate Jobs; it is refused")
 	got = budgets[settings.hostname]
-	require.Equal(t, pods+1, got.processes, "infra/docs/gcp-dispatch-inputs.md says the migrate Job is a sixth process; the roll holds %d", got.processes)
-	withJob.Roles[dispatchServerRole]--
-	_, err = newDispatchConnectionBudget(&withJob, settings)
-	require.ErrorContains(t, err, fmt.Sprintf("raise roles.server to at least %d", 6*dispatchConnectionsPerPod), "infra/docs/gcp-dispatch-inputs.md says roles.server is 6 times dispatchConnectionsPerPod with the migrate Job")
+	require.Equal(t, pods+2, got.processes, "infra/docs/gcp-dispatch-inputs.md says the two migrate Jobs are a sixth and a seventh process; the roll holds %d", got.processes)
+	withJobs.Roles[dispatchServerRole]--
+	_, err = newDispatchConnectionBudget(&withJobs, settings)
+	require.ErrorContains(t, err, fmt.Sprintf("raise roles.server to at least %d", 7*dispatchConnectionsPerPod), "infra/docs/gcp-dispatch-inputs.md says roles.server is 7 times dispatchConnectionsPerPod with the migrate Jobs")
 }
 
 func TestTheMigrateJobsConnectionsCountInTheBudget(t *testing.T) {
@@ -147,9 +160,9 @@ func TestTheMigrateJobsConnectionsCountInTheBudget(t *testing.T) {
 				MigrateStep:        row.step,
 			})
 			require.NoError(t, err)
-			terms := slices.Collect(dispatchRoleConnectionTerms(s))
-			require.Len(t, terms, 1)
-			require.Equal(t, row.want, terms[0].MigrateJobConnections)
+			workloads := slices.Collect(dispatchWorkloads(s, nil))
+			require.Len(t, workloads, 1)
+			require.Equal(t, row.want, workloads[0].term.MigrateJobConnections)
 		})
 	}
 }

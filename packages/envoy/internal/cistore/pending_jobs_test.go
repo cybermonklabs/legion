@@ -2,17 +2,23 @@ package cistore
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func pendingRun(h head, name string, id uint64) contracts.CIObservation {
@@ -24,8 +30,8 @@ func noteBeforeRecord(t *testing.T, s *Store, h head, id uint64) {
 	if err := s.WaitForCacheReady(t.Context()); err != nil {
 		t.Fatalf("cache: %v", err)
 	}
-	if err := s.NoteJobAttempt(t.Context(), contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: id, Attempt: 2}); err != nil {
-		t.Fatalf("note job %d before the record: %v", id, err)
+	if decision, err := s.NoteJobAttempt(t.Context(), contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: id, Attempt: 2}); err != nil || decision != "" {
+		t.Fatalf("note job %d before the record: decision %q, error %v, want pending-only staging with no contribution", id, decision, err)
 	}
 }
 
@@ -35,6 +41,7 @@ func noteBeforeRecord(t *testing.T, s *Store, h head, id uint64) {
 // after the first one closed. A job of attempt 1 keeps no pending entry, since the rule reads
 // attempt 1 as placed nowhere.
 func TestAJobAttemptNotedBeforeItsRecordIsTakenInByTheRecord(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		writer func(t *testing.T, first *Store) *Store
@@ -58,11 +65,11 @@ func TestAJobAttemptNotedBeforeItsRecordIsTakenInByTheRecord(t *testing.T) {
 			first := openStore(t, conn)
 			h := head{"Example-Org", "Example-Repo", "61", fmt.Sprintf("%040x", 0x61)}
 			noteBeforeRecord(t, first, h, 6102)
-			if err := first.NoteJobAttempt(t.Context(), contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 6103, Attempt: 1}); err != nil {
-				t.Fatalf("note a job of attempt 1: %v", err)
+			if decision, err := first.NoteJobAttempt(t.Context(), contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 6103, Attempt: 1}); err != nil || decision != "" {
+				t.Fatalf("note a job of attempt 1: decision %q, error %v, want no contribution", decision, err)
 			}
 			writer := tc.writer(t, first)
-			if err := writer.Record(t.Context(), pendingRun(head{"example-org", "example-repo", h.number, h.sha}, "b", 6102)); err != nil {
+			if _, err := writer.Record(t.Context(), pendingRun(head{"example-org", "example-repo", h.number, h.sha}, "b", 6102)); err != nil {
 				t.Fatalf("record the run: %v", err)
 			}
 			st := getState(t, writer, "example-org", "example-repo", h.number, h.sha)
@@ -76,6 +83,7 @@ func TestAJobAttemptNotedBeforeItsRecordIsTakenInByTheRecord(t *testing.T) {
 // The pending entry of a commit holds at most pendingJobsCap jobs: a job past it is not kept, and
 // one WARN line names it.
 func TestAPendingEntryKeepsNoJobPastItsCap(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
@@ -116,6 +124,7 @@ func TestAPendingEntryKeepsNoJobPastItsCap(t *testing.T) {
 // No copy keeps a row of a pending entry: DecodeState passes it by, so no reader of the bucket takes
 // it for a record.
 func TestAPendingEntryIsNoRecord(t *testing.T) {
+	t.Parallel()
 	value, err := json.Marshal(pendingJobs{Kind: pendingJobsKind, Owner: "o", Repo: "r", SHA: "s", Jobs: map[checkRunID]int{1: 2}})
 	if err != nil {
 		t.Fatal(err)
@@ -130,6 +139,7 @@ func TestAPendingEntryIsNoRecord(t *testing.T) {
 // other listener finds no record anywhere and keeps the note in the pending entry, and the record,
 // once made, reads the entry from the leader and takes it in.
 func TestAJobAttemptNotedWhileItsRecordIsMadeIsPlaced(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	writer := openStore(t, conn)
@@ -146,12 +156,12 @@ func TestAJobAttemptNotedWhileItsRecordIsMadeIsPlaced(t *testing.T) {
 			return
 		}
 		once.Do(func() {
-			if err := other.NoteJobAttempt(t.Context(), contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 6302, Attempt: 2}); err != nil {
+			if _, err := other.NoteJobAttempt(t.Context(), contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 6302, Attempt: 2}); err != nil {
 				t.Errorf("note job 6302 while the record is made: %v", err)
 			}
 		})
 	}
-	if err := writer.Record(t.Context(), pendingRun(h, "b", 6302)); err != nil {
+	if _, err := writer.Record(t.Context(), pendingRun(h, "b", 6302)); err != nil {
 		t.Fatalf("record the run: %v", err)
 	}
 	if got := getState(t, writer, h.owner, h.repo, h.number, h.sha).JobAttempts[6302]; got != 2 {
@@ -164,6 +174,7 @@ func TestAJobAttemptNotedWhileItsRecordIsMadeIsPlaced(t *testing.T) {
 // record on the stream's leader once it kept the note in the pending entry. The noting store's copy
 // is stopped before the record is made, so it never sees it.
 func TestAJobAttemptNotedBeforeTheCopySeesItsRecordIsPlaced(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	writer := openStore(t, conn)
@@ -175,23 +186,331 @@ func TestAJobAttemptNotedBeforeTheCopySeesItsRecordIsPlaced(t *testing.T) {
 		}
 	}
 	lagging.StopWatch()
-	if err := writer.Record(t.Context(), pendingRun(h, "b", 6502)); err != nil {
+	if _, err := writer.Record(t.Context(), pendingRun(h, "b", 6502)); err != nil {
 		t.Fatalf("record the run: %v", err)
 	}
 	if heads := lagging.heldHeads(h.owner, h.repo, h.sha); len(heads) != 0 {
 		t.Fatalf("the stopped copy holds %v, want no record: the test needs a copy that has not seen it", heads)
 	}
-	if err := lagging.NoteJobAttempt(t.Context(), contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 6502, Attempt: 2}); err != nil {
-		t.Fatalf("note job 6502 from the lagging store: %v", err)
+	if decision, err := lagging.NoteJobAttempt(t.Context(), contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 6502, Attempt: 2}); err != nil || decision != DecisionTransition {
+		t.Fatalf("note job 6502 from the lagging store: decision %q, error %v, want a head change", decision, err)
 	}
 	if got := getState(t, writer, h.owner, h.repo, h.number, h.sha).JobAttempts[6502]; got != 2 {
 		t.Fatalf("the record places job 6502 in attempt %d, want 2", got)
 	}
 }
 
+func TestAJobAttemptGoesPastAnUnreadRecordBeforeTheCopySeesItsRecords(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	writer := openStore(t, conn)
+	unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
+	lagging := openStore(t, testnats.Connect(t, unread.URL()))
+	lagging.StopWatch()
+	first := head{"example-org", "example-repo", "66", fmt.Sprintf("%040x", 0x66)}
+	second := head{first.owner, first.repo, "67", first.sha}
+	for _, h := range []head{first, second} {
+		if _, err := writer.Record(t.Context(), pendingRun(h, "b", 6602)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bounded := head{first.owner, first.repo, "68", first.sha}
+	putRecord(t, writer, bounded, func(st *State) { st.Overflowed = true })
+	if heads := lagging.heldHeads(first.owner, first.repo, first.sha); len(heads) != 0 {
+		t.Fatalf("the stopped copy holds %v, want no record", heads)
+	}
+	beforeFirst := leaderStoredRecord(t, writer, first.key())
+	beforeSecond := leaderStoredRecord(t, writer, second.key())
+	unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, first.key()), -1)
+	job := contracts.JobAttempt{Owner: first.owner, Repo: first.repo, SHA: first.sha, JobID: 6602, Attempt: 2}
+	decision, err := lagging.NoteJobAttempt(testwait.Context(t), job)
+	if !errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, contracts.ErrCIRecordBound) || decision != DecisionTransition {
+		t.Errorf("the lagging note = %q (%v), want the healthy head's transition and only the unread error, past the bounded record", decision, err)
+	}
+	healthy := leaderStoredRecord(t, writer, second.key())
+	if healthy.state.JobAttempts[6602] != 2 || healthy.revision <= beforeSecond.revision {
+		t.Errorf("the healthy record has attempt %d at revision %d, want attempt 2 at a newer revision", healthy.state.JobAttempts[6602], healthy.revision)
+	}
+	if firstNow := leaderStoredRecord(t, writer, first.key()); firstNow.revision != beforeFirst.revision {
+		t.Fatal("the unread record changed")
+	}
+	unread.Heal()
+	if _, err := lagging.NoteJobAttempt(testwait.Context(t), job); !errors.Is(err, contracts.ErrCIRecordBound) || errors.Is(err, bus.ErrUnreadableSubject) {
+		t.Fatalf("the healed note = %v, want the bounded record's refusal", err)
+	}
+	if firstNow := leaderStoredRecord(t, writer, first.key()); firstNow.state.JobAttempts[6602] != 2 || firstNow.revision <= beforeFirst.revision {
+		t.Fatal("the healed first record did not take the note")
+	}
+	if secondNow := leaderStoredRecord(t, writer, second.key()); secondNow.revision != healthy.revision {
+		t.Fatal("redelivery wrote the healthy record again")
+	}
+}
+
+func TestAJobAttemptIsKeptWhereTheOnlyRecordIsUnread(t *testing.T) {
+	t.Parallel()
+	direct, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	kept := openStore(t, direct)
+	h := head{"example-org", "example-repo", "121", heldCommit}
+	putRecord(t, kept, h, func(*State) {})
+	readOnlyThroughTheLeader(t, direct)
+	relay := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
+	store, ctx := openStore(t, testnats.Connect(t, relay.URL())), testwait.Context(t)
+	beforeItsFirstRead(t, store)
+	relay.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, h.key()), -1)
+	job := contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 931, Attempt: 2}
+	if decision, err := store.NoteJobAttempt(ctx, job); !errors.Is(err, bus.ErrUnreadableSubject) || decision != "" {
+		t.Errorf("the note of a commit whose one record is unread = %q (%v), want the unread error alone", decision, err)
+	}
+	if pending, err := kept.readPending(ctx, h.owner, h.repo, h.sha); err != nil || pending.Jobs[931] != 2 {
+		t.Errorf("the commit's pending entry holds %v (%v), want attempt 2 of the job", pending.Jobs, err)
+	}
+	relay.Heal()
+	if decision, err := store.NoteJobAttempt(ctx, job); err != nil || decision != DecisionTransition {
+		t.Errorf("the redelivery once the leader reads the record = %q (%v), want its transition", decision, err)
+	}
+	if got := leaderStoredRecord(t, kept, h.key()); got.state.JobAttempts[931] != 2 {
+		t.Errorf("the healed record holds the attempts %v, want attempt 2 of the job", got.state.JobAttempts)
+	}
+}
+
+func TestAJobAttemptGoesPastAnUnreadPendingEntry(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	writer := openStore(t, conn)
+	unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
+	lagging := openStore(t, testnats.Connect(t, unread.URL()))
+	lagging.StopWatch()
+	h := head{"example-org", "example-repo", "69", fmt.Sprintf("%040x", 0x69)}
+	earlier := contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 6901, Attempt: 2}
+	if err := writer.notePending(testwait.Context(t), earlier); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Record(testwait.Context(t), pendingRun(h, "b", 6902)); err != nil {
+		t.Fatal(err)
+	}
+	bounded := head{h.owner, h.repo, "70", h.sha}
+	putRecord(t, writer, bounded, func(st *State) { st.Overflowed = true })
+	unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, pendingJobsKey(h.owner, h.repo, h.sha)), -1)
+	job := earlier
+	job.JobID = 6902
+	if decision, err := lagging.NoteJobAttempt(testwait.Context(t), job); !errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, contracts.ErrCIRecordBound) || decision != DecisionTransition {
+		t.Errorf("the note beside an unread pending entry = %q (%v), want the record's transition and only the unread error, past the bounded record", decision, err)
+	}
+	if got := leaderStoredRecord(t, writer, h.key()).state.JobAttempts[6902]; got != 2 {
+		t.Errorf("the healthy record has the job in attempt %d, want 2", got)
+	}
+	unread.Heal()
+	if _, err := lagging.NoteJobAttempt(testwait.Context(t), job); !errors.Is(err, contracts.ErrCIRecordBound) || errors.Is(err, bus.ErrUnreadableSubject) {
+		t.Fatalf("the healed pending note = %v, want the bounded record's refusal", err)
+	}
+	pending, err := writer.readPending(testwait.Context(t), h.owner, h.repo, h.sha)
+	if err != nil || pending.Jobs[6901] != 2 || pending.Jobs[6902] != 2 {
+		t.Errorf("the healed pending entry = %+v (%v), want both attempts", pending, err)
+	}
+}
+
+func TestADroppedRunWaitsForItsUnreadPendingAttemptBeforeCreatingARecord(t *testing.T) {
+	t.Parallel()
+	r, h := newMissedRig(t), missedHead(60)
+	job := contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 7002, Attempt: 2}
+	noteBeforeRecord(t, r.store, h, job.JobID)
+	unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
+	store := openStore(t, testnats.Connect(t, unread.URL()))
+	pendingSubject := testnats.KVSubject(bus.CIStateBucket, pendingJobsKey(h.owner, h.repo, h.sha))
+	unread.Fail(bustest.LastRead, pendingSubject, -1)
+	writes := 0
+	store.casHook = func(string) { writes++ }
+	dropped := actionsRun(h, "tester", job.JobID, "7001", "2026-11-19T16:01:00Z", "2026-11-19T16:03:00Z")
+	if decision, err := store.NoteDroppedRun(testwait.Context(t), dropped); decision != "" || !errors.Is(err, bus.ErrUnreadableSubject) {
+		t.Errorf("the dropped run beside its unread pending attempt = %q (%v), want no contribution and the unread error", decision, err)
+	}
+	if writes != 0 {
+		t.Errorf("the unread pending attempt allowed %d record-mutation attempts", writes)
+	}
+	if _, err := r.store.kv().GetFromLeader(testwait.Context(t), h.key()); !errors.Is(err, nats.ErrKeyNotFound) {
+		t.Fatalf("the unread pending attempt allowed a record: %v", err)
+	}
+	unread.Heal()
+	if _, err := store.NoteDroppedRun(testwait.Context(t), dropped); err != nil {
+		t.Fatal(err)
+	}
+	st := leaderStoredRecord(t, r.store, h.key()).state
+	if !slices.Equal(st.DroppedRuns[dropped.SuiteID], []checkRunID{checkRunID(job.JobID)}) || st.JobAttempts[checkRunID(job.JobID)] != 2 {
+		t.Fatalf("the healed record lost its dropped run or attempt: drops %v, attempts %v", st.DroppedRuns, st.JobAttempts)
+	}
+	r.attempt(h, dropped.SuiteID, 2, "2026-11-19T16:00:00Z")
+	run := actionsRun(h, "build", 7001, dropped.SuiteID, "2026-11-19T16:01:00Z", "2026-11-19T16:04:00Z")
+	run.RunAttempt = 2
+	r.record(run, completedSuite(h, dropped.SuiteID, 2, "2026-11-19T16:05:00Z"))
+	if got := r.settle(h); got != 1 {
+		t.Fatalf("the healed attempt-2 suite published %d settlements, want 1", got)
+	}
+	if sum := r.settled(); sum.Number != h.number || sum.SHA != h.sha || len(sum.CheckRuns) != 1 || sum.CheckRuns[0].ID != run.CheckRunID {
+		t.Fatalf("the settlement = %+v, want this head and its build run alone", sum)
+	}
+	if got := r.settle(h); got != 1 {
+		t.Fatalf("the unchanged suite published %d settlements, want 1", got)
+	}
+}
+
+func TestQueuedCreatesWaitForUnreadPendingAttempts(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	leader := openStore(t, conn)
+	h := missedHead(61)
+	noteBeforeRecord(t, leader, h, 7101)
+	unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
+	store, kv := wrapStore(t, testnats.Connect(t, unread.URL()), 0)
+	unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, pendingJobsKey(h.owner, h.repo, h.sha)), -1)
+	entered, release := kv.holdNextGet()
+	calls := newCalls(t, store, kv, h.key(), 3, checkCall(store, h, 7101))
+	calls.behind(entered, 3)
+	release()
+	for i, err := range calls.wait("queued creates beside unread pending attempts") {
+		if !errors.Is(err, bus.ErrUnreadableSubject) {
+			t.Errorf("queued create %d = %v, want the unread error", i, err)
+		}
+	}
+	if got := kv.writeCalls(); got != 0 {
+		t.Errorf("the queued creates attempted %d record mutations", got)
+	}
+	if _, err := leader.kv().GetFromLeader(testwait.Context(t), h.key()); !errors.Is(err, nats.ErrKeyNotFound) {
+		t.Fatalf("the refused batch created a record: %v", err)
+	}
+	unread.Heal()
+	for i := range 3 {
+		if err := checkCall(store, h, 7101)(i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st := leaderStoredRecord(t, leader, h.key()).state
+	if len(st.Checks) != 3 || st.JobAttempts[7101] != 2 {
+		t.Fatalf("the healed batch lost checks or attempts: checks %v, attempts %v", st.Checks, st.JobAttempts)
+	}
+}
+
+func TestHeadEvidenceWaitsForUnreadPendingAttemptsOnlyOnCreation(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		oversized bool
+	}{
+		{"fitting evidence", false},
+		{"evidence group past record bound", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			conn, cleanup := connectNATS(t)
+			t.Cleanup(cleanup)
+			leader := openStore(t, conn)
+			h := missedHead(62)
+			healthy := h
+			healthy.number = "123"
+			if _, err := leader.Record(testwait.Context(t), pendingRun(healthy, "build", 7201)); err != nil {
+				t.Fatal(err)
+			}
+			if err := leader.notePending(testwait.Context(t), contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 7202, Attempt: 2}); err != nil {
+				t.Fatal(err)
+			}
+			unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
+			writer := dispatchWriter(t, testnats.Connect(t, unread.URL()))
+			unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, pendingJobsKey(h.owner, h.repo, h.sha)), -1)
+			status := h.status("ci/review", "success", "2026-12-01T00:05:00Z")
+			statuses := []contracts.StatusObservation{status}
+			if tc.oversized {
+				tooBig := h.status("ci/large", "failure", status.CreatedAt)
+				tooBig.Description = strings.Repeat("x", maxRecordBytes)
+				statuses = append(statuses, tooBig)
+			}
+			writes := 0
+			writer.store.casHook = func(key string) {
+				if key == h.key() {
+					writes++
+				}
+			}
+			changed, err := writer.RecordHeadEvidence(testwait.Context(t), evidenceHead(h), nil, statuses)
+			writer.store.casHook = nil
+			if changed || !errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, contracts.ErrCIRecordBound) || errors.Is(err, bus.ErrTooLarge) {
+				t.Errorf("new evidence beside unread attempts = changed %v (%v), want no change and only the unread error", changed, err)
+			}
+			if writes != 0 {
+				t.Errorf("the unread pending attempt allowed %d record-mutation attempts", writes)
+			}
+			if _, err := leader.kv().GetFromLeader(testwait.Context(t), h.key()); !errors.Is(err, nats.ErrKeyNotFound) {
+				t.Fatalf("the refused evidence created a record: %v", err)
+			}
+			healthyStatus := healthy.status(status.Context, status.State, status.CreatedAt)
+			if changed, err := writer.RecordHeadEvidence(testwait.Context(t), evidenceHead(healthy), nil, []contracts.StatusObservation{healthyStatus}); !changed || err != nil {
+				t.Fatalf("existing sibling evidence = changed %v (%v), want the healthy write", changed, err)
+			}
+			if st := leaderStoredRecord(t, leader, healthy.key()).state; st.Statuses[status.Context].State != "success" || len(st.Checks) != 1 {
+				t.Fatalf("the healthy sibling lost evidence: %+v", st)
+			}
+			unread.Heal()
+			if changed, err := writer.RecordHeadEvidence(testwait.Context(t), evidenceHead(h), nil, statuses); !changed || err != nil {
+				t.Fatal(changed, err)
+			}
+			st := leaderStoredRecord(t, leader, h.key()).state
+			if st.JobAttempts[7202] != 2 || st.Statuses[status.Context].State != "success" || st.Overflowed {
+				t.Fatalf("the healed evidence has attempts %v, fitting status %+v and overflowed %t; want attempt 2 and the successful status without overflow", st.JobAttempts, st.Statuses[status.Context], st.Overflowed)
+			}
+			if _, held := st.Statuses["ci/large"]; held {
+				t.Fatal("the healed evidence kept the oversized status")
+			}
+		})
+	}
+}
+
+func TestUnreadPendingJobsAreNotMissingOrReplaced(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	writer := openStore(t, conn)
+	h := head{"example-org", "example-repo", "68", fmt.Sprintf("%040x", 0x68)}
+	job := contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 6802, Attempt: 2}
+	if err := writer.notePending(testwait.Context(t), job); err != nil {
+		t.Fatal(err)
+	}
+	key := pendingJobsKey(h.owner, h.repo, h.sha)
+	before, err := writer.kv().GetFromLeader(testwait.Context(t), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
+	store, writes := wrapStore(t, testnats.Connect(t, unread.URL()), 0)
+	unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, key), -1)
+	if pending, err := store.readPending(testwait.Context(t), h.owner, h.repo, h.sha); !errors.Is(err, bus.ErrUnreadableSubject) || len(pending.Jobs) != 0 {
+		t.Errorf("the unread pending entry = %+v (%v), want no usable jobs and ErrUnreadableSubject", pending, err)
+	}
+	job.JobID++
+	if err := store.notePending(testwait.Context(t), job); !errors.Is(err, bus.ErrUnreadableSubject) {
+		t.Errorf("the note onto the unread pending entry = %v, want ErrUnreadableSubject", err)
+	}
+	if got := writes.writeCalls(); got != 0 {
+		t.Errorf("the unread pending entry attempted %d mutations", got)
+	}
+	after, err := writer.kv().GetFromLeader(testwait.Context(t), key)
+	if err != nil || after.Revision() != before.Revision() {
+		t.Fatalf("the unread pending entry changed: %v", err)
+	}
+	unread.Heal()
+	if err := store.notePending(testwait.Context(t), job); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := store.readPending(testwait.Context(t), h.owner, h.repo, h.sha)
+	if err != nil || pending.Jobs[6802] != 2 || pending.Jobs[6803] != 2 {
+		t.Errorf("the healed pending entry = %+v (%v), want both attempts", pending, err)
+	}
+}
+
 // Pending job attempts that would take a new record past its bound give way as a note does: the
 // record is made without them, not marked overflowed, and one WARN line names them.
 func TestPendingJobAttemptsPastTheBoundGiveWay(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
@@ -212,7 +531,7 @@ func TestPendingJobAttemptsPastTheBoundGiveWay(t *testing.T) {
 	if _, err := s.watcher.KV().WatchHandle().Put(testnats.Context(t), pendingJobsKey(h.owner, h.repo, h.sha), buf); err != nil {
 		t.Fatalf("fill the pending entry: %v", err)
 	}
-	if err := s.Record(t.Context(), pendingRun(h, "b", 6402)); err != nil {
+	if _, err := s.Record(t.Context(), pendingRun(h, "b", 6402)); err != nil {
 		t.Fatalf("record the run: %v", err)
 	}
 	st := getState(t, s, h.owner, h.repo, h.number, h.sha)

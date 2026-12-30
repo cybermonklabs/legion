@@ -20,6 +20,7 @@ import { MarginProvider, useMargin, useMarginHover } from "../features/margin/ma
 import type { MarginOwner, MarkPlacement } from "../features/margin/useMarginItems";
 import { RefPreviewHost } from "../features/refs/RefPreview";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "./document-runtime";
+import { onRealTurns } from "./fake-clock";
 
 export const artifact: Artifact = {
   created_at: "2026-09-09T00:00:00Z",
@@ -145,7 +146,9 @@ interface ProbedMargin {
 
 interface RenderedProofDocument extends FakeDocumentRuntime {
   margin: { current: ProbedMargin | undefined };
+  placed(): Promise<void>;
   rerender(next: {
+    document?: Artifact;
     highlightTerm?: string;
     isClosed?: boolean;
     showDiff?: boolean;
@@ -197,7 +200,13 @@ export function renderProofDocument({
     return null;
   };
   const renderDocument = (
-    next: { highlightTerm?: string; isClosed?: boolean; showDiff?: boolean; version?: number } = {}
+    next: {
+      document?: Artifact;
+      highlightTerm?: string;
+      isClosed?: boolean;
+      showDiff?: boolean;
+      version?: number;
+    } = {}
   ) => (
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
@@ -207,7 +216,7 @@ export function renderProofDocument({
             <MarginProbe />
             {wrapPage(
               <ProofDocument
-                artifact={document}
+                artifact={next.document ?? document}
                 highlight={undefined}
                 highlightTerm={next.highlightTerm ?? highlightTerm}
                 isClosed={next.isClosed ?? isClosed}
@@ -218,7 +227,7 @@ export function renderProofDocument({
                 onVersionChange={onVersionChange}
                 showDiff={next.showDiff ?? showDiff}
                 surface={surface}
-                user={{ event_head: "0", kind: "user", login: "alice" }}
+                user={{ kind: "user", login: "alice" }}
                 version={next.version ?? version}
               />
             )}
@@ -244,7 +253,13 @@ export function renderProofDocument({
   return {
     ...fake,
     margin,
+    placed: () =>
+      onRealTurns(
+        () => margin.current?.placementsReported === true,
+        "the margin's initial placement report"
+      ),
     rerender(next: {
+      document?: Artifact;
       highlightTerm?: string;
       isClosed?: boolean;
       showDiff?: boolean;

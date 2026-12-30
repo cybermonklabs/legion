@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -91,7 +92,8 @@ func lockBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []decod
 }
 
 // ErrPoison is a handler's answer for a message no retry can apply: the intake parks it as poison
-// with the error text.
+// with the error text, unless the handler's error also holds an error the intake reads as a lock
+// conflict (ApplyAlone): then the message is handed back instead.
 var ErrPoison = errors.New("cievents: a CI-lane message no retry can apply")
 
 // ErrNoHandler names a message whose kind this build has no handler for: the intake parks it as
@@ -181,16 +183,11 @@ const ReplayBatchSize = 100
 // poison with the last one's error (D6, ledger row 22).
 const MaxReplayAttempts = 24
 
-func replayBackoff(attempts int) time.Duration {
-	if attempts >= 6 {
-		return time.Hour
-	}
-	return min(time.Minute<<attempts, time.Hour)
-}
+var replayBackoff = retry.Backoff{Base: time.Minute, Cap: time.Hour}
 
-// Replayer replays the parked no_handler rows of the kinds its registry handles (D6, "Projection
-// versions, and replay at every bind"), whatever version parked them: in (stream_epoch,
-// stream_seq) order, a batch of ReplayBatchSize rows a transaction, each row under its own
+// Replayer replays the parked no_handler and lock_conflict rows of the kinds its registry handles
+// (D6, "Projection versions, and replay at every bind"), whatever version parked them: in
+// (stream_epoch, stream_seq) order, a batch of ReplayBatchSize rows a transaction, each row under its own
 // savepoint with its claims. A replayed row has no JetStream message behind it, so it cannot be
 // held: a handler finishes it inline and the row is deleted, or answers RetryLater, which leaves
 // it parked with attempts + 1 and not_before its backoff on, or NeedsMessage, which publishes the
@@ -216,11 +213,12 @@ func NewReplayer(registry *Registry, publish func(ctx context.Context, item cont
 	return &Replayer{registry: registry, publish: publish, attempts: map[string]int{}}
 }
 
-// Due reports whether a no_handler row of a kind the registry handles is parked and due at now, and
-// sets the gauge of attempts (Attempts) to the most attempts of a retried row of each such kind. It
-// is one statement of two index-only probes per kind, each reading one index entry whatever the
-// backlog: the kind's earliest not_before from ci_event_parked_due (kind, not_before, ...), and its
-// most attempts from ci_event_parked_retried (kind, attempts) where attempts > 0.
+// Due reports whether a no_handler or lock_conflict row of a kind the registry handles is parked
+// and due at now, and sets the gauge of attempts (Attempts) to the most attempts of a retried row
+// of each such kind. It is one statement of two index-only probes per kind, each reading one index
+// entry whatever the backlog: the kind's earliest not_before from ci_event_parked_due (kind,
+// not_before, ...), and its most attempts from ci_event_parked_retried (kind, attempts) where
+// attempts > 0.
 func (r *Replayer) Due(ctx context.Context, q store.Queryer, now time.Time) (bool, error) {
 	kinds := r.registry.Kinds()
 	most := map[string]int{}
@@ -228,9 +226,9 @@ func (r *Replayer) Due(ctx context.Context, q store.Queryer, now time.Time) (boo
 	if len(kinds) > 0 {
 		rows, err := q.Query(ctx, `select k.kind,
 				coalesce((select min(p.not_before) from ci_event_parked p
-					where p.reason = 'no_handler' and p.kind = k.kind) <= $2, false),
+					where p.reason in ('no_handler', 'lock_conflict') and p.kind = k.kind) <= $2, false),
 				coalesce((select max(p.attempts) from ci_event_parked p
-					where p.reason = 'no_handler' and p.kind = k.kind and p.attempts > 0), 0)
+					where p.reason in ('no_handler', 'lock_conflict') and p.kind = k.kind and p.attempts > 0), 0)
 			from unnest($1::text[]) as k(kind)`, kinds, now)
 		if err != nil {
 			return false, err
@@ -288,7 +286,8 @@ type parkedRow struct {
 // Batch replays up to ReplayBatchSize due rows at now in one transaction of pool, and marks owed in
 // it the check states of the issues at each head the rows changed (MarkOwed). An error other than a
 // row's own (RetryLater, NeedsMessage, ErrPoison, a data or integrity error) rolls the whole batch
-// back, leaving every row as it was.
+// back, leaving every row as it was, and a lock conflict (ApplyAlone) is read before all of those,
+// so a row whose handler answers one inside its ErrPoison or its RetryLater is left as it was too.
 func (r *Replayer) Batch(ctx context.Context, pool *store.Pool, now time.Time) (ReplayOutcome, error) {
 	outcome := ReplayOutcome{Applied: map[string]int{}}
 	kinds := r.registry.Kinds()
@@ -320,7 +319,7 @@ func (r *Replayer) Batch(ctx context.Context, pool *store.Pool, now time.Time) (
 func dueRows(ctx context.Context, tx pgx.Tx, kinds []string, now time.Time) ([]parkedRow, error) {
 	rows, err := tx.Query(ctx, `select stream_epoch, stream_seq, kind, subject, payload, published_at, attempts
 		from ci_event_parked
-		where reason = 'no_handler' and kind = any($1) and not_before <= $2
+		where reason in ('no_handler', 'lock_conflict') and kind = any($1) and not_before <= $2
 		order by stream_epoch, stream_seq
 		limit $3
 		for update skip locked`, kinds, now, ReplayBatchSize)
@@ -371,6 +370,8 @@ func (r *Replayer) replayRow(ctx context.Context, tx pgx.Tx, row parkedRow, now 
 		return false, err
 	}
 	switch {
+	case lockConflict(ctx, applyErr):
+		return false, applyErr
 	case errors.Is(applyErr, RetryLater):
 		return r.retry(ctx, tx, row, now, applyErr, outcome)
 	case errors.Is(applyErr, NeedsMessage) && msg.Repair == nil:
@@ -397,7 +398,7 @@ func (r *Replayer) retry(ctx context.Context, tx pgx.Tx, row parkedRow, now time
 	outcome.Retried++
 	_, err := tx.Exec(ctx, `update ci_event_parked set attempts = attempts + 1, not_before = $3, error = $4
 		where stream_epoch = $1 and stream_seq = $2`,
-		row.key.epoch, int64(row.key.seq), now.Add(replayBackoff(row.attempts)), storable(cause.Error()))
+		row.key.epoch, int64(row.key.seq), now.Add(replayBackoff.Ceiling(row.attempts+1)), storable(cause.Error()))
 	return true, err
 }
 

@@ -7,6 +7,7 @@ import (
 
 	"github.com/yuin/goldmark/ast"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -24,7 +25,7 @@ type TypedSource struct {
 }
 
 func VersionSource(markdown string) ([]SourceBlock, error) {
-	normalized := LineFeeds(markdown)
+	normalized := lineending.ToLF(markdown)
 	var blocks []SourceBlock
 	_, err := parseMarkdown(storedVersionReader, normalized, fromStart, dropLeadingMark, true, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
 		blocks = sourceBlocks(doc, typedSpans(root), storedOffsets(markdown, normalized, rest, offsets))
@@ -56,7 +57,7 @@ func StoredVersionHasTypedBlock(markdown, blockType string) (found bool, err err
 	return found, err
 }
 
-var storedVersionReader = markdownReader{md: blockReader.md, stored: true, options: documentReadOptions}
+var storedVersionReader = markdownReader{md: blockReader.md, stored: true}
 
 type typedSpan struct {
 	name     string

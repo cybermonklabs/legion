@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -38,7 +39,7 @@ func readReadyz(t *testing.T, baseURL string, bound time.Duration) readyzObserva
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/readyz", nil)
 	if err != nil {
-		t.Fatal(err)
+		return readyzObservation{Err: err}
 	}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -69,16 +70,25 @@ func requireReadyz(t *testing.T, baseURL string, bound time.Duration, missing ..
 
 func waitReadyz(t *testing.T, p *dispatchProcess, missing ...string) {
 	t.Helper()
-	p.WaitForOutput(t, p.listeningLine())
-	testwait.Until(t, "readyz to report the expected prerequisites", func() (withOutput[readyzObservation], bool) {
+	p.waitForLoggedLine(t, time.Minute, p.listeningWant())
+	var last readyzObservation
+	defer func() {
+		if !last.matches(missing) {
+			t.Logf("/readyz last answered %+v; Dispatch wrote:\n%s", last, p.Output)
+		}
+	}()
+	testwait.Eventually(t, "readyz to report the expected prerequisites", func() bool {
 		select {
 		case <-p.Exited:
-			t.Fatalf("Dispatch exited while waiting for /readyz to report %v:\n%s", missing, p.Output)
+			return true
 		default:
 		}
-		got := readReadyz(t, p.url(""), 2*time.Second)
-		return readWith(got, p.Output), got.matches(missing)
+		last = readReadyz(t, p.url(""), 2*time.Second)
+		return last.matches(missing)
 	})
+	if !last.matches(missing) {
+		t.Fatalf("Dispatch exited while waiting for /readyz to report %v", missing)
+	}
 }
 
 const releaseAssetPath = "/assets/main.js"
@@ -133,7 +143,7 @@ func TestReadyzNamesTheDatabaseWhileItIsUnreachableAndRecovers(t *testing.T) {
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, "database")
 	requireStartingRoutes(t, p)
-	p.WaitForOutput(t, `msg="dispatch: open database; retrying"`)
+	p.awaitLoggedLine(t, logLine("dispatch: open database; retrying"))
 	blocked.Store(false)
 	waitReadyz(t, p)
 	p.waitHealthy(t)
@@ -154,7 +164,7 @@ func TestReadyzNamesAMiddleMigrationBelowTheHighest(t *testing.T) {
 
 func TestReadyzNamesAnIncompletePassOrAbsentAssets(t *testing.T) {
 	t.Parallel()
-	for _, pass := range []string{readiness.PassVersionCountsFill, readiness.PassDecisionsPhase1, readiness.PassDashboardAssets} {
+	for _, pass := range []string{readiness.PassVersionCountsFill, readiness.PassPersonAnswersFill, readiness.PassWorkflowStepOrderFill, readiness.PassDecisionsPhase1, readiness.PassDashboardAssets} {
 		t.Run(pass, func(t *testing.T) {
 			db := storetest.Open(t)
 			env := stepEnvironment(t, db)
@@ -166,6 +176,11 @@ func TestReadyzNamesAnIncompletePassOrAbsentAssets(t *testing.T) {
 			requireStartingRoutes(t, p)
 			releaseResult(t, env, 0, "", "migrate")
 			waitReadyz(t, p)
+			const notFound = "{\"code\":\"STATIC_NOT_FOUND\",\"error\":\"not found\"}\n"
+			body, err := p.tryCallWithin(testwait.Context(t), http.MethodGet, "/assets/unpublished.js", "", http.StatusNotFound)
+			if err != nil || string(body) != notFound {
+				t.Errorf("an asset no build published answers %q, %v, want %q", body, err, notFound)
+			}
 		})
 	}
 }
@@ -193,6 +208,38 @@ func TestAStepOnServerAnswersChangedAfterAnIssueTheReleasePassFilled(t *testing.
 	page := builtPage(t, "changed_after=0", p.send(t, http.MethodGet, "/api/v2/issues?changed_after=0", "", asUser("operator@example.com")))
 	if !slices.Contains(page.keys(), "REL-1") {
 		t.Fatalf("changed_after=0 after migrate answered %v, want REL-1, whose event predates the triggers", page.keys())
+	}
+}
+
+func TestAStepOnServerListsThePersonsAnswersThatTheReleasePassFilled(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	releaseResult(t, env, 0, "", "migrate")
+	migrateSQL(t, db, migrateProject+`
+		insert into asks (id, issue_key, author, question)
+		values ('00000000-0000-4000-8000-000000000001', 'REL-1', '{"kind":"session","id":"old"}', 'Ship it?');
+		insert into events (issue_key, seq, type, actor, payload, notify)
+		values ('REL-1', 1, 'ask.answered', '{"kind":"user","id":"operator@example.com"}',
+			'{"id":"00000000-0000-4000-8000-000000000001","answer":{"user":"operator@example.com","at":"2026-12-01T00:00:00Z","body":"Yes"}}', false);
+		delete from person_answers;
+		delete from release_pass_receipts where pass = 'person-answers-fill';`)
+	p := stepProcess(t, db, env)
+	waitReadyz(t, p, "pass person-answers-fill")
+	releaseResult(t, env, 0, "", "migrate")
+	waitReadyz(t, p)
+	answer := p.send(t, http.MethodGet, "/api/v1/me/answers", "", asUser("operator@example.com"))
+	var listed struct {
+		Total int
+		Rows  []struct {
+			AskID string `json:"ask_id"`
+		}
+	}
+	if err := json.Unmarshal(answer.body, &listed); err != nil {
+		t.Fatalf("decode the person's answers %d %s: %v", answer.status, answer.body, err)
+	}
+	if listed.Total != 1 || len(listed.Rows) != 1 || listed.Rows[0].AskID != "00000000-0000-4000-8000-000000000001" {
+		t.Fatalf("the person's answers after migrate are %d %s, want the one answer stored before the triggers", answer.status, answer.body)
 	}
 }
 
@@ -321,7 +368,7 @@ func TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegist
 
 	blocked.Store(true)
 	link.cut()
-	p.awaitLog(t, `msg="dispatch: database connection failed during registration; retrying"`)
+	p.awaitLoggedLine(t, logLine("dispatch: database connection failed during registration; retrying"))
 	waitReadyz(t, p, "registry", "database")
 	for end := time.Now().Add(3 * readinessPollPeriod); time.Now().Before(end); {
 		requireReadyz(t, p.url(""), time.Second, "registry", "database")
@@ -606,6 +653,67 @@ func TestReadyzAnswersWhileEveryPooledConnectionIsHeld(t *testing.T) {
 	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil))
 	defer server.Close()
 	requireReadyz(t, server.URL, time.Second)
+}
+
+//nolint:paralleltest // the prerequisite read must end inside /readyz's one-second bound (readyzTimeout) after a lock it waits for is released: a wall-clock bound load could break.
+func TestAProbeWhoseClientLeavesKeepsThePrerequisiteReadsConnection(t *testing.T) {
+	ctx := context.Background()
+	watch := storetest.Open(t)
+	config := watch.Pool.Config().Copy()
+	config.MaxConns = 1
+	shared, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("open a one-connection shared pool: %v", err)
+	}
+	database := &store.Store{Pool: store.NewPool(shared)}
+	t.Cleanup(database.Pool.Close)
+	backend := func() (pid uint32) {
+		t.Helper()
+		if err := shared.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+			t.Fatalf("read the shared pool's backend: %v", err)
+		}
+		return pid
+	}
+	read, dialed := backend(), shared.Stat().NewConnsCount()
+
+	held, err := watch.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the lock: %v", err)
+	}
+	defer func() { _ = held.Rollback(ctx) }()
+	if _, err := held.Exec(ctx, `lock table schema_migrations in access exclusive mode`); err != nil {
+		t.Fatalf("hold the table the prerequisite read waits for: %v", err)
+	}
+	probe, leave := context.WithCancel(ctx)
+	defer leave()
+	answer := httptest.NewRecorder()
+	answered := make(chan struct{}, 1)
+	go func() {
+		readyzHandler(database, &readiness.Build{}, nil)(answer, httptest.NewRequestWithContext(probe, http.MethodGet, "/readyz", nil))
+		answered <- struct{}{}
+	}()
+	testwait.UntilBeforeAnswer(t, "the prerequisite read waits for the held table", "the probe", answered, func() (bool, bool) {
+		var waiting bool
+		if err := watch.Pool.QueryRow(ctx, `select exists (select 1 from pg_locks where pid = $1 and not granted)`, read).Scan(&waiting); err != nil {
+			t.Fatalf("read the prerequisite read's locks: %v", err)
+		}
+		return waiting, waiting
+	})
+	leave()
+	if err := held.Rollback(ctx); err != nil {
+		t.Fatalf("release the held table: %v", err)
+	}
+	testwait.Receive(t, "the probe's answer", answered)
+
+	if after := backend(); after != read {
+		t.Errorf("the shared pool's next statement ran on backend %d, want %d, the one the probe read on", after, read)
+	}
+	if after := shared.Stat().NewConnsCount(); after != dialed {
+		t.Errorf("the shared pool dialed %d connections after the client left, want none", after-dialed)
+	}
+	if strings.Contains(answer.Body.String(), `"database"`) {
+		t.Errorf("the probe answered %s, want the prerequisites it read: its read ended with the client's connection", answer.Body.String())
+	}
 }
 
 //nolint:paralleltest // the held probe must end at /readyz's one-second health bound (readyzTimeout) inside requireReadyz's two seconds, and the next probe must answer within one second while the first probe's connection is still held: wall-clock bounds load could break.

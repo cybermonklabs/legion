@@ -75,11 +75,11 @@ func SkillScenariosReplace(live *pmdoc.Node, markdown string) (*pmdoc.Node, stri
 }
 
 func skillScenariosReplace(live *pmdoc.Node, markdown string) (*pmdoc.Node, string, error) {
-	before, err := skillScenariosRenderTree(live)
+	before, err := renderTree(live)
 	if err != nil {
 		return nil, "", err
 	}
-	target, err := skillScenariosParseWrittenReplacing(live, markdown)
+	target, _, err := parseWrittenReplacing(live, markdown)
 	if err != nil {
 		return nil, "", err
 	}
@@ -125,7 +125,7 @@ func SkillScenariosEdit(live *pmdoc.Node, ops []model.EditOp, precondition *mode
 }
 
 func skillScenariosEdit(live *pmdoc.Node, ops []model.EditOp, precondition *model.EditPrecondition, tokens SkillScenariosTokens) (EditOutcome, *pmdoc.Node, error) {
-	before, err := skillScenariosRenderTree(live)
+	before, err := renderTree(live)
 	if err != nil {
 		return EditOutcome{}, nil, err
 	}
@@ -135,8 +135,8 @@ func skillScenariosEdit(live *pmdoc.Node, ops []model.EditOp, precondition *mode
 			return EditOutcome{}, nil, skillScenariosPreconditionRefusal(start, ops, err)
 		}
 	}
-	skillScenariosStampAskBlockIDs(start.node)
-	batch, err := skillScenariosApplyBatch(start, ops)
+	stampAskBlockIDs(start.node)
+	batch, err := skillScenariosBatch(start, ops)
 	if err != nil {
 		return EditOutcome{}, nil, err
 	}
@@ -161,7 +161,7 @@ func skillScenariosEdit(live *pmdoc.Node, ops []model.EditOp, precondition *mode
 		}
 	}
 	outcome = skillScenariosUnguarded(outcome, unguarded)
-	after, err := skillScenariosRenderTree(written.Node())
+	after, err := renderTree(written.Node())
 	if err != nil {
 		return EditOutcome{}, nil, joinedSchemaError(err, func() error { return nil })
 	}

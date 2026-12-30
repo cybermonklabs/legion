@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { type UseQueryResult, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
@@ -5,7 +6,7 @@ import type { WriteBounds } from "../../api/client";
 import { waitingForPausedReads } from "../../api/query-client";
 import { readWithinBound } from "../../api/read-bound";
 import { holdHandOff, pressOfWrite } from "../../components/focus-place";
-import { heldPress } from "../../components/held-press";
+import { armHeldClick } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import {
   TableBody,
@@ -17,13 +18,9 @@ import {
   TableShell,
 } from "../../components/TableShell";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { hoverToDangerText, textMutedOnCanvas } from "../../theme/classes";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,
-  secondaryButtonBorder,
-  secondaryButtonDisabledText,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
   textMutedOnSurface,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
@@ -149,13 +146,15 @@ export function RevocableList<Row>({
                         {unrevocable(row)}
                       </span>
                     ) : (
-                      <button
-                        className={`min-h-11 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap refused:cursor-not-allowed refused:opacity-50 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText} ${hoverToDangerText}`}
-                        {...heldPress(mutation.isPending, () => press(row))}
-                        type="button"
+                      <Button
+                        onClick={(event) => {
+                          armHeldClick(event);
+                          press(row);
+                        }}
+                        pending={mutation.isPending}
                       >
                         Revoke
-                      </button>
+                      </Button>
                     )}
                   </TableCell>
                 </TableRow>

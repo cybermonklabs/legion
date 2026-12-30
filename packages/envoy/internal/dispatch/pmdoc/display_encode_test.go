@@ -69,10 +69,6 @@ func TestTheDisplayEncodingWritesATypedBlockWhole(t *testing.T) {
 	}
 }
 
-// The display wire of an image: a picture no link holds whole carries neither `link` nor
-// `linkTitle`, so its bytes are those of a picture read before the two attributes; a linked one
-// carries its `link`, and its `linkTitle` where it has one. Both readings of a document, the latest
-// and a past version's, are held to it.
 func TestTheDisplayWireOfAnImage(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ markdown, want string }{

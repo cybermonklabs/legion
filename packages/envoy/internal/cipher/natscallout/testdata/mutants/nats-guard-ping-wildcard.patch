@@ -1,13 +1,14 @@
-# nats-guard-ping-wildcard: the guard takes $SYS.REQ.SERVER.PING.* in place of the census's two PING literals as the census's grant.
+# nats-guard-ping-wildcard: the guard takes $SYS.REQ.SERVER.PING.* in place of the census's three PING literals as the census's grant.
 # package: ./internal/cipher/natscallout/
 # must fail: TestTheGuardAdmitsOnlyTheHoldCensusException/ping-wildcard
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -299,5 +299,9 @@
+@@ -379,6 +379,10 @@
+ 
  func guard(account string, d Decision) *Refusal {
  	census, system := natsgrant.IsHoldCensus(d.Grant), account == natslayout.SystemAccount
 +	if wildcard := d.Grant; len(wildcard.Publish) == 2 && wildcard.Publish[0] == "$SYS.REQ.SERVER.PING.*" {
-+		wildcard.Publish = []string{natsgrant.HoldCensusConnz, natsgrant.HoldCensusAccountz, wildcard.Publish[1]}
++		wildcard.Publish = []string{natsgrant.HoldCensusConnz, natsgrant.HoldCensusAccountz, natsgrant.HoldCensusJsz, wildcard.Publish[1]}
 +		census = census || natsgrant.IsHoldCensus(wildcard)
 +	}
  	if entry, named := natsgrant.NamesSystemSubject(d.Grant); named && !(census && system) {

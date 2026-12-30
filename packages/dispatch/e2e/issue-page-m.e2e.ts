@@ -33,10 +33,12 @@ import {
   newReviewer,
   oldImplementer,
   oldReviewer,
+  plannerSession,
   seedCollaboratorsFixture,
   setInterests,
   setListsState,
   setLiveSessions,
+  setSessionSendStatus,
 } from "./agents";
 import {
   answerAsk,
@@ -60,6 +62,7 @@ import {
   getIssueCoverage,
   getIssueEvents,
   getMyState,
+  listComments,
   patchIssue,
   putArchitectureSource,
   putIssueRoleHolders,
@@ -75,6 +78,7 @@ import {
   uploadIssueFile,
   withOpenedAsk,
 } from "./api";
+import { pressFaults } from "./design-audits";
 import { runDispatch } from "./dispatch-cli";
 import { documentEditor, holdFirstRequest, indexedBlockAsk, needsYouCards } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
@@ -86,7 +90,8 @@ import {
   scrollOffsets,
   viewPlaces,
 } from "./frames";
-import { handTo as handCardTo } from "./hand-on";
+import { handTo as handCardTo, handOnPerson } from "./hand-on";
+import { holdRequests } from "./held-press";
 import {
   historyScrollRange,
   historyScrollTop,
@@ -96,7 +101,7 @@ import {
 } from "./history-scroll";
 import { backToList, inboxList, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { focusAfterStaleness } from "./inbox-pane-scroll";
-import { replyRowId } from "./inbox-threads";
+import { COMPACT_VIEWPORT_WIDTH, replyRowId } from "./inbox-threads";
 import { seedConversationState } from "./issue-layout-seed";
 import { asPlanner, PROJECT } from "./issue-layout-seed-support";
 import { requirementText } from "./issue-layout-seed-text";
@@ -192,7 +197,7 @@ import { commentWithBody } from "./margin-helpers";
 import { withoutScrollAnchoring } from "./mermaid-helpers";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sql } from "./psql";
-import { READING_PANE_WIDTH } from "./reading-pane";
+import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { expectIssueReference } from "./reference-surfaces";
 import { safariPress } from "./safari-press";
 import { setCreatedAt, setEventCreatedAt, sqlLiteral } from "./seed";
@@ -206,7 +211,7 @@ import {
   type Response,
   test,
 } from "./test";
-import { expectNothingLater, watchLoad } from "./traffic";
+import { expectNothingLater, expectQueriesSettled, watchApiRequests, watchLoad } from "./traffic";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
@@ -776,6 +781,102 @@ test("a mention that could not be delivered reads as not delivered in the focuse
   }
 });
 
+const suggestionReader = {
+  ...plannerSession,
+  capabilities: ["steer"],
+  session_id: "e2e-suggestion-reader",
+  title: "Suggestion reader",
+};
+
+async function drawFramesBeforeTimers(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const browserWindow: Window = window;
+    const schedule = browserWindow.setTimeout.bind(browserWindow);
+    const afterFrames = (frames: number, run: () => void): void => {
+      if (frames === 0) run();
+      else browserWindow.requestAnimationFrame(() => afterFrames(frames - 1, run));
+    };
+    browserWindow.setTimeout = (handler: TimerHandler, delay = 0, ...args: unknown[]) =>
+      typeof handler === "function" && delay === 0
+        ? schedule(() => afterFrames(3, () => handler(...args)))
+        : schedule(handler, delay, ...args);
+  });
+}
+
+for (const [name, write] of [
+  ["Accept", "accept"],
+  ["Reject", "reject"],
+  ["Retry", "deliveries"],
+] as const) {
+  test(`${name} pressed by keyboard in the focused row's facts leaves the focus in Details once the button is gone`, async ({
+    browser,
+  }) => {
+    await setLiveSessions([suggestionReader]);
+    await setSessionSendStatus(suggestionReader.session_id, 404);
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({
+      project: "CORE",
+      spec: "The quick brown fox",
+      title: "A suggestion its author decides",
+    });
+    const comment = await createComment(
+      issue.key,
+      {
+        anchor: { artifact: "spec", quote: "brown" },
+        body: "Suggested replacement.",
+        delivery: "steer",
+        mentions: [{ target: `session:${suggestionReader.session_id}` }],
+        suggestion: { replace_with: "red" },
+      },
+      { login: "alice" }
+    );
+    await expect
+      .poll(async () =>
+        (await listComments(issue.key)).flatMap((one) =>
+          (one.deliveries ?? []).map((sent) => sent.state)
+        )
+      )
+      .toEqual(["failed"]);
+    await setSessionSendStatus(suggestionReader.session_id, 200);
+
+    const alice = await reader(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      const traffic = watchApiRequests(page);
+      const facts = await rowFacts(page, issue.key, comment.id);
+      const pressed = facts.getByRole("button", { exact: true, name });
+      await expectQueriesSettled(page, traffic, () => expect(pressed).toHaveCount(1));
+      const answer = await holdRequests(
+        page,
+        "POST",
+        new RegExp(`/api/v1/comments/${comment.id}/${write}$`, "u")
+      );
+      await drawFramesBeforeTimers(page);
+      try {
+        await pressed.focus();
+        await page.keyboard.press("Enter");
+        await expect.poll(answer.count, `${name} sent no write`).toBe(1);
+        await expect(pressed, `${name} does not wait for its answer`).toHaveAttribute(
+          "aria-busy",
+          "true"
+        );
+        await expect(pressed, `${name} lost the focus while it waits`).toBeFocused();
+      } finally {
+        await answer.release();
+      }
+      await expect(pressed, `${name} stayed once it had worked`).toHaveCount(0);
+      await expect
+        .poll(
+          () => marginShell(page).evaluate((details) => details.contains(document.activeElement)),
+          `${name} took the focus out of Details with it`
+        )
+        .toBe(true);
+    } finally {
+      await alice.close();
+    }
+  });
+}
+
 test("the history draws an agent's comment longer than one event whole, linked to its address", async ({
   browser,
 }) => {
@@ -995,6 +1096,60 @@ test("the history has one line per recorded handoff version", async ({ browser }
     }
     await expect(page.locator("[data-handoff-line]")).toHaveCount(2);
     await expect(historyPanel(page).locator('[data-history-entry^="event:"]')).toHaveCount(1);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a sign-in on a touch screen, two handoffs and a comment written, and one load of
+// the issue page, which the press squares are read from
+test("on a touch screen the history's Reply and Hide fields are the shared button, and their press squares keep off the controls around them", async ({
+  browser,
+}) => {
+  const key = await seedHandoffs();
+  for (const body of [
+    "A note of the reviewer's, for an answer.",
+    "A second note, so that a turn stands right under the first.",
+  ]) {
+    await createComment(key, { body }, asReviewerAgent);
+  }
+
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  await withIssuePage(alice, "alice");
+  try {
+    const page = await alice.newPage();
+    await gotoIssue(page, `/issues/${key}/activity`);
+    await expect(historyPanel(page)).toBeVisible();
+    await handoffLinesDrawn(page, key);
+    const replies = historyPanel(page).locator("[data-history-reply]");
+    await expect(replies, "the two notes draw no Reply each").toHaveCount(2);
+    expect(
+      await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches),
+      "UNKNOWN: the window has no coarse pointer, so no press square stands"
+    ).toBe(true);
+
+    const controls = [
+      ["Reply", replies.first()],
+      [
+        CONTROL_LABELS.hide_fields,
+        handoffLine(page, 2).getByRole("button", { name: CONTROL_LABELS.hide_fields }),
+      ],
+    ] as const;
+    for (const [name, control] of controls) {
+      await expect(control, `${name} is not one control`).toHaveCount(1);
+      await expect(control, `${name} is not the shared button`).toHaveAttribute(
+        "data-design-focus",
+        ""
+      );
+      await expect(control, `${name} does not draw in the page's palette`).toHaveAttribute(
+        "data-palette",
+        "page"
+      );
+      expect(await pressFaults(control, `${HISTORY} :is(a, button)`), name).toEqual([]);
+    }
   } finally {
     await alice.close();
   }
@@ -2665,10 +2820,10 @@ function cardHandOn(card: Locator): Locator {
 
 async function handTo(control: Locator, login: string): Promise<void> {
   await control.click();
-  const person = control
-    .page()
-    .getByRole("listbox", { name: "Hand this question to options" })
-    .getByRole("option", { name: new RegExp(`^${login}(?: \\(the issue's assignee\\))?$`) });
+  const person = handOnPerson(
+    control.page().getByRole("listbox", { name: "Hand this question to options" }),
+    login
+  );
   await expect(person).toHaveCount(1);
   await expect(person).toHaveAttribute("aria-selected", "false");
   await person.click();
@@ -2732,9 +2887,9 @@ test("a person hands an ask to another person and it moves between the two Inbox
     aliceNew = await reader(browser, "alice");
     bobNew = await reader(browser, "bob");
     const alicePage = await alice.newPage();
-    await alicePage.setViewportSize({ height: 900, width: 1100 });
+    await alicePage.setViewportSize({ height: 900, width: COMPACT_VIEWPORT_WIDTH });
     const bobPage = await bob.newPage();
-    await bobPage.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await bobPage.setViewportSize({ height: 900, width: COMPACT_VIEWPORT_WIDTH });
     const aliceIssue = await aliceNew.newPage();
     await aliceIssue.setViewportSize(DESKTOP);
     const aliceAgents = await alice.newPage();
@@ -2762,6 +2917,7 @@ test("a person hands an ask to another person and it moves between the two Inbox
       agentRow(bobAgents, asker.actor.id).getByRole("link", { name: "Needs you 1" })
     ).toBeVisible();
 
+    await alicePage.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
     await selectRow(alicePage, moved.id);
     const rowCard = inboxPane(alicePage).getByTestId(`ask-${moved.id}`);
     await expect(cardHandOn(rowCard)).toHaveCount(1);
@@ -2770,6 +2926,7 @@ test("a person hands an ask to another person and it moves between the two Inbox
     await expect(alicePage.locator(`[data-inbox-reading-row="${stays.id}"]`)).toBeVisible();
     await backToList(alicePage);
     await handsOff(alicePage);
+    await alicePage.setViewportSize({ height: 900, width: COMPACT_VIEWPORT_WIDTH });
 
     await expect(inboxRow(alicePage, moved.id)).toHaveCount(0);
     await expect(alicePage.locator("[data-inbox-row]")).toHaveCount(1);
@@ -3021,7 +3178,7 @@ test("open-asks names the person each ask waits on, before and after a hand-on",
 
 const SUBSCRIBER = "e2e-details-subscriber";
 
-test("the People section counts the subscribed agents and unsubscribes one after Confirm", async ({
+test("the People section counts the subscribed agents and requests the unsubscribe of one after Confirm", async ({
   browser,
 }) => {
   await phase(
@@ -3058,7 +3215,7 @@ test("the People section counts the subscribed agents and unsubscribes one after
       const dialog = page.getByRole("dialog", { name: "Unsubscribe" });
       await expect(dialog, "Unsubscribe asked for no Confirm").toBeVisible();
       await expect(dialog).toContainText(
-        `Unsubscribe Worker (e2e) from ${key}? They will be told.`
+        `Unsubscribe Worker (e2e) from ${key}? The agent's program ends the subscription when it gets your request, and tells the agent.`
       );
       expect(
         (await getUnsubscribeCalls()).some((call) => call.session_id === SUBSCRIBER),
@@ -3066,7 +3223,10 @@ test("the People section counts the subscribed agents and unsubscribes one after
       ).toBe(false);
       await dialog.getByRole("button", { name: "Confirm" }).click();
 
-      await expect(details.getByRole("region", { name: "Subscribed agents" })).toHaveCount(0);
+      await expect(listed.getByText("Unsubscribe requested", { exact: true })).toBeVisible();
+      await expect(listed.getByRole("button", { name: "Unsubscribe" })).toHaveCount(0);
+      await expect(listed).toContainText("No released agent program can confirm this yet");
+      await expect(subscribers).toBeVisible();
       await expect
         .poll(async () =>
           (await getUnsubscribeCalls()).some((call) => call.session_id === SUBSCRIBER)
@@ -3124,7 +3284,7 @@ test("an Unsubscribe whose write lands after a live update took away the control
         listed
           .getByRole("listitem")
           .filter({ hasText: title })
-          .getByRole("button", { name: "Unsubscribe" });
+          .getByRole("button", { name: /^(?:Unsubscribe|Requesting…)$/ });
       const leaving = unsubscribeOf(UNSUBSCRIBED.title);
       const staying = unsubscribeOf(STAYING.title);
       await expect(leaving).toBeVisible();
@@ -3132,7 +3292,7 @@ test("an Unsubscribe whose write lands after a live update took away the control
 
       const write = await holdFirstRequest(
         page,
-        new RegExp(`/api/v1/issues/${key}/subscribers/${UNSUBSCRIBED.session_id}(\\?|$)`),
+        new RegExp(`/api/v2/issues/${key}/subscribers/${UNSUBSCRIBED.session_id}(\\?|$)`),
         { method: "DELETE" }
       );
       await leaving.focus();
@@ -5126,6 +5286,7 @@ test("what references the focused row names a task whose block opens with long a
     async (page, seeded) => {
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expect(tree(page)).toBeVisible();
+      await expectOpeningLanded(page);
       const facts = await focusedRowFacts(page, seeded.statement);
       const references = facts.locator("[data-node-references]");
       await references
@@ -6957,7 +7118,6 @@ interface AddressSeed {
   readonly earlierAt: string;
   readonly key: string;
   readonly large: readonly string[];
-  readonly newestRun: string;
   readonly paged: { readonly key: string; readonly older: string };
   readonly today: string;
   readonly yesterdayAt: string;
@@ -6998,8 +7158,7 @@ async function seedAddresses(): Promise<AddressSeed> {
     task: "default",
     type: "planning",
   });
-  const newestRun = crypto.randomUUID();
-  await putStep(issue.key, newestRun, {
+  await putStep(issue.key, crypto.randomUUID(), {
     agent: agent("implementer"),
     generation: 1,
     kind: "step",
@@ -7033,7 +7192,6 @@ async function seedAddresses(): Promise<AddressSeed> {
     earlierAt,
     key: issue.key,
     large,
-    newestRun,
     paged: { key: paged.key, older },
     today,
     yesterdayAt,
@@ -7107,16 +7265,19 @@ test("a handoff page address opens its entry in the history @phone", async ({ br
     ).toHaveText(ANSWER_LINES.handoff_missing);
     await expect(historyPanel(page).locator('[aria-current="true"]')).toHaveCount(0);
 
-    await gotoIssue(page, `/issues/${seeded.key}/steps`);
-    await expect(marginShell(page), "/steps did not open Details").toBeVisible();
-    const newestHead = stepRun(page, seeded.newestRun).locator('[data-step-field="task"]');
-    await expect(newestHead, "/steps did not draw the newest run").toHaveCount(1);
-    await expect
-      .poll(() => whollyInHistoryView(newestHead), {
-        message: "/steps did not open Details at the newest run",
-      })
-      .toBe(true);
-    await expect(marginShell(page), "Details shut after /steps landed").toBeVisible();
+    const query = "?issue_page=new#runs";
+    await gotoIssue(page, `/issues/${seeded.key}/steps${query}`);
+    await expect(page).toHaveURL(`/issues/${seeded.key}/plan${query}`);
+    const history = issuePage(page)
+      .locator("[data-plan-body]")
+      .locator("details[open]", {
+        has: page.getByText("Other task runs", { exact: true }),
+      });
+    const newest = history
+      .getByRole("table", { name: "Steps of task default" })
+      .getByRole("row")
+      .filter({ has: page.getByRole("cell", { exact: true, name: "implementer" }) });
+    await expect(newest.getByRole("cell").first()).toBeInViewport({ ratio: 1 });
   } finally {
     await alice.close();
   }

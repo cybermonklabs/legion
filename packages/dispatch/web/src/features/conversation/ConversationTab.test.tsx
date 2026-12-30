@@ -39,9 +39,12 @@ import {
   type Placement,
 } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRequests } from "../../__tests__/network";
 import { ownReplies } from "../../__tests__/own-replies";
+import { pauseRead, resumeReads } from "../../__tests__/paused-read";
+import { answerRegistry } from "../../__tests__/registry-states";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssueStates, answerThreadReads } from "../../__tests__/send-answers";
 import { heldDraftWords, sentRequest, stopReplySend } from "../../__tests__/stop-late-write";
@@ -49,6 +52,7 @@ import { wholeText } from "../../__tests__/whole-text";
 import type { WriteBounds } from "../../api/client";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
 import { askThreadQuery, userStateQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Actor,
   Agent,
@@ -67,7 +71,7 @@ import type {
   UserIssueState,
   UserState,
 } from "../../api/types";
-import { messageDeliveryFields } from "../agents/delivery-fixture";
+import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { CONTROL_LABELS } from "../issue-page/page-words";
 import { overflowing } from "../issue-page/words-scroll-fixtures";
@@ -80,7 +84,7 @@ import { seedUnread } from "../threads/replies-fixture";
 import { writesOf } from "../writes/write-store";
 import { ConversationTab } from "./ConversationTab";
 import { conversationCommentsQuery } from "./conversation-comments";
-import { answeredWithErrorGuidance, safeRetryGuidance } from "./delivery";
+import { answeredWithErrorGuidance, duplicateText, safeRetryGuidance } from "./delivery";
 import { heldSends } from "./held-sends";
 import { threadReplySendKey } from "./usePhoneThread";
 
@@ -689,6 +693,31 @@ test("offers targeted-message retries and Reply on a closed issue", async () => 
   }
 });
 
+test("a message to a role names the role on its card, and one to a session does not", async () => {
+  const unsent = attempt({
+    error: "not sent",
+    session_id: "",
+    state: "failed",
+    stopped_at: "2026-12-28T10:02:42Z",
+  });
+  const stub = stubLists({
+    messages: [
+      thread(message("message-1", { deliveries: [unsent], target: "role:reviewer" })),
+      thread(message("message-2", { deliveries: [unsent], target: "session:s1" })),
+    ],
+  });
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  try {
+    const card = async (id: string) =>
+      (await screen.findByText(`Body of ${id}`)).closest("[data-turn]")?.textContent;
+    expect(await card("message-1")).toContain("to role:reviewer");
+    expect(await card("message-2")).not.toContain("role:");
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("a targeted message its session answered with an error offers a mode change, not Retry", async () => {
   const stub = stubLists({
@@ -743,6 +772,16 @@ test("a mention its session answered with an error is pointed at a new comment, 
           target: "session:reviewer",
         }),
       ]),
+      mentioned("comment-3", "writer", [
+        mentionAttempt({
+          comment_id: "comment-3",
+          duplicate: true,
+          error: null,
+          session_id: "writer",
+          state: "sent",
+          target: "session:writer",
+        }),
+      ]),
     ],
   });
   const queryClient = newQueryClient();
@@ -760,6 +799,7 @@ test("a mention its session answered with an error is pointed at a new comment, 
         `session:reviewer… · failed · reviewer failed. ${safeRetryGuidance("mention", "reviewer failed")}`
       )
     );
+    screen.getByText(new RegExp(duplicateText));
     expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
     view.unmount();
 
@@ -776,6 +816,145 @@ test("a mention its session answered with an error is pointed at a new comment, 
   } finally {
     view.unmount();
     stub.restore();
+  }
+});
+
+test("a failed mention says why, when Dispatch first tried it and when it stopped", async () => {
+  const times = { first_tried_at: "2026-12-27T10:02:30Z", stopped_at: "2026-12-28T10:02:42Z" };
+  const failed = (session: string, over: Partial<CommentDelivery>): CommentDelivery =>
+    mentionAttempt({
+      created_at: recentAttemptAt,
+      error: `${session} failed`,
+      session_id: session,
+      target: `session:${session}`,
+      ...over,
+    });
+  const sessions = ["tried", "untried", "earlier", "retried", "deleted"];
+  const stub = stubLists({
+    comments: [
+      comment("comment-1", {
+        body: "@tried and the others, take a look",
+        deliveries: [
+          failed("tried", times),
+          failed("untried", { stopped_at: times.stopped_at }),
+          failed("earlier", {}),
+          failed("retried", {}),
+          failed("retried", { attempt: 2, error: null, state: "sent" }),
+          failed("deleted", {
+            ...times,
+            created_at: "2026-12-20T10:01:00Z",
+            error: DELETED_POST_DELIVERY_ERROR,
+          }),
+        ],
+        mentions: sessions.map((session) => ({
+          delivery: "steer",
+          session_id: session,
+          target: `session:${session}`,
+        })),
+      }),
+    ],
+  });
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  try {
+    const list = await screen.findByRole("list", { name: "Mention deliveries" });
+    expect(
+      within(list)
+        .getAllByRole("listitem")
+        .map((row) => row.textContent)
+    ).toEqual([
+      `session:tried… · failed · tried failed. First tried at ${momentOnPage(times.first_tried_at)}. Dispatch gave up after 24 hours, at ${momentOnPage(times.stopped_at)}. ${safeRetryGuidance("mention")}Retry`,
+      `session:untried… · failed · untried failed. Dispatch never tried to send it, and gave up at ${momentOnPage(times.stopped_at)}.Retry`,
+      `session:earlier… · failed · earlier failed. ${safeRetryGuidance("mention")}Retry`,
+      "session:retried… · failed · retried failed",
+      "session:retried… · sent",
+      "session:deleted… · Ended by the post's delete",
+    ]);
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
+test("a mention's delivery line links its session only once the delivery found it, the agent list holds it or Dispatch has a record of it", async () => {
+  const sent = (session: string, over: Partial<CommentDelivery>): CommentDelivery =>
+    mentionAttempt({ session_id: null, target: `session:${session}`, ...over });
+  const stub = stubLists({
+    agents: [agent("listed", "Listed")],
+    comments: [
+      comment("comment-1", {
+        body: "Over to you all",
+        deliveries: [
+          sent("waiting", { state: "pending" }),
+          sent("nobody", { error: "no live session nobody" }),
+          sent("recorded", { error: "no live session recorded" }),
+          sent("listed", { state: "pending" }),
+          sent("found", { session_id: "found", state: "queued" }),
+        ],
+      }),
+    ],
+  });
+  const known = stubKnownSessions(async (sessions) => ({
+    sessions: sessions
+      .filter((session) => session === "recorded")
+      .map((session) => ({ session_id: session, title: null })),
+  }));
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  try {
+    const list = await screen.findByRole("list", { name: "Mention deliveries" });
+    const names = () =>
+      within(list)
+        .getAllByRole("listitem")
+        .map((row) => {
+          const name = row.querySelector<HTMLElement>("[data-agent-name]");
+          const link = name?.querySelector("a")?.getAttribute("href");
+          return [name?.textContent, name?.querySelector('[role="img"]') !== null, link];
+        });
+    await waitFor(() =>
+      expect(names()).toEqual([
+        ["session:waiting…", true, undefined],
+        ["session:nobody…", true, undefined],
+        ["session:recorded…", true, "/agents/recorded/live"],
+        ["Listed", true, "/agents/listed/live"],
+        ["session:found…", true, "/agents/found/live"],
+      ])
+    );
+  } finally {
+    view.unmount();
+    stub.restore();
+    known.mockRestore();
+  }
+});
+
+test("a delivery line links a session Dispatch has a record of while the agent list cannot be read", async () => {
+  const stub = stubLists({
+    comments: [
+      comment("comment-1", {
+        deliveries: ["nobody", "recorded"].map((session) =>
+          mentionAttempt({ session_id: null, state: "pending", target: `session:${session}` })
+        ),
+      }),
+    ],
+  });
+  answerRegistry(new Error("the listener is down"));
+  const known = stubKnownSessions(async (sessions) => ({
+    sessions: sessions
+      .filter((session) => session === "recorded")
+      .map((session) => ({ session_id: session, title: null })),
+  }));
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  try {
+    const list = await screen.findByRole("list", { name: "Mention deliveries" });
+    await waitFor(() =>
+      expect(
+        within(list)
+          .getAllByRole("link")
+          .map((link) => link.getAttribute("href"))
+      ).toEqual(["/agents/recorded/live"])
+    );
+  } finally {
+    view.unmount();
+    stub.restore();
+    known.mockRestore();
   }
 });
 
@@ -840,6 +1019,92 @@ test("an attempt a post's delete ended offers no Retry or mode change, and a sta
     expect(within(card).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     expect(within(card).queryByRole("button", { name: /instead/ })).not.toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
+test("a message a hidden session received reads as sent to the role it was addressed to, with no session link", async () => {
+  const received = { envelope_id: null, session_id: "", state: "sent" } as const;
+  const stub = stubLists({
+    messages: [
+      thread(
+        message("message-1", {
+          deliveries: [
+            attempt({ ...received, delivery: "btw" }),
+            attempt({ ...received, attempt: 2, delivery: "steer" }),
+          ],
+          target: "role:reviewer",
+        })
+      ),
+      thread(
+        message("message-2", {
+          body: "Did it fail?",
+          deliveries: [
+            attempt({
+              delivery: "btw",
+              envelope_id: null,
+              error: "the delivery failed",
+              message_id: "message-2",
+              session_id: "",
+              state: "failed",
+            }),
+          ],
+          target: "role:reviewer",
+        })
+      ),
+    ],
+  });
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+
+  try {
+    const latest = await screen.findByText("Sent to role:reviewer (Send)");
+    const sentCard = latest.closest<HTMLElement>("[data-turn]");
+    if (sentCard === null) throw new Error("the sent message is drawn in no turn");
+    expect(
+      within(sentCard).getByText("Attempt 1: Sent to role:reviewer (BTW)")
+    ).toBeInTheDocument();
+    expect(within(sentCard).queryByRole("link")).not.toBeInTheDocument();
+
+    const failedHeadline = await screen.findByText(
+      `Failed: the delivery failed. ${safeRetryGuidance("card", "the delivery failed")}`
+    );
+    const failedCard = failedHeadline.closest<HTMLElement>("[data-turn]");
+    if (failedCard === null) throw new Error("the failed message is drawn in no turn");
+    expect(within(failedCard).getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(failedCard.textContent).not.toContain(answeredWithErrorGuidance("card"));
+    expect(within(failedCard).queryByRole("link")).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
+test("a mention a hidden session received reads as sent to the role it was addressed to, with no session link", async () => {
+  const stub = stubLists({
+    comments: [
+      comment("comment-1", {
+        body: "@reviewer take a look",
+        deliveries: [
+          mentionAttempt({
+            envelope_id: null,
+            error: null,
+            session_id: null,
+            state: "sent",
+            target: "role:reviewer",
+          }),
+        ],
+        mentions: [{ delivery: "steer", session_id: null, target: "role:reviewer" }],
+      }),
+    ],
+  });
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+
+  try {
+    const deliveries = await screen.findByRole("list", { name: "Mention deliveries" });
+    expect(within(deliveries).getByText(wholeText("role:reviewer · sent"))).toBeInTheDocument();
+    expect(within(deliveries).queryByRole("link")).not.toBeInTheDocument();
   } finally {
     view.unmount();
     stub.restore();
@@ -1571,6 +1836,65 @@ for (const action of ["Resolve", "Accept", "Reject"] as const) {
   });
 }
 
+test("Accept hands the focus on when an earlier read of the comments was paused at its landing", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const root = comment("focus-comment", {
+    anchor: {
+      artifact_id: primaryDocument.id,
+      block_id: "root",
+      mark_id: "mark-1",
+      orphaned: false,
+      quote: "Old words",
+      version: 1,
+    },
+    body: "Comment to close",
+    suggestion: { accepted: null, replace_with: "Replacement words" },
+  });
+  const closed = {
+    ...root,
+    resolved: true,
+    suggestion: root.suggestion === null ? null : { ...root.suggestion, accepted: true },
+  };
+  const stub = stubLists({ comments: [root] });
+  const write = spyOn(api, "acceptComment").mockResolvedValue({ ...closed, lost: false });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
+  try {
+    await screen.findByText(root.body);
+    const opener = screen.getByRole("button", { name: "Expand thread" });
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    const control = screen.getByRole("button", { name: "Accept suggestion" });
+    act(() => control.focus());
+    const read = client
+      .getQueryCache()
+      .findAll({ queryKey: ["comments", "CORE-1"], type: "active" })[0];
+    if (read === undefined) throw new Error("no comments read is out");
+    await pauseRead(client, read.queryKey);
+    stub.lists.comments = [closed];
+    await user.keyboard("{Enter}");
+    expect(write).toHaveBeenCalledTimes(1);
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(control).toHaveFocus();
+
+    resumeReads();
+    await waitFor(() => expect(control).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    const survivor = view.container.querySelector('[data-turn="comment:focus-comment"]');
+    const buttons = within(survivor as HTMLElement).getAllByRole("button");
+    expect<(Element | null)[]>(buttons).toContain(document.activeElement);
+  } finally {
+    resumeReads();
+    view.unmount();
+    client.clear();
+    write.mockRestore();
+    stub.restore();
+    stopFocusFixup();
+  }
+});
+
 test("on a phone under Open, Resolve pressed from the keyboard in the thread hands the focus on when the read after its landing drops the comment", async () => {
   const user = userEvent.setup();
   const restoreViewport = stubViewport(PHONE_WIDTH);
@@ -1947,7 +2271,7 @@ test("a comment's Reply names its session author's mention as the picker does", 
       }),
     ],
   });
-  const known = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
+  const known = stubKnownSessions();
   const queryClient = newQueryClient();
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
   const turn = (id: string) => {
@@ -2073,7 +2397,7 @@ test("a reply the docked composer holds refused is posted as a new comment after
   }
 });
 
-test("the docked composer's Cancel reply pressed from the keyboard hands the focus to its field", async () => {
+test("the docked composer's Cancel reply pressed from the keyboard hands the focus to its field, and the key still held writes nothing there", async () => {
   const user = userEvent.setup();
   const stopFocusFixup = emulateChromiumFocusFixup();
   const stub = stubLists({
@@ -2092,13 +2416,20 @@ test("the docked composer's Cancel reply pressed from the keyboard hands the foc
     const field = within(composer).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
     const cancel = within(composer).getByRole("button", { name: "Cancel reply" });
     act(() => cancel.focus());
-    await user.keyboard("{Enter}");
+    await user.keyboard("{Enter>}");
     await waitFor(() => expect(cancel.isConnected).toBe(false));
     await afterFrameAndTasks();
     expect({
       onBody: document.activeElement === document.body,
       onField: document.activeElement === field,
     }).toEqual({ onBody: false, onField: true });
+    const writes = (repeat: boolean) =>
+      field.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter", repeat })
+      );
+    expect(writes(true)).toBe(false);
+    await user.keyboard("{/Enter}");
+    expect(writes(false)).toBe(true);
   } finally {
     view.unmount();
     stub.restore();
@@ -2648,6 +2979,13 @@ test(
   })
 );
 
+async function theLookupAnswers(known: Mock<typeof api.getKnownSessions>): Promise<void> {
+  await waitFor(() => expect(known).toHaveBeenCalled());
+  await act(async () => {
+    await known.mock.results[0]?.value;
+  });
+}
+
 test.each([
   ["[@Planner](dispatch://agent/worker-session)", "Planner"],
   ["[**@Plan &amp; Ship**](dispatch://agent/worker-session)", "Plan & Ship"],
@@ -2663,10 +3001,11 @@ test.each([
       body_tree: displayTree(body),
     };
     const stub = stubLists({ agents: [], comments: [stored] });
-    const known = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
+    const known = stubKnownSessions();
     const queryClient = newQueryClient();
     const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
     try {
+      await theLookupAnswers(known);
       await waitFor(() =>
         expect(screen.getByRole("list", { name: "Mention deliveries" })).toHaveTextContent(
           `${title} · Queued: ${title} is stopped; it gets the message if it runs again within 72 hours`
@@ -2692,13 +3031,14 @@ test("a mention's Retry write keeps the stored recipient title when no session i
     body_tree: displayTree(body),
   };
   const stub = stubLists({ agents: [], comments: [stored] });
-  const known = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
+  const known = stubKnownSessions();
   const answer = Promise.withResolvers<CommentDelivery>();
   const createCommentDelivery = spyOn(api, "createCommentDelivery").mockReturnValue(answer.promise);
   const queryClient = newQueryClient();
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
   try {
     const list = await screen.findByRole("list", { name: "Mention deliveries" });
+    await theLookupAnswers(known);
     await waitFor(() => expect(list).toHaveTextContent("Plan & Ship · failed"));
     await user.click(within(list).getByRole("button", { name: "Retry" }));
     expect(
@@ -2776,9 +3116,7 @@ test("a change of the delivery targets' rows draws no text of a targeted message
     await act(() => queryClient.invalidateQueries({ queryKey: ["agent-states"] }));
     await waitFor(() => expect(screen.queryAllByText(unsupported)).toHaveLength(0));
     expect(
-      screen
-        .getAllByRole("button", { name: "Use Send instead" })
-        .map((b) => b.hasAttribute("disabled"))
+      screen.getAllByRole("button", { name: "Send again" }).map((b) => b.hasAttribute("disabled"))
     ).toEqual([false, false]);
     expect(bodies, "the message's text and its reply's are not drawn again").not.toHaveBeenCalled();
   } finally {

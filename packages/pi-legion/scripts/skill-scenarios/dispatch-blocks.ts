@@ -5,6 +5,7 @@ import {
   linkSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -12,7 +13,7 @@ import {
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { goSpawnSync } from "@legion/test-fixtures/go-command";
+import { type GoRun, goSpawnSync } from "@legion/test-fixtures/go-command";
 import { z } from "zod";
 import type { BlockSchemaFile } from "./block-schema";
 import {
@@ -252,13 +253,15 @@ export class ParserBuildFailed extends Error {
   }
 }
 
+/** The parser's build; where the module's import path is not the templates', directory holds their rewritten copies, which replace names, until the build has read them. */
 export function dispatchBlocksBuild(
   module: string,
   commit: string,
+  directory: string,
   { forms, declares }: ParserBuildSelection = selectParserBuild(module, commit)
 ): GoOverlayBuild {
   return {
-    replace: parserOverlay(module, forms),
+    replace: parserOverlay(module, forms, directory),
     args: [
       "-trimpath",
       "-buildvcs=false",
@@ -279,16 +282,22 @@ export function buildDispatchBlocks(
   selection: ParserBuildSelection = selectParserBuild(module, commit)
 ): DispatchBlocks {
   const { forms, declares } = selection;
-  const { replace, args } = dispatchBlocksBuild(module, commit, selection);
-  const result = withGoOverlay(
-    replace,
-    (overlay) =>
-      goSpawnSync(["build", "-overlay", overlay, "-o", binary, ...args], {
-        cwd: module,
-        env: environmentOf(BUILD_ENVIRONMENT),
-      }),
-    path.dirname(binary)
-  );
+  const scratch = mkdtempSync(path.join(os.tmpdir(), "dispatch-blocks-overlay-"));
+  let result: GoRun;
+  try {
+    const { replace, args } = dispatchBlocksBuild(module, commit, scratch, selection);
+    result = withGoOverlay(
+      replace,
+      (overlay) =>
+        goSpawnSync(["build", "-overlay", overlay, "-o", binary, ...args], {
+          cwd: module,
+          env: environmentOf(BUILD_ENVIRONMENT),
+        }),
+      path.dirname(binary)
+    );
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
   if (result.exitCode !== 0) {
     throw new ParserBuildFailed(
       module,

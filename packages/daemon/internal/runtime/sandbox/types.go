@@ -189,10 +189,12 @@ type Options struct {
 	Tokens                                   ProvisionTokens
 	GitHubRefreshInterval                    time.Duration
 	GitHubBundles                            func() *appauth.Bundles
+	GitHubRepositoryCredential               appauth.RepositoryCredential
 	ControllerCredential                     runtime.ControllerCredential
 	GitHubDirs                               func(repo ghrepo.Repository, roles []appauth.AppRole) []string
 	PrepushRepositories                      []string
 	Conns                                    runtime.Conns
+	AgentRuns                                AgentRuns
 	RepositoryCache                          RepositoryCache
 	CacheRepositories                        func() []ghrepo.Repository
 	RepositoryRenames                        ghrepo.Renames

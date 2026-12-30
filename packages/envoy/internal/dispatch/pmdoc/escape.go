@@ -200,8 +200,10 @@ func inlineSignature(nodes []*Node) []string {
 			value := attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value()
 			src := attrsOf[ImageAttrs](node.Attrs.Core).Src.Value()
 			label := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Value()
-			link, linkTitle, _ := imageLink(node)
-			signature = append(signature, node.Type+"|"+value+"|"+src+"|"+label+"|"+link+"|"+linkTitle)
+			signature = append(signature, node.Type+"|"+value+"|"+src+"|"+label)
+			if link, linkTitle, linked := imageLink(node); linked {
+				signature = append(signature, link, linkTitle)
+			}
 			lastMarks = "\x00"
 			continue
 		}
@@ -255,7 +257,7 @@ func lineStartOf(value string, lineStart, offset int, char rune, escape, paragra
 
 func lineStartMarker(value string, offset int, char rune) bool {
 	if char == '[' {
-		return taskCheckboxText(value, offset)
+		return taskCheckboxText(value, offset) || !strings.Contains(value[offset:], "]")
 	}
 	return strings.ContainsRune("-*_=~:<|", char)
 }
@@ -275,7 +277,7 @@ func typedFenceReach(typed, prefix string) bool {
 	return ok && len(rest) < 4 && strings.Trim(rest, " ") == ""
 }
 
-func lineReadsAsText(before, line, rewrittenLine, prefix, footnote string, u *spellBudget) bool {
+func lineReadsAsText(before, line, rewrittenLine, prefix, footnote string) bool {
 	if footnote != "" {
 		opener := "[^" + footnote + "]: "
 		if before != "" {
@@ -288,7 +290,7 @@ func lineReadsAsText(before, line, rewrittenLine, prefix, footnote string, u *sp
 	quote, indentation := splitPrefix(prefix)
 	written := dedent(unquote(before+line, quote), indentation)
 	rewritten := dedent(unquote(before+rewrittenLine, quote), indentation)
-	return slices.Equal(blockKindsIn(written, u), blockKindsIn(rewritten, u))
+	return slices.Equal(blockKinds(written), blockKinds(rewritten))
 }
 
 const definitionIndent = "    "
@@ -332,22 +334,18 @@ func quotedBy(line, quote string) bool {
 }
 
 func blockKinds(markdown string) []ast.NodeKind {
-	return blockKindsIn(markdown, nil)
-}
-
-func blockKindsIn(markdown string, u *spellBudget) []ast.NodeKind {
 	source := []byte(markdown)
 	if !loneCRsAsLineFeeds(source) {
-		return sourceBlockKinds(source, u)
+		return sourceBlockKinds(source)
 	}
-	if kinds := sourceBlockKinds(source, u); kinds != nil {
+	if kinds := sourceBlockKinds(source); kinds != nil {
 		return kinds
 	}
-	return sourceBlockKinds([]byte(markdown), u)
+	return sourceBlockKinds([]byte(markdown))
 }
 
-func sourceBlockKinds(source []byte, u *spellBudget) []ast.NodeKind {
-	root, err := blockReader.parse(source, false, u.reading(readBackBudget()), fromStart)
+func sourceBlockKinds(source []byte) []ast.NodeKind {
+	root, err := blockReader.parse(source, false, readBackBudget(), fromStart)
 	if err != nil {
 		return nil
 	}
@@ -718,7 +716,7 @@ func altReadsBack(written, alt string, context inlineContext) int {
 	default:
 		markdown = image + "\n"
 	}
-	doc, err := parseStamped(markdown, dropLeadingMark, context.spelling.reading(NewWriteBudget()))
+	doc, err := Parse(markdown)
 	if err != nil || len(doc.Children) != 1 {
 		return 0
 	}
@@ -732,7 +730,7 @@ func altReadsBack(written, alt string, context inlineContext) int {
 	if !isAlt(block.Children, alt) {
 		return 0
 	}
-	if nodes, err := readInline(image, storedMarkdown.run, withSpelling(parser.NewContext(), context.spelling), nil); err == nil && isAlt(nodes, alt) {
+	if nodes, err := readInline(image, storedMarkdown.run, parser.NewContext(), nil); err == nil && isAlt(nodes, alt) {
 		return 2
 	}
 	return 1

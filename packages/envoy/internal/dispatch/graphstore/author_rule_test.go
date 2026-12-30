@@ -2,6 +2,7 @@ package graphstore
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -124,9 +125,14 @@ func TestTheAuthorIsThePersonACredentialProvedAndNothingElseJoinsTwo(t *testing.
 		if (bound != nil) != writer.proves {
 			t.Errorf("%s binds %v as the acting author, want a value exactly when it proves somebody (%t)", writer.name, bound, writer.proves)
 		}
-		if credential, proved := ActingCredentialBytes(writer.actor); proved != writer.proves || (proved && !reflect.DeepEqual(bound, credential)) {
-			t.Errorf("%s: ActingCredentialBytes answers %q, %t and ActingCredential binds %v, want the bound bytes exactly when it proves somebody (%t)",
-				writer.name, credential, proved, bound, writer.proves)
+		if credential, proved := ActingCredentialBytes(writer.actor); proved != writer.proves {
+			t.Errorf("%s: ActingCredentialBytes proves %t, want %t", writer.name, proved, writer.proves)
+		} else if proved {
+			boundJSON, jsonBound := bound.(json.RawMessage)
+			if !jsonBound || !reflect.DeepEqual([]byte(boundJSON), credential) {
+				t.Errorf("%s: ActingCredentialBytes answers %q and ActingCredential binds %T %v, want the same bytes as json.RawMessage",
+					writer.name, credential, bound, bound)
+			}
 		}
 	}
 

@@ -59,6 +59,7 @@ var gitFailures = func() []gitFailure {
 		{"a TLS handshake closed under OpenSSL", fatal(access + "OpenSSL SSL_connect: SSL_ERROR_SYSCALL in connection to github.com:443\n"), true, true},
 		{"an HTTP/2 stream on the first request", fatal(access + "HTTP/2 stream 1 was not closed cleanly: INTERNAL_ERROR (err 2)\n"), true, true},
 		{"a pack stream that ended early", fatal("fetch-pack: unexpected disconnect while reading sideband packet\nfatal: early EOF\nfatal: fetch-pack: invalid index-pack output\n"), true, true},
+		{"a pack answer that ended before its pack", fatal("fatal: protocol error: bad pack header\n"), true, true},
 
 		{"the token refused", fatal("remote: Invalid username or token. Password authentication is not supported for Git operations.\nfatal: Authentication failed for 'https://github.com/acme/widgets/'\n"), false, true},
 		{"no credential reached git", fatal("fatal: could not read Username for 'https://github.com': terminal prompts disabled\n"), false, false},
@@ -274,6 +275,43 @@ func TestFetchEndsWithItsContextDuringAWait(t *testing.T) {
 	}
 	if len(run.attempts) != 1 {
 		t.Fatalf("Fetch fetched %d times, want 1", len(run.attempts))
+	}
+}
+
+func TestTransientRetriesStartNoAttemptPastTheirDeadlineOrLastRetry(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		left      time.Duration
+		overshoot time.Duration
+		attempts  int
+		waits     []time.Duration
+		says      string
+	}{
+		{name: "a retry would start past the deadline", left: 3 * time.Second, attempts: 1,
+			says: "review fetch attempt 1 failed, and a retry in 5s would start past its deadline, 2026-10-13T17:49:26Z"},
+		{name: "the wait ends past the deadline", left: 5*time.Second + time.Millisecond, overshoot: 2 * time.Millisecond, attempts: 1, waits: fetchBackoff[:1],
+			says: "review fetch attempt 1 failed, and its retry after the 5s wait would start past its deadline"},
+		{name: "every retry spent", left: time.Hour, attempts: 5, waits: fetchBackoff,
+			says: "review fetch attempt 5 failed, and a review fetch is retried at most 4 times"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			clock := newTestClock()
+			clock.overshoot = tc.overshoot
+			attempts := 0
+			retries := transientRetries{verb: "review fetch", clock: clock, log: func(string) {}, deadline: clock.Now().Add(tc.left)}
+			err := retries.run(t.Context(), func() (Result, error) {
+				attempts++
+				return Result{ExitCode: gitFatalExit, Stderr: "fatal: early EOF\nfatal: unpack-objects failed\n"}, errors.New("command failed (exit 128)")
+			})
+			if err == nil || !strings.Contains(err.Error(), tc.says) || !strings.Contains(err.Error(), "command failed (exit 128)") {
+				t.Fatalf("the retries = %v, want the last failure and %q", err, tc.says)
+			}
+			if attempts != tc.attempts || !slices.Equal(clock.waits, tc.waits) {
+				t.Fatalf("the retries made %d attempts and waited %v, want %d attempts and waits %v", attempts, clock.waits, tc.attempts, tc.waits)
+			}
+		})
 	}
 }
 
@@ -519,6 +557,10 @@ func TestFetchRetriesWhatARealGitPrintsForATransientFailure(t *testing.T) {
 				name: "an HTTP/2 stream reset mid-pack", http2: true, failures: []fixturegit.PackFailure{fixturegit.ResetStream},
 				logged: [][]string{{"error: RPC failed; curl 92 HTTP/2 stream", "was not closed cleanly"}},
 			},
+			{
+				name: "a pack answer that ended before its pack", failures: []fixturegit.PackFailure{fixturegit.EndBeforePack},
+				logged: [][]string{{"fatal: protocol error: bad pack header"}},
+			},
 		} {
 			t.Run(how.name+", "+tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -596,6 +638,183 @@ func TestFetchFailsWhatARealGitPrintsForAPermanentFailureAtOnce(t *testing.T) {
 				github.TokensPresented(t, testInstallationToken)
 			})
 		}
+	}
+}
+
+func issueRefspecsWritten(bookmark string, keptLeftOut bool) []string {
+	refspecs := []string{"+refs/heads/main:refs/remotes/origin/main", "+refs/heads/" + bookmark + "*:refs/remotes/origin/" + bookmark + "*"}
+	for _, digit := range "0123456789" {
+		refspecs = append(refspecs, "^refs/heads/"+bookmark+string(digit)+"*")
+	}
+	if keptLeftOut {
+		refspecs = append(refspecs, "^refs/heads/"+bookmark+"-kept-*")
+	}
+	return refspecs
+}
+
+func originFetchConfig(t *testing.T, clone string) []string {
+	t.Helper()
+	return OutputLines(runSetup(t, clone, "git", "config", "--get-all", "remote.origin.fetch"))
+}
+
+func holdsCommit(clone, commit string) bool {
+	probe := exec.Command("git", "cat-file", "-e", commit+"^{commit}")
+	probe.Dir = clone
+	probe.Env = append(setupEnvironment(), "GIT_NO_LAZY_FETCH=1")
+	return probe.Run() == nil
+}
+
+func TestAnIssuePodFetchesItsBranchesAndNoKeptCopyOfThem(t *testing.T) {
+	t.Parallel()
+	const kept = "legion/WIDGETS-42-kept-20261229"
+	for _, tc := range []struct {
+		name  string
+		fresh bool
+	}{
+		{name: "a first fill", fresh: true},
+		{name: "a clone that holds no kept branch"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			github := fixturegit.NewGitHubStandIn(t, localBareRemote(t), false, testInstallationToken)
+			for _, branch := range []string{"legion/WIDGETS-42", "legion/WIDGETS-42.d", "legion/WIDGETS-42-rescue-1", "legion/WIDGETS-420"} {
+				pushRemoteBranch(t, github.Remote, branch, strings.ReplaceAll(branch, "/", "-")+".txt")
+			}
+			tip := pushRemoteBranch(t, github.Remote, kept, "kept.txt")
+			clone := filepath.Join(t.TempDir(), "widgets")
+			runSetup(t, filepath.Dir(clone), "git", "init", "--quiet", clone)
+			gitDir := filepath.Join(clone, ".git")
+			if !tc.fresh {
+				runSetup(t, clone, "git", "--git-dir="+gitDir, "fetch", "--quiet", github.Remote, "+refs/heads/main:refs/remotes/origin/main")
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+
+			if _, _, _, err := fetchIssuePod(ctx, gitHubRunner(t, github), clone, issuePodRemote(t, staticToken(testInstallationToken), "", newTestClock(), func(string) {}), tc.fresh, 0); err != nil {
+				t.Fatalf("the issue pod's fetch: %v", err)
+			}
+			want := []string{
+				"refs/remotes/origin/HEAD", "refs/remotes/origin/legion/WIDGETS-42", "refs/remotes/origin/legion/WIDGETS-42-rescue-1",
+				"refs/remotes/origin/legion/WIDGETS-42.d", "refs/remotes/origin/main",
+			}
+			if got := OutputLines(runSetup(t, clone, "git", "--git-dir="+gitDir, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/")); !slices.Equal(got, want) {
+				t.Errorf("after the issue pod's fetch the clone holds %q, want the issue's branches and no kept copy: %q", got, want)
+			}
+			if holdsCommit(clone, tip) {
+				t.Errorf("the issue pod's fetch brought %s, the kept branch's tip on GitHub", tip)
+			}
+			if got, want := originFetchConfig(t, clone), issueRefspecsWritten("legion/WIDGETS-42", true); !slices.Equal(got, want) {
+				t.Errorf("the clone's remote.origin.fetch is %q, want %q, which leaves the kept branches out", got, want)
+			}
+		})
+	}
+}
+
+func TestAnIssuePodCloneThatHoldsAKeptBranchFollowsGitHubForIt(t *testing.T) {
+	t.Parallel()
+	const kept = "legion/WIDGETS-42-kept-20261229"
+	github := fixturegit.NewGitHubStandIn(t, localBareRemote(t), false, testInstallationToken)
+	pushRemoteBranch(t, github.Remote, "legion/WIDGETS-42", "issue.txt")
+	pushRemoteBranch(t, github.Remote, kept, "kept.txt")
+	clone := filepath.Join(t.TempDir(), "widgets")
+	runSetup(t, filepath.Dir(clone), "git", "init", "--quiet", clone)
+	gitDir := filepath.Join(clone, ".git")
+	runSetup(t, clone, "git", "--git-dir="+gitDir, "fetch", "--quiet", github.Remote, "+refs/heads/main:refs/remotes/origin/main", "+refs/heads/"+kept+":refs/remotes/origin/"+kept)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	provision := func() {
+		t.Helper()
+		if _, _, _, err := fetchIssuePod(ctx, gitHubRunner(t, github), clone, issuePodRemote(t, staticToken(testInstallationToken), "", newTestClock(), func(string) {}), false, 0); err != nil {
+			t.Fatalf("the issue pod's fetch: %v", err)
+		}
+	}
+	held := func() string {
+		return strings.TrimSpace(runSetup(t, clone, "git", "for-each-ref", "--format=%(objectname)", "refs/remotes/origin/"+kept))
+	}
+
+	moved := pushRemoteBranch(t, github.Remote, kept, "kept-next.txt")
+	provision()
+	if at := held(); at != moved {
+		t.Errorf("after GitHub moved %s the clone's ref of it is at %q, want %s, as before kept branches were left out", kept, at, moved)
+	}
+	if got, want := originFetchConfig(t, clone), issueRefspecsWritten("legion/WIDGETS-42", false); !slices.Equal(got, want) {
+		t.Errorf("the remote.origin.fetch of a clone that holds a kept branch is %q, want %q, the list from before kept branches were left out", got, want)
+	}
+
+	runSetup(t, clone, "git", "--git-dir="+github.Remote, "update-ref", "-d", "refs/heads/"+kept)
+	provision()
+	if at := held(); at != "" {
+		t.Errorf("after GitHub deleted %s the clone still holds it at %s, want it pruned, as before kept branches were left out", kept, at)
+	}
+	if got, want := originFetchConfig(t, clone), issueRefspecsWritten("legion/WIDGETS-42", false); !slices.Equal(got, want) {
+		t.Errorf("the remote.origin.fetch of a clone that held a kept branch when the fetch began is %q, want %q", got, want)
+	}
+
+	provision()
+	if got, want := originFetchConfig(t, clone), issueRefspecsWritten("legion/WIDGETS-42", true); !slices.Equal(got, want) {
+		t.Errorf("the remote.origin.fetch of a clone that holds no kept branch any more is %q, want %q, which leaves the kept branches out", got, want)
+	}
+}
+
+func TestAnIssuePodFetchesADefaultBranchNamedLikeAKeptCopy(t *testing.T) {
+	t.Parallel()
+	const named, other = "legion/WIDGETS-42-kept-default", "legion/WIDGETS-42-kept-other"
+	for _, tc := range []struct {
+		name, head, recorded string
+	}{
+		{name: "GitHub's default", head: named, recorded: "main"},
+		{name: "the recorded default", head: "main", recorded: named},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			github := fixturegit.NewGitHubStandIn(t, localBareRemote(t), false, testInstallationToken)
+			pushRemoteBranch(t, github.Remote, "legion/WIDGETS-42", "issue.txt")
+			tip := pushRemoteBranch(t, github.Remote, named, "default.txt")
+			pushRemoteBranch(t, github.Remote, other, "other.txt")
+			clone := filepath.Join(t.TempDir(), "widgets")
+			runSetup(t, filepath.Dir(clone), "git", "init", "--quiet", clone)
+			runSetup(t, clone, "git", "--git-dir="+github.Remote, "symbolic-ref", "HEAD", "refs/heads/"+tc.head)
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			provision := func(fresh bool) {
+				t.Helper()
+				source := ForIssuePod(staticToken(testInstallationToken), t.TempDir(), "", "", newTestClock(), 0, procgroup.NoReaper, func(string) {})
+				if err := source.check(ghrepo.MustParse("acme/widgets")); err != nil {
+					t.Fatal(err)
+				}
+				opened, err := source.open(ghrepo.MustParse("acme/widgets"), "legion/WIDGETS-42", tc.recorded)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = opened.remove() })
+				if _, _, _, err := fetchIssuePod(ctx, gitHubRunner(t, github), clone, opened, fresh, 0); err != nil {
+					t.Fatalf("a provision of a clone whose default branch is %s: %v", named, err)
+				}
+			}
+			held := func(branch string) string {
+				return strings.TrimSpace(runSetup(t, clone, "git", "for-each-ref", "--format=%(objectname)", "refs/remotes/origin/"+branch))
+			}
+
+			provision(true)
+			if at := held(named); at != tip {
+				t.Errorf("the clone's ref of its default branch %s is at %q, want %s", named, at, tip)
+			}
+			want := issueRefspecsWritten("legion/WIDGETS-42", false)
+			want[0] = "+refs/heads/" + tc.head + ":refs/remotes/origin/" + tc.head
+			if got := originFetchConfig(t, clone); !slices.Equal(got, want) {
+				t.Errorf("the clone's remote.origin.fetch is %q, want %q, the list from before kept branches were left out, which fetches the default branch", got, want)
+			}
+			if held(other) == "" {
+				t.Fatalf("control: the first fill did not fetch %s, so the next provision cannot show that it prunes it", other)
+			}
+
+			runSetup(t, clone, "git", "--git-dir="+github.Remote, "symbolic-ref", "HEAD", "refs/heads/main")
+			runSetup(t, clone, "git", "--git-dir="+github.Remote, "update-ref", "-d", "refs/heads/"+other)
+			provision(false)
+			if at := held(other); at != "" {
+				t.Errorf("after GitHub deleted %s, which the clone fetched with its default branch, the clone still holds it at %s, want it pruned", other, at)
+			}
+		})
 	}
 }
 
@@ -820,7 +1039,7 @@ func TestFetchFillsTheCacheBareReadingNoConfigurationButItsOwn(t *testing.T) {
 		t.Fatal(err)
 	}
 	config := filepath.Join(t.TempDir(), "gitconfig")
-	if err := os.WriteFile(config, []byte("[init]\n\ttemplateDir = "+template+"\n[url \"file:///nowhere/\"]\n\tinsteadOf = file://\n"), 0o600); err != nil {
+	if err := os.WriteFile(config, []byte("[init]\n\ttemplateDir = "+template+"\n[url \"file:///nowhere\"]\n\tinsteadOf = https://github.com/acme/widgets\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("GIT_CONFIG_GLOBAL", config)

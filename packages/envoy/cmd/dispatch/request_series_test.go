@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"io"
 	"log/slog"
 	"net/http"
@@ -26,13 +25,6 @@ func (*reusedWriter) Write(body []byte) (int, error) { return len(body), nil }
 
 func (*reusedWriter) WriteHeader(int) {}
 
-func baseOf(s *http.Server) context.Context {
-	if s.BaseContext == nil {
-		return context.Background()
-	}
-	return s.BaseContext(nil)
-}
-
 //nolint:paralleltest // testing.AllocsPerRun counts every allocation of the process.
 func TestObservingARequestAddsNoAllocation(t *testing.T) {
 	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -44,8 +36,8 @@ func TestObservingARequestAddsNoAllocation(t *testing.T) {
 	observer := accesslog.NewObserver(metrics.New(), []string{http.MethodGet})
 	observed := newHTTPServer(h, time.Now, observer)
 	bare := newHTTPServer(h, time.Now, nil)
-	observedRequest := httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(baseOf(observed))
-	bareRequest := httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(baseOf(bare))
+	observedRequest := httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(observed.BaseContext(nil))
+	bareRequest := httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(bare.BaseContext(nil))
 	allocs := func(serve func()) float64 {
 		fewest := testing.AllocsPerRun(1000, serve)
 		for range 2 {

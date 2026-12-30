@@ -1,13 +1,5 @@
 package inboxsql
 
-import (
-	"context"
-	"fmt"
-	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
-)
-
 // CommentColumns is the comments select list scanComment reads, in scan order.
 const CommentColumns = `id::text, issue_key, artifact_id::text, author, body, anchor, reply_to::text, ask_id::text, turn, resolved, resolved_by, resolved_at, edited_at, suggestion, created_at, replies_to_block, answers::text, deleted_at, deleted_by`
 
@@ -29,7 +21,12 @@ const AskReplyChains = `
 			where c.ask_id = any($1::uuid[])
 			union
 			select r.thread_id, ` + CommentThreadColumns + `
-			from comments c join replies r on c.reply_to = r.id
+			from replies r
+			join lateral (
+				select ` + CommentThreadColumns + `
+				from comments c where c.reply_to = r.id
+				offset 0
+			) c on true
 		)
 		select ` + CommentColumns + `, thread_id::text
 		from replies
@@ -75,53 +72,3 @@ const commentSideTables = `
 const commentSideTablesOrder = `
 	order by comment_id, target, attempt
 `
-
-// RewriteHeartbeatLapse is how long a running Rewrite can go without a heartbeat.
-const RewriteHeartbeatLapse = 15 * time.Second
-
-// StoppedRewrite reports whether the unfinished run's heartbeat has lapsed. A
-// heartbeat older than the run belongs to its predecessor; use the run's bound
-// for that row and for a row with no heartbeat. bound is a trusted SQL interval expression.
-func StoppedRewrite(alias, bound string) string {
-	return fmt.Sprintf("(%[1]s.finished_at is null and coalesce(case when %[1]s.heartbeat_at >= %[1]s.started_at "+
-		"then %[1]s.heartbeat_at < now() - interval '%[2]d seconds' end, %[1]s.started_at <= now() - %[3]s))",
-		alias, RewriteHeartbeatLapse/time.Second, bound)
-}
-
-// AskRewrites reads, $1 the ask ids and $2 askRewriteBound, each ask's newest ask.edited
-// and its ask_rewrites row, for the asks that have a rewrite's edit or a row. The edits are read
-// by ask id in a materialized step of their own, as the other present ask reads do: its type and
-// its payload->>'id' are the predicate and the key of the partial index events_ask_payload_id, so
-// the read seeks that index by ask id rather than scanning events in id order for each ask.
-var AskRewrites = `
-	with edits as materialized (
-		select e.id, e.created_at, e.payload
-		from events e
-		where e.type = 'ask.edited' and e.payload->>'id' = any($1::uuid[]::text[])
-	),
-	newest as (
-		select distinct on (payload->>'id') payload->>'id' as ask_id, created_at, payload
-		from edits
-		order by payload->>'id', id desc
-	)
-	select k.id::text, e.created_at, e.payload->'previous', e.payload->'rewrite',
-		r.state, r.started_at, r.finished_at, r.heartbeat_at, r.original, coalesce(r.reason, ''), coalesce(r.instructions, ''),
-		coalesce(r.state = 'rewriting' and not ` + StoppedRewrite("r", "$2::interval") + `, false)
-	from unnest($1::uuid[]) as k(id)
-	left join newest e on e.ask_id = k.id::text
-	left join ask_rewrites r on r.ask_id = k.id
-	where e.payload ? 'rewrite' or r.ask_id is not null`
-
-// AskEventsSource is where a read of the edits or the answers of the asks whose ids $1 holds
-// (text[]) reads their events, aliased e: from is the from item, and filter the test of its events
-// that it needs, which the read joins to its own tests with `and`. At the present it is `events e`
-// and the test of each event's ask id, which a read of one type takes through
-// events_ask_payload_id. At the cut that ctx carries it is asof.AskEventsAtCut, which holds those
-// asks' events alone, and true. Only a read at a cut may take events_ask_state (migration
-// 20261120004316, TestPresentAskReadsDoNotUseEventsAskState).
-func AskEventsSource(ctx context.Context) (from, filter string) {
-	if cut, atCut := asof.CutFrom(ctx); atCut {
-		return asof.AskEventsAtCut("$1::text[]", cut.Literal()), `true`
-	}
-	return `events e`, `e.payload->>'id' = any($1::text[])`
-}

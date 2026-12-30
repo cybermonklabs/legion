@@ -67,8 +67,6 @@ var ErrTablePadding = fmt.Errorf("%w: table padding", ErrSchema)
 var (
 	tablePaddingErrorKey = parser.NewContextKey()
 	writeBudgetKey       = parser.NewContextKey()
-	spellingKey          = parser.NewContextKey()
-	tallyKey             = parser.NewContextKey()
 )
 
 type tablePadding struct {
@@ -80,40 +78,21 @@ func (p tablePadding) cells() int {
 	return p.implied - p.written
 }
 
-// WriteBudget is what one caller write's markdown may cost: the elements it makes (elementCount),
-// and the empty cells reading or padding its tables may add to their short rows. A caller write
-// takes one (NewWriteBudget) and spends it on every parse of the markdown it sends and every table
-// it pads, so the elements and cells it costs are bounded however many operations carry them.
-// Reading back a rendering spends a budget of its own (readBackBudget), which counts no elements.
-// spelling is the spelling a parse on the budget is made for, which counts the bytes it parses
-// (spellBudget.reading), and tally the record of what a parse on it counts, which a write's
-// Spellings keeps with a parse it shares (writeMemo.read).
 type WriteBudget struct {
-	cells    int
-	tables   int
-	limit    int
-	scope    string
-	elements elementCount
-	spelling *spellBudget
-	tally    *parseTally
+	cells        int
+	tables       int
+	limit        int
+	scope        string
+	elements     elementCount
+	inlinedBytes int
+	definitions  bool
 }
+
+// ReadLinkDefinition reports whether a write charged to b read a link reference definition.
+func (b *WriteBudget) ReadLinkDefinition() bool { return b.definitions }
 
 func NewWriteBudget() *WriteBudget {
 	return &WriteBudget{limit: maxTablePaddingCells, scope: "this write", elements: newElementCount(MaxDocumentElements)}
-}
-
-type writeBudgetState struct {
-	cells, tables, limit int
-	scope                string
-	elements             elementCount
-}
-
-func (b *WriteBudget) state() writeBudgetState {
-	return writeBudgetState{cells: b.cells, tables: b.tables, limit: b.limit, scope: b.scope, elements: b.elements}
-}
-
-func (b *WriteBudget) setState(state writeBudgetState) {
-	b.cells, b.tables, b.limit, b.scope, b.elements = state.cells, state.tables, state.limit, state.scope, state.elements
 }
 
 func readBackBudget() *WriteBudget {

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { DOMSerializer, type Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import type { EditorView } from "@milkdown/kit/prose/view";
+import type { Window as HappyWindow } from "happy-dom";
 import { prosemirrorToYXmlFragment, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import * as Y from "yjs";
 import { createAskMark } from "../src/dispatch-marks.js";
@@ -65,8 +66,8 @@ test("a linked image survives the Y.Doc", async () => {
   for (const [markdown, parsed, copied] of [
     [
       LINKED,
-      { src: "i.png", alt: "x", title: null, link: "https://u.com", linkTitle: "" },
-      { src: "i.png", alt: "x", title: "", link: "https://u.com", linkTitle: "" },
+      { src: "i.png", alt: "x", title: null, link: "https://u.com", linkTitle: null },
+      { src: "i.png", alt: "x", title: "", link: "https://u.com", linkTitle: null },
     ],
     [
       LINKED_WITH_TITLES,
@@ -115,6 +116,7 @@ test("only a link around one whole image is read as a linked image", async () =>
     ],
     ["a marked image inside the link", "[**![x](i.png)**](https://u.com)\n", "![x](i.png)\n"],
     ["an empty destination", "[![x](i.png)]()\n", "![x](i.png)\n"],
+    ["a destination with a control character", "[![x](i.png)](<a\u0001b>)\n", "![x](i.png)\n"],
     [
       "a linked image inside another image's description",
       "![[![x](i.png)](https://u.com)](o.png)\n",
@@ -139,6 +141,7 @@ test("only a link around one whole image is read as a linked image", async () =>
 test("the live editor's parsers read a link around a whole image as the headless engine does", async () => {
   const rows = [
     ["**[![x](i.png)](https://u.com)**", "https://u.com"],
+    ["[![x](i.png)](a&#9;b)", "a\tb"],
     ["[![x](i.png)<https://u.test>](https://u.com)", null],
     ["[a ![x](i.png) b](https://u.com)", null],
   ] as const;
@@ -167,7 +170,7 @@ test("a text/plain paste of a linked image gives one image that keeps its link a
     ],
     [
       LINKED,
-      { src: "i.png", alt: "x", title: "x", link: "https://u.com", linkTitle: "" },
+      { src: "i.png", alt: "x", title: "x", link: "https://u.com", linkTitle: null },
       '[![x](i.png "x")](https://u.com)\n',
     ],
   ] as const) {
@@ -208,7 +211,7 @@ test("an HTML paste of a rendered README's linked image keeps the anchor's link 
     ],
     [
       '<a href="https://u.com"><img src="i.png" alt="x"></a>',
-      { src: "i.png", alt: "x", title: "x", link: "https://u.com", linkTitle: "" },
+      { src: "i.png", alt: "x", title: "x", link: "https://u.com", linkTitle: null },
       '[![x](i.png "x")](https://u.com)\n',
     ],
   ] as const) {
@@ -221,17 +224,134 @@ test("an HTML paste of a rendered README's linked image keeps the anchor's link 
   }
 });
 
-test("an HTML paste of a picture whose link has no address keeps no link title", async () => {
+test("an HTML paste of a picture whose link has no address that can be stored keeps neither link nor title", async () => {
   for (const html of [
     '<a href="" title="lt"><img src="i.png" alt="x"></a>',
     '<img src="i.png" alt="x" data-link="" data-link-title="lt">',
+    '<a href="https://u.com/a\u0001b" title="lt"><img src="i.png" alt="x"></a>',
+    '<img src="i.png" alt="x" data-link="javascript:a\u0001b" data-link-title="lt">',
   ]) {
     await withMarksEditor("", ({ handle, view }) => {
       withHTMLElementGlobal(() => pasteHtml(view, html));
       expect(images(view.state.doc), html).toEqual([
-        { attrs: { src: "i.png", alt: "x", title: "x", link: "", linkTitle: "" }, marks: [] },
+        { attrs: { src: "i.png", alt: "x", title: "x", link: null, linkTitle: null }, marks: [] },
       ]);
       expect(handle.getMarkdown(), html).toBe('![x](i.png "x")\n');
+    });
+  }
+});
+
+const SHOT = "dispatch://CORE-1/artifact/shot-png@v1";
+const SHOT_IMG =
+  '<img alt="shot" src="https://dispatch.example/api/v1/issues/CORE-1/artifacts/shot">';
+const drawnShot = (address: string) =>
+  `<span data-dispatch-picture="${address}" data-picture-title="t">${SHOT_IMG}</span>`;
+const BADGE_IMG = '<img alt="badge" src="https://p.example/b.png" title="t"';
+
+async function pasteIntoDispatch(html: string): Promise<ImageReading[]> {
+  let pasted: ImageReading[] = [];
+  await withMarksEditor(
+    "",
+    ({ view }) => {
+      (window as unknown as HappyWindow).happyDOM.setURL("https://dispatch.example/issues/CORE-1");
+      withHTMLElementGlobal(() => pasteHtml(view, html));
+      pasted = images(view.state.doc);
+    },
+    {
+      nativeLinkPath: (reference) =>
+        reference === "dispatch://CORE-2" ? "/issues/CORE-2" : undefined,
+    }
+  );
+  return pasted;
+}
+
+test.each([
+  {
+    attrs: { src: "https://p.example/b.png", alt: "badge", link: "https://u.com", linkTitle: "lt" },
+    html: `<a href="https://u.com" title="lt">${BADGE_IMG} data-link="https://u.com" data-link-title="lt"></a>`,
+    name: "a linked picture from another website",
+  },
+  {
+    attrs: { src: "https://p.example/b.png", alt: "badge", link: "dispatch://CORE-2" },
+    html: `<a href="https://dispatch.example/issues/CORE-2" data-dispatch-href="dispatch://CORE-2">${BADGE_IMG} data-link="dispatch://CORE-2"></a>`,
+    name: "a picture from another website linked to an issue",
+  },
+  {
+    attrs: { src: SHOT, alt: "shot", link: "https://u.com", linkTitle: "lt" },
+    html: `<a href="https://u.com" title="lt">${drawnShot(SHOT)}</a>`,
+    name: "a linked Dispatch picture",
+  },
+  {
+    attrs: { src: SHOT, alt: "shot", link: "dispatch://CORE-2" },
+    html: `<a href="https://dispatch.example/issues/CORE-2" data-dispatch-href="dispatch://CORE-2">${drawnShot(SHOT)}</a>`,
+    name: "a Dispatch picture linked to an issue",
+  },
+  {
+    attrs: { src: SHOT, alt: "shot" },
+    html: `<a data-dispatch-picture="${SHOT}" data-picture-title="t" href="https://dispatch.example/shot">${SHOT_IMG}</a>`,
+    name: "a Dispatch picture with no link",
+  },
+  {
+    attrs: { src: SHOT, alt: "shot", link: "https://u.com", linkTitle: "lt" },
+    html: `<p><a href="https://u.com" title="lt">${drawnShot(SHOT)}</a> and <a href="https://dispatch.example/issues/CORE-2" data-dispatch-ref="dispatch://CORE-2">CORE-2</a></p>`,
+    name: "a linked Dispatch picture beside a reference",
+  },
+])(
+  "an HTML paste of $name, as a comment draws it, keeps its address, its title and its link",
+  async ({ attrs, html }) => {
+    expect(await pasteIntoDispatch(html)).toEqual([
+      { attrs: { link: null, linkTitle: null, title: "t", ...attrs }, marks: [] },
+    ]);
+  }
+);
+
+test.each([
+  {
+    html: `<a href="https://good.example" title="lt">${BADGE_IMG} data-link="https://evil.example" data-link-title="et"></a>`,
+    link: "https://good.example",
+    linkTitle: "lt",
+    name: "an address on the picture inside another link",
+  },
+  {
+    html: `<a href="https://good.example">${BADGE_IMG} data-link="javascript:alert(1)"></a>`,
+    link: "https://good.example",
+    name: "an address that cannot be followed inside another link",
+  },
+  {
+    html: `<a href="https://good.example">see ${BADGE_IMG} data-link="https://evil.example"></a>`,
+    name: "an address on a picture beside text in another link",
+  },
+  { html: `${BADGE_IMG} data-link="https://evil.example">`, name: "an address on a bare picture" },
+  { html: `${BADGE_IMG} data-link="dispatch://CORE-2">`, name: "a reference on a bare picture" },
+  {
+    html: `<a href="https://good.example" data-dispatch-href="dispatch://CORE-2">${BADGE_IMG}></a>`,
+    link: "https://good.example",
+    name: "a reference that the link's address does not open",
+  },
+])("an HTML paste takes no link from $name", async ({ html, link = null, linkTitle = null }) => {
+  expect(await pasteIntoDispatch(html)).toEqual([
+    {
+      attrs: { src: "https://p.example/b.png", alt: "badge", title: "t", link, linkTitle },
+      marks: [],
+    },
+  ]);
+});
+
+test("an HTML paste takes no address but a dispatch:// one from an element drawn around a picture", async () => {
+  const src = "https://dispatch.example/api/v1/issues/CORE-1/artifacts/shot";
+  const shot = { src, alt: "shot", title: "shot", link: null, linkTitle: null };
+  for (const address of ["javascript:alert(1)", "https://p.example/other.png", ""]) {
+    await withMarksEditor("", ({ view }) => {
+      withHTMLElementGlobal(() =>
+        pasteHtml(
+          view,
+          `<p>${drawnShot(address)}</p><p><a data-dispatch-picture="${address}" href="https://u.com">${SHOT_IMG}</a></p>`
+        )
+      );
+      expect(images(view.state.doc), address).toEqual([
+        { attrs: shot, marks: [] },
+        { attrs: { ...shot, link: "https://u.com" }, marks: [] },
+      ]);
     });
   }
 });
@@ -249,6 +369,137 @@ test("an HTML paste of an anchor holding an image and text keeps a link mark on 
     expect(withoutLeafMarks(view.state.doc)).toBe(view.state.doc);
   });
 });
+
+const missingPicture = (words: string) =>
+  `<span id="alttext-container"><br class="Apple-interchange-newline"><img id="alttext-image" width="16" height="16" align="left"><span id="alttext">${words}</span></span>`;
+const MISSING_BADGE = `<img alt="badge" src="https://p.example/b.png" title="t">${missingPicture("badge")}`;
+const BADGE_MARKDOWN = '![badge](https://p.example/b.png "t")';
+
+test.each([
+  {
+    html: `<a href="https://u.com" title="lt">${MISSING_BADGE}</a>`,
+    markdown: `[${BADGE_MARKDOWN}](https://u.com "lt")\n`,
+    name: "a linked picture alone",
+  },
+  {
+    html: `<p>Build: <a href="https://u.com">${MISSING_BADGE}</a> is red</p>`,
+    markdown: `Build: [${BADGE_MARKDOWN}](https://u.com) is red\n`,
+    name: "a linked picture between words",
+  },
+  {
+    html: `<a href="https://u.com"><img alt="two  spaces" src="i.png" title="t">${missingPicture("two spaces")}</a>`,
+    markdown: '[![two  spaces](i.png "t")](https://u.com)\n',
+    name: "a linked picture whose alternative text has more spaces than its drawing",
+  },
+  {
+    html: `<a href="https://u.com"><img src="i.png" title="only a title">${missingPicture("only a title")}</a>`,
+    markdown: '[![](i.png "only a title")](https://u.com)\n',
+    name: "a linked picture drawn by its title",
+  },
+  {
+    html: `<a href="https://u.com"><img src="i.png">${missingPicture("")}</a>`,
+    markdown: "[![](i.png)](https://u.com)\n",
+    name: "a linked picture with no words",
+  },
+  {
+    html: `<p>See ${MISSING_BADGE}</p>`,
+    markdown: `See ${BADGE_MARKDOWN}\n`,
+    name: "a picture with no link",
+  },
+  {
+    html: `<a href="" title="lt">${MISSING_BADGE}</a>`,
+    markdown: `${BADGE_MARKDOWN}\n`,
+    name: "a picture whose link has no address to follow",
+  },
+])(
+  "an HTML paste out of Chromium of $name, which did not load, leaves out the browser's drawing of it",
+  async ({ html, markdown }) => {
+    await withMarksEditor("", ({ handle, view }) => {
+      withHTMLElementGlobal(() => pasteHtml(view, html));
+      expect(handle.getMarkdown()).toBe(markdown);
+    });
+  }
+);
+
+test.each([
+  {
+    html: `<a href="https://u.com"><img alt="x" src="i.png">${missingPicture("x").replace("<span", '<span data-proof="comment"')}</a>`,
+    name: "whose drawing carries a comment's attribute is linked and has no words beside it",
+    reading: "image:i.png",
+  },
+  {
+    html: `<span data-proof="comment" data-id="c1" data-by="user:alice"><a href="https://u.com"><img alt="x" src="i.png">${missingPicture("x")}</a></span>`,
+    name: "inside a comment is linked and keeps the comment",
+    reading: "image:i.png [proofComment]",
+  },
+])("a pasted picture that did not load $name", async ({ html, reading }) => {
+  await withMarksEditor("", ({ view }) => {
+    withHTMLElementGlobal(() => pasteHtml(view, html));
+    expect(inlineReading(view.state.doc)).toEqual([reading]);
+    expect(images(view.state.doc).map(linkOf)).toEqual(["https://u.com"]);
+  });
+});
+
+const LOOKALIKES: { html: string; shown: string[] }[] = [
+  { html: missingPicture("other words"), shown: ["text:other words"] },
+  { html: ` ${missingPicture("x")}`, shown: ["text:x"] },
+  { html: "<span>x</span>", shown: ["text:x"] },
+  { html: '<b id="alttext-container"><span id="alttext">x</span></b>', shown: ["text:x"] },
+  {
+    html: '<span id="alttext-container"><span id="alttext">x</span><span id="alttext"></span></span>',
+    shown: ["text:x"],
+  },
+  {
+    html: '<span id="alttext-container"><a id="alttext" href="/details">x</a><img src="second.png" alt="y"></span>',
+    shown: ["text:x", "image:second.png"],
+  },
+  {
+    html: '<span id="alttext-container"><img id="alttext-image" src="second.png"><span id="alttext">x</span></span>',
+    shown: ["image:second.png", "text:x"],
+  },
+  {
+    html: '<form id="alttext-container"><input name="querySelector"><input name="id"></form>',
+    shown: [],
+  },
+];
+
+test.each(LOOKALIKES)(
+  "an HTML paste keeps what only looks like the browser's drawing of a missing picture: $html",
+  async ({ html, shown }) => {
+    await withMarksEditor("", ({ view }) => {
+      withHTMLElementGlobal(() =>
+        pasteHtml(view, `<p><a href="https://u.com"><img alt="x" src="i.png">${html}</a></p>`)
+      );
+      expect(images(view.state.doc).map(linkOf)).not.toContain("https://u.com");
+      const reading = inlineReading(view.state.doc)
+        .map((node) => node.replace(/ \[.*\]$/, "").trim())
+        .filter((node) => node !== "text:" && !node.startsWith("hardbreak"));
+      expect(reading).toEqual(["image:i.png", ...shown]);
+    });
+  }
+);
+
+test.each([
+  { attributes: "", name: "nobody commented", shown: ["text:Go now after"] },
+  {
+    attributes: ' data-proof="comment" data-id="c1" data-by="user:alice"',
+    name: "a comment holds",
+    shown: ["text:Go now [proofComment]", "text: after"],
+  },
+])(
+  "an HTML paste keeps words outside the drawing's own that $name",
+  async ({ attributes, shown }) => {
+    await withMarksEditor("", ({ view }) => {
+      withHTMLElementGlobal(() =>
+        pasteHtml(
+          view,
+          `<p>Before <img src="i.png" title="Go now"><span id="alttext-container"${attributes}>Go <span id="alttext">now</span></span> after</p>`
+        )
+      );
+      expect(inlineReading(view.state.doc)).toEqual(["text:Before ", "image:i.png", ...shown]);
+    });
+  }
+);
 
 test("setDocumentJSON of a tree holding a linked image keeps both attributes", async () => {
   const { parseMarkdown } = await createHeadlessProof();

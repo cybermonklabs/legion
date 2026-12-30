@@ -25,7 +25,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	os.Exit(cmdtest.Run(func() int { return testnats.Main(m) }))
+	os.Exit(cmdtest.Main(m))
 }
 
 func newProbeHTTPClient(t *testing.T) *http.Client {

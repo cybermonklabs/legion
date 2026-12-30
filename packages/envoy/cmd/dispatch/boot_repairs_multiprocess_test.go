@@ -1,20 +1,26 @@
-//go:build multiprocess
+//go:build multiprocess && testhooks
 
 package main
 
 import (
 	"cmp"
+	"context"
 	"fmt"
+	"io"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/dispatchlog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -50,8 +56,11 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			if job.rule != "" {
 				env["DISPATCH_PARENT_STATUS_RULE_PROJECTS"] = job.rule
 				rerun := maps.Clone(env)
-				rerun["DATABASE_URL"], rerun["DISPATCH_TEST_HOOKS"] = dsn, "1"
-				releaseResult(t, rerun, 0, `parent status repair finished" reopened=0 failed=0`, "migrate")
+				rerun["DATABASE_URL"] = dsn
+				code, out, errOut := runReleaseCommand(t, rerun, "migrate")
+				if code != 0 || !parentStatusRepairFinishedWithoutChanges(out+errOut) {
+					t.Fatalf("migrate: exit %d, want 0 and a complete parent status repair finished record with reopened=0 failed=0:\n%s%s", code, out, errOut)
+				}
 				migrateSQL(t, db, job.plant)
 			}
 			migrateSQL(t, db, bootRepairUpdateWitness+job.triggers)
@@ -76,7 +85,7 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			defer func() {
 				if t.Failed() {
 					for name, p := range processes {
-						t.Logf("%s errors: %q", name, p.logLines("level=ERROR"))
+						t.Logf("%s errors: %q", name, rawLines(p.linesMatching(logLineStarting("").at("ERROR"))))
 					}
 				}
 			}()
@@ -86,7 +95,10 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			holderNow := func() string {
 				t.Helper()
 				const leaseNamespace = int32(0x4C4F4F50)
-				return migrateRead[string](t, db, `
+				read, cancel := context.WithTimeout(ctx, holderReadBound)
+				defer cancel()
+				var holder string
+				if err := db.Pool.QueryRow(read, `
 					select coalesce((select split_part(owner.application_name, '/', 1)
 						from pg_locks l join pg_stat_activity owner using (pid)
 						where l.locktype = 'advisory' and l.granted and l.objsubid = 2
@@ -98,14 +110,18 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 						      and writer.application_name = coalesce(nullif($4, ''), split_part(owner.application_name, '/', 1))
 						      and `+lockwaittest.WaitingOn("transactionid")+`
 						      and $3 = any(pg_blocking_pids(writer.pid)))), '')`,
-					leaseNamespace, job.name, blocker, job.writer)
+					leaseNamespace, job.name, blocker, job.writer).Scan(&holder); err != nil {
+					t.Fatalf("read the holder of %s: %v", job.name, err)
+				}
+				return holder
 			}
 			writesBy := func(name string) int {
 				return migrateRead[int](t, db, `select coalesce(sum(writes), 0) from boot_repair_updates where writer = $1`, name)
 			}
-			holder := testwait.Until(t, job.name+" holder to wait on the later unit", func() (string, bool) {
-				holder := holderNow()
-				return holder, holder != ""
+			var holder string
+			testwait.Eventually(t, job.name+" holder to wait on the later unit", func() bool {
+				holder = holderNow()
+				return holder != ""
 			})
 			for name, process := range processes {
 				if name != holder {
@@ -159,6 +175,71 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 	}
 }
 
+const holderReadBound = 30 * time.Second
+
+func parentStatusRepairFinishedWithoutChanges(output string) bool {
+	return slices.ContainsFunc(dispatchlog.ServerLinesEitherForm(output),
+		logLine("dispatch: parent status repair finished", "reopened", "0", "failed", "0").holds)
+}
+
+func TestParentStatusRepairFinishedWithoutChangesReadsEveryServerLogForm(t *testing.T) {
+	t.Parallel()
+	t.Run("plain-report-only", func(t *testing.T) {
+		t.Parallel()
+		const output = "migrate: AsksOutsideAnchorArtifactIndex count=0\nmigrate: completed release build test-build\n"
+		if parentStatusRepairFinishedWithoutChanges(output) {
+			t.Errorf("parentStatusRepairFinishedWithoutChanges(%q) = true, want false", output)
+		}
+	})
+	for _, form := range []struct {
+		name    string
+		handler func(io.Writer) slog.Handler
+	}{
+		{"text", func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) }},
+		{"slogJSON", func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) }},
+		{"Cloud", logging.NewCloudHandler},
+	} {
+		t.Run(form.name, func(t *testing.T) {
+			t.Parallel()
+			render := func(t *testing.T, message string, attrs ...slog.Attr) string {
+				t.Helper()
+				var written strings.Builder
+				record := slog.NewRecord(time.Date(2026, 12, 18, 17, 51, 17, 21_000_000, time.UTC), slog.LevelInfo, message, 0)
+				record.AddAttrs(attrs...)
+				if err := form.handler(&written).Handle(context.Background(), record); err != nil {
+					t.Fatal(err)
+				}
+				return written.String()
+			}
+			const message = "dispatch: parent status repair finished"
+			complete := render(t, message, slog.Int("reopened", 0), slog.Int("failed", 0))
+			for _, row := range []struct {
+				name, output string
+				want         bool
+			}{
+				{"complete", complete, true},
+				{"wrong-reopened", render(t, message, slog.Int("reopened", 1), slog.Int("failed", 0)), false},
+				{"missing-reopened", render(t, message, slog.Int("failed", 0)), false},
+				{"wrong-failed", render(t, message, slog.Int("reopened", 0), slog.Int("failed", 1)), false},
+				{"missing-failed", render(t, message, slog.Int("reopened", 0)), false},
+				{"message-prefix", render(t, "not dispatch: parent status repair finished", slog.Int("reopened", 0), slog.Int("failed", 0)), false},
+				{"message-suffix", render(t, "dispatch: parent status repair finished again", slog.Int("reopened", 0), slog.Int("failed", 0)), false},
+				{"message-in-attribute", render(t, "dispatch: another repair finished", slog.String("detail", message), slog.Int("reopened", 0), slog.Int("failed", 0)), false},
+				{"fields-on-separate-records", render(t, message, slog.Int("reopened", 0)) + render(t, message, slog.Int("failed", 0)), false},
+				{"incomplete-trailing-record", strings.TrimSuffix(complete, "\n"), false},
+				{"mixed-migrate-report-and-log", "migrate: AsksOutsideAnchorArtifactIndex count=0\n" + complete + "migrate: completed release build test-build\n", true},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					t.Parallel()
+					if got := parentStatusRepairFinishedWithoutChanges(row.output); got != row.want {
+						t.Errorf("parentStatusRepairFinishedWithoutChanges(%q) = %t, want %t", row.output, got, row.want)
+					}
+				})
+			}
+		})
+	}
+}
+
 const bootRepairUpdateWitness = `
 	create table boot_repair_updates (
 		relation text, row_key text, writer text, writes integer,
@@ -197,23 +278,6 @@ var bootRepairTakeovers = []struct {
 		triggers: `create trigger repair_count after update of refresh_token on people for each row execute function record_boot_repair_update('email');`,
 		lock:     `select pg_backend_pid() from people where email = 'b@example.com' for no key update`,
 		done:     `select count(*) from people where email in ('a@example.com', 'b@example.com') and refresh_token is null and confirmed_at is null`,
-	},
-	{
-		name: "restore-decided-wordings", first: 1,
-		seed: func(t *testing.T, db *store.Store) {
-			migrateSQL(t, db, bootRepairTwoIssues+`
-				insert into asks (id, issue_key, author, question, state, answer)
-				select ('00000000-0000-0000-0000-00000000000' || n)::uuid, 'REL-' || n, '{"kind":"session","id":"old"}',
-					'Tuesday?', 'answered', '{"user":"alice","selected":["Yes"],"at":"2026-10-10T09:00:00Z"}'
-				from generate_series(1, 2) n;
-				insert into events (issue_key, seq, type, actor, payload, notify)
-				select issue_key, 1, 'ask.answered', '{"kind":"user","id":"alice"}', jsonb_build_object('id', id), false from asks;
-				insert into events (issue_key, seq, type, actor, payload, notify)
-				select issue_key, 2, 'ask.edited', author, jsonb_build_object('id', id, 'previous', jsonb_build_object('question', 'Monday?')), false from asks;`)
-		},
-		triggers: `create trigger repair_count after update of question on asks for each row execute function record_boot_repair_update('id');`,
-		lock:     `select pg_backend_pid() from asks where issue_key = 'REL-2' for no key update`,
-		done:     `select count(*) from asks where question = 'Monday?'`,
 	},
 	{
 		name: "fill-review-content-hashes", first: 500,
@@ -264,7 +328,7 @@ var bootRepairTakeovers = []struct {
 		done:     `select count(*) from asks where state = 'resolved' and resolution->>'kind' = 'withdrawn' and resolution->'actor'->>'id' = 'alice'`,
 	},
 	{
-		name: "parent-status-repair-once-ready", first: 1, rule: "REL", writer: api.IssuePatchApplicationName,
+		name: "parent-status-repair-once-ready", first: 1, rule: "REL", writer: core.IssuePatchApplicationName,
 		seed: func(t *testing.T, db *store.Store) {
 			migrateSQL(t, db, migrateProject+`
 				insert into issues (key, project_key, number, title, parent_key, created_by, rank) values

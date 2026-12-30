@@ -34,7 +34,9 @@ import {
   pageNeedsReplay,
   pauseHistory,
   rejectHistoryPage,
+  rowsSince,
 } from "./agent-history";
+import type { PictureReadReports } from "./agent-images-part";
 import {
   type AgentConversation,
   applyRenderableFrame,
@@ -42,7 +44,7 @@ import {
   liveFrame,
   resetStreamedTurns,
 } from "./conversation";
-import { isRenderableFrame } from "./renderable-frame";
+import { readRenderableFrame } from "./renderable-frame";
 
 export type AgentStreamStatus =
   | "connecting"
@@ -52,7 +54,7 @@ export type AgentStreamStatus =
   | "unavailable";
 
 export type EarlierTurns =
-  | { kind: "unavailable" }
+  | { kind: "checking" | "unavailable" }
   | { kind: "waiting"; disabled: true }
   | {
       kind: "page";
@@ -85,10 +87,13 @@ export interface AgentStreamState {
   readonly hasReplayOrCommands: boolean;
   readonly responding: boolean | undefined;
   readonly history: AgentHistoryView;
+  readonly rowsSince: number | undefined;
+  readonly pictureReports: PictureReadReports;
 }
 
 interface Heard {
   readonly conversation: AgentConversation;
+  readonly conversationId: string | undefined;
   readonly replayedIds: ReadonlySet<string>;
   readonly replays: number;
   readonly responding: boolean | undefined;
@@ -100,6 +105,7 @@ interface Heard {
 const NOTHING_HEARD: Heard = {
   answered: false,
   conversation: EMPTY_CONVERSATION,
+  conversationId: undefined,
   history: EMPTY_HISTORY,
   replayedIds: new Set<string>(),
   refused: false,
@@ -117,6 +123,34 @@ function streamStatus(heard: Heard, connection: LiveSocketConnection): AgentStre
 
 function readHistoryCursor(value: unknown): string | null | undefined {
   return value === null || (typeof value === "string" && value !== "") ? value : undefined;
+}
+
+export interface HistoryPageFrames {
+  readonly earlier: string | null | undefined;
+  readonly frames: readonly unknown[];
+}
+
+export interface HistoryPageAnswer {
+  readonly earlier?: string | null | undefined;
+  readonly frames: readonly unknown[];
+  readonly kind: string;
+  readonly session_id: string;
+  readonly v: number;
+}
+
+export function readHistoryPage(
+  page: HistoryPageAnswer | undefined,
+  sessionID: string
+): HistoryPageFrames {
+  if (
+    page?.v !== AGENT_STREAM_PROTOCOL ||
+    page.kind !== "history" ||
+    page.session_id !== sessionID ||
+    !Array.isArray(page.frames)
+  ) {
+    throw new Error("Invalid agent history page");
+  }
+  return { earlier: readHistoryCursor(page.earlier), frames: page.frames };
 }
 
 function readConversation(value: unknown): AgentStreamConversationFrame | undefined {
@@ -158,6 +192,9 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     scope: typeof scope;
     request: AbortController | undefined;
     revision: number;
+    picturesRestarted: boolean;
+    picturesStuck: Set<string>;
+    replayedSinceRestart: boolean;
     resubscribe: () => void;
     restart: () => void;
   }>(null);
@@ -232,12 +269,14 @@ export function useAgentStream(sessionID: string): AgentStreamState {
           }
           const observeReplay = timing?.beginReplay();
           const replayedIds = new Set<string>();
-          for (const frame of frames) {
-            if (!isRenderableFrame(frame)) continue;
+          for (const value of frames) {
+            const frame = readRenderableFrame(value);
+            if (frame === undefined) continue;
             observeReplay?.(frame);
             if (frame.kind === "message") replayedIds.add(frame.message.id);
           }
           const boundary = next !== undefined && observeConversation(next) ? next.seq : undefined;
+          const conversationId = activeChain?.id;
           let freshRecovery = false;
           if (
             "unwatchedThrough" in replay &&
@@ -251,6 +290,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
             handledUnwatchedThrough = Math.max(handledUnwatchedThrough, replay.unwatchedThrough);
           }
           const earlier = readHistoryCursor("earlier" in replay ? replay.earlier : undefined);
+          if (current.picturesRestarted) current.replayedSinceRestart = true;
           stopRead();
           update((previous) => {
             const replays = previous.replays + 1;
@@ -269,6 +309,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
               ...previous,
               answered: true,
               ...rebuilt,
+              conversationId,
               replayedIds,
               replays,
             };
@@ -293,6 +334,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
                 ...previous,
                 answered: true,
                 conversation: resetStreamedTurns(previous.conversation, next.seq),
+                conversationId: next.id,
                 history: { ...EMPTY_HISTORY, beforeReplay: EMPTY_CONVERSATION.messages },
                 responding: true,
               }));
@@ -329,6 +371,9 @@ export function useAgentStream(sessionID: string): AgentStreamState {
       });
     let unsubscribe: () => void;
     const current = {
+      picturesRestarted: false,
+      picturesStuck: new Set<string>(),
+      replayedSinceRestart: false,
       request: undefined as AbortController | undefined,
       resubscribe: () => {
         unsubscribe();
@@ -403,21 +448,14 @@ export function useAgentStream(sessionID: string): AgentStreamState {
         history: beginHistoryPage(previous.history, read, press),
       }));
       try {
-        const page = await api.getAgentStreamHistory(
+        const answer = await api.getAgentStreamHistory(
           scope.sessionID,
           read.cursor.before,
           request.signal
         );
         if (current.request !== request) return;
-        if (
-          page?.v !== AGENT_STREAM_PROTOCOL ||
-          page.kind !== "history" ||
-          page.session_id !== scope.sessionID ||
-          !Array.isArray(page.frames)
-        ) {
-          throw new Error("Invalid agent history page");
-        }
-        const earlier = readHistoryCursor(page.earlier);
+        const page = readHistoryPage(answer, scope.sessionID);
+        const { earlier } = page;
         beforePrepend?.();
         update((previous) => ({
           ...previous,
@@ -513,7 +551,9 @@ export function useAgentStream(sessionID: string): AgentStreamState {
             return readPage(target.read, beforePrepend, "top");
           },
         }
-      : target;
+      : target?.kind === "waiting" && replays > 0
+        ? { kind: "checking" }
+        : target;
   const { historyMessages } = heard.conversation;
   const { replayedIds: lastReplay } = heard;
   const replayedIds = useMemo(
@@ -523,6 +563,26 @@ export function useAgentStream(sessionID: string): AgentStreamState {
         : new Set([...lastReplay, ...historyMessages]),
     [historyMessages, lastReplay]
   );
+  const pictureReports = useMemo<PictureReadReports>(
+    () => ({
+      refused: (picture) => {
+        const current = active.current;
+        if (current?.scope !== scope || current.picturesRestarted) return;
+        if (current.picturesStuck.has(picture)) return;
+        current.picturesStuck.add(picture);
+        current.picturesRestarted = true;
+        current.replayedSinceRestart = false;
+        current.restart();
+      },
+      shown: (picture) => {
+        const current = active.current;
+        if (current?.scope !== scope || !current.replayedSinceRestart) return;
+        current.picturesStuck.delete(picture);
+        current.picturesRestarted = false;
+      },
+    }),
+    [scope]
+  );
   return {
     conversation: heard.conversation,
     hasReplayOrCommands: replays > 0 || heard.conversation.commands !== undefined,
@@ -531,9 +591,14 @@ export function useAgentStream(sessionID: string): AgentStreamState {
       gaps,
       pages: history.pages,
     },
+    pictureReports,
     replayedIds,
     replays,
     responding: heard.responding,
+    rowsSince:
+      status === "live"
+        ? rowsSince(history, heard.conversation.messages, heard.conversationId, sessionID)
+        : undefined,
     status,
   };
 }

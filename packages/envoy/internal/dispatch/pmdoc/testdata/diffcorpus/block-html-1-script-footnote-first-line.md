@@ -1,3 +1,0 @@
-[^n]: <script>
-    x
-    </script>

@@ -1035,31 +1035,6 @@ func TestExchangeMetadataIsDataNotAuthority(t *testing.T) {
 	})
 }
 
-//nolint:paralleltest // it installs the process-wide manifest of the build before the raise to 19.
-func TestAStagedElementOfAnExchangeIsDataAndCreatingItIsTheWriters(t *testing.T) {
-	restore, err := UseManifestForTest(manifestAsOf(t, 18))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(restore)
-	minted := 0
-	doc, err := ParseWithBlockIDs(":::plan_role{#prober type=\"testing\" model=\"listed-model\"}\nProbe the change.\n:::\n\n:::check{#k1 ci_repo=\"acme/widgets\"}\nRuns in CI.\n:::\n", func() string {
-		minted++
-		return fmt.Sprintf("b-%d", minted)
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, read := roundTripExchange(t, "the staged elements", doc)
-	canonical, err := Render(read.Doc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ParseForWrite(canonical, nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "cannot write it yet") {
-		t.Errorf("a write of the staged elements read from an exchange: ParseForWrite = %v, want the refusal of an element this build cannot write yet", err)
-	}
-}
-
 func TestExchangeSpendsTheWriteBudgetOnceForEachBlockAndInlineNode(t *testing.T) {
 	t.Parallel()
 	block := func(typeName, id string, children ...*Node) *Node {
@@ -1613,14 +1588,6 @@ func TestExchangeKeepsCarriageReturnText(t *testing.T) {
 	}
 }
 
-// A character reference can put a carriage return in a link or image title, in an image alt and
-// in a destination, where a backslash can stand right before it. Each of those places has a writer
-// of its own (writeTitle, imageAlt, escapeDestination), and imageAlt writes an alt in one of three
-// forms (its fast path, its written form and its fallback), each with a case of its own. Each case
-// is one writer's: the document's rendering reads back through ParseForWrite, which reads a raw
-// carriage return as a line feed (LineFeeds), and through an exchange with the carriage return in
-// its place. The fallback reads the written form's alt back as well, so that case also holds the
-// rendering to its bytes (rendered).
 func TestWriteBackKeepsCarriageReturnsInLinksAndImages(t *testing.T) {
 	t.Parallel()
 	linked := func(href string, title Attr[string]) *Node {
@@ -1633,7 +1600,7 @@ func TestWriteBackKeepsCarriageReturnsInLinksAndImages(t *testing.T) {
 		rendered string
 	}{
 		{
-			name:   "a link title (writeTitle)",
+			name:   "a link title (titleSuffix)",
 			inline: linked("u", Some("a\rb")),
 			place:  func(inline *Node) string { return linkOf(inline.Marks).title },
 		},

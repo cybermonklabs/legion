@@ -71,8 +71,8 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { useDialog } from "../shell/useDialog";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { FormActions, type IssueField, IssueFieldForms } from "./IssueFieldForms";
-import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
-import { ANSWER_LINES, AUTHOR_KIND_WORDS, CONTROL_LABELS } from "./page-words";
+import { AUTHOR_TEXT_ATTRIBUTE, HELP_LINES, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
+import { ANSWER_LINES, AUTHOR_KIND_WORDS, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { PROPERTY_LABELS } from "./property-labels";
 import {
   architecture,
@@ -909,7 +909,7 @@ test("author names a session by its title and never by its short id", async () =
     expect(authored("through an agent")).toBe(`alice, acting through ${AUTHOR_KIND_WORDS.agent}`);
     expect(authored("no actor")).toBe(CONTROL_LABELS.unknown_author);
     expect(await namelessSentences(inside)).toEqual([
-      `Unsubscribe ${CONTROL_LABELS.unnamed_author} from CORE-1? They will be told.`,
+      `Unsubscribe ${CONTROL_LABELS.unnamed_author} from CORE-1? The agent's program ends the subscription when it gets your request`,
       `. ${CONTROL_LABELS.unnamed_author} has missed its heartbeats without ending`,
       `. ${CONTROL_LABELS.unnamed_author} is not running right now`,
     ]);
@@ -947,7 +947,7 @@ test("author names a session by its title and never by its short id", async () =
       sessionText: "session:01234567…",
     });
     expect(await namelessSentences(outside)).toEqual([
-      "Unsubscribe session:01234567… from CORE-1? They will be told.",
+      "Unsubscribe session:01234567… from CORE-1? The agent's program ends the subscription when it gets your request",
       ". session:01234567… has missed its heartbeats without ending",
       ". session:01234567… is not running right now",
     ]);
@@ -2733,13 +2733,21 @@ const fieldIssue: IssueDetails = {
 
 const fieldState: UserIssueState = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 };
 
-function OpenFieldForm({ field, onClose }: { field: IssueField; onClose: () => void }): ReactNode {
+function OpenFieldForm({
+  field,
+  isClosed = false,
+  onClose,
+}: {
+  field: IssueField;
+  isClosed?: boolean;
+  onClose: () => void;
+}): ReactNode {
   const writes = useIssueHeaderWrites(fieldIssue, fieldState);
   const [open, setOpen] = useState<IssueField | null>(field);
   return (
     <IssueFieldForms
       field={open}
-      isClosed={false}
+      isClosed={isClosed}
       issue={fieldIssue}
       onClose={() => {
         onClose();
@@ -2749,6 +2757,67 @@ function OpenFieldForm({ field, onClose }: { field: IssueField; onClose: () => v
     />
   );
 }
+
+test("a field editor's Save is refused with its reason, and says it is busy only while it saves", async () => {
+  const user = userEvent.setup();
+  for (const [field, label, saveLabel] of [
+    ["route", PROPERTY_LABELS.route, CONTROL_LABELS.save_route],
+    ["parent", PROPERTY_LABELS.parent, CONTROL_LABELS.save_parent],
+  ] as const) {
+    const closed: string[] = [];
+    const view = draw(
+      <OpenFieldForm field={field} isClosed onClose={() => closed.push("box")} />,
+      "inside"
+    );
+    try {
+      const save = within(view.container).getByRole("button", { name: saveLabel });
+      expect(save, `${field}: a closed issue's Save says it is busy`).not.toHaveAttribute(
+        "aria-busy"
+      );
+      expect(save).toHaveAttribute("aria-disabled", "true");
+      expect(save).toHaveAccessibleDescription(STATE_LINES.closed);
+      await user.click(save);
+      expect(closed, `${field}: a refused Save closed the editor`).toEqual([]);
+    } finally {
+      undraw(view);
+    }
+
+    const open = draw(<OpenFieldForm field={field} onClose={() => closed.push("box")} />, "inside");
+    try {
+      const box = within(open.container).getByRole("textbox", { name: label });
+      await waitFor(() => expect(document.activeElement).toBe(box));
+      const save = within(open.container).getByRole("button", { name: saveLabel });
+      expect(save, `${field}: an open editor refuses its Save`).not.toHaveAttribute(
+        "aria-disabled"
+      );
+      expect(save).not.toHaveAccessibleDescription();
+    } finally {
+      undraw(open);
+    }
+  }
+});
+
+test("a half-written route refuses Save, and names the line that says the shape", async () => {
+  const user = userEvent.setup();
+  const closed: string[] = [];
+  const view = draw(<OpenFieldForm field="route" onClose={() => closed.push("box")} />, "inside");
+  try {
+    const box = within(view.container).getByRole("textbox", { name: PROPERTY_LABELS.route });
+    await waitFor(() => expect(document.activeElement).toBe(box));
+    await user.type(box, "not-an-address");
+    const save = within(view.container).getByRole("button", { name: CONTROL_LABELS.save_route });
+    expect(save).toHaveAttribute("aria-disabled", "true");
+    expect(save).not.toHaveAttribute("aria-busy");
+    expect(save).toHaveAccessibleDescription(HELP_LINES.route_shape);
+    await user.click(save);
+    expect(closed, "a refused Save closed the editor").toEqual([]);
+    await user.clear(box);
+    await user.type(box, "role:reviewer");
+    expect(save).not.toHaveAttribute("aria-disabled");
+  } finally {
+    undraw(view);
+  }
+});
 
 async function escapeInFieldBox(field: IssueField, label: string): Promise<void> {
   const user = userEvent.setup();
@@ -2786,6 +2855,88 @@ test("Escape in the route box closes the box and leaves Details open", async () 
 test("Escape in the parent box closes the box and leaves Details open", async () => {
   await escapeInFieldBox("parent", PROPERTY_LABELS.parent);
 });
+
+function drawClosableForm(
+  field: IssueField,
+  onClose: () => void
+): { setClosed: (isClosed: boolean) => void; view: ReturnType<typeof draw> } {
+  let setIssueClosed: (isClosed: boolean) => void = () => {};
+  const ClosableForm = (): ReactNode => {
+    const [isClosed, setClosed] = useState(false);
+    setIssueClosed = setClosed;
+    return (
+      <>
+        <button type="button">Before the form</button>
+        <OpenFieldForm field={field} isClosed={isClosed} onClose={onClose} />
+      </>
+    );
+  };
+  const view = draw(<ClosableForm />, "inside");
+  return { setClosed: (isClosed) => act(() => setIssueClosed(isClosed)), view };
+}
+
+test.each(["route", "parent"] as const)(
+  "an issue closed elsewhere holds the open %s box read-only and leaves the focus in it",
+  async (field) => {
+    const user = userEvent.setup();
+    const patchIssue = spyOn(api, "patchIssue");
+    const closed: string[] = [];
+    const { setClosed, view } = drawClosableForm(field, () => closed.push("box"));
+    try {
+      const box = within(view.container).getByRole<HTMLInputElement>("textbox", {
+        name: PROPERTY_LABELS[field],
+      });
+      await waitFor(() => expect(document.activeElement).toBe(box));
+      const typed = field === "route" ? "role:reviewer" : "CORE-12";
+      await user.clear(box);
+      await user.keyboard(typed);
+      setClosed(true);
+      expect(document.activeElement).toBe(box);
+      expect(box).toHaveAttribute("aria-disabled", "true");
+      expect(box).toHaveAttribute("tabindex", "-1");
+      await user.keyboard("9{Enter}");
+      expect(box).toHaveValue(typed);
+      expect(patchIssue).not.toHaveBeenCalled();
+      expect(closed).toEqual([]);
+      await user.keyboard("{Escape}");
+      expect(closed).toEqual(["box"]);
+    } finally {
+      undraw(view);
+      patchIssue.mockRestore();
+    }
+  }
+);
+
+test.each([
+  ["route", CONTROL_LABELS.save_route],
+  ["parent", CONTROL_LABELS.save_parent],
+] as const)(
+  "Tab passes the open %s box while the issue is closed, and stops at it once the issue is open again",
+  async (field, saveLabel) => {
+    const user = userEvent.setup();
+    const { setClosed, view } = drawClosableForm(field, () => {});
+    try {
+      const scope = within(view.container);
+      const box = scope.getByRole("textbox", { name: PROPERTY_LABELS[field] });
+      const before = scope.getByRole("button", { name: "Before the form" });
+      const save = scope.getByRole("button", { name: saveLabel });
+      await waitFor(() => expect(document.activeElement).toBe(box));
+
+      setClosed(true);
+      act(() => before.focus());
+      await user.tab();
+      expect(document.activeElement).toBe(save);
+      await user.tab({ shift: true });
+      expect(document.activeElement).toBe(before);
+
+      setClosed(false);
+      await user.tab();
+      expect(document.activeElement).toBe(box);
+    } finally {
+      undraw(view);
+    }
+  }
+);
 
 function HeldSaveForm({
   onCancel,
@@ -2858,6 +3009,8 @@ test("inside NoTooltips an editor's Save and Cancel keep the focus while its sav
 
     cancel.focus();
     expectRefusedHoldingFocus(cancel);
+    expect(cancel).toHaveAttribute("aria-busy", "true");
+    expect(cancel).toHaveAccessibleDescription(ANSWER_LINES.saving_field);
     await user.keyboard("{Enter}");
     await settleReads();
     expect(cancels).toBe(0);
@@ -2916,6 +3069,69 @@ test("inside NoTooltips Escape on an editor's Save or Cancel closes the editor a
     }
   }
 });
+
+function ClosingFieldForm({
+  closes,
+  field,
+  shut,
+}: {
+  closes: { run?: () => void };
+  field: IssueField;
+  shut: () => void;
+}): ReactNode {
+  const [closed, setClosed] = useState(false);
+  closes.run = () => setClosed(true);
+  return <OpenFieldForm field={field} isClosed={closed} onClose={shut} />;
+}
+
+test.each(FIELD_EDITORS)(
+  "a close made elsewhere leaves the caret in the %s box, which then takes no typing",
+  async (field, label) => {
+    const user = userEvent.setup();
+    const closes: { run?: () => void } = {};
+    let shuts = 0;
+    const unemulate = emulateChromiumFocusFixup();
+    const view = draw(
+      <ClosingFieldForm
+        closes={closes}
+        field={field}
+        shut={() => {
+          shuts += 1;
+        }}
+      />,
+      "inside"
+    );
+    try {
+      const box = within(view.container).getByRole("textbox", { name: label });
+      await waitFor(() => expect(document.activeElement).toBe(box));
+      const typed = field === "route" ? "role:reviewer" : "CORE-2";
+      const help = document.getElementById(`issue-${field}-help`)?.textContent;
+      expect(box).toHaveAccessibleDescription(help);
+      await user.clear(box);
+      await user.type(box, typed);
+      expect(box).toHaveValue(typed);
+      await act(async () => closes.run?.());
+      await afterFrameAndTasks();
+      expect(
+        box,
+        `the held ${field} box does not say why it takes no typing`
+      ).toHaveAccessibleDescription(`${help} ${STATE_LINES.closed}`);
+      expect(box, `the ${field} box was taken out of reach`).not.toBeDisabled();
+      expect(box).toHaveAttribute("aria-disabled", "true");
+      expect(box.tabIndex, `the close left the ${field} box in the Tab order`).toBe(-1);
+      expect(document.activeElement, `the close moved the caret out of the ${field} box`).toBe(box);
+      await user.type(box, "9");
+      expect(box).toHaveValue(typed);
+      await user.keyboard("{Enter}");
+      await afterFrameAndTasks();
+      expect(shuts, `Enter in the held ${field} box sent the form`).toBe(0);
+      expect(document.activeElement).toBe(box);
+    } finally {
+      undraw(view);
+      unemulate();
+    }
+  }
+);
 
 interface DraftControl {
   readonly surface: Surface;

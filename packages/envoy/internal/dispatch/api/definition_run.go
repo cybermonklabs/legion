@@ -12,12 +12,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
@@ -26,6 +28,8 @@ const (
 	defineRecoveryRoom = 30 * time.Second
 	definitionAttempts = 3
 	pendingDefinition  = "d.attempts is not null and d.finished_at is null"
+
+	definitionClaimWait = askrows.RewriteHeartbeatLapse - 2*core.RunHeartbeat
 )
 
 type definitionRun struct {
@@ -42,47 +46,30 @@ type definitionDraft struct {
 	Meaning string `json:"meaning"`
 }
 
-func definitionDocumentLive(id string) string {
-	return `not exists (select 1 from artifact_deletions tombstone
-		where tombstone.artifact_id = ` + id + ` and tombstone.deleted_at is not null)`
-}
-
-func definitionVisible(alias, viewer string) string {
-	return `(` + alias + `.project is null or ` + access.ProjectClause(alias+".project", viewer) + `) and
-		(case when ` + alias + `.ask_id is not null then exists (
-			select 1 from asks a where a.id = ` + alias + `.ask_id and ` +
-		access.ItemOwnerClause("a.issue_key", "a.artifact_id", viewer) + ` and ` +
-		definitionDocumentLive(reviewer.AskDocumentIDSQL+"::uuid") + `)
-		else exists (
-			select 1 from artifacts a where a.id = ` + alias + `.artifact_id and ` +
-		access.ItemOwnerClause("a.issue_key", "a.id", viewer) + ` and ` +
-		definitionDocumentLive("a.id") + `) end)`
-}
-
-var visibleDefinitionByID = `from definitions where id = $1 and person = $2 and ` + definitionVisible("definitions", "$3")
+var visibleDefinitionByID = `from definitions where id = $1 and person = $2 and ` + core.DefinitionVisible("definitions", "$3")
 
 func (s *server) checkDefinitionAccess(ctx context.Context, id, person string, caller model.Actor) error {
-	viewer, err := s.viewerOf(ctx, caller)
+	viewer, err := s.ViewerOf(ctx, caller)
 	if err != nil {
 		return err
 	}
 	var visible bool
-	if err := s.deps.Store.Pool.QueryRow(ctx, `select exists (select 1 `+visibleDefinitionByID+`)`,
+	if err := s.Deps.Store.Pool.QueryRow(ctx, `select exists (select 1 `+visibleDefinitionByID+`)`,
 		id, person, access.VisibilityArgument(viewer)).Scan(&visible); err != nil {
 		return err
 	}
 	if !visible {
-		return errorf(apicode.DefinitionNotFound, "you have no definition with the id %s", id)
+		return core.Errorf(apicode.DefinitionNotFound, "you have no definition with the id %s", id)
 	}
 	return nil
 }
 
 func (s *server) runDefinition(run definitionRun, record *reviewer.Record, caller model.Actor) {
-	lifetime := s.postContext()
-	ctx, cancel := s.clock().WithDeadline(lifetime, run.started.Add(s.defineBound()))
+	lifetime := s.PostContext()
+	ctx, cancel := s.Clock().WithDeadline(lifetime, run.started.Add(s.defineBound()))
 	defer cancel()
-	stop := modelrun.Beat(ctx, runHeartbeat, s.clock(), func(ctx context.Context) error {
-		_, err := s.deps.Store.Pool.Exec(ctx, `
+	stop := modelrun.Beat(ctx, core.RunHeartbeat, s.Clock(), func(ctx context.Context) error {
+		_, err := s.Deps.Store.Pool.Exec(ctx, `
 			update definitions set heartbeat_at = now() where id = $1 and attempts = $2 and finished_at is null`, run.id, run.attempt)
 		return err
 	})
@@ -93,35 +80,35 @@ func (s *server) runDefinition(run definitionRun, record *reviewer.Record, calle
 		var err error
 		record, err = s.recoverDefinitionRecord(ctx, run)
 		if err != nil {
-			s.log().Warn("dispatch: read the words of a stopped Define", "definition", run.id, "error", err)
+			s.Log().Warn("dispatch: read the words of a stopped Define", "definition", run.id, "error", err)
 			failure = "Dispatch could not read the words of this definition"
 		}
 	} else if err := s.checkDefinitionAccess(ctx, run.id, run.person, caller); err != nil {
-		s.log().Warn("dispatch: check access before a Define's model call", "definition", run.id, "error", err)
+		s.Log().Warn("dispatch: check access before a Define's model call", "definition", run.id, "error", err)
 		failure = "Dispatch could not read the words of this definition"
 	}
 
 	var defined reviewer.Defined
 	if failure == "" {
 		if err := s.resumeSideQuestion(ctx, run.id); err != nil {
-			s.log().Warn("dispatch: send a definition's side question", "definition", run.id, "error", err)
+			s.Log().Warn("dispatch: send a definition's side question", "definition", run.id, "error", err)
 		}
-		drafts := modelrun.NewDrafts(rewriteDraftPeriod, s.clock(), func(ctx context.Context, draft json.RawMessage, first bool) error {
-			_, err := s.deps.Store.Pool.Exec(ctx, `
+		drafts := modelrun.NewDrafts(core.RewriteDraftPeriod, s.Clock(), func(ctx context.Context, draft json.RawMessage, first bool) error {
+			_, err := s.Deps.Store.Pool.Exec(ctx, `
 				update definitions set draft = $3::jsonb,
 					first_text_at = case when $4 then coalesce(first_text_at, $5) else first_text_at end
-				where id = $1 and attempts = $2 and finished_at is null`, run.id, run.attempt, draft, first, s.clock().Now())
+				where id = $1 and attempts = $2 and finished_at is null`, run.id, run.attempt, draft, first, s.Clock().Now())
 			return err
 		})
 		var err error
-		defined, err = reviewer.Define(ctx, run.model, s.deps.RewriteDefine.config.Rules, *record, run.words, reviewer.Answer{}, func(draft []reviewer.Definition) {
+		defined, err = reviewer.Define(ctx, run.model, s.Deps.RewriteDefine.Config.Rules, *record, run.words, reviewer.Answer{}, func(draft []reviewer.Definition) {
 			if len(draft) == 0 {
 				drafts.Reset(ctx)
 				return
 			}
 			shown := make([]definitionDraft, 0, len(draft))
 			for _, d := range draft {
-				shown = append(shown, definitionDraft{Words: pmdoc.LineFeeds(d.Words), Meaning: pmdoc.LineFeeds(d.Meaning)})
+				shown = append(shown, definitionDraft{Words: lineending.ToLF(d.Words), Meaning: lineending.ToLF(d.Meaning)})
 			}
 			data, err := json.Marshal(struct {
 				Definitions []definitionDraft `json:"definitions"`
@@ -131,31 +118,31 @@ func (s *server) runDefinition(run definitionRun, record *reviewer.Record, calle
 			}
 		})
 		if err := drafts.Flush(ctx); err != nil {
-			s.log().Warn("dispatch: write a definition's draft", "definition", run.id, "error", err)
+			s.Log().Warn("dispatch: write a definition's draft", "definition", run.id, "error", err)
 		}
 		var failed *reviewer.ModelError
 		switch {
 		case errors.As(err, &failed):
 			failure = defineFailure(failed)
 		case err != nil:
-			s.log().Warn("dispatch: make a definition", "definition", run.id, "error", err)
+			s.Log().Warn("dispatch: make a definition", "definition", run.id, "error", err)
 			failure = "Dispatch could not define these words"
 		}
 	}
 	finish, cancelFinish := context.WithTimeout(lifetime, 5*time.Second)
 	defer cancelFinish()
 	if err := s.finishDefinition(finish, run, defined, failure); err != nil {
-		s.log().Warn("dispatch: finish a definition", "definition", run.id, "error", err)
+		s.Log().Warn("dispatch: finish a definition", "definition", run.id, "error", err)
 	}
 }
 
 func (s *server) recoverDefinitionRecord(ctx context.Context, run definitionRun) (*reviewer.Record, error) {
 	person := model.Actor{Kind: "user", ID: run.person}
-	viewer, err := access.RecordedViewer(ctx, s.deps.Store.Pool, person)
+	viewer, err := access.RecordedViewer(ctx, s.Deps.Store.Pool, person)
 	if err != nil {
 		return nil, err
 	}
-	where, err := s.defineSubject(withHeldViewer(ctx, viewer), run.input, run.person, run.words)
+	where, err := s.defineSubject(core.WithHeldViewer(ctx, viewer), run.input, run.person, run.words)
 	if err != nil {
 		return nil, err
 	}
@@ -163,7 +150,11 @@ func (s *server) recoverDefinitionRecord(ctx context.Context, run definitionRun)
 		return nil, errors.New("the definition's subject moved to another project")
 	}
 	where.subject.At = run.started
-	record, err := reviewer.BuildRecord(ctx, s.deps.Store, where.subject)
+	projectToken := model.Actor{Kind: "session", Owner: &run.person, Credential: &model.Credential{Projects: []string{run.project}}}
+	if where.subject.Viewer, err = access.Resolve(ctx, s.Deps.Store.Pool, projectToken); err != nil {
+		return nil, err
+	}
+	record, err := reviewer.BuildRecord(ctx, s.Deps.Store, where.subject)
 	return &record, err
 }
 
@@ -172,20 +163,20 @@ func (s *server) finishDefinition(ctx context.Context, run definitionRun, define
 		defined.Definitions = []reviewer.Definition{}
 	}
 	lineFeedDefinitions(defined.Definitions)
-	definitions, err := encodeJSON(defined.Definitions)
+	definitions, err := core.EncodeJSON(defined.Definitions)
 	if err != nil {
 		return err
 	}
-	calls, err := encodeJSON(callsOf(defined.Calls))
+	calls, err := core.EncodeJSON(core.CallsOf(defined.Calls))
 	if err != nil {
 		return err
 	}
-	tx, err := s.begin(ctx)
+	tx, err := s.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	finished := s.clock().Now()
+	finished := s.Clock().Now()
 	var first *time.Time
 	err = tx.QueryRow(ctx, `
 		update definitions set definitions = $3, failure = nullif($4, ''), calls = $5, finished_at = $6, draft = null
@@ -199,42 +190,47 @@ func (s *server) finishDefinition(ctx context.Context, run definitionRun, define
 	}
 	if len(defined.Calls) != 0 {
 		call := defined.Calls[len(defined.Calls)-1]
-		if err := s.deps.Store.UpdateDefineUseModel(ctx, tx, run.id, pmdoc.LineFeeds(cmp.Or(call.Served, call.Deployment))); err != nil {
+		if err := s.Deps.Store.UpdateDefineUseModel(ctx, tx, run.id, lineending.ToLF(cmp.Or(call.Served, call.Deployment))); err != nil {
 			return err
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	measurement := s.modelAidRecord("define", run.id, run.started, defined.Calls)
-	measurement.Outcome = definitionFailed
+	measurement := s.ModelAidRecord("define", run.id, run.started, defined.Calls)
+	measurement.Outcome = core.DefinitionFailed
 	if failure == "" {
-		measurement.Outcome = definitionDefined
+		measurement.Outcome = core.DefinitionDefined
 		measurement.Whole = finished.Sub(run.started)
 		measurement.FirstText = measurement.Whole
 		if first != nil && first.Before(finished) {
 			measurement.FirstText = first.Sub(run.started)
 		}
 	}
-	modelrun.Log(s.log(), measurement)
+	modelrun.Log(s.Log(), measurement)
 	return nil
 }
 
 func (s *server) resumeDefinition(ctx context.Context, id, person string) error {
-	if s.deps.RewriteDefine == nil {
+	if s.Deps.RewriteDefine == nil {
 		return nil
 	}
-	run := definitionRun{id: id, person: person, model: s.deps.RewriteDefine.config.Model}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("claim a stopped Define: %w", err)
+	}
+	claiming, cancel := s.Clock().WithTimeout(s.PostContext(), definitionClaimWait)
+	defer cancel()
+	run := definitionRun{id: id, person: person, model: s.Deps.RewriteDefine.Config.Model}
 	var ended bool
-	err := s.deps.Store.Pool.QueryRow(ctx, `
+	err := s.Deps.Store.Pool.QueryRow(claiming, `
 		update definitions d set heartbeat_at = now(), draft = null, first_text_at = null,
 			attempts = case when d.attempts < $3 and d.started_at + $4::interval > now() then d.attempts + 1 else d.attempts end,
 			failure = case when d.attempts >= $3 or d.started_at + $4::interval <= now() then $5 end,
 			finished_at = case when d.attempts >= $3 or d.started_at + $4::interval <= now() then now() end
-		where d.id = $1 and d.person = $2 and `+pendingDefinition+` and `+stoppedRun("d", s.defineBound())+`
+		where d.id = $1 and d.person = $2 and `+pendingDefinition+` and `+core.StoppedRun("d", s.defineBound())+`
 		returning d.attempts, d.finished_at is not null, d.started_at,
 			coalesce(d.ask_id::text, ''), coalesce(d.artifact_id::text, ''), d.version, d.words, coalesce(d.project, '')`,
-		id, person, definitionAttempts, intervalOf(s.defineBound()-defineRecoveryRoom), definitionStopped).
+		id, person, definitionAttempts, core.IntervalOf(s.defineBound()-defineRecoveryRoom), definitionStopped).
 		Scan(&run.attempt, &ended, &run.started, &run.input.AskID, &run.input.Document, &run.input.Version, &run.words, &run.project)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -243,37 +239,37 @@ func (s *server) resumeDefinition(ctx context.Context, id, person string) error 
 		return fmt.Errorf("claim a stopped Define: %w", err)
 	}
 	if !ended {
-		s.detached.Go(func() { s.runDefinition(run, nil, model.Actor{}) })
+		s.Detached.Go(func() { s.runDefinition(run, nil, model.Actor{}) })
 	}
 	return nil
 }
 
 func (s *server) streamDefinition(w http.ResponseWriter, r *http.Request) {
-	person, ok := s.actingPerson(w, r)
-	if !ok || !requireUUIDPath(w, r, "definition", apicode.DefinitionNotFound) {
+	person, ok := s.ActingPerson(w, r)
+	if !ok || !core.RequireUUIDPath(w, r, "definition", apicode.DefinitionNotFound) {
 		return
 	}
 	id := r.PathValue("id")
-	caller, _, ok := s.admittedCaller(w, r)
+	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
 	if err := s.checkDefinitionAccess(r.Context(), id, person.ID, caller); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	options := draftstream.Options{Poll: draftStreamPoll, Bound: s.defineBound(), Clock: s.clock()}
+	options := draftstream.Options{Poll: draftstream.Poll, Bound: s.defineBound(), Clock: s.Clock()}
 	statement := `
-		select draft, ` + pendingDefinition + `, (` + pendingDefinition + ` and ` + stoppedRun("d", options.Bound) + `)
-		from definitions d where id = $1 and person = $2 and ` + definitionVisible("d", "$3")
+		select draft, ` + pendingDefinition + `, (` + pendingDefinition + ` and ` + core.StoppedRun("d", options.Bound) + `)
+		from definitions d where id = $1 and person = $2 and ` + core.DefinitionVisible("d", "$3")
 	draftstream.Serve(w, r, options, func(ctx context.Context) (json.RawMessage, bool, error) {
 		var draft json.RawMessage
 		var pending, stopped bool
-		viewer, err := s.viewerOf(ctx, caller)
+		viewer, err := s.ViewerOf(ctx, caller)
 		if err != nil {
 			return nil, false, err
 		}
-		err = s.deps.Store.Pool.QueryRow(ctx, statement,
+		err = s.Deps.Store.Pool.QueryRow(ctx, statement,
 			id, person.ID, access.VisibilityArgument(viewer)).Scan(&draft, &pending, &stopped)
 		if err != nil || !pending {
 			return nil, !pending, err
@@ -286,12 +282,12 @@ func (s *server) streamDefinition(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) resumeStoppedDefinitions(ctx context.Context) {
-	if s.deps.RewriteDefine == nil || sweepStopped(ctx) {
+	if s.Deps.RewriteDefine == nil || sweepStopped(ctx) {
 		return
 	}
 	type stopped struct{ ID, Person string }
-	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select id::text, person from definitions d where `+pendingDefinition+` and `+stoppedRun("d", s.defineBound())+`
+	rows, err := s.Deps.Store.Pool.Query(ctx, `
+		select id::text, person from definitions d where `+pendingDefinition+` and `+core.StoppedRun("d", s.defineBound())+`
 		order by heartbeat_at limit $1`, s.sweepBatchSize())
 	var batch []stopped
 	if err == nil {

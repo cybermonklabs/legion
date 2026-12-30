@@ -1,4 +1,0 @@
-<script>
-x
-</script>
-after

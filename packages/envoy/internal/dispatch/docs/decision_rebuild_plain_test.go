@@ -1,4 +1,4 @@
-//go:build !race
+//go:build !race && testhooks
 
 package docs
 
@@ -16,13 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// A loadable spec whose earlier versions leave too many deleted items for the conversion's next
-// write is rebuilt through the upload's own path. An ordinary live writer, even one naming the
-// step's actor, still refuses that result. A process that does not answer whether it holds a room
-// rolls the issue's whole pass back, without retirement or lost debt. Once it leaves, the pass
-// converts every section, retires the decisions document and owes nothing. Every saved version,
-// existing block id, comment anchor and margin record survives the spec's rebuilt history.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it holds a history of about a million CRDT items, as the upload regression does.
@@ -138,7 +131,7 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 	}
 
 	loaded = loadDocument(t, versioned, issue.spec)
-	if refusal := refuseUndecodable(loaded.Doc, maxUpdateItems); refusal != nil {
+	if refusal := refuseUndecodable(loaded.Doc); refusal != nil {
 		t.Fatalf("the spec's history is refused before the decisions step writes anything: %v", refusal)
 	}
 	if count := loaded.Doc.StructCount(); count < maxUpdateItems-margin || count >= maxUpdateItems {
@@ -191,7 +184,7 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 
 	t.Run("an ordinary live writer has no rebuild permission", func(t *testing.T) {
 		err := joinedWrite(service, func(ctx context.Context) error {
-			return service.applyLive(ctx, issue.spec, DecisionStepActor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction)), _ pmdoc.Form) error {
+			return service.applyLive(ctx, issue.spec, DecisionStepActor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 				next, err := pmdoc.ParseForWrite(seed+"\n"+body, current.Node())
 				if err != nil {
 					return err
@@ -208,8 +201,11 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 		}
 	})
 
-	leave := silentMember(t, service)
 	t.Run("a room that may be open rolls back the pass and keeps its debt", func(t *testing.T) {
+		service.afterForkRead = onFirst(issue.spec, func() {
+			registerProcess(t, service.store, service.buildCommit+"-next")
+		})
+		defer func() { service.afterForkRead = nil }()
 		step := NewDecisionStep(issue.database, "", nil)
 		step.UseDocuments(service)
 		pass, err := step.RestoreAndConvert(ctx, "DOC", true, false)
@@ -234,10 +230,9 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 		if after := historyCountOf(t, service, issue.spec); after != historyBefore {
 			t.Errorf("the refused pass leaves spec history %+v, want unchanged %+v", after, historyBefore)
 		}
-		rebuildRefused(t, service, issue.spec, "the decisions step beside a process that does not answer", pass.Failed[0].Err,
-			roomUnanswered, "The decisions step will try again on its next tick", historyBefore)
+		rebuildRefused(t, service, issue.spec, "the decisions step beside another build", pass.Failed[0].Err,
+			roomOtherBuild, "The decisions step will try again on its next tick", historyBefore)
 	})
-	leave()
 
 	result := issue.run(true)
 	if len(result.Restored) != 0 || result.Decisions != 2 || result.Dropped != 0 || result.Readings != 0 || result.Left != 0 || !result.Retired {
@@ -297,7 +292,7 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 	if storedAnchor := loadCommentAnchor(t, service, commentID); storedAnchor.Orphaned || storedAnchor.MarkID != commentID || storedAnchor.Quote != kept {
 		t.Errorf("the rebuilt spec's comment anchor is %+v, want its mark over %q", storedAnchor, kept)
 	}
-	if refusal := refuseUndecodable(loaded.Doc, maxUpdateItems); refusal != nil {
+	if refusal := refuseUndecodable(loaded.Doc); refusal != nil {
 		t.Errorf("the rebuilt spec's result is still undecodable: %v", refusal)
 	}
 	retired, err := readRetiredClients(ctx, issue.database.Pool, issue.spec)

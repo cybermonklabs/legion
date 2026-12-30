@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -36,6 +37,7 @@ type Loaded struct {
 	Unread *Unread
 
 	ranked       map[string]Ranked
+	standing     map[string]Standing
 	readSet      ReadSet
 	revisions    ReadSet
 	explanation  *rankExplanation
@@ -61,7 +63,8 @@ func load(ctx context.Context, tx pgx.Tx, project string, returned, starting, ho
 		}
 	}
 	var found int
-	var seq, revision int64
+	var seq int64
+	var revision *int64
 	err := tx.QueryRow(ctx, `
 		with `+readableProjects+`
 		select p.last_seq, `+store.ProjectRankRevisionOf("p.key")+`,
@@ -71,14 +74,15 @@ func load(ctx context.Context, tx pgx.Tx, project string, returned, starting, ho
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return Loaded{}, readFailure(ctx, "read delivery rank candidates", err)
 	}
-	if errors.Is(err, pgx.ErrNoRows) {
+	// The revision is null where the transaction's reader does not see a project that readable names.
+	if errors.Is(err, pgx.ErrNoRows) || revision == nil {
 		return unread(RankInputMissing, "the requested project was not found"), nil
 	}
 	if found != len(keys) {
 		return unread(RankInputMissing, "one or more requested issues were not found in the requested project"), nil
 	}
 	data := newLoaded()
-	data.readProject(project, seq, revision)
+	data.readProject(project, seq, *revision)
 	return data.rank(ctx, tx, keys, readable, closureLimit)
 }
 
@@ -125,6 +129,38 @@ type Each struct {
 	Unread map[string]Unread
 }
 
+type IssueProject struct {
+	Key     string
+	Private bool
+}
+
+// IssueProjects answers the project of each issue of keys, and leaves out an issue that Dispatch
+// does not hold.
+func IssueProjects(ctx context.Context, q store.Queryer, keys []string) (map[string]IssueProject, error) {
+	rows, err := q.Query(ctx, `
+		select i.key, p.key, p.visibility = 'private'
+		from issues i join projects p on p.key = i.project_key
+		where i.key = any($1)
+	`, keys)
+	if err != nil {
+		return nil, readFailure(ctx, "read the projects of issues", err)
+	}
+	defer rows.Close()
+	projects := make(map[string]IssueProject, len(keys))
+	for rows.Next() {
+		var key string
+		var project IssueProject
+		if err := rows.Scan(&key, &project.Key, &project.Private); err != nil {
+			return nil, readFailure(ctx, "scan the projects of issues", err)
+		}
+		projects[key] = project
+	}
+	if err := rows.Err(); err != nil {
+		return nil, readFailure(ctx, "read the projects of issues", err)
+	}
+	return projects, nil
+}
+
 func LoadEach(ctx context.Context, tx pgx.Tx, keys []string, visible func(project string, private bool) bool) (Each, error) {
 	return loadEach(ctx, tx, keys, visible, MaxClosure)
 }
@@ -133,31 +169,14 @@ func loadEach(ctx context.Context, tx pgx.Tx, keys []string, visible func(string
 	if len(keys) > MaxCandidates {
 		return Each{}, ErrTooManyCandidates
 	}
-	rows, err := tx.Query(ctx, `
-		select i.key, p.key, p.visibility = 'private'
-		from issues i join projects p on p.key = i.project_key
-		where i.key = any($1)
-	`, keys)
+	projects, err := IssueProjects(ctx, tx, keys)
 	if err != nil {
-		return Each{}, readFailure(ctx, "read delivery rank candidates", err)
-	}
-	defer rows.Close()
-	held := make(map[string]bool, len(keys))
-	for rows.Next() {
-		var key, project string
-		var private bool
-		if err := rows.Scan(&key, &project, &private); err != nil {
-			return Each{}, readFailure(ctx, "scan delivery rank candidates", err)
-		}
-		held[key] = covers(project, private, visible)
-	}
-	if err := rows.Err(); err != nil {
-		return Each{}, readFailure(ctx, "read delivery rank candidates", err)
+		return Each{}, err
 	}
 	each := Each{Ranked: make(map[string]Ranked, len(keys)), Unread: map[string]Unread{}}
 	found := make([]string, 0, len(keys))
 	for _, key := range keys {
-		if held[key] {
+		if project, held := projects[key]; held && covers(project.Key, project.Private, visible) {
 			found = append(found, key)
 		} else {
 			each.Unread[key] = Unread{Code: RankInputMissing, Reason: "the issue was not found"}
@@ -241,11 +260,14 @@ func (data *Loaded) resolveRanks(ctx context.Context, tx pgx.Tx, keys []string, 
 		return nil, nil, err
 	}
 	ranked := make(map[string]Ranked, len(keys))
+	standing := make(map[string]Standing, len(keys))
 	for _, key := range keys {
 		if input := inputs[key]; input.resolve() {
 			ranked[key] = Ranked{Own: input.base, Effective: input.effective}
+			standing[key] = input.standing
 		}
 	}
+	data.standing = standing
 	if data.explanation != nil {
 		data.explanation.inputs = inputs
 	}
@@ -260,10 +282,13 @@ func readClosure(ctx context.Context, tx pgx.Tx, candidates []string, readable R
 			from issue_links l
 			join issues i on i.key = l.issue_key and i.status <> 'done'
 			join readable_projects p on p.key = i.project_key
-			join issues target on target.key = l.target_key and target.status <> 'done'
 			where l.kind = 'blocked_by'
+		), unmet_candidates(key) as (
+			select unnest(issue_unmet_blockers((select jsonb_object_agg(t.key, `+
+		store.IssueBlockerFact("t", "t_delivery", "null::text")+`)
+				from issues t`+store.IssueBlockerDecisionJoin("t")+` where t.key = any($3))))
 		), closure(key) as (
-			select issue_key from unfinished_links where target_key = any($3)
+			select issue_key from unfinished_links where target_key in (select key from unmet_candidates)
 			union
 			select l.issue_key from closure c join unfinished_links l on l.target_key = c.key
 		)
@@ -277,6 +302,14 @@ func readClosure(ctx context.Context, tx pgx.Tx, candidates []string, readable R
 	return closure, nil, nil
 }
 
+var unorderedStatusesSQL = func() string {
+	quoted := make([]string, len(UnorderedStatuses))
+	for i, status := range UnorderedStatuses {
+		quoted[i] = "'" + status + "'"
+	}
+	return "array[" + strings.Join(quoted, ", ") + "]"
+}()
+
 var rankInputs = `
 	with ` + readableProjects + `,
 	subjects as (
@@ -286,15 +319,24 @@ var rankInputs = `
 		from issues i join readable_projects p on p.key = i.project_key
 		where i.key = any($3::text[])
 	),
-	prerequisites as (
-		select l.issue_key, array_agg(l.target_key) as keys
+	blockers as (
+		select l.issue_key, issue_unmet_blockers(jsonb_object_agg(l.target_key, ` +
+	store.IssueBlockerFact("t", "t_delivery", "l.issue_key") + `)) as unmet
 		from subjects s join issue_links l on l.issue_key = s.key and l.kind = 'blocked_by'
-		join subjects t on t.key = l.target_key
+		join issues t on t.key = l.target_key` + store.IssueBlockerDecisionJoin("t") + `
 		group by l.issue_key
+	),
+	prerequisites as (
+		select b.issue_key, array(select unnest(b.unmet) intersect select key from subjects) as keys
+		from blockers b
 	)
-	select s.key, s.project_key, s.private, s.project_seq, s.project_revision, s.rank, s.created_at, s.status,
-	       s.last_seq, s.revision, coalesce(prerequisites.keys, '{}')
-	from subjects s left join prerequisites on prerequisites.issue_key = s.key and s.status <> 'done'`
+	select s.key, s.project_key, s.private, s.project_seq, s.project_revision, s.rank, s.created_at,
+	       s.last_seq, s.revision, coalesce(prerequisites.keys, '{}'),
+	       s.status = 'todo', s.status <> 'todo' and s.status <> all(` + unorderedStatusesSQL + `),
+	       coalesce(cardinality(blockers.unmet), 0) = 0
+	from subjects s
+	left join blockers on blockers.issue_key = s.key
+	left join prerequisites on prerequisites.issue_key = s.key and s.status <> 'done'`
 
 func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, readable Readable) (map[string]*rankInput, error) {
 	rows, err := tx.Query(ctx, rankInputs, readable.args(keys)...)
@@ -309,7 +351,8 @@ func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, re
 		var projectSeq, projectRevision, issueSeq, issueRevision int64
 		var prerequisites []string
 		if err := rows.Scan(&input.base.Issue, &input.base.Project, &input.base.Private, &projectSeq, &projectRevision,
-			&input.base.Board, &input.base.CreatedAt, &input.status, &issueSeq, &issueRevision, &prerequisites); err != nil {
+			&input.base.Board, &input.base.CreatedAt, &issueSeq, &issueRevision, &prerequisites,
+			&input.standing.Todo, &input.standing.Active, &input.standing.Eligible); err != nil {
 			return nil, readFailure(ctx, "scan delivery rank inputs", err)
 		}
 		inputs[input.base.Issue] = &input
@@ -326,9 +369,7 @@ func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, re
 	}
 	for dependent, prerequisites := range links {
 		for _, key := range prerequisites {
-			if prerequisite := inputs[key]; prerequisite.status != "done" {
-				prerequisite.lenders = append(prerequisite.lenders, inputs[dependent])
-			}
+			inputs[key].lenders = append(inputs[key].lenders, inputs[dependent])
 		}
 	}
 	return inputs, nil
@@ -381,7 +422,7 @@ func readFailure(ctx context.Context, operation string, cause error) error {
 
 type rankInput struct {
 	base      Base
-	status    string
+	standing  Standing
 	lenders   []*rankInput
 	effective Base
 	resolved  bool

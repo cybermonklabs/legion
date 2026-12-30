@@ -188,7 +188,7 @@ func pageCheckRoomJudged(t *testing.T, seed string, judged func(crdt.InsertedIte
 	if err != nil {
 		t.Fatal(err)
 	}
-	update, err := encodeDocumentTreeHolding(pmdoc.Form{}, tree, tree, nil)
+	update, err := encodeDocumentTreeHolding(tree, tree, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -910,55 +910,6 @@ func TestEveryRemoteApplyOfARoomIsJudgedOrNot(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestEveryOutsideSchemaTreeIsJudgedAsAPageUpdate(t *testing.T) {
-	t.Parallel()
-	verdicts := map[string]struct {
-		refuse bool
-		why    string
-	}{
-		"a tree the reader refuses":             {false, "an empty callout breaks only a count rule"},
-		"a tree only the renderer refuses":      {false, "a missing blockId is no inserted undeclared attribute"},
-		"a paragraph whose text holds an embed": {true, "a non-string embed belongs to no alphabet"},
-		"a mark nested past the bound":          {true, "mark payload nesting exceeds the read bound"},
-		"a mark on a code block's text":         {true, "strong is not a record mark"},
-		"a mark whose value is not an object":   {true, "mark payload is not an object"},
-	}
-	for _, corruption := range OutsideSchemaCorruptionsForTest {
-		t.Run(corruption.Name, func(t *testing.T) {
-			verdict, ok := verdicts[corruption.Name]
-			if !ok || verdict.why == "" {
-				t.Fatal("corruption has no membership verdict and reason")
-			}
-			db := storetest.Open(t)
-			artifact := createDocument(t, db, "Earlier.")
-			p := NewPgVersioned(db)
-			seed := newDocumentCopy()
-			testcleanup.Add(t, seed.Destroy)
-			seed.Transact(typeParagraph(seed, "Earlier."))
-			appendUpdates(t, p, artifact, crdt.EncodeStateAsUpdateV1(seed, nil))
-			before := storedRows(t, db, artifact)
-			if e := corruption.Corrupt(context.Background(), db, artifact); e != nil {
-				t.Fatal(e)
-			}
-			after := storedRows(t, db, artifact)
-			if len(after) != len(before)+1 {
-				t.Fatal("corruption did not write one fixture row")
-			}
-			live := copyPageDocument(t, before[0].update, 814)
-			fragment := live.GetXmlFragment(fragmentName)
-			live.SetApplyCheck(insertedMembershipCheck(fragment, nil, nil))
-			e := crdt.ApplyUpdateV1(live, after[len(after)-1].update, "page")
-			if errors.Is(e, crdt.ErrApplyCheck) != verdict.refuse {
-				t.Fatalf("%s: apply=%v, want refusal=%t", verdict.why, e, verdict.refuse)
-			}
-		})
-	}
-	if len(verdicts) != len(OutsideSchemaCorruptionsForTest) {
-		t.Fatal("verdict inventory contains a removed corruption")
-	}
-}
-
 func pageCheckPair(t *testing.T, base []byte) (deletion, list []byte) {
 	t.Helper()
 	deleter := copyPageDocument(t, base, 815)
@@ -1134,7 +1085,7 @@ func pageCheckRoomHeld(t *testing.T) (*Service, string, *statusFramePage, *statu
 	if err != nil {
 		t.Fatal(err)
 	}
-	update, err := encodeDocumentTreeHolding(pmdoc.Form{}, tree, tree, nil)
+	update, err := encodeDocumentTreeHolding(tree, tree, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1149,6 +1100,7 @@ func pageCheckRoomHeld(t *testing.T) (*Service, string, *statusFramePage, *statu
 	s.SetFormGate(formKept)
 	testcleanup.Add(t, func() {
 		gate.release()
+		drainToGiveUp(t, s)
 		if err := s.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
@@ -1505,7 +1457,7 @@ func TestTheSizeBoundJudgesAnUpdateAgainstTheCountsTheDocumentHeld(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	seed, err := encodeDocumentTreeHolding(pmdoc.Form{}, tree, tree, nil)
+	seed, err := encodeDocumentTreeHolding(tree, tree, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1549,7 +1501,7 @@ func TestAGuardedLandingIsJudgedAgainstTheCountsTheDurableRowsBeforeItLeft(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	seed, err := encodeDocumentTreeHolding(pmdoc.Form{}, tree, tree, nil)
+	seed, err := encodeDocumentTreeHolding(tree, tree, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1579,7 +1531,7 @@ func TestAScratchKeepsOneIndexOfHeldCountsAcrossRestores(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seed, err := encodeDocumentTreeHolding(pmdoc.Form{}, tree, tree, nil)
+	seed, err := encodeDocumentTreeHolding(tree, tree, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

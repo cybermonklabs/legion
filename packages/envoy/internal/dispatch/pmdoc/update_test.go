@@ -8,12 +8,6 @@ import (
 	"github.com/reearth/ygo/crdt"
 )
 
-// Go-authored bytes read back as the tree, and the browser editor loads them as the node it would
-// author the tree as, schema defaults applied, but for the null attributes Go writes as the
-// editor's own default: a table cell with no alignment holds "none", and a code block with no
-// language and an image with no title, no link or no link title hold "". Go writes "none" rather
-// than leaving the alignment out because a browser built before "none" was the editor's default
-// reads an absent alignment as "left" and writes it back when the cell is edited.
 func TestUpdateFromEmptyEqualsAuthoredByBrowser(t *testing.T) {
 	t.Parallel()
 	for _, fx := range loadFixtures(t) {
@@ -108,8 +102,6 @@ func asTheLiveDocumentHoldsIt(doc *Node) *Node {
 	case "image":
 		core := attrsOf[ImageAttrs](doc.Attrs.Core)
 		core.Title = Some(core.Title.Or(""))
-		core.Link = Some(core.Link.Or(""))
-		core.LinkTitle = Some(core.LinkTitle.Or(""))
 		out.Attrs.Core = core
 	}
 	out.Children = make([]*Node, len(doc.Children))
@@ -225,16 +217,6 @@ func hasMark(node *Node, markType string) bool {
 	return false
 }
 
-// Every null attribute Go writes into the live document survives the browser editor: loaded as its
-// sync plugin loads it, with a header cell, a body cell and a code block typed into and an image's
-// alt text edited, written back as that plugin writes them, the document reads back with each
-// attribute as written. The plugin writes an edited node back with the attributes the editor
-// holds, schema defaults included. An edited unaligned column comes back as the live document held
-// it, "none", the editor's default, which Go writes for a cell with no alignment because a browser
-// built before that default reads an absent alignment as "left" and writes it back when the cell
-// is edited. A code block with no language and an image with no title, no link or no link title
-// come back holding "" unless the read gives "" back as null. The linked image beside the edited
-// one keeps its link and link title.
 func TestNullAttributesSurviveABrowserEdit(t *testing.T) {
 	t.Parallel()
 	written, err := ParseWithBlockIDs("| a | b | c |\n| --- | :---: | ---: |\n| d | e | f |\n\n```\ncode\n```\n\n![alt](src.png) [![x](i.png \"t\")](https://u.com \"lt\") tail\n", counterBlockIDs())
@@ -272,8 +254,6 @@ func TestNullAttributesSurviveABrowserEdit(t *testing.T) {
 	}{
 		{"code_block", "language", func(core CoreAttrs) Attr[string] { return attrsOf[CodeBlockAttrs](core).Language }},
 		{"image", "title", func(core CoreAttrs) Attr[string] { return attrsOf[ImageAttrs](core).Title }},
-		{"image", "link", func(core CoreAttrs) Attr[string] { return attrsOf[ImageAttrs](core).Link }},
-		{"image", "linkTitle", func(core CoreAttrs) Attr[string] { return attrsOf[ImageAttrs](core).LinkTitle }},
 	} {
 		node := firstNodeOfType(tree, attr.node)
 		if node == nil {
@@ -282,6 +262,9 @@ func TestNullAttributesSurviveABrowserEdit(t *testing.T) {
 		if value := attr.read(node.Attrs.Core); value != Null[string]() {
 			t.Errorf("after the browser editor's edit, the %s's %s reads back %#v, want null", attr.node, attr.name, value)
 		}
+	}
+	if image := firstNodeOfType(tree, "image"); image != nil && holdsALink(image) {
+		t.Errorf("after the browser editor's edit, the plain image reads back %#v, want neither link nor link title", image)
 	}
 	var linked *ImageAttrs
 	Walk(tree, func(node *Node) bool {
@@ -296,11 +279,6 @@ func TestNullAttributesSurviveABrowserEdit(t *testing.T) {
 	}
 }
 
-// A linked image keeps its link through the live document: Update writes its `link` and
-// `linkTitle` into the image element, an edit elsewhere leaves that element as it was, and the tree
-// read back holds both. Removing the link through the tree writes the browser editor's "" for both,
-// which reads back as none. An image element the base wrote holds neither key: it reads back as an
-// image with no link, and an update of the tree read leaves it untouched.
 func TestALinkedImageKeepsItsLinkThroughALiveUpdate(t *testing.T) {
 	t.Parallel()
 	update := func(doc *crdt.Doc, want *Node) {
@@ -377,8 +355,8 @@ func TestALinkedImageKeepsItsLinkThroughALiveUpdate(t *testing.T) {
 	core.Link, core.LinkTitle = Attr[string]{}, Attr[string]{}
 	image.Attrs.Core = core
 	update(doc, tree)
-	if attrs := imageElement(doc).GetAttributeValues(); attrs["link"] != "" || attrs["linkTitle"] != "" {
-		t.Errorf("with the link removed, the image element holds %#v, want link and linkTitle \"\", the browser editor's value for none", attrs)
+	if attrs := imageElement(doc).GetAttributeValues(); holdsALinkKey(attrs) {
+		t.Errorf("with the link removed, the image element holds %#v, want neither link nor linkTitle", attrs)
 	}
 	back, markdown = read(doc)
 	if image := firstNodeOfType(back, "image"); image == nil || holdsALink(image) {
@@ -394,26 +372,27 @@ func TestALinkedImageKeepsItsLinkThroughALiveUpdate(t *testing.T) {
 	}
 	base := crdt.New(crdt.WithClientID(2))
 	update(base, plain)
-	element := imageElement(base)
-	base.Transact(func(txn *crdt.Transaction) {
-		element.DeleteAttribute(txn, "link")
-		element.DeleteAttribute(txn, "linkTitle")
-	})
-	if attrs := imageElement(base).GetAttributeValues(); attrs["link"] != nil || attrs["linkTitle"] != nil {
-		t.Fatalf("the base's image element holds %#v, want neither key", attrs)
+	if attrs := imageElement(base).GetAttributeValues(); holdsALinkKey(attrs) {
+		t.Fatalf("an image with no link is written as %#v, want neither link nor linkTitle, which the release before does not know", attrs)
 	}
 	back, markdown = read(base)
 	if image := firstNodeOfType(back, "image"); image == nil || holdsALink(image) {
-		t.Errorf("the base's image reads back %#v, want no link and no link title", image)
+		t.Errorf("the plain image reads back %#v, want no link and no link title", image)
 	}
 	if want := "![x](i.png) tail\n"; markdown != want {
-		t.Errorf("the base's document renders %q, want %q", markdown, want)
+		t.Errorf("the plain document renders %q, want %q", markdown, want)
 	}
 	before := crdt.EncodeStateAsUpdateV1(base, nil)
 	update(base, back)
 	if after := crdt.EncodeStateAsUpdateV1(base, nil); !bytes.Equal(before, after) {
-		t.Errorf("an update of the tree read wrote %d bytes into the base's document, want none", len(after)-len(before))
+		t.Errorf("an update of the tree read wrote %d bytes into the plain document, want none", len(after)-len(before))
 	}
+}
+
+func holdsALinkKey(attrs map[string]any) bool {
+	_, link := attrs["link"]
+	_, linkTitle := attrs["linkTitle"]
+	return link || linkTitle
 }
 
 func holdsLinkAndTitles(image *Node, link, linkTitle, title string) bool {

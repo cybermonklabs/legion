@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -19,14 +20,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const namespaceHelperEnv = "LEGION_LAUNCHER_NAMESPACE_HELPER"
+const (
+	namespaceHelperEnv = "LEGION_LAUNCHER_NAMESPACE_HELPER"
+	namespaceBesideEnv = "LEGION_LAUNCHER_NAMESPACE_BESIDE"
+)
 
 //nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestLauncherPIDOneHelper(t *testing.T) {
 	if os.Getenv(namespaceHelperEnv) != "1" {
 		return
 	}
-	if os.Getpid() != 1 {
+	if os.Getpid() != 1 && os.Getenv(namespaceBesideEnv) == "" {
 		t.Fatal("launcher namespace helper is not PID 1")
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
@@ -77,7 +81,7 @@ func runAsPIDOne(t *testing.T, helper string) string {
 		t.Fatal(err)
 	}
 	args := append(append([]string{}, prefix...), "/usr/bin/env", "-i", "PATH="+os.Getenv("PATH"), "GORACE="+os.Getenv("GORACE"), pidOneHelperEnv+"=1")
-	end := time.Now().Add(reentrySpan)
+	end := time.Now().Add(reentrySpan())
 	if deadline, ok := t.Deadline(); ok && deadline.Add(-helperDeadlineGap).Before(end) {
 		end = deadline.Add(-helperDeadlineGap)
 		if left := time.Until(end); left < helperLeastTime {
@@ -106,21 +110,31 @@ const helperLeastTime = 45 * time.Second
 
 func namespaceRig(t *testing.T, grace time.Duration) *rig {
 	t.Helper()
+	g, _ := namespaceRigWith(t, grace, shimwire.LauncherHelloAck{}, false)
+	return g
+}
+
+const besideScript = `exec 3<&0; "$@" <&3 & wait; read -r end <&3; exit 0`
+
+func namespaceRigWith(t *testing.T, grace time.Duration, ack shimwire.LauncherHelloAck, beside bool) (*rig, int) {
+	t.Helper()
 	prefix := pidNamespace(t)
+	if beside {
+		prefix = append(slices.Clone(prefix), "/bin/sh", "-c", besideScript, "sh")
+	}
 	token := ownToken("launcher-token")
 	listener := listenForLauncher(t, token)
-	g := &rig{t: t, listener: listener, private: t.TempDir(), result: make(chan error, 1)}
+	g := &rig{t: t, listener: listener, private: shortTempDir(t), result: make(chan error, 1), stderr: &lockedBuffer{}, ack: ack}
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	args := append(append([]string{}, prefix...), "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "GOMAXPROCS=1", "GORACE="+os.Getenv("GORACE"),
 		namespaceHelperEnv+"=1", "LEGION_LAUNCHER_TEST_ADDRESS=tcp://"+listener.Addr().String(), "LEGION_LAUNCHER_TEST_TOKEN="+token,
-		"LEGION_LAUNCHER_TEST_PRIVATE="+g.private, "LEGION_LAUNCHER_TEST_GRACE="+grace.String(), self)
+		"LEGION_LAUNCHER_TEST_PRIVATE="+g.private, "LEGION_LAUNCHER_TEST_GRACE="+grace.String(), namespaceBesideEnv+"="+map[bool]string{true: "1"}[beside], self)
 	args = append(args, reentry(t, "TestLauncherPIDOneHelper")...)
 	command := exec.Command("unshare", args...)
-	var output bytes.Buffer
-	command.Stdout, command.Stderr = &output, &output
+	command.Stdout, command.Stderr = g.stderr, g.stderr
 	stdin, err := command.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -138,11 +152,11 @@ func namespaceRig(t *testing.T, grace time.Duration) *rig {
 	t.Cleanup(func() {
 		g.cancel()
 		if err, ok := <-g.result; ok && err != nil {
-			t.Errorf("PID 1 launcher exited: %v (one that did not stop after its context ended ends at its own deadline, its panic below)\n%s", err, output.String())
+			t.Errorf("PID 1 launcher exited: %v (one that did not stop after its context ended ends at its own deadline, its panic below)\n%s", err, g.stderr.String())
 		}
 	})
 	g.accept()
-	return g
+	return g, command.Process.Pid
 }
 
 func TestPIDOneLauncherCleansDetachedDescendants(t *testing.T) {

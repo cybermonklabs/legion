@@ -15,6 +15,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -105,8 +106,8 @@ func (r *Reconcile) logger() *slog.Logger {
 }
 
 // FirstPassAtStart makes Run run one pass as it starts, before its jittered ticks, for an
-// end-to-end test that must see a pass inside its window (DISPATCH_TEST_RECONCILE_AT_START, under
-// the test hooks). The pass takes the lease for the period its start falls in, as any tick's does:
+// end-to-end test that must see a pass inside its window (DISPATCH_TEST_RECONCILE_AT_START, in
+// dispatchd-test). The pass takes the lease for the period its start falls in, as any tick's does:
 // a bucket of duty.LeasePeriod of the tick interval, aligned to the epoch. The first jittered tick
 // comes within one tick interval of the start, so it can land in that bucket and find it served.
 // A deployment never sets it: the jitter is what keeps a restart from stampeding GitHub.
@@ -116,8 +117,8 @@ func (r *Reconcile) FirstPassAtStart() *Reconcile {
 }
 
 // TickEvery makes Run tick on interval rather than ReconcileInterval, for an end-to-end test
-// whose window is seconds rather than minutes (DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL, under
-// the test hooks). A non-positive interval leaves the default in place. A deployment never sets
+// whose window is seconds rather than minutes (DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL, in
+// dispatchd-test). A non-positive interval leaves the default in place. A deployment never sets
 // it.
 func (r *Reconcile) TickEvery(interval time.Duration) *Reconcile {
 	r.interval = interval
@@ -146,37 +147,6 @@ func (r *Reconcile) HasApp() bool {
 
 const deliveryReconcileLease = "delivery-reconcile"
 
-// Run repairs missing delivery facts at ReconcileInterval using duty.RunJittered. The first
-// scheduled tick is jittered within one interval even when FirstPassAtStart adds an immediate
-// pass before the loop. TickEvery can override the interval for a test. A server without App
-// credentials logs once and stops.
-//
-// Each pass takes deliveryReconcileLease with duty.LeasePeriod of the effective interval.
-// It refreshes only unread or old-attribution head rows (ListStalePullRequestHeads), and never a
-// row with a read_via, which the parent pull requests step reads instead, under its own caller
-// kind. After the head pass the parent pull requests step runs (ReadParentPullRequests), whatever
-// the settings say: it reads each open pull request of a fork's parent that Dispatch learned from
-// the fork's commit and keeps under the parent (pull_request_heads.read_via), once its last read
-// is an hour old (ParentPullRequestReadEvery), at most 50 a pass, with the fork's installation
-// token, since no event of the parent reaches Dispatch; one whose read failed is stamped and read
-// again an hour on. It also reads, once, each merged such row that no read has stamped, which a
-// read-through leaves where its attribution was incomplete; a merged row a read has stamped, and a
-// closed one, is never read again, so a raised attribution rule judges no such merged row again.
-// Before it reads, and only while every live process serves this build
-// (processes.EveryLiveServes, which takes an unstamped build's empty commit as one build with
-// every other unstamped process), it moves to the parent's key each row the release before keyed
-// under the fork, whose url names a pull request of the repository GitHub names as the fork's
-// parent and whose head a read with the fork's token shows lives in the fork; a row that names
-// another repository and is no parent's (another fork's pull request, a transfer, a rename to a
-// repository the App is not installed on) stays where it is, named once a process at WARN, and a
-// move that fails is logged at WARN and noted on the pass's attempt, holds back no other row, and
-// does not fail the pass. Its calls count under the caller kind parent_pull_requests, and it logs
-// one `dispatch delivery: parent pull requests pass` line where it moved or read anything.
-// DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY replaces the hour for an end-to-end test, and a
-// deployment never sets it (ReadParentPullRequestsEvery). Then it calls the optional stale-PR
-// closer (PullRequestCloses.ClosePass) under the same lease. None of the three steps needs
-// delivery settings or the deploy repository permission check. The remaining deployment-timeline
-// work needs both (runOnce).
 func (r *Reconcile) Run(ctx context.Context, leases duty.Leases) {
 	if r.atStart && r.HasApp() {
 		r.leasedPass(ctx, leases, r.clock.Now())
@@ -191,7 +161,7 @@ func (r *Reconcile) Run(ctx context.Context, leases duty.Leases) {
 }
 
 func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time.Time) {
-	duty.Exclusive(ctx, nil, leases, deliveryReconcileLease, due, duty.LeasePeriod(r.tickInterval()), r.runOnce)
+	duty.ExclusiveFenced(ctx, nil, leases, deliveryReconcileLease, due, duty.LeasePeriod(r.tickInterval()), r.runOnce)
 }
 
 func (r *Reconcile) runOnce(ctx context.Context) {
@@ -213,6 +183,9 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	}
 	r.repairCIResults(ctx, now)
 	r.runCIRepair(caller)
+	if _, err := cievents.DiscardSettledReceipts(ctx, r.pool, now.Add(contracts.GitHubCIReceiptTTL-AppliedDeliveriesKept)); err != nil {
+		slog.Error("dispatch delivery: discard the settled CI receipts", "error", err)
+	}
 	var replayErr error
 	logEarlyFailures := func() {
 		for _, step := range [...]struct {
@@ -626,7 +599,7 @@ func (r *Reconcile) reconcileChecksWorkflow(ctx context.Context, owner, repo str
 		return nil
 	}
 
-	if listErr := ListWorkflowRuns(githubapp.Unconditional(ctx), r.clock, r.github, owner, repo, workflowPath, since, until, runsWindow, nil, visit); listErr != nil {
+	if listErr := ListWorkflowRuns(githubapp.Unconditional(ctx), r.clock, r.github, owner, repo, workflowPath, since, until, runsWindow, githubapp.WorkflowRunsPageSize, nil, visit); listErr != nil {
 		return fmt.Errorf("list PR-checks workflow runs: %w", listErr)
 	}
 	if len(failures) > 0 {
@@ -647,6 +620,9 @@ func (r *Reconcile) storeListedCheckRun(ctx context.Context, owner, repo, repoFu
 			reads.skipped++
 		}
 		return nil
+	}
+	if superseded, err := runSuperseded(ctx, r.pool, repoFull, run.RunID, run.RunAttempt); err != nil || superseded {
+		return err
 	}
 	if reads != nil {
 		reads.read++

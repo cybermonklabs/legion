@@ -12,6 +12,8 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -33,14 +35,14 @@ type MarkSpec struct {
 }
 
 type MarkReply struct {
-	By   string `json:"by"`
-	Text string `json:"text"`
-	At   string `json:"at"`
+	By   MarkAuthor `json:"by"`
+	Text string     `json:"text"`
+	At   string     `json:"at"`
 }
 
 type MarkRecord struct {
 	Kind      string      `json:"kind"`
-	By        string      `json:"by"`
+	By        MarkAuthor  `json:"by"`
 	CreatedAt string      `json:"createdAt"`
 	Text      string      `json:"text"`
 	Resolved  bool        `json:"resolved"`
@@ -61,11 +63,24 @@ func ActorRef(actor model.Actor) string {
 	return actor.Kind + ":" + actor.ID
 }
 
+// MarkAuthor names who wrote a mark or its record. It is a type of its own so that ActorRef, which names an agent,
+// cannot be stored in its place.
+type MarkAuthor string
+
+// MarkAuthorOf names actor for a mark or its record. Everybody who opens the document gets both as they are stored,
+// and some may not see the agent, so an agent gets the word that the editor has for a mark without a writer.
+func MarkAuthorOf(actor model.Actor) MarkAuthor {
+	if actor.Kind == "session" {
+		return "unknown"
+	}
+	return MarkAuthor(ActorRef(actor))
+}
+
 func (m MarkSpec) pmMark() pmdoc.Mark {
 	if m.Attrs != nil {
 		return pmdoc.Mark{Type: string(m.Kind), Attrs: *m.Attrs}
 	}
-	id, by := pmdoc.Some(m.ID), pmdoc.Some(ActorRef(m.By))
+	id, by := pmdoc.Some(m.ID), pmdoc.Some(string(MarkAuthorOf(m.By)))
 	var core pmdoc.CoreMarkAttrs = pmdoc.RecordMarkAttrs{ID: id, By: by}
 	if m.Kind == MarkSuggestion {
 		core = pmdoc.SuggestionMarkAttrs{ID: id, By: by, Kind: pmdoc.Some("replace")}
@@ -82,7 +97,7 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 	if mark.Kind == MarkComment {
 		ctx = commentMarkOperation(ctx)
 	}
-	err := s.applyLiveOperation(ctx, artifactID, mark.By, liveWriteOptions{path: pathMark}, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction)), _ pmdoc.Form) error {
+	err := s.applyLive(ctx, artifactID, mark.By, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		valid, err := startTree(current, doc)
 		if err != nil {
@@ -125,7 +140,7 @@ func readAnchored(tree *pmdoc.Node, kind MarkKind, id string) (Anchored, error) 
 }
 
 func anchorQuote(covered string) string {
-	return pmdoc.LineFeeds(covered)
+	return lineending.ToLF(covered)
 }
 
 func markQuoteInTxn(txn *crdt.Transaction, fragment *crdt.YXmlFragment, doc *pmdoc.Node, quote string, occurrence, near *int, spec MarkSpec) (pmdoc.Range, error) {
@@ -149,12 +164,14 @@ func (s *Service) VerifyMark(ctx context.Context, artifactID string, kind MarkKi
 	}
 	updates := make(chan struct{}, 1)
 	var unsubscribe func()
-	err = s.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
-		unsubscribe = doc.OnUpdate(func(_ []byte, _ any) {
-			select {
-			case updates <- struct{}{}:
-			default:
-			}
+	err = s.whileRoomLoads(ctx, artifactID, func() error {
+		return s.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
+			unsubscribe = doc.OnUpdate(func(_ []byte, _ any) {
+				select {
+				case updates <- struct{}{}:
+				default:
+				}
+			})
 		})
 	})
 	if unsubscribe != nil {
@@ -279,20 +296,31 @@ func (s *Service) RejectDeletedCommentSuggestion(ctx context.Context, artifactID
 
 func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWith string, actor model.Actor, accept bool) (string, error) {
 	var kind string
-	err := s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{path: pathSuggestion}, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction)), form pmdoc.Form) error {
+	err := s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		since := authoredClock(ctx, artifactID, doc)
 		valid, err := startTree(current, doc)
 		if err != nil {
 			return err
 		}
-		var next *pmdoc.Node
-		var refused func(error) error
-		var splice bool
-		if kind, splice, next, refused, err = suggestedTree(s.searchesOf(ctx), valid, id, replaceWith, accept); err != nil {
+		tree := valid.Node()
+		range_, _, ok := pmdoc.FindMark(tree, string(MarkSuggestion), id)
+		if !ok {
+			return ErrAnchorOrphaned
+		}
+		attrs, ok := pmdoc.FindMarkAttrs(tree, string(MarkSuggestion), id)
+		if !ok {
+			return fmt.Errorf("%w: suggestion mark %q has no attributes", ErrDocSchema, id)
+		}
+		kind, err = suggestionKind(attrs, id)
+		if err != nil {
 			return err
 		}
-		tree := valid.Node()
+		if !accept && kind != "replace" && ctx.Value(replaceSuggestionOnlyKey{}) == true {
+			return ErrSuggestionNoLongerReplacement
+		}
+
+		splice := (accept && (kind == "replace" || kind == "delete")) || (!accept && kind == "insert")
 		if !splice {
 			var unmarkErr error
 			transact(func(txn *crdt.Transaction) {
@@ -309,20 +337,11 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 			if err != nil {
 				return err
 			}
-			spelling, err := s.spellWrite(ctx, artifactID, form, pathSuggestion, next)
-			if err != nil {
-				return err
-			}
-			if spelling.Tree != next {
-				if valid, err = pmdoc.ValidateDocument(spelling.Tree, "Update"); err != nil {
-					return err
-				}
-			}
-			written := editBatch{tree: spelling.Tree, operations: 1}
+			written := editBatch{tree: next, operations: 1}
 			return recordInsertedText(ctx, artifactID, id, !accept, fragment, since, written.writes, func() error {
 				var updateErr error
 				transact(func(txn *crdt.Transaction) {
-					updateErr = form.UpdateDocument(txn, fragment, valid, tree)
+					updateErr = pmdoc.UpdateDocument(txn, fragment, valid, tree)
 				})
 				if refused != nil && errors.Is(updateErr, pmdoc.ErrSchema) {
 					return refused(updateErr)
@@ -330,49 +349,29 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 				return updateErr
 			})
 		}
-		return write(next, refused)
+		if !accept {
+			next, err := rejectedInsert(tree, id)
+			if err != nil {
+				return err
+			}
+			return write(next, nil)
+		}
+
+		with := pmdoc.LineFeeds(replaceWith)
+		next, err := acceptedSuggestionTree(valid, range_, id, with)
+		if err != nil {
+			return err
+		}
+		return write(next, func(refusal error) error {
+			return &ErrInvalidOp{Field: "replace_with", Reason: fmt.Sprintf(
+				"replace_with %q leaves the document holding what this Dispatch build cannot write (%v); reject the suggestion", with, refusal,
+			)}
+		})
 	})
 	if err != nil {
 		return "", err
 	}
 	return kind, nil
-}
-
-func suggestedTree(w writeSearches, valid pmdoc.ValidDocument, id, replaceWith string, accept bool) (kind string, splice bool, next *pmdoc.Node, refused func(error) error, err error) {
-	tree := valid.Node()
-	range_, _, ok := pmdoc.FindMark(tree, string(MarkSuggestion), id)
-	if !ok {
-		return "", false, nil, nil, ErrAnchorOrphaned
-	}
-	attrs, ok := pmdoc.FindMarkAttrs(tree, string(MarkSuggestion), id)
-	if !ok {
-		return "", false, nil, nil, fmt.Errorf("%w: suggestion mark %q has no attributes", ErrDocSchema, id)
-	}
-	if kind, err = suggestionKind(attrs, id); err != nil {
-		return "", false, nil, nil, err
-	}
-	if !accept && kind != "replace" && w.ctx.Value(replaceSuggestionOnlyKey{}) == true {
-		return kind, false, nil, nil, ErrSuggestionNoLongerReplacement
-	}
-	splice = (accept && (kind == "replace" || kind == "delete")) || (!accept && kind == "insert")
-	if !splice {
-		return kind, false, nil, nil, nil
-	}
-	if !accept {
-		next, err = rejectedInsert(tree, id)
-		return kind, true, next, nil, err
-	}
-
-	with := pmdoc.LineFeeds(replaceWith)
-	next, err = acceptedSuggestionTree(w, valid, range_, id, with)
-	if err != nil {
-		return kind, true, nil, nil, err
-	}
-	return kind, true, next, func(refusal error) error {
-		return &ErrInvalidOp{Field: "replace_with", Reason: fmt.Sprintf(
-			"replace_with %q leaves the document holding what this Dispatch build cannot write (%v); reject the suggestion", with, refusal,
-		)}
-	}, nil
 }
 
 func refuseBrokenAsks(before, after *pmdoc.Node) error {
@@ -445,14 +444,15 @@ func toPlain(record MarkRecord) (map[string]any, error) {
 
 type anchorTarget struct {
 	table      string
+	from       string
 	artifactID string
 	index      string
 	open       string
 }
 
 var (
-	asksAnchorTarget     = anchorTarget{table: "asks", artifactID: store.CanonicalUUID(`anchor->>'artifact_id'`), index: "asks_anchor_artifact_id", open: "state = 'open'"}
-	commentsAnchorTarget = anchorTarget{table: "comments", artifactID: `(anchor->>'artifact_id')::uuid`, index: "comments_anchor_artifact", open: "not resolved"}
+	asksAnchorTarget     = anchorTarget{table: "asks", from: askrows.Unchecked(askrows.ID, askrows.Anchor, askrows.RowOpen, askrows.CreatedAt) + ` a`, artifactID: store.CanonicalUUID(`anchor->>'artifact_id'`), index: "asks_anchor_artifact_id", open: "row_open"}
+	commentsAnchorTarget = anchorTarget{table: "comments", from: "comments", artifactID: `(anchor->>'artifact_id')::uuid`, index: "comments_anchor_artifact", open: "not resolved"}
 
 	anchorTargets = []anchorTarget{asksAnchorTarget, commentsAnchorTarget}
 )
@@ -464,12 +464,12 @@ func (t anchorTarget) anchoredOn() string {
 var (
 	recordedAskMarksQuery = `
 		select anchor, ` + commentMarkType(asksAnchorTarget.table) + `
-		from ` + asksAnchorTarget.table + `
+		from ` + asksAnchorTarget.from + `
 		where ` + asksAnchorTarget.anchoredOn() + `
 	`
 	recordedCommentMarksQuery = `
 		select anchor, ` + commentMarkType(commentsAnchorTarget.table) + `
-		from ` + commentsAnchorTarget.table + `
+		from ` + commentsAnchorTarget.from + `
 		where ` + commentsAnchorTarget.anchoredOn() + `
 	`
 )

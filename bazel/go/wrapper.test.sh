@@ -7,8 +7,8 @@ work=$(mktemp -d "${TEST_TMPDIR:-/tmp}/wrapper.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
 mkdir "$work/clock" "$work/outputs"
-mkfifo "$work/ready" "$work/hold"
-exec 3<>"$work/ready" 4<>"$work/hold"
+mkfifo "$work/ready"
+exec 3<>"$work/ready"
 export WRAPPER_TEST_WORK=$work
 cat > "$work/inner" <<'SH'
 #!/usr/bin/env bash
@@ -35,12 +35,13 @@ SH
 cat > "$work/late-inner" <<'SH'
 #!/usr/bin/env bash
 bash -c '
+sleep infinity &
 trap '\''printf "child-term\\n" > "$WRAPPER_TEST_WORK/child"; exit 0'\'' TERM
 printf "ready\n" >&3
-read -r -u 4
+wait "$!"
 ' &
 child=$!
-trap 'printf "%s\n" after-term; wait "$child"; exit 2' TERM
+trap 'printf "%s\n" after-term; wait "$child"; exit 3' TERM
 printf '%s\n' before-term
 printf 'ready\n' >&3
 wait "$child"
@@ -48,9 +49,10 @@ SH
 chmod +x "$work/inner" "$work/clock/date" "$work/check" "$work/late-inner"
 
 assert_timeout() {
-  local want=$1 got
+  local want=$1 got outputs="$work/timeout-$1"
   shift
-  got=$(env PATH="$work/clock:$PATH" TEST_TIMEOUT=300 "$@" "$wrapper" "$work/inner")
+  mkdir -p "$outputs/casecap"
+  got=$(env TEST_UNDECLARED_OUTPUTS_DIR="$outputs" PATH="$work/clock:$PATH" TEST_TIMEOUT=300 "$@" "$wrapper" "$work/inner")
   if [ "$got" != "$want" ]; then
     printf 'inner received timeout %s, want %s\n' "$got" "$want" >&2
     exit 1
@@ -59,11 +61,26 @@ assert_timeout() {
 assert_timeout 21 LEGION_DEADLINE_END=1025
 assert_timeout 1 LEGION_DEADLINE_END=995
 assert_timeout 300 LEGION_DEADLINE_END=
+diff -r "$work/timeout-21/casecap" "$work/timeout-1/casecap"
+
+cat > "$work/race-env" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "${GORACE:-}"
+printf '{"complete":true}\n' > "$LEGION_GO_CASE_RECORD"
+SH
+chmod +x "$work/race-env"
+mkdir -p "$work/race-unset/casecap" "$work/race-kept/casecap" "$work/race-added/casecap"
+if [[ $(env -u GORACE TEST_UNDECLARED_OUTPUTS_DIR="$work/race-unset" "$wrapper" "$work/race-env") != atexit_sleep_ms=0 ]]; then
+  echo 'inner inherited the race runtime exit delay instead of the wrapper default' >&2
+  exit 1
+fi
+[[ $(GORACE='halt_on_error=1 atexit_sleep_ms=40' TEST_UNDECLARED_OUTPUTS_DIR="$work/race-kept" "$wrapper" "$work/race-env") == 'halt_on_error=1 atexit_sleep_ms=40' ]]
+[[ $(GORACE=halt_on_error=1 TEST_UNDECLARED_OUTPUTS_DIR="$work/race-added" "$wrapper" "$work/race-env") == 'halt_on_error=1 atexit_sleep_ms=0' ]]
 
 TEST_UNDECLARED_OUTPUTS_DIR=$work/outputs setsid "$wrapper" --check "$work/check" "$work/late-inner" > "$work/out" &
 outer=$!
 if ! read -r -t 5 -u 3 || ! read -r -t 5 -u 3; then
-  kill -TERM -- "-$outer" 2>/dev/null || true
+  kill -KILL -- "-$outer" "$outer" 2>/dev/null || true
   wait "$outer" || true
   echo 'inner and its child did not both become ready' >&2
   exit 1
@@ -71,7 +88,7 @@ fi
 kill -TERM -- "-$outer"
 status=0
 wait "$outer" || status=$?
-[ "$status" = 2 ]
+[ "$status" = 3 ]
 printf '%s\n' before-term after-term > "$work/expected"
 cmp "$work/expected" "$work/out"
 cmp "$work/expected" "$work/outputs/inner.log"
@@ -80,12 +97,27 @@ cmp "$work/expected" "$work/outputs/inner.log"
 
 for want in 0 7; do
   rm -f "$work/check-ran"
+  outputs=$work/check-$want
+  mkdir -p "$outputs/casecap"
   status=0
-  TEST_TIMEOUT=30 WRAPPER_CHECK_STATUS=$want TEST_UNDECLARED_OUTPUTS_DIR=$work/outputs \
+  TEST_TIMEOUT=30 WRAPPER_CHECK_STATUS=$want TEST_UNDECLARED_OUTPUTS_DIR="$outputs" \
     "$wrapper" --check "$work/check" "$work/inner" || status=$?
   [ -f "$work/check-ran" ]
   [ "$status" = "$want" ]
 done
+
+cat > "$work/native" <<'SH'
+#!/bin/sh
+exec "$@"
+SH
+chmod +x "$work/native"
+mkdir -p "$work/native-outputs/casecap"
+for _ in 1 2; do
+  TEST_TIMEOUT=30 TEST_UNDECLARED_OUTPUTS_DIR="$work/native-outputs" \
+    "$wrapper" --native native "$work/inner" >/dev/null
+done
+records=("$work/native-outputs"/casecap/go-*.jsonl)
+[[ ${#records[@]} == 2 && -s ${records[0]} && -s ${records[1]} ]]
 
 cat >"$work/filter-inner" <<'SH'
 #!/bin/sh
@@ -109,7 +141,10 @@ printf '{"complete":true}\n' >>"$LEGION_GO_CASE_RECORD"
 SH
 chmod +x "$work/filter-inner"
 filter_wrapper() {
-  env TEST_TOTAL_SHARDS=0 TEST_TMPDIR="$work" \
+  local outputs
+  outputs=$(mktemp -d "$work/filter.XXXXXX")
+  mkdir "$outputs/casecap"
+  env TEST_UNDECLARED_OUTPUTS_DIR="$outputs" TEST_TOTAL_SHARDS=0 TEST_TMPDIR="$work" \
     LEGION_GO_TARGET_ARG_COUNT=1 TESTBRIDGE_TEST_ONLY="$1" \
     "$wrapper" --shard 1 3 "$work/filter-inner" -test.run='^TestFirst$' "${@:2}"
 }

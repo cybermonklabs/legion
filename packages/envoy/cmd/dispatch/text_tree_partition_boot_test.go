@@ -19,130 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestDryRunDoesNotRequireCoveringIndexMigrations(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(ctx, `delete from schema_migrations
-		where version in (20261221100612, 20261221120305, 20261221211037)`); err != nil {
-		t.Fatal(err)
-	}
-	var output strings.Builder
-	url := database.Pool.Config().ConnString()
-	opened, ok := openUnmigrated(ctx, "dry-run control", url, &output)
-	if !ok {
-		t.Fatalf("optional covering indexes blocked the dry run: %s", output.String())
-	}
-	opened.Pool.Close()
-	output.Reset()
-	opened, ok = openMigratedWithoutBlockSchema(ctx, "maintenance control", url, &output)
-	if !ok {
-		t.Fatalf("optional indexes blocked the maintenance command: %s", output.String())
-	}
-	opened.Pool.Close()
-	var optionalRecorded int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from schema_migrations
-		where version in (20261221100612, 20261221120305, 20261221211037)`).Scan(&optionalRecorded); err != nil {
-		t.Fatal(err)
-	}
-	if optionalRecorded != 0 {
-		t.Fatalf("maintenance command ran %d optional migrations", optionalRecorded)
-	}
-	if _, err := database.Pool.Exec(ctx, `delete from schema_migrations where version = 20261222072730`); err != nil {
-		t.Fatal(err)
-	}
-	output.Reset()
-	opened, ok = openUnmigrated(ctx, "dry-run control", url, &output)
-	if ok {
-		opened.Pool.Close()
-		t.Fatal("the dry run accepted a missing required migration")
-	}
-	if !strings.Contains(output.String(), "20261222072730") {
-		t.Fatalf("the dry run did not name the missing required migration: %s", output.String())
-	}
-}
-
-func TestDispatchServesWhileCoveringIndexesWaitForAnOldSnapshot(t *testing.T) {
-	t.Parallel()
-	dispatchSlots.reserve(t, 2)
-	ctx := testwait.Context(t)
-	database := storetest.OpenFrom(t, "Dispatch serving schema without deferred indexes", func(url string) error {
-		db, err := store.Open(ctx, url)
-		if err != nil {
-			return err
-		}
-		storetest.WithBuildDeadline(db)
-		defer db.Pool.Close()
-		if err := db.MigrateForServing(ctx); err != nil {
-			return err
-		}
-		_, err = db.BuildSearchIndexes(ctx)
-		return err
-	})
-	if _, err := database.Pool.Exec(ctx, `
-		create function require_deferred_tree_index() returns event_trigger language plpgsql as $$
-		begin
-			if current_query() ilike '%create index concurrently if not exists legion_current_tree_above%'
-				and current_setting('lock_timeout') <> '0' then
-				raise exception 'legion_current_tree_above still gates startup';
-			end if;
-		end $$;
-		create event trigger require_deferred_tree_index on ddl_command_start when tag in ('CREATE INDEX')
-			execute function require_deferred_tree_index();
-	`); err != nil {
-		t.Fatal(err)
-	}
-	holder, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer holder.Close(context.Background())
-	tx, err := holder.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(context.Background())
-	if _, err := tx.Exec(ctx, `select pg_current_snapshot()`); err != nil {
-		t.Fatal(err)
-	}
-	pid := holder.PgConn().PID()
-	url := database.Pool.Config().ConnString()
-	options := dispatchOptions{SigningKey: multiprocessSigningKey}
-	first := startDispatchProcessWith(t, url, options)
-	first.waitHealthy(t)
-	testwait.Until(t, "covering index waiting for the older snapshot", func() (bool, bool) {
-		var waiting bool
-		if err := database.Pool.QueryRow(ctx, `select exists (
-			select from pg_stat_progress_create_index where datname = current_database()
-			and relid = 'user_threads'::regclass and phase = 'waiting for old snapshots' and current_locker_pid = $1
-		)`, pid).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		return waiting, waiting
-	})
-	second := startDispatchProcessWith(t, url, options)
-	second.waitHealthy(t)
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	testwait.Until(t, "all six deferred indexes built and recorded", func() (int, bool) {
-		var built int
-		if err := database.Pool.QueryRow(ctx, `select count(*)
-			from (values (20261221100612, 'user_threads_unread_covering'),
-			             (20261221120305, 'user_threads_dismissed_covering'),
-			             (20261221211037, 'legion_current_tree_above'),
-			             (20261222175303, 'server_build_announcements_unpublished'),
-			             (20261222175305, 'issue_task_progress_rules_rule'),
-			             (20261222175310, 'server_processes_heartbeat_at')) as wanted(version, name)
-			join schema_migrations using (version)
-			join pg_index i on i.indexrelid = to_regclass(wanted.name)
-			where i.indisvalid and i.indisready and i.indislive`).Scan(&built); err != nil {
-			t.Fatal(err)
-		}
-		return built, built == 6
-	})
-}
-
 func textTreePartitionOf(t *testing.T, database *store.Store, version int) bool {
 	t.Helper()
 	partitions, err := store.TextTreePartitions(context.Background(), database.Pool)
@@ -188,6 +64,7 @@ func TestTheBootMakesThisVersionsPartitionOnceALockOnTextTreesEnds(t *testing.T)
 	ctx := context.Background()
 	database := storetest.Open(t)
 	version := pmdoc.DisplayTreeVersionNow()
+	storetest.DropTextTreePartition(t, database, version)
 	release := holdTextTreesParent(t, database)
 	result := startBootEnsure(database, version)
 
@@ -233,6 +110,7 @@ func TestTheBootsEnsureEndsWithTheLockTimeoutAtTheEndOfItsWindow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	version := pmdoc.DisplayTreeVersionNow()
+	storetest.DropTextTreePartition(t, database, version)
 	holdTextTreesParent(t, database)
 	const window = 1500 * time.Millisecond
 
@@ -240,7 +118,7 @@ func TestTheBootsEnsureEndsWithTheLockTimeoutAtTheEndOfItsWindow(t *testing.T) {
 	err := ensureTextTreePartitionAtBoot(context.Background(), database.Pool, version, window)
 	took := time.Since(began)
 	if !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-		t.Errorf("the boot's ensure under a lock that outlasts its window answered %v, want the lock timeout 55P03", err)
+		t.Errorf("the boot's ensure under a lock that outlasts its window answered %v, want the lock timeout %s", err, pgerrcode.LockNotAvailable)
 	}
 	if took < window || took > window+5*time.Second {
 		t.Errorf("the boot's ensure returned after %s, want about its window %s", took, window)
@@ -436,9 +314,7 @@ func TestABootedProcessHasMadeThePartitionOfItsVersion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	version := pmdoc.DisplayTreeVersionNow()
-	if textTreePartitionOf(t, database, version) {
-		t.Fatalf("control: a fresh database already holds the partition of version %d", version)
-	}
+	storetest.DropTextTreePartition(t, database, version)
 	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: map[string]string{"DISPATCH_TEXT_TREE_FILL": "off"}})
 	process.waitHealthy(t)
 	if !textTreePartitionOf(t, database, version) {
@@ -450,12 +326,7 @@ func migrateWithoutThisVersionsPartition(t *testing.T, database *store.Store, en
 	t.Helper()
 	releaseResult(t, env, 0, "", "migrate")
 	version := pmdoc.DisplayTreeVersionNow()
-	if !textTreePartitionOf(t, database, version) {
-		t.Fatalf("control: migrate made no partition of version %d", version)
-	}
-	if _, err := database.Pool.Exec(context.Background(), fmt.Sprintf(`drop table public.text_trees_v%d`, version)); err != nil {
-		t.Fatal(err)
-	}
+	storetest.DropTextTreePartition(t, database, version)
 	return version
 }
 
@@ -519,7 +390,7 @@ func TestAStepOnBootOverTheTextTreesARevertLeftPlainRefusesToStart(t *testing.T)
 	if code := process.Cmd.ProcessState.ExitCode(); code == 0 {
 		t.Errorf("the step-on process exited 0, want a refusal:\n%s", process.Output.String())
 	}
-	if refused := process.logLines("dispatch: text_trees is not partitioned; refusing to start"); len(refused) != 1 {
+	if refused := process.linesMatching(logLine("dispatch: text_trees is not partitioned; refusing to start")); len(refused) != 1 {
 		t.Errorf("the step-on process wrote %d refusal lines, want one:\n%s", len(refused), process.Output.String())
 	}
 	if strings.Contains(process.Output.String(), gateOpenedLine) {
@@ -573,10 +444,16 @@ func TestABootOverTheTextTreesARevertLeftPlainRefusesToStart(t *testing.T) {
 	if code := process.Cmd.ProcessState.ExitCode(); code == 0 {
 		t.Errorf("the process exited 0, want a refusal:\n%s", process.Output.String())
 	}
-	if refused := process.logLines("dispatch: text_trees is not partitioned; refusing to start"); len(refused) != 1 || strings.Contains(refused[0], store.TextTreesRecoveryCommand) {
+	if refused := process.linesMatching(logLine("dispatch: text_trees is not partitioned; refusing to start")); len(refused) != 1 || strings.Contains(refused[0].Raw, store.TextTreesRecoveryCommand) {
 		t.Errorf("control: the process wrote %d slog refusal lines, want one, with the command's quotes escaped:\n%s", len(refused), process.Output.String())
 	}
-	if printed := process.logLines(store.TextTreesRecoveryCommand); len(printed) != 1 || !strings.HasPrefix(printed[0], "text_trees is not partitioned") {
+	var printed []string
+	for line := range strings.Lines(process.Output.String()) {
+		if strings.Contains(line, store.TextTreesRecoveryCommand) {
+			printed = append(printed, line)
+		}
+	}
+	if len(printed) != 1 || !strings.HasPrefix(printed[0], "text_trees is not partitioned") {
 		t.Errorf("the process printed the command %q as written on %d lines, want once, on the refusal's own line:\n%s", store.TextTreesRecoveryCommand, len(printed), process.Output.String())
 	}
 	var kind string

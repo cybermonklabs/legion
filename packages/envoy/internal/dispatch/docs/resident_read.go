@@ -2,7 +2,6 @@ package docs
 
 import (
 	"context"
-	"errors"
 	"sync"
 
 	"github.com/reearth/ygo/crdt"
@@ -16,10 +15,10 @@ type residentRendering struct {
 	entry      *documentRead
 	rendering  *layoutRendering
 	flight     *residentReadFlight
-	spelled    *layoutRendering
 }
 
 type residentReadFlight struct {
+	schema     pmdoc.Schema
 	done       chan struct{}
 	read       *documentRead
 	tree       *pmdoc.Node
@@ -27,35 +26,31 @@ type residentReadFlight struct {
 	panicValue any
 }
 
-type roomReadRendering func(ctx context.Context, tree pmdoc.ValidDocument) (*layoutRendering, bool, error)
-
-func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAskTree bool, render roomReadRendering) (read *documentRead, tree *pmdoc.Node, err error) {
-	for {
-		read, tree, err = r.residentReadOnce(ctx, live, wantAskTree, render)
-		if !isContextError(err) || ctx.Err() != nil {
-			return read, tree, err
-		}
-	}
+type residentAnswer struct {
+	read *documentRead
+	tree *pmdoc.Node
 }
 
-func isContextError(err error) bool {
-	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAskTree bool) (*documentRead, *pmdoc.Node, error) {
+	answer, err := underOneSchema(ctx, func(ctx context.Context, schema pmdoc.Schema) (residentAnswer, error) {
+		read, tree, err := r.residentReadUnder(ctx, live, wantAskTree, schema)
+		return residentAnswer{read: read, tree: tree}, err
+	})
+	return answer.read, answer.tree, err
 }
 
-func (r *roomRendering) residentReadOnce(ctx context.Context, live *crdt.Doc, wantAskTree bool, render roomReadRendering) (read *documentRead, tree *pmdoc.Node, err error) {
+func (r *roomRendering) residentReadUnder(ctx context.Context, live *crdt.Doc, wantAskTree bool, schema pmdoc.Schema) (read *documentRead, tree *pmdoc.Node, err error) {
 	cache := &r.resident
 	cache.mu.Lock()
 	read = cache.entry
 	cache.mu.Unlock()
-	if read != nil && (!wantAskTree || !read.holdsAsk) {
+	if read != nil && read.schema == schema && (!wantAskTree || !read.holdsAsk) {
 		return read, nil, nil
 	}
 
 	var flight *residentReadFlight
 	var flightTree *pmdoc.Node
 	var lead bool
-	var rendered, spelled *layoutRendering
-	var renderedHere bool
 	defer func() {
 		if !lead {
 			return
@@ -65,9 +60,6 @@ func (r *roomRendering) residentReadOnce(ctx context.Context, live *crdt.Doc, wa
 		cache.mu.Lock()
 		if cache.flight == flight {
 			cache.entry, cache.flight = read, nil
-			if renderedHere && cache.rendering == nil {
-				cache.rendering, cache.spelled = rendered, spelled
-			}
 		}
 		close(flight.done)
 		cache.mu.Unlock()
@@ -77,9 +69,18 @@ func (r *roomRendering) residentReadOnce(ctx context.Context, live *crdt.Doc, wa
 	}()
 
 	var snapshot *pmdoc.Node
+	var rendered *layoutRendering
+	var moved error
 	live.View(func(view *crdt.ApplyView) {
 		cache.mu.Lock()
+		if moved = schemaMovedFrom(schema); moved != nil {
+			cache.mu.Unlock()
+			return
+		}
 		read, flight = cache.entry, cache.flight
+		if read != nil && read.schema != schema {
+			read = nil
+		}
 		if read != nil {
 			cache.mu.Unlock()
 			if wantAskTree && read.holdsAsk {
@@ -87,17 +88,20 @@ func (r *roomRendering) residentReadOnce(ctx context.Context, live *crdt.Doc, wa
 			}
 			return
 		}
-		if flight != nil {
+		if flight != nil && flight.schema == schema {
 			cache.mu.Unlock()
 			return
 		}
-		flight = &residentReadFlight{done: make(chan struct{})}
+		flight = &residentReadFlight{schema: schema, done: make(chan struct{})}
 		cache.flight, lead = flight, true
 		rendered = cache.rendering
 		cache.mu.Unlock()
 		r.paths.residentReadBuilds.Add(1)
 		snapshot, err = pmdoc.ReadOwnedInView(view, r.fragment)
 	})
+	if moved != nil {
+		return nil, nil, moved
+	}
 	if read != nil {
 		if !wantAskTree || !read.holdsAsk {
 			return read, nil, nil
@@ -123,30 +127,29 @@ func (r *roomRendering) residentReadOnce(ctx context.Context, live *crdt.Doc, wa
 			return flight.read, flight.tree, flight.err
 		}
 	}
-	if r.hooks != nil {
-		if hook := r.hooks.beforeResidentBuildPublish.Load(); hook != nil {
-			(*hook)(r.room)
-		}
-	}
 	valid, validErr := validOwnedTree(snapshot, err)
 	if validErr != nil {
+		if moved := schemaMovedFrom(schema); moved != nil {
+			return nil, nil, moved
+		}
 		return nil, nil, validErr
 	}
-	if rendered == nil {
-		var kept bool
-		if rendered, kept, err = render(ctx, valid); err != nil {
-			return nil, nil, err
-		}
-		renderedHere = true
-		if kept {
-			spelled = rendered
-		}
+	rebuilt := rendered != nil && !rendered.madeUnder(schema)
+	if rebuilt {
+		rendered, err = layoutRenderingOf(schema, valid.Node())
 	}
-	read, err = assembleDocumentRead(valid, func() (*layoutRendering, error) { return rendered, nil })
+	if err == nil {
+		read, err = assembleDocumentRead(valid, rendered)
+	}
+	if moved := schemaMovedFrom(schema); moved != nil {
+		return nil, nil, moved
+	}
 	if err != nil {
 		flightTree = valid.Node()
 		return nil, flightTree, nil
 	}
+	r.hooks.residentBuildPublish(r.room)
+	read.schema = schema
 	if read.holdsAsk {
 		flightTree = valid.Node()
 		if wantAskTree {

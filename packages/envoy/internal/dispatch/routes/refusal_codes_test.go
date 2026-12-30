@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -55,7 +56,7 @@ func (r *signInRig) rebuilt(t *testing.T, change func(*AppContextOptions)) http.
 		t.Fatalf("build context: %v", err)
 	}
 	standInEventLog(ctx, 0)
-	handler, _ := New(ctx, roles.All)
+	handler, _ := New(ctx, api.Register, roles.All)
 	return handler
 }
 
@@ -135,7 +136,7 @@ func TestAuthAndOriginRefusalsCarryACode(t *testing.T) {
 			t.Fatalf("build context: %v", err)
 		}
 		standInEventLog(ctx, 0)
-		handler, _ := New(ctx, roles.All)
+		handler, _ := New(ctx, api.Register, roles.All)
 		cookie, err := http.ParseSetCookie(auth.IssueSessionCookie("sami@d.example", 0, testSigningKey, true))
 		if err != nil {
 			t.Fatalf("parse session cookie: %v", err)
@@ -194,4 +195,24 @@ func TestAuthAndOriginRefusalsCarryACode(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestABrowserCheckWithoutAnOriginIsRefused(t *testing.T) {
+	t.Parallel()
+	handler, cookie, _ := cookieRouter(t, "https://dispatch.example")
+	answer := func(path string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, "https://dispatch.example"+path,
+			strings.NewReader(`{"command":"dispatch_issue_update","targets":{"issue":"ACME-1"},"policy":{"title":"Renamed"}}`))
+		request.Header.Set("Content-Type", "application/json")
+		request.AddCookie(cookie)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+	check, write := answer("/api/v2/me/capability-checks"), answer("/api/v2/issues")
+	requireCodedRefusal(t, "a browser's capability check without an Origin", check, http.StatusForbidden, "ORIGIN_REFUSED")
+	if check.Code != write.Code || check.Body.String() != write.Body.String() {
+		t.Fatalf("the check without an Origin answered %d %s, and a write without one %d %s; want the same refusal",
+			check.Code, check.Body, write.Code, write.Body)
+	}
 }

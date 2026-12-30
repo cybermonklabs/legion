@@ -6,6 +6,7 @@
       "entry": [
         "packages/daemon/docker/resolve-playwright-core.mjs",
         "packages/daemon/docker/webkit-launch.mjs",
+        "packages/daemon/docker/workspace-manifests.mjs",
         "packages/daemon/docker/omp-plugins/codegraph-text.test.ts",
         "packages/daemon/internal/daemon/probe.mjs",
         "packages/daemon/internal/daemon/agents-probe.mjs",
@@ -14,7 +15,9 @@
         "packages/envoy/scripts/approve/scan.ts",
         "packages/envoy/scripts/approve/session.ts",
         "packages/envoy/scripts/count-filters/run.ts",
-        "packages/envoy/scripts/count-filters/count-filters.ts"
+        "packages/envoy/scripts/count-filters/count-filters.ts",
+        // packages/envoy/scripts/e2e-merge-state.sh runs it.
+        "packages/envoy/scripts/e2e-merge-state.ts"
       ]
     },
     "scripts": {
@@ -25,15 +28,25 @@
         "e2e/codegraph-text.ts",
         "e2e/completion-head.ts",
         "e2e/dispatch-broker-clients.ts",
-        "e2e/owner-steps-client.ts",
         "e2e/plan-pointer-drive.ts",
         "e2e/verification-results.ts",
         "e2e/dispatch-delivery-intents.ts",
+        // scripts/e2e/host-records-relay.sh runs it. It starts the five below by their paths.
+        "e2e/host-records-relay.ts",
+        "e2e/lib/host-records-agent.ts",
+        "e2e/lib/host-records-codex-hub.ts",
+        "e2e/lib/host-records-pi-agent.ts",
+        "e2e/lib/host-records-pi-older-build.ts",
+        "e2e/lib/host-records-row-freeze.ts",
         "e2e/claude-bridge-stop.ts",
         "e2e/claude-bridge-stop-probe.ts",
         "e2e/issue-create-receiver.ts",
+        "e2e/session-path-host.ts",
         "e2e/lib/dispatch-session-settings.ts",
+        "e2e/lib/recording-proxy.ts",
         "e2e/lib/dispatch-live-events.ts",
+        // scripts/e2e/dispatch-live-stop.sh runs it.
+        "e2e/lib/dispatch-live-stop.ts",
         "e2e/lib/nats-stream.ts",
         "e2e/lib/dispatch-keyed-comment.ts",
         "e2e/lib/dispatch-thread-pages.ts",
@@ -134,8 +147,13 @@
         "test/stopping-session.ts"
       ]
     },
+    "plugins/pi-dispatch": {
+      "entry": ["src/extension.ts", "src/**/*.test.ts", "test/**/*.test.ts"],
+      "ignoreDependencies": ["@legion/envoy-client"]
+    },
     "packages/pi-legion": {
       "entry": [
+        "scripts/forward-count/forward-count.ts",
         "scripts/skill-scenarios/worker-pane.ts",
         "scripts/skill-scenarios/gh-standin.ts",
         "scripts/skill-scenarios/daemon-standin.ts",
@@ -174,6 +192,7 @@
     "packages/envoy/internal/dispatch/pmdoc/gen": {
       "entry": [
         "differential.ts",
+        "comment-trials.ts",
         "delimiter-corpus.ts",
         "exhaustive-corpus.ts",
         "indented-code-corpus.ts",

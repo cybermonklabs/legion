@@ -40,6 +40,8 @@ type WaitView struct {
 	DeclaredAt    time.Time   `json:"declaredAt"`
 	TakenEntry    int64       `json:"takenEntry"`
 	TakenDelivery string      `json:"takenDelivery,omitempty"`
+	TaskAttempt   string      `json:"taskAttempt,omitempty"`
+	TaskLaunch    uint64      `json:"taskLaunch,omitempty"`
 }
 
 func WaitViewOf(run record.Run) *WaitView {
@@ -72,6 +74,9 @@ func (s *server) wait(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if s.declareTaskWait(w, r, held, strings.TrimSpace(req.WaitingOn), wakeAt) {
+		return
+	}
 	var run record.Run
 	var found bool
 	err = store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -91,7 +96,7 @@ func (s *server) wait(w http.ResponseWriter, r *http.Request) {
 	entry, delivery := takenWaitWork(held, run.Role)
 	id := uuid.NewString()
 	result, err := s.apply(r.Context(), "api", "wait-declared:"+id, intake.WaitDeclared{Run: run.Ref,
-		Claim: held.Token, Session: held.Session, ID: id, WaitingOn: strings.TrimSpace(req.WaitingOn),
+		Claim: held.Token, Generation: held.Generation, Session: held.Session, ID: id, WaitingOn: strings.TrimSpace(req.WaitingOn),
 		WakeAt: wakeAt.UTC().Truncate(time.Microsecond), At: s.now().UTC().Truncate(time.Microsecond),
 		TakenEntry: entry, TakenDelivery: delivery})
 	if err != nil {
@@ -149,8 +154,11 @@ func (s *server) waitNews(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	result, err := s.apply(r.Context(), "api", waitNewsFactID(held.Token, req.WaitID), intake.WaitNews{
-		Issue: held.Issue, Claim: held.Token, Session: held.Session, ID: req.WaitID})
+	if s.endTaskWait(w, r, held, req.WaitID) {
+		return
+	}
+	result, err := s.apply(r.Context(), "api", waitNewsFactID(held.Token, held.Generation, req.WaitID), intake.WaitNews{
+		Issue: held.Issue, Claim: held.Token, Generation: held.Generation, Session: held.Session, ID: req.WaitID})
 	if err != nil {
 		s.logRequestFailure(r, err, "api: a wait request failed", "route", r.URL.Path, "claim", held.Token, "code", "FACT_APPLY_FAILED")
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply the news report")
@@ -159,8 +167,8 @@ func (s *server) waitNews(w http.ResponseWriter, r *http.Request) {
 	s.writeAnswer(w, r, AnswerWaitNews, http.StatusOK, WaitNewsResponse{Ended: result.WaitEnded})
 }
 
-func waitNewsFactID(token claim.Token, id string) string {
-	return "wait-news:" + strconv.Itoa(len(token)) + ":" + string(token) + ":" + id
+func waitNewsFactID(token claim.Token, generation uint64, id string) string {
+	return "wait-news-gen:" + strconv.Itoa(len(token)) + ":" + string(token) + ":" + strconv.FormatUint(generation, 10) + ":" + id
 }
 
 func (s *server) waitClaim(w http.ResponseWriter, r *http.Request, token claim.Token, session, secret string) (supervise.Claim, bool) {

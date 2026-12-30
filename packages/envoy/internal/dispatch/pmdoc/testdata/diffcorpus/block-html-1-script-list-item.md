@@ -1,5 +1,0 @@
-- item
-
-  <script>
-  x
-  </script>

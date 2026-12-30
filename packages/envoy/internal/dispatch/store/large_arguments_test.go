@@ -8,19 +8,36 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-var largeArgumentRows = []struct {
+const (
+	twoTexts     = "select length($1::text) + length($2::text) + $3::int"
+	textAndArray = "select length($1::text) + cardinality($2::text[]) + $3::int"
+)
+
+func oneText(text string) any { return text }
+
+func pointersToTexts(text string) any { return []*string{&text, nil} }
+
+type largeArgumentRow struct {
 	name      string
 	statement string
 	argument  func(text string) any
-	batched   bool
-}{
-	{"a string", "select length($1::text) + length($2::text) + $3::int", func(text string) any { return text }, false},
-	{"a slice of pointers to strings", "select length($1::text) + cardinality($2::text[]) + $3::int",
-		func(text string) any { return []*string{&text, nil} }, false},
-	{"a slice of pointers to strings, last in a batch", "select length($1::text) + cardinality($2::text[]) + $3::int",
-		func(text string) any { return []*string{&text, nil} }, true},
+	last      any
+	run       statementRun
+	fails     bool
+}
+
+var largeArgumentRows = []largeArgumentRow{
+	{name: "a string", statement: twoTexts, argument: oneText, last: 0, run: runAlone},
+	{name: "a string before an argument that does not encode", statement: twoTexts, argument: oneText, last: struct{}{}, run: runAlone, fails: true},
+	{name: "a slice of pointers to strings", statement: textAndArray, argument: pointersToTexts, last: 0, run: runAlone},
+	{name: "a slice of pointers to strings, last in a batch", statement: textAndArray, argument: pointersToTexts, last: 0, run: runInABatch},
+	{name: "a slice of pointers to strings, last in a one-trip batch", statement: textAndArray, argument: pointersToTexts, last: 0, run: runInOneTrip},
+	{name: "a slice of pointers to strings, last in a transaction's one-trip batch", statement: textAndArray, argument: pointersToTexts, last: 0, run: runInOneTripOfATransaction},
 }
 
 //nolint:paralleltest // it holds the process's live heap (liveHeap, runtime.ReadMemStats) to 2 MiB of growth, which the parallel tests' allocations would move.
@@ -35,13 +52,13 @@ func TestAReleasedConnectionKeepsNoLargeArguments(t *testing.T) {
 			if size := pool.Config().MaxConns; size != 1 {
 				t.Fatalf("the health probe's pool holds %d connections, want the one this test reads", size)
 			}
-			if err := runStatement(ctx, pool, row.batched, row.statement, "a", row.argument("b"), 0); err != nil {
+			if err := row.run(ctx, pool, row.statement, "a", row.argument("b"), 0); err != nil {
 				t.Fatalf("run the statement with small arguments: %v", err)
 			}
 			made := pool.Stat().NewConnsCount()
 
 			before := liveHeap()
-			runWithLargeArgument(ctx, t, pool, row.batched, row.statement, row.argument)
+			runWithLargeArgument(ctx, t, pool, row)
 			after := liveHeap()
 
 			if stat := pool.Stat(); stat.IdleConns() != 1 || stat.NewConnsCount() != made {
@@ -56,21 +73,103 @@ func TestAReleasedConnectionKeepsNoLargeArguments(t *testing.T) {
 	}
 }
 
-func runStatement(ctx context.Context, pool *pgxpool.Pool, batched bool, statement string, args ...any) error {
-	if !batched {
-		_, err := pool.Exec(ctx, statement, args...)
-		return err
+//nolint:paralleltest // it captures the default logger used by argumentReleaser.
+func TestAnAbortMarkedReleaseOverwritesNoLargeArguments(t *testing.T) {
+	database := openTestStore(t)
+	watch := database.Pool
+	ctx := context.Background()
+	gate, err := watch.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the large statement's gate: %v", err)
 	}
-	var batch pgx.Batch
-	batch.Queue("select $1::int", 1)
-	batch.Queue(statement, args...)
-	return pool.SendBatch(ctx, &batch).Close()
+	defer func() { _ = gate.Rollback(ctx) }()
+	if _, err := gate.Exec(ctx, `select pg_catalog.pg_advisory_xact_lock(7287001::bigint)`); err != nil {
+		t.Fatalf("hold the large statement's gate: %v", err)
+	}
+	proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.RelayCancelClose, nil, AbortedStatementBound)
+	pool := abortPool(t, database, proxy.Carries(1))
+	warmConnections(t, pool.pool, 1)
+	before := pool.pool.Stat().NewConnsCount()
+	logs := captureLogs(t)
+	const marker = "abort with large arguments"
+	var next uint32
+	request := aborttest.Serve(t, func(ctx context.Context) error {
+		conn, err := pool.pool.Acquire(ctx)
+		if err != nil {
+			return err
+		}
+		_, err = conn.Exec(ctx, "select length($1::text), pg_advisory_xact_lock(7287001::bigint) /* "+marker+" */",
+			pgx.QueryExecModeExec, strings.Repeat("x", largeArgumentBytes+1))
+		conn.Release()
+		if err != nil {
+			return err
+		}
+		return pool.pool.QueryRow(context.Background(), `select pg_backend_pid()`).Scan(&next)
+	})
+	backend := awaitRunning(t, watch, marker, true, 1, request)[0]
+	request.End()
+	held := testwait.Receive(t, "the large statement's held cancel", proxy.Held)
+	if held.PID != backend {
+		t.Fatalf("the proxy holds a cancel for backend %d, want %d", held.PID, backend)
+	}
+	if err := gate.Rollback(ctx); err != nil {
+		t.Fatalf("release the large statement's gate: %v", err)
+	}
+	awaitIdle(t, watch, backend)
+	proxy.Reset(t, held)
+	if err := request.Answer(t, "the large statement's release"); err != nil {
+		t.Fatalf("the statement or replacement acquire answered %v, want no error", err)
+	}
+	requireBackendGoneWithin(t, watch, backend, request.Ended(), AbortedStatementBound)
+	if lines := logs.Lines("could not give back what its statements left"); lines != "" {
+		t.Errorf("the abort-marked release logged a warning:\n%s", lines)
+	}
+	if next == backend {
+		t.Errorf("the next acquire reused aborted backend %d", next)
+	}
+	if after := pool.pool.Stat().NewConnsCount(); after != before+1 {
+		t.Errorf("the pool dialed %d connections after the release, want 1", after-before)
+	}
+	requireDropped(t, pool, "requests", DroppedCancelUndelivered)
 }
 
-func runWithLargeArgument(ctx context.Context, t *testing.T, pool *pgxpool.Pool, batched bool, statement string, argument func(text string) any) {
+type statementRun func(ctx context.Context, pool *pgxpool.Pool, statement string, args ...any) error
+
+func runAlone(ctx context.Context, pool *pgxpool.Pool, statement string, args ...any) error {
+	_, err := pool.Exec(ctx, statement, args...)
+	return err
+}
+
+func lastInABatch(statement string, args []any) *pgx.Batch {
+	batch := &pgx.Batch{}
+	batch.Queue("select $1::int", 1)
+	batch.Queue(statement, args...)
+	return batch
+}
+
+func runInABatch(ctx context.Context, pool *pgxpool.Pool, statement string, args ...any) error {
+	return pool.SendBatch(ctx, lastInABatch(statement, args)).Close()
+}
+
+func runInOneTrip(ctx context.Context, pool *pgxpool.Pool, statement string, args ...any) error {
+	return NewPool(pool).SendBatchInOneTrip(ctx, lastInABatch(statement, args)).Close()
+}
+
+func runInOneTripOfATransaction(ctx context.Context, pool *pgxpool.Pool, statement string, args ...any) error {
+	wrapped := NewPool(pool)
+	tx, err := wrapped.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	return wrapped.SendTxBatchInOneTrip(ctx, tx, lastInABatch(statement, args)).Close()
+}
+
+func runWithLargeArgument(ctx context.Context, t *testing.T, pool *pgxpool.Pool, row largeArgumentRow) {
 	t.Helper()
-	if err := runStatement(ctx, pool, batched, statement, "a", argument(strings.Repeat("x", 8<<20)), 0); err != nil {
-		t.Fatalf("run the statement with an 8 MiB argument: %v", err)
+	err := row.run(ctx, pool, row.statement, "a", row.argument(strings.Repeat("x", 8<<20)), row.last)
+	if row.fails != (err != nil) {
+		t.Fatalf("run the statement with an 8 MiB argument and %#v after it: %v", row.last, err)
 	}
 }
 

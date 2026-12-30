@@ -5,6 +5,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -26,6 +27,7 @@ import { TIMING_ACTION } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
 import {
   askQuestionProse,
+  bgTransparent,
   growingField,
   inlineWarningText,
   pageKindBullet,
@@ -51,10 +53,12 @@ import { MentionField } from "../conversation/MentionField";
 import { type AskAnswerActions, AskAnswerArea } from "../inbox/AskAnswerArea";
 import { askDocumentProject, askUploadOwner, UnsentBox } from "../inbox/AskThread";
 import { clarificationFailure } from "../inbox/answer-failure";
+import { focusAnswerField } from "../inbox/answer-place";
 import type { OwnedAsk } from "../inbox/ask-name";
 import { originalOption } from "../inbox/ask-rewrite";
 import { askTurnHolder } from "../inbox/ask-turn";
 import { useBlockQuestion } from "../inbox/block-question";
+import { ASK_OPTION_KEYS, OptionDigitsContext } from "../inbox/option-digits";
 import { RewriteBadge } from "../inbox/RewriteBadge";
 import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
 import { type AskAnswerForm, useAnswerWords } from "../inbox/useAskAnswerForm";
@@ -88,6 +92,7 @@ import { type AnswerQuote, useAnswerQuote } from "./useAnswerQuote";
 import { useAskCardMenu } from "./useAskCardMenu";
 import { useAskCardScope } from "./useAskCardScope";
 import { useAskRewrite } from "./useAskRewrite";
+import { useGrowingBox } from "./useGrowingBox";
 
 const ON_PAGE = {
   action: `${pageLineBorder} ${pageMutedText}`,
@@ -100,6 +105,8 @@ const ON_PAGE = {
 } as const;
 
 type AnswerRefusalName = "answer" | "anyway" | "askBack";
+
+const OUTLINE_FIELD = `block w-full resize-none p-0 text-page-ink outline-none placeholder:text-page-quiet forced-colors:outline-1 forced-colors:outline-solid ${bgTransparent}`;
 
 export function answerTakesQuote(form: AskAnswerForm, frame: AskFrame): boolean {
   return (
@@ -141,6 +148,7 @@ export interface AskBodyProps {
   renderText: AskTextRenderer;
   rewrite: (id: string, bounds: WriteBounds, instructions?: string) => Promise<AskRewriteAnswer>;
   kindWords: boolean;
+  showHighUrgency?: boolean;
   thread?: ReactNode;
 }
 
@@ -154,6 +162,7 @@ export function AskBody({
   form,
   frame,
   kindWords,
+  showHighUrgency = false,
   markRecord,
   marks,
   onAnswered,
@@ -214,7 +223,10 @@ export function AskBody({
     upload,
     words,
   } = form;
-  const inBlock = frame === "block";
+  const outline = frame === "outline";
+  const inBlock = frame !== "card";
+  const optionDigits = useContext(OptionDigitsContext);
+  const showOptionDigits = optionDigits?.kind === "row" || optionDigits?.askId === displayedAsk.id;
   const retriedNote = useRef<typeof mutation.kept>(undefined);
   useLayoutEffect(() => {
     if (mutation.kept !== undefined || !mutation.keptPending) retriedNote.current = undefined;
@@ -227,6 +239,12 @@ export function AskBody({
   const askBackRefusedRef = useRef<(() => void) | undefined>(undefined);
   const answerPress = usePressCapture();
   const focusReasonOnShow = useRef(false);
+  const focusOtherOnPick = useRef(false);
+  useLayoutEffect(() => {
+    if (!focusOtherOnPick.current) return;
+    focusOtherOnPick.current = false;
+    if (otherSelected) focusAnswerField(answerFieldRef.current?.textarea());
+  });
   useEffect(() => {
     if (reasonRequired === reasonFieldShownBefore.current) return;
     reasonFieldShownBefore.current = reasonRequired;
@@ -234,7 +252,9 @@ export function AskBody({
       answerFieldRef.current?.textarea()?.focus();
     }
     focusReasonOnShow.current = false;
-  }, [reasonRequired, reasonFieldShownBefore]);
+  }, [answerFieldRef, reasonRequired, reasonFieldShownBefore]);
+  const optionsRef = useRef<HTMLFieldSetElement>(null);
+  const formId = useId();
   const [formRef, trackForm] = useAnswerFormFocus({
     closedByReader,
     formRefusal,
@@ -245,7 +265,9 @@ export function AskBody({
   useLayoutEffect(() => {
     const node = formRef.current;
     if (changing && node !== null && takeChangeFocus()) {
-      firstFocusableIn(node, () => true)?.focus();
+      const options = optionsRef.current;
+      const firstChoice = options === null ? null : firstFocusableIn(options, () => true);
+      (firstChoice ?? firstFocusableIn(node, () => true))?.focus();
     }
   }, [changing, formRef, takeChangeFocus]);
   const tooltips = useTooltips();
@@ -267,7 +289,8 @@ export function AskBody({
     [askedBack, formRef, takeChoiceFocus]
   );
   const urgency = askUrgency(displayedAsk.urgency);
-  const drawsUrgencyWord = kindWords && (urgency === "blocking" || urgency === "high");
+  const drawsUrgencyWord =
+    urgency === "high" ? kindWords || showHighUrgency : urgency === "blocking" && kindWords;
   const turnHolder = askTurnHolder(displayedAsk, (threadQuery.data?.replies ?? []).at(-1));
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
@@ -309,7 +332,12 @@ export function AskBody({
         {shownRewrite.reason}
       </p>
     );
-  const ownWording = draft ?? original?.body;
+  const host: "card" | "document" = inBlock ? "document" : "card";
+  const onCard = host === "card";
+  const ownWording = onCard ? (original?.body ?? draft) : (draft ?? original?.body);
+  const drafting = onCard && (rewriting.running || rewriting.revealing);
+  const questionBox = useGrowingBox(drafting, onCard && ownWording !== undefined);
+  const optionsBox = useGrowingBox(drafting, drafting);
   const blockQuestion = useBlockQuestion(inBlock ? {} : displayedAsk);
   const menu = useAskCardMenu({
     askBackRefused: () => askBackRefusedRef.current?.(),
@@ -343,7 +371,7 @@ export function AskBody({
       <fieldset aria-label={ASK_FORM_WORDS.question_shaped} className="flex gap-2">
         <button
           {...heldPress(refusing, sendClarification)}
-          className={`min-h-11 rounded-lg px-3 py-2 text-sm font-semibold ${filledLook}`}
+          className={`${outline ? "min-h-6 rounded-md px-2 text-xs" : "min-h-11 rounded-lg px-3 py-2 text-sm"} font-semibold ${filledLook}`}
           disabled={uploading}
           ref={focusAskBackInstead}
           type="button"
@@ -360,7 +388,7 @@ export function AskBody({
                 : undefined
           }
           held={refusing}
-          look="secondary"
+          look={outline ? "secondary-small" : "secondary"}
           onPress={() => sendAnswer(words.read(), answerPress.take())}
           onRefusedPress={refusedPress.anyway}
           refusal={answerRefusal}
@@ -410,6 +438,7 @@ export function AskBody({
         {menu.splitButton({
           onRefusedPress: menu.asksBack ? refusedPress.askBack : refusedPress.answer,
           reasonId: menu.asksBack ? reasonId.askBack : reasonId.answer,
+          size: outline ? "small" : "regular",
         })}
       </div>
     );
@@ -434,7 +463,7 @@ export function AskBody({
             <MentionField
               {...props}
               askAnswer={true}
-              className={`font-normal ${growingField}`}
+              className={outline ? undefined : `font-normal ${growingField}`}
               fieldRef={answerFieldRef}
               held={refusing}
               issueKey={displayedAsk.issue_key ?? undefined}
@@ -448,10 +477,12 @@ export function AskBody({
                       : ASK_FORM_WORDS.your_answer
               }
               labelHidden={menu.asksBack || !reasonRequired}
+              look={outline ? OUTLINE_FIELD : undefined}
               onKeyDown={props.onKeyDown}
               pickerWords={REF_PICKER_ASK_ANSWER_WORDS}
               placeholder={menu.asksBack ? ASK_FORM_WORDS.placeholder.ask_back : answerPlaceholder}
               project={askDocumentProject(displayedAsk, askOwner)}
+              rows={outline ? 1 : props.rows}
               sharedDraft={sharedDraft}
               writing={dispatchWritingBox("ask-answer", "ask-answer")}
             />
@@ -500,21 +531,23 @@ export function AskBody({
   if (completed !== null) {
     return (
       <>
-        <AskCompletionCard
-          agentNames={agentNames}
-          answers={answers}
-          artifactSlug={artifactSlug}
-          ask={completed}
-          documentLink={documentLink}
-          edits={edits}
-          frame={frame}
-          markRef={markRecord}
-          onChangeAnswer={canChangeAnswer ? startChanging : undefined}
-          owner={askOwner}
-          palette={palette}
-          quoteRef={quote?.record}
-          renderText={renderText}
-        />
+        {frame === "outline" ? null : (
+          <AskCompletionCard
+            agentNames={agentNames}
+            answers={answers}
+            artifactSlug={artifactSlug}
+            ask={completed}
+            documentLink={documentLink}
+            edits={edits}
+            frame={frame}
+            markRef={markRecord}
+            onChangeAnswer={canChangeAnswer ? startChanging : undefined}
+            owner={askOwner}
+            palette={palette}
+            quoteRef={quote?.record}
+            renderText={renderText}
+          />
+        )}
         {unsentAnswer === "" ? null : (
           <UnsentBox
             className="mt-3"
@@ -581,12 +614,72 @@ export function AskBody({
     </>
   );
   const badge = isApproval ? null : <RewriteBadge {...rewriting.badge} />;
+  const options =
+    (displayedAsk.options ?? []).length === 0 ? null : (
+      <fieldset
+        aria-disabled={refusing || undefined}
+        className={outline ? "min-w-0" : "min-w-0 space-y-2"}
+        ref={optionsRef}
+        {...(inInbox ? ARM_ON_PRESS : undefined)}
+        {...marks?.authorText}
+      >
+        <legend className="sr-only" {...marks?.pageChrome}>
+          {ASK_FORM_WORDS.options}
+        </legend>
+        {(displayedAsk.options ?? []).map((option, index) => (
+          <AskChoiceRow
+            checked={selected.includes(option.label)}
+            form={formId}
+            held={refusing}
+            hotkey={ASK_OPTION_KEYS[index]}
+            key={option.label}
+            multiple={displayedAsk.multiple}
+            name={`ask-${displayedAsk.id}`}
+            onChange={() => {
+              focusReasonOnShow.current = requiresReason(option.label);
+              selectRealOption(option.label);
+            }}
+            option={original === undefined ? option : originalOption(option, original)}
+            palette={palette}
+            quiet={outline}
+            renderText={renderText}
+            showHotkey={showOptionDigits}
+            showHotkeyOnFocus={optionDigits?.kind === "row"}
+            source={source}
+          />
+        ))}
+        {isApproval ? null : (
+          <AskChoiceRow
+            checked={otherSelected}
+            form={formId}
+            held={refusing}
+            hotkey={ASK_OPTION_KEYS[displayedAsk.options?.length ?? 0]}
+            multiple={displayedAsk.multiple}
+            name={`ask-${displayedAsk.id}`}
+            onChange={() => {
+              focusOtherOnPick.current = !displayedAsk.multiple || !otherSelected;
+              toggleOther();
+            }}
+            onReselect={() => focusAnswerField(answerFieldRef.current?.textarea())}
+            option={{ label: ASK_FORM_WORDS.other }}
+            other
+            palette={palette}
+            quiet={outline}
+            renderText={renderText}
+            showHotkey={showOptionDigits}
+            showHotkeyOnFocus={optionDigits?.kind === "row"}
+            source={source}
+          />
+        )}
+      </fieldset>
+    );
   const answerForm = (
     <form
       {...(inInbox ? ARM_ON_PRESS : undefined)}
-      className="mt-3 space-y-3"
+      className={outline ? "mt-1 space-y-1" : "mt-3 space-y-3"}
       data-ask-answer-at={displayedAsk.answer?.at}
       data-ask-answer-form={displayedAsk.id}
+      id={formId}
       key="answer"
       onClickCapture={(event) => {
         if (inInbox) ARM_ON_PRESS.onClickCapture(event);
@@ -610,44 +703,6 @@ export function AskBody({
       ref={trackForm}
       {...marks?.authorText}
     >
-      {(displayedAsk.options ?? []).length === 0 ? null : (
-        <fieldset aria-disabled={refusing || undefined} className="min-w-0 space-y-2">
-          <legend className="sr-only" {...marks?.pageChrome}>
-            {ASK_FORM_WORDS.options}
-          </legend>
-          {(displayedAsk.options ?? []).map((option) => (
-            <AskChoiceRow
-              checked={selected.includes(option.label)}
-              held={refusing}
-              hotkey
-              key={option.label}
-              multiple={displayedAsk.multiple}
-              name={`ask-${displayedAsk.id}`}
-              onChange={() => {
-                focusReasonOnShow.current = requiresReason(option.label);
-                selectRealOption(option.label);
-              }}
-              option={original === undefined ? option : originalOption(option, original)}
-              palette={palette}
-              renderText={renderText}
-              source={source}
-            />
-          ))}
-          {isApproval ? null : (
-            <AskChoiceRow
-              checked={otherSelected}
-              held={refusing}
-              multiple={displayedAsk.multiple}
-              name={`ask-${displayedAsk.id}`}
-              onChange={toggleOther}
-              option={{ label: ASK_FORM_WORDS.other }}
-              palette={palette}
-              renderText={renderText}
-              source={source}
-            />
-          )}
-        </fieldset>
-      )}
       {answerArea}
       {mutation.late === undefined ? null : (
         <LateStatus
@@ -695,7 +750,7 @@ export function AskBody({
   const threadBlock =
     thread === undefined ? null : (
       <div
-        className="mt-3 [&:not(:has(:not(:empty)))]:hidden"
+        className={`${outline ? "mt-1" : "mt-3"} [&:not(:has(:not(:empty)))]:hidden`}
         data-ask-answer-thread=""
         key="thread"
       >
@@ -703,47 +758,32 @@ export function AskBody({
       </div>
     );
   const questionClass = `text-[15px] leading-relaxed font-medium ${tooltips ? `${textPrimaryOnSurface} ${askQuestionProse}` : `${ON_PAGE.ink} ${ON_PAGE.prose}`}`;
-  const rest = (
+  const headerWords = (
     <>
-      {}
-      <AskHeader
-        agentNames={agentNames}
-        ask={displayedAsk}
-        badge={badge}
-        control={(name) => (
-          <AskAsker
-            ask={displayedAsk}
-            label={name}
-            onOpenChange={setAskerOpen}
-            open={askerOpen}
-            thread={threadQuery.data}
-          />
-        )}
-        leading={lead}
-        marks={marks}
-        owner={askOwner}
-        place="card"
-      >
-        {}
-        {ruleLine}
-        {boxSlot === null ? instructionsBox : null}
-        {inBlock ? (
-          ownWording === undefined ? null : (
-            <div className={`min-w-0 basis-full ${questionClass}`} data-ask-question="">
-              {renderText({
-                markdown: ownWording,
-                source,
-                surface: "ask-card-question",
-                tree: undefined,
-              })}
-            </div>
-          )
-        ) : (
-          <div
-            className={`min-w-0 basis-full ${questionClass}`}
-            data-ask-card-words=""
-            data-ask-question=""
-          >
+      {ruleLine}
+      {boxSlot === null ? instructionsBox : null}
+      {inBlock ? (
+        ownWording === undefined ? null : (
+          <div className={`min-w-0 basis-full ${questionClass}`} data-ask-question="">
+            {renderText({
+              markdown: ownWording,
+              source,
+              surface: "ask-card-question",
+              tree: undefined,
+            })}
+          </div>
+        )
+      ) : (
+        <div
+          aria-busy={drafting || undefined}
+          aria-live="polite"
+          className={`min-w-0 basis-full ${questionClass}`}
+          data-ask-card-words=""
+          data-ask-question=""
+          data-ask-wording={ownWording === undefined ? "saved" : "shown"}
+          ref={questionBox}
+        >
+          <div className={onCard ? "flow-root" : undefined}>
             {renderText({
               markdown: ownWording ?? blockQuestion ?? displayedAsk.question,
               source,
@@ -754,8 +794,36 @@ export function AskBody({
                   : undefined,
             })}
           </div>
-        )}
-      </AskHeader>
+        </div>
+      )}
+    </>
+  );
+  const rest = (
+    <>
+      {outline ? (
+        headerWords
+      ) : (
+        <AskHeader
+          agentNames={agentNames}
+          ask={displayedAsk}
+          badge={badge}
+          control={(name) => (
+            <AskAsker
+              ask={displayedAsk}
+              label={name}
+              onOpenChange={setAskerOpen}
+              open={askerOpen}
+              thread={threadQuery.data}
+            />
+          )}
+          leading={lead}
+          marks={marks}
+          owner={askOwner}
+          place="card"
+        >
+          {headerWords}
+        </AskHeader>
+      )}
       {boxSlot === null || instructionsBox === null ? null : createPortal(instructionsBox, boxSlot)}
       {isApproval && documentLink ? (
         <p className={`mt-1 text-sm ${tooltips ? `${linkText} ${linkHoverText}` : ON_PAGE.link}`}>
@@ -771,6 +839,11 @@ export function AskBody({
           palette={palette}
         />
       )}
+      {options === null ? null : (
+        <div className={outline ? "mt-1" : "mt-3"} ref={optionsBox}>
+          {options}
+        </div>
+      )}
       {}
       <div className="contents" data-ask-turn-region="">
         <AskTurnLine
@@ -778,6 +851,7 @@ export function AskBody({
           ask={displayedAsk}
           handOn={menu.handOn}
           marks={marks}
+          quiet={outline}
           turnHolder={turnHolder}
           viewer={viewer}
         />
@@ -832,7 +906,7 @@ export function AskBody({
       {inBlock ? (
         rest
       ) : (
-        <div className="flex gap-x-2 [&>[data-ask-bullet]]:mt-[calc((var(--copy-box)_-_1.5rem)/2)]">
+        <div className="flex gap-x-2 @max-[15rem]/ask-body:gap-x-1 @max-[15rem]/ask-body:[&>[data-ask-bullet]]:w-2">
           <KindBullet colour={pageKindBullet.question} mark="data-ask-bullet" />
           <div className="min-w-0 flex-1">{rest}</div>
         </div>

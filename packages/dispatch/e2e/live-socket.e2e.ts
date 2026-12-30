@@ -464,8 +464,8 @@ test("a page of a retired build keeps its refused write, its kept write and its 
 
     await restoreRetiredBuilds();
     retired = false;
-    page.on("request", (request) => {
-      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) network.end();
+    page.on("framenavigated", (frame) => {
+      if (frame === page.mainFrame()) network.end();
     });
     const prompts: string[] = [];
     page.on("dialog", (dialog) => {

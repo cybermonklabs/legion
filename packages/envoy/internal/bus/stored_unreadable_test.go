@@ -116,11 +116,11 @@ var storedReads = []storedRead{
 }
 
 var storedSubjectsRead = storedRead{"StoredSubjects", bustest.LastRead, true, func(ctx context.Context, client *bus.Client, subject string, _ uint64, _ time.Time) (uint64, error) {
-	subjects, last, err := client.StoredSubjects(ctx, subject)
+	subjects, end, err := client.StoredSubjects(ctx, subject)
 	if len(subjects) == 0 {
 		return 0, err
 	}
-	return last, err
+	return end.Sequence, err
 }}
 
 func requireUnreadable(t *testing.T, what string, seq uint64, err error, subject string) {
@@ -343,7 +343,7 @@ func TestADirectSendRecordThatLandsAfterTheWaitsEndReadIsSeen(t *testing.T) {
 		t.Fatalf("connect through the relays: %v", err)
 	}
 	t.Cleanup(client.Close)
-	writer, err := bus.Connect([]string{url})
+	writer, err := bus.Connect([]string{url}, answeredToTheGiveUp(t)...)
 	if err != nil {
 		t.Fatalf("connect the records' writer beside the relays: %v", err)
 	}
@@ -453,6 +453,130 @@ func TestAStoredReadAsksAgainWhenItsRequestGoesUnanswered(t *testing.T) {
 	}
 }
 
+type answeredByTest struct {
+	client *bus.Client
+	relay  *testnats.UnansweredRelay
+	server *natsgo.Conn
+	clock  *clocktest.Fake
+	asked  chan *natsgo.Msg
+}
+
+func startAnsweredByTest(t *testing.T) answeredByTest {
+	t.Helper()
+	url := testnats.URL(t)
+	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.MSG.GET."+bus.Stream)
+	a := answeredByTest{relay: relay, clock: clocktest.New(time.Now()), asked: make(chan *natsgo.Msg, 8)}
+	client, err := bus.ConnectOwningStream([]string{relay.URL()}, bus.WithKeepInterval(time.Hour), bus.WithClock(a.clock))
+	if err != nil {
+		t.Fatalf("connect through the relay: %v", err)
+	}
+	t.Cleanup(client.Close)
+	a.client = client
+	server := testnats.Connect(t, url)
+	t.Cleanup(server.Close)
+	a.server = server
+	answered := "test.stored-read." + id.New()
+	if _, err := server.ChanSubscribe(answered, a.asked); err != nil {
+		t.Fatalf("subscribe in the server's place: %v", err)
+	}
+	if err := server.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the subscription in the server's place: %v", err)
+	}
+	relay.Misdirect(0, 1<<10, answered)
+	return a
+}
+
+type storedAnswer struct {
+	stored bus.StoredMessage
+	err    error
+}
+
+func (a answeredByTest) start(t *testing.T, read func(ctx context.Context, subject string) (bus.StoredMessage, error)) <-chan storedAnswer {
+	t.Helper()
+	ctx, answers := testwait.Context(t), make(chan storedAnswer, 1)
+	go func() {
+		stored, err := read(ctx, unreadableSubject())
+		answers <- storedAnswer{stored: stored, err: err}
+	}()
+	return answers
+}
+
+func answerStoredRead(t *testing.T, request *natsgo.Msg, subject string, seq uint64) {
+	t.Helper()
+	answer, err := json.Marshal(map[string]any{
+		"type":    "io.nats.jetstream.api.v1.stream_msg_get_response",
+		"message": map[string]any{"subject": subject, "seq": seq, "time": time.Unix(int64(seq), 0).UTC()},
+	})
+	if err != nil {
+		t.Fatalf("encode the answer: %v", err)
+	}
+	if err := request.Respond(answer); err != nil {
+		t.Fatalf("answer the read: %v", err)
+	}
+}
+
+func TestAStoredReadTakesTheFirstAnswerToAnyOfItsRequests(t *testing.T) {
+	t.Parallel()
+	a := startAnsweredByTest(t)
+	asked := a.clock.Now()
+	answers := a.start(t, a.client.LastStoredMessage)
+	first := testwait.Receive(t, "the read's first request", a.asked)
+	a.clock.AwaitArmedAt(t, "the read's wait before it asks again", asked.Add(time.Second))
+	a.clock.Advance(time.Second)
+	testwait.Receive(t, "the read's second request, which is never answered", a.asked)
+	answerStoredRead(t, first, "test.answered", 7)
+	if got := testwait.Receive(t, "the read to take the late answer to its first request", answers); got.err != nil || got.stored.Sequence != 7 {
+		t.Fatalf("the read whose first request was answered after its second went out answered sequence %d (%v), want the answer to the first, 7", got.stored.Sequence, got.err)
+	}
+}
+
+func TestAStoredReadMadeDuringAnOutageIsSentOnceAfterTheReconnect(t *testing.T) {
+	t.Parallel()
+	a := startAnsweredByTest(t)
+	a.relay.Cut()
+	testwait.Until(t, "the client to read its connection down", func() (bool, bool) {
+		connected := a.client.Connected()
+		return connected, !connected
+	})
+	answers := a.start(t, a.client.LastStoredMessage)
+	a.clock.AwaitArmedAt(t, "the read's wait for the reconnect", a.clock.Now().Add(bus.ReconnectRecheck))
+	for range 7 {
+		a.clock.Advance(bus.ReconnectRecheck)
+		a.clock.AwaitArmedAt(t, "the read's wait for the reconnect a second later", a.clock.Now().Add(bus.ReconnectRecheck))
+	}
+	a.relay.Restore()
+	answerStoredRead(t, testwait.Receive(t, "the read's request after the reconnect", a.asked), "test.answered", 7)
+	if got := testwait.Receive(t, "the read to take its answer", answers); got.err != nil || got.stored.Sequence != 7 {
+		t.Fatalf("the read answered sequence %d (%v), want 7", got.stored.Sequence, got.err)
+	}
+	if err := a.server.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the connection in the server's place: %v", err)
+	}
+	if again := len(a.asked); again != 0 {
+		t.Fatalf("the read reached the leader %d more times after the reconnect, want once in all", again)
+	}
+}
+
+func TestASearchIsNotSentAgainInTheSecondsItCanTake(t *testing.T) {
+	t.Parallel()
+	const slow = 5 * time.Second
+	a := startAnsweredByTest(t)
+	asked := a.clock.Now()
+	answers := a.start(t, func(ctx context.Context, subject string) (bus.StoredMessage, error) {
+		return a.client.NextStoredMessage(ctx, subject, 1)
+	})
+	first := testwait.Receive(t, "the search's first request", a.asked)
+	a.clock.AwaitArmedAt(t, "the search's wait before it asks again", asked.Add(slow))
+	a.clock.Advance(slow - time.Millisecond)
+	answerStoredRead(t, first, "test.answered", 7)
+	if got := testwait.Receive(t, "the search to take its answer", answers); got.err != nil || got.stored.Sequence != 7 {
+		t.Fatalf("the slow search answered sequence %d (%v), want 7", got.stored.Sequence, got.err)
+	}
+	if again := len(a.asked); again != 0 {
+		t.Fatalf("the search was sent %d more times while its first request was still to be answered, want none", again)
+	}
+}
+
 func TestAStoredReadNeedsTheLeadersAuthorityBeforeAcceptingAnEnd(t *testing.T) {
 	t.Parallel()
 	for _, row := range append(slices.Clone(storedReads), storedSubjectsRead) {
@@ -484,20 +608,22 @@ func TestAStoredReadNeedsTheLeadersAuthorityBeforeAcceptingAnEnd(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("subscribe the authority fixture: %v", err)
 			}
-			if err := responder.FlushWithContext(testwait.Context(t)); err != nil {
+			if err := responder.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatalf("flush the authority fixture: %v", err)
 			}
 			for _, authority := range []struct {
 				name    string
 				cluster string
+				copies  int
 				leader  bool
 			}{
 				{name: "missing cluster", cluster: `null`},
 				{name: "missing leader", cluster: `{"name":"cluster","replicas":[{"name":"n1","current":true},{"name":"n2","current":true}]}`},
 				{name: "preferred nonleader", cluster: `{"name":"cluster","leader":"n1","replicas":[{"name":"n1","current":true},{"name":"n3","current":true}]}`},
+				{name: "member with no Raft node", cluster: `{"name":"cluster","leader":"n1"}`, copies: 3},
 				{name: "malformed authority", cluster: `{"leader":17}`},
-				{name: "cluster leader", cluster: `{"name":"cluster","leader":"n1","replicas":[{"name":"n2","current":true},{"name":"n3","current":true}]}`, leader: true},
-				{name: "standalone leader", cluster: `{"name":"cluster","leader":"n1"}`, leader: true},
+				{name: "cluster leader", cluster: `{"name":"cluster","leader":"n1","leader_since":"2026-12-28T03:00:00Z","replicas":[{"name":"n2","current":true},{"name":"n3","current":true}]}`, copies: 3, leader: true},
+				{name: "standalone leader", cluster: `{"name":"cluster","leader":"n1"}`, copies: 1, leader: true},
 			} {
 				for _, ending := range []struct {
 					name   string
@@ -510,7 +636,7 @@ func TestAStoredReadNeedsTheLeadersAuthorityBeforeAcceptingAnEnd(t *testing.T) {
 						}
 						answer, err := json.Marshal(map[string]any{
 							"type":    "io.nats.jetstream.api.v1.stream_info_response",
-							"config":  map[string]any{"name": bus.Stream},
+							"config":  map[string]any{"name": bus.Stream, "num_replicas": authority.copies},
 							"state":   map[string]any{"messages": count, "first_seq": stored, "last_seq": stored, "subjects": subjects},
 							"total":   count,
 							"cluster": json.RawMessage(authority.cluster),
@@ -590,7 +716,7 @@ func TestATimeReadDoesNotTakeAMissingNewestTimestampForTheEnd(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("subscribe the timestamp fixture: %v", err)
 	}
-	if err := direct.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := direct.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the timestamp fixture: %v", err)
 	}
 	reads.Fail(bustest.SinceRead, subject, -1)

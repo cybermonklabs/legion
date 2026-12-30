@@ -1,5 +1,0 @@
-before
-
-<!-- c -->
-
-after

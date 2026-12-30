@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -43,14 +42,14 @@ func (r *docsWriterRig) settledAskTies() docsWriter {
 	return docsWriter{
 		name: "the opened ask's ties under its ask.opened",
 		steps: []docsStep{
-			r.ownerStep(), settlementFenceStep(), askNodeStep(), askerNodeStep(), askRowStep(),
+			r.ownerStep(), settlementFenceStep(), r.askNodeStep(), askerNodeStep(), r.askRowStep(),
 			{
 				name: "the ties' rows", order: docsProjectionStep, names: "the ask's node", fenced: true,
-				hold: holdDocsTableWrites("block_refs"), at: "delete from block_refs",
+				hold: holdDocsTableWrites(r, "block_refs"), at: "delete from block_refs",
 				takes: []docsTableLock{{"block_refs", docsRowExclusiveMode}},
 			},
-			docsEventAppendStep(),
-			docsCausedTuplesStep("the follows' tuple append", "", holdDocsTableWrites("graph_tuples")),
+			r.docsEventAppendStep(),
+			docsCausedTuplesStep("the follows' tuple append", "", holdDocsTableWrites(r, "graph_tuples")),
 			docsCausedPlainTuplesStep("the ties' tuples", "", gatedDocsWrites(r, "insert", "graph_tuples", func() string {
 				return "new.from_kind = 'ask' and new.kind = " + docsLiteral(refs.TupleShaped)
 			})),
@@ -100,11 +99,11 @@ func (r *docsWriterRig) settledRetraction() docsWriter {
 		name: "the settled answer's facts under its event",
 		steps: []docsStep{
 			r.ownerStep(), settlementFenceStep(),
-			docsAskRowWriteStep("the retracted ask's row", holdDocsTableWrites("asks")),
-			docsBlockNodesStep(),
-			docsBlockRowsAt("delete from document_blocks"),
-			docsVersionEventStep(holdDocsTableWrites("events")),
-			docsCausedTuplesStep("the block index's tuple append", docsVersionEvent, holdDocsTableWrites("graph_tuples")),
+			docsAskRowWriteStep("the retracted ask's row", holdDocsTableWrites(r, "asks")),
+			r.docsBlockNodesStep(),
+			r.docsBlockRowsAt("delete from document_blocks"),
+			docsVersionEventStep(holdDocsTableWrites(r, "events")),
+			docsCausedTuplesStep("the block index's tuple append", docsVersionEvent, holdDocsTableWrites(r, "graph_tuples")),
 			docsGatedEventStep(r, "the retraction's event", "ask.resolved"),
 			docsCausedPlainTuplesStep("the retraction's facts", "the retraction's event", gatedDocsWrites(r, "insert", "graph_tuples", func() string {
 				return docsAnswerStateTuples(ask)
@@ -145,7 +144,7 @@ func (r *docsWriterRig) settledCopy(t *testing.T, ctx context.Context) docsWrite
 			r.ownerStep(), settlementFenceStep(),
 			{
 				name: "the copy's claim", order: docsTupleStep, fenced: true,
-				hold: holdDocsTableWrites("graph_tuples"), at: "with graph_claims as (",
+				hold: holdDocsTableWrites(r, "graph_tuples"), at: "with graph_claims as (",
 				takes: []docsTableLock{{"graph_tuples", docsRowExclusiveMode}},
 			},
 		},
@@ -183,10 +182,10 @@ func (r *docsWriterRig) settledInvalidAsk() docsWriter {
 	return docsWriter{
 		name: "PlanInvalidReasons",
 		steps: []docsStep{
-			r.ownerStep(), settlementFenceStep(), docsBlockNodesStep(),
-			docsBlockRowsAt("delete from document_blocks"),
-			docsVersionEventStep(holdDocsTableWrites("events")),
-			docsCausedTuplesStep("the block index's tuple append", docsVersionEvent, holdDocsTableWrites("graph_tuples")),
+			r.ownerStep(), settlementFenceStep(), r.docsBlockNodesStep(),
+			r.docsBlockRowsAt("delete from document_blocks"),
+			docsVersionEventStep(holdDocsTableWrites(r, "events")),
+			docsCausedTuplesStep("the block index's tuple append", docsVersionEvent, holdDocsTableWrites(r, "graph_tuples")),
 			docsGatedEventStep(r, "the invalid block's event", "block.invalid"),
 			docsCausedPlainTuplesStep("the ask's invalid value", docsVersionEvent, gatedDocsWrites(r, "insert", "graph_tuples", func() string {
 				return "new.from_kind = 'ask' and new.from_id = " + docsLiteral(ask) + " and new.kind = 'invalid'"
@@ -216,20 +215,20 @@ func (r *docsWriterRig) settledDecision() docsWriter {
 	return docsWriter{
 		name: "the typed-node pass in the block index",
 		steps: []docsStep{
-			r.ownerStep(), settlementFenceStep(), docsBlockNodesStep(),
+			r.ownerStep(), settlementFenceStep(), r.docsBlockNodesStep(),
 			{
 				name: "the decision's author's node", order: docsNodeStep, fenced: true,
 				hold: holdDocsNewNode, at: docsNodeStatement,
 				takes: []docsTableLock{{"graph_nodes", docsRowExclusiveMode}},
 			},
-			docsBlockRowsAt("insert into document_blocks ("),
+			r.docsBlockRowsAt("insert into document_blocks ("),
 			{
 				name: "the decision's tie rows", order: docsProjectionStep, names: "the block nodes", fenced: true,
-				hold: holdDocsTableWrites("block_refs"), at: "delete from block_refs",
+				hold: holdDocsTableWrites(r, "block_refs"), at: "delete from block_refs",
 				takes: []docsTableLock{{"block_refs", docsRowExclusiveMode}},
 			},
-			docsEventAppendStep(),
-			docsCausedTuplesStep("the tuple append", "", holdDocsTableWrites("graph_tuples")),
+			r.docsEventAppendStep(),
+			docsCausedTuplesStep("the tuple append", "", holdDocsTableWrites(r, "graph_tuples")),
 		},
 		ready: func(t *testing.T, ctx context.Context) docsRun {
 			document := r.settledDocument(t, ctx, r.fresh("lock-steps-decision"), "# Decision\n\nContext.\n")
@@ -265,14 +264,14 @@ func (r *docsWriterRig) settledDecision() docsWriter {
 func (r *docsWriterRig) settledCarry() docsWriter {
 	var request string
 	return docsWriter{
-		name: "answerApprovalAsk",
+		name: "the carried approval",
 		steps: []docsStep{
-			r.ownerStep(), settlementFenceStep(), docsBlockNodesStep(),
-			docsBlockRowsAt("insert into document_blocks ("),
-			docsAskRowWriteStep("the request's row moved to the version", holdDocsTableWrites("asks")),
+			r.ownerStep(), settlementFenceStep(), r.docsBlockNodesStep(),
+			r.docsBlockRowsAt("insert into document_blocks ("),
+			docsAskRowWriteStep("the request's row moved to the version", holdDocsTableWrites(r, "asks")),
 			{
 				name: "the move's event", order: docsEventStep,
-				hold: holdDocsTableWrites("events"), at: docsEventStatement,
+				hold: holdDocsTableWrites(r, "events"), at: docsEventStatement,
 				takes: []docsTableLock{{"events", docsRowExclusiveMode}},
 			},
 			{
@@ -329,23 +328,11 @@ func (r *docsWriterRig) settledCarry() docsWriter {
 func (r *docsWriterRig) openMarkedApprovalRequest(t *testing.T, ctx context.Context, document, name string, agent model.Actor, version int) string {
 	t.Helper()
 	documents := []model.AskApprovalDocument{{ArtifactID: document, Name: name, Version: version, RequestedVersion: version}}
-	approval, err := EncodeApproval(&model.AskApproval{Documents: documents})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var request string
-	if err := r.database.Pool.QueryRow(ctx, `
-		insert into asks (issue_key, author, question, options, urgency, kind, approval)
-		values ($1, jsonb_build_object('kind', 'session', 'id', $2::text), $3,
-			'[{"label":"Approve"},{"label":"Request changes"}]', 'high', 'approval', $4)
-		returning id::text
-	`, coreIssue, agent.ID, ApprovalQuestion(documents, "Ships it."), approval).Scan(&request); err != nil {
-		t.Fatalf("store the approval request of %s: %v", name, err)
-	}
-	if _, err := graphcensus.BackfillAsks(ctx, r.database); err != nil {
-		t.Fatalf("state the approval request of %s on its node: %v", name, err)
-	}
-	return request
+	return openIssueAsk(t, r.database, coreIssue, asks.New{
+		Author: agent, Kind: "approval", Question: asks.ApprovalQuestion(documents, "Ships it."),
+		Options: []model.AskOption{{Label: "Approve"}, {Label: "Request changes"}}, Urgency: "high",
+		Approval: &model.AskApproval{Documents: documents},
+	})
 }
 
 func (r *docsWriterRig) answerStateCaused(ctx context.Context, ask, state, eventType string) error {
@@ -410,8 +397,8 @@ func docsCausedPlainTuplesStep(name, cause string, hold func(t *testing.T, ctx c
 	return step
 }
 
-func docsBlockRowsAt(at string) docsStep {
-	step := docsBlockRowsStep("the block nodes")
+func (r *docsWriterRig) docsBlockRowsAt(at string) docsStep {
+	step := r.docsBlockRowsStep("the block nodes")
 	step.at = at
 	return step
 }
@@ -437,20 +424,25 @@ const docsGateFunction = `
 
 var docsGateKeys atomic.Int64
 
+func makeDocsGate(t *testing.T, ctx context.Context, r *docsWriterRig, holder pgx.Tx, operation, table, level string) {
+	t.Helper()
+	key := 1_150_000_000 + docsGateKeys.Add(1)
+	trigger := fmt.Sprintf(`create trigger lock_steps_gate_%d before %s on %s %s execute function lock_steps_gate('%d')`,
+		key, operation, table, level, key)
+	for _, statement := range []string{docsGateFunction, trigger} {
+		if _, err := r.database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("make the gate before %s on %s: %v", operation, table, err)
+		}
+	}
+	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock($1)`, key); err != nil {
+		t.Fatalf("hold the gate before %s on %s: %v", operation, table, err)
+	}
+}
+
 func gatedDocsWrites(r *docsWriterRig, operation, table string, when func() string) func(t *testing.T, ctx context.Context, holder pgx.Tx, run docsRun) {
 	return func(t *testing.T, ctx context.Context, holder pgx.Tx, _ docsRun) {
 		t.Helper()
-		key := 1_150_000_000 + docsGateKeys.Add(1)
-		trigger := fmt.Sprintf(`create trigger lock_steps_gate_%d before %s on %s for each row when (%s) execute function lock_steps_gate('%d')`,
-			key, operation, table, when(), key)
-		for _, statement := range []string{docsGateFunction, trigger} {
-			if _, err := r.database.Pool.Exec(ctx, statement); err != nil {
-				t.Fatalf("make the gate of %s: %v", table, err)
-			}
-		}
-		if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock($1)`, key); err != nil {
-			t.Fatalf("hold the gate of %s: %v", table, err)
-		}
+		makeDocsGate(t, ctx, r, holder, operation, table, "for each row when ("+when()+")")
 	}
 }
 

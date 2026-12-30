@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# to the working tree. The in-repo corpus (testdata/corpus/*.md, testdata/corpus-display/*.md and
-# testdata/diffcorpus/*.md, inputs the differential alone reads) is always read; each --corpus adds
-# a JSONL file of {"id", "md"} lines, or every *.jsonl in a directory, ids prefixed with the file's
-# name. It prints the counts and exits non-zero when
 set -euo pipefail
 
 gen=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -101,7 +97,7 @@ build() {
     cp "$pmdoc/differential_test.go" "$tree/"
     if [ "${3:-}" = drop-judgment ]; then rm -f "$tree/differential_gate_test.go"; fi
   fi
-  (cd "$tree" && GOWORK=off go test -c -o "$out/$1.test" .)
+  (cd "$tree" && GOWORK=off go test -tags testhooks -c -o "$out/$1.test" .)
 }
 if [ "$built" = 1 ]; then
   if [ "$no_base" = 0 ]; then cp "$base_build/pmdoc.test" "$out/base.test"; fi

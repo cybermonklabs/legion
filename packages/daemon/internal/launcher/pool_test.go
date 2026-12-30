@@ -4,12 +4,15 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"maps"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,7 +20,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -297,6 +302,29 @@ func newFakePoolDaemon(t *testing.T, adoption shimwire.LauncherAdopt) *fakePoolD
 	return d
 }
 
+// newFakeTLSPoolDaemon is newFakePoolDaemon behind the daemon's TLS worker stream: it answers the
+// launcher's connections on wss://<its address>/stream, and writes the CA file a launcher trusts
+// it by.
+func newFakeTLSPoolDaemon(t *testing.T, adoption shimwire.LauncherAdopt) (d *fakePoolDaemon, address, caFile string) {
+	t.Helper()
+	d = &fakePoolDaemon{adoption: adoption, hellos: make(chan shimwire.LauncherHello, 16), answers: make(chan shimwire.LauncherAdoptResult, 4)}
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := transport.Upgrade(w, r, clock.Real())
+		if err != nil {
+			return
+		}
+		d.serve(conn)
+	}))
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	d.listener = server.Listener
+	caFile = filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return d, "wss://" + server.Listener.Addr().String() + transport.Path, caFile
+}
+
 func (d *fakePoolDaemon) serve(conn net.Conn) {
 	defer conn.Close()
 	reader := shimwire.NewReader(bufio.NewReader(conn))
@@ -401,12 +429,27 @@ func received[T any](ctx context.Context, t *testing.T, frames <-chan T, done <-
 func TestPoolLauncherServesRolesAfterAdoption(t *testing.T) {
 	t.Parallel()
 	dir := poolRolesDir(t)
-	adoption := testAdoption(dir, "ACME-7")
-	d := newFakePoolDaemon(t, adoption)
+	d := newFakePoolDaemon(t, testAdoption(dir, "ACME-7"))
+	checkPoolLauncherServesRolesAfterAdoption(t, dir, d, "tcp://"+d.listener.Addr().String(), "")
+}
+
+// The pool connection takes the worker stream's transport as each role's connection does, so a
+// warm pod's launcher told to connect to wss:// says its pool hello over TLS. The control: a pool
+// connection that dials the address as TCP never reaches the daemon, and the pool hello never
+// arrives.
+func TestPoolLauncherServesRolesAfterAdoptionOverTLS(t *testing.T) {
+	t.Parallel()
+	dir := poolRolesDir(t)
+	d, address, caFile := newFakeTLSPoolDaemon(t, testAdoption(dir, "ACME-7"))
+	checkPoolLauncherServesRolesAfterAdoption(t, dir, d, address, caFile)
+}
+
+func checkPoolLauncherServesRolesAfterAdoption(t *testing.T, dir string, d *fakePoolDaemon, connect, caFile string) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	cfg := Config{
-		Connect: "tcp://" + d.listener.Addr().String(), Sandbox: "pool-legion-acme-widgets-0a1b2c3d-0", PodUID: "uid-pool",
+		Connect: connect, StreamCAFile: caFile, Sandbox: "pool-legion-acme-widgets-0a1b2c3d-0", PodUID: "uid-pool",
 		RolesDir: dir, Roles: poolRoles, Pool: true, StopGrace: time.Second, LeakCheckDir: t.TempDir(), WatchmanDir: t.TempDir(),
 	}
 	done := make(chan error, 1)
