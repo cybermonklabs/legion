@@ -169,6 +169,36 @@ func TestAJobAttemptNotedWhileItsRecordIsMadeIsPlaced(t *testing.T) {
 	}
 }
 
+func TestARecordWhoseCreateLostItsAnswerTakesInItsPendingAttempts(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	writer := openStore(t, conn)
+	h := head{"example-org", "example-repo", "68", fmt.Sprintf("%040x", 0x68)}
+	noteBeforeRecord(t, writer, h, 6802)
+	var landed sync.Once
+	writer.casHook = func(key string) {
+		if key != h.key() {
+			return
+		}
+		landed.Do(func() {
+			buf, err := encodeRecord(&State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, RunsWhole: true})
+			if err == nil {
+				_, err = writer.kv().Create(key, buf)
+			}
+			if err != nil {
+				t.Errorf("land the create whose answer is lost: %v", err)
+			}
+		})
+	}
+	if _, err := writer.Record(t.Context(), pendingRun(h, "b", 6802)); err != nil {
+		t.Fatalf("record the run: %v", err)
+	}
+	if got := getState(t, writer, h.owner, h.repo, h.number, h.sha).JobAttempts[6802]; got != 2 {
+		t.Fatalf("the record places job 6802 in attempt %d, want 2 from the pending entry", got)
+	}
+}
+
 // A re-run job's attempt that a listener notes after another listener made the record of its
 // commit, while its own copy has not seen that record yet, is placed on the record: it finds the
 // record on the stream's leader once it kept the note in the pending entry. The noting store's copy

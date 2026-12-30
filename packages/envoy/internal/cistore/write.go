@@ -149,7 +149,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		})
 		switch {
 		case err == nil:
-			b.created = rev == 0
+			b.created = b.created || rev == 0
 			b.written = true
 			bounded.warn(s.logger, identity)
 			return bounded.refused
@@ -160,9 +160,11 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		case kvErrorLasts(err):
 			return err
 		case bus.IsCASConflict(err):
+			b.created = b.created || rev == 0
 			fromLeader, refused = true, true
 			retryErr = errors.New("cistore: record exceeded CAS budget")
 		default:
+			b.created = b.created || rev == 0
 			retryErr = err
 		}
 	}
