@@ -289,7 +289,13 @@ go_test(
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
     shards = 5,  # keep
-    tags = ["resources:memory:9600"],  # keep
+    # Without the build service, CI runs these tests on a runner of 4 CPUs. There the five shards ran
+    # side by side, and each one ran out of its 300 s. cpu:4 runs one shard at a time on such a runner;
+    # a machine of more CPUs runs more of them at once.
+    tags = [
+        "cpu:4",
+        "resources:memory:9600",
+    ],  # keep
     tools = [
         "git",
         "postgresql",
