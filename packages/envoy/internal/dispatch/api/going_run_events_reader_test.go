@@ -395,7 +395,7 @@ func TestTheEndOfARunKeepsItsStateWithoutAReasonThatNamesAHiddenIssue(t *testing
 	}
 	end(claim.Run.ID, claim.Run.LeaseToken, open)
 
-	check := func(reader string, handler http.Handler, token, reason string, told bool) {
+	check := func(reader string, handler http.Handler, token, reason string) {
 		t.Helper()
 		var res *httptest.ResponseRecorder
 		if token == "" {
@@ -405,13 +405,10 @@ func TestTheEndOfARunKeepsItsStateWithoutAReasonThatNamesAHiddenIssue(t *testing
 		}
 		requireCommandStatus(t, "read the run", res, http.StatusOK)
 		run := decodeBody[goingRunWithPlan](t, res)
-		if run.State != "failed" || (run.StopReason != nil) != told || told && *run.StopReason != reason {
-			t.Errorf("%s reads a run that ended with %q as %s, want failed with the reason told: %t", reader, reason, res.Body, told)
+		if run.State != "failed" || run.StopReason == nil || *run.StopReason != unknownEndWords || strings.Contains(res.Body.String(), reason) {
+			t.Errorf("%s reads a run that ended with %q as %s, want failed with the reason %q", reader, reason, res.Body, unknownEndWords)
 		}
-		want := map[string]any{"state": "failed", "offers": []any{}}
-		if told {
-			want["reason"] = reason
-		}
+		want := map[string]any{"state": "failed", "offers": []any{}, "reason": unknownEndWords}
 		events := replayEvents(t, handler, paths[reason], token, "")
 		var last map[string]any
 		if data, ok := strings.CutPrefix(events[len(events)-1], "end "); !ok || json.Unmarshal([]byte(data), &last) != nil ||
@@ -420,12 +417,12 @@ func TestTheEndOfARunKeepsItsStateWithoutAReasonThatNamesAHiddenIssue(t *testing
 		}
 	}
 	for _, reason := range []string{hidden, open} {
-		check("control: alice", w.alice, "", reason, true)
-		check("a token for "+commandWitnessProject+" alone", w.handler, token, reason, reason == open)
+		check("alice", w.alice, "", reason)
+		check("a token for "+commandWitnessProject+" alone", w.handler, token, reason)
 	}
 	w.leaveVault(t, private)
 	for _, reason := range []string{hidden, open} {
-		check("alice, who lost VAULT,", w.alice, "", reason, reason == open)
+		check("alice, who lost VAULT,", w.alice, "", reason)
 	}
 }
 
@@ -745,8 +742,8 @@ func TestTheWordsOfARunReachOnlyAReaderWhoStillSeesWhatTheRunRead(t *testing.T) 
 	hidden, visible := read(private), read(issue)
 	replied := func(result, reply string) string {
 		path := w.ask(t, goingRunInput{Words: "close the login bugs", Line: "do"})
-		w.readThrough(t, path, result)
 		client, lease := e4Lease(t, w.server, strings.TrimPrefix(path, commandBarRuns+"/"))
+		w.readThrough(t, path, result)
 		if _, err := client.Frames(t.Context(), agentwire.FramesRequest{Run: lease.Run, LeaseToken: lease.LeaseToken,
 			Frames: []agentwire.Frame{{Name: "call", Data: commandJSON(t, map[string]string{"label": "Read the issue"})},
 				{Name: "reply", Data: commandJSON(t, map[string]string{"text": reply})}}}); err != nil {
