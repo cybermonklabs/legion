@@ -1,0 +1,5 @@
+src/__tests__/native-session-live-gate.test.ts
+src/__tests__/native-session-page-places.test.ts
+src/__tests__/native-session-stop.test.ts
+src/__tests__/native-session-tries.test.ts
+src/__tests__/native-session-unfit.test.ts

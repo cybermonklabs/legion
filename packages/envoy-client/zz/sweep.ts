@@ -1,0 +1,49 @@
+// bun zz/sweep.ts <workers> <test files...>: which of the listed changes no test of these files sees
+import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { basename } from "node:path";
+import { editsOf, mutants, mutated } from "./mutants";
+
+const root = new URL("..", import.meta.url).pathname;
+const [workers = "8", ...files] = process.argv.slice(2);
+const { found, missing } = mutants(root);
+console.log(`SWEEP found ${found.length}, missing ${missing.map(({ n }) => n).join(",")}`);
+const out: { n: number; text: string }[] = [];
+const names = [...new Set(found.map(({ file }) => file))];
+const fresh = names.flatMap((file) => {
+  const old = editsOf(`${root}zz/old`, file).map(({ what }) => what);
+  return editsOf(root, file).filter(({ what }) => {
+    const at = old.indexOf(what);
+    if (at !== -1) old.splice(at, 1);
+    return at === -1;
+  });
+});
+console.log(`and ${fresh.length} of lines that changed`);
+const only = process.env.ONLY?.split(",").map(Number);
+const queue = [...found, ...fresh.map((edit, i) => ({ ...edit, n: 1001 + i, was: 0 }))].filter(
+  ({ n }) => only === undefined || only.includes(n)
+);
+const play = async (): Promise<void> => {
+  for (let m = queue.shift(); m !== undefined; m = queue.shift()) {
+    const dir = `${root}zz/m${m.n}`;
+    mkdirSync(`${dir}/src/__tests__`, { recursive: true });
+    cpSync(`${root}src`, `${dir}/src`, { recursive: true, filter: (from) => !from.includes("__tests__") });
+    cpSync(`${root}test/native`, `${dir}/test/native`, { recursive: true });
+    for (const file of files) cpSync(`${root}${file}`, `${dir}/src/__tests__/${basename(file)}`);
+    writeFileSync(`${dir}/${m.file}`, mutated(readFileSync(`${root}${m.file}`, "utf8"), m));
+    const run = Bun.spawn(["bun", "test", "--timeout", "60000", ...files.map((f) => `./src/__tests__/${basename(f)}`)], {
+      cwd: dir,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [a, b] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text()]);
+    await run.exited;
+    const failed = [...(a + b).matchAll(/^\(fail\) (.*?)(?: \[[\d.]+ms\])?$/gm)].map(([, name]) => name);
+    const passed = /^\s*(\d+) pass/m.exec(a + b)?.[1];
+    const what = failed.length > 0 ? `SEEN by ${failed.length}: ${failed.slice(0, 4).join(" ## ")}` : passed === undefined ? "BROKEN" : "NOT SEEN";
+    out.push({ n: m.n, text: `#${m.n} ${m.file.replace("src/native/", "")}:${m.line} ${what} | ${m.what.slice(0, 110)}` });
+    rmSync(dir, { recursive: true });
+  }
+};
+await Promise.all(Array.from({ length: Number(workers) }, play));
+out.sort((x, y) => x.n - y.n);
+for (const { text } of out) console.log(text);

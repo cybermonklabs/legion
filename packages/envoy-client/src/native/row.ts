@@ -46,7 +46,7 @@ export function put<T>(
 ): Row<T> {
   const entries = [...row.entries];
   for (const { key, item } of items) {
-    const gone = entries.findIndex((entry) => entry.key === key && isGone(entry));
+    const gone = entries.findIndex((entry) => entry.key === key);
     const old = entries[gone];
     const place: Place =
       old !== undefined && row.paused ? { kind: "put-off", at: row.answeredAt } : WAITING;
@@ -175,9 +175,7 @@ export function holdBack<T>(row: Row<T>, key: string, since: number): Row<T> {
   return {
     ...row,
     entries: row.entries.map((entry) =>
-      entry.key === key && isWaiting(entry)
-        ? { ...entry, place: { kind: "put-off", at: since } }
-        : entry
+      entry.key === key ? { ...entry, place: { kind: "put-off", at: since } } : entry
     ),
   };
 }
