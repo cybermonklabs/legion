@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  An edge listener that cannot read the repositories of its projects checks who may register a
+  session before it renews the session's entry, its roles and its presence.
+  A caller without the session's key is answered 403.
+  Where the session's own record cannot be read either, the session's token still renews them.
+time: 2026-12-30T21:30:00Z
+custom:
+  Issue: INFRA-8535
