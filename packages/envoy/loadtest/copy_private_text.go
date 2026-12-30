@@ -521,6 +521,27 @@ func publicRepositoriesSQL(byTable map[string][]copyRepoColumn) string {
 	return repositoryOwnersSQL(byTable, `select repo from named where not private order by 1`)
 }
 
+func readCopyRepositories(ctx context.Context, pool *store.Pool, byTable map[string][]copyRepoColumn, privateProjects []string) (private, public []string, documented map[string]bool, err error) {
+	rows, err := pool.Query(ctx, privateRepositoriesSQL(byTable), privateProjects)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("read the private repositories: %w", err)
+	}
+	if private, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+		return nil, nil, nil, fmt.Errorf("read the private repositories: %w", err)
+	}
+	if documented, err = privateDocumentRepositories(ctx, pool, privateProjects); err != nil {
+		return nil, nil, nil, err
+	}
+	rows, err = pool.Query(ctx, publicRepositoriesSQL(byTable), privateProjects)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("read the repositories a public owner names: %w", err)
+	}
+	if public, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+		return nil, nil, nil, fmt.Errorf("read the repositories a public owner names: %w", err)
+	}
+	return private, public, documented, nil
+}
+
 const copyRepositoryImageDraws = 64
 
 func copyRepositoryImage(seed uint64, repo string, attempt int) string {
@@ -532,59 +553,13 @@ func copyRepositoryImage(seed uint64, repo string, attempt int) string {
 	return "private-" + hex.EncodeToString(sum[:4]) + "/repo-" + hex.EncodeToString(sum[4:9])
 }
 
-func scrubPrivateRepositories(ctx context.Context, database *store.Store, privateProjects []string, seedBase uint64, checkpoint *copyScrubCheckpoint) ([]copyRename, error) {
-	const stage = "repositories"
-	var saved struct {
-		Repos  []string `json:"repos"`
-		Names  []string `json:"names"`
-		Reseed []string `json:"reseed"`
+func nameCopyRepositories(seed uint64, private, public []string, documented map[string]bool) ([]copyRename, error) {
+	renames, held := make([]copyRename, len(private)), map[string]bool{}
+	for i, repo := range private {
+		renames[i] = copyRename{old: repo, new: copyRepositoryImage(seed, repo, 0)}
+		held[repo], held[renames[i].new] = true, true
 	}
-	renamesOf := func() []copyRename {
-		renames := make([]copyRename, len(saved.Repos))
-		for i, repo := range saved.Repos {
-			renames[i] = copyRename{old: repo, new: saved.Names[i]}
-		}
-		return renames
-	}
-	if done, err := checkpoint.stage(ctx, stage, &saved); err != nil {
-		return nil, err
-	} else if done {
-		if len(saved.Repos) != len(saved.Names) {
-			return nil, fmt.Errorf("the saved repository stage names %d private repositories and %d made-up names", len(saved.Repos), len(saved.Names))
-		}
-		return renamesOf(), reseedDocuments(ctx, database, saved.Reseed)
-	}
-	pool := database.Pool
-	byTable, err := keptTextColumns(ctx, pool)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := pool.Query(ctx, privateRepositoriesSQL(byTable), privateProjects)
-	if err != nil {
-		return nil, fmt.Errorf("read the private repositories: %w", err)
-	}
-	repos, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read the private repositories: %w", err)
-	}
-	documented, err := privateDocumentRepositories(ctx, pool, privateProjects)
-	if err != nil {
-		return nil, err
-	}
-	rows, err = pool.Query(ctx, publicRepositoriesSQL(byTable), privateProjects)
-	if err != nil {
-		return nil, fmt.Errorf("read the repositories a public owner names: %w", err)
-	}
-	public, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read the repositories a public owner names: %w", err)
-	}
-	saved.Repos, saved.Names = repos, make([]string, len(repos))
-	for i, repo := range repos {
-		saved.Names[i] = copyRepositoryImage(seedBase, repo, 0)
-	}
-	held := map[string]bool{}
-	for _, repo := range slices.Concat(repos, public, saved.Names) {
+	for _, repo := range public {
 		held[repo] = true
 	}
 	for _, repo := range slices.Sorted(maps.Keys(documented)) {
@@ -592,16 +567,53 @@ func scrubPrivateRepositories(ctx context.Context, database *store.Store, privat
 			continue
 		}
 		attempt := 0
-		for held[copyRepositoryImage(seedBase, repo, attempt)] {
+		for held[copyRepositoryImage(seed, repo, attempt)] {
 			if attempt++; attempt == copyRepositoryImageDraws {
 				return nil, fmt.Errorf("every made-up repository for %s, which only private documents name, is held after %d draws", repo, copyRepositoryImageDraws)
 			}
 		}
-		name := copyRepositoryImage(seedBase, repo, attempt)
+		name := copyRepositoryImage(seed, repo, attempt)
 		held[repo], held[name] = true, true
-		saved.Repos, saved.Names = append(saved.Repos, repo), append(saved.Names, name)
+		renames = append(renames, copyRename{old: repo, new: name})
 	}
-	renames := renamesOf()
+	return renames, nil
+}
+
+func scrubPrivateRepositories(ctx context.Context, database *store.Store, privateProjects []string, seedBase uint64, checkpoint *copyScrubCheckpoint) ([]copyRename, error) {
+	const stage = "repositories"
+	var saved struct {
+		Repos  []string `json:"repos"`
+		Names  []string `json:"names"`
+		Reseed []string `json:"reseed"`
+	}
+	if done, err := checkpoint.stage(ctx, stage, &saved); err != nil {
+		return nil, err
+	} else if done {
+		if len(saved.Repos) != len(saved.Names) {
+			return nil, fmt.Errorf("the saved repository stage names %d private repositories and %d made-up names", len(saved.Repos), len(saved.Names))
+		}
+		renames := make([]copyRename, len(saved.Repos))
+		for i, repo := range saved.Repos {
+			renames[i] = copyRename{old: repo, new: saved.Names[i]}
+		}
+		return renames, reseedDocuments(ctx, database, saved.Reseed)
+	}
+	pool := database.Pool
+	byTable, err := keptTextColumns(ctx, pool)
+	if err != nil {
+		return nil, err
+	}
+	repos, public, documented, err := readCopyRepositories(ctx, pool, byTable, privateProjects)
+	if err != nil {
+		return nil, err
+	}
+	renames, err := nameCopyRepositories(seedBase, repos, public, documented)
+	if err != nil {
+		return nil, err
+	}
+	for _, repo := range renames {
+		saved.Repos, saved.Names = append(saved.Repos, repo.old), append(saved.Names, repo.new)
+	}
 
 	tx, err := pool.Begin(ctx)
 	if err != nil {

@@ -381,6 +381,9 @@ func scrubPrivateData(ctx context.Context, database *store.Store, explicitPrivat
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := scrubPrivatePaths(ctx, database.Pool, colTypes, privateProjects, seedBase, checkpoint); err != nil {
+		return nil, nil, err
+	}
 
 	tables := orderedScrubTables()
 	for _, table := range tables {
