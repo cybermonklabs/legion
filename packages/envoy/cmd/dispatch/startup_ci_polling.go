@@ -77,7 +77,8 @@ func (s *startupState) runLegacyCIPolling(ctx context.Context, record githubread
 					tick := firstTick
 					stopped.Go(func() {
 						startup := clock.NewTicker(clock.Real(), s.ciReconcileInterval, tick == duty.TickAtStart)
-						if s.serving != nil {
+						// The immediate test pass needs the process identity for its history row.
+						if s.boot.CIReconcileAtStart && s.serving != nil {
 							select {
 							case <-s.serving:
 							case <-runCtx.Done():

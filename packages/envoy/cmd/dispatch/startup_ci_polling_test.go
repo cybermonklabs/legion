@@ -57,6 +57,7 @@ func TestLegacyCIPollingRetriesModeReadWithoutWake(t *testing.T) {
 			runner:              jobRunner{roles: roles.All},
 			leases:              leases,
 			boot:                boot,
+			serving:             make(chan struct{}),
 		}
 		startLegacyPollingForTest(t, s)
 		deadline := time.After(30 * time.Second)
