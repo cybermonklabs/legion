@@ -365,7 +365,9 @@ func editCall(row Row, values map[string]json.RawMessage) (Row, error) {
 }
 
 func queried(row Row, member string) bool {
-	return slices.ContainsFunc(row.Values, func(value goingapi.Value) bool { return value.In == "query" && value.Name == member })
+	return slices.ContainsFunc(row.Values, func(value goingapi.Value) bool {
+		return value.In == "query" && value.Name == member && value.Editable
+	})
 }
 
 func editQuery(query map[string]string, member string, value any) (map[string]string, error) {
