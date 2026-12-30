@@ -380,8 +380,6 @@ func (w *window) line(i int, v PullRequestVerdict, tops []int) string {
 	return name + ": no ready pull request of higher delivery rank conflicts with it." + notes
 }
 
-// askedNumbers is each pull request the judgement could not tell apart from a holder of this one,
-// by an unread fact of its own, in order.
 func askedNumbers(v PullRequestVerdict) []int {
 	var numbers []int
 	for _, fact := range v.Unread {
@@ -401,8 +399,6 @@ func askedText(v PullRequestVerdict) string {
 	return ": the window cannot tell whether " + strings.Join(pullNames(numbers, nil), " or ") + " holds it"
 }
 
-// alsoAskedText is the sentence a not-judged line adds beside the holders it confirmed: the pull
-// requests it could not tell apart from another holder, without those it already names.
 func alsoAskedText(v PullRequestVerdict) string {
 	numbers := slices.DeleteFunc(askedNumbers(v), func(n int) bool {
 		return slices.ContainsFunc(v.confirmed, func(h Holder) bool { return h.Number == n })

@@ -117,8 +117,6 @@ type Holder struct {
 
 // PullRequestVerdict is the window's verdict of one pull request, and its line in its head's
 // summary. Wait is what a pull request that waits for the queue cap (WaitsForCap) waits on.
-// Asked names, by a fact of Unread, the pull request whose fact it is and which the window could
-// not tell apart from a holder of this one, so the title and the line can say so.
 type PullRequestVerdict struct {
 	Number              int
 	Kind                VerdictKind
@@ -583,11 +581,6 @@ func (w *window) queueEntry(q int) bool {
 	return w.queueHolder(q) || w.queueUnread(q)
 }
 
-// mayHold is whether a read this pass still owes could make q hold a pull request it is asked
-// about: the window would judge q at all (subject), or its queue place is unread and it may be in
-// the queue; and its own readiness reads ready, reads unread, or is the merge bot's to answer. A
-// pull request that is not ready for a reason no read clears, a change a reviewer asked for for
-// instance, holds nothing whatever the unread fact says, so the check never names it.
 func (w *window) mayHold(i int) bool {
 	if w.ruledOut(i) {
 		return false
@@ -598,25 +591,6 @@ func (w *window) mayHold(i int) bool {
 	return w.subject(i) && (w.readiness[i].Ready || w.readiness[i].Unread != "" || w.botUnread(i) != "")
 }
 
-// ruledOut is whether i cannot land for a reason no read of this pass clears, so no unread fact
-// of i can make it a holder. A pull request the merge queue holds, or whose queue place is
-// unread, and one in a merge group the bot has in flight, are ruled out by none of these: the
-// queue lands what it holds, and a group in flight holds what it conflicts with (judgeRun),
-// whatever they say.
-//
-//   - Its approval is refused on facts read at its head (approvalRefused): a request for changes
-//     stands, fewer approvals stand than its base's review rules ask for (one where they are
-//     unread, the fewest any rules ask for), a code owner set has no approval that counts, or its
-//     approval check did not pass. Reading the review rules of its base can only raise how many
-//     approvals it needs, so it clears none of these. Where the state at its head is unread,
-//     those facts may be of an older head, so they rule out nothing.
-//   - The review rules of its base are read and require a rule the window cannot enforce
-//     (unenforcedRule): its readiness reads that rule unread at every read, so it is never ready.
-//   - Where the merge bot decides what lands, the bot refuses it on a fact no read changes
-//     (mergebot.Ready, View.WouldTake): its head branch is in a fork, its body names an issue key
-//     that names no issue (ClaimIssueMissing, set only once its link read is settled), the bot
-//     excluded its head, or the bot already answered for its head this pass that it does not take
-//     it, with no fact unread (Takes; a failed acceptance of its issue, for instance).
 func (w *window) ruledOut(i int) bool {
 	p := w.prs[i]
 	if p.Queued || QueuePlaceUnread(p) || w.flying[i] {
@@ -1046,7 +1020,7 @@ func mergeAsked(into, from map[string]int) map[string]int {
 
 func (w *window) canDeferPeerRead(i int) bool {
 	p := w.prs[i]
-	if QueuePlaceUnread(p) {
+	if !w.readiness[i].Ready || QueuePlaceUnread(p) {
 		return false
 	}
 	if w.s.Bot == nil {
@@ -1217,7 +1191,7 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 		return judgement{kind: NotJudged, confirmed: confirmed, unread: unread, subjectUnread: true, unanswered: true, runUnread: runUnread, asked: mayHold,
 			conflictReadOnly: unread.kinds == unreadConflict && !baseConflict && len(holders) == 0}
 	case len(holders) > 0:
-		return judgement{kind: Held, holders: holders, unread: unread, subjectUnread: subjectUnread, runUnread: runUnread, baseSettled: baseSettled}
+		return judgement{kind: Held, holders: holders, unread: unread, subjectUnread: subjectUnread, runUnread: runUnread, baseSettled: baseSettled, asked: mayHold}
 	case len(unread.names) > 0:
 		return judgement{kind: NotJudged, unread: unread, subjectUnread: subjectUnread, runUnread: runUnread, baseSettled: baseSettled, asked: mayHold,
 			peerReadOnly: unread.kinds == unreadPeer && !baseConflict && w.canDeferPeerRead(i)}
@@ -1441,7 +1415,7 @@ func (w *window) combineHead(head string, members []int, own []judgement, tops [
 				mine[k] = judged[k]
 				continue
 			case best == 2:
-				judged[k] = judgement{kind: Held, holders: holders}
+				judged[k] = judgement{kind: Held, holders: holders, asked: own[k].asked}
 			case best == 1:
 				judged[k] = judgement{kind: NotJudged, unread: unread, unanswered: unanswered, asked: own[k].asked,
 					peerReadOnly:     !unanswered && unread.kinds == unreadPeer && w.canDeferPeerRead(i) && (own[k].kind == Free || own[k].peerReadOnly),

@@ -72,7 +72,7 @@ func TestUnreadCarryOfStackLenderCannotFreeAConflictingHead(t *testing.T) {
 // Where that pull request is an ordinary one, the check says the window cannot tell whether it
 // holds #3. Where it is a draft the queue does not hold, it can never land, so it can hold
 // nothing: the fact stays unread and stays named, and the words that say it may hold #3 are not
-// written. A reviewer found the window writing them on 2026-12-29.
+// written.
 func TestANotJudgedCheckNamesNoDraftAsAPossibleHolder(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -126,10 +126,10 @@ func TestANotJudgedCheckNamesNoDraftAsAPossibleHolder(t *testing.T) {
 // check says the window cannot tell whether #2 holds #1, since the read can make it a holder.
 // Where a reviewer has already asked #2 for changes, no outcome of that read makes #2 ready, so it
 // can hold nothing: the fact stays unread and stays named, and #2 is not named as a possible
-// holder. A reviewer found the window naming it on 2026-12-29. The same holds where the merge bot
+// holder. The same holds where the merge bot
 // decides and has already refused #2 on every fact it reads (Take false, nothing unread), for a
-// failed acceptance of its issue for instance: the carry read changes none of them. A reviewer
-// found the window naming it on 2026-12-30. Where the bot takes #2, #2 is named.
+// failed acceptance of its issue for instance: the carry read changes none of them. Where the bot
+// takes #2, #2 is named.
 func TestANotJudgedCheckNamesNoPullRequestAlreadyRuledOut(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

@@ -975,10 +975,9 @@ func windowFree(n int) string {
 func TestAStaleRankFromAnOvertakenReadGivesNoNewSuccess(t *testing.T) {
 	t.Parallel()
 	const (
-		q, p    = "head-20", "head-30"
-		qURL    = "https://github.com/acme/widgets/pull/20"
-		pending = "failure Not judged: the Dispatch issue of #20"
-		// #30 is judged while #20's issue is unread, so #30's check names #20 as a possible holder.
+		q, p        = "head-20", "head-30"
+		qURL        = "https://github.com/acme/widgets/pull/20"
+		pending     = "failure Not judged: the Dispatch issue of #20"
 		peerPending = "failure Not judged: whether #20 holds it; the Dispatch issue of #20"
 	)
 	for _, row := range []struct {
@@ -1071,7 +1070,6 @@ func TestAQueuedPullRequestKeepsItsVerdictWhileItsLinkReadIsOwed(t *testing.T) {
 		update pull_request_window_facts set queued = false, queue_head = '' where repo = 'acme/widgets' and number = 20`); err != nil {
 		t.Fatal(err)
 	}
-	// #30 is judged while #20's issue is unread, so #30's check names #20 as a possible holder.
 	requireVerdicts(t, "with #20 dequeued and its link's read still owed", windowVerdicts(t, ctx, r.pool),
 		map[string]string{"head-20": "failure Not judged: the Dispatch issue of #20",
 			"head-30": "failure Not judged: whether #20 holds it; the Dispatch issue of #20"})
@@ -1257,9 +1255,8 @@ func TestALinkOwesNoReadToARepositoryTheWindowDoesNotRunFor(t *testing.T) {
 func TestAStampOnlyAnswerLeavesTheLinkReadOwed(t *testing.T) {
 	t.Parallel()
 	const (
-		q, p    = "head-20", "head-30"
-		pending = "failure Not judged: the Dispatch issue of #20"
-		// #30 is judged while #20's issue is unread, so #30's check names #20 as a possible holder.
+		q, p        = "head-20", "head-30"
+		pending     = "failure Not judged: the Dispatch issue of #20"
 		peerPending = "failure Not judged: whether #20 holds it; the Dispatch issue of #20"
 	)
 	for _, row := range []struct {
@@ -1345,7 +1342,6 @@ func TestARefusedHeadStampDoesNotDecideAnUnknownIssue(t *testing.T) {
 	fake.restForbidden = true
 	fake.mu.Unlock()
 
-	// #30 is judged while #20's issue is unread, so #30's check names #20 as a possible holder.
 	const want = "failure Not judged: whether #20 holds it; the Dispatch issue of #20"
 	if got := windowVerdicts(t, ctx, r.pool)["head-30"]; got != want {
 		t.Fatalf("before any read of #20: %q, want %q", got, want)
@@ -1418,7 +1414,6 @@ func TestARefusedCommitReadDoesNotSettleARemovedLink(t *testing.T) {
 		t.Fatalf("#20's commit messages were requested %d times, want %d: one read GitHub did not answer, in its attempts", reads, githubPageAttempts)
 	}
 	const pending = "failure Not judged: the Dispatch issue of #20"
-	// #30 is judged while #20's issue is unread, so #30's check names #20 as a possible holder.
 	const peerPending = "failure Not judged: whether #20 holds it; the Dispatch issue of #20"
 	requireVerdicts(t, "when the only remaining attribution read is refused", windowVerdicts(t, ctx, r.pool), map[string]string{q: pending, p: peerPending})
 

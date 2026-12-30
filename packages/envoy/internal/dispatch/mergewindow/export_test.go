@@ -109,9 +109,8 @@ func SeedConflictAnswers(e *Evaluator, repo, base string, answers Answers) {
 	e.memo(repo, base).answers = answers
 }
 
-// PeerReadDeferred is, by pull request number, whether the window would keep the run already
-// posted at its head while only a peer's facts are unread (judgement.peerReadOnly), for those
-// tests.
+// PeerReadDeferred is, by pull request number, whether the window keeps the run already posted at
+// its head while only a peer's facts are unread (judgement.peerReadOnly), for those tests.
 func PeerReadDeferred(s Snapshot, a Answers) map[int]bool {
 	deferred := map[int]bool{}
 	for _, h := range Evaluate(s, a).Heads {
@@ -120,20 +119,6 @@ func PeerReadDeferred(s Snapshot, a Answers) map[int]bool {
 		}
 	}
 	return deferred
-}
-
-// FactWaitKept is, by head, whether the window keeps the run already posted at that head because
-// every red of it is a fact that is missing, with every fact first missing now
-// (Evaluation.waitForFacts, missingSince), for those tests. The fact wait does not read a
-// pull request's readiness, nor whose fact it is.
-func FactWaitKept(s Snapshot, a Answers, now time.Time) map[string]bool {
-	e := Evaluate(s, a)
-	e.waitForFacts(s, missingSince(s, e, nil, now), now, GitHubReadBound)
-	kept := map[string]bool{}
-	for _, h := range e.Heads {
-		kept[h.Head] = len(h.waitsFor) > 0
-	}
-	return kept
 }
 
 // Budget is repo's pass budget at e and whether a pace has set it (askState), for those tests.

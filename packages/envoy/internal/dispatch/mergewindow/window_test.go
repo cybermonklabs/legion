@@ -2302,7 +2302,6 @@ func TestWindowNamesTheUnreadFactAndItsCause(t *testing.T) {
 				named = row.fact + " (" + row.shown + ")."
 			}
 			for _, n := range row.judged {
-				// With #2's trunk read as another branch it can hold nothing, so no title names it.
 				title := "Not judged: " + row.fact
 				if n != 2 && row.name != "its queue place, off the default branch" {
 					title = "Not judged: whether #2 holds it; " + row.fact

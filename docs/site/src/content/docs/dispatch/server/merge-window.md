@@ -163,11 +163,6 @@ The other pull request is one a conflict question of this verdict asked about, w
 It is named only where it could land on the default branch and hold something: a draft the queue does not hold, or a pull request whose trunk is another branch, is never named, while a pull request whose queue place is unread is, since it may be in the queue.
 Where one unread fact decides two holders, both the title and the line name the first the verdict recorded, which is true of that one and is not a complete list.
 A verdict whose unread facts decide something else, the subject's own stack or a place under the queue cap for instance, keeps the words it had, and a fact another pull request at the same head brought carries the relation that pull request recorded for it, in the title the head shows; each member's own line says only what its own judgement recorded.
-A pull request that is not ready for reasons of its own keeps its posted run while only a peer's facts are unread, as a ready one does, so a push on a pull request that conflicts with it does not turn its check red for a pass.
-That holds while the repository's required checks do not include the merge-window check or the merge-order check itself; where they do, the window publishes the not-judged run at once, because a kept run would let the pull request merge on facts the window has not read.
-The run that is kept is the one already posted, so it says what the last pass that could judge said.
-While the peer's fact is unread, a subject keeps `Held by #<holder>` and the `merge-window:held` label even where that holder has since become ineligible and holds nothing now, and the reader sees a pull request to wait for that the window would no longer name.
-The next pass that reads the peer's fact posts the current verdict, and removes the label where that read clears the hold; where it confirms a holder, the label stands.
 
 A fact of the bot's that the pass cannot read, an issue's results or design gate whose read failed among them, makes each verdict it could change not judged.
 After a failed read of an issue's results or design gate the pass is due again by itself, since no input of the window moves when that read works again: 5 seconds after the pass ends at first, and at most a minute, or at the end of a mint hold that is later for a replica with no cached check token.

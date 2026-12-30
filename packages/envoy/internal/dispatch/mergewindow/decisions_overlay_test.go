@@ -3,16 +3,14 @@ package mergewindow_test
 import (
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 // TestANotJudgedCheckSaysWhyItNamesAnotherPullRequest: #1's change conflicts with #2, which ranks
 // ahead of it and whose checks were read only at an older head, so the window judges #1 Not judged
-// on #2's checks, as the production window judged #15836 on #6854 on 2026-12-29. The title and the
+// on #2's checks. The title and the
 // line say that the window cannot tell whether #2 holds #1. Without that, both name a fact of #2
 // and no relation, and a reader of #1 takes it for a fault of #1's own.
 //
@@ -98,8 +96,6 @@ func TestANotJudgedCheckSaysWhyItNamesAnotherPullRequest(t *testing.T) {
 			if want := "Not judged: whether #3 holds it; the checks of #3 at h3"; h.Title != want {
 				t.Fatalf("the title of the head #%d shares = %q, want %q", n, h.Title, want)
 			}
-			// A member's own line carries the relation only where its own judgement recorded it, so
-			// no member reads a claim about itself that its judgement did not make.
 			if strings.Contains(v.Line, "cannot tell whether #3 holds it") {
 				lines++
 			} else if strings.Contains(v.Line, "cannot tell whether") {
@@ -130,36 +126,25 @@ func TestANotJudgedCheckSaysWhyItNamesAnotherPullRequest(t *testing.T) {
 	})
 }
 
-// TestANotReadyPullRequestKeepsItsRunThroughAPeerRead: #1 is not ready for a reason of its own and
-// the only fact it is not judged on is the checks of #2, which conflicts with it, ranks ahead and
-// pushed a head the window has not read the checks at. The window defers the peer read for it, as
-// it does for a ready pull request, because a red posted about another pull request's unread
-// checks tells the reader of #1 nothing its own run does not already say.
-//
-// The first row is the shape production shows: a census of 5.65 hours on 2026-12-29 counted 947
-// such flips of a posted verdict, 896 of them on a peer's checks, every one less than 15 minutes
-// after the peer's new head, and the subject's own required check had failed in most of them.
-// This is what turned the check of cybermonklabs/legion#15836 red twice while #6854 and #13193
-// pushed.
-//
-// The control of this change is #1 not judged on a fact of its own, its stack: no read of a peer
-// clears it, so the window defers no peer read for it. What the reader sees, the run already
-// posted at the head, is kept by the fact wait of INFRA-10216 (decisions.waitForFacts), which
-// reads neither readiness nor whose fact it is; FactWaitKept reads that, with the repository that
-// requires the window's own check as its control.
-func TestANotReadyPullRequestKeepsItsRunThroughAPeerRead(t *testing.T) {
+// TestARefusedPullRequestGetsNoWaitForAPeerRead: the only fact #1 is not judged on is the checks of
+// #2, which conflicts with it, ranks ahead and pushed a head the window has not read the checks
+// at. A ready #1 waits for that read. A refusal that Dispatch read gets no wait: a request for
+// changes, or a failed required check of #1's own, so the window publishes at once and the label
+// follows the refusal.
+func TestARefusedPullRequestGetsNoWaitForAPeerRead(t *testing.T) {
 	t.Parallel()
-	now := time.Date(2026, 12, 29, 7, 57, 48, 0, time.UTC)
 	for _, row := range []struct {
 		name   string
 		change func(*mergewindow.PullRequest)
+		wait   bool
 	}{
+		{"ready", func(*mergewindow.PullRequest) {}, true},
+		{"a reviewer asked for changes", changesRequested, false},
 		{"its own ci failed", func(p *mergewindow.PullRequest) {
 			p.PassedChecks, p.SuccessfulChecks, p.FailedChecks = nil, nil, []string{"ci-ok"}
-		}},
-		{"a reviewer asked for changes", changesRequested},
+		}, false},
 	} {
-		t.Run("only a peer's checks are unread, "+row.name, func(t *testing.T) {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			s := window(
 				pull(1, issueAt("ACME", 30), row.change),
@@ -170,35 +155,11 @@ func TestANotReadyPullRequestKeepsItsRunThroughAPeerRead(t *testing.T) {
 			if v.Kind != mergewindow.NotJudged || len(v.Unread) != 1 || v.Unread[0] != "the checks of #2 at h2" {
 				t.Fatalf("#1 = kind %v on %q, want Not judged on the checks of #2 at h2", v.Kind, v.Unread)
 			}
-			if deferred := mergewindow.PeerReadDeferred(s, a); !deferred[1] {
-				t.Errorf("#1 defers the peer read = %v, want true: a not-ready subject defers one too", deferred[1])
-			}
-			// What the reader sees is the run already posted, kept while the fact is missing. The
-			// fact wait keeps it, not the deferral above, so this reads main's behaviour at the
-			// shape this change is about, with the required check as its control.
-			if kept := mergewindow.FactWaitKept(s, a, now)[headOf(1)]; !kept {
-				t.Errorf("#1's head keeps its posted run = %v, want true", kept)
-			}
-			required := window(s.PullRequests...)
-			required.RequiredChecks = append(required.RequiredChecks, checknames.MergeWindowCheck)
-			if kept := mergewindow.FactWaitKept(required, a, now)[headOf(1)]; kept {
-				t.Errorf("#1's head keeps its posted run where the repository requires the merge-window check = %v, want false", kept)
+			if got := mergewindow.PeerReadDeferred(s, a)[1]; got != row.wait {
+				t.Errorf("#1 waits for the peer read = %v, want %v", got, row.wait)
 			}
 		})
 	}
-	t.Run("a fact of its own is unread", func(t *testing.T) {
-		t.Parallel()
-		s := window(
-			pull(1, issueAt("ACME", 30), changesRequested, func(p *mergewindow.PullRequest) { p.BaseRef, p.StackKnown = "feature", false }),
-			pull(2, issueAt("ACME", 20)),
-		)
-		a := answer(s, edge{headOf(1), headOf(2)})
-		if deferred := mergewindow.PeerReadDeferred(s, a); deferred[1] {
-			t.Errorf("#1 defers the peer read = %v, want false: no read of a peer clears its own stack", deferred[1])
-		}
-		// The fact wait is silent here: it reads neither readiness nor whose fact is missing, so
-		// it keeps this head too. The deferral above is what this change decides.
-	})
 }
 
 // TestTheDecisionJournalRecordsTheJudgementOfARelabelledRun: #2's own change conflicts with main,
@@ -257,8 +218,8 @@ func TestTheDecisionJournalRecordsTheJudgementOfARelabelledRun(t *testing.T) {
 }
 
 // TestANotJudgedCheckNamesNoPullRequestAReadCannotMakeReady: the clause claims that a read this
-// pass owes could make the named pull request a holder. Peers that no read can make ready, found
-// by reviewers of this change on 2026-12-29 and 2026-12-30, must stay unnamed, and each row has
+// pass owes could make the named pull request a holder. Peers that no read can make ready
+// must stay unnamed, and each row has
 // the same peer without its refusal as its control, which must be named in the same run.
 //
 //   - A writer's request for changes stands at #2's head while the review rules of #2's base are
@@ -286,8 +247,6 @@ func TestTheDecisionJournalRecordsTheJudgementOfARelabelledRun(t *testing.T) {
 // its head. Its control is #2 in flight with no request for changes, also named.
 func TestANotJudgedCheckNamesNoPullRequestAReadCannotMakeReady(t *testing.T) {
 	t.Parallel()
-	// named evaluates s with the worker's answer that #1 and #2 conflict, or, where pending, with
-	// that answer not given yet.
 	named := func(t *testing.T, s mergewindow.Snapshot, pending bool) bool {
 		t.Helper()
 		a := answer(s, edge{headOf(1), headOf(2)})
@@ -445,8 +404,7 @@ func TestANotJudgedCheckNamesNoPullRequestAReadCannotMakeReady(t *testing.T) {
 // answered, and the window has no answer about #3, whose checks it read at an older head. The head
 // is Held by #2 and the line names #2 as the holder, as main's verdict does; it must also keep the
 // relation the judgement recorded for #3, which the reader needs to know that the unread fact
-// listed after it belongs to a pull request that may hold #1 too. A reviewer found the line
-// dropping it on 2026-12-29.
+// listed after it belongs to a pull request that may hold #1 too.
 func TestANotJudgedLineNamesAPossibleHolderBesideAConfirmedOne(t *testing.T) {
 	t.Parallel()
 	s := window(pull(1, issueAt("ACME", 30)), pull(2, issueAt("ACME", 10)),
@@ -462,5 +420,28 @@ func TestANotJudgedLineNamesAPossibleHolderBesideAConfirmedOne(t *testing.T) {
 	}
 	if !strings.Contains(v.Line, "cannot tell whether #3 holds it too") {
 		t.Fatalf("#1's line = %q; want it to name #3 as a possible holder beside the confirmed #2", v.Line)
+	}
+}
+
+// TestAHoldWithMoreFactsThanTheReplayTriesKeepsThePossibleHolders: #1 is held by #2, which the
+// worker answered, and #3 to #7 conflict with #1 too, each with its checks read only at an older
+// head. That is more unread facts than the replay tries, so #1 is not judged with #2 confirmed,
+// and its line must still say that the window cannot tell whether #3 to #7 hold it.
+func TestAHoldWithMoreFactsThanTheReplayTriesKeepsThePossibleHolders(t *testing.T) {
+	t.Parallel()
+	older := func(p *mergewindow.PullRequest) { p.ChecksHead = "older" }
+	prs := []mergewindow.PullRequest{pull(1, issueAt("ACME", 30)), pull(2, issueAt("ACME", 10))}
+	edges := []edge{{headOf(1), headOf(2)}}
+	for n := 3; n <= 7; n++ {
+		prs = append(prs, pull(n, issueAt("ACME", 17+n), older))
+		edges = append(edges, edge{headOf(1), headOf(n)})
+	}
+	s := window(prs...)
+	h, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, edges...)).Heads, 1)
+	if v.Kind != mergewindow.NotJudged || h.Title != "Held by #2" || len(v.Unread) != 5 {
+		t.Fatalf("#1 = kind %v, title %q, unread %q; want Not judged with #2 confirmed and five unread facts", v.Kind, h.Title, v.Unread)
+	}
+	if v.Asked["the checks of #3 at h3"] != 3 || !strings.Contains(v.Line, "cannot tell whether #3 or #4 or #5 or #6 or #7 holds it too") {
+		t.Fatalf("#1 recorded %v, line %q; want each unread fact asked about its pull request, each named in the line", v.Asked, v.Line)
 	}
 }

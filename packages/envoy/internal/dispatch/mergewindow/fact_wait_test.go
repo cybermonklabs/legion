@@ -178,7 +178,6 @@ func TestTheBoundCountsForEachFactAlone(t *testing.T) {
 		}
 	}
 	r.later(mergewindow.GitHubReadBound - 10*time.Minute)
-	// #5 may hold #1, so the title names it before the fact.
 	r.requireRun(t, "one fact missing for the bound", subject, "failure", "Not judged: whether #5 holds it; the checks of #5")
 }
 
