@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  The launcher can now also run Oh My Pi over the Agent Client Protocol, beside Claude Code and Codex.
+  It answers a message for Oh My Pi when Oh My Pi's saved conversation shows it, also after a restart of the launcher.
+  It reads that conversation in the sessions database, and refuses a start of Oh My Pi over this protocol without that database.
+  When a turn ends, it waits at most 5 seconds until Oh My Pi has written the turn there, because it reads the model, the cost and an error of the model there.
+  When the controller orders a compaction, it reads in the same conversation whether Oh My Pi did it.
+  To see that Oh My Pi still answers, it asks for the list of the conversations every 20 seconds.
+  No order asks for Oh My Pi in this way yet.
+time: 2026-12-30T15:17:42Z
+custom:
+    Issue: INFRA-8609
