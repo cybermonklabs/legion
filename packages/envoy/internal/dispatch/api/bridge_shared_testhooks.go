@@ -53,33 +53,7 @@ var AppendGoingEventForTest = appendGoingEvent
 
 var AppendTaskNoticeMessagesForTest = appendTaskNoticeMessages
 
-var AskEditsAndRewriteStatementForTest = askEditsAndRewriteStatement
-
-type AskFollowersReadForTest = askFollowersRead
-
-var AskListOrderForTest = askListOrder
-
-type AskListV2ForTest = askListV2
-
-type AskRewriteAnswerForTest = askRewriteAnswer
-
-type AskRewriteRunFieldsForTest struct {
-	AskID  string
-	Person model.Actor
-	Run    string
-}
-
-func AskRewriteRunRunForTest(v *askRewriteRun) string { return v.run }
-
-var AskRowStatementForTest = askRowStatement
-
-const AskSnapshotV2QueryForTest = askSnapshotV2Query
-
-var AskThreadPageQueryAllForTest = askThreadPageQueryAll
-
-var AskThreadRowsQueryForTest = askThreadRowsQuery
-
-var AskWordingReadForTest = askWordingRead
+type AskRewriteRunForTest = askRewriteRun
 
 type AttemptClaimFieldsForTest struct {
 	Attempt   int
@@ -335,8 +309,6 @@ const InboxDismissReplyPrefixForTest = inboxDismissReplyPrefix
 
 const InboxReadLockThreadsForTest = inboxReadLockThreads
 
-var InboxRowsQueryForTest = inboxRowsQuery
-
 var IndexedCheckBlockForTest = indexedCheckBlock
 
 var IntentStateForOutcomeForTest = intentStateForOutcome
@@ -454,10 +426,6 @@ const MyRepliesStateUnreadForTest = myRepliesStateUnread
 
 var NewAgentTokenForTest = newAgentToken
 
-func NewAskRewriteRunForTest(f AskRewriteRunFieldsForTest) *askRewriteRun {
-	return &askRewriteRun{askID: f.AskID, person: f.Person, run: f.Run}
-}
-
 func NewAttemptClaimForTest(f AttemptClaimFieldsForTest) *attemptClaim {
 	return &attemptClaim{attempt: f.Attempt, claimedAt: f.ClaimedAt}
 }
@@ -566,12 +534,6 @@ type NodeStateWrittenForTest = nodeStateWritten
 var OpenAPIDocumentPathOfForTest = openAPIDocumentPathOf
 
 func OpenAPIEmitterFailuresForTest(v *openAPIEmitter) []string { return v.failures }
-
-type OpenAskForTest = openAsk
-
-type OpenAsksResponseForTest = openAsksResponse
-
-var OpenAsksStatementForTest = openAsksStatement
 
 var ParsePremortemForTest = parsePremortem
 
@@ -697,6 +659,8 @@ func SendOutcomeQueuedForTest(v *sendOutcome) bool { return v.queued }
 
 var ServedAtForTest = servedAt
 
+var ServerActingPersonForTest = (*server).ActingPerson
+
 func ServerAdviceQueryHookForTest(v *server) *func(context.Context, pgx.Tx, string) error {
 	return &v.AdviceQueryHook
 }
@@ -712,6 +676,10 @@ func ServerAfterIssueLoadForTest(v *server) *func(ctx context.Context, key strin
 var ServerAppendEventForTest = (*server).AppendEvent
 
 var ServerApplyAskRewriteForTest = (*server).applyAskRewrite
+
+var ServerAskReadsForTest = (*server).AskReads
+
+var ServerAskRoutesForTest = (*server).askRoutes
 
 var ServerBackgroundForTest = (*server).background
 
@@ -815,6 +783,8 @@ func ServerGraphExcerptLogsForTest(v *server) **slog.Logger { return &v.GraphExc
 
 var ServerHandlerRefusalOfForTest = (*server).handlerRefusalOf
 
+var ServerGraphReaderForTest = (*server).GraphReader
+
 func ServerHeartbeatChecksForTest(v *server) *atomic.Int64 { return &v.HeartbeatChecks }
 
 var ServerHeldByTheHiddenTargetCheckForTest = (*server).heldByTheHiddenTargetCheck
@@ -857,8 +827,6 @@ func ServerLiveWriterBeforePickForTest(v *server) *func(socket *core.LiveSocket,
 
 var ServerLoadArtifactForTest = (*server).LoadArtifact
 
-var ServerLoadAskForTest = (*server).loadAsk
-
 var ServerLoadCommentForTest = (*server).LoadComment
 
 var ServerLoadMessageForTest = (*server).LoadMessage
@@ -879,7 +847,7 @@ func ServerQuestionBlocksCacheForTest(v *server) **refs.QuestionBlocksCache {
 	return &v.QuestionBlocksCache
 }
 
-func ServerQuestionMapHooksForTest(v *server) **core.QuestionMapReadHooks { return &v.QuestionMapHooks }
+func ServerQuestionMapHooksForTest(v *server) **refs.QuestionHooks { return &v.QuestionMapHooks }
 
 var ServerQueueIssueCommentForTest = (*server).QueueIssueComment
 
@@ -890,6 +858,8 @@ var ServerReadCommentListBasisForTest = (*server).ReadCommentListBasis
 var ServerReadDecisionNodeForTest = (*server).ReadDecisionNode
 
 var ServerReadDisplayTreesForTest = (*server).ReadDisplayTrees
+
+var ServerReadEventsAfterIDForTest = (*server).readEventsAfterID
 
 var ServerReadGoingStreamForTest = (*server).readGoingStream
 
@@ -907,6 +877,8 @@ func ServerReceivingForTest(v *server) *core.ReceivingBodies { return &v.Receivi
 
 var ServerRecordGoingRequestForTest = (*server).recordGoingRequest
 
+var ServerRecordedActorForTest = (*server).RecordedActor
+
 func ServerReferencesBoundForTest(v *server) *time.Duration { return &v.ReferencesBound }
 
 var ServerRefuseLimitedTokenForTest = (*server).RefuseLimitedToken
@@ -922,6 +894,8 @@ func ServerRepeatFoundInFlightForTest(v *server) *func() { return &v.RepeatFound
 func ServerRequestKeyLeaseForTest(v *server) *time.Duration { return &v.RequestKeyLease }
 
 func ServerRequestKeyRenewalForTest(v *server) *time.Duration { return &v.RequestKeyRenewal }
+
+var ServerRequestReaderForTest = (*server).RequestReader
 
 var ServerRequestViewerForTest = (*server).RequestViewer
 

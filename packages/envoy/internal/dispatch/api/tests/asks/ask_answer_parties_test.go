@@ -14,8 +14,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -117,7 +117,7 @@ func TestAChangedAnswerRecordsThePartiesOfItsNewText(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Changed answer parties", "A spec")
 	ask := apitest.CreateChangeableAsk(t, handler, issue.Key)
 	first := answerWithText(t, handler, ask.ID, "Ship it. [@Planner](dispatch://agent/session-planner) takes it.", nil)
-	firstAt := core.TimestampValueForTest(first.Answer.At)
+	firstAt := apiform.Timestamp(first.Answer.At)
 	answerWithText(t, handler, ask.ID, "Ship it. [@Reviewer](dispatch://role/reviewer) confirms first.", &firstAt)
 	recorded := answeredParties(t, database, ask.ID)
 	if len(recorded) != 2 {
