@@ -2065,7 +2065,7 @@ describe("mail for a task subagent that has ended", () => {
   }
 
   test(
-    "a message that a subagent on a worker thread answers late, after one stop without an answer, is not told to its parent when it parks and comes back while the parent saves that",
+    "a message that a subagent on a worker thread answers late, after one stop without an answer, is not told to its parent when it parks, comes back and is sent the message again while the parent saves that",
     row(async (clock, files) => {
       const listener = mailListener(LISTENER_WINDOW);
       const { parent, holdSave, isSaving, endSave } = await parentWithHeldSave(
@@ -2088,7 +2088,8 @@ describe("mail for a task subagent that has ended", () => {
       await second.end("parked");
 
       const third = await parent.startThread();
-      await third.steps(40_000);
+      listener.repeat(1);
+      await third.steps(3_000);
       expect(parent.cards).toEqual([]);
       endSave();
       await third.steps(60_000);
