@@ -46,3 +46,5 @@ alter function public.delivery_rank_advance_project(text) set search_path = pg_c
 revoke execute on function public.delivery_rank_advance_project(text) from public;
 alter function public.delivery_rank_order_projects(text[]) set search_path = pg_catalog, public, pg_temp;
 revoke execute on function public.delivery_rank_order_projects(text[]) from public;
+
+do $$ begin execute format('revoke update on public.issues from %I', current_user); end $$;
