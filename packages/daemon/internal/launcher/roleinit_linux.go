@@ -57,8 +57,8 @@ func roleInit(stop context.Context, cfg RoleInitConfig) error {
 		return err
 	}
 	if cfg.MicroVM {
-		if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
-			return fmt.Errorf("role-init: make this process the child subreaper of the role's processes: %w", err)
+		if err := adoptOrphans(); err != nil {
+			return fmt.Errorf("role-init: %w", err)
 		}
 	}
 	exits := make(chan os.Signal, 1)
