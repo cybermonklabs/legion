@@ -328,6 +328,7 @@ func loadCopyTableMeta(ctx context.Context, pool *store.Pool) (map[string]*copyT
 }
 
 var copyWrittenAfter = map[string][]string{
+	"artifact_reviews":              {"artifact_versions", "artifact_version_forms"},
 	"document_block_versions":       {"artifact_versions"},
 	"search_text_versions":          {"artifact_versions"},
 	"user_threads":                  {"asks", "comments", "messages"},
@@ -1256,6 +1257,8 @@ func columnExpr(table string, rule copyTableRule, c copyColumn) (string, bool) {
 	switch {
 	case table == "check_state_serials" && (c.Name == "basis_owed" || c.Name == "parent_verification_owed"):
 		return "case when " + col + " is not null then " + copyOwedToken + " end", true
+	case table == "artifact_reviews" && c.Name == "content_sha256":
+		return copyReviewPinSQL, true
 	case c.UDT == "xid8":
 		return "", false
 	case table == "events" && c.Name == "id":
