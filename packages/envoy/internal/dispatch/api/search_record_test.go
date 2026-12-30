@@ -702,9 +702,9 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	trace.steps = append(trace.steps, searchStep{Name: searchStepColdDropped, Outcome: searchOutcomeTimedOut, Dropped: &dropped})
 	widest := slices.MaxFunc([]meaningFilteredOutcome{meaningFilteredComplete, meaningFilteredRowBound, meaningFilteredTimedOut, meaningFilteredIndexesMissing},
 		func(a, b meaningFilteredOutcome) int { return len(a.String()) - len(b.String()) })
-	passes := []searchStep{
-		{Name: searchStepFilteredPass, US: math.MaxInt64, Outcome: widest.String(), Path: "document"},
-		{Name: searchStepFilteredPass, US: math.MaxInt64, Outcome: widest.String(), Path: "comment"},
+	var passes []searchStep
+	for _, kind := range store.MeaningGraphKinds {
+		passes = append(passes, searchStep{Name: searchStepFilteredPass, US: math.MaxInt64, Outcome: widest.String(), Path: kind.Key})
 	}
 	trace.steps = append(trace.steps, passes...)
 	trace.noteShape(searchShapeMeaningAsOfScoped)
