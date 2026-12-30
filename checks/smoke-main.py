@@ -23,6 +23,8 @@ try:
     base = f'/api/v1/search/results?q={u.quote(word)}&' + u.urlencode(dict(as_of=cut))
     warm = get(base, {'Z-Embed': '0'}); say('a past-time search by meaning answers whole', warm[0] == 200 and '"degraded"' not in warm[1] and len(warm[1]) > 300, (warm[0], len(warm[1]), warm[1][:160]))
     plans = json.loads(get('/_explain')[1]); say('its plan is captured', 'page' in plans and plans['page'][0]['Execution Time'] >= 0, {k: round(p[0]['Execution Time']) for k, p in plans.items()})
+    held = {k: p[0].get('Settings') or {} for k, p in plans.items()}; want = dict(x.split('=') for x in os.environ.get('WORDS_SETTINGS', '').split(',') if x)
+    say('the words are planned under the settings of the commit, and the page is not', all(held['words'].get(k) == v and held['page'].get(k) != v for k, v in want.items()), held)
     want = os.environ.get('EXPECT_ROLE'); status, text, _ = get('/_role'); roles = json.loads(text) if status == 200 else {}
     say(f"the plans run as {want or 'the owner'}", bool(roles) and all(x['row_security'] == bool(want) and (not want or x['role'] == want and x['open'] is not None) for x in roles.values()), {k: {a: str(b)[:40] for a, b in x.items()} for k, x in roles.items()} or text)
     def nodes(n):

@@ -84,6 +84,10 @@ type zKept struct {
 	before []zKept
 }
 
+// zPlanner is a statement by which the server sets, or puts back, what the planner of its transaction does.
+// It is kept in its order with the viewer and the role, so that a statement run again has the same settings.
+var zPlanner = regexp.MustCompile(`^(set local |select set_config\(')(enable_|work_mem|hash_mem|max_parallel|parallel_|min_parallel|plan_cache_mode|jit|random_page_cost|join_collapse|from_collapse|hnsw)`)
+
 // zViewed says whether a statement tells the connection its viewer, its role, or both.
 func zViewed(sql string) (viewer, role bool) {
 	return strings.Contains(sql, "set_config('dispatch.viewer_sees'"), strings.Contains(sql, "set_config('role'")
@@ -93,7 +97,8 @@ func zViewed(sql string) (viewer, role bool) {
 func (z *zTrace) told(conn *pgx.Conn, sql string, args []any) {
 	pid, begins := conn.PgConn().PID(), strings.HasPrefix(sql, "begin")
 	viewer, role := zViewed(sql)
-	if !begins && !viewer && !role {
+	planner := !begins && zPlanner.MatchString(sql)
+	if !begins && !viewer && !role && !planner {
 		return
 	}
 	z.mu.Lock()
@@ -107,7 +112,7 @@ func (z *zTrace) told(conn *pgx.Conn, sql string, args []any) {
 	if begins {
 		_, sql, _ = strings.Cut(sql, ";")
 	}
-	if viewer || role {
+	if viewer || role || planner {
 		z.viewers[pid] = append(slices.Clone(z.viewers[pid]), zKept{sql: sql, args: args})
 	}
 }
@@ -116,7 +121,7 @@ func (z *zTrace) told(conn *pgx.Conn, sql string, args []any) {
 func (k zKept) zAs(ctx context.Context, tx pgx.Tx) error {
 	for _, one := range k.before {
 		if _, err := tx.Exec(ctx, one.sql, one.args...); err != nil {
-			return fmt.Errorf("take the viewer and role of the search: %w", err)
+			return fmt.Errorf("take the viewer, the role and the settings of the search: %w", err)
 		}
 	}
 	return nil
