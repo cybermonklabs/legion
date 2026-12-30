@@ -8,6 +8,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"sync/atomic"
+	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -25,6 +26,7 @@ const (
 	codeModelContentFilter = "MODEL_CONTENT_FILTER"
 	codeModelFailed        = "MODEL_FAILED"
 	codeAgentKilled        = "AGENT_KILLED"
+	codeOutputTokens       = "OUTPUT_TOKEN_BUDGET"
 
 	replyFrame = "reply"
 	callFrame  = "call"
@@ -35,17 +37,21 @@ const (
 // refuses an end that names any other reason.
 var EndCodes = []string{
 	codeModelCallTime, codeModelRefused, codeModelContentFilter, codeModelFailed, codeAgentKilled,
-	agentwire.CodeCallFailed, agentwire.CodeCallRefused, agentwire.CodeCallBudget,
+	agentwire.CodeCallFailed, agentwire.CodeCallRefused, agentwire.CodeCallBudget, codeOutputTokens,
 	agentwire.CodeGrantEnded, agentwire.CodeWriteNotApproved,
 	"SESSION_ENDED", "SIGN_IN_EXPIRED", "TOKEN_REVOKED", "TOKEN_EXPIRED", "MEMBERSHIP_ENDED", "SOURCE_LOST",
 }
 
-// Work is one turn of one run. NewWork builds it for a run the server handed over.
+// Work is one turn of one run. NewWork builds it for a run the server handed over. Its counters
+// are what the turn spends; the planner's reads run in parallel, so each is atomic.
 type Work struct {
 	a       *Agent
 	run     agentwire.ClaimedRun
 	step    int
-	tokens  int
+	tokens  atomic.Int64
+	model   atomic.Int64
+	pace    atomic.Int64
+	tool    atomic.Int64
 	lastTry bool
 	unsaved atomic.Bool
 }
@@ -65,11 +71,9 @@ func NewWork(a *Agent, run agentwire.ClaimedRun) *Work {
 // run the server refused at a renewal ends with that refusal.
 func (a *Agent) Work(process context.Context, run agentwire.ClaimedRun) {
 	started := a.now()
-	bounded, cancel := context.WithTimeout(process, a.runTime())
-	defer cancel()
-	ctx, stop := context.WithCancelCause(bounded)
+	ctx, stop := context.WithCancelCause(process)
 	defer stop(nil)
-	a.hold(run.ID, run.LeaseToken, stop, started.Add(a.runTime()+stuckGrace))
+	a.hold(run.ID, run.LeaseToken, stop)
 	defer a.forget(run.ID)
 	w := NewWork(a, run)
 	state, err := w.do(ctx)
@@ -81,8 +85,7 @@ func (a *Agent) Work(process context.Context, run agentwire.ClaimedRun) {
 	if lost && err != nil {
 		err = refused
 	}
-	end := agentwire.EndRequest{Run: run.ID, LeaseToken: run.LeaseToken, State: state,
-		Used: agentwire.Budget{WorkingMS: a.now().Sub(started).Milliseconds(), Tokens: w.tokens}}
+	end := agentwire.EndRequest{Run: run.ID, LeaseToken: run.LeaseToken, State: state, Used: w.used(started)}
 	switch {
 	case errors.Is(err, errRowsUnwritten):
 		a.log().Warn("dispatch: approved command-bar changes wait to be written", "run", run.ID, "error", err)
@@ -92,6 +95,20 @@ func (a *Agent) Work(process context.Context, run agentwire.ClaimedRun) {
 		a.log().Warn("dispatch: a command-bar change did not finish", "run", run.ID, "state", end.State, "error", err)
 	}
 	a.finish(ctx, end)
+}
+
+func (w *Work) used(started time.Time) agentwire.Budget {
+	return agentwire.Budget{
+		WorkingMS: w.a.now().Sub(started).Milliseconds(),
+		Tokens:    int(w.tokens.Load()),
+		ModelMS:   time.Duration(w.model.Load()).Milliseconds(),
+		PaceMS:    time.Duration(w.pace.Load()).Milliseconds(),
+		ToolMS:    time.Duration(w.tool.Load()).Milliseconds(),
+	}
+}
+
+func (w *Work) took(counter *atomic.Int64, started time.Time) {
+	counter.Add(int64(w.a.now().Sub(started)))
 }
 
 func (a *Agent) finish(ctx context.Context, end agentwire.EndRequest) {
@@ -175,6 +192,7 @@ func (w *Work) carryOut(ctx context.Context) (string, error) {
 
 func (w *Work) write(ctx context.Context, request agentwire.CallRequest) *agentwire.Error {
 	started := w.a.now()
+	defer w.took(&w.tool, started)
 	for pause := retryPause; ; pause = min(2*pause, longestPause) {
 		_, refusal := w.call(ctx, request)
 		if refusal == nil || !passing(refusal) {
@@ -280,6 +298,8 @@ func ending(err error) (state, reason string) {
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
 		return agentwire.StateFailed, codeModelCallTime
+	case errors.As(err, &fault) && fault.Fault == agentloop.FaultLength:
+		return agentwire.StateStopped, codeOutputTokens
 	case errors.As(err, &fault):
 		return agentwire.StateFailed, faultCode(fault.Fault)
 	case !errors.As(err, &refusal):

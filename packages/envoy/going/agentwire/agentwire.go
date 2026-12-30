@@ -36,7 +36,9 @@ const (
 	KindBlock    = "block"
 	KindLine     = "line"
 	KindDecision = "decision"
-	// KindGrant asks the server whether the person's grant still holds, and does nothing else.
+	// KindGrant asks the server whether the person's grant still holds. A grant call with Prose set
+	// also starts one prose call: the server charges it to the run's model calls and answers the
+	// bound of the run's level in Bound.
 	KindGrant = "grant"
 )
 
@@ -435,6 +437,7 @@ type CallRequest struct {
 	Read       string           `json:"read,omitempty"`
 	Last       bool             `json:"last,omitempty"`
 	Named      *Error           `json:"named,omitempty"`
+	Prose      bool             `json:"prose,omitempty"`
 }
 
 type DecisionRequest struct {
@@ -461,6 +464,14 @@ type CallAnswer struct {
 	Replayed    bool            `json:"replayed"`
 	Decision    *DecisionAnswer `json:"decision,omitempty"`
 	Unsaved     bool            `json:"unsaved,omitempty"`
+	Bound       *ProseBound     `json:"bound,omitempty"`
+}
+
+// ProseBound is what one prose call may spend under its run's level: the most output tokens it
+// writes and the reasoning effort it asks for.
+type ProseBound struct {
+	OutputTokens int    `json:"output_tokens"`
+	Effort       string `json:"effort"`
 }
 
 type EndRequest struct {
