@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -51,19 +52,24 @@ func readTaskWakeDestinations(ctx context.Context, db store.Queryer, event *batc
 				return nil, fmt.Errorf("task dependency wake for %s requires stored project visibility, got %q", target.issue, visibility)
 			}
 		}
+		source, sourceID, unappended := event.item, event.event.ID, false
 		if sourceProject != target.project {
 			plan, err := readTaskWakePlan(ctx, db, event.event.ID, target, sourceVisibility == model.ProjectPrivate)
 			if err != nil {
 				return nil, err
 			}
-			if plan.mode != taskWakeInline {
+			if plan.mode == taskWakeMapped || plan.mode == taskWakeComplete {
 				continue
 			}
+			if plan.mode == taskWakeAppend {
+				source, sourceID, unappended = contracts.Envelope{}, 0, true
+			}
 		}
-		dest, err := taskDependentDestination(event.item, event.event.ID, target)
+		dest, err := taskDependentDestination(source, sourceID, target)
 		if err != nil {
 			return nil, err
 		}
+		dest.unappended = unappended
 		destinations = append(destinations, dest)
 	}
 	return destinations, nil

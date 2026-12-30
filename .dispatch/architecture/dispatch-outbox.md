@@ -40,6 +40,8 @@ An already-due stored retry waits 50 ms when the scan is contended, while an ear
 A mapped pair or a completed legacy pair with its association returns before target locks; a pair that still needs a write is read again under the bounded locks.
 The hidden-target lock probe restores its caller's exact lock timeout before appending, associating or committing the target.
 Read-only backlog resolution uses the same pair planner within its repeatable-read snapshot, taking no owner lock and writing no pair or target event.
+A wake that the next send appends counts there as owed by its source event, even where that event's record refuses the inline wake, and it names the target alone.
+Once the append commits, the target event's queue row counts it in place of the source event, so no snapshot misses an owed wake or counts it under both.
 Pending target rows are read through `outbox_task_reconciliation_queue`, which holds exactly the unpublished mapped targets and their authoritative retry schedule.
 The mapping table, its queue and the trigger that schedules a mapped pair, inserted or changed from an inline one, are created in one migration after delivery state exists.
 State changes refresh that membership by target id without changing the committed event.

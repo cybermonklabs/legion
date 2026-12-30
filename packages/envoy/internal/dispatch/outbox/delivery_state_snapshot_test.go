@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"context"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -59,7 +60,11 @@ func TestDeliveryStateTaskResolutionUsesOnlyItsReadOnlySnapshot(t *testing.T) {
 		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
 		return tx
 	}
-	resolve := func(tx pgx.Tx) []string {
+	type owedWake struct {
+		subject    string
+		unappended bool
+	}
+	resolve := func(tx pgx.Tx) []owedWake {
 		t.Helper()
 		var visibility string
 		if err := tx.QueryRow(t.Context(), `select visibility from projects where key = 'AA'`).Scan(&visibility); err != nil {
@@ -75,19 +80,20 @@ func TestDeliveryStateTaskResolutionUsesOnlyItsReadOnlySnapshot(t *testing.T) {
 		if item.resolveErr != nil {
 			t.Fatalf("snapshot visibility %q resolved with %v", visibility, item.resolveErr)
 		}
-		var subjects []string
+		var owed []owedWake
 		for _, dest := range item.destinationsOf {
-			if slices.Contains([]string{"AA-2", "BB-1", "BB-2"}, dest.id) {
-				subjects = append(subjects, dest.subject)
+			if plainSendKind(dest.subject) == sendTaskDependency && item.owes(dest, nil, nil) {
+				owed = append(owed, owedWake{dest.subject, dest.unappended})
 			}
 		}
-		slices.Sort(subjects)
-		return subjects
+		return owed
 	}
 	first := begin()
-	want := []string{contracts.PrivateSubject("AA", contracts.DispatchIssueSubject("AA", "AA-2", report.TaskDependencyChangedEvent))}
+	local := contracts.DispatchIssueSubject("AA", "AA-2", report.TaskDependencyChangedEvent)
+	foreign := contracts.DispatchIssueSubject("BB", "BB-2", report.TaskDependencyChangedEvent)
+	want := []owedWake{{contracts.PrivateSubject("AA", local), false}, {inlineBB1Wake, true}, {foreign, true}}
 	if got := resolve(first); !slices.Equal(got, want) {
-		t.Fatalf("hidden source owes %v, want its same-project target alone %v", got, want)
+		t.Fatalf("hidden source owes %v, want its same-project wake and both wakes still to append %v", got, want)
 	}
 	if fingerprint() != before {
 		t.Fatal("read-only resolution changed delivery rows, pair identity, target sequence or the event id sequence")
@@ -103,11 +109,7 @@ func TestDeliveryStateTaskResolutionUsesOnlyItsReadOnlySnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	second := begin()
-	want = []string{
-		contracts.DispatchIssueSubject("AA", "AA-2", report.TaskDependencyChangedEvent),
-		inlineBB1Wake,
-		contracts.DispatchIssueSubject("BB", "BB-2", report.TaskDependencyChangedEvent),
-	}
+	want = []owedWake{{local, false}, {inlineBB1Wake, false}, {foreign, false}}
 	if got := resolve(second); !slices.Equal(got, want) {
 		t.Fatalf("next snapshot owes %v, want every wake of a public source %v", got, want)
 	}
@@ -137,7 +139,7 @@ func TestDeliveryStateTaskResolutionUsesOnlyItsReadOnlySnapshot(t *testing.T) {
 	}
 }
 
-func TestReadingAndSendingResolveTheSameWakesOfASource(t *testing.T) {
+func TestAnOwedWakeCountsOnceBeforeAndAfterTheSendResolvesIt(t *testing.T) {
 	t.Parallel()
 	database, broker := storetest.Open(t), events.NewBroker()
 	seedRecordProjects(t, database)
@@ -145,7 +147,16 @@ func TestReadingAndSendingResolveTheSameWakesOfASource(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := taskDependentIssue{project: "BB", issue: "BB-1"}
+	sourceless, err := taskDependentDestination(contracts.Envelope{}, 0, taskDependentIssue{
+		project: "BB", issue: "BB-1", visibility: model.ProjectPublic, sourceVisibility: model.ProjectPrivate,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourceless.unappended = true
+	type owedWakes struct{ bySource, byTarget int }
 	for _, visibility := range []string{model.ProjectPublic, model.ProjectPrivate} {
+		hidden := visibility == model.ProjectPrivate
 		for _, pair := range []struct {
 			name, published, refused string
 			inline, mapped           bool
@@ -170,6 +181,13 @@ func TestReadingAndSendingResolveTheSameWakesOfASource(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			delivered := recordedSet{}
+			if pair.published != "" {
+				delivered = recordedSetOf([]string{pair.published})
+			}
+			if pair.refused != "" {
+				delivered.add(pair.refused)
+			}
 			if _, err := database.Pool.Exec(t.Context(), `update events set
 				published_destinations = case when $2 = '' then '{}'::text[] else array[$2::text] end,
 				refused_destinations = case when $3 = '' then '{}'::jsonb else jsonb_build_object($3::text, 'refused') end where id = $1`,
@@ -183,28 +201,44 @@ func TestReadingAndSendingResolveTheSameWakesOfASource(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			event := &batchEvent{pendingEvent: pendingEvent{event: source}, item: item}
-			subjects := func(destinations []destination, err error) []string {
+			event := &batchEvent{pendingEvent: pendingEvent{event: source}, item: item, delivered: delivered}
+			count := func(destinations []destination, err error) owedWakes {
 				t.Helper()
 				if err != nil {
 					t.Fatalf("%s of a %s source: %v", pair.name, visibility, err)
 				}
-				var subjects []string
+				var owed owedWakes
 				for _, dest := range destinations {
-					subjects = append(subjects, dest.subject)
+					if dest.unappended != hidden || hidden && !reflect.DeepEqual(dest, sourceless) {
+						t.Fatalf("%s of a %s source resolved to %+v with envelope %+v", pair.name, visibility, dest, dest.envelope)
+					}
+					if event.owes(dest, nil, nil) {
+						owed.bySource++
+					}
 				}
-				return subjects
+				if err := database.Pool.QueryRow(t.Context(), `select count(*) from outbox_task_reconciliation_queue q
+					join outbox_task_reconciliations r on r.target_event_id = q.id where r.source_event_id = $1`, source.ID).Scan(&owed.byTarget); err != nil {
+					t.Fatal(err)
+				}
+				return owed
 			}
-			before := subjects(readTaskWakeDestinations(t.Context(), database.Pool, event, []taskDependentIssue{target}))
-			sent := subjects(taskWakeDestinations(t.Context(), Deps{Store: database, Broker: broker}, event, []taskDependentIssue{target}))
-			after := subjects(readTaskWakeDestinations(t.Context(), database.Pool, event, []taskDependentIssue{target}))
-			var want []string
-			if visibility == model.ProjectPublic && !pair.mapped {
-				want = []string{inlineBB1Wake}
+			before := count(readTaskWakeDestinations(t.Context(), database.Pool, event, []taskDependentIssue{target}))
+			sent := count(taskWakeDestinations(t.Context(), Deps{Store: database, Broker: broker}, event, []taskDependentIssue{target}))
+			after := count(readTaskWakeDestinations(t.Context(), database.Pool, event, []taskDependentIssue{target}))
+			want := owedWakes{bySource: 1}
+			switch {
+			case pair.mapped:
+				want = owedWakes{byTarget: 1}
+			case pair.published != "", pair.refused != "" && !hidden:
+				want = owedWakes{}
 			}
-			if !slices.Equal(before, want) || !slices.Equal(sent, want) || !slices.Equal(after, want) {
-				t.Errorf("%s of a %s source: the read answers %v, the send %v and the read after it %v, want %v",
-					pair.name, visibility, before, sent, after, want)
+			resolved := want
+			if hidden && want.bySource == 1 {
+				resolved = owedWakes{byTarget: 1}
+			}
+			if before != want || sent != resolved || after != resolved {
+				t.Errorf("%s of a %s source: the wake counts %+v before the send, %+v by the send and %+v after it, want %+v, then %+v twice",
+					pair.name, visibility, before, sent, after, want, resolved)
 			}
 		}
 	}

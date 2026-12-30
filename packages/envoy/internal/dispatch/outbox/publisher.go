@@ -861,13 +861,7 @@ func owedKeys(event *batchEvent, reached []string, refused []refusedDestination)
 		owed = append(owed, model.OwedAnySession)
 	}
 	for _, dest := range event.destinationsOf {
-		if event.delivered.has(dest.subject) || slices.Contains(reached, dest.subject) {
-			continue
-		}
-		if slices.ContainsFunc(refused, func(r refusedDestination) bool { return r.subject == dest.subject }) {
-			continue
-		}
-		if (dest.forward != nil && dest.forward.skip != "") || event.skippedSubject(dest.subject) {
+		if !event.owes(dest, reached, refused) {
 			continue
 		}
 		key := dest.key()
@@ -886,6 +880,19 @@ func owedKeys(event *batchEvent, reached []string, refused []refusedDestination)
 		}
 	}
 	return owed
+}
+
+func (e *batchEvent) owes(dest destination, reached []string, refused []refusedDestination) bool {
+	if dest.unappended {
+		return true
+	}
+	if e.delivered.has(dest.subject) || slices.Contains(reached, dest.subject) {
+		return false
+	}
+	if slices.ContainsFunc(refused, func(r refusedDestination) bool { return r.subject == dest.subject }) {
+		return false
+	}
+	return (dest.forward == nil || dest.forward.skip == "") && !e.skippedSubject(dest.subject)
 }
 
 func (o outcome) marks(holds bool) bool {
