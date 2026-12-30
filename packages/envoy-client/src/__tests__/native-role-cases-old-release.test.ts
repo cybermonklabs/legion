@@ -179,6 +179,104 @@ describe("the release of an epoch that is over is told to wait", () => {
   }
 });
 
+describe("the leases were lost and come back, and the release of the old epoch is told to wait 30 minutes", () => {
+  async function lostAndBack() {
+    const bench = await held();
+    const before = holdOf(bench);
+    if (before === undefined) throw new Error("the role is not held");
+    bench.service.loseLeases();
+    bench.service.plan("claim", { request: { lateBy: 1_000 } });
+    bench.service.plan("release", LONG);
+    bench.forgetAsked();
+    await runTo(bench, 90.5);
+    bench.service.role("reviewer").restore(before);
+    await runTo(bench, 95);
+    const release = `release reviewer release ${before.epoch}`;
+    expect(bench.asked("claim", "release")).toEqual(["claim reviewer soft", release]);
+    bench.forgetAsked();
+    return { bench, epoch: before.epoch };
+  }
+
+  test("K3, 12: it is carried out all the same, and the host holds the role after the next look", async () => {
+    const { bench, epoch } = await lostAndBack();
+    free(bench);
+    await runTo(bench, 4 * MINUTE);
+    expect(bench.asked("claim", "release")).toEqual(["claim reviewer soft"]);
+    expect(epochOf(bench)).toBeGreaterThan(epoch);
+    expect(holdOf(bench)?.session).toBe(SESSION);
+    expect(bench.hears()).toEqual([]);
+  });
+
+  test("K3, 12: another session takes the role after that, and the host hears of it", async () => {
+    const { bench } = await lostAndBack();
+    bench.service.give("reviewer", OTHER_SESSION);
+    await runTo(bench, 40 * MINUTE);
+    expect(bench.asked("claim", "release")).toEqual([]);
+    expect(holdOf(bench)?.session).toBe(OTHER_SESSION);
+    expect(bench.hears()).toEqual([`${LOST}${OTHER_SESSION}`]);
+  });
+
+  test("K3, 12: it is carried out only after 14 minutes, and the host claims by force then", async () => {
+    const { bench, epoch } = await lostAndBack();
+    await runTo(bench, 14 * MINUTE);
+    expect(bench.asked("claim", "release")).toEqual([]);
+    free(bench);
+    bench.program.mail.take(REVIEWER);
+    await runTo(bench, 15 * MINUTE + 5);
+    expect(bench.asked("claim", "release")).toEqual([`claim reviewer hard seen ${epoch}`]);
+    expect(holdOf(bench)?.session).toBe(SESSION);
+    expect(bench.hears()).toEqual(["reviewer silent", "reviewer answers", "reviewer held"]);
+  });
+});
+
+describe("the tries of a release have no answer for a minute, and a look names another session", () => {
+  for (const [what, isHeldOld] of [
+    ["is held anew", false],
+    ["is answered held with the old epoch first", true],
+  ] as const) {
+    test(`K5, 5: that session lets go before the host's claim can go out, and the claim ${what}`, async () => {
+      const bench = await held();
+      const before = holdOf(bench);
+      if (before === undefined) throw new Error("the role is not held");
+      bench.service.isSilentTo = (text) => text.startsWith("release");
+      void bench.program.mail.release(REVIEWER, "release");
+      await bench.run(10);
+      bench.service.give("reviewer", OTHER_SESSION);
+      void bench.program.mail.holder(REVIEWER);
+      await bench.run(1);
+      free(bench);
+      if (isHeldOld) bench.service.role("reviewer").restore(before);
+      bench.forgetAsked();
+      bench.program.mail.want(REVIEWER);
+      await bench.run(1);
+      bench.service.isSilentTo = () => false;
+      await bench.run(2 * MINUTE);
+      expect(bench.asked("claim")).toHaveLength(isHeldOld ? 2 : 1);
+      expect(epochOf(bench)).toBeGreaterThan(before.epoch);
+      expect(holdOf(bench)?.session).toBe(SESSION);
+      expect(bench.hears()).toEqual(["reviewer held"]);
+    });
+  }
+
+  test("K5, 5: that session keeps the role, the claim is refused, and the host hears of it", async () => {
+    const bench = await held();
+    bench.service.isSilentTo = (text) => text.startsWith("release");
+    void bench.program.mail.release(REVIEWER, "release");
+    await bench.run(10);
+    bench.service.give("reviewer", OTHER_SESSION);
+    void bench.program.mail.holder(REVIEWER);
+    await bench.run(1);
+    bench.forgetAsked();
+    bench.program.mail.want(REVIEWER);
+    await bench.run(50);
+    bench.service.isSilentTo = () => false;
+    await bench.run(2 * MINUTE);
+    expect(bench.asked("claim")).toEqual(["claim reviewer soft"]);
+    expect(holdOf(bench)?.session).toBe(OTHER_SESSION);
+    expect(bench.hears()).toEqual([`${LOST}${OTHER_SESSION}`]);
+  });
+});
+
 describe("a late held names an epoch that is over beside a newer hold", () => {
   const lateHeld = async (carriesOut: (bench: Bench) => void, ...releases: readonly Fault[]) => {
     const { bench, release } = await restored();

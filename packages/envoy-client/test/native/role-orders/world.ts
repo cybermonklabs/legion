@@ -13,6 +13,7 @@ const LONG_NAMED_MS = 600_000;
 const LONGEST_NAMED_MS = 14 * 60_000;
 const ARRIVES_AT_LAST_MS = 605_000;
 const REST_MS = 18 * 60_000;
+const LOOKS_ARE_OVER_MS = 15 * 60_000;
 const MOST_CALLS = 400;
 const MOST_STEPS_AT_ONCE = 100;
 const ENDS_SOON_MS = 1_000;
@@ -66,6 +67,7 @@ const OTHER_EVENTS = [
   "claim arrives again",
   "pages are slow",
   "a page comes",
+  "a quarter of an hour",
 ] as const;
 
 export type OrderEvent =
@@ -161,7 +163,7 @@ export class OrderWorld {
 
   rest(answered: Set<string> = new Set()): void {
     if (this.#isDown && this.#overAt === undefined) this.play("connection");
-    if (this.#overAt === undefined && this.#run(answered) === "played before") return;
+    if (this.#overAt === undefined && this.#run(REST_MS, answered) === "played before") return;
     if (this.#overAt !== undefined) this.#judgeEnd(this.#overAt);
     else if (this.calls.all.length <= MOST_CALLS) this.judge.rested();
   }
@@ -359,6 +361,7 @@ export class OrderWorld {
         const { lastOfOurs } = service;
         if (lastOfOurs === undefined || service.ours !== undefined) return false;
         service.restore({ ...lastOfOurs, handedBack: false, isLate: true });
+        judge.restored();
         return true;
       }
       case "the lease before comes back": {
@@ -366,6 +369,7 @@ export class OrderWorld {
         if (before === undefined) return false;
         service.restore({ ...before, handedBack: false, isLate: true });
         if (word !== undefined && service.ours === undefined) word.mustWin = false;
+        judge.restored();
         return true;
       }
       case "earlier process holds":
@@ -463,6 +467,7 @@ export class OrderWorld {
       }
       case "claim arrives again": {
         const flight = calls.of("claim").find((claim) => claim.isServed && !claim.isPutOff);
+        if (flight && flight.sentAt + ARRIVES_AT_LAST_MS <= this.#now) return false;
         if (flight === undefined || service.ours !== undefined) return false;
         service.answer(flight.request, flight.isAllowed, this.#now, true);
         judge.isDoubled = true;
@@ -478,6 +483,10 @@ export class OrderWorld {
         this.#deliver(page);
         return true;
       }
+      case "a quarter of an hour":
+        if (isEnding || this.#isDown) return false;
+        this.#run(LOOKS_ARE_OVER_MS);
+        return true;
       default:
         return this.#playCall(event);
     }
@@ -602,10 +611,10 @@ export class OrderWorld {
     }
   }
 
-  #run(answered: Set<string>): "played" | "played before" {
+  #run(ms: number, answered?: Set<string>): "played" | "played before" {
     const { calls } = this;
     this.#arePagesSlow = false;
-    const until = this.#now + REST_MS;
+    const until = this.#now + ms;
     let beatAt = this.#now + HEARTBEAT_MS;
     let isAnswered = false;
     for (let turn = 0; turn < 600 && this.#overAt === undefined; turn += 1) {
@@ -624,7 +633,7 @@ export class OrderWorld {
         this.#serve(first);
         continue;
       }
-      if (!isAnswered) {
+      if (!isAnswered && answered !== undefined) {
         isAnswered = true;
         const state = this.key(1);
         if (answered.has(state)) return "played before";

@@ -1778,6 +1778,166 @@
         "claim served",
         "release"
       ]
+    },
+    {
+      "name": "K13, 19: a look that went out after the claim says nobody, and the claim is refused for the holder before",
+      "events": [
+        "other takes",
+        "ask",
+        "read served",
+        "want",
+        "claim arrives",
+        "other releases",
+        "ask",
+        "time",
+        "read served",
+        "claim served"
+      ]
+    },
+    {
+      "name": "K13, 19: a look that went out before the claim says nobody, and the claim is refused for the holder before",
+      "events": [
+        "other takes",
+        "ask",
+        "read served",
+        "ask",
+        "want",
+        "time",
+        "claim arrives",
+        "other releases",
+        "read served",
+        "claim served"
+      ]
+    },
+    {
+      "name": "rule 11: a restore brings a lost lease back after the looks are over",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "a quarter of an hour",
+        "an old lease comes back"
+      ]
+    },
+    {
+      "name": "rule 11: a restore brings a lease back after the looks are over, while the rights refuse the role",
+      "events": [
+        "want",
+        "claim served",
+        "rights go",
+        "claim served",
+        "a quarter of an hour",
+        "an old lease comes back"
+      ]
+    },
+    {
+      "name": "rule 11: a restore brings a released lease back after the looks are over",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "receipt served",
+        "release",
+        "release served",
+        "a quarter of an hour",
+        "an old lease comes back"
+      ]
+    },
+    {
+      "name": "rule 11: a restore brings a lost lease back after the looks are over, and the host wants the role again",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "a quarter of an hour",
+        "an old lease comes back",
+        "want"
+      ]
+    },
+    {
+      "name": "K2: the role is pending again just after the host has claimed it by force",
+      "events": [
+        "earlier process holds",
+        "want",
+        "claim served",
+        "take",
+        "claim arrives",
+        "the lease before comes back"
+      ]
+    },
+    {
+      "name": "rule 5: the host asks who has the role after the looks are over, and that read has no answer",
+      "events": [
+        "other takes",
+        "want",
+        "claim arrives",
+        "time",
+        "a quarter of an hour",
+        "ask",
+        "time"
+      ]
+    },
+    {
+      "name": "rule 11: new rights refuse the role after the looks are over, and one more look goes",
+      "events": ["want", "a quarter of an hour", "take blind", "rights go"]
+    },
+    {
+      "name": "rule 11: a restore brings an older lease back beside a hold after the looks are over, and the host lets the role go",
+      "events": [
+        "want",
+        "claim served",
+        "connection",
+        "leases are lost",
+        "claim arrives",
+        "push",
+        "a quarter of an hour",
+        "the lease before comes back",
+        "release"
+      ]
+    },
+    {
+      "name": "rule 2: a claim is answered with a new epoch while the release of the old one has no answer",
+      "events": [
+        "want",
+        "claim served",
+        "connection",
+        "leases are lost",
+        "claim arrives",
+        "push",
+        "the lease before comes back",
+        "read served",
+        "time"
+      ]
+    },
+    {
+      "name": "rule 5: the host has let the role go, asks who has it after the looks are over, and that read has no answer",
+      "events": [
+        "want",
+        "claim served",
+        "connection",
+        "release",
+        "a quarter of an hour",
+        "ask",
+        "time"
+      ]
+    },
+    {
+      "name": "rule 11: a restore brings the lease of the hold before back after the looks are over, and the host lets the role go",
+      "events": [
+        "want",
+        "claim served",
+        "leases are lost",
+        "beat",
+        "read served",
+        "an old lease comes back",
+        "a quarter of an hour",
+        "the lease before comes back",
+        "release"
+      ]
     }
   ],
   "endings": [
