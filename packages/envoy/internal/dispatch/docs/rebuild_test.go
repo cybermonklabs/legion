@@ -555,12 +555,9 @@ func corruptStoredHistory(t *testing.T, database *store.Store, artifactID string
 
 func TestARebuildRefusesAnOwnershipChangeOrLockAfterItsJudgement(t *testing.T) {
 	t.Parallel()
-	for _, moved := range []bool{true, false} {
-		name := "ownership moved"
-		if !moved {
-			name = "ownership row locked"
-		}
-		t.Run(name, func(t *testing.T) {
+	const moved, movedAndGivenUp, locked = "ownership moved", "ownership moved and given up", "ownership row locked"
+	for _, change := range []string{moved, movedAndGivenUp, locked} {
+		t.Run(change, func(t *testing.T) {
 			service, room := newTestService(t)
 			ctx := testwait.Context(t)
 			service.settle = time.Hour
@@ -579,10 +576,17 @@ func TestARebuildRefusesAnOwnershipChangeOrLockAfterItsJudgement(t *testing.T) {
 			defer gate.Rollback(ctx)
 			persist := &rebuildCaptureStore{VersionedStore: service.persistence}
 			persist.beforeRebuild = func() {
-				if moved {
-					takeQueryOwner(t, other, room)
-				} else if _, err := gate.Exec(ctx, `select 1 from doc_room_state where artifact_id = $1 for no key update`, room); err != nil {
-					t.Fatalf("lock the ownership row after judgement: %v", err)
+				if change == locked {
+					if _, err := gate.Exec(ctx, `select 1 from doc_room_state where artifact_id = $1 for no key update`, room); err != nil {
+						t.Fatalf("lock the ownership row after judgement: %v", err)
+					}
+					return
+				}
+				takeQueryOwner(t, other, room)
+				if change == movedAndGivenUp {
+					if err := other.roomOwners.Release(ctx, other.store.Pool, room); err != nil {
+						t.Fatalf("give up the document on the other process: %v", err)
+					}
 				}
 			}
 			service.persistence = persist
@@ -612,6 +616,64 @@ func TestARebuildRefusesAnOwnershipChangeOrLockAfterItsJudgement(t *testing.T) {
 			}
 			if _, err := service.persistence.LoadDocument(ctx, room); !errors.Is(err, ErrDocumentUnloadable) {
 				t.Fatalf("the refused rebuild repaired the invalid history: %v", err)
+			}
+		})
+	}
+}
+
+func TestARebuildGoesOnWhenItsOwnProcessTakesOrGivesUpTheDocumentAfterItsJudgement(t *testing.T) {
+	t.Parallel()
+	for _, owned := range []bool{false, true} {
+		name := "takes"
+		if owned {
+			name = "gives up"
+		}
+		t.Run(name, func(t *testing.T) {
+			service, room := newTestService(t)
+			ctx := testwait.Context(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, room, "before\n")
+			if err := service.Evict(ctx, room); err != nil {
+				t.Fatalf("close the document's room: %v", err)
+			}
+			if err := service.roomOwners.Release(ctx, service.store.Pool, room); err != nil {
+				t.Fatalf("give up the document before judgement: %v", err)
+			}
+			keep := func(resident ...roomowner.Standing) {
+				if _, err := service.roomOwners.Keep(ctx, service.store.Pool, resident, func(string) bool { return false }); err != nil {
+					t.Fatalf("keep this process's documents: %v", err)
+				}
+				if owns := service.roomOwners.Owns(room); owns != (len(resident) > 0) {
+					t.Fatalf("after the keep this process owns the document: %t", owns)
+				}
+			}
+			standing := func() roomowner.Standing {
+				standing, err := roomowner.Read(ctx, service.store.Pool, room)
+				if err != nil {
+					t.Fatalf("read the document's owner: %v", err)
+				}
+				return standing
+			}
+			if owned {
+				keep(standing())
+			}
+			persist := &rebuildCaptureStore{VersionedStore: service.persistence}
+			persist.beforeRebuild = func() {
+				if owned {
+					keep()
+				} else {
+					keep(standing())
+				}
+			}
+			service.persistence = persist
+			corruptStoredHistory(t, service.store, room)
+
+			if _, _, err := rebuildDocument(t, service, room, nil); err != nil {
+				t.Fatalf("rebuild the document: %v", err)
+			}
+
+			if _, err := service.persistence.LoadDocument(ctx, room); err != nil {
+				t.Fatalf("load the rebuilt document: %v", err)
 			}
 		})
 	}

@@ -194,6 +194,23 @@ func (o *Owners) Take(ctx context.Context, q store.Queryer, claim Claim) (Held, 
 	return held, err
 }
 
+// TakeAgain takes the document of a claim that Take refused with ErrFenced, where the row shows
+// only a move of this process: its Keep took the free document, or it gave the document up. No
+// other process can have opened the document then. After any other change it answers ErrFenced.
+func (o *Owners) TakeAgain(ctx context.Context, q store.Queryer, claim Claim) (Held, error) {
+	judged := claim.standing
+	standing, err := Read(ctx, q, judged.Room)
+	if err != nil {
+		return Held{}, err
+	}
+	took := judged.Owner != o.process && standing.Owner == o.process && standing.Fence == judged.Fence+1
+	gaveUp := judged.Owner == o.process && standing.Owner == "" && standing.Fence == judged.Fence
+	if !took && !gaveUp {
+		return Held{}, ErrFenced
+	}
+	return o.Take(ctx, q, Claim{standing})
+}
+
 // ForgetTake drops the ownership that the Take of held gained, once the transaction of that Take
 // can no longer commit. Its rollback frees the fence, which another Take can then gain, so
 // ForgetTake keeps the document as held until every recorded Take at that fence is forgotten, in
