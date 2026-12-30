@@ -2,7 +2,12 @@ import { expect, test } from "bun:test";
 import type { HandledIdentity } from "@legion/envoy-client/host/identity";
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
-import { onPassClock } from "../test/extension-harness";
+import { onPassClock, settle } from "../test/extension-harness";
+import {
+  CHILD_HAD_MAIL_TWICE,
+  CHILD_STOPPED_UNANSWERED,
+  ChildHoldsMailError,
+} from "./ended-subagent-mail";
 import { SubagentInbox } from "./subagent-inbox";
 
 const identity: HandledIdentity = {
@@ -15,11 +20,15 @@ const identity: HandledIdentity = {
   publicationDigest: "publication-a",
 };
 
-function fixture(save?: () => Promise<void>) {
+function fixture(
+  save?: () => Promise<void>,
+  host: { readonly queues?: boolean; readonly sends?: () => void | Promise<void> } = {}
+) {
   const entries: unknown[] = [];
   const sent: string[] = [];
   const notices: string[] = [];
   const logs: string[] = [];
+  const queued: (() => void)[] = [];
   let inbox: SubagentInbox;
   const context = {
     cwd: "/tmp",
@@ -42,14 +51,32 @@ function fixture(save?: () => Promise<void>) {
       const words = typeof content === "string" ? content : JSON.stringify(content);
       sent.push(words);
       const message = { customType: "envoy-message", content, details };
-      entries.push({ type: "custom_message", ...message });
-      inbox.written(message);
-      return Promise.resolve();
+      const show = () => {
+        entries.push({ type: "custom_message", ...message });
+        inbox.written(message);
+      };
+      if (host.queues === true) queued.push(show);
+      else show();
+      return host.sends === undefined ? Promise.resolve() : host.sends();
     },
     notice: (text) => notices.push(text),
     log: (text) => logs.push(text),
   });
-  return { inbox, entries, sent, notices, logs };
+  return {
+    inbox,
+    entries,
+    sent,
+    notices,
+    logs,
+    showQueued: () => {
+      for (const show of queued.splice(0)) show();
+    },
+    says: (stopReason: string) => {
+      const message = { role: "assistant", stopReason };
+      entries.push({ type: "message", message });
+      inbox.written(message);
+    },
+  };
 }
 
 for (const failure of ["refused", "hung"] as const) {
@@ -128,5 +155,71 @@ for (const answer of [true, false]) {
     expect(back.sent.at(-1)).toBe("second message");
     await host.inbox.close();
     await back.inbox.close();
+  });
+}
+
+test("a direct message is handled at the first good answer after its line, and a copy waits until then", async () => {
+  const host = fixture(async () => undefined, { queues: true });
+  let handled = false;
+  const delivery = host.inbox.deliver(identity, "first message", false).then(() => {
+    handled = true;
+  });
+  await settle();
+  host.says("toolUse");
+  host.showQueued();
+  await settle();
+  for (const stopReason of ["aborted", "error"]) {
+    expect(handled).toBe(false);
+    host.says(stopReason);
+    await settle();
+  }
+  expect(handled).toBe(false);
+  await expect(host.inbox.deliver(identity, "first message", false)).rejects.toBeInstanceOf(
+    ChildHoldsMailError
+  );
+  expect(host.sent).toEqual(["first message"]);
+  host.says("stop");
+  await delivery;
+  await host.inbox.close();
+});
+
+test("a subagent that closes without an answer refuses its direct message, and takes no third copy", async () => {
+  const lines: unknown[] = [];
+  const refusals: unknown[] = [];
+  const sent: string[] = [];
+  for (let copy = 1; copy <= 3; copy += 1) {
+    const host = fixture(async () => undefined);
+    host.entries.push(...lines);
+    const refusal = host.inbox.deliver(identity, "first message", false).then(
+      () => "handled",
+      (error: unknown) => (error instanceof Error ? error.message : error)
+    );
+    await settle();
+    host.says("error");
+    await host.inbox.close();
+    refusals.push(await refusal);
+    sent.push(...host.sent);
+    lines.splice(0, lines.length, ...host.entries);
+  }
+  expect(refusals).toEqual([CHILD_STOPPED_UNANSWERED, CHILD_HAD_MAIL_TWICE, CHILD_HAD_MAIL_TWICE]);
+  expect(sent).toEqual(["first message", `first message\n${MAY_BE_A_REPEAT}`]);
+});
+
+for (const [host, sends] of [
+  ["refuses the send after it showed the line", () => Promise.reject(new Error("no turn"))],
+  ["does not say when the send ends", () => undefined],
+] as const) {
+  test(`a direct message waits for its answer on a host that ${host}`, async () => {
+    const child = fixture(undefined, { sends });
+    let handled = false;
+    const delivery = child.inbox.deliver(identity, "first message", false).then(() => {
+      handled = true;
+    });
+    await settle();
+    expect(handled).toBe(false);
+    child.says("stop");
+    await delivery;
+    expect(child.sent).toEqual(["first message"]);
+    await child.inbox.close();
   });
 }

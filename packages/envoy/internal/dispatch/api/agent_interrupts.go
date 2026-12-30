@@ -163,8 +163,9 @@ func agentSessionUUID(w http.ResponseWriter, r *http.Request) (string, bool) {
 }
 
 func writeAgentInterruptNoAnswer(w http.ResponseWriter, r *http.Request, message, cause string) {
-	code, status := core.RefusalPair(r, apicode.AgentNoAnswer)
-	core.WriteJSON(w, status, agentInterruptNoAnswerResponse{Code: code, Error: message, Cause: cause})
+	core.WriteBody(w, r, apicode.AgentNoAnswer, 0, func(name string) any {
+		return agentInterruptNoAnswerResponse{Code: name, Error: message, Cause: cause}
+	})
 }
 
 func agentWriter(actor model.Actor) string {
