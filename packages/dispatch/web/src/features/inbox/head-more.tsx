@@ -261,7 +261,7 @@ export function AskMoreMenu({
             )}
             {sessionAuthor.tmux === undefined ? null : (
               <CopyButton role="menuitem" value={sessionAuthor.tmux} what="tmux target">
-                {sessionAuthor.tmux}
+                <code className="font-mono">{sessionAuthor.tmux}</code>
               </CopyButton>
             )}
           </span>
