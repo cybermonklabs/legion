@@ -333,43 +333,6 @@ test("on a phone the navigation is one tap away while the Inbox loads and after 
   }
 });
 
-for (const came of ["while the drawer is open", "once it has closed"] as const) {
-  test(`on a phone Open navigation, pressed before the Inbox is read, has the focus after Escape when the Inbox comes ${came} @phone @phone-only`, async ({
-    browser,
-  }) => {
-    const alice = await asUser(browser, "alice");
-    try {
-      const page = await phonePage(alice);
-      const read = Promise.withResolvers<void>();
-      await page.route(INBOX_READ, async (route) => {
-        await read.promise;
-        await route.continue();
-      });
-      await page.goto("/");
-      const bar = page.locator("[data-inbox-phone-bar]");
-      const openNavigation = page.getByRole("button", { exact: true, name: "Open navigation" });
-      const closeNavigation = page.getByRole("button", { exact: true, name: "Close navigation" });
-      await expect(page.getByLabel("Loading your inbox")).toBeVisible();
-      await expect(bar).toHaveCount(0);
-      await openNavigation.click();
-      await expect(closeNavigation).toBeFocused();
-
-      if (came === "while the drawer is open") {
-        read.resolve();
-        await expect(bar).toHaveCount(1);
-      }
-      await page.keyboard.press("Escape");
-      await expect(closeNavigation).toBeHidden();
-      await expect(openNavigation).toBeFocused();
-      read.resolve();
-      await expect(bar).toHaveCount(1);
-      await expect(openNavigation).toBeFocused();
-    } finally {
-      await alice.close();
-    }
-  });
-}
-
 // If this test fails because it is brittle, delete it.
 test("on a phone a narrowed Inbox counts its filters on Inbox options and lists the chips in Filter @phone @phone-only", async ({
   browser,

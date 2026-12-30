@@ -691,18 +691,16 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const inboxOnPhone = phoneViewport && routeIsInbox(location.pathname);
   const [pageNavigation, setPageNavigation] = useState(0);
   const menuButton = useRef<HTMLButtonElement>(null);
-  const menuMovedTo = useRef<HTMLButtonElement>(undefined);
-  const openNavigation = useCallback(() => {
-    menuMovedTo.current = undefined;
-    setNavigationOpen(true);
-  }, []);
+  const pageMenuButton = useRef<HTMLButtonElement>(null);
+  const openedByMenu = useRef<HTMLButtonElement>(null);
   const holdNavigation = useCallback((button: HTMLButtonElement) => {
-    if (menuButton.current !== null) {
-      menuMovedTo.current = button;
-      if (document.activeElement === menuButton.current) button.focus({ preventScroll: true });
-    }
+    pageMenuButton.current = button;
+    if (document.activeElement === menuButton.current) button.focus({ preventScroll: true });
     setPageNavigation((count) => count + 1);
-    return () => setPageNavigation((count) => count - 1);
+    return () => {
+      pageMenuButton.current = null;
+      setPageNavigation((count) => count - 1);
+    };
   }, []);
   const inboxBarOnPhone = inboxOnPhone && pageNavigation > 0;
   const inboxTightHead = useMediaQuery(INBOX_TIGHT_HEAD_QUERY) && routeIsInbox(location.pathname);
@@ -769,14 +767,19 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     initialFocusRef: closeButtonRef,
     onClose: () => setNavigationOpen(false),
     open: navigationOpen && (isCompactViewport || issueFrame),
-    restoreFocusTo: () => menuMovedTo.current,
+    restoreFocusTo: () => {
+      const opener = openedByMenu.current;
+      openedByMenu.current = null;
+      if (opener === null || opener.isConnected) return undefined;
+      return menuButton.current ?? pageMenuButton.current ?? undefined;
+    },
   });
   const shellNavigation = useMemo<ShellNavigation | undefined>(
     () =>
       (issueFrame && !railFits) || inboxOnPhone
-        ? { hold: holdNavigation, onOpen: openNavigation, open: navigationOpen }
+        ? { hold: holdNavigation, onOpen: () => setNavigationOpen(true), open: navigationOpen }
         : undefined,
-    [holdNavigation, inboxOnPhone, issueFrame, navigationOpen, openNavigation, railFits]
+    [holdNavigation, inboxOnPhone, issueFrame, navigationOpen, railFits]
   );
   const navigate = useNavigate();
   const goTo = (path: string) => {
@@ -1078,7 +1081,11 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                 aria-expanded={navigationOpen}
                 aria-label="Open navigation"
                 className={`rounded-lg px-3 py-2 text-sm font-medium ${railHoverBg}`}
-                onClick={openNavigation}
+                onClick={({ currentTarget }) => {
+                  currentTarget.focus({ preventScroll: true });
+                  openedByMenu.current = currentTarget;
+                  setNavigationOpen(true);
+                }}
                 ref={menuButton}
                 type="button"
               >
@@ -1112,7 +1119,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         {iconRailShown ? (
           <ShellIconRail
             navigationOpen={navigationOpen}
-            onOpenNavigation={openNavigation}
+            onOpenNavigation={() => setNavigationOpen(true)}
             project={routeProject}
             user={user}
           />
