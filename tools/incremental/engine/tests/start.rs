@@ -211,3 +211,45 @@ fn a_directory_output_is_put_back_where_the_start_makes_its_directory_writable()
     assert_eq!(scratch.store().records("tree").len(), records, "a status writes no record");
     assert!(!scratch.path("out/tree").exists(), "a status puts nothing back");
 }
+
+/// A unit rested on the right to write in `dir`, which the owner has taken away since. The start of the run sets the owner
+/// write bit of `dir` again, as the host's restore or removal of a file there does: a status told that bit says that the
+/// unit holds, as the run after that start finds, whether the start puts a file there, only removes one, or puts nothing
+/// there that the status is told of (the host leaves out a restore whose bytes are not in its cache yet). Without the bit
+/// it says that the unit runs, as the run does then. The status sets no bit, and nothing of that start stays.
+#[test]
+fn a_right_to_write_that_the_start_gives_holds_whatever_the_start_puts_there() {
+    if unsafe { libc::geteuid() } == 0 {
+        return; // root writes into any directory
+    }
+    let scratch = Scratch::new();
+    scratch.write("dir/old.txt", "old");
+    let mut plugin = reader(&scratch, Question::May("dir".to_owned(), "write".to_owned()));
+    runs_then_keeps(&scratch, &mut plugin);
+    let dir = scratch.path("dir");
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+    let one = object(&scratch, "one", "one");
+    let starts = [
+        ("a file put there", vec![(scratch.path("dir/new.txt"), StartPut::File(one, false))]),
+        ("a file removed there", vec![(scratch.path("dir/old.txt"), StartPut::Gone)]),
+        ("nothing put there", Vec::new()),
+    ];
+    let without = now_after(&scratch, &mut plugin, Vec::new());
+    let with: Vec<_> = starts
+        .into_iter()
+        .map(|(what, start)| {
+            let said = status_from(&mut scratch.engine(&mut plugin), &[], start, vec![dir.clone()]).unwrap();
+            (what, said)
+        })
+        .collect();
+    let after = now_after(&scratch, &mut plugin, Vec::new());
+    let mode = fs::metadata(&dir).unwrap().permissions().mode();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(matches!(without["use"], Now::Runs(_)), "{without:?}");
+    for (what, said) in with {
+        assert!(matches!(said["use"], Now::Holds(_)), "{what}: {said:?}");
+    }
+    assert!(matches!(after["use"], Now::Runs(_)), "nothing of that start stays: {after:?}");
+    assert_eq!(mode & 0o200, 0, "a status sets no bit");
+    assert!(scratch.path("dir/old.txt").exists(), "a status removes nothing");
+}

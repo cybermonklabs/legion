@@ -120,9 +120,10 @@ pub struct Foreseen {
 }
 
 impl Foreseen {
-    /// Whether anything is foreseen.
+    /// Whether anything is foreseen: an output put back, or a directory made writable, which the start of the run can do
+    /// without putting anything there that a status is told of.
     pub fn is_empty(&self) -> bool {
-        self.roots.is_empty()
+        self.roots.is_empty() && self.writable.is_empty()
     }
 
     /// Adds what lies at `at` and below it once `unit` put it back: each entry by its path below it, the place itself with

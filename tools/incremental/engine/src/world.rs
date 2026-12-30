@@ -1713,6 +1713,13 @@ impl World {
                 Answered::Untold => Overlay::Untold(unit()),
                 Answered::Again(to) => about(question, &to).map_or_else(|| Overlay::Untold(unit()), Overlay::Again),
             },
+            // A directory that the run makes writable may be written in, also where nothing that is foreseen is put there:
+            // the start can only remove there, or put what the host does not tell.
+            Reach::Disk(at)
+                if matches!(question, Question::May(_, what) if what == "write") && foreseen.writable.contains(at) =>
+            {
+                Overlay::Is(Answer::Found("yes".to_owned()))
+            }
             Reach::Disk(at) if foreseen.above(at).next().is_none() => Overlay::Disk,
             // A directory on the way to an output that is put back, which the run makes where it is not there, or one above
             // what the start removes, which the start leaves as it is.
