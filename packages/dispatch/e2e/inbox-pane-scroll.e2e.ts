@@ -232,12 +232,10 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
       session
     );
     await expect.poll(events).toBeGreaterThan(beforeFailing);
-    await expect(pane.getByText(DOCUMENT_FOOT)).toHaveCount(0);
-    if (run === "thread") {
-      await expect(pane.locator("[data-inbox-pane-fallback]")).toBeVisible();
-    } else {
-      await expect(pane.getByTestId(`ask-${seed.item}`)).toBeVisible();
-    }
+    await expect.poll(text.refused).toBe(true);
+    await expect(pane.getByText(DOCUMENT_FOOT)).toHaveCount(1);
+    await expect(pane.locator("[data-inbox-pane-fallback]")).toHaveCount(0);
+    expect((await restingColumn(page)).block).toBe(standing);
 
     await text.serve();
     await editArtifact(
