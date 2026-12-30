@@ -499,10 +499,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				}
 			}
 		}
-		if current := m.View().Claim; !outsideTask && current.Tree != tree {
-			if !current.RunsNothing() {
-				return nil
-			}
+		if current := m.View().Claim; !outsideTask && current.Tree != tree && current.RunsNothing() {
 			if err := m.Retree(ctx, tree); err != nil {
 				return err
 			}
