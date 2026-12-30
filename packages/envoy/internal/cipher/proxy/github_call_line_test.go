@@ -622,9 +622,10 @@ func TestEveryGitHubHostGetsTheRefusalRule(t *testing.T) {
 // permission's message makes a 403 no refusal, whatever its headers say. Text in which no line
 // starts with any of these messages, one that quotes a message after words of its own among them,
 // is nothing the rule decoded, so the line says inspection_gap, as it does for a body that is not
-// there. A 200 names neither, and its pack reaches git byte for byte as github.com sent it, as
-// every answer's body does. The named reverts: proxy-git-smart-http-bypasses-the-rule,
-// proxy-git-429-names-no-class.
+// there, but for a 403 whose X-RateLimit-Remaining 0 or Retry-After names its class: its line names
+// that class and no gap, since the class needs nothing of its text. A 200 names neither, and its
+// pack reaches git byte for byte as github.com sent it, as every answer's body does. The named
+// reverts: proxy-git-smart-http-bypasses-the-rule, proxy-git-429-names-no-class.
 func TestAGitSmartHTTPRefusalGetsTheRefusalRule(t *testing.T) {
 	const (
 		pack       = "/zed/widget.git/git-upload-pack"
@@ -646,11 +647,11 @@ func TestAGitSmartHTTPRefusalGetsTheRefusalRule(t *testing.T) {
 		body, class        string
 		gap                bool
 	}{
-		{"a pack exchange's 403 with Retry-After whose text names nothing", http.MethodPost, pack, http.StatusForbidden, waited, nameless, "secondary", true},
+		{"a pack exchange's 403 with Retry-After whose text names nothing", http.MethodPost, pack, http.StatusForbidden, waited, nameless, "secondary", false},
 		{"a pack exchange's 403 with Retry-After whose text names the installation's limit", http.MethodPost, pack, http.StatusForbidden, waited, installed, "secondary", false},
 		{"a pack exchange's headerless 403 naming abuse detection", http.MethodPost, pack, http.StatusForbidden, http.Header{}, abuse, "secondary", false},
 		{"a ref advertisement's headerless 403 naming the installation's limit", http.MethodGet, refs, http.StatusForbidden, http.Header{}, installed, "primary", false},
-		{"a ref advertisement's 403 with no request remaining whose text names nothing", http.MethodGet, refs, http.StatusForbidden, spent, nameless, "primary", true},
+		{"a ref advertisement's 403 with no request remaining whose text names nothing", http.MethodGet, refs, http.StatusForbidden, spent, nameless, "primary", false},
 		{"a pack exchange's headerless 403 whose text names nothing", http.MethodPost, pack, http.StatusForbidden, http.Header{}, nameless, "unclassified", true},
 		{"a pack exchange's headerless 403 quoting abuse detection after words of its own", http.MethodPost, pack, http.StatusForbidden, http.Header{}, quoted, "unclassified", true},
 		{"a permission's 403 with no request remaining", http.MethodPost, pack, http.StatusForbidden, spent, permission, "", false},

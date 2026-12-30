@@ -49,7 +49,10 @@ body: |-
   GitHub App mint, serves that App's `rate_limited` attempts at 0 from its first mint, and counts
   an attempt GitHub answers 401, 403, 422 or 429 by the same rule: a refusal of no rate is
   `refused`, never `rate_limited`, and is not retried, whatever its `X-RateLimit-Remaining` or
-  `Retry-After` say, and so is a 422 with no rate evidence. The rate counter that Dispatch's and
+  `Retry-After` say, and so is a 422 with no rate evidence, and a 403 or a 422 whose only rate
+  evidence is GitHub's abuse wording or its hyphenated "secondary rate-limit", with no rate header,
+  though its line names the secondary limit: the mint fails it as a refusal (403), as before, not
+  upstream (503, may retry). The rate counter that Dispatch's and
   the daemon's rate readings use holds an installation by the same rule's reading of each 4xx, with
   no classifier of its own: until the latest of its `Retry-After` and, with no request remaining,
   its reset (any 4xx but a 401, a permission's refusal among them); the wait of a secondary limit,
@@ -84,7 +87,9 @@ body: |-
   API, to `uploads.github.com` and to `github.com`, and `inspection_gap` where the body was not
   read whole; a 403's or a 429's body of git's smart HTTP on github.com is read as text, each line
   a top-level message, where a line that starts with a documented message names its limit or makes
-  the 403 non-rate unless another line names a limit, and text that names none is a gap; a call
+  the 403 non-rate unless another line names a limit, and text that names none is a gap but for a
+  403 whose `X-RateLimit-Remaining: 0` or `Retry-After` names its class, which needs nothing of the
+  text; a call
   its grant cuts after GitHub answered names GitHub's status, class and gap
   on its one refusal line; every body reaches the command unchanged. A call GitHub refuses for no
   rate names `non_rate_refusal` with its kind, as `github_quota_non_rate_refusal` does, and no

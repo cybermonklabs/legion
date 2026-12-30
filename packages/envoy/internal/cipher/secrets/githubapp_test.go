@@ -587,7 +587,12 @@ func TestEachNonRateRefusalOfTheBrokerWritesARecordOfItsKind(t *testing.T) {
 // the same rule, a rate refusal only on rate evidence: a 422 with X-RateLimit-Remaining 0 is
 // counted rate_limited, retried after its wait, and writes one github_quota_refusal line of class
 // primary; a 422 of a validation failure with requests remaining is counted refused, makes no
-// second attempt, fails the mint as the scope's refusal (narrowing), and writes no line. Google's
+// second attempt, fails the mint as the scope's refusal (narrowing), and writes no line. A 403 of
+// GitHub's abuse wording, or of its hyphenated "secondary rate-limit", with no
+// X-RateLimit-Remaining 0 and no Retry-After writes one github_quota_refusal line of class
+// secondary, but it is no rate limit of the mint, as before the rule, since the mint's own reading
+// names none in it: it is counted refused, makes no second attempt and fails the mint as refused,
+// where a rate limit would fail it upstream, which the Airlock answers 503 (may retry). Google's
 // answers keep Google's rule (X-RateLimit-Remaining 0 is a rate limit there, a Retry-After alone is
 // none), and the Kubernetes API's keep its own (a 429 alone). The named reverts:
 // secrets-mint-classifier-reads-headers-first and githubrate-rule-drops-the-422-branch.
@@ -635,6 +640,16 @@ func TestAGitHubRefusalOfNoRateIsNoRateLimitOfTheMint(t *testing.T) {
 			return []reply{installed, answer(http.StatusForbidden, waitASecond,
 				`{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`), tokenMinted}
 		}, []string{`outcome="rate_limited",attempt="1"} 1`, `outcome="ok",attempt="2"} 1`}, 2, "", []string{"secondary"}, nil},
+		{"a 403 of GitHub's abuse wording that names no wait", func(time.Time) []reply {
+			refused := answer(http.StatusForbidden, http.Header{},
+				`{"message":"You have triggered an abuse detection mechanism. Please wait a few minutes before you try again."}`)
+			return []reply{installed, refused, refused, refused}
+		}, []string{`outcome="refused",attempt="1"} 1`, `outcome="rate_limited",attempt="1"} 0`, `outcome="ok",attempt="1"} 1`}, 1, "refused", []string{"secondary"}, nil},
+		{"a 403 of GitHub's hyphenated secondary wording that names no wait", func(time.Time) []reply {
+			refused := answer(http.StatusForbidden, http.Header{},
+				`{"message":"You have exceeded a secondary rate-limit. Please wait a few minutes before you try again."}`)
+			return []reply{installed, refused, refused, refused}
+		}, []string{`outcome="refused",attempt="1"} 1`, `outcome="rate_limited",attempt="1"} 0`, `outcome="ok",attempt="1"} 1`}, 1, "refused", []string{"secondary"}, nil},
 		{"a 429 that names nothing", func(time.Time) []reply {
 			return []reply{installed, answer(http.StatusTooManyRequests, http.Header{}, `{"message":"no"}`)}
 		}, []string{`outcome="rate_limited",attempt="1"} 1`}, 1, "upstream", []string{"unclassified"}, nil},

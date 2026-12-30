@@ -138,8 +138,9 @@ const (
 // and a shorter Retry-After (held until the reset now, the Retry-After before). A 403 or a 429 with
 // no request remaining, a reset and GitHub's secondary or abuse wording is the secondary limit until
 // the reset, as before (githubrate.WordedKind): its hold holds every transport, not the REST calls
-// alone, and the GraphQL reading records it as secondary wherever in the body the wording is, in a
-// body that is no JSON too. No row holds as primary what Dispatch held as secondary before.
+// alone, and the GraphQL reading records it as secondary wherever in its bytes the wording is, in a
+// body that is no JSON too, unless no message carries the wording and an error is typed
+// RATE_LIMITED, as on main. No row holds as primary what Dispatch held as secondary before.
 func TestEachAnswerIsHeldAsTheSharedHoldRuleHoldsIt(t *testing.T) {
 	now := time.Date(2026, time.March, 1, 12, 0, 0, 0, time.UTC)
 	reset := strconv.FormatInt(now.Add(10*time.Minute).Unix(), 10)

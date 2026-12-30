@@ -220,10 +220,12 @@ func TestTheRefusalRuleReadsEachAnswer(t *testing.T) {
 // envelope's message is, and a rate message wins (POLL 64d65476). A body that is GitHub's JSON
 // envelope is read as one, a limit its errors name before its top-level non-rate message. The named
 // revert: githubrate-rule-non-rate-before-limit-words. Text in which no line starts with such a
-// message, one that quotes a message after words of its own among them, is a gap, as a body that is
-// empty, cut off, past the inspection limit or of an encoding the reader does not read is. Any
-// other answer, a 200's pack among them, is returned as it was, unread. The body passes on
-// unchanged.
+// message, one that quotes a message after words of its own among them, is a gap, but for a 403
+// whose X-RateLimit-Remaining 0 or Retry-After names its class, which keeps that class and names no
+// gap, since its class needs nothing of its text (a 429's such text is a gap whatever its headers);
+// a body that is absent, cut off, past the inspection limit or of an encoding the reader does not
+// read is a gap whatever its status and headers. Any other answer, a 200's pack among them, is
+// returned as it was, unread. The body passes on unchanged.
 func TestTheRefusalRuleReadsGitsTextAnswers(t *testing.T) {
 	t.Parallel()
 	const (
@@ -259,8 +261,8 @@ func TestTheRefusalRuleReadsGitsTextAnswers(t *testing.T) {
 		{"a headerless 403 naming abuse detection with no line end", http.StatusForbidden, http.Header{}, "You have triggered an abuse detection mechanism", false, "secondary", false, ""},
 		{"a headerless 403 quoting abuse detection after words of its own", http.StatusForbidden, http.Header{}, "Your fetch was refused: You have triggered an abuse detection mechanism.\n", false, "unclassified", true, ""},
 		{"a headerless 403 whose text names nothing", http.StatusForbidden, http.Header{}, nameless, false, "unclassified", true, ""},
-		{"a 403 with Retry-After whose text names nothing", http.StatusForbidden, waited, nameless, false, "secondary", true, ""},
-		{"a 403 with no request remaining whose text names nothing", http.StatusForbidden, spent, nameless, false, "primary", true, ""},
+		{"a 403 with Retry-After whose text names nothing", http.StatusForbidden, waited, nameless, false, "secondary", false, ""},
+		{"a 403 with no request remaining whose text names nothing", http.StatusForbidden, spent, nameless, false, "primary", false, ""},
 		{"a 403 with no request remaining and Retry-After naming abuse detection", http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"0"}, "Retry-After": {"60"}}, abuse, false, "primary", false, ""},
 		{"a 403 with Retry-After naming the installation's limit", http.StatusForbidden, waited, "API rate limit exceeded for installation ID 7.\n", false, "secondary", false, ""},
 		{"a permission's 403 with no request remaining", http.StatusForbidden, spent, "Resource not accessible by integration\n", false, "", false, "permission"},

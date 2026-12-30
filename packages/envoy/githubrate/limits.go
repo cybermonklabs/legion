@@ -244,14 +244,15 @@ type QueryHold struct {
 // bytes, all of them when whole) GitHub answered at now. It holds for the longest of:
 //  1. HoldOf's hold, for an answer of a status the refusal rule reads (isRuleRefusalStatus) but a
 //     422: the shared rule's hold of a refusal, of the kind WordedKind reads, as on main: a 403 or
-//     a 429 whose body carries GitHub's secondary or abuse wording anywhere, in a message or not,
-//     is the secondary limit, which holds the installation's REST calls too, whatever its headers
-//     say. An answer of any other status refused nothing, a 404 with a Retry-After among them: it
-//     holds by the floors below alone, as the client held it before, and its caller gets GitHub's
-//     answer. A 422 is GitHub's answer to its caller too, as on main: its Retry-After and its
-//     wording hold nothing, and its authoritative rate headers (X-RateLimit-Remaining 0 and a
-//     reset) hold the queries after it until the reset, Answered, unless a floor below holds the
-//     answer itself;
+//     a 429 whose body carries GitHub's secondary or abuse wording anywhere in its bytes, in a
+//     message or not, is the secondary limit whatever its headers say, which holds the
+//     installation's REST calls too (Secondary), unless no message of its envelope carries the
+//     wording and an error of it is typed RATE_LIMITED. An answer of any other status refused
+//     nothing, a 404 with a Retry-After among them: it holds by the floors below alone, as the
+//     client held it before, and its caller gets GitHub's answer. A 422 is GitHub's answer to its
+//     caller too, as on main: its Retry-After and its wording hold nothing, and its authoritative
+//     rate headers (X-RateLimit-Remaining 0 and a reset) hold the queries after it until the reset,
+//     Answered, unless a floor below holds the answer itself;
 //  2. the rule's own reading of a query's 200 (the census's: readGraphQLRule and ruleKind), whose
 //     errors name a limit, for LimitWait;
 //  3. the envelope floor: an envelope whose top-level message or errors name a limit, an error typed

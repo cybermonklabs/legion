@@ -345,14 +345,14 @@ func mayHold(status int) bool {
 // carried, after GitHub answered it response, for the hold of HoldOf: the refusal rule's reading of
 // the answer over the body the counter peeks, the body of a 403 or a 422 that names no content
 // encoding (holdReadsBody; any other answer's hold is read from its headers alone, but the body of
-// a 429 that HoldOf holds as the primary limit is peeked for GitHub's secondary wording, the one
-// 429 whose hold that wording changes, where main peeks a 429's body whenever no request remains).
-// A hold that ends at a reset names the primary limit as its cause and reaches the accumulator
-// alone, so the rate readings, which read past a primary limit, still read; any other names the
-// secondary limit and also holds the readings (SecondaryUntil). As on main, only a 403 or a 429
-// holds as the secondary limit, and one whose body carries GitHub's secondary or abuse wording does
-// so even at a reset (WordedKind); a 404 or a 422 whose hold is of the secondary limit is not held
-// at all.
+// a 429 that names no content encoding and that HoldOf holds as the primary limit is peeked for
+// GitHub's secondary wording, the one 429 whose hold that wording changes, where main peeks a 429's
+// body whenever no request remains). A hold that ends at a reset names the primary limit as its
+// cause and reaches the accumulator alone, so the rate readings, which read past a primary limit,
+// still read; any other names the secondary limit and also holds the readings (SecondaryUntil). As
+// on main, only a 403 or a 429 holds as the secondary limit, and one whose body carries GitHub's
+// secondary or abuse wording does so even at a reset (WordedKind); a 404 or a 422 whose hold is of
+// the secondary limit is not held at all.
 func (c *Counter) noteSecondary(hash [sha256.Size]byte, response *http.Response) {
 	c.mu.Lock()
 	held, registered := c.tokens[hash]

@@ -252,7 +252,8 @@ func decodeRuleBody(reader io.Reader, compressed bool) (ruleBody, bool) {
 // limit, one that starts with a non-rate message (nonRateMessages) names that, and one that names
 // either only after words of its own names nothing. Text has no errors array, so each line is a
 // top-level message, and the first non-rate one names topNonRate. Text in which no line names one
-// is nothing the rule decoded: its ruleBody is not read, and the rule names the answer a gap.
+// is nothing the rule decoded: its ruleBody is not read, and the rule names the answer a gap, but
+// for a 403 whose headers name its limit (decodeRuleText).
 func parseRuleText(body []byte) ruleBody {
 	if read := parseRuleBody(body); read.read {
 		return read
@@ -269,13 +270,20 @@ func parseRuleText(body []byte) ruleBody {
 	return read
 }
 
-func decodeRuleText(reader io.Reader, compressed bool) (ruleBody, bool) {
-	body, whole := peekRuleBody(reader, compressed)
-	if !whole {
-		return ruleBody{}, false
+// decodeRuleText is the reader of the text body of an answer of git's smart HTTP (parseRuleText)
+// that ReadTextAnswer reads: a body that is cut off, passes the inspection limit or has an encoding
+// the reader does not read is a gap whatever its headers, and text that names nothing is one too,
+// but for an answer whose headers name its limit already (headed: a 403 with X-RateLimit-Remaining
+// 0 or a Retry-After), whose class needs nothing of its text.
+func decodeRuleText(headed bool) func(io.Reader, bool) (ruleBody, bool) {
+	return func(reader io.Reader, compressed bool) (ruleBody, bool) {
+		body, whole := peekRuleBody(reader, compressed)
+		if !whole {
+			return ruleBody{}, false
+		}
+		read := parseRuleText(body)
+		return read, read.read || headed
 	}
-	read := parseRuleText(body)
-	return read, read.read
 }
 
 // readGraphQLRule reads a query's answer as GitHub's GraphQL envelope: an object whose data is an
@@ -417,15 +425,18 @@ func ReadAnswer(status int, header http.Header, body io.ReadCloser, graphQL bool
 // the space around it, a message that names a limit or a non-rate refusal only where it starts with
 // one of the documented messages. Text has no errors array, so each line is a top-level message,
 // and a 403 with a line of a non-rate message is no rate refusal unless another line names a limit,
-// which wins. Text in which no line starts with one is nothing the rule decoded, so the reading
-// names a gap, of the class the headers give, as it does for a body that is cut off, passes the
-// limit or has an encoding the reader does not read. A 401, and a 403 of a non-rate message, refuse
-// for no rate, as they do for ReadAnswer. Every other answer, a 200's pack among them, is returned
-// as it was, unread, and its reading names neither.
+// which wins. Text in which no line starts with one is nothing the rule decoded: a 403 whose
+// headers name its limit (X-RateLimit-Remaining 0 primary, else a Retry-After secondary) is of that
+// class and names no gap, since its class needs nothing of its text, and any other answer's reading
+// names a gap, of the class the headers give (unclassified for a 403 with no rate evidence), as it
+// does for a body that is cut off, passes the limit or has an encoding the reader does not read. A
+// 401, and a 403 of a non-rate message, refuse for no rate, as they do for ReadAnswer. Every other
+// answer, a 200's pack among them, is returned as it was, unread, and its reading names neither.
 func ReadTextAnswer(status int, header http.Header, body io.ReadCloser) (io.ReadCloser, *AnswerReading) {
 	reading := &AnswerReading{status: status, header: header}
 	response := &http.Response{StatusCode: status, Header: header, Body: body}
-	readRuleAnswer(response, false, decodeRuleText, reading.finish)
+	headed := status == http.StatusForbidden && ruleKind(status, header, ruleBody{}) != UnclassifiedLimit
+	readRuleAnswer(response, false, decodeRuleText(headed), reading.finish)
 	return response.Body, reading
 }
 
