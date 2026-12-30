@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const projectControllerChanged = "project.controller_changed"
-
 type projectControllerRecord struct {
 	Session       *string    `json:"session"`
 	StatusSession *string    `json:"status_session"`
@@ -179,7 +177,7 @@ func (s *server) storeProjectController(ctx context.Context, key string, writer 
 	if !p0Changed {
 		return stored, tx.Commit(ctx)
 	}
-	event, err := s.AppendEvent(ctx, tx, core.ProjectOwner(key).Event(projectControllerChanged, writer.Actor, projectControllerChange{
+	event, err := s.AppendEvent(ctx, tx, core.ProjectOwner(key).Event(core.ProjectControllerChangedEvent, writer.Actor, projectControllerChange{
 		PreviousSession: before.Session, Session: stored.Session, WrittenAt: *stored.WrittenAt,
 	}))
 	if err != nil {

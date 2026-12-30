@@ -79,7 +79,7 @@ type SeenIssueRow struct {
 }
 
 func (s *Server) SubscriberIssueProject(w http.ResponseWriter, r *http.Request, key string) (string, bool) {
-	project, _, err := IssueProject(r.Context(), s.Deps.Store.Pool, key)
+	project, _, _, err := IssueProject(r.Context(), s.Deps.Store.Pool, key)
 	if err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("read the issue's project: %w", err))
 		return "", false

@@ -54,7 +54,7 @@ func (s *Server) ReadsProjectOf(w http.ResponseWriter, r *http.Request, resolve 
 	if !ok {
 		return false
 	}
-	project, _, err := resolve(r.Context(), s.Deps.Store.Pool, r)
+	project, _, _, err := resolve(r.Context(), s.Deps.Store.Pool, r)
 	if err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("read the project of %s: %w", r.URL.Path, err))
 		return false

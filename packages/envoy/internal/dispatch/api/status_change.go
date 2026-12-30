@@ -146,7 +146,7 @@ func (s *server) planStatusChangeOn(
 	var credential access.Credential
 	if callerProject != "" {
 		credential = core.ListedCredential(ctx, callerProject)
-		project, private, err := core.IssueProject(ctx, q, key)
+		project, private, _, err := core.IssueProject(ctx, q, key)
 		if err != nil {
 			return statusChangePlan{}, nil, err
 		}

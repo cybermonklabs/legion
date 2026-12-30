@@ -158,7 +158,7 @@ func (s *server) closedOwnerRefusal(ctx context.Context, q core.Queryer, viewer 
 		return true, nil
 	}
 	key := path.PathValue("key")
-	project, _, err := core.IssueProject(asof.WithoutCut(ctx), q, key)
+	project, _, _, err := core.IssueProject(asof.WithoutCut(ctx), q, key)
 	if err != nil {
 		return false, err
 	}

@@ -42,6 +42,7 @@ go_test(
         "bounded_read_test.go",
         "cut_test.go",
         "decorator_test.go",
+        "event_calls_test.go",
         "events_shadow_test.go",
         "indexes_test.go",
         "issue_needs_test.go",

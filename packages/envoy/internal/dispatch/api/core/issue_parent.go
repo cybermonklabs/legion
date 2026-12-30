@@ -368,7 +368,7 @@ func validateIssueParent(ctx context.Context, q Queryer, key, caller, parent str
 	if parent == key {
 		return Errorf(apicode.ParentInput, "an issue cannot be its own parent")
 	}
-	parentProject, parentPrivate, err := IssueProject(ctx, q, parent)
+	parentProject, parentPrivate, _, err := IssueProject(ctx, q, parent)
 	if err != nil {
 		return err
 	}
@@ -549,7 +549,7 @@ func refuseBlockedByTargets(ctx context.Context, q Queryer, issue, project, call
 		return waits.selfRefused(issue)
 	}
 	for _, target := range targets {
-		targetProject, targetPrivate, err := IssueProject(ctx, q, target)
+		targetProject, targetPrivate, _, err := IssueProject(ctx, q, target)
 		if err != nil {
 			return err
 		}

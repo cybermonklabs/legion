@@ -107,6 +107,7 @@ func HoldListed(lazy *LazyViewer, viewer model.Viewer, listed string) {
 		return
 	}
 	viewer.Sees = slices.Insert(slices.Clone(viewer.Sees), at, listed)
+	lazy.preparedHold.Store(nil)
 	lazy.hold.Store(&viewer)
 }
 
@@ -426,10 +427,11 @@ var (
 	sightIssueStatement    = `select ` + access.IssueProjectClause("i.key", "$2") + ` from issues i where i.key = $1`
 	sightProjectStatement  = `select ` + access.ProjectClause("p.key", "$2") + ` from projects p where p.key = btrim($1, E' \t\n\r\f\v')`
 	sightArtifactStatement = `select ` + access.DocumentClause("a", "$2") + ` from artifacts a where a.id = $1`
-	sightCommentStatement  = `select ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2") + ` from comments c where c.id = $1`
+	sightCommentStatement  = `select ` + access.StoredProjectClause("c.project_key", "$2") + ` from comments c where c.id = $1`
 	sightMessageStatement  = `select ` + access.MessageClause("m", "$2") + ` from messages m where m.id = $1`
-	sightSessionStatement  = `select ` + access.PartyClause(`array['session:' || $1::text]`, "$2")
-	sightResultStatement   = `select ` + access.ResultClause("c", "$2") + ` from check_results c where c.id = $1`
+	sightSessionStatement  = `select ` + access.SessionClause("$1", "$2") + ` and (not ` + access.ViewerFlag("$2", "private") + `
+		or coalesce($1 = $2::jsonb->>'session', false) or exists (select from public.agent_sessions stored where stored.id = $1))`
+	sightResultStatement = `select ` + access.ResultClause("c", "$2") + ` from check_results c where c.id = $1`
 )
 
 type sightRow struct {
