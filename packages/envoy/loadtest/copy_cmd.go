@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -263,7 +264,7 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 				rec.Multiple, rec.MultipleRule.Rule, opts.MaxMultiple, rec.Multiple)
 		}
 		rec.CopyID = progress.copyID
-		rec.TimeShiftSeconds = rec.StartedAt.Sub(rec.Clone.RecoveryPoint).Seconds()
+		rec.TimeShiftSeconds = math.Floor(rec.StartedAt.Sub(rec.Clone.RecoveryPoint).Seconds())
 		if rec.ProjectSpans, err = readProjectSpans(ctx, database.Pool); err != nil {
 			return nil, err
 		}

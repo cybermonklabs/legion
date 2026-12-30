@@ -61,7 +61,7 @@ func TestCopyShiftsTimesSoAgesAreKept(t *testing.T) {
 	if err != nil {
 		t.Fatalf("copyDatabase: %v", err)
 	}
-	shift := rec.StartedAt.Sub(recovery)
+	shift := rec.StartedAt.Sub(recovery).Truncate(time.Second)
 	var refilled time.Time
 	if err := database.Pool.QueryRow(ctx, `select last_refill_at from embeddings_rate_limit`).Scan(&refilled); err != nil || !refilled.Equal(embedded) {
 		t.Errorf("the embedder's budget was refilled at %s (%v), want the time of the copy's own server kept, %s: one ahead of now stops every embedding until then", refilled, err, embedded)
