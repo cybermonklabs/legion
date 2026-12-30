@@ -227,7 +227,7 @@ func TestRequesterRoleChangesOnlyItsNamesFingerprints(t *testing.T) {
 		}
 		versions[set.Version] = true
 		direct := profiledWithGroups(t, []memory.Secret{reader}, groupstest.New()).Get()
-		serving := map[string]*policy.Set{reader.Name: direct, "TEAM_ALIAS": set}
+		serving := map[string]*policy.Set{"TEAM_READER": direct, "TEAM_ALIAS": set}
 		for name, seen := range fingerprints {
 			digest := servedProfileOrSource(t, serving[name], name).ProfileDigest
 			if seen[digest] {
