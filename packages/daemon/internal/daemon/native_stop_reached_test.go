@@ -27,13 +27,17 @@ import (
 // source of the stop, its working claim is released with the release row fencing older starts, and
 // the (recipient, source, sequence) fence holds the source's sequence. A redelivery of the same
 // event and a replay of the same source sequence under another event, after a resume, change
-// nothing; a newer stop of the same source, the control, stops the recipient again.
+// nothing; a newer stop of the same source, the control, stops the recipient again. A notice does
+// not move the recipient's cursor, so the worker reads the recipient's event log past it for a stop
+// it missed: the Dispatch stand-in serves that log as Dispatch does, each event at its own sequence,
+// the person's resume at 3 among them.
 func TestANativeIssueStoppedNotificationAppliesTheStopOnceThroughTheIssueWorker(t *testing.T) {
 	t.Parallel()
 	const source = "OTHER-1"
 	r := newBusRig(t)
 	key := r.key(1)
 	r.seedRoot(r.rootAt(key, phase.Implementing))
+	r.board.feed(key, 1)
 	worker := mustProjectClaimToken(t, r.project, key, claim.RoleImplementer)
 	r.seed("the implementer claim of "+key, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
@@ -108,6 +112,7 @@ func TestANativeIssueStoppedNotificationAppliesTheStopOnceThroughTheIssueWorker(
 
 	// The recipient's person resumed it and it runs again: only the stop fence can now tell a replay
 	// of the stop already applied from a stop not yet seen.
+	r.store(r.issueUpdated(key, "todo", 3))
 	r.seed("the resume of "+key, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `update issues set stopped_by = '', status = 'in_progress', phase = $2 where key = $1`, key, string(phase.Implementing))
 		return err

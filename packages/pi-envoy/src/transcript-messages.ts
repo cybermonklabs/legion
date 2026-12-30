@@ -50,17 +50,20 @@ function addText(parts: ConversationPart[], value: unknown): void {
   if (words !== undefined) parts.push({ type: "text", text: words });
 }
 
+function imagePart(value: unknown): ConversationPart | undefined {
+  const part = fields(value);
+  if (part?.type !== "image") return undefined;
+  const { data } = part;
+  return typeof data === "string" && data !== ""
+    ? (part as unknown as ConversationPart)
+    : { type: "image" };
+}
+
 function addImages(parts: ConversationPart[], value: unknown): void {
   if (!Array.isArray(value)) return;
   for (const raw of value) {
-    const part = fields(raw);
-    if (part?.type !== "image") continue;
-    const { data, mimeType } = part;
-    parts.push({
-      type: "image",
-      ...(typeof data === "string" && { data }),
-      ...(typeof mimeType === "string" && { mimeType }),
-    });
+    const part = imagePart(raw);
+    if (part !== undefined) parts.push(part);
   }
 }
 
@@ -81,7 +84,7 @@ function conversationContent(content: unknown): ConversationContent {
   for (const raw of content) {
     const part = fields(raw);
     if (part?.type === "text") addText(parts, part.text);
-    else if (part?.type === "image") parts.push({ type: "image" });
+    else if (part?.type === "image") parts.push(imagePart(part) ?? { type: "image" });
   }
   return parts;
 }
@@ -104,7 +107,8 @@ function fileMentionContent(files: unknown): ConversationPart[] {
       const path = text(file.path);
       if (path !== undefined) addText(parts, `@${path}`);
       addText(parts, file.content);
-      if (fields(file.image)?.type === "image") parts.push({ type: "image" });
+      const image = imagePart(file.image);
+      if (image !== undefined) parts.push(image);
     }
   }
   if (parts.length === 0) addText(parts, "[file]");

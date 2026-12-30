@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -40,7 +41,7 @@ func childStatusRigOn(t *testing.T, serving testserver.TestServerOptions) *tests
 
 type childStatusRoute struct {
 	name, method, version, suffix string
-	cascade, marked               bool
+	cascade, marked, state        bool
 }
 
 var childStatusRoutes = []childStatusRoute{
@@ -50,11 +51,20 @@ var childStatusRoutes = []childStatusRoute{
 	{name: "v2 cascade", method: http.MethodPatch, version: "v2", cascade: true},
 	{name: "v1 marked write", method: http.MethodPost, version: "v1", suffix: "/status-writes", marked: true},
 	{name: "v2 marked write", method: http.MethodPost, version: "v2", suffix: "/status-writes", marked: true},
+	{name: "v2 state", method: http.MethodPut, version: "v2", suffix: "/state", state: true},
+	{name: "v2 state cascade", method: http.MethodPut, version: "v2", suffix: "/state", state: true, cascade: true},
+}
+
+func cascadingStatusRoutes() []childStatusRoute {
+	return slices.DeleteFunc(slices.Clone(childStatusRoutes), func(route childStatusRoute) bool { return !route.cascade })
 }
 
 func (route childStatusRoute) Write(t *testing.T, rig *testserver.LegionStatusRig, as apitest.LegionCredential, key, status string, dryRun bool) *httptest.ResponseRecorder {
 	t.Helper()
 	body := map[string]any{"status": status}
+	if route.state {
+		body = map[string]any{"state": status}
+	}
 	if route.cascade {
 		body["include_children"] = true
 		if dryRun {
@@ -371,7 +381,7 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 	t.Run("a denied child leaves even an allowed earlier cascade step untouched", func(t *testing.T) {
 		target := rig.Issue(t, []string{"legion"}, "", "triage")
 		descendant := rig.Issue(t, nil, target, "triage")
-		for _, route := range childStatusRoutes[2:4] {
+		for _, route := range cascadingStatusRoutes() {
 			before := childStatusSnapshotOf(t, rig, target, descendant)
 			requireChildStatusRefusal(t, route.Write(t, rig, unrelated, target, "todo", false), "STATUS_WRITE_NOT_PERMITTED", "architect")
 			requireChildStatusUnchanged(t, rig, before, target, descendant)
@@ -435,7 +445,7 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 	})
 
 	t.Run("a cascade cannot use a root write to defer its children", func(t *testing.T) {
-		for _, route := range childStatusRoutes[2:4] {
+		for _, route := range cascadingStatusRoutes() {
 			for _, status := range []string{"backlog", "icebox", "triage", "done"} {
 				target := rig.Issue(t, []string{"legion"}, "", "in_progress")
 				rig.PublishRoles(t, target, testserver.ArchitectOf(apitest.ChildStatusArchitect))
