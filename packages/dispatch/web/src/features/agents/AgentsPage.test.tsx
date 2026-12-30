@@ -5226,13 +5226,12 @@ async function renderPlannerLiveView(listedAgents: Agent[] = agents) {
   return page;
 }
 
-const liveViewMode = () => screen.getByRole("combobox", { name: "Delivery mode" });
-
 async function pickLiveViewMode(user: UserEvent, label: string): Promise<void> {
-  await user.click(liveViewMode());
+  const mode = screen.getByRole("combobox", { name: "Delivery mode" });
+  await user.click(mode);
   const modes = await screen.findByRole("listbox", { name: "Delivery modes" });
   await user.click(within(modes).getByRole("option", { name: label }));
-  await waitFor(() => expect(liveViewMode().textContent).toBe(label));
+  await waitFor(() => expect(mode.textContent).toBe(label));
 }
 
 async function sendFromLiveView(user: UserEvent, body: string): Promise<void> {
@@ -5355,7 +5354,9 @@ test("the session's Agents row shows a live-view send as its own turn and can st
 test("the Agents row's Retry of a live-view send re-sends it as it was", async () => {
   const both: Agent = { ...agents[0], capabilities: ["aside", "steer"] };
   const page = await renderPlannerLiveView([both, agents[1]]);
-  await waitFor(() => expect(liveViewMode().textContent).toBe("Send"));
+  await waitFor(() =>
+    expect(screen.getByRole("combobox", { name: "Delivery mode" }).textContent).toBe("Send")
+  );
   await pickLiveViewMode(userEvent.setup(), "Aside");
   jest.useFakeTimers();
   const user = userOnFakeClock();

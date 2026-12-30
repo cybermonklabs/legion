@@ -604,6 +604,14 @@ and does not register.
   live frame of the call. The live view keeps these facts for the newest 16,384 calls, and the
   hunks and plan changes for the newest 256 patches and plan updates. A subagent's pages read
   these records from that subagent's own rollout only.
+  A call that a code-mode `exec` script runs has no row of its own in the rollout, only its
+  `item_completed` record. The live view draws a call row and a result row where that record
+  stands, with the name and arguments of the direct call of the same kind (`exec_command`,
+  `apply_patch`, an MCP or dynamic tool) and the record's times, exit code and output, also in the
+  live frames. An `apply_patch` row's patch is written from the changes Codex recorded, so its
+  paths and hunk headers can differ from the patch in the script. A record of a call that has its
+  own row, a collaboration or subagent record, and a command the person ran in Codex's own shell
+  draw no row.
 - Agents reach Dispatch through the server's `dispatch` tool, which takes the command's words as
   `args` and its standard input as `stdin` and runs `dist/dispatch.js` as the session: Codex puts no
   plugin command on the shell's `PATH`, and its default sandbox keeps shell commands off the
@@ -932,8 +940,10 @@ under either runtime (see `docs/deployment.md`, "Phase workers on Claude Code").
 role's three generated plugins under `legion/roles/<role>/`, and a per-claim
 `CLAUDE_CONFIG_DIR`. In that pane the MCP server:
 
-- registers the session with the daemon once its transcript exists, claims the issue's Envoy role
-  and reports ready (`src/legion-claim.ts`, over the claim boot `@sjawhar/pi-legion` shares);
+- registers the session with the daemon once its transcript exists, reports ready and claims the
+  issue's Envoy role at the first turn or its configured bound (`src/legion-claim.ts`, over the
+  claim boot `@sjawhar/pi-legion` shares); with `ENVOY_LAUNCHER_SOCKET`, registers without a
+  transcript path and reports ready before the first message, while keeping the role claim's wait;
 - serves the `legion` tool: `read_record`, `handoff_complete` and `request_backward_move`, the
   phase ops `@sjawhar/pi-legion`'s tool serves, on the same schema and executor
   (`src/legion-tool.ts`);
