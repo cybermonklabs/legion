@@ -160,11 +160,11 @@ func TestTheCopyRefusesALoginThatRowSecurityHolds(t *testing.T) {
 }
 
 // openedCopyTarget is a test's database that a command opens by its DSN. A command gives the guard its
-// own connection, on which the guard reads row_security.
+// own connection, on which the guard reads its settings.
 type openedCopyTarget struct {
 	storeTestCopyTarget
-	dsn         string
-	rowSecurity *string
+	dsn                       string
+	rowSecurity, searchWrites *string
 }
 
 func (t openedCopyTarget) targetDSN() string           { return t.dsn }
@@ -175,8 +175,8 @@ func (t openedCopyTarget) guard(ctx context.Context, probe copyTargetProbe) (cop
 	if !ok {
 		return copyTargetInfo{}, fmt.Errorf("the command probes its target with a %T, want a pgCopyProbe", probe)
 	}
-	if err := opened.pool.QueryRow(ctx, `show row_security`).Scan(t.rowSecurity); err != nil {
-		return copyTargetInfo{}, fmt.Errorf("read the command's row_security: %w", err)
+	if err := opened.pool.QueryRow(ctx, `select current_setting('row_security'), current_setting('dispatch.search_write_stamps')`).Scan(t.rowSecurity, t.searchWrites); err != nil {
+		return copyTargetInfo{}, fmt.Errorf("read the settings of the command's session: %w", err)
 	}
 	return t.storeTestCopyTarget.guard(ctx, probe)
 }
@@ -184,6 +184,10 @@ func (t openedCopyTarget) guard(ctx context.Context, probe copyTargetProbe) (cop
 // TestEachCommandOnTheCopyOpensSessionsThatHideNoRow gives copy, copy-fills and pr-heads the DSN of a
 // login that row security holds. copy and copy-fills open it with row_security off and refuse the
 // login. pr-heads reads each issue beside its pull request, and PostgreSQL refuses that read.
+//
+// The sessions of copy and copy-fills also write no line for a searchable item that they commit, since
+// it would name the item (quietSearchWrites). pr-heads opens no store, and only a store's sessions
+// write these lines.
 func TestEachCommandOnTheCopyOpensSessionsThatHideNoRow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -206,13 +210,16 @@ func TestEachCommandOnTheCopyOpensSessionsThatHideNoRow(t *testing.T) {
 		}},
 	} {
 		t.Run(command.name, func(t *testing.T) {
-			var rowSecurity string
-			err := command.run(openedCopyTarget{dsn: dsn, rowSecurity: &rowSecurity})
+			var rowSecurity, searchWrites string
+			err := command.run(openedCopyTarget{dsn: dsn, rowSecurity: &rowSecurity, searchWrites: &searchWrites})
 			if err == nil || !strings.Contains(err.Error(), limitedLoginRefusal(login)) {
 				t.Errorf("%s as the limited login answered %v, want a refusal that names the login, comments and issues", command.name, err)
 			}
 			if rowSecurity != "off" {
 				t.Errorf("a session of %s has row_security %q, want off", command.name, rowSecurity)
+			}
+			if searchWrites != "off" {
+				t.Errorf("a session of %s has dispatch.search_write_stamps %q, want off", command.name, searchWrites)
 			}
 		})
 	}
