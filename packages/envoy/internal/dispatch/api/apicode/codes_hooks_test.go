@@ -42,8 +42,8 @@ func TestAHookCodesNameIsNoOtherCodes(t *testing.T) {
 		scratch Code
 	}{
 		{"a second hook code of a name", hooks[0]},
-		{"a hook code of an API code's name", sameInBoth(IssueNotFound.Name(), http.StatusNotFound)},
-		{"a hook code of a server code's name", sameInBoth(SigninFailed.ServerName(), http.StatusBadRequest)},
+		{"a hook code of an API code's name", sameInBoth(IssueNotFound.Name(), http.StatusNotFound, "")},
+		{"a hook code of a server code's name", sameInBoth(SigninFailed.ServerName(), http.StatusBadRequest, "")},
 	} {
 		t.Run(row.name+" fails it", func(t *testing.T) {
 			if clashes := hookNameClashes(append(hooks, row.scratch)); len(clashes) != 1 {
