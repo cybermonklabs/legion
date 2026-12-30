@@ -59,8 +59,12 @@ phase_started() { [[ -e "$state/$1.timeout" || -e "$state/$1.exit" ]]; }
 
 # record_phase writes the record of one Bazel command from its event file and its state.
 record_phase() {
-  local phase=$1 bep=$2 output=$3 producer=$4 run_id=$5 termination=not_started status='' events=$1
+  local phase=$1 bep=$2 output=$3 producer=$4 run_id=$5 termination=not_started status='' events=$1 command=${1#test-}
   local args=(--producer "$producer" --run-id "$run_id" --head-sha "${TESTED_SHA:-${CI_TEST_HEAD:?}}")
+  case $phase in
+    test) events=bep ;;
+    guard) events=go-work-sum-bep command=test ;;
+  esac
   if [[ -s "$state/$phase.exit" ]]; then
     status=$(<"$state/$phase.exit")
     args+=(--exit-code "$status")
@@ -72,8 +76,7 @@ record_phase() {
     termination=interrupted
   fi
   if [[ -e "$state/$phase.expired" ]]; then termination=timed_out; fi
-  if [[ $termination != not_started ]]; then args+=(--command "${phase#test-}" --phase "$phase"); fi
-  if [[ $phase == test ]]; then events=bep; fi
+  if [[ $termination != not_started ]]; then args+=(--command "$command" --phase "$phase"); fi
   if [[ $termination == timed_out || $termination == interrupted ]] && [[ -s "$state/$events.size" ]]; then
     args+=(--stopped-at "$(<"$state/$events.size")")
   fi
@@ -81,6 +84,9 @@ record_phase() {
   if [[ $phase == test && -f "$BEP_DIR/test-xml-index.json" ]]; then args+=(--xml-index "$BEP_DIR/test-xml-index.json"); fi
   if [[ $phase == test && -f "$BEP_DIR/ci-failed-targets-test-build.json" ]]; then
     args+=(--earlier "$BEP_DIR/ci-failed-targets-test-build.json")
+  fi
+  if [[ $phase == test && -f "$BEP_DIR/ci-failed-targets-guard.json" ]]; then
+    args+=(--later "$BEP_DIR/ci-failed-targets-guard.json")
   fi
   if [[ -f $output ]]; then args+=(--saved "$output"); fi
   local record_status=0
@@ -102,6 +108,9 @@ record() {
   fi
   if [[ -f "$BEP_DIR/test-build.json" || $(cat "$state/test-build.exit" 2> /dev/null || echo 0) != 0 ]]; then
     record_phase test-build "$BEP_DIR/test-build.json" "$BEP_DIR/ci-failed-targets-test-build.json" "$@" || status=$?
+  fi
+  if phase_started guard; then
+    record_phase guard "$BEP_DIR/go-work-sum-bep.json" "$BEP_DIR/ci-failed-targets-guard.json" "$@" || status=$?
   fi
   record_phase test "$test_bep" "$BEP_DIR/ci-failed-targets.json" "$@" || status=$?
   record_phase build "$build_bep" "$BEP_DIR/ci-failed-targets-build.json" "$@" || status=$?

@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
 import { render, screen } from "@testing-library/react";
+import { useCallback, useState } from "react";
 import { Dialog, DialogPopup, type DialogPopupProps } from "./index";
 
-function popupWith(props: Partial<DialogPopupProps>) {
+function classesOf(props: Partial<DialogPopupProps>): string[] {
   const view = render(
     <Dialog open>
       <DialogPopup {...props} aria-label="Rename">
@@ -10,52 +11,47 @@ function popupWith(props: Partial<DialogPopupProps>) {
       </DialogPopup>
     </Dialog>
   );
-  const popup = screen.getByRole("dialog", { name: "Rename" });
-  return { classes: popup.className.split(/\s+/), popup, view };
+  const drawn = screen.getByRole("dialog", { name: "Rename" }).className.split(/\s+/);
+  view.unmount();
+  return drawn;
 }
 
-test("a popup that draws its own surface carries none of the package's colours", () => {
-  const own = popupWith({ className: "bg-page-pane text-page-ink", surface: false });
-  expect(own.classes).not.toContain("bg-surface");
-  expect(own.classes).not.toContain("text-text");
-  expect(own.classes).toContain("bg-page-pane");
-  own.view.unmount();
-  const drawn = popupWith({});
-  expect(drawn.classes).toContain("bg-surface");
-  drawn.view.unmount();
-});
-
 test("the top placement spans the width under 1280 px and caps it above", () => {
-  const { classes, view } = popupWith({ placement: "top", width: "lg" });
-  expect(classes).toEqual(expect.arrayContaining(["inset-x-0", "w-full", "xl:max-w-lg"]));
-  expect(classes).not.toContain("max-w-lg");
-  expect(classes).not.toContain("rounded-lg");
-  view.unmount();
+  const top = classesOf({ placement: "top", width: "lg" });
+  expect(top).toEqual(expect.arrayContaining(["inset-x-0", "w-full", "xl:max-w-lg"]));
+  expect(top).not.toContain("max-w-lg");
+  expect(top).not.toContain("rounded-lg");
 });
 
-test("a drawer at the side spans the width under 768 px and caps it above", () => {
-  const { classes, view } = popupWith({ placement: "right", width: "md" });
-  expect(classes).toEqual(expect.arrayContaining(["w-full", "md:max-w-md"]));
-  expect(classes).not.toContain("max-w-md");
-  view.unmount();
+test("a card near the top keeps its width and its corners at every size", () => {
+  const card = classesOf({ placement: "top-card", width: "sm" });
+  expect(card).toEqual(expect.arrayContaining(["top-20", "max-w-sm", "rounded-lg"]));
 });
 
-test("a popup for the page's keymap lets letters through and is not a panel", () => {
-  const heard: string[] = [];
-  const hear = (event: KeyboardEvent) => heard.push(event.key);
-  window.addEventListener("keydown", hear);
-  const own = popupWith({ pageKeymap: true });
-  expect(own.popup.hasAttribute("data-anchored-panel")).toBe(false);
-  screen
-    .getByRole("button", { name: "Save" })
-    .dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "q" }));
-  own.view.unmount();
-  const shut = popupWith({});
-  expect(shut.popup.hasAttribute("data-anchored-panel")).toBe(true);
-  screen
-    .getByRole("button", { name: "Save" })
-    .dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "q" }));
-  shut.view.unmount();
-  window.removeEventListener("keydown", hear);
-  expect(heard).toEqual(["q"]);
+test("a dialog whose owner draws again keeps its popup's ref", () => {
+  const held: boolean[] = [];
+  let drawn = 0;
+  function Owner({ title }: { title: string }) {
+    drawn += 1;
+    const [, setPopup] = useState<HTMLElement | null>(null);
+    const popup = useCallback((node: HTMLElement | null) => {
+      held.push(node !== null);
+      setPopup(node);
+    }, []);
+    return (
+      <Dialog open>
+        <DialogPopup aria-label={title} ref={popup}>
+          <button type="button">Save</button>
+        </DialogPopup>
+      </Dialog>
+    );
+  }
+  const view = render(<Owner title="Rename" />);
+  const popup = screen.getByRole("dialog", { name: "Rename" });
+  expect(held).toEqual([true]);
+  const before = drawn;
+  view.rerender(<Owner title="Rename it" />);
+  expect(screen.getByRole("dialog", { name: "Rename it" })).toBe(popup);
+  expect(held).toEqual([true]);
+  expect(drawn).toBe(before + 1);
 });

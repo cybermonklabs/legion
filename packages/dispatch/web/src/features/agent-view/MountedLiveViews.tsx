@@ -11,6 +11,7 @@ import {
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
+import { Button } from "@legion/design/ui";
 import {
   type ComponentProps,
   lazy,
@@ -23,11 +24,7 @@ import {
 } from "react";
 
 import { ARM_ON_PRESS } from "../../components/focus-place";
-import {
-  focusVisibleRing,
-  secondaryButtonCompact,
-  workspaceDropTarget,
-} from "../../theme/shell-classes";
+import { focusVisibleRing, workspaceDropTarget } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
@@ -56,7 +53,6 @@ export function LiveViewRoute(): null {
 }
 
 const EMPTY_RIGHT = "agent-pane-empty-right";
-const PANE_BUTTON = `${secondaryButtonCompact} px-2`;
 
 const paneCollision: CollisionDetection = (args) => {
   const hits = pointerWithin(args);
@@ -83,37 +79,32 @@ function PaneControls({
   return (
     <div className="ml-auto flex shrink-0 items-center gap-1">
       {workspace.right === null ? (
-        <button
-          aria-description={unavailable}
+        <Button
           aria-label="Open next agent to the side"
-          className={PANE_BUTTON}
-          disabled={unavailable !== undefined}
           onClick={() => {
             if (next !== undefined) workspace.openAt(next, other);
           }}
-          title={unavailable}
-          type="button"
+          refused={unavailable}
+          variant="secondary-compact"
         >
-          <span aria-hidden="true">⊞</span>
-        </button>
+          ⊞
+        </Button>
       ) : (
-        <button
+        <Button
           aria-label={`Move to ${PANE_LABELS[other].toLowerCase()}`}
-          className={PANE_BUTTON}
           onClick={() => workspace.openAt(sessionId, other, true)}
-          type="button"
+          variant="secondary-compact"
         >
-          <span aria-hidden="true">{other === "right" ? "→" : "←"}</span>
-        </button>
+          {other === "right" ? "→" : "←"}
+        </Button>
       )}
-      <button
+      <Button
         aria-label={`Close ${PANE_LABELS[pane].toLowerCase()}`}
-        className={PANE_BUTTON}
         onClick={() => onClose(sessionId)}
-        type="button"
+        variant="secondary-compact"
       >
-        <span aria-hidden="true">×</span>
-      </button>
+        ×
+      </Button>
     </div>
   );
 }
@@ -433,42 +424,46 @@ export function MountedLiveViews({
         style={shown ? { gap: PANE_GAP } : undefined}
       >
         <div
-          className={
-            shown
-              ? "relative grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] overflow-clip outline-none"
-              : "contents"
-          }
+          className={shown ? "relative flex min-h-0 min-w-0 flex-1 outline-none" : "contents"}
           data-testid={shown ? "agent-pane-area" : undefined}
           ref={area}
-          style={
-            widths === undefined
-              ? undefined
-              : { columnGap: PANE_GAP, gridTemplateColumns: `${widths.left}px ${widths.right}px` }
-          }
           tabIndex={shown ? -1 : undefined}
         >
-          {invalid === null ? (
-            mounted.map((sessionId) => (
+          <div
+            className={
+              shown
+                ? "-mx-1 grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] overflow-clip px-1"
+                : "contents"
+            }
+            style={
+              widths === undefined
+                ? undefined
+                : { columnGap: PANE_GAP, gridTemplateColumns: `${widths.left}px ${widths.right}px` }
+            }
+          >
+            {invalid === null ? (
+              mounted.map((sessionId) => (
+                <LivePane
+                  compact={compact}
+                  key={sessionId}
+                  onClose={close}
+                  sessionId={sessionId}
+                  workspace={workspace}
+                />
+              ))
+            ) : (
               <LivePane
                 compact={compact}
-                key={sessionId}
+                key={`invalid:${invalid}`}
                 onClose={close}
-                sessionId={sessionId}
+                sessionId={invalid}
                 workspace={workspace}
               />
-            ))
-          ) : (
-            <LivePane
-              compact={compact}
-              key={`invalid:${invalid}`}
-              onClose={close}
-              sessionId={invalid}
-              workspace={workspace}
-            />
-          )}
-          {shown && empty && !rowsShown && invalid === null ? (
-            <WorkspaceEmptyLine variant="pane" />
-          ) : null}
+            )}
+            {shown && empty && !rowsShown && invalid === null ? (
+              <WorkspaceEmptyLine variant="pane" />
+            ) : null}
+          </div>
           {widths === undefined ? null : (
             <div
               className="absolute inset-y-0 z-10 w-2 -translate-x-1/2"
