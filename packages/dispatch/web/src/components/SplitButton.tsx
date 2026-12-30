@@ -61,6 +61,16 @@ function shownKey(hotkey: string): { drawn: string; named: string } {
     : { drawn: hotkey, named: hotkey };
 }
 
+// The menu names a bare letter as the unshifted key, as `shownKey` does for an item's hotkey: `b`
+// stays `b`, and only a shortcut that holds Shift names it, so a bare letter keeps its own case.
+function namedShortcuts(shortcuts: readonly string[]): string {
+  return shortcuts
+    .map((shortcut) => shortcut.trim())
+    .map((shortcut) => (/^[a-z0-9]$/.test(shortcut) ? shortcut : ariaKeyshortcuts([shortcut])))
+    .filter((named) => named !== "")
+    .join(" ");
+}
+
 const HALF = "min-h-[42px]";
 const MENU_ITEMS = "[data-ask-menu] [role=menuitem]";
 const menuItems = () => [...document.querySelectorAll<HTMLElement>(MENU_ITEMS)];
@@ -274,7 +284,7 @@ export function SplitButton({
                   const key = item.shortcuts
                     ? {
                         drawn: item.shortcuts.map((shortcut) => keyTokens(shortcut).join(" ")).join(" / "),
-                        named: ariaKeyshortcuts(item.shortcuts),
+                        named: namedShortcuts(item.shortcuts),
                       }
                     : shownKey(item.hotkey ?? "");
                   return (

@@ -641,8 +641,9 @@ test("k-filter-keys: the Inbox page, drawer and phone return focus after keyboar
   }
 });
 
-// SLOW(>=2s): dismiss the only served Inbox reply and test the actual empty-list focus.
-test("k-row-focus: dismissing the last reply hands focus to the empty Inbox", async ({ page }) => {
+// SLOW(>=2s): dismiss the only served Inbox reply and test the actual empty-list focus: the list
+// region, as dismiss.test.tsx's `e` on the last focused thread row holds.
+test("k-row-focus: dismissing the last reply hands focus to the Inbox list", async ({ page }) => {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Ledger rollout" });
@@ -652,7 +653,7 @@ test("k-row-focus: dismissing the last reply hands focus to the empty Inbox", as
   await row.focus();
   await page.keyboard.press("e");
   await expect(row).toHaveCount(0);
-  await expect(page.getByLabel("Inbox empty state")).toBeFocused();
+  await expect(page.getByRole("region", { name: "Inbox list" })).toBeFocused();
   await page.keyboard.press("?");
   await expect(page.getByRole("dialog", { name: "Keyboard shortcuts" })).toBeVisible();
 });

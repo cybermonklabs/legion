@@ -1007,7 +1007,7 @@ test("a query found inside an action's label lists the action below the hits, an
     expect(ran).toEqual([]);
   } finally {
     search.mockRestore();
-    unregister();
+    act(() => unregister());
     view.unmount();
     view.queryClient.clear();
   }
@@ -1043,7 +1043,7 @@ test("while the search is in flight no action found inside its label is highligh
     expect(ran).toEqual([]);
   } finally {
     search.mockRestore();
-    unregister();
+    act(() => unregister());
     view.unmount();
     view.queryClient.clear();
   }
@@ -1070,7 +1070,7 @@ test("a search that finds nothing still leaves an action found inside its label 
     expect(ran).toEqual([]);
   } finally {
     search.mockRestore();
-    unregister();
+    act(() => unregister());
     view.unmount();
     view.queryClient.clear();
   }
@@ -1109,7 +1109,7 @@ test("an arrow pressed before the search answers reaches no action found inside 
     expect(ran).toEqual([]);
   } finally {
     search.mockRestore();
-    unregister();
+    act(() => unregister());
     view.unmount();
     view.queryClient.clear();
   }
@@ -1135,7 +1135,7 @@ test("once the search has answered with no hit, Down takes the first action foun
     await waitFor(() => expect(ran).toEqual(["close"]));
   } finally {
     search.mockRestore();
-    unregister();
+    act(() => unregister());
     view.unmount();
     view.queryClient.clear();
   }
@@ -1199,7 +1199,7 @@ test("while the search is out the arrows walk only the actions the query starts,
     await waitFor(() => expect(ran).toEqual(["triage"]));
   } finally {
     search.mockRestore();
-    unregister();
+    act(() => unregister());
     view.unmount();
     view.queryClient.clear();
   }
@@ -1225,7 +1225,7 @@ test("once the search has failed, Down takes the first action found inside its l
     await waitFor(() => expect(ran).toEqual(["close"]));
   } finally {
     search.mockRestore();
-    unregister();
+    act(() => unregister());
     view.unmount();
     view.queryClient.clear();
   }
@@ -1292,7 +1292,7 @@ test("a background refetch keeps the actions the query starts and the hits walka
     expect(ran).toEqual([]);
   } finally {
     search.mockRestore();
-    unregister();
+    act(() => unregister());
     view.unmount();
     view.queryClient.clear();
   }
@@ -1320,7 +1320,7 @@ test("a query that starts an action's label lists it above the hits, and Enter r
     expect(screen.getByTestId("current-route").textContent).toBe("/");
   } finally {
     search.mockRestore();
-    unregister();
+    act(() => unregister());
     view.unmount();
     view.queryClient.clear();
   }

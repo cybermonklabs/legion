@@ -140,11 +140,6 @@ export function useInboxHandOff({
   };
 
   const replacementOf = (place: ItemPlace): HTMLElement | null => {
-    const pressed = pressOfWrite();
-    if (pressed !== null && pressed === keyDismiss.current && rows().length === 0) {
-      const empty = listScroller.current?.querySelector<HTMLElement>("[data-inbox-empty]");
-      if (empty !== null && empty !== undefined) return empty;
-    }
     if (place.kind === "pane") {
       const press = pressOfWrite();
       if (press !== null && keyDismiss.current === press) {
