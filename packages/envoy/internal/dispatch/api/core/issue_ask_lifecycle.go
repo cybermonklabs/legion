@@ -42,7 +42,7 @@ func (s *Server) restoreAsks(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger
 }
 
 func (s *Server) SweepClosedIssueAsks(ctx context.Context, issueKey string, withdrawn []model.Ask, actor model.Actor) {
-	if err := s.AskUses().SweepClosed(ctx, asking.ClosedIssue{Key: issueKey, Withdrawn: withdrawn, Hold: holdClosedIssue(issueKey)}, actor); err != nil {
+	if err := s.AskUses().SweepClosed(context.WithoutCancel(ctx), asking.ClosedIssue{Key: issueKey, Withdrawn: withdrawn, Hold: holdClosedIssue(issueKey)}, actor); err != nil {
 		s.Log().Error("dispatch: sweep the ask blocks of a closed issue", "issue", issueKey, "error", docs.LoggedError(err))
 	}
 }
