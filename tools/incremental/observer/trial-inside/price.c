@@ -12,16 +12,18 @@ static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
 int main(int count, char **args) {
   const char *mode = args[1]; int n = atoi(args[2]), processes = atoi(args[3]);
   if (count > 4) { // one of them: warm first, then wait for the common start
-    struct stat s; char path[4200], here[4096], file[4200]; ssize_t w = readlink("/proc/self/exe", here, 4000); here[w] = 0; *strrchr(here, '/') = 0; snprintf(file, sizeof file, "%s/page.bin", here); int new = !strcmp(mode, "new"), open_ = !strcmp(mode, "open");
+    struct stat s; char path[4200], here[4096], file[4200]; ssize_t w = readlink("/proc/self/exe", here, 4000); here[w] = 0; *strrchr(here, '/') = 0; snprintf(file, sizeof file, "%s/page.bin", here); int new = !strcmp(mode, "new"), open_ = !strcmp(mode, "open"), make = !strcmp(mode, "make"); // make: two calls that write, in a directory of its own
     double from; char b;
+    if (make) { snprintf(path, sizeof path, "made-%s", args[4]); mkdir(path, 0700); }
     fstatat(AT_FDCWD, file, &s, 0); if (read(3, &b, 1) != 1) return 1;
     from = now();
     for (int i = 0; i < n; i++) {
       if (new) { snprintf(path, sizeof path, "%s/missing-%s-%d", here, args[4], i); if (!fstatat(AT_FDCWD, path, &s, 0)) return 2; }
       else if (open_) { int fd = openat(AT_FDCWD, file, O_RDONLY | O_CLOEXEC); if (fd < 0) return 3; close(fd); }
+      else if (make) { snprintf(path, sizeof path, "made-%s/%d", args[4], i); int fd = openat(AT_FDCWD, path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600); if (fd < 0) return 3; close(fd); if (unlink(path)) return 4; }
       else if (fstatat(AT_FDCWD, file, &s, 0)) return 5;
     }
-    double took = (now() - from) / n; if (write(4, &took, sizeof took) < 0) return 6;
+    double took = (now() - from) / n / (make ? 2 : 1); if (write(4, &took, sizeof took) < 0) return 6;
     return 0;
   }
   int go[2], said[2]; if (pipe(go) || pipe(said)) return 7;

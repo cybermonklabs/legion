@@ -73,7 +73,10 @@ static int note(int kind, u32 mode, const char *at, u32 atlen, const char *path,
   // itself is no input. What the kernel makes up has no time that says anything.
   const char *whole = atlen ? at : path; u32 wholelen = atlen ? atlen : pathlen;
   #define UNDER(d) (wholelen >= sizeof d - 1 && same(whole, d, sizeof d - 1))
-  if (kind != K_CWD && kind != K_LIST && (UNDER("/proc/") || UNDER("/sys/") || UNDER("/dev/"))) *told = T_MADEUP;
+  #define IS(d) (wholelen == sizeof d - 1 && !(atlen && pathlen) && same(whole, d, sizeof d - 1))
+  int is_device = IS("/dev/null") || IS("/dev/zero") || IS("/dev/full") || IS("/dev/urandom") || IS("/dev/random"); // these never change
+  if (is_device) ;
+  else if (kind != K_CWD && kind != K_LIST && (UNDER("/proc/") || UNDER("/sys/") || UNDER("/dev/"))) *told = T_MADEUP;
   else if (st[5] && !is_own && (kind == K_STAT || kind == K_LSTAT || kind == K_OPEN)) {
     u64 now[2]; PASS(__NR_clock_gettime, 5, now, 0, 0);
     if (st[5] + 20000000ull > now[0] * 1000000000ull + now[1]) *told = T_YOUNG;
