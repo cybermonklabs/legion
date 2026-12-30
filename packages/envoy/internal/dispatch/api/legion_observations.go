@@ -234,7 +234,7 @@ func repeatedObservations(ctx context.Context, tx pgx.Tx, reader model.Viewer, w
 }
 
 func holdObservationsToSight(ctx context.Context, q store.Queryer, reader model.Viewer, items []legionObservationItem) error {
-	admissions, waits := make([]*legion.Admission, len(items)), make([]*core.DaemonWait, len(items))
+	admissions, waits := make([]*legion.Admission, len(items)), make([]*legion.WaitDetail, len(items))
 	var keys, asks []string
 	for index, item := range items {
 		if observedNothing(item.Value) {
