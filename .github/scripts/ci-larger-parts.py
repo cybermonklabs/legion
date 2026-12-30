@@ -133,8 +133,7 @@ def main():
     router = runpy.run_path(str(Path(__file__).with_name('ci-package-parts.py')))
     service = router['build_service']()
     if command == 'hold':
-        if not service:
-            hold(*args)
+        hold(*args)
         return
     if command == 'digest':
         labels = selection(args[0])
