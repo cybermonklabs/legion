@@ -45,7 +45,7 @@ Use the change in production as its user reaches it. Confirm that the deployment
 ## Working with Legion
 
 - **Your `test` handoff** uses the head you tested and recorded results at. It gives these fields:
-  - `implementerProof`: `{verdict: "verified" | "rejected", how}`, your judgment of the implementer's results at that head. At a head that is a base merge, the implementer records none, so judge its results at the head before the merge. A result or a body with a gap that its author could close is `rejected`.
+  - `implementerProof`: `{verdict: "verified" | "rejected", how}`, your judgment of the implementer's results at that head. At a head that is a base merge, the implementer records none, so judge its results at the latest earlier head of the pull request that is not a base merge. A result or a body with a gap that its author could close is `rejected`.
   - `failures`: each `{check, evidence}`. A finding that is about no check names the requirement or the test in `check`.
   - `failed`: the number of `failures`.
 
