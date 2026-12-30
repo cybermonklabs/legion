@@ -2,6 +2,10 @@
 @import "@legion/design/theme.css";
 @plugin "@tailwindcss/typography";
 
+/* The editor's theme package, @milkdown/theme-nord, puts this class on each document, and Tailwind reads no
+   package under node_modules. Without it a document's text is dark on dark. */
+@source inline("dark:prose-invert");
+
 @custom-variant narrow-or-short {
   @media (max-width: 767px), (max-height: 500px) {
     @slot;
