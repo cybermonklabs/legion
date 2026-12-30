@@ -1577,6 +1577,10 @@ fn what_a_unit_beside_put_into_a_memory_was_there_for_the_other_one() {
     }
 }
 
+/// A case of a call where nobody listened: what it is; the orders, with `{at}` for the address and `stranger` for a server of
+/// the test process; the gaps of the network; with whom it raced; and the answer in the record.
+type Listened<'a> = (&'a str, &'a [&'a str], &'a [&'a str], &'a [(&'a str, &'a str)], &'a str);
+
 /// A unit called a TCP port of loopback where nobody listened: whether somebody listens there is then a fact of the machine,
 /// `nobody`. A server of its own there later changes nothing of that. One of a unit beside it, after the call and before the end
 /// of the unit, makes the two race, also where it is gone again when the record is made; one that came after the end does not.
@@ -1587,9 +1591,7 @@ fn a_port_where_nobody_listened_is_a_fact_and_a_unit_that_listens_there_beside_i
     let fact = format!("listens tcp {at}");
     let changed = format!("host: {fact}: it changed while the work ran");
     let two = [(fact.as_str(), "two")];
-    // What it is; the orders, with `{at}` for the address and `stranger` for a server of this test process; the gaps of the
-    // network; with whom it raced; and the answer in the record.
-    let cases: [(&str, &[&str], &[&str], &[(&str, &str)], &str); 6] = [
+    let cases: [Listened<'_>; 6] = [
         ("nobody came", &["begin one", "tcp-call {at}", "end one"], &[], &[], "nobody"),
         ("its own server came", &["begin one", "tcp-call {at}", "tcp-listen {at}", "end one"], &[], &[], "nobody"),
         (

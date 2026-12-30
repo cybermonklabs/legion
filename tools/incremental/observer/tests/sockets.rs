@@ -468,6 +468,13 @@ fn of_network(seen: &observer::Seen) -> Vec<&observer::Fact> {
     seen.asked.iter().chain(shared).filter(|(ask, _)| is_of_network(ask)).collect()
 }
 
+/// The answer to a fact of the machine among what a record asks of the network: a program that runs as no unit has its facts
+/// among the shared ones.
+fn answer_of(seen: &observer::Seen, what: &str) -> Option<observer::Got> {
+    let ask = observer::Ask::Host(what.to_owned());
+    of_network(seen).into_iter().find(|(one, _)| *one == ask).map(|(_, got)| got.clone())
+}
+
 /// Whether the engine would keep it now: nothing was unseen, and the network is as it was.
 fn still_holds(seen: &observer::Seen) -> bool {
     seen.gaps.is_empty() && of_network(seen).iter().all(|(ask, had)| observer::answer::now(ask) == *had)
@@ -566,7 +573,7 @@ fn a_port_of_its_own_is_its_own_only_where_it_has_it() {
             let (said, seen) = net(way, words);
             assert_eq!(said, gets, "{words}, by {way:?}");
             let to = words.rsplit_once("to=").unwrap().1;
-            let fact = common::asked(&seen.asked, &observer::Ask::Host(format!("listens tcp {to}")));
+            let fact = answer_of(&seen, &format!("listens tcp {to}"));
             assert_eq!(
                 (&seen.gaps, fact),
                 (&Vec::new(), Some(observer::Got::Found("nobody".to_owned()))),
@@ -603,7 +610,7 @@ fn where_nobody_listened_a_server_that_comes_there_changes_the_answer() {
         let (said, seen) = net(way, "to=[::1]:7004 to=127.0.0.1:7004");
         assert_eq!((said.as_str(), &seen.gaps), ("111 111", &Vec::new()), "by {way:?}");
         for what in [&six, &four] {
-            let fact = common::asked(&seen.asked, &observer::Ask::Host(what.clone()));
+            let fact = answer_of(&seen, what);
             assert_eq!(fact, Some(nobody.clone()), "{what}, by {way:?}");
         }
         assert!(still_holds(&seen), "by {way:?}");
@@ -639,7 +646,7 @@ fn what_the_look_at_the_call_found_is_the_answer() {
     settings.variables = vec!["PATH".to_owned()];
     let (_, seen) = run(&scratch.at, &settings, &format!("{ODD} tcp {at} > said"));
     let said = std::fs::read_to_string(scratch.at.join("said")).expect("what it said");
-    let fact = common::asked(&seen.asked, &observer::Ask::Host(what.clone()));
+    let fact = answer_of(&seen, &what);
     // The control: the call reached the server, so the table was wrong for it.
     assert_eq!(said.trim(), "Ok(())");
     assert_eq!(fact, Some(observer::Got::Found("nobody".to_owned())), "{:?}", seen.gaps);
