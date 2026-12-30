@@ -31,7 +31,8 @@ const (
 		union all select 'key ' || (` + approvalKeyColumns + `) order by 1`
 	approvalReleaseBeforesUpsert = `insert into readmitted_approvals (issue, step, artifact, approved_version, latest_version)
 		values ('LEGION-1', 'spec', 'artifact-spec', 2, 4) on conflict (issue) do update set step = excluded.step, artifact = excluded.artifact,
-		approved_version = excluded.approved_version, latest_version = excluded.latest_version`
+		approved_version = excluded.approved_version, latest_version = excluded.latest_version,
+		claimed_by = null, held_by_claim = null, held_by_delivery = null`
 )
 
 func keptApprovalRowOf(root, step string) string {
@@ -156,7 +157,7 @@ func approvalStepKeyUpgradeKeepsCustody(t *testing.T) {
 	if left := rowsAsText(t, store, `select step from readmitted_approvals where issue = 'LEGION-5'`); len(left) != 0 {
 		t.Fatalf("the approvals of the root that was told both = %q, want none", left)
 	}
-	execAll(t, store, `delete from readmitted_approvals where issue = 'LEGION-1'`)
+	execAll(t, store, `delete from readmitted_approvals where issue in ('LEGION-1', 'LEGION-2')`)
 	_, err := store.Pool().Exec(t.Context(), migrationtest.WaysBackAsOne(t, approvalStepKeyVersion, keptForgottenVersion))
 	refusedNaming(t, "both ways back, where the approval of one step was stored before the upgrade and both were told since", err,
 		[]string{"LEGION-5", "criteria", "spec"})
