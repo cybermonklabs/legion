@@ -168,15 +168,26 @@ func TestACopyEditedBeforeTheSettlementLosesTheMark(t *testing.T) {
 			onePlaceWant{drawn: "Intro. | [blue] | red | Tail.", quote: "blue"}}}},
 		{"in the comment's own paragraph", "Intro.\n\nOn , a blue sky.\n\nTail.\n", "blue", []onePlaceStep{{[]onePlaceEdit{copyWords(1, "blue", 1, "On "), changeWords(1, "blue", "red")},
 			onePlaceWant{drawn: "Intro. | On red, a [blue] sky. | Tail.", quote: "blue"}}}},
-		{"above, with the original's block id", onePlaceText, "blue", []onePlaceStep{{[]onePlaceEdit{copyBlock(1, 0, sameBlockID), changeWords(0, "blue", "red")},
-			onePlaceWant{drawn: "A red sky. | Intro. | A [blue] sky. | Other. | Tail.", quote: "blue"}}}},
-		{"below, with the original's block id", onePlaceText, "blue", []onePlaceStep{{[]onePlaceEdit{copyBlock(1, 4, sameBlockID), changeWords(4, "blue", "red")},
-			onePlaceWant{drawn: "Intro. | A [blue] sky. | Other. | Tail. | A red sky.", quote: "blue"}}}},
+	})
+}
+
+func TestMarkedWordsInTwoBlocksOfTheNamedIDLeaveAnOrphan(t *testing.T) {
+	t.Parallel()
+	runOnePlaceRows(t, onePlaceComments, []onePlaceRow{
+		{"the copy above edited", onePlaceText, "blue", []onePlaceStep{{[]onePlaceEdit{copyBlock(1, 0, sameBlockID), changeWords(0, "blue", "red")},
+			onePlaceWant{drawn: "A red sky. | Intro. | A blue sky. | Other. | Tail.", quote: "blue", cleared: true}}}},
+		{"the copy below edited", onePlaceText, "blue", []onePlaceStep{{[]onePlaceEdit{copyBlock(1, 4, sameBlockID), changeWords(4, "blue", "red")},
+			onePlaceWant{drawn: "Intro. | A blue sky. | Other. | Tail. | A red sky.", quote: "blue", cleared: true}}}},
+		{"the original below the copy edited", onePlaceText, "blue", []onePlaceStep{{[]onePlaceEdit{copyBlock(1, 0, sameBlockID), changeWords(2, "blue", "azure")},
+			onePlaceWant{drawn: "A blue sky. | Intro. | A azure sky. | Other. | Tail.", quote: "blue", cleared: true}}}},
+		{"the original above the copy edited", onePlaceText, "blue", []onePlaceStep{{[]onePlaceEdit{copyBlock(1, 4, sameBlockID), changeWords(1, "blue", "azure")},
+			onePlaceWant{drawn: "Intro. | A azure sky. | Other. | Tail. | A blue sky.", quote: "blue", cleared: true}}}},
 	})
 }
 
 func TestTheOriginalEditedBesideACopyBeforeTheSettlement(t *testing.T) {
 	t.Parallel()
+	const whole = "Intro.\n\nblue\n\nTail.\n"
 	var before *pmdoc.Node
 	keepOriginal := func(_ *testing.T, tree *pmdoc.Node) { before = copyOfNode(tree.Children[2]) }
 	undo := func(_ *testing.T, tree *pmdoc.Node) { tree.Children[2] = copyOfNode(before) }
@@ -187,6 +198,10 @@ func TestTheOriginalEditedBesideACopyBeforeTheSettlement(t *testing.T) {
 			{[]onePlaceEdit{undo}, onePlaceWant{drawn: "A blue sky. | Intro. | A [blue] sky. | Other. | Tail.", quote: "blue"}}}},
 		{"to words that still hold the quote", onePlaceText, "blue", []onePlaceStep{{[]onePlaceEdit{copyBlock(1, 0, freshBlockID), changeWords(2, "blue", "blue!")},
 			onePlaceWant{drawn: "A blue sky. | Intro. | A [blue!] sky. | Other. | Tail.", quote: "blue!"}}}},
+		{"a whole paragraph directly below its copy", whole, "blue", []onePlaceStep{{[]onePlaceEdit{copyBlock(1, 1, freshBlockID), changeWords(2, "blue", "azure")},
+			onePlaceWant{drawn: "Intro. | blue | azure | Tail.", quote: "blue", keeps: "azure"}}}},
+		{"a whole paragraph directly above its copy", whole, "blue", []onePlaceStep{{[]onePlaceEdit{copyBlock(1, 2, freshBlockID), changeWords(1, "blue", "azure")},
+			onePlaceWant{drawn: "Intro. | azure | blue | Tail.", quote: "blue", keeps: "azure"}}}},
 	})
 }
 
@@ -239,36 +254,43 @@ func TestTheOtherSettlementsFindTheCommentsPlaceBeforeTheyRepairTheIDs(t *testin
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			service := newOnePlaceService(t)
-			edited := newOnePlaceDocument(t, service, onePlaceText, "blue", onePlaceComments...)
-			edited.peerEdits(t, copyBlock(1, 0, sameBlockID), changeWords(0, "blue", "red"))
-			unedited := newOnePlaceDocument(t, service, onePlaceText, "blue", onePlaceComments...)
-			unedited.peerEdits(t, copyBlock(1, 0, sameBlockID))
-			for _, d := range []*onePlaceDocument{edited, unedited} {
+			named := newOnePlaceDocument(t, service, onePlaceText, "blue", onePlaceComments...)
+			named.peerEdits(t, copyBlock(1, 0, freshBlockID), copyBlock(3, 5, sameBlockID))
+			doubtful := newOnePlaceDocument(t, service, onePlaceText, "blue", onePlaceComments...)
+			doubtful.peerEdits(t, copyBlock(1, 0, sameBlockID))
+			namedWant := onePlaceWant{drawn: "A blue sky. | Intro. | A [blue] sky. | Other. | Tail. | Other.", quote: "blue"}
+			doubtfulWant := onePlaceWant{drawn: "A blue sky. | Intro. | A blue sky. | Other. | Tail.", quote: "blue", cleared: true}
+			for _, d := range []*onePlaceDocument{named, doubtful} {
 				waitForLandedAppends(t, service, d.artifactID)
 			}
 			if err := row.settle(context.Background(), service); err != nil {
 				t.Fatalf("%s: %v", row.name, err)
 			}
-			edited.require(t, onePlaceWant{drawn: "A red sky. | Intro. | A [blue] sky. | Other. | Tail.", quote: "blue"})
-			unedited.require(t, onePlaceWant{drawn: "A blue sky. | Intro. | A blue sky. | Other. | Tail.", quote: "blue", cleared: true})
-			for _, d := range []*onePlaceDocument{edited, unedited} {
+			named.require(t, namedWant)
+			doubtful.require(t, doubtfulWant)
+			for _, d := range []*onePlaceDocument{named, doubtful} {
 				d.settle(t)
 			}
-			edited.require(t, onePlaceWant{drawn: "A red sky. | Intro. | A [blue] sky. | Other. | Tail.", quote: "blue"})
-			unedited.require(t, onePlaceWant{drawn: "A blue sky. | Intro. | A blue sky. | Other. | Tail.", quote: "blue", cleared: true})
+			named.require(t, namedWant)
+			doubtful.require(t, doubtfulWant)
 		})
 	}
 }
 
-func TestAPhraseThatLostTheMarkOfAWordInsideIsStillOnePlace(t *testing.T) {
+func TestAPhraseThatLostTheMarkOfAWordIsStillOnePlace(t *testing.T) {
 	t.Parallel()
-	unmark := func(t *testing.T, tree *pmdoc.Node) {
-		for _, run := range takeRuns(t, tree.Children[1], "gamma") {
-			run.Marks = nil
+	const text, phrase = "Intro.\n\nAlpha beta gamma delta end.\n\nTail.\n", "beta gamma delta"
+	unmark := func(word string) onePlaceEdit {
+		return func(t *testing.T, tree *pmdoc.Node) {
+			for _, run := range takeRuns(t, tree.Children[1], word) {
+				run.Marks = nil
+			}
 		}
 	}
 	runOnePlaceRows(t, onePlaceComments, []onePlaceRow{
-		{"beside a marked copy of the whole phrase", "Intro.\n\nAlpha beta gamma delta end.\n\nTail.\n", "beta gamma delta", []onePlaceStep{{[]onePlaceEdit{copyWords(1, "beta gamma delta", 0, "Intro."), unmark},
-			onePlaceWant{drawn: "Intro.beta gamma delta | Alpha [beta ]gamma[ delta] end. | Tail.", quote: "beta gamma delta"}}}},
+		{"the middle word, beside a marked copy", text, phrase, []onePlaceStep{{[]onePlaceEdit{copyWords(1, phrase, 0, "Intro."), unmark("gamma")},
+			onePlaceWant{drawn: "Intro.beta gamma delta | Alpha [beta ]gamma[ delta] end. | Tail.", quote: phrase}}}},
+		{"the first word, beside a marked copy", text, phrase, []onePlaceStep{{[]onePlaceEdit{copyWords(1, phrase, 0, "Intro."), unmark("beta")},
+			onePlaceWant{drawn: "Intro.beta gamma delta | Alpha beta[ gamma delta] end. | Tail.", quote: phrase}}}},
 	})
 }

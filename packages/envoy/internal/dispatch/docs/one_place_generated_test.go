@@ -166,7 +166,7 @@ func onePersonFault(comment onePlaceAnchor, before, after *pmdoc.Node, row onePl
 			return "the comment has no mark and is no orphan"
 		case row.quote != comment.quote:
 			return fmt.Sprintf("the orphan's quote is %q, want %q", row.quote, comment.quote)
-		case len(own) < 2:
+		case len(own) == 1 && (len(own[0].blocks) == 1 || !holdsQuote):
 			return "the comment is an orphan, though its words stood in one place"
 		case !holdsQuote && ownInNamed:
 			return "the comment is an orphan, though no place held its quote and its named block held its words"

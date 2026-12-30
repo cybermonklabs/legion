@@ -121,16 +121,19 @@ func TestAnUploadKeepsTheCommentOnItsOwnPlace(t *testing.T) {
 		d.settle(t)
 		d.require(t, onePlaceWant{drawn: "Intro.blue | A [blue] sky. | Other. | Tail, changed.", quote: "blue"})
 	})
-	t.Run("with no own place", func(t *testing.T) {
-		d := newOnePlaceDocument(t, service, "Intro.\n\nblue then , done.\n\nTail.\n", "blue", onePlaceOpenComment)
-		d.peerEdits(t, copyWords(1, "blue", 1, "then "))
-		d.upload(t, "Tail.", "Tail, changed.")
-		d.requireDrawn(t, "after the upload", "Intro. | blue then blue, done. | Tail, changed.")
-		d.settle(t)
-		if row := d.row(t, d.anchors[0]); !row.orphaned || row.quote != "blue" {
-			t.Errorf("after the upload the comment is an orphan = %t with the quote %q, want an orphan with the quote %q", row.orphaned, row.quote, "blue")
-		}
-	})
+	for _, row := range []struct{ name, find, with, drawn string }{
+		{"with no own place, in a paragraph it does not change", "Tail.", "Tail, changed.", "Intro. | blue then blue, done. | Tail, changed."},
+		{"with no own place, in a paragraph it changes", "done.", "done, changed.", "Intro. | blue then blue, done, changed. | Tail."},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			d := newOnePlaceDocument(t, service, "Intro.\n\nblue then , done.\n\nTail.\n", "blue", onePlaceOpenComment)
+			d.peerEdits(t, copyWords(1, "blue", 1, "then "))
+			d.upload(t, row.find, row.with)
+			d.requireDrawn(t, "after the upload", row.drawn)
+			d.settle(t)
+			d.require(t, onePlaceWant{drawn: row.drawn, quote: "blue", cleared: true})
+		})
+	}
 	t.Run("with unmarked words between its words", func(t *testing.T) {
 		d := newOnePlaceDocument(t, service, onePlaceText, "blue sky", onePlaceOpenComment)
 		d.peerEdits(t, pasteUnmarked(1, "blue", " red"))
