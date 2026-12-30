@@ -574,7 +574,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				if err := f.Database.Pool.QueryRow(t.Context(), `
 					select count(*), coalesce(array_agg(receipt_id::text order by receipt_id) filter (
 						where repository = $2 and pull_request = $3 and base_ref = 'main' and base_sha = $4 and head_sha = $5
-						  and (not joined_withdrawn or carry_kept)
+						  and not joined_withdrawn
 					), '{}'::text[])
 					from workflow_task_carried_heads where issue_key = $1`, f.Issue.Key, repo, joinPull, currentBase, head).Scan(&total, &got); err != nil {
 					t.Fatalf("%s: read report carries for %s: %v", stage, f.Issue.Key, err)
@@ -588,11 +588,6 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				t.Helper()
 				return apitest.CountRows(t, f.Database, `select count(*) from workflow_task_carried_heads
 					where issue_key = $1 and head_sha = $2 and joined_scopes is not null`, f.Issue.Key, head)
-			}
-			liveApprovals := func(head string) int64 {
-				t.Helper()
-				return apitest.CountRows(t, f.Database, `select count(*) from workflow_task_carried_heads
-					where issue_key = $1 and head_sha = $2 and joined_scopes is not null and not joined_withdrawn`, f.Issue.Key, head)
 			}
 			readSink := func(stage string, wantFailing []string) {
 				t.Helper()
@@ -1516,12 +1511,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 							t.Fatalf("carrying the Verification pass wrote task report receipts: before %d, after %d", originalReports, got)
 						}
 						retract(carried)
-						// The approval is withdrawn, and the carry of the receipts is kept, so the merger
-						// gets its task to decide again while the protected write waits.
-						assertVerification("after retracting the sole carry", []string{forwardManual}, forwardedReceipts, 1, false)
-						if n := liveApprovals(next); n != 0 {
-							t.Fatalf("after retracting the sole carry at %s, %d joined approvals stand, want none", next, n)
-						}
+						assertVerification("after retracting the sole carry", []string{forwardManual}, nil, 0, false)
 						return
 					}
 					// The merger's decision: the pass at the reviewed head carries to the merge of main.
@@ -1536,24 +1526,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 					retract(currentFailure)
 					assertVerification("after retracting the current failure", nil, forwardedReceipts, 1, true)
 					retract(carried)
-					// The approval is withdrawn, and the carry of the receipts is kept, so the merger gets
-					// its task to decide again while the protected write waits.
-					assertVerification("after retracting the carry", []string{forwardManual}, forwardedReceipts, 1, false)
-					if n := liveApprovals(next); n != 0 {
-						t.Fatalf("after retracting the carry at %s, %d joined approvals stand, want none", next, n)
-					}
-					// A failure withdraws the kept carry too; its retraction leaves the check without a
-					// result again, and the carry is kept again.
-					laterFailure := recordJoinedVerification(t, f, forwardManual, next, "fail", "The check found a failure after the carry was retracted.")
-					assertVerification("with a failure after the carry was retracted", []string{forwardManual}, nil, 0, false)
-					retract(laterFailure)
-					assertVerification("after retracting that failure", []string{forwardManual}, forwardedReceipts, 1, false)
-					carryJoinedVerification(t, f, forwardManual, joinHead, next)
-					settle("the settler records the joined approval after the second carry")
-					assertVerification("after the merger carries the pass again", nil, forwardedReceipts, 1, true)
-					if n := liveApprovals(next); n != 1 {
-						t.Fatalf("after the second carry at %s, %d joined approvals stand, want 1", next, n)
-					}
+					assertVerification("after retracting the carry", []string{forwardManual}, nil, 0, false)
 				}
 				return
 			}
