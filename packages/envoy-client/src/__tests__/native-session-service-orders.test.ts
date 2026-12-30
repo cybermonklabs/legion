@@ -176,7 +176,7 @@ const ORDERS = [
   {
     name: "at the same running number the finished copy of the records counts, not the entry in the log",
     start:
-      "At time 1800000000000 sign in with ACME-1 at count 1/list 1. Save both stores, then add ACME-2 at count 2 and save those records.",
+      "At time 1800000000000 sign in with ACME-1 at count 1/list 1. Save both stores and hold fan-out back, so it reads no later list. Then add ACME-2 at count 2 and save those records.",
     events:
       "Restore count-1 log and records with the same ids; add ACME-3 at count 2. Restore only the saved finished ACME-1 plus ACME-2 records, and heartbeat.",
     wants: "ACME-1 plus ACME-2 wins the count-2 tie, rather than the log's ACME-1 plus ACME-3.",
@@ -186,6 +186,7 @@ const ORDERS = [
       const { service, program } = bench();
       const first = await program.signIn();
       const initial = service.moment();
+      service.holdFanout(true);
       await program.stored({ start: false, base: first, add: [B] });
       const { records } = service.moment();
       service.restore({ log: initial.log, records: initial.records });

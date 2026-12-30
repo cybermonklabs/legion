@@ -585,3 +585,23 @@ test("rule 13: a restart whose whole list hears changed signs in on the other li
   rig.answer("list", { ...STORED, list: { ...other, list_seq: 13n } });
   expect(rig.calls("mail")).toHaveLength(1);
 });
+
+test("rule 13: no_list again and again to the whole list repeats it with growing pauses, and asks nobody", () => {
+  const savedList = { at: { logId: "l1", listSeq: 1n }, topics: ["T"] };
+  const rig = withOptions({ changes: [], isNew: false, savedList }).event({ kind: "up" }).run();
+  rig.answer("list", { status: "no_list" });
+  saveAll(rig);
+  const { request } = rig.last("list");
+  expect(request).toMatchObject({ request: { start: true, whole: true, add: ["T"] } });
+  for (const pause of [5_000, 10_000, 20_000]) {
+    const { now } = rig;
+    const count = rig.calls("list").length;
+    rig.answer("list", { status: "no_list" });
+    rig.advance(now + pause - 1);
+    expect(rig.calls("list")).toHaveLength(count);
+    rig.advance(now + pause);
+    expect(rig.calls("list")).toHaveLength(count + 1);
+    expect(rig.last("list").request).toEqual(request);
+  }
+  expect(rig.acts.filter(({ kind }) => kind === "whole")).toEqual([]);
+});

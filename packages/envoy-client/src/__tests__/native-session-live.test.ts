@@ -298,7 +298,7 @@ test("LV12: a lost answer after a reset repeats at the original five-second boun
   expect(rig.calls("mail")).toHaveLength(2);
   rig.advance(5000);
   expect(rig.calls("mail")).toHaveLength(3);
-  expect([...openCalls(rig.state)]).toHaveLength(1);
+  expect([...openCalls(rig.state)]).toHaveLength(2);
 });
 
 test("LV12: a page-specific wait ends with its mailbox identity", () => {

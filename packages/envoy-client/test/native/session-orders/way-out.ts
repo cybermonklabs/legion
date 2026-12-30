@@ -1,8 +1,8 @@
+import { isOwnName, KEPT, SEEN, SESSION, sees } from "../session-judge/context";
 import type { Verb } from "../session-mail/types";
-import { judgesTopics } from "./events";
 import { hostAnswers, isInTime, says } from "./host-side";
 import { readsFanout, stores } from "./stored";
-import { KEPT, SEEN, SESSION, sees } from "../session-judge/context";
+import { judgesTopics } from "./topic-events";
 import type { World } from "./world";
 
 const BEAT_MS = 90_000;
@@ -64,7 +64,7 @@ function* alone(world: World): Generator<string, void> {
   if (world.link === undefined || world.service.settings.isFanoutHeld) return;
   for (const until = world.now + ALONE_MS; ; ) {
     yield* drains(world, `no word from outside ${until - world.now}`);
-    const owed = world.judge.owed(world.now);
+    const owed = world.judge.owed(world);
     if (owed.length === 0) return;
     const next = world.at;
     if (next === undefined || next > until || next <= world.now) {
@@ -80,9 +80,10 @@ function* alone(world: World): Generator<string, void> {
 function listMissing(world: World): readonly string[] {
   const { wish, changes, at, isAsked } = world.host;
   const list = world.service.moment().fanout.rows.get(SESSION)?.list;
-  const missing: string[] = [];
+  const missing = [...world.judge.untold()];
   const topics = new Set(list?.topics ?? []);
-  if (topics.size !== wish.size || [...wish].some((topic) => !topics.has(topic))) {
+  const wished = [...wish].filter((topic) => !isOwnName(topic));
+  if (topics.size !== wished.length || wished.some((topic) => !topics.has(topic))) {
     missing.push("5: the list is not what the host asked for last");
   }
   if (changes.length > 0) missing.push("5: a change of a topic never has an answer");
@@ -93,9 +94,22 @@ function listMissing(world: World): readonly string[] {
   return missing;
 }
 
+/** @internal After the end of the session only its own calls are left, and the time that the host has given. */
+function* ends(world: World, bound: number): Generator<string, void> {
+  isInTime(world);
+  if (world.link === undefined) world.connects();
+  const until = Math.max(world.now, bound) + LONGEST_WAIT_MS;
+  for (;;) {
+    yield* drains(world, `the session ends ${until - world.now}`);
+    if (world.now >= until) return;
+    world.passes(Math.min(world.next() ?? until, until));
+  }
+}
+
 /** @internal Heals every fault but one, and then that one too. The one that stays is a service that cannot judge a topic.
  * Late answers and late live copies never come here. */
 function* heals(world: World): Generator<string, void> {
+  if (world.ended !== undefined) return yield* ends(world, world.ended.until);
   isInTime(world);
   yield* alone(world);
   readsFanout(world);

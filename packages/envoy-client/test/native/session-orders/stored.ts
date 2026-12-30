@@ -1,9 +1,9 @@
 import { envelopeText } from "../envelope-text";
-import { SessionService } from "../session-mail/service";
 import { SESSION } from "../session-judge/context";
+import { SessionService } from "../session-mail/service";
+import { observesLists } from "./list-stores";
 import { HeldClock, hex } from "./wire";
 import type { World } from "./world";
-import { observesLists } from "./list-stores";
 
 export const RESTORES = [
   "the mailboxes",

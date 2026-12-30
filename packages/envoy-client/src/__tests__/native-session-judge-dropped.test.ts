@@ -1,0 +1,98 @@
+import { expect, test } from "bun:test";
+import { Bench, copy, ID, page, read, receipt } from "../../test/native/session-judge/cases";
+import { SESSION } from "../../test/native/session-judge/context";
+import type { SessionRequest } from "../../test/native/session-judge/types";
+
+const passes = "receipts: a place passes a message that only a dropped copy has shown";
+const through = (n: number) =>
+  new Map([[SESSION, { seq: BigInt(n), log_id: "log-1", log_seq: BigInt(n + 1) }]]);
+const from = (n: number): SessionRequest => ({
+  verb: "mail",
+  request: { mailbox_id: "mailbox-1", after: new Map([[SESSION, BigInt(n)]]) },
+});
+
+function shownLate(): Bench {
+  const b = new Bench();
+  b.signed();
+  const first = b.send(read);
+  b.now += 10_000;
+  b.answer(b.send(read), { ...page(), through: through(1) });
+  b.answer(first, page([copy(1)]));
+  return b;
+}
+
+test("a message that only a late page has shown holds the place", () => {
+  const b = shownLate();
+  b.send(receipt(1));
+  expect(b.judge.faults).toContain(passes);
+});
+
+test("the page of a later read from the start settles it, whether it shows the message or not", () => {
+  const b = shownLate();
+  b.answer(b.send(read), { ...page(), through: through(1) });
+  b.send(receipt(1));
+  expect(b.judge.faults).not.toContain(passes);
+});
+
+test("a page that begins behind its number, or ends before it, settles nothing", () => {
+  const behind = shownLate();
+  behind.answer(behind.send(from(1)), { ...page(), through: through(2) });
+  behind.send(receipt(2));
+  expect(behind.judge.faults).toContain(passes);
+  const before = shownLate();
+  before.answer(before.send(read), page());
+  before.send(receipt(1));
+  expect(before.judge.faults).toContain(passes);
+});
+
+test("a message that the host has finished holds nothing", () => {
+  const b = shownLate();
+  b.host = { ...b.host, handled: new Set([ID(1)]) };
+  b.send(from(1));
+  b.send(receipt(1));
+  expect(b.judge.faults).not.toContain(passes);
+});
+
+test("a live copy that was dropped holds the place until a page of a later read goes over it", () => {
+  const b = new Bench();
+  b.signed();
+  b.read();
+  b.judge.live("mailbox-1", 2n, ID(2));
+  b.judge.said(ID(1), "done", false, b.now);
+  const early = b.judge.copy();
+  early.sent(b.call + 1, receipt(2), "early", b.seen);
+  expect(early.faults).toContain(passes);
+  b.answer(b.send(from(0)), page([copy(1), copy(3)]));
+  b.send(receipt(2));
+  expect(b.judge.faults).not.toContain(passes);
+});
+
+const unread = "calls: no read goes over a message that only a dropped copy has shown";
+
+test("the read that settles it is owed from the word on, and until a page has gone over the number", () => {
+  const b = shownLate();
+  const waiting = b.judge.copy();
+  waiting.rests(b.seen);
+  expect(waiting.faults).toContain(unread);
+  b.answer(b.send(from(1)), { ...page(), through: through(2) });
+  const behind = b.judge.copy();
+  behind.rests(b.seen);
+  expect(behind.faults).toContain(unread);
+  b.answer(b.send(read), { ...page(), through: through(2) });
+  b.judge.rests(b.seen);
+  expect(b.judge.faults).not.toContain(unread);
+});
+
+test("a word on a number that the service has said is settled holds nothing", () => {
+  const b = new Bench();
+  b.signed();
+  b.answer(b.send(read), { ...page(), through: through(2) });
+  b.answer(b.send(receipt(2)), {
+    mailbox_id: "mailbox-1",
+    log_id: "log-1",
+    places: through(2),
+  });
+  b.judge.live("mailbox-1", 2n, ID(2));
+  b.judge.rests(b.seen);
+  expect(b.judge.faults).not.toContain(unread);
+});

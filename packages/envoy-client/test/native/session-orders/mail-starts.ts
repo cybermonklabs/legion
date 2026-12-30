@@ -1,13 +1,16 @@
-import { FIRST_TOPIC, type OrderEvent, play } from "./events";
+import { type OrderEvent, play } from "./events";
 import { changes, isLateWith } from "./host-side";
 import { observesLists } from "./list-stores";
-import { anotherProgramStores } from "./other-program";
+import { anotherProgramReads, anotherProgramStores } from "./other-program";
+import { FIRST_TOPIC } from "./topic-events";
+import { wayOf } from "./ways";
 import { World } from "./world";
 
 export const MAIL_STARTS = [
   "a handled copy beside two open ones",
   "a read service behind open mail",
   "a lower list with its fan-out row",
+  "a late first page beside a newer try",
 ] as const;
 
 /** @internal These starts need the library's comparison of list rights before they can finish. */
@@ -62,6 +65,18 @@ export function mailStart(name: string): World | undefined {
     isLateWith(world, "whole");
     played(world, "heartbeat is answered", "list is answered");
     world.service.growLog(last);
+    return world;
+  }
+  if (name === "a late first page beside a newer try") {
+    const world = new World();
+    world.connects();
+    changes(world, FIRST_TOPIC);
+    while (wayOf(world, "request", "mail") === -1) world.serves(0);
+    played(world, "a copy is stored, and its live copy is lost", "mail is answered late");
+    const { reads } = world;
+    for (let next = world.next(); world.reads === reads && next !== undefined; next = world.next())
+      world.passes(next);
+    anotherProgramReads(world);
     return world;
   }
   if (name !== "a handled copy beside two open ones" && name !== "a read service behind open mail")
