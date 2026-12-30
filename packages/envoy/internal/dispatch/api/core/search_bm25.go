@@ -836,6 +836,7 @@ type searchEngine struct {
 	ranked, conditions  string
 	phrase, or, exclude bool
 	nodes               int
+	keysAlone           bool
 }
 
 func (e searchEngine) broadened() (broadened searchEngine, ok bool) {
@@ -853,6 +854,28 @@ type searchQuerier interface {
 func ReadSearchEngine(ctx context.Context, querier searchQuerier, q string) (searchEngine, error) {
 	var engine searchEngine
 	if err := querier.QueryRow(ctx, searchEngineReadingSQL, q).Scan(&engine.ranked, &engine.conditions, &engine.phrase, &engine.or, &engine.exclude, &engine.nodes); err != nil {
+		return searchEngine{}, fmt.Errorf("read the search's query: %w", err)
+	}
+	return engine, nil
+}
+
+var searchEngineAndKeysReadingSQL = `with key_viewer as materialized (select ` + access.ResolveArgumentSQL("$3") + ` as arg)
+select e.*, not exists (select from unnest($2::text[]) k
+                         where not exists (select from projects p cross join key_viewer v
+                                            where p.key = k and ` + access.ProjectClause("p.key", "v.arg") + `))
+  from (` + searchEngineReadingSQL + `) e`
+
+func (s *Server) ReadSearchEngineOf(ctx context.Context, querier searchQuerier, parameters SearchParameters) (searchEngine, error) {
+	if !s.searchMayRerank(parameters) {
+		return ReadSearchEngine(ctx, querier, parameters.Text)
+	}
+	projects, credential := searchKeyProjectsAlone(parameters.Text), searchKeyCredential(ctx)
+	if len(projects) == 0 || credential == nil {
+		return ReadSearchEngine(ctx, querier, parameters.Text)
+	}
+	var engine searchEngine
+	if err := querier.QueryRow(ctx, searchEngineAndKeysReadingSQL, parameters.Text, projects, credential).
+		Scan(&engine.ranked, &engine.conditions, &engine.phrase, &engine.or, &engine.exclude, &engine.nodes, &engine.keysAlone); err != nil {
 		return searchEngine{}, fmt.Errorf("read the search's query: %w", err)
 	}
 	return engine, nil

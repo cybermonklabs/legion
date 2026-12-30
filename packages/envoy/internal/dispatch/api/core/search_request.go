@@ -257,24 +257,36 @@ func searchKeyMatches(word string) [][]int {
 	return matches
 }
 
-func searchHoldsOnlyKeys(text string) bool {
-	if keys, _ := searchKeyForms(text); len(keys) != 0 {
-		return true
-	}
-	found := false
+func searchKeyProjectsAlone(text string) []string {
+	var projects []string
 	for _, word := range strings.Fields(text) {
 		last := 0
 		for _, at := range searchKeyMatches(word) {
 			if searchHasWordRune(word[last:at[0]]) {
-				return false
+				return nil
 			}
-			last, found = at[1], true
+			if project := strings.ToUpper(word[at[2]:at[3]]); !slices.Contains(projects, project) {
+				projects = append(projects, project)
+			}
+			last = at[1]
 		}
 		if searchHasWordRune(word[last:]) {
-			return false
+			return nil
 		}
 	}
-	return found
+	return projects
+}
+
+func searchKeyCredential(ctx context.Context) []byte {
+	lazy, ok := ctx.Value(RequestViewerKey{}).(*LazyViewer)
+	if !ok {
+		return nil
+	}
+	credential, err := access.CredentialArgument(lazy.Caller)
+	if err != nil {
+		return nil
+	}
+	return credential
 }
 
 func searchOwnIssueKeys(ctx context.Context, q store.Queryer, text, scope string, viewer model.Viewer) ([]string, error) {

@@ -1412,16 +1412,14 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 			indexStep.end(contracts.SearchDegradedIndexesBuilding)
 		}
 		if parameters.Engine == nil {
-			engine, err := ReadSearchEngine(ctx, reads, parameters.Text)
+			engine, err := s.ReadSearchEngineOf(ctx, reads, parameters)
 			if err != nil {
 				return displaymodel.SearchResponse{}, err
 			}
 			parameters.Engine = &engine
 		}
 	}
-	reranking := s.Deps.SearchReranking
-	parameters.rerank = reranking.Client != nil && (parameters.RerankAsked || reranking.EverySearch) && !parameters.KeywordsOnly && parameters.Versions == nil && parameters.Offset < SearchRerankDepth &&
-		!searchHoldsOnlyKeys(parameters.Text)
+	parameters.rerank = s.searchMayRerank(parameters) && !parameters.Engine.keysAlone
 	step := trace.start(searchStepKeys)
 	keys, _ := searchKeyForms(parameters.Text)
 	step.end(SearchOutcomeOK)
@@ -1534,6 +1532,7 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 			releaseMeaning = nil
 		}
 		page.SearchResponse = response
+		reranking := s.Deps.SearchReranking
 		reranking.Timeout = min(reranking.Timeout, reads.left()-searchAfterPageBound)
 		if err := reranking.finishPage(ctx, parameters, &page); err != nil {
 			return displaymodel.SearchResponse{}, err
@@ -1541,6 +1540,12 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 		response = page.SearchResponse
 	}
 	return response, nil
+}
+
+func (s *Server) searchMayRerank(parameters SearchParameters) bool {
+	reranking := s.Deps.SearchReranking
+	return reranking.Client != nil && (parameters.RerankAsked || reranking.EverySearch) && !parameters.KeywordsOnly &&
+		parameters.Versions == nil && parameters.Offset < SearchRerankDepth
 }
 
 func (s *Server) runMeaningSearchWithFallback(ctx context.Context, parameters SearchParameters, embedding *queryEmbedding) (searchPage, error) {

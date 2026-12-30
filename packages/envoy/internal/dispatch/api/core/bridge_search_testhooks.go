@@ -762,4 +762,4 @@ var (
 	SearchPageExcerptRerankInputsForTest = (*searchPage).excerptRerankInputs
 )
 
-var SearchHoldsOnlyKeysForTest = searchHoldsOnlyKeys
+var SearchKeyProjectsAloneForTest = searchKeyProjectsAlone

@@ -614,24 +614,35 @@ func TestTheRerankStatementReadsEachHitsTextOnce(t *testing.T) {
 
 func TestSearchTextOfIssueKeysAloneHoldsOnlyKeys(t *testing.T) {
 	t.Parallel()
-	for text, want := range map[string]bool{
-		"SAIL-1":               true,
-		"sail-1":               true,
-		"SAIL 1":               true,
-		"SAIL-1, SAIL-2":       true,
-		" (SAIL-1); SAIL-22. ": true,
-		"SAIL-1 SAIL-1":        true,
-		"SAIL-1 status":        false,
-		"status SAIL-1":        false,
-		"SAIL-1,status":        false,
-		"SAIL-1.2":             false,
-		"SAIL-0":               false,
-		"42":                   false,
-		"?!":                   false,
-		"":                     false,
+	for text, want := range map[string][]string{
+		"SAIL-1":               {"SAIL"},
+		"sail-1":               {"SAIL"},
+		"SAIL-1, SAIL-2":       {"SAIL"},
+		" (SAIL-1); SAIL-22. ": {"SAIL"},
+		"SAIL-1 SAIL-1":        {"SAIL"},
+		"SAIL-1 keel-2":        {"SAIL", "KEEL"},
+		"GPT-4":                {"GPT"},
+		"SHA-256":              {"SHA"},
+		"SAIL 1":               nil,
+		"sail1":                nil,
+		"SAIL-1 status":        nil,
+		"status SAIL-1":        nil,
+		"SAIL-1,status":        nil,
+		"SAIL-1.2":             nil,
+		"SAIL-0":               nil,
+		"phase 2":              nil,
+		"sha256":               nil,
+		"utf8":                 nil,
+		"port 5432":            nil,
+		"error 404":            nil,
+		"postgres 18":          nil,
+		"RFC 9110":             nil,
+		"42":                   nil,
+		"?!":                   nil,
+		"":                     nil,
 	} {
-		if got := core.SearchHoldsOnlyKeysForTest(text); got != want {
-			t.Errorf("%q holds only issue keys: %t, want %t", text, got, want)
+		if got := core.SearchKeyProjectsAloneForTest(text); !slices.Equal(got, want) {
+			t.Errorf("%q is issue keys alone of the projects %q, want %q", text, got, want)
 		}
 	}
 }
@@ -641,6 +652,7 @@ func TestASearchOfIssueKeysAloneIsNotReranked(t *testing.T) {
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	first := apitest.CreateInteractionIssue(t, handler, "KEYS", "Gannet roster", "Gannet roster: the colony on the cliff.")
 	second := apitest.CreateInteractionIssue(t, handler, "KEYS2", "Gannet census", "Gannet census: count the nests.")
+	apitest.CreateInteractionIssue(t, handler, "TALLY", "Gannet phase 2 tally", "The sha256 and the SHA-256 of the tally, as GPT-4 read it.")
 	calls := 0
 	api.ServerDepsForTest(served).SearchReranking = core.SearchReranking{EverySearch: true, Timeout: time.Second, Client: rerankForTest(func(ctx context.Context, q string, inputs []rerank.Input) ([]int, error) {
 		calls++
@@ -653,7 +665,14 @@ func TestASearchOfIssueKeysAloneIsNotReranked(t *testing.T) {
 		{first.Key, false},
 		{first.Key + ", " + second.Key, false},
 		{"(" + strings.ToLower(first.Key) + ")  " + second.Key + ";", false},
+		{"KEYS-999", false},
 		{first.Key + " gannet", true},
+		{"KEYS 1", true},
+		{"keys1", true},
+		{"phase 2", true},
+		{"sha256", true},
+		{"SHA-256", true},
+		{"GPT-4", true},
 	} {
 		calls = 0
 		target := "/api/v1/search/results?" + url.Values{"q": {tc.query}}.Encode()
@@ -665,9 +684,48 @@ func TestASearchOfIssueKeysAloneIsNotReranked(t *testing.T) {
 		api.ServerDetachedForTest(served).Wait()
 		record := oneSearchRecord(t, database, "id = $1::uuid", answer.SearchID)
 		stepped := slices.Contains(searchStepNames(record.Steps), "rerank")
-		if len(answer.Results) == 0 || answer.RerankFallback != "" || stepped != tc.reranked || (calls == 1) != tc.reranked || calls > 1 {
+		if tc.reranked && len(answer.Results) == 0 || answer.RerankFallback != "" || stepped != tc.reranked || (calls == 1) != tc.reranked || calls > 1 {
 			t.Errorf("%q: %d results, fallback %q, a rerank step %t and %d reranker calls; want a rerank %t and no fallback",
 				tc.query, len(answer.Results), answer.RerankFallback, stepped, calls, tc.reranked)
+		}
+	}
+}
+
+func TestAKeyOfAProjectHiddenFromItsCallerIsRerankedAsAKeyOfNoProject(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	hidden := rig.Issue(t, apitest.PrivateTestProject, "Shearwater roster", map[string]any{"spec": "The shearwater colony behind the wall."})
+	const missing = "NOSUCH-1"
+	rig.Issue(t, apitest.BrokerTestProject, "Shearwater notes", map[string]any{"spec": "Shearwater notes that name " + hidden + " and " + missing + "."})
+	rig.MakePrivate(t)
+	calls := 0
+	api.ServerDepsForTest(rig.Served).SearchReranking = core.SearchReranking{EverySearch: true, Timeout: time.Minute, Client: rerankForTest(func(ctx context.Context, q string, inputs []rerank.Input) ([]int, error) {
+		calls++
+		return reverseRerank(ctx, q, inputs)
+	})}
+	search := func(t *testing.T, as func(path string) *httptest.ResponseRecorder, query string) (int, bool, int) {
+		t.Helper()
+		calls = 0
+		response := as("/api/v1/search/results?" + url.Values{"q": {query}}.Encode())
+		if response.Code != http.StatusOK {
+			t.Fatalf("%q: the search answered %d %s", query, response.Code, response.Body.String())
+		}
+		answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
+		api.ServerDetachedForTest(rig.Served).Wait()
+		record := oneSearchRecord(t, rig.Database, "id = $1::uuid", answer.SearchID)
+		return len(answer.Results), slices.Contains(searchStepNames(record.Steps), "rerank"), calls
+	}
+	owner := func(path string) *httptest.ResponseRecorder { return rig.AsPerson(t, http.MethodGet, path, nil) }
+	scoped := func(path string) *httptest.ResponseRecorder {
+		return rig.Send(t, apitest.ScopedToken, http.MethodGet, path, nil)
+	}
+	if _, stepped, calls := search(t, owner, hidden); stepped || calls != 0 {
+		t.Fatalf("control: the project's owner searched its key %s with a rerank step %t and %d reranker calls, want neither", hidden, stepped, calls)
+	}
+	for _, query := range []string{hidden, missing} {
+		if results, stepped, calls := search(t, scoped, query); results == 0 || !stepped || calls != 1 {
+			t.Errorf("a caller of %s searched %q: %d results, a rerank step %t and %d reranker calls, want hits reranked by one call",
+				apitest.BrokerTestProject, query, results, stepped, calls)
 		}
 	}
 }
