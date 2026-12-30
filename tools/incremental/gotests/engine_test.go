@@ -44,6 +44,7 @@ func (h *host) lines(program, store string) (lines []string, analysed int) {
 // try gives a command of the engine's program, what it says on its standard error, and how it ended.
 func (h *host) try(command, program, store string) (lines []string, said string, err error) {
 	h.t.Helper()
+	defer timed("engine "+command, h.t.Name())()
 	args := []string{command, "--store", store, "--root", h.root, "--accept", "plug-in"}
 	if command == "run" && !h.blind {
 		args = append(args, "--watch")

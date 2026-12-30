@@ -53,6 +53,7 @@ const module = "module example.com/project\n\ngo 1.24\n"
 // only gives a host whose project holds these files and no other.
 func only(t *testing.T, files map[string]string) *host {
 	t.Helper()
+	defer timed("fixture", t.Name())()
 	h := newHost(t)
 	h.root = t.TempDir()
 	// Without a workspace, nothing above the project is behind the analysis. Other programs make files there.
@@ -126,7 +127,9 @@ func (d doubt) run(t *testing.T) {
 // goTest gives the word of a plain go test for one test of the root package, or says that there is none.
 func (h *host) goTest(test string) string {
 	h.t.Helper()
-	cmd := exec.Command("go", "test", "-count=1", "-vet=off", "-v", "-run", "^"+test+"$", cmp.Or(h.of, "."))
+	at := graph()
+	defer timed("plain go test", at, h.t.Name())()
+	cmd := exec.Command("go", "test", "-count=1", "-vet=off", "-v", "-run", "^"+test+"$", "-debug-actiongraph="+at, cmp.Or(h.of, "."))
 	cmd.Dir, cmd.Env = h.root, h.environ()
 	out, _ := cmd.CombinedOutput()
 	word := "nothing"

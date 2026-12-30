@@ -119,6 +119,7 @@ func main() {
 }
 
 func run() error {
+	defer timed("plugin", os.Args[1:]...)()
 	p := &plugin{last: map[string]*analysed{}, say: &speaker{to: bufio.NewWriter(os.Stdout)}, facts: facts{at: map[fact]int{}}}
 	flag.StringVar(&p.rewriter, "rewrite", "", "the program of tools/reusego/rewrite")
 	flag.StringVar(&p.flags.tags, "tags", "", "comma-separated build tags")

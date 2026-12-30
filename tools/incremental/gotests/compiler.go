@@ -336,6 +336,7 @@ func (l *looking) compiler(setting, flags, language string) (*driver, error) {
 
 // says gives all that the compiler prints for these arguments.
 func (l *looking) says(command []string, args ...string) (string, error) {
+	defer timed("cc", command[0])()
 	cmd := exec.CommandContext(l.ctx, command[0], slices.Concat(command[1:], args)...)
 	cmd.Dir, cmd.Env, cmd.SysProcAttr = l.root, append(os.Environ(), "LC_ALL=C"), endWithUs()
 	out, err := cmd.CombinedOutput()

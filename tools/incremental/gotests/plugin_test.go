@@ -387,6 +387,7 @@ func project(t *testing.T) string {
 
 func newHost(t *testing.T) *host {
 	t.Helper()
+	defer timed("host", t.Name())()
 	rewriter := os.Getenv("GOTESTS_REWRITE")
 	if rewriter != "" {
 		// Bazel names it from the directory that holds the checkout's files, two or more above this one.
@@ -428,6 +429,7 @@ var proofFiles = sync.OnceValues(func() (map[string][]byte, error) {
 
 func proven(t *testing.T, keep string) {
 	t.Helper()
+	defer timed("proof", t.Name())()
 	files, err := proofFiles()
 	if err != nil {
 		t.Fatal(err)

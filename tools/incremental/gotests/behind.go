@@ -62,10 +62,13 @@ func analyse(ctx context.Context, root, name, keep string, f flags) (*analysed, 
 	}
 	o.Env = []string{"GOTOOLCHAIN=" + chosen}
 	began := time.Now()
+	loaded := timed("analysis", name)
 	b, err := analysis.Load(ctx, root, analysis.PathOf(name), o)
 	if err != nil {
+		loaded("error")
 		return nil, err
 	}
+	loaded(fmt.Sprint(b.Stats.Analysed), fmt.Sprint(b.Stats.Packages))
 	fmt.Fprintf(os.Stderr, "gotests: analysed %s: %d of its %d packages from their source, in %.1f s\n", name, b.Stats.Analysed, b.Stats.Packages, b.Stats.Seconds)
 	a := &analysed{Binary: b, settings: set}
 	// Where a package has only external tests, no package of its own name is there.

@@ -351,7 +351,9 @@ func aged(t *testing.T, root string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	slept := timed("sleep", t.Name())
 	time.Sleep(2 * tick)
+	slept()
 }
 
 // Whoever asks git for the state of the tree makes a lock file in .git, and the go command does so for the version that it

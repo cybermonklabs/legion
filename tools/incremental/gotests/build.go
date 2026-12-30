@@ -116,6 +116,14 @@ func command(ctx context.Context, dir, name string, args ...string) (string, err
 
 // commandWith is the same with these variables beside those of this process.
 func commandWith(ctx context.Context, env []string, dir, name string, args ...string) (string, error) {
+	kind, words := filepath.Base(name)+" "+args[0], []string{""}
+	if len(args) > 1 && (args[0] == "test" && args[1] == "-c" || args[0] == "list" && args[1] == "-test") {
+		kind += " " + args[1]
+		words[0] = graph()
+		last := args[len(args)-1]
+		args = append(slices.Clone(args[:len(args)-1]), "-debug-actiongraph="+words[0], last)
+	}
+	defer timed(kind, words...)()
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir, cmd.SysProcAttr, cmd.Env = dir, endWithUs(), append(os.Environ(), env...)
 	var stderr bytes.Buffer

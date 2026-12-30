@@ -147,6 +147,7 @@ func (r *runner) start(ctx context.Context, names []string, hear func(int)) (pro
 	}
 	defer out.Close()
 	cmd.Stdout, cmd.Stderr = said, r.to
+	ranFor := timed("process", names[0], strconv.Itoa(len(names)))
 	err = cmd.Start()
 	_ = said.Close()
 	if err != nil {
@@ -169,10 +170,15 @@ func (r *runner) start(ctx context.Context, names []string, hear func(int)) (pro
 		})
 	}()
 	err = cmd.Wait()
+	if cmd.ProcessState != nil {
+		ranFor((cmd.ProcessState.UserTime() + cmd.ProcessState.SystemTime()).String())
+	}
+	held := timed("output after the end", names[0])
 	// A program that a test left running can hold the output open. go test waits a little for it, and then
 	// calls the run failed.
 	late := out.SetReadDeadline(time.Now().Add(r.limits.leftover()))
 	p.outcomes = <-heard
+	held()
 	var failed *exec.ExitError
 	if err != nil && !errors.As(err, &failed) || late != nil {
 		return p, errors.Join(err, late)
