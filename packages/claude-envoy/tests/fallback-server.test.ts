@@ -1662,6 +1662,23 @@ describe("executeFallbackTool state on failure", () => {
     expect(tracker.topics()).toContain("notifications.topic.alpha")
   })
 
+  test("an empty topic in a subscribe is refused by name, and the others are registered", async () => {
+    const tracker = createTopicTracker()
+    const topic = "notifications.topic.alpha"
+    const client = {
+      subscribe: async ({ topics }: { readonly topics: readonly string[] }) => ({ topics }),
+    } as never
+    const identity = { id: "test-session", directory: "/work" }
+    const answer = await executeFallbackTool(identity, client, tracker, "envoy_subscribe", {
+      topics: ["", topic],
+    })
+    expect(answer).toEqual({
+      added: [topic],
+      topics: [topic],
+      warnings: ['Envoy refused the empty topic ""'],
+    })
+  })
+
   test("unsubscribe failure: tracker retains topics when client throws", async () => {
     const tracker = createTopicTracker()
     tracker.add(["notifications.topic.alpha"])
@@ -3325,6 +3342,13 @@ describe("real server process", () => {
   })
 })
 
+async function endBinary(client: Client, transport: StdioClientTransport): Promise<void> {
+  try {
+    if (transport.pid !== null) process.kill(transport.pid, "SIGTERM")
+  } catch {}
+  await client.close()
+}
+
 describe("binary with Envoy integration", () => {
   afterEach(forgetBrokerClients)
 
@@ -3379,7 +3403,7 @@ describe("binary with Envoy integration", () => {
       expect(parsed["session_id"]).toBe(sessionId)
       expect(parsed["dir"]).toBe(process.cwd())
     } finally {
-      await client.close()
+      await endBinary(client, transport)
     }
   })
 
@@ -3438,7 +3462,7 @@ describe("binary with Envoy integration", () => {
       expect(sent["target_session"]).toBe("target-peer-session")
       expect(sent["message"]).toBe("hello from fallback server")
     } finally {
-      await client.close()
+      await endBinary(client, transport)
     }
   })
 
@@ -3634,7 +3658,7 @@ describe("binary with Envoy integration", () => {
       expect(envoy.serviceTopics.has("notifications.topic.alpha")).toBe(false)
       expect(envoy.serviceTopics.has("notifications.topic.beta")).toBe(true)
     } finally {
-      await client.close()
+      await endBinary(client, transport)
     }
   })
 
@@ -3694,7 +3718,7 @@ describe("binary with Envoy integration", () => {
 
       expect(envoy.serviceTopics.size).toBe(0)
     } finally {
-      await client.close()
+      await endBinary(client, transport)
     }
   })
 
@@ -3798,7 +3822,7 @@ describe("binary with Envoy integration", () => {
 
       expect(envoy.unauthorized).toHaveLength(3)
     } finally {
-      await client.close()
+      await endBinary(client, transport)
     }
   })
 })
