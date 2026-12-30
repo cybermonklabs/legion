@@ -3,6 +3,7 @@ body: |-
   `envoy-dispatch versions-repack-check` names directories that earlier runs may have left, warns that they can hold document text and asks the operator to inspect them; it deletes nothing at its start.
   It resolves its temporary directory once to an absolute physical path for discovery, creation and cleanup, including symbolic links followed by `..`.
   If discovery cannot read the temporary directory or one of its own earlier-run directories, it refuses with the path and error before creating its cluster.
+  Version-migration lock tests prepare their prior-release fixture from an eligible baseline and clone isolated databases instead of replaying the full migration history for each test.
 time: 2026-12-29T06:59:00Z
 custom:
   Issue: INFRA-7363

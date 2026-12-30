@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -84,8 +85,9 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 		findings:   heldTableLockFindings,
 		controls:   []lockControl{addColumnControl("artifact_versions"), addColumnControl("server_processes")},
 	}
-	requireTheSetTakesNoHeldLock(t, set)
-	store := previousReleaseStore(t, set.leftOut())
+	templates := previousReleaseTemplates(t, set.leftOut())
+	requireTheSetTakesNoHeldLock(t, set, previousReleaseStore(t, templates))
+	store := previousReleaseStore(t, templates)
 	t.Run("Migrate applies them beside the held locks", func(t *testing.T) {
 		requireMigrateAppliesTheSetBesideTheHeldLocks(t, set, store)
 	})
@@ -113,17 +115,119 @@ var versionPassLockSet = migrationLockSet{
 
 func TestTheVersionPassMigrationsTakeNoLockOnATableOfThePreviousRelease(t *testing.T) {
 	t.Parallel()
-	requireTheSetTakesNoHeldLock(t, versionPassLockSet)
+	requireTheSetTakesNoHeldLock(t, versionPassLockSet, previousReleaseStore(t, previousReleaseTemplates(t, versionPassLockSet.leftOut())))
 }
 
 func TestTheVersionPassMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrites(t *testing.T) {
 	t.Parallel()
-	requireMigrateAppliesTheSetBesideTheHeldLocks(t, versionPassLockSet, previousReleaseStore(t, versionPassLockSet.leftOut()))
+	requireMigrateAppliesTheSetBesideTheHeldLocks(t, versionPassLockSet, previousReleaseStore(t, previousReleaseTemplates(t, versionPassLockSet.leftOut())))
 }
 
 func TestTheLockReadAndTheRunnerRefuseATriggerCreatedOnArtifactVersions(t *testing.T) {
 	t.Parallel()
 	requireTheRunnerGivesUpOnTheControl(t, versionPassLockSet, seededHeadStore(t), createTriggerControl)
+}
+
+func TestThePreviousReleaseFixturesKeepOnlyTheirExcludedMigrationsPending(t *testing.T) {
+	t.Parallel()
+	admin := adminDatabaseURL(t)
+	conn, err := pgx.Connect(t.Context(), admin.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	for _, row := range []struct {
+		name, relation string
+		set            migrationLockSet
+	}{
+		{
+			name:     "forms",
+			relation: "artifact_version_forms",
+			set: migrationLockSet{
+				migrations: versionFormMigrations,
+				after:      slices.Concat(versionPassMigrations, migrationsFrom(t, readerGrantVersion)),
+			},
+		},
+		{name: "pass", relation: "artifact_version_text_runs", set: versionPassLockSet},
+	} {
+		var databases []string
+		t.Run(row.name, func(t *testing.T) {
+			leftOut := row.set.leftOut()
+			templates := previousReleaseTemplates(t, leftOut)
+			first, second := previousReleaseStore(t, templates), previousReleaseStore(t, templates)
+			databases = append(databases, templates.made...)
+			for _, store := range []*Store{first, second} {
+				databases = append(databases, store.Pool.Config().ConnConfig.Database)
+			}
+			if databases[len(databases)-2] == databases[len(databases)-1] {
+				t.Fatal("the two previous-release stores share a database")
+			}
+			var want []pgmigrate.Migration
+			for _, migration := range migratedTemplates.migrations(t) {
+				excluded := slices.Contains(leftOut, migration.Name)
+				if migration.Baseline != nil {
+					for _, covered := range migration.Baseline.Covers {
+						excluded = excluded || slices.Contains(leftOut, covered.Identity.Name)
+					}
+				}
+				if !excluded {
+					want = append(want, migration)
+				}
+			}
+			for _, store := range []*Store{first, second} {
+				rows := readVersionRows(t, store)
+				if len(rows) != len(want) {
+					t.Fatalf("the previous-release fixture records %d migrations, want %d", len(rows), len(want))
+				}
+				for i, migration := range want {
+					identity := migration.RecordedIdentity()
+					recorded := rows[i]
+					if recorded.Version != int64(migration.Version) || deref(recorded.Name) != identity.Name ||
+						deref(recorded.Checksum) != identity.Checksum || deref(recorded.Applied) != migration.AppliedChecksum() {
+						t.Errorf("the previous-release fixture records version %d as %s sha256:%s, applied %s; want version %d as %s, applied %s",
+							recorded.Version, deref(recorded.Name), deref(recorded.Checksum), deref(recorded.Applied),
+							migration.Version, identity, migration.AppliedChecksum())
+					}
+				}
+				var documents, processes int
+				var relationAbsent bool
+				if err := store.Pool.QueryRow(t.Context(), `
+					select (select count(*) from artifact_versions v join artifacts a on a.id = v.artifact_id
+							where a.project_key = 'LOCK' and a.slug = 'notes' and v.number = 1 and v.markdown = '# Notes'),
+						(select count(*) from server_processes where commit = 'the-release-before'
+							and dashboard_build = 'build-before' and signing_keys = '{K0}' and owner_lock_protocol = $1),
+						to_regclass($2) is null`, OwnerLockProtocol, "public."+row.relation).Scan(&documents, &processes, &relationAbsent); err != nil {
+					t.Fatal(err)
+				}
+				if documents != 1 || processes != 1 || !relationAbsent {
+					t.Errorf("the previous-release seed holds %d documents, %d processes, excluded relation absent=%t; want 1, 1, true",
+						documents, processes, relationAbsent)
+				}
+			}
+			before := recordedVersions(t, second)
+			migration := embeddedSet(t, row.set.migrations)[0]
+			if err := first.MigrateThrough(t.Context(), migration.Version); err != nil {
+				t.Fatalf("migrate the first fixture: %v", err)
+			}
+			if got := appliedSince(t, first, before); !slices.Equal(got, []string{migration.Name}) {
+				t.Errorf("the first fixture applied %v, want only %s", got, migration.Name)
+			}
+			if got := recordedVersions(t, second); !slices.Equal(got, before) {
+				t.Errorf("migrating the first fixture changed the second's versions from %v to %v", before, got)
+			}
+			var relationAbsent bool
+			if err := second.Pool.QueryRow(t.Context(), `select to_regclass($1) is null`, "public."+row.relation).Scan(&relationAbsent); err != nil || !relationAbsent {
+				t.Errorf("migrating the first fixture changed the second's schema: excluded relation absent=%t, err=%v", relationAbsent, err)
+			}
+		})
+		var remaining []string
+		if err := conn.QueryRow(t.Context(), `select coalesce(array_agg(datname order by datname), '{}') from pg_database where datname = any($1::text[])`, databases).Scan(&remaining); err != nil {
+			t.Fatal(err)
+		}
+		if len(remaining) != 0 {
+			t.Errorf("the previous-release fixture left databases after its pools and copies were cleaned up: %v", remaining)
+		}
+	}
 }
 
 func (set migrationLockSet) leftOut() []string {
@@ -150,7 +254,7 @@ func appliedSince(t *testing.T, store *Store, before []int) []string {
 	t.Helper()
 	after := recordedVersions(t, store)
 	var applied []string
-	for _, migration := range shippedMigrations(t) {
+	for _, migration := range migratedTemplates.migrations(t) {
 		if migration.Baseline == nil && slices.Contains(after, migration.Version) && !slices.Contains(before, migration.Version) {
 			applied = append(applied, migration.Name)
 		}
@@ -161,7 +265,7 @@ func appliedSince(t *testing.T, store *Store, before []int) []string {
 func migrationsFrom(t *testing.T, version int) []string {
 	t.Helper()
 	var names []string
-	for _, migration := range shippedMigrations(t) {
+	for _, migration := range migratedTemplates.migrations(t) {
 		if migration.Baseline == nil && migration.Version >= version {
 			names = append(names, migration.Name)
 		}
@@ -169,11 +273,10 @@ func migrationsFrom(t *testing.T, version int) []string {
 	return names
 }
 
-func requireTheSetTakesNoHeldLock(t *testing.T, set migrationLockSet) {
+func requireTheSetTakesNoHeldLock(t *testing.T, set migrationLockSet, read *Store) {
 	t.Helper()
 	ctx := context.Background()
 	migrations := embeddedSet(t, set.migrations)
-	read := previousReleaseStore(t, set.leftOut())
 	for _, migration := range migrations {
 		locks := migrationLocks(t, read, migration)
 		for _, lock := range locks {
@@ -439,7 +542,7 @@ func requireTaskRunStartsMigrationDoesNotQueue(t *testing.T, store *Store, formI
 func embeddedSet(t *testing.T, names []string) []pgmigrate.Migration {
 	t.Helper()
 	var set []pgmigrate.Migration
-	for _, migration := range shippedMigrations(t) {
+	for _, migration := range migratedTemplates.migrations(t) {
 		if slices.Contains(names, migration.Name) {
 			set = append(set, migration)
 		}
@@ -453,7 +556,7 @@ func embeddedSet(t *testing.T, names []string) []pgmigrate.Migration {
 func freeVersionsBelow(t *testing.T, version, count int) []int {
 	t.Helper()
 	held := map[int]bool{}
-	for _, migration := range shippedMigrations(t) {
+	for _, migration := range migratedTemplates.migrations(t) {
 		held[migration.Version] = true
 	}
 	var free []int
@@ -468,21 +571,29 @@ func freeVersionsBelow(t *testing.T, version, count int) []int {
 	return free
 }
 
-func previousReleaseStore(t *testing.T, leftOut []string) *Store {
+func previousReleaseTemplates(t *testing.T, leftOut []string) *templateLadder {
 	t.Helper()
-	shipped := shippedMigrations(t)
-	first := embeddedSet(t, leftOut)[0].Version
-	below := 0
-	for _, migration := range shipped {
-		if migration.Version < first {
-			below = migration.Version
-		}
-	}
-	base := slices.DeleteFunc(slices.Clone(shipped), func(migration pgmigrate.Migration) bool {
+	base := slices.DeleteFunc(slices.Clone(migratedTemplates.migrations(t)), func(migration pgmigrate.Migration) bool {
 		return slices.Contains(leftOut, migration.Name) || coversAny(migration, leftOut)
 	})
-	store := openMigratedTestStore(t, below)
-	applyAbove(t, store, base, below, latestVersion)
+	ladder := newTemplateLadder(func(*testing.T) []pgmigrate.Migration { return base })
+	ladder.useBaseline = true
+	admin := adminDatabaseURL(t)
+	started := time.Now()
+	t.Cleanup(func() {
+		if err := ladder.dropAll(admin, testdb.TeardownDeadline(started)); err != nil {
+			t.Error(err)
+		}
+	})
+	return ladder
+}
+
+func previousReleaseStore(t *testing.T, templates *templateLadder) *Store {
+	t.Helper()
+	admin := adminDatabaseURL(t)
+	migrations := templates.migrations(t)
+	template := templates.template(t, admin, migrations[len(migrations)-1].Version)
+	store := openTemplateCopy(t, admin, template)
 	seedThePreviousRelease(t, store)
 	return store
 }
