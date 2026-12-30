@@ -50,6 +50,10 @@ func DrainSearchItemsQueueForTest(ctx context.Context, database *store.Store) se
 	return newSearchItemsPasses(database, clock.Real()).drain(ctx)
 }
 
+const MeaningVectorIndexBuildDeferredLineForTest = meaningVectorIndexBuildDeferredLine
+
+const MeaningVectorIndexBuildHeldLineForTest = meaningVectorIndexBuildHeldLine
+
 var MeaningVectorsPacingPauseForTest = MeaningVectorsPacing.pause
 
 var MisnamedAbsentForTest = misnamedAbsent
@@ -65,6 +69,14 @@ var RunMeaningVectorIndexPassForTest = runMeaningVectorIndexPass
 var RunMeaningVectorsFillOnForTest = runMeaningVectorsFillOn
 
 var RunSearchIndexBuildOnForTest = runSearchIndexBuildOn
+
+const SearchIndexBuildDeferredLineForTest = searchIndexBuildDeferredLine
+
+const SearchIndexBuildFailedLineForTest = searchIndexBuildFailedLine
+
+const SearchIndexReadyFailedLineForTest = searchIndexReadyFailedLine
+
+const SearchIndexesBuiltLineForTest = searchIndexesBuiltLine
 
 var RunSearchWordCountsFillOnForTest = runSearchWordCountsFillOn
 

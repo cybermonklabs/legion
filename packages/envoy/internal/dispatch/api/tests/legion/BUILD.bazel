@@ -133,7 +133,7 @@ go_test(
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 3,  # keep
+    shards = 4,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "git",
@@ -218,10 +218,8 @@ go_test(
 test_parts(
     capped_parts = [
         "board_telemetry_containers_test",
-        "no_database_test",
     ],
     long_parts = [
         "board_telemetry_containers_test",
-        "no_database_test",
     ],
 )
