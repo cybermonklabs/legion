@@ -619,16 +619,23 @@ func TestARebuildRefusesAnOwnershipChangeOrLockAfterItsJudgement(t *testing.T) {
 
 func TestARebuildGoesOnWhenItsOwnProcessTakesOrGivesUpTheDocumentAfterItsJudgement(t *testing.T) {
 	t.Parallel()
-	for _, owned := range []bool{false, true} {
-		name := "takes"
-		if owned {
-			name = "gives up"
-		}
-		t.Run(name, func(t *testing.T) {
-			service, room := newTestService(t)
-			service.roomBus = roombus.New(roombus.None(), service.processID, roombus.Options{})
+	for _, test := range []struct {
+		name    string
+		owned   bool
+		rooms   roombus.Transport
+		refused bool
+	}{
+		{name: "takes", rooms: roombus.None()},
+		{name: "gives up", owned: true, rooms: roombus.None()},
+		{name: "takes with its bus out of reach", rooms: roombus.Unreachable(), refused: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			deps := testServiceDeps(database)
+			deps.Rooms, deps.Settle = test.rooms, time.Hour
+			service := newSeamService(t, deps)
+			room := createDocument(t, database, "# First")
 			ctx := testwait.Context(t)
-			service.settle = time.Hour
 			seedServiceText(t, service, room, "before\n")
 			if err := service.Evict(ctx, room); err != nil {
 				t.Fatalf("close the document's room: %v", err)
@@ -651,12 +658,12 @@ func TestARebuildGoesOnWhenItsOwnProcessTakesOrGivesUpTheDocumentAfterItsJudgeme
 				}
 				return standing
 			}
-			if owned {
+			if test.owned {
 				keep(standing())
 			}
 			persist := &rebuildCaptureStore{VersionedStore: service.persistence}
 			persist.beforeRebuild = func() {
-				if owned {
+				if test.owned {
 					keep()
 				} else {
 					keep(standing())
@@ -664,8 +671,19 @@ func TestARebuildGoesOnWhenItsOwnProcessTakesOrGivesUpTheDocumentAfterItsJudgeme
 			}
 			service.persistence = persist
 			corruptStoredHistory(t, service.store, room)
+			history := historyCountOf(t, service, room)
 
-			if _, _, err := rebuildDocument(t, service, room, nil); err != nil {
+			_, _, err := rebuildDocument(t, service, room, nil)
+			if test.refused {
+				if !errors.Is(err, ErrDocumentLive) {
+					t.Fatalf("a process that cannot hear the others rebuilt the document it had just taken: %v", err)
+				}
+				if after := historyCountOf(t, service, room); after != history {
+					t.Fatalf("the refused rebuild changed the history from %+v to %+v", history, after)
+				}
+				return
+			}
+			if err != nil {
 				t.Fatalf("rebuild the document: %v", err)
 			}
 

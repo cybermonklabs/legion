@@ -195,8 +195,9 @@ func (o *Owners) Take(ctx context.Context, q store.Queryer, claim Claim) (Held, 
 }
 
 // TakeAgain takes the document of a claim that Take refused with ErrFenced, where the row shows
-// only a move of this process: its Keep took the free document, or it gave the document up. No
-// other process can have opened the document then. After any other change it answers ErrFenced.
+// only a move of this process: it took the free document, or it gave the document up. No other
+// process can have opened the document then, but one can open it later, so the caller first makes
+// sure that this process still hears the others. After any other change it answers ErrFenced.
 func (o *Owners) TakeAgain(ctx context.Context, q store.Queryer, claim Claim) (Held, error) {
 	judged := claim.standing
 	standing, err := Read(ctx, q, judged.Room)
