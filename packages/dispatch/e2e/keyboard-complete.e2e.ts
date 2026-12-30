@@ -781,7 +781,10 @@ test("k-link-copy: y on a focused link copies its address on the Conversation ta
   const sheetLink = sheet
     .locator(`[data-margin-item="${seed.commentId}"]`)
     .getByRole("link", { exact: true, name: "a page elsewhere" });
-  await sheetLink.focus();
+  // The sheet is a dialog that places its own focus on its first frame (`useDialog`), which can
+  // come after a focus given at once; Tab reaches the link the way a reader does.
+  await expect(sheetLink).toBeVisible();
+  await tabTo(page, sheetLink, "the external link in the margin's sheet", 64);
   await expectCopiedLink(page, sheetLink, AWAY);
 });
 

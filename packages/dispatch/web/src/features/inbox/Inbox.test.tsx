@@ -8344,16 +8344,22 @@ test.each(Object.keys(PRESSES_AFTER_J) as (keyof typeof PRESSES_AFTER_J)[])(
         expect(address()).toBe("/?item=ask-a");
         fireEvent.keyDown(document.body, PRESSES_AFTER_J[name]);
       });
-      const pane = within(await screen.findByTestId("ask-ask-b"));
+      const card = await screen.findByTestId("ask-ask-b");
+      const pane = within(card);
       if (name === "p") {
-        expect(
-          screen.getByTestId("inbox-pane").querySelector("[data-issue-priority]")
-        ).toHaveAttribute("aria-expanded", "true");
+        // The pane the open menu is in holds ask b's card, and no other pane is drawn.
+        const shown = screen.getByTestId("inbox-pane");
+        expect(shown).toContainElement(card);
+        expect(shown.querySelector("[data-issue-priority]")).toHaveAttribute(
+          "aria-expanded",
+          "true"
+        );
       } else if (name === "Shift+O") {
         expect(opened).toHaveBeenCalledTimes(1);
         expect(String(opened.mock.calls[0]?.[0])).toContain("ACME-2");
       } else {
-        expect(screen.getByRole("dialog", { name: "Decline to answer" })).toBeTruthy();
+        // Decline to answer is drawn in the card it declines.
+        expect(pane.getByRole("dialog", { name: "Decline to answer" })).toBeTruthy();
       }
       expect(pane.getByRole("radio", { name: "b one" })).toBeTruthy();
     } finally {
