@@ -85,7 +85,7 @@ func (r *rig) wantMessage(when, message string, want Message) {
 	r.t.Helper()
 	stateOf := func(j *Journal) Message {
 		got := j.Message(message)
-		got.Window = Window{}
+		got.Window, got.Dropped, got.Went = Window{}, false, time.Time{}
 		return got
 	}
 	if got := stateOf(r.Journal); got != want {
@@ -156,6 +156,31 @@ func TestTheRecordsAreThereAfterAReopen(t *testing.T) {
 	if got, known := r.LastEnd(); !known || !reflect.DeepEqual(got, wantEnd) {
 		t.Errorf("LastEnd = %+v, %v, want %+v", got, known, wantEnd)
 	}
+}
+
+func TestAHeldResultStaysUntilItIsReleasedOrTheConversationChanges(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	want := func(when string, want ...string) {
+		t.Helper()
+		if got := r.Held(); !slices.Equal(got, want) {
+			t.Errorf("%s: Held = %q, want %q", when, got, want)
+		}
+	}
+	r.must(r.Hold("job:call_1"))
+	r.must(r.Hold("job:call_2"))
+	r.must(r.Hold("job:call_1"))
+	r.reopen()
+	want("after a reopen", "job:call_1", "job:call_2")
+	r.Held()[0] = "changed"
+	want("after a change of an answer", "job:call_1", "job:call_2")
+	r.must(r.Release("job:call_1"))
+	r.reopen()
+	want("after a release", "job:call_2")
+	r.must(r.SetConversation(Conversation{ID: "conversation-1", Directory: "/work"}))
+	want("after the same conversation again", "job:call_2")
+	r.must(r.SetConversation(Conversation{ID: "conversation-2", Directory: "/work"}))
+	want("in a new conversation, where the job is not known")
 }
 
 func TestTheCallerCannotChangeTheJournalThroughAnAnswer(t *testing.T) {
@@ -803,6 +828,99 @@ func TestAPromptHasItsWindowBetweenTwoTurns(t *testing.T) {
 	want("when the end before is dropped", "message-3", Window{Conversation: "conversation-1", Since: at(5).Add(-time.Millisecond)})
 }
 
+func TestADroppedMessageStaysSoUntilATurnCompletes(t *testing.T) {
+	t.Parallel()
+	fails := func(code string) func(*rig, string) {
+		return func(r *rig, turn string) {
+			_, err := r.EndTurn(turn, Ending{Reason: launcherwire.EndReasonFailed, Error: TurnError{Code: code}}, nil)
+			r.must(err)
+		}
+	}
+	stops := func(r *rig, turn string) {
+		r.must(r.Stop(turn))
+		r.end(turn, launcherwire.EndReasonStopped)
+	}
+	ends := func(reason launcherwire.EndReason) func(*rig, string) {
+		return func(r *rig, turn string) { r.end(turn, reason) }
+	}
+	for name, tc := range map[string]struct {
+		first, then func(*rig, string)
+		after, last bool
+	}{
+		"a stop":                                    {first: stops, after: true, last: true},
+		"a full context":                            {first: fails(CodeContextOverflow), after: true, last: true},
+		"a refusal of the model":                    {first: fails(CodeModelRefused), after: true, last: true},
+		"another error":                             {first: fails("529")},
+		"the end of the program":                    {first: ends(launcherwire.EndReasonInterrupted)},
+		"a stop, and a turn that completes":         {first: stops, then: ends(launcherwire.EndReasonCompleted), after: true},
+		"a stop, and a turn that fails":             {first: stops, then: fails("529"), after: true, last: true},
+		"a stop, and a turn that is interrupted":    {first: stops, then: ends(launcherwire.EndReasonInterrupted), after: true, last: true},
+		"another error, and the stop of a new turn": {first: fails("529"), then: stops, last: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			want := func(when string, want bool) {
+				t.Helper()
+				r.reopen()
+				if got := r.Message("message-1").Dropped; got != want {
+					t.Errorf("%s: dropped is %t, want %t", when, got, want)
+				}
+				if r.Message("message-2").Dropped {
+					t.Errorf("%s: the message that the conversation shows is dropped", when)
+				}
+			}
+			turn := r.begin("message-2")
+			r.must(r.Shown(turn, "message-2"))
+			r.must(r.Steer("message-1"))
+			want("in the turn", false)
+			tc.first(r, turn)
+			want("after the turn", tc.after)
+			if tc.then != nil {
+				turn = r.begin("message-3")
+				r.must(r.Steer("message-1"))
+				want("in the next turn", tc.after)
+				tc.then(r, turn)
+			}
+			want("at the end", tc.last)
+			turn = r.begin("message-4")
+			r.must(r.Steer("message-1"))
+			r.must(r.Took("message-1"))
+			want("in a turn that took it", false)
+			r.must(r.Stop(turn))
+			want("in a turn that is stopped", true)
+			r.end(turn, launcherwire.EndReasonStopped)
+			r.begin("message-1")
+			want("in its own turn", false)
+		})
+	}
+}
+
+func TestADroppedMessageGoesInAtANewTime(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		stops bool
+		want  time.Time
+	}{
+		"a person stopped the turn": {true, start.Add(time.Minute)},
+		"the turn was interrupted":  {false, start},
+	} {
+		r := newRig(t)
+		turn := r.begin("message-1")
+		r.must(r.Steer("message-2"))
+		if tc.stops {
+			r.must(r.Stop(turn))
+		}
+		r.end(turn, launcherwire.EndReasonInterrupted)
+		r.at = start.Add(time.Minute)
+		r.begin("message-2")
+		r.reopen()
+		if got := r.Message("message-2").Went; !got.Equal(tc.want) {
+			t.Errorf("%s: the message went in at %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
 func TestAMessageWaitsSinceTheTurnThatItCameIn(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -970,10 +1088,51 @@ func TestOnlyATurnOfTheLauncherSettlesWhatItOwes(t *testing.T) {
 			first: Ending{Reason: failed, NextTry: due}, kind: KindProgram, then: Ending{Reason: failed}, owed: "first",
 			retry: Retry{Failures: 2, Due: due}, noCalls: true,
 		},
+		"failed, and the model refuses a turn of the program": {
+			first: Ending{Reason: failed, NextTry: due}, kind: KindProgram, then: Ending{Reason: failed, Error: TurnError{Code: CodeModelRefused}},
+			retry: Retry{Failures: 2},
+		},
+		"interrupted, and the conversation of the program gets too long": {
+			first: Ending{Reason: interrupted}, kind: KindProgram, then: Ending{Reason: failed, Error: TurnError{Code: CodeContextOverflow}},
+			retry: Retry{Failures: 1},
+		},
+		"failed, and a compaction gets too long": {
+			first: Ending{Reason: failed, NextTry: due}, kind: KindCompact, then: Ending{Reason: failed, Error: TurnError{Code: CodeContextOverflow}},
+			retry: Retry{Failures: 1, Due: due},
+		},
 		"failed, and a turn of the program is stopped":            {first: Ending{Reason: failed, NextTry: due}, kind: KindProgram, then: Ending{Reason: stopped}},
 		"failed for good, and the program completes a turn":       {first: Ending{Reason: failed}, kind: KindProgram, then: Ending{Reason: completed}},
 		"completed, and a turn of the program fails":              {first: Ending{Reason: completed}, kind: KindProgram, then: Ending{Reason: failed, NextTry: later}, owed: "second", retry: Retry{Failures: 1, Due: later}, noCalls: true},
 		"completed, and a turn of the program is interrupted too": {first: Ending{Reason: completed}, kind: KindProgram, then: Ending{Reason: interrupted}, owed: "second"},
+		"failed, and a compaction completes": {
+			first: Ending{Reason: failed, NextTry: due}, kind: KindCompact, then: Ending{Reason: completed}, owed: "first",
+			retry: Retry{Failures: 1, Due: due}, noCalls: true,
+		},
+		"failed, and a compaction fails": {
+			first: Ending{Reason: failed, NextTry: due}, kind: KindCompact, then: Ending{Reason: failed}, owed: "first",
+			retry: Retry{Failures: 1, Due: due}, noCalls: true,
+		},
+		"failed, and a compaction is interrupted": {
+			first: Ending{Reason: failed, NextTry: due}, kind: KindCompact, then: Ending{Reason: interrupted}, owed: "first",
+			retry: Retry{Failures: 1, Due: due}, noCalls: true,
+		},
+		"failed, and a compaction is stopped": {
+			first: Ending{Reason: failed, NextTry: due}, kind: KindCompact, then: Ending{Reason: stopped}, owed: "first",
+			retry: Retry{Failures: 1, Due: due}, noCalls: true,
+		},
+		"failed, and a report is saved during a compaction": {
+			first: Ending{Reason: failed, NextTry: due}, kind: KindCompact, then: Ending{Reason: completed}, keys: []string{"report-1"},
+		},
+		"failed, and a report is saved during a compaction that fails": {
+			first: Ending{Reason: failed, NextTry: due}, kind: KindCompact, then: Ending{Reason: failed}, keys: []string{"report-1"},
+			retry: Retry{Failures: 1, Due: due},
+		},
+		"failed for good, and a compaction is stopped": {
+			first: Ending{Reason: failed}, kind: KindCompact, then: Ending{Reason: stopped}, retry: Retry{Failures: 1},
+		},
+		"failed for good, and a compaction completes": {first: Ending{Reason: failed}, kind: KindCompact, then: Ending{Reason: completed}},
+		"completed, and a compaction fails":           {first: Ending{Reason: completed}, kind: KindCompact, then: Ending{Reason: failed}},
+		"completed, and a compaction is interrupted":  {first: Ending{Reason: completed}, kind: KindCompact, then: Ending{Reason: interrupted}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

@@ -29,6 +29,10 @@ func (r *runner) heard(signal Signal) {
 	if r.deaf {
 		return
 	}
+	if signal.Ended != nil {
+		r.add(*signal.Ended)
+		return
+	}
 	if t := r.work; signal.Result && t != nil && t.ending != nil && slices.Contains(t.took, signal.Took) {
 		r.program.Ending(acp.PromptResponse{}, nil)
 		return
@@ -152,6 +156,9 @@ func (r *runner) answered(t *turn, response acp.PromptResponse, failure error) {
 
 func (r *runner) ending(t *turn, response acp.PromptResponse, failure error) *journal.Ending {
 	ending := r.program.Ending(response, failure)
+	if ending.Reason == launcherwire.EndReasonCompleted && t.compacting.status == acp.CompactionStatusFailed {
+		ending.Reason, ending.Error = launcherwire.EndReasonFailed, journal.TurnError{Message: t.compacting.failure}
+	}
 	if ending.Reason == launcherwire.EndReasonStopped && !t.stopped {
 		ending.Reason = launcherwire.EndReasonInterrupted
 	}
@@ -291,7 +298,7 @@ func (r *runner) saveEnd(t *turn) error {
 		return err
 	}
 	ending := *t.ending
-	if ending.Reason == launcherwire.EndReasonFailed {
+	if ending.Reason == launcherwire.EndReasonFailed && t.kind != journal.KindCompact {
 		ending.NextTry = r.nextTry(ending.Error)
 	}
 	end, err := r.journal.EndTurn(t.id, ending, t.keys, r.calls.open()...)

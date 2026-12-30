@@ -18,6 +18,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 )
@@ -43,10 +44,12 @@ type Settings struct {
 	ToolServers []acp.McpServer
 }
 
-// Codex is Codex behind its adapter, for one run.
+// Codex is Codex behind its adapter, for one run. The runner calls its Update and Nested one at a
+// time.
 type Codex struct {
 	settings Settings
 	roleText string
+	jobs     jobs
 }
 
 // Prepare reads the role's text and gives the program for one run.
@@ -61,6 +64,15 @@ func Prepare(settings Settings) (*Codex, error) {
 // Skills names Codex's own directory of skills.
 func (c *Codex) Skills() (host, directory string) {
 	return "codex", filepath.Join(c.settings.Home, "skills")
+}
+
+// Capabilities ask codex-acp for the sessions of subagents, so that the end of a subagent that works
+// on after its turn comes, and for updates of a compaction.
+func (c *Codex) Capabilities() acp.ClientCapabilities {
+	return acp.ClientCapabilities{
+		Subagents: &acp.SubagentCapabilities{},
+		Session:   &acp.ClientSessionCapabilities{Compaction: &acp.CompactionCapabilities{}},
+	}
 }
 
 type config struct {
@@ -120,13 +132,15 @@ func (c *Codex) Open(ctx context.Context, conn *acpclient.Conn, id string) (*acp
 // the adapter does not start Codex again, and says so.
 func (c *Codex) Ask(ctx context.Context, conn *acpclient.Conn, _ *acpclient.Session) error {
 	_, err := conn.ListSessions(ctx, acp.ListSessionsRequest{Cwd: &c.settings.Directory})
-	if failure, answered := errors.AsType[*acp.RequestError](err); answered && failure.Code == codexUnavailable {
-		var data turnFailure
-		if json.Unmarshal(failure.Data, &data) == nil && !data.Restartable {
-			return fmt.Errorf("%w: %w", agentrun.ErrNoFurtherTurn, err)
-		}
+	if isGone(err) {
+		return fmt.Errorf("%w: %w", agentrun.ErrNoFurtherTurn, err)
 	}
 	return err
+}
+
+// Withholds names /plan, which turns Codex's plan mode on.
+func (c *Codex) Withholds() map[string]string {
+	return map[string]string{"plan": legionacp.ReasonPlanMode}
 }
 
 // Takes leaves out a sound, which the adapter drops without a word, and a file that is neither a text nor
@@ -145,28 +159,47 @@ func (c *Codex) Takes(block acp.ContentBlock) bool {
 	}
 }
 
-// Update has nothing to say, because no turn begins or ends with an update.
-func (c *Codex) Update(acpclient.Update) agentrun.Signal { return agentrun.Signal{} }
+// Update gives the result of a background job that ended after the turn that started it. No turn
+// begins or ends with an update.
+func (c *Codex) Update(update acpclient.Update) agentrun.Signal {
+	return agentrun.Signal{Ended: c.jobs.read(update)}
+}
 
-// Extension has nothing to say, for the same reason.
+// Extension has nothing to say: codex-acp sends no notification of its own that starts or ends a turn.
 func (c *Codex) Extension(string, json.RawMessage) agentrun.Signal { return agentrun.Signal{} }
 
-// Nested is false: the launcher does not ask the adapter for the updates of subagents.
-func (c *Codex) Nested(acpclient.Update) bool { return false }
-
-const codexUnavailable = 1001
+// Nested says whether the update is one of a subagent's own session.
+func (c *Codex) Nested(update acpclient.Update) bool { return c.jobs.nested(update) }
 
 type turnFailure struct {
 	Message     string          `json:"message"`
 	Kind        json.RawMessage `json:"codexErrorInfo"`
-	Restartable bool            `json:"restartable"`
+	Restartable *bool           `json:"restartable"`
+}
+
+func isGone(failure error) bool {
+	refused, answered := errors.AsType[*acp.RequestError](failure)
+	if !answered {
+		return false
+	}
+	restartable := readFailure(refused).Restartable
+	return restartable != nil && !*restartable
+}
+
+func readFailure(refused *acp.RequestError) turnFailure {
+	var data turnFailure
+	_ = json.Unmarshal(refused.Data, &data)
+	return data
 }
 
 // Ending reads how a turn ended. When Codex itself died, the adapter starts it again with the next prompt,
-// so a new try can help.
+// so a new try can help. After several crashes, or when Codex died before the conversation had a message,
+// only a new run helps, and the turn is interrupted.
 func (c *Codex) Ending(response acp.PromptResponse, failure error) journal.Ending {
 	ending := journal.Ending{Model: model(response)}
 	switch {
+	case isGone(failure):
+		ending.Reason = launcherwire.EndReasonInterrupted
 	case failure != nil:
 		ending.Reason, ending.Error = launcherwire.EndReasonFailed, turnError(failure)
 	case response.StopReason == acp.StopReasonCancelled:
@@ -194,12 +227,8 @@ func turnError(failure error) journal.TurnError {
 	if !answered {
 		return journal.TurnError{Message: failure.Error()}
 	}
-	var data turnFailure
-	_ = json.Unmarshal(refused.Data, &data)
-	read := journal.TurnError{Code: strconv.Itoa(refused.Code), Message: cmp.Or(data.Message, refused.Message)}
-	if data.Restartable {
-		read.Retryable = new(true)
-	}
+	data := readFailure(refused)
+	read := journal.TurnError{Code: strconv.Itoa(refused.Code), Message: cmp.Or(data.Message, refused.Message), Retryable: data.Restartable}
 	kind, status := errorKind(data.Kind)
 	read.Code = cmp.Or(kind, read.Code)
 	switch {
@@ -207,7 +236,11 @@ func turnError(failure error) journal.TurnError {
 		read.Code, read.Retryable = strconv.Itoa(status), journal.Retryable(status)
 	case slices.Contains([]string{"serverOverloaded", "internalServerError"}, kind):
 		read.Retryable = new(true)
-	case slices.Contains([]string{"badRequest", "contextWindowExceeded"}, kind):
+	case kind == "contextWindowExceeded":
+		read.Code, read.Retryable = journal.CodeContextOverflow, new(false)
+	case slices.Contains([]string{"cyberPolicy", "misalignmentPolicyViolation"}, kind):
+		read.Code, read.Retryable = journal.CodeModelRefused, new(false)
+	case kind == "badRequest":
 		read.Retryable = new(false)
 	}
 	return read

@@ -1,0 +1,147 @@
+package agentrun_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	acp "github.com/coder/acp-go-sdk"
+	"github.com/sjawhar/envoy/legionacp"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
+)
+
+func (v *viewer) messages() (lines []string) {
+	v.r.t.Helper()
+	var part legionacp.SessionHistoryResult[json.RawMessage]
+	v.call(&part, legionacp.MethodSessionHistory, map[string]any{"sessionId": v.r.opened, "from": 1, "to": v.last})
+	for _, params := range part.Updates {
+		var line struct {
+			Update struct {
+				Kind    string `json:"sessionUpdate"`
+				Content struct {
+					Text string `json:"text"`
+				} `json:"content"`
+				Meta struct {
+					Delivery string `json:"dev.theorem.legion/deliveryId"`
+					Actor    string `json:"dev.theorem.legion/actingFor"`
+				} `json:"_meta"`
+			} `json:"update"`
+			Meta struct {
+				At int64 `json:"dev.theorem.legion/at"`
+			} `json:"_meta"`
+		}
+		if err := json.Unmarshal(params, &line); err != nil {
+			v.r.t.Fatal(err)
+		}
+		if update := line.Update; update.Kind == "user_message_chunk" {
+			lines = append(lines, message(update.Meta.Delivery, update.Content.Text, update.Meta.Actor, line.Meta.At))
+		}
+	}
+	return lines
+}
+
+func message(delivery, text, writer string, at int64) string {
+	return fmt.Sprintf("%q: %s by %q at %d", delivery, text, writer, at)
+}
+
+func TestTwoEqualMessagesThatAreReadTogetherHaveNoWriterAfterARestart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := steered(t)
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			turn.ShowSteered(<-turn.Steers(), <-turn.Steers())
+			turn.Say("Done.")
+			return agentruntest.Outcome{}
+		}
+		a, b := r.viewAs(ana, "write"), r.viewAs(ben, "write")
+		began := time.Now().UnixMilli()
+		r.turn("m-1", "Do it.").next()
+		pass(time.Second)
+		a.steer("m-2", "Yes.", legionacp.OutcomeInjected)
+		b.steer("m-3", "Yes.", legionacp.OutcomeInjected)
+		pass(time.Minute)
+		r.dies()
+		wantLines(t, r.view("watch").messages(), message("m-1", "Do it.", "", began), message("", "Yes.\n", "", 0), message("", "Yes.", "", 0))
+	})
+}
+
+func TestEachMessageKeepsItsWriterOverARestart(t *testing.T) {
+	for name, tc := range map[string]struct {
+		later    time.Duration
+		lost     bool
+		starts   int
+		together bool
+	}{
+		"soon after":             {time.Second, false, 1, false},
+		"after eight days":       {8 * 24 * time.Hour, false, 1, false},
+		"after two starts":       {time.Second, false, 2, false},
+		"without the saved file": {time.Second, true, 1, false},
+		"read together":          {time.Second, false, 1, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const other = "agent:leg-9-implementer"
+				r := steered(t)
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if turn.Text() == "Do it." {
+						first, second := <-turn.Steers(), <-turn.Steers()
+						time.Sleep(time.Minute)
+						if tc.together {
+							turn.ShowSteered(first, "By nobody.", second)
+						} else {
+							turn.ShowSteered(first)
+							turn.ShowSteered(second)
+						}
+					}
+					turn.Say("Done.")
+					return agentruntest.Outcome{}
+				}
+				var want []string
+				went := func(delivery, text, writer string) {
+					at := time.Now().UnixMilli()
+					if tc.lost {
+						delivery, writer, at = "", "", 0
+					}
+					want = append(want, message(delivery, text, writer, at))
+				}
+				a, b, many := r.viewAs(ana, "write"), r.viewAs(ben, "write"), r.view("write")
+				began := a.prompt("m-1", "Do it.")
+				went("m-1", "Do it.", ana)
+				pass(time.Second)
+				b.steer("m-2", "Use main.", legionacp.OutcomeInjected)
+				if tc.together {
+					went("m-2", "Use main.\n", ben)
+					want = append(want, message("", "By nobody.\n", "", 0))
+				} else {
+					went("m-2", "Use main.", ben)
+				}
+				pass(time.Second)
+				a.steer("m-3", "Use Go.", legionacp.OutcomeInjected)
+				went("m-3", "Use Go.", ana)
+				pass(2 * time.Minute)
+				a.ended(began, `{"stopReason":"end_turn"}`)
+				many.asked++
+				many.send(map[string]any{"id": many.asked, "method": acp.AgentMethodSessionPrompt, "params": written(many, "m-4", "Use main.", map[string]any{legionacp.KeyActingFor: other})})
+				went("m-4", "Use main.", other)
+				pass(time.Second)
+				r.turn("m-5", "From before.").next()
+				went("m-5", "From before.", "")
+				pass(tc.later)
+				if tc.lost {
+					if err := os.Remove(filepath.Join(r.dir, "writers.jsonl")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for range tc.starts {
+					r.dies()
+				}
+				wantLines(t, r.view("watch").messages(), want...)
+			})
+		})
+	}
+}

@@ -69,10 +69,12 @@ var (
 	ErrNotSynced = errors.New("the change is on the disk, and only the sync of its directory failed")
 )
 
-// Conversation is the conversation of the agent, and the directory that it works in.
+// Conversation is the conversation of the agent, and the directory that it works in. New says that a
+// launcher with this journal began it, with nothing of another conversation in it.
 type Conversation struct {
 	ID        string `json:"id"`
 	Directory string `json:"cwd"`
+	New       bool   `json:"new,omitempty"`
 }
 
 // Launch is the launch of a task that the agent has: the values of its last may-start. Issue is the
@@ -91,6 +93,8 @@ type Kind string
 const (
 	// KindWork is a turn that the launcher started with a prompt.
 	KindWork Kind = "work"
+	// KindCompact is a compaction of the conversation. The launcher does not try it again.
+	KindCompact Kind = "compact"
 	// KindProgram is a turn that the agent program started itself.
 	KindProgram Kind = "program"
 )
@@ -118,6 +122,13 @@ type TurnError struct {
 	Retryable *bool     `json:"retryable,omitempty"`
 	RetryAt   time.Time `json:"retry_at,omitzero"`
 }
+
+// CodeContextOverflow and CodeModelRefused are the codes of the errors after which no turn starts by
+// itself: the conversation is too long for the model, and the model refuses to answer.
+const (
+	CodeContextOverflow = "context_overflow"
+	CodeModelRefused    = "model_refused"
+)
 
 // Retryable says whether the same request can succeed later, when the model's API answered it with this
 // HTTP status. It is nil for a refused login, which a person can repair at any time.
@@ -197,7 +208,8 @@ type End struct {
 // Retry is what the launcher knows of its new tries after a model error. Failures is how many turns
 // failed since one completed or was stopped. Due is when the next try is due, and is zero when the
 // launcher does not try again. A turn that the program started itself and that completed counts only
-// while the launcher owes nothing.
+// while the launcher owes nothing. So does a compaction that completed, and any other compaction
+// counts for nothing.
 type Retry struct {
 	Failures int       `json:"failures"`
 	Due      time.Time `json:"due,omitzero"`
@@ -220,12 +232,16 @@ const (
 
 // Message is what the journal knows of a message. For a started message, Turn is the turn of the
 // proof. For another one, it is the last turn that was started for the message, if there was one, and
-// Window is where the conversation can show the prompt of that turn.
+// Window is where the conversation can show the prompt of that turn. Dropped says that no turn starts for
+// it by itself: a person stopped a turn, or one ended with CodeContextOverflow or CodeModelRefused, and
+// no turn completed since. Went is when a message without a proof went to the program first.
 type Message struct {
-	State  MessageState
-	Turn   string
-	Proof  launcherwire.Proof
-	Window Window
+	State   MessageState
+	Turn    string
+	Proof   launcherwire.Proof
+	Window  Window
+	Dropped bool
+	Went    time.Time
 }
 
 // Window is the part of a conversation that can hold the prompt of a turn: after Since, the end of the
@@ -310,12 +326,42 @@ func (j *Journal) Conversation() (Conversation, bool) {
 }
 
 // SetConversation records the conversation that the agent is in now. An open turn keeps the
-// conversation that it started in.
+// conversation that it started in. Another conversation drops what Hold recorded.
 func (j *Journal) SetConversation(conversation Conversation) error {
 	return j.change(func(s *state, _ time.Time) error {
+		if conversation.ID != s.Conversation.ID {
+			s.Held = nil
+		}
 		s.Conversation = conversation
 		return nil
 	})
+}
+
+// Hold records that the launcher holds the result of the agent's background job with this ID, which is in
+// the conversation not yet. The journal keeps no text of it: after a restart, the launcher can only say
+// that the result may be lost. Release drops the record.
+func (j *Journal) Hold(id string) error {
+	return j.change(func(s *state, _ time.Time) error {
+		if !slices.Contains(s.Held, id) {
+			s.Held = append(s.Held, id)
+		}
+		return nil
+	})
+}
+
+// Release drops what Hold recorded for this ID.
+func (j *Journal) Release(id string) error {
+	return j.change(func(s *state, _ time.Time) error {
+		s.Held = slices.DeleteFunc(s.Held, func(held string) bool { return held == id })
+		return nil
+	})
+}
+
+// Held gives the IDs that Hold recorded and Release did not drop, the oldest first.
+func (j *Journal) Held() []string {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return slices.Clone(j.state.Held)
 }
 
 // Launch gives the launch that the agent has, or false when it has none.
@@ -401,7 +447,7 @@ func (j *Journal) BeginTurn(kind Kind, message string) (Turn, error) {
 		}
 		if message != "" {
 			m := s.Messages[message]
-			s.Messages[message] = entry{Turn: begun.ID, Deferred: m.Deferred, Since: cmp.Or(m.Since, now), Window: s.window(now), At: now}
+			s.Messages[message] = entry{Turn: begun.ID, Deferred: m.Deferred, Since: cmp.Or(m.Since, now), Went: m.went(now), Window: s.window(now), At: now}
 		}
 		return nil
 	})
@@ -409,6 +455,32 @@ func (j *Journal) BeginTurn(kind Kind, message string) (Turn, error) {
 		return Turn{}, err
 	}
 	return begun, err
+}
+
+// Steer saves that the message goes into the turn that runs, before the program gets it. A message that
+// a stop holds stays held until Took.
+func (j *Journal) Steer(message string) error {
+	return j.change(func(s *state, now time.Time) error {
+		m := s.Messages[message]
+		switch {
+		case m.Proof != "":
+			return ErrStarted
+		case s.Open == nil:
+			return ErrNotOpen
+		}
+		s.Messages[message] = entry{Turn: s.Open.ID, Dropped: m.Dropped, Since: cmp.Or(m.Since, now), Went: m.went(now), Window: Window{Conversation: s.Open.Conversation, Since: now.Add(-time.Millisecond)}, At: now}
+		return nil
+	})
+}
+
+// Took records that the program took the message of Steer. So a stop from before no longer holds it.
+func (j *Journal) Took(message string) error {
+	return j.change(func(s *state, _ time.Time) error {
+		m := s.Messages[message]
+		m.Dropped = false
+		s.Messages[message] = m
+		return nil
+	})
 }
 
 // Shown records that the conversation shows the message that turn was started for. Together with the
@@ -474,7 +546,7 @@ func (j *Journal) Busy(message string) (string, error) {
 // program. It holds back the message that the turn was started for, and each one that the launcher
 // answered busy for or that an earlier stop held back, also when a turn of its own was interrupted
 // since, unless the message has its proof. The same stop again changes nothing, so a message that
-// came after the first one is not held back.
+// came after the first one is not held back. Each message without a proof counts as dropped from then on.
 func (j *Journal) Stop(turn string) error {
 	return j.change(func(s *state, now time.Time) error {
 		if s.Open == nil || s.Open.ID != turn {
@@ -484,6 +556,7 @@ func (j *Journal) Stop(turn string) error {
 			return nil
 		}
 		s.Open.Stopped = true
+		s.drop(true)
 		for id, m := range s.Messages {
 			if m.Proof == "" && (m.Turn == turn || m.Deferred) {
 				m.Deferred, m.Stopped, m.At = true, true, now
@@ -500,9 +573,15 @@ func (j *Journal) Stop(turn string) error {
 //
 // The same save changes what the launcher owes. An interrupted turn is owed, with the calls that had
 // no answer, and so is a failed one with a new try. The debt ends when a turn that the launcher started
-// completes or fails, when any turn is stopped, and with an end that has the key of a report or a wait.
-// A turn that the program started itself settles nothing otherwise: the debt outlasts its end, and
-// when it fails too, only the time of the new try changes.
+// completes or fails, when any turn is stopped or ends with CodeContextOverflow or CodeModelRefused, and
+// with an end that has the key of a report or a wait. A turn that the program started itself settles
+// nothing otherwise: the debt outlasts its end, and when it fails too, only the time of the new try
+// changes.
+//
+// None of this holds for a compaction, which has no work of the agent in it. It is never owed, and it
+// settles a debt only with the key of a report or a wait, or with one of those two codes. It clears the
+// count when it completed and nothing is owed, and otherwise leaves the count and the time of the new
+// try as they were.
 //
 // Only an end that failed carries the error and the new try: EndTurn drops both from each other end,
 // because the line to the daemon refuses them there.
@@ -545,6 +624,13 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
 		end = End{Turn: turn, Number: number, Conversation: open.Conversation, Run: open.Run, Ending: ending,
 			At: now, Launch: s.Launch, Saved: saved}
 		s.Ends = append(s.Ends, end)
+		switch {
+		case ending.Reason == launcherwire.EndReasonCompleted:
+			s.drop(false)
+		case ending.Error.Code == CodeContextOverflow, ending.Error.Code == CodeModelRefused:
+			s.drop(true)
+			s.Owed = nil
+		}
 		s.owe(open.Kind, end, calls)
 		s.Open = nil
 		return nil
@@ -620,6 +706,17 @@ func (j *Journal) LastEnd() (End, bool) {
 	return copied([]End{end})[0], known
 }
 
+// End is the end of that turn, while the journal keeps it.
+func (j *Journal) End(turn string) (End, bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	i := slices.IndexFunc(j.state.Ends, func(end End) bool { return end.Turn == turn })
+	if i < 0 {
+		return End{}, false
+	}
+	return copied(j.state.Ends[i : i+1])[0], true
+}
+
 // EndsAfter gives the ends of the present conversation after the end of turn, oldest first. known is
 // false when the journal does not have the end of turn, when that end is one of an earlier
 // conversation, or when the journal has dropped a later end: the gap of the launcher's contract.
@@ -653,9 +750,9 @@ func (j *Journal) Message(id string) Message {
 	case m.Proof != "":
 		return Message{State: MessageStarted, Turn: m.ProofTurn, Proof: m.Proof}
 	case m.Stopped:
-		return Message{State: MessageStopped, Turn: m.Turn, Window: m.Window}
+		return Message{State: MessageStopped, Turn: m.Turn, Window: m.Window, Dropped: m.Dropped, Went: m.Went}
 	default:
-		return Message{State: MessageOwed, Turn: m.Turn, Window: m.Window}
+		return Message{State: MessageOwed, Turn: m.Turn, Window: m.Window, Dropped: m.Dropped, Went: m.Went}
 	}
 }
 
