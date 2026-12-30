@@ -99,7 +99,6 @@ var examples = sync.OnceValue(func() []example {
 	return contract.Accepted
 })
 
-// Send is a send that reached the service.
 type Send struct{ Topic, Message, Payload, Key string }
 
 // Service keeps the answer that it decided for a publication id, and gives a repeat of the id that answer, whoever
@@ -217,7 +216,6 @@ func (s *Service) Trusts(change func(row native.CanonicalScope) *native.Canonica
 	s.trusted = change(s.row)
 }
 
-// Client is the daemon's client of this service.
 func (s *Service) Client() *notify.RoleServiceClient { return s.client }
 
 func (s *Service) answerable(msg *nats.Msg) bool {
@@ -405,21 +403,18 @@ func (s *Service) Mute(on bool) {
 	s.mute = on
 }
 
-// Sends is each send that reached the service, in order.
 func (s *Service) Sends() []Send {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.sent)
 }
 
-// Asked is how many questions reached the service.
 func (s *Service) Asked() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.asked
 }
 
-// Keys is the publication id of each send, in order.
 func (s *Service) Keys() []string {
 	var keys []string
 	for _, sent := range s.Sends() {
