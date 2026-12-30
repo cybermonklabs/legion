@@ -1027,6 +1027,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A write that publishes to an open document, or closes the room of one that it removed, keeps its turn until that is over (`store.HoldTurn`).
   A step that the server starts by itself waits in `store.Pool.InBackground`: it lets each write of its process go first for 5 s, then takes its place behind them, and its work is stopped when it keeps its locks for as long as it may.
   When it gives back locks that it held while it waited for another one, each write that waits for one of them goes before it takes them again.
+  What follows from something that has already happened, such as the outcome of a send, lets no write go first: it takes its place in the order when it comes, and no limit applies to it.
   `internal/dispatch/store/storetest/outside_turn.txt` lists the functions that still open a transaction of their own and wait in it; a test fails when it sees one that is missing there, and when a listed one uses `BeginInTurn`.
 
 - A task subagent has an exact private agent subject on its parent's consumer, not a separate login.
