@@ -16,15 +16,15 @@ import (
 
 // TestAPersonsReplyOnTheBaseReachesItsThreadsAgentOnce: the base takes a reply below a comment that
 // names nobody as one for nobody. Where the thread began with one agent, that agent gets the reply
-// once all the same, as a mention in the thread's newest mode: below a New thread to the session that
-// holds the issue, below one to a role, and below an old message whose agent wrote in the thread. The
+// once all the same, as a mention in the thread's newest mode: below a New thread of release 1, to a
+// session or to a role, and below an old message, before the agent's first answer and after it. The
 // base holds the publisher, beside release 1 and then alone, after a rollback. A reply that names
 // somebody itself, one below a post that was sent to nobody, an agent's own and one of release 1 with
 // an empty list keep the mentions they were written with.
 //
-// Production change that fails it: no name_recipient_of_older_reply on events, and the replies reach
-// nobody, or one that leaves the mention out of the event, and the two agents that the reply also
-// reaches as an ordinary copy get it twice.
+// Production change that fails it: no name_recipient_of_older_reply on events, and an agent that has
+// not answered yet gets nothing, or one that leaves the mention out of the event, and an agent that
+// holds the issue or answered in the thread gets the reply a second time, as an ordinary copy.
 func TestAPersonsReplyOnTheBaseReachesItsThreadsAgentOnce(t *testing.T) {
 	t.Parallel()
 	roll := newReleaseOneRoll(t, true)
@@ -66,27 +66,37 @@ type releaseOneAgentThread struct{ name, root, target, session, mode string }
 
 func releaseOneAgentThreads(t *testing.T, roll *releaseOneRoll, base, head *dispatchProcess, issue string) []releaseOneAgentThread {
 	t.Helper()
-	claimant, holder, writer := releaseOneSessionID(), releaseOneSessionID(), releaseOneSessionID()
+	claimant, holder := releaseOneSessionID(), releaseOneSessionID()
 	role := "r-rpr-" + strings.ToLower(uniqueProjectKey(t, "R"))
 	roll.listener.setRole(role, holder)
 	requireReleaseOneStatus(t, "the claimant's claim", releaseOneCall(t, base, http.MethodPost, "/api/v1/issues/"+issue+"/claim",
 		map[string]any{"actor": releaseOneSessionActor(claimant)}, agentBearer()), http.StatusOK)
-	newThread := func(target, mode string) string {
-		return postReleaseOneComment(t, head, issue, map[string]any{
+	newThread := func(name, target, session, mode string) releaseOneAgentThread {
+		root := postReleaseOneComment(t, head, issue, map[string]any{
 			"body": "Which key do the verifiers read?", "mentions": []map[string]string{{"target": target}}, "delivery": mode,
 		}, asReleaseOnePerson())
+		return releaseOneAgentThread{name, root, target, session, mode}
 	}
+	oldMessage := func(name string) releaseOneAgentThread {
+		session := releaseOneSessionID()
+		target := "session:" + session
+		return releaseOneAgentThread{name, releaseOneIssueMessage(t, base, issue, "Which key does the writer read?", target, nil), target, session, "steer"}
+	}
+	answerer := releaseOneSessionID()
 	threads := []releaseOneAgentThread{
-		{"a New thread to the session that holds the issue", newThread("session:"+claimant, "aside"), "session:" + claimant, claimant, "aside"},
-		{"a New thread to a role", newThread("role:"+role, "btw"), "role:" + role, holder, "btw"},
-		{"an old message whose agent wrote in the thread", releaseOneIssueMessage(t, base, issue, "Which key does the writer read?", "session:"+writer, nil),
-			"session:" + writer, writer, "steer"},
+		newThread("a New thread to the session that holds the issue", "session:"+claimant, claimant, "aside"),
+		newThread("a New thread to a role", "role:"+role, holder, "btw"),
+		oldMessage("an old message"),
+		newThread("a New thread whose agent answered", "session:"+answerer, answerer, "aside"),
+		oldMessage("an old message whose agent answered"),
 	}
 	for _, thread := range threads {
 		requireReleaseOneDeliveredOnce(t, roll, thread.root, thread.session, releaseOneRelayWait, thread.name)
 	}
-	requireReleaseOneStatus(t, "the agent's answer to the old message", releaseOneCall(t, base, http.MethodPost, "/api/v1/messages/"+threads[2].root+"/reply",
-		releaseOneSessionAnswer(writer, "The old one.", 1), agentBearer()), http.StatusCreated)
+	for path, thread := range map[string]releaseOneAgentThread{"/api/v1/comments/": threads[3], "/api/v1/messages/": threads[4]} {
+		requireReleaseOneStatus(t, "the agent's answer in "+thread.name, releaseOneCall(t, base, http.MethodPost, path+thread.root+"/reply",
+			releaseOneSessionAnswer(thread.session, "The old one.", 1), agentBearer()), http.StatusCreated)
+	}
 	return threads
 }
 
