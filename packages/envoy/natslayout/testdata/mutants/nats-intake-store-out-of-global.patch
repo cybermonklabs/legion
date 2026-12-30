@@ -1,0 +1,14 @@
+# nats-intake-store-out-of-global: the declaration puts the intake receiver's delivery stream, which the stacks have today, into STORE, so it would have to move.
+# package: ./natslayout/
+# must fail: TestOnlyStoreAccountsHoldJetStream
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -78,7 +78,7 @@
+ 		{topology.CIEventsStream, GlobalAccount, readCalls},
+ 		{topology.CICopiesStream, GlobalAccount, readCalls},
+ 		{topology.CIReceiptsStream, GlobalAccount, readCalls},
+-		{deliveries, GlobalAccount, noCalls},
++		{deliveries, StoreAccount, noCalls},
+ 		{bodies, GlobalAccount, noCalls},
+ 		{native.MailboxStream, MailboxesAccount, flowReplies},
+ 	}

@@ -1,8 +1,8 @@
-# nats-verify-control-direct-get-import-unchecked: control-direct-get skips imports, so a containment import of the control store's direct get into CLIENTS, the fan-out account or the catch-up storage account passes.
+# nats-verify-control-direct-get-import-unchecked: control-direct-get skips imports, so an import of the control store's direct get into CLIENTS, the fan-out account or the catch-up storage account passes.
 # package: ./natslayout/verify/
-# must fail: TestTheVerifierRefuses/control-direct-get-into-clients
-# must fail: TestTheVerifierRefuses/control-direct-get-into-fanout
-# must fail: TestTheVerifierRefuses/control-direct-get-into-catchup-store
+# must fail: TestTheVerifierRefuses/control-direct-get-key-into-clients
+# must fail: TestTheVerifierRefuses/control-direct-get-key-into-fanout
+# must fail: TestTheVerifierRefuses/control-direct-get-key-into-catchup-store
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
 @@ -458,19 +458,6 @@
