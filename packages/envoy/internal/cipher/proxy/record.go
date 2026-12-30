@@ -223,15 +223,23 @@ func leaving(w http.ResponseWriter, r *http.Request) *http.Request {
 	}))
 }
 
-// recheckedOnConnection is r with a trace that calls verify again once the transport holds a
-// connection for r (httptrace's GotConn): after the dial and the TLS handshake, and before the
-// transport writes any byte of r on that connection, so a recipient whose authority ended while
-// the connection was set up is refused there. A refusal ends r's context with verify's error,
-// which stops an HTTP/2 stream before its headers are written, and closes a connection that
-// carries r alone, which an HTTP/1.1 request is written on, so nothing of r reaches the service.
-func recheckedOnConnection(r *http.Request, verify func() error) *http.Request {
-	ctx, refuse := context.WithCancelCause(r.Context())
-	return r.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+// recheckedOnConnection is ctx with a trace that calls verify again once the transport holds a
+// connection for a request made under ctx (httptrace's GotConn): after the dial and the TLS
+// handshake, and before the transport writes any byte of the request on that connection, so a
+// recipient whose authority ended while the connection was set up is refused there. A refusal
+// ends the context with verify's error, which stops an HTTP/2 stream before its headers are
+// written, and closes a connection that carries the request alone, which an HTTP/1.1 request is
+// written on, so nothing of the request reaches the service.
+//
+// One window stays open: on a shared HTTP/2 connection the request can still wait for the
+// connection's header lock (cc.reqHeaderMu, and the stream slot taken under it) after this check
+// and before its headers are written, and authority that ends during that wait is not seen. The
+// wait lasts while other requests on the connection write their headers, which is smaller than
+// the window the grant watch already leaves a call the proxy carries: up to watchInterval, 13
+// seconds (proxy.go:71), between the grant's end and the watch's next read.
+func recheckedOnConnection(ctx context.Context, verify func() error) context.Context {
+	ctx, refuse := context.WithCancelCause(ctx)
+	return httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 		GotConn: func(info httptrace.GotConnInfo) {
 			if err := verify(); err != nil {
 				refuse(err)
@@ -240,7 +248,7 @@ func recheckedOnConnection(r *http.Request, verify func() error) *http.Request {
 				}
 			}
 		},
-	}))
+	})
 }
 
 // multiplexed is whether conn is one other requests share: a connection that negotiated HTTP/2

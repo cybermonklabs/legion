@@ -160,12 +160,17 @@ func (l githubOwnerLookup) OwnerOf(ctx context.Context, repositoryID int64, name
 	for _, value := range installations {
 		call := l.call
 		call.installation = value.valueInstallation
+		ask := ctx
 		if l.verifyHandoff != nil {
 			if err := l.verifyHandoff(); err != nil {
 				return "", err
 			}
+			ask = recheckedOnConnection(ctx, l.verifyHandoff)
 		}
-		status, fullName, rate, err := l.s.askRepositoryOwner(ctx, repositoryID, value.token, call)
+		status, fullName, rate, err := l.s.askRepositoryOwner(ask, repositoryID, value.token, call)
+		if refused := context.Cause(ask); errors.Is(refused, errHandoffRefused) {
+			return "", refused
+		}
 		if l.line != nil {
 			asked := ownerAsk{slot: value.slot, account: value.account, installation: value.installation, repositoryID: repositoryID, status: status, rate: rate}
 			if err != nil {
