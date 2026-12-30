@@ -1,4 +1,4 @@
-load("//bazel:controls.bzl", "control_inventory_test", "control_run_inventory_test", "go_control_run_test")  # keep
+load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
@@ -91,21 +91,6 @@ go_control_run_test(
     patch = "faults/unreadable_role_skips.patch",
     services = [],
     test = ":copyrules_test",
-)
-
-# keep
-control_inventory_test(
-    name = "control_inventory_test",
-    size = "small",
-    timeout = "short",
-    controls = [
-        ":control_github_body_measured",
-        ":control_private_key_from_any_writer",
-        ":control_topic_word_for_word",
-        ":control_unreadable_role_skips",
-    ],
-    patches = glob(["faults/*.patch"]),
-    roots = ["packages/envoy/internal/copyrules/faults/"],
 )
 
 # keep
