@@ -56,12 +56,16 @@ The table gives each expression for reading; the rules file holds its exact text
 
 ## The probe's rules
 
+The cluster deployment's alert policies link to these headings.
+
 ### envoy_probe_delivery_overdue
 
 The alert's `path` says what had no receipt: `direct`, a message to the probe's session, or `role`, a message to its role.
-The probe counts only a message the listener accepted, so a listener that is down or refuses the probe's sends fires `envoy_probe_stopped` and never this rule.
+The probe counts only a message the listener accepted, so a listener that is down or refuses the probe's sends fires `envoy_probe_stopped`.
+A listener that goes down with an accepted message undelivered can fire both rules.
 It can fire while other sessions get their messages: the probe takes its messages over one hub connection of its own, so a fault of that connection fires it on both paths.
-`role` alone fires where the listener lost the probe's role claim: a role message then finds no holder until the probe's next heartbeat, at most 90 seconds later, claims the role again.
+`role` alone fires where the listener lost the probe's role claim: a role message then finds no holder until a heartbeat of the probe reads that the claim is lost and claims the role again.
+A heartbeat comes every 90 seconds, and one whose read the listener does not answer leaves the claim to the next.
 A receipt that came late counts as one that never came, and the alert closes 2 minutes after the last such message.
 Look first at the probe's standard output: an `overdue` line names the message, and a later `receipt` line of the same `id` shows a delay and not a loss.
 Then look at the probe's log on standard error for `the listener lost the role claim`, for a registration that was refused or not answered, and for its hub connection.
@@ -75,7 +79,7 @@ Only an accepted send moves the series, so a listener that is down or refuses th
 A probe that cannot start fires it: the process exits 1 where a session's first trade at the broker fails, or where it cannot connect to the hub.
 A scrape that fails for 2 minutes fires it although the probe sends.
 Look first at whether the probe's pod runs; the last line of an ended probe on standard error names why it ended.
-If the pod runs, each `send` line on its standard output has the send's `result`, with the listener's answer or the failure in `detail`.
+If the pod runs, each `send` line on its standard output has the send's `result`, and one that was not accepted has the listener's answer or the failure in `detail`.
 If those sends are `accepted`, look at the scrape.
 
 ## The rule tests

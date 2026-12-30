@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
@@ -46,16 +47,19 @@ type result struct {
 }
 
 func main() {
-	os.Exit(run(os.Args[1:]))
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-func run(args []string) int {
+func run(args []string, stdout, stderr io.Writer) int {
 	cfg, err := parseFlags(args)
-	if errors.Is(err, flag.ErrHelp) {
+	var help helpRequest
+	if errors.As(err, &help) {
+		help.flags.SetOutput(stdout)
+		help.flags.Usage()
 		return 0
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "browsertype: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "browsertype: %v\n", err)
 		return 2
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -85,13 +89,19 @@ func run(args []string) int {
 		if r.err != nil {
 			failures, message, failed = 1, r.err.Error(), true
 		}
-		fmt.Printf("artifact=%s peer=%d sent=%d skipped=%d errors=%d error=%q\n", r.artifact, r.peer, r.sent, r.skipped, failures, message)
+		_, _ = fmt.Fprintf(stdout, "artifact=%s peer=%d sent=%d skipped=%d errors=%d error=%q\n", r.artifact, r.peer, r.sent, r.skipped, failures, message)
 	}
 	if failed {
 		return 1
 	}
 	return 0
 }
+
+type helpRequest struct{ flags *flag.FlagSet }
+
+func (helpRequest) Error() string { return flag.ErrHelp.Error() }
+
+func (helpRequest) Unwrap() error { return flag.ErrHelp }
 
 func parseFlags(args []string) (config, error) {
 	flags := flag.NewFlagSet("browsertype", flag.ContinueOnError)
@@ -115,11 +125,19 @@ func parseFlags(args []string) (config, error) {
 	flags.StringVar(&artifactsFile, "artifacts-file", "", "file of document artifact ids, one per line (blank lines and lines starting with # skipped); adds to -artifact")
 	flags.IntVar(&cfg.peers, "peers", 2, "peers per document")
 	flags.Float64Var(&cfg.rate, "rate", 5, "keystroke updates per second, per peer")
-	flags.DurationVar(&cfg.duration, "duration", time.Minute, "how long the peers type")
+	flags.DurationVar(&cfg.duration, "duration", time.Minute, "how long the peers run: the time they take to connect, then type")
 	flags.DurationVar(&cfg.connectTimeout, "connect-timeout", 30*time.Second, "how long a peer may take to connect and receive the room's document")
 	flags.Uint64Var(&cfg.seed, "seed", 1, "seed of the peers' random choices (each peer draws from its own stream of it)")
 	flags.Var(&protect, "protect", "text marking a paragraph the peers never edit: one whose text holds it, anywhere in the document (repeatable)")
-	if err := flags.Parse(args); err != nil {
+	usage := flags.Usage
+	flags.Usage = func() {}
+	err := flags.Parse(args)
+	flags.Usage = usage
+	if errors.Is(err, flag.ErrHelp) {
+		return config{}, helpRequest{flags}
+	}
+	if err != nil {
+		flags.Usage()
 		return config{}, err
 	}
 	if flags.NArg() > 0 {

@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The listener no longer reports `no session record` for a followed-topic message whose session has
+  a record. The `error` of its `listener delivery failed` line now says which fact the record lacks:
+  the session has no consumer delivery, the deployed stream does not capture the topic, or the
+  message is below the consumer start in the record. The last one gives both sequences and does not
+  say whether the session took the message. Which messages are sent back, and when, has not changed.
+time: 2026-12-29T08:30:00Z
+custom:
+    Issue: INFRA-7052

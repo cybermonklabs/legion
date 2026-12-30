@@ -10,5 +10,5 @@ depends_on:
   dispatch-lib: build
   dispatch-store: build
   envoy: build
-paths: [packages/daemon/internal/store, packages/daemon/internal/registry, packages/daemon/internal/platform/pg, packages/daemon/internal/testpg/sqlcheck, packages/daemon/internal/treelock, packages/daemon/internal/engine]
+paths: [packages/daemon/internal/store, packages/daemon/internal/stateevent, packages/daemon/internal/registry, packages/daemon/internal/platform/pg, packages/daemon/internal/testpg/sqlcheck, packages/daemon/internal/treelock, packages/daemon/internal/engine]
 ---
