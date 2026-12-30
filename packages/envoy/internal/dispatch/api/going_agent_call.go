@@ -202,8 +202,6 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 		}
 		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeCallFailed, "the decision request could not be completed")
 	}
-	// The provider's usage goes back with the answer: a typed decision spends the run's tokens
-	// as prose does, and only the worker knows what else the period spent.
 	return agentwire.CallAnswer{Status: http.StatusOK, Decision: &agentwire.DecisionAnswer{Answers: result.Answers,
 		Fault: result.Fault, CallsUsed: spent, Tokens: going.SpentTokens(result.Usage)}}, nil
 }

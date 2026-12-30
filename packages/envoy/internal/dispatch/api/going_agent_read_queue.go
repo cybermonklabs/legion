@@ -6,21 +6,14 @@ import (
 	"sync"
 )
 
-// agentReadPlaces is how many of the agent's reads the server serves at once, for every run
-// together (agentReadQueue): each read runs its route's statements, so the runs together hold at
-// most this many of the database's backends, and the reads of a person beside them keep theirs.
 const agentReadPlaces = 2
 
-// agentReadQueue serves at most agentReadPlaces of the agent's reads at once; the others wait in
-// the order they came. Its zero value serves.
 type agentReadQueue struct {
 	mu      sync.Mutex
 	serving int
 	waiting []chan struct{}
 }
 
-// take waits for a place, in the order the reads came, and answers the function that gives it
-// back; it answers false, holding no place, where ctx ended first.
 func (q *agentReadQueue) take(ctx context.Context) (func(), bool) {
 	q.mu.Lock()
 	if q.serving < agentReadPlaces {

@@ -11,8 +11,6 @@ type GoingRunCounts struct {
 	Working, Queued, Waiting int64
 }
 
-// goingRunCounts counts the runs of the database in three states of going_runs.state: working,
-// queued, and waiting, a run whose plan waits for its person.
 func (s *server) goingRunCounts(ctx context.Context) (GoingRunCounts, error) {
 	var counts GoingRunCounts
 	if s.deps.Store == nil {
@@ -26,7 +24,6 @@ func (s *server) goingRunCounts(ctx context.Context) (GoingRunCounts, error) {
 	return counts, err
 }
 
-// listAnswerBytes is the bytes the list-answer cache holds.
 func (s *server) listAnswerBytes() int64 {
 	if s.listAnswers == nil {
 		return 0
@@ -34,7 +31,6 @@ func (s *server) listAnswerBytes() int64 {
 	return s.listAnswers.Held()
 }
 
-// commentListBytes is the bytes the comment-list cache holds.
 func (s *server) commentListBytes() int64 {
 	c := s.commentLists
 	if c == nil {

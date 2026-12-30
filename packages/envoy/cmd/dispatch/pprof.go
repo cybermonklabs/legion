@@ -43,9 +43,6 @@ func pprofHandler() http.Handler {
 	return mux
 }
 
-// goRuntimeFigures are the counts of the Go runtime that /debug/vars publishes as go_runtime: how
-// long goroutines waited to run once they could, what the collector took of the CPU and of the
-// program's time, and what the program allocated and kept.
 var goRuntimeFigures = []string{
 	"/cpu/classes/gc/mark/assist:cpu-seconds",
 	"/cpu/classes/gc/mark/dedicated:cpu-seconds",
@@ -63,8 +60,6 @@ func init() {
 	expvar.Publish("go_runtime", expvar.Func(readGoRuntimeFigures))
 }
 
-// goRuntimeFigure is one of goRuntimeFigures: a value, or a histogram's counts with the upper
-// bound of each bucket, the largest finite float for the bucket that has none.
 type goRuntimeFigure struct {
 	Value  float64   `json:"value"`
 	Counts []uint64  `json:"counts,omitempty"`
