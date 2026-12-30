@@ -3300,7 +3300,7 @@ test("a thread's Dismiss in the Inbox's list scrolls nothing, at 1440 and 390 @w
 });
 
 // If this test fails because it is brittle, delete it.
-test("a thread's Dismiss in the Inbox's list leaves a reading column that can scroll where it stood, at 1440 @webkit", async ({
+test("a thread's Dismiss in the Inbox's list leaves another open thread where its reader scrolled it, and the open thread's own opens the next at its top, at 1440 @webkit", async ({
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -3316,33 +3316,45 @@ test("a thread's Dismiss in the Inbox's list leaves a reading column that can sc
   const dismissable = page
     .locator("[data-inbox-row]")
     .filter({ has: page.locator("[data-inbox-dismiss]") });
-  await expect(dismissable.nth(2)).toBeVisible();
-  const target = (await dismissable.first().getAttribute("data-inbox-row")) ?? "";
-  const row = page.locator(`[data-inbox-row="${target}"]`);
-  await row.locator("[data-inbox-dismiss]").focus();
-  await nextFrames(page);
-  const column = page.getByTestId("inbox-pane-scroller");
-  const standing = () =>
-    column.evaluate((box) => ({
-      farthest: Math.round(box.scrollHeight - box.clientHeight),
-      top: Math.round(box.scrollTop),
-    }));
+  await expect(dismissable).toHaveCount(3);
+  const [above = "", open = "", next = ""] = await dismissable.evaluateAll((rows) =>
+    rows.map((row) => row.getAttribute("data-inbox-row") ?? "")
+  );
+  await selectRow(page, open);
+  const column = paneScroller(page);
+  await expect(column).toContainText("Line 40 of the report.");
+  await column.hover();
+  await page.mouse.wheel(0, 200);
   await expect
-    .poll(async () => (await standing()).farthest, {
-      message: "the reading column can scroll before the press",
+    .poll(() => column.evaluate((box) => box.scrollTop), {
+      message: "the wheel scrolls the open thread",
     })
-    .toBeGreaterThan(0);
-  await settledScrollTop(column);
-  const before = await standing();
-  await page.keyboard.press("Enter");
-  await expect(row).toHaveCount(0);
-  await settledScrollTop(column);
-  const now = await standing();
-  const clamped = now.top >= now.farthest - 1 && before.top > now.farthest;
+    .toBeGreaterThan(100);
+  const dismiss = async (id: string) => {
+    await inboxRow(page, id).locator("[data-inbox-dismiss]").focus();
+    await nextFrames(page);
+    const before = await settledScrollTop(column);
+    await page.keyboard.press("Enter");
+    await expect(inboxRow(page, id)).toHaveCount(0);
+    await nextFrames(page);
+    return { after: await settledScrollTop(column), before };
+  };
+
+  const other = await dismiss(above);
+  await expect(selectedRow(page), "the open thread stays open").toHaveAttribute(
+    "data-inbox-row",
+    open
+  );
+  expect(other.before, "the open thread is scrolled before the press").toBeGreaterThan(100);
   expect(
-    Math.abs(now.top - before.top) <= 1 || clamped,
-    `after Enter on the first thread's Dismiss the reading column scrolled from ${before.top} to ${now.top} px (farthest ${before.farthest} -> ${now.farthest})`
-  ).toBe(true);
+    Math.abs(other.after - other.before),
+    `Dismiss of the thread above moved the open thread from ${other.before} to ${other.after} px`
+  ).toBeLessThanOrEqual(1);
+
+  const own = await dismiss(open);
+  await expect(selectedRow(page), "the next thread opens").toHaveAttribute("data-inbox-row", next);
+  expect(own.before, "the open thread is scrolled before its own press").toBeGreaterThan(100);
+  expect(own.after, "the next thread opens at its top").toBe(0);
 });
 
 // SLOW(>=2s): three questions seeded and the Inbox opened at each of two widths, and a decline
