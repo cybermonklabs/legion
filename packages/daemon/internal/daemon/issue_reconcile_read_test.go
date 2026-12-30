@@ -590,43 +590,113 @@ func (d *droppingDispatch) showPriority(key string, level int) int64 {
 	return summary.LastSeq
 }
 
-func recordedPriorities(t *testing.T, rig *issueReconcileRig, after string, want record.Priority) {
+func recordedPriorities(t *testing.T, rig *issueReconcileRig, key, after string, want record.Priority) {
 	t.Helper()
-	got := readIssue(t, rig.w.pool, reconcileRunning)
+	got := readIssue(t, rig.w.pool, key)
 	if got == nil {
-		t.Fatalf("nothing read of %s after %s: its record is missing, so this case decides nothing", reconcileRunning, after)
+		t.Fatalf("nothing read of %s after %s: its record is missing, so this case decides nothing", key, after)
 	}
 	if got.Priority != want || !got.Resolved.Known || got.Resolved.Priority != want {
 		t.Fatalf("%s after %s records own %s and resolved %s (known %t), want %s for both",
-			reconcileRunning, after, got.Priority, got.Resolved.Priority, got.Resolved.Known, want)
+			key, after, got.Priority, got.Resolved.Priority, got.Resolved.Known, want)
 	}
 }
 
-func TestAListingReadBeforeALivePriorityEventLeavesTheEventsPriority(t *testing.T) {
-	t.Parallel()
+func takePriorityEvent(t *testing.T, rig *issueReconcileRig, key string, seq int64) {
+	t.Helper()
+	hint := intake.IssueHint{Issue: key, Revision: seq, Event: 1000 + seq, Kind: "issue.updated", Priority: true}
+	if err := rig.w.recordEventPriorities(t.Context(), dispatch.WorkflowSnapshot{Issue: key, Revision: seq}, hint); err != nil {
+		t.Fatalf("record the priorities of the event of %s at %d: %v", key, seq, err)
+	}
+}
+
+func listingOfP1(t *testing.T, key string) (*issueReconcileRig, *listingThenHook) {
+	t.Helper()
 	rig := newIssueReconcileRig(t)
 	hooked := &listingThenHook{droppingDispatch: rig.client}
 	rig.w.taskIssues = &taskIssueQueue{work: rig.w, client: hooked}
 	rig.w.dispatch = hooked
-	rig.client.showPriority(reconcileRunning, 1)
+	rig.client.showPriority(key, 1)
 	rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
-	recordedPriorities(t, rig, "a listing that shows P1", record.P1)
+	recordedPriorities(t, rig, key, "a listing that shows P1", record.P1)
+	return rig, hooked
+}
+
+type hookAfterSlots struct {
+	record.Store
+	after func()
+}
+
+func (h *hookAfterSlots) Slots(ctx context.Context, tx pgx.Tx) ([]record.Slot, error) {
+	slots, err := h.Store.Slots(ctx, tx)
+	if after := h.after; after != nil {
+		h.after = nil
+		after()
+	}
+	return slots, err
+}
+
+func TestAListingReadBeforeALivePriorityEventLeavesTheEventsPriority(t *testing.T) {
+	t.Parallel()
+	rig, hooked := listingOfP1(t, reconcileRunning)
 
 	hooked.after = func() {
-		seq := rig.client.showPriority(reconcileRunning, 0)
-		hint := intake.IssueHint{Issue: reconcileRunning, Revision: seq, Event: 1000 + seq, Kind: "issue.updated", Priority: true}
-		if err := rig.w.recordEventPriorities(t.Context(), dispatch.WorkflowSnapshot{Issue: reconcileRunning, Revision: seq}, hint); err != nil {
-			t.Fatalf("record the priorities of the P0 event at %d: %v", seq, err)
-		}
-		recordedPriorities(t, rig, "the P0 event delivered while the listing was read", record.P0)
+		takePriorityEvent(t, rig, reconcileRunning, rig.client.showPriority(reconcileRunning, 0))
+		recordedPriorities(t, rig, reconcileRunning, "the P0 event delivered while the listing was read", record.P0)
 	}
 	rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
 	if hooked.after != nil {
 		t.Fatal("the pass read no listing, so no event was delivered during it and this case decides nothing")
 	}
-	recordedPriorities(t, rig, "a listing read before the P0 event and applied after it", record.P0)
+	recordedPriorities(t, rig, reconcileRunning, "a listing read before the P0 event and applied after it", record.P0)
 
 	rig.client.showPriority(reconcileRunning, 2)
 	rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
-	recordedPriorities(t, rig, "a listing that shows P2 after the P0 event", record.P2)
+	recordedPriorities(t, rig, reconcileRunning, "a listing that shows P2 after the P0 event", record.P2)
+}
+
+// An event and a listing commit in any order, and either can be the newer read of Dispatch. Dispatch shows P1, then P0, then
+// in two of the cases P1 again.
+func TestThePriorityOfTheNewerRevisionStandsInEveryOrder(t *testing.T) {
+	t.Parallel()
+	for name, commit := range map[string]func(t *testing.T, rig *issueReconcileRig, hooked *listingThenHook, key string) record.Priority{
+		"an older event commits after a newer listing read the record and before it locks": func(t *testing.T, rig *issueReconcileRig, _ *listingThenHook, key string) record.Priority {
+			older := rig.client.showPriority(key, 0)
+			rig.client.showPriority(key, 1)
+			records := &hookAfterSlots{Store: rig.w.records, after: func() {
+				takePriorityEvent(t, rig, key, older)
+				recordedPriorities(t, rig, key, "the older event", record.P0)
+			}}
+			rig.w.records = records
+			rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
+			if records.after != nil {
+				t.Fatal("the listing read no slots, so no event committed inside it and this case decides nothing")
+			}
+			return record.P1
+		},
+		"an older event commits after a newer listing": func(t *testing.T, rig *issueReconcileRig, _ *listingThenHook, key string) record.Priority {
+			older := rig.client.showPriority(key, 0)
+			rig.client.showPriority(key, 1)
+			rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
+			takePriorityEvent(t, rig, key, older)
+			return record.P1
+		},
+		"a newer event commits while an older listing is read": func(t *testing.T, rig *issueReconcileRig, hooked *listingThenHook, key string) record.Priority {
+			hooked.after = func() { takePriorityEvent(t, rig, key, rig.client.showPriority(key, 0)) }
+			rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
+			if hooked.after != nil {
+				t.Fatal("the pass read no listing, so no event committed during it and this case decides nothing")
+			}
+			return record.P0
+		},
+	} {
+		for state, key := range map[string]string{"a running issue": reconcileRunning, "a queued issue": reconcileWaiting} {
+			t.Run(name+"/"+state, func(t *testing.T) {
+				t.Parallel()
+				rig, hooked := listingOfP1(t, key)
+				want := commit(t, rig, hooked, key)
+				recordedPriorities(t, rig, key, "both committed", want)
+			})
+		}
+	}
 }

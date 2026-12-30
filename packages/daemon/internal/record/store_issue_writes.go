@@ -42,6 +42,12 @@ func (s *Postgres) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx,
 			issue.Key, issue.NextChange, issue.TreeGeneration, issue.ReadmittedGeneration)
 	}
 	noteIssueWrite(ctx, issue.Key)
+	state := s.state.Load()
+	before, err := lockedIssueBeforeWrite(ctx, tx, issue.Key, state != nil)
+	if err != nil {
+		return StandingWrite{}, fmt.Errorf("put issue %s: read the existing row: %w", issue.Key, err)
+	}
+	issue.keepNewerPriority(before.shown)
 	var heldFrom any
 	var holdReason HoldReason
 	if standing.Hold != nil {
@@ -109,15 +115,10 @@ func (s *Postgres) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx,
 		StandsAtOf(standing.Phase, standing.Hold) == phase.Step, int64(issue.TreeGeneration), int64(issue.ReadmittedGeneration), issue.ReadmittedSeq, childrenWaitReadmission,
 		string(issue.OwnState), issue.NextChangeFollowsRepo, issue.NextChangeStart.Number, issue.NextChangeStart.Base, issue.NextChangeStart.Head,
 		childrenWaitOwner, childrenWaitPull.Known, childrenWaitPull.Repo, childrenWaitPull.Number}
-	state := s.state.Load()
-	before, err := lockedIssueBeforeWrite(ctx, tx, issue.Key, state != nil)
-	if err != nil {
-		return StandingWrite{}, fmt.Errorf("put issue %s: read the existing row: %w", issue.Key, err)
-	}
 	writtenHigh := issue.StartsNow()
-	raiseGatewaySeq := before.existed && before.high != writtenHigh
+	raiseGatewaySeq := before.existed && before.shown.StartsNow() != writtenHigh
 	written := StandingWrite{OverMoved: LeftWorkflowForGood(before.status) != LeftWorkflowForGood(issue.Status)}
-	args = append(args, raiseGatewaySeq, issue.TodoMoveSeq)
+	args = append(args, raiseGatewaySeq, issue.TodoMoveSeq, issue.PrioritySeq)
 	var due time.Time
 	after, err := scanObservedIssue(tx.QueryRow(ctx, string(putIssueSQL), args...), &due)
 	if err != nil {
@@ -147,27 +148,29 @@ func (s *Postgres) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx,
 	return written, nil
 }
 
+const shownPriorityColumns = "priority, resolved_known, resolved_priority, priority_from, priority_seq"
+
 type issueBeforeWrite struct {
 	existed  bool
-	high     bool
+	shown    Issue
 	status   string
 	observed *IssueObservation
 }
 
 func lockedIssueBeforeWrite(ctx context.Context, tx pgx.Tx, key string, withObserved bool) (issueBeforeWrite, error) {
 	var priority, resolvedPriority *int
-	var resolvedKnown bool
+	var shown Issue
 	var status string
 	var observed *IssueObservation
 	var err error
 	if withObserved {
 		var obs IssueObservation
-		row := tx.QueryRow(ctx, "select "+observedIssueColumns+", priority, resolved_known, resolved_priority, status from issues where key = $1 for update", key)
-		obs, err = scanObservedIssue(row, &priority, &resolvedKnown, &resolvedPriority, &status)
+		row := tx.QueryRow(ctx, "select "+observedIssueColumns+", "+shownPriorityColumns+", status from issues where key = $1 for update", key)
+		obs, err = scanObservedIssue(row, &priority, &shown.Resolved.Known, &resolvedPriority, &shown.Resolved.From, &shown.PrioritySeq, &status)
 		observed = &obs
 	} else {
-		err = tx.QueryRow(ctx, "select priority, resolved_known, resolved_priority, status from issues where key = $1 for update", key).
-			Scan(&priority, &resolvedKnown, &resolvedPriority, &status)
+		err = tx.QueryRow(ctx, "select "+shownPriorityColumns+", status from issues where key = $1 for update", key).
+			Scan(&priority, &shown.Resolved.Known, &resolvedPriority, &shown.Resolved.From, &shown.PrioritySeq, &status)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return issueBeforeWrite{}, nil
@@ -175,10 +178,9 @@ func lockedIssueBeforeWrite(ctx context.Context, tx pgx.Tx, key string, withObse
 	if err != nil {
 		return issueBeforeWrite{}, err
 	}
-	own, _ := DispatchPriority(priority)
-	resolved, _ := DispatchPriority(resolvedPriority)
-	high := (Issue{Priority: own, Resolved: Resolved{Priority: resolved, Known: resolvedKnown}}).StartsNow()
-	return issueBeforeWrite{existed: true, high: high, status: status, observed: observed}, nil
+	shown.Priority, _ = DispatchPriority(priority)
+	shown.Resolved.Priority, _ = DispatchPriority(resolvedPriority)
+	return issueBeforeWrite{existed: true, shown: shown, status: status, observed: observed}, nil
 }
 
 func (s *Postgres) MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at time.Time) error {
@@ -188,6 +190,23 @@ func (s *Postgres) MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at
 	}
 	noteRowsWritten(ctx, tag)
 	return nil
+}
+
+// ConfirmPriority raises the revision that the priorities of the issue come from to the one that shows them again, and says
+// whether it did. It changes nothing where the row holds other priorities, or those of that revision or a newer one.
+func (s *Postgres) ConfirmPriority(ctx context.Context, tx pgx.Tx, shown Issue) (bool, error) {
+	var resolved *int
+	if shown.Resolved.Known {
+		resolved = shown.Resolved.Priority.Level()
+	}
+	tag, err := tx.Exec(ctx, `update issues set priority_seq = $6 where key = $1 and priority is not distinct from $2
+		and resolved_known = $3 and resolved_priority is not distinct from $4 and priority_from = $5 and priority_seq < $6`,
+		shown.Key, shown.Priority.Level(), shown.Resolved.Known, resolved, shown.Resolved.From, shown.PrioritySeq)
+	if err != nil {
+		return false, fmt.Errorf("confirm the priorities of %s at revision %d: %w", shown.Key, shown.PrioritySeq, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return tag.RowsAffected() > 0, nil
 }
 
 // ForgetTodoMove leaves the issue's current todo with no proven move (todo_move_seq 0), which the

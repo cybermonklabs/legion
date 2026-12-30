@@ -59,6 +59,22 @@ type Resolved struct {
 	Known    bool
 }
 
+// ShowPriority takes the priorities that Dispatch shows at revision seq of the issue, and says whether that changed the
+// issue. The priorities of a newer revision stand.
+func (i *Issue) ShowPriority(own Priority, resolved Resolved, seq int64) bool {
+	if seq < i.PrioritySeq || i.Priority == own && i.Resolved == resolved && i.PrioritySeq == seq {
+		return false
+	}
+	i.Priority, i.Resolved, i.PrioritySeq = own, resolved, seq
+	return true
+}
+
+func (i *Issue) keepNewerPriority(recorded Issue) {
+	if i.PrioritySeq < recorded.PrioritySeq {
+		i.Priority, i.Resolved, i.PrioritySeq = recorded.Priority, recorded.Resolved, recorded.PrioritySeq
+	}
+}
+
 func (i Issue) AdmissionPriority() Priority {
 	if i.Resolved.Known {
 		return i.Resolved.Priority
