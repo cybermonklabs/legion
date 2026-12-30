@@ -33,7 +33,7 @@ Container isolation, uid 1000, gVisor and the worker image's own file layout are
 `internal/daemon/launch_adapter_test.go` holds the adapter's rule to the four start commands the runtime renders (`internal/daemon/testdata/launch-adapter/*.json`, which `TestCaptureLaunchAdapterFrames` in `internal/runtime/sandbox` writes and compares with the current render).
 
 The driver packs three builds once with [`lib/pack-plugin.sh`](./lib/pack-plugin.md): pi-envoy, a pi-legion that declares D, and a pi-legion that declares D-1 (`--daemon-contract`).
-It refuses a D-1 below `api.DaemonAPIFloor()`, since a pod below the floor gets a floor round and the row would turn into a replacement.
+It refuses a D-1 below `api.DaemonAPIFloor()`, since a pod below the floor may no longer run a role under this daemon, and the row would prove nothing.
 It also refuses a D-1 below `api.DaemonAPITaskBranchAdoption()`, since the runtime refuses a Resume into a pod on another image that records a contract below it, so `older-contract` and `operator-resume` would start a fresh agent in place of their Resume.
 Each image the stand-in serves has a directory of its own holding its two plugin roots, each tarball unpacked as `packages/daemon/docker/worker.Dockerfile` unpacks the image's.
 The configured image and another image carry the pi-legion that declares D, and the older image carries the one that declares D-1, each beside pi-envoy.

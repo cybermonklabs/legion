@@ -595,10 +595,17 @@ func TestAnUnresolvedBearerKeepsTheAnswerItHadBeforeTheGate(t *testing.T) {
 			} else if refusal := gateRefusalOf(response); response.Code != http.StatusUnauthorized || refusal.Code != bearer.code {
 				t.Errorf("%s: status=%d body=%s, want 401 %s", name, response.Code, response.Body.String(), bearer.code)
 			}
+			lookups := 0
 			for _, statement := range marked.take() {
 				if writes, readable := writesOf(statement); len(writes) > 0 || !readable {
 					t.Errorf("%s: the request wrote %v: %s", name, writes, statement)
 				}
+				if agentTokenLookup.MatchString(statement) {
+					lookups++
+				}
+			}
+			if lookups != 1 {
+				t.Errorf("%s: the request looked the token up %d times, want once", name, lookups)
 			}
 		}
 	}
