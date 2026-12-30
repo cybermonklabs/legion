@@ -817,7 +817,7 @@ test("no press square of an answered row's Agree and Change answer covers the ro
   }
 });
 
-// SLOW(>=2s): one question asked and answered through the server, in a second Chromium launched with no font.
+// SLOW(>=2s): one question asked and answered through the server, in a second Chromium launched with no font, where text has no size, so its clicks are dispatched.
 test("Done, Agreed and the More menu's Done draw their signs in a browser that has no font installed", async ({
   baseURL,
   browserName,
@@ -837,7 +837,7 @@ test("Done, Agreed and the More menu's Done draw their signs in a browser that h
   await withFontlessPage(launch, testInfo, WIDE, async (page) => {
     await page.goto("/?show=done");
     const agree = agreeOf(row(page, ask.id));
-    await agree.click();
+    await agree.dispatchEvent("click");
     await expect(agree).toHaveAttribute("aria-pressed", "true");
     const wide = await blankPlaces([
       ["Done at 1440 px", page.locator("[data-inbox-head] [data-done-control]")],

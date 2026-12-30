@@ -790,7 +790,7 @@ test("the outline handle draws a grip beside a block, a down chevron beside an o
   await expect.poll(() => sign(unfold)).toBe("none  chevron-right");
 });
 
-// SLOW(>=2s): It opens a spec in a second Chromium launched with no font and reads the handle in each of its three signs.
+// SLOW(>=2s): It opens a spec in a second Chromium launched with no font, where text has no size, so the caret picks each block, and reads the handle in each of its three signs.
 test("the outline handle draws its grip and chevrons in a browser that has no font installed", async ({
   baseURL,
   browserName,
@@ -802,25 +802,27 @@ test("the outline handle draws its grip and chevrons in a browser that has no fo
   const launch = { baseURL, browserName, channel, headless, launchOptions, playwright };
   await withFontlessPage(launch, testInfo, { height: 900, width: 1440 }, async (page) => {
     const { editor } = await openOutliner(page, "# Section\n\nBody text\n", "Body text");
+    const controls = page.locator(".proof-outline-controls:not([hidden])");
+    const caretIn = async (block: Locator) => {
+      const id = await block.evaluate((element) => {
+        element.ownerDocument.getSelection()?.collapse(element.firstChild ?? element, 0);
+        return (element.closest("li") ?? element).getAttribute("data-block-id");
+      });
+      await expect(controls).toHaveAttribute("data-outline-block-id", id ?? "no block ID");
+    };
+    await editor.focus();
+    await caretIn(editor.getByText("Body text", { exact: true }));
     const grip = await blankPlaces([
-      [
-        "the grip beside a block",
-        await blockControl(page, editor.getByText("Body text", { exact: true })),
-      ],
+      ["the grip beside a block", controls.locator('button[draggable="true"]')],
     ]);
-    const fold = await blockControl(
-      page,
-      editor.getByRole("heading", { name: "Section" }),
-      "Fold block"
-    );
+    await caretIn(editor.getByRole("heading", { name: "Section" }));
+    const fold = controls.getByRole("button", { exact: true, name: "Fold block" });
     const open = await blankPlaces([["the down chevron beside an open heading", fold]]);
-    await fold.click();
+    await fold.dispatchEvent("click");
     const folded = await blankPlaces([
       [
         "the right chevron beside a folded heading",
-        page
-          .locator(".proof-outline-controls:visible")
-          .getByRole("button", { name: "Unfold block", exact: true }),
+        controls.getByRole("button", { exact: true, name: "Unfold block" }),
       ],
     ]);
     expect(

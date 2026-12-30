@@ -106,11 +106,15 @@ export async function blankPlaces(
 ): Promise<string[]> {
   const blank: string[] = [];
   for (const [name, place] of places) {
-    await expect(place, `${name} is drawn`).toBeVisible();
+    await expect(place, `${name} is on the page`).toHaveCount(1);
     await place.evaluate(async () => {
       await document.fonts.ready;
     });
-    if (!(await drawsInk(place))) blank.push(name);
+    const boxed = await place.waitFor({ state: "visible", timeout: 5_000 }).then(
+      () => true,
+      () => false
+    );
+    if (!(boxed && (await drawsInk(place)))) blank.push(name);
   }
   return blank;
 }

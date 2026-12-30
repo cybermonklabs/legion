@@ -1920,7 +1920,7 @@ test("the row in hand stands above the Open agents sheet it is dragged in, below
   expect(problems).toEqual([]);
 });
 
-// SLOW(>=2s): two agents opened through the live route and the rail, in a second Chromium launched with no font.
+// SLOW(>=2s): two agents opened through the live route and the rail, in a second Chromium launched with no font, where text has no size, so its clicks are dispatched.
 test("the open column's grip and open beside, a pane's open beside and the Open agents button draw in a browser that has no font installed", async ({
   baseURL,
   browserName,
@@ -1934,10 +1934,10 @@ test("the open column's grip and open beside, a pane's open beside and the Open 
   const launch = { baseURL, browserName, channel, headless, launchOptions, playwright };
   await withFontlessPage(launch, testInfo, { height: 900, width: 1440 }, async (page) => {
     await page.goto(liveAddress(first));
-    await openAgentFromRail(page, second.id);
+    await railAgentRow(page, second.id).getByRole("link").dispatchEvent("click");
     const column = openColumn(page);
     await expectOrder(column, [first, second]);
-    await expectPane(pane(page, "left"), second);
+    await expect(pane(page, "left")).toHaveAttribute("data-session-id", second.id);
     const wide = await blankPlaces([
       ["the grip of an open agent at 1440 px", rowHandle(column, first)],
       ["open beside on an open agent at 1440 px", openAtSide(column, first)],

@@ -2193,7 +2193,7 @@ test("the issues table box makes no unnamed Tab stop @firefox", async ({ browser
   }
 });
 
-// SLOW(>=2s): an epic and its issue seeded through the server, in a second Chromium launched with no font.
+// SLOW(>=2s): an epic and its issue seeded through the server, in a second Chromium launched with no font, where text has no size, so its clicks are dispatched.
 test("Epic actions and the chosen row of a priority list draw their signs in a browser that has no font installed", async ({
   baseURL,
   browserName,
@@ -2220,7 +2220,8 @@ test("Epic actions and the chosen row of a priority list draw their signs in a b
     ]);
     await page.goto("/projects/CORE");
     const priority = listTrigger(page, `Priority of ${child.key}`);
-    await priority.click();
+    await priority.dispatchEvent("click");
+    await expect(priority).toHaveAttribute("aria-expanded", "true");
     const chosen = await blankPlaces([
       [
         "the chosen row of a priority list",
