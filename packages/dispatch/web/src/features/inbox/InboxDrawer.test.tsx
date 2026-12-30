@@ -49,10 +49,13 @@ function LocationProbe() {
   return <output data-testid="location">{useLocation().search}</output>;
 }
 
-function renderDrawer() {
-  const queryClient = new QueryClient({
+function drawerClient(): QueryClient {
+  return new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
+}
+
+function renderDrawer(queryClient = drawerClient()) {
   return render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
@@ -277,6 +280,47 @@ test("an approval card in the drawer offers neither Approve nor Request changes 
     await waitFor(() => expect(within(card).queryAllByRole("radio")).toHaveLength(0));
     expect(getArtifact).toHaveBeenCalledWith("artifact-1");
     expect(within(card).queryByRole("button", { name: "Request changes" })).toBeNull();
+  } finally {
+    view.unmount();
+    screenIs.restore();
+    getArtifact.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("a drawer card whose request waits for its second document reads Awaiting approval on its line, and Approved once that document is approved", async () => {
+  const screenIs = installIntersectionObserver(() => ({}));
+  const user = userEvent.setup();
+  const lead = { artifact_id: "artifact-1", name: "spec.md", requested_version: 4, version: 4 };
+  const second = { ...lead, artifact_id: "artifact-v", name: "verification.md" };
+  const row: InboxRow = {
+    ...approvalRow(),
+    approval: { ...lead, documents: [lead, second] },
+    approval_gate: [{ approval: specAt("approved").approval ?? null, artifact_id: "artifact-1" }],
+  };
+  let secondState: "approved" | "awaiting" = "awaiting";
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([row]);
+  const getAsk = mockAskReads([row]);
+  const getArtifact = spyOn(api, "getArtifact").mockImplementation(async (id) => ({
+    ...specAt(id === "artifact-1" ? "approved" : secondState),
+    id,
+  }));
+  const client = drawerClient();
+  const view = renderDrawer(client);
+  try {
+    await user.click(screen.getByRole("button", { name: "Open inbox" }));
+    const dialog = await screen.findByRole("dialog", { name: "Inbox" });
+    const card = await within(dialog).findByTestId("ask-ask-a");
+    await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-v"));
+    await within(card).findByRole("radio", { name: "Approve" });
+    const state = () => card.querySelector("[data-inbox-approval-state]");
+    expect(state()).toHaveTextContent("Awaiting approval");
+
+    secondState = "approved";
+    await act(() => client.invalidateQueries({ queryKey: ["artifact", "artifact-v"] }));
+
+    await waitFor(() => expect(state()).toHaveTextContent("Approved v4"));
   } finally {
     view.unmount();
     screenIs.restore();

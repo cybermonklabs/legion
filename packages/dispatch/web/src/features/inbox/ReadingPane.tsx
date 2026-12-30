@@ -48,7 +48,7 @@ import { InboxOpenContext, type InboxOpenTiming, useInboxOpenResult } from "./in
 import { type InboxListRow, rowApprovalGate, rowId } from "./list-row";
 import { DocumentLoading, DocumentPane, PaneFrame, useSettledOnDocument } from "./PaneDocument";
 import { holdSection, type SectionHold } from "./pane-placement";
-import { ApprovalLines, askPagePath } from "./ReadingPaneHead";
+import { ApprovalLines, askPagePath, waitingRequestLead } from "./ReadingPaneHead";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { isUnassigned } from "./sections";
 import { ThreadPane } from "./ThreadPane";
@@ -507,6 +507,7 @@ function ApprovalBody({
             afterDocument={approval.artifact_id}
             documents={failed ? undefined : documents}
             gate={gate}
+            waitingLead={waitingRequestLead(ask, documents)}
           />
         }
         ask={ask}

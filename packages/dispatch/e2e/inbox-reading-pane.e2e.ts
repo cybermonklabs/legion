@@ -1418,9 +1418,10 @@ test("an approval whose Verification changed since its request is approved from 
       );
 
       const specLine = head.locator("[data-inbox-approval-line] [data-inbox-approval-state]");
-      await expect(specLine, "the card's approval line does not show the approved spec").toHaveText(
-        "Approved v1"
-      );
+      await expect(
+        specLine,
+        "the card's approval line does not show that the request waits"
+      ).toHaveText("Awaiting approval");
       await (await openCardMore(head)).locator("[data-ask-reviews]").click();
       const reviews = page.getByRole("dialog", { name: "Reviews" });
       await expect(reviews, "More's Reviews does not open the Reviews dialog").toBeVisible();

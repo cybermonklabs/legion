@@ -1319,7 +1319,9 @@ test("on a phone the card lists the second document with no state, holds Approve
     expectNoApprovalState(mark);
     expect(paneApproves()).toHaveLength(1);
     expect(paneApproves()[0]).not.toHaveAttribute("aria-disabled");
-    expect(pane.querySelector("[data-inbox-approval-state]")).toHaveTextContent("Approved v4");
+    expect(pane.querySelector("[data-inbox-approval-state]")).toHaveTextContent(
+      "Awaiting approval"
+    );
     expectCard({ approve: true, earlier: true });
   } finally {
     view.unmount();
@@ -1377,6 +1379,53 @@ test("on a phone the card lists verification.md v2 as awaiting approval, not the
     expectWaitingState(item, "Verification v2", "Verification v2 awaits you");
     expectNoApprovalState(mark);
     expectCard({ approve: true, earlier: false });
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the line of a request that still waits for its second document reads Awaiting approval, and reads Approved once that document is approved", async () => {
+  const reviews = spyOn(api, "listArtifactReviews").mockResolvedValue([]);
+  const { client, view } = renderPane({
+    ask: withSpecGate(twoDocumentApproval()),
+    seed: seedWaitingVerification,
+  });
+  try {
+    await settledApprovalCard();
+    const state = () => approvalLine("")?.querySelector("[data-inbox-approval-state]");
+    await waitFor(() =>
+      expect(requestDocumentLines()).toEqual([
+        "spec.md v4 · Approved",
+        "verification.md v2 · Awaiting approval",
+      ])
+    );
+    expect(state()).toHaveTextContent("Awaiting approval");
+    expect(state()).toHaveAttribute("data-inbox-approval-state", "awaiting");
+
+    act(() => seedApprovedPair(client));
+
+    await waitFor(() => expect(state()).toHaveTextContent("Approved v4"));
+    expect(state()).toHaveAttribute("data-inbox-approval-state", "approved");
+  } finally {
+    view.unmount();
+    reviews.mockRestore();
+  }
+});
+
+test("a line that names its step keeps that step's own state while the request waits for another document", async () => {
+  const { view } = renderPane({
+    ask: withGate(twoDocumentApproval(), [SPEC_GATE_LINE]),
+    seed: seedWaitingVerification,
+  });
+  try {
+    await settledApprovalCard();
+    await waitFor(() =>
+      expect(requestDocumentLines()).toEqual([
+        "spec.md v4 · Approved",
+        "verification.md v2 · Awaiting approval",
+      ])
+    );
+    expect(approvalLine("spec")).toHaveTextContent("SpecApproved v4");
   } finally {
     view.unmount();
   }
