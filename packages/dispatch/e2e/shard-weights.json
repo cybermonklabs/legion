@@ -4338,7 +4338,7 @@
         "a comment's ask block shows the decision card": 2.57
       },
       "threads-order.stub.e2e.ts": {
-        "an ask's thread reads in the chosen order above its box in the foot": 5.13,
+        "an ask's thread folds and places its box by the chosen order": 5.13,
         "an ask's thread leaves every unread reply on screen and folds only the read ones": 2.32
       },
       "unknown-directive.stub.e2e.ts": {

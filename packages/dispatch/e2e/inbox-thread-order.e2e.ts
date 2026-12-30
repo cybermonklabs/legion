@@ -252,9 +252,7 @@ async function switchBothWays(
 }
 
 // SLOW(>=2s): twelve long replies seeded over three threads, then both orders read part by part
-test("the View menu's Thread order turns the replies of an open item around above its box and shows the newest, with no reload, and turns the issue page's thread around", async ({
-  browser,
-}) => {
+test("the thread order switch reorders the open thread with no reload", async ({ browser }) => {
   test.slow();
   const seeded = await seedThreads();
   const alice = await asUser(browser, "alice");
