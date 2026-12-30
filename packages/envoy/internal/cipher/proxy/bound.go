@@ -498,6 +498,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			bodyRead = true
 			if body, whole := readBoundedBody(r); whole {
 				parsed = parseGitHubGraphQL(body)
+				info.route = graphqlRoute(graphQLCall{githubGraphQL: parsed})
 			}
 		}
 		if why := graphQLOperationRefusal(parsed, operation); why != "" {
