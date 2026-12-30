@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // A key of unlike words that PostgreSQL can't press into one index entry.
@@ -14,7 +15,7 @@ const longIssueKey = `(select string_agg(md5(n::text), '') from generate_series(
 
 func TestAPullRequestIsFoundThroughTheSearchKeyIndexesByEachKeyThatItsRowNames(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openTestStoreWithPool(t, func(config *pgxpool.Config) { config.ConnConfig.RuntimeParams["enable_seqscan"] = "off" })
 	for _, table := range []struct {
 		name, index, required, values string
 		keys                          []string
@@ -46,15 +47,7 @@ func TestAPullRequestIsFoundThroughTheSearchKeyIndexesByEachKeyThatItsRowNames(t
 					table.name, table.required, at+2, table.values))
 				changeRow(t, database, fmt.Sprintf(`update %s set %s = array[%s, %s] where number = %d`, table.name, column, key, longIssueKey, at+2))
 				for asked, want := range map[string][]int32{key: {int32(at + 2)}, longIssueKey: numbersFrom(2, at+2)} {
-					tx, err := database.Pool.Begin(t.Context())
-					if err != nil {
-						t.Fatal(err)
-					}
-					defer tx.Rollback(t.Context())
-					if _, err := tx.Exec(t.Context(), "set local enable_seqscan = off"); err != nil {
-						t.Fatal(err)
-					}
-					rows, err := tx.Query(t.Context(), fmt.Sprintf(search, asked)+" order by number")
+					rows, err := database.Pool.Query(t.Context(), fmt.Sprintf(search, asked))
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -62,6 +55,7 @@ func TestAPullRequestIsFoundThroughTheSearchKeyIndexesByEachKeyThatItsRowNames(t
 					if err != nil {
 						t.Fatal(err)
 					}
+					slices.Sort(found)
 					if !slices.Equal(found, want) {
 						t.Errorf("a search for %.20s finds %v through %s, want %v", asked, found, column, want)
 					}
