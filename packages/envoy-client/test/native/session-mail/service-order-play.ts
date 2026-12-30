@@ -1,4 +1,4 @@
-import { bench, Program, SESSION } from "./bench";
+import { bench, Program } from "./bench";
 import {
   askService,
   isListCall,
@@ -14,7 +14,14 @@ import { GapCauses, type GapCredits } from "./service-order-gaps";
 import { badPredecessor, ConfirmedLists, type ToldLosses } from "./service-order-lists";
 import { OwedMail } from "./service-order-mail";
 import { type PendingNumbers, PendingWrites } from "./service-order-pending";
-import { gapsIn, type ListNumber, type Reader, readOn, wentIn } from "./service-order-reader";
+import {
+  gapsIn,
+  isBaseLost,
+  type Reader,
+  readOn,
+  toldNumber,
+  wentIn,
+} from "./service-order-reader";
 import type { Moment } from "./types";
 
 const NOTHING: ServiceAnswer = { gives: false, absent: false, waits: false };
@@ -141,19 +148,6 @@ export class Order {
     return caller?.nullBase ? undefined : caller?.saved;
   }
 
-  /** @internal The call's `base` lies above every list that the service still has. */
-  isNamed(base: ListNumber | undefined) {
-    const { log, records } = this.moment;
-    return (
-      base !== undefined &&
-      base.log_id === log.id &&
-      [log, records].every(({ lists }) => {
-        const list = lists.get(SESSION)?.list;
-        return list?.log_id !== base.log_id || list.list_seq < base.list_seq;
-      })
-    );
-  }
-
   async step(event: ServiceOrderEvent): Promise<ServiceOrderResult> {
     const { moment: before } = this;
     const { read } = this.reader;
@@ -162,8 +156,10 @@ export class Order {
     const base = this.baseOf(event);
     const isWhole = event.kind === "list" && caller?.whole === true;
     const isStarting = caller?.fresh === true;
-    const shown = this.lists.shown(before, this.reader);
-    const lostBase = this.isNamed(base) ? base : undefined;
+    const at = this.bench.clock.now();
+    const shown = this.lists.shown(before, this.reader, at);
+    const lostBase = isBaseLost(before, base, at) ? base : undefined;
+    const isBaseTold = lostBase !== undefined && lostBase.list_seq <= toldNumber(before, at);
     const findings: ServiceOrderFinding[] = [];
     const find = (check: ServiceOrderFinding["check"], detail: string) =>
       findings.push({ check, detail });
@@ -184,7 +180,7 @@ export class Order {
     const told = event.kind === "restore" ? [] : [...gapsIn(after)].filter(([n]) => !known.has(n));
     if (
       event.kind !== "restore" &&
-      this.lists.answered(before, after, answer, shown, lostBase, now)
+      this.lists.answered(before, after, answer, shown, isBaseTold ? undefined : lostBase, now)
     )
       find("confirmed-loss", "a confirmed list was lost, and no gap and no answer says so");
     if (event.kind !== "restore") {
@@ -193,7 +189,7 @@ export class Order {
       const gapFault = this.gaps.observe(look);
       if (gapFault !== undefined) find("repeated-gap", gapFault);
       if (answer.isStored) this.gaps.listStored();
-      const pending = this.pending.observe({ event, before, after, reader, now, answer, base });
+      const pending = this.pending.observe({ event, before, after, reader, now, answer, lostBase });
       if (pending !== undefined) find("pending-floor", pending);
       if (answer.gives && this.pending.numbers.floor === undefined) this.gaps.listGiven(look);
       const predecessor = badPredecessor(before, after);
@@ -225,7 +221,8 @@ export class Order {
       this.lists.read(after, this.reader, copiedTo);
       this.reader = readOn(this.reader, after);
     }
-    if (answer.confirmed !== undefined) this.lists.confirm(answer.confirmed, after, this.reader);
+    if (answer.confirmed !== undefined)
+      this.lists.confirm(answer.confirmed, after, this.reader, now);
     return { findings, invalid: false };
   }
 

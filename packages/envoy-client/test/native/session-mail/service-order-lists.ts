@@ -9,6 +9,7 @@ import {
   listsIn,
   RETAIN_MS,
   type Reader,
+  toldNumber,
   unreadLists,
 } from "./service-order-reader";
 import type { Moment } from "./types";
@@ -45,15 +46,18 @@ export class ConfirmedLists {
     }
   }
 
-  /** @internal The confirmed lists whose loss some store still proves. */
-  shown(moment: Moment, { read, row }: Reader): Set<Watch> {
-    const current = counted(moment);
+  /** @internal The confirmed lists whose loss some store still proves, and no lost number on the session's record has told. */
+  shown(moment: Moment, { read, row }: Reader, now: number): Set<Watch> {
+    const current = counted(moment, now);
+    const isAbove =
+      current === undefined ||
+      current.list.log_id !== moment.log.id ||
+      (row !== undefined && row.log_seq > current.log_seq);
     const isRowPassed =
       row?.list.log_id === moment.log.id &&
-      (current === undefined ||
-        current.list.log_id !== moment.log.id ||
-        row.log_seq > current.log_seq ||
-        (current.list.log_id === read.log_id && read.log_seq >= current.log_seq));
+      (isAbove
+        ? row.log_seq > toldNumber(moment, now)
+        : current.list.log_id === read.log_id && read.log_seq >= current.log_seq);
     const copies = (moment.mailboxes.entries.get(SESSION) ?? []).filter(
       ({ type }) => type === "copy"
     );
@@ -69,7 +73,7 @@ export class ConfirmedLists {
   }
 
   /** @internal Takes a call's answer. True where it gives mail or a list although a loss that is proven stands untold. `lostBase` is the
-   * call's `base` where it lies above every list that the service still has. */
+   * call's `base` where it names a lost list that no number on the session's record has told. */
   answered(
     before: Moment,
     after: Moment,
@@ -96,7 +100,7 @@ export class ConfirmedLists {
       .get(SESSION)
       ?.filter((entry) => entry.type === "gap")
       .at(-1)?.first_at;
-    const ends = storeEnds(before);
+    const ends = storeEnds(before, nowAt);
     const startsOf = ({ isRenewed, pending }: Watch) =>
       [
         ends.log,
@@ -145,8 +149,8 @@ export class ConfirmedLists {
     }
   }
 
-  confirm(list_seq: bigint, moment: Moment, { row }: Reader): void {
-    const list = [row, counted(moment)].find((one) => one?.list.list_seq === list_seq);
+  confirm(list_seq: bigint, moment: Moment, { row }: Reader, now: number): void {
+    const list = [row, counted(moment, now)].find((one) => one?.list.list_seq === list_seq);
     if (list === undefined) return;
     const write = list.write_id;
     const { log_id } = list.list;
