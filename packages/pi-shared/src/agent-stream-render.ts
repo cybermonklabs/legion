@@ -430,6 +430,12 @@ function* eventTexts(content: unknown): Generator<string> {
   }
 }
 
+export function hiddenMessage(message: ReadableMessage): boolean {
+  if (message.host.knownHidden?.() === true) return true;
+  return message.role === "event" && message.host.hiddenWhenEmpty === true &&
+    eventTexts(message.host.content).next().done === true;
+}
+
 function outputText(content: unknown): string {
   let output = "";
   let first = true;
@@ -697,6 +703,7 @@ function emptyRoom(kind: BodyKind, body: Plain, facts: RowFacts, pictures: Rende
 interface PartCandidate {
   readonly part: AgentStreamPart;
   readonly describe?: (tools: AgentStreamToolFrames) => AgentStreamToolCallDescription;
+  readonly sourcePart?: number;
 }
 
 function partCandidate(raw: unknown, room: number): PartCandidate | "cut" | undefined {
@@ -811,11 +818,23 @@ function renderConversation(
       break;
     }
     available -= cost;
-    candidates.push(candidate);
+    candidates.push({ ...candidate, sourcePart: visited - 1 });
   }
-  const pictures = scanPictures(content, undefined, options.picked, visited);
-  if (!fitParts(candidates, emptyRoom("conversation", body, facts, pictures), cut)) return unshowable;
+  const planned: PlannedPicture[] = [];
+  const scanned = scanPictures(content, undefined, options.picked === undefined ? undefined : (picture) => planned.push(picture), visited);
+  if (!fitParts(candidates, emptyRoom("conversation", body, facts, scanned), cut)) return unshowable;
   const kept = candidates.map(({ part }) => part);
+  const positions = new Map(candidates.map(({ sourcePart }, index) => [sourcePart, index]));
+  const { images: scannedImages, ...omissions } = scanned;
+  const listed = scannedImages?.flatMap((picture) => {
+    const framePart = positions.get(picture.part);
+    return framePart === undefined ? [] : [{ ...picture, framePart }];
+  });
+  const pictures = { ...omissions, ...(listed !== undefined && listed.length > 0 && { images: listed }) };
+  if (options.picked !== undefined) {
+    const digests = new Set(pictures.images?.map(({ digest }) => digest));
+    for (const picture of planned) if (digests.has(picture.digest)) options.picked(picture);
+  }
   const descriptionRoom = emptyRoom("conversation", { ...body, parts: kept }, facts, pictures) +
     DESCRIBED_LIMIT - FRAME_LIMIT;
   return storeBody(
@@ -1045,25 +1064,46 @@ function renderTexts(
 }
 
 function updateBody(body: RenderedBody, facts: RowFacts): Rendered {
-  const plain = readPlain(body);
   if (body.kind === "tool-result") return { kind: "body", body };
-  const data = {
-    ...(plain as MessageData),
+  const plain = readPlain(body) as ConversationData | TextsData;
+  let data = {
+    ...plain,
     ...(body.idFrom === "entry" && { dispatchMessageId: facts.dispatchMessageId }),
     supersedes: facts.supersedes.length === 0 ? undefined : facts.supersedes,
   };
-  const pictures = storedPictures(body);
+  let pictures = storedPictures(body);
   const overlay = body.described === undefined
     ? undefined
     : JSON.parse(decoder.decode(body.described)) as Overlay;
-  const updated = storeBody(body.kind, data as Plain, overlay, pictures, facts, body.idFrom, body.markers, body.noteSource);
+  let updated = storeBody(body.kind, data, overlay, pictures, facts, body.idFrom, body.markers, body.noteSource);
   if (updated.kind === "body") return updated;
+  if (data.supersedes !== undefined) {
+    const ids = data.supersedes;
+    data = { ...data, supersedes: undefined };
+    let room = emptyRoom(body.kind, data, facts, pictures) - (jsonBytes({ supersedes: [] }) - 1);
+    let start = ids.length;
+    while (start > 0 && room > 0) {
+      const id = ids[start - 1];
+      if (id === undefined || id.length > room) break;
+      const cost = jsonBytes(id) + Number(start < ids.length);
+      if (cost > room) break;
+      room -= cost;
+      start -= 1;
+    }
+    if (start < ids.length) data = { ...data, supersedes: ids.slice(start) };
+    updated = storeBody(body.kind, data, overlay, pictures, facts, body.idFrom, body.markers, body.noteSource);
+    if (updated.kind === "body") return updated;
+  }
   if (body.kind === "conversation") {
     const conversation = data as ConversationData;
     const candidates = (body.markers?.part ? conversation.parts.slice(0, -1) : conversation.parts).map((part) => ({ part }));
     const room = emptyRoom("conversation", { ...conversation, parts: [] }, facts, pictures);
     if (!fitParts(candidates, room, true)) return unshowable;
     const parts = candidates.map(({ part }) => part);
+    const kept = parts.length - 1;
+    const { images, ...omitted } = pictures;
+    const listed = images?.filter(({ framePart }) => framePart === undefined || framePart < kept);
+    pictures = { ...omitted, ...(listed !== undefined && listed.length > 0 && { images: listed }) };
     const count = parts.filter(({ type }) => type === "tool-call").length;
     const described = overlay !== undefined && "calls" in overlay
       ? { calls: overlay.calls.slice(0, count) }
@@ -1071,13 +1111,15 @@ function updateBody(body: RenderedBody, facts: RowFacts): Rendered {
     return storeBody("conversation", { ...conversation, parts }, described, pictures, facts, body.idFrom, { part: true, texts: [] }, body.noteSource);
   }
   const texts = data as TextsData;
-  return fittedTexts(body.kind, texts, textsFrom(texts), texts.jobs, pictures, facts, body.idFrom, body.noteSource, texts.jobsTruncated);
+  const original = Array.from(textsFrom(texts), (text, index) =>
+    body.markers?.texts.includes(index) ? text.slice(0, -suffix.length) : text
+  );
+  return fittedTexts(body.kind, texts, original, texts.jobs, pictures, facts, body.idFrom, body.noteSource, texts.jobsTruncated);
 }
 
 export function renderBody(source: RenderSource, facts: RowFacts, options: RenderOptions = {}): Rendered {
   if (
-    facts.key.length + (facts.dispatchMessageId?.length ?? 0) +
-      facts.supersedes.reduce((size, id) => size + id.length, 0) > FRAME_LIMIT
+    facts.key.length + (facts.dispatchMessageId?.length ?? 0) > FRAME_LIMIT
   ) return unshowable;
   if (source.kind === "stored") return updateBody(source.body, facts);
   const { message } = source;

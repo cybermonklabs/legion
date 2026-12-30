@@ -954,20 +954,9 @@ test("a restore after a compaction's cut while a viewer watches places the turns
   ]);
 });
 
-test("a viewer is armed only once the whole transcript can be read, and is never shown a place it would change", async () => {
+test("the first whole-branch order places queued drafts before a watch and after a reset", async () => {
   const { cut, transcript } = compacted();
-  let readable = false;
-  const { published, stream } = restoredAfterCut(transcript, cut, () =>
-    readable ? transcript : undefined
-  );
-  stream.noteViewer();
-  expect(stream.watched).toBe(false);
-  expect(stream.replay(SESSION)).toEqual({
-    frames: [],
-    session_id: SESSION,
-    transcriptSources: { kind: "none" },
-    v: 1,
-  });
+  const { published, stream } = restoredAfterCut(transcript, cut, () => transcript);
   const followUp = user(65, "a second follow-up queued during the run");
   transcript.push(followUp);
   stream.record(SUBJECT, followUp, false);
@@ -981,7 +970,7 @@ test("a viewer is armed only once the whole transcript can be read, and is never
   );
   expect(published).toEqual([]);
 
-  readable = true;
+  expect(stream.watched).toBe(false);
   stream.noteViewer();
   expect(stream.watched).toBe(true);
   const late = user(70, "a third follow-up queued during the run");
@@ -998,10 +987,9 @@ test("a viewer is armed only once the whole transcript can be read, and is never
     { at: 299.5, id: "u300:send" },
   ]);
 
-  readable = false;
-  stream.resetConversation();
+  stream.reset();
   stream.attachHistory(SESSION, { read: () => materializedHistory(transcript) }, () => true);
-  stream.restore(transcript.slice(cut), undefined, () => (readable ? transcript : undefined));
+  stream.restore(transcript.slice(cut), undefined, () => transcript);
   expect(stream.watched).toBe(false);
   expect(stream.replay(SESSION)).toEqual({
     frames: [],
@@ -1009,7 +997,6 @@ test("a viewer is armed only once the whole transcript can be read, and is never
     transcriptSources: { kind: "none" },
     v: 1,
   });
-  readable = true;
   stream.noteViewer();
   expect(await everyRecord(stream)).toEqual([
     { at: 60, id: "u60" },

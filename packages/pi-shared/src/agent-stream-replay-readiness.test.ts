@@ -118,3 +118,42 @@ test("T15d replacing a conversation after an empty replay still sends a newer re
     expect(notices[1]).toBeGreaterThan(previous);
     expect(ids(stream.replay(SESSION).frames)).toEqual(["a2"]);
   }));
+
+test("T15d whole-branch ordering keeps the visible row before a hidden note on first replay", async () => {
+  const branch = [assistant(1, "retained"), {
+    content: "", hiddenWhenEmpty: true, id: "hidden", note: true, origin: "notes",
+    role: "event", sourceEntryId: "hidden", timestamp: 2,
+  }];
+  const stream = new AgentStreamPublisher({
+    now: () => 1_000,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  });
+  stream.attachHistory(SESSION, { read: () => materializedHistory(branch) });
+  stream.restore(branch, undefined, () => branch);
+  expect(ids(frames(await stream.requestReplay(SESSION)) ?? [])).toEqual(["a1"]);
+  expect(stream.retained().rows.count).toBe(1);
+});
+
+test.each(["is unavailable", "throws"] as const)("T15d a whole-branch supplier that %s settles the replay once", async (path) => {
+  const branch = [assistant(1, "the current order")];
+  const failures: string[] = [];
+  let calls = 0;
+  const stream = new AgentStreamPublisher({
+    failed: (_error, work) => failures.push(work),
+    now: () => 1_000,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  });
+  stream.attachHistory(SESSION, { read: () => materializedHistory(branch) });
+  stream.restore(branch, undefined, () => {
+    calls += 1;
+    if (path === "throws") throw new Error("unreadable branch");
+    return undefined;
+  });
+  expect(ids(frames(await stream.requestReplay(SESSION)) ?? [])).toEqual(["a1"]);
+  expect(stream.watched).toBe(true);
+  expect(ids(frames(await stream.requestReplay(SESSION)) ?? [])).toEqual(["a1"]);
+  expect(calls).toBe(1);
+  expect(failures).toEqual(["ordering"]);
+});

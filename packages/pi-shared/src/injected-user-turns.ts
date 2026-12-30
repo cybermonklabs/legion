@@ -9,17 +9,21 @@ export interface SessionUserTurns {
   readonly found: Map<string, string>;
 }
 
-function userMessageText(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  const pieces: string[] = [];
+function matchesUserMessage(content: unknown, body: string): boolean {
+  if (typeof content === "string") return content === body;
+  if (!Array.isArray(content)) return body === "";
+  let at = 0;
+  let first = true;
   for (const part of content) {
-    if (typeof part !== "object" || part === null) continue;
-    if ("type" in part && part.type === "text" && "text" in part && typeof part.text === "string") {
-      pieces.push(part.text);
-    }
+    if (typeof part !== "object" || part === null || !("type" in part) || part.type !== "text" || !("text" in part)) continue;
+    const text = part.text;
+    if (typeof text !== "string") continue;
+    if (!first && body[at++] !== "\n") return false;
+    first = false;
+    if (!body.startsWith(text, at)) return false;
+    at += text.length;
   }
-  return pieces.join("\n");
+  return at === body.length;
 }
 
 function sessionTurns(sessionID: string): SessionUserTurns {
@@ -57,9 +61,9 @@ export function matchInjectedUserTurn(sessionID: string, message: unknown): stri
   const known = session.found.get(memo);
   if (known !== undefined) return known;
   let index = tag === undefined ? -1 : session.sent.findIndex((sent) => sent.messageId === tag);
-  if (index === -1 && message.role === "user") {
-    const text = userMessageText("content" in message ? message.content : undefined);
-    index = session.sent.findIndex((sent) => sent.via === "text" && sent.body === text);
+  if (index === -1 && message.role === "user" && session.sent.some(({ via }) => via === "text")) {
+    const content = "content" in message ? message.content : undefined;
+    index = session.sent.findIndex((sent) => sent.via === "text" && matchesUserMessage(content, sent.body));
   }
   const sent = session.sent[index];
   if (sent === undefined) return undefined;

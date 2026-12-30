@@ -501,3 +501,160 @@ test("T17 skips redundant ordinary commits but keeps the last new fixed-key note
     { type: "text", text: "new note" },
   ]);
 });
+
+test.each(["refusal", "byte eviction"] as const)("T4 a late row cannot refill a gap after %s", async (reason) => {
+  const late = row("late", 100, "reported out of order");
+  const lost = row("lost", 101, "x".repeat(reason === "refusal" ? 6_000 : 3_000));
+  const kept = row("kept", 102, "y".repeat(2_000));
+  const stream = publisher(5_000);
+  const transcript = [late, lost, kept];
+  start(stream, transcript);
+  const record = (message: IdentifiedReply) =>
+    stream.record(SUBJECT, message, false, undefined, { at: message.timestamp });
+  if (reason === "refusal") {
+    record(kept);
+    record(lost);
+  } else {
+    record(lost);
+    record(kept);
+  }
+  const initial = stream.replay(SESSION);
+  expect(ids(initial.frames)).toEqual(["kept"]);
+  expect(ids((await older(stream, initial.earlier)).frames)).toEqual(["late", "lost"]);
+  expect(record(late)).toBe(true);
+  const replay = stream.replay(SESSION);
+  expect(ids(replay.frames)).toEqual(["kept"]);
+  expect(ids((await older(stream, replay.earlier)).frames)).toEqual(["late", "lost"]);
+});
+
+test("T4 an async restore that loses ownership cannot cut its current ring", async () => {
+  const old = row("held", 1, "retained before the restore");
+  const large = row("large", 2, "a".repeat(6_000));
+  const stream = publisher(5_000);
+  start(stream, [old, large]);
+  journal(stream, old);
+  const rendered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let active = true;
+  const operation = stream.restoreHistory({
+    messages: [old, large],
+    async withMessageBodies(use) {
+      const result = await use(async (row) => row);
+      rendered.resolve();
+      await release.promise;
+      return result;
+    },
+  }, Infinity, () => active);
+  await rendered.promise;
+  const whilePending = ids(stream.replay(SESSION).frames);
+  active = false;
+  release.resolve();
+  expect(await operation).toBe(false);
+  expect(whilePending).toEqual(["held"]);
+  expect(ids(stream.replay(SESSION).frames)).toEqual(["held"]);
+});
+
+test("T4 direct refusal waits for an async source witness before cutting", async () => {
+  const old = row("old", 1, "retained before the refusal");
+  const refused = row("refused", 2, "r".repeat(6_000));
+  const newest = row("newest", 3, "tail");
+  const ready = Promise.withResolvers<void>();
+  const stream = new agentStream.AgentStreamPublisher({
+    now: () => 1_000,
+    publish: () => undefined,
+    ringBytes: 5_000,
+    transcriptSources: () => ({ kind: "none" }),
+  });
+  stream.attachHistory(SESSION, {
+    read: async () => {
+      await ready.promise;
+      return materializedHistory([old, refused, newest]);
+    },
+  });
+  stream.noteViewer();
+  journal(stream, old);
+  journal(stream, refused);
+  journal(stream, newest);
+  expect(ids(stream.replay(SESSION).frames)).toEqual(["old", "newest"]);
+  ready.resolve();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const replay = stream.replay(SESSION);
+  expect(ids(replay.frames)).toEqual(["newest"]);
+  expect(ids((await older(stream, replay.earlier)).frames)).toEqual(["old", "refused"]);
+});
+
+test("T14 a stored re-encode sheds oldest supersedes before cutting the message", () => {
+  const stream = publisher(4 * historyBytes);
+  stream.noteViewer();
+  journal(stream, row("survivor", 1, "preserve this body"));
+  const superseded = ["first", "second", "third"].map((head) => head + "a".repeat(175_000));
+  for (const [index, id] of superseded.entries()) {
+    journal(stream, row(id, index + 2, "superseded"));
+    stream.supersede(SUBJECT, "m:survivor", `m:${id}`);
+  }
+  const frame = stream.replay(SESSION).frames.find((frame) => frame.kind === "message");
+  if (frame?.kind !== "message") throw new Error("The survivor was discarded");
+  expect(frame.message.id).toBe("survivor");
+  expect(frame.supersedes?.map((id) => id.slice(0, 6))).toEqual(["second", "thirda"]);
+  expect(frame.message.parts).toEqual([{ text: "preserve this body", type: "text" }]);
+});
+
+test("T4 a refused batch does not announce history until its async source witnesses the cut", async () => {
+  const old = row("old", 1, "was already held");
+  const refused = row("refused", 2, "r".repeat(6_000));
+  const newest = row("newest", 3, "tail");
+  const ready = Promise.withResolvers<void>();
+  const notices: number[] = [];
+  const stream = new agentStream.AgentStreamPublisher({
+    now: () => 1_000,
+    publish: (_subject, payload) => {
+      const frame = JSON.parse(payload);
+      if (frame.kind === "replay-needed") notices.push(frame.seq);
+    },
+    ringBytes: 5_000,
+    transcriptSources: () => ({ kind: "none" }),
+  });
+  stream.attachHistory(SESSION, {
+    read: async () => {
+      await ready.promise;
+      return materializedHistory([old, refused, newest]);
+    },
+  });
+  stream.noteViewer();
+  stream.publishState(SUBJECT);
+  const before = notices.length;
+  journal(stream, old);
+  stream.commitBatch(SUBJECT, [refused, newest], () => undefined);
+  const pendingCursor = stream.replay(SESSION).earlier;
+  const pendingNotices = notices.length;
+  ready.resolve();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(pendingCursor).toBeNull();
+  expect(pendingNotices).toBe(before);
+  const replay = stream.replay(SESSION);
+  expect(ids(replay.frames)).toEqual(["newest"]);
+  expect(ids((await older(stream, replay.earlier)).frames)).toEqual(["old", "refused"]);
+  expect(notices).toHaveLength(before + 1);
+});
+
+test("T4 a same-key note refused on replacement is paged from its new journal row", async () => {
+  const old = row("old", 1, "retained before the new note");
+  const note = (sourceEntryId: string, content: string) => ({
+    content, id: "omp:dispatch-first", note: true, origin: "runtime", role: "event",
+    sourceEntryId, timestamp: 2,
+  });
+  const newest = row("newest", 3, "kept");
+  const updated = note("new-journal-entry", "a".repeat(6_000));
+  const stream = publisher(5_000);
+  start(stream, [old, updated, newest]);
+  journal(stream, old);
+  journal(stream, note("old-journal-entry", "previous note"));
+  journal(stream, updated);
+  journal(stream, newest);
+  const replay = stream.replay(SESSION);
+  expect(ids(replay.frames)).toEqual(["newest"]);
+  const page = await older(stream, replay.earlier);
+  expect(ids(page.frames)).toEqual(["old", "e:omp:dispatch-first"]);
+  const noteFrame = page.frames.at(-1);
+  expect(noteFrame).toMatchObject({ message: { parts: [{ text: "runtime:", type: "text" }, { text: updated.content, type: "text" }] } });
+});

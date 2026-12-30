@@ -13,8 +13,8 @@ const PIECE_SLACK_BYTES = 1024;
 const IMAGE_PIECE_CHARS =
   Math.floor((AGENT_STREAM_LIMITS.historyBytes - PIECE_SLACK_BYTES) / 4) * 4;
 const DETAIL_IMAGE_SLOTS = 2 * AGENT_STREAM_LIMITS.images;
-const PICTURE_HOLD_COUNT = 2 * AGENT_STREAM_LIMITS.images;
-const PICTURE_HOLD_BYTES = 12 * AGENT_STREAM_LIMITS.historyBytes;
+export const PICTURE_HOLD_COUNT = 2 * AGENT_STREAM_LIMITS.images;
+export const PICTURE_HOLD_BYTES = 12 * AGENT_STREAM_LIMITS.historyBytes;
 const PICTURE_NORMALIZE_CHARS = (PICTURE_HOLD_BYTES / 3) * 4;
 const PICTURE_ENTRY_BYTES = 512;
 const PICTURE_OWNER_BYTES = 64;
@@ -39,6 +39,7 @@ export interface PictureRef {
   readonly digest: string;
   readonly mimeType: string;
   readonly part: number;
+  readonly framePart?: number;
 }
 
 export interface PlannedPicture {
@@ -313,7 +314,7 @@ export class PictureHold {
     this.#maxBytes = bytes;
   }
 
-  admit(owner: object, digest: string, data: string, bytes: number): "held" | "skipped" {
+  admit(owner: object, digest: string, data: string, bytes: number, evict = true): "held" | "skipped" {
     if (this.#maxEntries === 0 || bytes > this.#maxBytes) return "skipped";
 
     const existing = this.#pictures.get(digest);
@@ -321,18 +322,19 @@ export class PictureHold {
       existing.owners.add(owner);
       return "held";
     }
-    const evict: Array<[string, HeldPicture]> = [];
+    if (!evict && (this.#pictures.size >= this.#maxEntries || this.#bytes + bytes > this.#maxBytes)) return "skipped";
+    const victims: Array<[string, HeldPicture]> = [];
     let count = this.#pictures.size;
     let used = this.#bytes;
     for (const entry of this.#pictures) {
       if (count < this.#maxEntries && used + bytes <= this.#maxBytes) break;
       if (entry[1].owners.has(owner)) continue;
-      evict.push(entry);
+      victims.push(entry);
       count -= 1;
       used -= entry[1].data.length;
     }
     if (count >= this.#maxEntries || used + bytes > this.#maxBytes) return "skipped";
-    for (const [oldDigest, picture] of evict) this.#drop(oldDigest, picture);
+    for (const [oldDigest, picture] of victims) this.#drop(oldDigest, picture);
     const owned = Buffer.alloc(bytes);
     if (owned.write(data, "base64") !== bytes) return "skipped";
     this.#pictures.set(digest, { data: owned, owners: new Set([owner]) });

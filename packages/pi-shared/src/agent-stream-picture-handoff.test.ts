@@ -316,3 +316,85 @@ test("T9 refuses an oversized noncanonical picture before starting a normalizati
     from.mockRestore();
   }
 });
+
+test.each(["restore", "batch"] as const)("T9 %s holds a picture whose source is not yet readable", async (path) => {
+  const { stream } = harness();
+  const raw = toolResult(1, 48);
+  if (path === "restore") stream.restore([raw]);
+  else stream.commitBatch(SUBJECT, [raw], () => undefined);
+  expect(holdBytes(stream)).toBe(48);
+  const [picture] = replayToolResult(stream, "picture-1").result.images ?? [];
+  if (picture === undefined) throw new Error("The restored picture was not listed");
+  expect(await pictureDigest(stream, picture.cursor)).toBe(expectedDigest(1, 48));
+});
+
+test("T9 a longer Dispatch ID releases only the picture removed by recutting the stored parts", async () => {
+  const { stream } = harness();
+  const image = (index: number) => ({
+    data: pictureBytes(index, 48).toString("base64"),
+    mimeType: "image/png",
+    type: "image",
+  });
+  const raw = {
+    role: "assistant",
+    timestamp: 1,
+    content: [image(1), ...Array.from({ length: 32 }, () => ({ text: "x".repeat(16_000), type: "text" })), image(2)],
+  };
+  stream.record(SUBJECT, raw, false);
+  expect(holdBytes(stream)).toBe(96);
+  stream.record(SUBJECT, raw, false, "d".repeat(30_000), "journal");
+  const frame = stream.replay(SESSION).frames.find((frame) => frame.kind === "message");
+  if (frame?.kind !== "message") throw new Error("The recut message was discarded");
+  expect(frame.message.parts.filter((part) => part.type === "text" && part.text === "[image]")).toHaveLength(1);
+  expect(holdBytes(stream)).toBe(48);
+  const [first] = frame.message.images ?? [];
+  expect(frame.message.images).toHaveLength(1);
+  if (first === undefined) throw new Error("The surviving picture was not listed");
+  expect(await pictureDigest(stream, first.cursor)).toBe(expectedDigest(1, 48));
+});
+
+test("T9 a rejected source read still serves an owned digest", async () => {
+  const { stream } = harness();
+  const raw = toolResult(1, 48);
+  stream.attachHistory(SESSION, { read: async () => { throw new Error("source unavailable"); } });
+  stream.record(SUBJECT, raw, false);
+  const cursor = replayToolResult(stream, "picture-1").result.images?.[0]?.cursor;
+  if (cursor === undefined) throw new Error("The uncommitted picture was not listed");
+  expect(await pictureDigest(stream, cursor)).toBe(expectedDigest(1, 48));
+  stream.record(SUBJECT, raw, false, undefined, "journal");
+  expect(await pictureDigest(stream, cursor)).toBe(expectedDigest(1, 48));
+  expect(holdBytes(stream)).toBe(48);
+});
+
+test("T9 a later source entry with the same tie cannot vouch for an earlier entry's picture", async () => {
+  const { stream } = harness();
+  const raw = toolResult(1, 48);
+  const later = { ...raw, details: { images: [] } };
+  stream.attachHistory(SESSION, { read: () => materializedHistory([raw, later]) });
+  stream.record(SUBJECT, raw, false, undefined, { at: 1 });
+  const cursor = replayToolResult(stream, "picture-1").result.images?.[0]?.cursor;
+  if (cursor === undefined) throw new Error("The positioned picture was not listed");
+  expect(holdBytes(stream)).toBe(48);
+  expect(await pictureDigest(stream, cursor)).toBe(expectedDigest(1, 48));
+});
+
+test.each(["restore", "batch"] as const)("T9 %s keeps an older report's hold and decodes only the newest pictures that fit", (path) => {
+  const { stream } = harness();
+  stream.record(SUBJECT, toolResult(1, 48), false, undefined, undefined, false);
+  const rows = Array.from({ length: 40 }, (_, index) => toolResult(index + 2, 48));
+  const write = spyOn(Buffer.prototype, "write");
+  try {
+    if (path === "restore") stream.restore(rows);
+    else stream.commitBatch(SUBJECT, rows, () => undefined);
+    expect(write.mock.calls.filter(([, encoding]) => encoding === "base64")).toHaveLength(31);
+    expect(stream.retained().pictures.entries).toBe(32);
+    const listed = stream.replay(SESSION).frames.flatMap((frame) =>
+      frame.kind === "tool-result" && frame.result.images?.length ? [frame.result.toolCallId] : []
+    );
+    expect(new Set(listed)).toEqual(new Set([
+      "picture-1", ...Array.from({ length: 31 }, (_, index) => `picture-${index + 11}`),
+    ]));
+  } finally {
+    write.mockRestore();
+  }
+});

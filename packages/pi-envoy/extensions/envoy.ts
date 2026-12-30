@@ -6514,15 +6514,21 @@ function installAgentStream(
       };
       if (from === -1) {
         const inspectedBranch = end === branch.length ? branch : branch.slice(0, end);
+        const ids = new WeakMap<object, string | undefined>();
+        const batchDispatchId = (message: unknown) => {
+          if (!nativeUserTurn(message)) return dispatchIdOf(message);
+          if (!ids.has(message)) ids.set(message, dispatchIdOf(message));
+          return ids.get(message);
+        };
         const messages = projectStreamBranch(
           stream,
           inspectedBranch,
           liveContext(inspectedBranch),
           context,
           session,
-          dispatchIdOf
+          batchDispatchId
         );
-        stream.commitBatch(subject, messages, dispatchIdOf);
+        stream.commitBatch(subject, messages, batchDispatchId);
       } else {
         for (let index = from + 1; index < end; index += 1) {
           const entry = order === undefined ? branch[index] : order.entries[index - from - 1];
