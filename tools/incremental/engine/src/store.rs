@@ -35,6 +35,8 @@ fn engine() -> String {
 }
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+/// The directories of a store but `layers` ([`Store::open`]).
+const PARTS: [&str; 7] = ["records", "objects", "views", "withdrawals", "scratch", "halves", "originals"];
 
 /// So long a writer of records waits for another one, which needs less than a millisecond.
 const WRITES_WITHIN: Duration = Duration::from_secs(1);
@@ -256,6 +258,8 @@ pub struct Store {
     pub damaged: Option<(u64, String)>,
     /// The file of the stamps where the host named one ([`Store::keep_stamps_in`]); else `stamps` in the store.
     stamps_in: Option<PathBuf>,
+    /// Whether the records of other versions were taken in too ([`Store::meet`]).
+    took_others: bool,
 }
 
 /// A record by itself ([`Store::packed`]).
@@ -287,7 +291,7 @@ impl Store {
     }
 
     fn open_with(dir: &Path, takes: Takes) -> Result<Self> {
-        for part in ["records", "objects", "views", "withdrawals", "scratch", "halves", "originals"] {
+        for part in PARTS {
             fs::create_dir_all(dir.join(part)).on(dir.join(part).display())?;
         }
         let layers = dir.join("layers");
@@ -318,9 +322,47 @@ impl Store {
             refused: Vec::new(),
             damaged: None,
             stamps_in: None,
+            took_others: false,
         };
         store.read_all(&store.dir.clone(), None)?;
         Ok(store)
+    }
+
+    /// Makes a store that an engine was done with ([`Engine::into_store`](crate::engine::Engine::into_store)) what one
+    /// opened anew for the next engine of the same maker is: what the run before used, wrote, checked and found refused, the
+    /// withdrawals, the file of the stamps and how many runs units rest on are read anew where they are asked for, a writer
+    /// of records waits again for another one that writes ([`Store::write`]), and the records are taken as
+    /// [`Store::refresh`] takes them: those of the files that came since, and none of a file that is gone. A file of records
+    /// is not read again while it is there, because it is written once under the digest of what it holds. So a run after
+    /// another one reads the files of records that came since, and not all of them again.
+    ///
+    /// Fails where a part of the store is not there or the records can not be read: then the store is opened anew, which
+    /// makes what is not there. A store that took the records of another version as well, or that has other stores
+    /// ([`Store::also_from`]), is never made so ([`Store::stays_open`]).
+    pub fn again(&mut self) -> Result<()> {
+        for part in PARTS.iter().chain(&["layers"]) {
+            let path = self.dir.join(part);
+            if !fs::metadata(&path).on(path.display())?.is_dir() {
+                return Err(Error::new(format!("{}: not a directory", path.display())));
+            }
+        }
+        self.used.get_mut().clear();
+        self.written_to.get_mut().clear();
+        self.checked.get_mut().clear();
+        *self.withdrawn.get_mut() = Rc::default();
+        self.runs.set(None);
+        self.stamps_in = None;
+        self.refused.clear();
+        self.damaged = None;
+        self.is_passed = false;
+        self.refresh()
+    }
+
+    /// Whether this store may stay open for the next engine ([`Store::again`]): it reads no other store, and it has the
+    /// records of one version alone, as one opened anew has them before an engine meets units of which only another version
+    /// has records ([`Store::meet`]).
+    pub fn stays_open(&self) -> bool {
+        self.others.is_empty() && !self.took_others
     }
 
     /// Takes in the records of this version, where the store was opened for an engine that is made next.
@@ -349,6 +391,7 @@ impl Store {
     /// Takes in the files that wait: all of them, or those that this store serves.
     fn take_waiting(&mut self, all: bool) {
         let _span = Span::new(Class::Records);
+        self.took_others |= all && !self.waiting.is_empty();
         for one in std::mem::take(&mut self.waiting) {
             if all || self.serves(&one.file.maker) { self.take(one) } else { self.waiting.push(one) }
         }
@@ -494,6 +537,7 @@ impl Store {
             Err(why) => Err(file::Refused { why: Error::new(why.to_string()), is_damaged: true }),
             Ok(bytes) => {
                 profile::bytes(Class::Records, bytes.len());
+                profile::note("record_files_read", 1);
                 Unread::new(name.to_owned(), bytes)
             }
         };
