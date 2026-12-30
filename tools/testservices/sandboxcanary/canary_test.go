@@ -63,9 +63,11 @@ func TestSandboxHostsMatchMountDigest(t *testing.T) {
 }
 
 // The mounted hosts file names no runner, so the sandbox's hostname must be one it maps to a
-// loopback address. Else, where git has no identity configured, its lookup of the hostname goes
-// to a nameserver that no action in a network namespace reaches, and Bazel's musl git waits out
-// a 5 s resolver timeout.
+// loopback address in a row musl's resolver reads: musl takes the address from the row's first
+// byte and needs whitespace after the name, so a row that starts with a space, or ends without a
+// newline, maps nothing. Else, where git has no identity configured, its lookup of the hostname
+// goes to a nameserver that no action in a network namespace reaches, and Bazel's musl git waits
+// out a 5 s resolver timeout.
 func TestSandboxHostnameIsMappedByTheMountedHosts(t *testing.T) {
 	want, configured := os.LookupEnv("LEGION_SANDBOX_HOSTNAME")
 	if !configured {
@@ -86,11 +88,14 @@ func TestSandboxHostnameIsMappedByTheMountedHosts(t *testing.T) {
 		t.Fatalf("read /etc/hosts: %v", err)
 	}
 	mapped := false
-	for _, line := range strings.Split(string(hosts), "\n") {
-		line, _, _ = strings.Cut(line, "#")
+	for _, row := range strings.SplitAfter(string(hosts), "\n") {
+		line, _, _ := strings.Cut(row, "#")
 		fields := strings.Fields(line)
 		if len(fields) < 2 || !slices.Contains(fields[1:], hostname) {
 			continue
+		}
+		if !strings.HasPrefix(line, fields[0]) || !strings.HasSuffix(row, "\n") {
+			t.Errorf("/etc/hosts row %q starts with a space or ends without a newline, so musl's resolver may skip it", row)
 		}
 		if address, err := netip.ParseAddr(fields[0]); err != nil || !address.IsLoopback() {
 			t.Errorf("/etc/hosts maps the sandbox hostname %q to %q, which is no loopback address", hostname, fields[0])
