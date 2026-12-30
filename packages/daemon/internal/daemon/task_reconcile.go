@@ -1258,15 +1258,6 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 			if current, err = records.Issue(ctx, tx, hint.Issue); err != nil || current == nil {
 				return err
 			}
-			// The workflow re-enters the issue on the same authorized move back to todo, so a stop
-			// this write clears never leaves the issue unheld outside its tree.
-			if !workflow.TodoMoveClearsStop(*current, issue) {
-				held := current.StoppedBy
-				pg.OnCommit(ctx, func() {
-					q.work.log.Info(todoNotMoveLine, "issue", hint.Issue, "seq", issue.Seq, "stopped_by", held)
-				})
-				return nil
-			}
 			// A hold whose record names no event is proven from the issue's own log, read before
 			// this transaction: a todo after that event clears it, as one after a recorded event does.
 			if current.StopSeq == 0 && existing.seq > 0 && existing.seq < issue.Seq && current.StoppedBy == existing.by {
