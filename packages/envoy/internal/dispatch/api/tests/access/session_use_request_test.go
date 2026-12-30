@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 
@@ -383,7 +382,7 @@ func TestNoProofIsAcceptedWhileAnotherPersonsOlderTieStands(t *testing.T) {
 	}
 	release := sync.OnceFunc(func() { _ = hold.Rollback(context.Background()) })
 	defer release()
-	if _, err := hold.Exec(t.Context(), `select pg_advisory_xact_lock(hashtext($1), hashtext($2))`, accessrule.SessionOwnerLock, apitest.BrokerTestPerson); err != nil {
+	if _, err := hold.Exec(t.Context(), `select pg_advisory_xact_lock(hashtext($1), hashtext($2))`, store.SessionOwnerLock, apitest.BrokerTestPerson); err != nil {
 		t.Fatalf("hold the lock that the new person's tie takes first: %v", err)
 	}
 	var held *httptest.ResponseRecorder

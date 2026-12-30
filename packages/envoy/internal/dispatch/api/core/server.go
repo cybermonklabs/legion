@@ -920,7 +920,7 @@ func (s *Server) ResolveBearerSession(r *http.Request, authenticated model.Actor
 		return actor, notedSession(actor.ID, authenticated.Credential), nil
 	}
 	apiform.WarnLoneCR(r.Context(), "actor.id", actor.ID)
-	return actor, actor.ID, nil
+	return actor, strings.TrimSpace(actor.ID), nil
 }
 
 func SessionActorOf(ctx context.Context, q Queryer, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
@@ -1383,17 +1383,17 @@ func personActor(caller model.Actor, session string) model.Actor {
 }
 
 func (s *Server) ActSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor) (model.Actor, bool) {
-	acting, err := apiform.ActingSession(r.Context(), actor, supplied, s.mayNameSession)
+	acting, session, err := apiform.ActingSession(r.Context(), actor, supplied, s.mayNameSession)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.Actor{}, false
 	}
-	if named := apiform.NamedSession(supplied); acting.Act != nil && named != "" {
+	if session != "" {
 		caller, _, ok := s.AdmittedCaller(w, r)
 		if !ok {
 			return model.Actor{}, false
 		}
-		if err := s.actThroughSession(r, caller, named); err != nil {
+		if err := s.actThroughSession(r, caller, session); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return model.Actor{}, false
 		}
@@ -1402,12 +1402,15 @@ func (s *Server) ActSessionFromBody(w http.ResponseWriter, r *http.Request, acto
 }
 
 func ActSessionOf(ctx context.Context, q Queryer, actor model.Actor, supplied *model.Actor) (model.Actor, error) {
-	return apiform.ActingSession(apiform.WithLoneCRs(ctx, func(string) {}), actor, supplied, mayNameSessionIn(q))
+	acting, _, err := apiform.ActingSession(apiform.WithLoneCRs(ctx, func(string) {}), actor, supplied, mayNameSessionIn(q))
+	return acting, err
 }
 
-// UnchangedActSessionOf is apiform.UnchangedActingSession for a check, which reads through q.
-func UnchangedActSessionOf(ctx context.Context, q Queryer, actor model.Actor, supplied *model.Actor) (string, error) {
-	return apiform.UnchangedActingSession(ctx, actor, supplied, mayNameSessionIn(q))
+// RefuseUnchangedActSession is the refusal of apiform.UnchangedActingSession for a check, which reads
+// through q.
+func RefuseUnchangedActSession(ctx context.Context, q Queryer, actor model.Actor, supplied *model.Actor) error {
+	_, err := apiform.UnchangedActingSession(ctx, actor, supplied, mayNameSessionIn(q))
+	return err
 }
 
 func mayNameSessionIn(q Queryer) func(ctx context.Context, person model.Actor, session string) error {

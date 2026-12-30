@@ -763,10 +763,10 @@ func TieSession(ctx context.Context, pool *store.Pool, session, login string) er
 func TieSessionIn(ctx context.Context, tx pgx.Tx, session, login string) error {
 	if err := store.ExecLockWait(ctx, tx, `
 		with person_locked as (
-			select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2))
+			select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2::text))
 		)
 		select pg_advisory_xact_lock(hashtext('dispatch-session-tie'), hashtext($1)) from person_locked
-	`, session, login, accessrule.SessionOwnerLock); err != nil {
+	`, session, login, store.SessionOwnerLock); err != nil {
 		return err
 	}
 	_, err := tx.Exec(ctx, `

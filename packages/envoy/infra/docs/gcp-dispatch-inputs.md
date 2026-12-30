@@ -706,7 +706,7 @@ Its fields:
 
 - `otherDatabases`, 0 or more: the connections the instance keeps for its databases other than Dispatch's.
 
-- `roles`: each Deployment's budget, at least 1, for all of its pods together. Use each role entry's name as the key, except that the entry which runs `api` uses `server`. Without role entries, the single app Deployment uses `server`.
+- `roles`: each Deployment's budget, at least 1, for all of its pods together, and for the migrate Jobs that count with them (below). Use each role entry's name as the key, except that the entry which runs `api` uses `server`. Without role entries, the single app Deployment uses `server`.
   The matching budget is required for each Deployment and renders as `DISPATCH_CONNECTION_BUDGET`. A budget with no matching Deployment counts only against the instance.
   A non-API entry cannot be named `server` when `connectionBudget` is set: that key is reserved for the API entry.
 
