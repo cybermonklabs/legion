@@ -131,6 +131,7 @@ type Bot struct {
 	Tokens        StagingTokens
 	Teller        Teller
 	Writes        LandWrites
+	WeeklyRed     map[string]*WeeklyRedGate
 	WindowLease   func(context.Context, func(context.Context) error) (bool, error)
 	TimeoutClock  clock.Timeouts
 	Intervals     Intervals
