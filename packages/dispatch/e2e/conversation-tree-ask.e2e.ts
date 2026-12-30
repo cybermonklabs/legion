@@ -120,7 +120,14 @@ test("tree-ask-inbox: a digit picks an option, Ask back and Decline work, and ea
   expect(replied.ok, `a reply on the ask: ${await replied.clone().text()}`).toBe(true);
   await page.goto(`/issues/${key}/conversation?conversation=tree`);
   const question = rowOf(page, `ask/${id}`);
-  await expect(question, "the question's earlier reply shows on its row").toContainText(earlier);
+  const replyRow = (words: string) =>
+    page.locator('[data-tree-row^="comment/"]').filter({ hasText: words });
+  await expect(replyRow(earlier), "the earlier reply stands in its own row").toHaveCount(1);
+  await expect(
+    question.locator("[data-ask-answer-thread]"),
+    "the card draws no thread of its own: the rows under the question are the thread"
+  ).toHaveCount(0);
+  await expect(page.getByText(earlier), "the earlier reply is drawn once").toHaveCount(1);
 
   await question.getByText("When does a row save?").click();
   await expect(question).toHaveAttribute("aria-selected", "true");
@@ -138,7 +145,12 @@ test("tree-ask-inbox: a digit picks an option, Ask back and Decline work, and ea
   await question.locator("[data-ask-menu-button]").click();
   await page.locator('[data-ask-menu] [data-ask-menu-item="ask-back"]').click();
   await expect.poll(() => replies(id)).toContain(back);
-  await expect(question, "the reply asked back shows on the row").toContainText(back);
+  await expect(replyRow(back), "the reply asked back stands in its own row").toHaveCount(1);
+  await expect(page.getByText(back), "the reply asked back is drawn once").toHaveCount(1);
+  await expect(
+    question.locator("[data-ask-answer-thread]"),
+    "the card still draws no thread once the person has asked back"
+  ).toHaveCount(0);
 
   await question.locator("[data-ask-menu-button]").click();
   await page.locator('[data-ask-menu] [data-ask-menu-item="decline"]').click();
