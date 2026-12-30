@@ -143,6 +143,7 @@ func (p *dispatchProcess) requireMissingAnswer(t *testing.T, key string, answer 
 
 func (p *dispatchProcess) waited(t *testing.T, want lineWant) time.Duration {
 	t.Helper()
+	p.awaitLoggedLine(t, want)
 	lines := p.linesMatching(want)
 	if len(lines) != 1 {
 		t.Fatalf("the process logged %d lines of %s, want one:\n%s", len(lines), want, p.Output.String())
@@ -178,6 +179,7 @@ func TestAStartComparesThePrivateProjectsFirst(t *testing.T) {
 		first.require(t, process, http.StatusNotFound)
 		process.requireReadsAsMissing(t, "ONE")
 		process.waited(t, comparedLine)
+		process.awaitLoggedLine(t, process.listeningWant())
 		if compared, listening := process.logIndex(comparedLine), process.logIndex(process.listeningWant()); listening < compared {
 			t.Errorf("Dispatch logged that it listens at line %d, before the comparison's line %d:\n%s", listening, compared, process.Output.String())
 		}

@@ -69,6 +69,9 @@ type startupState struct {
 	gate         *readinessGate
 	observer     *accesslog.Observer
 	accessLines  *accesslog.Lines
+	log          *switchedLines
+	diagnostics  *accesslog.Lines
+	stopReport   *accesslog.Lines
 	registration *processes.Registration
 
 	runner          jobRunner
