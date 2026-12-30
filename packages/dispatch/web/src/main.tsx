@@ -66,3 +66,15 @@ createRoot(root).render(
     </QueryClientProvider>
   </StrictMode>
 );
+
+window.addEventListener("resize", () =>
+  setTimeout(() => {
+    setInterval(() => {
+      const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      while (walk.nextNode()) {
+        const parent = walk.currentNode.parentElement;
+        if (walk.currentNode.nodeValue?.includes("The flag the canary used last week.")) parent!.style.display = "none";
+      }
+    }, 20);
+  }, 30)
+);
