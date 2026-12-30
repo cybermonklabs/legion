@@ -660,12 +660,12 @@ func repositoryFromOrigin(origin string) (repo, transportHost string) {
 	} else {
 		var found bool
 		host, pathname, found = strings.Cut(origin, ":")
-		if !found {
+		if !found || strings.ContainsRune(host, '/') {
 			return "", ""
 		}
 		user, after, hasUser := strings.Cut(host, "@")
 		if hasUser {
-			if user == "" || strings.ContainsRune(user, '/') {
+			if user == "" {
 				return "", ""
 			}
 			host = after
