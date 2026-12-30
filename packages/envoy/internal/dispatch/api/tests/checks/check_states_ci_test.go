@@ -1397,7 +1397,7 @@ func TestACISupersessionOfAHolderThatLostItsLeaseIsNotStored(t *testing.T) {
 	rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, checkStatesJobB, 902, "completed", "failure", apitest.CiRunCompletedAt)
 
 	held := newHoldOnce(t)
-	(*core.CheckStatesHooksAfterMarksForTest(api.CheckStatesSettlerHooksForTest(rig.Settler))) = held.hook
+	(*core.CheckStatesHooksAfterMarksForTest(api.CheckStatesSettlerHooksForTest(rig.Settler))) = held.Hook
 	settled := make(chan [3]bool, 1)
 	ctx := poolguard.WithTransactionTracking(t.Context())
 	go func() {
