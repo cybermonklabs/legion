@@ -150,3 +150,14 @@ var VersionAnswerTypeForTest = versionAnswerType
 var WithoutPrefixForTest = withoutPrefix
 
 var WriteAmbiguousIDForTest = writeAmbiguousID
+
+// What the tests of documents alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+var ApprovalAskOptionsForTest = ApprovalAskOptions
+
+var ApprovalQuestionForTest = ApprovalQuestion
+
+const MaxApprovalVersionForTest = MaxApprovalVersion
+
+var ParseAnswerPreconditionForTest = parseAnswerPrecondition

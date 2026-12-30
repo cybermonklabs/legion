@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -24,7 +25,7 @@ type GraphTestOptions struct {
 func graphTestInput(options GraphTestOptions) api.GraphDepsInput {
 	questionMapKeys := options.QuestionMapETagKeys
 	if questionMapKeys == nil {
-		questionMapKeys = apitest.TestSigningKey.Derive(api.QuestionMapETagKeyInfo)
+		questionMapKeys = apitest.TestSigningKey.Derive(graph.QuestionMapETagKeyInfo)
 	}
 	return api.GraphDepsInput{QuestionMapETagKeys: questionMapKeys}
 }

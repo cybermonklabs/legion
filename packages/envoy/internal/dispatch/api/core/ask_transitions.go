@@ -17,8 +17,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
+	"encoding/json"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"strconv"
 )
 
 type AskTransition struct {
@@ -296,4 +301,136 @@ func selectedOptions(options []model.AskOption, selected []string) bool {
 		seen[value] = struct{}{}
 	}
 	return true
+}
+
+func parseAnswerPrecondition(field string, raw json.RawMessage) (value *string, provided bool, err error) {
+	return DecodeTriState(raw, nil, func(raw json.RawMessage) (*string, error) {
+		var text string
+		if err := json.Unmarshal(raw, &text); err != nil {
+			return nil, Errorf(apicode.InvalidAnswer, "%s must be an RFC3339 timestamp or null", field)
+		}
+		return &text, nil
+	})
+}
+
+func parseReplacesAnswer(raw json.RawMessage) (*time.Time, error) {
+	text, _, err := parseAnswerPrecondition("expected_answer_at", raw)
+	if err != nil || text == nil {
+		return nil, err
+	}
+	value, err := time.Parse(time.RFC3339Nano, *text)
+	if err != nil {
+		return nil, Errorf(apicode.InvalidAnswer, "expected_answer_at must be an RFC3339 timestamp or null")
+	}
+	return &value, nil
+}
+
+type AnswerAskInput struct {
+	Selected         []string        `json:"selected"`
+	Text             *string         `json:"text"`
+	ExpectedEditedAt json.RawMessage `json:"expected_edited_at" required:"true"`
+	ExpectedAnswerAt json.RawMessage `json:"expected_answer_at"`
+	Actor            *model.Actor    `json:"actor"`
+}
+
+func AnswerTextOf(raw *string) (*string, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	lined := pmdoc.LineFeeds(*raw)
+	if err := AskEventBodyRefusal("text", lined); err != nil {
+		return nil, err
+	}
+	return &lined, nil
+}
+
+func AnswerPartiesOf(answer *string, approveOnly bool, origins text.Origins) CommentParties {
+	var named CommentParties
+	if answer != nil && !approveOnly {
+		ReadBodyParties(&named, map[string]struct{}{}, pmdoc.ReadBodyReferences(*answer, origins))
+	}
+	return named
+}
+
+func AskEventBodyRefusal(field, value string) error {
+	if length := text.Units16(value); length > contracts.DispatchEventBodyMax {
+		return CapExceededError(field, length, contracts.DispatchEventBodyMax)
+	}
+	return nil
+}
+
+func AnswerPreconditions(input AnswerAskInput) (*string, *time.Time, error) {
+	expectedEditedAt, provided, err := parseAnswerPrecondition("expected_edited_at", input.ExpectedEditedAt)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !provided {
+		return nil, nil, InputErrorf("expected_edited_at", apicode.AskRevisionRequired, "expected_edited_at is required")
+	}
+	replacesAnswer, err := parseReplacesAnswer(input.ExpectedAnswerAt)
+	if err != nil {
+		return nil, nil, err
+	}
+	return expectedEditedAt, replacesAnswer, nil
+}
+
+func ApprovalAnswerRefusal(ask model.Ask, actor model.Actor) error {
+	if ask.Kind == "approval" && !actor.Act.Holds(model.ScopeApprove) {
+		return MissingScopeError(model.ScopeApprove,
+			"this request's credential does not hold the approve scope, which answering an approval request requires")
+	}
+	return nil
+}
+
+func AskCloserActsAsPerson(actor model.Actor, isPerson bool) bool {
+	return actor.Kind == "session" && isPerson
+}
+
+func ResolutionInput(kind, reason string) (string, string) {
+	return strings.TrimSpace(kind), strings.TrimSpace(pmdoc.LineFeeds(reason))
+}
+
+func DeclineNote(note *string) string {
+	if note == nil {
+		return ""
+	}
+	return strings.TrimSpace(pmdoc.LineFeeds(*note))
+}
+
+func ResolutionInputRefusal(kind, reason string) error {
+	if kind != "retracted" && kind != "resolved" {
+		return Errorf(apicode.InvalidResolution,
+			`resolution kind must be "retracted" or "resolved", not %s`, strconv.Quote(kind))
+	}
+	if reason == "" {
+		return Errorf(apicode.InvalidResolution, "resolution requires a kind and reason")
+	}
+	if err := AskEventBodyRefusal("reason", reason); err != nil {
+		return err
+	}
+	if strings.HasPrefix(reason, docs.SettlementRetractionReason) {
+		return Errorf(apicode.InvalidResolution,
+			"reason may not begin with %s, which marks a retraction the document's settlement wrote", strconv.Quote(docs.SettlementRetractionReason))
+	}
+	return nil
+}
+
+func ApprovalCloseRefusal(ask model.Ask, actor model.Actor, pod bool) error {
+	if ask.Kind != "approval" || actor.Kind != "session" || ask.Author.SameAs(actor) {
+		return nil
+	}
+	if pod {
+		return Errorf(apicode.PersonPodToken, "%s", PersonPodDecisionRefusal("closing another session's approval request is the person's own decision"))
+	}
+	return Errorf(apicode.NotAuthor,
+		"only the session that asked for an approval request, or a credential holding the person scope, may resolve or retract it")
+}
+
+func DeclineKindRefusal(ask model.Ask) error {
+	if ask.Kind == "approval" {
+		return Errorf(apicode.AskNotDeclinable,
+			"an approval request is answered with %s or %s; it is not declined",
+			docs.ApprovalOptionApprove, docs.ApprovalOptionRequestChanges)
+	}
+	return nil
 }

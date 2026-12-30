@@ -124,3 +124,13 @@ func (s *Server) RequirePlanDocumentWrite(r *http.Request, tx pgx.Tx, artifact m
 	}
 	return err
 }
+
+func JudgePlanSuggestionRemoval(ctx context.Context, q Queryer, writer IssueWriter, artifact model.Artifact) (*RuleAtCall, error) {
+	_, err := PlanDocumentWriteRefusal(ctx, q, writer, artifact)
+	var refusal *ApiError
+	if !errors.As(err, &refusal) {
+		return nil, err
+	}
+	return RuleAtCallOf(refusal.Code,
+		"the live document says whether the suggestion inserts text, and only the plan's own writer takes such text out of a plan: "+refusal.Message), nil
+}

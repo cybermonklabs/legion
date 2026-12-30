@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
@@ -43,7 +43,7 @@ func runDismissedScaleFirstPage(ctx context.Context, t *testing.T, shape *apites
 	taken, response := timeDismissedScaleRequest(ctx, t, shape, http.MethodGet,
 		"/api/v1/me/replies?kind=reply,agent&state=dismissed", nil)
 	page := decodeDismissedScaleReplies(t, response)
-	want := min(shape.DismissedReplies+shape.DismissedAgents, api.MyRepliesDismissedPageForTest)
+	want := min(shape.DismissedReplies+shape.DismissedAgents, access.MyRepliesDismissedPageForTest)
 	if len(page.Rows) != want {
 		t.Fatalf("the first Dismissed page answered %d rows, want %d", len(page.Rows), want)
 	}

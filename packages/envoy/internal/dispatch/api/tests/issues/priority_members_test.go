@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -213,8 +214,8 @@ func TestThePriorityMembersKeepingFunctionsRunAsTheirOwner(t *testing.T) {
 		summary bool
 		ends    []string
 	}{
-		{"full", false, []string{store.ReadOnlyConfig, store.StatementTimeoutConfig(api.PriorityReadStatementTimeoutForTest), api.PriorityReadQueryForTest}},
-		{"summary", true, []string{api.PrioritySummaryQueryForTest}},
+		{"full", false, []string{store.ReadOnlyConfig, store.StatementTimeoutConfig(access.PriorityReadStatementTimeoutForTest), access.PriorityReadQueryForTest}},
+		{"summary", true, []string{access.PrioritySummaryQueryForTest}},
 	} {
 		since := counter.Mark()
 		if _, _, err := api.ServerReadPrioritiesForTest(server, ctx, []string{}, form.summary); err != nil {

@@ -594,3 +594,20 @@ func continuedPageLink(r *http.Request, next continuation.Token) string {
 func changedAfterNextLink(r *http.Request, through int64) string {
 	return continuation.CursorLink(r.URL.EscapedPath(), V2QueryValues(r), "changed_after", strconv.FormatInt(through, 10))
 }
+
+func IssueListContinuationRefused(w http.ResponseWriter, r *http.Request, filters IssueFiltersV2) bool {
+	if !filters.Continuation && filters.PageToken == nil {
+		return false
+	}
+	if filters.ChangedAfter != nil {
+		WriteError(w, r, apicode.InvalidQuery,
+			`changed_after reads a cursor of its own and takes neither continuation nor page_token: read the next page from the page's changed_through, which its Link rel="next" names`)
+		return true
+	}
+	if _, sent := V2QueryValues(r)["offset"]; sent {
+		WriteError(w, r, apicode.PageTokenOffset,
+			"a continued list's place is its page_token's, so it takes no offset: send continuation=true or page_token without offset, or page by offset without either")
+		return true
+	}
+	return false
+}

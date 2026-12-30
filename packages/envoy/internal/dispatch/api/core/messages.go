@@ -779,3 +779,21 @@ var scopedMessageReplyChainsQuery = messageReplyChainsRelation + `,
 		from listed
 		order by created_at, id
 	`
+
+type CreateAgentMessageInput struct {
+	Body           string  `json:"body" required:"true"`
+	Delivery       string  `json:"delivery" required:"true"`
+	InReplyTo      *string `json:"in_reply_to"`
+	InReplyToBlock *string `json:"in_reply_to_block"`
+	Quote          *string `json:"quote"`
+	Occurrence     *int    `json:"occurrence"`
+	ConnectedOnly  bool    `json:"connected_only"`
+}
+
+func (input CreateAgentMessageInput) MessageTo(sessionID string) CreateMessageInput {
+	target := "session:" + sessionID
+	return CreateMessageInput{
+		Body: input.Body, InReplyTo: input.InReplyTo, InReplyToBlock: input.InReplyToBlock,
+		Quote: input.Quote, Occurrence: input.Occurrence, Target: &target, Delivery: &input.Delivery,
+	}
+}

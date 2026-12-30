@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -269,7 +270,7 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 		{"the visibility of a session's conversations, for a personal token that holds person",
 			func(next http.HandlerFunc) http.HandlerFunc {
 				return func(w http.ResponseWriter, r *http.Request) {
-					if _, err := api.ConversationVisibilityForTest(r.Context(), nil); err != nil {
+					if _, err := access.ConversationVisibilityForTest(r.Context(), nil); err != nil {
 						api.ServerWriteHandlerErrorForTest(served, w, r, err)
 						return
 					}

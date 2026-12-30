@@ -29,8 +29,9 @@ go_library(
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/answerswindow",
-        "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/search",
+        "//packages/envoy/internal/dispatch/api/usecases",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/delivery",
@@ -104,6 +105,7 @@ go_test(
         "//packages/envoy/internal/dispatch/answerswindow",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/usecases",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/docs",

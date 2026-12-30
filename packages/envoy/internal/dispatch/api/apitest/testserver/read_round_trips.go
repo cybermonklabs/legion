@@ -17,7 +17,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -56,19 +58,19 @@ func RoundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 		"inboxsql.AskFollowers":   inboxsql.AskFollowers,
 		"inboxsql.AskReplyChains": inboxsql.AskReplyChains, "routeRosterQuery": core.RouteRosterQueryForTest,
 		"replyChainQuery(ask_id)":       fmt.Sprintf(core.ReplyChainQueryForTest, "ask_id"),
-		"commentThreadRepliesQuery":     api.CommentThreadRepliesQueryForTest,
+		"commentThreadRepliesQuery":     conversations.CommentThreadRepliesQueryForTest,
 		"commentRowQuery":               core.CommentRowQueryForTest,
 		"scopedCommentSideTablesQuery":  core.ScopedCommentSideTablesQueryForTest,
 		"failedAttemptTimesSQL(target)": core.FailedAttemptTimesSQLForTest("target"),
 		"inboxsql.GateReviews":          inboxsql.GateReviews, "inboxsql.GateVersions": inboxsql.GateVersions,
 		"inboxsql.GateOpenAsks": inboxsql.GateOpenAsks, "inboxsql.GateOpenAsksAtCut": inboxsql.GateOpenAsksAtCut,
-		"itemBlockRowsQueries(comment)": api.ItemBlockRowsQueriesForTest[refs.ItemComment],
+		"itemBlockRowsQueries(comment)": conversations.ItemBlockRowsQueriesForTest[refs.ItemComment],
 		"readerIssueAsksQueryAll":       core.ReaderIssueAsksQueryAllForTest, "readerArtifactAsksQueryAll": core.ReaderArtifactAsksQueryAllForTest,
 		"askThreadPageQueryAll": api.AskThreadPageQueryAllForTest, "askThreadRowsQuery": api.AskThreadRowsQueryForTest,
 		"issueHeldQuery":      core.IssueHeldQueryForTest,
 		"askSnapshotV2Query":  api.AskSnapshotV2QueryForTest,
-		"myRepliesCountQuery": api.MyRepliesCountQueryForTest, "myRepliesPageQuery": api.MyRepliesPageQueryForTest,
-		"myAgentPageQuery": api.MyAgentPageQueryForTest(api.MyRepliesStateUnreadForTest, nil, true), "inboxsql.MyReplyAnswers": inboxsql.MyReplyAnswers,
+		"myRepliesCountQuery": apiMoveAccess.MyRepliesCountQueryForTest, "myRepliesPageQuery": apiMoveAccess.MyRepliesPageQueryForTest,
+		"myAgentPageQuery": apiMoveAccess.MyAgentPageQueryForTest(apiMoveAccess.MyRepliesStateUnreadForTest, nil, true), "inboxsql.MyReplyAnswers": inboxsql.MyReplyAnswers,
 		"artifactByIDStatement":                        core.ArtifactByIDStatementForTest,
 		"asof.AsksWordingUnknownStatement":             asof.AsksWordingUnknownStatement,
 		"asof.AskAnchorBlocksNotGivenStatement":        asof.AskAnchorBlocksNotGivenStatement,
@@ -87,7 +89,7 @@ func RoundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 			select (select `+model.OwnerlessCommentSQL("c")+` from public.comments c where c.id = $1),
 			       exists (select 1 from public.messages m where m.id = $1)
 		`)
-	add(apitest.ClockRead, api.SelectNowQueryForTest)
+	add(apitest.ClockRead, apiMoveAccess.SelectNowQueryForTest)
 	for _, sql := range []string{apitest.BeginRead, apitest.BeginSnapshot, apitest.CommitRead, apitest.RollbackRead} {
 		add(sql, sql)
 	}

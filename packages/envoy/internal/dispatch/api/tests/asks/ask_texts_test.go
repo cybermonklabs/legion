@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -112,7 +112,7 @@ func TestTheAskReadShapesRegisterEveryAskText(t *testing.T) {
 	t.Parallel()
 	ask, previous := askWithEveryText()
 	reader := core.BuiltDisplayTreesForTest(true)
-	asks := api.ShapedAsksForTest([]model.Ask{ask}, reader)
+	asks := documents.ShapedAsksForTest([]model.Ask{ask}, reader)
 	edits := core.AskEditReadsForTest([]model.AskEdit{{Previous: previous}}, reader)
 	core.DisplayTreeReaderResolveForTest(reader)
 	trees := map[string]json.RawMessage{}

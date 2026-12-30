@@ -229,7 +229,7 @@ func (s *server) judgeApproveOnlyAskAnswer(ctx context.Context, q core.Queryer, 
 	if err != nil {
 		return layerJudgement{}, err
 	}
-	return layerJudgement{refusal: approveOnlyAnswerRefusal(true, kind)}, nil
+	return layerJudgement{refusal: core.ApproveOnlyAnswerRefusal(true, kind)}, nil
 }
 
 func (*server) judgeV2Upload(_ context.Context, _ core.Queryer, _ core.RuleCaller, step *core.RuleStep, body []byte) (layerJudgement, error) {

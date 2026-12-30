@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -33,7 +34,7 @@ func replacedMyAnswers(t *testing.T, served *api.ServerForTest, login, query str
 	if err != nil {
 		t.Fatalf("%s: read the page: %v", query, err)
 	}
-	filters, err := api.ParseHistoryFiltersForTest(r)
+	filters, err := access.ParseHistoryFiltersForTest(r)
 	if err != nil {
 		t.Fatalf("%s: read the filters: %v", query, err)
 	}
@@ -57,7 +58,7 @@ func replacedMyAnswers(t *testing.T, served *api.ServerForTest, login, query str
 			where c.ask_id is not null and c.author->>'kind' = 'user' and user_threads_login(c.author->>'id') = $1
 		)
 		select count(*) over () as total, m.at, m.kind, m.ask_id, m.answer, m.reply_id, m.body, m.event_id, m.reply_edited_at, m.deleted_at, m.deleted_by, m.act,
-		       `+api.MyAnswerItemColumnsForTest+`
+		       `+access.MyAnswerItemColumnsForTest+`
 		from mine m
 		join asks a on a.id = m.ask_id::uuid`+inboxsql.AskedOfPersonJoins+`
 		where true `+where+`

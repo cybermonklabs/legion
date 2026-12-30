@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -413,4 +414,66 @@ func ActorIdentity(actor model.Actor) string {
 		return "user:" + model.CanonicalLogin(actor.ID)
 	}
 	return actor.Kind + ":" + actor.ID
+}
+
+type EditAskV2Input struct {
+	EditAskInput `dispatch:"private"`
+	AskedOf      *string `json:"asked_of"`
+}
+
+type AnswerAskStateInput struct {
+	State          string `json:"state"`
+	AnswerAskInput `dispatch:"private"`
+}
+
+type ResolveAskStateInput struct {
+	State  string       `json:"state"`
+	Reason string       `json:"reason" required:"true"`
+	Actor  *model.Actor `json:"actor"`
+}
+
+type DeclineAskStateInput struct {
+	State  string       `json:"state"`
+	Reason *string      `json:"reason"`
+	Actor  *model.Actor `json:"actor"`
+}
+
+func AskEditShapeRefusal(input EditAskV2Input) error {
+	reword := input.Question != nil || input.Options != nil || input.Multiple != nil || input.Urgency != nil
+	if input.AskedOf != nil && reword {
+		return Errorf(apicode.InvalidAsk, "a PATCH of an ask rewords it or hands it on (asked_of), not both; send them as two requests")
+	}
+	return nil
+}
+
+func AnswerChangesNothing(ask model.Ask, body AnswerAskStateInput, actor model.Actor) bool {
+	sent, current := body, body
+	if sent.Text != nil {
+		lined := pmdoc.LineFeeds(*sent.Text)
+		sent.Text = &lined
+	}
+	current.Selected, current.Text = ask.Answer.Selected, ask.Answer.Text
+	return PutChangesNothing(sent, current, SetBy(model.CanonicalLogin(ask.Answer.User)), actor.ID)
+}
+
+func ResolveChangesNothing(ask model.Ask, body ResolveAskStateInput, actor model.Actor) bool {
+	resolution := ask.Resolution
+	if ask.State != "resolved" || resolution == nil || resolution.Kind != body.State {
+		return false
+	}
+	sent, current := body, body
+	sent.Reason, current.Reason = strings.TrimSpace(pmdoc.LineFeeds(sent.Reason)), pmdoc.LineFeeds(resolution.Reason)
+	return PutChangesNothing(sent, current, SetBy(ActorIdentity(resolution.Actor)), ActorIdentity(actor))
+}
+
+func DeclineChangesNothing(ask model.Ask, body DeclineAskStateInput, actor model.Actor) bool {
+	resolution := ask.Resolution
+	if ask.State != "resolved" || resolution == nil || resolution.Kind != model.AskResolutionDeclined {
+		return false
+	}
+	note := DeclineNote(body.Reason)
+	stored := pmdoc.LineFeeds(resolution.Reason)
+	sent, current := body, body
+	sent.Reason, current.Reason = &note, &stored
+	return PutChangesNothing(sent, current, SetBy(ActorIdentity(resolution.Actor)), ActorIdentity(actor))
 }

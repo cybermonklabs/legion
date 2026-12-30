@@ -1,15 +1,10 @@
 package api
 
 import (
-	"maps"
 	"net/http"
-	"net/url"
-	"slices"
-	"strings"
 
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/dispatch/text/nuljson"
 )
 
 // refuseUnstorableParameters serves handler only when none of the request's path or query
@@ -30,24 +25,5 @@ func unstorableParameter(r *http.Request, wildcards []string) *core.ApiError {
 			return refusal
 		}
 	}
-	return unstorableQuery(r.URL.RawQuery)
-}
-
-func unstorableQuery(raw string) *core.ApiError {
-	if strings.IndexByte(raw, '%') < 0 && text.Storable(raw) {
-		return nil
-	}
-	query, _ := url.ParseQuery(raw)
-	for _, name := range slices.Sorted(maps.Keys(query)) {
-		field := "query parameter " + nuljson.NulEscaped(name)
-		if refusal := core.UnstorableText(field, name); refusal != nil {
-			return refusal
-		}
-		for _, value := range query[name] {
-			if refusal := core.UnstorableText(field, value); refusal != nil {
-				return refusal
-			}
-		}
-	}
-	return nil
+	return apiaccess.UnstorableQuery(r.URL.RawQuery)
 }

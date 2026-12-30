@@ -8,8 +8,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -24,7 +26,7 @@ func (s *server) resolverOf(of core.ProjectPathForAPI) (core.ProjectResolver, bo
 	case core.ProjectPathAskForAPI:
 		return s.projectOfAsk, true
 	case core.ProjectPathCommentForAPI:
-		return s.projectOfComment, true
+		return (&conversations.Server{Server: s.Server}).ProjectOfComment, true
 	case core.ProjectPathMessageForAPI:
 		return s.projectOfMessage, true
 	case core.ProjectPathResultForAPI:
@@ -44,7 +46,7 @@ func pathObjectOf(collection, wildcard string) core.ProjectPathForAPI {
 
 func (s *server) secondProjectResolverFor(route core.ApiRoute) core.ProjectResolver {
 	if route.ProjectOf == core.ProjectPathResultForAPI {
-		return projectOfRetractedCheck
+		return checks.ProjectOfRetractedCheck
 	}
 	return nil
 }
@@ -81,37 +83,7 @@ func (s *server) projectOfMarkedDocument(ctx context.Context, q core.Queryer, pa
 }
 
 func (s *server) projectOfAsk(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {
-	return askProject(ctx, q, path.PathValue("id"))
-}
-
-func askProject(ctx context.Context, q core.Queryer, id string) (string, bool, error) {
-	id, ok := core.PostgresUUID(id)
-	if !ok {
-		return "", false, nil
-	}
-	return core.ScanProjectKey(q.QueryRow(ctx, `
-		select coalesce(i.project_key, ar.project_key, ''), coalesce(p.visibility = 'private', false)
-		from asks a`+inboxsql.AskedOfPersonJoins+`
-		where a.id = $1
-	`, id))
-}
-
-func (s *server) projectOfComment(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {
-	return commentProject(ctx, q, path.PathValue("id"))
-}
-
-func commentProject(ctx context.Context, q core.Queryer, id string) (string, bool, error) {
-	id, ok := core.PostgresUUID(id)
-	if !ok {
-		return "", false, nil
-	}
-	return core.ScanProjectKey(q.QueryRow(ctx, `
-		select coalesce(i.project_key, ar.project_key, ''), coalesce(p.visibility = 'private', false)
-		from comments c
-		left join issues i on i.key = c.issue_key
-		left join artifacts ar on ar.id = c.artifact_id`+inboxsql.OwnerProjectJoin+`
-		where c.id = $1
-	`, id))
+	return core.AskProject(ctx, q, path.PathValue("id"))
 }
 
 func (s *server) projectOfMessage(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {

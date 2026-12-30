@@ -45,10 +45,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&server{Server: s}).putAskStateV2,
 		Resource: "state", Kind: core.KindStateForAPI,
 		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]any{
-			"answered":  answerAskStateInput{},
-			"resolved":  resolveAskStateInput{},
-			"retracted": resolveAskStateInput{},
-			"declined":  declineAskStateInput{},
+			"answered":  core.AnswerAskStateInput{},
+			"resolved":  core.ResolveAskStateInput{},
+			"retracted": core.ResolveAskStateInput{},
+			"declined":  core.DeclineAskStateInput{},
 		}},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: core.AskWriteV2{},

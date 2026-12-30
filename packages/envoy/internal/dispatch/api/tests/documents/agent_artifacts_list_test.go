@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -95,7 +95,7 @@ func TestAnAgentsConversationListsOnlyItsNewestFiles(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	const session = "s-many-files"
-	held := api.AgentArtifactsListMaxForTest + 1
+	held := access.AgentArtifactsListMaxForTest + 1
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into artifacts (session_id, slug, name, kind, created_by, created_at)
 		select $1, 'file-' || n, 'file-' || n || '.png', 'image', '{"kind":"user","id":"alice"}',
@@ -109,8 +109,8 @@ func TestAnAgentsConversationListsOnlyItsNewestFiles(t *testing.T) {
 		t.Fatalf("list %s: status=%d body=%s", session, response.Code, response.Body.String())
 	}
 	got := apitest.DecodeBody[[]model.Artifact](t, response)
-	if len(got) != api.AgentArtifactsListMaxForTest {
-		t.Fatalf("a conversation holding %d files lists %d, want the newest %d", held, len(got), api.AgentArtifactsListMaxForTest)
+	if len(got) != access.AgentArtifactsListMaxForTest {
+		t.Fatalf("a conversation holding %d files lists %d, want the newest %d", held, len(got), access.AgentArtifactsListMaxForTest)
 	}
 	for index, artifact := range got {
 		if want := fmt.Sprintf("file-%d", held-index); artifact.Slug != want {

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
@@ -65,7 +66,7 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id, in
 		return askRewriteStart{}, "", false, err
 	}
 	defer tx.Rollback(ctx)
-	unlocked, err := s.loadAsk(ctx, tx, id)
+	unlocked, err := s.LoadAsk(ctx, tx, id)
 	if err != nil {
 		return askRewriteStart{}, "", false, err
 	}
@@ -77,7 +78,7 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id, in
 	if _, _, err := core.OwnerStatus(ctx, core.OwnerOf(unlocked.IssueKey, unlocked.ArtifactID), core.LockedOwnerRead(tx), core.RefusesDeleted); err != nil {
 		return askRewriteStart{}, project, true, err
 	}
-	ask, document, scope, err := s.readAskForTransition(ctx, tx, id)
+	ask, document, scope, err := s.ReadAskForTransition(ctx, tx, id)
 	if err != nil {
 		return askRewriteStart{}, project, true, err
 	}
@@ -501,7 +502,7 @@ func refineTake(run askRewriteRun, applied askRewriteWrite, ask model.Ask, row a
 }
 
 func (s *server) refineTakes(ctx context.Context, run askRewriteRun, applied askRewriteWrite) (bool, string, error) {
-	ask, err := s.loadAsk(ctx, s.Deps.Store.Pool, run.askID)
+	ask, err := s.LoadAsk(ctx, s.Deps.Store.Pool, run.askID)
 	if err != nil {
 		return false, "", err
 	}
@@ -523,7 +524,7 @@ func (s *server) writeRunRewrite(ctx context.Context, run askRewriteRun, rewrite
 	defer tx.Rollback(ctx)
 	documentCtx, ledger := s.Deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
-	unlocked, err := s.loadAsk(ctx, tx, run.askID)
+	unlocked, err := s.LoadAsk(ctx, tx, run.askID)
 	if err != nil {
 		return askRewriteWrite{}, "", err
 	}
@@ -536,7 +537,7 @@ func (s *server) writeRunRewrite(ctx context.Context, run askRewriteRun, rewrite
 	if _, _, err := core.OwnerStatus(documentCtx, core.OwnerOf(unlocked.IssueKey, unlocked.ArtifactID), core.LockedOwnerRead(tx), core.RefusesDeleted); err != nil {
 		return refused(err)
 	}
-	ask, document, scope, err := s.readAskForTransition(documentCtx, tx, run.askID)
+	ask, document, scope, err := s.ReadAskForTransition(documentCtx, tx, run.askID)
 	if err != nil {
 		return askRewriteWrite{}, "", err
 	}
@@ -621,9 +622,9 @@ func (s *server) rewriteDecisionBlock(ctx context.Context, tx pgx.Tx, ledger *do
 	return rewritten, event, err
 }
 
-func rewriteWording(rewrite reviewer.Text) askWording {
+func rewriteWording(rewrite reviewer.Text) apiMoveCore.AskWording {
 	question, multiple := lineending.ToLF(rewrite.Body), rewrite.Multiple
-	wording := askWording{Question: &question, Multiple: &multiple}
+	wording := apiMoveCore.AskWording{Question: &question, Multiple: &multiple}
 	if rewrite.Options != nil {
 		options := make([]model.AskOption, len(rewrite.Options))
 		for i, option := range rewrite.Options {

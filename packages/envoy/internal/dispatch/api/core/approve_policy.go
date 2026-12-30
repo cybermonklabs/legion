@@ -3,6 +3,8 @@ package core
 import (
 	"fmt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"slices"
 	"strings"
 )
@@ -108,4 +110,19 @@ func (d *V2Request) StateOutside(allowed []string) (string, bool) {
 func PersonPodDecisionRefusal(why string) string {
 	return "this request's credential is a person's pod's token, which acts for its person but is not that person, and " +
 		why + ": nothing was recorded"
+}
+
+func PersonPodRefusal(credential *model.Credential, decision string) error {
+	if credential == nil || !credential.PersonPod {
+		return nil
+	}
+	return Errorf(apicode.PersonPodToken, "%s", PersonPodDecisionRefusal(decision+" is the person's own decision"))
+}
+
+func ApproveOnlyAnswerRefusal(approveOnly bool, kind string) error {
+	if approveOnly && kind != "approval" {
+		return Errorf(apicode.ApproveOnlyToken,
+			"this request's credential is an approve-only token, which answers an approval request and no other ask, and this ask is a %s: nothing was recorded", kind)
+	}
+	return nil
 }

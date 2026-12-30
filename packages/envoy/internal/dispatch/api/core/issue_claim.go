@@ -226,3 +226,19 @@ type ClaimAnswer struct {
 	model.Issue
 	LegionManagedStatus *bool `json:"legion_managed_status,omitempty"`
 }
+
+func TakeRule(force bool) PersonRule {
+	return PersonRule{Override: force, Forcible: true}
+}
+
+type ClaimIssueInput struct {
+	Actor *model.Actor `json:"actor"`
+	Force bool         `json:"force"`
+}
+
+func ClaimTakeRefusal(before model.Issue, actor model.Actor, rule PersonRule, judged Judgement, now time.Time) error {
+	if before.ClosedAt != nil {
+		return Errorf(apicode.IssueClosed, "issue is closed")
+	}
+	return ClaimBlockedBy(before.Claim, actor, rule, judged, now)
+}

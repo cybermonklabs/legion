@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -138,7 +139,7 @@ func (s *server) gateApproveOnlyAskAnswer(route core.ApiRoute, next http.Handler
 		case errors.Is(err, pgx.ErrNoRows) && route.Version == core.ApiV2:
 			err = core.AskNotFoundV2(id)
 		case err == nil:
-			err = approveOnlyAnswerRefusal(true, kind)
+			err = core.ApproveOnlyAnswerRefusal(true, kind)
 		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -170,24 +171,9 @@ func (s *server) refusePersonPodDecision(w http.ResponseWriter, r *http.Request,
 	if !ok {
 		return true
 	}
-	if err := personPodRefusal(credential, decision); err != nil {
+	if err := apiMoveCore.PersonPodRefusal(credential, decision); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return true
 	}
 	return false
-}
-
-func personPodRefusal(credential *model.Credential, decision string) error {
-	if credential == nil || !credential.PersonPod {
-		return nil
-	}
-	return core.Errorf(apicode.PersonPodToken, "%s", core.PersonPodDecisionRefusal(decision+" is the person's own decision"))
-}
-
-func approveOnlyAnswerRefusal(approveOnly bool, kind string) error {
-	if approveOnly && kind != "approval" {
-		return core.Errorf(apicode.ApproveOnlyToken,
-			"this request's credential is an approve-only token, which answers an approval request and no other ask, and this ask is a %s: nothing was recorded", kind)
-	}
-	return nil
 }

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -66,7 +67,7 @@ func TestAgentPodsAnswersEachNamedSessionWithABinding(t *testing.T) {
 		if !strings.Contains(response.Body.String(), `"disk_bytes":null`) {
 			t.Errorf("GET %s/agents/pods: body = %s, want disk_bytes null where the reader measured no use", prefix, response.Body.String())
 		}
-		answer := apitest.DecodeBody[core.PageForTest[api.AgentPodRowForTest]](t, response)
+		answer := apitest.DecodeBody[core.PageForTest[access.AgentPodRowForTest]](t, response)
 		if len(answer.Items) != 1 {
 			t.Fatalf("GET %s/agents/pods: items = %+v, want only the session with a binding", prefix, answer.Items)
 		}
@@ -97,7 +98,7 @@ func TestAgentPodsAnswersEmptyWhenTelemetryIsNotConfigured(t *testing.T) {
 				prefix, response.Code, response.Body.String())
 			continue
 		}
-		if items := apitest.DecodeBody[core.PageForTest[api.AgentPodRowForTest]](t, response).Items; len(items) != 0 {
+		if items := apitest.DecodeBody[core.PageForTest[access.AgentPodRowForTest]](t, response).Items; len(items) != 0 {
 			t.Errorf("GET %s/agents/pods: items = %+v, want none", prefix, items)
 		}
 	}
@@ -166,7 +167,7 @@ func TestAgentPodsIgnoresUntrustedRosterHosts(t *testing.T) {
 					t.Fatalf("%s: status %d: %s", prefix, response.Code, response.Body.String())
 				}
 				var pods []string
-				for _, row := range apitest.DecodeBody[core.PageForTest[api.AgentPodRowForTest]](t, response).Items {
+				for _, row := range apitest.DecodeBody[core.PageForTest[access.AgentPodRowForTest]](t, response).Items {
 					pods = append(pods, row.Pod)
 				}
 				var want []string

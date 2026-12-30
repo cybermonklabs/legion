@@ -9,11 +9,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	apiMoveContext "context"
+	"errors"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"time"
 )
 
 var (
@@ -513,4 +516,36 @@ func (s *Server) judgeIssueCreateWrite(ctx context.Context, q Queryer, writer Is
 		}
 	}
 	return nil, nil
+}
+
+var (
+	_ = DeclareCapabilityJudge("PUT /api/v2/issues/{key}/claim", func(apiMoveServer *Server, arg0 apiMoveContext.Context, arg1 Queryer, arg2 RuleCaller, arg3 RuleStep) (*RuleAtCall, error) {
+		return (&(*apiMoveServer)).judgeIssueClaim(arg0, arg1, arg2, arg3)
+	})
+)
+
+func (s *Server) judgeIssueClaim(ctx context.Context, q Queryer, caller RuleCaller, step RuleStep) (*RuleAtCall, error) {
+	input := step.Decoded.Body.(ClaimIssueInput)
+	writer, err := IssueWriterOf(ctx, q, caller, input.Actor)
+	if err != nil {
+		return nil, err
+	}
+	if input.Force {
+		if err := FieldScopeRefusal(caller.Credential, model.ScopePerson); err != nil {
+			return nil, err
+		}
+	}
+	before, err := s.LoadIssue(ctx, q, step.Path.PathValue("key"))
+	if err != nil {
+		return nil, err
+	}
+	return ClaimAtCall(ClaimTakeRefusal(before, writer.Actor, TakeRule(input.Force), Judgement{Holder: before.Claim}, time.Now()))
+}
+
+func ClaimAtCall(err error) (*RuleAtCall, error) {
+	if errors.Is(err, ErrHolderUnjudged) {
+		return RuleAtCallOf(apicode.IssueClaimed,
+			"a session holds the claim, and only its liveness, which the Envoy listener answers, decides whether it keeps it"), nil
+	}
+	return nil, err
 }

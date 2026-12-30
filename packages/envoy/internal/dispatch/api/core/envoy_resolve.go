@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 )
 
 var ErrStaleResolution = errors.New("listener resolution is stale")
@@ -36,4 +37,11 @@ func HasCapability(capabilities []string, value string) bool {
 		}
 	}
 	return false
+}
+
+func AdvertisesDelivery(target dispatchenvoy.Session, delivery string) bool {
+	if target.State == dispatchenvoy.StateStopped && len(target.Capabilities) == 0 {
+		return true
+	}
+	return HasCapability(target.Capabilities, delivery)
 }

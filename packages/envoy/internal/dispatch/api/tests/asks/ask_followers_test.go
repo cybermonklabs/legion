@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -67,8 +69,8 @@ func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T)
 		t.Run(route.name, func(t *testing.T) {
 			listener.Mu.Lock()
 			listener.Interests[sessionB] = []string{
-				api.IssueSubscriberBaseForTest(issue.Key) + ".>",
-				api.DocumentSubscriberBaseForTest(document.Project, document.Slug) + ".>",
+				issues.IssueSubscriberBaseForTest(issue.Key) + ".>",
+				documents.DocumentSubscriberBaseForTest(document.Project, document.Slug) + ".>",
 			}
 			listener.Mu.Unlock()
 			send := func(caller *testserver.BrokerCaller, token, key string) *httptest.ResponseRecorder {

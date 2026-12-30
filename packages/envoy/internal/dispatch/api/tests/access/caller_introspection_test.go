@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -294,23 +295,23 @@ func driveCallerIntrospectionAdmission(t *testing.T, routes []core.ApiRouteForTe
 	cut := asof.CutAt(apitest.DatabaseClock(t, database).Add(-time.Hour))
 	expected := map[string]struct {
 		refusal string
-		want    api.MeV2ForTest
+		want    access.MeV2ForTest
 	}{
-		"browser":            {want: api.MeV2ForTest{Kind: "user", Person: new(apitest.BrokerTestPerson)}},
-		"person-broker":      {want: api.MeV2ForTest{Kind: "agent", Person: new(apitest.BrokerTestPerson), Session: new(apitest.BrokerTestSession)}},
-		"person-pod":         {want: api.MeV2ForTest{Kind: "agent", Person: new(apitest.BrokerTestPerson), Session: new(apitest.BrokerTestSession)}},
-		"project-scoped":     {want: api.MeV2ForTest{Kind: "agent", Person: new(apitest.BrokerTestPerson), Session: new(apitest.BrokerTestSession)}},
-		"service-broker":     {want: api.MeV2ForTest{Kind: "agent", Service: new(apitest.BrokerTestService), Session: new(apitest.BrokerTestSession), SignInRequired: true}},
-		"box-sign-in":        {want: api.MeV2ForTest{Kind: "agent", Person: new(apitest.BrokerTestPerson), Session: new(apitest.BrokerTestSession), Scopes: []string{"person", "approve"}}},
+		"browser":            {want: access.MeV2ForTest{Kind: "user", Person: new(apitest.BrokerTestPerson)}},
+		"person-broker":      {want: access.MeV2ForTest{Kind: "agent", Person: new(apitest.BrokerTestPerson), Session: new(apitest.BrokerTestSession)}},
+		"person-pod":         {want: access.MeV2ForTest{Kind: "agent", Person: new(apitest.BrokerTestPerson), Session: new(apitest.BrokerTestSession)}},
+		"project-scoped":     {want: access.MeV2ForTest{Kind: "agent", Person: new(apitest.BrokerTestPerson), Session: new(apitest.BrokerTestSession)}},
+		"service-broker":     {want: access.MeV2ForTest{Kind: "agent", Service: new(apitest.BrokerTestService), Session: new(apitest.BrokerTestSession), SignInRequired: true}},
+		"box-sign-in":        {want: access.MeV2ForTest{Kind: "agent", Person: new(apitest.BrokerTestPerson), Session: new(apitest.BrokerTestSession), Scopes: []string{"person", "approve"}}},
 		"results-only":       {refusal: "RESULTS_ONLY_TOKEN"},
 		"approve-only":       {refusal: "APPROVE_ONLY_TOKEN"},
-		"delegated":          {want: api.MeV2ForTest{Kind: "agent", Person: new(apitest.BrokerTestPerson), Session: new(apitest.BrokerTestSession)}},
-		"read-only-broker":   {want: api.MeV2ForTest{Kind: "agent", Service: new(apitest.BrokerTestReader), Session: new(apitest.BrokerTestSession), Scopes: []string{"read"}}},
-		"cut":                {want: api.MeV2ForTest{Kind: "agent", Person: new(apitest.BrokerTestPerson), Session: new(apitest.BrokerTestSession), Cut: new(core.CutTextForTest(cut.Time())), Scopes: []string{"person", "read"}}},
-		"read-only-personal": {want: api.MeV2ForTest{Kind: "agent", Person: new(apitest.BrokerTestPerson), Scopes: []string{"read"}}},
-		"writing-personal":   {want: api.MeV2ForTest{Kind: "agent", Person: new(apitest.BrokerTestPerson), Scopes: []string{"person"}}},
-		"shared-agent":       {want: api.MeV2ForTest{Kind: "agent"}},
-		"service-token":      {want: api.MeV2ForTest{Kind: "agent", Service: new(apitest.ServiceTokenSubject)}},
+		"delegated":          {want: access.MeV2ForTest{Kind: "agent", Person: new(apitest.BrokerTestPerson), Session: new(apitest.BrokerTestSession)}},
+		"read-only-broker":   {want: access.MeV2ForTest{Kind: "agent", Service: new(apitest.BrokerTestReader), Session: new(apitest.BrokerTestSession), Scopes: []string{"read"}}},
+		"cut":                {want: access.MeV2ForTest{Kind: "agent", Person: new(apitest.BrokerTestPerson), Session: new(apitest.BrokerTestSession), Cut: new(core.CutTextForTest(cut.Time())), Scopes: []string{"person", "read"}}},
+		"read-only-personal": {want: access.MeV2ForTest{Kind: "agent", Person: new(apitest.BrokerTestPerson), Scopes: []string{"read"}}},
+		"writing-personal":   {want: access.MeV2ForTest{Kind: "agent", Person: new(apitest.BrokerTestPerson), Scopes: []string{"person"}}},
+		"shared-agent":       {want: access.MeV2ForTest{Kind: "agent"}},
+		"service-token":      {want: access.MeV2ForTest{Kind: "agent", Service: new(apitest.ServiceTokenSubject)}},
 	}
 	for _, class := range testserver.CredentialClasses(t, issuer, cut, rig) {
 		credential, named := expected[class.Name]
@@ -327,7 +328,7 @@ func driveCallerIntrospectionAdmission(t *testing.T, routes []core.ApiRouteForTe
 				if me.Code != http.StatusOK {
 					t.Fatalf("GET /api/v2/me = %d %s, want 200", me.Code, me.Body)
 				}
-				got := apitest.DecodeBody[api.MeV2ForTest](t, me)
+				got := apitest.DecodeBody[access.MeV2ForTest](t, me)
 				want := credential.want
 				if got.Kind != want.Kind || !core.StringPointersEqualForTest(got.Person, want.Person) ||
 					!core.StringPointersEqualForTest(got.Service, want.Service) || !core.StringPointersEqualForTest(got.Session, want.Session) ||

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 
+	pgx "github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -235,3 +236,15 @@ func V2RequestBodyReadForTest(v *V2Request) bool { return v.BodyRead }
 func V2RequestMembersForTest(v *V2Request) map[string]json.RawMessage { return v.Members }
 
 var V2UploadForTest = v2Upload
+
+// What the tests of rest alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+var ErrSweepCutoffForTest = ErrSweepCutoff
+
+type SettlementTxFieldsForTest struct {
+	Tx     pgx.Tx
+	Cutoff SweepCutoff
+}
+
+var SweepPassErrorForTest = SweepPassError

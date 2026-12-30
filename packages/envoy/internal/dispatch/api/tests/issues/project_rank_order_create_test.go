@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -56,7 +56,7 @@ func TestAProjectCreateInsertsItsRankOrderRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(t.Context()) }()
-	committed, err := api.DeliveryRankCutover(deps, "6648664866486648664866486648664866486648")(t.Context(), tx)
+	committed, err := access.DeliveryRankCutover(deps, "6648664866486648664866486648664866486648")(t.Context(), tx)
 	if err != nil {
 		t.Fatalf("make the delivery-rank cutover: %v", err)
 	}

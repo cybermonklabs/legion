@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -491,7 +491,7 @@ func TestRelatedRouteExcludeIssuesLeavesEveryNamedIssueOut(t *testing.T) {
 	if owners := apitest.RelatedOwners(apitest.DecodeBody[apitest.TestSuggestions](t, body)); !slices.Equal(owners, []string{keeper}) {
 		t.Fatalf("POST related owners = %v, want only %s", owners, keeper)
 	}
-	tooMany := make([]string, api.RelatedExcludeLimitForTest+1)
+	tooMany := make([]string, access.RelatedExcludeLimitForTest+1)
 	for index := range tooMany {
 		tooMany[index] = keeper
 	}

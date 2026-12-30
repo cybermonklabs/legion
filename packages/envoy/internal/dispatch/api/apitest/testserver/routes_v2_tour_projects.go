@@ -11,7 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
@@ -180,7 +180,7 @@ func projectsTourSteps() []TourStep {
 				starting := apitest.SeedLegionIssue(t, tour.Database, project, 2, "Starting issue waiting for a slot", "a", nil, "")
 				return TourRequest{
 					Path: map[string]string{"key": project},
-					Body: api.DeliveryRankRequestForTest{
+					Body: access.DeliveryRankRequestForTest{
 						Returned: []string{returned},
 						Starting: []string{starting},
 						Holding:  []string{returned},

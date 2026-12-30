@@ -104,7 +104,7 @@ func deliveryWriteRoutes() map[string]string {
 		name := route.Method + " " + route.Pattern
 		var why []string
 		for _, request := range routeRequestTypes(route) {
-			if request == reflect.TypeFor[core.CommentInputForTest]() || request == reflect.TypeFor[api.EditCommentInputForTest]() {
+			if request == reflect.TypeFor[core.CommentInputForTest]() || request == reflect.TypeFor[core.EditCommentInputForTest]() {
 				why = append(why, "its request is "+request.Name())
 			}
 			for _, member := range deliveryMembersOf(request) {

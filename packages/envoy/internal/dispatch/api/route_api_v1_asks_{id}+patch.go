@@ -45,7 +45,7 @@ var routePatchV1AsksId = core.DeclareRoute(core.RouteDecl{
 	WritesContent: true,
 	ID:            &core.IdRoute{Kind: "ask", NotFound: apicode.NotFound},
 	HidesRow:      core.MissingRowV1,
-	Shape:         core.RouteShape{Status: http.StatusOK, Response: core.ShapedAsk{}, Request: editAskInput{}},
+	Shape:         core.RouteShape{Status: http.StatusOK, Response: core.ShapedAsk{}, Request: core.EditAskInput{}},
 
 	DecisionBlockExempt: askEditExemption,
 })

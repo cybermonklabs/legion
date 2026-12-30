@@ -118,3 +118,8 @@ func MemberKindOf(viewer model.Viewer, resolved bool) *string {
 	}
 	return new(string(model.MemberFull))
 }
+
+type DirectoryPerson struct {
+	Name  *string `json:"name"`
+	Email string  `json:"email"`
+}

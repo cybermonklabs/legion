@@ -482,3 +482,8 @@ var ServerPrioritySideDropsForTest = (*Server).prioritySideDrops
 var V2PersonScopeForTest = V2PersonScope
 
 var WriteIssueComponentsForTest = writeIssueComponents
+
+// What the tests of issues alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+type LensKindReadForTest = LensKindRead

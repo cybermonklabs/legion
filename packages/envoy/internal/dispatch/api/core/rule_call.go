@@ -146,3 +146,10 @@ func (step RuleStep) LeftOutRefusal(err error) *ApiError {
 	}
 	return refusal
 }
+
+func StepActingPerson(ctx context.Context, q Queryer, caller RuleCaller, step RuleStep) (model.Actor, error) {
+	if err := RouteScopeRefusal(caller.Credential, RouteScopeSet{model.ScopePerson}); err != nil {
+		return model.Actor{}, err
+	}
+	return ActingPersonOf(ctx, q, caller.Actor, step.Decoded.SessionSent())
+}

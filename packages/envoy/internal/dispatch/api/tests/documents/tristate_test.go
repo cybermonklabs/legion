@@ -8,7 +8,6 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -59,7 +58,7 @@ func TestEachRequestFieldDecoderReadsAbsentNullAndAValue(t *testing.T) {
 			{raw: `"nope"`, code: apicode.InvalidProject},
 		}},
 		{"answer precondition", testDecoderValue(func(raw json.RawMessage) (*string, bool, error) {
-			return api.ParseAnswerPreconditionForTest("expected_answer_at", raw)
+			return core.ParseAnswerPreconditionForTest("expected_answer_at", raw)
 		}), nil, []valueCase{
 			{raw: `"null"`, want: "null"},
 			{raw: `"2026-12-02T00:00:00Z"`, want: "2026-12-02T00:00:00Z"},

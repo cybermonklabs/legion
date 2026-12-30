@@ -5,6 +5,7 @@ import (
 
 	"time"
 
+	apiMoveContext "context"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox"
@@ -125,4 +126,96 @@ func (s *Server) anchorAtCall(ctx context.Context, q Queryer, owner Owner, ancho
 		return RuleAtCallOf(apicode.AnchorMissing, markFound), nil
 	}
 	return RuleAtCallOf(apicode.AnchorMissing, markFound), nil
+}
+
+var (
+	_ = DeclareCapabilityJudge("PATCH /api/v2/comments/{id}", func(apiMoveServer *Server, arg0 apiMoveContext.Context, arg1 Queryer, arg2 RuleCaller, arg3 RuleStep) (*RuleAtCall, error) {
+		return (&(*apiMoveServer)).judgeCommentEdit(arg0, arg1, arg2, arg3)
+	})
+	_ = DeclareCapabilityJudge("DELETE /api/v2/comments/{id}", func(apiMoveServer *Server, arg0 apiMoveContext.Context, arg1 Queryer, arg2 RuleCaller, arg3 RuleStep) (*RuleAtCall, error) {
+		return (&(*apiMoveServer)).judgeCommentDelete(arg0, arg1, arg2, arg3)
+	})
+)
+
+func (s *Server) judgeCommentEdit(ctx context.Context, q Queryer, caller RuleCaller, step RuleStep) (*RuleAtCall, error) {
+	input := step.Decoded.Body.(EditCommentInput)
+	writer, err := CorrectionActorOf(ctx, q, caller.Actor, caller.Human, input.Actor, "")
+	if err != nil {
+		return nil, err
+	}
+	input.Body = pmdoc.LineFeeds(input.Body)
+	prose := step.MemberSent("body")
+	if prose {
+		if err := EditCommentRefusal(input, false); err != nil {
+			return nil, err
+		}
+	}
+	comment, err := s.correctedComment(ctx, q, step.Path.PathValue("id"), writer, "edit")
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.CommentArtifactName(ctx, q, comment); err != nil {
+		return MissingRowAtCall(err, AnchorDocumentAtCall())
+	}
+	if prose {
+		index, err := refs.ReadItemIndex(ctx, q, refs.ItemComment, comment.ID)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := refs.PlanItemIndex(index.Edited(), refs.ItemComment, comment.ID, input.Body, s.Deps.Origins, time.Now(), nil, input.CarriedEdit()); err != nil {
+			return nil, CarriedBlocksRefusal(err)
+		}
+	}
+	return s.ThreadMarkAtCall(ctx, q, comment)
+}
+
+func (s *Server) judgeCommentDelete(ctx context.Context, q Queryer, caller RuleCaller, step RuleStep) (*RuleAtCall, error) {
+	input, _ := step.Decoded.Body.(ActorInput)
+	writer, err := CorrectionActorOf(ctx, q, caller.Actor, caller.Human, input.Actor, "")
+	if err != nil {
+		return nil, err
+	}
+	comment, err := s.correctedComment(ctx, q, step.Path.PathValue("id"), writer, "delete")
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.CommentArtifactName(ctx, q, comment); err != nil {
+		return MissingRowAtCall(err, AnchorDocumentAtCall())
+	}
+	if comment.Suggestion != nil && comment.Anchor != nil && comment.Suggestion.Accepted == nil {
+		artifact, err := LoadArtifactRowByID(ctx, q, comment.Anchor.ArtifactID)
+		if err != nil {
+			return nil, err
+		}
+		if plan, err := JudgePlanSuggestionRemoval(ctx, q, caller.Writing(writer), artifact); err != nil || plan != nil {
+			return plan, err
+		}
+		return RuleAtCallOf(apicode.InvalidOp,
+			"the pending suggestion is rejected out of the live document, which only the call itself writes"), nil
+	}
+	return s.ThreadMarkAtCall(ctx, q, comment)
+}
+
+func (s *Server) correctedComment(ctx context.Context, q Queryer, id string, writer model.Actor, verb string) (model.Comment, error) {
+	comment, err := s.LoadComment(ctx, q, id)
+	if err != nil {
+		return model.Comment{}, err
+	}
+	if _, _, err := OwnerStatus(ctx, OwnerOf(comment.IssueKey, comment.ArtifactID), PooledOwnerRead(q), ReadsDeleted); err != nil {
+		return model.Comment{}, err
+	}
+	return comment, CommentCorrectionRefusal(comment, writer, verb)
+}
+
+func (s *Server) ThreadMarkAtCall(ctx context.Context, q Queryer, comment model.Comment) (*RuleAtCall, error) {
+	if comment.Anchor == nil {
+		if comment.ReplyTo == nil {
+			return nil, nil
+		}
+		root, err := s.LoadComment(ctx, q, *comment.ReplyTo)
+		if err != nil || root.Anchor == nil {
+			return nil, err
+		}
+	}
+	return ProjectMarkAtCall(), nil
 }

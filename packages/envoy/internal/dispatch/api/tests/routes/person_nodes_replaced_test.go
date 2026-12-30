@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -216,7 +217,7 @@ func replacedPersonNodesHandler(t *testing.T, served *api.ServerForTest) http.Ha
 			answer(w, r, r.PathValue("login"), []string{}, core.PageQueryForTest{Limit: limit, Offset: offset}, false)
 		},
 		"/api/v2/nodes": func(w http.ResponseWriter, r *http.Request) {
-			query := core.V2Query[api.PersonNodesV2QueryForTest](r)
+			query := core.V2Query[access.PersonNodesV2QueryForTest](r)
 			answer(w, r, *query.Person, append([]string{}, query.Project...), query.PageQuery, true)
 		},
 	}

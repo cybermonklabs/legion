@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -203,4 +204,16 @@ var writingServiceScopes = []string{ciphertoken.ProjectScopeNamed, ciphertoken.P
 
 func writesAsItsService(credential *model.Credential) bool {
 	return credential != nil && slices.Contains(writingServiceScopes, credential.ProjectScope)
+}
+
+func AskProject(ctx context.Context, q Queryer, id string) (string, bool, error) {
+	id, ok := PostgresUUID(id)
+	if !ok {
+		return "", false, nil
+	}
+	return ScanProjectKey(q.QueryRow(ctx, `
+		select coalesce(i.project_key, ar.project_key, ''), coalesce(p.visibility = 'private', false)
+		from asks a`+inboxsql.AskedOfPersonJoins+`
+		where a.id = $1
+	`, id))
 }

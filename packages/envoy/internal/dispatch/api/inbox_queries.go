@@ -43,22 +43,6 @@ func (s *server) completeSingleAskThread(ctx context.Context, who model.Actor, i
 	return nil
 }
 
-func (s *server) askRouteReachReader(ctx context.Context) func(*core.AskReach) {
-	_, atCut := asof.CutFrom(ctx)
-	var roster core.RouteRoster
-	loaded := false
-	return func(reach *core.AskReach) {
-		if reach.Route == nil || atCut {
-			return
-		}
-		if !loaded {
-			roster = s.RouteRosterOrUnknown(ctx)
-			loaded = true
-		}
-		reach.IssueRouteReach = roster.Reach(reach.Route)
-	}
-}
-
 func (rows *singleAskThreadRows) shape(id string, reader *core.DisplayTreeReader) core.AskThread {
 	return core.AskThread{
 		Replies:   core.ShapedComments(rows.replies, reader),

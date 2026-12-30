@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -51,14 +51,14 @@ func UnreadReplies(t *testing.T, handler http.Handler, login, sessionID string) 
 	return apitest.DecodeBody[map[string]core.UserAgentStateForTest](t, response)[sessionID]
 }
 
-func WindowEntry(t *testing.T, handler http.Handler, login, sessionID, rootID string) api.AgentConversationReadForTest {
+func WindowEntry(t *testing.T, handler http.Handler, login, sessionID, rootID string) access.AgentConversationReadForTest {
 	t.Helper()
-	window := apitest.DecodeBody[[]api.AgentConversationReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/"+sessionID+"/messages", nil, login))
+	window := apitest.DecodeBody[[]access.AgentConversationReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/"+sessionID+"/messages", nil, login))
 	for _, read := range window {
 		if read.Message.ID == rootID {
 			return read
 		}
 	}
 	t.Fatalf("window of %d conversations does not hold %s", len(window), rootID)
-	return api.AgentConversationReadForTest{}
+	return access.AgentConversationReadForTest{}
 }

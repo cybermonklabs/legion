@@ -297,3 +297,13 @@ func ScanAskRead(row pgx.Row, extra ...any) (model.Ask, *model.AskLastReply, err
 	reply.CreatedAt = TimestampValue(*repliedAt)
 	return ask, &reply, nil
 }
+
+func askWaitingOn(ctx context.Context, q Queryer, askID string) (string, error) {
+	var waitingOn string
+	if err := q.QueryRow(ctx, `select `+inboxsql.WaitingOnExpression+`
+		from asks a`+inboxsql.LastReplyJoin+`
+		where a.id = $1 and a.state = 'open'`, askID).Scan(&waitingOn); err != nil {
+		return "", fmt.Errorf("read ask waiting_on: %w", err)
+	}
+	return waitingOn, nil
+}

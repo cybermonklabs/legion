@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -64,11 +64,11 @@ func TestPriorityIDFromTitle(t *testing.T) {
 	t.Parallel()
 	for _, priorityCase := range readPriorityIDCases(t) {
 		title := priorityCase.Title
-		id := api.PriorityIDFromTitleForTest(title)
+		id := access.PriorityIDFromTitleForTest(title)
 		if id != priorityCase.ID {
 			t.Errorf("the title %q derives the id %q, want %q", title, id, priorityCase.ID)
 		}
-		if refusal := api.PriorityIDRefusalForTest(id); refusal != "" {
+		if refusal := access.PriorityIDRefusalForTest(id); refusal != "" {
 			t.Errorf("the title %q derives the id %q, which priorityIDRefusal refuses: %s", title, id, refusal)
 		}
 	}
@@ -97,7 +97,7 @@ func TestPriorityIDFromTitleThroughTheRoute(t *testing.T) {
 		accepted = append(accepted, made.ID)
 	}
 
-	named := strings.Repeat("n", api.PriorityIDMaxForTest+1)
+	named := strings.Repeat("n", access.PriorityIDMaxForTest+1)
 	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/priorities",
 		map[string]any{"id": named, "title": "A named id one past the bound"}, "alice")
 	code, text := testserver.RefusalOf(t, response)

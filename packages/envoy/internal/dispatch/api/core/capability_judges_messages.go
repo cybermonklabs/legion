@@ -5,6 +5,7 @@ import (
 
 	"time"
 
+	apiMoveContext "context"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -84,4 +85,19 @@ func (s *Server) JudgeMessageCreate(ctx context.Context, q Queryer, caller RuleC
 func MessageIndexRefusal(body string, origins text.Origins) error {
 	_, err := refs.PlanItemIndex(refs.ItemIndex{}, refs.ItemMessage, "", body, origins, time.Time{}, nil, nil)
 	return err
+}
+
+var (
+	_ = DeclareCapabilityJudge("POST /api/v2/agents/{session_id}/messages", func(apiMoveServer *Server, arg0 apiMoveContext.Context, arg1 Queryer, arg2 RuleCaller, arg3 RuleStep) (*RuleAtCall, error) {
+		return (&(*apiMoveServer)).judgeAgentMessage(arg0, arg1, arg2, arg3)
+	})
+)
+
+func (s *Server) judgeAgentMessage(ctx context.Context, q Queryer, caller RuleCaller, step RuleStep) (*RuleAtCall, error) {
+	actor, err := StepActingPerson(ctx, q, caller, step)
+	if err != nil {
+		return nil, err
+	}
+	input := step.Decoded.Body.(CreateAgentMessageInput)
+	return s.JudgeMessageCreate(ctx, q, caller, actor, nil, input.MessageTo(step.Path.PathValue("session_id")), step.MemberSent("body"))
 }

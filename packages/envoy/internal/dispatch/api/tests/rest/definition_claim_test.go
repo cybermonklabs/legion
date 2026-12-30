@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -187,11 +188,11 @@ func TestAClaimWithNoAnswerEndsAtItsLimitAndCountsNoAttempt(t *testing.T) {
 	claimed := make(chan error, 1)
 	go func() { claimed <- api.ServerResumeDefinitionForTest(served, t.Context(), id, "alice") }()
 	storetest.WaitForLockWaiters(t, holder, 1)
-	limit := fake.Now().Add(api.DefinitionClaimWaitForTest)
+	limit := fake.Now().Add(graph.DefinitionClaimWaitForTest)
 	if armed := fake.Armed(); !slices.ContainsFunc(armed, limit.Equal) {
 		t.Fatalf("a claim that waits for the database has the limits %v, want one at %v", armed, limit)
 	}
-	fake.Advance(api.DefinitionClaimWaitForTest)
+	fake.Advance(graph.DefinitionClaimWaitForTest)
 	if err := testwait.Receive(t, "the claim to end at its limit", claimed); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("the claim at its limit answered %v, want an error that wraps context.DeadlineExceeded", err)
 	}

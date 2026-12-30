@@ -2018,3 +2018,11 @@ func transactionVersionMarkdown(ctx context.Context, tx pgx.Tx, ledger *docs.Led
 	}
 	return stored.Text, err == nil, err
 }
+
+func FieldScopeRefusal(credential *model.Credential, scope string) error {
+	if credential.Holds(scope) {
+		return nil
+	}
+	return MissingScopeError(scope, fmt.Sprintf(
+		"this request's credential does not hold the %s scope, which this field requires", scope))
+}

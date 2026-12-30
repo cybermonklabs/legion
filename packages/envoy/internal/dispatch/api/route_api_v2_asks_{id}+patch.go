@@ -28,7 +28,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"let it read.",
 		Handler:  (&server{Server: s}).editAskV2,
 		Resource: "asks", Kind: core.KindItemForAPI, Key: "{id}",
-		Body:        core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: editAskV2Input{}},
+		Body:        core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.EditAskV2Input{}},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.AskWriteV2{}},
 		Authorities: []core.AuthorityRuleForAPI{askAskedOfAuthority},
 		Scope:       core.ScopeProjectForAPI, ProjectOf: core.ProjectPathAskForAPI, HidesRow: missingAskV2,

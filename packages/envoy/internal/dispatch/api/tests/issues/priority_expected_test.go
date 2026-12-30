@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -103,11 +103,11 @@ func TestPriorityPatchExpected(t *testing.T) {
 			t.Fatalf("the refusal %q names the title, whose expected is the one stored", text)
 		}
 
-		long := strings.Repeat("a", api.PriorityChangedQuoteMaxForTest) + "TAIL"
+		long := strings.Repeat("a", access.PriorityChangedQuoteMaxForTest) + "TAIL"
 		lands(t, "a long description", map[string]any{"description": long}, 1, "bob")
 		changed(t, "a description from before the long one", map[string]any{
 			"description": "Alice's reasons", "expected": map[string]any{"description": "Every pod runs it."},
-		}, `description is now "`+strings.Repeat("a", api.PriorityChangedQuoteMaxForTest)+`…"`)
+		}, `description is now "`+strings.Repeat("a", access.PriorityChangedQuoteMaxForTest)+`…"`)
 	})
 
 	t.Run("a matching expected writes", func(t *testing.T) {

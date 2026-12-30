@@ -19,7 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -511,8 +511,8 @@ func readCorpusAnswerFaultsAt(body displaymodel.Priorities, summary bool, multip
 		{"priorities with no newest event", undated, 0},
 		{"issues in flight under no priority by project", sumCounts(body.WorkUnderNoPriority.ByProject), multiple * readCorpusUnplaced},
 		{"pairs in backlog or icebox by priority", sumCounts(body.PriorityWorkParked.ByPriority), multiple * readCorpusBacklogPairs},
-		{"rows of work in flight under no priority", len(body.WorkUnderNoPriority.Issues), api.PriorityFaultRowsForTest},
-		{"rows of work in backlog or icebox", len(body.PriorityWorkParked.Issues), api.PriorityFaultRowsForTest},
+		{"rows of work in flight under no priority", len(body.WorkUnderNoPriority.Issues), access.PriorityFaultRowsForTest},
+		{"rows of work in backlog or icebox", len(body.PriorityWorkParked.Issues), access.PriorityFaultRowsForTest},
 	} {
 		if count.got != count.want {
 			faults = append(faults, fmt.Sprintf("%d %s, want %d", count.got, count.what, count.want))

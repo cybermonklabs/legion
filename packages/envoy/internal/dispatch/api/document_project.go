@@ -2,31 +2,25 @@ package api
 
 import (
 	"context"
-	"fmt"
+
 	"net/http"
-	"strings"
 
-	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func documentRowOf(route core.ApiRoute) core.ProjectPathForAPI {
 	switch {
-	case route.IDs != nil && route.IDs.Kind == "artifact", holdsSegments(route.Pattern, "/artifacts/{id}"):
+	case route.IDs != nil && route.IDs.Kind == "artifact", apiaccess.HoldsSegments(route.Pattern, "/artifacts/{id}"):
 		return core.ProjectPathArtifactForAPI
-	case holdsSegments(route.Pattern, "/marks/{kind}/{id}"):
+	case apiaccess.HoldsSegments(route.Pattern, "/marks/{kind}/{id}"):
 		return projectPathMarkedDocument
 	}
 	return core.ProjectPathNoneForAPI
-}
-
-func holdsSegments(pattern, part string) bool {
-	return strings.Contains(pattern+"/", part+"/")
 }
 
 // withinSeenDocument holds a route the sight gate admits every full member to while no statement
@@ -50,7 +44,7 @@ func (s *server) hiddenDocumentAnswer(route core.ApiRoute, of core.ProjectPathFo
 	if !readsDocumentByID(route, of) {
 		return missing
 	}
-	return markedByID(handler, missing)
+	return apiaccess.MarkedByID(handler, missing)
 }
 
 func readsDocumentByID(route core.ApiRoute, of core.ProjectPathForAPI) bool {
@@ -71,27 +65,22 @@ func (s *server) missingDocumentAnswer(route core.ApiRoute) http.HandlerFunc {
 	}
 }
 
-type documentSocket interface {
-	ServeHTTP(http.ResponseWriter, *http.Request)
-	RefuseHiddenDocument(http.ResponseWriter)
-}
-
-func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
+func (s *server) seenDocumentSocket(socket apiMoveDocuments.DocumentSocket) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		reader, judged := r.Context().Value(documentSocketReaderKey{}).(documentSocketReader)
+		reader, judged := r.Context().Value(apiMoveDocuments.DocumentSocketReaderKey{}).(apiMoveDocuments.DocumentSocketReader)
 		if !judged {
 			core.WriteError(w, r, apicode.DocSocketCredentialRefused, core.DocSocketCredentialRefusal)
 			return
 		}
-		if canonicalUUID(r.PathValue("room")) && !s.roomReadBy(r, reader.actor) {
+		if core.CanonicalUUID(r.PathValue("room")) && !s.roomReadBy(r, reader.Actor) {
 			if !s.refusedBySocketCheck(w, r) {
 				socket.RefuseHiddenDocument(w)
 			}
 			return
 		}
 		ctx := r.Context()
-		actor := reader.actor
-		if read, ok := ctx.Value(liveSocketReadKey{}).(core.LiveSocketRead); ok {
+		actor := reader.Actor
+		if read, ok := ctx.Value(apiaccess.LiveSocketReadKey{}).(core.LiveSocketRead); ok {
 			actor.Viewer = read.Viewer
 			if read.Epoch != s.SocketAccess.Epoch() {
 				viewer, err := s.ViewerOf(ctx, actor)
@@ -107,23 +96,23 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 			}
 			ctx = model.WithSocketReader(ctx, actor)
 		} else {
-			ctx = withSocketRequestReader(ctx, actor)
+			ctx = apiaccess.WithSocketRequestReader(ctx, actor)
 		}
 		if s.refusedBySocketCheck(w, r) {
 			return
 		}
-		reader.handOff.at = s.Clock().Now()
-		close(reader.handOff.done)
+		reader.HandOff.At = s.Clock().Now()
+		close(reader.HandOff.Done)
 		socket.ServeHTTP(w, r.WithContext(ctx))
 	}
 }
 
 func (s *server) refusedBySocketCheck(w http.ResponseWriter, r *http.Request) bool {
-	ended := socketCheckEndOf(r)
+	ended := apiaccess.SocketCheckEndOf(r)
 	if ended == nil {
 		return false
 	}
-	s.WriteAuthenticationError(w, r, socketCheckRefusal(ended))
+	s.WriteAuthenticationError(w, r, apiaccess.SocketCheckRefusal(ended))
 	return true
 }
 
@@ -143,43 +132,10 @@ func (s *server) roomReadBy(r *http.Request, reader model.Actor) bool {
 	return false
 }
 
-func canonicalUUID(value string) bool {
-	id, err := uuid.Parse(value)
-	return err == nil && id.String() == value
-}
-
 func (s *server) callerReads(ctx context.Context, caller model.Actor, project string) (bool, error) {
 	viewer, err := s.ViewerAt(ctx, caller)
 	if err != nil {
 		return false, err
 	}
 	return core.ViewerReads(viewer, project), nil
-}
-
-const documentProjectsByID = `select id::text, project_key from public.artifacts where id = any($1::uuid[]) and project_key is not null`
-
-func (s *server) hiddenDocuments(ctx context.Context, documents []string) (map[string]bool, error) {
-	if len(documents) == 0 {
-		return nil, nil
-	}
-	ctx = asof.WithoutCut(ctx)
-	rows, err := s.Deps.Store.Pool.Query(ctx, documentProjectsByID, documents)
-	if err != nil {
-		return nil, fmt.Errorf("read the projects of the documents a request names: %w", err)
-	}
-	projects, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct{ Key, Project string }])
-	if err != nil || len(projects) == 0 {
-		return nil, err
-	}
-	reads, err := s.RequestViewer(ctx)
-	if err != nil {
-		return nil, err
-	}
-	hidden := map[string]bool{}
-	for _, object := range projects {
-		if !core.ViewerReads(reads, object.Project) {
-			hidden[object.Key] = true
-		}
-	}
-	return hidden, nil
 }

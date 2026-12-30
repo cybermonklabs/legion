@@ -186,3 +186,7 @@ func ReadIssueRoleHolderSet(ctx context.Context, q Queryer, issueKey string) (Is
 func CompareRoleHolderOrder(aRole, aSession, bRole, bSession string) int {
 	return cmp.Or(legionclaim.CompareRoles(aRole, bRole), strings.Compare(aSession, bSession))
 }
+
+func LegionRoleTokenOf(key, role string) string {
+	return legionclaim.RoleToken(strings.ToLower(LegionProjectOf(key)), key, role)
+}

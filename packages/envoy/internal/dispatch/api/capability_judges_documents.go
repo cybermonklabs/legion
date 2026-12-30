@@ -4,16 +4,11 @@ import (
 	"context"
 	apiMoveContext "context"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
-	"github.com/sjawhar/envoy/internal/dispatch/specform"
+	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
 )
 
 var (
-	_ = core.DeclareCapabilityJudge("POST /api/v2/artifacts/{id}/approval-requests", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
-		return (&server{Server: apiMoveServer}).judgeApprovalRequest(arg0, arg1, arg2, arg3)
-	})
 	_ = core.DeclareCapabilityJudge("POST /api/v2/artifacts/{id}/plan-reviews", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
 		return (&server{Server: apiMoveServer}).judgePlanReview(arg0, arg1, arg2, arg3)
 	})
@@ -25,61 +20,8 @@ var (
 	})
 )
 
-func (s *server) judgeApprovalRequest(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
-	input := step.Decoded.Body.(approvalRequestInput)
-	if _, err := core.LoadLiveArtifactRowByID(ctx, q, step.Path.PathValue("id")); err != nil {
-		return nil, err
-	}
-	summary, err := approvalSummaryOf(input.Summary)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := core.IssueWriterOf(ctx, q, caller, input.Actor); err != nil {
-		return nil, err
-	}
-	artifact, err := s.LoadDocumentOfStep(ctx, q, step)
-	if err != nil {
-		return nil, err
-	}
-	if err := approvedDocumentRefusal(artifact); err != nil {
-		return nil, err
-	}
-	if err := core.OpenOwnerRefusal(ctx, q, core.OwnerForArtifact(artifact), core.RefusedWhenClosed); err != nil {
-		return nil, err
-	}
-	documents, err := s.approvalRequestDocuments(ctx, q, artifact, input.IncludeVerification, core.ApiV2)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := approvalQuestion(documents, summary); err != nil {
-		return nil, err
-	}
-	settled, err := approvalRequestSettled(ctx, q, documents, artifact)
-	if err != nil || settled {
-		return nil, err
-	}
-	open, judged, err := openApprovalOver(ctx, q, documents)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := s.Deps.SpecForm.RefuseSpecForm(ctx, q, judged, specform.ActRequest); err != nil {
-		return nil, err
-	}
-	if open != nil {
-		renewal, err := readApprovalRenewal(ctx, q, open, documents, summary)
-		if err != nil {
-			return nil, err
-		}
-		if renewal.waitingOn == "human" && !step.MemberSent("summary") {
-			return core.RuleAtCallOf(apicode.ApprovalWaitsOnHuman,
-				"the approval request already waits on the human, and the call refuses a summary other than the one they are reading, which the check leaves out"), nil
-		}
-	}
-	return judgeTaskSpecCitations(ctx, q, artifact)
-}
-
 func (s *server) judgePlanReview(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
-	input := step.Decoded.Body.(createPlanReviewInput)
+	input := step.Decoded.Body.(apiMoveDocuments.CreatePlanReviewInput)
 	if _, err := core.IssueWriterOf(ctx, q, caller, input.Actor); err != nil {
 		return nil, err
 	}
@@ -87,24 +29,24 @@ func (s *server) judgePlanReview(ctx context.Context, q core.Queryer, caller cor
 	if err != nil {
 		return nil, err
 	}
-	if err := planReviewDocumentRefusal(artifact); err != nil {
+	if err := apiMoveDocuments.PlanReviewDocumentRefusal(artifact); err != nil {
 		return nil, err
 	}
 	if err := core.OpenOwnerRefusal(ctx, q, core.OwnerForArtifact(artifact), core.RefusedWhenClosed); err != nil {
 		return nil, err
 	}
-	return nil, planReviewVersionRefusal(ctx, q, artifact.ID, input.Version)
+	return nil, apiMoveDocuments.PlanReviewVersionRefusal(ctx, q, artifact.ID, input.Version)
 }
 
 func (s *server) judgeDocumentRestore(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
-	if _, err := correctionActorOf(ctx, q, caller.Actor, caller.Human, step.Decoded.Body.(core.ActorInput).Actor, ""); err != nil {
+	if _, err := core.CorrectionActorOf(ctx, q, caller.Actor, caller.Human, step.Decoded.Body.(core.ActorInput).Actor, ""); err != nil {
 		return nil, err
 	}
 	artifact, err := core.LoadArtifactRowByID(ctx, q, step.Path.PathValue("id"))
 	if err != nil {
 		return nil, err
 	}
-	return nil, restoreRefusal(artifact)
+	return nil, apiMoveDocuments.RestoreRefusal(artifact)
 }
 
 func (s *server) judgeDocumentRemoval(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
@@ -117,19 +59,19 @@ func (s *server) judgeDocumentRemoval(ctx context.Context, q core.Queryer, calle
 	}
 	open := true
 	if artifact.IssueKey != nil {
-		if open, err = issueArtifactWriteOpen(ctx, *artifact.IssueKey, core.PooledOwnerRead(q), true); err != nil {
+		if open, err = apiMoveDocuments.IssueArtifactWriteOpen(ctx, *artifact.IssueKey, core.PooledOwnerRead(q), true); err != nil {
 			return nil, err
 		}
 	}
-	removed, err := artifactWriteRow(ctx, q, artifact.ID, true)
+	removed, err := apiMoveDocuments.ArtifactWriteRow(ctx, q, artifact.ID, true)
 	if err != nil || removed.DeletedAt != nil {
 		return nil, err
 	}
 	if err := core.RefuseClosed(open, core.RefusedWhenClosed); err != nil {
 		return nil, err
 	}
-	if err := artifactRowIsUntouched(removed); err != nil {
+	if err := apiMoveDocuments.ArtifactRowIsUntouched(removed); err != nil {
 		return nil, err
 	}
-	return nil, artifactIsUntouched(ctx, q, removed)
+	return nil, apiMoveDocuments.ArtifactIsUntouched(ctx, q, removed)
 }

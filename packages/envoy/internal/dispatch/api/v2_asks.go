@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
@@ -76,28 +75,6 @@ type askListV2 struct {
 
 type askReadV2Query struct {
 	Include []string `query:"include,comma" enum:"thread,mark"`
-}
-
-type editAskV2Input struct {
-	editAskInput
-	AskedOf *string `json:"asked_of"`
-}
-
-type answerAskStateInput struct {
-	State string `json:"state"`
-	answerAskInput
-}
-
-type resolveAskStateInput struct {
-	State  string       `json:"state"`
-	Reason string       `json:"reason" required:"true"`
-	Actor  *model.Actor `json:"actor"`
-}
-
-type declineAskStateInput struct {
-	State  string       `json:"state"`
-	Reason *string      `json:"reason"`
-	Actor  *model.Actor `json:"actor"`
 }
 
 func (s *server) readAskV2(r *http.Request, who model.Actor, id string, include core.AskV2Include) (core.AskV2, error) {
@@ -403,9 +380,9 @@ func (s *server) editAskV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireReadAskV2(w, r, id) {
 		return
 	}
-	input := core.V2Body[editAskV2Input](r)
+	input := core.V2Body[core.EditAskV2Input](r)
 	written := s.NewWrittenAskV2(r)
-	if err := askEditShapeRefusal(input); err != nil {
+	if err := core.AskEditShapeRefusal(input); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -419,19 +396,11 @@ func (s *server) editAskV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	default:
-		if _, ok := s.rewordAsk(w, r, input.editAskInput, written.ReadBack); !ok {
+		if _, ok := s.rewordAsk(w, r, input.EditAskInput, written.ReadBack); !ok {
 			return
 		}
 	}
 	written.Write(w, r, http.StatusOK)
-}
-
-func askEditShapeRefusal(input editAskV2Input) error {
-	reword := input.Question != nil || input.Options != nil || input.Multiple != nil || input.Urgency != nil
-	if input.AskedOf != nil && reword {
-		return core.Errorf(apicode.InvalidAsk, "a PATCH of an ask rewords it or hands it on (asked_of), not both; send them as two requests")
-	}
-	return nil
 }
 
 func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
@@ -439,14 +408,14 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireReadAskV2(w, r, id) {
 		return
 	}
-	ask, err := s.loadAsk(r.Context(), s.Deps.Store.Pool, id)
+	ask, err := s.LoadAsk(r.Context(), s.Deps.Store.Pool, id)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	written := s.NewWrittenAskV2(r)
 	switch body := core.V2BodyArm(r).(type) {
-	case answerAskStateInput:
+	case core.AnswerAskStateInput:
 		actor, ok := s.ActingPersonWithCredential(w, r)
 		if !ok {
 			return
@@ -460,23 +429,23 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			if s.refusePersonPodDecision(w, r, "an answer") {
 				return
 			}
-			if err := approveOnlyAnswerRefusal(credential.ApproveOnly, ask.Kind); err != nil {
+			if err := core.ApproveOnlyAnswerRefusal(credential.ApproveOnly, ask.Kind); err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
 			}
-			if err := approvalAnswerRefusal(ask, actor); err != nil {
+			if err := core.ApprovalAnswerRefusal(ask, actor); err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
 			}
-			if answerChangesNothing(ask, body, actor) {
+			if core.AnswerChangesNothing(ask, body, actor) {
 				written.WriteUnchanged(w, r, http.StatusOK, id)
 				return
 			}
 		}
-		if _, ok := s.recordAnswer(w, r, actor, body.answerAskInput, written.ReadBack, &written.People); !ok {
+		if _, ok := s.recordAnswer(w, r, actor, body.AnswerAskInput, written.ReadBack, &written.People); !ok {
 			return
 		}
-	case resolveAskStateInput:
+	case core.ResolveAskStateInput:
 		actor, ok := s.RequireActor(w, r, body.Actor)
 		if !ok {
 			return
@@ -484,14 +453,14 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 		if actor, ok = s.askCloser(w, r, actor, body.Actor, func() (model.Actor, error) { return ask.Author, nil }); !ok {
 			return
 		}
-		if resolveChangesNothing(ask, body, actor) {
+		if core.ResolveChangesNothing(ask, body, actor) {
 			written.WriteUnchanged(w, r, http.StatusOK, id)
 			return
 		}
 		if _, ok := s.recordResolution(w, r, actor, body.State, body.Reason, written.ReadBack); !ok {
 			return
 		}
-	case declineAskStateInput:
+	case core.DeclineAskStateInput:
 		actor, ok := s.ActingPersonWithCredential(w, r)
 		if !ok {
 			return
@@ -502,7 +471,7 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			if s.refusePersonPodDecision(w, r, "a decline") {
 				return
 			}
-			if declineChangesNothing(ask, body, actor) {
+			if core.DeclineChangesNothing(ask, body, actor) {
 				written.WriteUnchanged(w, r, http.StatusOK, id)
 				return
 			}
@@ -515,38 +484,6 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	written.Write(w, r, http.StatusOK)
-}
-
-func answerChangesNothing(ask model.Ask, body answerAskStateInput, actor model.Actor) bool {
-	sent, current := body, body
-	if sent.Text != nil {
-		lined := pmdoc.LineFeeds(*sent.Text)
-		sent.Text = &lined
-	}
-	current.Selected, current.Text = ask.Answer.Selected, ask.Answer.Text
-	return core.PutChangesNothing(sent, current, core.SetBy(model.CanonicalLogin(ask.Answer.User)), actor.ID)
-}
-
-func resolveChangesNothing(ask model.Ask, body resolveAskStateInput, actor model.Actor) bool {
-	resolution := ask.Resolution
-	if ask.State != "resolved" || resolution == nil || resolution.Kind != body.State {
-		return false
-	}
-	sent, current := body, body
-	sent.Reason, current.Reason = strings.TrimSpace(pmdoc.LineFeeds(sent.Reason)), pmdoc.LineFeeds(resolution.Reason)
-	return core.PutChangesNothing(sent, current, core.SetBy(core.ActorIdentity(resolution.Actor)), core.ActorIdentity(actor))
-}
-
-func declineChangesNothing(ask model.Ask, body declineAskStateInput, actor model.Actor) bool {
-	resolution := ask.Resolution
-	if ask.State != "resolved" || resolution == nil || resolution.Kind != model.AskResolutionDeclined {
-		return false
-	}
-	note := declineNote(body.Reason)
-	stored := pmdoc.LineFeeds(resolution.Reason)
-	sent, current := body, body
-	sent.Reason, current.Reason = &note, &stored
-	return core.PutChangesNothing(sent, current, core.SetBy(core.ActorIdentity(resolution.Actor)), core.ActorIdentity(actor))
 }
 
 func (s *server) changeAskFollowerV2(

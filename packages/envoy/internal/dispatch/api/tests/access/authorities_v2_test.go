@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -253,7 +254,7 @@ func TestTheMarkRoutesHoldAProvenSessionToItsOwn(t *testing.T) {
 								t.Errorf("the own-session pin answered %+v, want the proven session pinned", mark)
 							}
 						} else {
-							if updates := apitest.DecodeBody[api.MarkUpdatesV2ForTest](t, response); updates.Updated != 1 {
+							if updates := apitest.DecodeBody[access.MarkUpdatesV2ForTest](t, response); updates.Updated != 1 {
 								t.Errorf("the own-session bulk pin updated %d marks, want 1", updates.Updated)
 							}
 							read := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me/marks/agent/"+apitest.BrokerTestSession, token, nil))

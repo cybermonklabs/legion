@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -40,7 +39,7 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 	if s.refusePersonPodDecision(w, r, "handing the ask to another person") {
 		return model.Ask{}, false
 	}
-	if err := askedOfRefusal(named); err != nil {
+	if err := core.AskedOfRefusal(named); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
@@ -48,7 +47,7 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 		if core.HidesID(r.Context(), askID) {
 			return "", nil
 		}
-		project, _, err := askProject(r.Context(), s.Deps.Store.Pool, askID)
+		project, _, err := core.AskProject(r.Context(), s.Deps.Store.Pool, askID)
 		return project, err
 	})
 	if err != nil {
@@ -65,7 +64,7 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 		return model.Ask{}, false
 	}
 	defer tx.Rollback(r.Context())
-	unlockedAsk, err := s.loadAsk(r.Context(), tx, askID)
+	unlockedAsk, err := s.LoadAsk(r.Context(), tx, askID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.Ask{}, false
@@ -74,12 +73,12 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 		s.WriteHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	ask, _, scope, err := s.readAskForTransition(r.Context(), tx, askID)
+	ask, _, scope, err := s.ReadAskForTransition(r.Context(), tx, askID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	if err := handOnRefusal(ask); err != nil {
+	if err := core.HandOnRefusal(ask); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
@@ -123,7 +122,7 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 	}
 	var answer model.Ask
 	if readBack == nil {
-		answer, err = s.loadAsk(r.Context(), tx, ask.ID)
+		answer, err = s.LoadAsk(r.Context(), tx, ask.ID)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return model.Ask{}, false
@@ -138,18 +137,4 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 	}
 	s.Publish(r.Context(), event)
 	return answer, true
-}
-
-func askedOfRefusal(named string) error {
-	if named == "" {
-		return core.Errorf(apicode.InvalidAsk, "asked_of must be a person's email")
-	}
-	return nil
-}
-
-func handOnRefusal(ask model.Ask) error {
-	if ask.State != "open" {
-		return core.Errorf(apicode.AskNotOpen, "only open asks may be handed to another person")
-	}
-	return nil
 }

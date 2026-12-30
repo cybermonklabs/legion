@@ -1,0 +1,34 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "checks",
+    srcs = [
+        "bridge_access_testhooks.go",
+        "bridge_checks_testhooks.go",
+        "results_retract.go",
+        "results_supersession.go",
+        "route_api_v1_results_{id}_retract+post.go",
+        "route_api_v2_issues_{key}_checks+get.go",
+        "route_api_v2_results_{id}_state+put.go",
+        "route_api_v2_results_{id}_supersession+put.go",
+        "server_embedding.go",
+        "v2_issues.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/checks",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/commitid",
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/displaymodel",
+        "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

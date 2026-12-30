@@ -13,7 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -178,9 +178,9 @@ func TestThePrioritiesReadCountsPriorityMembersThroughItsPartialIndexes(t *testi
 		name, sql string
 		control   bool
 	}{
-		{"priorityReadQuery", api.PriorityReadQueryForTest, false},
-		{"prioritySummaryQuery", api.PrioritySummaryQueryForTest, false},
-		{"a read of every row of the live priorities", `select count(*) from priority_members m where m.priority_id = any($1::text[]) and ` + api.PriorityProjectFilterOnForTest("m"), true},
+		{"priorityReadQuery", access.PriorityReadQueryForTest, false},
+		{"prioritySummaryQuery", access.PrioritySummaryQueryForTest, false},
+		{"a read of every row of the live priorities", `select count(*) from priority_members m where m.priority_id = any($1::text[]) and ` + access.PriorityProjectFilterOnForTest("m"), true},
 	} {
 		for scopeNumber, projects := range [][]string{{}, {"CORE"}} {
 			arguments := []any{ids, projects}

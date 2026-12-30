@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -157,7 +158,7 @@ func TestAForeignOriginIsRefused(t *testing.T) {
 	own := apitest.AsUser("alice")
 	own.Set("Origin", "http://"+rig.Host)
 	client := rig.DialBuild(t, "dev", own)
-	client.Send(t, api.LiveUnsubscribe{Type: "unsubscribe"})
+	client.Send(t, access.LiveUnsubscribe{Type: "unsubscribe"})
 	client.Refusal(t, "", "INVALID_FRAME")
 }
 
@@ -383,7 +384,7 @@ func TestASlowReaderIsClosedNotBuffered(t *testing.T) {
 func TestShutdownClosesEverySocketWithServiceRestart(t *testing.T) {
 	t.Parallel()
 	events := testserver.NewFakeLiveKind(0, 0)
-	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveKinds: map[string]core.LiveKindForTest{api.LiveEventsViewForTest: events.Kind(true)}}, nil)
+	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveKinds: map[string]core.LiveKindForTest{access.LiveEventsViewForTest: events.Kind(true)}}, nil)
 	apitest.SeedHubSettings(t, rig.Database)
 	person := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
 	agent := rig.Dial(t, apitest.WithBearer("agent-token"))
@@ -462,7 +463,7 @@ func TestHubFramesAreWrittenAheadOfAFullStreamQueue(t *testing.T) {
 	held := &testserver.HeldWrites{}
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{
 		LiveSocketPingClock: clocktest.Held(), LiveSocketClock: clocktest.Held(),
-		LiveKinds: map[string]core.LiveKindForTest{api.LiveEventsViewForTest: busy.Kind(true)},
+		LiveKinds: map[string]core.LiveKindForTest{access.LiveEventsViewForTest: busy.Kind(true)},
 	}, held.Listen)
 	recomputes := observeHubRecomputes(api.ServerDeliveryHubForTest(rig.Served))
 	client := rig.OpenBuild(t, gws.DefaultDialer, "dev", apitest.AsUser("alice"))

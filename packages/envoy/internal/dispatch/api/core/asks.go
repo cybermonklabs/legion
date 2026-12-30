@@ -794,3 +794,125 @@ func ValidUrgency(value string) bool {
 		return false
 	}
 }
+
+type EditAskInput struct {
+	Question    *string            `json:"question"`
+	Options     *[]model.AskOption `json:"options"`
+	Multiple    *bool              `json:"multiple"`
+	Urgency     *string            `json:"urgency"`
+	Actor       *model.Actor       `json:"actor"`
+	DeleteCount *int64             `json:"delete_count" minimum:"0" description:"For an ask held in a document's block, the document's count of deletes (the delete_count its text read answers) the reword was made at; absent is 0. A reword made at another count is refused 409 and stores nothing."`
+}
+
+func (input EditAskInput) LineFed() EditAskInput {
+	if input.Question != nil {
+		question := pmdoc.LineFeeds(*input.Question)
+		input.Question = &question
+	}
+	if input.Options != nil {
+		options := AskLineFed(*input.Options)
+		input.Options = &options
+	}
+	return input
+}
+
+func (input EditAskInput) Wording(urgency string) AskWording {
+	wording := AskWording{Question: input.Question, Options: input.Options, Multiple: input.Multiple}
+	if input.Urgency != nil {
+		wording.Urgency = &urgency
+	}
+	return wording
+}
+
+func RewordInputRefusal(input EditAskInput) error {
+	if input.Question == nil && input.Options == nil && input.Multiple == nil && input.Urgency == nil {
+		return InputErrorf("question", apicode.InvalidAsk, "ask edit requires at least one field")
+	}
+	return nil
+}
+
+func RewordRefusal(ask model.Ask, actor model.Actor, holdsPerson bool, asThePerson *model.Actor) (model.Actor, error) {
+	if ask.State != "open" {
+		return model.Actor{}, Errorf(apicode.AskNotOpen, "only open asks may be edited")
+	}
+	if ask.Kind == "approval" {
+		return model.Actor{}, Errorf(apicode.AskKindFixed, "an approval ask's question and options are fixed; revise its document, then, once the human has agreed to every point in it, hand the request back with `dispatch request-approval`")
+	}
+	if actor.Kind == "session" && !ask.Author.SameAs(actor) {
+		if !holdsPerson {
+			return model.Actor{}, Errorf(apicode.NotAuthor,
+				"only the asking session, or a credential holding the person scope, may edit an ask")
+		}
+		if asThePerson != nil {
+			return *asThePerson, nil
+		}
+	}
+	return actor, nil
+}
+
+type AskWording struct {
+	Question         *string
+	Options          *[]model.AskOption
+	Multiple         *bool
+	Urgency          *string
+	QuestionMarkdown bool
+}
+
+func (wording AskWording) ApplyTo(ask model.Ask) model.Ask {
+	if wording.Question != nil {
+		ask.Question = *wording.Question
+	}
+	if wording.Options != nil {
+		ask.Options = *wording.Options
+	}
+	if wording.Multiple != nil {
+		ask.Multiple = *wording.Multiple
+	}
+	if wording.Urgency != nil {
+		ask.Urgency = *wording.Urgency
+	}
+	return ask
+}
+
+var (
+	AskRowSelect = `
+		select ` + inboxsql.AskReadColumns + `, `
+	AskRowWhere = `
+		` + inboxsql.AskReadFrom + `
+		where a.id = $1
+	`
+)
+
+func ScanAskRowRead(row pgx.Row, extra ...any) (model.Ask, error) {
+	var openedEventID *int64
+	ask, _, err := ScanAskRead(row, append([]any{&openedEventID}, extra...)...)
+	if err != nil {
+		return model.Ask{}, err
+	}
+	if openedEventID == nil {
+		return model.Ask{}, MissingAskOpenedEvent(ask.ID)
+	}
+	ask.OpenedEventID = openedEventID
+	return ask, nil
+}
+
+func (s *Server) LoadAsk(ctx context.Context, q Queryer, id string) (model.Ask, error) {
+	if HidesID(ctx, id) {
+		return model.Ask{}, pgx.ErrNoRows
+	}
+	return ScanAskRowRead(q.QueryRow(ctx, AskRowSelect+events.AskOpenedEventIDSQL(ctx)+AskRowWhere, id))
+}
+
+func (s *Server) ReadAskForTransition(ctx context.Context, q Queryer, id string) (model.Ask, *AskDocument, string, error) {
+	var block, approval AskDocument
+	var scope *string
+	ask, err := ScanAskRow(q.QueryRow(ctx, AskForTransitionSelect+AskForTransitionFrom, id),
+		append(AskDocumentTargets(&block, &approval), &scope)...)
+	if err != nil {
+		return model.Ask{}, nil, "", err
+	}
+	if err := s.AttachOpenedEventIDs(ctx, q, []*model.Ask{&ask}); err != nil {
+		return model.Ask{}, nil, "", err
+	}
+	return ask, DocumentOfAsk(ask, &block, &approval), Deref(scope), nil
+}
