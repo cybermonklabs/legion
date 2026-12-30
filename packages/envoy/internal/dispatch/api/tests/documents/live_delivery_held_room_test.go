@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -18,10 +19,35 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestAnEditIsTimedFromItsCommitWhileItsRoomIsHeldBack(t *testing.T) {
+func TestAWriteIsTimedFromItsCommitWhileItsRoomIsHeldBack(t *testing.T) {
 	t.Parallel()
+	for name, write := range map[string]func(*oneVersionReadFixture, textReadDocument) *httptest.ResponseRecorder{
+		"an edit": func(f *oneVersionReadFixture, document textReadDocument) *httptest.ResponseRecorder {
+			return f.Edit(document.artifactID)
+		},
+		"an answer of an ask in the document": func(f *oneVersionReadFixture, document textReadDocument) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, f.handler, http.MethodPost, "/api/v1/asks/"+document.askID+"/answer", map[string]any{
+				"selected": []string{"REST"}, "expected_edited_at": nil,
+			}, "bob")
+		},
+		"a close that withdraws the document's ask": func(f *oneVersionReadFixture, document textReadDocument) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, f.handler, http.MethodPut, apitest.IssueStatePath(document.issueKey), map[string]any{
+				"state": "done", "reason": "The transport no longer matters.",
+			}, "bob")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			requireTimedFromItsCommit(t, write)
+		})
+	}
+}
+
+func requireTimedFromItsCommit(t *testing.T, write func(*oneVersionReadFixture, textReadDocument) *httptest.ResponseRecorder) {
+	t.Helper()
 	f := newOneVersionReadFixture(t)
-	artifactID := f.Document(t, readDocumentSpec{inItsRoom: true}).artifactID
+	document := f.Document(t, readDocumentSpec{inItsRoom: true, ask: true})
+	artifactID := document.artifactID
 	var before int64
 	if err := f.database.Pool.QueryRow(t.Context(), `select max(id) from events`).Scan(&before); err != nil {
 		t.Fatalf("read the newest event: %v", err)
@@ -35,17 +61,17 @@ func TestAnEditIsTimedFromItsCommitWhileItsRoomIsHeldBack(t *testing.T) {
 		t.Fatalf("arm the pause after the commit: %v", err)
 	}
 	testcleanup.Add(t, func() { _, _ = f.documents.ReleaseLiveWritePause(artifactID, docs.PauseAfterCommit) })
-	edited := make(chan *httptest.ResponseRecorder, 1)
-	go func() { edited <- f.Edit(artifactID) }()
+	written := make(chan *httptest.ResponseRecorder, 1)
+	go func() { written <- write(f, document) }()
 	if err := f.documents.AwaitLiveWriteParked(testwait.Context(t), artifactID, docs.PauseAfterCommit); err != nil {
-		t.Fatalf("the edit never parked between its commit and its room's update: %v", err)
+		t.Fatalf("the write never parked between its commit and its room's update: %v", err)
 	}
 	fake.Advance(7 * time.Second)
 	if released, err := f.documents.ReleaseLiveWritePause(artifactID, docs.PauseAfterCommit); err != nil || !released {
-		t.Fatalf("release the parked edit = %t, %v", released, err)
+		t.Fatalf("release the parked write = %t, %v", released, err)
 	}
-	if response := testwait.Receive(t, "the edit to finish once released", edited); response.Code != http.StatusOK {
-		t.Fatalf("the edit: status=%d body=%s", response.Code, response.Body.String())
+	if response := testwait.Receive(t, "the write to finish once released", written); response.Code != http.StatusOK {
+		t.Fatalf("the write: status=%d body=%s", response.Code, response.Body.String())
 	}
 	const later = int64(1) << 40
 	f.events.Publish(model.Event{ID: later, Type: "issue.updated"})
@@ -57,11 +83,11 @@ func TestAnEditIsTimedFromItsCommitWhileItsRoomIsHeldBack(t *testing.T) {
 	}
 	delete(times, later)
 	if len(times) == 0 {
-		t.Fatal("the edit sent no commit time, so nothing here is tested")
+		t.Fatal("the write sent no commit time, so nothing here is tested")
 	}
 	for id, at := range times {
 		if id <= before || !at.Equal(committed) {
-			t.Errorf("the edit's event %d is timed at %v, want its commit at %v", id, at, committed)
+			t.Errorf("the write's event %d is timed at %v, want its commit at %v", id, at, committed)
 		}
 	}
 }
