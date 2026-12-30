@@ -1519,6 +1519,8 @@ reads the OIDC issuer's: until it answers, a Google identity token is answered `
 `credential` — `shared_token`, `none` (a listener with no bearer, which admits a request with no
 credential), `none_broker_token` (that listener, taking no broker token, admitting a request that
 presents one, unverified), `oidc`, `google` or `broker` — and by `path`, the route that served it.
+It counts each role send that the listener takes from the role service too, with the `credential`
+`role_pass` and the `path` `envoy.roles.v1.pass.send`.
 A request admitted on the shared token, with no credential or on an unverified broker token also
 logs a warning, at most once a minute for each credential and caller address, naming the route,
 the caller's address and its `user_agent`, and how many admissions from that address it held back
@@ -1688,7 +1690,8 @@ id, and no stored copy of it was read: …`, and the same request again gets the
 be read. The stored copy is answered whole, its `event_id` included, to its own request and to
 its own sender: the same `source` and the `source_session` the copy names and, where the request
 presents a secrets-broker token, the session the token proves. A copy that names no session is
-whole only to its own request, since no caller can prove it owns it. Anyone else repeating the key
+whole only to its own request, since no caller can prove it owns it, with one exception: a Legion
+daemon, proven by its token, that repeats the same message under a daemon's key. Anyone else repeating the key
 gets nothing the other sender wrote. A request that sends the header `Envoy-Reads: key-taken`
 learns only that the key is taken: the copy's `event_id`, its times, its topic, its dedupe key and
 the reply it asks for. Any other request gets the envelope the listener built for it, with
