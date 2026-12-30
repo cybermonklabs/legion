@@ -346,6 +346,7 @@ go_library(
         "subscribers.go",
         "suggestion_outcomes.go",
         "sweep_runners.go",
+        "task_continuation.go",
         "task_dependent_notices.go",
         "task_pull_binding_read.go",
         "task_take_authority.go",
