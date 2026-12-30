@@ -314,28 +314,36 @@ func TestACopyOfAnOlderRecordStoreDoesNotCount(t *testing.T) {
 
 func TestASessionThatWasLeftOpenWaitsAndANewOneDoesNot(t *testing.T) {
 	t.Parallel()
-	r := newRig(t)
-	open := r.stores("ses_open", "one")
-	r.delete(open.CopyAt.Key)
-	r.places(r.last())
-	now := stores.Compared{LogID: r.logID(), RecordsID: "records-a"}
-	first := now
-	first.LogLast = r.last()
-	r.duty(now, first, "ses_other", "ses_open")
+	for _, word := range []struct {
+		name string
+		says func(r *rig, open ...string)
+	}{
+		{"all lists were compared", (*rig).compared},
+		{"those without a copy were compared", (*rig).uncopied},
+	} {
+		t.Run(word.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			open := r.stores("ses_open", "one")
+			r.delete(open.CopyAt.Key)
+			r.places(r.last())
+			word.says(r, "ses_other", "ses_open")
 
-	_, err := r.Settle(r.ctx(), r.store, "ses_open", Ask{AllSlices: true})
-	requireAgain(t, err)
-	got, err := r.Settle(r.ctx(), r.store, "ses_new", Ask{AllSlices: true})
-	require.NoError(t, err)
-	require.True(t, got.NoList)
-	_, err = r.Write(r.ctx(), r.store, got, Next{List: list("two"), Kind: "list", Why: Change})
-	require.NoError(t, err)
+			_, err := r.Settle(r.ctx(), r.store, "ses_open", Ask{AllSlices: true})
+			requireAgain(t, err)
+			got, err := r.Settle(r.ctx(), r.store, "ses_new", Ask{AllSlices: true})
+			require.NoError(t, err)
+			require.True(t, got.NoList)
+			_, err = r.Write(r.ctx(), r.store, got, Next{List: list("two"), Kind: "list", Why: Change})
+			require.NoError(t, err)
 
-	require.NoError(t, r.Compare(r.ctx(), r.store, "ses_open"))
-	got, err = r.Settle(r.ctx(), r.store, "ses_open", Ask{AllSlices: true})
-	require.NoError(t, err)
-	require.Equal(t, open.Newest.WriteID, got.Newest.WriteID)
-	require.Equal(t, []string{"one"}, got.NewestList.Topics)
+			require.NoError(t, r.Compare(r.ctx(), r.store, "ses_open"))
+			got, err = r.Settle(r.ctx(), r.store, "ses_open", Ask{AllSlices: true})
+			require.NoError(t, err)
+			require.Equal(t, open.Newest.WriteID, got.Newest.WriteID)
+			require.Equal(t, []string{"one"}, got.NewestList.Topics)
+		})
+	}
 }
 
 func (r *rig) questions() func() int {
@@ -369,10 +377,16 @@ func TestTheLastEntryIsAskedForByTheRule(t *testing.T) {
 	questions := r.questions()
 	ask := Ask{AllSlices: true, Base: &mailrules.LogPosition{LogID: r.logID(), LogSeq: 9}, BaseWrite: hex32("ff")}
 
+	unasked := func() {
+		t.Helper()
+		_, err := r.Settle(r.ctx(), r.store, "ses_a", ask)
+		requireAgain(t, err)
+		require.Zero(t, questions())
+	}
 	r.duty(stores.Compared{LogID: "log-old." + hex32("1"), RecordsID: "records-a"}, stores.Compared{})
-	_, err := r.Settle(r.ctx(), r.store, "ses_a", ask)
-	requireAgain(t, err)
-	require.Zero(t, questions())
+	unasked()
+	r.uncopied()
+	unasked()
 	_, _, gaps := r.recordOf("ses_a")
 	require.Empty(t, gaps)
 

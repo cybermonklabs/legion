@@ -73,6 +73,16 @@ rules:
         value: 0
         reason: The service tries such a list again every 5 seconds, so a store that was away for a moment does not show for 10 minutes. What is left then is a value that this build cannot read, and nothing repairs it by itself. Only the replica that holds the duty counts, and one that takes the duty over begins with the sessions that were left, so a change of the replica ends the count for a moment at most, and the 10 minutes can begin anew.
 
+  - name: envoy_catchup_replaced_unread
+    owner: catchup
+    summary: For 10 minutes the read service has not been able to read a session that another one replaced, so the heartbeats of the newer session do not learn whether mail waits for it.
+    expr: 'sum(increase(envoy_catchup_cases_total{case="replaced_unread"}[5m])) > ${cases}'
+    for: 10m
+    params:
+      cases:
+        value: 5
+        reason: A session whose mail is unknown asks again after at most 38 seconds, so a fault that lasts is counted at least 7 times in 5 minutes. Single reads that fail stay below that, and a store that was away for 4 minutes shows for less than 10. What is left then is a value that this build cannot read, or a session that replaced more of them than can be read in 4 seconds, and nothing repairs either by itself.
+
   - name: envoy_catchup_heartbeats_refused
     owner: catchup
     summary: More than 5 percent of the heartbeats of 5 minutes were refused or not written, or their answer did not reach the session.

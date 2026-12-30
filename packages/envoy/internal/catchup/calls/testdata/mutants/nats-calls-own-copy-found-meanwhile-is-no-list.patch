@@ -1,0 +1,14 @@
+# nats-calls-own-copy-found-meanwhile-is-no-list: the comparison writes the list of a session between two reads of its call, and the session hears that it has none.
+# package: ./internal/catchup/calls/
+# must fail: TestMailReceiptAndRefuseWaitForAListThatNobodyHasLookedFor
+--- a/packages/envoy/internal/catchup/calls/mail.go
++++ b/packages/envoy/internal/catchup/calls/mail.go
+@@ -74,7 +74,7 @@
+ 		if len(own.numbers.Gaps) == native.SessionMailPageMaxGaps {
+ 			return m.gapsAlone(ctx, at)
+ 		}
+-		if at.CopyAt.Value.Data == nil {
++		if at.CopyAt.Value.Data == nil && ctx.Err() != nil {
+ 			if err := m.settings.Keeper.WithoutCopy(ctx, m.store, at, at.Session); err != nil {
+ 				return native.SessionMailPage{}, err
+ 			}

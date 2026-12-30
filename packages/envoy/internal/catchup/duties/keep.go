@@ -54,6 +54,8 @@ type Settings struct {
 	Ran   func(name string)
 	// Open tells how many sessions the comparison has left open, 0 once none is.
 	Open func(sessions int)
+	// Unread tells once, when it begins, that nobody can tell who holds the duty.
+	Unread func(name string, err error)
 }
 
 // Work runs until ctx ends or its duty is lost. An error is logged, and the work begins again after 5 seconds. It also
@@ -117,7 +119,7 @@ func (s Settings) take(ctx context.Context, name string) (held *Held, sent time.
 			return held, sent
 		}
 		if err != nil && !failing && ctx.Err() == nil {
-			s.Logger.Warn("catch-up cannot tell who holds a duty", "duty", name, "error", err)
+			s.Unread(name, err)
 		}
 		failing = err != nil
 		if s.Clock.Sleep(ctx, lookEvery) != nil {

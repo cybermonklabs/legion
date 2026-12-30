@@ -56,7 +56,7 @@ func mailStores(t *testing.T, h *hub) {
 		identity string
 		config   natsgo.StreamConfig
 	}{
-		{"log-a", files(bus.Stream, 0, "notifications.agent.>", native.SessionListPrefix+">", native.NoticePrefix+">", native.DeadLetterPrefix+">")},
+		{"log-a", files(bus.Stream, 0, append(bus.StreamSubjects(), native.SessionListPrefix+">", native.DeadLetterPrefix+">")...)},
 		{"mail-a", files(native.MailboxStream, 0, native.SessionMailboxPrefix+">")},
 		{recordsID, topology.SessionRecords().Config()},
 		{fanoutID, files("KV_"+native.FanoutBucket, 1, fanoutKey+">")},

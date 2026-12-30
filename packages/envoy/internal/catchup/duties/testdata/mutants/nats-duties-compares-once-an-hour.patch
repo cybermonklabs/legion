@@ -1,6 +1,8 @@
 # nats-duties-compares-once-an-hour: a new store waits for the hour after the last comparison.
 # package: ./internal/catchup/duties/
 # must fail: TestAllListsAreComparedAtOnceForANewStore
+# package: ./internal/catchup/
+# must fail: TestTheLogLacksTheNewestList
 --- a/packages/envoy/internal/catchup/duties/comparison.go
 +++ b/packages/envoy/internal/catchup/duties/comparison.go
 @@ -153,7 +153,7 @@

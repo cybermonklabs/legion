@@ -167,12 +167,19 @@ Its texts are judged on two connections, the one that reads the stores and the o
 If either of them is lost or made anew before the page is sent, the page does not go out: the call gets no answer, is counted as `not_sent`, and the session asks again.
 Nothing is lost by that, since only a receipt moves a place.
 
+Where the hub has no `envoy_session_records` yet, the replica starts all the same and serves the presences alone: the mail is `unknown`, each `list` is `unavailable`, nothing goes into the log, and `/readyz` stays at 200.
+It writes `catch-up cannot tell who holds a duty` once, and goes on with the mail as soon as the store is made, without a restart.
+
 ## What one replica does for all sessions
 
 Two duties have one holder at a time among the replicas. Its word stands in the key `duty.<name>` of `envoy_session_records`, and another replica takes over 10 seconds after the last writing.
 
 - **`renewal`** writes the list of each session again every 6 hours, since the stores keep it for 72, and once more after the session has left. A session counts as present as long as the [service's own record](#the-services-own-record) does not say that its absence is known. This duty goes on where the build of a NATS server is refused, since the lists would end without it.
-- **`lists`** compares all lists with the log after the log or `envoy_session_records` was made anew, and when an operator asks for it.
+- **`lists`** compares all lists with the log, 16 at a time, after the log or `envoy_session_records` was made anew, and at most once an hour when a replica finds that the log has lost a list.
+  The sessions whose list has no copy in `envoy_session_records` come first.
+  Until they are through, a session without a copy can be one that a backup lacks: each of its calls is `unavailable`, and so are `mail`, `receipt` and `refuse` of a session that replaced it, whose own mail is `unknown`.
+  From then on a session without a copy counts as a new one.
+  One with a copy waits for no other, since its own heartbeat, `list` or `mail` compares it. A `receipt` or a `refuse` that comes before one of these is `unavailable`.
 
 ## The service's own record
 
@@ -250,6 +257,7 @@ The cases are:
 | `build_refused` | The build of a NATS server is refused or cannot be read |
 | `store_settings` | `envoy_session_records` has other settings than `topology.SessionRecords` |
 | `move_unknown` | The record of a session's move says "unknown", or is missing although the list or the sign-in names a move |
+| `replaced_unread` | A session that another one replaced cannot be read, so a heartbeat of the newer one calls the mail unknown |
 | `value_too_large` | A record, or the names of the sessions that one replaced, would no longer fit into one value. It is not written |
 | `copy_beside_chain` | A copy of a session's mail stands beside the chain in which each copy names the one before it. The session is told of a loss |
 | `copy_damaged` | No server has given a readable copy, or one could not be asked for 10 minutes. The session is told of a loss |
@@ -283,7 +291,8 @@ Whether a replica itself reaches the store shows in the newest of its `written` 
 
 The [alert rules](../../alerts/README.md) with the owner `catchup` read these series.
 `envoy_catchup_away` fires when no replica has seen an own record of the last 90 seconds, or none serves its series while the Deployment is meant to run.
-`envoy_catchup_lists_uncompared` fires when `envoy_catchup_lists_uncompared` stands above 0 for ten minutes: the lists of that many sessions could not be compared with the log, and these sessions can hear `unavailable` for each `list` until they are.
+`envoy_catchup_lists_uncompared` fires when `envoy_catchup_lists_uncompared` stands above 0 for ten minutes: the lists of that many sessions could not be compared with the log, and these sessions can hear `unavailable` for each call until they are.
+`envoy_catchup_replaced_unread` fires when heartbeats have called the mail unknown for ten minutes since a replaced session cannot be read.
 `envoy_catchup_heartbeats_refused` fires when more than 5 percent of at least 20 heartbeats in 5 minutes were refused or not written, or the server refused their answer.
 
 All logs are JSON on standard error.
@@ -291,7 +300,7 @@ The program writes `catch-up started` and `catch-up stopped`.
 It writes `catch-up refuses a heartbeat` for a wrong request, `catch-up does not write its own record` with the reason, once for each reason, `catch-up cannot renew its logins` with the reason, once until a renewal succeeds, one line where the server refuses its answers, and one for each connection that tries a subscription of its own and is refused it.
 It writes `catch-up refuses a call` for a wrong request, `catch-up cannot go by the rights that a call states`, `catch-up has made an answer of no valid form`, `catch-up does not know when its answering connection ends`, `catch-up has found what an operator has to know` with the `case`, and one line each time that it takes or loses a duty. No line names a topic, a text or a header.
 One lasting state can bring a line with every call and every heartbeat.
-So each replica writes these at most once a minute, with the number that had no line since in `left_out`: the line with the `case`, once for each case, the ones on a wrong call, on the stated rights, on a wrong answer and on the end of the connection, and `could not take calls as fast as they came` and `could not take heartbeats as fast as they came`.
+So each replica writes these at most once a minute, with the number that had no line since in `left_out`: the line with the `case`, once for each case, the ones on a wrong call, on the stated rights, on a wrong answer and on the end of the connection, `catch-up cannot tell who holds a duty`, which comes only when that begins, and `could not take calls as fast as they came` and `could not take heartbeats as fast as they came`.
 The metrics count every finding and every message that was dropped.
 
 ## Start and stop

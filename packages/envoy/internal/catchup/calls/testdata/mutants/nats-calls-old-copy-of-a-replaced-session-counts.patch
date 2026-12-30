@@ -3,12 +3,12 @@
 # must fail: TestAnOldCopyOfAReplacedSessionIsPutRightFirst
 --- a/packages/envoy/internal/catchup/lists/finished.go
 +++ b/packages/envoy/internal/catchup/lists/finished.go
-@@ -108,7 +108,7 @@
- }
- 
- func (k *Keeper) copied(ctx context.Context, c *call, r *reading) error {
--	current := r.Copy.RecordsID == r.CopyAt.StoreID
-+	current := true
- 	if !stands(r.CopyAt) {
- 		duty, err := k.dutyOf(ctx, c, r)
- 		if err != nil {
+@@ -113,7 +113,7 @@
+ 		if err := k.WithoutCopy(ctx, c.store, r.State, r.Session); err != nil {
+ 			return err
+ 		}
+-	} else if r.Copy.RecordsID != r.CopyAt.StoreID {
++	} else if ctx.Err() != nil {
+ 		return &TryAgain{Why: "the session's list is not known since the records are new", Err: ErrBackup}
+ 	}
+ 	return k.derive(c, r)

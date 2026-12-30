@@ -1,6 +1,8 @@
 # nats-lists-lost-base-has-a-sure-start: the gap for a lost list says that it knows its start
 # package: ./internal/catchup/lists/
 # must fail: TestALostBaseIsNotedBeforeTheAnswer
+# package: ./internal/catchup/
+# must fail: TestTheOrdersOfListsThatTheLibraryKnows
 --- a/packages/envoy/internal/catchup/lists/settle.go
 +++ b/packages/envoy/internal/catchup/lists/settle.go
 @@ -63,7 +63,7 @@

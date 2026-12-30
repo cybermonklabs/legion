@@ -326,23 +326,44 @@ func (r *rig) confirms(session string) {
 	require.Equal(r.t, stores.Stored, got.Operation)
 }
 
-func (r *rig) compared() {
+func (r *rig) compared(open ...string) {
 	r.t.Helper()
-	r.duty(stores.Compared{LogID: r.logID(), RecordsID: "records-a"}, stores.Compared{LogID: r.logID(), RecordsID: "records-a", LogLast: r.last()})
+	now, first := r.present()
+	r.duty(now, first, open...)
+}
+
+func (r *rig) uncopied(open ...string) {
+	r.t.Helper()
+	now, first := r.present()
+	r.says(stores.Duty{UncopiedFor: r.encoded(now), FirstSeen: r.encoded(first), Open: open})
+}
+
+func (r *rig) present() (now, first stores.Compared) {
+	r.t.Helper()
+	now = stores.Compared{LogID: r.logID(), RecordsID: "records-a"}
+	first = now
+	first.LogLast = r.last()
+	return now, first
 }
 
 func (r *rig) duty(done, first stores.Compared, open ...string) {
 	r.t.Helper()
-	duty := stores.Duty{Holder: hex32("d1"), Since: 1, Open: open}
-	var err error
-	if done.LogID != "" {
-		duty.DoneFor, err = stores.EncodeCompared(done)
-		require.NoError(r.t, err)
+	r.says(stores.Duty{DoneFor: r.encoded(done), FirstSeen: r.encoded(first), Open: open})
+}
+
+func (r *rig) encoded(of stores.Compared) json.RawMessage {
+	r.t.Helper()
+	if of.LogID == "" {
+		return nil
 	}
-	if first.LogID != "" {
-		duty.FirstSeen, err = stores.EncodeCompared(first)
-		require.NoError(r.t, err)
-	}
+	raw, err := stores.EncodeCompared(of)
+	require.NoError(r.t, err)
+	return raw
+}
+
+func (r *rig) says(duty stores.Duty) {
+	r.t.Helper()
+	duty.Holder, duty.Since = hex32("d1"), 1
 	body, err := stores.EncodeDuty(duty)
 	require.NoError(r.t, err)
 	r.put(recordsSubject+"duty.lists", body)

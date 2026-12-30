@@ -3,7 +3,7 @@
 # must fail: TestAFullRecordGivesItsGapsAlone
 --- a/packages/envoy/internal/catchup/calls/mail.go
 +++ b/packages/envoy/internal/catchup/calls/mail.go
-@@ -78,7 +78,7 @@
+@@ -71,7 +71,7 @@
  		return native.SessionMailPage{}, err
  	}
  	if at.NoList || at.Newest == nil || at.Newest.Kind != kindList {
@@ -11,4 +11,4 @@
 +		if own == nil {
  			return m.gapsAlone(ctx, at)
  		}
- 		return native.SessionMailPage{}, &Refused{Code: native.SessionCallRefusalNoList}
+ 		if at.CopyAt.Value.Data == nil {

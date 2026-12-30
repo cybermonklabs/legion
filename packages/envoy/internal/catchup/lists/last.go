@@ -11,39 +11,80 @@ import (
 )
 
 type dutyFacts struct {
-	done     bool
-	first    *uint64
-	restored bool
+	done         bool
+	uncopiedDone bool
+	first        *uint64
+	restored     bool
 }
 
 func (k *Keeper) dutyOf(ctx context.Context, c *call, r *reading) (*dutyFacts, error) {
 	if r.duty != nil {
 		return r.duty, nil
 	}
-	at, duty, err := c.store.ReadDuty(ctx, "lists")
+	var err error
+	r.duty, err = k.comparedFor(ctx, c.store, r.Session, r.Log.Name, r.CopyAt.StoreID)
+	return r.duty, err
+}
+
+func (k *Keeper) comparedFor(ctx context.Context, store *stores.Store, session, log, records string) (*dutyFacts, error) {
+	at, duty, err := store.ReadDuty(ctx, "lists")
 	if err != nil {
-		return nil, k.failed(r.Session, "the comparison of the lists was not read", err)
+		return nil, k.failed(session, "the comparison of the lists was not read", err)
 	}
-	if at.StoreID != r.CopyAt.StoreID {
-		return nil, k.failed(r.Session, "the records have another identity", bus.ErrStreamIdentityChanged)
+	if at.StoreID != records {
+		return nil, k.failed(session, "the records have another identity", bus.ErrStreamIdentityChanged)
 	}
 	done, err := stores.DecodeCompared(duty.DoneFor)
 	if err != nil {
-		return nil, k.failed(r.Session, "the comparison of the lists was not read", err)
+		return nil, k.failed(session, "the comparison of the lists was not read", err)
+	}
+	uncopied, err := stores.DecodeCompared(duty.UncopiedFor)
+	if err != nil {
+		return nil, k.failed(session, "the comparison of the lists was not read", err)
 	}
 	first, err := stores.DecodeCompared(duty.FirstSeen)
 	if err != nil {
-		return nil, k.failed(r.Session, "the comparison of the lists was not read", err)
+		return nil, k.failed(session, "the comparison of the lists was not read", err)
 	}
-	log, records := r.Log.Name, r.CopyAt.StoreID
-	r.duty = &dutyFacts{
-		done:     done != nil && done.LogID == log && done.RecordsID == records && !slices.Contains(duty.Open, r.Session),
-		restored: done == nil || done.LogID != log && done.RecordsID != records,
+	present := func(of *stores.Compared) bool { return of != nil && of.LogID == log && of.RecordsID == records }
+	open := slices.Contains(duty.Open, session)
+	facts := &dutyFacts{
+		done:         present(done) && !open,
+		uncopiedDone: present(uncopied) && !open,
+		restored:     done == nil || done.LogID != log && done.RecordsID != records,
 	}
-	if first != nil && first.LogID == log && first.RecordsID == records {
-		r.duty.first = &first.LogLast
+	if present(first) {
+		facts.first = &first.LogLast
 	}
-	return r.duty, nil
+	return facts, nil
+}
+
+func (d *dutyFacts) withoutCopy() error {
+	if d.done || d.uncopiedDone {
+		return nil
+	}
+	return &TryAgain{Why: "the lists have not been compared since a store is new"}
+}
+
+// WithoutCopy returns nil where a session that has no copy has no list either. Under the stores of at that is known only
+// once the log and fan-out were asked for it, and until then the error is a *TryAgain. Whoever finds no copy asks here.
+// It looks for the copy once more after that, since the comparison can have written it after the caller looked.
+func (k *Keeper) WithoutCopy(ctx context.Context, store *stores.Store, at State, session string) error {
+	facts, err := k.comparedFor(ctx, store, session, at.Log.Name, at.RecordAt.StoreID)
+	if err != nil {
+		return err
+	}
+	if err := facts.withoutCopy(); err != nil {
+		return err
+	}
+	copyAt, _, err := store.ReadListCopy(ctx, session)
+	if err != nil {
+		return k.failed(session, "the copy of the list was not read", err)
+	}
+	if copyAt.Value.Data != nil {
+		return &TryAgain{Why: "the session's list was found just now"}
+	}
+	return nil
 }
 
 func (k *Keeper) readLast(ctx context.Context, c *call, r *reading, above uint64) (*mailrules.ListEntry, error) {

@@ -39,6 +39,7 @@ go_library(
         "filter_subject.go",
         "github_rate_publish.go",
         "hub_build.go",
+        "hub_build_testhooks.go",
         "intake.go",
         "keeper.go",
         "kept_expiry.go",

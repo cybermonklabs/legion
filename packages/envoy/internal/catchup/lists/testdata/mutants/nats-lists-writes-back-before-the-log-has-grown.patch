@@ -1,6 +1,8 @@
 # nats-lists-writes-back-before-the-log-has-grown: a lost list takes a number that somebody already knows
 # package: ./internal/catchup/lists/
 # must fail: TestAListThatTheLogLacksGoesBackAboveItsNumber
+# package: ./internal/catchup/
+# must fail: TestTheLogLacksTheNewestList
 --- a/packages/envoy/internal/catchup/lists/write.go
 +++ b/packages/envoy/internal/catchup/lists/write.go
 @@ -222,7 +222,7 @@

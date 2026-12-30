@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -244,4 +245,83 @@ func TestAHeartbeatNamesACopyThatStillStands(t *testing.T) {
 		require.Zero(t, page.RetryAfterMs)
 		require.Equal(t, map[string]uint64{session: newest}, s.stands(session).Newest)
 	}
+}
+
+func TestMailReceiptAndRefuseWaitForAListThatNobodyHasLookedFor(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	const session, replaced = "ses_a", "ses_b"
+	s.signIn(session, ownTopic)
+	s.replaces(session, replaced)
+	own, inherited := s.holds(session, nil), s.holds(replaced, nil)
+	stood := map[string]stores.ListCopy{session: s.copy(session), replaced: s.copy(replaced)}
+	comes := func(name string) {
+		t.Helper()
+		s.changeCopy(name, func(copied *stores.ListCopy) { *copied = stood[name] })
+	}
+	without := func(name string, change func(*stores.Duty)) {
+		t.Helper()
+		require.NoError(t, s.js.PurgeStream(recordsStream, &nats.StreamPurgeRequest{Subject: recordsBucket + "list." + name}))
+		s.changeDuty(func(duty *stores.Duty) {
+			duty.DoneFor, duty.UncopiedFor, duty.Open = nil, nil, nil
+			change(duty)
+		})
+	}
+	marked := func(duty *stores.Duty) { duty.UncopiedFor = s.presentStores() }
+	asks := map[string]func(*replica) error{
+		"mail": func(p *replica) error {
+			_, err := s.mailOf(s.context(), p, session, nil)
+			return err
+		},
+		"receipt": func(p *replica) error {
+			_, err := s.receiptOf(p, session, fullScope, native.SessionReceiptRequest{Places: beside(only(session, own), replaced, inherited)})
+			return err
+		},
+		"refuse": func(p *replica) error {
+			_, err := s.refusalOf(p, session, fullScope, replaced, inherited.Seq)
+			return err
+		},
+	}
+	hearsTryAgain := func(call, name string, err error, why string) {
+		t.Helper()
+		var again *lists.TryAgain
+		require.ErrorAs(t, err, &again, "%s without the list of %s: %s", call, name, why)
+		require.Equal(t, []string{replaced}, s.record(session).Unfinished)
+		require.Empty(t, s.letters())
+	}
+
+	network := testnats.StartProxy(t, s.cluster.URLs()[0])
+	reads := s.equips(s.startReplica(network.URL()))
+	for _, name := range []string{replaced, session} {
+		for call, ask := range asks {
+			without(name, func(*stores.Duty) {})
+			hearsTryAgain(call, name, ask(s.replica), "nobody has looked for it yet")
+			without(name, func(duty *stores.Duty) {
+				marked(duty)
+				duty.Open = []string{name}
+			})
+			hearsTryAgain(call, name, ask(s.replica), "it could not be compared")
+
+			without(name, func(*stores.Duty) {})
+			held := network.Withhold("", "duty.lists")
+			answer := make(chan error, 1)
+			go func() { answer <- ask(reads) }()
+			testwait.Receive(t, "the replica to stand still after it has found no copy", held.Held())
+			comes(name)
+			s.changeDuty(marked)
+			held.Release()
+			hearsTryAgain(call, name, testwait.Receive(t, "the answer", answer), "it was found after the replica had looked for it")
+		}
+	}
+
+	without(replaced, marked)
+	page := s.mail(session, nil)
+	require.Equal(t, map[string]uint64{session: own.Seq}, reached(page), "the mark says that the log and fan-out were asked for it")
+	s.confirms(session, native.SessionReceiptRequest{Places: only(session, own)}, only(session, own))
+	require.Empty(t, s.record(session).Unfinished)
+	without(session, marked)
+	_, err := s.mailOf(s.context(), s.replica, session, nil)
+	var refused *Refused
+	require.ErrorAs(t, err, &refused)
+	require.Equal(t, native.SessionCallRefusalNoList, refused.Code)
 }

@@ -1,6 +1,8 @@
 # nats-calls-closed-topic-waits-for-a-change: topics are judged only when a program changes the list.
 # package: ./internal/catchup/calls/
 # must fail: TestAClosedTopicIsTakenOffBeforeTheAnswer
+# package: ./internal/catchup/
+# must fail: TestSettingsCloseATopicAtTheNextHeartbeat
 --- a/packages/envoy/internal/catchup/calls/stands.go
 +++ b/packages/envoy/internal/catchup/calls/stands.go
 @@ -56,7 +56,7 @@

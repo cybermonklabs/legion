@@ -73,6 +73,10 @@ func refusedCall(err error) (verb string) {
 	return verb
 }
 
+func refusesHeartbeats(err error) bool {
+	return refusesSubscription(err) && refusesQueue(err) && refusedCall(err) == ""
+}
+
 func (s *Service) takeCall(p *logins, call servedCall, msg *nats.Msg) {
 	ctx, cancel := clock.WithShownTimeout(s.clock, context.Background(), callLimit)
 	s.countDroppedCalls(p, msg.Sub)

@@ -38,6 +38,9 @@ const MoveUnknown lists.Case = "move_unknown"
 // PlaceWrong is a place of the record above each copy of its mailbox.
 const PlaceWrong lists.Case = "place_wrong"
 
+// ReplacedUnread keeps the whole mail part of a heartbeat unknown, for as long as it lasts.
+const ReplacedUnread lists.Case = "replaced_unread"
+
 const (
 	kindList     = "list"
 	kindOwnEnd   = "session_end"

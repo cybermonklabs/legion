@@ -9,6 +9,6 @@
  	behind, err := c.inherited(ctx, store, at)
 -	if err != nil {
 +	if ctx.Err() != nil {
+ 		c.settings.Found(ReplacedUnread, session)
  		return native.HeartbeatMail{}, &lists.TryAgain{Why: "a replaced session is unread", Err: err}
  	}
- 	if len(behind.unfinished) != len(at.Record.Unfinished) {

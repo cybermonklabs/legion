@@ -3,10 +3,10 @@
 # must fail: TestAnOpenSessionHoldsUpNoRequest
 --- a/packages/envoy/internal/catchup/duties/comparison.go
 +++ b/packages/envoy/internal/catchup/duties/comparison.go
-@@ -114,7 +114,6 @@
+@@ -122,7 +122,6 @@
  		return err
  	}
- 	if len(r.left) > 0 {
+ 	if left > 0 {
 -		r.request = stores.Record{}
  		return nil
  	}

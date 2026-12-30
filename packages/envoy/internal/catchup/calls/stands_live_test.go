@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/topics"
 	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -218,6 +220,74 @@ func TestAnOldCopyOfAReplacedSessionIsPutRightFirst(t *testing.T) {
 	require.Equal(t, recordsID, r.copy(replaced).RecordsID)
 }
 
+func TestAReplacedSessionWithoutACopyHasNoListOnlyOnceItWasLookedFor(t *testing.T) {
+	r := startRig(t)
+	const session, replaced = "ses_a", "ses_b"
+	r.signIn(session, ownTopic)
+	replaces := func() {
+		r.changeRecord(session, func(record *stores.Session) { record.Unfinished = []string{replaced} })
+	}
+	replaces()
+	r.signIn(replaced, ownTopic)
+	older := r.copy(replaced)
+	older.RecordsID = "records-before"
+	r.plant(replaced, r.handover(replaced, session, 0))
+	r.fanoutReads(replaced, copied(5, 0))
+	stood := r.copy(replaced)
+	waits := func(why string) {
+		t.Helper()
+		_, err := r.calls.MailStands(r.context(), r.conn, session)
+		var again *lists.TryAgain
+		require.ErrorAs(t, err, &again, why)
+	}
+	without := func(change func(*stores.Duty)) {
+		t.Helper()
+		require.NoError(t, r.js.PurgeStream(recordsConfig(recordsID).Name, &nats.StreamPurgeRequest{Subject: recordsBucket + "list." + replaced}))
+		r.changeDuty(func(duty *stores.Duty) {
+			duty.DoneFor, duty.UncopiedFor, duty.Open = nil, nil, nil
+			change(duty)
+		})
+	}
+
+	without(func(*stores.Duty) {})
+	waits("nobody has looked for its list yet")
+	without(func(duty *stores.Duty) { duty.UncopiedFor, duty.Open = r.presentStores(), []string{replaced} })
+	waits("its list could not be compared")
+	without(func(duty *stores.Duty) { duty.DoneFor, duty.Open = r.presentStores(), []string{replaced} })
+	waits("its list could not be compared, though all others were")
+	r.changeCopy(replaced, func(copied *stores.ListCopy) { *copied = stood })
+	require.Equal(t, map[string]uint64{session: 0, replaced: 5}, r.stands(session).Newest)
+	without(func(duty *stores.Duty) { duty.UncopiedFor = r.presentStores() })
+	require.Equal(t, map[string]uint64{session: 0}, r.stands(session).Newest, "the mark says that the log and fan-out were asked for it")
+	require.Empty(t, r.record(session).Unfinished)
+
+	replaces()
+	r.changeCopy(replaced, func(copied *stores.ListCopy) {
+		*copied = stores.ListCopy{RecordsID: "records-before", LogID: logIdentity}
+	})
+	r.changeDuty(func(duty *stores.Duty) { duty.UncopiedFor = nil })
+	require.Equal(t, map[string]uint64{session: 0, replaced: 5}, r.stands(session).Newest, "a copy out of a backup says nothing about the present list")
+	r.changeCopy(replaced, func(copied *stores.ListCopy) { *copied = older })
+	r.changeDuty(func(duty *stores.Duty) { duty.UncopiedFor = r.presentStores() })
+	require.Equal(t, map[string]uint64{session: 0, replaced: 5}, r.stands(session).Newest, "the mark says nothing about a session that has a copy")
+
+	without(func(*stores.Duty) {})
+	network := testnats.StartProxy(t, r.cluster.URLs()[0])
+	reads := r.startReplica(network.URL())
+	held := network.Withhold("", "duty.lists")
+	answer := make(chan error, 1)
+	go func() {
+		_, err := reads.calls.MailStands(r.context(), reads.conn, session)
+		answer <- err
+	}()
+	testwait.Receive(t, "the replica to stand still after it has found no copy", held.Held())
+	r.changeCopy(replaced, func(copied *stores.ListCopy) { *copied = stood })
+	r.changeDuty(func(duty *stores.Duty) { duty.UncopiedFor = r.presentStores() })
+	held.Release()
+	var again *lists.TryAgain
+	require.ErrorAs(t, testwait.Receive(t, "the answer", answer), &again, "its list was found after the replica had looked for it")
+}
+
 func TestOnlyARenewalLetsAHeartbeatPass(t *testing.T) {
 	r := startRig(t)
 	const session = "ses_a"
@@ -312,9 +382,11 @@ func TestAHeartbeatThatCannotReadAReplacedSessionHasNoAnswer(t *testing.T) {
 	}
 	waits()
 	require.Equal(t, map[string]uint64{session: 0}, r.stands(session).Newest)
+	require.Empty(t, r.found)
 	waits()
 	r.put(recordsBucket+"list."+replaced, []byte("{}"))
 	_, err := r.calls.MailStands(r.context(), r.conn, session)
 	var again *lists.TryAgain
 	require.ErrorAs(t, err, &again)
+	require.Equal(t, []lists.Case{ReplacedUnread}, r.found, "it lasts until somebody puts the value right, so an operator has to hear of it")
 }

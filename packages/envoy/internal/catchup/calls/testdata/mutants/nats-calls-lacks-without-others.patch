@@ -1,6 +1,8 @@
 # nats-calls-lacks-without-others: a right without a name that came back is not told.
 # package: ./internal/catchup/calls/
 # must fail: TestEachAnswerHasTheFieldsOfItsStatus
+# package: ./internal/catchup/
+# must fail: TestEachLossIsToldOnce
 --- a/packages/envoy/internal/catchup/calls/answer.go
 +++ b/packages/envoy/internal/catchup/calls/answer.go
 @@ -73,7 +73,7 @@

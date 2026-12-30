@@ -908,6 +908,89 @@ tests:
       - {eval_time: 10m30s, alertname: envoy_catchup_lists_uncompared, exp_alerts: []}
       - {eval_time: 20m, alertname: envoy_catchup_lists_uncompared, exp_alerts: []}
 
+  - name: 'envoy_catchup_replaced_unread: one session for 10 minutes'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_cases_total{case="replaced_unread",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x2 1+1x40'
+      - series: 'envoy_catchup_cases_total{case="replaced_unread",pod="envoy-catchup-1",instance="10.0.0.32:8080"}'
+        values: '0x43'
+    promql_expr_test:
+      - expr: 'sum(increase(envoy_catchup_cases_total{case="replaced_unread"}[5m]))'
+        eval_time: 14m
+        exp_samples:
+          - labels: '{}'
+            value: 10
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_replaced_unread, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_catchup_replaced_unread, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_catchup_replaced_unread, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_catchup_replaced_unread, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_catchup_replaced_unread, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_catchup_replaced_unread, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_catchup_replaced_unread, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_catchup_replaced_unread, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_catchup_replaced_unread, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_catchup_replaced_unread, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_catchup_replaced_unread, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_catchup_replaced_unread, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_catchup_replaced_unread, exp_alerts: []}
+      - {eval_time: 6m30s, alertname: envoy_catchup_replaced_unread, exp_alerts: []}
+      - {eval_time: 7m, alertname: envoy_catchup_replaced_unread, exp_alerts: []}
+      - {eval_time: 7m30s, alertname: envoy_catchup_replaced_unread, exp_alerts: []}
+      - {eval_time: 8m, alertname: envoy_catchup_replaced_unread, exp_alerts: []}
+      - {eval_time: 8m30s, alertname: envoy_catchup_replaced_unread, exp_alerts: []}
+      - {eval_time: 9m, alertname: envoy_catchup_replaced_unread, exp_alerts: []}
+      - {eval_time: 9m30s, alertname: envoy_catchup_replaced_unread, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_catchup_replaced_unread, exp_alerts: []}
+      - {eval_time: 10m30s, alertname: envoy_catchup_replaced_unread, exp_alerts: []}
+      - {eval_time: 11m, alertname: envoy_catchup_replaced_unread, exp_alerts: []}
+      - {eval_time: 11m30s, alertname: envoy_catchup_replaced_unread, exp_alerts: []}
+      - {eval_time: 12m, alertname: envoy_catchup_replaced_unread, exp_alerts: []}
+      - {eval_time: 12m30s, alertname: envoy_catchup_replaced_unread, exp_alerts: []}
+      - {eval_time: 13m, alertname: envoy_catchup_replaced_unread, exp_alerts: []}
+      - {eval_time: 13m30s, alertname: envoy_catchup_replaced_unread, exp_alerts: []}
+      - eval_time: 14m
+        alertname: envoy_catchup_replaced_unread
+        exp_alerts:
+          - exp_annotations:
+              owner: catchup
+              summary: For 10 minutes the read service has not been able to read a session that another one replaced, so the heartbeats of the newer session do not learn whether mail waits for it.
+
+  - name: 'envoy_catchup_replaced_unread: five failed reads in every 5 minutes'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_cases_total{case="replaced_unread",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+0.5x60'
+    promql_expr_test:
+      - expr: 'sum(increase(envoy_catchup_cases_total{case="replaced_unread"}[5m]))'
+        eval_time: 20m
+        exp_samples:
+          - labels: '{}'
+            value: 5
+    alert_rule_test:
+      - {eval_time: 10m, alertname: envoy_catchup_replaced_unread, exp_alerts: []}
+      - {eval_time: 15m, alertname: envoy_catchup_replaced_unread, exp_alerts: []}
+      - {eval_time: 20m, alertname: envoy_catchup_replaced_unread, exp_alerts: []}
+      - {eval_time: 30m, alertname: envoy_catchup_replaced_unread, exp_alerts: []}
+
+  - name: 'envoy_catchup_replaced_unread: a store that is away for 4 minutes'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_cases_total{case="replaced_unread",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x4 40+40x8 360x40'
+    promql_expr_test:
+      - expr: 'sum(increase(envoy_catchup_cases_total{case="replaced_unread"}[5m]))'
+        eval_time: 20m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+    alert_rule_test:
+      - {eval_time: 6m30s, alertname: envoy_catchup_replaced_unread, exp_alerts: []}
+      - {eval_time: 10m30s, alertname: envoy_catchup_replaced_unread, exp_alerts: []}
+      - {eval_time: 12m30s, alertname: envoy_catchup_replaced_unread, exp_alerts: []}
+      - {eval_time: 20m, alertname: envoy_catchup_replaced_unread, exp_alerts: []}
+
   # Of 1,000 heartbeats in 5 minutes, 50 did not get through, 10 in each of the five ways. The one
   # whose answer the server refused counts as a heartbeat by its outcome, stands.
   - name: 'envoy_catchup_heartbeats_refused: 5 percent'

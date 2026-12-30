@@ -282,6 +282,11 @@ func (k *Keeper) landed(ctx context.Context, c *call, r *reading, attempt mailru
 		return false, err
 	}
 	r.met = true
+	if finished := r.inLog(); finished != nil && !c.holder && (r.landing == nil || r.landing.Number <= finished.Number && r.landing.WriteID != finished.WriteID) {
+		if err := k.askComparison(ctx, c, r, finished.Number); err != nil {
+			return false, err
+		}
+	}
 	return k.rewrite(ctx, c, r, nil, nil, r.Mark)
 }
 

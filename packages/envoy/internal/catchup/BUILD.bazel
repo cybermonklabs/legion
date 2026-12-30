@@ -1,6 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 # gazelle:build_tags natslive
+# gazelle:build_tags testhooks
 
 go_library(
     name = "catchup",
@@ -56,14 +57,24 @@ go_test(
         "apart_live_test.go",
         "attendance_live_test.go",
         "attendance_test.go",
+        "export_hooks_test.go",
         "export_test.go",
+        "gaps_cases_live_test.go",
+        "gaps_live_test.go",
+        "gate_hooks_test.go",
         "heartbeat_live_test.go",
+        "heartbeat_mail_live_test.go",
         "heartbeat_reads_live_test.go",
         "heartbeat_test.go",
         "lifecycle_live_test.go",
+        "list_live_test.go",
         "list_test.go",
         "login_life_live_test.go",
+        "mail_rig_test.go",
         "mail_test.go",
+        "move_live_test.go",
+        "orders_lists_live_test.go",
+        "program_topics_live_test.go",
         "record_live_test.go",
         "record_places_live_test.go",
         "renewal_live_test.go",
@@ -73,6 +84,8 @@ go_test(
         "settings_test.go",
         "silence_live_test.go",
         "silent_cut_live_test.go",
+        "stated_rights_live_test.go",
+        "takeover_live_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":catchup"],
@@ -84,11 +97,14 @@ go_test(
         "//packages/envoy/internal/catchup/duties",
         "//packages/envoy/internal/catchup/listentry",
         "//packages/envoy/internal/catchup/lists",
+        "//packages/envoy/internal/catchup/mailrules",
         "//packages/envoy/internal/catchup/stores",
+        "//packages/envoy/internal/catchup/topics",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/kvpublish",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/session",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
@@ -109,8 +125,39 @@ go_test(
 )
 
 _LIVE_PARTS = {
-    "served_mail": ["TestASessionReadsConfirmsAndRefusesItsMail"],
+    "catchup_natslive_served_mail_test": ["TestASessionReadsConfirmsAndRefusesItsMail"],
+    "gaps_live_test": [
+        "TestEachLossIsToldOnce",
+        "TestListsFromABackup",
+        "TestTheLogLacksTheNewestList",
+    ],
+    "heartbeat_mail_live_test": [
+        "TestAFaultOfTheMailPartLeavesThePresence",
+        "TestAHubWithoutTheSessionRecordsServesThePresencesAlone",
+        "TestARefusedBuildOrStoreStopsTheMailAlone",
+    ],
+    "list_live_test": [
+        "TestAFollowCountsFromItsAnswer",
+        "TestALateRequestUndoesNoNewerOne",
+        "TestAListAboveTheLimit",
+        "TestAWriteOutlivesTheLossOfItsLeader",
+        "TestTheCopyOfAListIsNeverBehindTheLog",
+    ],
+    "move_live_test": [
+        "TestAMoveThatCannotBeRead",
+        "TestTheServicesPartOfAMove",
+        "TestWhichListIsTheFirstAfterAMove",
+    ],
+    "orders_lists_live_test": ["TestTheOrdersOfListsThatTheLibraryKnows"],
+    "program_topics_live_test": ["TestSettingsCloseATopicAtTheNextHeartbeat"],
+    "rights_live_test": ["TestStatedRightsMustFitTheSubject"],
+    "takeover_live_test": ["TestTheReaderAndEachDutyMoveWithin15Seconds"],
 }
+
+_NOT_PARALLEL = [
+    "program_topics_live_test",
+    "rights_live_test",
+]
 
 # keep
 go_tagged_test(
@@ -130,11 +177,10 @@ go_tagged_test(
 # keep
 [
     go_test_part(
-        name = "catchup_natslive_%s_test" % part,
+        name = part,
         size = "small",
         of = "catchup_natslive_test",
-        args = [
-            "-test.parallel=8",
+        args = ([] if part in _NOT_PARALLEL else ["-test.parallel=8"]) + [
             "-test.run",
             anchored(names),
         ],

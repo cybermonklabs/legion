@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// ErrBackup says that the copy of a list can be from a backup, or missing from it. Only Settle finds out.
+// ErrBackup says that the copy of a list can be from a backup. Only Settle finds out.
 var ErrBackup = errors.New("lists: the copy of the list can be from a backup")
 
 // Reading is a session as its last finished entry has it. Behind is fan-out's mark for the session, nil without one.
@@ -22,7 +22,8 @@ type Reading struct {
 // Finished reads the record before the copy, and fan-out's place, mark and row after both. It puts nothing right. It
 // takes the identities of beside, a settled state of this call, or reads them after all others where beside is nil. It
 // gives ErrChanged where the identity of the mailboxes in the record shows that beside is too old. Else it fails only
-// where a fact cannot be read or the copy is from a backup.
+// where a fact cannot be read, the copy is from a backup, or WithoutCopy does not know yet that a session without a copy
+// has no list.
 //
 // A sign-in over a handover writes the gap into the record before the list. So a list that was read too early shows at the
 // write on this record, which then has another version.
@@ -108,15 +109,11 @@ func (k *Keeper) standsBeside(ctx context.Context, c *call, r *reading, beside S
 }
 
 func (k *Keeper) copied(ctx context.Context, c *call, r *reading) error {
-	current := r.Copy.RecordsID == r.CopyAt.StoreID
 	if !stands(r.CopyAt) {
-		duty, err := k.dutyOf(ctx, c, r)
-		if err != nil {
+		if err := k.WithoutCopy(ctx, c.store, r.State, r.Session); err != nil {
 			return err
 		}
-		current = duty.done
-	}
-	if !current {
+	} else if r.Copy.RecordsID != r.CopyAt.StoreID {
 		return &TryAgain{Why: "the session's list is not known since the records are new", Err: ErrBackup}
 	}
 	return k.derive(c, r)

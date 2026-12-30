@@ -45,6 +45,9 @@ func (s *Service) keepDuties(ctx context.Context) {
 		},
 		Ran:  func(name string) { s.series.dutyLastRun.Set(float64(s.clock.Now().Unix()), name) },
 		Open: func(sessions int) { s.series.uncompared.Set(float64(sessions)) },
+		Unread: func(name string, err error) {
+			s.sayAtTimes("duty_unread", "catch-up cannot tell who holds a duty", "duty", name, "error", err)
+		},
 	}
 	serving := func(ctx context.Context) error { return s.standing().serving(ctx) }
 	var kept sync.WaitGroup

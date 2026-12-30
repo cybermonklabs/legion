@@ -74,6 +74,11 @@ func (m *mailCall) try(ctx context.Context) (native.SessionMailPage, error) {
 		if len(own.numbers.Gaps) == native.SessionMailPageMaxGaps {
 			return m.gapsAlone(ctx, at)
 		}
+		if at.CopyAt.Value.Data == nil {
+			if err := m.settings.Keeper.WithoutCopy(ctx, m.store, at, at.Session); err != nil {
+				return native.SessionMailPage{}, err
+			}
+		}
 		return native.SessionMailPage{}, &Refused{Code: native.SessionCallRefusalNoList}
 	}
 	boxes, more, full, err := m.replacedMailboxes(ctx, at)

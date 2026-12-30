@@ -149,12 +149,15 @@ func (k *Keeper) backup(ctx context.Context, c *call, r *reading, f *mailrules.R
 	if err != nil {
 		return err
 	}
-	if !stands(r.CopyAt) && duty.done {
-		r.counts = true
-		return nil
-	}
-	if !stands(r.CopyAt) && !c.holder {
-		return &TryAgain{Why: "the lists have not been compared since a store is new"}
+	if !stands(r.CopyAt) {
+		unknown := duty.withoutCopy()
+		if unknown == nil {
+			r.counts = true
+			return nil
+		}
+		if !c.holder {
+			return unknown
+		}
 	}
 	f.BackupReached = duty.first != nil && r.fanout.LogID == r.Log.Name && r.fanout.LogSeq >= *duty.first
 	f.BothStoresChanged = duty.restored

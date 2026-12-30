@@ -94,7 +94,7 @@ func (p *logins) subscribed(ctx context.Context) error {
 	if err := p.answer.FlushWithContext(ctx); err != nil {
 		return fmt.Errorf("the answering connection does not answer: %w", natsconn.ConnectionError(err))
 	}
-	if err := p.answer.LastError(); refusesSubscription(err) && refusesQueue(err) && refusedCall(err) == "" {
+	if err := p.answer.LastError(); refusesHeartbeats(err) {
 		return fmt.Errorf("the NATS server refuses the heartbeats: %w", natsconn.ConnectionError(err))
 	}
 	if !slices.ContainsFunc(p.subscriptions(), (*nats.Subscription).IsValid) {

@@ -1,6 +1,7 @@
 # nats-catchup-rights-not-compared: a call is answered although the rights that it states are not those of its subject.
 # package: ./internal/catchup/
 # must fail: TestTheRightsOfACallMustFitItsSubject
+# must fail: TestStatedRightsMustFitTheSubject
 --- a/packages/envoy/internal/catchup/list.go
 +++ b/packages/envoy/internal/catchup/list.go
 @@ -206,10 +206,9 @@

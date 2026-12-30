@@ -1,0 +1,14 @@
+# nats-catchup-list-over-the-limit: a list of more than 64,000 bytes goes into the log.
+# package: ./internal/catchup/
+# must fail: TestAListAboveTheLimit
+--- a/packages/envoy/internal/catchup/mailrules/list.go
++++ b/packages/envoy/internal/catchup/mailrules/list.go
+@@ -277,7 +277,7 @@
+ 			out.Added = append(out.Added, topic)
+ 		}
+ 	}
+-	if topicBytes(next.TopicList) > topicListMaxBytes {
++	if topicBytes(next.TopicList) > 2*topicListMaxBytes {
+ 		return ListDecision{Status: "list_too_large"}
+ 	}
+ 	reasonSaid := func(topic string) bool {
