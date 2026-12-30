@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The broker's configuration reference documents `BROKER_REQUESTER_PLACEMENTS`, which says where
+  the sessions of each role that a secret's `requester-role` tag names run. Each entry is
+  `<role>=box=<service account>` or `<role>=pod=<issuer URL>=<service account subject>`. The broker
+  gives a secret with that tag only to a person's session in the tag's role. With the setting
+  unset, the broker refuses every request for such a secret `requester-not-listed`.
+time: 2026-12-30T14:11:49Z
+custom:
+  Issue: INFRA-4518

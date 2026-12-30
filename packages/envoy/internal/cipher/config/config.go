@@ -56,8 +56,29 @@ import (
 
 type Config struct {
 	PolicyConfiguration policy.Configuration
-	BoxRequesterRoles   map[identity.Account]string
-	PodRequesterRoles   map[[2]string]string
+	// BROKER_REQUESTER_PLACEMENTS: where the sessions of each role that a requester-role tag
+	// (policy.TagRequesterRole) names run, whitespace-separated entries of two forms:
+	// <role>=box=<service account>, the Google service account of a dev box of that role, such as
+	// engineering=box=eng-box@example-project.iam.gserviceaccount.com; and
+	// <role>=pod=<issuer URL>=<service account>, a Kubernetes ServiceAccount
+	// (system:serviceaccount:<namespace>:<name>) in tokens of that issuer, such as
+	// research=pod=https://cluster.example.com/oidc=system:serviceaccount:research:agent-session.
+	// A role is lowercase letters, digits and hyphens, at most 64, that neither starts nor ends
+	// with a hyphen (policy.ValidRequesterRole). A request for a secret with the tag is refused
+	// requester-not-listed unless its session is a person's and is placed in the tag's role: a
+	// session enrolled with the person's sign-in (`agent-secrets login`) on a dev box whose account
+	// a box entry maps to the role, or a person's pod (BROKER_PERSON_ROSTER_GROUPS), enrolled by
+	// its own login, whose issuer and subject a pod entry maps to the role. The broker checks the
+	// placement again when it releases or reuses a grant of such a secret, and the airlock ends a
+	// grant whose session is no longer placed in the role. Refused at start, naming the setting: an
+	// entry of neither form or with a malformed role; a box account that is not a user-managed
+	// service account in lower case, or is a project's default account or a Google-managed service
+	// agent; an issuer that is not an absolute http(s) URL, or that holds a user name, a password, a
+	// query or a fragment; a subject of another form or a namespace's default account; and a box
+	// account, or a pod's issuer and subject pair, mapped twice. Unset or blank, no session is
+	// placed in any role, and every request for a secret with the tag is refused.
+	BoxRequesterRoles map[identity.Account]string
+	PodRequesterRoles map[[2]string]string
 	// BROKER_LISTEN_ADDR: the host:port the broker listens on.
 	ListenAddr string
 	// BROKER_METRICS_LISTEN_ADDR: the address the broker's metrics port binds, default
