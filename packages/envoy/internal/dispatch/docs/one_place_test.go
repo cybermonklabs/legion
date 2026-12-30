@@ -70,7 +70,7 @@ func TestEachCommentStandsOnOnePlaceOfItsOwnWords(t *testing.T) {
 		d := newOnePlaceDocument(t, service, "Intro.\n\nblue then , done.\n\nTail.\n", "blue", onePlaceInsert)
 		d.peerEdits(t, copyWords(1, "blue", 1, "then "))
 		d.settle(t)
-		d.requireDrawn(t, "after the settlement", "Intro. | [blue] then [blue], done. | Tail.")
+		d.requireStanding(t, "after the settlement", "Intro. | [blue] then [blue], done. | Tail.")
 		if err := d.reject(bob); err != nil {
 			t.Fatalf("reject the insert: %v", err)
 		}
@@ -198,6 +198,9 @@ func TestTheOriginalEditedBesideACopyBeforeTheSettlement(t *testing.T) {
 			{[]onePlaceEdit{undo}, onePlaceWant{drawn: "A blue sky. | Intro. | A [blue] sky. | Other. | Tail.", quote: "blue"}}}},
 		{"to words that still hold the quote", onePlaceText, "blue", []onePlaceStep{{[]onePlaceEdit{copyBlock(1, 0, freshBlockID), changeWords(2, "blue", "blue!")},
 			onePlaceWant{drawn: "A blue sky. | Intro. | A [blue!] sky. | Other. | Tail.", quote: "blue!"}}}},
+		{"to words that still hold the quote, behind its copy in one paragraph", "Intro.\n\nTake  and blue today.\n\nTail.\n", "blue", []onePlaceStep{{
+			[]onePlaceEdit{changeWords(1, "blue", "blue!"), copyWords(1, "blue", 1, "Take ")},
+			onePlaceWant{drawn: "Intro. | Take blue and blue! today. | Tail.", quote: "blue", keeps: "Take blue and blue! today."}}}},
 		{"a whole paragraph directly below its copy", whole, "blue", []onePlaceStep{{[]onePlaceEdit{copyBlock(1, 1, freshBlockID), changeWords(2, "blue", "azure")},
 			onePlaceWant{drawn: "Intro. | blue | azure | Tail.", quote: "blue", keeps: "azure"}}}},
 		{"a whole paragraph directly above its copy", whole, "blue", []onePlaceStep{{[]onePlaceEdit{copyBlock(1, 2, freshBlockID), changeWords(1, "blue", "azure")},
@@ -280,17 +283,44 @@ func TestTheOtherSettlementsFindTheCommentsPlaceBeforeTheyRepairTheIDs(t *testin
 func TestAPhraseThatLostTheMarkOfAWordIsStillOnePlace(t *testing.T) {
 	t.Parallel()
 	const text, phrase = "Intro.\n\nAlpha beta gamma delta end.\n\nTail.\n", "beta gamma delta"
-	unmark := func(word string) onePlaceEdit {
-		return func(t *testing.T, tree *pmdoc.Node) {
-			for _, run := range takeRuns(t, tree.Children[1], word) {
-				run.Marks = nil
-			}
-		}
-	}
 	runOnePlaceRows(t, onePlaceComments, []onePlaceRow{
-		{"the middle word, beside a marked copy", text, phrase, []onePlaceStep{{[]onePlaceEdit{copyWords(1, phrase, 0, "Intro."), unmark("gamma")},
+		{"the middle word, beside a marked copy", text, phrase, []onePlaceStep{{[]onePlaceEdit{copyWords(1, phrase, 0, "Intro."), unmarkWords(1, "gamma")},
 			onePlaceWant{drawn: "Intro.beta gamma delta | Alpha [beta ]gamma[ delta] end. | Tail.", quote: phrase}}}},
-		{"the first word, beside a marked copy", text, phrase, []onePlaceStep{{[]onePlaceEdit{copyWords(1, phrase, 0, "Intro."), unmark("beta")},
+		{"the first word, beside a marked copy", text, phrase, []onePlaceStep{{[]onePlaceEdit{copyWords(1, phrase, 0, "Intro."), unmarkWords(1, "beta")},
 			onePlaceWant{drawn: "Intro.beta gamma delta | Alpha beta[ gamma delta] end. | Tail.", quote: phrase}}}},
 	})
+}
+
+func TestAWordThatLostTheMarkStaysInTheQuote(t *testing.T) {
+	t.Parallel()
+	service := newOnePlaceService(t)
+	const text, phrase = "Intro.\n\nSay ba be bi now.\n\nTail.\n", "ba be bi"
+	for _, row := range []struct{ word, drawn string }{
+		{"ba", "Intro. | Say ba[ be bi] now. | Tail."},
+		{"bi", "Intro. | Say [ba be ]bi now. | Tail."},
+	} {
+		t.Run(row.word, func(t *testing.T) {
+			d := newOnePlaceDocument(t, service, text, phrase, onePlaceOpenComment)
+			d.run(t, []onePlaceStep{{[]onePlaceEdit{unmarkWords(1, row.word)}, onePlaceWant{drawn: row.drawn, quote: phrase}}})
+			d.upload(t, "Tail.", "Tail, changed.")
+			d.settle(t)
+			d.require(t, onePlaceWant{drawn: "Intro. | Say [ba be bi] now. | Tail, changed.", quote: phrase})
+		})
+	}
+	t.Run("a word deleted from the text", func(t *testing.T) {
+		newOnePlaceDocument(t, service, text, phrase, onePlaceComments...).run(t, []onePlaceStep{
+			{[]onePlaceEdit{deleteWords(1, "ba ")}, onePlaceWant{drawn: "Intro. | Say [be bi] now. | Tail.", quote: "be bi"}},
+		})
+	})
+}
+
+func TestAClosedCommentInDoubtIsAnOrphanThatKeepsItsQuote(t *testing.T) {
+	t.Parallel()
+	d := newOnePlaceDocument(t, newOnePlaceService(t), "Intro.\n\nblue then , done.\n\nTail.\n", "blue", onePlaceResolvedComment)
+	d.peerEdits(t, copyWords(1, "blue", 1, "then "))
+	d.settle(t)
+	d.require(t, onePlaceWant{drawn: "Intro. | blue then blue, done. | Tail.", quote: "blue", keeps: "blue then blue, done."})
+	if row := d.row(t, d.anchors[0]); !row.orphaned {
+		t.Errorf("the resolved comment is an orphan = false, want true: %s", row.raw)
+	}
 }

@@ -262,6 +262,16 @@ func (d *onePlaceDocument) requireDrawn(t *testing.T, when, want string) {
 	}
 }
 
+func (d *onePlaceDocument) requireStanding(t *testing.T, when, want string) {
+	t.Helper()
+	d.requireDrawn(t, when, want)
+	for _, anchor := range d.anchors {
+		if d.row(t, anchor).orphaned {
+			t.Errorf("%s %s is an orphan, though its marks stand on\n\t%s", when, anchor.name, want)
+		}
+	}
+}
+
 func (d *onePlaceDocument) requireDrawnUntilSettled(t *testing.T, when, want string) {
 	t.Helper()
 	d.requireDrawn(t, when, want)
@@ -568,6 +578,14 @@ func deleteWords(at int, words string) onePlaceEdit {
 func pasteUnmarked(at int, after, words string) onePlaceEdit {
 	return func(t *testing.T, tree *pmdoc.Node) {
 		putRuns(t, onePlaceTextblocks(tree)[at], after, []*pmdoc.Node{{Type: "text", Text: words}})
+	}
+}
+
+func unmarkWords(at int, words string) onePlaceEdit {
+	return func(t *testing.T, tree *pmdoc.Node) {
+		for _, run := range takeRuns(t, onePlaceTextblocks(tree)[at], words) {
+			run.Marks = nil
+		}
 	}
 }
 
