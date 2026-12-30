@@ -260,9 +260,7 @@ function DesignPriorityFace({
         <span {...page?.authorText}>{label}</span>
       )}
       {chevron ? (
-        <ChevronDownIcon
-          className={compact ? "-mr-1 max-md:hidden @max-[33rem]/askhead:hidden" : undefined}
-        />
+        <ChevronDownIcon className={compact ? "-mr-1 max-md:hidden ask-tight:hidden" : undefined} />
       ) : null}
     </span>
   );

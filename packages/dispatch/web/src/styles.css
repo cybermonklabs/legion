@@ -22,6 +22,12 @@
   }
 }
 
+@custom-variant ask-tight {
+  @container askhead (width < 37rem) {
+    @slot;
+  }
+}
+
 @theme {
   --container-ask-block-line: 36rem;
 }
@@ -402,22 +408,9 @@ html[data-issue-page-drawn] {
     z-index: var(--layer-rail-overlap);
   }
 
-  [data-ask-card-head] :is([data-ask-more], [data-card-pin], [data-inbox-snooze]) {
+  [data-ask-card-head]
+    :is([data-ask-more], [data-card-pin], [data-inbox-snooze], [data-inbox-unsnooze]) {
     min-width: 44px;
-  }
-}
-
-@media (width >= 48rem) and (any-pointer: coarse) {
-  @container askhead (width < 26rem) {
-    [data-ask-card-head] [data-ask-more] {
-      min-width: 28px;
-      padding-inline: 6px;
-    }
-
-    [data-ask-card-head] [data-ask-more]::before {
-      left: -4px;
-      transform: translateY(-50%);
-    }
   }
 }
 

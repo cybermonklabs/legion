@@ -90,7 +90,9 @@ export function SnoozePick({
         optionLabel={(id) => SNOOZE_PRESETS.find((preset) => preset.id === id)?.label}
         options={PRESET_IDS}
         searchLabel="Search snooze times"
-        triggerClassName={look === "design" ? dsGhostTrigger : badgeSelectTrigger}
+        triggerClassName={
+          look === "design" ? `${dsGhostTrigger} ask-tight:px-1.5` : badgeSelectTrigger
+        }
         triggerTextClassName={look === "design" ? dsGhostTriggerFace : undefined}
       >
         {look === "design" ? (
@@ -99,7 +101,7 @@ export function SnoozePick({
             <span aria-hidden="true" className="max-md:sr-only @max-[40rem]/askhead:sr-only">
               {badge}
             </span>
-            <ChevronDownIcon className="max-md:hidden @max-[26rem]/askhead:hidden" />
+            <ChevronDownIcon className="max-md:hidden ask-tight:hidden" />
           </span>
         ) : (
           <span
@@ -200,9 +202,10 @@ export function SnoozeControl({
           aria-label={`${pendingLabel ?? "Un-snooze"} ${label}`}
           className={
             look === "design"
-              ? dsGhostControl
+              ? `${dsGhostControl} ask-tight:px-1.5`
               : `${secondaryButtonCompact} xl:any-pointer-coarse:min-h-11`
           }
+          data-inbox-unsnooze=""
           {...heldPress(held, () => write.submit(null))}
           title={look === "design" && tooltips ? `Un-snooze ${label}${snoozedWords}` : undefined}
           type="button"
