@@ -203,6 +203,14 @@ func (s *server) relayAgentConversation(ctx context.Context, stream core.LiveStr
 			continue
 		}
 		if reason := endedBy(); reason != "" {
+			if reason == liveEndedDropped && state != replayUnanswered {
+				last, _ := queue.take()
+				for _, frame := range append(frames, last...) {
+					if !send(agentEventFrame, frame) {
+						return
+					}
+				}
+			}
 			_ = stream.SendWait(ctx, liveEnded(sub, reason))
 			return
 		}

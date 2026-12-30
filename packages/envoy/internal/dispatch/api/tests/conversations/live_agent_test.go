@@ -507,6 +507,34 @@ func TestAnAgentViewThatFallsPastItsBudgetEndsAsBehind(t *testing.T) {
 	apitest.WaitUntil(t, "the view that fell behind leaves the session's frames", func() bool { return source.Viewers(apitest.PlannerSessionID) == 0 })
 }
 
+func TestTheLastFramesOfAnAgentViewComeBeforeItsEnd(t *testing.T) {
+	t.Parallel()
+	source := agentstream.NewMemory()
+	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{AgentStream: source})
+	stream := testserver.NewGatedStream()
+	running := api.ServerStartAgentSubscriptionForTest(served, t.Context(), stream, "agent", apitest.PlannerSessionID)
+	testcleanup.Add(t, func() { testwait.Returns(t, "the agent view's goroutine to return once stopped", running.Stop) })
+	apitest.WaitUntil(t, "the view arms the session", func() bool { return source.Watches(apitest.PlannerSessionID) >= 1 })
+
+	for index := range 3 {
+		source.Publish(apitest.PlannerSessionID, paddedFrame(index, 64))
+	}
+	source.Drop(apitest.PlannerSessionID)
+	close(stream.Gate)
+	if frame, ok := stream.Next(t, "the responder").(core.LiveAgentFrame); !ok || frame.Event != "responder" {
+		t.Fatalf("first frame = %+v, want the responder", frame)
+	}
+	for index := range 3 {
+		frame, ok := stream.Next(t, "a frame of the agent").(core.LiveAgentFrame)
+		if !ok || frame.Event != "frame" || !strings.HasPrefix(string(frame.Data), fmt.Sprintf(`{"seq":%d,`, index)) {
+			t.Fatalf("frame %d before the end = %+v, want seq %d", index, frame, index)
+		}
+	}
+	if ended, ok := stream.Next(t, "the end of agent").(api.LiveEnded); !ok || ended.Reason != "dropped" {
+		t.Fatalf("after its last frame the view sent %+v, want its end, dropped", ended)
+	}
+}
+
 func TestARelayDropEndsTheSubscriptionAsDropped(t *testing.T) {
 	t.Parallel()
 	source := agentstream.NewMemory()
