@@ -82,7 +82,7 @@ func (a *answer) wantsListing(targets []string) bool {
 		return true
 	case look.children && len(targets) == 1 && (look.chart || look.table || look.count):
 		return true
-	case len(targets) == 0 && (look.chart || look.table || look.count):
+	case len(targets) == 0 && (look.chart || look.table || look.count || labelsAsked.MatchString(a.request.Words)):
 		return true
 	}
 	return false
@@ -575,6 +575,9 @@ func (a *answer) show(ctx context.Context, l listing) error {
 	if err := a.countFact(ctx, l, len(matched)); err != nil {
 		return err
 	}
+	if !l.asks && labelsAsked.MatchString(a.request.Words) {
+		a.facts = append(a.facts, labelsOf(matched, l.source.whole))
+	}
 	a.citeRows(matched, l.asks)
 	switch {
 	case grouped:
@@ -722,6 +725,25 @@ func (l listing) filters() going.Chain {
 	return slices.DeleteFunc(slices.Clone(l.chain), func(t going.Transform) bool { return t.Op != going.TransformFilter })
 }
 
+func labelsOf(rows []map[string]any, whole bool) string {
+	var labels []string
+	for _, row := range rows {
+		var issue issueRead
+		if remarshal(row, &issue) == nil {
+			labels = append(labels, issue.Labels...)
+		}
+	}
+	slices.Sort(labels)
+	said, others := "The labels that these issues carry: "+strings.Join(slices.Compact(labels), ", ")+".", "others can carry more"
+	if len(labels) == 0 {
+		said, others = "None of these issues carries a label.", "others can"
+	}
+	if !whole {
+		said += " Dispatch did not read all of the issues, so " + others + "."
+	}
+	return said
+}
+
 func (a *answer) citeRows(rows []map[string]any, asks bool) {
 	for at, row := range rows {
 		if at == listedMax {
@@ -739,6 +761,9 @@ func (a *answer) citeRows(rows []map[string]any, asks bool) {
 		var issue issueRead
 		if remarshal(row, &issue) == nil && issue.Key != "" {
 			line := issue.line()
+			if labelWord.MatchString(a.request.Words) {
+				line += " · labels " + joinedOr(issue.Labels, "none")
+			}
 			if issue.Claim != nil {
 				line += " · claim held by " + issue.Claim.Actor.named()
 			}

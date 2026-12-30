@@ -231,6 +231,41 @@ func TestALabelThatTheWordsNameIsNeverDroppedWhateverTheModelPicks(t *testing.T)
 	}
 }
 
+func TestAQuestionAboutLabelsIsGivenTheLabelsOfTheIssues(t *testing.T) {
+	const read = "/api/v2/issues?limit=200&offset=0"
+	for _, c := range []struct {
+		words, picked string
+		says, never   []string
+	}{
+		{"Which labels do the issues use?", "any", []string{"The labels that these issues carry: alert, bug.", "Quote commas · labels bug", "Nightly backup · labels none"}, nil},
+		{"What tags are on the open issues?", "any", []string{"The labels that these issues carry: alert, bug."}, nil},
+		{"Which labels do issues labelled giraffe have?", pickOther, []string{"The question limits the issues to the label it names, and none of the 3 issues"}, []string{"OPS-1", "alert, bug"}},
+		{"which issues are open", "any", []string{"Quote commas"}, []string{"labels bug", "The labels that"}},
+	} {
+		run := opsRun(3, "The issues carry labels.")
+		run.reads[read] = `{"items":[{"key":"OPS-1","title":"Quote commas","status":"todo","labels":["bug"]},{"key":"OPS-2","title":"Nightly backup","status":"todo","labels":[]},{"key":"OPS-3","title":"Harbour light","status":"todo","labels":["bug","alert"]}],"total":3}`
+		run.yes = map[string]bool{aspectListing: strings.HasPrefix(c.words, "which issues")}
+		run.picks = map[string]string{pickLabel: c.picked}
+		ask(t, run, c.words)
+		facts := factsOf(run)
+		for _, says := range c.says {
+			if !strings.Contains(facts, says) {
+				t.Errorf("%q: the writer is not told %q:\n%.1500s", c.words, says, facts)
+			}
+		}
+		for _, never := range c.never {
+			if strings.Contains(facts, never) {
+				t.Errorf("%q: the writer is told %q:\n%.1500s", c.words, never, facts)
+			}
+		}
+	}
+	cut := opsRun(931, "The issues carry labels.")
+	ask(t, cut, "Which labels do the issues use?")
+	if facts := factsOf(cut); !strings.Contains(facts, "None of these issues carries a label. Dispatch did not read all of the issues, so others can.") {
+		t.Errorf("a cut list is taken for all of the issues:\n%.900s", facts)
+	}
+}
+
 func TestThePagesProjectIsOfferedAndKeptWhenNoReadListsIt(t *testing.T) {
 	run := opsRun(2, "ZEBRA has 1 issue.")
 	run.reads["/api/v2/issues?limit=200&offset=0&project=ZEBRA"] = `{"items":[{"key":"ZEBRA-1","title":"Stripes","status":"todo","labels":[],"blocked_by":[],"created_at":"2026-11-01T09:00:00Z"}],"total":1}`
