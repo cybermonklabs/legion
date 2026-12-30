@@ -994,7 +994,7 @@ For the generator examples, run the local setup first to build its binary.
 | [GitHub latency sample](githubfake/github-latency.json) | Real GitHub read timings and check-run counts served by the GitHub fake. |
 | [Public projects](public-projects.sql) | The query on production that writes the file of `--public-projects` and `-public-projects`. |
 | [Commit trigger](commit-trigger.sql) | Event commit and editor marker-copy triggers for test databases; embedded in `loadgen`, printed by `loadgen trigger-sql`. |
-| [Request roles](request-roles.sql) | Roles that the row policies of a Dispatch dump name; each restore of a dump or a seed makes them first where the server has none. |
+| [Request roles](request-roles.sql) | Roles that Dispatch's migrations make and that a dump leaves out; each restore of a dump or a seed makes them first where the server has none, since the dump's row policies and later migrations name them. |
 | [VM configuration example](vm/deployment.example.json) | Placeholder deployment configuration for the VM driver. |
 | [Cluster manifests](cluster/manifests/) | Kubernetes templates for the cluster copy. |
 
