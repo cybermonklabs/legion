@@ -1,13 +1,13 @@
 # service-end-route-logs-an-account-as-it-was-sent: the log's line has an ended account with its scheme and not its bare address, so the end that the operator's guide makes of it is refused.
 # package: ./cmd/cipherd/
-# must fail: TestStoredEndsAcrossCopiesAndRestores/both-databases-from-one-backup
+# must fail: TestStoredEndsAcrossCopiesAndRestores/the-brokers-database-from-a-backup
 --- a/packages/envoy/internal/cipher/api/handlers_nats_ends.go
 +++ b/packages/envoy/internal/cipher/api/handlers_nats_ends.go
-@@ -263,7 +263,7 @@
+@@ -279,7 +279,7 @@
  		return
  	}
  	answer := natsEnd{EndedAt: pathTime(stored.At), Cut: stored.Number, natsEndMeets: meetsOf(met)}
--	line := []any{"act", act, field, end.Record, "by", operator, "at", answer.EndedAt,
+-	line := []any{ActField, act, field, end.Record, ActByField, operator, ActAtField, answer.EndedAt,
 +	line := []any{"act", act, field, body.PodUID + body.Account, "by", operator, "at", answer.EndedAt,
  		"launcher_logins", answer.LauncherLogins, "pane_registrations", answer.PaneRegistrations, "enrollments_ended", answer.EnrollmentsEnded}
  	if answer.ActorBinding != nil {

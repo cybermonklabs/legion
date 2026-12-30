@@ -102,11 +102,6 @@ func IsUndefinedTable(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "42P01"
 }
 
-func IsUndefinedColumn(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "42703"
-}
-
 const listenerPoolSize = 1
 
 func (s *Store) Listener(ctx context.Context) (*pgx.Conn, error) {

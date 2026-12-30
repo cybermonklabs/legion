@@ -438,6 +438,19 @@ func Open(ctx context.Context, s Settings, keysFor KeysFunc) (Boot, error) {
 	return b, nil
 }
 
+// Subjects reads what a subject names, for a command that verifies no token and so has no setting of a provider.
+func Subjects(ctx context.Context) (identity.Subjects, error) {
+	providers := make([]identity.Provider, 0, len(entries))
+	for _, e := range entriesByListing() {
+		opened, err := e.zero().Open(ctx, nil)
+		if err != nil {
+			return nil, fmt.Errorf("identity: open the %s provider without a setting: %w", e.kind, err)
+		}
+		providers = append(providers, opened.Provider)
+	}
+	return identity.NewRegistry(providers, nil)
+}
+
 func (s Settings) logExchange() {
 	var logged bool
 	for _, e := range entries {
