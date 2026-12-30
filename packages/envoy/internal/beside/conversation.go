@@ -413,7 +413,8 @@ func (c *Conversation) settle(id, refused string) {
 	}
 }
 
-// handler takes the launcher's lines.
+// handler takes the launcher's lines. Those of the agent's subagents come too, each with the subagent's
+// session, and say nothing of the messages here.
 type handler struct {
 	refusing
 	c *Conversation
@@ -439,7 +440,7 @@ func (h *handler) Update(u acpclient.Update) {
 		return
 	}
 	h.c.mu.Lock()
-	if h.c.current != h {
+	if h.c.current != h || h.c.session != "" && string(u.SessionID) != h.c.session {
 		h.c.mu.Unlock()
 		return
 	}
@@ -451,7 +452,9 @@ func (h *handler) Update(u acpclient.Update) {
 	defer h.c.mu.Unlock()
 	switch u.Kind {
 	case updateMessageState:
-		if e := h.c.entry(line.Update.Message); e != nil && line.Update.State == messageDropped {
+		// The next turn can have begun before this line. So it holds only a message that is offered now,
+		// and one that is not is offered again: the launcher says the same once more if no turn runs.
+		if e := h.c.entry(line.Update.Message); e != nil && line.Update.State == messageDropped && e.state == sending {
 			e.state = held
 		}
 	case legionacp.UpdateTurnStarted:

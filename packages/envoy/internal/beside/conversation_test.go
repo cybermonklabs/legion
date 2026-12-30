@@ -131,6 +131,58 @@ func TestADroppedMessageWaitsForTheNextTurn(t *testing.T) {
 	require.Equal(t, 2, h.turns)
 }
 
+// The launcher looks for a message for some seconds before it says that a stop dropped it, and lines of
+// the next turn can come first.
+func TestADropThatIsSaidDuringTheNextTurn(t *testing.T) {
+	h := startHub(t)
+	h.begin()
+	r := join(t, h)
+	r.put("m1")
+	h.waitFor("m1")
+	h.end(acp.StopReasonCancelled)
+	h.awaitAsked(2)
+	h.mu.Lock()
+	h.fates["m2"] = "silent"
+	h.mu.Unlock()
+	r.put("m2")
+	h.awaitAsked(3)
+	h.begin()
+	h.mu.Lock()
+	h.dropLocked("m1")
+	h.sayLocked(map[string]any{"sessionUpdate": updateMessageState, "messageId": "m2", "state": messageSaved})
+	h.mu.Unlock()
+	r.wantSettled("m2")
+	h.mu.Lock()
+	h.late()
+	h.mu.Unlock()
+	h.waitFor("m1")
+	require.Equal(t, 2, h.turns)
+}
+
+func TestALineOfASubagentSaysNothingOfTheAgent(t *testing.T) {
+	h := startHub(t)
+	h.begin()
+	r := join(t, h)
+	r.put("m1")
+	h.waitFor("m1")
+	h.end(acp.StopReasonCancelled)
+	h.awaitAsked(2)
+	h.mu.Lock()
+	for _, update := range []map[string]any{
+		{"sessionUpdate": legionacp.UpdateTurnStarted, "turn": "of the subagent"},
+		{"sessionUpdate": legionacp.UpdateTurnComplete, "stopReason": acp.StopReasonEndTurn},
+		{"sessionUpdate": updateMessageState, "messageId": "m1", "state": messageSaved},
+	} {
+		h.sayOfLocked("subagent", update)
+	}
+	h.mu.Unlock()
+	testwait.Span(t, 500*time.Millisecond, "the message would be offered or settled at once, and nothing says that it is not")
+	r.wantNotSettled()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	require.Equal(t, 2, h.asked, "the message is offered only when the agent's own next turn begins")
+}
+
 // Where the launcher is not certain, it says only at the next offer that the stop holds the message.
 func TestAStopWithoutAStateForTheMessage(t *testing.T) {
 	t.Parallel()

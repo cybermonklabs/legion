@@ -334,10 +334,13 @@ func (c *hubClient) write(value any) {
 	_, _ = c.conn.Write(append(line, '\n'))
 }
 
-func (h *hub) sayLocked(update map[string]any) {
+func (h *hub) sayLocked(update map[string]any) { h.sayOfLocked(h.session, update) }
+
+// sayOfLocked says a line of the agent's session, or of a subagent's, which comes the same way.
+func (h *hub) sayOfLocked(session string, update map[string]any) {
 	for c := range h.clients {
 		if c.joined {
-			c.write(map[string]any{"jsonrpc": "2.0", "method": acp.ClientMethodSessionUpdate, "params": map[string]any{"sessionId": h.session, "update": update}})
+			c.write(map[string]any{"jsonrpc": "2.0", "method": acp.ClientMethodSessionUpdate, "params": map[string]any{"sessionId": session, "update": update}})
 		}
 	}
 }
