@@ -35,15 +35,19 @@ func queued(t *testing.T, q *agentReadQueue, n int) {
 	}
 }
 
-// TestTheAgentsReadsTakeAtMostTwoPlacesInTurn: the server serves at most agentReadPlaces of the
-// agent's reads at once, for every run together; the others wait, and each place given back goes
+// specReadPlaces is R16's bound on the agent's reads the server serves at once. The tests name it
+// themselves, so that a change of agentReadPlaces fails them.
+const specReadPlaces = 2
+
+// TestTheAgentsReadsTakeAtMostTwoPlacesInTurn: the server serves at most two of the agent's
+// reads at once, for every run together; the others wait, and each place given back goes
 // to the read that has waited longest. A read whose context ends while it waits leaves the line
 // and holds no place.
 func TestTheAgentsReadsTakeAtMostTwoPlacesInTurn(t *testing.T) {
 	t.Parallel()
 	var q agentReadQueue
 	var held []func()
-	for range agentReadPlaces {
+	for range specReadPlaces {
 		release, ok := q.take(t.Context())
 		if !ok {
 			t.Fatal("a read was refused a free place")
@@ -75,7 +79,7 @@ func TestTheAgentsReadsTakeAtMostTwoPlacesInTurn(t *testing.T) {
 	queued(t, &q, 3)
 	select {
 	case read := <-entered:
-		t.Fatalf("read %d entered while %d places were held", read, agentReadPlaces)
+		t.Fatalf("read %d entered while %d places were held", read, specReadPlaces)
 	case <-time.After(50 * time.Millisecond):
 	}
 	held[0]()
@@ -106,8 +110,7 @@ func TestTheAgentsReadsTakeAtMostTwoPlacesInTurn(t *testing.T) {
 }
 
 // TestTheServerServesAtMostTwoOfTheAgentsReadsAtOnce: five reads of one run at once through the
-// agent's socket reach the read routes two at a time (agentReadPlaces), and each is answered once
-// a place is free.
+// agent's socket reach the read routes two at a time, and each is answered once a place is free.
 func TestTheServerServesAtMostTwoOfTheAgentsReadsAtOnce(t *testing.T) {
 	t.Parallel()
 	mux, _, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -145,9 +148,9 @@ func TestTheServerServesAtMostTwoOfTheAgentsReadsAtOnce(t *testing.T) {
 			answers <- err
 		})
 	}
-	queued(t, &served.agentReading, reads-agentReadPlaces)
-	if now := inside.Load(); now != agentReadPlaces {
-		t.Errorf("%d reads are in the read routes while %d wait, want %d", now, reads-agentReadPlaces, agentReadPlaces)
+	queued(t, &served.agentReading, reads-specReadPlaces)
+	if now := inside.Load(); now != specReadPlaces {
+		t.Errorf("%d reads are in the read routes while %d wait, want %d", now, reads-specReadPlaces, specReadPlaces)
 	}
 	close(release)
 	reading.Wait()
@@ -157,8 +160,8 @@ func TestTheServerServesAtMostTwoOfTheAgentsReadsAtOnce(t *testing.T) {
 			t.Errorf("a read: %v", err)
 		}
 	}
-	if got := most.Load(); got != agentReadPlaces {
-		t.Errorf("at most %d reads were in the read routes at once, want %d", got, agentReadPlaces)
+	if got := most.Load(); got != specReadPlaces {
+		t.Errorf("at most %d reads were in the read routes at once, want %d", got, specReadPlaces)
 	}
 }
 
