@@ -47,7 +47,41 @@ _STATE_EVENT_WIRE = [
     "TestAnAdmissionStateEventNamesNoIssue",
 ]
 
-PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + _PROJECT_MOVE + _WORKER_STREAM_TLS + _STATE_EVENT_WIRE
+# Each test of these lists starts a whole daemon rig of its own under the race detector, which
+# holds up to about 9.6 GiB, so each part runs one test at a time.
+_SESSION_PARK_WRITERS = [
+    "TestAFirstAssignmentHeldAcrossASessionsParkAssignsNothing",
+    "TestAQueuedStartHeldAcrossASessionsParkStartsNothing",
+    "TestAResumeAfterASessionsParkServesTheHeldAssignmentOnce",
+    "TestARetryHeldAcrossASessionsParkStartsNothing",
+    "TestASessionsParkStopsAConnectedTeamsWritesWithinTenSeconds",
+    "TestASessionsParkStopsADisconnectedTeamsWritesAtTheFirstCheck",
+    "TestAWaitWakeHeldAcrossASessionsParkStartsNothing",
+    "TestParkWriterProcess",
+]
+
+_SESSION_PARK_PROTECTED_REFUSALS = [
+    "TestAProtectedProjectKeepsAWithheldControllerParksAuthorityAtCommitment",
+    "TestAProtectedProjectRefusesAWorkersRemovalOfTheLegionLabel",
+    "TestAProtectedProjectRefusesAnArchitectsParkOfAChildItDoesNotManage",
+    "TestAProtectedProjectRefusesAnOrdinarySessionsPark",
+    "TestAProtectedProjectRefusesTheManagingArchitectsDeferralOfItsChild",
+    "TestAProtectedProjectsParentCannotUndoAPersonsStop",
+    "TestAProtectedProjectsParentCannotUndoTheControllersStop",
+]
+
+_SESSION_PARK_PROTECTED_RESUMES = [
+    "TestACompatibilityProjectEndsAVerificationOnAnOrdinarySessionsPark",
+    "TestAProtectedProjectKeepsAVerifyingChildStoppedOnTheCurrentControllersPark",
+    "TestAProtectedProjectsManagingParentParksItsActiveChild",
+    "TestAProtectedProjectsManagingParentResumesTheChildItParked",
+    "TestAProtectedProjectsResumedRootLeavesItsChildStoppedUntilItsOwnTodo",
+    "TestAProtectedProjectsStoppedRootDoesNotResumeOnTheControllersTodo",
+]
+
+_SESSION_PARK = _SESSION_PARK_WRITERS + _SESSION_PARK_PROTECTED_REFUSALS + _SESSION_PARK_PROTECTED_RESUMES
+
+PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + _PROJECT_MOVE + _WORKER_STREAM_TLS + _STATE_EVENT_WIRE + _SESSION_PARK
 
 def daemon_test_parts(daemon_test_env):
     """Declares the parts, after daemon_test, whose env daemon_test_env is."""
@@ -90,6 +124,34 @@ def daemon_test_parts(daemon_test_env):
             "tmux",
         ],
     )
+
+    for part, tests in [
+        ("daemon_session_park_writers_test", _SESSION_PARK_WRITERS),
+        ("daemon_session_park_protected_refusals_test", _SESSION_PARK_PROTECTED_REFUSALS),
+        ("daemon_session_park_protected_resumes_test", _SESSION_PARK_PROTECTED_RESUMES),
+    ]:
+        go_test_part(
+            name = part,
+            size = "medium",
+            of = "daemon_test",
+            args = [
+                "-test.parallel",
+                "1",
+                "-test.run",
+                anchored(tests),
+            ],
+            deadline = 300,
+            shared = True,
+            tags = [
+                "cpu:10",
+                "resources:memory:9600",
+                "x86_64",
+            ],
+            tools = [
+                "jj",
+                "tmux",
+            ],
+        )
 
     go_test_part(
         name = "daemon_worker_stream_tls_test",
