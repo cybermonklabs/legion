@@ -47,12 +47,25 @@ type ciTrimRun struct {
 	RunAttempt  int    `json:"run_attempt,omitempty"`
 }
 
+// The length of the padding of each run's URL. A run of the long padding is about three times the
+// size of a run of the short one, so a head of such runs reaches the record's bound after about a
+// third as many dispatches.
+const (
+	ciTrimShortPad = 1900
+	ciTrimLongPad  = 5900
+)
+
 type ciTrimHead struct {
 	t      *testing.T
 	rig    *apitest.ListenerCIRig
 	runs   []ciTrimRun
 	facts  map[string]cistore.SuiteFacts
 	nextID uint64
+	pad    int
+}
+
+func newCITrimHead(t *testing.T, pad int) *ciTrimHead {
+	return &ciTrimHead{t: t, rig: apitest.NewListenerCIRig(t), facts: map[string]cistore.SuiteFacts{}, pad: pad}
 }
 
 func (h *ciTrimHead) workflowRun(suite uint64, path, event string, attempt int, started time.Time) {
@@ -77,7 +90,7 @@ func (h *ciTrimHead) queued(suite uint64, name string, attempt int) ciTrimRun {
 	h.nextID++
 	return ciTrimRun{
 		Name: name, CheckRunID: h.nextID,
-		URL:    fmt.Sprintf("https://github.com/%s/%s/actions/runs/%d/job/%d?%s", ciTrimOwner, ciTrimRepo, 9000+suite, h.nextID, strings.Repeat("x", 1900)),
+		URL:    fmt.Sprintf("https://github.com/%s/%s/actions/runs/%d/job/%d?%s", ciTrimOwner, ciTrimRepo, 9000+suite, h.nextID, strings.Repeat("x", h.pad)),
 		Status: "queued", AppID: contracts.GithubActionsAppID, SuiteID: strconv.FormatUint(suite, 10), RunAttempt: attempt,
 	}
 }
@@ -251,7 +264,9 @@ func TestAHeadPastItsRecordsBoundReadsAsTheRecordOfEveryRun(t *testing.T) {
 			t.Fatal("trimmed attempt 1 should not cover the runs of attempt 2")
 		}
 	})
-	h := &ciTrimHead{t: t, rig: apitest.NewListenerCIRig(t), facts: map[string]cistore.SuiteFacts{}}
+	// The short padding: with the long one the record is near its bound after most of the 32
+	// dispatches, and each write and each comparison reads the whole record, so the test runs longer.
+	h := newCITrimHead(t, ciTrimShortPad)
 
 	proving := contracts.CIOKEvidenceEnd.Add(-24 * time.Hour)
 	h.workflowRun(500, ciTrimCI, "push", 1, proving)
@@ -289,7 +304,7 @@ func TestAHeadPastItsRecordsBoundReadsAsTheRecordOfEveryRun(t *testing.T) {
 
 func TestAPartialRerunCannotHideTwoJobsThatBothFailed(t *testing.T) {
 	t.Parallel()
-	h := &ciTrimHead{t: t, rig: apitest.NewListenerCIRig(t), facts: map[string]cistore.SuiteFacts{}}
+	h := newCITrimHead(t, ciTrimLongPad)
 	const suite = 500
 	base := time.Date(2026, 12, 28, 15, 54, 0, 0, time.UTC)
 	firstStart, firstEnd := base.Add(time.Minute), base.Add(3*time.Minute)
@@ -298,7 +313,7 @@ func TestAPartialRerunCannotHideTwoJobsThatBothFailed(t *testing.T) {
 	h.run(suite, "test", "failure", 1, firstStart, firstEnd.Add(time.Minute))
 	h.suiteCompleted(suite, "failure", base.Add(5*time.Minute), 2)
 
-	const dispatches = 36
+	const dispatches = 12
 	for i := range dispatches {
 		h.dispatched(i, dispatches-1, base.Add(time.Duration((i+1)*10)*time.Minute))
 	}
@@ -334,7 +349,7 @@ func TestATrimKeepsTheRunAReaderFallsBackToWhileANewerRunIsQueued(t *testing.T) 
 	for _, earlier := range []string{"failure", "success"} {
 		t.Run("an earlier "+earlier, func(t *testing.T) {
 			t.Parallel()
-			h := &ciTrimHead{t: t, rig: apitest.NewListenerCIRig(t), facts: map[string]cistore.SuiteFacts{}}
+			h := newCITrimHead(t, ciTrimLongPad)
 			base := time.Date(2026, 12, 28, 15, 54, 0, 0, time.UTC)
 			h.workflowRun(400, ciTrimCI, "push", 1, base)
 			h.run(400, "deploy", earlier, 1, base.Add(time.Minute), base.Add(2*time.Minute))
@@ -344,7 +359,7 @@ func TestATrimKeepsTheRunAReaderFallsBackToWhileANewerRunIsQueued(t *testing.T) 
 			newer.ObservedAt = base.Add(5 * time.Minute).Format(time.RFC3339)
 			h.observe(newer)
 
-			const dispatches = 36
+			const dispatches = 11
 			for i := range dispatches {
 				h.dispatched(i, dispatches-1, base.Add(time.Duration((i+1)*10)*time.Minute))
 			}
