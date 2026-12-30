@@ -95,7 +95,7 @@ func codeRenderingMismatches(t *testing.T, dir string, rendered map[string]map[s
 func TestEachCodeKeepsItsRenderedBytes(t *testing.T) {
 	t.Parallel()
 	rendered := make(map[string]map[string]string)
-	for _, code := range apicode.All() {
+	for _, code := range append(apicode.All(), apicode.HookCodes()...) {
 		file := codeRenderingsFile(code)
 		callStatus := 0
 		if code.StatusFromCall() {
