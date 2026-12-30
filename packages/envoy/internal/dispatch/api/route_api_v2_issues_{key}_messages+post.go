@@ -1,9 +1,9 @@
 package api
 
 import (
-	"net/http"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"net/http"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -23,7 +23,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Recovery: core.RecoverableWrite[core.MessageRecovery]{Write: (&server{Server: s}).createIssueMessageV2, Replay: (&server{Server: s}).replayIssueMessage}.On(s),
 		Resource: "messages", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CreateMessageInput{}},
-		Shape: core.RouteShape{Status: http.StatusCreated, Response: issueMessageResponse{}, Advice: core.WriteAdvice{}},
+		Shape: core.RouteShape{Status: http.StatusCreated, Response: issueMessageResponse{}, Advice: displaymodel.WriteAdvice{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		Refusals: core.MessageWriteRefusals(core.IssueMissingRefusal, core.RecoveryUnreadableRefusal),
 	}

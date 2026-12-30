@@ -311,7 +311,7 @@ var PriorityReadSelectForTest = priorityReadSelect
 
 var PrioritySummaryQueryForTest = prioritySummaryQuery
 
-const ProjectListQueryForTest = projectListQuery
+var ProjectListQueryForTest = projectListQuery
 
 type PutNewIssueSettingsInputForTest = putNewIssueSettingsInput
 
@@ -328,6 +328,8 @@ var ReadParentStatusRepairsForTest = readParentStatusRepairs
 var RecoverableWriteOnForTest = core.RecoverableWrite[core.StatusChangeRecovery].On
 
 var RunParentStatusRepairAtBootForTest = runParentStatusRepairAtBoot
+
+var ServerAskUsesForTest = (*server).AskUses
 
 var ServerDeliveryIssueFactsForTest = (*server).DeliveryIssueFacts
 
@@ -398,8 +400,6 @@ var ServerSinceHorizonForTest = (*server).SinceHorizon
 func ServerStatusChangeAfterStepForTest(v *server) *func(ctx context.Context, step int) {
 	return &v.StatusChangeAfterStep
 }
-
-var ServerSweepClosedIssueAsksTxForTest = (*server).SweepClosedIssueAsksTx
 
 var ServerTakeIssueListReadForTest = (*server).takeIssueListRead
 

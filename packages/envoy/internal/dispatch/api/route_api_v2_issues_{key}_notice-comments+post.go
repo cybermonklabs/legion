@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -23,7 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Recovery: core.RecoverableWrite[core.CommentRecovery]{Write: (&server{Server: s}).createNoticeCommentV2, Replay: s.ReplayComment}.On(s),
 		Resource: "comments", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: noticeCommentInput{}}, BodyLimit: noticeCommentBodyLimit,
-		Shape: core.RouteShape{Status: http.StatusCreated, Response: core.CommentWriteResponse{}, Advice: core.WriteAdvice{}},
+		Shape: core.RouteShape{Status: http.StatusCreated, Response: core.CommentWriteResponse{}, Advice: displaymodel.WriteAdvice{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI, OwnProjectOnly: true,
 		NoCommand: "program-only:daemon notices",
 		Refusals: core.CommentWriteRefusals(

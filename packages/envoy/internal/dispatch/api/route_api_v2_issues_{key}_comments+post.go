@@ -1,9 +1,9 @@
 package api
 
 import (
-	"net/http"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"net/http"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -26,7 +26,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Recovery: core.RecoverableWrite[core.CommentRecovery]{Write: (&server{Server: s}).createIssueCommentV2, Replay: s.ReplayComment}.On(s),
 		Resource: "comments", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CommentInput{}},
-		Shape: core.RouteShape{Status: http.StatusCreated, Response: core.CommentWriteResponse{}, Advice: core.WriteAdvice{}, Refusals: core.AnchorRefusalAnswers()},
+		Shape: core.RouteShape{Status: http.StatusCreated, Response: core.CommentWriteResponse{}, Advice: displaymodel.WriteAdvice{}, Refusals: core.AnchorRefusalAnswers()},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		Refusals: core.CommentWriteRefusals(core.IssueMissingRefusal, core.IssueClosedRefusal, core.AnchorDocumentMissingRefusal),
 	}

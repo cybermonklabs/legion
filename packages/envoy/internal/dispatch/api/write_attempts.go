@@ -51,7 +51,7 @@ func requestClientOf(ctx context.Context) context.Context {
 // SendAgain is what a person does after a WRITE_CONFLICT that left the request as good as before.
 const SendAgain = "send it again"
 
-func writeConflictRefusal(remedy string) *core.ApiError {
+func writeConflictRefusal(remedy string) *apicode.Refused {
 	refusal := core.Errorf(apicode.WriteConflict, "another write met this one in the database, and this one stored nothing: %s", remedy)
 	refusal.RetryAfter = 1
 	return refusal
