@@ -115,6 +115,11 @@ type memberAsk struct {
 	Writers      int           `json:"writers,omitempty"`
 	Every        time.Duration `json:"every,omitempty"`
 	For          time.Duration `json:"for,omitempty"`
+	// Groups are the names of the streams' Raft logs, by stream, and Newest how many of each stream's newest
+	// bytes count as such.
+	Groups map[string]string `json:"groups,omitempty"`
+	Newest int64             `json:"newest,omitempty"`
+	Firsts bool              `json:"firsts,omitempty"`
 }
 
 // What a rig asks a Member.
@@ -129,6 +134,8 @@ const (
 	askTimeWrites = "/time-writes"
 	askWatch      = "/watch"
 	askWatched    = "/watched"
+	askFiles      = "/files"
+	askDrop       = "/drop"
 
 	ofDisk = "disk"
 	ofUse  = "use"
@@ -220,6 +227,10 @@ func (m *Member) answer(ctx context.Context, what string, ask memberAsk) (any, e
 		defer stop()
 		timed, err := timeSyncs(timing, m.cfg.Dir, ask.Writers, ask.Every)
 		return syncTimes(timed), err
+	case askFiles:
+		return m.files(ask)
+	case askDrop:
+		return nil, m.drop(ask)
 	case askWatch:
 		return nil, m.watch(ask.Of)
 	case askWatched:

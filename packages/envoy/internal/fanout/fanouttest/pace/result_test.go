@@ -13,8 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/unanswered"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const twoFilePatch = `diff --git a/.bazelrc b/.bazelrc
@@ -66,13 +68,22 @@ func TestAppliedFindsEveryLineThePatchAddsInTheFileItNames(t *testing.T) {
 
 var measuredArrangement = fanouttest.Arrangement{Name: "measured", Sets: 1, Span: 2 * time.Minute, Paced: true, Bars: fanouttest.CopyBars}
 
+// boundRun is a run whose record lacks nothing and that missed nothing.
 func boundRun(a fanouttest.Arrangement) Result {
 	r := Result{Arrangement: a, Limits: boundLimits(), Servers: Servers{SyncAlways: true, Minutes: []fanouttest.MinuteUse{{Container: 0.5, Machine: 0.2}, {Container: 0.6, Machine: 0.2}}, Wait: fanouttest.StreamEntries{Entries: 90, Messages: 500, Seconds: 1}}}
 	for slice := range 8 {
 		r.Run.Slices = append(r.Run.Slices, fanouttest.SliceRun{Slice: slice, Done: true})
 		r.Judged.Slices = append(r.Judged.Slices, fanouttest.SliceJudged{Slice: slice})
 	}
+	r.Servers.Leads = &LeadRecord{Server: "n1", Play: ledBy("n1"), Window: ledBy("n1"), End: ledBy("n1")}
+	for range 3 {
+		r.Servers.Disks = append(r.Servers.Disks, fanouttest.DiskTimes{Syncs: fanouttest.SyncTimes{Syncs: 1200}})
+	}
 	return r
+}
+
+func ledBy(server string) *fanouttest.Leads {
+	return &fanouttest.Leads{Streams: map[string]fanouttest.Lead{bus.Stream: {Leader: server}, native.MailboxStream: {Leader: server}}}
 }
 
 func TestSettleGivesEachRunItsOutcome(t *testing.T) {
@@ -88,9 +99,10 @@ func TestSettleGivesEachRunItsOutcome(t *testing.T) {
 		{"a replica killed for its memory", func(r *Result) { r.Replica = Replica{ExitCode: 137, OOMKilled: true} }, Missed, "137"},
 		{"a replica beside the run that left no word of its end", func(r *Result) { r.Replica = Replica{Beside: true, ExitCode: NoWord} }, Missed, "killed, or it crashed"},
 		{"disks that were not steady before the run", func(r *Result) { r.Ended = "the disks of the stores were not steady" }, NoResult, "not steady"},
-		{"clocks too far apart, and a bar missed by them", func(r *Result) {
+		{"clocks too far apart", func(r *Result) { r.Servers.ClocksApart = 0.101 }, NoResult, "clocks can have differed by 101 ms"},
+		{"clocks too far apart, and a bar missed by more than they can make", func(r *Result) {
 			r.Servers.ClocksApart, r.Judged.Failures = 0.101, []string{missed}
-		}, NoResult, "clocks can have differed by 101 ms"},
+		}, Missed, missed},
 		{"clocks too far apart and a lost copy", func(r *Result) {
 			r.Servers.ClocksApart, r.Judged.Lost = 0.101, []string{"1 of 400 copies were not stored"}
 		}, Missed, "1 of 400"},
@@ -100,10 +112,23 @@ func TestSettleGivesEachRunItsOutcome(t *testing.T) {
 		{"servers apart without a reading of their clocks", func(r *Result) {
 			r.Servers.Apart, r.Servers.Members, r.Servers.MemberMinutes = true, make([]fanouttest.MemberAbout, 1), [][]fanouttest.MinuteUse{r.Servers.Minutes}
 		}, NoResult, "how far the machines' clocks differed"},
+		{"a lead that moved during the play", func(r *Result) { r.Servers.Leads.End = ledBy("n2") }, NoResult, "during the play the lead of"},
+		{"a lead that moved during the play, and a bar missed with it", func(r *Result) {
+			r.Servers.Leads.End, r.Judged.Failures = ledBy("n2"), []string{missed}
+		}, Missed, missed},
+		{"a lead that moved in a run that placed none", func(r *Result) { r.Servers.Leads.Server, r.Servers.Leads.End = "", ledBy("n2") }, Passed, ""},
+		{"leads that nobody read before the first message", func(r *Result) { r.Servers.Leads.Play = nil }, NoResult, "who led the streams before the first message"},
+		{"leads that nobody read at the window's start", func(r *Result) { r.Servers.Leads.Window = nil }, NoResult, "who led the streams at the window's start"},
+		{"leads that nobody read after the play", func(r *Result) { r.Servers.Leads.End = nil }, NoResult, "who led the streams after the replica's end"},
+		{"a record without the leads, and a missed bar", func(r *Result) {
+			r.Servers.Leads, r.Judged.Failures = nil, []string{missed}
+		}, Missed, missed},
+		{"a disk that nobody watched in the window", func(r *Result) { r.Servers.Disks[1] = fanouttest.DiskTimes{} }, NoResult, "what n2's disk did in the window"},
+		{"a record without the disks", func(r *Result) { r.Servers.Disks = nil }, NoResult, "what the servers' disks did in the window"},
 		{"messages stored late, and one server's machine without room", func(r *Result) {
 			r.Judged.LoggedLate, r.Servers.Apart, r.Servers.Clocks = "the log stored 9 of 100 messages late", true, make([]fanouttest.ClockReading, 1)
 			r.Servers.Members, r.Servers.MemberMinutes = make([]fanouttest.MemberAbout, 2), [][]fanouttest.MinuteUse{r.Servers.Minutes, {{}, {Machine: 0.9}}}
-		}, NoResult, "the machine of n2's CPU was at 90%"},
+		}, OnceMore, "the log stored 9"},
 		{"a server's machine without its CPU in a minute", func(r *Result) {
 			r.Servers.Apart, r.Servers.Clocks = true, make([]fanouttest.ClockReading, 1)
 			r.Servers.Members, r.Servers.MemberMinutes = make([]fanouttest.MemberAbout, 2), [][]fanouttest.MinuteUse{r.Servers.Minutes, {{}}}
@@ -121,13 +146,28 @@ func TestSettleGivesEachRunItsOutcome(t *testing.T) {
 		{"the same for the second time in the window", func(r *Result) {
 			r.Judged.LoggedLate, r.Repeated = "the log stored 9 of 100 messages late", true
 		}, Missed, "second time"},
-		{"messages stored late with room, and a bar missed from when they were sent", func(r *Result) {
+		{"messages stored late with room, and a bar missed from when they were ready to be sent", func(r *Result) {
 			r.Judged.LoggedLate, r.Judged.FailuresFromSent = "the log stored 9 of 100 messages late", []string{missed}
 		}, Missed, missed},
 		{"messages stored late with room in a run that was stopped", func(r *Result) {
 			r.Judged.LoggedLate, r.Run.Stopped = "the log stored 9 of 100 messages late", "the machine went away"
 		}, NoResult, "the machine went away"},
-		{"a bar missed only from when the messages were sent, with none stored late", func(r *Result) { r.Judged.FailuresFromSent = []string{missed} }, Passed, ""},
+		{"the same for the second time in the window", func(r *Result) {
+			r.Judged.LoggedLate, r.Run.Stopped, r.Repeated = "the log stored 9 of 100 messages late", "the machine went away", true
+		}, Missed, "second time"},
+		{"a run that a signal stopped before it missed anything", func(r *Result) {
+			r.Signal = &Signal{Name: "terminated"}
+			r.Run.Stopped, r.Run.Seconds = r.Signal.Error(), 40
+		}, NoResult, "stopped by hand, by the signal \"terminated\""},
+		{"a run that a signal stopped after it missed a bar", func(r *Result) {
+			r.Signal, r.Judged.Failures = &Signal{Name: "terminated"}, []string{missed}
+			r.Run.Stopped, r.Run.Seconds = r.Signal.Error(), 40
+		}, Missed, missed},
+		{"a run that a signal stopped, whose replica left no record", func(r *Result) {
+			r.Signal = &Signal{Name: "terminated"}
+			r.Run.Stopped = r.Signal.Error()
+		}, NoResult, "left no record of what it read"},
+		{"a bar missed only from when the messages were ready to be sent, with none stored late", func(r *Result) { r.Judged.FailuresFromSent = []string{missed} }, Passed, ""},
 		{"messages stored late on a machine without room", func(r *Result) {
 			r.Judged.LoggedLate, r.Servers.Minutes[1].Container = "the log stored 9 of 100 messages late", 0.81
 		}, NoResult, "81%"},
@@ -164,6 +204,83 @@ func TestSettleGivesEachRunItsOutcome(t *testing.T) {
 			err := r.Settle(runProcesses)
 			if r.Outcome != c.want || (err == nil) != (c.want == Passed) {
 				t.Fatalf("outcome %q with error %v, want %q", r.Outcome, err, c.want)
+			}
+			if err != nil && !strings.Contains(err.Error(), c.names) {
+				t.Fatalf("the error %v does not name %q", err, c.names)
+			}
+		})
+	}
+}
+
+func TestLateStoringBesideAnotherReasonForNoResultIsNotedAsTheFirstTime(t *testing.T) {
+	r := boundRun(measuredArrangement)
+	r.Judged.LoggedLate, r.Run.Stopped = "the log stored 9 of 100 messages late", "the machine went away"
+	if err := r.Settle(runProcesses); err == nil || r.Outcome != NoResult || !strings.Contains(r.Again, "the log stored 9") {
+		t.Fatalf("late storing in a run that was stopped: %q, noted %q; want no result, and the first time noted", r.Outcome, r.Again)
+	}
+	r = boundRun(measuredArrangement)
+	r.Judged.LoggedLate, r.Judged.FailuresFromSent = "the log stored 9 of 100 messages late", []string{"slice 0 missed"}
+	if err := r.Settle(runProcesses); err == nil || r.Outcome != Missed || r.Again != "" {
+		t.Fatalf("late storing beside a missed bar: %q, noted %q; want a miss alone", r.Outcome, r.Again)
+	}
+}
+
+func TestOneLeaderIsTheLogsAndTheMailboxesUntilTheEnd(t *testing.T) {
+	apart := ledBy("n1")
+	apart.Streams[bus.Stream] = fanouttest.Lead{Leader: "n2"}
+	for _, c := range []struct {
+		name  string
+		leads *LeadRecord
+		want  bool
+	}{
+		{"one server for both", &LeadRecord{Play: ledBy("n1"), End: ledBy("n1")}, true},
+		{"a server for each", &LeadRecord{Play: apart, End: apart}, false},
+		{"a lead that moved", &LeadRecord{Play: ledBy("n1"), End: ledBy("n2")}, false},
+		{"no reading at the end", &LeadRecord{Play: ledBy("n1")}, false},
+		{"no reading at all", nil, false},
+	} {
+		if got := c.leads.oneLeader(); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestAControlRunShowsWhatItsFillingDoesAndNeverMissesABar(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		spoil func(*Result)
+		want  string
+		names string
+	}{
+		{"slow answers and every block read", func(*Result) {}, ControlShown, ""},
+		{"half of the blocks read", func(r *Result) { *r.Filling.OldBlocksRead = 20 }, ControlShown, ""},
+		{"a missed bar", func(r *Result) { r.Judged.Failures = []string{"slice 0 missed"} }, ControlShown, ""},
+		{"messages stored late on a machine with room", func(r *Result) { r.Judged.LoggedLate = "the log stored 9 of 100 messages late" }, ControlShown, ""},
+		{"fast answers", func(r *Result) { r.Judged.Quiet.Answer.Median = 0.0315 }, RepairFilling, "31.5 ms at the median, want at least 31.6"},
+		{"fewer than half of the blocks read", func(r *Result) { *r.Filling.OldBlocksRead = 19 }, RepairFilling, "19 of the 40 old blocks"},
+		{"a lost copy", func(r *Result) { r.Judged.Lost = []string{"1 of 400 copies were not stored"} }, ArchitectsDecide, "1 of 400"},
+		{"a lost copy and fast answers of a late loader", func(r *Result) {
+			r.Judged.Lost, r.Judged.SentLate, r.Judged.Quiet.Answer.Median = []string{"1 of 400 copies were not stored"}, "the loader sent 9 of 100 messages late", 0.001
+		}, ArchitectsDecide, "1 of 400"},
+		{"a late loader and fast answers", func(r *Result) {
+			r.Judged.SentLate, r.Judged.Quiet.Answer.Median = "the loader sent 9 of 100 messages late", 0.001
+		}, ControlAgain, "the loader sent 9"},
+		{"a run that ended early", func(r *Result) { r.Run.Stopped = "the machine went away" }, ControlAgain, "the machine went away"},
+		{"a replica that was killed", func(r *Result) { r.Replica.OOMKilled = true }, ControlAgain, "killed for its memory"},
+		{"clocks too far apart", func(r *Result) { r.Servers.ClocksApart = 0.101 }, ControlAgain, "101 ms"},
+		{"a lead that moved", func(r *Result) { r.Servers.Leads.End = ledBy("n2") }, ControlAgain, "during the play the lead of"},
+		{"a record without the bound", func(r *Result) { r.Limits.Before.MemoryMax = "max" }, ControlAgain, "memory.max"},
+		{"a record without the blocks that were read", func(r *Result) { r.Filling.OldBlocksRead = nil }, ControlAgain, "how many of the old blocks"},
+		{"a record without the quiet copies' answers", func(r *Result) { r.Judged.Quiet = fanouttest.QuietCopies{} }, ControlAgain, "how long the answer to a quiet copy took"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r, read := boundRun(measuredArrangement), 40
+			r.Control, r.Filling = true, &fanouttest.FillRecord{OldBlocks: 40, OldBlocksRead: &read}
+			r.Judged.Quiet.Answer = fanouttest.Lateness{Copies: 80, Median: 0.0316}
+			c.spoil(&r)
+			err := r.Settle(runProcesses)
+			if r.Outcome != c.want || (err == nil) != (c.want == ControlShown) || r.Again != "" {
+				t.Fatalf("outcome %q with error %v, noted %q; want %q and nothing noted", r.Outcome, err, r.Again, c.want)
 			}
 			if err != nil && !strings.Contains(err.Error(), c.names) {
 				t.Fatalf("the error %v does not name %q", err, c.names)

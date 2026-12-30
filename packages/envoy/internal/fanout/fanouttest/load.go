@@ -48,6 +48,9 @@ type Loaded struct {
 	// Sent is when the last set of each message was written, in nanoseconds after Began, and Blocked how
 	// many nanoseconds the client's publish calls had taken since the message before it.
 	Sent, Blocked []int64
+	// Held is how many nanoseconds the publish calls had taken since the last message in Sent when the load
+	// ended.
+	Held int64
 	// Refused and Repeated are how many messages the log refused, and how many it took for ones it had.
 	Refused, Repeated int64
 	// Began is when the messages started, at the window's Start for a load that keeps the day's pace.
@@ -100,7 +103,7 @@ func Load(ctx context.Context, conn *nats.Conn, w *Window, cfg LoadConfig) (*Loa
 		}
 	}
 	err = l.records()
-	l.loaded.Ended, l.loaded.Whole = time.Now(), err == nil
+	l.loaded.Ended, l.loaded.Whole, l.loaded.Held = time.Now(), err == nil, l.blocked.Nanoseconds()
 	if err != nil {
 		l.countRest()
 	}

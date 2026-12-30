@@ -36,28 +36,56 @@ Every load is judged by this: each copy is stored once and in order.
 A copy that comes more than 5 minutes after the window's last message is missing. For the `day` it is one that comes more than 8,640 seconds after its slice had its first message.
 
 - "Within 2 s" runs from when the log stored the message to when the mailbox stored the copy, or to when the slice has the message. It holds for 99% of a slice's copies or reads.
-- A copy is left out of the 2 s when its session got no mail on the day in the two minutes before the message. Mail that the load leaves out does not count. The copies behind such a copy are judged. `-judge-quiet` leaves none out.
+- A copy is left out of the 2 s when its session got no mail on the day in the two minutes before the message. Mail that the load leaves out does not count. The copies behind such a copy are judged. `-judge-quiet` leaves none out. The summary gives the times of the window's copies to such sessions apart, also where they are judged.
 - The summary also counts, for information, the judged copies that stood behind one which the program itself held as quiet, and the slices over 1% without them. It counts them by when the log stored the message and by when the slice had it. For each late copy of the others it says what took the longest: the slice's reading, the wait until the copy was sent, or the write.
 - The messages a second run from the first message that the slice has to the last.
 
 A run ends as `pass`, `miss`, `once more` or `no result` (`Settle` in `pace/result.go`).
 
 - A record that lacks the servers' `sync_interval: always`, their leaders' wait, the replica's CPU or memory bound, or a process's number of cores gives no result.
-- Otherwise these are a miss: a missing, doubled or misplaced copy, a replica or a server that fails by itself, a message that the log refuses or takes for another, and a bar that is missed by a load whose loader was on time.
+- Otherwise these are a miss: a missing, doubled or misplaced copy, a replica or a server that fails by itself, a message that the log refuses or takes for another, and a bar that is missed by a load whose loader was on time. No other reason for no result goes before a miss.
 - The loader is on time when it sent 99% of the window's messages within one second of their time. The time that its publish calls were blocked does not count against it.
-- Where nothing was missed, a run gives no result when the loader was not on time, when the record lacks the test machine's CPU in a minute of the window, when something outside stopped it, or when the replica stopped itself for its memory.
-- The log stores a message late when it stores it more than one second after the loader sent it. With more than 1% of the window's messages late, the machine's CPU decides. Above 80% in a minute, a run that missed nothing gives no result. At or below 80% in each minute, the 2 seconds run from when each message was sent: a bar missed so is a miss, and a run that meets them all ends as `once more`. A second run of the window, with `-repeated`, that ends so again is a miss.
-- Of a run that was stopped, only what was missed by then counts. A copy that is missing when its time is over is missed by then, whoever stops the run afterwards.
+- Where nothing was missed, a run gives no result when the loader was not on time, when something outside stopped it, when the replica stopped itself for its memory, or when the record lacks a figure: the CPU of one of its machines in a minute of the window, who led the streams at one of its three readings, what a server's disk did in the window, or how far the machines' clocks differed.
+- The log stores a message late when it stores it more than one second after the loader was ready to send it. That is when the loader sent it, less the time for which a server had blocked its publish calls. So a time in which a server holds up the loader counts as late storing. With more than 1% of the window's messages late, the CPU of the loader's machine decides; a server's machine excuses nothing. Above 80% in a minute, a run that missed nothing gives no result. At or below 80% in each minute, the 2 seconds run from when the loader was ready to send each message: a bar missed so is a miss, and a run that meets them all ends as `once more`. A second run of the window, with `-repeated`, that ends so again is a miss. A run that gives no result for another reason has its first time too: `again` in `result.json` and a line `once more` in the summary say so.
+- A run whose streams were to stay with one server (`-lead`) and that missed nothing gives no result where a lead moved during the play.
+- Of a run that something stopped, only what was missed by then counts: a bar of 99% once the late ones are over 1% of the slice's whole window. A copy that is missing when its time is over is missed by then, whoever stops the run afterwards. For the log only the messages due more than one second before the stop count, and one that it had not stored by then is late.
+- A run that a signal to `pace run` stopped is held to its bars by what stands before the signal: the copies and reads whose messages were stored more than 2 seconds before it, stored and read or not, and the rate until the slice's end. Without a missed bar it gives no result.
 - A replica whose container is killed by hand cannot be told from one that crashed, so it is a miss.
 
 A run on several machines compares times that two of them made. `D` is the most by which two of the machines' clocks can have differed: the largest difference in any of the readings, taken every 10 seconds, with the time that the reading's answer took added.
-`D` is taken off each limit that such a time must keep, so it counts against the run. The times that the summary shows are as they were read.
-Above 100 ms such times decide nothing: the run is a miss where something else was missed, and gives no result otherwise.
+`D` is added to each such time before it is held to its limit, so it counts against the run. The times that the summary shows are as they were read.
+Above 100 ms `D` is taken off instead, and a time that is late even so is late. Without `D` in the record no such time is. In both cases a run that missed nothing gives no result.
+Where one server led the log and the mailboxes throughout, its clock alone made both times of each copy, so `D` does not touch the 2 seconds from when the log stored the message.
 `pace run` prints `D` before it judges, and it is the summary's first line.
+
+`-control` makes a run of `busiest-2m` on filled stores the control run, for servers that read an old block for each quiet copy. It has no bar and never misses one. It ends as one of these:
+
+| Outcome | When |
+| --- | --- |
+| `the architects decide` | a copy is missing, doubled or misplaced |
+| `control again` | the loader was not on time, the run did not reach its end, `D` was above 100 ms, a lead moved, or the record lacks a figure that a run needs, the quiet copies' answers or the blocks that were read |
+| `repair the filling` | the median of the time from a quiet copy's sending to its answer is below 31.6 ms, or the mailboxes' leader read fewer than half of the old blocks that the window's quiet copies need |
+| `control shown` | none of these |
+
+A quiet copy that got no answer counts with the time until the replica's end.
+
+- `TestAQuietCopyKeepsItsNameWhereTheRunJudgesIt` fails under `faults/quiet-from-left-out.patch`.
+- `TestAQuietCopyWithoutAnAnswerCountsWithTheTimeUntilTheProgramsEnd` fails under `faults/unanswered-quiet-copy-counts-nothing.patch`.
+- `TestOnlyALateTimeThatTheClocksCannotHaveMadeIsLate` fails under `faults/clocks-far-apart-count-in-full.patch` and `faults/one-leaders-clock-taken-for-two.patch`.
+- `TestJudgeOfARunStoppedByHandTakesTheMessagesWhoseTimeWasOverByThen` fails under `faults/stop-by-hand-counts-every-message.patch`.
+- `TestAStoppedRunsLogIsLateOnlyWithTheMessagesDueASecondBeforeTheStop` fails under `faults/late-storing-before-a-stop-is-not-counted.patch`.
+- `TestSettleGivesEachRunItsOutcome` fails under `pace/faults/moved-lead-excuses-a-missed-bar.patch`, `pace/faults/missing-disks-give-a-result.patch` and `pace/faults/server-without-room-excuses-late-storing.patch`.
+- `TestLateStoringBesideAnotherReasonForNoResultIsNotedAsTheFirstTime` fails under `pace/faults/late-storing-is-noted-only-alone.patch`.
+- `TestAControlRunShowsWhatItsFillingDoesAndNeverMissesABar` fails under `pace/faults/control-with-fast-answers-is-shown.patch`.
+- `TestATimeInWhichAServerHeldUpTheLoaderIsLateStoring` fails under `faults/held-up-loader-is-late-by-no-rule.patch`.
 
 The test writes `record.json.gz` to its outputs before it judges: the settings and every raw time.
 `pace judge -record <record> -replay <staged day> -out <directory>` judges such a record again by the rules of its own build.
-The outputs also hold `summary.txt`, `result.json`, `copies.tsv.gz` with when each copy was sent, stored and answered, and `messages.tsv.gz` with when each message was sent, stored and had by each slice.
+The outputs also hold `summary.txt`, `result.json`, and two tables of times:
+
+- `copies.tsv.gz` has a line for each copy. It says when the log stored its message (`message_stored_ns`), and when fan-out sent the copy (`sent_ns`), the mailbox stored it (`copy_stored_ns`) and fan-out had the answer (`answered_ns`). `quiet` says whether the session had rested, and `ready_ns` when the loader was ready to send the message. On several machines `ready_ns` can lie after `message_stored_ns` by at most `D`, since two clocks give them.
+- `messages.tsv.gz` says when each message was sent by the loader, stored, and had by each slice.
+
 `disks.tsv.gz` holds what each server's disk did in each second from before the servers' start on, and `nats-n<i>.log` is server `i`'s log.
 
 ## Servers
@@ -88,7 +116,66 @@ With `-steady-p99=<time>` the servers start only after one whole minute in which
 
 `-disk-writes=<number>:<name>` puts a figure beside the busiest second of each server's disk, and `-server-cores` with `-server-cores-high` one beside its CPU. They judge nothing.
 
-`pace run` exits with 0 for a pass, 1 for anything else that it played, 2 for wrong arguments, and 3 where it started no server. A replica that ends without a word, as one does that is killed for its memory, is a miss.
+`-lead=<server>` gives one server, `n1` to `n3`, the lead of the log, the mailboxes and fan-out's bucket before anything is written. Before the first message `pace run` looks again. It plays nothing where that server lacks a lead. A lead that moves during the play gives no result, but a lost or doubled copy stays a miss. With or without the flag the record says who led each stream and since when: once the streams were made, before the first message, at the window's start and after the replica's end. It also names the server of each slice's reader of the log.
+Nor does it play anything where a server started again since the run began, since such a server reads the old blocks of filled stores anew.
+Servers on other machines than the loader get no play either where their clocks can differ by more than 20 ms just before the first message.
+
+- `TestNoPlayStartsWithoutItsLeads` fails under `faults/play-without-its-leads.patch`.
+- `TestNoPlayStartsOnceAServerRestarted` fails under `faults/play-after-a-restart.patch`.
+- `TestNoPlayStartsWithClocksTooFarApart` fails under `faults/play-with-clocks-apart.patch`.
+
+To stop a play by hand, send SIGTERM or SIGINT to `pace run` alone. It takes the eight slices from the replica, which then ends each of them with its next place, within a few seconds, and writes its whole record. The loader sends on until the replica has ended, since a slice that reads nothing new writes no place. `pace run` reads the stores and judges what stands before the signal. A second signal ends `pace run` at once. A signal that reaches the replica too, as when its pod is deleted, leaves no record of its reads: the copies are then judged from the stores, and the summary says that the reads are missing.
+
+A run without a filling plays nothing where the mailboxes hold a copy already.
+
+- `TestARunThatASignalStopsKeepsItsWholeRecord` fails under `pace/faults/signal-takes-no-slices.patch`.
+- `TestARunPlaysNothingOnMailboxesThatHoldACopy` fails under `pace/faults/mailboxes-with-a-copy-are-empty.patch`.
+
+`pace run` exits with 0 for a pass and for a control run that showed what it must, 1 for anything else that it played, 2 for wrong arguments, and 3 where it played no message. A replica that ends without a word, as one does that is killed for its memory, is a miss.
+
+## Filled stores
+
+A server that stores a copy looks up the newest copy on the same subject. After some days that copy lies in an old block, which the server must read from its disk.
+`pace run -mailboxes=filled` makes such stores before the replica starts. `-mailboxes=empty` is the default, and `pace:pace_test` always starts on empty stores.
+
+The steps, all without a restart of a server:
+
+1. Make the streams, move the leads, and write the lists in force to the log.
+2. Write the copies to `ENVOY_MAILBOXES`: about 1,700 blocks of 8 MiB. The body sizes are drawn from the staged day's.
+3. Write 170,440 rows to `envoy_fanout`, in another order: one for each session of the load, and the rest for made-up sessions. Then write half of them again, drawn at random.
+4. Compare both streams with the plan: the counts and newest numbers, 200 drawn rows with the mailboxes, and the places of the newest copies with each server's real blocks. A difference ends the run.
+5. Write and read nothing for 130 seconds. A server drops its own copy of a block 10 seconds after its last use, and the block's list of subjects after 2 minutes. While it has the list, a write to a quiet session reads nothing from the disk.
+6. On all machines at once, write the block files out and drop all but the newest 64 MiB of each stream from the file cache.
+7. Start the replica, and read how much of the old bytes is in each machine's file cache.
+
+`PlanFilling` in `fillplan.go` lays out the copies by when the session's first copy of the play comes. The lead-in counts as play.
+
+| First copy of the play | Its newest filled copy lies |
+| --- | --- |
+| Quiet, before the window | in the oldest part, together with others of its kind |
+| Quiet, in the window | in the part behind it, one to a block where there are enough blocks |
+| Not quiet | in the newest 64 MiB |
+
+- A session of the load gets as many filled copies as it got on the day, and at most as many as a row can name. The made-up sessions get the rest evenly.
+- One seed and one window always give the same copies, rows, order and rows that are written again.
+- A short play gets the stores of its whole window.
+- With `-lead`, a filling in which a lead moved is void. The run deletes the streams and fills new ones, and it ends after the second void filling.
+- Nothing is played while a machine's file cache holds more than 1% of a stream's old bytes. The run drops them again, at most three times after the first.
+- The replica takes longer to start on such stores. `-standing-within=<time>` sets how long the run waits until each slice has reached the end of the log (default 2 minutes).
+- `envoy_fanout` holds at most 1,200 MiB and refuses a row beyond that. No old row is dropped for it, and a refusal during the filling ends the run.
+- The judge leaves the filled copies out.
+
+The record's `filling` has the seed, the counts and sizes, how long each step took, the void fillings, and what each machine had in its file cache after the last drop, before the first message and at the window's start.
+It also shows whether the window's quiet copies really read old blocks. `old_sessions` are the sessions whose first copy of the play is a quiet one in the window. `old_blocks` are the blocks that hold their newest filled copies, by the files of the server that led `ENVOY_MAILBOXES`. `old_blocks_read` are those of them of which more than half was in that server's file cache once the replica had ended.
+Every run's record also says how many bytes each server and its disk read in the window.
+
+- `TestTheSameSeedGivesTheSameFilling` fails under `faults/filling-forgets-its-seed.patch`.
+- `TestEachQuietSessionsLastCopyIsItsNewestAndLiesInItsPart` fails under `faults/last-copy-with-another-behind-it.patch`.
+- `TestAFillingHasARowForEachSessionAndWritesHalfAgain` fails under `faults/no-row-written-again.patch`.
+- `TestAFillingGivesTheStoresThatItPlanned` fails under `faults/filling-without-its-comparison.patch`, `faults/window-sessions-share-a-block.patch` and `faults/old-blocks-stay-in-memory.patch`. The last needs a kernel that drops a file from its cache when told to.
+- `TestTheNeededOldBlocksAreThoseOfTheServerThatLedTheMailboxes` fails under `faults/needed-blocks-of-another-server.patch`.
+- `TestAFillingIsVoidOnceALeadLeftItsServer` fails under `faults/lead-lost-in-the-filling.patch`.
+- `TestARunOnFilledStoresKnowsThemAndReadsTheirOldBlocks` plays on filled stores. With `-filled-rest=130s` it also shows that the leader reads the window's old blocks from its disk.
 
 ## Sessions that hold a slice's place
 
@@ -150,12 +237,11 @@ A renewed list keeps each entry's own number, first-writing number and writer id
 `faults/renewal-first-number.patch` replaces the first-writing number with the entry's own number, and `faults/renewal-writer-id.patch` drops its writer id.
 Both controls must fail that test.
 
-A run can start on filled stores (`Config.Fill` in `pace/day.go`): the filling comes after the log took the lists in force and before the replica starts.
-The replica's plan then names each session's row, its revision and the number of the newest copy in the session's mailbox (`StandingRow`).
+The plan of a replica that starts on [filled stores](#filled-stores) names each session's row, its revision and the number of the newest copy in the session's mailbox (`StandingRow`).
 Without them its first writes to such a session are refused, which no owner that read its rows meets.
 A list that a standing row already holds is not written again.
 The record says how many rows and numbers the replica knew, and of how many sessions the server refused the first copy.
-Every measured load of `Arrangements` starts on empty stores, and all three are 0 there.
+In a run that starts on empty stores all three are 0.
 `TestAReplicaReplacesTheRowsThatStandAtItsStart` and `TestAReplicaWithoutStandingRowsWritesAsOneWithoutTheField` hold both.
 
 ## Order of the load

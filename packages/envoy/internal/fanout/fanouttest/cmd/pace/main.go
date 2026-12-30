@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -31,7 +32,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "usage: pace stage|run|server|replica|judge [flags]")
 		os.Exit(2)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := untilSignal(context.Background())
 	defer stop()
 	var code int
 	switch os.Args[1] {
@@ -51,6 +52,26 @@ func main() {
 	}
 	stop()
 	os.Exit(code)
+}
+
+// controlLoad is the load of the control run, whose window was played on empty stores with a slow leader too.
+const controlLoad = "busiest-2m"
+
+// untilSignal is a context that ends with the first signal to stop, which is then its cause. A second one ends
+// the process.
+func untilSignal(ctx context.Context) (context.Context, func()) {
+	ctx, end := context.WithCancelCause(ctx)
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		select {
+		case got := <-signals:
+			signal.Stop(signals)
+			end(pace.Signal{Name: got.String(), At: time.Now()})
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, func() { signal.Stop(signals); end(nil) }
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -75,10 +96,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags.DurationVar(&cfg.Steady.Within, "steady-within", 20*time.Minute, "how long to wait for such a window; without one nothing is played, and the exit code is 3")
 	flags.StringVar(&cfg.Out, "out", "", "the directory of the record, result.json, summary.txt, the tables of the times and the rig's logs (required)")
 	flags.StringVar(&name, "arrangement", fanouttest.Smoke, "the load to run, by its name in fanouttest.Arrangements")
-	flags.StringVar(&cfg.Mailboxes, "mailboxes", pace.EmptyMailboxes, "what ENVOY_MAILBOXES holds before the load")
+	flags.StringVar(&cfg.Lead, "lead", "", "the server, n1 to n3, that gets the lead of the log, the mailboxes and fan-out's bucket before anything is written; nothing is played where it lacks one, and a play in which one moved gives no result; without it the leads stay where the servers put them")
+	flags.DurationVar(&cfg.Standing, "standing-within", pace.StandingWithin, "how long the replica may take to its start: its take of the slices, of the rows and of the lists in force")
+	flags.StringVar(&cfg.Mailboxes, "mailboxes", pace.EmptyMailboxes, "what the stores hold before the load: "+pace.EmptyMailboxes+", or "+pace.FilledMailboxes+" for old mail and a row for each session, on disk and out of the servers' machines' file caches")
 	flags.IntVar(&cfg.QuietOpen, "quiet-open", 1, "how many copies to quiet sessions the replica writes at a time")
 	flags.BoolVar(&judgeQuiet, "judge-quiet", false, "hold the copies to quiet sessions to the same 2 seconds")
 	flags.BoolVar(&cfg.Repeated, "repeated", false, "this run repeats a window whose run before ended as \"once more\"")
+	flags.BoolVar(&cfg.Control, "control", false, "this is the control run: it has no bar, and shows by its quiet copies' answers and by the blocks read that they find their sessions' newest copies in old blocks; it needs -arrangement="+controlLoad+", -mailboxes="+pace.FilledMailboxes+" and -judge-quiet")
 	flags.DurationVar(&short, "short-play", 0, "play only this much of the window and of the time before it: no trial and no run, and never a pass")
 	flags.StringVar(&ends, "job-ends", "", "the earliest time, RFC 3339, at which the run may be ended (required for a measured load); no load starts that could last longer")
 	flags.StringVar(&shared, "shared", "", "the directory of the \"pace replica -shared\" that waits in a container beside this one; without it the replica runs in this process")
@@ -121,8 +145,18 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return refuse("-server-archive and -server-sha256 go together")
 	case (result.ServerCores == 0) != (result.ServerCoresHigh == 0):
 		return refuse("-server-cores and -server-cores-high go together")
+	case cfg.Lead != "" && !slices.Contains([]string{"n1", "n2", "n3"}, cfg.Lead):
+		return refuse("-lead names the server %q, want n1, n2 or n3", cfg.Lead)
+	case cfg.Standing <= 0:
+		return refuse("-standing-within is %s, want a time above 0", cfg.Standing)
+	case cfg.Control && (name != controlLoad || cfg.Mailboxes != pace.FilledMailboxes || !judgeQuiet || cfg.Repeated):
+		return refuse("-control needs -arrangement=%s, -mailboxes=%s and -judge-quiet, and does not go with -repeated", controlLoad, pace.FilledMailboxes)
 	case ends == "" && name != fanouttest.Smoke:
 		return refuse("-job-ends is required for the measured load %s", name)
+	}
+	if cfg.Mailboxes == pace.FilledMailboxes {
+		fill := fanouttest.DefaultFill
+		cfg.Fill = &fill
 	}
 	var err error
 	if cfg.Arrangement, err = pace.Arrange(name, judgeQuiet, short); err != nil {
@@ -171,7 +205,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return fail(err)
 	}
 	result.Args = args
-	giveUp := pace.GiveUp(cfg.Arrangement)
+	giveUp := pace.GiveUp(cfg.Arrangement, cfg.Standing)
 	result.Replica.GiveUpSeconds = giveUp.Seconds()
 	rec := &pace.Record{Result: result}
 	start := pace.StartReplica(inProcess)
@@ -197,7 +231,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// notPlayed is the exit code of a run that ended before it started a server.
+// notPlayed is the exit code of a run that ended before the first message of its load.
 const notPlayed = 3
 
 // wordVariable names the environment variable that holds the word between a run and its members, which no

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/fanouttest/fillplan.go b/packages/envoy/internal/fanout/fanouttest/fillplan.go
+--- a/packages/envoy/internal/fanout/fanouttest/fillplan.go
++++ b/packages/envoy/internal/fanout/fanouttest/fillplan.go
+@@ -284,7 +284,7 @@
+ 		}
+ 		return all
+ 	}
+-	f.Rows, f.Replaced = order(), order()[:len(f.Sessions)/2]
++	f.Rows, f.Replaced = order(), nil
+ 	return f, nil
+ }
+ 

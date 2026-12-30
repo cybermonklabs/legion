@@ -134,11 +134,15 @@ func (r *Rig) ask(ctx context.Context, i int, what string, ask memberAsk, into a
 
 // askEach asks all members at once. into gives where the answer of each goes.
 func (r *Rig) askEach(ctx context.Context, what string, ask memberAsk, into func(i int) any) error {
+	return r.askEachOf(ctx, what, func(int) memberAsk { return ask }, into)
+}
+
+func (r *Rig) askEachOf(ctx context.Context, what string, of func(i int) memberAsk, into func(i int) any) error {
 	errs := make([]error, len(r.hosts))
 	var wg sync.WaitGroup
 	for i := range r.hosts {
 		wg.Go(func() {
-			ask, to := ask, any(nil)
+			ask, to := of(i), any(nil)
 			if into != nil {
 				to = into(i)
 			}
@@ -468,11 +472,14 @@ func MailboxStream(maxBytes int64, identity string) nats.StreamConfig {
 	}
 }
 
+// FanoutMaxBytes caps the rig's envoy_fanout, as production's.
+const FanoutMaxBytes = 1200 << 20
+
 // FanoutBucket is the stream of envoy_fanout: one value for each key, an age on each message (a
 // row's Nats-TTL), no roll-up, no delete of a message and a purge allowed (spec-v105's "Rows,
-// places and marks").
+// places and marks"), and at most FanoutMaxBytes, past which it refuses a write.
 func FanoutBucket() nats.StreamConfig {
-	cfg := topology.Store{Bucket: &nats.KeyValueConfig{Bucket: native.FanoutBucket, History: 1, Storage: nats.FileStorage, Replicas: 3}}.Config()
+	cfg := topology.Store{Bucket: &nats.KeyValueConfig{Bucket: native.FanoutBucket, History: 1, Storage: nats.FileStorage, Replicas: 3, MaxBytes: FanoutMaxBytes}}.Config()
 	cfg.AllowMsgTTL = true
 	cfg.AllowRollup = false
 	cfg.DenyDelete, cfg.DenyPurge = true, false
@@ -486,6 +493,25 @@ func storesEnvironment(name string) (string, bool) {
 		return "1", true
 	}
 	return "", false
+}
+
+// DeleteStores deletes the stores that MakeStores made.
+func DeleteStores(ctx context.Context, urls []string) error {
+	conn, err := nats.Connect(strings.Join(urls, ","), nats.Name("fanout-pace-rig"))
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	js, err := conn.JetStream(nats.Context(ctx))
+	if err != nil {
+		return err
+	}
+	for _, stream := range rigStreams {
+		if err := js.DeleteStream(stream, nats.Context(ctx)); err != nil {
+			return fmt.Errorf("delete %s: %w", stream, err)
+		}
+	}
+	return nil
 }
 
 // MakeStores makes the stores of the rig at urls: ENVOY_NOTIFICATIONS as the listener makes it

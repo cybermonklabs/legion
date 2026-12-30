@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/unanswered"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -31,6 +32,22 @@ const (
 	ShortPlay = "short play"
 )
 
+// What a control run ended as (Result.Control). It has no bar, and never misses one.
+const (
+	// ControlShown is one that shows that the filled stores make a quiet copy read an old block.
+	ControlShown = "control shown"
+	// RepairFilling is one whose quiet copies were too fast, or whose mailboxes' leader read too few blocks.
+	RepairFilling = "repair the filling"
+	// ControlAgain is one that is made again with the same filling.
+	ControlAgain = "control again"
+	// ArchitectsDecide is one that lost, doubled or misplaced a copy.
+	ArchitectsDecide = "the architects decide"
+)
+
+// ControlMedian is the least median of the answers to a control run's quiet copies: twice that of the same
+// window on empty stores with a slow leader.
+const ControlMedian = 31600 * time.Microsecond
+
 // Result is the record of one pace run.
 type Result struct {
 	Args        []string               `json:"args"`
@@ -41,9 +58,14 @@ type Result struct {
 	QuietOpen   int                    `json:"quiet_open"`
 	// Repeated says that an earlier run of the window ended as OnceMore.
 	Repeated bool `json:"repeated"`
+	// Control is a run that has to show what the filled stores do, on servers that read an old block for each
+	// quiet copy.
+	Control bool `json:"control,omitempty"`
+	// Signal is what stopped the run by hand, before the replica had reached its end.
+	Signal *Signal `json:"signal,omitempty"`
 	// Ended is why the run ended before its stores were read, or empty.
 	Ended string `json:"ended,omitempty"`
-	// NotPlayed says that the run ended before it started a server.
+	// NotPlayed says that the run ended before the first message of its load.
 	NotPlayed bool `json:"not_played,omitempty"`
 	// Node is the machine of the loader and the replica, where the run was told it, and MachineType its type.
 	Node        string `json:"node,omitempty"`
@@ -55,21 +77,25 @@ type Result struct {
 	ServerCores     float64 `json:"server_cores,omitempty"`
 	ServerCoresHigh float64 `json:"server_cores_high,omitempty"`
 	// Program is the program of a run whose replica is the same one.
-	Program  fanouttest.File       `json:"program,omitzero"`
-	Replay   fanouttest.File       `json:"replay"`
-	From     time.Time             `json:"from"`
-	End      time.Time             `json:"end"`
-	Servers  Servers               `json:"servers"`
-	Load     Load                  `json:"load"`
-	Replica  Replica               `json:"replica"`
-	Limits   Limits                `json:"limits"`
-	Run      fanouttest.ReplicaRun `json:"run"`
-	Judged   fanouttest.Judged     `json:"judged"`
-	Failures []string              `json:"failures"`
-	NoResult []string              `json:"no_result"`
-	Again    string                `json:"again,omitempty"`
-	Expected string                `json:"expected"`
-	Outcome  string                `json:"outcome"`
+	Program fanouttest.File `json:"program,omitzero"`
+	Replay  fanouttest.File `json:"replay"`
+	From    time.Time       `json:"from"`
+	End     time.Time       `json:"end"`
+	Servers Servers         `json:"servers"`
+	// Filling is what the stores held before the replica started, of a run on filled ones.
+	Filling  *fanouttest.FillRecord `json:"filling,omitempty"`
+	Load     Load                   `json:"load"`
+	Replica  Replica                `json:"replica"`
+	Limits   Limits                 `json:"limits"`
+	Run      fanouttest.ReplicaRun  `json:"run"`
+	Judged   fanouttest.Judged      `json:"judged"`
+	Failures []string               `json:"failures"`
+	NoResult []string               `json:"no_result"`
+	// Again says that every bar was met while the log stored the messages late on a machine with room, for the
+	// first time in the window. It stands beside the reasons of a run that gives no result, too.
+	Again    string `json:"again,omitempty"`
+	Expected string `json:"expected"`
+	Outcome  string `json:"outcome"`
 }
 
 // DiskWrites is how many writes a second a disk can do, and what the figure is of.
@@ -102,6 +128,8 @@ type Servers struct {
 	Wait       fanouttest.StreamEntries   `json:"wait"`
 	Mailboxes  string                     `json:"mailboxes"`
 	Entries    []fanouttest.StreamEntries `json:"entries"`
+	// Leads are who led the rig's streams, where the run read it.
+	Leads *LeadRecord `json:"leads,omitempty"`
 	// Ended are the members that ended by themselves during the run.
 	Ended []string `json:"ended,omitempty"`
 	// Starts is when each said before the load that it had started, and Restarted are those that gave
@@ -116,6 +144,8 @@ type Servers struct {
 	// Use is what the loader and then each server took of its machine, and Cores the same in the window.
 	Use   []fanouttest.PlaceUse `json:"use"`
 	Cores []PlaceCores          `json:"cores"`
+	// ReadBytes is how many bytes each server's process read from its disk in the window.
+	ReadBytes []int64 `json:"read_bytes,omitempty"`
 	// Minutes are the CPU of the loader's machine in each minute of the window, and MemberMinutes that of
 	// each server's, where it is another.
 	Minutes       []fanouttest.MinuteUse   `json:"minutes"`
@@ -128,6 +158,56 @@ type Servers struct {
 	DiskUse  []fanouttest.DiskUse   `json:"disk_use,omitempty"`
 	Disks    []fanouttest.DiskTimes `json:"disks"`
 	AllDisks fanouttest.DiskTimes   `json:"all_disks"`
+}
+
+// LeadRecord is who led the rig's streams: once the stores were made, once they were filled, before the first message of the load,
+// at the window's start and after the replica's end. Server is the one that was to lead all three, or empty.
+type LeadRecord struct {
+	Server string            `json:"server,omitempty"`
+	Made   fanouttest.Leads  `json:"made"`
+	Filled *fanouttest.Leads `json:"filled,omitempty"`
+	Play   *fanouttest.Leads `json:"play,omitempty"`
+	Window *fanouttest.Leads `json:"window,omitempty"`
+	End    *fanouttest.Leads `json:"end,omitempty"`
+	// ReadersAtEnd is the server of each slice's reader of the log when the replica ended, and empty for a
+	// slice whose reader the record cannot place.
+	ReadersAtEnd []string `json:"readers_at_end,omitempty"`
+}
+
+// mailboxLeader is the server that led ENVOY_MAILBOXES at the latest reading, or empty.
+func (l *LeadRecord) mailboxLeader() string {
+	if l == nil {
+		return ""
+	}
+	at := &l.Made
+	for _, later := range []*fanouttest.Leads{l.Filled, l.Play, l.Window, l.End} {
+		if later != nil {
+			at = later
+		}
+	}
+	return at.Streams[native.MailboxStream].Leader
+}
+
+// oneLeader says that one server led the log and the mailboxes from before the first message to the replica's
+// end.
+func (l *LeadRecord) oneLeader() bool {
+	if l == nil || l.Play == nil || l.End == nil || l.End.MovedSince(*l.Play) != "" {
+		return false
+	}
+	leader := l.Play.Streams[bus.Stream].Leader
+	return leader != "" && leader == l.Play.Streams[native.MailboxStream].Leader
+}
+
+// moved says which lead left the server that was to have it between the first message and the replica's end, or
+// nothing.
+func (l *LeadRecord) moved() string {
+	if l == nil || l.Server == "" || l.Play == nil || l.End == nil {
+		return ""
+	}
+	if moved := l.End.MovedSince(*l.Play); moved != "" {
+		return "during the play " + moved
+	}
+	return ""
 }
 
 // Load is what the run wrote into the rig's log, in all of its sets.
@@ -163,23 +243,22 @@ type Replica struct {
 
 func (r *Result) measured() bool { return r.Arrangement.Name != fanouttest.Smoke }
 
-// HotShare is the share of its CPU above which a minute of a run's machine can have slowed the servers.
+// HotShare is the share of its CPU above which a minute of the loader's machine can have made the log store
+// messages late.
 const HotShare = 0.8
 
-// ClocksWithin is the most that two of a run's machines' clocks can differ by for a bar that compares them.
-const ClocksWithin = 100 * time.Millisecond
-
 // Settle sets r's failures, its outcome and what it must show, and is nil where it shows that: a pass,
-// or for a fault's measured run a miss.
+// for a fault's measured run a miss, and for a control run ControlShown.
 //
 // A record that lacks a setting of the servers, the replica's bound or a process's cores gives no
-// result whatever else it shows, since the run then measured something else. Every other reason counts
-// only where nothing was missed. A replica or a server that failed by itself is a miss, and so is a lost
-// copy. The other bars do not count with a loader that was not on time, or with clocks further apart than
-// ClocksWithin.
+// result whatever else it shows, since the run then measured something else. A miss goes before every other
+// reason for no result, but one: with a loader that was not on time the bars do not count. A replica or a
+// server that failed by itself is a miss, and so is a lost copy, also then. What the clocks of two machines
+// cannot show is no miss (fanouttest.Terms).
 //
 // Where the log stored the messages late on a machine that had room in each minute of the window, the
-// bars count from when the loader sent them. A run that meets them so is run once more.
+// bars count from when the loader was ready to send them. A run that meets them so is run once more, and is a
+// miss where that is the second time in the window.
 func (r *Result) Settle(processes []string) error {
 	r.NoResult, r.Failures, r.Again = JudgeLimits(r.Limits, processes), nil, ""
 	none := func(format string, args ...any) { r.NoResult = append(r.NoResult, fmt.Sprintf(format, args...)) }
@@ -191,15 +270,7 @@ func (r *Result) Settle(processes []string) error {
 		none("the record does not show that the servers' leaders wait")
 	}
 
-	toItsEnd := r.Ended == "" && r.Run.Stopped == ""
-	hot, where, hadRoom := r.room()
-	clocks := ""
-	switch {
-	case r.Servers.ClocksApart > ClocksWithin.Seconds():
-		clocks = fmt.Sprintf("the machines' clocks can have differed by %.0f ms, over %s", 1e3*r.Servers.ClocksApart, ClocksWithin)
-	case r.Servers.Apart && len(r.Servers.Clocks) == 0:
-		clocks = "the record lacks how far the machines' clocks differed"
-	}
+	hot, hadRoom := r.room()
 	if r.Replica.ExitCode == NoWord {
 		miss("the replica ended without a word: it was killed, or it crashed")
 	} else if r.Replica.ExitCode != 0 || r.Replica.OOMKilled {
@@ -211,13 +282,16 @@ func (r *Result) Settle(processes []string) error {
 	if r.Load.Failed != "" {
 		miss("%s", r.Load.Failed)
 	}
+	if r.Control {
+		return r.settleControl()
+	}
 	r.Failures = append(r.Failures, r.Judged.Lost...)
 	switch {
-	case r.Judged.SentLate != "" || clocks != "":
+	case r.Judged.SentLate != "":
 	case r.Judged.LoggedLate != "" && hadRoom:
 		r.Failures = append(r.Failures, r.Judged.FailuresFromSent...)
-		if len(r.Failures) == 0 && toItsEnd {
-			r.Again = r.Judged.LoggedLate + ", the machine had room in each minute, and every bar is met from when they were sent"
+		if len(r.Failures) == 0 {
+			r.Again = r.Judged.LoggedLate + ", the machine had room in each minute, and every bar is met from when the loader was ready to send them"
 			if r.Repeated {
 				miss("%s, for the second time in this window", r.Again)
 			}
@@ -226,28 +300,9 @@ func (r *Result) Settle(processes []string) error {
 		r.Failures = append(r.Failures, r.Judged.Failures...)
 	}
 	if len(r.Failures) == 0 {
-		if r.Judged.SentLate != "" {
-			none("%s", r.Judged.SentLate)
-		}
-		if clocks != "" {
-			none("%s", clocks)
-		}
-		for _, m := range r.machines() {
-			if lacking := r.minutes() - len(m.minutes); toItsEnd && lacking > 0 {
-				none("the record lacks %s's CPU in %d of the window's %d minutes", m.name, lacking, r.minutes())
-			}
-		}
-		if j := r.Judged; toItsEnd && r.minutes() > 0 && j.Logged.Copies < j.Messages {
-			none("the record lacks when the log stored %d of the window's %d messages", j.Messages-j.Logged.Copies, j.Messages)
-		}
+		r.NoResult = append(r.NoResult, r.shownNothing()...)
 		if r.Judged.LoggedLate != "" && hot != nil {
-			none("%s, and %s's CPU was at %.0f%% in the minute from %s", r.Judged.LoggedLate, where, 100*max(hot.Container, hot.Machine), hot.From.Format(time.RFC3339))
-		}
-		if r.Run.Stopped != "" {
-			none("the run was stopped: %s", r.Run.Stopped)
-		}
-		if r.Ended != "" {
-			none("the run ended before it could be judged: %s", r.Ended)
+			none("%s, and the machine's CPU was at %.0f%% in the minute from %s", r.Judged.LoggedLate, 100*max(hot.Container, hot.Machine), hot.From.Format(time.RFC3339))
 		}
 	}
 
@@ -279,6 +334,115 @@ func (r *Result) Settle(processes []string) error {
 	return fmt.Errorf("%s, want a %s under fault %q: %s", r.Outcome, r.Expected, r.Fault, strings.Join(reasons, "\n"))
 }
 
+// settleControl gives a control run its outcome, once Settle has what the record lacks and what failed by
+// itself.
+func (r *Result) settleControl() error {
+	r.Expected = ControlShown
+	again := slices.Concat(r.NoResult, r.Failures, r.shownNothing())
+	r.NoResult, r.Failures = nil, nil
+	quiet, bar := r.Judged.Quiet.Answer, ControlMedian.Seconds()
+	switch {
+	case r.Filling == nil || r.Filling.OldBlocksRead == nil:
+		again = append(again, "the record lacks how many of the old blocks that the quiet copies need were read")
+	case quiet.Copies == 0:
+		again = append(again, "the record lacks how long the answer to a quiet copy took")
+	}
+	switch {
+	case len(r.Judged.Lost) > 0:
+		r.Outcome, r.Failures = ArchitectsDecide, r.Judged.Lost
+	case len(again) > 0:
+		r.Outcome, r.NoResult = ControlAgain, again
+	default:
+		r.Outcome = ControlShown
+		if quiet.Median < bar {
+			r.Failures = append(r.Failures, fmt.Sprintf("the answers to the quiet copies took %.1f ms at the median, want at least %.1f", 1e3*quiet.Median, 1e3*bar))
+		}
+		if read, of := *r.Filling.OldBlocksRead, r.Filling.OldBlocks; of == 0 || 2*read < of {
+			r.Failures = append(r.Failures, fmt.Sprintf("%d of the %d old blocks that the quiet copies need were read, want at least half", read, of))
+		}
+		if len(r.Failures) > 0 {
+			r.Outcome = RepairFilling
+		}
+	}
+	if r.Arrangement.Short {
+		r.Outcome, r.Expected = ShortPlay, ShortPlay
+		return errors.New("a short play is no control run")
+	}
+	if r.Outcome == ControlShown {
+		return nil
+	}
+	return fmt.Errorf("%s: %s", r.Outcome, strings.Join(slices.Concat(r.NoResult, r.Failures), "\n"))
+}
+
+// shownNothing are the reasons for which a run that missed nothing gives no result.
+func (r *Result) shownNothing() []string {
+	var reasons []string
+	none := func(format string, args ...any) { reasons = append(reasons, fmt.Sprintf(format, args...)) }
+	j, toItsEnd := r.Judged, r.Ended == "" && r.Run.Stopped == ""
+	if j.SentLate != "" {
+		none("%s", j.SentLate)
+	}
+	switch {
+	case r.Servers.ClocksApart > fanouttest.ClocksWithin.Seconds():
+		none("the machines' clocks can have differed by %.0f ms, over %s", 1e3*r.Servers.ClocksApart, fanouttest.ClocksWithin)
+	case r.Servers.lacksClocks():
+		none("the record lacks how far the machines' clocks differed")
+	}
+	if moved := r.Servers.Leads.moved(); moved != "" {
+		none("%s", moved)
+	}
+	if r.measured() {
+		reasons = append(reasons, r.Servers.lacking()...)
+	}
+	for _, m := range r.machines() {
+		if lacking := r.minutes() - len(m.minutes); toItsEnd && lacking > 0 {
+			none("the record lacks %s's CPU in %d of the window's %d minutes", m.name, lacking, r.minutes())
+		}
+	}
+	if toItsEnd && r.minutes() > 0 && j.Logged.Copies < j.Messages {
+		none("the record lacks when the log stored %d of the window's %d messages", j.Messages-j.Logged.Copies, j.Messages)
+	}
+	if sent := j.Sent.Copies * int64(r.Arrangement.Sets); toItsEnd && r.minutes() > 0 && sent < j.Messages {
+		none("the record lacks when the loader sent %d of the window's %d messages", j.Messages-sent, j.Messages)
+	}
+	if r.Signal != nil && r.Run.Seconds == 0 {
+		none("the replica left no record of what it read")
+	}
+	if r.Run.Stopped != "" {
+		none("the run was stopped: %s", r.Run.Stopped)
+	}
+	if r.Ended != "" {
+		none("the run ended before it could be judged: %s", r.Ended)
+	}
+	return reasons
+}
+
+// lacking says which of the leads and of the disks' figures the record of a measured run does not hold.
+func (s *Servers) lacking() []string {
+	var lacking []string
+	l := s.Leads
+	if l == nil {
+		l = &LeadRecord{}
+	}
+	for _, at := range []struct {
+		when  string
+		leads *fanouttest.Leads
+	}{{"before the first message", l.Play}, {"at the window's start", l.Window}, {"after the replica's end", l.End}} {
+		if at.leads == nil {
+			lacking = append(lacking, "the record lacks who led the streams "+at.when)
+		}
+	}
+	if len(s.Disks) == 0 {
+		lacking = append(lacking, "the record lacks what the servers' disks did in the window")
+	}
+	for i, disk := range s.Disks {
+		if disk.Syncs.Syncs == 0 {
+			lacking = append(lacking, fmt.Sprintf("the record lacks what n%d's disk did in the window", i+1))
+		}
+	}
+	return lacking
+}
+
 // minutes is how many minutes of the machine's CPU the record of a judged window holds.
 func (r *Result) minutes() int {
 	if !r.Arrangement.Paced || r.Arrangement.Bars == fanouttest.NoBars {
@@ -308,21 +472,18 @@ func (r *Result) machines() []machineMinutes {
 	return machines
 }
 
-// room is the first minute in which the CPU of one of the machines was above HotShare, and which machine
-// it was, or nil, and whether the record shows that it was in none: of a run that was stopped, in none
-// until then.
-func (r *Result) room() (hot *fanouttest.MinuteUse, where string, had bool) {
-	had = true
-	for _, machine := range r.machines() {
-		for i, m := range machine.minutes {
-			if max(m.Container, m.Machine) > HotShare {
-				return &machine.minutes[i], machine.name, false
-			}
+// room is the first minute in which the CPU of the machine of the loader and the replica was above HotShare,
+// or nil, and whether the record shows that it was in none: of a run that was stopped, in none until then. A
+// server's machine that has no room excuses nothing.
+func (r *Result) room() (hot *fanouttest.MinuteUse, had bool) {
+	minutes := r.Servers.Minutes
+	for i, m := range minutes {
+		if max(m.Container, m.Machine) > HotShare {
+			return &minutes[i], false
 		}
-		whole := len(machine.minutes) >= r.minutes() || r.Ended != "" || r.Run.Stopped != ""
-		had = had && whole && len(machine.minutes) > 0
 	}
-	return nil, "", had
+	whole := len(minutes) >= r.minutes() || r.Ended != "" || r.Run.Stopped != ""
+	return nil, whole && len(minutes) > 0
 }
 
 // Applied reports whether the tree that read reads holds patch: each line the patch adds is a line
@@ -386,6 +547,16 @@ func Summarize(r Result) string {
 		line("SHORT PLAY of %s: NO TRIAL AND NO RUN. It judges nothing and never passes. It shows only that a run with these arguments starts, and that its record can be read.", a.Span)
 	}
 	line("pace %s (expected: %s): %s, %d sets, quiet copies judged %v, fault %s, %s to %s of the day", strings.ToUpper(r.Outcome), r.Expected, a.Name, a.Sets, a.JudgeQuiet, fault, r.From.Format(time.RFC3339), r.End.Format(time.RFC3339))
+	if r.Signal != nil {
+		line("%s; the replica had ended %.1f s later", strings.ToUpper(r.Signal.Error()), r.Run.StoppedOutside.Sub(r.Signal.At).Seconds())
+	}
+	if r.Control && !a.Short {
+		read := "an unknown number"
+		if r.Filling != nil && r.Filling.OldBlocksRead != nil {
+			read = strconv.Itoa(*r.Filling.OldBlocksRead)
+		}
+		line("CONTROL RUN: %d answers to quiet copies took %.1f ms at the median, want at least %.1f; %d of the copies got no answer; %s of the needed old blocks were read", j.Quiet.Answer.Copies, 1e3*j.Quiet.Answer.Median, 1e3*ControlMedian.Seconds(), j.Quiet.Unanswered, read)
+	}
 	if a.Bars == fanouttest.BurstBars && j.FloodedMarked == 0 && !a.Short {
 		line("NO FLOODED SESSION WAS MARKED BEHIND")
 	}
@@ -404,8 +575,8 @@ func Summarize(r Result) string {
 		line("replica's CPU: at most %.1f%% of its limit, in the minute from %s of %d minutes", 100*most.Container, most.From.Format("15:04:05"), len(r.Limits.Minutes))
 	}
 	if r.minutes() > 0 && !a.Short {
-		_, _, had := r.room()
-		line("room on the machines: %v (%.2f%% of the messages stored over %s after they were sent, CPU by the minute below)", had && j.LoggedLate == "", 100*j.Logged.Share(), fanouttest.LoggedWithin)
+		_, had := r.room()
+		line("room on the loader's machine: %v (%.2f%% of the messages stored over %s after the loader was ready to send them, CPU by the minute below)", had && j.LoggedLate == "", 100*j.Logged.Share(), fanouttest.LoggedWithin)
 	}
 	if r.Commit != "" {
 		line("commit %s, args %s", r.Commit, strings.Join(r.Args, " "))
@@ -445,7 +616,7 @@ func Summarize(r Result) string {
 	line("load: %d messages refused, %d taken for ones the log had", r.Load.Refused, r.Load.Repeated)
 	if a.Paced && !a.Short {
 		line("pace: by its own doing the loader sent over %s late %d of %d (p99 %.3f s, most %.3f s)", fanouttest.SentWithin, j.SentOwn.Late, j.SentOwn.Copies, j.SentOwn.P99, j.SentOwn.Most)
-		line("pace: with its blocked publish calls, sent over %s late %d of %d (p99 %.3f s, most %.3f s); stored over %s after that %d of %d, %.2f%% (p99 %.3f s, most %.3f s)", fanouttest.SentWithin, j.Sent.Late, j.Sent.Copies, j.Sent.P99, j.Sent.Most,
+		line("pace: with its blocked publish calls, sent over %s late %d of %d (p99 %.3f s, most %.3f s); stored over %s after the loader was ready to send them %d of %d, %.2f%% (p99 %.3f s, most %.3f s)", fanouttest.SentWithin, j.Sent.Late, j.Sent.Copies, j.Sent.P99, j.Sent.Most,
 			fanouttest.LoggedWithin, j.Logged.Late, j.Logged.Copies, 100*j.Logged.Share(), j.Logged.P99, j.Logged.Most)
 	}
 	s := r.Servers
@@ -453,12 +624,24 @@ func Summarize(r Result) string {
 	for _, e := range s.Entries {
 		line("  %-24s %9.1f messages/s (peak %8.1f), %6.1f entries/s (peak %6.1f)", e.Stream, float64(e.Messages)/max(e.Seconds, 1e-6), e.PeakMessagesPerSecond, float64(e.Entries)/max(e.Seconds, 1e-6), e.PeakEntriesPerSecond)
 	}
+	s.Leads.summary(line)
+	fillSummary(r.Filling, line)
+	for i, bytes := range s.ReadBytes {
+		disk := int64(0)
+		if i < len(s.Disks) {
+			disk = s.Disks[i].ReadBytes
+		}
+		line("read from the disk in the window: n%d's process %.1f MiB, its disk %.1f MiB", i+1, float64(bytes)/(1<<20), float64(disk)/(1<<20))
+	}
 	r.useSummary(line)
 	r.disksSummary(line)
 	line("copies: %d owed, %d stored, %d missing, %d too late, %d doubled, %d out of order, %d not owed; before the window %d owed, %d stored; %.1f a second",
 		j.Copies.Owed, j.Copies.Stored, j.Copies.Missing, j.Copies.TooLate, j.Copies.Doubled, j.Copies.OutOfOrder, j.Copies.Unowed, j.Lead.Owed, j.Lead.Stored, j.CopiesPerSecond)
 	if !a.Short {
 		line("writes of copies: answered after a median of %.1f ms, p99 %.1f ms, most %.1f ms, over %d", 1e3*j.Writes.Median, 1e3*j.Writes.P99, 1e3*j.Writes.Most, j.Writes.Copies)
+		if q := j.Quiet; q.Copies > 0 {
+			line("copies to quiet sessions in the window: %d to %d sessions, stored after a median of %.3f s, p99 %.3f s, most %.3f s; answered %.1f ms after they were sent at the median, p99 %.1f ms", q.Copies, q.Sessions, q.Median, q.P99, q.Most, 1e3*q.Answer.Median, 1e3*q.Answer.P99)
+		}
 		line("first copies to a session: the server refused %d of %d", j.FirstRefused, j.FirstCopies)
 		line("writes of rows: answered after a median of %.1f ms, p99 %.1f ms, most %.1f ms, over %d", 1e3*j.RowWrites.Median, 1e3*j.RowWrites.P99, 1e3*j.RowWrites.Most, j.RowWrites.Copies)
 		if s.Apart {
@@ -467,6 +650,13 @@ func Summarize(r Result) string {
 				copies, reads = copies+o.Judged.ByClock, reads+o.Reads.ByClock
 			}
 			line("late only because the clocks' difference counts against the run: %d judged copies, %d reads", copies, reads)
+			copies, reads = 0, 0
+			for _, o := range j.Slices {
+				copies, reads = copies+o.Judged.Excused, reads+o.Reads.Excused
+			}
+			if copies+reads > 0 {
+				line("not late only because the clocks can have made the time that long: %d judged copies, %d reads", copies, reads)
+			}
 		}
 	}
 	for _, example := range append(slices.Clone(j.Copies.Examples), j.Lead.Examples...) {
@@ -487,7 +677,7 @@ func Summarize(r Result) string {
 	}
 	for i, o := range j.SlicesFromSent {
 		if i == 0 {
-			line("from when the loader sent each message:")
+			line("from when the loader was ready to send each message:")
 		}
 		line("  slice %d: reads %d of %d late (p99 %.2f s, most %.2f s); judged %s; left out %s; both %s; flooded %s", o.Slice, o.Reads.Late, o.Reads.Messages, o.Reads.P99, o.Reads.Most, late(o.Judged), late(o.LeftOut), late(o.Whole), late(o.Flooded))
 	}
@@ -497,6 +687,9 @@ func Summarize(r Result) string {
 	for i, o := range j.Slices {
 		run := r.Run.Slices[i]
 		line("slice %d: read %.1f messages/s, %d of %d late (p99 %.2f s, most %.2f s); place over the window in %.1f s", o.Slice, o.Reads.PerSecond, o.Reads.Late, o.Reads.Messages, o.Reads.P99, o.Reads.Most, o.PlaceSeconds)
+		if u := o.UpToStop; u != nil {
+			line("  up to the stop: %d of %d judged copies late or not stored, %d of %d messages late or never had", u.CopiesLate, u.Copies, u.MessagesLate, u.Messages)
+		}
 		line("  judged %d sessions, %s; left out %s, %d of them only for the events left out; both %s; the program held %d as quiet, %d of them judged", o.Judged.Sessions, late(o.Judged), late(o.LeftOut), o.Omitted, late(o.Whole), o.Held, o.HeldJudged)
 		for _, apart := range o.Apart {
 			line("  of the judged, those that stood behind a quiet copy %s: %s; the others: %s, of %d of them the record cannot tell it; their late ones waited longest for the slice to read %d, for the copy to be sent %d, for its write %d", apart.Reading, late(apart.BehindQuiet), late(apart.Others), apart.Unknown, apart.Waits.Read, apart.Waits.Line, apart.Waits.Write)
@@ -523,6 +716,38 @@ func Summarize(r Result) string {
 		line("session %s of slice %d: flooded %v, marked %d times, %s, median %.2f s", n.Session, n.Slice, n.Flooded, n.Marked, late(n.Lateness), n.Median)
 	}
 	return b.String() + reasons(r)
+}
+
+func (l *LeadRecord) summary(line func(string, ...any)) {
+	if l == nil {
+		return
+	}
+	asked := "no server was to lead them all"
+	if l.Server != "" {
+		asked = l.Server + " was to lead them all"
+	}
+	line("who led the streams, %s:", asked)
+	for _, at := range []struct {
+		when  string
+		leads *fanouttest.Leads
+	}{{"once they were made", &l.Made}, {"once they were filled", l.Filled}, {"before the first message", l.Play}, {"at the window's start", l.Window}, {"after the replica's end", l.End}} {
+		if at.leads == nil {
+			continue
+		}
+		var each []string
+		for _, stream := range slices.Sorted(maps.Keys(at.leads.Streams)) {
+			lead := at.leads.Streams[stream]
+			each = append(each, fmt.Sprintf("%s %s since %s", stream, lead.Leader, lead.Since.UTC().Format("15:04:05.000")))
+		}
+		line("  %s, %s: %s", at.when, at.leads.At.UTC().Format("15:04:05"), strings.Join(each, ", "))
+	}
+	if l.Play != nil {
+		var start []string
+		for _, reader := range l.Play.Readers {
+			start = append(start, reader.Server)
+		}
+		line("  the log's readers, in the order of the slices: on %s before the first message, and on %s at the replica's end", strings.Join(start, " "), strings.Join(l.ReadersAtEnd, " "))
+	}
 }
 
 func (r *Result) machinesSummary(line func(string, ...any)) {
@@ -560,7 +785,7 @@ func (s *Servers) clocksLine() string {
 	if !s.Apart || len(s.Clocks) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("D, by which two of the machines' clocks can have differed: %.2f ms at most, over %d readings. It counts against each time that two machines made; above %s no result comes of such a time.", 1e3*s.ClocksApart, len(s.Clocks), ClocksWithin)
+	return fmt.Sprintf("D, by which two of the machines' clocks can have differed: %.2f ms at most, over %d readings. It counts against each time that two machines made. Above %s it is taken off such a time, which is late only where it is so still.", 1e3*s.ClocksApart, len(s.Clocks), fanouttest.ClocksWithin)
 }
 
 func (r *Result) highServers() string {
@@ -665,7 +890,7 @@ func reasons(r Result) string {
 		fmt.Fprintf(&b, "no result: %s\n", reason)
 	}
 	for _, f := range r.Failures {
-		fmt.Fprintf(&b, "missed: %s\n", f)
+		fmt.Fprintf(&b, "%s: %s\n", map[bool]string{false: "missed", true: "not shown"}[r.Control], f)
 	}
 	return b.String()
 }

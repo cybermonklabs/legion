@@ -224,7 +224,7 @@ func TestAStagedDayLoadsAtItsStoredSizesAndEverySliceOfTheReplicaPassesIt(t *tes
 	if rows["a"] != copiesOfA+len(writes) {
 		t.Errorf("%d noted writes of a's row, want one for each of its %d copies and %d list entries", rows["a"], copiesOfA, len(writes))
 	}
-	judged, all := Judge(w, loaded, run, stored, nil, 0)
+	judged, all := Judge(w, loaded, run, stored, nil, Terms{})
 	if len(judged.Failures)+len(judged.Lost) != 0 || judged.Copies.Owed != 13 || judged.Copies.Stored != 13 || judged.Copies.Unowed != 0 || len(all) != 13 {
 		t.Fatalf("the day's copies in the stores: %+v with failures %q, want the listener's 13, each once and in order", judged.Copies, append(judged.Lost, judged.Failures...))
 	}
@@ -327,7 +327,7 @@ func TestASliceReadsPastASessionThatHoldsItsPlaceAndLosesNoneOfItsCopies(t *test
 	if stored, err = ReadCopies(ctx, cluster.URLs(), 0); err != nil {
 		t.Fatal(err)
 	}
-	judged, _ := Judge(w, loaded, r.run, stored, nil, 0)
+	judged, _ := Judge(w, loaded, r.run, stored, nil, Terms{})
 	if len(judged.Failures)+len(judged.Lost) != 0 || judged.Copies.Stored != messages {
 		t.Fatalf("copies after the held one is let go: %+v with failures %q, want all %d once and in order", judged.Copies, append(judged.Lost, judged.Failures...), messages)
 	}
@@ -387,7 +387,7 @@ func TestAReplicaPausesOrStopsWhereTheCopiesThatWaitFillItsMemory(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			judged, _ := Judge(w, loaded, run, stored, nil, 0)
+			judged, _ := Judge(w, loaded, run, stored, nil, Terms{})
 			if run.Stopped != "" || slice.PausedSeconds == 0 || judged.Copies.Stored != messages || len(judged.Lost) != 0 {
 				t.Fatalf("stopped %q, paused %.1f s, copies %+v; want a pause and all %d copies", run.Stopped, slice.PausedSeconds, judged.Copies, messages)
 			}

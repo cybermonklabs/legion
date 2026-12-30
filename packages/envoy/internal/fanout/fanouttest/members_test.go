@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 )
@@ -32,5 +33,19 @@ func TestMakeStoresMayGoToOtherMachinesAndReadsNothingElse(t *testing.T) {
 		if got, set := storesEnvironment(name); got != want || set != (want != "") {
 			t.Errorf("%s: %q, set %v; want %q", name, got, set, want)
 		}
+	}
+}
+
+func TestWhatAProcessReadIsCountedOverTheWindowAlone(t *testing.T) {
+	began := time.Date(2026, 12, 23, 6, 12, 0, 0, time.UTC)
+	var use ProcessUse
+	for i, bytes := range []int64{100, 400, 1000, 5000} {
+		use.Reads = append(use.Reads, ReadMark{At: began.Add(time.Duration(i) * time.Second), Bytes: bytes})
+	}
+	if read, whole := use.ReadOver(began.Add(500*time.Millisecond), began.Add(2*time.Second)); read != 600 || !whole {
+		t.Errorf("from the second reading to the third: %d bytes, both ends read %v; want 600", read, whole)
+	}
+	if read, whole := use.ReadOver(began, began.Add(4*time.Second)); read != 0 || whole {
+		t.Errorf("past the last reading: %d bytes, both ends read %v; want no figure", read, whole)
 	}
 }

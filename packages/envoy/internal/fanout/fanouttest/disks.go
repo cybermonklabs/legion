@@ -49,6 +49,7 @@ type DiskCounts struct {
 	Flushes      int64 `json:"flushes"`
 	WrittenBytes int64 `json:"written_bytes"`
 	WriteMillis  int64 `json:"write_millis"`
+	ReadBytes    int64 `json:"read_bytes,omitempty"`
 }
 
 // SyncTimes is how long the timed writes and their syncs took, in seconds.
@@ -76,6 +77,7 @@ type DiskTimes struct {
 	Written Rate      `json:"written_bytes"`
 	// WriteSeconds is how long a write took on average, from when the kernel gave it to the disk's queue.
 	WriteSeconds float64 `json:"write_seconds"`
+	ReadBytes    int64   `json:"read_bytes,omitempty"`
 }
 
 const (
@@ -111,7 +113,7 @@ func diskOf(mounts, disks, dir string) (DiskUse, error) {
 }
 
 func diskCounts(table, device string) (DiskCounts, error) {
-	const reads, writes, sectorsWritten, writeMillis, flushes = 3, 7, 9, 10, 18
+	const reads, sectorsRead, writes, sectorsWritten, writeMillis, flushes = 3, 5, 7, 9, 10, 18
 	const sector = 512
 	var c DiskCounts
 	for line := range strings.Lines(table) {
@@ -122,7 +124,7 @@ func diskCounts(table, device string) (DiskCounts, error) {
 		for _, column := range []struct {
 			at   int
 			into *int64
-		}{{reads, &c.Reads}, {writes, &c.Writes}, {sectorsWritten, &c.WrittenBytes}, {writeMillis, &c.WriteMillis}, {flushes, &c.Flushes}} {
+		}{{reads, &c.Reads}, {sectorsRead, &c.ReadBytes}, {writes, &c.Writes}, {sectorsWritten, &c.WrittenBytes}, {writeMillis, &c.WriteMillis}, {flushes, &c.Flushes}} {
 			if column.at >= len(fields) {
 				return c, fmt.Errorf("%s gives %s %d columns, want more than %d", diskTable, device, len(fields), column.at)
 			}
@@ -132,6 +134,7 @@ func diskCounts(table, device string) (DiskCounts, error) {
 			}
 		}
 		c.WrittenBytes *= sector
+		c.ReadBytes *= sector
 		return c, nil
 	}
 	return c, fmt.Errorf("%s no longer has the disk %s", diskTable, device)
@@ -340,6 +343,7 @@ func Together(disks []DiskUse) DiskUse {
 			c := other.Marks[i].DiskCounts
 			sum.Reads, sum.Writes, sum.Flushes = sum.Reads+c.Reads, sum.Writes+c.Writes, sum.Flushes+c.Flushes
 			sum.WrittenBytes, sum.WriteMillis = sum.WrittenBytes+c.WrittenBytes, sum.WriteMillis+c.WriteMillis
+			sum.ReadBytes += c.ReadBytes
 		}
 		if whole {
 			all.Marks = append(all.Marks, sum)
@@ -375,6 +379,7 @@ func (d *DiskTimes) count(marks []DiskMark) {
 	}
 	first, last := marks[0], marks[len(marks)-1]
 	d.Reads.Mean, d.Writes.Mean, d.Flushes.Mean, d.Written.Mean = rates(first, last)
+	d.ReadBytes = last.ReadBytes - first.ReadBytes
 	if writes := last.Writes - first.Writes; writes > 0 {
 		d.WriteSeconds = float64(last.WriteMillis-first.WriteMillis) / 1e3 / float64(writes)
 	}

@@ -19,7 +19,7 @@ type measuredRun struct {
 	run    ReplicaRun
 	stored []StoredCopy
 	known  map[string]int64
-	apart  time.Duration
+	terms  Terms
 }
 
 // newMeasuredRun is a load of two sets of measuredMessages messages, 10 ms apart. Sessions a
@@ -67,7 +67,7 @@ func newMeasuredRun() *measuredRun {
 }
 
 func (m *measuredRun) judge() Judged {
-	judged, _ := Judge(m.window, m.loaded, m.run, m.stored, m.known, m.apart)
+	judged, _ := Judge(m.window, m.loaded, m.run, m.stored, m.known, m.terms)
 	return judged
 }
 
@@ -199,6 +199,62 @@ func TestJudgeTakesALoaderThatTheServersHeldUpAsOnTime(t *testing.T) {
 	}
 }
 
+// holdUp lets the loader send nothing for 4 s from message from on, of which its publish call took blocked, and
+// the log store and the slices read each message as soon as it is sent.
+func (m *measuredRun) holdUp(from int, blocked time.Duration) {
+	for i := from; i < measuredMessages; i++ {
+		late := max(0, m.loaded.Sent[from-1]+(4*time.Second).Nanoseconds()-m.loaded.Sent[i])
+		m.loaded.Sent[i] += late
+		for set := range 2 {
+			at := 2*i + set
+			m.run.LogTimes[at] += late
+			m.run.Writes[at].At += late
+			m.stored[at].LogTime += late
+			m.stored[at].StoredAt += late
+			for _, s := range m.run.Slices {
+				s.Reads[at] += late
+			}
+		}
+	}
+	m.loaded.Blocked[from] = blocked.Nanoseconds()
+}
+
+func TestATimeInWhichAServerHeldUpTheLoaderIsLateStoring(t *testing.T) {
+	m := newMeasuredRun()
+	m.window.Arrangement.ReadBar = 0
+	m.holdUp(20, 4*time.Second)
+	judged := m.judge()
+	if judged.SentLate != "" || len(judged.Failures) != 0 {
+		t.Fatalf("a loader that a server held up for 4 s: %q, failures by the log's times %q; want neither", judged.SentLate, judged.Failures)
+	}
+	if judged.LoggedLate == "" || judged.Logged.Late < 300 || judged.Logged.Most < 3.9 {
+		t.Fatalf("a server held up the loader for 4 s, and %d of %d messages count as stored late (most %.3f s): %q", judged.Logged.Late, judged.Logged.Copies, judged.Logged.Most, judged.LoggedLate)
+	}
+	if len(judged.FailuresFromSent) == 0 || !strings.Contains(judged.FailuresFromSent[0], "after they were ready to be sent") && !strings.Contains(judged.FailuresFromSent[0], "after their messages were ready to be sent") {
+		t.Fatalf("copies up to 4 s after the loader was ready to send their messages: %q, want late ones", judged.FailuresFromSent)
+	}
+}
+
+func TestTheTimesFromTheLoaderAreNeverMilderThanItsSends(t *testing.T) {
+	for _, blocked := range []time.Duration{0, 1500 * time.Millisecond, 4 * time.Second} {
+		m := newMeasuredRun()
+		m.holdUp(20, blocked)
+		_, copies := Judge(m.window, m.loaded, m.run, m.stored, m.known, Terms{})
+		earlier := 0
+		for _, c := range copies {
+			if c.ReadyAt > c.SentAt || c.ReadyAt == 0 {
+				t.Fatalf("a call blocked for %s: the loader was ready for %d at %d and sent it at %d", blocked, c.LogSeq, c.ReadyAt, c.SentAt)
+			}
+			if c.ReadyAt < c.SentAt {
+				earlier++
+			}
+		}
+		if len(copies) != 2*measuredMessages || (earlier > 0) != (blocked > 0) {
+			t.Errorf("a call blocked for %s: %d of %d copies have an earlier start", blocked, earlier, len(copies))
+		}
+	}
+}
+
 func TestJudgeCountsEachTimeFromTheLogAndFromTheLoader(t *testing.T) {
 	m := newMeasuredRun()
 	stored, copied := (1500 * time.Millisecond).Nanoseconds(), (2100 * time.Millisecond).Nanoseconds()
@@ -218,7 +274,7 @@ func TestJudgeCountsEachTimeFromTheLogAndFromTheLoader(t *testing.T) {
 	if len(judged.missed()) != 0 || judged.LoggedLate == "" {
 		t.Fatalf("copies 0.6 s after messages that the log stored 1.5 s late: failures %q, logged late %q; want no failure from the log's times", judged.missed(), judged.LoggedLate)
 	}
-	if len(judged.FailuresFromSent) == 0 || !strings.Contains(judged.FailuresFromSent[0], "after their messages were sent") {
+	if len(judged.FailuresFromSent) == 0 || !strings.Contains(judged.FailuresFromSent[0], "after their messages were ready to be sent") {
 		t.Fatalf("the same copies 2.1 s after the messages were sent: %q, want late ones", judged.FailuresFromSent)
 	}
 }
@@ -272,6 +328,130 @@ func TestJudgeOfAStoppedRunTakesOnlyTheBarsMissedByThen(t *testing.T) {
 			got := strings.Join(judged.missed(), "; ")
 			if (c.want == "") != (got == "") || !strings.Contains(got, c.want) {
 				t.Fatalf("failures %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+func TestJudgeOfARunStoppedByHandTakesTheMessagesWhoseTimeWasOverByThen(t *testing.T) {
+	const signalAt = 3 * time.Second
+	stopped := func(m *measuredRun) {
+		m.terms.ByHand, m.terms.LogRead = m.run.Started.Add(signalAt), true
+		m.run.Stopped, m.run.StoppedOutside = "stopped by hand", m.run.Started.Add(signalAt+1500*time.Millisecond)
+	}
+	copiesFrom := func(from, to time.Duration, do func(*StoredCopy) bool) func(*measuredRun) {
+		return func(m *measuredRun) {
+			m.stored = slices.DeleteFunc(m.stored, func(c StoredCopy) bool {
+				at := time.Duration(c.LogTime - m.run.Started.UnixNano())
+				return c.Session == "a-0" && at >= from && at < to && do(&c)
+			})
+		}
+	}
+	gone := func(*StoredCopy) bool { return true }
+	readsLate := func(from, to time.Duration) func(*measuredRun) {
+		return func(m *measuredRun) {
+			m.window.Arrangement.Bars = BurstBars
+			for i, at := range m.run.LogTimes {
+				if at >= from.Nanoseconds() && at < to.Nanoseconds() {
+					m.run.Slices[0].Reads[i] = at + (2500 * time.Millisecond).Nanoseconds()
+				}
+			}
+		}
+	}
+	readsEnd := func(last time.Duration) func(*measuredRun) {
+		return func(m *measuredRun) {
+			m.window.Arrangement.Bars = BurstBars
+			s := &m.run.Slices[0]
+			s.Reads = s.Reads[:slices.IndexFunc(m.run.LogTimes, func(at int64) bool { return at >= last.Nanoseconds() })]
+		}
+	}
+	rate := func(bar float64) func(*measuredRun) {
+		return func(m *measuredRun) {
+			m.window.Arrangement.Paced, m.window.Arrangement.Bars, m.window.Arrangement.ReadBar = false, RateBars, bar
+			for i := range m.run.Slices {
+				s := &m.run.Slices[i]
+				s.Reads, s.Read, s.Seconds, s.Marks[1].Had = nil, 300, 3.001, -1
+			}
+		}
+	}
+	for _, c := range []struct {
+		name  string
+		spoil []func(*measuredRun)
+		want  string
+	}{
+		{"with everything in time", nil, ""},
+		{"with copies stored too late", []func(*measuredRun){func(m *measuredRun) { m.delay("a-0", 2, 2500*time.Millisecond) }}, "stored 2 of 50 judged copies"},
+		{"with copies not stored, whose time was over", []func(*measuredRun){copiesFrom(0, 40*time.Millisecond, gone)}, "stored 2 of 50 judged copies"},
+		{"with copies not stored, whose time was not over", []func(*measuredRun){copiesFrom(time.Second, 2*time.Second, gone)}, ""},
+		{"with reads that were too late", []func(*measuredRun){readsLate(0, 30*time.Millisecond)}, "had 6 of 200 messages"},
+		{"with reads that were too late only after the stop", []func(*measuredRun){readsLate(time.Second, 2*time.Second)}, ""},
+		{"with messages never read, whose time was over", []func(*measuredRun){readsEnd(950 * time.Millisecond)}, "had 10 of 200 messages"},
+		{"with messages never read, whose time was not over", []func(*measuredRun){readsEnd(time.Second)}, ""},
+		{"with a rate under the bar", []func(*measuredRun){rate(101)}, "read 100.0 messages a second"},
+		{"with a rate over the bar", []func(*measuredRun){rate(99)}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m := newMeasuredRun()
+			stopped(m)
+			for _, spoil := range c.spoil {
+				spoil(m)
+			}
+			judged := m.judge()
+			got := strings.Join(judged.missed(), "; ")
+			if (c.want == "") != (got == "") || !strings.Contains(got, c.want) {
+				t.Fatalf("failures %q, want %q; slice 0 up to the stop: %+v", got, c.want, judged.Slices[0].UpToStop)
+			}
+		})
+	}
+}
+
+func TestAStoppedRunsLogIsLateOnlyWithTheMessagesDueASecondBeforeTheStop(t *testing.T) {
+	storedFrom := func(from, to, after time.Duration) func(*measuredRun) {
+		return func(m *measuredRun) {
+			for i, at := range m.run.LogTimes {
+				if at >= from.Nanoseconds() && at < to.Nanoseconds() {
+					m.run.LogTimes[i] = at + after.Nanoseconds()
+				}
+			}
+		}
+	}
+	storedUntil := func(to time.Duration, read bool) func(*measuredRun) {
+		return func(m *measuredRun) {
+			m.terms.LogRead = read
+			m.run.LogTimes = m.run.LogTimes[:slices.IndexFunc(m.run.LogTimes, func(at int64) bool { return at >= to.Nanoseconds() })]
+		}
+	}
+	for _, c := range []struct {
+		name     string
+		spoil    func(*measuredRun)
+		late, of int64
+	}{
+		{"all stored at once", func(*measuredRun) {}, 0, 100},
+		{"some stored late before the stop", storedFrom(0, 30*time.Millisecond, 1200*time.Millisecond), 6, 100},
+		{"some stored only after the stop", storedFrom(400*time.Millisecond, 500*time.Millisecond, 5*time.Second), 20, 100},
+		{"those of the last second not stored", storedUntil(500*time.Millisecond, true), 0, 100},
+		{"earlier ones not stored either", storedUntil(450*time.Millisecond, true), 10, 100},
+		{"the same with a log that nobody read after the stop", storedUntil(450*time.Millisecond, false), 0, 90},
+		{"the same with clocks that nobody read", func(m *measuredRun) {
+			storedUntil(450*time.Millisecond, true)(m)
+			m.terms.NoClocks = true
+		}, 0, 90},
+		{"some stored 150 ms after the stop with clocks up to 120 ms apart", func(m *measuredRun) {
+			storedFrom(490*time.Millisecond, 500*time.Millisecond, 1160*time.Millisecond)(m)
+			m.terms.Apart = 120 * time.Millisecond
+		}, 2, 100},
+		{"the same with clocks up to 200 ms apart", func(m *measuredRun) {
+			storedFrom(490*time.Millisecond, 500*time.Millisecond, 1160*time.Millisecond)(m)
+			m.terms.Apart = 200 * time.Millisecond
+		}, 0, 100},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m := newMeasuredRun()
+			m.run.Stopped, m.run.StoppedOutside, m.terms.LogRead = "the machine went away", m.run.Started.Add(1500*time.Millisecond), true
+			c.spoil(m)
+			judged := m.judge()
+			if judged.Logged.Late != c.late || judged.Logged.Copies != c.of || (judged.LoggedLate != "") != (c.late > 0) {
+				t.Fatalf("%d of %d messages stored late: %q; want %d of %d", judged.Logged.Late, judged.Logged.Copies, judged.LoggedLate, c.late, c.of)
 			}
 		})
 	}
@@ -377,6 +557,28 @@ func TestJudgeLeavesOutTheCopiesTheDaysRecordNamesAndNotTheProgramsOwn(t *testin
 	}
 }
 
+func TestAQuietCopyKeepsItsNameWhereTheRunJudgesIt(t *testing.T) {
+	m := newMeasuredRun()
+	m.window.Records[0].Rested[0] = true
+	m.delay("a-0", 1, 3*time.Second)
+	for _, judged := range []bool{false, true} {
+		m.window.Arrangement.JudgeQuiet = judged
+		out, copies := Judge(m.window, m.loaded, m.run, m.stored, m.known, Terms{})
+		var quiet []string
+		for _, c := range copies {
+			if c.Quiet {
+				quiet = append(quiet, fmt.Sprintf("%s %d", c.Session, c.LogSeq))
+			}
+		}
+		if want := []string{"a-0 1", "a-1 2"}; !slices.Equal(quiet, want) && !slices.Equal(quiet, []string{want[1], want[0]}) {
+			t.Fatalf("quiet copies judged %v: the record names %q as quiet, want %q", judged, quiet, want)
+		}
+		if q := out.Quiet; q.Copies != 2 || q.Sessions != 2 || q.Most < 3 || q.Median > 1 || q.Answer.Copies != 2 || q.Answer.Median != 0.019 {
+			t.Fatalf("quiet copies judged %v: %+v, want the two copies, one of them stored after 3 s, each answered after 19 ms", judged, q)
+		}
+	}
+}
+
 func TestJudgeCountsTheLeadApart(t *testing.T) {
 	m := newMeasuredRun()
 	m.window.LeadMessages, m.window.From = 20, stageDay.Add(200*time.Millisecond)
@@ -403,7 +605,7 @@ func TestTheClocksDifferenceCountsAgainstEachTimeOfTwoMachines(t *testing.T) {
 	if judged := m.judge(); len(judged.Failures) != 0 || judged.Slices[0].Judged.ByClock != 0 {
 		t.Fatalf("copies stored 3 ms before their time is over, on one clock: %q, want none late", judged.Failures)
 	}
-	m.apart = 5 * time.Millisecond
+	m.terms.Apart = 5 * time.Millisecond
 	judged := m.judge()
 	late, most := int64(0), 0.0
 	for _, s := range judged.Slices {
@@ -426,7 +628,7 @@ func TestTheClocksDifferenceCountsAgainstEachTimeOfTwoMachines(t *testing.T) {
 	if judged := m.judge(); judged.Slices[0].Reads.Late != 0 {
 		t.Fatalf("reads 3 ms before their time is over, on one clock: %d late, want none", judged.Slices[0].Reads.Late)
 	}
-	m.apart = 5 * time.Millisecond
+	m.terms.Apart = 5 * time.Millisecond
 	if reads := m.judge().Slices[0].Reads; reads.Late != reads.Messages || reads.ByClock != reads.Late {
 		t.Fatalf("the same reads with clocks that can differ by 5 ms: %+v, want all late by the clocks", reads)
 	}
@@ -436,9 +638,54 @@ func TestTheClocksDifferenceCountsAgainstEachTimeOfTwoMachines(t *testing.T) {
 	if judged := m.judge(); judged.Copies.TooLate != 0 {
 		t.Fatalf("a copy 3 ms before it is taken as lost, on one clock: %d too late, want none", judged.Copies.TooLate)
 	}
-	m.apart = 5 * time.Millisecond
+	m.terms.Apart = 5 * time.Millisecond
 	if judged := m.judge(); judged.Copies.TooLate != 1 {
 		t.Fatalf("the same copy with clocks that can differ by 5 ms: %d too late, want 1", judged.Copies.TooLate)
+	}
+}
+
+func TestOnlyALateTimeThatTheClocksCannotHaveMadeIsLate(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		took    time.Duration
+		terms   Terms
+		miss    bool
+		excused bool
+	}{
+		{"150 ms over the bar with clocks up to 120 ms apart", CopyWithin + 150*time.Millisecond, Terms{Apart: 120 * time.Millisecond}, true, false},
+		{"150 ms over the bar with clocks up to 200 ms apart", CopyWithin + 150*time.Millisecond, Terms{Apart: 200 * time.Millisecond}, false, true},
+		{"the same by the clock of one leader", CopyWithin + 150*time.Millisecond, Terms{Apart: 200 * time.Millisecond, OneLeader: true}, true, false},
+		{"150 ms over the bar with clocks that nobody read", CopyWithin + 150*time.Millisecond, Terms{NoClocks: true}, false, true},
+		{"the same by the clock of one leader that nobody read", CopyWithin + 150*time.Millisecond, Terms{NoClocks: true, OneLeader: true}, true, false},
+		{"50 ms under the bar with clocks up to 100 ms apart", CopyWithin - 50*time.Millisecond, Terms{Apart: 100 * time.Millisecond}, true, false},
+		{"the same by the clock of one leader with clocks up to 100 ms apart", CopyWithin - 50*time.Millisecond, Terms{Apart: 100 * time.Millisecond, OneLeader: true}, false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m := newMeasuredRun()
+			m.terms = c.terms
+			for i := range m.stored {
+				m.stored[i].StoredAt = m.stored[i].LogTime + c.took.Nanoseconds()
+			}
+			judged := m.judge()
+			excused := int64(0)
+			for _, s := range judged.Slices {
+				excused += s.Judged.Excused
+			}
+			if (len(judged.Failures) > 0) != c.miss || (excused > 0) != c.excused {
+				t.Fatalf("failures %q, %d copies excused by the clocks; want a miss %v and copies excused %v", judged.Failures, excused, c.miss, c.excused)
+			}
+		})
+	}
+}
+
+func TestAQuietCopyWithoutAnAnswerCountsWithTheTimeUntilTheProgramsEnd(t *testing.T) {
+	m := newMeasuredRun()
+	m.window.Records[0].Rested[0] = true
+	m.run.Seconds = 2.5
+	m.run.Writes[0].Failed = true
+	quiet := m.judge().Quiet
+	if want := 2.5 - 0.002; quiet.Unanswered != 1 || quiet.Answer.Copies != 2 || quiet.Answer.Most != want || quiet.Answer.Median != 0.019 {
+		t.Fatalf("two quiet copies, one of them without an answer: %+v, want the longest %.3f s and the other 0.019 s", quiet, want)
 	}
 }
 

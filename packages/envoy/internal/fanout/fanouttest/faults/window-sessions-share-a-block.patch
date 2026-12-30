@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/fanouttest/fillplan.go b/packages/envoy/internal/fanout/fanouttest/fillplan.go
+--- a/packages/envoy/internal/fanout/fanouttest/fillplan.go
++++ b/packages/envoy/internal/fanout/fanouttest/fillplan.go
+@@ -168,7 +168,7 @@
+ 
+ // apartBy is the least distance between the starts of two copies that never share a block: a little more
+ // than a block.
+-func apartBy(blockBytes int64) int64 { return blockBytes + blockBytes/64 }
++func apartBy(blockBytes int64) int64 { return blockBytes / 2 }
+ 
+ // filler lays the copies from the newest to the oldest, so that each copy of a session is older than its
+ // last. ready holds the session of each copy that can come next.

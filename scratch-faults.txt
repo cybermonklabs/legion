@@ -1,0 +1,25 @@
+play-with-clocks-apart|TestNoPlayStartsWithClocksTooFarApart|a play with clocks a second apart is let go:
+play-without-its-leads|TestNoPlayStartsWithoutItsLeads|a play whose server lacks the lead of
+quiet-from-left-out|TestAQuietCopyKeepsItsNameWhereTheRunJudgesIt|quiet copies judged true: the record names []
+held-up-loader-is-late-by-no-rule|TestATimeInWhichAServerHeldUpTheLoaderIsLateStoring|messages count as stored late
+filling-forgets-its-seed|TestTheSameSeedGivesTheSameFilling|two fillings of one seed differ
+filling-without-its-comparison|TestAFillingGivesTheStoresThatItPlanned|mailboxes with one copy more than the filling planned: <nil>
+last-copy-with-another-behind-it|TestEachQuietSessionsLastCopyIsItsNewestAndLiesInItsPart|behind its last one
+lead-lost-in-the-filling|TestAFillingIsVoidOnceALeadLeftItsServer|a lead left its server during the filling: <nil>
+no-row-written-again|TestAFillingHasARowForEachSessionAndWritesHalfAgain|40 rows and 0 written again
+old-blocks-stay-in-memory|TestAFillingGivesTheStoresThatItPlanned|of the old blocks and
+window-sessions-share-a-block|TestAFillingGivesTheStoresThatItPlanned|holds the newest copies of
+needed-blocks-of-another-server|TestTheNeededOldBlocksAreThoseOfTheServerThatLedTheMailboxes|8 sessions with a block each on n2
+play-after-a-restart|TestNoPlayStartsOnceAServerRestarted|a play whose third server restarted is let go:
+clocks-far-apart-count-in-full|TestOnlyALateTimeThatTheClocksCannotHaveMadeIsLate|0 copies excused by the clocks; want a miss false and copies excused true
+late-storing-before-a-stop-is-not-counted|TestAStoppedRunsLogIsLateOnlyWithTheMessagesDueASecondBeforeTheStop|; want 20 of 100
+one-leaders-clock-taken-for-two|TestOnlyALateTimeThatTheClocksCannotHaveMadeIsLate|copies excused by the clocks; want a miss true and copies excused false
+stop-by-hand-counts-every-message|TestJudgeOfARunStoppedByHandTakesTheMessagesWhoseTimeWasOverByThen|want "stored 2 of 50 judged copies"
+unanswered-quiet-copy-counts-nothing|TestAQuietCopyWithoutAnAnswerCountsWithTheTimeUntilTheProgramsEnd|two quiet copies, one of them without an answer:
+pace/control-with-fast-answers-is-shown|TestAControlRunShowsWhatItsFillingDoesAndNeverMissesABar|want "repair the filling" and nothing noted
+pace/late-storing-is-noted-only-alone|TestLateStoringBesideAnotherReasonForNoResultIsNotedAsTheFirstTime|late storing in a run that was stopped:
+pace/missing-disks-give-a-result|TestSettleGivesEachRunItsOutcome|outcome "pass" with error <nil>, want "no result"
+pace/moved-lead-excuses-a-missed-bar|TestSettleGivesEachRunItsOutcome|outcome "no result" with error
+pace/server-without-room-excuses-late-storing|TestSettleGivesEachRunItsOutcome|, want "once more"
+pace/mailboxes-with-a-copy-are-empty|TestARunPlaysNothingOnMailboxesThatHoldACopy|played nothing: false; want no play
+pace/signal-takes-no-slices|TestARunThatASignalStopsKeepsItsWholeRecord|want those of the 5 s before the signal

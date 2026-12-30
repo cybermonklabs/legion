@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/fanouttest/measure.go b/packages/envoy/internal/fanout/fanouttest/measure.go
+--- a/packages/envoy/internal/fanout/fanouttest/measure.go
++++ b/packages/envoy/internal/fanout/fanouttest/measure.go
+@@ -64,7 +64,7 @@
+ // slack is what is added to a time, by whether one clock made both of its ends, before it is held to a limit.
+ func (t Terms) slack(oneClock bool) time.Duration {
+ 	switch {
+-	case oneClock:
++	case oneClock && t.Apart == 0:
+ 		return 0
+ 	case t.NoClocks:
+ 		return -noClocks

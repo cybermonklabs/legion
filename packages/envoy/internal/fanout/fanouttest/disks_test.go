@@ -37,7 +37,7 @@ func TestAServersDiskIsThatOfItsMount(t *testing.T) {
 
 func TestDiskCountsAreReadFromTheColumnsOfTheKernelsTable(t *testing.T) {
 	got, err := diskCounts(diskTableText, "sdb")
-	if want := (DiskCounts{Reads: 11, Writes: 15, WrittenBytes: 17 * 512, WriteMillis: 18, Flushes: 26}); err != nil || got != want {
+	if want := (DiskCounts{Reads: 11, ReadBytes: 13 * 512, Writes: 15, WrittenBytes: 17 * 512, WriteMillis: 18, Flushes: 26}); err != nil || got != want {
 		t.Errorf("sdb: %+v, %v; want %+v", got, err, want)
 	}
 	if got, err := diskCounts(diskTableText, "sdd"); err == nil {

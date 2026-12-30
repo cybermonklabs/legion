@@ -2,9 +2,16 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"os"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest/pace"
 )
 
 func TestRunRefusesArgumentsThatNameNoWholeRun(t *testing.T) {
@@ -31,12 +38,37 @@ func TestRunRefusesArgumentsThatNameNoWholeRun(t *testing.T) {
 		{"a rate that no number of writers makes", with("-steady-p99=5ms", "-steady-rate=301"), "-steady-rate"},
 		{"a figure without its name", with("-disk-writes=15800"), "disk-writes"},
 		{"half of what a server may use", with("-server-cores=5"), "-server-cores-high"},
+		{"a lead for a server that is none", with("-lead=n4"), "-lead"},
+		{"a replica without time to start", with("-standing-within=0s"), "-standing-within"},
+		{"a control run on empty stores", with("-control", "-arrangement=busiest-2m", "-judge-quiet", "-job-ends=2026-12-30T12:00:00Z"), "-mailboxes=filled"},
+		{"a control run of another load", with("-control", "-mailboxes=filled", "-arrangement=burst", "-judge-quiet", "-job-ends=2026-12-30T12:00:00Z"), "-arrangement=busiest-2m"},
+		{"a control run that leaves out its quiet copies", with("-control", "-mailboxes=filled", "-arrangement=busiest-2m", "-job-ends=2026-12-30T12:00:00Z"), "-judge-quiet"},
+		{"a control run as a second time", with("-control", "-mailboxes=filled", "-arrangement=busiest-2m", "-judge-quiet", "-repeated", "-job-ends=2026-12-30T12:00:00Z"), "-repeated"},
 		{"a word that is no argument", with("burst"), "burst"},
 	} {
 		var stderr bytes.Buffer
 		if code := run(t.Context(), c.args, &stderr, &stderr); code != 2 || !strings.Contains(stderr.String(), c.names) {
 			t.Errorf("%s: exit %d with %q, want 2 and %q", c.name, code, stderr.String(), c.names)
 		}
+	}
+}
+
+func TestASignalIsTheCauseOfTheRunsEnd(t *testing.T) {
+	ctx, stop := untilSignal(t.Context())
+	defer stop()
+	before := time.Now()
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	<-ctx.Done()
+	var signal pace.Signal
+	if cause := context.Cause(ctx); !errors.As(cause, &signal) || signal.Name != "terminated" || signal.At.Before(before) || signal.At.After(time.Now()) {
+		t.Fatalf("a run that got SIGTERM ended for %v, want the signal and when it came", cause)
+	}
+	ctx, stop = untilSignal(t.Context())
+	stop()
+	if cause := context.Cause(ctx); !errors.Is(cause, context.Canceled) {
+		t.Fatalf("a run that nothing stopped ended for %v", cause)
 	}
 }
 

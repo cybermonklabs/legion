@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/fanouttest/pace/stop.go b/packages/envoy/internal/fanout/fanouttest/pace/stop.go
+--- a/packages/envoy/internal/fanout/fanouttest/pace/stop.go
++++ b/packages/envoy/internal/fanout/fanouttest/pace/stop.go
+@@ -47,7 +47,7 @@
+ // that write learns that it was taken.
+ func endReplica(ctx context.Context, urls []string, ended <-chan struct{}, stop func()) {
+ 	defer stop()
+-	if _, byHand := signalOf(ctx); !byHand {
++	if _, byHand := signalOf(ctx); !byHand || urls != nil {
+ 		return
+ 	}
+ 	taking, done := context.WithTimeout(context.WithoutCancel(ctx), takeWithin)

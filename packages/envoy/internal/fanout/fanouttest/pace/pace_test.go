@@ -68,7 +68,7 @@ func TestPace(t *testing.T) {
 	image := required(t, "PACE_REPLICA_IMAGE", "the target passes the replica image's tag")
 	inputs := required(t, "RT_INPUTS", "a run on the build service passes the staged day with --input "+replayInput+"=<object>#<generation>@<sha256>")
 	out := required(t, "TEST_UNDECLARED_OUTPUTS_DIR", "Bazel gives every test a directory of outputs")
-	cfg := Config{Server: testimage.Runfile(t, "PACE_NATS_SERVER"), Commit: *serverIs, Replay: filepath.Join(inputs, replayInput), Dir: t.TempDir(), Out: out, QuietOpen: *quietOpen, Mailboxes: *mailboxes, Repeated: *repeated}
+	cfg := Config{Standing: StandingWithin, Server: testimage.Runfile(t, "PACE_NATS_SERVER"), Commit: *serverIs, Replay: filepath.Join(inputs, replayInput), Dir: t.TempDir(), Out: out, QuietOpen: *quietOpen, Mailboxes: *mailboxes, Repeated: *repeated}
 	name := fanouttest.Smoke
 	if *full != (*arrangement != "") {
 		t.Fatal("-full-measurement and -arrangement=<name> go together")
@@ -100,7 +100,7 @@ func TestPace(t *testing.T) {
 	rec := &Record{Result: Result{Args: os.Args[1:], Commit: os.Getenv("GITHUB_SHA"), Replica: Replica{Image: image}}}
 	r := &rec.Result
 	r.Fault, r.Excluded = carried(t)
-	giveUp := GiveUp(cfg.Arrangement)
+	giveUp := GiveUp(cfg.Arrangement, cfg.Standing)
 	switch end := deadline.Add(-collect); {
 	case !*full:
 		giveUp = min(giveUp, time.Until(end))

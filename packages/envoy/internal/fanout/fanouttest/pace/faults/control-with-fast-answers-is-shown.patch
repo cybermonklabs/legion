@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/fanouttest/pace/result.go b/packages/envoy/internal/fanout/fanouttest/pace/result.go
+--- a/packages/envoy/internal/fanout/fanouttest/pace/result.go
++++ b/packages/envoy/internal/fanout/fanouttest/pace/result.go
+@@ -354,7 +354,7 @@
+ 		r.Outcome, r.NoResult = ControlAgain, again
+ 	default:
+ 		r.Outcome = ControlShown
+-		if quiet.Median < bar {
++		if quiet.Median < 0 {
+ 			r.Failures = append(r.Failures, fmt.Sprintf("the answers to the quiet copies took %.1f ms at the median, want at least %.1f", 1e3*quiet.Median, 1e3*bar))
+ 		}
+ 		if read, of := *r.Filling.OldBlocksRead, r.Filling.OldBlocks; of == 0 || 2*read < of {

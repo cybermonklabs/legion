@@ -18,65 +18,96 @@ const clockTicks = 100
 
 // ProcessUse is what one process took of its machine over a watch, and the most that a second took.
 type ProcessUse struct {
-	Process             string  `json:"process"`
-	Seconds             float64 `json:"seconds"`
-	Cores               float64 `json:"cores"`
-	PeakCores           float64 `json:"peak_cores"`
-	WrittenBytes        int64   `json:"written_bytes"`
-	WrittenPerSecond    float64 `json:"written_per_second"`
-	PeakWrittenASecond  float64 `json:"peak_written_a_second"`
-	PeakResidentBytes   int64   `json:"peak_resident_bytes"`
+	Process            string  `json:"process"`
+	Seconds            float64 `json:"seconds"`
+	Cores              float64 `json:"cores"`
+	PeakCores          float64 `json:"peak_cores"`
+	WrittenBytes       int64   `json:"written_bytes"`
+	WrittenPerSecond   float64 `json:"written_per_second"`
+	PeakWrittenASecond float64 `json:"peak_written_a_second"`
+	PeakResidentBytes  int64   `json:"peak_resident_bytes"`
+	// Reads are what the process had read from its disk at each reading of the watch.
+	Reads               []ReadMark `json:"reads,omitempty"`
 	lastTicks, lastByte int64
 }
 
-func readUse(pid int) (ticks, written, resident int64, err error) {
+// ReadMark is how many bytes a process had read from its disk until At.
+type ReadMark struct {
+	At    time.Time `json:"at"`
+	Bytes int64     `json:"bytes"`
+}
+
+// ReadOver is how many bytes the process read from its disk from from to to, and whether the watch read both
+// ends.
+func (u *ProcessUse) ReadOver(from, to time.Time) (int64, bool) {
+	at := func(when time.Time) int {
+		return slices.IndexFunc(u.Reads, func(m ReadMark) bool { return !m.At.Before(when) })
+	}
+	first, last := at(from), at(to)
+	if first < 0 || last < 0 {
+		return 0, false
+	}
+	return u.Reads[last].Bytes - u.Reads[first].Bytes, true
+}
+
+type processReading struct{ ticks, read, written, resident int64 }
+
+func readUse(pid int) (processReading, error) {
+	var none processReading
 	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 	if err != nil {
-		return 0, 0, 0, err
+		return none, err
 	}
 	fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
 	const utime, stime, rss = 11, 12, 21
 	var values [3]int64
 	for i, field := range []int{utime, stime, rss} {
 		if field >= len(fields) {
-			return 0, 0, 0, fmt.Errorf("/proc/%d/stat has %d fields", pid, len(fields))
+			return none, fmt.Errorf("/proc/%d/stat has %d fields", pid, len(fields))
 		}
 		if values[i], err = strconv.ParseInt(fields[field], 10, 64); err != nil {
-			return 0, 0, 0, fmt.Errorf("/proc/%d/stat: %w", pid, err)
+			return none, fmt.Errorf("/proc/%d/stat: %w", pid, err)
 		}
 	}
 	io, err := os.ReadFile(fmt.Sprintf("/proc/%d/io", pid))
 	if err != nil {
-		return 0, 0, 0, err
+		return none, err
 	}
+	use := processReading{ticks: values[0] + values[1], read: -1, written: -1, resident: values[2] * int64(os.Getpagesize())}
 	for line := range strings.Lines(string(io)) {
-		if value, ok := strings.CutPrefix(line, "write_bytes: "); ok {
-			if written, err = strconv.ParseInt(strings.TrimSpace(value), 10, 64); err != nil {
-				return 0, 0, 0, fmt.Errorf("/proc/%d/io: %w", pid, err)
-			}
-			return values[0] + values[1], written, values[2] * int64(os.Getpagesize()), nil
+		name, value, _ := strings.Cut(line, ": ")
+		into := map[string]*int64{"read_bytes": &use.read, "write_bytes": &use.written}[name]
+		if into == nil {
+			continue
+		}
+		if *into, err = strconv.ParseInt(strings.TrimSpace(value), 10, 64); err != nil {
+			return none, fmt.Errorf("/proc/%d/io: %w", pid, err)
 		}
 	}
-	return 0, 0, 0, fmt.Errorf("/proc/%d/io names no write_bytes", pid)
+	if use.read < 0 || use.written < 0 {
+		return none, fmt.Errorf("/proc/%d/io does not name both read_bytes and write_bytes", pid)
+	}
+	return use, nil
 }
 
 func (u *ProcessUse) take(pid int, seconds float64) error {
-	ticks, written, resident, err := readUse(pid)
+	now, err := readUse(pid)
 	if err != nil {
 		return err
 	}
 	if seconds > 0 {
-		cores := float64(ticks-u.lastTicks) / clockTicks
+		cores := float64(now.ticks-u.lastTicks) / clockTicks
 		u.Seconds += seconds
 		u.Cores += cores
-		u.WrittenBytes += written - u.lastByte
+		u.WrittenBytes += now.written - u.lastByte
 		if seconds >= 0.5 {
 			u.PeakCores = max(u.PeakCores, cores/seconds)
-			u.PeakWrittenASecond = max(u.PeakWrittenASecond, float64(written-u.lastByte)/seconds)
+			u.PeakWrittenASecond = max(u.PeakWrittenASecond, float64(now.written-u.lastByte)/seconds)
 		}
 	}
-	u.PeakResidentBytes = max(u.PeakResidentBytes, resident)
-	u.lastTicks, u.lastByte = ticks, written
+	u.PeakResidentBytes = max(u.PeakResidentBytes, now.resident)
+	u.lastTicks, u.lastByte = now.ticks, now.written
+	u.Reads = append(u.Reads, ReadMark{At: time.Now(), Bytes: now.read})
 	return nil
 }
 

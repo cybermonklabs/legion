@@ -15,13 +15,19 @@ go_library(
     name = "fanouttest",
     srcs = [
         "arrangement.go",
+        "cache.go",
+        "cache_linux.go",
+        "cache_other.go",
         "claim.go",
         "clocks.go",
         "disks.go",
         "doc.go",
         "entries.go",
         "fixtures.go",
+        "fill.go",
+        "fillplan.go",
         "harness.go",
+        "leads.go",
         "lines.go",
         "load.go",
         "measure.go",
@@ -49,7 +55,15 @@ go_library(
         "@com_github_klauspost_compress//zstd",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
-    ],
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux": [
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 go_test(
@@ -60,7 +74,10 @@ go_test(
         "claim_live_test.go",
         "disks_test.go",
         "entries_test.go",
+        "fill_live_test.go",
+        "fillplan_test.go",
         "leader_live_test.go",
+        "leads_test.go",
         "load_test.go",
         "measure_test.go",
         "member_test.go",
@@ -82,6 +99,7 @@ go_test(
         "//packages/envoy/internal/fanout/logread",
         "//packages/envoy/internal/fanout/route",
         "//packages/envoy/internal/fanout/state",
+        "//packages/envoy/internal/fanout/unanswered",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
@@ -227,6 +245,98 @@ go_control_run_test(
 ]
 
 # keep
+[
+    go_control_run_test(
+        name = "control_" + fault.replace("-", "_"),
+        size = "small",
+        timeout = "short",
+        deadline = 60,
+        env = _NATS_SERVER_ENV,
+        filter = case,
+        library = ":fanouttest",
+        message = message,
+        patch = "faults/" + fault + ".patch",
+        services = [],
+        test = ":fanouttest_test",
+    )
+    for fault, case, message in [
+        ("clocks-far-apart-count-in-full", "TestOnlyALateTimeThatTheClocksCannotHaveMadeIsLate", "0 copies excused by the clocks; want a miss false and copies excused true"),
+        ("filling-forgets-its-seed", "TestTheSameSeedGivesTheSameFilling", "two fillings of one seed differ"),
+        ("held-up-loader-is-late-by-no-rule", "TestATimeInWhichAServerHeldUpTheLoaderIsLateStoring", "messages count as stored late"),
+        ("last-copy-with-another-behind-it", "TestEachQuietSessionsLastCopyIsItsNewestAndLiesInItsPart", "behind its last one"),
+        ("late-storing-before-a-stop-is-not-counted", "TestAStoppedRunsLogIsLateOnlyWithTheMessagesDueASecondBeforeTheStop", "; want 20 of 100"),
+        ("needed-blocks-of-another-server", "TestTheNeededOldBlocksAreThoseOfTheServerThatLedTheMailboxes", "8 sessions with a block each on n2"),
+        ("no-row-written-again", "TestAFillingHasARowForEachSessionAndWritesHalfAgain", "40 rows and 0 written again"),
+        ("one-leaders-clock-taken-for-two", "TestOnlyALateTimeThatTheClocksCannotHaveMadeIsLate", "copies excused by the clocks; want a miss true and copies excused false"),
+        ("play-after-a-restart", "TestNoPlayStartsOnceAServerRestarted", "a play whose third server restarted is let go:"),
+        ("play-with-clocks-apart", "TestNoPlayStartsWithClocksTooFarApart", "a play with clocks a second apart is let go:"),
+        ("play-without-its-leads", "TestNoPlayStartsWithoutItsLeads", "a play whose server lacks the lead of"),
+        ("quiet-from-left-out", "TestAQuietCopyKeepsItsNameWhereTheRunJudgesIt", "quiet copies judged true: the record names []"),
+        ("stop-by-hand-counts-every-message", "TestJudgeOfARunStoppedByHandTakesTheMessagesWhoseTimeWasOverByThen", "want \"stored 2 of 50 judged copies\""),
+        ("unanswered-quiet-copy-counts-nothing", "TestAQuietCopyWithoutAnAnswerCountsWithTheTimeUntilTheProgramsEnd", "two quiet copies, one of them without an answer:"),
+    ]
+]
+
+# keep
+go_test(
+    name = "fanouttest_filling_control_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "arrangement_test.go",
+        "fill_live_test.go",
+        "fillplan_test.go",
+        "leader_live_test.go",
+        "pace_live_test.go",
+        "stage_test.go",
+    ],
+    data = ["//bazel/tools:nats_server_2_15_4"],
+    deadline = 60,
+    embed = [":fanouttest"],
+    env = _NATS_SERVER_ENV,
+    gotags = ["natslive"],
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/fanout/logread",
+        "//packages/envoy/internal/fanout/state",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_klauspost_compress//zstd",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_server_v2//server",
+    ],
+)
+
+# keep
+[
+    go_control_run_test(
+        name = "control_" + fault.replace("-", "_"),
+        size = "small",
+        timeout = "short",
+        deadline = 60,
+        env = _NATS_SERVER_ENV,
+        filter = case,
+        library = ":fanouttest",
+        message = message,
+        patch = "faults/" + fault + ".patch",
+        services = [],
+        test = ":fanouttest_filling_control_test",
+    )
+    for fault, case, message in [
+        ("filling-without-its-comparison", "TestAFillingGivesTheStoresThatItPlanned", "mailboxes with one copy more than the filling planned: <nil>"),
+        ("lead-lost-in-the-filling", "TestAFillingIsVoidOnceALeadLeftItsServer", "a lead left its server during the filling: <nil>"),
+        ("old-blocks-stay-in-memory", "TestAFillingGivesTheStoresThatItPlanned", "of the old blocks and"),
+        ("window-sessions-share-a-block", "TestAFillingGivesTheStoresThatItPlanned", "holds the newest copies of"),
+    ]
+]
+
+# keep
 go_control_run_test(
     name = "control_server_without_sync",
     size = "small",
@@ -264,15 +374,33 @@ control_run_inventory_test(
     roots = ["packages/envoy/internal/fanout/fanouttest/faults/"],
     runs = [
         ":control_claim_not_looked_at",
+        ":control_clocks_far_apart_count_in_full",
         ":control_day_before_the_lists_are_taken",
+        ":control_filling_forgets_its_seed",
+        ":control_filling_without_its_comparison",
         ":control_gap_result_as_copy",
+        ":control_held_up_loader_is_late_by_no_rule",
+        ":control_last_copy_with_another_behind_it",
+        ":control_late_storing_before_a_stop_is_not_counted",
+        ":control_lead_lost_in_the_filling",
         ":control_mark_under_the_old_claim",
         ":control_marked_session_loses_a_copy",
         ":control_missing_answer_counts",
+        ":control_needed_blocks_of_another_server",
+        ":control_no_row_written_again",
+        ":control_old_blocks_stay_in_memory",
+        ":control_one_leaders_clock_taken_for_two",
+        ":control_play_after_a_restart",
+        ":control_play_with_clocks_apart",
+        ":control_play_without_its_leads",
+        ":control_quiet_from_left_out",
         ":control_renewal_first_number",
         ":control_renewal_writer_id",
         ":control_server_without_sync",
         ":control_server_without_wait",
         ":control_slice_waits_for_one_session",
+        ":control_stop_by_hand_counts_every_message",
+        ":control_unanswered_quiet_copy_counts_nothing",
+        ":control_window_sessions_share_a_block",
     ],
 )
