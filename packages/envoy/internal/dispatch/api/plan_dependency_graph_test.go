@@ -1570,17 +1570,37 @@ func TestSameBlockPlanSelectionsKeepOriginalChildExecution(t *testing.T) {
 		"/tasks/"+originalBlock+"/take", rig.daemon, takeTaskBody(uuid.NewString(), uuid.NewString(), rig.revision(t, "delegate"))), http.StatusConflict)
 	wantStatus(t, "the original child cannot grant another execution", child.call(t, http.MethodPost,
 		"/tasks/"+childTask+"/take", child.daemon, takeTaskBody(uuid.NewString(), uuid.NewString(), child.revision(t, "work"))), http.StatusConflict)
-	var originalAttempt string
-	var attempts, launches int
-	if err := tour.database.Pool.QueryRow(t.Context(), `
-		select coalesce(min(id::text), ''), count(*), (select count(*) from workflow_run_launches where issue_key in ($1, $2))
-		from workflow_task_attempts where issue_key in ($1, $2)
-	`, parent.Key, child.issue.Key).Scan(&originalAttempt, &attempts, &launches); err != nil {
-		t.Fatal(err)
+	requireOriginalChild := func(after string) {
+		t.Helper()
+		current := readDependencyWorkflow(t, child.taskWorkflowRig)
+		if current.Parent == nil || current.Parent.Issue != parent.Key || url.PathEscape(current.Parent.TaskKey) != originalBlock {
+			t.Fatalf("after %s, %s has parent task %+v, want %s of %s", after, child.issue.Key, current.Parent, originalBlock, parent.Key)
+		}
+		if work := taskSlotIn(t, *current.TaskWorkflow, "work"); work.Attempt != attempt || work.Cancelled || work.ClosedAt != nil {
+			t.Fatalf("after %s, %s has task %+v, want it open and held by original attempt %s", after, child.issue.Key, work, attempt)
+		}
+		var originalAttempt string
+		var attempts, launches int
+		if err := tour.database.Pool.QueryRow(t.Context(), `
+			select coalesce(min(id::text), ''), count(*), (select count(*) from workflow_run_launches where issue_key in ($1, $2))
+			from workflow_task_attempts where issue_key in ($1, $2)
+		`, parent.Key, child.issue.Key).Scan(&originalAttempt, &attempts, &launches); err != nil {
+			t.Fatal(err)
+		}
+		if originalAttempt != attempt || attempts != 1 || launches != 1 {
+			t.Fatalf("after %s, attempt %s, %d attempts and %d launches, want original child attempt %s and one launch", after, originalAttempt, attempts, launches, attempt)
+		}
 	}
-	if originalAttempt != attempt || attempts != 1 || launches != 1 {
-		t.Fatalf("attempt %s, %d attempts and %d launches, want original child attempt %s and one launch", originalAttempt, attempts, launches, attempt)
-	}
+	requireOriginalChild("the later plan selections")
+
+	ancestor := tour.issue(t)
+	wantStatus(t, "put the task-owning parent under an unrelated ancestor", rig.call(t, http.MethodPatch, "", tourPerson("alice"),
+		map[string]string{"parent": ancestor.Key}), http.StatusOK)
+	requireOriginalChild("the parent's move under the ancestor")
+	writeTaskApprovalSpec(t, rig.taskWorkflowRig, ancestor, 2, "Return two entries from the unrelated archive.")
+	requireOriginalChild("the ancestor's later spec draft")
+	approveVersion(t, tour.handler, ancestor.Document, "alice", 2)
+	requireOriginalChild("the approval of the ancestor's later spec")
 }
 
 func TestChildRunWithoutMergeReleasesParentOnVerifiedClose(t *testing.T) {

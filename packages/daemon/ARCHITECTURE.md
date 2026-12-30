@@ -139,6 +139,11 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Neither a session nor a controller can close it with a status write.
   A person's manual close does not record a check pass.
 
+- A recorded root stays its own tree when a person links it under another issue.
+  When the other tree is live, the issue and that tree's architect are told once, including after replay or restart.
+  A parent edit does not skip an unseen verified close or authorize a session to resume that root.
+  The person's own park or `todo` still stops or resumes it under its new parent.
+
 - Legion admits a root, or an orphan as a root of its own, only when it carries the `legion` label, so it can share a Dispatch project with people and other agents; a child runs under its tree without the label.
   Under the main admission rule, P0 issues hold slots outside `admission_cap`, under a bound of their own where `admission_p0_bound` sets one.
 

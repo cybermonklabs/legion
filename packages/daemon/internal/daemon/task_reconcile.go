@@ -301,6 +301,9 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 	if err := q.applyApprovalHandover(ctx, hint); err != nil {
 		return errors.Join(err, foldErr)
 	}
+	if err := q.applyRootParent(ctx, snapshot, hint); err != nil {
+		return errors.Join(err, foldErr)
+	}
 	return errors.Join(q.apply(ctx, snapshot, hint), foldErr)
 }
 
@@ -899,7 +902,7 @@ func (q *taskIssueQueue) recoverVerifiedCloseBeforeTaskStop(ctx context.Context,
 	issue, err := store.ReadOnly(ctx, q.work.pool, "read a root before its stop", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
 		return q.work.records.Issue(ctx, tx, snapshot.Issue)
 	})
-	if err != nil || issue == nil || issue.VerifiedClosedRoot() || !issue.TaskRootNeedsHistory(through) {
+	if err != nil || issue == nil || issue.Parent != nil || issue.VerifiedClosedRoot() || !issue.TaskRootNeedsHistory(through) {
 		return nil, err
 	}
 	closed, err := intake.ReadUnobservedTaskClose(ctx, q.work.dispatch.EventsPage, issue.Key, issue.LastDispatchSeq, through)
@@ -1055,7 +1058,7 @@ func (q *taskIssueQueue) applyLifecycleEventShown(ctx context.Context, snapshot,
 		}
 		fact.TaskRootHistory = history
 	}
-	if change.Resumed && snapshot.Open && snapshot.Parent == nil && !dispatch.Parked(snapshot.Status) && snapshot.Status != "triage" {
+	if change.Resumed && !change.ParentChanged && snapshot.Open && snapshot.Parent == nil && fact.Parent == "" && !dispatch.Parked(snapshot.Status) && snapshot.Status != "triage" {
 		history, resumed, err := q.recoverTaskRootReopen(ctx, snapshot)
 		if errors.Is(err, errTaskRootAdmissionMoved) {
 			return false, nil
@@ -1106,6 +1109,15 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 			})
 		if err != nil || issue == nil {
 			return false, err
+		}
+	}
+	if fact.TaskRootHistory == nil && (fact.Parent != "" || change.ParentChanged || stop) {
+		var closed bool
+		if fact.TaskRootHistory, closed, err = q.historyAcrossParentEdit(ctx, fact.Key, fact.Seq); err != nil {
+			return false, err
+		}
+		if closed && !stop && !(resume && change.Reopened && snapshot.Parent == nil) {
+			return false, nil
 		}
 	}
 	if resume && (change.Reopened || recovered) && snapshot.Parent == nil {
@@ -1336,6 +1348,13 @@ func (q *taskIssueQueue) sessionResumesOwnStop(ctx context.Context, snapshot dis
 		return false, nil
 	}
 	return store.ReadOnly(ctx, q.work.pool, "read the stop a session's todo may clear", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		issue, err := q.work.records.Issue(ctx, tx, snapshot.Issue)
+		if err != nil || issue == nil {
+			return false, err
+		}
+		if claim.IsTreeRoot(issue.Key, issue.Tree) && claim.KeyOfProject(snapshot.Project, snapshot.Parent.Issue) {
+			return false, nil
+		}
 		by, actor, err := q.work.records.IssueStop(ctx, tx, snapshot.Issue)
 		return by == snapshot.Issue && actor == change.Actor, err
 	})

@@ -94,8 +94,9 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			continue
 		}
 		recorded := records[fact.Key]
-		if w.taskIssues != nil && recorded != nil && recorded.Parent != nil && *recorded.Parent == fact.Parent &&
-			recorded.Project == w.dispatchProject && recorded.Behind(fact.Seq) {
+		if w.taskIssues != nil && recorded != nil && recorded.Project == w.dispatchProject && recorded.Behind(fact.Seq) &&
+			(recorded.Parent != nil && *recorded.Parent == fact.Parent ||
+				(recorded.Parent != nil || fact.Parent != "") && recorded.StoppedBy != "" && claim.IsTreeRoot(recorded.Key, recorded.Tree)) {
 			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
 			settled, err := w.recoverListedTaskChildTodo(ctx, fact)
 			if err != nil {
@@ -117,7 +118,14 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 				continue
 			}
 		}
-		if fact.Parent == "" && recorded != nil {
+		if w.taskIssues != nil && recorded != nil && recorded.TaskRootNeedsHistory(fact.Seq) && (fact.Parent != "" || recorded.Parent != nil) {
+			history, closed, err := w.taskIssues.historyAcrossParentEdit(ctx, fact.Key, fact.Seq)
+			if err != nil || closed {
+				w.taskIssues.deferRead(intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true})
+				continue
+			}
+			fact.TaskRootHistory = history
+		} else if fact.Parent == "" && recorded != nil {
 			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
 			recoverClose := recorded.VerifiedClosedRoot()
 			if !recoverClose && recorded.TaskRootNeedsHistory(fact.Seq) {
@@ -339,13 +347,9 @@ func (w *workflowRuntime) recordEventPriorities(ctx context.Context, snapshot di
 	if !hint.Priority || !claim.KeyOfProject(w.dispatchProject, hint.Issue) {
 		return nil
 	}
-	fact, err := intake.ReadTaskIssueFact(ctx, w.dispatch.IssueEvent, hint)
+	issue, err := w.readTaskIssueFact(ctx, hint)
 	if err != nil {
 		return err
-	}
-	issue, ok := fact.(intake.DispatchIssue)
-	if !ok {
-		return fmt.Errorf("Dispatch event %d of %s carries no issue", hint.Event, hint.Issue)
 	}
 	if snapshot.Revision > issue.Seq {
 		current, err := w.dispatch.IssueRow(ctx, hint.Issue)
@@ -361,6 +365,18 @@ func (w *workflowRuntime) recordEventPriorities(ctx context.Context, snapshot di
 		w.priorityReads.note(issue.Key, issue.Seq)
 		return w.recordListedPriorities(ctx, tx, []intake.DispatchIssue{issue})
 	})
+}
+
+func (w *workflowRuntime) readTaskIssueFact(ctx context.Context, hint intake.IssueHint) (intake.DispatchIssue, error) {
+	fact, err := intake.ReadTaskIssueFact(ctx, w.dispatch.IssueEvent, hint)
+	if err != nil {
+		return intake.DispatchIssue{}, err
+	}
+	issue, ok := fact.(intake.DispatchIssue)
+	if !ok {
+		return intake.DispatchIssue{}, fmt.Errorf("Dispatch event %d of %s carries no issue", hint.Event, hint.Issue)
+	}
+	return issue, nil
 }
 
 func (w *workflowRuntime) readTaskGrantChecks(ctx context.Context) (context.Context, error) {
@@ -392,7 +408,7 @@ func (w *workflowRuntime) recoverListedTaskChildTodo(ctx context.Context, fact i
 }
 
 func (w *workflowRuntime) listingHoldsStoppedTodo(ctx context.Context, recorded record.Issue, upTo int64) ([]intake.IssueHint, error) {
-	if recorded.StoppedBy == "" || claim.IsTreeRoot(recorded.Key, recorded.Tree) {
+	if recorded.StoppedBy == "" {
 		return nil, nil
 	}
 	log, err := w.dispatch.EventsAfter(ctx, recorded.Key, recorded.LastDispatchSeq)

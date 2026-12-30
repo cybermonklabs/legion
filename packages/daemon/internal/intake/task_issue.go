@@ -31,6 +31,7 @@ type IssueHint struct {
 	Reload    bool
 	Labelled  bool
 	Lifecycle bool
+	Parent    bool
 	Priority  bool
 }
 
@@ -822,6 +823,23 @@ func ReadUnobservedTaskClose(ctx context.Context, read func(context.Context, str
 	return verified, nil
 }
 
+// HasUnobservedVerifiedClose checks verified closes with or without a parent and reads past parent edits.
+func HasUnobservedVerifiedClose(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (bool, error) {
+	var verified bool
+	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
+		if event.Type != "issue.closed" {
+			return nil
+		}
+		fact, err := taskCloseFactOf(event)
+		if err != nil {
+			return err
+		}
+		verified = verified || fact.(DispatchIssue).VerifiedCloseAt != nil
+		return nil
+	})
+	return verified, err
+}
+
 // TaskAdmissionSuperseded reports whether a later stored change displaced the admission event.
 func TaskAdmissionSuperseded(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (bool, error) {
 	return taskAdmissionSuperseded(ctx, read, issue, after, through, false)
@@ -1007,6 +1025,7 @@ func taskIssueHint(project string, message jetstream.Msg, outsideIssue func(stri
 		}
 		hint.Labelled = payload.labelsTriageIssue()
 		hint.Lifecycle = payload.canChangeWork()
+		hint.Parent = slices.Contains(payload.Changed, "parent")
 		hint.Priority = payload.changesPriority()
 	}
 	return hint, true, nil

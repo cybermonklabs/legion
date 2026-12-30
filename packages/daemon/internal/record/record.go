@@ -232,7 +232,7 @@ func (i Issue) LingersAt(generation uint64) bool {
 // TaskRootNeedsHistory reports whether a newer status could pass an unseen close of a previously admitted root.
 func (i Issue) TaskRootNeedsHistory(revision int64) bool {
 	began := i.HandoutSeq > 0 || i.CarriesRun() || i.Status == "in_progress" || i.DispatchStatus == "in_progress"
-	return i.HandedOver && i.Parent == nil && claim.IsTreeRoot(i.Key, i.Tree) && i.Status != DoneStatus &&
+	return i.HandedOver && claim.IsTreeRoot(i.Key, i.Tree) && i.Status != DoneStatus &&
 		i.LastDispatchSeq > 0 && i.Behind(revision) && began
 }
 

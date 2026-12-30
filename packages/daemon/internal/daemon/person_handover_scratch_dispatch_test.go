@@ -683,40 +683,6 @@ func (r *personHandoverRig) documentToken(key, name string) string {
 	return ""
 }
 
-func requirementsMarkdown(title string, ids ...string) string {
-	return fmt.Sprintf("# %s\n\nWhat this issue states, one requirement to a block.\n\n", title) + requirementBlocks(ids...)
-}
-
-func requirementBlocks(ids ...string) string {
-	var text strings.Builder
-	for _, id := range ids {
-		text.WriteString(requirementBlock(id) + "\n")
-	}
-	return text.String()
-}
-
-func requirementBlock(id string) string {
-	return fmt.Sprintf(":::requirement{#%s}\n**%s.** The change delivers %s.\n:::\n", id, id, id)
-}
-
-type verificationCheck struct {
-	id     string
-	serves []string
-}
-
-func checksMarkdown(checks ...verificationCheck) string {
-	var text strings.Builder
-	text.WriteString("# Verification\n\n")
-	for _, check := range checks {
-		if len(check.serves) == 0 {
-			fmt.Fprintf(&text, ":::check{#%s surface=\"api\"}\nThe check %s.\n:::\n\n", check.id, check.id)
-			continue
-		}
-		fmt.Fprintf(&text, ":::check{#%s serves=\"%s\" surface=\"api\"}\nThe check %s.\n:::\n\n", check.id, strings.Join(check.serves, " "), check.id)
-	}
-	return text.String()
-}
-
 func specBlock(key, id string) string {
 	var encoded strings.Builder
 	for i := range len(id) {
@@ -800,15 +766,56 @@ func (r *personHandoverRig) gates(key string) map[record.DesignStep]record.Desig
 
 func (r *personHandoverRig) quiet(keys ...string) {
 	r.t.Helper()
+	js := r.bus()
 	for _, key := range keys {
 		events := r.issueEvents(key)
 		for i := len(events) - 1; i >= 0; i-- {
 			if factEvent(events[i].Type) {
-				r.applied(events[i])
+				legacy := r.busMessage(js, dispatchSubject(key, events[i].Type), events[i])
+				canonical := r.busMessage(js, dispatchSubject(r.cfg.Project+"."+key, events[i].Type), events[i])
+				dispatchHandled(r.t, js, r.cfg.Project, max(legacy.Sequence, canonical.Sequence))
 				break
 			}
 		}
 	}
+}
+
+func (r *personHandoverRig) bus() jetstream.JetStream {
+	r.t.Helper()
+	js, err := jetstream.New(testnats.Connect(r.t, r.cfg.NatsURLs[0]))
+	if err != nil {
+		r.t.Fatalf("open JetStream: %v", err)
+	}
+	return js
+}
+
+func (r *personHandoverRig) busMessage(js jetstream.JetStream, subject string, event scratchEvent) *jetstream.RawStreamMsg {
+	t := r.t
+	t.Helper()
+	ctx := testwait.Context(t)
+	stream, err := js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatalf("open the notification stream: %v", err)
+	}
+	next := uint64(1)
+	return testwait.Until(t, fmt.Sprintf("Dispatch event %s to be on %s", event.factID(), subject), func() (*jetstream.RawStreamMsg, bool) {
+		for {
+			message, err := stream.GetMsg(ctx, next, jetstream.WithGetMsgSubject(subject))
+			if errors.Is(err, jetstream.ErrMsgNotFound) {
+				return nil, false
+			}
+			if err != nil {
+				t.Fatalf("read the messages on %s from %d: %v", subject, next, err)
+			}
+			var envelope struct {
+				EventID string `json:"event_id"`
+			}
+			if json.Unmarshal(message.Data, &envelope) == nil && envelope.EventID == event.factID() {
+				return message, true
+			}
+			next = message.Sequence + 1
+		}
+	})
 }
 
 func factEvent(kind string) bool {
@@ -938,10 +945,7 @@ func (r *personHandoverRig) applied(event scratchEvent) {
 
 func (r *personHandoverRig) onTheBus(key string, event scratchEvent) {
 	r.t.Helper()
-	js, err := jetstream.New(testnats.Connect(r.t, r.cfg.NatsURLs[0]))
-	if err != nil {
-		r.t.Fatalf("open JetStream: %v", err)
-	}
+	js := r.bus()
 	ctx := testwait.Context(r.t)
 	stream, err := js.Stream(ctx, "ENVOY_NOTIFICATIONS")
 	if err != nil {
