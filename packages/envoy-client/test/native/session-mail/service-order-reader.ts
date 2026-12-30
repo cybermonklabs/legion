@@ -1,10 +1,13 @@
 import type { SessionMailPageGap } from "@legion/contracts/envoy-native";
 import { HOUR, SESSION } from "./bench";
 import { text } from "./service-order-events";
-import type { Moment, StoredList } from "./types";
+import type { Moment, SessionRecord, StoredList } from "./types";
 
 /** @internal How long a list, a message and the session's record live. */
 export const RETAIN_MS = 72 * HOUR;
+
+/** @internal A `base` that lies further above the log's last number than this can count as null. */
+const MOST_AHEAD = 1_000_000n;
 
 export interface ListNumber {
   readonly log_id: string;
@@ -21,10 +24,12 @@ export function listsIn({ log }: Moment): StoredList[] {
   return log.entries.flatMap((read) => (read.kind === "list" ? [read.entry] : []));
 }
 
-export function unreadLists({ read }: Reader, moment: Moment): StoredList[] {
-  return listsIn(moment).filter(
-    ({ log_seq }) => read.log_id !== moment.log.id || log_seq > read.log_seq
-  );
+export function isUnread({ log_seq }: StoredList, { read }: Reader, { log }: Moment): boolean {
+  return read.log_id !== log.id || log_seq > read.log_seq;
+}
+
+export function unreadLists(reader: Reader, moment: Moment): StoredList[] {
+  return listsIn(moment).filter((list) => isUnread(list, reader, moment));
 }
 
 /** @internal The time of the list's last writing that fan-out has seen or that the log holds. A log that comes back older, under
@@ -78,17 +83,51 @@ function newer(
   return isBack || copy.writtenRecords !== records.id || logged.count > copy.count ? logged : copy;
 }
 
-function standing({ log, records }: Moment, now?: number) {
-  return [log, records].map(({ lists }) => {
-    const list = lists.get(SESSION);
-    const isEnded = list !== undefined && now !== undefined && now - list.writtenAt >= RETAIN_MS;
-    return isEnded ? undefined : list;
-  });
+const unended = <T extends { readonly writtenAt: number }>(value: T | undefined, now: number) =>
+  value === undefined || now - value.writtenAt >= RETAIN_MS ? undefined : value;
+
+function standing({ log, records }: Moment, now: number) {
+  return [log, records].map(({ lists }) => unended(lists.get(SESSION), now));
 }
 
-export function counted(moment: Moment, now?: number): StoredList | undefined {
+/** @internal The list that counts at this time. */
+export function counted(moment: Moment, now: number): StoredList | undefined {
   const [logged, copy] = standing(moment, now);
   return newer(moment, logged, copy);
+}
+
+/** @internal The session's record, as long as it has not ended by its age. */
+export function recordOf({ records }: Moment, now: number): SessionRecord | undefined {
+  return unended(records.sessions.get(SESSION), now);
+}
+
+/** @internal The highest lost number that a gap has told under the log's present identity. A number that fan-out's row or a `base`
+ * names has a gap of its own only above it. */
+export function toldNumber(moment: Moment, now: number): bigint {
+  const wanted = recordOf(moment, now)?.whole_wanted;
+  return wanted?.log_id === moment.log.id ? (wanted.above ?? 0n) : 0n;
+}
+
+/** @internal The `base` names a higher number than the list that counts, so both stores have lost its list. */
+export function isBaseAbove(
+  moment: Moment,
+  base: ListNumber | undefined,
+  now: number
+): base is ListNumber {
+  const list = counted(moment, now)?.list;
+  return (
+    base?.log_id === moment.log.id &&
+    (list?.log_id !== base.log_id || base.list_seq > list.list_seq)
+  );
+}
+
+/** @internal `isBaseAbove`, but for a number so high that it can count as null: no loss explains that one. */
+export function isBaseLost(
+  moment: Moment,
+  base: ListNumber | undefined,
+  now: number
+): base is ListNumber {
+  return isBaseAbove(moment, base, now) && base.list_seq <= moment.log.last + MOST_AHEAD;
 }
 
 const isSameEntry = (a: StoredList | undefined, b: StoredList) =>
