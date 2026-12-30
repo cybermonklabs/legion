@@ -433,6 +433,45 @@ class MainCacheWorkflowTest(unittest.TestCase):
         environment.update(line.split("=", 1) for line in Path(environment["GITHUB_ENV"]).read_text().splitlines())
         return ran
 
+    def test_only_main_with_the_old_base_times_cases_with_the_reviewed_shard_reader(self):
+        self.tree = self.work / "readers"
+        self.git(self.work, "init", "-q", self.tree)
+        reader = self.tree / "bazel/slow_tests.py"
+        reader.parent.mkdir()
+
+        def revision(name):
+            reader.write_text(f'print("{name}")\n')
+            self.git(self.tree, "add", ".")
+            self.git(self.tree, "commit", "-qm", name)
+            return self.git(self.tree, "rev-parse", "HEAD")
+
+        base, reviewed, candidate = map(revision, ("base", "reviewed", "candidate"))
+        blob = self.git(self.tree, "rev-parse", f"{reviewed}:bazel/slow_tests.py")
+        machine = self.machine("main-cache", LEGION_BASE_SHA=base, LEGION_BASE_KIND="merged-range",
+                               TESTED_SHA=candidate, GITHUB_EVENT_NAME="push", GITHUB_REF="refs/heads/main")
+        reports = Path(machine["RUNNER_TEMP"]) / "bazel-bep"
+        reports.mkdir()
+        (reports / "bep.json").touch()
+        name = "Check for slow test cases"
+        step, = (step for step in JOBS["main-cache"]["steps"] if step.get("name") == name)
+        script = (step["run"].replace("2121ea9672b281b644972373e0ce0eab79e9347c", base)
+                  .replace("dac2230d587fde04e6ae4fd37dabafde6b841f73", reviewed)
+                  .replace("c3d7f4e6760d78cb624de4b614f1db050414f6e7", blob))
+        with patch.dict(step, run=script):
+            for change, expected in [({}, "reviewed"), ({"GITHUB_EVENT_NAME": "pull_request"}, "base"),
+                                     ({"GITHUB_REF": "refs/heads/automation/merge-bot/test"}, "base"),
+                                     ({"LEGION_BASE_KIND": "pr"}, "base"), ({"TESTED_SHA": base}, "base"),
+                                     ({"LEGION_BASE_SHA": candidate}, "candidate")]:
+                with self.subTest(change=change):
+                    ran = self.step("main-cache", name, machine | change)
+                    self.assertEqual(ran.returncode, 0, ran.stderr)
+                    self.assertEqual(ran.stdout.strip(), expected)
+            for value in (blob, reviewed):
+                with self.subTest(unverified=value):
+                    ran = self.step("main-cache", name, machine, (value, "0" * 40))
+                    self.assertNotEqual(ran.returncode, 0)
+                    self.assertNotIn("reviewed", ran.stdout.splitlines())
+
     def select(self, *labels):
         base, head = self.commits
         machine = self.machine(
