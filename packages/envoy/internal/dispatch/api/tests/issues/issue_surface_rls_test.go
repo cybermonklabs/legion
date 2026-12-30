@@ -3,6 +3,7 @@
 package issues_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -389,6 +390,77 @@ func TestIssueProjectionPreservesTheCallersRelationshipSlices(t *testing.T) {
 	core.ProjectWrittenIssueForTest(ctx, api.ServerDepsForTest(served).Store.Pool, &issue)
 	if !reflect.DeepEqual(dependencies, original) || !slices.Equal(issue.BlockedBy, []string{visible}) || !slices.Equal(issue.Needs, []string{visible}) {
 		t.Errorf("projection changed shared input or retained hidden target: input=%v issue=%+v", dependencies, issue)
+	}
+}
+
+func TestPinnedListsLeaveOutAnIssueItsReaderMayNoLongerRead(t *testing.T) {
+	t.Parallel()
+	roster := &apitest.FakeRoster{}
+	roster.Set("reviewer-session", "reviewer")
+	handler, database := testserver.RouteStatusServer(t, roster)
+	lost := apitest.CreateListedIssues(t, handler, "REVOKED", 1)[0]
+	kept := apitest.CreateListedIssues(t, handler, "VISIBLE", 1)[0]
+	send := func(method, path string, body any, login string, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		return apitest.WantStatus(t, path, apitest.DispatchRequest(t, handler, method, path, body, login), want)
+	}
+	for _, key := range []string{lost, kept} {
+		send(http.MethodPatch, "/api/v1/issues/"+key, map[string]string{"route": "role:reviewer"}, "alice", http.StatusOK)
+		send(http.MethodPut, "/api/v1/me/issues/"+key+"/state", map[string]bool{"pinned": true}, "bob", http.StatusOK)
+	}
+	type row struct{ Key string }
+	list := func(path string) (keys []string, total int) {
+		t.Helper()
+		answer := send(http.MethodGet, path, nil, "bob", http.StatusOK)
+		var page struct {
+			Issues, Items []row
+			Total         int
+		}
+		if strings.HasPrefix(path, "/api/v1/") && !strings.Contains(path, "limit=") {
+			page.Issues = apitest.DecodeBody[[]row](t, answer)
+			page.Total = len(page.Issues)
+		} else if err := json.Unmarshal(answer.Body.Bytes(), &page); err != nil {
+			t.Fatalf("decode %s: %v", path, err)
+		}
+		for _, issue := range append(page.Issues, page.Items...) {
+			keys = append(keys, issue.Key)
+		}
+		return keys, page.Total
+	}
+	lists := []struct{ pinned, order string }{
+		{"/api/v1/issues?pinned=true", "order"},
+		{"/api/v2/issues?pinned=true", "sort"},
+	}
+	for _, version := range lists {
+		if keys, total := list(version.pinned); len(keys) != 2 || total != 2 || !slices.Contains(keys, lost) || !slices.Contains(keys, kept) {
+			t.Fatalf("%s lists %v with total %d before the project turns private, want %s and %s", version.pinned, keys, total, lost, kept)
+		}
+	}
+	apitest.SeedExec(t, database, "make the project private", `update projects set owner = 'alice', visibility = 'private' where key = 'REVOKED'`)
+	for _, version := range lists {
+		for _, check := range []struct {
+			filter string
+			keys   []string
+			total  int
+		}{
+			{"", []string{kept}, 1},
+			{"&limit=1", []string{kept}, 1},
+			{"&limit=1&offset=1", nil, 1},
+			{"&limit=1&" + version.order + "=rank", []string{kept}, 1},
+			{"&limit=1&route_status=live", []string{kept}, 1},
+			{"&limit=1&" + version.order + "=rank&project=REVOKED", nil, 0},
+		} {
+			if keys, total := list(version.pinned + check.filter); !slices.Equal(keys, check.keys) || total != check.total {
+				t.Errorf("%s%s lists %v with total %d, want %v with total %d", version.pinned, check.filter, keys, total, check.keys, check.total)
+			}
+		}
+	}
+	roster.Down.Store(true)
+	for _, version := range lists {
+		send(http.MethodGet, version.pinned+"&route_status=live&project=VISIBLE", nil, "bob", http.StatusServiceUnavailable)
+		if keys, total := list(version.pinned + "&route_status=live&project=REVOKED"); len(keys) != 0 || total != 0 {
+			t.Errorf("%s lists %v with total %d for the hidden project while the listener is down, want nothing", version.pinned, keys, total)
+		}
 	}
 }
 
