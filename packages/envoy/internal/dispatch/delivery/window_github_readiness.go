@@ -59,18 +59,17 @@ func (p *windowReadinessMergeProjection) UnmarshalJSON(raw []byte) error {
 type windowReadinessRuleKey struct{ repo, branch string }
 
 type windowReadinessRuleResult struct {
-	rules    windowRulesRead
-	err      error
-	started  time.Time
-	policyAt time.Time
+	rules   mergewindow.GitHubReadinessRules
+	err     error
+	started time.Time
 }
 
-func (c *windowPassCost) rememberReadinessRules(repo windowRepo, rules windowRulesRead, err error, started, policyAt time.Time) windowReadinessRuleResult {
+func (c *windowPassCost) rememberReadinessRules(repo windowRepo, ref string, rules mergewindow.GitHubReadinessRules, err error, started time.Time) windowReadinessRuleResult {
 	if c.readinessRules == nil {
 		c.readinessRules = make(map[windowReadinessRuleKey]windowReadinessRuleResult)
 	}
-	result := windowReadinessRuleResult{rules: rules, err: err, started: started, policyAt: policyAt}
-	c.readinessRules[windowReadinessRuleKey{repo.full, rules.branch}] = result
+	result := windowReadinessRuleResult{rules: rules, err: err, started: started}
+	c.readinessRules[windowReadinessRuleKey{repo.full, ref}] = result
 	return result
 }
 
@@ -259,35 +258,26 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 			cost.leftUnread(repo.full, p.Number, err.Error(), "github_readiness_rules")
 			return out
 		}
-		policies, policyAt, err := r.readReadinessPolicies(ctx, repo.full)
-		if err != nil {
-			cost.leftUnread(repo.full, p.Number, err.Error(), "github_readiness_policy")
-			return out
-		}
 		begin := r.clock.Now()
 		cost.readinessRuleReads++
 		rules, err := r.readRules(ctx, repo.windowRepo, ref)
-		rules.branch = ref
-		if err == nil {
-			err = r.verifyReadinessPolicies(ctx, repo.windowRepo, rules, policies)
-		}
 		cost.readinessRuleTime += r.clock.Now().Sub(begin)
-		result = cost.rememberReadinessRules(repo.windowRepo, rules, err, rulesStarted, policyAt)
+		result = cost.rememberReadinessRules(repo.windowRepo, ref, rules, err, rulesStarted)
 	}
 	if result.err != nil {
 		cost.leftUnread(repo.full, p.Number, result.err.Error(), "github_readiness_rules")
 		return out
 	}
 	rules := result.rules
-	out.Rules = &mergewindow.GitHubReadinessRules{Ref: ref, Required: rules.required, Reviews: rules.reviews, ReadAt: result.started, PolicyAt: result.policyAt,
-		Checks: mergewindow.BranchRules{Read: true, CheckApps: rules.checkApps, MergeQueue: rules.mergeQueue}}
+	rules.ReadAt = result.started
+	out.Rules = &rules
 	var err error
-	out.HeadChecks, err = r.windowReadinessChecks(ctx, repo.windowRepo, cost, p.ReadinessHead, p.Head, rules.required)
+	out.HeadChecks, err = r.windowReadinessChecks(ctx, repo.windowRepo, cost, p.ReadinessHead, p.Head, rules.Required)
 	if err != nil {
 		cost.leftUnread(repo.full, p.Number, err.Error(), "github_readiness_head_checks")
 	}
 	if mergeMatches {
-		out.MergeChecks, err = r.windowReadinessChecks(ctx, repo.windowRepo, cost, merge.Checks, merge.OID, rules.required)
+		out.MergeChecks, err = r.windowReadinessChecks(ctx, repo.windowRepo, cost, merge.Checks, merge.OID, rules.Required)
 		if err != nil {
 			cost.leftUnread(repo.full, p.Number, err.Error(), "github_readiness_merge_checks")
 		}

@@ -20,7 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, repos []string, bot *mergebot.Bot, attributor *delivery.Attributor, worker *conflicts.Client) *mergewindow.Evaluator {
+// mergeWindowEvaluator builds the merge window's evaluator. Where rules is not nil, each judgment
+// reads the rules GitHub applies to the default branch from it (mergewindow.Snapshot.WithBranchRules):
+// the window judges, and the bot acts, under the rules of that read.
+func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, repos []string, bot *mergebot.Bot, attributor *delivery.Attributor, worker *conflicts.Client, rules mergewindow.BranchRulesReader) *mergewindow.Evaluator {
 	var nativeWriterApp atomic.Int64
 	dispatchApp := func(ctx context.Context) (int64, error) {
 		if gitHub == nil {
@@ -57,6 +60,14 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 			snapshot, err := load(ctx, pool, repo, now)
 			if err != nil {
 				return snapshot, err
+			}
+			if rules != nil && snapshot.DefaultBranch != "" {
+				read, err := rules.ReadBranchRules(ctx, repo, snapshot.DefaultBranch)
+				if err != nil {
+					slog.Warn("dispatch: merge window judges nothing: the rules of the default branch could not be read",
+						"repo", repo, "branch", snapshot.DefaultBranch, "error", err)
+				}
+				snapshot = snapshot.WithBranchRules(read, err)
 			}
 			app, err := dispatchApp(ctx)
 			if err != nil {

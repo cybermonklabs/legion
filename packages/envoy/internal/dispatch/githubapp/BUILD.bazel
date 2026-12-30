@@ -4,6 +4,7 @@ go_library(
     name = "githubapp",
     srcs = [
         "artifact.go",
+        "branch_rules.go",
         "cancel_client.go",
         "check_run.go",
         "client.go",

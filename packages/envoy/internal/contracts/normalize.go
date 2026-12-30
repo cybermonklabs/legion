@@ -101,7 +101,7 @@ func GithubRepositoryCacheEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
 // GithubReadinessEnvelope normalizes an invalidation from the configured readiness App's
 // webhook. The ordinary GitHub event normalizer never emits this readiness envelope.
 func GithubReadinessEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
-	if input.Event != "status" && input.Event != "repository_ruleset" && input.Event != "check_run" {
+	if input.Event != "status" && input.Event != "check_run" {
 		return Envelope{}, false
 	}
 	owner, repo := githubRepo(input.Body)
@@ -124,9 +124,6 @@ func GithubReadinessEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
 		return Envelope{}, false
 	}
 	item.Topic = GithubSubject(owner, repo, GithubReadinessKind)
-	if input.Event == "repository_ruleset" && input.BodyProjection != "" {
-		item.GithubEvent, item.GithubBody = input.Event, input.BodyProjection
-	}
 	return item, true
 }
 
@@ -1361,13 +1358,6 @@ func githubPayload(event string, body map[string]any) string {
 		}
 		markLegionFooter(data, reviewBody)
 		addCappedBody(data, reviewBody, maxEnvelopeBodyRunes)
-	case "repository_ruleset":
-		if nestedString(body, "repository_ruleset", "target") != "branch" {
-			return ""
-		}
-		data = map[string]string{"kind": "policy", "repo": repo, "action": action,
-			"ruleset_id":         nestedNumberString(body, "repository_ruleset", "id"),
-			"ruleset_updated_at": nestedString(body, "repository_ruleset", "updated_at")}
 	case "status":
 		sha, name, state := stringValue(body["sha"]), stringValue(body["context"]), stringValue(body["state"])
 		if sha == "" || name == "" || state == "" {

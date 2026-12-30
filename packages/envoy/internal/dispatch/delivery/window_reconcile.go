@@ -56,7 +56,7 @@ type WindowReconcile struct {
 	waiting            func(at time.Time, ok bool)
 	waitingReadiness   func()
 	rulesMu            sync.Mutex
-	rulesCache         map[string]windowRulesRead
+	rules              *BranchRulesReader
 	events             WindowEventFeed
 	verdictAppID       string
 	refreshBranches    bool
@@ -108,6 +108,24 @@ func (r *WindowReconcile) WithEveryPullRequest(repos []string) *WindowReconcile 
 func (r *WindowReconcile) WithGitHubReadiness(repos []string) *WindowReconcile {
 	r.readiness = slices.Clone(repos)
 	return r
+}
+
+// WithBranchRules has the reconcile read branch rules through rules, the reader that the window's
+// judgment and the merge bot share, so all of them share its validators.
+func (r *WindowReconcile) WithBranchRules(rules *BranchRulesReader) *WindowReconcile {
+	r.rulesMu.Lock()
+	r.rules = rules
+	r.rulesMu.Unlock()
+	return r
+}
+
+func (r *WindowReconcile) branchRules() *BranchRulesReader {
+	r.rulesMu.Lock()
+	defer r.rulesMu.Unlock()
+	if r.rules == nil {
+		r.rules = NewBranchRulesReader(r.github)
+	}
+	return r.rules
 }
 
 type windowRepo struct{ full, owner, name string }
@@ -469,11 +487,11 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		full, queue.started, windowReplayHorizon); err != nil {
 		return whole, err
 	}
-	apps := rules.checkApps
+	apps := rules.Checks.CheckApps
 	if apps == nil {
 		apps = map[string][]int64{}
 	}
-	reviews := rules.reviews
+	reviews := rules.Reviews
 	stage = "record repository"
 	err = writeRepositoryBranch(ctx, r.pool, r.broker, full, queue.branch, queue.started, func(writeCtx context.Context, tx pgx.Tx) (bool, error) {
 		var changed bool
@@ -502,7 +520,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		)
 		select prior.effective is distinct from `+store.RepositoryDefaultBranch+`
 		from prior cross join written r left join repository_default_branches b using (repo)`,
-			full, queue.branch, queue.base, rules.required, readAt, prior, apps, rules.mergeQueue,
+			full, queue.branch, queue.base, rules.Required, readAt, prior, apps, rules.Checks.MergeQueue,
 			reviews.Approvals, reviews.CodeOwners, reviews.LastPushApproval, reviews.ThreadResolution, reviews.RequiredReviewers,
 			complete, queue.started, queue.private).Scan(&changed)
 		return changed, err
@@ -621,51 +639,10 @@ func (r *WindowReconcile) windowClock(ctx context.Context) (time.Time, error) {
 	return now, err
 }
 
-type windowRulesRead struct {
-	branch, scope, etag string
-	required            []string
-	checkApps           map[string][]int64
-	mergeQueue          bool
-	reviews             mergewindow.ReviewRules
-	byRuleset           map[int64][]githubapp.BranchRuleEvidence
-}
-
-func (r *WindowReconcile) readRules(ctx context.Context, repo windowRepo, branch string) (windowRulesRead, error) {
-	token, err := r.github.RepositoryToken(ctx, repo.owner, repo.name)
-	if err != nil {
-		return windowRulesRead{}, err
-	}
-	scope := r.github.TokenScope(token)
-	r.rulesMu.Lock()
-	cached := r.rulesCache[repo.full]
-	r.rulesMu.Unlock()
-	if scope == "" || scope != cached.scope || branch != cached.branch {
-		cached = windowRulesRead{}
-	}
-	result, err := r.github.BranchRuleChecks(ctx, token, repo.owner, repo.name, branch, windowRulePages, cached.etag, pageRetry(r.clock), func() {
-		r.rulesMu.Lock()
-		delete(r.rulesCache, repo.full)
-		r.rulesMu.Unlock()
-	})
-	if err != nil {
-		return windowRulesRead{}, err
-	}
-	if result.NotModified {
-		return cached, nil
-	}
-	read := windowRulesRead{branch: branch, scope: scope, etag: result.ETag, required: result.Required, checkApps: result.CheckApps,
-		mergeQueue: result.MergeQueue, reviews: mergewindow.ReviewRules(result.Reviews), byRuleset: result.ByRuleset}
-	r.rulesMu.Lock()
-	if scope != "" && result.ETag != "" {
-		if r.rulesCache == nil {
-			r.rulesCache = make(map[string]windowRulesRead, len(r.repos))
-		}
-		r.rulesCache[repo.full] = read
-	} else {
-		delete(r.rulesCache, repo.full)
-	}
-	r.rulesMu.Unlock()
-	return read, nil
+// readRules reads the rules GitHub applies to branch of repo through the shared reader, with the
+// reconcile's clock for its page retries.
+func (r *WindowReconcile) readRules(ctx context.Context, repo windowRepo, branch string) (mergewindow.GitHubReadinessRules, error) {
+	return r.branchRules().read(ctx, repo, branch, r.clock)
 }
 
 const windowReviewArgs = `first:20,writersOnly:true`

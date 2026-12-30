@@ -517,9 +517,6 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		return false, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if err := lockReadinessPolicyShared(ctx, tx, repo.full); err != nil {
-		return false, err
-	}
 	recent, err := recentReadinessChecks(ctx, tx, repo.full, o)
 	if err != nil {
 		return false, err
@@ -533,21 +530,19 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	var invalidated *time.Time
 	var settlement []byte
 	var checkVersion *int64
-	var policyAt *time.Time
 	observed := ""
 	if o != nil {
 		observed = o.Head
 	}
 	if err := tx.QueryRow(ctx, `
-		select f.github_readiness, f.github_readiness_fence, f.github_readiness_invalidated_at, c.settlement, c.version,
-			(select max(x.recorded_at) from merge_window_readiness_policy_fences x where x.repo = f.repo)
+		select f.github_readiness, f.github_readiness_fence, f.github_readiness_invalidated_at, c.settlement, c.version
 		from pull_request_window_facts f left join pull_request_window_checks c
 			on c.repo = f.repo and c.number = f.number and c.head_sha = $3 and not c.unread
 		where f.repo = $1 and f.number = $2 for update of f`,
-		repo.full, p.Number, observed).Scan(&held, &fence, &invalidated, &settlement, &checkVersion, &policyAt); err != nil {
+		repo.full, p.Number, observed).Scan(&held, &fence, &invalidated, &settlement, &checkVersion); err != nil {
 		return false, err
 	}
-	if (invalidated != nil && !started.After(*invalidated)) || (policyAt != nil && !started.After(*policyAt)) {
+	if invalidated != nil && !started.After(*invalidated) {
 		_, native := repo.taskSubjects[p.Number]
 		return !native || p.Mergeable != "CONFLICTING", tx.Commit(ctx)
 	}
@@ -576,9 +571,6 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		checkHead = o.Head
 	}
 	if o != nil {
-		if policyAt != nil && o.Rules != nil && !o.Rules.PolicyAt.Equal(*policyAt) {
-			o.Rules, o.HeadChecks, o.MergeChecks = nil, nil, nil
-		}
 		if fence == nil && len(recent) > 0 {
 			fence = &windowReadinessFence{Head: o.Head}
 		}

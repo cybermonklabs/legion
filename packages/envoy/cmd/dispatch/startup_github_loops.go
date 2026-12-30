@@ -126,11 +126,19 @@ func (startup *startupState) startGitHubLoops() func() {
 		startup.exitBoot()
 	}
 	readGitHub := startup.deliveryGitHubReader()
+	// One reader of the default branch's rules serves the window's reads, its judgment and the merge
+	// bot, so they share its validators. readGitHub is the App's client where there is one.
+	var branchRules *delivery.BranchRulesReader
+	var judgeRules mergewindow.BranchRulesReader
+	if readGitHub != nil {
+		branchRules = delivery.NewBranchRulesReader(readGitHub)
+		judgeRules = branchRules
+	}
 	if readGitHub != nil && runner.allows(jobMergeWindowReconcile) {
 		botRepos := mergeBotRepositories(boot.MergeBotModes, mergeWindow)
 		window := delivery.NewWindowReconcile(database.Pool, readGitHub, cievents.StoreReader{Queryer: database.Pool}, mergeWindow, slog.Default()).
 			WithLegacyCI(startup.windowReconcileRecords).WithVerdictApp(boot.VerdictAppID).
-			WithHeads(attributor, broker).
+			WithHeads(attributor, broker).WithBranchRules(branchRules).
 			WithEveryPullRequest(botRepos).WithGitHubReadiness(mergeWindow).WithRepositoryBranchRefresh(boot.ResultsGitHubRepository)
 		if natsClient != nil && len(mergeWindow) > 0 {
 			window = window.WithEventFeed(delivery.NewWindowEventFeed(natsClient))
@@ -143,7 +151,7 @@ func (startup *startupState) startGitHubLoops() func() {
 	switch {
 	case !runner.allows(jobMergeWindowReconcile):
 	case readGitHub != nil && appCtx.GitHub() == nil && len(mergeWindow) > 0:
-		evaluator := mergeWindowEvaluator(boot, database.Pool, readGitHub, mergeWindow, nil, attributor, appCtx.ConflictWorker())
+		evaluator := mergeWindowEvaluator(boot, database.Pool, readGitHub, mergeWindow, nil, attributor, appCtx.ConflictWorker(), judgeRules)
 		evaluator.ReadOnly = true
 		evaluator.ContentsTokens = boot.MergeWindowContentsTokens
 		evaluator.Events = appCtx.APIDeps().Events
@@ -172,7 +180,8 @@ func (startup *startupState) startGitHubLoops() func() {
 			startup.exitBoot()
 		}
 		bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), worker, writer)
-		evaluator := mergeWindowEvaluator(boot, database.Pool, appCtx.GitHub(), mergeWindow, bot, attributor, worker)
+		bot.Rules = judgeRules
+		evaluator := mergeWindowEvaluator(boot, database.Pool, appCtx.GitHub(), mergeWindow, bot, attributor, worker, judgeRules)
 		view := mergebot.View{Bot: bot, Store: mergebotstore.New(database.Pool), Takes: new(mergebot.TakeCache)}
 		if startup.natsClient != nil {
 			view.Records = startCIRecordRevisions(ctx, startup.natsClient)

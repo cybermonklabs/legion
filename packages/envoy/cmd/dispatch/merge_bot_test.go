@@ -28,7 +28,7 @@ func TestTheBootsEvaluatorHandsEachJudgedEvaluationToTheMergeBot(t *testing.T) {
 	repos := []string{"acme/widgets", "acme/gadgets"}
 	bot := newMergeBot(bootConfig{MergeBotModes: mergebot.Modes{"acme/widgets": mergebot.ModePrint, "acme/gadgets": mergebot.ModeOff},
 		MergeBotGroupSizes: mergebot.GroupSizes{"acme/widgets": 4}}, database.Pool, nil, core.Deps{Store: database}, nil, mergeBotWriter{})
-	evaluator := mergeWindowEvaluator(bootConfig{}, database.Pool, nil, repos, bot, delivery.NewAttributor(), nil)
+	evaluator := mergeWindowEvaluator(bootConfig{}, database.Pool, nil, repos, bot, delivery.NewAttributor(), nil, nil)
 	if evaluator.OnEvaluation == nil || evaluator.OnPass == nil || evaluator.WantsJudgement == nil {
 		t.Fatal("the boot's evaluator does not forward evaluations, lease-held passes and mode policy")
 	}
@@ -98,7 +98,7 @@ func TestNativeWindowFindsItsAppWithoutANumericSetting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := mergeWindowEvaluator(bootConfig{}, pool, client, []string{repo}, &mergebot.Bot{}, delivery.NewAttributor(), nil)
+	e := mergeWindowEvaluator(bootConfig{}, pool, client, []string{repo}, &mergebot.Bot{}, delivery.NewAttributor(), nil, nil)
 	p := mergewindow.PullRequest{Number: 7, Head: "head", BaseRef: "main"}
 	mergewindowtest.SetGitHubInputs(&p, "base")
 	p.GitHubReadiness.Rules.Required = []string{checknames.MergeWindowCheck}
@@ -138,7 +138,7 @@ func TestTheBootsSnapshotTakesDispatchVerificationOnlyFromTheSettingsApp(t *test
 	for _, mode := range []string{mergebot.ModeOff, mergebot.ModePrint, mergebot.ModeStage, mergebot.ModeLand} {
 		t.Run(mode, func(t *testing.T) {
 			boot := bootConfig{MergeBotModes: mergebot.Modes{repo: mode}}
-			e := mergeWindowEvaluator(boot, pool, client, []string{repo}, &mergebot.Bot{Modes: boot.MergeBotModes}, delivery.NewAttributor(), nil)
+			e := mergeWindowEvaluator(boot, pool, client, []string{repo}, &mergebot.Bot{Modes: boot.MergeBotModes}, delivery.NewAttributor(), nil, nil)
 			s, err := e.Load(t.Context(), repo, time.Now())
 			if err != nil {
 				t.Fatal(err)

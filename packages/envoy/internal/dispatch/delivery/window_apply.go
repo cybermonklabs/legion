@@ -72,14 +72,10 @@ type windowSource struct {
 	owes            string
 	number          int
 	readinessStatus *windowReadinessStatus
-	readinessPolicy *windowReadinessPolicy
 }
 
 func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[string]string, fields map[string]json.RawMessage) (windowSource, error) {
 	readinessTopic := strings.HasSuffix(envelope.Topic, "."+contracts.GithubReadinessKind)
-	if (payload["kind"] == "policy" || envelope.GithubEvent == "repository_ruleset") && !readinessTopic {
-		return windowSource{}, nil
-	}
 	if payload["kind"] == "readiness_status" || payload["kind"] == "readiness_check_run" {
 		event := "status"
 		if payload["kind"] == "readiness_check_run" {
@@ -131,9 +127,6 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 		if !ok {
 			return windowSource{}, nil
 		}
-		if body.Event == "repository_ruleset" && payload["kind"] == "policy" {
-			return windowPayloadSource(repos, payload, fields), nil
-		}
 		if body.Event == "push" {
 			return windowSource{repo: repo, p: map[string]string{"kind": "push", "repo": repo, "ref": "refs/heads/" + strings.TrimPrefix(marker.ObjectName, "refs/heads/"),
 				"before": marker.Before, "after": marker.HeadSha, "code_owners_owed": "true"}}, nil
@@ -145,7 +138,6 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 		return windowSource{repo: repo, owes: windowRepairMarker, number: number}, nil
 	}
 	var p map[string]string
-	var policy *windowReadinessPolicy
 	switch body.Event {
 	case "pull_request":
 		event, err := githubbody.PullRequestOf(body)
@@ -165,22 +157,6 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 			return malformed(err)
 		}
 		p = windowPushFields(event)
-	case "repository_ruleset":
-		var event struct {
-			Action     string `json:"action"`
-			Repository struct {
-				FullName string `json:"full_name"`
-			} `json:"repository"`
-			Ruleset githubapp.BranchRulesetSnapshot `json:"repository_ruleset"`
-		}
-		if err := json.Unmarshal(body.Raw, &event); err != nil || event.Ruleset.ID <= 0 {
-			return malformed(errors.New("a ruleset delivery names no ruleset"))
-		}
-		if event.Ruleset.Target != "branch" {
-			return windowSource{}, nil
-		}
-		p = map[string]string{"kind": "policy", "repo": event.Repository.FullName, "action": event.Action}
-		policy = &windowReadinessPolicy{Action: event.Action, BranchRulesetSnapshot: event.Ruleset}
 	default:
 		return windowPayloadSource(repos, payload, fields), nil
 	}
@@ -188,7 +164,7 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 	if !ok {
 		return windowSource{}, nil
 	}
-	return windowSource{repo: repo, p: p, readinessPolicy: policy}, nil
+	return windowSource{repo: repo, p: p}, nil
 }
 
 func windowPayloadSource(repos []string, payload map[string]string, fields map[string]json.RawMessage) windowSource {
@@ -202,7 +178,7 @@ func windowPayloadSource(repos []string, payload map[string]string, fields map[s
 	return windowSource{repo: repo, p: payload, fields: fields}
 }
 
-var windowKinds = map[string]bool{"pr": true, "review": true, "checks": true, "merge_group": true, "push": true, "policy": true}
+var windowKinds = map[string]bool{"pr": true, "review": true, "checks": true, "merge_group": true, "push": true}
 
 func windowSubjectOf(repos []string, subject string) (string, int, bool) {
 	tokens := strings.Split(subject, ".")
@@ -422,7 +398,7 @@ func applyWindowSourceTx(ctx context.Context, pool *store.Pool, ci CIRecords, lo
 }
 
 func writeWindowSource(ctx context.Context, tx pgx.Tx, ci CIRecords, log *slog.Logger, source windowSource, queueAt *time.Time) error {
-	if source.owes != "" || source.readinessStatus != nil || source.p["kind"] == "policy" {
+	if source.owes != "" || source.readinessStatus != nil {
 		if err := invalidateWindowReadiness(ctx, tx, source); err != nil {
 			return err
 		}

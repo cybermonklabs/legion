@@ -4,6 +4,7 @@ go_library(
     name = "mergewindow",
     srcs = [
         "bot_view.go",
+        "branch_rules.go",
         "check_write_budget.go",
         "checkrun.go",
         "ci_gate.go",

@@ -338,23 +338,21 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		if trigger == "" {
 			trigger = "@legion"
 		}
+		// Dispatch reads a branch's rules from GitHub where it decides on them, so a repository_ruleset
+		// delivery is answered and published nowhere.
 		ordinary := len(obs) == 0 && event != "status" && event != "repository_ruleset"
-		readiness := (event == "repository_ruleset" || options.carriesCopy(event, targetType, targetID) && (event == "status" || event == "check_run")) &&
+		readiness := options.carriesCopy(event, targetType, targetID) && (event == "status" || event == "check_run") &&
 			githubAppWebhook(targetType, targetID, options.statusApp)
 		input := contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload}
 		if ordinary || readiness {
 			input.EventID, input.TraceID = id.New(), id.New()
 			if options.bodies {
-				if readiness && event == "repository_ruleset" {
-					input.BodyProjection = string(body)
-				} else {
-					projection, err := githubbody.Project(event, body)
-					if err != nil {
-						failures.deliveryFailed(w, githubPublishAction, fmt.Errorf("project GitHub body: %w", err), failedOn{delivery: delivery, event: event})
-						return
-					}
-					input.BodyProjection = projection
+				projection, err := githubbody.Project(event, body)
+				if err != nil {
+					failures.deliveryFailed(w, githubPublishAction, fmt.Errorf("project GitHub body: %w", err), failedOn{delivery: delivery, event: event})
+					return
 				}
+				input.BodyProjection = projection
 			}
 		}
 		var items []contracts.Envelope
