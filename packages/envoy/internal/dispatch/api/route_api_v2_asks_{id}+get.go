@@ -4,25 +4,26 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/asks/{id}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightPath,
-		Read:  s.declaredRead("GET /api/v1/asks/{id}"),
-		Description: "Read one ask, as the lists of asks answer it, with the block position of its anchor. " + askRowText +
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/asks/{id}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
+		Read:  s.DeclaredRead("GET /api/v1/asks/{id}"),
+		Description: "Read one ask, as the lists of asks answer it, with the block position of its anchor. " + core.AskRowText +
 			" Its thread's claimant is the session holding its issue's claim and route its issue's route, whom a person's " +
 			"answer and replies also reach, and route_holder the session that route reaches now, live or one that has " +
 			"missed its heartbeats (route_status holder_unresponsive): the session itself or " +
 			"the role's holder; each is null when absent, route_holder also when nobody holds the route or the Envoy " +
 			"listener did not answer, and all are null on a project document's ask. 404 ASK_NOT_FOUND for an id no ask has.",
-		Handler:  s.getAskV2,
-		Resource: "asks", Kind: kindItem, Key: "{id}",
+		Handler:  (&server{Server: s}).getAskV2,
+		Resource: "asks", Kind: core.KindItemForAPI, Key: "{id}",
 		Query:       askReadV2Query{},
-		Shape:       routeShape{Status: http.StatusOK, Response: askV2{}},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.AskV2{}},
 		IDs:         v2AskIDs(),
-		Authorities: []authorityRule{askMarkAuthority},
-		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, askMissingRefusal, actingSessionMismatchRefusal},
+		Authorities: []core.AuthorityRuleForAPI{core.AskMarkAuthority},
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.AskMissingRefusal, core.ActingSessionMismatchRefusal},
 	}
 })

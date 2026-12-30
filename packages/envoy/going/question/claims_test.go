@@ -1,0 +1,222 @@
+package question
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going"
+)
+
+var noon = time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
+
+func berthRun(written ...string) *fakeRun {
+	run := ferryRun(written...)
+	run.reads["/api/v2/issues/FERRY-7/comments?limit=100"] = `{"items":[{"id":"c1","author":{"kind":"user","id":"ana@example.com"},"body":"The ferry has 3 sailings a day. The dock opens at berth 5.","created_at":"2026-11-02T09:00:00Z"}],"total":1}`
+	return run
+}
+
+func TestANumberThatAnItemGivesForSomethingElseIsRefused(t *testing.T) {
+	run := berthRun("[FERRY-7](1) has 5 sailings a day.", "[FERRY-7](1) has 3 sailings a day.")
+	run.denied = "5 sailings"
+	outcome := ask(t, run, "how many sailings does FERRY-7 have")
+	if outcome.Answer != "[FERRY-7](dispatch://FERRY-7) has 3 sailings a day." {
+		t.Fatalf("the answer is %q, want the draft whose number the comment gives for the sailings", outcome.Answer)
+	}
+	if len(run.inputs) != 2 || !strings.Contains(run.inputs[1], `it says "FERRY-7 has 5 sailings a day."`) {
+		t.Fatalf("the writer was asked %d times, and its last input does not name the claim", len(run.inputs))
+	}
+	if run.streamed() != outcome.Answer || run.named(FrameReplace) != 1 {
+		t.Fatalf("the stream shows %q after %d replace frames", run.streamed(), run.named(FrameReplace))
+	}
+}
+
+func TestAClaimWhoseNumberNothingSupportsNeverReachesTheReply(t *testing.T) {
+	run := berthRun("[FERRY-7](1) has 5 sailings a day.")
+	run.denied = "5 sailings"
+	if outcome := ask(t, run, "how many sailings does FERRY-7 have"); strings.Contains(outcome.Answer, "5 sailings") {
+		t.Fatalf("two drafts gave a number for the wrong thing, and the reply is %q", outcome.Answer)
+	}
+}
+
+func TestAClaimIsJudgedByTheSentencesThatHoldItsNumberTheLinkedItemFirst(t *testing.T) {
+	a := newAnswer(nil, Request{Words: "how many sailings does FERRY-7 have", Now: noon})
+	for n := range 40 {
+		a.cite(Item{Kind: "comment", ID: fmt.Sprint("n", n), Href: fmt.Sprint("dispatch://DEMO-1/comment/n", n)}, fmt.Sprintf("comment on DEMO-1 by ben@example.com: Worker %d ran 3 jobs.", n+100))
+	}
+	a.cite(Item{Kind: "comment", ID: "c1", Href: "dispatch://FERRY-7/comment/c1"},
+		"comment on FERRY-7 by ana@example.com: "+strings.Repeat("The pier is long. ", 60)+"The ferry has 3 sailings a day. The dock opens at berth 5.")
+	claims := a.claims("The ferry has [3 sailings](dispatch://FERRY-7/comment/c1) a day. It is winter.\n\n1. It leaves on 17 November.")
+	if len(claims) != 1 || claims[0].Says != "The ferry has 3 sailings a day." {
+		t.Fatalf("the claims are %+v, want the one sentence that holds a number", claims)
+	}
+	held := claims[0].Held
+	if len(held) != passagesHeld || !strings.HasPrefix(held[0], "comment on FERRY-7 by ana@example.com:") || !strings.Contains(held[0], "The ferry has 3 sailings a day. The dock opens at berth 5.") {
+		t.Fatalf("the claim is judged by %d passages, the first %q, want the linked comment first and %d in all", len(held), held[0], passagesHeld)
+	}
+	if len(held[0]) > passageChars {
+		t.Errorf("a passage holds %d characters, want at most %d", len(held[0]), passageChars)
+	}
+}
+
+func TestARowOfABlockIsToldApartFromTheRowsBesideIt(t *testing.T) {
+	a := newAnswer(nil, Request{Words: "issues by status", Now: noon})
+	a.blocks = []going.BlockData{{Kind: going.BlockTable, Title: "Issues by status", Rows: []map[string]any{{"status": "todo", "issues": 8}, {"status": "done", "issues": 22}, {"status": "testing", "issues": 5}}}}
+	const want = `A table titled "Issues by status": issues 8, status todo; issues 22, status done; issues 5, status testing`
+	if claims := a.claims("22 issues are done."); len(claims) != 1 || len(claims[0].Held) != 1 || claims[0].Held[0] != want {
+		t.Fatalf("the claim is judged by %+v, want %q", claims, want)
+	}
+}
+
+func TestOnlyASureJudgmentRefusesAClaim(t *testing.T) {
+	for _, c := range []struct {
+		choice  string
+		sure    float64
+		refused bool
+	}{{claimOther, 0.96, true}, {claimOther, 0.85, true}, {claimOther, 0.83, false}, {"unclear", 0.99, false}, {"same", 0.99, false}} {
+		run := &fakeRun{picks: map[string]string{claimAsk: c.choice}, sure: c.sure}
+		a := newAnswer(run, Request{Words: "how many sailings does FERRY-7 have", Now: noon})
+		a.facts = []string{"FERRY-7 has 3 sailings a day."}
+		refusal, err := a.unsupported(t.Context(), "FERRY-7 has 3 sailings a day.")
+		if err != nil || (refusal != "") != c.refused {
+			t.Errorf("a claim judged %s, %.2f sure, gives the refusal %q, %v; want one: %v", c.choice, c.sure, refusal, err, c.refused)
+		}
+	}
+}
+
+func TestAClaimThatTheModelDidNotJudgeIsNotTakenAsTrue(t *testing.T) {
+	a := newAnswer(&fakeRun{picks: map[string]string{claimAsk: "no such choice"}}, Request{Words: "how many sailings does FERRY-7 have", Now: noon})
+	a.facts = []string{"FERRY-7 has 3 sailings a day."}
+	if refusal, err := a.unsupported(t.Context(), "FERRY-7 has 3 sailings a day."); err == nil {
+		t.Errorf("a judgment outside the choices is taken as one: the refusal is %q", refusal)
+	}
+}
+
+func TestAnAnswerUnderATableThatTellsHowItIsWrittenIsRefused(t *testing.T) {
+	a := newAnswer(nil, Request{Words: "sub-issues by status", Now: noon})
+	leaks := []string{
+		"A table is shown, so: one sentence describing it.\n\nThe table breaks the sub-issues down by status.",
+		"Does anything in the table call for an action? Probably not by itself.\n\nThe table breaks the sub-issues down by status.",
+	}
+	for _, leaked := range leaks {
+		if refusal := a.check(leaked); refusal != "" {
+			t.Errorf("with no table shown the answer %q is refused: %q", leaked, refusal)
+		}
+	}
+	a.blocks = []going.BlockData{{Kind: going.BlockTable, Title: "Sub-issues by status", Rows: []map[string]any{{"status": "todo", "issues": 8}}}}
+	for _, leaked := range leaks {
+		if refusal := a.check(leaked); !strings.Contains(refusal, "how the answer is written") {
+			t.Errorf("the answer %q, which tells how it is written, is accepted: %q", leaked, refusal)
+		}
+	}
+	if refusal := a.check("The table breaks the sub-issues down by status."); refusal != "" {
+		t.Errorf("the answer alone is refused: %q", refusal)
+	}
+}
+
+func TestTheNumberOfAnItemIsNoEvidenceForAClaim(t *testing.T) {
+	a := newAnswer(nil, Request{Words: "how did the tests go", Now: noon})
+	a.facts = []string{"Beside all else the answer needs, the items [3] and [7] say something that answers the question: leave none of them out."}
+	if claims := a.claims("There are 3 failures."); len(claims) != 1 || len(claims[0].Held) != 0 {
+		t.Errorf("the claim is judged by %+v, want nothing", claims)
+	}
+	if refusal := a.check("There are 7 failures."); !strings.Contains(refusal, "the number 7") {
+		t.Errorf("a number that only an item's own number gives is accepted: %q", refusal)
+	}
+}
+
+func TestANumberThatTheWriterWasNeverGivenIsRefused(t *testing.T) {
+	a := newAnswer(berthRun(), Request{Words: "how many sailings does FERRY-7 have", Now: noon})
+	if _, found, err := a.get(t.Context(), "Read the comments", "/api/v2/issues/FERRY-7/comments?limit=100", nil); err != nil || !found {
+		t.Fatalf("the comments are not read: %v, %v", found, err)
+	}
+	if refusal := a.check("FERRY-7 has 3 sailings a day."); !strings.Contains(refusal, "the number 3") {
+		t.Fatalf("a comment that the writer was not given holds the 3, and the check says %q", refusal)
+	}
+	a.cite(Item{Kind: "comment", ID: "c1", Href: "dispatch://FERRY-7/comment/c1"}, "comment on FERRY-7 by ana@example.com: The ferry has 3 sailings a day.")
+	if refusal := a.check("FERRY-7 has 3 sailings a day."); refusal != "" {
+		t.Fatalf("a comment that the writer was given holds the 3, and the check says %q", refusal)
+	}
+}
+
+func TestASpanOfDaysIsADateAndNoCount(t *testing.T) {
+	a := newAnswer(nil, Request{Words: "when did the backfill run", Now: noon})
+	for _, days := range []string{"from 23 to 25 October", "between 23 and 25 October 2026", "on 23-25 October", "on 23–25 Oct"} {
+		text := "The batches ran " + days + "."
+		if refusal := a.check(text); refusal != "" || len(a.claims(text)) != 0 {
+			t.Errorf("%q is read as a count: %q, %+v", text, refusal, a.claims(text))
+		}
+	}
+	for _, count := range []string{"There were 23 to 25 runs.", "It made 23 runs before 25 October."} {
+		if refusal := a.check(count); !strings.Contains(refusal, "the number 23") {
+			t.Errorf("%q gives a number that nothing holds, and the check says %q", count, refusal)
+		}
+	}
+}
+
+func TestAYearOfADateTheWriterWasGivenIsNoCount(t *testing.T) {
+	a := newAnswer(nil, Request{Words: "how many issues were made this year", Now: noon})
+	a.facts = []string{"Number of issues created this year: 42."}
+	a.cite(Item{Kind: "issue", ID: "OPS-1", Href: "dispatch://OPS-1"}, "issue OPS-1: Backups; closed 3 December 2024, 09:00 UTC")
+	if claims := a.claims("42 issues were made in 2026. OPS-1 was closed in 2024."); len(claims) != 1 || claims[0].Says != "42 issues were made in 2026." || !strings.Contains(strings.Join(claims[0].Held, " "), "42") {
+		t.Errorf("the claims are %+v, want the one with the count", claims)
+	}
+	for text, refused := range map[string]bool{"42 issues were made in 2026.": false, "OPS-1 was closed in 2024.": false, "OPS-1 was closed in 2023.": true} {
+		if refusal := a.check(text); (refusal != "") != refused {
+			t.Errorf("%q: the check says %q, want a refusal: %v", text, refusal, refused)
+		}
+	}
+}
+
+func TestEachClaimIsJudgedAloneAndTheRefusalNamesTheFirstUnsupportedOne(t *testing.T) {
+	run := &fakeRun{denied: "11 jobs"}
+	a := newAnswer(run, Request{Words: "how did the workers do", Now: noon})
+	var text []string
+	for n := range 12 {
+		a.facts = append(a.facts, fmt.Sprintf("Worker ran %d jobs.", n+1))
+		text = append(text, fmt.Sprintf("- it ran %d jobs", n+1))
+	}
+	refusal, err := a.unsupported(t.Context(), strings.Join(text, "\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(refusal, `"- it ran 11 jobs"`) && !strings.Contains(refusal, `"it ran 11 jobs"`) {
+		t.Fatalf("the refusal is %q, want the eleventh claim named", refusal)
+	}
+	if len(run.judged) != 11 || slices.Max(run.judged) != 1 {
+		t.Fatalf("the claims went to the decision model in groups of %v, want each alone up to the refused one", run.judged)
+	}
+	a.run = &fakeRun{}
+	if refusal, err := a.unsupported(t.Context(), strings.Join(text, "\n")); err != nil || refusal != "" {
+		t.Fatalf("supported claims are refused: %q, %v", refusal, err)
+	}
+}
+
+func TestAnAnswerCutOffBeforeItsEndIsNeverTheReply(t *testing.T) {
+	cut := going.ProseFault{Fault: agentloop.FaultLength, Status: 200}
+	run := ferryRun("The deployment is safe", "[FERRY-7](1) is about winter.")
+	run.pieces, run.faults = 4, []error{cut}
+	outcome := ask(t, run, "what does FERRY-7 say")
+	if outcome.Answer != "[FERRY-7](dispatch://FERRY-7) is about winter." || run.streamed() != outcome.Answer {
+		t.Fatalf("the answer is %q and the stream shows %q, want the second draft alone", outcome.Answer, run.streamed())
+	}
+	if !strings.Contains(run.inputs[1], "cut off before its end") {
+		t.Errorf("the second draft is not asked to be shorter")
+	}
+	run = ferryRun("The deployment is safe")
+	run.pieces, run.faults = 4, []error{cut, cut}
+	if outcome := ask(t, run, "what does FERRY-7 say"); strings.Contains(outcome.Answer, "deployment") || strings.Contains(run.streamed(), "deployment") {
+		t.Fatalf("two drafts were cut off, and the answer is %q", outcome.Answer)
+	}
+	run = ferryRun("The deployment is safe")
+	run.faults = []error{going.ProseFault{Fault: agentloop.FaultProviderError, Status: 429}}
+	if _, err := Answer(t.Context(), run, Request{Words: "what does FERRY-7 say", Now: noon}); err == nil {
+		t.Fatal("a writer that failed gave an answer")
+	}
+	if slices.ContainsFunc(run.frames, func(f shownFrame) bool { return f.name == FrameReply }) {
+		t.Fatal("a writer that failed gave a reply")
+	}
+}

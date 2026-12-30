@@ -876,6 +876,69 @@ esac
                 self.assertEqual(len(proof["errors"]), 1, proof["errors"])
                 self.assertIn(problem, proof["errors"][0])
 
+    def stopped(self, steps, succeeds=True, labels=LABEL, **environment):
+        variables = {"GITHUB_RUN_ID": "52571754081", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_JOB": "test-target"}
+        variables.update(environment)
+        if steps is not None:
+            variables["STOP_STEPS"] = steps
+        with patch.dict(os.environ, variables):
+            self.command(
+                "stopped", "--reason=cancelled", "--steps-env=STOP_STEPS",
+                "--workflow-sha", self.workflow_sha, f"--tested-sha={self.tested_sha}",
+                f"--labels={labels}", "--request-id=fixture-request", "--evidence=target-exit",
+                "--output", self.output, succeeds=succeeds,
+            )
+        return json.loads((self.output / "stop-reason.json").read_text())
+
+    def test_cancelled_job_records_what_ran_and_what_it_reached(self):
+        self.prepare()
+        (self.output / "bep.json").write_text('{"id": {"started": {}}}\n')
+        record = self.stopped(json.dumps({
+            "checkout-runner": {"outcome": "success", "conclusion": "success"},
+            "exact-bazel": {"outcome": "cancelled", "conclusion": "cancelled"},
+        }))
+        self.assertEqual(record["reason"], "cancelled")
+        self.assertEqual(record["run_id"], "52571754081")
+        self.assertEqual(record["job"], "test-target")
+        self.assertEqual(record["tested_sha"], self.tested_sha)
+        self.assertEqual(record["labels"], [LABEL])
+        self.assertEqual(record["steps"]["exact-bazel"], {"outcome": "cancelled", "conclusion": "cancelled"})
+        self.assertEqual(record["steps"]["checkout-runner"]["outcome"], "success")
+        reached = {item["name"]: item["bytes"] for item in record["evidence_files"]}
+        self.assertIn("request.json", reached)
+        self.assertEqual(reached["bep.json"], len('{"id": {"started": {}}}\n'))
+        self.assertRegex(record["recorded_at"], r"^20[0-9]{2}-[01][0-9]-[0-3][0-9]T[0-9:]{8}Z$")
+
+    def test_cancelled_job_with_no_validated_request_still_records_a_reason(self):
+        record = self.stopped(None)
+        self.assertEqual(record["reason"], "cancelled")
+        self.assertEqual(record["labels"], [LABEL])
+        self.assertEqual(record["steps"], {})
+        self.assertEqual(record["evidence_files"], [])
+        self.command("collect", "--tested-checkout", self.tested, "--output", self.output,
+                     "--bazel-step-outcome=cancelled", succeeds=False)
+        self.assertTrue((self.output / "stop-reason.json").exists())
+
+    def test_stop_record_survives_a_malformed_steps_context(self):
+        for steps in ("", "not json", "[]", '"text"', '{"free-disk": "success"}'):
+            with self.subTest(steps=steps):
+                (self.output / "stop-reason.json").unlink(missing_ok=True)
+                record = self.stopped(steps)
+                self.assertEqual(record["reason"], "cancelled")
+                self.assertIn(record["steps"], (None, {}))
+
+    def test_a_failed_record_write_leaves_no_partial_record_where_the_upload_reads(self):
+        self.output.mkdir(parents=True)
+        (self.output / "stop-reason.txt").write_text("cancellation seen\n")
+        with patch.object(TEST_TARGET.os, "replace", side_effect=OSError("No space left on device")):
+            with patch.dict(os.environ, {"STOP_STEPS": "{}"}):
+                self.command(
+                    "stopped", "--reason=cancelled", "--steps-env=STOP_STEPS",
+                    f"--labels={LABEL}", "--output", self.output, succeeds=False,
+                )
+        self.assertEqual(["stop-reason.txt"], sorted(item.name for item in self.output.iterdir()))
+        self.assertFalse((self.output.parent / "stop-reason.json.part").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

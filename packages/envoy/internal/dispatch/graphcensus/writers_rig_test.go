@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -198,7 +199,7 @@ func newWritersRig(t *testing.T) *writersRig {
 		Events: broker,
 		// The rig's model answers nothing but the runs liveRun holds open (rigAnswerer); the
 		// Decider is there only so the server answers runs at all, since no planning is configured.
-		GoingDepsInput: api.GoingDepsInput{Answerer: rig.answerer, Decider: &api.Decider{}},
+		GoingDepsInput: api.GoingDepsInput{Answerer: rig.answerer, Decider: &core.Decider{}},
 	})
 	if err != nil {
 		t.Fatalf("build the API's dependencies: %v", err)

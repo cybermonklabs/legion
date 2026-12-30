@@ -20,5 +20,5 @@ depends_on:
   dispatch-priorities: build
   dispatch-projects: build
   dispatch-search: build
-paths: [packages/envoy/internal/dispatch/usecases]
+paths: []
 ---

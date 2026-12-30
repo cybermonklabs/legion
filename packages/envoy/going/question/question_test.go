@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -20,6 +21,7 @@ type shownFrame struct {
 }
 
 type fakeRun struct {
+	judged   []int
 	reads    map[string]string
 	statuses map[string]int
 	yes      map[string]bool
@@ -30,11 +32,21 @@ type fakeRun struct {
 	step     int
 	drawn    []going.RunBlock
 	nouls    map[string]float64
+	picks    map[string]string
+	denied   string
+	sure     float64
+	asked    map[string]agentloop.Question
+	faults   []error
+	steps    map[int]string
 }
 
 func (r *fakeRun) Get(_ context.Context, label, path string) (Read, error) {
 	r.step++
 	r.frames = append(r.frames, shownFrame{FrameStep, label})
+	if r.steps == nil {
+		r.steps = map[int]string{}
+	}
+	r.steps[r.step] = path
 	body, held := r.reads[path]
 	if !held {
 		return Read{Step: r.step, Status: 404, Body: []byte(`{"code":"NOT_FOUND"}`)}, nil
@@ -42,12 +54,40 @@ func (r *fakeRun) Get(_ context.Context, label, path string) (Read, error) {
 	return Read{Step: r.step, Status: cmp.Or(r.statuses[path], 200), Body: []byte(body)}, nil
 }
 
-func (r *fakeRun) Decide(_ context.Context, _ json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
+func (r *fakeRun) denies(state json.RawMessage) bool {
+	var held claimState
+	_ = json.Unmarshal(state, &held)
+	return slices.ContainsFunc(held.Claims, func(c claim) bool {
+		return len(c.Held) == 0 || r.denied != "" && strings.Contains(c.Says, r.denied)
+	})
+}
+
+func (r *fakeRun) Decide(_ context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
 	answers := map[string]agentloop.Decision{}
+	if r.asked == nil {
+		r.asked = map[string]agentloop.Question{}
+	}
+	maps.Copy(r.asked, questions)
+	if _, claimed := questions[claimAsk]; claimed {
+		var held claimState
+		_ = json.Unmarshal(state, &held)
+		r.judged = append(r.judged, len(held.Claims))
+	}
 	for id, question := range questions {
 		answer := agentloop.Decision{Type: question.Type}
 		if question.Type == "noul" && r.yes[id] {
 			answer.Noul = 1
+		}
+		if id == claimAsk {
+			answer.Choice, answer.Confidence = "same", 1
+			if r.denies(state) {
+				answer.Choice = claimOther
+			}
+			if picked := r.picks[id]; picked != "" {
+				answer.Choice, answer.Confidence = picked, r.sure
+			}
+			answers[id] = answer
+			continue
 		}
 		if noul, held := r.nouls[id]; held && question.Type == "noul" {
 			answer.Noul = noul
@@ -55,6 +95,9 @@ func (r *fakeRun) Decide(_ context.Context, _ json.RawMessage, questions map[str
 		if question.Type == "choice" {
 			var options map[string]string
 			_ = json.Unmarshal(question.Criteria, &options)
+			if _, offered := options[r.picks[id]]; offered {
+				answer.Choice = r.picks[id]
+			}
 			for _, usual := range []string{"none", "all", "any"} {
 				if _, offered := options[usual]; offered && answer.Choice == "" {
 					answer.Choice = usual
@@ -79,6 +122,9 @@ func (r *fakeRun) Write(_ context.Context, _, input string, onText func(string) 
 		if err := onText(written[at:min(at+size, len(written))]); err != nil {
 			return "", err
 		}
+	}
+	if len(r.inputs) <= len(r.faults) && r.faults[len(r.inputs)-1] != nil {
+		return "", r.faults[len(r.inputs)-1]
 	}
 	return written, nil
 }
@@ -497,7 +543,7 @@ func TestAListingThatAsksWhichIssuesShowsThemAndOneThatAsksHowManyCountsThem(t *
 			found[pickItems] = agentloop.Decision{Noul: 1}
 		}
 		l := a.shapeListing(found, false, "", "")
-		l.rows, l.steps = rows[:c.rows], []int{1}
+		l.rows, l.steps, l.source = rows[:c.rows], []int{1}, listed{whole: true}
 		if err := a.show(t.Context(), l); err != nil {
 			t.Fatal(err)
 		}
@@ -517,6 +563,29 @@ func TestAListingThatAsksWhichIssuesShowsThemAndOneThatAsksHowManyCountsThem(t *
 		more := slices.ContainsFunc(a.facts, func(fact string) bool { return strings.Contains(fact, "and 3 more are not in it") })
 		if more != (c.rows > listedMax) {
 			t.Errorf("%s: a fact says how many more the table leaves out: %t, want %t (%q)", c.name, more, c.rows > listedMax, a.facts)
+		}
+	}
+}
+
+func TestAGroupingThatTheWordsNameGivesWayOnlyToASureWishForTheIssues(t *testing.T) {
+	rows := []map[string]any{
+		{"key": "OPS-1", "title": "Backups", "status": "todo", "assignee": "femi@example.com"},
+		{"key": "OPS-2", "title": "Alerts", "status": "todo", "assignee": "ana@example.com"},
+	}
+	for _, c := range []struct {
+		noul  float64
+		group string
+		items bool
+	}{{0.5, "assignee", false}, {0.55, "assignee", false}, {0.84, "assignee", true}, {0.55, "none", true}} {
+		run := &fakeRun{}
+		a := newAnswer(run, Request{Words: "table of open issues by assignee", Now: noon})
+		l := a.shapeListing(decisions{pickShape: {Choice: shapeTable}, pickGroup: {Choice: c.group}, pickStatus: {Choice: "any"}, pickAssignee: {Choice: "any"}, pickItems: {Noul: c.noul}}, false, "", "")
+		l.rows, l.steps, l.source = rows, []int{1}, listed{whole: true}
+		if err := a.show(t.Context(), l); err != nil {
+			t.Fatal(err)
+		}
+		if len(run.drawn) != 1 || slices.Contains(run.drawn[0].Columns, "key") != c.items {
+			t.Errorf("a wish for the issues of %.2f, grouped by %s, drew %+v; want the issues: %v", c.noul, c.group, run.drawn, c.items)
 		}
 	}
 }
@@ -541,8 +610,8 @@ func TestAListingKeepsToTheIssuesOfTheAgentSessionTheWordsName(t *testing.T) {
 			t.Errorf("the agent session option %s reads %q, want it to hold %q (%v)", option, offered[option], words, offered)
 		}
 	}
-	if len(offered) != 4 {
-		t.Errorf("offered %v, want any and the three sessions the rows route to or that hold a claim", offered)
+	if len(offered) != 5 {
+		t.Errorf("offered %v, want any, other and the three sessions the rows route to or that hold a claim", offered)
 	}
 	for agent, want := range map[string][]string{"route:session-oncall-01": {"OPS-2", "OPS-6"}, "claim:session-impl-02": {"OPS-4"}} {
 		run := &fakeRun{}

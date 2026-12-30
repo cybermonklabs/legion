@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -30,37 +31,37 @@ type goingLine struct {
 }
 
 func (s *server) postGoingLine(w http.ResponseWriter, r *http.Request) {
-	person, ok := s.actingPerson(w, r)
+	person, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
 	var input goingLineInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := core.DecodeJSON(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	words := strings.TrimSpace(input.Words)
 	if words == "" {
-		writeError(w, r, apicode.GoingInput, "words is required: what the person typed")
+		core.WriteError(w, r, apicode.GoingInput, "words is required: what the person typed")
 		return
 	}
 	if length := text.Units16(words); length > contracts.GoingWordsMax {
-		capExceeded(w, r, "words", length, contracts.GoingWordsMax)
+		core.CapExceeded(w, r, "words", length, contracts.GoingWordsMax)
 		return
 	}
 	chip, err := goingContextFrom(input.Context)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, s.goingLine(r.Context(), person.ID, words, chip))
+	core.WriteJSON(w, http.StatusOK, s.goingLine(r.Context(), person.ID, words, chip))
 }
 
 func (s *server) goingLine(ctx context.Context, login, words string, chip *goingrun.Context) goingLine {
 	if text.IsIssueKey(words) {
 		return goingLine{Line: question.LineSearch, Decided: true}
 	}
-	decider := s.deps.Decider
+	decider := s.Deps.Decider
 	if decider == nil {
 		return goingLine{Line: question.LineSearch, Decided: true}
 	}
@@ -76,7 +77,7 @@ func (s *server) goingLine(ctx context.Context, login, words string, chip *going
 		}
 		return result.Answers, nil
 	}
-	request := changeplan.Request{Words: words, Person: login, Now: s.clock().Now()}
+	request := changeplan.Request{Words: words, Person: login, Now: s.Clock().Now()}
 	if chip != nil {
 		request.Issue, request.Project = chip.Issue, chip.Project
 	}
