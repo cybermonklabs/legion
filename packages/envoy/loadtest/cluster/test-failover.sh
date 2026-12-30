@@ -18,7 +18,7 @@ failover_setup() {
   run_inst=${cloudsql_prefix}kept-a1b2c3 part=before-m1
   inst=$(scratch_full "$part")
   scratch_env "$run_inst"
-  failover_args=(failover "${up_args[@]}" --dispatch-commit "$commit_ok" --instance "$run_inst" --earlier-part "$part" --delete-after "$da" --reuse-copy "$reuse"
+  failover_args=(failover "${up_args[@]}" --dispatch-commit "$commit_ok" --instance "$run_inst" --earlier-part "$part" --delete-after "$da" --reuse-copy "$reuse" --private-projects ACME,BETA
     --prod-address "$cloudsql_prod_addr" "${tool_args[@]}" --mix "$replay_mix_file" --rate-multiple 11.7 --session-multiple 1 --mix-hour peak --duration 25m --warmup 1m
     "${embed_args[@]}" --layout split --api-replicas 3 --worker-replicas 2 --harness-commit "$commit_ok" --intake-merge none --intake-requirement "R1 of EXAMPLE-1" "${sql_proxy_args[@]}")
 }
@@ -31,6 +31,22 @@ failover_with() {
     args[i]=$1 args[i + 1]=$2
     shift 2
   done
+}
+
+part_scrub_identity_failover() {
+
+local run_inst i
+local -a failover_args
+failover_setup scrub-identity-failover
+export FAKE_SCRATCH_AVAILABILITY=REGIONAL
+failover_args+=(--drop-neighbours)
+for ((i = 0; i < ${#failover_args[@]}; i++)); do [ "${failover_args[i]}" != --private-projects ] || break; done
+identity_refused "failover with no list of private projects" 'failover: --private-projects <keys|none> is required' "${failover_args[@]:0:i}" "${failover_args[@]:i+2}"
+{ no_create && [ ! -s "$fake/scratch-sql-calls" ]; } || fail "failover with no list of private projects created something or ran the tool"
+identity_controls "failover" "${failover_args[@]}"
+run_cluster_override 'shape_drop_neighbours() { note "the copy is up"; exit 0; }' "${failover_args[@]/ACME,BETA/BETA,ACME,BETA}"
+{ ((RC == 0)) && grep -qF 'the copy is up' "$tmp/out"; } || fail "failover with the same projects in another order exited $RC or started no copy: $(tail -n 4 "$tmp/out")"
+pass "failover is refused with no list of private projects before the tool runs and with a newly private project or other rules before it scales a server, and starts the copy with the same projects in another order"
 }
 
 part_failover_refusals() {

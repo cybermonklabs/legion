@@ -150,6 +150,9 @@ func TestClusterShTakesTheArgumentsOfEachCampaignJob(t *testing.T) {
 				if out, created := run(t, dropFlags(args, "--production-flags")); created || !strings.Contains(out, "--production-flags FILE is required") {
 					t.Errorf("without --production-flags cluster.sh created %t, want it to refuse before its first create:\n%s", created, out)
 				}
+				if out, created := run(t, dropFlags(args, "--private-projects")); created || !strings.Contains(out, "--private-projects <keys|none> is required") {
+					t.Errorf("without --private-projects cluster.sh created %t, want it to refuse before its first create:\n%s", created, out)
+				}
 			}
 		})
 	}

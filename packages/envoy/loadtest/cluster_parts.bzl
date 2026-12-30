@@ -102,4 +102,13 @@ CLUSTER_TEST_PARTS = [
     "ci-lane-backfill-run",
     "ci-lane-incluster-check",
     "ci-lane-outside",
+    "scrub-identity-start",
+    "scrub-identity-reuse",
+    "scrub-identity-redeploy",
+    "scrub-identity-rollout",
+    "scrub-identity-replay",
+    "scrub-identity-seeded",
+    "scrub-identity-replay-mix",
+    "scrub-identity-replay-mix-window",
+    "scrub-identity-run-job",
 ]
