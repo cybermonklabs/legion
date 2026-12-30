@@ -51,6 +51,7 @@ type roomState struct {
 	retiring          chan struct{}
 	settleFailures    int
 	settling          int
+	retained          int
 	closed            bool
 	closedRead        time.Time
 	admitting         int
@@ -212,7 +213,7 @@ func (s *Service) handOverFailedRoomLocked(room string, state *roomState) {
 }
 
 func (s *Service) unusedLocked(state *roomState) bool {
-	return state.liveWriter == nil && state.settling == 0 && !s.isSettleTimerArmed(state.settle) &&
+	return state.liveWriter == nil && state.settling == 0 && state.retained == 0 && !s.isSettleTimerArmed(state.settle) &&
 		state.failed == nil && len(state.connected) == 0 && state.admitting == 0 &&
 		state.pendingUpdates == 0 && state.durableAppends.Load() == 0 && len(state.inflight) == 0 &&
 		len(state.parked) == 0 && !state.appendingParked && state.retiring == nil
