@@ -8,8 +8,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 var errDirectorySync = errors.New("injected directory sync failure after rename")
@@ -45,6 +49,27 @@ func observeDirectorySync(t *testing.T, target string, fail bool) *directorySync
 	return probe
 }
 
+func holdsLock(t *testing.T, name string) bool {
+	t.Helper()
+	file, err := os.Open(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	if err != nil {
+		t.Errorf("open lock %s: %v", name, err)
+		return false
+	}
+	defer file.Close()
+	err = unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+	if errors.Is(err, unix.EWOULDBLOCK) {
+		return true
+	}
+	if err != nil {
+		t.Errorf("probe lock %s: %v", name, err)
+	}
+	return false
+}
+
 func TestSourceRefreshRetriesDirectorySync(t *testing.T) {
 	for _, name := range []string{"ordinary_first_write", "retry_after_sync_failure"} {
 		t.Run(name, func(t *testing.T) {
@@ -56,6 +81,13 @@ func TestSourceRefreshRetriesDirectorySync(t *testing.T) {
 			path := filepath.Join(c.Root, "shared.json")
 			fault := name == "retry_after_sync_failure"
 			probe := observeDirectorySync(t, path, fault)
+			publication := directorySyncForTest
+			directorySyncForTest = func(dir *os.File) error {
+				if dir.Name() == c.Root && !holdsLock(t, filepath.Join(c.Root, "sources.lock")) {
+					return dir.Sync()
+				}
+				return publication(dir)
+			}
 			refresh := func() (Sources, error) {
 				return c.refreshSources(t.Context(), engine, []string{objectTestBucket})
 			}
@@ -144,4 +176,142 @@ func TestMarksRetriesDirectorySync(t *testing.T) {
 			t.Logf("withdrawal visible, supplier reads=%d clock=%d directory sync attempts=%d succeeded=%d", reads.Load(), clock, probe.attempts, probe.succeeded)
 		})
 	}
+}
+
+var errStoreRootSync = errors.New("injected store root sync failure")
+
+func recordStoreRootSyncs(t *testing.T, fail string) *[]string {
+	t.Helper()
+	trace := new([]string)
+	previous := directorySyncForTest
+	t.Cleanup(func() { directorySyncForTest = previous })
+	directorySyncForTest = func(dir *os.File) error {
+		*trace = append(*trace, dir.Name())
+		if dir.Name() == fail {
+			return errStoreRootSync
+		}
+		return dir.Sync()
+	}
+	return trace
+}
+
+func syncedOnly(trace []string, allowed ...string) bool {
+	for _, path := range trace {
+		if !slices.Contains(allowed, path) {
+			return false
+		}
+	}
+	return true
+}
+
+// Not parallel: the directory sync hook is a package global.
+func TestEnsureStoreRootSync(t *testing.T) {
+	t.Run("root_sync_fault_fails_setup", func(t *testing.T) {
+		root := filepath.Join(t.TempDir(), "store")
+		trace := recordStoreRootSyncs(t, root)
+		err := ensureStoreRoot(t.Context(), root)
+		if !errors.Is(err, errStoreRootSync) || !strings.Contains(err.Error(), root) {
+			t.Fatalf("ensureStoreRoot returned %v with syncs %q; want the injected store root sync failure naming the root %s", err, *trace, root)
+		}
+		if len(*trace) != 1 {
+			t.Fatalf("ensureStoreRoot synced %q after the store root sync failed; want only the root %s", *trace, root)
+		}
+	})
+	t.Run("root_synced_before_ancestors", func(t *testing.T) {
+		parent := filepath.Join(t.TempDir(), "parent")
+		root := filepath.Join(parent, "store")
+		trace := recordStoreRootSyncs(t, "")
+		for _, call := range []string{"new", "existing"} {
+			*trace = nil
+			err := ensureStoreRoot(t.Context(), root)
+			if err != nil || len(*trace) < 2 || (*trace)[0] != root || (*trace)[1] != parent {
+				t.Fatalf("ensureStoreRoot on the %s root returned %v with syncs %q; want the store root %s synced first and its parent %s next", call, err, *trace, root, parent)
+			}
+		}
+	})
+	t.Run("sources_root_sync_fault_publishes_nothing", func(t *testing.T) {
+		fake, objects := newObjectTestStore(t)
+		t.Setenv("CODEGRAPH_BASES_IMAGE_LIST", filepath.Join(t.TempDir(), "absent.json"))
+		c := Consumer{Root: filepath.Join(t.TempDir(), "store"), Objects: objects, Buckets: BucketPair{"test": objectTestBucket}}
+		fake.put(SourcesObjectName, []byte(`{"revision":5,"sources":[]}`))
+		trace := recordStoreRootSyncs(t, c.Root)
+		list, err := c.refreshSources(t.Context(), prepareContractIdentity(1000).index.Hash, []string{objectTestBucket})
+		_, statErr := os.Lstat(filepath.Join(c.Root, "shared.json"))
+		if !errors.Is(err, errStoreRootSync) || !strings.Contains(err.Error(), c.Root) || !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("sources returned revision %d and %v with syncs %q and shared.json stat %v; want the store root sync failure naming %s before shared.json is published", list.Revision, err, *trace, statErr, c.Root)
+		}
+	})
+	t.Run("fault_seam_matches_root_name", func(t *testing.T) {
+		root := t.TempDir()
+		trace := recordStoreRootSyncs(t, root)
+		err := writeJSONInDirectory(filepath.Join(root, "probe.json"), 1)
+		if !errors.Is(err, errStoreRootSync) {
+			t.Fatalf("the injected sync failure for %s did not reach an atomic write in it: %v with syncs %q", root, err, *trace)
+		}
+	})
+	t.Run("ancestor_sync_fault_names_ancestor", func(t *testing.T) {
+		parent := filepath.Join(t.TempDir(), "parent")
+		root := filepath.Join(parent, "store")
+		trace := recordStoreRootSyncs(t, parent)
+		err := ensureStoreRoot(t.Context(), root)
+		if !errors.Is(err, errStoreRootSync) || !strings.Contains(err.Error(), "sync store ancestor "+parent) {
+			t.Fatalf("ensureStoreRoot returned %v with syncs %q; want the injected sync failure of ancestor %s", err, *trace, parent)
+		}
+	})
+	t.Run("search_only_ancestor_stops_walk", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("UNKNOWN: a privileged process may write and open a search-only directory")
+		}
+		outer := filepath.Join(t.TempDir(), "outer")
+		inner := filepath.Join(outer, "inner")
+		root := filepath.Join(inner, "store")
+		if err := os.MkdirAll(inner, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(outer, 0111); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := os.Chmod(outer, 0700); err != nil {
+				t.Error(err)
+			}
+		})
+		trace := recordStoreRootSyncs(t, "")
+		err := ensureStoreRoot(t.Context(), root)
+		if err != nil || !slices.Contains(*trace, inner) || !syncedOnly(*trace, root, inner) {
+			t.Fatalf("ensureStoreRoot under search-only %s returned %v with syncs %q; want %s synced and no sync at or above %s", outer, err, *trace, inner, outer)
+		}
+	})
+	t.Run("other_device_ancestor_stops_walk", func(t *testing.T) {
+		base := t.TempDir()
+		target, err := os.MkdirTemp("/dev/shm", "codegraph-bases-store-")
+		if err != nil {
+			t.Skipf("UNKNOWN: no directory on another device: %v", err)
+		}
+		t.Cleanup(func() {
+			if err := os.RemoveAll(target); err != nil {
+				t.Error(err)
+			}
+		})
+		var baseStat, targetStat unix.Stat_t
+		if err := errors.Join(unix.Stat(base, &baseStat), unix.Stat(target, &targetStat)); err != nil {
+			t.Fatal(err)
+		}
+		if baseStat.Dev == targetStat.Dev {
+			t.Skipf("UNKNOWN: %s and %s share device %d", base, target, baseStat.Dev)
+		}
+		if err := unix.Faccessat(unix.AT_FDCWD, base, unix.W_OK|unix.X_OK, unix.AT_EACCESS); err != nil {
+			t.Fatalf("the other-device ancestor %s must be writable for this control: %v", base, err)
+		}
+		link := filepath.Join(base, "link")
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+		root := filepath.Join(link, "store")
+		trace := recordStoreRootSyncs(t, "")
+		err = ensureStoreRoot(t.Context(), root)
+		if err != nil || !slices.Contains(*trace, link) || !syncedOnly(*trace, root, link) {
+			t.Fatalf("ensureStoreRoot through %s on device %d returned %v with syncs %q; want %s synced and no sync of the writable ancestor %s on device %d", link, targetStat.Dev, err, *trace, link, base, baseStat.Dev)
+		}
+	})
 }

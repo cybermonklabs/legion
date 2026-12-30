@@ -519,6 +519,7 @@ func (f *repositoryAncestorFixture) observeInstall(t *testing.T) {
 
 type repositoryAncestorSync struct {
 	path           string
+	storeSetup     bool
 	sharedConfig   bool
 	childDirectory bool
 	err            error
@@ -534,11 +535,19 @@ type repositoryAncestorAttempt struct {
 
 func (a repositoryAncestorAttempt) syncedParent(parent string) bool {
 	for _, sync := range a.syncs {
-		if sync.path == parent && !sync.sharedConfig && sync.childDirectory && sync.err == nil {
+		if sync.path == parent && !sync.storeSetup && !sync.sharedConfig && sync.childDirectory && sync.err == nil {
 			return true
 		}
 	}
 	return false
+}
+
+func (f *repositoryAncestorFixture) storeSetupSync(t *testing.T, path string) bool {
+	t.Helper()
+	root := f.dirs[0]
+	return path == root &&
+		!holdsLock(t, filepath.Join(root, engineLocksDirectory, "namespace.lock")) &&
+		!holdsLock(t, filepath.Join(root, "sources.lock"))
 }
 
 func (f *repositoryAncestorFixture) call(t *testing.T, faultParents []string) repositoryAncestorAttempt {
@@ -551,7 +560,8 @@ func (f *repositoryAncestorFixture) call(t *testing.T, faultParents []string) re
 	defer func() { directorySyncForTest = previous }()
 	directorySyncForTest = func(dir *os.File) error {
 		event := repositoryAncestorSync{path: dir.Name()}
-		if f.checkout != "" && event.path == f.dirs[0] && !configSynced {
+		event.storeSetup = f.storeSetupSync(t, event.path)
+		if f.checkout != "" && event.path == f.dirs[0] && !event.storeSetup && !configSynced {
 			requests := f.storage.history()[priorRequests:]
 			_, cfgErr := os.Lstat(filepath.Join(f.dirs[0], "shared.json"))
 			event.sharedConfig = cfgErr == nil && repositoryAncestorMediaReads(requests, SourcesObjectName) > 0 && repositoryAncestorMediaReads(requests, f.indexName) == 0
@@ -565,7 +575,7 @@ func (f *repositoryAncestorFixture) call(t *testing.T, faultParents []string) re
 			}
 		}
 		for _, parent := range faultParents {
-			if event.path == parent && !event.sharedConfig {
+			if event.path == parent && !event.storeSetup && !event.sharedConfig {
 				event.err = errRepositoryAncestorSync
 				break
 			}
@@ -804,14 +814,15 @@ func (f repositoryAncestorPublicFixture) callPublic(t *testing.T, faultParents [
 	defer func() { directorySyncForTest = previous }()
 	directorySyncForTest = func(dir *os.File) error {
 		event := repositoryAncestorSync{path: dir.Name()}
-		if f.marker != "" && event.path == f.dirs[0] && !configSynced {
+		event.storeSetup = f.storeSetupSync(t, event.path)
+		if f.marker != "" && event.path == f.dirs[0] && !event.storeSetup && !configSynced {
 			requests := f.storage.history()[priorRequests:]
 			_, cfgErr := os.Lstat(filepath.Join(f.dirs[0], "shared.json"))
 			event.sharedConfig = cfgErr == nil && repositoryAncestorMediaReads(requests, SourcesObjectName) > 0 && repositoryAncestorMediaReads(requests, f.indexName) == 0
 			configSynced = event.sharedConfig
 		}
 		for n, parent := range f.dirs[:4] {
-			if event.path != parent || event.sharedConfig {
+			if event.path != parent || event.storeSetup || event.sharedConfig {
 				continue
 			}
 			child, err := os.Lstat(f.dirs[n+1])
