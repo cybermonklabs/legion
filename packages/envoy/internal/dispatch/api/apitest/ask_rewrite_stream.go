@@ -10,6 +10,8 @@ import (
 	"testing"
 )
 
+const AskRewriteStopped = "the rewrite did not finish"
+
 type draftWatcher struct {
 	*httptest.ResponseRecorder
 	drafted func()
