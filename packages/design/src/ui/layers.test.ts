@@ -87,6 +87,28 @@ test("a group of radios is one stop: the checked one, else the end that Tab come
   }
 });
 
+const OUT_OF_REACH = {
+  "not visible": 'style="visibility: hidden"',
+  "out of the Tab order": 'tabindex="-1"',
+};
+
+for (const [what, attribute] of Object.entries(OUT_OF_REACH)) {
+  for (const place of ["first", "last", "checked"]) {
+    test(`the stop of a group is a radio that Tab can reach when its ${place} one is ${what}`, () => {
+      const away = `<input ${place === "checked" ? "checked" : ""} ${attribute} id="away" name="when" type="radio">`;
+      const now = '<input id="now" name="when" type="radio">';
+      document.body.innerHTML = `<div id="modal"><button id="save">Save</button></div>
+        <div class="z-(--layer-notice)">${place === "last" ? now + away : away + now}</div>`;
+      const modal = open("modal");
+      for (const backwards of [false, true]) {
+        byId("save").focus();
+        moveAcrossModal(modal, byId("save"), backwards);
+        expect(document.activeElement?.id).toBe("now");
+      }
+    });
+  }
+}
+
 test("a control that does not take the focus is passed over", () => {
   document.body.innerHTML = `<div id="modal"><button id="save">Save</button></div>
     <div class="z-(--layer-notice)"><button id="refuses">Refuses</button><button id="retry">Retry</button></div>`;
