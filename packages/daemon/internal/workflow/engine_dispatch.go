@@ -231,7 +231,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			if err != nil {
 				return intake.Result{}, err
 			}
-			return intake.Result{}, e.leaveCutting(ctx, tx, left, fact.Status, movedBy(fact), true, holds && stopsWork(fact.Status), fenced, kept...)
+			return intake.Result{}, e.leaveCutting(ctx, tx, left, fact.Status, movedBy(fact), true, holds && left.StoppedBy != "" && stopsWork(fact.Status), fenced, kept...)
 		}
 		if parked, err := e.managingParentPark(ctx, tx, left, fact); err != nil || parked {
 			return intake.Result{}, err
