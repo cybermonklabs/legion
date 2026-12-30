@@ -1,0 +1,19 @@
+# nats-people-batch-error-is-everybodys: one refused statement keeps out each sign-in of its batch.
+# package: ./internal/cipher/logindb/
+# must fail: TestAStatementThatTheDatabaseRefusesKeepsNobodyElseOut/at-the-statement
+# must fail: TestAStatementThatTheDatabaseRefusesKeepsNobodyElseOut/at-the-commit
+# must fail: TestARowThatIsLockedKeepsNobodyElseOut
+# must fail: TestABatchWhoseAnswerIsLostAfterItsCommitKeepsNobodyOut
+--- a/packages/envoy/internal/cipher/logindb/writes.go
++++ b/packages/envoy/internal/cipher/logindb/writes.go
+@@ -35,9 +35,7 @@
+ // session's next sign-in.
+ func (w Write) Send(ctx context.Context, pool *pgxpool.Pool, with *Writes) error {
+ 	if with != nil {
+-		if err := with.send(ctx, w); err == nil || ctx.Err() != nil {
+-			return err
+-		}
++		return with.send(ctx, w)
+ 	}
+ 	return finish(pool.SendBatch(ctx, together(w)), w)
+ }
