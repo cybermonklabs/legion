@@ -37,24 +37,14 @@ var (
 )
 
 var bootWorks = map[string]string{
-	"startStoreLoops: api.RunEmbeddingProjectKeyFill":                               "embeddings_project_key_backfill",
-	"startStoreLoops: api.RunMeaningVectorsFill":                                    "meaning_vectors",
-	"startStoreLoops: api.RunSearchItemsFill":                                       "search_items_fill",
-	"startStoreLoops: api.RunBM25CountsFill":                                        "search_items_bm25_terms_fill",
-	"startStoreLoops: api.RunPriorityMembersFill":                                   "priority_members_fill",
-	"startStoreLoops: api.RunIssueResolvedFill":                                     "issue_resolved_fill",
-	"startStoreLoops: api.RunPriorityMembersFieldsFill":                             "priority_members_fields_fill",
-	"startStoreLoops: api.RunPriorityMembersOrderFill":                              "priority_members_order_fill",
-	"releasePasses[documentSearchReleasePass].Run: env.Database.FillDocumentSearch": "document_search_backfill",
-	"releasePasses[sessionTitlesReleasePass].Run: env.Database.FillSessionTitles":   "session_titles_backfill",
-	"releasePasses[issueSessionsReleasePass].Run: env.Database.FillIssueSessions":   "issue_sessions_fill",
-	"buildSearchIndexesWhereSmall: database.BuildSearchIndexes":                     "search_indexes",
-	"startSearchIndexBuild: api.RunSearchIndexBuild":                                "search_indexes",
-	"startSearchIndexBuildOnceReady: api.RunSearchIndexBuild":                       "search_indexes",
-	"startStoreLoops: api.RunIndexRetirement":                                       "index_retirement",
-	"startMeaningVectorIndexBuild: api.RunMeaningVectorIndexBuild":                  "meaning_vectors",
-	"prepareServer: textversions.Run":                                               "search_text_versions_fill",
-	"prepareServer: embedqueue.RunCounts":                                           "search_coverage_filled",
+	"startStoreLoops: api.RunMeaningVectorsFill":                   "meaning_vectors",
+	"startStoreLoops: api.RunBM25CountsFill":                       "search_items_bm25_terms_fill",
+	"buildSearchIndexesWhereSmall: database.BuildSearchIndexes":    "search_indexes",
+	"startSearchIndexBuild: api.RunSearchIndexBuild":               "search_indexes",
+	"startSearchIndexBuildOnceReady: api.RunSearchIndexBuild":      "search_indexes",
+	"startStoreLoops: api.RunIndexRetirement":                      "index_retirement",
+	"startMeaningVectorIndexBuild: api.RunMeaningVectorIndexBuild": "meaning_vectors",
+	"prepareServer: textversions.Run":                              "search_text_versions_fill",
 }
 
 var bootOut = map[string]string{

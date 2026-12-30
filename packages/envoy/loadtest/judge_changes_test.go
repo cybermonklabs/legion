@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/fixtureenv"
+	"github.com/sjawhar/envoy/fixtureenv"
 )
 
 func namedChangeRepo(t *testing.T) (dir, change, holds, lacks string) {

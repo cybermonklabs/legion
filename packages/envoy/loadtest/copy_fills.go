@@ -8,12 +8,12 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -179,19 +179,7 @@ func runCopySearchFill(ctx context.Context, db *store.Store, copyID, out string)
 		if owner != copyID {
 			return fmt.Errorf("harness fill cursor belongs to copy %q, not %q", owner, copyID)
 		}
-		cfg := db.Pool.Config()
-		cfg.ConnConfig.RuntimeParams["search_path"] = "loadtest_fills,public"
-		pool, err := pgxpool.NewWithConfig(ctx, cfg)
-		if err != nil {
-			return err
-		}
-		fill := &store.Store{Pool: store.NewPool(pool)}
-		fillContext, err := copySearchFillContext(ctx, fill)
-		if err == nil {
-			_, err = fill.FillSearchItems(fillContext)
-		}
-		fill.Pool.Close()
-		if err != nil {
+		if err := fillCopySearchItems(ctx, db); err != nil {
 			return fmt.Errorf("fill search_items: %w", err)
 		}
 	}
@@ -318,73 +306,100 @@ func markCopySearchServing(ctx context.Context, pool *store.Pool) error {
 	return (copyProgress{pool: pool, copyID: copyID}).mark(ctx, pool, copyStepSearchServing, "", 0, nil)
 }
 
-func copySearchFillContext(ctx context.Context, fill *store.Store) (context.Context, error) {
-	form, err := versions.ReadForm(ctx, fill.Pool)
+// A batch's size is what the server's own fill of search_items used, so that a fill's rate compares
+// with the records of the copies that fill made.
+const (
+	copySearchFillBatch       = 200
+	copySearchFillBatchTarget = 250 * time.Millisecond
+)
+
+type copySearchFillStep struct {
+	kind, id          string
+	rows              int
+	finished, newKind bool
+	held              time.Duration
+}
+
+func fillCopySearchItems(ctx context.Context, db *store.Store) error {
+	form, err := versions.ReadForm(ctx, db.Pool)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	sources := copySearchSources(form)
-	var previousKind, previousID string
-	if err := fill.Pool.QueryRow(ctx, `select kind,id from loadtest_fills.search_items_fill`).Scan(&previousKind, &previousID); err != nil {
-		return nil, err
-	}
-	batchStarted := time.Now()
 	logger := newLogger("copy-fills")
-	type committedBatch struct {
-		kind, id string
-		rows     int64
-	}
-	completed := store.NewCommitHook("loadtest search fill batch", func(_ context.Context, _ *pgx.Conn, batches []committedBatch) error {
-		for _, batch := range batches {
-			logger.Printf("batch committed kind=%s cursor=%s rows=%d seconds=%.6f", batch.kind, batch.id, batch.rows, time.Since(batchStarted).Seconds())
-			batchStarted = time.Now()
-		}
-		return nil
-	})
-	return store.WithBeforeCommit(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		var nextKind, nextID string
-		if err := tx.QueryRow(ctx, `select kind,id from loadtest_fills.search_items_fill`).Scan(&nextKind, &nextID); err != nil {
+	for size := 1; ; {
+		var step copySearchFillStep
+		if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) (err error) {
+			step, err = fillCopySearchBatch(ctx, tx, form, sources, size)
+			return err
+		}); err != nil {
 			return err
 		}
-		kind := previousKind
-		if kind == "" {
-			kind = "issue"
+		logger.Printf("batch committed kind=%s cursor=%s rows=%d seconds=%.6f", step.kind, step.id, step.rows, step.held.Seconds())
+		if step.finished {
+			return nil
 		}
-		for _, source := range sources {
-			if source.kind != kind {
-				continue
-			}
-			predicate := "true"
-			args := []any{kind}
-			if previousID != "" {
-				args = append(args, previousID)
-				predicate += fmt.Sprintf(" and %s > $%d::%s", source.key, len(args), source.keyType)
-			}
-			if nextKind == kind && nextID != "" {
-				args = append(args, nextID)
-				predicate += fmt.Sprintf(" and %s <= $%d::%s", source.key, len(args), source.keyType)
-			}
-			query := fmt.Sprintf(`with filled as materialized (
-				select %s::text as id from %s where %s order by %s limit %d
-			), cleared as (
-				delete from public.search_items_queue q using filled where q.kind=$1 and q.item_id=filled.id
-			) select count(*) from filled`,
-				source.key, source.from, predicate, source.key, store.SearchItemsFillBatch)
-			var count int64
-			if err := tx.QueryRow(ctx, query, args...).Scan(&count); err != nil {
-				return fmt.Errorf("clear the filled %s items from the search queue: %w", kind, err)
-			}
-			if _, err := tx.Exec(ctx, `insert into loadtest_fills.search_items_rates(kind,rows,seconds) values ($1,$2,$3)
-				on conflict(kind) do update set rows=search_items_rates.rows+excluded.rows,seconds=search_items_rates.seconds+excluded.seconds`,
-				kind, count, time.Since(batchStarted).Seconds()); err != nil {
-				return err
-			}
-			completed.Add(tx.Conn(), committedBatch{kind: kind, id: nextID, rows: count})
-			break
+		size = store.NextTimedBatch(size, copySearchFillBatch, step.held, copySearchFillBatchTarget, step.newKind)
+	}
+}
+
+// fillCopySearchBatch hands the next keys to the server's queue worker code, which is what writes a
+// search item. The worker takes the lowest ids first, so the keys go in below every row that already
+// waits: the batch takes its own keys and leaves the others queued.
+func fillCopySearchBatch(ctx context.Context, tx pgx.Tx, form versions.Form, sources []copySearchSource, size int) (copySearchFillStep, error) {
+	started := time.Now()
+	var step copySearchFillStep
+	if err := tx.QueryRow(ctx, `select kind,id,done from loadtest_fills.search_items_fill for update`).Scan(&step.kind, &step.id, &step.finished); err != nil {
+		return step, err
+	}
+	if step.finished {
+		return step, nil
+	}
+	at := max(0, slices.IndexFunc(sources, func(s copySearchSource) bool { return s.kind == step.kind }))
+	source := sources[at]
+	step.kind = source.kind
+	predicate, args := "true", []any{size}
+	if step.id != "" {
+		predicate, args = fmt.Sprintf("%s > $2::%s", source.key, source.keyType), append(args, step.id)
+	}
+	rows, err := tx.Query(ctx, fmt.Sprintf(`select %s::text from %s where %s order by %s limit $1`, source.key, source.from, predicate, source.key), args...)
+	if err != nil {
+		return step, fmt.Errorf("read the next %s keys: %w", source.kind, err)
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return step, fmt.Errorf("read the next %s keys: %w", source.kind, err)
+	}
+	if len(keys) > 0 {
+		if _, err := tx.Exec(ctx, `delete from public.search_items_queue where kind=$1 and item_id=any($2::text[])`, source.kind, keys); err != nil {
+			return step, fmt.Errorf("clear the filled %s items from the search queue: %w", source.kind, err)
 		}
-		previousKind, previousID = nextKind, nextID
-		return nil
-	}), nil
+		if _, err := tx.Exec(ctx, `insert into public.search_items_queue (id,kind,item_id)
+			select (select coalesce(min(id),0) from public.search_items_queue)-k.n,$1,k.id from unnest($2::text[]) with ordinality as k(id,n)`,
+			source.kind, keys); err != nil {
+			return step, fmt.Errorf("queue the next %s items: %w", source.kind, err)
+		}
+		if _, err := store.DrainSearchItemsQueueIn(ctx, tx, form, len(keys)); err != nil {
+			return step, err
+		}
+		step.rows, step.id = len(keys), keys[len(keys)-1]
+	}
+	nextKind, nextID := step.kind, step.id
+	if len(keys) < size {
+		if at+1 < len(sources) {
+			nextKind, nextID, step.newKind = sources[at+1].kind, "", true
+		} else {
+			step.finished = true
+		}
+	}
+	step.held = time.Since(started)
+	if _, err := tx.Exec(ctx, `insert into loadtest_fills.search_items_rates(kind,rows,seconds) values ($1,$2,$3)
+		on conflict(kind) do update set rows=search_items_rates.rows+excluded.rows,seconds=search_items_rates.seconds+excluded.seconds`,
+		step.kind, step.rows, step.held.Seconds()); err != nil {
+		return step, err
+	}
+	_, err = tx.Exec(ctx, `update loadtest_fills.search_items_fill set kind=$1,id=$2,done=$3,completed_at=case when $3 then now() end`, nextKind, nextID, step.finished)
+	return step, err
 }
 
 func copySearchActualCounts(ctx context.Context, pool *store.Pool) (map[string]int64, error) {
