@@ -6,7 +6,6 @@ import (
 
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -431,22 +430,6 @@ func searchAsOfIssueStatusOf(key, cut string) string {
 func searchAsOfPostFilters(posts, cut string) string {
 	return searchStatusFilter(searchAsOfIssueStatusOf(searchAsOfEntryIssue, cut)) +
 		searchAsOfWrittenSince(searchAsOfEditedAt(posts, windowItemUUID), searchAsOfEntryCreatedAt)
-}
-
-func searchAsOfIssueThen(cut string, columns ...string) string {
-	now := make([]string, len(columns))
-	then := make([]string, len(columns))
-	for index, column := range columns {
-		now[index] = "present_issue." + column
-		then[index] = "x." + column
-	}
-	return `
-                cross join lateral (select ` + asof.IssueUnchangedAfter("present_issue", cut) + ` as unchanged offset 0) i_unchanged
-                cross join lateral (
-                  select ` + strings.Join(now, ", ") + ` where i_unchanged.unchanged
-                  union all
-                  select ` + strings.Join(then, ", ") + ` from issues x where x.key = present_issue.key and not i_unchanged.unchanged
-                ) i`
 }
 
 func searchAsOfVersionThen(kind, post, cut string) string {
