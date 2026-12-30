@@ -261,7 +261,7 @@ func (b sessionPathBody) request(session string, who pathCaller) sessionpath.Cha
 }
 
 func readPathBody(w http.ResponseWriter, r *http.Request, v any) bool {
-	err := decodeHoldBody(w, r, v)
+	err := decodeJSONBody(w, r, v)
 	var tooLarge *http.MaxBytesError
 	switch {
 	case err == nil:
