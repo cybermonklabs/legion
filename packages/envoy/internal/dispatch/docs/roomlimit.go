@@ -2,7 +2,6 @@ package docs
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -17,15 +16,10 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// The prices of an open document, in bytes of heap. Before a document loads, only the bytes of its
-// stored rows are known, so one price for each of those bytes has to cover the densest document
-// that TestTheChargeOfAnOpenDocumentCoversItsHeap loads.
 const (
 	roomHeapPerStoredByte = 96
 	roomHeapFixed         = 512 << 10
-	// An open document keeps each item it took on its own. A fold that applies an earlier fold's row
-	// joins the items of a run, so the rows it leaves say too little, and the items are priced too.
-	roomHeapPerStruct = 512
+	roomHeapPerStruct     = 512
 )
 
 // OpenDocumentsShare is the part of the process's memory limit that open documents may take, as a
@@ -51,26 +45,34 @@ func foldedRoomCharge(stored int64, structs int) int64 {
 	return max(roomCharge(stored), roomHeapFixed+int64(structs)*roomHeapPerStruct)
 }
 
-// reserveRoom counts a socket on room, whose rows hold stored bytes. A document that is not open
-// takes its charge here, before its load: pages that connect together after a restart would all
-// pass a check made after it. It answers false when the document does not fit beside those in use.
-func (s *Service) reserveRoom(room string, stored int64) bool {
-	charge := roomCharge(stored)
-	if s.takeSocket(room, charge) {
-		return true
+func (s *Service) reserveRoom(ctx context.Context, room string) (charge int64, fits bool, err error) {
+	stored, err := readStoredLog(ctx, s.queryFrom(ctx), room)
+	if err != nil {
+		return 0, false, err
 	}
-	s.limitTurn.Lock()
-	defer s.limitTurn.Unlock()
-	for !s.takeSocket(room, charge) {
-		if !s.closeUnusedRoom() {
-			return false
-		}
-	}
-	return true
+	charge = roomCharge(stored.bytes)
+	fits, err = s.takeSpace(ctx, room, charge)
+	return charge, fits, err
 }
 
-// awaitRoomRetirement waits for a close of room that began before the caller held its record.
-// Without the wait, the caller could join a document that is closing and load it again uncharged.
+func (s *Service) takeSpace(ctx context.Context, room string, charge int64) (fits bool, err error) {
+	if s.takeSocket(room, charge) {
+		return true, nil
+	}
+	select {
+	case s.limitTurn <- struct{}{}:
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+	defer func() { <-s.limitTurn }()
+	for !s.takeSocket(room, charge) {
+		if ctx.Err() != nil || !s.closeUnusedRoom() {
+			return false, ctx.Err()
+		}
+	}
+	return true, nil
+}
+
 func (s *Service) awaitRoomRetirement(ctx context.Context, room string) error {
 	state := s.lockExistingState(room)
 	if state == nil {
@@ -84,18 +86,22 @@ func (s *Service) awaitRoomRetirement(ctx context.Context, room string) error {
 	return s.awaitRetirement(ctx, room, retiring)
 }
 
-// closeOverLimitLocked starts closing unused documents when what was just counted, which nothing
-// refuses, took the sum past the limit. The caller holds roomSlots.mu.
+func (s *Service) closeOverLimit() {
+	s.roomSlots.mu.Lock()
+	defer s.roomSlots.mu.Unlock()
+	s.closeOverLimitLocked()
+}
+
 func (s *Service) closeOverLimitLocked() {
 	slots := &s.roomSlots
-	if slots.charged <= slots.limit || slots.closing || !s.admit(&s.evictions) {
+	if !slots.overLocked() || slots.closing || !s.admit(&s.evictions) {
 		return
 	}
 	slots.closing = true
 	go func() {
 		defer s.evictions.Done()
-		s.limitTurn.Lock()
-		defer s.limitTurn.Unlock()
+		s.limitTurn <- struct{}{}
+		defer func() { <-s.limitTurn }()
 		slots.mu.Lock()
 		slots.closing = false
 		slots.mu.Unlock()
@@ -107,12 +113,9 @@ func (s *Service) closeOverLimitLocked() {
 func (s *Service) overRoomLimit() bool {
 	s.roomSlots.mu.Lock()
 	defer s.roomSlots.mu.Unlock()
-	return s.roomSlots.charged > s.roomSlots.limit
+	return s.roomSlots.overLocked()
 }
 
-// closeUnusedRoom closes the open document that has been unused longest, one kept for an agent's next
-// edit too, and answers whether it closed one. The caller holds limitTurn, so two pages that need
-// space do not each close a document for it.
 func (s *Service) closeUnusedRoom() bool {
 	ctx := withRoomClose(poolguard.WithTransactionTracking(context.Background()))
 	for _, room := range s.openRooms() {
@@ -137,7 +140,6 @@ func (s *Service) closeUnusedRoom() bool {
 	return false
 }
 
-// openRooms names the open documents, the one used longest ago first.
 func (s *Service) openRooms() []string {
 	s.roomSlots.mu.Lock()
 	defer s.roomSlots.mu.Unlock()
@@ -153,46 +155,16 @@ func (s *Service) openRooms() []string {
 	return rooms
 }
 
-const documentFoldedChannel = "dispatch_doc_folded"
-
-type documentFolded struct {
-	Room    string `json:"r"`
-	Process string `json:"p"`
+func (s *Service) foldedSinceCharged(room string, oldest int64) bool {
+	instance := s.liveInstance(room)
+	if instance == nil || instance.resident == nil {
+		return false
+	}
+	s.roomSlots.mu.Lock()
+	defer s.roomSlots.mu.Unlock()
+	return instance.resident.oldest != oldest
 }
 
-// roomFolded lowers the charge of room after this process folded its stored rows, and tells the
-// other processes that may have it open to do the same.
-func (s *Service) roomFolded(ctx context.Context, room string) {
-	s.reviseRoomCharge(ctx, room)
-	payload, err := json.Marshal(documentFolded{Room: room, Process: s.processID})
-	if err == nil {
-		err = s.roomSyncSender.Notify(ctx, documentFoldedChannel, string(payload))
-	}
-	if err != nil && ctx.Err() == nil {
-		s.log().Warn("dispatch: tell the other processes that a document's stored updates folded; one that has it open charges it as before until the next fold", "room", room, "error", err)
-	}
-}
-
-func (s *Service) foldNotified(ctx context.Context, payload string) {
-	var folded documentFolded
-	if err := json.Unmarshal([]byte(payload), &folded); err != nil || folded.Room == "" {
-		s.log().Warn("dispatch: drop a document fold notification that does not decode", "payload", payload, "error", err)
-		return
-	}
-	if folded.Process != s.processID {
-		s.reviseRoomCharge(ctx, folded.Room)
-	}
-}
-
-// reviseRoomCharges reads every open document's charge anew, for the folds announced while this
-// process was not listening.
-func (s *Service) reviseRoomCharges(ctx context.Context) {
-	for _, room := range s.openRooms() {
-		s.reviseRoomCharge(ctx, room)
-	}
-}
-
-// reviseRoomCharge lowers the charge of an open document to its stored rows, once they folded.
 func (s *Service) reviseRoomCharge(ctx context.Context, room string) {
 	live := s.srv.GetDoc(room)
 	if live == nil {
@@ -217,11 +189,10 @@ func (s *Service) reviseRoomCharge(ctx context.Context, room string) {
 	if load.ended {
 		return
 	}
-	s.roomSlots.chargeLocked(&load.charge, min(load.charge, charge+load.taken-taken))
+	load.oldest = stored.oldest
+	s.roomSlots.chargeLoadLocked(load, min(load.uncapped, charge+load.taken-taken))
 }
 
-// takenByRoom reads, at one moment, what load was charged for updates and how many of their bytes
-// no row holds yet. A read of the rows that starts later misses at most those.
 func (s *Service) takenByRoom(room string, load *residentLoad) (taken, unstored int64) {
 	if state := s.lockExistingState(room); state != nil {
 		defer s.unlockState(room, state)
@@ -232,8 +203,6 @@ func (s *Service) takenByRoom(room string, load *residentLoad) (taken, unstored 
 	return load.taken, unstored
 }
 
-// refusalsQuiet is longer than a page's longest wait between two attempts (30 s), so the refusals
-// of a page that still waits do not read as ended.
 const refusalsQuiet = time.Minute
 
 type busyRefusals struct {
@@ -245,10 +214,8 @@ type busyRefusals struct {
 	quiet     clock.Timer
 }
 
-// refuseBusy closes a page's socket with the code that the page shows as "Dispatch is busy". The
-// caller gives back the socket's place first, since the close can wait for the page's answer.
-func (s *Service) refuseBusy(w http.ResponseWriter, r *http.Request, room string, stored int64) {
-	s.recordRefusal(room, roomCharge(stored))
+func (s *Service) refuseBusy(w http.ResponseWriter, r *http.Request, room string, charge int64) {
+	s.recordRefusal(room, charge)
 	s.closeRefusedSocket(w, r, contracts.DocumentBusyCloseCode, contracts.DocumentBusyCloseReason)
 }
 
@@ -266,9 +233,12 @@ func (s *Service) recordRefusal(room string, charge int64) {
 		busy.streak = 1
 		busy.oversized = make(map[string]struct{})
 		busy.quiet = s.clock.AfterFunc(refusalsQuiet, s.refusalsEnded)
-		s.log().Warn("dispatch: pages are refused as busy; each connects by itself once there is space", "room", room,
-			"document_bytes", charge, "charged_bytes", charged, "limit_bytes", limit,
-			"connections", s.connections.Load(), "max_doc_connections", s.connectionCap)
+		state := []any{"room", room, "charged_bytes", charged, "limit_bytes", limit,
+			"connections", s.connections.Load(), "max_doc_connections", s.connectionCap}
+		if charge > 0 {
+			state = append(state, "document_bytes", charge)
+		}
+		s.log().Warn("dispatch: pages are refused as busy; each connects by itself once there is space", state...)
 	} else {
 		busy.quiet.Reset(refusalsQuiet)
 	}

@@ -69,6 +69,7 @@ func (s *Service) appendParked(room string, state *roomState) {
 		if state.released || len(state.parked) == 0 {
 			state.appendingParked = false
 			s.unlockState(room, state)
+			s.closeOverLimit()
 			return
 		}
 		batch := state.parked

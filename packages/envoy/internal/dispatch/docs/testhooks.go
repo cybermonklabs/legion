@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -7,14 +9,20 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
@@ -322,9 +330,9 @@ const SettlementApplicationName = "dispatch-settlement"
 // AfterSettleVersionWriteForTest sets the hook a settlement that writes a version runs once it has
 // queued that version, past its last check of the room's generation and before its write phase
 // (afterSettleVersionWrite): a settlement armed while it waits there runs once it has committed.
-// A test holds a settlement there to arm the resumption's behind it (package api's, once the api
-// piece of INFRA-3149 stages that race). It is set before the service settles anything, since a settlement reads it unlocked; an error it returns
-// abandons the settlement.
+// Tests in api/tests/legion hold a close's settlement there while they raise the Legion fence, so
+// the fence refuses the settlement at its step. It is set before the service settles anything,
+// since a settlement reads it unlocked; an error it returns abandons the settlement.
 func (s *Service) AfterSettleVersionWriteForTest(hook func(room string) error) {
 	s.afterSettleVersionWrite = hook
 }
@@ -336,6 +344,31 @@ func (s *Service) AfterSettleVersionWriteForTest(hook func(room string) error) {
 // reads it unlocked.
 func (s *Service) BeforeSettleStartForTest(hook func(room string)) {
 	s.beforeSettleStart = hook
+}
+
+// AfterConditionalEditAdmissionForTest sets the hook a conditional edit runs once its admission
+// has ended, stored or refused, and before acquireEditTurn returns to the
+// request, whose own transaction begins after (afterConditionalEditAdmission). Tests in
+// api/tests/legion read the document's queue rows there, to see whether an admission a raise of
+// the Legion fence refused stored anything, which the request's later release would hide. It is
+// set before the service admits any edit, since an admission reads it unlocked.
+func (s *Service) AfterConditionalEditAdmissionForTest(hook func(artifactID string)) {
+	s.afterConditionalEditAdmission = hook
+}
+
+// QueuedConditionalEditsForTest is this process's own count of the document's queued conditional
+// edits, which its doc_conditional_edit_queue row records (editGate.queued), or 0 where
+// no edit holds the document's gate. Tests in api/tests/legion read it beside that row, to see
+// that a refused edit's release sets both back.
+func (s *Service) QueuedConditionalEditsForTest(artifactID string) int {
+	value, held := s.editGates.Load(artifactID)
+	if !held {
+		return 0
+	}
+	gate := value.(*editGate)
+	gate.mu.Lock()
+	defer gate.mu.Unlock()
+	return gate.queued
 }
 
 // ResumeOwedSettlementsForTest runs one pass of the settlement resumption
@@ -534,10 +567,25 @@ func RebuildStoredHistoryForTest(ctx context.Context, database *store.Store, art
 	if err != nil {
 		return fmt.Errorf("read the head and the generation the rebuild replaces: %w", err)
 	}
-	if _, err := NewPgVersioned(database).RebuildTx(ctx, tx, artifactID, persistence.Version(stored.head), stored.generation, seed); err != nil {
+	versioned := NewPgVersioned(database)
+	versioned.owners = roomowner.New(uuid.NewString(), func(context.Context, string) error { return roombus.ErrOwnerGone })
+	claim, err := versioned.owners.Judge(ctx, tx, artifactID)
+	if err != nil {
+		return fmt.Errorf("judge the document's owner: %w", err)
+	}
+	if _, err := versioned.RebuildTx(ctx, tx, artifactID, persistence.Version(stored.head), stored.generation, seed, claim); err != nil {
 		return fmt.Errorf("rebuild the stored history: %w", err)
 	}
 	return tx.Commit(ctx)
+}
+
+// FillItemsForTest writes items map entries into a document, one CRDT item each, so that it nears
+// the items ygo decodes in one update (MaxUpdateItems). Each call of a document takes a name of its own.
+func FillItemsForTest(transaction *crdt.Transaction, name string, items int) {
+	filler := transaction.GetMap("item-limit-filler")
+	for entry := range items {
+		filler.Set(transaction, name+strconv.Itoa(entry), true)
+	}
 }
 
 // StoredTreeForTest is artifactID's document tree as its stored history holds it now: the state a
@@ -574,7 +622,7 @@ func appendMarkedCodeBlock(ctx context.Context, database *store.Store, artifactI
 		fragment.InsertElement(transaction, 0, code)
 		run := crdt.NewYXmlText()
 		code.InsertText(transaction, 0, run)
-		run.Insert(transaction, 0, "code", crdt.Attributes{"strong": map[string]any{}})
+		run.Insert(transaction, 0, "code", crdt.Attributes{"strong": struct{}{}})
 		return nil
 	})
 }
@@ -616,7 +664,9 @@ func appendTextEmbed(ctx context.Context, database *store.Store, artifactID stri
 		return errors.New("document holds no paragraph text to embed into")
 	}
 	doc.Transact(func(transaction *crdt.Transaction) {
-		text.InsertEmbed(transaction, 0, map[string]any{"image": "crafted"}, nil)
+		text.InsertEmbed(transaction, 0, struct {
+			Image string `json:"image"`
+		}{Image: "crafted"}, nil)
 	})
 	if _, err := versioned.AppendUpdate(ctx, artifactID, crdt.EncodeStateAsUpdateV1(doc, before)); err != nil {
 		return fmt.Errorf("append crafted embed: %w", err)
@@ -660,7 +710,7 @@ func DocumentReadWeightForTest(markdown string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	read, err := buildDocumentRead("", DocumentStamp{}, valid)
+	read, err := buildDocumentRead("", DocumentStamp{}, pmdoc.ServedSchema(), valid)
 	if err != nil {
 		return 0, err
 	}
@@ -804,6 +854,27 @@ func (s *Service) OnResidentBuildForTest(hook func(room string)) {
 	s.commitHooks.beforeResidentBuildPublish.Store(&hook)
 }
 
+// OnWriteSchemaCheckForTest sets the hook a joined write runs at each check of its block schema,
+// once it has read and rendered what it stores and before it appends, stores or carries it. nil
+// clears it.
+func (s *Service) OnWriteSchemaCheckForTest(hook func()) {
+	if hook == nil {
+		s.commitHooks.beforeWriteSchemaCheck.Store(nil)
+		return
+	}
+	s.commitHooks.beforeWriteSchemaCheck.Store(&hook)
+}
+
+// OnWriteStepForTest sets the hook a joined write runs as each schema-dependent step starts, before
+// the step reads or decides anything, with the write's ledger. nil clears it.
+func (s *Service) OnWriteStepForTest(hook func(ledger *Ledger)) {
+	if hook == nil {
+		s.commitHooks.beforeWriteStep.Store(nil)
+		return
+	}
+	s.commitHooks.beforeWriteStep.Store(&hook)
+}
+
 var documentRenders atomic.Pointer[renderRecord]
 
 type renderRecord struct {
@@ -860,6 +931,8 @@ func CountStoredWorkForTest(report func(StoredWork)) (stop func()) {
 	return func() { storedWork.Store(previous) }
 }
 
+func countStoredDecode(bytes int) { countStoredWork(StoredDecode, bytes) }
+
 func countStoredWork(kind StoredWorkKind, bytes int) {
 	if report := storedWork.Load(); report != nil {
 		(*report)(StoredWork{Kind: kind, Bytes: bytes})
@@ -870,6 +943,67 @@ func countStoredWork(kind StoredWorkKind, bytes int) {
 // settings test reads it to see DISPATCH_MAX_DOC_CONNECTIONS reach the service through Deps.
 func (s *Service) ConnectionCapForTest() int {
 	return s.connectionCap
+}
+
+type roomSettleDue struct{ time.Time }
+
+func (d *roomSettleDue) arm(c clock.Clock, delay time.Duration) { d.Time = c.Now().Add(delay) }
+
+type settleSeams struct {
+	afterSettleLock         func(room string)
+	beforeSettleStart       func(room string)
+	afterSettleVersionWrite func(room string) error
+}
+
+func (seams *settleSeams) afterLock(room string) {
+	if seams.afterSettleLock != nil {
+		seams.afterSettleLock(room)
+	}
+}
+
+func (seams *settleSeams) beforeStart(room string) {
+	if seams.beforeSettleStart != nil {
+		seams.beforeSettleStart(room)
+	}
+}
+
+func (seams *settleSeams) afterVersionWrite(room string) error {
+	if seams.afterSettleVersionWrite != nil {
+		return seams.afterSettleVersionWrite(room)
+	}
+	return nil
+}
+
+type issueSeams struct {
+	beforeWakeRecords       func(room string)
+	afterWakeFoundNoRecord  func(room string)
+	beforeSocketIssueRecord func(room string)
+}
+
+func (seams *issueSeams) beforeWake(room string) {
+	if seams.beforeWakeRecords != nil {
+		seams.beforeWakeRecords(room)
+	}
+}
+
+func (seams *issueSeams) afterMissingRecord(room string) {
+	if seams.afterWakeFoundNoRecord != nil {
+		seams.afterWakeFoundNoRecord(room)
+	}
+}
+
+func (seams *issueSeams) beforeSocketRecord(room string) {
+	if seams.beforeSocketIssueRecord != nil {
+		seams.beforeSocketIssueRecord(room)
+	}
+}
+
+func (h *testHooks) nameSettlement(ctx context.Context, tx pgx.Tx) error {
+	if h == nil {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, SettlementApplicationName)
+	return err
 }
 
 var (
@@ -946,4 +1080,31 @@ func (s *Service) socketPause(ctx context.Context, room string, point SocketPaus
 	pause.hold(ctx)
 	s.log().Info("dispatch: test hook let a document socket's token step go on", "room", room, "point", string(point),
 		"socket_ended", ctx.Err() != nil)
+}
+
+func (s *Service) pauseBeforeToken(ctx context.Context, room string) {
+	s.socketPause(ctx, room, SocketPauseBeforeToken)
+}
+
+func (s *Service) pauseAfterTokenRead(ctx context.Context, room string) {
+	s.socketPause(ctx, room, SocketPauseAfterTokenRead)
+}
+
+// HoldFoldsForTest takes every slot in which a load folds a document, so each load waits for one inside its own read
+// transaction. The function it returns gives them back.
+func (p *PgVersioned) HoldFoldsForTest() (release func()) {
+	for range cap(p.foldSlots) {
+		p.foldSlots <- struct{}{}
+	}
+	return sync.OnceFunc(func() {
+		for range cap(p.foldSlots) {
+			<-p.foldSlots
+		}
+	})
+}
+
+// SetWriterWaitForTest sets how long a write waits for its document's previous writer (awaitEarlierWork), and how much of
+// that the session's own idle bound covers.
+func (s *Service) SetWriterWaitForTest(wait, grace time.Duration) {
+	s.writerWait, s.writerGrace = wait, grace
 }

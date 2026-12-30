@@ -11,16 +11,19 @@ import (
 type preloadedEdit struct {
 	artifactID string
 	loaded     LoadedDocument
+	foldFirst  bool
 }
 
 type preloadedEditKey struct{}
 
 // LoadBeforeLock takes artifactID's edit turn and loads the stored document before the request
-// opens its transaction. Conditional edits count toward the shared queue; unconditional edits
-// wait without a queue place. The caller releases the turn once its edit commits, before
-// post-commit checks or a response write. A resident room that takes the rows stored after its own
-// needs no preload. A failed load releases the turn and returns the error; a nil document falls
-// back to the locked load.
+// opens its transaction. Conditional edits count toward the shared queue; unconditional edits wait
+// without a queue place. A resident room that takes the rows stored after its own needs no preload.
+// Where the stored history leaves no document an edit can own, the locked load folds that history
+// without trying the edit's load again. On success the caller owns the turn: it calls the returned
+// release immediately after CommitReading succeeds, which has already published the edit and judged
+// its loss, and on each path that ends without that commit. Release is idempotent. A wait or load
+// that fails or panics releases the turn before returning.
 //
 // It waits for the close of a room that failed, because an operation inside a transaction is
 // refused until that close has ended: the close takes the lock that the transaction holds.
@@ -29,29 +32,39 @@ func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, conditi
 	if err != nil {
 		return nil, nil, err
 	}
-	defer s.hooks.parkLiveWrite(s.logger, artifactID, PauseBeforeLock)
+	callerOwns := false
+	defer func() {
+		if !callerOwns {
+			release()
+		}
+	}()
 	if err := s.awaitRoomRecovery(ctx, artifactID); err != nil {
-		release()
 		return nil, nil, err
 	}
-	if s.openRoomReady(ctx, artifactID) {
-		return ctx, release, nil
+	defer s.hooks.parkBeforeLock(s.logger, artifactID)
+	if s.openRoomReady(ctx, artifactID) == nil {
+		loaded, err := s.persistence.LoadForEdit(ctx, artifactID, crdt.NewClientID())
+		if err != nil {
+			return nil, nil, s.failedBeforeLock(ctx, artifactID, err)
+		}
+		ctx = context.WithValue(ctx, preloadedEditKey{}, &preloadedEdit{artifactID: artifactID, loaded: loaded, foldFirst: loaded.Doc == nil})
 	}
-	loaded, err := s.persistence.LoadForEdit(ctx, artifactID, crdt.NewClientID())
-	if err != nil {
-		release()
-		return nil, nil, editLoadError(err)
-	}
-	if loaded.Doc == nil {
-		return ctx, release, nil
-	}
-	return context.WithValue(ctx, preloadedEditKey{}, &preloadedEdit{artifactID: artifactID, loaded: loaded}), release, nil
+	callerOwns = true
+	return ctx, release, nil
 }
 
-func (s *Service) openRoomReady(ctx context.Context, room string) bool {
+func (s *Service) failedBeforeLock(ctx context.Context, artifactID string, err error) error {
+	err = clientEndedLoad(ctx, err)
+	if blamesDocument(err) {
+		s.log().Warn("dispatch: the load before a document edit's lock failed", "room", artifactID, "error", roomFailureClass(err), roomFailureSQLState(err))
+	}
+	return editLoadError(err)
+}
+
+func (s *Service) openRoomReady(ctx context.Context, room string) *crdt.Doc {
 	live := s.srv.GetDoc(room)
 	if live == nil {
-		return false
+		return nil
 	}
 	rooms, err := s.store.Pool.Rooms()
 	ready := false
@@ -59,9 +72,12 @@ func (s *Service) openRoomReady(ctx context.Context, room string) bool {
 		ready, err = s.readyOpenRoom(ctx, rooms, room, live)
 	}
 	if err != nil && ctx.Err() == nil {
-		s.log().Warn("dispatch: load a document again for an edit, because its open room did not reach the stored head", "room", room, "error", err)
+		s.log().Warn("dispatch: load a document again for an edit, because its open room did not reach the stored head", "room", room, "error", roomFailureClass(err), roomFailureSQLState(err))
 	}
-	return ready
+	if !ready {
+		return nil
+	}
+	return live
 }
 
 func carriesLoadedDocument(ctx context.Context, artifactID string) bool {
@@ -78,7 +94,7 @@ func (s *Service) preloaded(ctx context.Context, write *liveWrite) (*LoadedDocum
 	stand := roomStand{through: edit.loaded.Stamp.Version, generation: edit.loaded.Generation}
 	bounds, kept, err := caughtUp(ctx, tx, write.artifactID, stand, edit.loaded.Doc, min(s.maxPendingItems, maxUpdateItems))
 	if err != nil {
-		return nil, editLoadError(err)
+		return nil, err
 	}
 	if !kept {
 		edit.loaded = LoadedDocument{}
@@ -88,8 +104,13 @@ func (s *Service) preloaded(ctx context.Context, write *liveWrite) (*LoadedDocum
 	return &edit.loaded, nil
 }
 
+func foldsFirst(ctx context.Context, artifactID string) bool {
+	edit, ok := ctx.Value(preloadedEditKey{}).(*preloadedEdit)
+	return ok && edit.artifactID == artifactID && edit.foldFirst
+}
+
 func editLoadError(err error) error {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, ErrServiceUnavailable) {
+	if !blamesDocument(err) || errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, ErrServiceUnavailable) {
 		return err
 	}
 	return fmt.Errorf("%w: %w", ErrServiceUnavailable, err)

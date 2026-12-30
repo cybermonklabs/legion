@@ -14,12 +14,38 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-type catchUpGate struct {
-	room    string
-	entered chan struct{}
-
+type reusableGate struct {
 	mu      sync.Mutex
 	release chan struct{}
+}
+
+func (g *reusableGate) hold() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.release == nil {
+		g.release = make(chan struct{})
+	}
+}
+
+func (g *reusableGate) open() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.release != nil {
+		close(g.release)
+		g.release = nil
+	}
+}
+
+func (g *reusableGate) closed() (release <-chan struct{}, held bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.release, g.release != nil
+}
+
+type catchUpGate struct {
+	reusableGate
+	room    string
+	entered chan struct{}
 }
 
 func holdCatchUps(service *Service, room string) *catchUpGate {
@@ -32,10 +58,8 @@ func (g *catchUpGate) wait(room string) {
 	if room != g.room {
 		return
 	}
-	g.mu.Lock()
-	release := g.release
-	g.mu.Unlock()
-	if release == nil {
+	release, held := g.closed()
+	if !held {
 		return
 	}
 	select {
@@ -43,23 +67,6 @@ func (g *catchUpGate) wait(room string) {
 	default:
 	}
 	<-release
-}
-
-func (g *catchUpGate) hold() {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.release == nil {
-		g.release = make(chan struct{})
-	}
-}
-
-func (g *catchUpGate) open() {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.release != nil {
-		close(g.release)
-		g.release = nil
-	}
 }
 
 func (g *catchUpGate) awaitHeld(t *testing.T, what string) {
@@ -151,7 +158,7 @@ func (pair readPair) typeIntoTheRoomBehindTheHead(t *testing.T, text string) (la
 }
 
 // If this test fails because it is brittle, delete it.
-func TestAReadOfARoomBehindTheStoredHeadReadsTheStoreAndOfACurrentOneReadsTheRoom(t *testing.T) {
+func TestAReadOfARoomBehindTheStoredHeadAddsTheNewerRowsAndOfACurrentOneReadsTheRoom(t *testing.T) {
 	t.Parallel()
 	pair := newReadPair(t)
 	ctx := context.Background()
@@ -190,8 +197,8 @@ func TestAReadOfARoomBehindTheStoredHeadReadsTheStoreAndOfACurrentOneReadsTheRoo
 	}); err != nil {
 		t.Fatalf("the reader's joined reads right after the writer's edit: %v", err)
 	}
-	if decoded := pair.loads.loads.Load() - before; decoded != 4 {
-		t.Fatalf("the four reads of a room behind the head decoded the stored document %d times, want 4: each reads the store", decoded)
+	if decoded := pair.loads.loads.Load() - before; decoded != 0 {
+		t.Fatalf("the four reads of a room behind the head decoded the stored document %d times, want none: each adds the newer rows to a copy of the room", decoded)
 	}
 	if !roomBehind(t, pair.reader, pair.artifactID) {
 		t.Fatal("the reader's room stands at the head while its catch-up is held: a read forced it")
@@ -297,8 +304,8 @@ func TestVerifyMarkOnTheOtherProcessSeesAMarkTheWriterStored(t *testing.T) {
 	if missed {
 		t.Fatal("VerifyMark missed the stored mark on its first look: it waited rather than read the store")
 	}
-	if pair.loads.loads.Load() == before {
-		t.Fatal("VerifyMark on a room behind the head did not read the store")
+	if pair.loads.loads.Load() != before {
+		t.Fatal("VerifyMark on a room behind the head loaded the whole document: the rows that the room lacks hold the mark")
 	}
 	if !roomBehind(t, pair.reader, pair.artifactID) {
 		t.Fatal("the reader's room stands at the head while its catch-up is held")

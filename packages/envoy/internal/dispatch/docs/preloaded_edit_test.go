@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -13,12 +15,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -98,8 +103,19 @@ func newPreloadService(t *testing.T, markdown string) (*Service, *store.Store, *
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	loads := &countedLoads{VersionedStore: NewPgVersioned(database), room: artifactID}
+	service := newPreloadServiceOn(t, database, loads, nil)
+	seedServiceText(t, service, artifactID, markdown)
+	closeDocumentRoom(t, service, artifactID)
+	return service, database, loads, artifactID
+}
+
+func newPreloadServiceOn(t *testing.T, database *store.Store, versioned VersionedStore, logger *slog.Logger) *Service {
+	t.Helper()
 	deps := testServiceDeps(database)
-	deps.Persistence, deps.Settle, deps.SafeDeleteHooks = loads, time.Hour, &safedeletehooks.Switches{}
+	deps.Persistence, deps.Settle, deps.SafeDeleteHooks = versioned, time.Hour, &safedeletehooks.Switches{}
+	if logger != nil {
+		deps.Logger = logger
+	}
 	service := New(deps)
 	service.SetFormGate(formKept)
 	testcleanup.Add(t, func() {
@@ -108,9 +124,7 @@ func newPreloadService(t *testing.T, markdown string) (*Service, *store.Store, *
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
-	seedServiceText(t, service, artifactID, markdown)
-	closeDocumentRoom(t, service, artifactID)
-	return service, database, loads, artifactID
+	return service
 }
 
 func applyLoadedEdit(service *Service, loaded context.Context, artifactID string, ops []model.EditOp, precondition *model.EditPrecondition, beforeCommit func()) (outcome EditOutcome, ledger *Ledger, err error) {
@@ -416,10 +430,11 @@ func TestAColdEditJudgesItsTextAfterItsCommit(t *testing.T) {
 	t.Parallel()
 	const (
 		own      = "the head is the edit's own append"
+		closed   = "the head is the edit's own append, and a closed room's document is still held"
 		late     = "a write lands after the edit's append"
 		replaced = "a prune and a write reuse the edit's append's version"
 	)
-	for _, after := range []string{own, late, replaced} {
+	for _, after := range []string{own, closed, late, replaced} {
 		t.Run(after, func(t *testing.T) {
 			t.Parallel()
 			service, database, loads, artifactID := newPreloadService(t, preloadedText)
@@ -431,7 +446,18 @@ func TestAColdEditJudgesItsTextAfterItsCommit(t *testing.T) {
 					t.Errorf("the write after the edit's append: %v", err)
 				}
 			}
+			var closedRoom *crdt.Doc
+			var closedLoad *roomLoad
 			switch after {
+			case closed:
+				if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+					t.Fatalf("open the document's room: %v", err)
+				}
+				closedRoom, closedLoad = service.srv.GetDoc(artifactID), service.currentLoad(artifactID)
+				if closedRoom == nil || closedLoad == nil {
+					t.Fatal("the opened room holds no document or left no load record, so nothing here is tested")
+				}
+				closeDocumentRoom(t, service, artifactID)
 			case late:
 				service.beforePublish = func(*liveWrite) { removeBaker() }
 			case replaced:
@@ -454,12 +480,21 @@ func TestAColdEditJudgesItsTextAfterItsCommit(t *testing.T) {
 			}
 			afterCommit := loads.loads.Load() - committed
 			lost, verdict := ledger.LostOps(artifactID)
-			if after == own {
+			if after == own || after == closed {
+				if after == closed {
+					if service.roomHeld(artifactID) || service.currentLoad(artifactID) != closedLoad {
+						t.Fatal("a room of the document loaded, or the closed room's load record went, before the edit's check, so nothing here is tested")
+					}
+					runtime.KeepAlive(closedRoom)
+				}
 				if afterCommit != 0 {
-					t.Errorf("the check after the commit loaded the stored document %d times, want none: the stored head is the edit's own append, so the document the edit wrote is the stored one", afterCommit)
+					t.Errorf("the check after the commit loaded the stored document %d times, want none: %s, so the document the edit wrote is the stored one", afterCommit, after)
 				}
 				if !verdict || len(lost) != 0 {
 					t.Fatalf("the edit's lost operations = %v (verdict %t), want none", lost, verdict)
+				}
+				if got, want := storedMarkdown(t, database, artifactID), "Alpha paragraph.\n\nBaker paragraph.\n\nCharlie paragraph.\n"; got != want {
+					t.Fatalf("the store holds %q, want %q", got, want)
 				}
 				return
 			}
@@ -515,6 +550,217 @@ func TestALoadBeforeLockFailureKeepsItsRefusalAndReleasesTheTurn(t *testing.T) {
 				release()
 			})
 		}
+	}
+}
+
+type coldLoadFaultStore struct {
+	VersionedStore
+	room     string
+	edit     func(LoadedDocument) (LoadedDocument, error)
+	fold     func(StoredLoad) (StoredLoad, error)
+	injected atomic.Bool
+}
+
+func (s *coldLoadFaultStore) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
+	loaded, err := s.VersionedStore.LoadForEdit(ctx, room, client)
+	if err != nil || room != s.room || s.edit == nil || !s.injected.Load() {
+		return loaded, err
+	}
+	return s.edit(loaded)
+}
+
+func (s *coldLoadFaultStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
+	loaded, err := s.VersionedStore.LoadRoom(ctx, room)
+	if err != nil || room != s.room || s.fold == nil || !s.injected.Load() {
+		return loaded, err
+	}
+	return s.fold(loaded)
+}
+
+func TestAFailedColdEditLoadLogsItsCause(t *testing.T) {
+	t.Parallel()
+	timeout := &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to statement timeout"}
+	unfit := func(loaded LoadedDocument) (LoadedDocument, error) {
+		loaded.Doc = nil
+		return loaded, nil
+	}
+	const (
+		roomFailed    = "dispatch: a document room failed"
+		preloadFailed = "dispatch: the load before a document edit's lock failed"
+	)
+	for _, row := range []struct {
+		name    string
+		preload bool
+		edit    func(LoadedDocument) (LoadedDocument, error)
+		fold    func(StoredLoad) (StoredLoad, error)
+		message string
+		logged  string
+		want    error
+	}{
+		{name: "the load before the lock", preload: true, message: preloadFailed, logged: "postgres sqlstate=" + pgerrcode.QueryCanceled, want: ErrServiceUnavailable,
+			edit: func(LoadedDocument) (LoadedDocument, error) { return LoadedDocument{}, timeout }},
+		{name: "the edit's load under the lock", message: roomFailed, logged: "postgres sqlstate=" + pgerrcode.QueryCanceled, want: ErrServiceUnavailable,
+			edit: func(LoadedDocument) (LoadedDocument, error) { return LoadedDocument{}, timeout }},
+		{name: "the fold under the lock", message: roomFailed, logged: "postgres sqlstate=" + pgerrcode.QueryCanceled, want: ErrServiceUnavailable,
+			edit: unfit, fold: func(StoredLoad) (StoredLoad, error) { return StoredLoad{}, timeout }},
+		{name: "a fold that does not decode", message: roomFailed, logged: "invalid_update", want: ErrDocumentUnloadable,
+			edit: unfit, fold: func(loaded StoredLoad) (StoredLoad, error) { loaded.Update = []byte{0xff}; return loaded, nil }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			artifactID := createDocument(t, database, "# First")
+			faults := &coldLoadFaultStore{VersionedStore: NewPgVersioned(database), room: artifactID, edit: row.edit, fold: row.fold}
+			logs, logger := testLogger(slog.LevelWarn)
+			service := newPreloadServiceOn(t, database, faults, logger)
+			seedServiceText(t, service, artifactID, preloadedText)
+			closeDocumentRoom(t, service, artifactID)
+			before := logs.Len()
+			faults.injected.Store(true)
+			var err error
+			if row.preload {
+				_, _, err = service.LoadBeforeLock(context.Background(), artifactID, false)
+			} else {
+				_, _, err = applyLoadedEdit(service, context.Background(), artifactID, replaceOp("Bravo", "Baker"), nil, func() {})
+			}
+			faults.injected.Store(false)
+			if !errors.Is(err, row.want) {
+				t.Fatalf("the edit whose load failed answered %v, want %v", err, row.want)
+			}
+			awaitRecovered(t, service, artifactID)
+			want := fmt.Sprintf("level=WARN msg=%q room=%s error=%s", row.message, artifactID, row.logged)
+			if failures := loggedLines(logs.String()[before:], fmt.Sprintf("msg=%q", row.message)); !slices.Equal(failures, []string{want}) {
+				t.Fatalf("the failed load logged\n%s\nwant, after its time, the one line\n%s", strings.Join(failures, "\n"), want)
+			}
+		})
+	}
+}
+
+type catchUpFaultTx struct {
+	pgx.Tx
+	fault error
+}
+
+func (tx catchUpFaultTx) Query(ctx context.Context, statement string, args ...any) (pgx.Rows, error) {
+	if statement == catchUpStatement {
+		return nil, tx.fault
+	}
+	return tx.Tx.Query(ctx, statement, args...)
+}
+
+func TestAnEditWhoseCatchUpQueryFailsAnswersUnavailable(t *testing.T) {
+	t.Parallel()
+	timeout := &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to statement timeout"}
+	for _, row := range []struct {
+		name        string
+		conditional bool
+		ops         func(tree *pmdoc.Node) []model.EditOp
+		fails       int
+	}{
+		{name: "a text edit", fails: 1, ops: func(*pmdoc.Node) []model.EditOp { return replaceOp("Alpha", "Able") }},
+		{name: "a table row delete with a precondition", conditional: true, ops: func(tree *pmdoc.Node) []model.EditOp {
+			return []model.EditOp{{Op: "delete_row", Block: tree.Children[0].ID(), Index: []byte("1")}}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			artifactID := createDocument(t, database, "# First")
+			logs, logger := testLogger(slog.LevelWarn)
+			service := newPreloadServiceOn(t, database, NewPgVersioned(database), logger)
+			seedServiceText(t, service, artifactID, "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\nAlpha paragraph.\n")
+			closeDocumentRoom(t, service, artifactID)
+			ops := row.ops(persistedProofTree(t, database, artifactID))
+			var precondition *model.EditPrecondition
+			if row.conditional {
+				precondition = &model.EditPrecondition{Document: tokenOfStored(t, database, artifactID)}
+			}
+			loaded, release, err := service.LoadBeforeLock(context.Background(), artifactID, row.conditional)
+			if err != nil {
+				t.Fatalf("the load before the lock: %v", err)
+			}
+			defer release()
+			tx, err := database.Pool.Begin(loaded)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(context.Background())
+			joined, ledger := service.Join(loaded, catchUpFaultTx{Tx: tx, fault: timeout})
+			defer ledger.Discard()
+			if _, err := service.ApplyOps(joined, artifactID, ops, preloadedAgent, precondition); !errors.Is(err, ErrServiceUnavailable) || !errors.Is(err, timeout) {
+				t.Fatalf("the edit whose catch-up query failed answered %v, want ErrServiceUnavailable (503 DOC_SERVICE_UNAVAILABLE) with the query's own error", err)
+			}
+			if failed := loggedLines(logs.String(), `msg="dispatch: a document room failed"`); len(failed) != row.fails {
+				t.Fatalf("the failed query failed the room %d times, want %d:\n%s", len(failed), row.fails, strings.Join(failed, "\n"))
+			}
+		})
+	}
+}
+
+func TestALoadBeforeLockPanicKeepsThePanicAndReleasesTheTurn(t *testing.T) {
+	t.Parallel()
+	for _, conditional := range []bool{false, true} {
+		t.Run(fmt.Sprintf("conditional=%t", conditional), func(t *testing.T) {
+			t.Parallel()
+			_, database, _, artifactID := newPreloadService(t, preloadedText)
+			service := newPreloadServiceOn(t, database, &panickingRoomLoadStore{VersionedStore: NewPgVersioned(database), room: artifactID}, nil)
+			panicked := func() (recovered any) {
+				defer func() { recovered = recover() }()
+				_, release, err := service.LoadBeforeLock(context.Background(), artifactID, conditional)
+				if release != nil {
+					release()
+				}
+				t.Errorf("the preload over a panicking store returned %v, want the store's panic", err)
+				return nil
+			}()
+			if want := "the store's read of this room's history panicked"; panicked != want {
+				t.Fatalf("the preload panicked with %v, want the store's own panic %q", panicked, want)
+			}
+			if _, held := service.editGates.Load(artifactID); held {
+				t.Fatal("the panicking preload kept the document's edit turn")
+			}
+			if queued, rows := queuedAcrossProcesses(t, database, artifactID); queued != 0 || rows != 0 {
+				t.Fatalf("the panicking preload left %d conditional edits in %d rows, want none", queued, rows)
+			}
+
+			loaded, release, err := service.LoadBeforeLock(testwait.Context(t), artifactID, conditional)
+			if err != nil {
+				t.Fatalf("the edit after the panicking preload could not take its turn: %v", err)
+			}
+			defer release()
+			var precondition *model.EditPrecondition
+			if conditional {
+				precondition = &model.EditPrecondition{Document: tokenOfStored(t, database, artifactID)}
+			}
+			outcome, _, err := applyLoadedEdit(service, loaded, artifactID, replaceOp("Bravo", "Baker"), precondition, func() {})
+			if err != nil {
+				t.Fatalf("the edit after the panicking preload: %v", err)
+			}
+			requireEditStored(t, database, artifactID, outcome, "Alpha paragraph.\n\nBaker paragraph.\n\nCharlie paragraph.\n")
+			value, held := service.editGates.Load(artifactID)
+			if !held {
+				t.Fatal("the edit's turn was released before its caller called release")
+			}
+			gate := value.(*editGate)
+			gate.mu.Lock()
+			users, places := gate.users, gate.queued
+			gate.mu.Unlock()
+			counted := 0
+			if conditional {
+				counted = 1
+			}
+			queued, rows := queuedAcrossProcesses(t, database, artifactID)
+			if users != 1 || places != counted || queued != counted || rows != counted {
+				t.Fatalf("after its commit the edit's gate holds %d users and %d queue places, and the queue %d edits in %d rows, want its own turn and %d of each place", users, places, queued, rows, counted)
+			}
+			release()
+			if _, held := service.editGates.Load(artifactID); held {
+				t.Fatal("the caller's release kept the document's edit turn")
+			}
+			if queued, rows := queuedAcrossProcesses(t, database, artifactID); queued != 0 || rows != 0 {
+				t.Fatalf("the caller's release left %d conditional edits in %d rows, want none", queued, rows)
+			}
+		})
 	}
 }
 
@@ -596,6 +842,47 @@ func TestACatchUpPastTheEditItemLimitUsesTheColdFallback(t *testing.T) {
 	}
 }
 
+func TestAHistoryNoEditCanOwnIsNotTriedAgainUnderTheLock(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		unfit func(t *testing.T, service *Service, persist *PgVersioned, artifactID string)
+	}{
+		{name: "a parked item", unfit: func(t *testing.T, _ *Service, persist *PgVersioned, artifactID string) {
+			peer := crdt.New()
+			array := peer.GetArray("gap")
+			peer.Transact(func(txn *crdt.Transaction) { array.Insert(txn, 0, []any{1}) })
+			missing := peer.StateVector()
+			peer.Transact(func(txn *crdt.Transaction) { array.Insert(txn, 1, []any{2}) })
+			appendUpdates(t, persist, artifactID, crdt.EncodeStateAsUpdateV1(peer, missing))
+		}},
+		{name: "past the item limit", unfit: func(t *testing.T, service *Service, persist *PgVersioned, artifactID string) {
+			base, err := persist.LoadForEdit(context.Background(), artifactID, crdt.NewClientID())
+			if err != nil || base.Doc == nil {
+				t.Fatalf("load the limit fixture: %v", err)
+			}
+			limit := base.Doc.StructCount() - 1
+			persist.maxPendingItems, service.maxPendingItems = limit, limit
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			service, database, loads, artifactID := newPreloadService(t, preloadedText)
+			persist := loads.VersionedStore.(*PgVersioned)
+			row.unfit(t, service, persist, artifactID)
+			if unfit, err := persist.LoadForEdit(context.Background(), artifactID, crdt.NewClientID()); err != nil || unfit.Doc != nil {
+				t.Fatalf("the fixture's history loads as a document an edit can own (%v), so nothing here is tested", err)
+			}
+			loaded := loadBeforeTheLock(t, service, loads, artifactID)
+			outcome, underLock := editUnderTheLock(t, service, loads, loaded, artifactID, replaceOp("Bravo", "Baker"), nil)
+			if underLock != 0 {
+				t.Errorf("the edit tried its own load %d times under the lock, want none: the load before the lock found no document it can own", underLock)
+			}
+			requireEditStored(t, database, artifactID, outcome, "Alpha paragraph.\n\nBaker paragraph.\n\nCharlie paragraph.\n")
+		})
+	}
+}
+
 func TestARefusedPageFlushCannotChangeAColdEditsPublishedLossVerdict(t *testing.T) {
 	t.Parallel()
 	for _, invalidated := range []bool{false, true} {
@@ -608,6 +895,11 @@ func TestARefusedPageFlushCannotChangeAColdEditsPublishedLossVerdict(t *testing.
 
 func refusedPageFlushLossVerdict(t *testing.T, invalidated bool) {
 	service, database, loads, artifactID := newPreloadService(t, preloadedText)
+	ctx, release, err := service.LoadBeforeLock(testwait.Context(t), artifactID, false)
+	if err != nil {
+		t.Fatalf("preload the cold edit: %v", err)
+	}
+	defer release()
 	if invalidated {
 		if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 			t.Fatalf("open the page before storage advances: %v", err)
@@ -622,11 +914,6 @@ func refusedPageFlushLossVerdict(t *testing.T, invalidated bool) {
 			t.Fatal("the page is not behind the stored GC prefix")
 		}
 	}
-	ctx, release, err := service.LoadBeforeLock(testwait.Context(t), artifactID, false)
-	if err != nil {
-		t.Fatalf("preload the cold edit: %v", err)
-	}
-	defer release()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

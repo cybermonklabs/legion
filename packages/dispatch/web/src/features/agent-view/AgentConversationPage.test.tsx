@@ -21,10 +21,13 @@ import type {
   AgentStreamTurnFrame,
 } from "@legion/contracts";
 import {
+  type AgentStreamConversationFrame,
   formatAgentStreamDeliveredMessage,
   MOVED_ACCEPTED_SEND_REPLY,
 } from "@legion/contracts/agent-stream";
 import {
+  DELIVERY_ACCEPT_WINDOW_MS,
+  DELIVERY_DUPLICATE_WINDOW_MS,
   IDEMPOTENCY_KEY_TTL_MS,
   LIVE_SOCKET_MAX_AGE_CLOSE,
 } from "@legion/contracts/dispatch-api-constants";
@@ -74,6 +77,7 @@ import {
   createApiClient,
   NetworkError,
 } from "../../api/client";
+import { dispatchNow, noteDispatchTime } from "../../api/dispatch-clock";
 import { useEventFeed } from "../../api/event-feed";
 import { liveSocketFor } from "../../api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../../api/query-refresh";
@@ -317,9 +321,12 @@ function answer(
   socket: FakeLiveSocket,
   frames: readonly AgentStreamFrame[],
   session = SESSION,
-  responding = true
+  responding = true,
+  earlier: string | null = null,
+  conversation?: string
 ): void {
   const sub = agentSubscription(socket, session);
+  const named = conversation === undefined ? {} : { conversation: conversationFrame(conversation) };
   act(() => {
     socket.receive({ type: "agent", sub, event: "responder", data: { responding, v: 1 } });
     if (frames.length > 0) {
@@ -327,10 +334,14 @@ function answer(
         type: "agent",
         sub,
         event: "replay",
-        data: { earlier: null, frames, session_id: session, v: 1 },
+        data: { earlier, frames, ...named, session_id: session, v: 1 },
       });
     }
   });
+}
+
+function conversationFrame(id: string): AgentStreamConversationFrame {
+  return { id, kind: "conversation", seq: 0, v: 1 };
 }
 
 function renderLiveView({
@@ -380,6 +391,9 @@ function renderLiveView({
     answer(socket, replay ?? [], SESSION, responding ?? true);
   }
   return Object.assign(queryClient, {
+    answerReads: (next: AgentConversationRead[] | Promise<AgentConversationRead[]>) => {
+      thread = next;
+    },
     frame: (frame: AgentStreamFrame) => {
       const open = socket ?? sockets.latest();
       const subscribed = open
@@ -392,9 +406,10 @@ function renderLiveView({
       });
     },
     respond: (responding: boolean) => answer(socket ?? sockets.latest(), [], SESSION, responding),
-    storeThread: async (next: AgentConversationRead[]) => {
+    storeThread: async (next: AgentConversationRead[], dispatchAt?: number) => {
       thread = next;
       await act(async () => {
+        if (dispatchAt !== undefined) noteDispatchTime(dispatchAt);
         await queryClient.invalidateQueries({ queryKey: ["agents", SESSION, "messages"] });
       });
     },
@@ -402,9 +417,10 @@ function renderLiveView({
 }
 
 interface LiveView {
+  answerReads: (messages: AgentConversationRead[] | Promise<AgentConversationRead[]>) => void;
   frame: (frame: AgentStreamFrame) => void;
   respond: (responding: boolean) => void;
-  storeThread: (messages: AgentConversationRead[]) => Promise<void>;
+  storeThread: (messages: AgentConversationRead[], dispatchAt?: number) => Promise<void>;
 }
 
 const RUNNING_TURN = {
@@ -656,6 +672,45 @@ describe("the activity pane", () => {
     await screen.findByTestId("agent-activity-pills");
     expect(screen.queryByTestId("agent-activity-pane")).not.toBeInTheDocument();
     expect(screen.queryByTestId("agent-activity-toggle")).not.toBeInTheDocument();
+  });
+
+  test("at 390 px a pill opens its list in a sheet with a ×, focus goes into it and back to the pill, and after a press outside closes it the message box takes letters", async () => {
+    setPageWidth(390);
+    openStopView().frame(PLAN);
+    const pill = await screen.findByRole("button", { name: /^0\/2 done/ });
+    await userEvent.click(pill);
+    const sheet = await screen.findByRole("dialog", { name: "To-do" });
+    await waitFor(() => expect(sheet).toHaveFocus());
+    expect(sheet).toHaveAttribute("data-sheet");
+    await userEvent.click(within(sheet).getByRole("button", { name: "Close To-do" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(pill).toHaveFocus();
+
+    await userEvent.click(pill);
+    await screen.findByRole("dialog", { name: "To-do" });
+    await userEvent.click(screen.getByTestId("agent-thread"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    const box = within(screen.getByTestId("agent-composer")).getByRole("textbox");
+    await userEvent.click(box);
+    await userEvent.keyboard("q");
+    expect(box).toHaveFocus();
+    expect(box).toHaveValue("q");
+  });
+
+  test("at 800 px with the pane closed a pill opens its list in a popover with no ×, and focus goes into it and back to the pill", async () => {
+    setPageWidth(800);
+    openStopView().frame(PLAN);
+    await screen.findByTestId("agent-activity-pane");
+    await userEvent.click(toggle());
+    const pill = await screen.findByRole("button", { name: /^0\/2 done/ });
+    await userEvent.click(pill);
+    const popover = await screen.findByRole("dialog", { name: "To-do" });
+    await waitFor(() => expect(popover).toHaveFocus());
+    expect(popover).not.toHaveAttribute("data-sheet");
+    expect(within(popover).queryByRole("button", { name: "Close To-do" })).toBeNull();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(pill).toHaveFocus();
   });
 });
 
@@ -1498,10 +1553,6 @@ function SessionLinks(): ReactNode {
   );
 }
 
-function agentsLink(): HTMLElement {
-  return screen.getByRole("link", { name: /^Agents/ });
-}
-
 const CONNECTION_LABELS = [
   "Connecting to the session",
   "Live",
@@ -1541,7 +1592,6 @@ test("the live view shows the session's Dispatch replies to direct messages and 
       keyedAttempt
     )
   );
-  await waitFor(() => expect(agentsLink().textContent).toBe("Agents"));
 });
 
 test("the live view retries a read mark that failed to save", async () => {
@@ -1559,15 +1609,19 @@ test("the live view retries a read mark that failed to save", async () => {
     putAgentState,
   });
 
-  await waitFor(() => expect(agentsLink()).toHaveTextContent("New replies 2"));
   await waitFor(() => expect(putAgentState).toHaveBeenCalledTimes(1));
   await onFakeClock(async () => {
     await act(async () => {
       refused.reject(new ApiError(503, { code: "UNAVAILABLE", error: "restarting" }));
     });
     await jump(FIRST_BACKOFF_MS);
-    await waitFor(() => expect(agentsLink().textContent).toBe("Agents"));
+    await waitFor(() => expect(putAgentState).toHaveBeenCalledTimes(2));
   });
+  const [first, retried] = putAgentState.mock.calls;
+  expect(retried?.[0]).toBe(SESSION);
+  expect(retried?.[1]).toEqual(first?.[1]);
+  expect(retried?.[2]).toEqual(keyedAttempt);
+  expect(retried?.[2]?.key).toBe(first?.[2]?.key);
 });
 
 test("the live view attributes other people's messages to the session to their authors", async () => {
@@ -1942,6 +1996,124 @@ test.each(["live", "on replay", "in earlier turns"])(
   }
 );
 
+test("a read and a question that carry their kind draw their own rows, and without it draw as calls with no kind, the older ask as its question", async () => {
+  const html =
+    '<form><p>Ship it?</p><label><input type="radio" name="go" value="yes">Yes</label></form>';
+  const calls = [
+    {
+      argsText: JSON.stringify({ path: "notes.md" }),
+      toolCallId: "call-read",
+      toolName: "read",
+      described: {
+        kind: "read",
+        startedAt: 201,
+        status: "in_progress",
+        view: { kind: "read", path: "notes.md" },
+      },
+    },
+    {
+      argsText: JSON.stringify({ html }),
+      toolCallId: "call-ask",
+      toolName: "ask",
+      described: {
+        kind: "question",
+        startedAt: 203,
+        status: "in_progress",
+        view: { kind: "question", question: { choices: ["Yes"], question: "Ship it?" } },
+      },
+    },
+  ] as const;
+  const results = [
+    {
+      output: "a.ts\nb.ts",
+      toolCallId: "call-read",
+      toolName: "read",
+      described: { endedAt: 210, status: "failed" },
+    },
+  ] as const;
+  const journal = (described: boolean): AgentStreamFrame[] => [
+    userFrame(1, 100, "Look around"),
+    {
+      kind: "message",
+      message: {
+        at: 200,
+        id: "a200",
+        parts: calls.map(({ described: fields, ...part }) => ({
+          ...part,
+          type: "tool-call" as const,
+          ...(described && fields),
+        })),
+        role: "assistant",
+        streaming: false,
+      },
+      seq: 2,
+      v: 1,
+    },
+    ...results.map(
+      ({ described: fields, output, toolCallId, toolName }, index): AgentStreamFrame => ({
+        kind: "tool-result",
+        result: {
+          at: 210 + index,
+          isError: toolName === "read",
+          output,
+          toolCallId,
+          ...(described && fields),
+          toolName,
+        },
+        seq: 3 + index,
+        v: 1,
+      })
+    ),
+  ];
+  const drawn = async (described: boolean) => {
+    const user = userOnFakeClock();
+    answeringView(journal(described));
+    await tick(1_000);
+    const thread = screen.getByTestId("agent-thread");
+    const rows = within(thread).getAllByTestId("agent-tool-call");
+    const [readRow] = rows as [HTMLElement];
+    await user.click(within(readRow).getByTestId("agent-tool-header"));
+    await tick(0);
+    const output = within(readRow).getByTestId("agent-tool-result").textContent;
+    const read = rows.map((row) => ({
+      kind: row.dataset.kind ?? null,
+      question:
+        row.querySelector('[data-testid="agent-native-question"], [data-testid="agent-question"]')
+          ?.textContent ?? null,
+      words: [...within(row).getByTestId("agent-tool-header").children]
+        .map((part) => part.textContent ?? "")
+        .filter((text) => text !== "")
+        .slice(0, 2),
+    }));
+    cleanup();
+    return { output, read };
+  };
+  await onFakeClock(async () => {
+    expect(await drawn(false)).toEqual({
+      output: "a.ts\nb.ts",
+      read: [
+        { kind: null, question: null, words: ["read", "failed"] },
+        {
+          kind: null,
+          question: expect.stringContaining("Ship it?"),
+          words: ["Question from the agent", "running"],
+        },
+      ],
+    });
+    expect(await drawn(true)).toEqual({
+      output: "a.ts\nb.ts",
+      read: [
+        { kind: "read", question: null, words: ["notes.md", "failed"] },
+        {
+          kind: "question",
+          question: "Ship it?Yes",
+          words: ["Question from the agent", "running"],
+        },
+      ],
+    });
+  });
+});
+
 test("trusted legacy Oh My Pi background results fold without inferring a status", async () => {
   const source = "Oh My Pi background result:";
   const body =
@@ -2024,6 +2196,52 @@ test("the first live turn shows a disabled earlier-turn control until the replay
   expect(thread.queryByRole("button", { name: "Load earlier turns" })).toBeNull();
   expect(read).not.toHaveBeenCalled();
 });
+
+test.each([
+  ["says the session can send them", "Waiting to check for earlier turns."],
+  ["says the session cannot send them", "This session cannot send earlier turns."],
+  ["fails", "Waiting to check for earlier turns."],
+] as const)(
+  "the check for earlier turns that a replay with no cursor starts shows one line and no button, before the check answers and after it %s",
+  async (answer, line) => {
+    const check = Promise.withResolvers<Awaited<ReturnType<typeof api.getAgentStreamHistory>>>();
+    const settle = () =>
+      answer === "fails"
+        ? check.reject(new Error("the check failed"))
+        : check.resolve({
+            frames: [],
+            kind: "history",
+            session_id: SESSION,
+            v: 1,
+            ...(answer === "says the session cannot send them" && { supported: false }),
+          });
+    const read = spyOn(api, "getAgentStreamHistory").mockReturnValue(check.promise);
+    spies.push(read);
+    renderLiveView({
+      agentState: {},
+      messages: [],
+      putAgentState: answerAgentStates(),
+      responding: true,
+    });
+    const socket = sockets.latest();
+    act(() => {
+      socket.receive({
+        type: "agent",
+        sub: agentSubscription(socket),
+        event: "replay",
+        data: { frames: [userFrame(1, 1, "A turn the replay holds")], session_id: SESSION, v: 1 },
+      });
+    });
+    const thread = within(await screen.findByTestId("agent-thread"));
+    expect(await thread.findByText("Waiting to check for earlier turns.")).toBeInTheDocument();
+    expect(thread.queryByRole("button", { name: "Load earlier turns" })).toBeNull();
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+
+    await act(async () => settle());
+    expect(await thread.findByText(line)).toBeInTheDocument();
+    expect(thread.queryByRole("button", { name: "Load earlier turns" })).toBeNull();
+  }
+);
 
 test("a person's message the session took as its own turn shows once, still naming its author", async () => {
   const at = (iso: string) => Date.parse(iso);
@@ -3324,6 +3542,524 @@ test("a card takes a stored Send after the moved reply, once at the card positio
   expect(screen.queryByTestId("agent-message-event")).toBeNull();
 });
 
+function reloadWith(
+  view: QueryClient,
+  frames: readonly AgentStreamFrame[],
+  {
+    conversation,
+    earlier = null,
+    responding = true,
+  }: { conversation?: string; earlier?: string | null; responding?: boolean } = {}
+): QueryClient {
+  cleanup();
+  liveSocketFor(view).close();
+  const reloaded = newClient();
+  renderPage(reloaded, SESSION);
+  const socket = sockets.latest();
+  act(() => socket.open());
+  answer(socket, frames, SESSION, responding, earlier, conversation);
+  return reloaded;
+}
+
+type AttemptFields = Partial<NonNullable<Message["deliveries"]>[number]>;
+
+const SEND_ACCEPTED_AT = "2026-09-27T21:16:17Z";
+
+function sendRead(
+  id: string,
+  body: string,
+  stored: number,
+  fields: AttemptFields
+): AgentConversationRead {
+  const createdAt = new Date(stored).toISOString();
+  return {
+    message: message(id, body, {
+      created_at: createdAt,
+      deliveries: [
+        {
+          ...messageDeliveryFields(),
+          attempt: 1,
+          created_at: createdAt,
+          delivery: "steer",
+          envelope_id: `envelope-${id}`,
+          error: null,
+          message_id: id,
+          reply_id: null,
+          session_id: SESSION,
+          state: "sent",
+          ...fields,
+        },
+      ],
+    }),
+    replies: [],
+  };
+}
+
+async function steerBeforeLater(
+  id: string,
+  body: string,
+  fields: AttemptFields = {},
+  agents?: Agent[] | Error
+) {
+  const { createAgentMessage, held } = holdSends();
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  const history = userFrame(1, at, "Last turn before sending");
+  const view = renderLiveView({
+    agentState: {},
+    agents,
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [history],
+  });
+  const input = await modeSettled("steer");
+  await screen.findByText("Last turn before sending");
+  const user = userEvent.setup();
+  await type(user, input, body);
+  await user.keyboard("{Enter}");
+  const row = await screen.findByTestId("agent-send-held");
+  await waitFor(() => expect(held).toHaveLength(1));
+  const stored = at + 100;
+  const read = sendRead(id, body, stored, fields);
+  await act(async () => held[0]?.resolve(read.message));
+  await view.storeThread([read]);
+  const send = `dispatch:${id}`;
+  await waitFor(() => expect(row).toHaveAttribute("data-dispatch-turn", send));
+  const later = assistantFrame(2, stored + 10_000, "Written after the Send was stored");
+  const waiting = [history.message.id, later.message.id, send];
+  const storedPlace = [history.message.id, send, later.message.id];
+  return {
+    createAgentMessage,
+    held,
+    history,
+    later,
+    read,
+    row,
+    send,
+    stored,
+    storedPlace,
+    view,
+    waiting,
+  };
+}
+
+test.each([
+  ["a posted attempt that names no session yet", { session_id: "", state: "pending" }],
+  ["an attempt no session accepted", {}],
+  ["this session's accept", { accepted_as: "user_turn", accepted_at: SEND_ACCEPTED_AT }],
+  [
+    "an accept the session then refused",
+    {
+      accepted_as: "user_turn",
+      accepted_at: SEND_ACCEPTED_AT,
+      error: "The session refused the turn",
+      state: "failed",
+    },
+  ],
+  [
+    "a Stop's withdrawal",
+    {
+      accepted_as: "user_turn",
+      accepted_at: SEND_ACCEPTED_AT,
+      withdrawn_at: "2026-09-27T21:16:18Z",
+    },
+  ],
+] as const)(
+  "a Send whose attempt shows %s stands below later rows until its accept window has passed by Dispatch's clock, then at its stored place without waiting for a read, as a reload draws it",
+  async (_, fields) => {
+    const body = "Start an agent on the cache costs";
+    const { history, later, read, stored, storedPlace, view, waiting } = await steerBeforeLater(
+      "window-end",
+      body,
+      fields
+    );
+    await onFakeClock(async () => {
+      await view.storeThread([read], stored + 1_000);
+      view.frame(later);
+      await tick(0);
+      expect(drawnTurns()).toEqual(waiting);
+      view.answerReads(new Promise(() => {}));
+      await jump(DELIVERY_ACCEPT_WINDOW_MS - 1_100);
+      expect(drawnTurns()).toEqual(waiting);
+      await jump(200);
+      expect(drawnTurns()).toEqual(storedPlace);
+    });
+
+    view.answerReads([read]);
+    reloadWith(view, [history, later]);
+    await waitFor(() => expect(drawnTurns()).toEqual(storedPlace));
+    expect(screen.getAllByText(body)).toHaveLength(1);
+  }
+);
+
+test("a Send the session takes after its accept window moves from its stored place to the take, live and after a reload", async () => {
+  const id = "late-take";
+  const body = "Start an agent on the cache costs";
+  const { history, later, read, send, stored, storedPlace, view } = await steerBeforeLater(
+    id,
+    body,
+    { accepted_as: "user_turn", accepted_at: SEND_ACCEPTED_AT }
+  );
+  await onFakeClock(async () => {
+    await view.storeThread([read], stored + 1_000);
+    view.frame(later);
+    await jump(DELIVERY_ACCEPT_WINDOW_MS);
+    expect(drawnTurns()).toEqual(storedPlace);
+  });
+
+  const take = userFrame(3, stored + 70_000, body, id);
+  const reply = assistantFrame(4, stored + 71_000, "The answer to the Send");
+  view.frame(take);
+  view.frame(reply);
+  const live = [history.message.id, later.message.id, send, reply.message.id];
+  await waitFor(() => expect(drawnTurns()).toEqual(live));
+
+  reloadWith(view, [history, later, take, reply]);
+  await waitFor(() => expect(drawnTurns()).toEqual(live));
+});
+
+test("a card naming a Send that stands at its stored place moves the Send to the card, live and after a reload", async () => {
+  const id = "card-after-window";
+  const body = "Start an agent on the cache costs";
+  const { history, later, read, row, send, stored, storedPlace, view } = await steerBeforeLater(
+    id,
+    body
+  );
+  view.frame(later);
+  await view.storeThread([read], stored + 66_500);
+  await waitFor(() => expect(drawnTurns()).toEqual(storedPlace));
+
+  const card = deliveredCard(3, stored + 66_000, id, {
+    cardId: true,
+    sender: "reader",
+    words: body,
+  });
+  const reply = assistantFrame(4, stored + 67_000, "The answer to the card");
+  view.frame(card);
+  view.frame(reply);
+  await screen.findByText("The answer to the card");
+  const live = [history.message.id, later.message.id, send, reply.message.id];
+  await waitFor(() => expect(drawnTurns()).toEqual(live));
+  expect(screen.getAllByText(body)).toEqual([within(row).getByText(body)]);
+  expect(screen.queryByTestId("agent-message-event")).toBeNull();
+
+  reloadWith(view, [history, later, card, reply]);
+  await waitFor(() => expect(drawnTurns()).toEqual(live));
+  expect(screen.getAllByText(body)).toHaveLength(1);
+});
+
+test("a Send Dispatch tried again waits below later rows until the accept window of its latest attempt has passed", async () => {
+  const body = "Start an agent on the cache costs";
+  const { later, read, stored, storedPlace, view, waiting } = await steerBeforeLater(
+    "retried",
+    body
+  );
+  const [first] = read.message.deliveries ?? [];
+  if (first === undefined) throw new Error("The Send has its first attempt");
+  const retry = { ...first, attempt: 2, created_at: new Date(stored + 50_000).toISOString() };
+  const retried = { ...read, message: { ...read.message, deliveries: [first, retry] } };
+  await onFakeClock(async () => {
+    await view.storeThread([retried], stored + 1_000);
+    view.frame(later);
+    view.answerReads(new Promise(() => {}));
+    await jump(DELIVERY_ACCEPT_WINDOW_MS);
+    expect(drawnTurns()).toEqual(waiting);
+    await jump(50_000);
+    expect(drawnTurns()).toEqual(storedPlace);
+  });
+});
+
+test("a reload inside a Send's accept window draws the Send at its stored place at once", async () => {
+  const body = "Start an agent on the cache costs";
+  const { history, later, read, stored, storedPlace, view, waiting } = await steerBeforeLater(
+    "reload-inside",
+    body
+  );
+  await onFakeClock(async () => {
+    await view.storeThread([read], stored + 1_000);
+    view.frame(later);
+    await tick(0);
+    expect(drawnTurns()).toEqual(waiting);
+  });
+
+  view.answerReads([read]);
+  reloadWith(view, [history, later]);
+  await waitFor(() => expect(drawnTurns()).toEqual(storedPlace));
+  expect(screen.getAllByText(body)).toHaveLength(1);
+  expect(dispatchNow()).toBeLessThan(stored + DELIVERY_ACCEPT_WINDOW_MS);
+});
+
+const QUEUED_SEND =
+  "Queued: this session is stopped; it gets the message if it runs again within 72 hours";
+const ACCEPTED_SEND = "Accepted by this session (Send), not yet confirmed in its conversation";
+const SEND_AGAIN_RUNS_TWICE = "Sending it again may run it twice.";
+const ACCEPTED_FIELDS = { accepted_as: "user_turn", accepted_at: SEND_ACCEPTED_AT } as const;
+const UNKNOWN_READ_ONLY = "Dispatch does not know whether the agent read this message.";
+const UNKNOWN_READ = `${UNKNOWN_READ_ONLY} ${SEND_AGAIN_RUNS_TWICE}`;
+const CLOSED_BEFORE_SEEN = `The session reported that it closed before the agent saw this message. ${SEND_AGAIN_RUNS_TWICE}`;
+const FIRST_CONVERSATION = `session:${SESSION}`;
+
+test("a Send whose attempt waits for a stopped session says it is queued once the session is not listed, live and after a reload", async () => {
+  const body = "Start an agent on the cache costs";
+  const { history, read, row, stored, view } = await steerBeforeLater("queued-send", body, {
+    state: "queued",
+  });
+  await view.storeThread([read], stored + 1_000);
+  view.frame(assistantFrame(2, stored + 2_000, "Written while the Send waits"));
+  await screen.findByText("Written while the Send waits");
+  expect(within(row).queryByText(QUEUED_SEND)).not.toBeInTheDocument();
+
+  await nextRegistryRead(view, []);
+  expect(await within(row).findByText(QUEUED_SEND)).toBeInTheDocument();
+  expect(within(row).queryByText(ACCEPTED_SEND)).not.toBeInTheDocument();
+  expect(within(row).queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+
+  reloadWith(view, [history]);
+  expect(await screen.findByText(QUEUED_SEND)).toBeInTheDocument();
+});
+
+test("a queued Send's line goes when Dispatch's 72-hour window for it ends, with nothing else redrawing the view", async () => {
+  const body = "Start an agent on the cache costs";
+  const storedAt = Date.parse("2026-09-27T21:16:16.100Z");
+  const opened = new Date(storedAt + 6_000 - DELIVERY_DUPLICATE_WINDOW_MS).toISOString();
+  const { read, row, stored, view } = await steerBeforeLater("ending-queue", body, {
+    created_at: opened,
+    state: "queued",
+  });
+  await onFakeClock(async () => {
+    await view.storeThread([read], stored + 1_000);
+    await nextRegistryRead(view, []);
+    await tick(0);
+    expect(within(row).getByText(QUEUED_SEND)).toBeInTheDocument();
+    await jump(4_000);
+    expect(within(row).getByText(QUEUED_SEND)).toBeInTheDocument();
+    await jump(1_100);
+    expect(within(row).queryByText(QUEUED_SEND)).not.toBeInTheDocument();
+  });
+});
+
+test("a Send its session accepted says it is not yet confirmed until a row of the conversation carries it", async () => {
+  const id = "accepted-send";
+  const body = "Start an agent on the cache costs";
+  const { row, stored, view } = await steerBeforeLater(id, body, ACCEPTED_FIELDS);
+  const accepted = await within(row).findByText(ACCEPTED_SEND);
+  expect(within(row).queryByText(/Delivered/)).not.toBeInTheDocument();
+  expect(within(row).queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+
+  view.frame(userFrame(2, stored + 2_000, body, id));
+  await waitFor(() => expect(accepted).not.toBeInTheDocument());
+  expect(screen.queryByText(ACCEPTED_SEND)).not.toBeInTheDocument();
+});
+
+test("a row that carries a Send's id in other words ends the Send's accepted line", async () => {
+  const id = "carried-send";
+  const body = "Start an agent on the cache costs";
+  const { row, stored, view } = await steerBeforeLater(id, body, ACCEPTED_FIELDS);
+  const accepted = await within(row).findByText(ACCEPTED_SEND);
+
+  view.frame(userFrame(2, stored + 2_000, "The session's own words for it", id));
+  await screen.findByText("The session's own words for it");
+  await waitFor(() => expect(accepted).not.toBeInTheDocument());
+  expect(screen.queryByText(ACCEPTED_SEND)).not.toBeInTheDocument();
+});
+
+test("after a reload, a row that carries a Send's id in other words still ends the Send's accepted line", async () => {
+  const id = "carried-reload";
+  const body = "Start an agent on the cache costs";
+  const { history, row, stored, view } = await steerBeforeLater(id, body, ACCEPTED_FIELDS);
+  await within(row).findByText(ACCEPTED_SEND);
+
+  reloadWith(view, [history, userFrame(2, stored + 2_000, "The session's own words for it", id)], {
+    conversation: FIRST_CONVERSATION,
+  });
+  await screen.findByText("The session's own words for it");
+  await waitFor(() => expect(screen.getByText(body)).toBeInTheDocument());
+  expect(screen.queryByText(ACCEPTED_SEND)).not.toBeInTheDocument();
+});
+
+test("a Send its session accepted and then refused shows the session's answer, not the accept", async () => {
+  const body = "Start an agent on the cache costs";
+  const { row } = await steerBeforeLater("refused-send", body, {
+    ...ACCEPTED_FIELDS,
+    error: "The session refused the turn",
+    state: "failed",
+  });
+  expect(
+    await within(row).findByText("The session answered: The session refused the turn")
+  ).toBeInTheDocument();
+  expect(within(row).queryByText(ACCEPTED_SEND)).not.toBeInTheDocument();
+});
+
+test("a Send that failed before Dispatch stored its receipt shows the stored error once the session is gone, and offers no Send again", async () => {
+  const body = "Start an agent on the cache costs";
+  const { view } = await steerBeforeLater("early-failure", body, {
+    ...ACCEPTED_FIELDS,
+    envelope_id: null,
+    error: "The session refused the turn",
+    state: "failed",
+  });
+
+  await nextRegistryRead(view, []);
+  expect(
+    await screen.findByText(
+      "Accepted as a turn of the live conversation. The attempt failed: The session refused the turn"
+    )
+  ).toBeInTheDocument();
+  expect(screen.queryByText(UNKNOWN_READ)).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+});
+
+test("an accepted Send claims nothing about the agent's read while the live list cannot be read", async () => {
+  const body = "Start an agent on the cache costs";
+  const { row } = await steerBeforeLater(
+    "list-down",
+    body,
+    ACCEPTED_FIELDS,
+    new Error("The live list did not answer")
+  );
+  expect(await within(row).findByText(ACCEPTED_SEND)).toBeInTheDocument();
+  expect(within(row).queryByText(UNKNOWN_READ)).not.toBeInTheDocument();
+});
+
+test("a page that did not send an accepted Send says it is not yet confirmed while its loaded rows reach back past the Send", async () => {
+  const id = "unwatched-send";
+  const body = "Start an agent on the cache costs";
+  const { history, row, view } = await steerBeforeLater(id, body, ACCEPTED_FIELDS);
+  await within(row).findByText(ACCEPTED_SEND);
+
+  reloadWith(view, [history], { conversation: FIRST_CONVERSATION });
+  await waitFor(() => expect(drawnTurns()).toEqual([history.message.id, `dispatch:${id}`]));
+  expect(await screen.findByText(ACCEPTED_SEND)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+});
+
+test("a page whose loaded rows start after an accepted Send was stored claims nothing about its accept, and once its session is not listed says only that Dispatch does not know whether the agent read it", async () => {
+  const id = "rows-after-send";
+  const body = "Start an agent on the cache costs";
+  const { later, row, view } = await steerBeforeLater(id, body, ACCEPTED_FIELDS);
+  await within(row).findByText(ACCEPTED_SEND);
+
+  const reloaded = reloadWith(view, [later], {
+    conversation: FIRST_CONVERSATION,
+    earlier: `before:u${later.message.at}`,
+  });
+  await screen.findByText("Written after the Send was stored");
+  await waitFor(() => expect(screen.getByText(body)).toBeInTheDocument());
+  expect(screen.queryByText(ACCEPTED_SEND)).not.toBeInTheDocument();
+
+  await nextRegistryRead(reloaded, []);
+  expect(await screen.findByText(UNKNOWN_READ_ONLY)).toBeInTheDocument();
+  expect(screen.queryByText(UNKNOWN_READ)).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+});
+
+test("a page whose loaded rows reach back past an accepted Send says Dispatch does not know whether the agent read it once its session is not listed, with Send again", async () => {
+  const id = "unwatched-unknown";
+  const body = "Start an agent on the cache costs";
+  const { history, view } = await steerBeforeLater(id, body, ACCEPTED_FIELDS);
+
+  await nextRegistryRead(view, []);
+  reloadWith(view, [history], { conversation: FIRST_CONVERSATION });
+  expect(await screen.findByText(UNKNOWN_READ)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Send again" })).toBeInTheDocument();
+});
+
+test.each([
+  ["cleared since the Send", "reset:e9", "later", "Written after the Send was stored"],
+  ["on a switched branch", "branch:b1", "history", "Last turn before sending"],
+  ["named by another host", "agent-runtime-session", "history", "Last turn before sending"],
+  ["unnamed", undefined, "history", "Last turn before sending"],
+] as const)(
+  "a page whose conversation is %s claims nothing about an accepted Send's accept, though its replay proves that conversation's start",
+  async (_, conversation, loaded, text) => {
+    const body = "Start an agent on the cache costs";
+    const fixture = await steerBeforeLater("other-conversation", body, ACCEPTED_FIELDS);
+    await within(fixture.row).findByText(ACCEPTED_SEND);
+
+    const reloaded = reloadWith(fixture.view, [fixture[loaded]], { conversation });
+    await screen.findByText(text);
+    await waitFor(() => expect(screen.getByText(body)).toBeInTheDocument());
+    expect(screen.queryByText(ACCEPTED_SEND)).not.toBeInTheDocument();
+
+    await nextRegistryRead(reloaded, []);
+    expect(await screen.findByText(UNKNOWN_READ_ONLY)).toBeInTheDocument();
+    expect(screen.queryByText(UNKNOWN_READ)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+  }
+);
+
+test.each([
+  ["with no replay", false],
+  ["whose replay came while the session did not answer", true],
+] as const)(
+  "an ended session's accepted Send, on a page %s, says only that Dispatch does not know whether the agent read it",
+  async (_, replayed) => {
+    const id = "ended-not-live";
+    const body = "Start an agent on the cache costs";
+    const { history, view } = await steerBeforeLater(id, body, ACCEPTED_FIELDS);
+
+    await nextRegistryRead(view, []);
+    reloadWith(view, replayed ? [history] : [], {
+      conversation: FIRST_CONVERSATION,
+      responding: false,
+    });
+    expect(await screen.findByText(UNKNOWN_READ_ONLY)).toBeInTheDocument();
+    expect(screen.getByText(body)).toBeInTheDocument();
+    expect(screen.queryAllByText("Last turn before sending")).toHaveLength(replayed ? 1 : 0);
+    expect(screen.queryByText(UNKNOWN_READ)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+  }
+);
+
+test("a Send its session accepted, once the session leaves the live list with nothing stored, says Dispatch does not know whether the agent read it and Send again posts a new message", async () => {
+  const body = "Start an agent on the cache costs";
+  const { createAgentMessage, held, row, view } = await steerBeforeLater(
+    "unknown-read",
+    body,
+    ACCEPTED_FIELDS
+  );
+  await within(row).findByText(ACCEPTED_SEND);
+  await nextRegistryRead(view, []);
+  expect(await within(row).findByText(UNKNOWN_READ)).toBeInTheDocument();
+  expect(within(row).queryByText(ACCEPTED_SEND)).not.toBeInTheDocument();
+
+  await nextRegistryRead(view, [agent]);
+  expect(await within(row).findByText(ACCEPTED_SEND)).toBeInTheDocument();
+  expect(within(row).queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+
+  await nextRegistryRead(view, []);
+  await within(row).findByText(UNKNOWN_READ);
+  await userEvent.setup().click(within(row).getByRole("button", { name: "Send again" }));
+  await waitFor(() => expect(createAgentMessage).toHaveBeenCalledTimes(2));
+  expect(createAgentMessage.mock.calls[1]?.[1].body).toBe(body);
+  const [first, again] = sentKeys(createAgentMessage);
+  expect(again).not.toBe(first);
+  expect(held).toHaveLength(2);
+});
+
+test("a Send the session answered with the moved reply, once the session is not listed, says the session reported it closed before the agent saw it and offers Send again until a row carries it", async () => {
+  const id = "moved-send";
+  const body = "Start an agent on the cache costs";
+  const { read, row, stored, view } = await steerBeforeLater(id, body, ACCEPTED_FIELDS);
+  const moved = sessionReply(id, MOVED_ACCEPTED_SEND_REPLY);
+  const deliveries = (read.message.deliveries ?? []).map((tried) => ({
+    ...tried,
+    reply_id: moved.id,
+  }));
+  await view.storeThread([{ message: { ...read.message, deliveries }, replies: [moved] }]);
+  await screen.findByText(MOVED_ACCEPTED_SEND_REPLY);
+  expect(within(row).queryByText(CLOSED_BEFORE_SEEN)).not.toBeInTheDocument();
+  expect(within(row).queryByText(ACCEPTED_SEND)).not.toBeInTheDocument();
+
+  await nextRegistryRead(view, []);
+  const closed = await within(row).findByText(CLOSED_BEFORE_SEEN);
+  expect(within(row).getByRole("button", { name: "Send again" })).toBeInTheDocument();
+  expect(within(row).queryByText(ACCEPTED_SEND)).not.toBeInTheDocument();
+
+  view.frame(userFrame(2, stored + 2_000, body, id));
+  await waitFor(() => expect(closed).not.toBeInTheDocument());
+  expect(within(row).queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+});
+
 const ARCHITECT = {
   id: "architect-session",
   kind: "session",
@@ -3637,7 +4373,7 @@ test("a take evicted before reload keeps its observed position without press slo
   expect(screen.queryByTestId("agent-send-held")).toBeNull();
 });
 
-test("a genuinely never-taken accepted Send stays last live and reloads at its stored time, with no take evidence", async () => {
+test("a never-taken accepted Send stays last live inside its accept window and reloads at its stored time, with no take evidence", async () => {
   const id = "never-taken";
   const body = "Accepted but never entered the conversation";
   const { at, view } = await waitingSteerSend(id, body);

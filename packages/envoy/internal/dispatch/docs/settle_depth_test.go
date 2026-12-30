@@ -68,6 +68,7 @@ func TestSettlementSkipsACraftedTreeOutsideTheSchema(t *testing.T) {
 			if _, err := service.Text(context.Background(), artifactID); !errors.Is(err, ErrDocSchema) {
 				t.Fatalf("read the document: %v, want ErrDocSchema", err)
 			}
+			waitForSettlementOwed(t, service, artifactID)
 			state.mu.Lock()
 			defer state.mu.Unlock()
 			if state.failed != nil {
@@ -75,9 +76,6 @@ func TestSettlementSkipsACraftedTreeOutsideTheSchema(t *testing.T) {
 			}
 			if state.settleFailures != 0 {
 				t.Fatalf("settlement recorded %d failures for a document outside the schema", state.settleFailures)
-			}
-			if state.owed == owesNoSave {
-				t.Fatal("settlement that stopped at ErrDocSchema released the document's unsettled state")
 			}
 			if _, held := service.rooms.Load(artifactID); !held {
 				t.Fatal("settlement that stopped at ErrDocSchema removed the document's state")

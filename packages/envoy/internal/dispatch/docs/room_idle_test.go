@@ -11,6 +11,7 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -123,11 +124,10 @@ func TestAnUnusedDocumentThatOwesASaveStillCloses(t *testing.T) {
 	database := storetest.Open(t)
 	id := createDocuments(t, database, 1)[0]
 	service, idle := newIdleClockService(t, database)
-	appendThroughAPI(t, service, id)
-	setIssueClosedHere(t, service, "DOC-1", true)
+	appendAs(t, service, id, model.Actor{Kind: "user", ID: "alice"})
 	openByRead(t, service, id)
 	if owed, err := settlementPending(context.Background(), database.Pool, id); err != nil || !owed {
-		t.Fatalf("the closed issue's document owes a save: %t (%v), want true, or nothing here is tested", owed, err)
+		t.Fatalf("the document owes a save: %t (%v), want true, or nothing here is tested", owed, err)
 	}
 	state := service.lockExistingState(id)
 	unused := service.unusedLocked(state)
@@ -193,11 +193,13 @@ func TestAnUnusedDocumentWhoseGateIsTakenHoldsUpNoOther(t *testing.T) {
 	openByRead(t, service, held)
 	openByRead(t, service, other)
 	gate := service.srv.acquireGate(held)
-	gate.Lock()
+	if !gate.TryAcquire(wholeCloseGate) {
+		t.Fatal("another close holds the document's gate, so the test cannot take it")
+	}
 	var once sync.Once
 	free := func() {
 		once.Do(func() {
-			gate.Unlock()
+			gate.Release(wholeCloseGate)
 			service.srv.releaseGate(held, gate)
 		})
 	}
@@ -219,8 +221,7 @@ func TestACloseThatWaitsForAnotherEndsWithItsCaller(t *testing.T) {
 	unused := func(state *roomState, _ *crdt.Doc) bool { return service.unusedLocked(state) }
 
 	inside, leave := make(chan struct{}), make(chan struct{})
-	var leaveOnce sync.Once
-	letReader := func() { leaveOnce.Do(func() { close(leave) }) }
+	letReader := sync.OnceFunc(func() { close(leave) })
 	testcleanup.Add(t, letReader)
 	reader := make(chan error, 1)
 	go func() {
@@ -232,11 +233,11 @@ func TestACloseThatWaitsForAnotherEndsWithItsCaller(t *testing.T) {
 	testwait.Receive(t, "the reader to be inside the document", inside)
 
 	declined, end := make(chan struct{}), make(chan struct{})
-	var endOnce sync.Once
-	letFirst := func() { endOnce.Do(func() { close(end) }) }
+	letFirst := sync.OnceFunc(func() { close(end) })
 	testcleanup.Add(t, letFirst)
+	hasDeclined := sync.OnceFunc(func() { close(declined) })
 	service.afterRetireLeft = func(string) {
-		close(declined)
+		hasDeclined()
 		<-end
 	}
 	waiting := make(chan struct{}, 1)

@@ -25,13 +25,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestDocumentsOpenAfterMoreThanTheRoomCapWereTouched(t *testing.T) {
+func TestDocumentsOpenAfterMoreThanTheLimitHoldsWereTouched(t *testing.T) {
 	t.Parallel()
 	service, database := newRoomReleaseService(t)
-	const roomCap = 10
-	const written, read, opened = roomCap / 2, roomCap / 2, 2 * roomCap
+	const fit = 10
+	const written, read, opened = fit / 2, fit / 2, 2 * fit
 	ids := createDocuments(t, database, written+read+opened+1)
-	service.roomSlots.limit = roomCap*roomCharge(storedBytes(t, service, ids[0])) + roomHeapFixed/2
+	service.roomSlots.limit = fit*roomCharge(storedBytes(t, service, ids[0])) + roomHeapFixed/2
 	writtenIDs, readIDs, openedIDs := ids[:written], ids[written:written+read], ids[written+read:len(ids)-1]
 	untouched := ids[len(ids)-1]
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
@@ -45,7 +45,7 @@ func TestDocumentsOpenAfterMoreThanTheRoomCapWereTouched(t *testing.T) {
 			t.Fatalf("read document %s: %v", id, err)
 		}
 	}
-	for batch := range slices.Chunk(openedIDs, roomCap/2) {
+	for batch := range slices.Chunk(openedIDs, fit/2) {
 		openInEditor(t, service, httpServer.URL, batch)
 		waitFor(t, 30*time.Second, "the rooms the editor opened to go idle", func() bool {
 			sweepIdleRoomsNow(service)
@@ -64,12 +64,12 @@ func TestDocumentsOpenAfterMoreThanTheRoomCapWereTouched(t *testing.T) {
 	waitForStateToFollowLiveRooms(t, service)
 }
 
-func TestRoomsTheAPIOpenedReleaseTheCapOnceIdle(t *testing.T) {
+func TestRoomsTheAPIOpenedGiveTheirSpaceBackOnceIdle(t *testing.T) {
 	t.Parallel()
 	service, database := newRoomReleaseService(t)
-	const roomCap = 10
-	ids := createDocuments(t, database, 2*roomCap+1)
-	service.roomSlots.limit = roomCap*roomCharge(storedBytes(t, service, ids[0])) + roomHeapFixed/2
+	const fit = 10
+	ids := createDocuments(t, database, 2*fit+1)
+	service.roomSlots.limit = fit*roomCharge(storedBytes(t, service, ids[0])) + roomHeapFixed/2
 	touched, untouched := ids[:len(ids)-1], ids[len(ids)-1]
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
@@ -147,44 +147,23 @@ func TestClosingAnIssueReleasesItsUnsettledDocuments(t *testing.T) {
 func TestAStateReleasedAsALookupFindsItTakesNoWrite(t *testing.T) {
 	t.Parallel()
 	service, id := newTestService(t)
-	actor := model.Actor{Kind: "session", ID: "seeding-session"}
-	released := false
+	var found *roomState
 	service.afterStateLookup = func(room string) {
-		if room != id || released {
+		if room != id || found != nil {
 			return
 		}
-		released = true
+		value, _ := service.rooms.Load(id)
+		found = value.(*roomState)
 		service.releaseIfUnused(room)
 	}
-	ctx := context.Background()
-	tx, err := service.store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the seeding transaction: %v", err)
+	state := service.lockState(id)
+	defer service.unlockState(id, state)
+	if found == nil || !found.released {
+		t.Fatal("the state the lookup found was not released before the lookup locked it, so nothing here is tested")
 	}
-	defer tx.Rollback(ctx)
-	_, ledger := service.Join(ctx, tx)
-	defer ledger.Discard()
-	tree, err := pmdoc.ParseForWrite("", nil)
-	if err != nil {
-		t.Fatalf("parse the seed tree: %v", err)
-	}
-	ledger.seeded(id, renderedTree{tree: tree}, actor, true)
-	if err := ledger.Commit(ctx); err != nil {
-		t.Fatalf("commit the seeding transaction: %v", err)
-	}
-	if !released {
-		t.Fatal("the seed's credit looked the document's state up without the release in between")
-	}
-	value, held := service.rooms.Load(id)
-	if !held {
-		t.Fatal("the seed's author reached no state the service holds")
-	}
-	state := value.(*roomState)
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	if state.released || state.lastActor == nil || *state.lastActor != actor || state.owed == owesNoSave {
-		t.Fatalf("the document's state: released=%t lastActor=%v unsettled=%t, want the seed's author waiting for a settlement",
-			state.released, state.lastActor, state.owed != owesNoSave)
+	if current, held := service.rooms.Load(id); state.released || !held || current != state {
+		t.Fatalf("the lookup answered a state with released=%t that the service holds=%t, want the one the service holds",
+			state.released, held && current == state)
 	}
 }
 

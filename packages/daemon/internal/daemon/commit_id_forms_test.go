@@ -27,7 +27,7 @@ func cifdMalformed() []string {
 	}
 }
 
-const cifdNoIncremental = "Do not pass a preceding revision to `legion review-read diff`; this launch has no proved incremental comparison."
+const cifdNoIncremental = "Do not pass a preceding revision to `\"$(which legion)\" review-read diff`; this launch has no proved incremental comparison."
 
 func cifdRepeatReviewBrief(base, head, mergeBase, previous string) string {
 	var text strings.Builder
@@ -53,7 +53,7 @@ func TestCommitIDFormsRepeatReviewBriefNamesTheWholePreviousHead(t *testing.T) {
 			got := cifdRepeatReviewBrief(base, head, mergeBase, previous)
 			for _, want := range []string{
 				"/runs/earlier-run/reports/confirmed-receipt at revision " + previous + ".\n\n",
-				"\n\nFor this repeat review, run `legion review-read diff " + previous + "`.",
+				"\n\nFor this repeat review, run `\"$(which legion)\" review-read diff " + previous + "`.",
 			} {
 				if !strings.Contains(got, want) {
 					t.Errorf("the repeat review brief omits %q:\n%s", want, got)
@@ -83,7 +83,7 @@ func TestCommitIDFormsRepeatReviewBriefRefusesAnUnprovedPreviousHead(t *testing.
 	}
 	for _, tc := range cases {
 		got := cifdRepeatReviewBrief(tc.base, tc.head, tc.mergeBase, tc.previous)
-		if !strings.Contains(got, "\n\n"+cifdNoIncremental) || strings.Contains(got, "run `legion review-read diff") {
+		if !strings.Contains(got, "\n\n"+cifdNoIncremental) || strings.Contains(got, "run `\"$(which legion)\" review-read diff") {
 			t.Errorf("%s: the brief = %q; want the refusal and no diff command", tc.name, got)
 		}
 	}

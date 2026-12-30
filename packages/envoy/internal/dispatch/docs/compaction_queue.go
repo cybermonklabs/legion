@@ -107,6 +107,7 @@ const (
 	tryLater
 	tryDone
 	tryUnfoldable
+	tryElsewhere
 )
 
 type compactionAttempt struct {
@@ -133,10 +134,11 @@ func (s *Service) tryCompaction(ctx context.Context, room string, retrying bool)
 	}
 	switch result.outcome {
 	case compactCompacted:
-		s.roomFolded(ctx, room)
 		return compactionAttempt{try: tryCompacted, check: check, deleted: result.deleted}
 	case compactDropped, compactBusy:
 		return compactionAttempt{try: tryLater, check: check}
+	case compactElsewhere:
+		return compactionAttempt{try: tryElsewhere, check: check}
 	case compactUnfoldable:
 		return compactionAttempt{try: tryUnfoldable, check: check, unfoldableRows: result.unfoldableRows, unfoldableBytes: result.unfoldableBytes}
 	default:
@@ -151,7 +153,7 @@ func (s *Service) compactionStep(ctx context.Context, room string, retrying bool
 		return compactionNext{kind: compactionAgain}
 	case tryLater:
 		return compactionNext{kind: compactionRetry}
-	case tryDone, tryUnfoldable:
+	case tryDone, tryUnfoldable, tryElsewhere:
 		return compactionNext{kind: compactionDone}
 	}
 	if attempt.check.later == 0 {
@@ -184,9 +186,8 @@ type compactionQueue struct {
 	rooms   map[string]*compactionEntry
 	due     compactionHeap
 	current *compactionEntry
-	idle    chan struct{}
 	shut    bool
-	paused  bool
+	pauseState
 }
 
 type compactionEntry struct {
@@ -214,7 +215,7 @@ func startCompactionQueue(c clock.Clock, step func(ctx context.Context, room str
 
 func (q *compactionQueue) note(room string) {
 	q.mu.Lock()
-	if q.shut || q.paused {
+	if q.shut || q.held() {
 		q.mu.Unlock()
 		return
 	}
@@ -290,7 +291,7 @@ func (q *compactionQueue) take() (*compactionEntry, time.Duration, bool) {
 	if q.shut {
 		return nil, 0, false
 	}
-	if q.paused || len(q.due) == 0 {
+	if q.held() || len(q.due) == 0 {
 		return nil, 0, true
 	}
 	entry := q.due[0]
@@ -298,18 +299,19 @@ func (q *compactionQueue) take() (*compactionEntry, time.Duration, bool) {
 		return nil, wait, true
 	}
 	heap.Pop(&q.due)
-	q.current, q.idle = entry, make(chan struct{})
+	q.current = entry
+	q.stepStarted()
 	return entry, 0, true
 }
 
 func (q *compactionQueue) settle(entry *compactionEntry, next compactionNext) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	close(q.idle)
-	q.current, q.idle = nil, nil
+	q.stepEnded()
+	q.current = nil
 	renoted := entry.renoted
 	entry.renoted = false
-	if q.shut || q.paused || (next.kind == compactionDone && !renoted) {
+	if q.shut || q.held() || (next.kind == compactionDone && !renoted) {
 		if q.rooms[entry.room] == entry {
 			delete(q.rooms, entry.room)
 		}
@@ -359,29 +361,6 @@ func (q *compactionQueue) awaitStopped(ctx context.Context) {
 	case <-q.done:
 	case <-ctx.Done():
 		q.cancel()
-		<-q.done
-	}
-}
-
-func (q *compactionQueue) pause(ctx context.Context) (resume func()) {
-	q.mu.Lock()
-	q.paused = true
-	idle := q.idle
-	q.mu.Unlock()
-	if idle != nil {
-		select {
-		case <-idle:
-		case <-ctx.Done():
-		}
-	}
-	q.mu.Lock()
-	q.dropQueuedLocked()
-	q.mu.Unlock()
-	return func() {
-		q.mu.Lock()
-		q.paused = false
-		q.mu.Unlock()
-		q.signal()
 	}
 }
 

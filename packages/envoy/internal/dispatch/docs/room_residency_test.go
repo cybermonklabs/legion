@@ -300,7 +300,7 @@ func TestARoomOnlyTheAPITouchesLeavesWithinTheIdleTimeout(t *testing.T) {
 		if !resident() {
 			t.Fatalf("the %s did not load the document's room", touch)
 		}
-		waitFor(t, 10*time.Second, fmt.Sprintf("ygo's idle sweep to evict the document's room after the %s, the API's last touch (idle timeout %v)", touch, service.srv.RoomIdleTimeout), func() bool {
+		waitFor(t, 10*time.Second, fmt.Sprintf("the idle pass to close the document's room after the %s, the API's last touch (idle timeout %v)", touch, service.srv.RoomIdleTimeout), func() bool {
 			sweepIdleRoomsNow(service)
 			return !resident()
 		})

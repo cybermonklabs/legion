@@ -1,13 +1,24 @@
 import type { TabDefinition } from "../../components/Tabs";
 import type { IssueTab } from "../refs/page-routes";
 
-export function issueTabs(artifactCount: number): readonly TabDefinition<IssueTab>[] {
+export function issueTabs(
+  artifactCount: number,
+  threads = false,
+  waiting = 0
+): readonly TabDefinition<IssueTab>[] {
   return [
     { id: "dashboard", label: "Dashboard" },
     { id: "spec", label: "Spec" },
     { id: "verification", label: "Verification" },
     { id: "plan", label: "Plan" },
     { id: "conversation", label: "Conversation" },
+    ...(threads
+      ? [
+          waiting === 0
+            ? ({ id: "threads", label: "Threads" } as const)
+            : ({ count: waiting, id: "threads", label: "Threads" } as const),
+        ]
+      : []),
     { id: "children", label: "Children" },
     artifactCount === 0
       ? { id: "artifacts", label: "Artifacts" }

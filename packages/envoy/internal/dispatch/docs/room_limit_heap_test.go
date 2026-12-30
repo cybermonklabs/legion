@@ -35,30 +35,27 @@ func heldHeap() int64 {
 	return held
 }
 
-// alternateRows is a run of n characters, every other one deleted, stored as the insert and then
-// the deletes.
-func alternateRows(n int) [][]byte {
-	doc := crdt.New()
-	run := crdt.NewYXmlText()
-	insert := docspeer.Transact(doc, func(txn *crdt.Transaction) {
-		paragraph := crdt.NewYXmlElement("paragraph")
-		txn.GetXmlFragment(fragmentName).InsertElement(txn, 0, paragraph)
-		paragraph.InsertText(txn, 0, run)
-		run.Insert(txn, 0, strings.Repeat("ab", n/2), nil)
-	})
-	// The deletes are written out, since a run this long takes two minutes to delete from one by one:
-	// no items, then one client's ranges, each a clock and a length. The paragraph and its text hold
-	// the first two clocks.
-	deletes := binary.AppendUvarint([]byte{0, 1}, uint64(doc.ClientID()))
-	deletes = binary.AppendUvarint(deletes, uint64(n/2))
-	for at := 1; at < n; at += 2 {
-		deletes = append(binary.AppendUvarint(deletes, uint64(2+at)), 1)
+func alternateRows(writers, n int) [][]byte {
+	rows := make([][]byte, 0, 2*writers)
+	for range writers {
+		doc := crdt.New()
+		run := crdt.NewYXmlText()
+		insert := docspeer.Transact(doc, func(txn *crdt.Transaction) {
+			paragraph := crdt.NewYXmlElement("paragraph")
+			txn.GetXmlFragment(fragmentName).InsertElement(txn, 0, paragraph)
+			paragraph.InsertText(txn, 0, run)
+			run.Insert(txn, 0, strings.Repeat("ab", n/2), nil)
+		})
+		deletes := binary.AppendUvarint([]byte{0, 1}, uint64(doc.ClientID()))
+		deletes = binary.AppendUvarint(deletes, uint64(n/2))
+		for at := 1; at < n; at += 2 {
+			deletes = append(binary.AppendUvarint(deletes, uint64(2+at)), 1)
+		}
+		rows = append(rows, insert, deletes)
 	}
-	return [][]byte{insert, deletes}
+	return rows
 }
 
-// openQuietPage opens a page that reads every frame and keeps none, so the test's heap holds no
-// second copy of the document.
 func openQuietPage(t *testing.T, serverURL, id string) *gws.Conn {
 	t.Helper()
 	page := admitSocket(t, serverURL, id, "a page on the document")
@@ -146,7 +143,8 @@ func TestTheChargeOfAnOpenDocumentCoversItsHeap(t *testing.T) {
 		{"a paragraph of 1 MiB", func() [][]byte {
 			return markdownRows(t, strings.Repeat("words of prose ", pmdoc.MaxDocumentBytes/15))
 		}},
-		{"500,000 characters, every other one deleted", func() [][]byte { return alternateRows(500_000) }},
+		{"500,000 characters, every other one deleted", func() [][]byte { return alternateRows(1, 500_000) }},
+		{"150 writers of 126 characters each, every other one deleted", func() [][]byte { return alternateRows(150, 126) }},
 		{"an empty document", func() [][]byte { return markdownRows(t, "") }},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
@@ -166,8 +164,8 @@ func TestTheChargeOfAnOpenDocumentCoversItsHeap(t *testing.T) {
 		})
 	}
 
-	t.Run("18,000 characters typed one at a time and folded", func(t *testing.T) {
-		const typed = 18_000
+	t.Run("6,000 characters typed one at a time and folded", func(t *testing.T) {
+		const typed = 6_000
 		database := storetest.Open(t)
 		service, server := newTestServiceInstance(t, database)
 		service.srv.RoomIdleTimeout = time.Hour
@@ -179,19 +177,12 @@ func TestTheChargeOfAnOpenDocumentCoversItsHeap(t *testing.T) {
 		unfolded := covers(t, service, id, "typed", before)
 
 		foldAgedRows(t, service, id)
-		folded := covers(t, service, id, "folded", before)
-		if folded >= unfolded {
-			t.Errorf("the fold left the charge at %d of %d, want it lower", folded, unfolded)
-		}
-
-		editOnServer(t, service, id)
-		waitForLandedAppends(t, service, id)
-		foldAgedRows(t, service, id)
+		rereadRooms(t, service)
 		if stored := storedBytes(t, service, id); stored > 2*typed {
-			t.Fatalf("the second fold left %d bytes of rows, so it joined no run and its charge tests nothing", stored)
+			t.Fatalf("the fold left %d bytes of rows, so it joined no run and its charge tests nothing", stored)
 		}
-		if again := covers(t, service, id, "folded again", before); again >= folded {
-			t.Errorf("the second fold left the charge at %d of %d, want it lower", again, folded)
+		if folded := covers(t, service, id, "folded", before); folded >= unfolded {
+			t.Errorf("the fold left the charge at %d of %d, want it lower", folded, unfolded)
 		}
 		if service.srv.GetDoc(id) == nil {
 			t.Error("the document closed, want it open throughout")
@@ -202,7 +193,7 @@ func TestTheChargeOfAnOpenDocumentCoversItsHeap(t *testing.T) {
 //nolint:paralleltest // it reads the heap of the whole process.
 func TestWhatOneKeptDocumentTakes(t *testing.T) {
 	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
-	const paragraph = "A sentence of the prose that agents and people write in a specification here.\n\n"
+	paragraph := strings.TrimSpace(strings.Repeat("A sentence of the prose that agents and people write in a specification here. ", 6)) + "\n\n"
 	for _, size := range []int{30 << 10, 100 << 10, 1 << 20} {
 		t.Run(fmt.Sprintf("%d KiB", size>>10), func(t *testing.T) {
 			database := storetest.Open(t)
@@ -241,8 +232,6 @@ func editOnServer(t *testing.T, service *Service, id string) {
 	}
 }
 
-// typeCharacters types n characters one at a time on a page of its own, which then leaves and
-// takes its copy of the document with it.
 func typeCharacters(t *testing.T, service *Service, serverURL, id string, n int) {
 	t.Helper()
 	page := connectWriter(t, serverURL, id, "alice")

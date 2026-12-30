@@ -349,6 +349,10 @@ func (s dispatchSettings) mountedSecrets() dispatchMountedSecrets {
 		mounted = append(mounted, dispatchMountedSecret{input: "chatTokenSecret", volume: dispatchChatTokenVolume,
 			files: oneFile("token", func(a *DispatchArgs) pulumi.StringInput { return a.ChatTokenSecret })})
 	}
+	if s.webSearch.key {
+		mounted = append(mounted, dispatchMountedSecret{input: "webSearchKeySecret", volume: dispatchWebSearchKeyVolume,
+			files: oneFile(dispatchWebSearchKeyFile, func(a *DispatchArgs) pulumi.StringInput { return a.WebSearchKeySecret })})
+	}
 	if len(s.legionStateTokens) > 0 {
 		mounted = append(mounted, dispatchMountedSecret{input: "legionStateTokens", volume: dispatchLegionStateTokensVolume,
 			files: func(a *DispatchArgs) []dispatchSecretFile {
@@ -775,6 +779,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.natsReplicas > 0 {
 		appEnv = append(appEnv, valueEnv("ENVOY_NATS_REPLICAS", strconv.Itoa(s.natsReplicas)))
 	}
+	if s.streamsOperatorMade {
+		appEnv = append(appEnv, valueEnv(bus.StreamsOperatorMadeEnvVar, "1"))
+	}
 	if s.consumerNames != "" {
 		appEnv = append(appEnv, valueEnv(core.EnvConsumerNames, s.consumerNames))
 	}
@@ -812,9 +819,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 	if s.appClientID != "" {
 		appEnv = append(appEnv, valueEnv("DISPATCH_APP_CLIENT_ID", s.appClientID), valueEnv("DISPATCH_APP_ID", s.appID), secretEnv("DISPATCH_APP_PEM_B64", s.appKeySecretName, s.appKeySecretKey))
-		if s.verdictAppID != "" {
-			appEnv = append(appEnv, valueEnv("DISPATCH_VERDICT_APP_ID", s.verdictAppID))
-		}
+	}
+	if s.verdictAppID != "" && s.githubRead.profile == "" {
+		appEnv = append(appEnv, valueEnv("DISPATCH_VERDICT_APP_ID", s.verdictAppID))
 	}
 	if s.githubLinkClientSecretName != "" {
 		appEnv = append(appEnv,
@@ -834,6 +841,15 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 			valueEnv("DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE", strconv.Itoa(s.azure.tokensPerMinute)))
 		if args.AzureEmbedDeployment != nil {
 			appEnv = append(appEnv, corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_AZURE_EMBED_DEPLOYMENT"), Value: refuseDispatchSeed(args.AzureEmbedDeployment, dispatch, "azureEmbedDeployment")})
+		}
+		if args.AzureEmbedHedgeDeployment != nil {
+			appEnv = append(appEnv, corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT"), Value: refuseDispatchSeed(args.AzureEmbedHedgeDeployment, dispatch, "azureEmbedHedgeDeployment")})
+		}
+		if s.azure.keepWarmInterval != "" {
+			appEnv = append(appEnv, valueEnv("DISPATCH_EMBED_KEEP_WARM_INTERVAL", s.azure.keepWarmInterval))
+		}
+		if args.AzureEmbedKeepWarmDeployment != nil {
+			appEnv = append(appEnv, corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT"), Value: refuseDispatchSeed(args.AzureEmbedKeepWarmDeployment, dispatch, "azureEmbedKeepWarmDeployment")})
 		}
 	}
 	if key, ok := secrets.byVolume(dispatchAzureKeyVolume); ok {
@@ -864,6 +880,18 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		appMounts = append(appMounts, corev1.VolumeMountArgs{Name: pulumi.String(token.volume), MountPath: pulumi.String("/var/run/secrets/chat-token"), ReadOnly: pulumi.Bool(true)})
 		appVolumes = append(appVolumes, token.csiVolume(s))
 		appGrants = append(appGrants, database.chatTokenAccessor)
+	}
+	if s.webSearch.kind != "" {
+		appEnv = append(appEnv, valueEnv("DISPATCH_WEB_SEARCH_KIND", s.webSearch.kind))
+		if args.WebSearchEndpoint != nil {
+			appEnv = append(appEnv, corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_WEB_SEARCH_ENDPOINT"), Value: refuseDispatchSeed(args.WebSearchEndpoint, dispatch, "webSearchEndpoint")})
+		}
+	}
+	if key, ok := secrets.byVolume(dispatchWebSearchKeyVolume); ok {
+		appEnv = append(appEnv, valueEnv("DISPATCH_WEB_SEARCH_KEY_FILE", dispatchWebSearchKeyDir+"/"+dispatchWebSearchKeyFile))
+		appMounts = append(appMounts, corev1.VolumeMountArgs{Name: pulumi.String(key.volume), MountPath: pulumi.String(dispatchWebSearchKeyDir), ReadOnly: pulumi.Bool(true)})
+		appVolumes = append(appVolumes, key.csiVolume(s))
+		appGrants = append(appGrants, database.webSearchKeyAccessor)
 	}
 	if tokens, ok := secrets.byVolume(dispatchLegionStateTokensVolume); ok {
 		appEnv = append(appEnv, valueEnv("DISPATCH_LEGION_STATE_TOKEN_DIR", dispatchLegionStateTokenDir),
@@ -992,6 +1020,12 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	servingPod := func(container corev1.ContainerArgs) corev1.PodSpecArgs {
 		if s.broker.serviceAccount != "" {
 			container.Env = append(slices.Clone(container.Env.(corev1.EnvVarArray)), valueEnv("DISPATCH_BROKER_SERVICE_ACCOUNT", s.broker.serviceAccount))
+		}
+		if readerEnv := s.githubRead.env(); len(readerEnv) > 0 {
+			if s.verdictAppID != "" {
+				readerEnv = append(readerEnv, valueEnv("DISPATCH_VERDICT_APP_ID", s.verdictAppID))
+			}
+			container.Env = append(slices.Clone(container.Env.(corev1.EnvVarArray)), readerEnv...)
 		}
 		container.Lifecycle, container.StartupProbe, container.LivenessProbe, container.ReadinessProbe = appPreStop, appStartup, appLiveness, appReady
 		return appPod(container)

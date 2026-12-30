@@ -1,5 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
 import type { ArtifactRebuildReport } from "@legion/contracts";
+import type { RowWriter } from "@legion/proof-editor/pending-rows";
 import {
   discardPendingEdits,
   openPendingEdits,
@@ -52,6 +53,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { MarginReadTogether, PageReadTogether } from "../refs/reference-reads-together";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { pendingNotice } from "./connection";
+import { DISPATCH_BUSY } from "./DispatchBusy";
 import { type CreateEditor, createEditor, type EditorHandle } from "./editor";
 import { type DocumentToolbar, ProofDocument } from "./ProofDocument";
 import { DocumentRuntime } from "./runtime";
@@ -87,7 +89,8 @@ async function saveTyped(
   artifactId: string,
   client: number,
   deleteCount: number | undefined,
-  text: string
+  text: string,
+  writer?: RowWriter
 ): Promise<void> {
   const browser = new Y.Doc();
   browser.clientID = client;
@@ -97,7 +100,7 @@ async function saveTyped(
     update = emitted;
   });
   typeInto(browser, text);
-  const stored = await openPendingEdits(artifactId, client, deleteCount);
+  const stored = await openPendingEdits(artifactId, client, deleteCount, writer);
   if (stored === undefined || update === undefined) {
     throw new Error("fake-indexeddb refused to open, or the edit emitted no update");
   }
@@ -885,6 +888,27 @@ test("ProofDocument's connection writes the signed-in login and the document on 
   }
 });
 
+// A rename keeps the artifact's id, so the page keeps its connection, and the store that
+// connection opened writes each later row with the writer the page gave it at connect. A row saved
+// after the rename names the document as it is named then.
+test("ProofDocument's connection names the renamed document on a row it saves after a rename", async () => {
+  const { callbacks, connections, rerender, view } = renderProofDocument();
+  try {
+    await waitFor(() => expect(connections).toHaveLength(1));
+    rerender({ document: { ...artifact, name: "renamed.md", slug: "renamed" } });
+
+    await saveTyped(artifact.id, 3, undefined, " typed", callbacks[0]?.writer);
+
+    expect(connections).toHaveLength(1);
+    expect((await readKeptRows(artifact.id, "alice")).map((row) => row.document)).toEqual([
+      { issue: "CORE-1", name: "renamed.md", slug: "renamed" },
+    ]);
+  } finally {
+    view.unmount();
+    await discardAll(artifact.id);
+  }
+});
+
 test("ProofDocument counts a delete close in the run of refusals it backs off by", async () => {
   const { callbacks, connections, refuse, sync, view } = renderProofDocument();
   try {
@@ -1588,6 +1612,31 @@ test("a pane draws neither prompt for a blocked admission and reports it to its 
   } finally {
     history.view.unmount();
     getArtifactText.mockRestore();
+  }
+});
+
+test("a pane tells its host of a busy answer until it draws the document, then says so itself", async () => {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const releaseBuild = fake.holdBuilds();
+  const reported: string[] = [];
+  const { sync, view } = renderProofDocument({
+    fake,
+    onUnavailable: (reason) => reported.push(reason),
+    surface: "pane",
+  });
+  try {
+    await sync();
+    act(() => fake.callbacks[0]?.onBusy(true));
+    expect(reported).toEqual([DISPATCH_BUSY]);
+    expect(screen.queryByText(DISPATCH_BUSY)).not.toBeInTheDocument();
+
+    releaseBuild();
+    await waitFor(() => expect(fake.editors[0]?.revealed).toBe(true));
+    act(() => fake.callbacks[0]?.onBusy(true));
+    expect(screen.getByText(DISPATCH_BUSY)).toBeInTheDocument();
+    expect(reported).toHaveLength(1);
+  } finally {
+    view.unmount();
   }
 });
 

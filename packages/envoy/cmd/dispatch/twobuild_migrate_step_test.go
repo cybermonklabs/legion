@@ -50,6 +50,9 @@ func TestAFailedMigrateStepLeavesTheEarlierBuildServingEveryRequest(t *testing.T
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, `set local idle_in_transaction_session_timeout = 0`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := holder.Exec(ctx, `lock table projects in access share mode`); err != nil {
 		t.Fatal(err)
 	}
@@ -60,8 +63,7 @@ func TestAFailedMigrateStepLeavesTheEarlierBuildServingEveryRequest(t *testing.T
 		stream.waitForAnswer(t)
 		reads = append(reads, stream)
 	}
-	step := startLaneMigrate(t, binary, b.databaseURL(t), lanePage(t),
-		"DISPATCH_TEST_HOOKS=1", migrateTestRetryBudgetSetting+"=6s")
+	step := startLaneMigrate(t, binary, b.databaseURL(t), lanePage(t), migrateTestRetryBudgetSetting+"=6s")
 	testwait.Eventually(t, "the planted migration waiting for ACCESS EXCLUSIVE on projects", func() bool {
 		select {
 		case <-step.Exited:

@@ -71,6 +71,15 @@ func (s *Service) listRepair(instance *roomInstance, seq uint64, slot *suppressS
 	}
 }
 
+func (instance *roomInstance) hasOpenRepair() bool {
+	if instance == nil {
+		return false
+	}
+	instance.unstoredMu.Lock()
+	defer instance.unstoredMu.Unlock()
+	return len(instance.delivery.repairs) > 0
+}
+
 func (instance *roomInstance) unlistRepair(slot *suppressSlot) {
 	instance.unstoredMu.Lock()
 	defer instance.unstoredMu.Unlock()

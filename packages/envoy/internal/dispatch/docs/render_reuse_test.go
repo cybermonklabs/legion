@@ -407,8 +407,13 @@ func (sh *renderShadow) op(t *testing.T, ctx context.Context, run func(ctx conte
 
 func (sh *renderShadow) write(t *testing.T, ops ...func(ctx context.Context) error) *liveWrite {
 	t.Helper()
+	return sh.writeIn(context.Background(), t, ops...)
+}
+
+func (sh *renderShadow) writeIn(ctx context.Context, t *testing.T, ops ...func(ctx context.Context) error) *liveWrite {
+	t.Helper()
 	var write *liveWrite
-	if err := joinedWrite(sh.service, func(ctx context.Context) error {
+	if err := joinedWriteContext(ctx, sh.service, func(ctx context.Context) error {
 		for _, run := range ops {
 			write = sh.op(t, ctx, run)
 		}
@@ -1084,6 +1089,8 @@ func TestRenderReuseARoomBehindTheHeadRendersThePublish(t *testing.T) {
 	taskB, _ := newTestServiceInstance(t, storetest.SecondProcess(t, database))
 	sh := watchRenders(t, taskA, artifactID)
 	seedServiceText(t, taskA, artifactID, renderReuseDocument())
+	closeDocumentRoom(t, taskA, artifactID)
+	loaded := loadBeforeLock(context.Background(), t, taskA, artifactID, false)
 	if err := taskA.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load task A's room: %v", err)
 	}
@@ -1094,7 +1101,7 @@ func TestRenderReuseARoomBehindTheHeadRendersThePublish(t *testing.T) {
 	}
 	m := sh.measure()
 	cold := false
-	write := sh.write(t, func(ctx context.Context) error {
+	write := sh.writeIn(loaded, t, func(ctx context.Context) error {
 		if err := applyOps(taskA, artifactID, reuseAgent, model.EditOp{Op: "delete", Find: "Paragraph 26 opens the section with enough words"})(ctx); err != nil {
 			return err
 		}

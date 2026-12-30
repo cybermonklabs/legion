@@ -30,6 +30,9 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 	if err != nil {
 		return intake.Result{}, err
 	}
+	if err := e.resumeReleasedAcceptanceArchitects(ctx, tx, owners); err != nil {
+		return intake.Result{}, err
+	}
 	return intake.Result{}, e.recoverLegacyJoinWaits(ctx, tx, owners)
 }
 

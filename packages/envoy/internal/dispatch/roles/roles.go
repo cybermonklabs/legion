@@ -18,6 +18,9 @@ type Set uint8
 
 const All = Set(API | Rooms | Worker)
 
+// Message is the message of the line that each process writes when it starts, with its roles.
+const Message = "dispatch: roles"
+
 const (
 	apiName    = "api"
 	roomsName  = "rooms"

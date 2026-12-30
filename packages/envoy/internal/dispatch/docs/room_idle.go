@@ -10,6 +10,7 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -18,35 +19,27 @@ const (
 	idlePassLongest  = 30 * time.Second
 )
 
-// keptAfterEdit is how long an agent's edit keeps its document open, for the agent that edits next.
 const keptAfterEdit = 30 * time.Minute
 
 func (state *roomState) keptAtLocked(now time.Time) bool {
 	return now.Before(state.keptUntil)
 }
 
-// closeForRebuildWait is how long a rebuild waits for a reader or a save to leave the document it
-// closes. The process that asks for the close waits roomQueryWait for the answer.
 const closeForRebuildWait = 250 * time.Millisecond
 
-// closeForRebuild closes a document that an agent's edit keeps open, where nothing uses it but own,
-// the write that asks, and answers whether the document is closed. It waits for no gate: its caller
-// holds the document's lock, and a forced close holds the gate while it waits for an append that
-// waits for that lock.
-func (s *Service) closeForRebuild(ctx context.Context, room string, own *liveWrite) bool {
+func (s *Service) closeForRebuild(ctx context.Context, q store.Queryer, room string, own *liveWrite) bool {
 	ctx, cancel := context.WithTimeout(withRoomClose(ctx), closeForRebuildWait)
 	defer cancel()
 	for wait := time.Duration(0); ; {
 		if !s.roomHeld(room) {
-			// Only a forced close takes a document away from a write that was read from it, and that
-			// write can then hold text that was never stored.
 			return own == nil || own.cold
 		}
-		if s.refusesRebuild(room, own) {
+		asked := s.roomIdleClock.Now()
+		if s.refusesRebuild(room) || own == nil && s.personsTextOwed(ctx, q, room, asked) {
 			return false
 		}
 		closed, err := s.retireRoom(ctx, room, func(state *roomState, _ *crdt.Doc) bool {
-			return s.idleLocked(state, own) && !s.refusesRebuildLocked(room, state, own)
+			return s.idleLocked(state, own) && !state.refusesRebuildLocked() && (own != nil || s.unusedSince(room, asked))
 		}, retireOptions{tryGate: true, leaveRows: true})
 		if closed {
 			return true
@@ -61,9 +54,7 @@ func (s *Service) closeForRebuild(ctx context.Context, room string, own *liveWri
 	}
 }
 
-// refusesRebuild answers whether waiting cannot help a rebuild of the open document: it still loads,
-// or refusesRebuildLocked says so.
-func (s *Service) refusesRebuild(room string, own *liveWrite) bool {
+func (s *Service) refusesRebuild(room string) bool {
 	if s.srv.GetDoc(room) == nil && s.roomHeld(room) {
 		return true
 	}
@@ -72,18 +63,22 @@ func (s *Service) refusesRebuild(room string, own *liveWrite) bool {
 		return false
 	}
 	defer s.unlockState(room, state)
-	return s.refusesRebuildLocked(room, state, own)
+	return state.refusesRebuildLocked()
 }
 
-// refusesRebuildLocked answers whether no agent's edit keeps the document open, a page has it open,
-// or, where no write asks, it was used in the last minute and holds a page's text that waits for its
-// save.
-func (s *Service) refusesRebuildLocked(room string, state *roomState, own *liveWrite) bool {
-	if state.keptUntil.IsZero() || len(state.connected) > 0 || state.admitting > 0 {
-		return true
+func (state *roomState) refusesRebuildLocked() bool {
+	return state.keptUntil.IsZero() || len(state.connected) > 0 || state.admitting > 0
+}
+
+func (s *Service) personsTextOwed(ctx context.Context, q store.Queryer, room string, now time.Time) bool {
+	if s.unusedSince(room, now.Add(-s.srv.RoomIdleTimeout)) {
+		return false
 	}
-	return own == nil && state.owed == owesPageText &&
-		!s.unusedSince(room, s.roomIdleClock.Now().Add(-s.srv.RoomIdleTimeout))
+	person, err := readLastPerson(ctx, q, room)
+	if err != nil {
+		s.log().Warn("dispatch: read whether a person's text waits for its save; the document stays open", "room", room, "error", err)
+	}
+	return err != nil || person != nil
 }
 
 func (s *Service) keepOpen(state *roomState) {
@@ -93,9 +88,6 @@ func (s *Service) keepOpen(state *roomState) {
 	state.keptUntil = until
 }
 
-// idleLocked answers whether nothing is inside the open document but own, the write that asks for
-// its close; every other caller passes nil. A save that the document owes does not hold it: the
-// stored row that owes it outlives the document, and a closed issue's document never pays it.
 func (s *Service) idleLocked(state *roomState, own *liveWrite) bool {
 	return len(state.parked) == 0 && s.idleButForParkedLocked(state, own)
 }
@@ -113,8 +105,6 @@ func (s *Service) noteRoomUse(room string) {
 	s.roomSlots.noteUseLocked(room, used)
 }
 
-// noteUseLocked marks the newest load of room: an older one, whose document closed, can still be
-// waiting for its unload.
 func (slots *roomSlots) noteUseLocked(room string, used time.Time) {
 	if loads := slots.rooms[room].loads; len(loads) > 0 {
 		loads[len(loads)-1].used = used
@@ -128,8 +118,6 @@ func (s *Service) unusedSince(room string, since time.Time) bool {
 	return len(loads) > 0 && !loads[len(loads)-1].used.After(since)
 }
 
-// armIdlePassLocked arms the next pass where none is armed. The caller holds roomSlots.mu and has a
-// document open. The timer holds the service weakly, so one that a test drops is still collected.
 func (s *Service) armIdlePassLocked() {
 	if s.roomSlots.idlePass != nil || s.stopping.Load() {
 		return
@@ -168,8 +156,6 @@ func (s *Service) stopIdlePass() {
 	}
 }
 
-// closeIdleRooms closes, as of now, each open document that nothing has used for the idle time and
-// that no agent's edit keeps.
 func (s *Service) closeIdleRooms(now time.Time) {
 	since := now.Add(-s.srv.RoomIdleTimeout)
 	ctx := withRoomClose(poolguard.WithTransactionTracking(context.Background()))
@@ -191,12 +177,10 @@ func (s *Service) closeIdleRoom(ctx context.Context, room string, now, since tim
 	idle, parked := s.idleButForParkedLocked(state, nil), len(state.parked) > 0
 	keeps, kept := state.keptAtLocked(now), !state.keptUntil.IsZero()
 	s.unlockState(room, state)
-	// A document that still loads has no Doc yet, and asking to close it would wait for the load.
 	if !idle || s.srv.GetDoc(room) == nil {
 		return
 	}
 	if parked {
-		// With no page left, no later update of one starts their store.
 		s.handOffParked(room)
 		return
 	}

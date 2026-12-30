@@ -44,6 +44,18 @@ go_library(
         "cloudsqlcpu.go",
         "codepaths.go",
         "conditionalreads.go",
+        "continuation.go",
+        "continuation_checkpoints.go",
+        "continuation_client.go",
+        "continuation_cost.go",
+        "continuation_counters.go",
+        "continuation_db.go",
+        "continuation_filtered.go",
+        "continuation_filters.go",
+        "continuation_help.go",
+        "continuation_judge.go",
+        "continuation_quiet.go",
+        "continuation_summary.go",
         "copymeta.go",
         "curves.go",
         "curvetrend.go",
@@ -139,6 +151,7 @@ go_library(
         "stepcheck.go",
         "stubembed.go",
         "tables.go",
+        "tables_help.go",
         "tokens.go",
         "util.go",
         "vmsample.go",
@@ -160,26 +173,34 @@ go_library(
     deps = [
         "//packages/envoy/cipheroauth",
         "//packages/envoy/clock",
+        "//packages/envoy/consumernames",
         "//packages/envoy/httpoutage",
-        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/api/continuation",
         "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/asks/rows",
+        "//packages/envoy/internal/dispatch/docs/docstest/schemapage",
+        "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
         "//packages/envoy/internal/dispatch/store/storetest/listseed",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/usecases/asking",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/nettimeout",
-        "//packages/envoy/internal/session",
         "//packages/envoy/listenerwire",
         "//packages/envoy/loadtest/listenerclient",
         "//packages/envoy/natsconn",
+        "//packages/envoy/relaywire",
+        "//packages/envoy/roleresolution",
+        "//packages/envoy/testnatsstream",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_google_pprof//profile",
         "@com_github_gorilla_websocket//:websocket",
@@ -277,6 +298,63 @@ V2_FORMS_JUDGE = [
     "TestTheV2FormsJudgeJudgesTheWindowsLastFiveMinutesAlone",
 ]
 
+CONTINUATION_COST = [
+    "TestContinuationCopyPostgresSafety",
+    "TestContinuationMeasurementsRefuseAnIncompleteFreshWalk",
+    "TestContinuationPeakSamplingIncludesTheLimitedCaller",
+    "TestTheContinuationBedRecordsWhatTheJobCannotRead",
+    "TestTheContinuationCostRunsEveryTimedPhaseAndDirtyGroupBeforeAnyMeasurementWindow",
+]
+
+CONTINUATION_PAGES = ["TestTheContinuationRunFailsEachGroupWhosePagesAreNotItsLists"]
+
+CONTINUATION_WRONG_LISTS = ["TestTheContinuationRunFailsAListThatIsWrongOnEachPage"]
+
+CONTINUATION_REST = [
+    "TestAContinuationWalkIsRefusedWhereItMissesOrRepeatsAKey",
+    "TestAGroupCountedAboveItsLimitIsJudgedWhateverItsFirstPagesAnswer",
+    "TestAMalformedPageFailsTheListAndACutAnswerFailsTheRun",
+    "TestAWindowWhoseCountersDidNotMoveIsMeasuredAgain",
+    "TestContinuationCheckpointReadCountsACompletedCheckpoint",
+    "TestContinuationCheckpointReadCountsEveryCompletionItsControlShows",
+    "TestContinuationCheckpointReadIsIdleOnlyWhereItsCountHoldsWhatItShows",
+    "TestContinuationCostRestoresAutovacuumAfterItsConnectionWasCancelled",
+    "TestContinuationIssueUpdateCounters",
+    "TestContinuationRunnerEndsWhereTheTeeDies",
+    "TestContinuationRunnerForwardsShutdown",
+    "TestContinuationRunnerGivesNoPassToATestBinaryThatExitsNonzero",
+    "TestContinuationRunnerHoldsAStopUntilBothChildrenStart",
+    "TestContinuationRunnersExitIsItsVerdict",
+    "TestEachPageOfAWalkIsHeldToItsPlaceAndAnEmptyListIsWhole",
+    "TestTheContinuationCheckpointPollNamesEachCheckpointItFound",
+    "TestTheContinuationClientFollowsTheLinkOfEachCapturedPage",
+    "TestTheContinuationClientSendsOneRequestAtATimeAsOneCaller",
+    "TestTheContinuationCostReadsTheServersOwnExecutions",
+    "TestTheContinuationCostRefusesAGroupThatWouldTimeNothingBeforeAnyTiming",
+    "TestTheContinuationCostWaitsForAQuietDatabase",
+    "TestTheContinuationCostWaitsForOneAutovacuumOfIssuesAfterItsLastDirtyGroup",
+    "TestTheContinuationDirtyGroupRefusesASharePastItsBounds",
+    "TestTheContinuationDirtyGroupRunsBetweenAutovacuumOffAndItsReset",
+    "TestTheContinuationFilteredGroupKeepsEachTotalItsFirstPagesAnswered",
+    "TestTheContinuationFirstPageGroupsRequireEachFirstPageToMakeAContinuation",
+    "TestTheContinuationGrowthLimitsFailIndependently",
+    "TestTheContinuationJudgeHoldsEachFilteredGroupOfMoreThanAPage",
+    "TestTheContinuationJudgeHoldsIssueListTimesToOneRowForEachIssue",
+    "TestTheContinuationJudgeNamesEachGroupAndTheGrowth",
+    "TestTheContinuationJudgeNamesTheCheckpointsEachGroupRanBeside",
+    "TestTheContinuationJudgeRequiresEveryCounterPair",
+    "TestTheContinuationPhasesReadTheIssuesPagesRightAfterTheirFirstWait",
+    "TestTheContinuationPhasesWaitForAQuietDatabaseInsideTheirContinuationsLife",
+    "TestTheContinuationRankGroupReadsTheIssuesPagesAndItsWAL",
+    "TestTheContinuationWindowDirtyGroupsRunForEachWindowThatKeepsHalfTheList",
+    "TestTheContinuationWindowVacuumsBeforeEachTryAndRefusesAVacuumInIt",
+    "TestTheCopysRestrictedReaderGetsItsTokenOnACopyMeasuredBefore",
+    "TestTheIssueListSeedsPlanIsRefusedWithNoDatabase",
+    "TestTheSeedRefusesADispatchBuiltWithoutTheListSeedsMigration",
+]
+
+SEED_PROFILE = ["TestTheIssueListSeedWritesTheProfileItIsAsked"]
+
 TENTH_CORPUS = [
     "TestTheIssueListSeedReadsBackItsCorpus",
     "TestTheV2TenfoldCountsCountWhatTheFormsKeepOnTenth",
@@ -292,6 +370,11 @@ go_test(
         "accesslog_v1forms_test.go",
         "cloudsqlcpu_test.go",
         "conditionalreads_test.go",
+        "continuation_cleanup_test.go",
+        "continuation_integrity_test.go",
+        "continuation_measurement_test.go",
+        "continuation_run_test.go",
+        "continuation_test.go",
         "durable_probe_test.go",
         "events_test.go",
         "fixture_json_test.go",
@@ -299,6 +382,7 @@ go_test(
         "guard_personal_other_test.go",
         "guard_test.go",
         "heaponly_test.go",
+        "help_test.go",
         "hold_check_test.go",
         "issuelist_test.go",
         "listener_census_test.go",
@@ -328,17 +412,19 @@ go_test(
         "routecost_test.go",
         "run_test.go",
         "seed_asks_test.go",
+        "seed_tree_test.go",
         "seedfinish_test.go",
         "stubembed_test.go",
         "wholeread_test.go",
     ],
     args = [
         "-test.skip",
-        anchored(DISPATCH_DB + LISTSEED_DB + ["TestTheDurableProbeReadsTheRowsCommitFromPostgres"] + V2_FORMS_JUDGE + TENTH_CORPUS),
+        anchored(DISPATCH_DB + LISTSEED_DB + ["TestTheDurableProbeReadsTheRowsCommitFromPostgres"] + V2_FORMS_JUDGE + TENTH_CORPUS + CONTINUATION_COST + CONTINUATION_PAGES + CONTINUATION_WRONG_LISTS + CONTINUATION_REST + SEED_PROFILE),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "asks-census-2026-12-03.json",  # keep
         "cluster/manifests/oidc-issuer.yaml",  # keep
+        "job/continuation-run.sh",  # keep
         "job/issue-list-job.yaml",  # keep
         "job/issue-list-run.sh",  # keep
         "listener-census-2026-12-03.json",  # keep
@@ -358,12 +444,16 @@ go_test(
         "routes-spec-loop-2026-11-03.txt",  # keep
         "routes-spec-loop-sensitivity-2026-11-07.txt",  # keep
         ":common_scripts",  # keep
+        "//bazel/postgres",  # keep
+        "//bazel/postgres:bin_postgres",  # keep
         "//packages/envoy/cmd/dispatch",  # keep
+        "//packages/envoy/cmd/dispatch-seed",  # keep
         "//packages/envoy/cmd/listener",  # keep
         "//packages/envoy/cmd/listener:listener_test_identity_armed",  # keep
     ],
     embed = [":loadtest_lib"],
     env = {
+        "LOADTEST_PG_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
         "ENVOY_TEST_BINARIES": json.encode([
             {
                 "command": "envoy-listener",
@@ -388,17 +478,25 @@ go_test(
                     "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
                 }],
             },
+            {
+                "command": "dispatch-seed",
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/cmd/dispatch-seed)",
+                }],
+            },
         ]),
     },  # keep
     services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/clock/clocktest",
-        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/continuation",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docstest",
@@ -418,10 +516,12 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest/listseed",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/usecases/asking",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/shellword",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
@@ -490,6 +590,61 @@ go_test_part(
     args = [
         "-test.run",
         anchored([V2_FORMS_JUDGE[1]]),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_continuation_cost_test",
+    size = "small",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored(CONTINUATION_COST),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_continuation_pages_test",
+    size = "small",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored(CONTINUATION_PAGES),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_continuation_wrong_lists_test",
+    size = "small",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored(CONTINUATION_WRONG_LISTS),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_continuation_test",
+    size = "small",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored(CONTINUATION_REST),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_seed_profile_test",
+    size = "small",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored(SEED_PROFILE),
     ],
 )
 
@@ -681,8 +836,8 @@ go_test(
     data = ["routes-spec-loop-2026-11-03.txt"],  # keep
     embed = [":loadtest_lib"],
     deps = [
-        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/relaywire",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
@@ -694,6 +849,16 @@ tool_harness_test(
     size = "small",
     src = "stack.test.sh",
     data = [
+        "job/continuation-run.sh",
+        "job/issue-list-run.sh",
+        "job/lists-run.sh",
+        "job/v2-tenfold-start-state.sh",
+        "parser-flags.sh",
+        "polls-check.sh",
+        "polls-limits.sh",
+        "read-limits.sh",
+        "restart-step.sh",
+        "run-series.sh",
         "run-step.sh",
         "testdata/build-record-before-migrate-step.json",
         "testdata/build-record-migrate-step.json",
@@ -750,6 +915,7 @@ tool_harness_test(
     ) + [
         "commit-trigger.sql",
         "open-docs-2026-11-30.json",
+        "parser-flags.sh",
         ":common_scripts",
         "//scripts/e2e/lib:reads_envoy_loadtest",
         "//scripts/e2e/lib:target_go",
@@ -787,7 +953,10 @@ tool_harness_test(
     data = glob(
         ["vm/**"],
         exclude = ["vm/*.test.sh"],
-    ) + glob(["routes-*.txt"]) + [":common_scripts"],
+    ) + glob(["routes-*.txt"]) + [
+        "parser-flags.sh",
+        ":common_scripts",
+    ],
     deadline = 60,
     parts = "--parts",
     shard_count = 4,
@@ -846,6 +1015,7 @@ exports_files(
     visibility = ["//packages/envoy/internal/dispatch/docs:__pkg__"],
 )
 
+# keep
 exports_files(
     ["cluster/cluster.sh"],
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],

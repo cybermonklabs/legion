@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 type goalHistory struct {
@@ -58,7 +60,7 @@ func goalMainHistory(ctx context.Context, dir, ref string, end time.Time) *goalH
 	for first := true; lines.Scan(); first = false {
 		sha, date, _ := strings.Cut(lines.Text(), " ")
 		at, err := time.Parse(time.RFC3339, date)
-		if len(sha) != 40 || err != nil {
+		if !commitid.Valid(sha) || err != nil {
 			h.ReadError = fmt.Sprintf("git log --first-parent %s gave a line that is no commit: %q", ref, lines.Text())
 			return h
 		}

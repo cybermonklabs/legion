@@ -1,16 +1,41 @@
-//go:build testhooks && !race
+//go:build !race && testhooks
 
 package docs
 
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
+
+const capFillerStructs = maxUpdateItems - 1024
+
+var capFiller = sync.OnceValue(func() []byte { return unmergeableStructs("unmergeable", capFillerStructs) })
+
+func unmergeableStructs(root string, count int) []byte {
+	doc := crdt.New()
+	items := doc.GetArray(root)
+	doc.Transact(func(txn *crdt.Transaction) {
+		for range count {
+			items.Insert(txn, 0, []any{1})
+		}
+	})
+	return crdt.EncodeStateAsUpdateV1(doc, nil)
+}
+
+func appendStructsUpTo(t *testing.T, persist *PgVersioned, artifactID string, want int) {
+	t.Helper()
+	base, err := persist.LoadForEdit(context.Background(), artifactID, crdt.NewClientID())
+	if err != nil || base.Doc == nil {
+		t.Fatalf("load the sequential fixture baseline: %v", err)
+	}
+	appendUpdates(t, persist, artifactID, capFiller(), unmergeableStructs("top-up", want-capFillerStructs-base.Doc.StructCount()))
+}
 
 //nolint:paralleltest // its oversizedHistory fixture peaks at 543 MB of HeapInuse without the race detector (TestAnUndecodableHistoryLoadsAsDocumentUnloadable), so its million structs do not run beside the other tests.
 func TestACatchUpPastTheDecodeCapIsRefusedWithoutChangingHistory(t *testing.T) {
@@ -29,8 +54,8 @@ func TestACatchUpPastTheDecodeCapIsRefusedWithoutChangingHistory(t *testing.T) {
 	if failed == nil {
 		t.Fatal("the refused edit retained no write to inspect")
 	}
-	if failure := failed.state.failure(); !errors.Is(failure, ErrDocumentUnloadable) {
-		t.Fatalf("the unloadable cold fallback recorded room failure %v, want ErrDocumentUnloadable", failure)
+	if failure := failed.state.failure(); !errors.Is(failure, crdt.ErrInvalidUpdate) {
+		t.Fatalf("the unloadable cold fallback recorded room failure %v, want the decode's crdt.ErrInvalidUpdate", failure)
 	}
 }
 
@@ -44,26 +69,15 @@ func TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			service, database, loads, artifactID := newPreloadService(t, preloadedText)
+			service.leaveOwedOnStop = true
 			persist := loads.VersionedStore.(*PgVersioned)
-			base, err := persist.LoadForEdit(context.Background(), artifactID, crdt.NewClientID())
-			if err != nil || base.Doc == nil {
-				t.Fatalf("load the sequential fixture baseline: %v", err)
-			}
-			writer := base.Doc
-			before := writer.StateVector()
-			items := writer.GetArray("unmergeable")
-			fill := maxUpdateItems - writer.StructCount() - strokes - 1
-			writer.Transact(func(txn *crdt.Transaction) {
-				for range fill {
-					items.Insert(txn, 0, []any{1})
-				}
-			})
-			appendUpdates(t, persist, artifactID, crdt.EncodeStateAsUpdateV1(writer, before))
-			run := writer.GetText("keystrokes")
+			appendStructsUpTo(t, persist, artifactID, maxUpdateItems-strokes-1)
+			typist := crdt.New()
+			run := typist.GetText("keystrokes")
 			for range strokes {
-				before := writer.StateVector()
-				writer.Transact(func(txn *crdt.Transaction) { run.Insert(txn, run.Len(), "x", nil) })
-				appendUpdates(t, persist, artifactID, crdt.EncodeStateAsUpdateV1(writer, before))
+				before := typist.StateVector()
+				typist.Transact(func(txn *crdt.Transaction) { run.Insert(txn, run.Len(), "x", nil) })
+				appendUpdates(t, persist, artifactID, crdt.EncodeStateAsUpdateV1(typist, before))
 			}
 			loaded := loadBeforeTheLock(t, service, loads, artifactID)
 			preload := loaded.Value(preloadedEditKey{}).(*preloadedEdit).loaded.Doc
@@ -195,21 +209,9 @@ func TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision(t *testing.T) {
 //nolint:paralleltest // it holds a million-struct history and its folded retry; TestAnUndecodableHistoryLoadsAsDocumentUnloadable measures 543 MB of HeapInuse for one such history without the race detector.
 func TestTheColdCapFallbackKeepsARefusalWithParkedItems(t *testing.T) {
 	service, _, loads, artifactID := newPreloadService(t, preloadedText)
+	service.leaveOwedOnStop = true
 	persist := loads.VersionedStore.(*PgVersioned)
-	base, err := persist.LoadForEdit(context.Background(), artifactID, crdt.NewClientID())
-	if err != nil || base.Doc == nil {
-		t.Fatalf("load the sequential fixture baseline: %v", err)
-	}
-	writer := base.Doc
-	before := writer.StateVector()
-	items := writer.GetArray("unmergeable")
-	fill := maxUpdateItems - writer.StructCount() - 2
-	writer.Transact(func(txn *crdt.Transaction) {
-		for range fill {
-			items.Insert(txn, 0, []any{1})
-		}
-	})
-	appendUpdates(t, persist, artifactID, crdt.EncodeStateAsUpdateV1(writer, before))
+	appendStructsUpTo(t, persist, artifactID, maxUpdateItems-2)
 	peer := crdt.New()
 	peer.Transact(func(txn *crdt.Transaction) { txn.GetArray("gap").Insert(txn, 0, []any{1}) })
 	appendUpdates(t, persist, artifactID, crdt.EncodeStateAsUpdateV1(peer, nil))
@@ -219,7 +221,7 @@ func TestTheColdCapFallbackKeepsARefusalWithParkedItems(t *testing.T) {
 	peer.Transact(func(txn *crdt.Transaction) { txn.GetArray("gap").Insert(txn, 2, []any{3}) })
 	parked := crdt.EncodeStateAsUpdateV1(peer, missing)
 	history := historyCountOf(t, service, artifactID)
-	err = joinedWriteContext(loaded, service, func(joined context.Context) error {
+	err := joinedWriteContext(loaded, service, func(joined context.Context) error {
 		op, err := service.openLiveOperation(joined, artifactID)
 		if err != nil {
 			return err

@@ -207,6 +207,17 @@ func (e *RateLimitError) Message() string {
 	return responseMessage([]byte(e.Body))
 }
 
+// RefusalLogFields is what a refusal's log line may name of the limit (apirefusal.LogFields): the
+// status GitHub answered, the wait in milliseconds, the scope where one is named and whether a
+// recorded limit held the request. Body is GitHub's words and stays out.
+func (e *RateLimitError) RefusalLogFields() []any {
+	fields := []any{"upstream_status", e.Status, "rate_limit_wait_ms", e.Wait.Milliseconds()}
+	if e.Scope != "" {
+		fields = append(fields, "rate_limit_scope", e.Scope)
+	}
+	return append(fields, "rate_limit_held", e.Held)
+}
+
 // AsRateLimit is errors.As(err, &limited) collapsed to one line: delivery's reconcile.go,
 // github_prs.go and intake.go each repeated the same three-line var/errors.As idiom at every
 // point a *RateLimitError must be told apart from every other per-item failure.
@@ -519,6 +530,12 @@ func (e *StatusError) Message() string {
 	return responseMessage([]byte(e.Body))
 }
 
+// RefusalLogFields is the status GitHub answered, the one field a refusal's log line holds of
+// this error, and never GitHub's body.
+func (e *StatusError) RefusalLogFields() []any {
+	return []any{"upstream_status", e.Status}
+}
+
 const shownBodyRunes = 512
 
 // ShownBody is body, text GitHub gave, as a line or an error shows it: whole where it is at most
@@ -531,7 +548,7 @@ const shownBodyRunes = 512
 //
 //   - A refusal's body is cut alone, with the body's size. Every error of this package whose text
 //     holds a body GitHub answered holds it as this shows it (withBody). A reader that finds the
-//     body at the end of such a text (api's gitHubErrorText) finds it as this shows it.
+//     body at the end of such a text (ErrorText) finds it as this shows it.
 //   - A value an answer could not decode, in a time parse error or a JSON type error, is cut
 //     alone, with the value's size. The error still names the layout, or the field and the type
 //     (ShownErr). The reason of a time parse error quotes the text after a valid time, and it is

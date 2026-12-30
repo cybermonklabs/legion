@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const maxQueuedConditionalEdits = 32
@@ -51,7 +52,11 @@ func (g *editGate) full() bool {
 func (s *Service) acquireEditTurn(ctx context.Context, artifactID string, conditional bool) (func(), error) {
 	gate := s.joinEditGate(artifactID)
 	if conditional {
-		if err := s.admitConditionalEdit(ctx, artifactID, gate); err != nil {
+		err := s.admitConditionalEdit(ctx, artifactID, gate)
+		if s.afterConditionalEditAdmission != nil {
+			s.afterConditionalEditAdmission(artifactID)
+		}
+		if err != nil {
 			s.leaveEditGate(artifactID, gate)
 			return nil, err
 		}
@@ -62,7 +67,7 @@ func (s *Service) acquireEditTurn(ctx context.Context, artifactID string, condit
 func (s *Service) awaitEditTurn(ctx context.Context, artifactID string, gate *editGate, conditional bool) (func(), error) {
 	release := func(held bool) {
 		if conditional {
-			s.releaseConditionalEdit(ctx, artifactID, gate, held)
+			s.releaseConditionalEdit(artifactID, gate, held)
 			return
 		}
 		if held {
@@ -164,7 +169,7 @@ func lockConditionalEditQueue(ctx context.Context, tx pgx.Tx, artifactID string)
 	return nil
 }
 
-func (s *Service) releaseConditionalEdit(ctx context.Context, artifactID string, gate *editGate, heldTurn bool) {
+func (s *Service) releaseConditionalEdit(artifactID string, gate *editGate, heldTurn bool) {
 	gate.mu.Lock()
 	gate.queued--
 	gate.mu.Unlock()
@@ -172,7 +177,7 @@ func (s *Service) releaseConditionalEdit(ctx context.Context, artifactID string,
 		gate.turn <- struct{}{}
 	}
 	defer s.leaveEditGate(artifactID, gate)
-	ctx, cancel := s.clock.WithTimeout(context.WithoutCancel(ctx), conditionalEditReleaseTimeout)
+	ctx, cancel := s.clock.WithTimeout(poolguard.WithTransactionTracking(context.Background()), conditionalEditReleaseTimeout)
 	defer cancel()
 	gate.write.Lock()
 	defer gate.write.Unlock()

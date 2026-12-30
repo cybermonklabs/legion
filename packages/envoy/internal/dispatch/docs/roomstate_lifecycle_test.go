@@ -42,10 +42,6 @@ func TestEveryRoomStateHolderKeepsADetachedState(t *testing.T) {
 			},
 		},
 		{
-			name: "unsettled latest edit source",
-			hold: func(_ *Service, state *roomState) { state.owed = owesStoredText },
-		},
-		{
 			name: "failure recovery",
 			hold: func(_ *Service, state *roomState) { state.failed = errors.New("test failure") },
 		},

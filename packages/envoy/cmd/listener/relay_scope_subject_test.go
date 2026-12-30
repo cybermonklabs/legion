@@ -116,14 +116,14 @@ func requireHosted(t *testing.T, client *relaySocketClient, eventID string) rela
 
 func (rig *relayScopeRig) requireWithheldAtTheSocket(t *testing.T, client *relaySocketClient, tap *sessionStandIn, sessionID, eventID, scope string) {
 	t.Helper()
+	marker, _ := rig.owner.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 	sent := tapNext(t, tap)
 	if sent.item.EventID != eventID {
-		t.Fatalf("the relay's next frame carries %s, want the copy %s", sent.item.EventID, eventID)
+		t.Fatalf("the relay's next frame carries %s, want the copy %s, before the marker %s", sent.item.EventID, eventID, marker.EventID)
 	}
 	if got := sent.msg.Header.Values(scopeSubjectHeader); len(got) != 1 || got[0] != scope {
 		t.Errorf("the relay's frame of %s names %s %q, want %s", eventID, scopeSubjectHeader, got, scope)
 	}
-	marker, _ := rig.owner.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 	requireHosted(t, client, marker.EventID)
 	tapNext(t, tap)
 }
@@ -151,6 +151,9 @@ func TestTheScopeSubjectCarriesACopysProjectsAcrossTheRelayToItsSocket(t *testin
 		const session = "ses_scope_projected"
 		client, tap := rig.open(t, session, []string{relaySocketProject}, []string{relaySocketProject})
 		hidden := relaySocketOtherProject + "-2"
+		answered, _ := rig.owner.storeEvent(t, contracts.LegacyAgentSubject(session))
+		requireHosted(t, client, answered.EventID)
+		tapNext(t, tap)
 		form := formSubject(t, relaySocketProject, session)
 		data := routed(t, issueEvent(relaySocketProject, "issue.updated", model.IssueEventPayload{Issue: model.Issue{
 			Key: relaySocketProject + "-1", Title: "The session's issue", Status: "todo", Parent: &hidden,

@@ -16,6 +16,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -816,6 +817,14 @@ export function ProofDocument({
     return () => onToolbarChange?.(undefined);
   }, [onToolbarChange, page]);
 
+  // The document each row this page saves names, as it stands when the row is saved: the writer
+  // the connection gets reads it at each save, so the rows a connection saves after a rename, which
+  // keeps the artifact's id and reconnects nothing, name the new name.
+  const writerDocument = useEffectEvent(() => ({
+    issue: owner.kind === "issue" ? owner.key : null,
+    name: artifact.name,
+    slug: artifact.slug,
+  }));
   useLayoutEffect(() => () => sessionRef.current?.takeUnreadInput(), []);
 
   useEffect(() => {
@@ -1050,7 +1059,7 @@ export function ProofDocument({
             },
             onBusy: (refused) => {
               if (!mounted || currentSync !== sync) return;
-              if (refused && !page && !sync.synced) {
+              if (refused && !page && editor === undefined) {
                 onUnavailableRef.current?.(DISPATCH_BUSY);
                 return;
               }
@@ -1102,10 +1111,8 @@ export function ProofDocument({
               }
             },
             writer: {
-              document: {
-                issue: owner.kind === "issue" ? owner.key : null,
-                name: artifact.name,
-                slug: artifact.slug,
+              get document() {
+                return writerDocument();
               },
               login: userRef.current.login,
             },
@@ -1161,10 +1168,6 @@ export function ProofDocument({
                         kind: "comment",
                       });
                     }
-                    default:
-                      throw new Error(
-                        `Dispatch renders mark threads in the margin; popover action ${action.kind} cannot fire`
-                      );
                   }
                 },
                 onMarkClick: (markId) => marginRef.current.focusItemForMark(markId),

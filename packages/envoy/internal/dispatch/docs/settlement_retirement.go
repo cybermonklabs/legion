@@ -12,6 +12,7 @@ func (s *Service) retireSettlementRoom(room string) {
 	if s.stopping.Load() {
 		return
 	}
+	defer s.closeOverLimit()
 	state := s.lockExistingState(room)
 	if state == nil {
 		return
@@ -38,11 +39,7 @@ func (s *Service) retireSettlementRoom(room string) {
 }
 
 type retireOptions struct {
-	// tryGate gives up where the document's gate is taken: a forced close can hold it until an append
-	// gets the document's lock.
-	tryGate bool
-	// leaveRows closes the document without folding its stored rows, since what waits for the close
-	// would wait for the fold too.
+	tryGate   bool
 	leaveRows bool
 }
 
@@ -51,18 +48,15 @@ type retirement struct {
 	leaveRows bool
 }
 
-// retireRoom closes room's open document when may, asked with the document's record held, answers
-// true for it. A save or a write that starts meanwhile waits for the close.
 func (s *Service) retireRoom(ctx context.Context, room string, may func(state *roomState, held *crdt.Doc) bool, how retireOptions) (retired bool, err error) {
 	var reserved *roomState
 	var retireErr error
-	// The embedded server's Apply, since a close that is declined must not count as a use.
 	err = s.srv.Server.Apply(ctx, room, func(held *crdt.Doc, _ func(func(*crdt.Transaction))) {
 		if s.retireEntered != nil {
 			s.retireEntered(room)
 		}
 		var waitErr error
-		retired, retireErr = s.srv.retireInstance(room, held, how.tryGate, func() bool {
+		retired, retireErr = s.srv.retireInstance(ctx, room, held, how.tryGate, func() bool {
 			reserved, waitErr = s.reserveRetirement(ctx, room, held, may, how.leaveRows)
 			if reserved != nil && s.afterRetireReserved != nil {
 				s.afterRetireReserved(room)
@@ -118,12 +112,7 @@ func (s *Service) awaitRetirement(ctx context.Context, room string, retiring *re
 	if s.awaitingRetirement != nil {
 		s.awaitingRetirement(room)
 	}
-	select {
-	case <-retiring.done:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return s.awaitEarlierWork(ctx, "the retirement of the document's room", retiring.done)
 }
 
 func (s *Service) takeUpSettlementRoom(_ context.Context, room string) {

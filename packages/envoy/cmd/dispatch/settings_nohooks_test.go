@@ -1,0 +1,15 @@
+//go:build !testhooks
+
+package main
+
+import (
+	"testing"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+)
+
+func requireDocumentCap(*testing.T, *docs.Service, string, string, int) {
+}
+
+func giveUpOIDCAt(*bootConfig, clock.Deadline) {}
