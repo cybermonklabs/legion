@@ -314,7 +314,7 @@ func TestAStartThatCannotCompareThePrivateProjectsServes(t *testing.T) {
 		t.Parallel()
 		restored := newRestoredStart(t, "ONE")
 		proxy := testnats.StartProxy(t, restored.nats)
-		asked := proxy.Withhold("$JS.API.STREAM.INFO.KV_"+bus.PrivateProjectsBucket, "")
+		asked := proxy.Withhold("$JS.API.STREAM.INFO.KV_"+topology.PrivateProjectsBucket, "")
 		process, first := restored.start(t, proxy.URL())
 		testwait.Receive(t, "the list's connection to ask for its bucket", asked.Held())
 		proxy.Freeze()
