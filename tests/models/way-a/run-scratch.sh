@@ -125,6 +125,31 @@ near() { export file=$d/way_a_near.qnt; "$q" typecheck "$file" || return 1; rm -
   cat "$work"/near.0x9?; [ -s "$work/broken" ] || return 0
   sort -u "$work/broken" | xargs -P "${P:-6}" -L 1 bash -c 'short "$@"' _; cat "$work"/brief.* | head -"${TRACE:-4000}"; return 1; }
 
+# The planted faults of the shared part. A fault is caught where its run fails on the form and passes on the copy, in one
+# of the modes of its row.
+copy_of() { local f=$1 mode=$2 sess=$3 n="$1.$2.$3" x="$m"
+  if [ "$f" != none ]; then variant "$n-f" "s/^  pure val FAULT = \"none\"\$/  pure val FAULT = \"$f\"/" "$x" || return 1; x="$work/v/$n-f/way_a.qnt"; fi
+  if [ "$mode" != batch ]; then variant "$n-m" "s/^  pure val MODE = \"batch\"\$/  pure val MODE = \"$mode\"/" "$x" || return 1; x="$work/v/$n-m/way_a.qnt"; fi
+  if [ "$sess" = one ]; then variant "$n-s" 's/^  pure val SESSIONS = Set("s1", "s2")$/  pure val SESSIONS = Set("s1")/' "$x" || return 1; x="$work/v/$n-s/way_a.qnt"; fi
+  echo "$x"; }
+export -f copy_of
+basefaults() { local f mod mode names
+  awk -F'\t' '{n = split($4, ms, ","); for (i = 1; i <= n; i++) {k = $1 "\t" $3 "\t" ms[i]; a[k] = a[k] (a[k] == "" ? "" : "|") $2; b = $3 "\t" ms[i]; if (!((b, $2) in s)) {s[b, $2] = 1; c[b]++; g = "none\t" b "\t" int((c[b] - 1) / 15); d[g] = d[g] (d[g] == "" ? "" : "|") $2}}}
+    END {for (k in a) print k "\t" a[k]; for (g in d) {split(g, p, "\t"); print p[1] "\t" p[2] "\t" p[3] "\t" d[g]}}' $d/base-rows.tsv | sort |
+    while IFS=$'\t' read -r f mod mode names; do x=$(copy_of "$f" "$mode" two) || { echo "BAD $f" >&2; continue; }; printf '%s\t%s\t%s\t%s\n' "$x" "$mod" "$f.$mode" "$names"; done | work_off > "$work/base.got"
+  awk -F'\t' 'NR == FNR {split($0, g, " "); got[g[1], g[2], g[3]] = g[4]; next} {n = split($4, ms, ","); for (i = 1; i <= n; i++) {o = got["none." ms[i], $3, $2]; v = got[$1 "." ms[i], $3, $2]; w = o == "red" && v == "green"; print (w ? "CAUGHT" : "NOT"), $1, $2, $3, ms[i], "form=" o, "copy=" v; all[$1] = 1; if (w) c[$1] = 1}}
+    END {for (f in all) {t++; if (f in c) k++; else print "UNCAUGHT", f}; print "faults=" t, "caught=" k; exit k < t}' "$work/base.got" $d/base-rows.tsv; }
+sim_one() { local f main init mode sess inv x t=$SECONDS out e bad; IFS=$'\t' read -r f main init mode sess inv <<< "$1"
+  x=$(copy_of "$f" "$mode" "$sess") || { echo "BAD $f $main"; return; }
+  case $inv in core) inv=$corenames;; paths) inv="AtLeastOnceP DirectMailPrivate";; marks) inv="MarkedNotFrozenWithMail MarkedWokenForMail NothingMeansHandled";; esac
+  out="$work/sim.$f.$main.$init.$mode"
+  timeout -k 10 "$LIMIT" "$q" run "$x" --main "$main" --init "$init" --invariants $inv --max-samples "${BASESAMPLES:-20000}" --max-steps 60 --seed 0x51a7 --verbosity 2 > "$out" 2>&1; e=$?
+  bad=$(tac "$out" | awk '/^\[State/{exit} 1' | grep -oE '\w+' | sort -u | grep -xF "$(tr ' ' '\n' <<< "$inv" | grep .)" | tr '\n' ' ')
+  [ $e = 0 ] && bad=""
+  echo "SIM $f $main $init $mode $sess exit=$e broken=[$bad] seconds=$((SECONDS-t))"; [ $e -gt 1 ] && tail -3 "$out" | cut -c1-200; return 0; }
+export -f sim_one
+basesims() { export corenames="$(echo $core)"; xargs -d '\n' -P 4 -I{} bash -c 'sim_one "$1"' _ {} < $d/base-sims.tsv | sort; }
+
 step typecheck timeout -k 10 "$LIMIT" "$q" typecheck "$m" || exit 1
 new='^rs(NewEntryAtThrough|NewEntryBelowThrough|OneLossNewEntry|AnswerBeforeStartLoss|AnswerAfterStartLoss|AnswerBeforeBucketLoss|GapNotedAfterRestore|RoomMadeBeforeRestore|NoListBesideLost|LostListBackFirst|BaseLostAfterLook|BaseLostNextCall|BeganResetEachHour|BeganResetToZero|BeganSetAnewIsCause|EndBackNotNew|EndBesidePresence|EndGoesBack|FirstListBackIsNew|FullRecordPairMakesRoom|HandoverKeepsNumberNewLog|HandoverKeepsNumberSameLog|HandoverNumberTaken|NewLogBesidePresence|NinetyPlaceLost|NoListAfterLogBack|NoneBeforeLaterBegan|NoneBeforeOtherLog|PlaceLostKeepsRows|PlaceLostNoCopyTwice|PlaceLostRunningOwner|RecordNamesNewMailbox|RenewedBackNotNew|RenewedListBack|RowAndPlaceLost|RowAndPlaceLostNew|StopAfterPresence|TakenUpBesidePresence)CaseTest$'
 for want in "$@"; do
@@ -137,6 +162,8 @@ for want in "$@"; do
     controls) step controls formred controls '^rs(ListBeforePresence|PresenceAtEachStart|PresenceWithdrawn|UnconfirmedPresence|OwnEndRenewed|OneLossNewEntry|TwoLossesLaterStart|OldAnswerCounts|PresentMailboxJudged|ListBesideLost|BaseJudgedAtAnswer|BeganFromNewPlace|BeganResetToPlace|EndCountsAsNew|HandoverLosesNumber|HandoverTakenNumber|ListKeepsFirst|NewDespiteMailbox|OldMailboxIdKept|RowGoesBack|WrittenBackIsNew)FaultControl$' || rc=1 ;;
     broken) step broken items_green broken '^rs.*Counterexample$' || rc=1 ;;
     faults) step faults table "$m" $d/faults-new.tsv || rc=1 ;;
+    basefaults) step basefaults basefaults || rc=1 ;;
+    basesims) step basesims basesims || rc=1 ;;
     oldfaults) step oldfaults table "$m" $d/faults-old.tsv || rc=1 ;;
     peel:*) step peel peels ${want#peel:} || rc=1 ;;
     near) step near near || rc=1 ;;
