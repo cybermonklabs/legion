@@ -132,7 +132,7 @@ func (c *cache) defaultBranchRewritten(ctx context.Context, before string) (bool
 	if err != nil {
 		return false, err
 	}
-	if before == after {
+	if before == after || len(before) != len(after) {
 		return false, nil
 	}
 	unreached, err := workspace.CacheGit(ctx, c.opts.Run, c.dir, "rev-list", "--max-count=1", before, "--not", after)

@@ -53,6 +53,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -65,6 +66,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -626,7 +628,7 @@ func TestTheOutboxPublishesEachEventOnceAcrossBothProcesses(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = holderSub.Unsubscribe() })
 	lane := make(chan contracts.Envelope, 256)
-	laneSub, err := conn.Subscribe(contracts.RoleTopicPrefix+outboxRoleLane, func(msg *natsgo.Msg) {
+	laneSub, err := conn.Subscribe(contracts.RoleTopicPrefix+">", func(msg *natsgo.Msg) {
 		var item contracts.Envelope
 		if err := json.Unmarshal(msg.Data, &item); err == nil {
 			lane <- item
@@ -694,7 +696,7 @@ func TestTheOutboxPublishesEachEventOnceAcrossBothProcesses(t *testing.T) {
 	received := collectEnvelopesThrough(t, forwards, marker)
 	perEvent := map[string]int{}
 	for _, item := range received {
-		if item.Topic != contracts.RoleTopicPrefix+outboxRoleLane {
+		if item.Topic != subjectnamestest.RoleTopic(outboxRoleLane) {
 			t.Errorf("the holder received a forward of event %s on topic %q, want the role's", item.SourceEventID, item.Topic)
 		}
 		perEvent[item.SourceEventID]++
@@ -1378,6 +1380,7 @@ func TestOneProcessPublishesTheOutboxAtATime(t *testing.T) {
 
 	held := map[*dispatchProcess][]publishingPeriod{}
 	logged := map[*dispatchProcess][]outboxLine{}
+	pair.awaitLinesQueuedSoFar(t)
 	for _, process := range []*dispatchProcess{pair.a, pair.b} {
 		logged[process] = process.outboxLines(t)
 	}
@@ -2095,6 +2098,7 @@ func TestAFrozenPublisherSendsNothingWhenItResumes(t *testing.T) {
 				session.id, frame.owner, frame.event, frame.kind, frame.at.Sub(resumed).Round(time.Millisecond))
 		}
 	}
+	publisher.awaitLinesQueuedSoFar(t)
 	for _, line := range publisher.outboxLines(t) {
 		switch {
 		case line.message == sentBatch && line.started.After(stopped):
@@ -2415,6 +2419,7 @@ func TestOneProcessBindsEachDeliveryDurableAndTheOtherStandsBy(t *testing.T) {
 	requireOneBinderThroughout(t, pair, js, bindings, holders)
 
 	waitForLease(t, pair, leaseRan, "delivery-reconcile")
+	pair.awaitLinesQueuedSoFar(t)
 	for _, process := range []*dispatchProcess{pair.a, pair.b} {
 		if errorLines := process.linesMatching(logLineStarting("dispatch delivery:").at("ERROR")); len(errorLines) > 0 {
 			t.Errorf("%s logged a delivery error while the reconcile read GitHub:\n%s",
@@ -2498,9 +2503,6 @@ func TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables(t *testing.T
 		}
 		subjects[durable] = binding.subject
 	}
-	if waiting.loggedLine(logLine(listeningMessage)) {
-		t.Fatalf("the process refused admission serves; the row needs it still waiting:\n%s", waiting.Output.String())
-	}
 	select {
 	case <-waiting.Exited:
 		t.Fatalf("the process refused admission %s before the row stopped it, having outlasted the %v its admission wait is given:\n%s",
@@ -2513,6 +2515,9 @@ func TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables(t *testing.T
 	stopped := time.Now()
 	if code := waiting.Cmd.ProcessState.ExitCode(); code != 0 {
 		t.Fatalf("a process stopped while waiting for admission exited %d, want 0:\n%s", code, waiting.Output.String())
+	}
+	if waiting.loggedLine(logLine(listeningMessage)) {
+		t.Fatalf("the process refused admission served before its stop; the row needs it still waiting:\n%s", waiting.Output.String())
 	}
 	for _, durable := range deliveryDurables {
 		hold, err := readDurableHold(reading, pair.database, durable)
@@ -2656,6 +2661,7 @@ func TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed(t *testing.T) {
 		}
 	}
 	reading := testwait.Context(t)
+	frozen.awaitLinesQueuedSoFar(t)
 	for _, durable := range deliveryDurables {
 		if bound := deliveryOutcomeFor(frozen, durable).bound; len(bound) > boundBeforeFreeze[durable] {
 			t.Errorf("the resumed process logged a bind of %s it had not logged before it was frozen, when the durable is the other process's under its hold:\n%s\n%s",
@@ -3029,6 +3035,11 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 		t.Errorf("%s was %s before the envelope was published and is %s once it was acknowledged, want the same deliver subject, one subscriber on it and the same holder, which leave no second subscriber the envelope was handed to.\n%s",
 			durable, binding, after, pair.buffers())
 	}
+	pair.awaitLinesQueuedSoFar(t)
+	if bound := deliveryOutcomeFor(standby, durable).bound; len(bound) > 0 {
+		t.Errorf("%s bound %s, whose hold stayed %s's through the NATS outage and after it:\n%s\n%s",
+			pair.name(standby), durable, pair.name(holder), strings.Join(bound, "\n"), pair.buffers())
+	}
 	if byHolder, byStandby := intakeHandlings(holder, subject), intakeHandlings(standby, subject); byHolder != 1 || byStandby != 0 {
 		t.Errorf("the one envelope published on %s after the restore was handled %d times by %s, which delivers from %s, and %d times by %s, which stands by for it, want once and none:\n%s",
 			subject, byHolder, pair.name(holder), durable, byStandby, pair.name(standby), pair.buffers())
@@ -3153,7 +3164,12 @@ func requireOneBinderThroughout(t *testing.T, pair *dispatchPair, js natsgo.JetS
 		}
 		return readWith(bindings, lazyText(pair.buffers)), advanced && time.Since(started) >= oneBinderWindow
 	}).read
+	pair.awaitLinesQueuedSoFar(t)
 	for _, durable := range deliveryDurables {
+		if standby := pair.other(holders[durable]); len(deliveryOutcomeFor(standby, durable).bound) > 0 {
+			t.Errorf("%s bound %s within the window %s delivered from it under the durable's hold:\n%s",
+				pair.name(standby), durable, pair.name(holders[durable]), pair.buffers())
+		}
 		t.Logf("%s's saved start went from %d to %d under one binder: %s", durable,
 			first[durable].hold.savedStart(), last[durable].hold.savedStart(), last[durable])
 	}
@@ -3433,6 +3449,12 @@ const (
 	leaseSkipped = "dispatch duty: leased pass skipped"
 )
 
+func (p *dispatchPair) awaitLinesQueuedSoFar(t *testing.T) {
+	t.Helper()
+	p.a.awaitLinesQueuedSoFar(t)
+	p.b.awaitLinesQueuedSoFar(t)
+}
+
 func countLease(p *dispatchProcess, message, lease string) int {
 	return len(p.linesMatching(logLine(message, "lease", lease)))
 }
@@ -3458,6 +3480,7 @@ func waitForLeaseInEach(t *testing.T, pair *dispatchPair, message, lease string,
 
 func requireLeasedOnce(t *testing.T, pair *dispatchPair, lease string) {
 	t.Helper()
+	pair.awaitLinesQueuedSoFar(t)
 	ranA, ranB := countLease(pair.a, leaseRan, lease), countLease(pair.b, leaseRan, lease)
 	skippedA, skippedB := countLease(pair.a, leaseSkipped, lease), countLease(pair.b, leaseSkipped, lease)
 	t.Logf("%s: A ran %d skipped %d, B ran %d skipped %d", lease, ranA, skippedA, ranB, skippedB)
@@ -3475,6 +3498,7 @@ func requireLeasedOnce(t *testing.T, pair *dispatchPair, lease string) {
 
 func requireLeasedOncePerPeriod(t *testing.T, pair *dispatchPair, lease string) {
 	t.Helper()
+	pair.awaitLinesQueuedSoFar(t)
 	passes := map[string][]string{}
 	for name, process := range map[string]*dispatchProcess{"A": pair.a, "B": pair.b} {
 		for _, line := range process.linesMatching(logLine(leaseRan, "lease", lease)) {
@@ -3581,10 +3605,12 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 			pair.a.Output.String(), pair.b.Output.String())
 	}
 	waitForLease(t, pair, leaseSkipped, "reference-excerpts")
+	pair.awaitLinesQueuedSoFar(t)
 	if ran := countLease(pair.a, leaseRan, "reference-excerpts") + countLease(pair.b, leaseRan, "reference-excerpts"); ran != 0 {
 		t.Errorf("a reference-excerpt pass reported running %d times while the one holding the lease is still inside the reference_excerpt_freshness lock", ran)
 	}
 	waitForLease(t, pair, leaseSkipped, "search-term-stats")
+	pair.awaitLinesQueuedSoFar(t)
 	if ran := countLease(pair.a, leaseRan, "search-term-stats") + countLease(pair.b, leaseRan, "search-term-stats"); ran != 0 {
 		t.Errorf("a term-statistics pass reported running %d times while the one holding the lease is still inside the search_term_totals lock", ran)
 	}
@@ -3594,6 +3620,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 			pair.a.Output.String(), pair.b.Output.String())
 	}
 	waitForLease(t, pair, leaseSkipped, "block-index")
+	pair.awaitLinesQueuedSoFar(t)
 	if ran := countLease(pair.a, leaseRan, "block-index") + countLease(pair.b, leaseRan, "block-index"); ran != 0 {
 		t.Errorf("a block-index pass reported running %d times while the one holding the lease is still inside the document_block_versions lock", ran)
 	}
@@ -3652,7 +3679,7 @@ func TestTheSuggestionOutcomeSweepSerialisesOnTheCursorAcrossBothProcesses(t *te
 	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
 	gate := lockTables(t, pair.database, "exclusive", "suggestion_outcome_cursor")
-	pair.start(t, nil)
+	pair.start(t, map[string]string{"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD": "100ms"})
 
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -3663,15 +3690,24 @@ func TestTheSuggestionOutcomeSweepSerialisesOnTheCursorAcrossBothProcesses(t *te
 	if err := gate.Rollback(context.Background()); err != nil {
 		t.Fatalf("release the cursor the passes are waiting on: %v", err)
 	}
-	waitUntil(t, 60*time.Second, "the cursor the first pass out of the lock advanced", func() bool {
+	waitUntil(t, 60*time.Second, "the first pass out of the lock to advance the cursor, and both passes to end their transactions", func() bool {
 		var cursor *int64
-		if err := pair.database.Pool.QueryRow(context.Background(), `select event_id from suggestion_outcome_cursor`).Scan(&cursor); err != nil {
-			t.Fatalf("read the cursor: %v", err)
+		var passing bool
+		if err := pair.database.Pool.QueryRow(context.Background(), `select event_id, exists (
+			select from pg_locks where relation = 'suggestion_outcome_cursor'::regclass and pid <> pg_backend_pid()
+			and database = (select oid from pg_database where datname = current_database())
+		) from suggestion_outcome_cursor`).Scan(&cursor, &passing); err != nil {
+			t.Fatalf("read the cursor and the transactions that hold its table: %v", err)
 		}
-		return cursor != nil
+		return cursor != nil && !passing
 	})
+	next := lockTables(t, pair.database, "exclusive", "suggestion_outcome_cursor")
+	if _, err := pair.database.Pool.Exec(testwait.Context(t), `select pg_notify($1, '')`, events.EventsChannel); err != nil {
+		t.Fatalf("wake each process's next suggestion-outcome pass: %v", err)
+	}
+	storetest.WaitForLockWaiters(t, next, 2)
+	pair.awaitLinesQueuedSoFar(t)
 	for name, process := range map[string]*dispatchProcess{"A": pair.a, "B": pair.b} {
-		process.awaitLinesQueuedSoFar(t)
 		if failed := strings.Count(process.Output.String(), "suggestion outcome sweep failed"); failed != 0 {
 			t.Errorf("process %s logged %d failed suggestion-outcome passes:\n%s", name, failed, process.Output.String())
 		}

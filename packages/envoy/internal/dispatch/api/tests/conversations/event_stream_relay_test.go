@@ -312,6 +312,42 @@ func TestLiveAskEventFrameCarriesTheReadTimeFields(t *testing.T) {
 	}
 }
 
+// A stored node.changed that does not decode reaches the page naming no node, live and replayed, and
+// the event committed after it arrives too: an error for the first would hold back every later one.
+func TestANodeChangedThatDoesNotDecodeHoldsBackNoLaterEvent(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{}, nil)
+	issue := testserver.CreatePlainIssue(t, rig.Handler, "TEST")
+	since := apitest.EventHead(t, rig.Database)
+	live := rig.Dial(t, apitest.WithBearer("agent-token"))
+	testserver.SubscribeEvents(t, live, "events", new(since))
+	if _, err := rig.Database.Pool.Exec(t.Context(), `
+		with moved as (update issues set last_seq = last_seq + 1 where key = $1 returning last_seq)
+		insert into events (issue_key, seq, type, actor, payload, notify)
+		select $1, last_seq, 'node.changed', '{"kind":"user","id":"alice"}', '{"nodes":[{"address":7,"text":"PRIVATE_NODE_WORDS"}],"by_person":true}', true
+		from moved
+	`, issue); err != nil {
+		t.Fatalf("store a node.changed that does not decode: %v", err)
+	}
+	apitest.RenameIssue(t, rig.Handler, issue, "Renamed after it")
+
+	replay := rig.Dial(t, apitest.WithBearer("agent-token"))
+	testserver.SubscribeEvents(t, replay, "events", new(since))
+	for name, client := range map[string]*testserver.SocketClient{"live": live, "replayed": replay} {
+		frame, _ := testserver.EventOfType(t, client, "events", "node.changed")
+		var event struct {
+			Payload json.RawMessage `json:"payload"`
+		}
+		if err := json.Unmarshal(frame.Event, &event); err != nil {
+			t.Fatalf("%s: decode the node.changed frame %s: %v", name, frame.Event, err)
+		}
+		if string(event.Payload) != `{"nodes":[]}` {
+			t.Errorf("%s: the node.changed carries %s, want no node", name, event.Payload)
+		}
+		testserver.EventOfType(t, client, "events", "issue.updated")
+	}
+}
+
 // TestARelayReadThatFailsIsReadAgainAfterItsRetryOnItsClock: a generation's read that fails is read
 // again events.EventRelayRetry later, and that wait runs on the relay's clock, not on the server's.
 // The relay reads through a pool of its own that refuses every connection while the test says

@@ -660,9 +660,7 @@ func TestASessionWriteDuringAViewsReadThatItsAnswerDoesNotShowRecomputesNothing(
 	releaseOnce()
 
 	snapshot := conn.Snapshot(t, "t")
-	var read struct {
-		SessionTitles map[string]string `json:"session_titles"`
-	}
+	var read core.DeliveryTimelineWithMeasuresForTest
 	if err := json.Unmarshal(snapshot.Body, &read); err != nil {
 		t.Fatalf("decode the snapshot: %v", err)
 	}
@@ -1028,7 +1026,7 @@ func TestAHubActsOnAnEventOnlyOnceEveryLowerIDIsFinal(t *testing.T) {
 	testcleanup.Add(t, func() { _ = open.Rollback(context.Background()) })
 	raise(open, first)
 	low, err := rig.Deps.Events.Append(ctx, open, core.OwnerEventForTest(core.IssueOwnerForTest(first), "issue.updated", alice,
-		map[string]any{"key": first, "priority": 0, "status": "open"}))
+		model.IssueEventPayload{Issue: model.Issue{Key: first, Priority: new(0), ResolvedPriority: new(0), Status: "open"}}))
 	if err != nil {
 		t.Fatalf("append the lower id: %v", err)
 	}
@@ -1039,7 +1037,7 @@ func TestAHubActsOnAnEventOnlyOnceEveryLowerIDIsFinal(t *testing.T) {
 	testcleanup.Add(t, func() { _ = committed.Rollback(context.Background()) })
 	raise(committed, second)
 	high, err := rig.Deps.Events.Append(ctx, committed, core.OwnerEventForTest(core.IssueOwnerForTest(second), "issue.updated", alice,
-		map[string]any{"key": second, "priority": 0, "status": "open"}))
+		model.IssueEventPayload{Issue: model.Issue{Key: second, Priority: new(0), ResolvedPriority: new(0), Status: "open"}}))
 	if err != nil {
 		t.Fatalf("append the higher id: %v", err)
 	}
