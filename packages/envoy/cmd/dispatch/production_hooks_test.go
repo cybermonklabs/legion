@@ -53,7 +53,7 @@ func TestTheProductionServerServesNoHook(t *testing.T) {
 	process := startProductionServer(t, nil)
 	process.createProject(t, "HOOK", "Hook probe")
 	issueKey, artifactID := process.createIssueIn(t, "HOOK", "Hook seed issue", "# Seed\n\nHook probe document.\n")
-	placed := strings.NewReplacer("{id}", artifactID, "{key}", issueKey, "{session_id}", "11111111-1111-4111-8111-111111111111", "{point}", "after-commit")
+	placed := strings.NewReplacer("{kind}", "message", "{id}", artifactID, "{key}", issueKey, "{session_id}", "11111111-1111-4111-8111-111111111111", "{point}", "after-commit")
 	client := openAPILiveClient(t, "127.0.0.1")
 	hooks := documentedHooks(t)
 	for _, hook := range hooks {
