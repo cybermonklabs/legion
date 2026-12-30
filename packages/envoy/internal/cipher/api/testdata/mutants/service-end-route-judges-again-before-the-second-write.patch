@@ -1,0 +1,18 @@
+# service-end-route-judges-again-before-the-second-write: the end route judges its caller again after the first write, so an operator cannot end its own pod or account.
+# package: ./internal/cipher/api/
+# must fail: TestAnOperatorGetsTheAnswerToTheEndOfItsOwnPod
+# package: ./cmd/cipherd/
+# must fail: TestTheEndRouteAcrossTwoDatabases/one-database/an-operator-ends-its-own-account
+# must fail: TestTheEndRouteAcrossTwoDatabases/two-databases/an-operator-ends-its-own-account
+--- a/packages/envoy/internal/cipher/api/handlers_nats_ends.go
++++ b/packages/envoy/internal/cipher/api/handlers_nats_ends.go
+@@ -253,6 +253,9 @@
+ 	// A caller that goes away after the first half still gets the second one.
+ 	ctx := context.WithoutCancel(r.Context())
+ 	met, atBroker := s.endAtTheBroker(ctx, end)
++	if again, err := s.verifyHoldOperator(r); err == nil && s.refuseServiceEndedAtHold(w, r, again) {
++		return
++	}
+ 	stored, atLogin := s.endAtTheLogin(ctx, end)
+ 	if atBroker != nil || atLogin != nil {
+ 		var meets *natsEndMeets

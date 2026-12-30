@@ -1,0 +1,14 @@
+# service-end-policy-grant-takes-no-lock: a grant by the policy does not wait for the end of its enrollment.
+# package: ./internal/cipher/requests/
+# must fail: TestNoRightEscapesAnEnd/the_end_refuses/a_grant_by_the_policy
+--- a/packages/envoy/internal/cipher/requests/machine_state.go
++++ b/packages/envoy/internal/cipher/requests/machine_state.go
+@@ -3613,7 +3613,7 @@
+ // once Postgres rechecks the row, so tx writes nothing on it.
+ func lockLiveEnrollment(ctx context.Context, tx pgx.Tx, id string) error {
+ 	var one int
+-	return tx.QueryRow(ctx, `select 1 from enrollments where id=$1 and revoked_at is null and enrollment_lease_live(lease_expires_at) for share`, id).Scan(&one)
++	return tx.QueryRow(ctx, `select 1 from enrollments where id=$1 and revoked_at is null and enrollment_lease_live(lease_expires_at)`, id).Scan(&one)
+ }
+ 
+ // anyServiceOwned reports whether set serves any of granted as a service's secret, whose grant is

@@ -291,9 +291,9 @@ func (p pathSession) tripsIn(t *testing.T, login *databaseReads) (trips int64, a
 	if problem != "" {
 		t.Fatalf("the token of %s names the problem %q, want none", p.name, problem)
 	}
-	before, unread := login.tripsUnused(t), p.unreadPaths(t)
+	before, unread := login.tripsUnused(t), p.unreadSignIns(t)
 	p.admitted(t, token, "native").Close()
-	return login.trips.Load() - before, p.unreadPaths(t) == unread
+	return login.trips.Load() - before, p.unreadSignIns(t) == unread
 }
 
 func (s *pathStand) firstSignIn(t *testing.T, login *databaseReads) (p pathSession, trips int64) {

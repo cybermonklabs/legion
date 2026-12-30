@@ -1,0 +1,23 @@
+# service-end-pane-call-decided-before-the-end: a pane call is decided before the broker asks whether its machine has ended.
+# package: ./internal/cipher/api/
+# must fail: TestTokensEndWithTheirOrigin/a_Google_account
+--- a/packages/envoy/internal/cipher/oauth/pane_sessions.go
++++ b/packages/envoy/internal/cipher/oauth/pane_sessions.go
+@@ -102,14 +102,14 @@
+ 	if err != nil {
+ 		return exchange.Claims{}, from, fmt.Errorf("%w: %w", ErrMachineTokenInvalid, err)
+ 	}
+-	if err := p.store.RefuseEnded(ctx, origin.Platform()); err != nil {
+-		return exchange.Claims{}, from, err
+-	}
+ 	openanswer.State(ctx, origin.Platform())
+ 	claims, err = provider.Decide(identity.Trade{TokenType: tokenType, Subject: token, Context: ctx, Token: raw})
+ 	if err != nil {
+ 		return exchange.Claims{}, from, fmt.Errorf("%w: %w", ErrMachineRefused, err)
+ 	}
++	if err := p.store.RefuseEnded(ctx, origin.Platform()); err != nil {
++		return exchange.Claims{}, from, err
++	}
+ 	return claims, origin.Platform(), nil
+ }
+ 

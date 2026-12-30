@@ -24,7 +24,7 @@ import (
 
 var theAdapters = []string{
 	"public", "launcherAuth", "launcherEndAuth", "sessionAuth", "sessionEndAuth", "renewAuth",
-	"accountAuth", "serviceAuth", "edgeListenerAuth", "signInAuth", "operatorAuth", "sessionMoveAuth", "holdReadAuth",
+	"accountAuth", "serviceAuth", "edgeListenerAuth", "signInAuth", "operatorAuth", "endAuth", "sessionMoveAuth", "holdReadAuth",
 }
 
 var theSelfAuthenticatingHandlers = map[string]string{
@@ -58,6 +58,8 @@ func adapterOf(h routeHandler) string {
 		return "signInAuth"
 	case authOperator:
 		return "operatorAuth"
+	case authEnd:
+		return "endAuth"
 	case authSessionMove:
 		return "sessionMoveAuth"
 	case authHoldRead:
@@ -112,6 +114,8 @@ func principalRows() map[string]principalRow {
 		"signInAuth": {auth: authSignIn, caller: caller{signIn: approval.Session{Login: person}},
 			want: Principal{Kind: answer.CallerSignIn, Subject: person, Person: person, recorded: person}},
 		"operatorAuth": {auth: authOperator, caller: caller{operator: exampleAccount},
+			want: Principal{Kind: answer.CallerService, Subject: exampleAccount, Service: "operator", recorded: "operator@" + exampleAccount}},
+		"endAuth": {auth: authEnd, caller: caller{operator: exampleAccount},
 			want: Principal{Kind: answer.CallerService, Subject: exampleAccount, Service: "operator", recorded: "operator@" + exampleAccount}},
 		"sessionMoveAuth": {auth: authSessionMove, caller: caller{path: pathCaller{account: exampleAccount}},
 			want: Principal{Kind: answer.CallerService, Subject: exampleAccount, Service: "session-move", recorded: "session-move@" + exampleAccount}},

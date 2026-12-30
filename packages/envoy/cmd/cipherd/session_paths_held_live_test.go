@@ -354,7 +354,7 @@ func TestAHeldSignInsLoginEndsInTime(t *testing.T) {
 		p = s.session(t, fmt.Sprintf("ses_held_%d", sessions))
 		token, _, _ = p.token(t, s.brokers[0])
 		p.admitted(t, token, "legacy").Close()
-		return p, token, p.unreadPaths(t)
+		return p, token, p.unreadSignIns(t)
 	}
 
 	t.Run("a change is made after the sign-in read the path", func(t *testing.T) {
