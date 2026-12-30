@@ -361,7 +361,7 @@ test.each([
     FILE_STATES[state](queueHistory(inbox, words), disk)
 
     await run.start(journal)
-    disk.release()
+    await disk.releaseSlowly()
     await run.until("the session to register", run.subscribed)
     expect(await run.relay(run.person(ATTRIBUTED, words))).toBe(fate)
   },
@@ -385,7 +385,7 @@ test.each([
     FILE_STATES[state](join(files, file), disk)
 
     await run.start(journal)
-    disk.release()
+    await disk.releaseSlowly()
     await run.until("the session to register", run.subscribed)
     expect(await run.relay(long)).toBe(fate)
   },
@@ -482,7 +482,7 @@ test.each([
     const disk = blockedPaths()
     if (state === "cannot be read at the first start") disk.block(queueHistory(inbox, pasted))
     await run.start(journal)
-    disk.release()
+    await disk.releaseSlowly()
     await run.until("the session to register", run.subscribed)
     if (state === "is gone") {
       await run.kill()
@@ -522,7 +522,7 @@ test.each([
     FILE_STATES[state](queueHistory(inbox, pasted), disk)
 
     await run.start(fork)
-    disk.release()
+    await disk.releaseSlowly()
     await run.until("the session to register", run.subscribed)
     expect(await run.relay(event)).toBe("queued")
   },
@@ -646,7 +646,7 @@ test.each(olderFiles)(
       registrations: 0,
     })
 
-    disk.release()
+    await disk.releaseSlowly()
     await run.until("the session to register once the old state is readable", run.subscribed)
     expect(await run.relay(shown)).toBe("done")
   },

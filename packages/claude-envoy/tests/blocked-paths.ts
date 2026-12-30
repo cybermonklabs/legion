@@ -9,6 +9,14 @@ export function blockedPaths() {
       mkdirSync(path, { recursive: true })
       blocked.add(path)
     },
+    async releaseSlowly(): Promise<void> {
+      for (const path of blocked) {
+        rmdirSync(path)
+        await Bun.sleep(300)
+        if (existsSync(`${path}.away`)) renameSync(`${path}.away`, path)
+      }
+      blocked.clear()
+    },
     release(): void {
       for (const path of blocked) {
         rmdirSync(path)
