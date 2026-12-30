@@ -66,8 +66,9 @@ pushTest("acceptance: two waiting asks delivered out of order", async ({ browser
   }
 });
 
+for (let turn = 0; turn < 10; turn += 1) {
 pushTest(
-  "an older push for the same ask cannot make a later wait disappear",
+  `an older push for the same ask cannot make a later wait disappear PROBE ${turn}`,
   async ({ browser, rig }) => {
     const context = await signInAt(browser, rig.origin);
     try {
@@ -105,6 +106,14 @@ pushTest(
       const latest = push("first", ["first", "second"], 2_000, "First ask waits again");
 
       await deliverRacing(page, worker, latest, older);
+      await worker.evaluate(() => {
+        const { registration } = self as unknown as { registration: ServiceWorkerRegistration };
+        const show = registration.showNotification;
+        registration.showNotification = async (title, options) => {
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          return show.call(registration, title, options);
+        };
+      });
       await deliver(page, middle);
       await expect.poll(() => tags(worker)).toEqual(["ask-first", "ask-second"]);
       expect((await notifications(worker)).find((row) => row.tag === "ask-first")).toMatchObject({
@@ -116,6 +125,7 @@ pushTest(
     }
   }
 );
+}
 
 interface PushRaceGate {
   readonly firstShow: Promise<void>;

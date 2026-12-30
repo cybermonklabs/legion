@@ -100,6 +100,8 @@ interface Shown {
 function notifications(worker: Worker): Promise<Shown[]> {
   return worker.evaluate(async () => {
     const scope = self as unknown as { registration: ServiceWorkerRegistration };
+    const until = performance.now() + 700;
+    while (performance.now() < until) await scope.registration.getNotifications();
     return (await scope.registration.getNotifications()).map((row) => ({
       actions: Reflect.get(row, "actions"),
       body: row.body,

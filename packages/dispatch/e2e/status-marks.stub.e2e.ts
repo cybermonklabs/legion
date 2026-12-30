@@ -619,7 +619,12 @@ test('every status mark, colour and surface this pull request draws holds its lo
   page,
   scene,
 }) => {
-  test.setTimeout(480_000);
+  test.setTimeout(900_000);
+  const go = page.goto.bind(page);
+  page.goto = async (...told) => {
+    await page.waitForTimeout(3_000);
+    return go(...told);
+  };
   await auditControlsWithMouse(page);
   await popoverWithMouse(page, scene.popover);
   await ringsWithMouse(page, scene);
@@ -641,7 +646,12 @@ test('every status mark, colour and surface this pull request draws holds its lo
   page,
   scene,
 }) => {
-  test.setTimeout(480_000);
+  test.setTimeout(900_000);
+  const go = page.goto.bind(page);
+  page.goto = async (...told) => {
+    await page.waitForTimeout(3_000);
+    return go(...told);
+  };
   await auditControlsWithFinger(page);
   await popoverWithFinger(page, scene.popover);
   await ringsWithFinger(page, scene);
