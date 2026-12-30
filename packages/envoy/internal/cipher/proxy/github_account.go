@@ -277,9 +277,7 @@ func (s *Server) bindGitHubAccount(r *http.Request, host string, graphql graphQL
 			continue
 		}
 		if installations == nil {
-			if len(app.withdrawn) != 0 {
-				return githubAccount{}, app.withdrawnFor(name)
-			}
+			// MUTANT: the App's other installations are asked whose the repository is.
 			installations = app.installations()
 		}
 		full, err := owners.OwnerOf(r.Context(), name.repositoryID, app.name, installations)
