@@ -767,9 +767,6 @@ export function ThreadCard({
               }
               onToggle();
             }}
-            onKeyDown={(event) => {
-              if (event.repeat && event.key === "Enter") event.preventDefault();
-            }}
             ref={expandButton}
             type="button"
           >
