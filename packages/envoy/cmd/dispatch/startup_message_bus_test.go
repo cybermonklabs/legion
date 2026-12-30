@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -89,6 +90,10 @@ func laterConnections(state *startupState) []laterConnection {
 		{"dispatch-agent-stream", func() (func(), error) {
 			_, closeConnection, err := state.openAgentStream(state.natsClient)
 			return closeConnection, err
+		}},
+		{"dispatch-rooms", func() (func(), error) {
+			state.connectRooms(auth.SingleSigningKey(multiprocessSigningKey))
+			return state.closeRooms, nil
 		}},
 		{"dispatch-private-projects", func() (func(), error) {
 			bucket, err := state.connectPrivateProjects()

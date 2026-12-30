@@ -26,7 +26,6 @@ go_test(
     name = "envoybus_test",
     size = "small",
     srcs = [
-        "export_test.go",
         "private_projects_test.go",
         "prompt_reconnect_test.go",
         "recorder_test.go",
