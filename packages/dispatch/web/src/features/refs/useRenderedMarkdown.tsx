@@ -321,7 +321,14 @@ function focusKeys(node: Element): readonly string[] {
           : node.getAttribute("data-picture-caption"),
       ];
   return [
-    JSON.stringify([...named, node.getAttribute("title"), ...shows]),
+    JSON.stringify([
+      ...named,
+      node.getAttribute(picture === null ? "title" : "data-picture-title"),
+      held?.getAttribute(
+        held.hasAttribute("data-dispatch-picture") ? "data-picture-title" : "title"
+      ) ?? null,
+      ...shows,
+    ]),
     JSON.stringify([...named, ...shows]),
     JSON.stringify(plain ? named : kind),
   ];
