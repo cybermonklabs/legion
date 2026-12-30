@@ -224,6 +224,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The comparison reads the answered questions of the project and of the parent issue exactly, and never walks the graph that all projects share: there, a question that the agent may not read can change which readable ones it finds.
   Its time therefore grows with the project's answered questions.
+  Two such reads run at one time in a server process, since more slow the creates beside them, and a comparison whose read has no turn in 3 seconds is not made.
 
 - `internal/dispatch/reviewer` holds each call that asks a model about one record: Rewrite, Define, and the comparison's `Settle`.
   `Settle` sends exactly the request whose error rates were measured, with no effort, no thinking and no cache mark, and it asks for one reply.

@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/sync/semaphore"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -22,6 +24,8 @@ type ServerSearchState struct {
 	SearchScanned          func(displaymodel.SearchResponse) `json:"-" dispatch:"private"`
 	MeaningSlots           meaningSlots                      `json:"-" dispatch:"private"`
 	MeaningSlotsOnce       sync.Once                         `json:"-" dispatch:"private"`
+	NearestTurns           *semaphore.Weighted               `json:"-" dispatch:"private"`
+	NearestTurnsOnce       sync.Once                         `json:"-" dispatch:"private"`
 	SuggestionTimeout      time.Duration                     `json:"-" dispatch:"private"`
 	BeforeCrossProjectRead func(ctx context.Context) error   `json:"-" dispatch:"private"`
 	CrossProjectWait       time.Duration                     `json:"-" dispatch:"private"`

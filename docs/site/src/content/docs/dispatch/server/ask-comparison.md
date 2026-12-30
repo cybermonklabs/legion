@@ -52,6 +52,14 @@ A comparison with 20 earlier questions reserves about 18,000 tokens: about 15,00
 So set `DISPATCH_ASK_COMPARE_MODEL_TOKENS_PER_MINUTE` to at least 18,000 times the questions of your busiest minute.
 Where the setting is too small, a comparison waits for its turn inside its 15 seconds, and more questions are created without one, for the reason `time`.
 
+### How many searches run at one time
+
+A server process runs at most two searches for earlier questions at one time, so that they do not slow the creates of questions.
+A search takes longer the more answered questions a project has: about a third of a second for 6,000, and about 3 seconds for 57,000.
+One that has no turn within 3 seconds ends its comparison for the reason `time`, and the question is created.
+
+### Models that share a quota
+
 Rewrite, Define and the command bar can use the same model.
 Dispatch then paces them all together, at the largest of their limits, so a caller with a large limit can hold back the comparison.
 To keep the comparison's part, give the model a quota in `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` that is at least the sum of all their limits.
@@ -75,7 +83,7 @@ A `not_made` row has one of these reasons:
 
 | `reason` | What to look at |
 | --- | --- |
-| `time` | The search and the model took more than 15 seconds together. Compare `search_ms` with `model_ms`, and look at the quota. |
+| `time` | The search and the model took more than 15 seconds together, or the search had no turn within 3 seconds. Compare `search_ms` with `model_ms`, and look at the quota. |
 | `unread` | The command could not read the result, as when the server restarts. |
 | `search` | The search for earlier questions failed. Look at the embedder. |
 | `model` | The model failed or gave a reply that names nothing readable. |
@@ -89,7 +97,7 @@ A `not_made` row has one of these reasons:
   `id` is the row's.
   A comparison has a second line where the create changed its outcome, as from `no_match` to `not_made` for a result that the command could not read: the last line is the row's.
 
-- `dispatch: an ask comparison failed` gives the error behind the reasons `search` and `model`, and behind a `time` that the quota caused.
+- `dispatch: an ask comparison failed` gives the error behind the reasons `search` and `model`, and behind a `time` that the quota or a search without a turn caused.
 
 - `dispatch: could not save the outcome of an ask comparison` means that the database took no result.
   The command then waits out its 15 seconds and creates the question.

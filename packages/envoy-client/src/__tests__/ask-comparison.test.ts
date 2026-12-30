@@ -365,7 +365,7 @@ describe("a question that no earlier answer settles", () => {
 
 describe("a comparison that was not made", () => {
   test.each([
-    ["time", "the comparison had no result after 15 seconds."],
+    ["time", "the comparison had no result in time."],
     ["unread", "the command could not read the result of the comparison."],
     ["search", "the search for earlier questions failed."],
     ["model", "the model that compares the questions failed."],
@@ -414,7 +414,7 @@ describe("a comparison that was not made", () => {
     expect(asked.creates.map(({ at }) => at)).toEqual([ASK_COMPARISON_LIMIT_MS]);
     expect(newFields(asked.creates[0]?.body)).toEqual({ comparison: asked.starts[0]?.body.id });
     expect(notCompared(asked.text)).toEqual([
-      `${NOT_COMPARED}the comparison had no result after 15 seconds.`,
+      `${NOT_COMPARED}the comparison had no result in time.`,
     ]);
   });
 

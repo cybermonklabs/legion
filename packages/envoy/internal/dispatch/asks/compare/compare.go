@@ -29,6 +29,10 @@ const (
 // ErrNotFound says that the session started no comparison with the id.
 var ErrNotFound = errors.New("the session started no comparison with this id")
 
+// ErrBusy is the error of a Finder that let other searches run and had no turn for this one. The
+// comparison is then not made for its time.
+var ErrBusy = errors.New("no turn to search for answered questions came free")
+
 // Finder finds answered questions. Nearest gives the ids of those nearest to the sought one, nearest
 // first, and none that the sought one's viewer may not read.
 type Finder interface {

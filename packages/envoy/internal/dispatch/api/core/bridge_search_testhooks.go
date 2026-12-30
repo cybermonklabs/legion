@@ -87,6 +87,10 @@ var NearestAsksArgumentsForTest = nearestAsksArguments
 
 var NearestAsksSQLForTest = nearestAsksSQL
 
+const NearestLimitForTest = nearestLimit
+
+const NearestWaitForTest = nearestWait
+
 func NewNearCopyCheckForTest(f NearCopyCheckFieldsForTest) *nearCopyCheck {
 	return &nearCopyCheck{outcome: f.Outcome}
 }
@@ -741,6 +745,10 @@ func RelatedRecordReasonForTest(v *relatedRecord) *string { return &v.reason }
 func RelatedStageLegForTest(v *relatedStage) *crossProjectLeg { return v.leg }
 
 func SearchTraceDegradedCauseForTest(v *SearchTrace) *string { return &v.degradedCause }
+
+func ServerNearestTurnForTest(s *Server, ctx context.Context) (done func(), err error) {
+	return s.nearestTurn(ctx)
+}
 
 func ServerRecordRelatedCheckForTest(s *Server, ctx context.Context, source suggestionSource, suggestions *displaymodel.Suggestions, project string, terms []string, outcome *asks.CrossProject) {
 	s.recordRelatedChecks(ctx, relatedCheckRecord{

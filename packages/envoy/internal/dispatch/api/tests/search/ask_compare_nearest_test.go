@@ -17,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -424,4 +425,54 @@ func TestTheNearestReadSaysThatItFailed(t *testing.T) {
 			t.Errorf("with %s the read gives %v, want an error", name, found)
 		}
 	}
+}
+
+func TestTheNearestReadsTakeTurns(t *testing.T) {
+	t.Parallel()
+	w := newNearestWorld(t)
+	near := w.seed(t, nearestRow{issue: w.other, windows: w.windows})
+	start := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
+	fake := clocktest.New(start)
+	deps := w.deps
+	deps.Embedder, deps.Clock = w.embedder, fake
+	server := testserver.DirectServer(deps).Server
+
+	type reading struct {
+		found []string
+		err   error
+	}
+	read := func() <-chan reading {
+		answer := make(chan reading, 1)
+		go func() {
+			found, err := core.NewNearestAsks(server).Nearest(t.Context(), w.sought)
+			answer <- reading{found, err}
+		}()
+		return answer
+	}
+	var others []func()
+	for range core.NearestLimitForTest {
+		done, err := core.ServerNearestTurnForTest(server, t.Context())
+		if err != nil {
+			t.Fatalf("take a turn that is free: %v", err)
+		}
+		others = append(others, done)
+	}
+
+	late := read()
+	fake.AwaitArmedAt(t, "a read that waits for its turn", start.Add(core.NearestWaitForTest))
+	fake.Advance(core.NearestWaitForTest)
+	if got := <-late; !errors.Is(got.err, compare.ErrBusy) {
+		t.Errorf("a read that got no turn in %s gives %v and %v, want compare.ErrBusy", core.NearestWaitForTest, got.found, got.err)
+	}
+
+	next := read()
+	fake.AwaitArmedAt(t, "a second read that waits for its turn", start.Add(2*core.NearestWaitForTest))
+	others[0]()
+	if got := <-next; got.err != nil || !slices.Equal(got.found, []string{near}) {
+		t.Errorf("a read whose turn came gives %v and %v, want %s", got.found, got.err, near)
+	}
+	if got := <-read(); got.err != nil {
+		t.Errorf("the read after one that ended gives %v, want its turn back", got.err)
+	}
+	others[1]()
 }

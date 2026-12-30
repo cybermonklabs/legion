@@ -123,7 +123,7 @@ export function repeatedAskResult({ id, wouldGoTo, matches }: RepeatedAsk): Disp
 }
 
 const NOT_MADE_WORDS: Readonly<Record<string, string>> = {
-  time: `the comparison had no result after ${ASK_COMPARISON_LIMIT_MS / 1_000} seconds`,
+  time: "the comparison had no result in time",
   unread: "the command could not read the result of the comparison",
   search: "the search for earlier questions failed",
   model: "the model that compares the questions failed",
