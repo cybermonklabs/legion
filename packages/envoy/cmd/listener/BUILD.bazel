@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load(":listener_variant.bzl", "listener_variant")
 load(":test_groups.bzl", "GROUPS", "listener_notice_previous", "listener_test_parts")  # keep
 
 # gazelle:build_tags envoy_observation_test,multiprocess
@@ -382,21 +383,19 @@ _NATSLIVE_DEFS = {
 }
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_relay_check",
-    embed = [":listener_lib"],
-    race = "off",
+    program = ":listener_test_plain",
     x_defs = dict(_NATSLIVE_DEFS["relay_check"]),
 )
 
 _MULTIPROCESS_CUTOFF_DEF = ("main.durableTakeoverAlarmAfterBuild", "12s")
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_short_durable_cutoff",
     testonly = True,
-    embed = [":listener_lib"],
-    race = "off",
+    program = ":listener_test_plain",
     x_defs = dict([_MULTIPROCESS_CUTOFF_DEF]),
 )
 
@@ -439,10 +438,9 @@ _MULTIPROCESS_BINARIES = json.encode([
 ])
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_identity_armed",
-    embed = [":listener_lib"],
-    race = "off",
+    program = ":listener_test_plain",
     visibility = [
         "//packages/envoy/infra/gcp:__pkg__",
         "//packages/envoy/loadtest:__pkg__",
@@ -451,10 +449,9 @@ go_binary(
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_quick_reread",
-    embed = [":listener_lib"],
-    race = "off",
+    program = ":listener_test_plain",
     visibility = ["//packages/envoy/scripts:__pkg__"],
     x_defs = {
         "main.selfHealthIntervalBuild": "1h",
@@ -464,19 +461,17 @@ go_binary(
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_refill",
-    embed = [":listener_lib"],
-    race = "off",
+    program = ":listener_test_plain",
     visibility = ["//packages/envoy/scripts:__pkg__"],
     x_defs = {"main.selfHealthIntervalBuild": "1h"},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_refill_short_stale",
-    embed = [":listener_lib"],
-    race = "off",
+    program = ":listener_test_plain",
     visibility = ["//packages/envoy/scripts:__pkg__"],
     x_defs = {
         "main.listStaleBoundBuild": "10s",
@@ -485,111 +480,106 @@ go_binary(
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_prompt",
-    embed = [":listener_lib"],
-    race = "off",
+    program = ":listener_test_plain",
     x_defs = {key: value for key, value in _LISTENER_DEFS["prompt"]},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_silent_cut",
-    embed = [":listener_lib"],
-    race = "off",
+    program = ":listener_test_plain",
     x_defs = {key: value for key, value in _LISTENER_DEFS["silent_cut"]},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_held_interest_scan",
-    embed = [":listener_lib"],
-    race = "off",
+    program = ":listener_test_plain",
     x_defs = {key: value for key, value in _LISTENER_DEFS["held_interest_scan"]},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_short_grant",
-    embed = [":listener_lib"],
-    race = "off",
+    program = ":listener_test_plain",
     x_defs = {key: value for key, value in _LISTENER_DEFS["short_grant"]},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_short_budget",
-    embed = [":listener_lib"],
-    race = "off",
+    program = ":listener_test_plain",
     x_defs = {key: value for key, value in _LISTENER_DEFS["short_budget"]},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_held_windows",
-    embed = [":listener_lib"],
-    race = "off",
+    program = ":listener_test_plain",
     x_defs = {key: value for key, value in _LISTENER_DEFS["held_windows"]},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_fast_health_held_windows",
-    embed = [":listener_lib"],
-    race = "off",
+    program = ":listener_test_plain",
     x_defs = {key: value for key, value in _LISTENER_DEFS["fast_health_held_windows"]},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_alone",
-    embed = [":listener_lib"],
-    race = "off",
+    program = ":listener_test_plain",
     x_defs = {key: value for key, value in _LISTENER_DEFS["alone"]},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_store_wait",
-    embed = [":listener_lib"],
-    race = "off",
+    program = ":listener_test_plain",
     x_defs = {key: value for key, value in _LISTENER_DEFS["store_wait"]},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_held_bounds",
-    embed = [":listener_lib"],
-    race = "off",
+    program = ":listener_test_plain",
     x_defs = {key: value for key, value in _LISTENER_DEFS["held_bounds"]},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_held_request_wait",
-    embed = [":listener_lib"],
-    race = "off",
+    program = ":listener_test_plain",
     x_defs = {key: value for key, value in _LISTENER_DEFS["held_request_wait"]},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_armed",
-    embed = [":listener_lib"],
-    race = "off",
+    program = ":listener_test_plain",
     x_defs = {key: value for key, value in _LISTENER_DEFS["armed"]},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_paced_relay",
-    embed = [":listener_lib"],
-    race = "off",
+    program = ":listener_test_plain",
     visibility = ["//packages/envoy/infra/core:__pkg__"],
     x_defs = {
         "main.relayPauseFirstBuild": "250ms",
         "main.relayReceiptWaitBuild": "500ms",
     },
+)
+
+go_binary(
+    name = "listener_observation_base",
+    embed = [":listener_lib"],
+    gotags = ["envoy_observation_test"],
+    race = "off",
+    tags = ["manual"],
 )
 
 _OBSERVATION_DEFS = {
@@ -636,87 +626,78 @@ _OBSERVATION_DEFS = {
 }
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_event_lines",
-    embed = [":listener_lib"],
     gotags = ["envoy_observation_test"],
-    race = "off",
+    program = ":listener_observation_base",
     visibility = ["//packages/envoy:__pkg__"],
     x_defs = {key: value for key, value in _OBSERVATION_DEFS["event_lines"]},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_census_records",
-    embed = [":listener_lib"],
     gotags = ["envoy_observation_test"],
-    race = "off",
+    program = ":listener_observation_base",
     visibility = ["//packages/envoy:__pkg__"],
     x_defs = {key: value for key, value in _OBSERVATION_DEFS["census_records"]},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_observation",
-    embed = [":listener_lib"],
     gotags = ["envoy_observation_test"],
-    race = "off",
+    program = ":listener_observation_base",
     visibility = ["//packages/envoy:__pkg__"],
     x_defs = {key: value for key, value in _OBSERVATION_DEFS["observation"]},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_observation_fast_health",
-    embed = [":listener_lib"],
     gotags = ["envoy_observation_test"],
-    race = "off",
+    program = ":listener_observation_base",
     x_defs = {key: value for key, value in _OBSERVATION_DEFS["observation_fast_health"]},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_observation_paced_moves",
-    embed = [":listener_lib"],
     gotags = ["envoy_observation_test"],
-    race = "off",
+    program = ":listener_observation_base",
     x_defs = {key: value for key, value in _OBSERVATION_DEFS["observation_paced_moves"]},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_observation_paced_pulls",
-    embed = [":listener_lib"],
     gotags = ["envoy_observation_test"],
-    race = "off",
+    program = ":listener_observation_base",
     x_defs = {key: value for key, value in _OBSERVATION_DEFS["observation_paced_pulls"]},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_observation_role_keep",
-    embed = [":listener_lib"],
     gotags = ["envoy_observation_test"],
-    race = "off",
+    program = ":listener_observation_base",
     visibility = ["//packages/envoy:__pkg__"],
     x_defs = {key: value for key, value in _OBSERVATION_DEFS["observation_role_keep"]},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_held_exits",
-    embed = [":listener_lib"],
     gotags = ["envoy_observation_test"],
-    race = "off",
+    program = ":listener_observation_base",
     x_defs = {key: value for key, value in _OBSERVATION_DEFS["held_exits"]},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_queue_gaps",
-    embed = [":listener_lib"],
     gotags = ["envoy_observation_test"],
-    race = "off",
+    program = ":listener_observation_base",
     x_defs = {key: value for key, value in _OBSERVATION_DEFS["queue_gaps"]},
 )
 
