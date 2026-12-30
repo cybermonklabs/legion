@@ -57,7 +57,7 @@ implementer, tester, reviewer, merger) and each other agent the issue's plan in 
    branches `legion/<KEY>.*` when GitHub has them, and no tag.
    Its `remote.origin.fetch` names the current default branch exactly, then the issue's
    `legion/<KEY>*` branches with ten negative refspecs excluding `legion/<KEY>0*` through
-   `legion/<KEY>9*`.
+   `legion/<KEY>9*`, and in most clones `legion/<KEY>-kept-*` ([Kept branches](#kept-branches)).
    `remote.origin.tagOpt` is `--no-tags`, every provisioning fetch passes `--no-tags`, and the jj
    repository configuration sets `remotes.origin.fetch-tags = '~*'`.
    Setup suppresses Git's automatic maintenance for the commands it starts.
@@ -809,6 +809,16 @@ Its launcher's command then adds `--microvm`, and, where the deployment sets `ru
 The image probe runs as a Sandbox of its own, `legion-probe-<project>-<digest12>`, with `shutdownPolicy: Delete`, its one container carrying the probe's own fixed reservation
 — 500m and 1Gi, over a 5Gi disk bound and a 1Gi disk request (`probeReservation`, `internal/daemon/kubernetes.go`), none of an issue pod's, since `legion probe-image` starts one Oh My Pi at a time and runs no lane, and a probe sized as an issue pod could keep the daemon from booting on a full pool ([The image is probed before it publishes](the-image-is-probed-before-it-publishes.md#the-image-is-probed-before-it-publishes), [Issue sizing](issue-sizing-one-reservation-per-pod.md#issue-sizing-one-reservation-per-pod)).
 
+## Kept branches
+
+A controller pushes copies of a pod's unpushed commits as `legion/<KEY>-kept-*` branches.
+When a provision starts with no `refs/remotes/origin/legion/<KEY>-kept-*` ref in the clone, and neither GitHub's default branch nor a recorded default branch that GitHub still has is named `legion/<KEY>-kept-*`, its fetch and the clone's `remote.origin.fetch` include one more negative refspec, excluding `legion/<KEY>-kept-*`, after the ten that exclude `legion/<KEY>0*` through `legion/<KEY>9*`.
+A clone that holds a `refs/remotes/origin/legion/<KEY>-kept-*` ref when a provision starts uses the list without the kept exclusion, as before it was added, in the provision's fetch and in its `remote.origin.fetch`: its kept refs follow GitHub, and `--prune` deletes one that GitHub deleted.
+So does a clone whose default branch or recorded default branch is named `legion/<KEY>-kept-*`, since git would not fetch a default branch that the exclusion matches.
+The next provision that starts with no kept ref in the clone and no such default writes the kept exclusion.
+A new clone therefore fetches no kept branch unless a default branch is named like one; the git cache can fill such a recorded default into the clone before its first provision chooses a list.
+A kept ref that a role writes into a clone with the kept exclusion, by a fetch by name, `jj git fetch --branch` or a push to a kept name, stays until the next provision: `git fetch --prune` and `jj git fetch` with that list neither move nor delete it, so until then the pod's work reads count the commits under it as pushed, even after GitHub deletes the branch.
+
 ## The gateway-class mark
 
 Legion marks pods that qualify for the model gateway's high priority class with the pod-template label `legion.dev/gateway-class: high`, fenced by the decimal counter annotation `legion.dev/gateway-class-seq` (`labelGatewayClass`, `gatewayClassSeqAnnotation`, `internal/runtime/sandbox/names.go`).
@@ -908,6 +918,10 @@ A new clone runs these steps, in this order:
 - `jj-fsmonitor`, the clone's jj setting that makes the pod's watchman jj's file monitor (`fsmonitor.backend = "watchman"`), the provision's last jj command ([Watchman in the pod](watchman-in-the-pod.md#watchman-in-the-pod)).
 
 On a clone that is already there, the provision runs `workspace-delete` after `stale-locks` where a directory is left aside, as on a new clone, and `update-stale` (`jj workspace update-stale`) where the issue's workspace is there, and then `jj-configuration`, `github-delta`, `ref-pruning`, `jj-import` (`jj git import`) and `jj-track`; then, for a workspace that was there, `checkout-check`, whether its checkout finished, and `workspace-reset` where it did not and the workspace still carries the checkout marker (below); then `workspace-registration`, which restores the workspace's git worktree where the workspace is there and adds it where not; then `configuration`; then, after a `workspace-reset`, `workspace-delete`, the delete of the old workspace's directory; where the workspace is new or holds no sparse pattern, `checkout`; and last `jj-fsmonitor`.
+
+Where `update-stale` fails, the provision logs `workspace-init: update-stale failed; …` with jj's error, runs `jj-configuration` to `jj-track`, and then runs `update-stale` once more.
+It fails only where a step between or the second `update-stale` fails, and its error then names both failures; where the shared clone is not there, the first failure ends it.
+Where jj's error names an object the clone lacks, that `github-delta` fetches the whole history of its branches again (`git fetch --refetch`), within the delta's own 30 minutes (`workspace.FetchTimeout`): a plain fetch asks for nothing behind a branch tip the clone holds, so it leaves the gap.
 
 Within `workspace-registration`, right after `jj workspace add` registers a fresh workspace and before any later step of the provision, `Provision` writes `.jj/legion-checkout` without following a link, and the marker stays until a `jj sparse reset` succeeds, after which `Provision` removes it.
 A stop between the checkout's end and that removal leaves the marker on a whole workspace, which `checkout-check` removes at the next pod start, before any role starts; a tmux launch likewise provisions a whole workspace that still carries the marker before its pane starts.

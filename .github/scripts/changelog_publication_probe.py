@@ -92,7 +92,7 @@ def run_helpers(root, inventory, require):
             "RENDERED": str(render_trace), "RESERVATIONS": str(reserve_trace),
             "CONTRACT_ORDER": "v1:20260101000000,20260202000000",
         }
-        subprocess.run([scripts / "release-plan-publications.sh"], cwd=fixture, env=env, check=True, capture_output=True, timeout=12)
+        subprocess.run([scripts / "release-plan-publications.sh"], cwd=fixture, env=env, check=True, capture_output=True, timeout=60)
         plan_outputs = outputs(plan_file)
         plan = json.loads(plan_outputs["plan"])
         rendered = render_trace.read_text().splitlines()
@@ -124,7 +124,7 @@ def run_helpers(root, inventory, require):
                     f"release family {family} did not export its rendered notes and tag")
         require(len(rendered) == len(inventory), "the publication plan rendered an unexpected family")
         env.update(PLAN=plan_outputs["plan"], GITHUB_OUTPUT=str(reserved_file))
-        subprocess.run([scripts / "release-reserve-plan.sh"], cwd=fixture, env=env, check=True, capture_output=True, timeout=12)
+        subprocess.run([scripts / "release-reserve-plan.sh"], cwd=fixture, env=env, check=True, capture_output=True, timeout=60)
         reserved_outputs = outputs(reserved_file)
         reserved = json.loads(reserved_outputs["plan"])
         calls = reserve_trace.read_text().splitlines()

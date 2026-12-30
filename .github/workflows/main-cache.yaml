@@ -604,10 +604,17 @@ jobs:
     steps:
       - name: Check package job results
         id: package-check
-        if: always() && github.job == 'ci' && env.LEGION_PACKAGE_TESTS == 'required'
+        if: always() && env.LEGION_PACKAGE_TESTS == 'required'
         working-directory: .
         run: |
           set -euo pipefail
+          if [[ $GITHUB_JOB == package-part ]]; then
+            if [[ ${LEGION_PLAN_ATTEMPT:-} != "$GITHUB_RUN_ATTEMPT" ]]; then
+              echo '::error::This attempt has no matching package plan. To retry, re-run all jobs.'
+              exit 1
+            fi
+            exit 0
+          fi
           expected=skipped
           if [[ -n ${LEGION_PACKAGE_PARTS:-} ]]; then expected=success; fi
           if [[ ${LEGION_PLAN_RESULT:-} != success || ${LEGION_PART_RESULT:-} != "$expected" ]]; then

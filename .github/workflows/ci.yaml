@@ -33,6 +33,7 @@ jobs:
     timeout-minutes: 6
     outputs:
       parts: ${{ steps.plan.outputs.parts }}
+      attempt: ${{ steps.plan.outputs.attempt }}
       merge: ${{ steps.merge.outputs.merge }}
       base: ${{ steps.merge.outputs.base }}
     steps:
@@ -79,7 +80,7 @@ jobs:
             git -C "$repository" cat-file blob "$BASE:.github/$helper" > "$trusted/$helper"
           done
           parts=$(python3 -I "$trusted/scripts/ci-package-parts.py" plan "$BASE" "$MERGE")
-          printf 'parts=%s\n' "$parts" >> "$GITHUB_OUTPUT"
+          printf 'parts=%s\nattempt=%s\n' "$parts" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
   ci:
     # GitHub evaluates a name only when the job runs; a skipped draft must not post a passing `ci`.
@@ -107,10 +108,17 @@ jobs:
     steps: &package_steps
       - name: Check package job results
         id: package-check
-        if: always() && github.job == 'ci' && env.LEGION_PACKAGE_TESTS == 'required'
+        if: always() && env.LEGION_PACKAGE_TESTS == 'required'
         working-directory: .
         run: |
           set -euo pipefail
+          if [[ $GITHUB_JOB == package-part ]]; then
+            if [[ ${LEGION_PLAN_ATTEMPT:-} != "$GITHUB_RUN_ATTEMPT" ]]; then
+              echo '::error::This attempt has no matching package plan. To retry, re-run all jobs.'
+              exit 1
+            fi
+            exit 0
+          fi
           expected=skipped
           if [[ -n ${LEGION_PACKAGE_PARTS:-} ]]; then expected=success; fi
           if [[ ${LEGION_PLAN_RESULT:-} != success || ${LEGION_PART_RESULT:-} != "$expected" ]]; then
@@ -1051,6 +1059,7 @@ jobs:
     timeout-minutes: 100
     env:
       LEGION_PACKAGE_TESTS: required
+      LEGION_PLAN_ATTEMPT: ${{ needs.prepare-packages.outputs.attempt }}
       LEGION_PACKAGE_PARTS: ${{ needs.prepare-packages.outputs.parts }}
       LEGION_PACKAGE_PART: ${{ matrix.part }}
       LEGION_REPORT_SUFFIX: -part-${{ github.run_attempt }}-${{ matrix.part }}

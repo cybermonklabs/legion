@@ -15,10 +15,12 @@ export function askOracleSources(
   form: AskOracleForm,
   prefix: string
 ): Readonly<Record<string, string>> {
-  const nodes = form === "nodes";
+  const nodes = form !== "attributes";
+  const ownType = form === "ownType";
   return {
     "internal/dispatch/docs/skill_scenarios_ask_oracle.go": `package docs
 import (
+  ${ownType ? `"${prefix}/internal/dispatch/asks"` : ""}
   "${prefix}/internal/dispatch/model"
   "${prefix}/internal/dispatch/pmdoc"
 )
@@ -27,7 +29,7 @@ func SkillScenariosAskOracle(markdown, id, copied string, ask model.Ask) (map[st
   if err != nil { return nil, err }
   pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
     if node.Type == "ask" && ${nodes ? "node.ID()" : "node.Attrs[pmdoc.BlockIDAttr]"} == id {
-      ${nodes ? "keptAskState(ask, copied)(node)" : "setAskServerAttributes(node, ask, copied, false)"}
+      ${nodes ? `keptAskState(${ownType ? "asks.Ask(ask)" : "ask"}, copied)(node)` : "setAskServerAttributes(node, ask, copied, false)"}
     }
     return true
   })
