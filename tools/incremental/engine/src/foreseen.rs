@@ -267,6 +267,10 @@ fn first_dir(dir: &Path) -> Result<(&Path, Option<&Path>), (PathBuf, io::Error)>
         match fs::metadata(one) {
             Ok(there) if there.is_dir() => return Ok((one, on_the_way)),
             Ok(_) => return Err((one.to_owned(), io::Error::from_raw_os_error(libc::ENOTDIR))),
+            // A link that leads to nothing is there: no directory can be made in its place, nor below it.
+            Err(_) if fs::symlink_metadata(one).is_ok() => {
+                return Err((one.to_owned(), io::Error::from_raw_os_error(libc::EEXIST)));
+            }
             Err(_) => on_the_way = Some(one),
         }
     }
