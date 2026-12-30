@@ -284,8 +284,8 @@ FAULTS = {
         "noted_once",
     ),
     "the names are read before each call": (
-        "if (there != -ENOENT && (there || !replaces)) return;",
-        "if (there != -ENOENT && (there || (0 && !replaces))) return;",
+        "if ((there != -ENOENT && (there || !replaces))",
+        "if ((there != -ENOENT && (there || (0 && !replaces)))",
         "where_none_is_new",
     ),
     "the names from before what Python announces are noted too": (
