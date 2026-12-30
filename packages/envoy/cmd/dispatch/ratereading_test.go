@@ -64,6 +64,7 @@ const (
 	rateLimitMalformed = "a GET /rate_limit answer with no GraphQL counter"
 	rateLimitSecondary = "GET /rate_limit answered with a secondary limit"
 	workflowsSecondary = "the workflows read answered with a secondary limit"
+	workflowsAtReset   = "the workflows read answered with GitHub's secondary wording, no request remaining and a reset"
 	listingRefused     = "the repository listing refused"
 	listingEmpty       = "a repository listing of no repository"
 	listingUnparsable  = "a repository listing of a name with no owner"
@@ -298,6 +299,12 @@ func (g *rateReadingGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		if installation.failure == workflowsSecondary {
 			secondary()
+			return
+		}
+		if installation.failure == workflowsAtReset {
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = fmt.Fprint(w, `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`)
 			return
 		}
 		_, _ = fmt.Fprint(w, `{"total_count":0,"workflows":[]}`)
@@ -1155,6 +1162,39 @@ func TestASecondaryLimitHoldsItsInstallationsReadingUntilItEnds(t *testing.T) {
 			t.Errorf("installation 101's token made %d calls, want 2, the listing and the workflows read: GET /rate_limit is held", github.tokenCalls[101])
 		}
 	})
+}
+
+// TestASecondaryWordedRefusalAtAResetHoldsTheReadingsUntilTheReset: the workflows read is answered
+// 403 with GitHub's secondary wording, no request remaining and a reset an hour out. The counter
+// reads that as the secondary limit, as main does, so the readings send nothing more before the
+// reset: not GET /rate_limit in the same pass, and not the listing or the workflows read in the
+// next pass, which comes before the reset. A reading that sent any of them would ask GitHub what
+// main does not.
+func TestASecondaryWordedRefusalAtAResetHoldsTheReadingsUntilTheReset(t *testing.T) {
+	t.Parallel()
+	start := time.Now().Truncate(time.Second)
+	reset := start.Add(time.Hour)
+	github, base := newRateReadingGitHub(t, reset, reset,
+		rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreLimit: 5000, graphQLLimit: 5000, failure: workflowsAtReset})
+	clock := &steppedClock{at: start, passes: 2}
+	client := rateReadingClient(t, base, githubapp.WithRateCounter(githubrate.NewCounterWithClock(clock.clock().Now)))
+	var written logtest.Buffer
+	lines := readPasses(t, client, &written, clock)
+	if len(lines) != 2 {
+		t.Fatalf("the two passes logged %v, want one line of installation 101 each", lines)
+	}
+	if len(clock.waits) == 0 || clock.waits[0] >= time.Hour {
+		t.Fatalf("the second pass was due %v after the first, want before the reset an hour out", clock.waits)
+	}
+	if got := client.SecondaryUntil(101); !got.Equal(reset) {
+		t.Errorf("installation 101's readings are held until %s, want GitHub's reset at %s", got, reset)
+	}
+	github.mu.Lock()
+	defer github.mu.Unlock()
+	if len(github.workflowReads) != 1 || github.tokenCalls[101] != 2 {
+		t.Errorf("GitHub was asked %d workflows reads and %d calls of installation 101's token, want 1 and 2 (the listing and the first workflows read): GET /rate_limit and the next pass's reads wait for the reset",
+			len(github.workflowReads), github.tokenCalls[101])
+	}
 }
 
 func counts(want map[string]int) map[string]any {

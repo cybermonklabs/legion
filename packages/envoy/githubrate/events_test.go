@@ -233,17 +233,20 @@ func (h counterHold) String() string {
 // reset, or with a Retry-After that is neither seconds nor a date, whatever the rule reads it as. A
 // refusal of no rate (a 401, a 403 of a non-rate message) holds by the first two and the two floors
 // alone, and a 401 by none of them, since its headers describe the caller's address. A hold that
-// ends at a reset names the primary limit as its cause, and any other the secondary limit. Only a
-// hold of the secondary limit holds the rate readings (SecondaryUntil), since they read past a
-// primary limit: a primary 403 with no request remaining and a reset leaves it zero, and a
-// secondary 403 with Retry-After sets it to the hold's end. No answer is held for less than it was
+// ends at a reset names the primary limit as its cause, and any other the secondary limit, but a 403
+// or a 429 whose body carries GitHub's secondary or abuse wording names the secondary limit
+// whatever its headers say, as on main. Only a hold of the secondary limit holds the rate readings
+// (SecondaryUntil), since they read past a primary limit: a primary 403 with no request remaining
+// and a reset leaves it zero, and a secondary 403 with Retry-After sets it to the hold's end. Only a
+// 403 or a 429, the statuses GitHub documents a secondary limit with, holds as secondary: a 404 or a
+// 422 never holds the readings, as on main. No answer is held for less than it was
 // before this rule (today, in each row), and the rule's census of each answer is unchanged: a
 // permission's 403 is still counted as one, whatever its hold. The named reverts:
 // githubrate-counter-hold-by-its-own-classifier, githubrate-counter-hold-ignores-retry-after,
 // githubrate-counter-hold-drops-the-reset-floor, githubrate-counter-hold-floors-take-401,
 // githubrate-counter-hold-drops-the-unclassified-floor,
-// githubrate-counter-hold-drops-the-wording-floor, githubrate-counter-hold-drops-the-header-floor
-// and githubrate-counter-primary-hold-holds-the-readings.
+// githubrate-counter-hold-drops-the-wording-floor and
+// githubrate-counter-hold-drops-the-header-floor.
 func TestTheCountersHoldTakesTheRulesReading(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 19, 3, 41, 30, 0, time.UTC)
@@ -278,7 +281,7 @@ func TestTheCountersHoldTakesTheRulesReading(t *testing.T) {
 		{"a 401 with Retry-After 120", http.StatusUnauthorized, http.Header{"Retry-After": {"120"}}, `{"message":"Bad credentials"}`,
 			none, none, []string{"kind=unauthorized"}, false},
 		{"a 404 with Retry-After 120", http.StatusNotFound, http.Header{"Retry-After": {"120"}}, `{"message":"Not Found"}`,
-			none, secondaryFor(120 * time.Second), nil, false},
+			none, none, nil, false},
 		{"a 403 with none remaining and no reset, naming the installation's limit", http.StatusForbidden,
 			http.Header{"X-Ratelimit-Remaining": {"0"}}, primary, none, secondaryFor(time.Minute), []string{"class=primary"}, false},
 		{"a 403 with none remaining and a reset in 600s, naming the installation's limit", http.StatusForbidden,
@@ -287,7 +290,7 @@ func TestTheCountersHoldTakesTheRulesReading(t *testing.T) {
 			http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {reset}}, permission, none, untilReset, []string{"kind=permission"}, false},
 		{"a 403 with none remaining and a reset in 600s, naming the secondary limit, with no Retry-After", http.StatusForbidden,
 			http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {reset}}, secondary,
-			counterHold{600 * time.Second, CauseSecondaryLimit}, untilReset, []string{"class=primary"}, false},
+			counterHold{600 * time.Second, CauseSecondaryLimit}, counterHold{600 * time.Second, CauseSecondaryLimit}, []string{"class=primary"}, false},
 		{"a headerless 403 of an undocumented message that mentions a rate limit", http.StatusForbidden, http.Header{},
 			`{"message":"Repository rate limit reached for this integration"}`, secondaryFor(time.Minute), secondaryFor(time.Minute),
 			[]string{"class=unclassified"}, false},
@@ -322,12 +325,13 @@ func TestTheCountersHoldTakesTheRulesReading(t *testing.T) {
 			`{"message":"Resource not accessible by integration","errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation ID 7."}]}`,
 			secondaryFor(120 * time.Second), secondaryFor(120 * time.Second), []string{"class=secondary"}, false},
 		{"a headerless 422 of a validation failure", http.StatusUnprocessableEntity, http.Header{}, validation, none, none, nil, false},
-		// POLL efb4438d: on a 422, "was submitted too quickly" is a secondary limit's message.
+		// POLL efb4438d: on a 422, "was submitted too quickly" is a secondary limit's message. The
+		// census counts it so; it holds nothing, since only a 403 or a 429 holds as secondary.
 		{"a headerless 422 that says it was submitted too quickly", http.StatusUnprocessableEntity, http.Header{},
 			`{"message":"Validation Failed","errors":[{"resource":"IssueComment","code":"unprocessable","field":"data","message":"was submitted too quickly"}]}`,
-			none, secondaryFor(time.Minute), []string{"class=secondary"}, false},
+			none, none, []string{"class=secondary"}, false},
 		{"a 422 with Retry-After 120", http.StatusUnprocessableEntity, http.Header{"Retry-After": {"120"}}, validation,
-			secondaryFor(120 * time.Second), secondaryFor(120 * time.Second), []string{"class=secondary"}, false},
+			none, none, []string{"class=secondary"}, false},
 		{"a 200 with none remaining and a reset in 600s", http.StatusOK, http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {reset}},
 			`{"id":1}`, none, none, nil, false},
 	} {

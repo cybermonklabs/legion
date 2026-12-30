@@ -665,6 +665,10 @@ func TestAQueryAnsweredWithA404OrA422IsGitHubsAnswer(t *testing.T) {
 				t.Errorf("GraphQL = %v; want GitHub's %d handed back", err, tc.status)
 			case !tc.limited && tc.held != (len(holds) != 0):
 				t.Errorf("GraphQL holds %v; want a hold recorded behind GitHub's %d: %v", holds, tc.status, tc.held)
+			case !tc.limited && tc.held && fmt.Sprint(holds) != fmt.Sprint([]string{graphQLScope(InstallationScope(7))}):
+				t.Errorf("GraphQL holds %v; want one hold, of installation 7's GraphQL scope %s", holds, graphQLScope(InstallationScope(7)))
+			case !tc.limited && tc.held && !heldPastNineMinutes(limits, graphQLScope(InstallationScope(7))):
+				t.Errorf("GraphQL holds %s for less than the reset ten minutes out", graphQLScope(InstallationScope(7)))
 			case !tc.limited && tc.cut && (err == nil || status != tc.status):
 				t.Errorf("GraphQL = %d, %v; want the read error with GitHub's status %d", status, err, tc.status)
 			case !tc.limited && !tc.cut && (err != nil || status != tc.status || string(body) != tc.body):
@@ -672,6 +676,11 @@ func TestAQueryAnsweredWithA404OrA422IsGitHubsAnswer(t *testing.T) {
 			}
 		})
 	}
+}
+
+func heldPastNineMinutes(limits *holdingLimits, scope string) bool {
+	wait, ok := limits.recordedWait(scope)
+	return ok && wait > 9*time.Minute
 }
 
 func TestReadAcceptsAResponseAtTheLimit(t *testing.T) {

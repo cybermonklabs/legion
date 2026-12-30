@@ -139,12 +139,14 @@ func TestAQuerys422IsGitHubsAnswer(t *testing.T) {
 		{"a whole 422 with no request remaining and a reset", exhausted, validation, false, false, 10 * time.Minute},
 		{"a 422 cut off with no request remaining and a reset", exhausted, validation, true, false, 10 * time.Minute},
 		{"a whole 422 with a RATE_LIMITED error", http.Header{}, rateLimited, false, true, 0},
+		{"a 422 cut off with a RATE_LIMITED error", http.Header{}, rateLimited, true, true, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			body := []byte(row.body)
 			limited, _ := graphQLRateLimitAt(http.StatusUnprocessableEntity, row.header, body, now)
 			if row.cut {
-				limited, _ = cutOffGraphQLRateLimitAt(http.StatusUnprocessableEntity, row.header, body[:len(body)/2], now)
+				// Cut just after the body's last string, so the part that arrives keeps every message.
+				limited, _ = cutOffGraphQLRateLimitAt(http.StatusUnprocessableEntity, row.header, body[:bytes.LastIndexByte(body, '"')+1], now)
 			}
 			switch {
 			case row.limit && (limited == nil || limited.Answered):

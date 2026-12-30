@@ -347,7 +347,9 @@ func mayHold(status int) bool {
 // encoding (holdReadsBody; any other answer's hold is read from its headers alone). A hold that
 // ends at a reset names the primary limit as its cause and reaches the accumulator alone, so the
 // rate readings, which read past a primary limit, still read; any other names the secondary limit
-// and also holds the readings (SecondaryUntil).
+// and also holds the readings (SecondaryUntil). As on main, only a 403 or a 429 holds as the
+// secondary limit, and one whose body carries GitHub's secondary or abuse wording does so even at
+// a reset; a 404's or a 422's hold of the secondary limit holds nothing.
 func (c *Counter) noteSecondary(hash [sha256.Size]byte, response *http.Response) {
 	c.mu.Lock()
 	held, registered := c.tokens[hash]
@@ -370,6 +372,19 @@ func (c *Counter) noteSecondary(hash [sha256.Size]byte, response *http.Response)
 	// rate readings still read, as on main.
 	if kind != PrimaryLimit && response.StatusCode != http.StatusForbidden && response.StatusCode != http.StatusTooManyRequests {
 		return
+	}
+	// GitHub's secondary or abuse wording on a 403 or a 429 names the secondary limit whatever its
+	// headers say, as on main: its hold, until the reset where no request remains, holds the rate
+	// readings too, so they send nothing before it ends.
+	if kind == PrimaryLimit && (response.StatusCode == http.StatusForbidden || response.StatusCode == http.StatusTooManyRequests) {
+		if body == nil {
+			if compressed, supported := quotaBodyEncoding(response.Header); !compressed && supported {
+				body, _ = peekBody(response)
+			}
+		}
+		if namesSecondaryLimit(body) {
+			kind = SecondaryLimit
+		}
 	}
 	until := at.Add(wait)
 	holds, cause := c.secondary, CauseSecondaryLimit

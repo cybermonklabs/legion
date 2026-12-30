@@ -356,6 +356,11 @@ func unfinishedString(rest []byte) []byte {
 // of `errors`, the top-level `message` of the REST-shaped body it refuses a request with, and the
 // response headers, and those are the whole of what is read.
 //
+// A query's 422 is GitHub's answer to its caller. A 422 whose authoritative rate headers
+// (X-RateLimit-Remaining 0 and a reset) hold the queries after it reads as a limit with Answered
+// set, which the Client records and never returns to its caller; any other 422 reads as no limit
+// unless its envelope names one.
+//
 // secondary tells the two limits apart, which the caller records under different scopes
 // (Client.GraphQL): GitHub budgets each installation's GraphQL points apart from its REST calls,
 // while the secondary limits are shared between the two (githubrate.QueryHold's Secondary).

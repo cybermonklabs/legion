@@ -548,8 +548,9 @@ func TestACountedRateLimitReadsRefusalIsReadByTheRule(t *testing.T) {
 // reads a 422 by the rate evidence it reads a 403's by: X-RateLimit-Remaining 0 is a primary
 // refusal, else a Retry-After a secondary one, else a message that names a limit names it. Such a
 // 422 writes one github_quota_refusal of its class, from LogRefusal and from the counter's
-// observer alike, and the counter holds the token's installation for it as it holds it for a 403
-// of the same headers and body: for its Retry-After, or a minute for a secondary message or a
+// observer alike. The counter holds the rate readings for none of them, as on main: only a 403 or a
+// 429, the statuses GitHub documents a secondary limit with, holds them, and a 403 of the same
+// headers and body holds them for its Retry-After, or a minute for a secondary message or a
 // primary refusal that names no reset. A 422 of a validation failure, with requests remaining and no
 // Retry-After, is no refusal: it writes no line (no rate refusal, no non-rate refusal, no gap) and
 // holds nothing. The named revert: githubrate-rule-drops-the-422-branch.
@@ -613,8 +614,8 @@ func TestAGitHub422IsARateRefusalOnlyOnItsRateEvidence(t *testing.T) {
 					t.Errorf("the counter's observer wrote the lines %v for the counted call answered 422; want %v:\n%s", written, lines, observed.String())
 				}
 			}
-			if holds[http.StatusUnprocessableEntity] != row.hold || holds[http.StatusForbidden] != row.hold {
-				t.Errorf("the counter holds installation 101 for %s after the 422 and for %s after a 403 of the same headers and body; want %s for both",
+			if holds[http.StatusUnprocessableEntity] != 0 || holds[http.StatusForbidden] != row.hold {
+				t.Errorf("the counter holds installation 101 for %s after the 422 and for %s after a 403 of the same headers and body; want none after the 422 and %s after the 403",
 					holds[http.StatusUnprocessableEntity], holds[http.StatusForbidden], row.hold)
 			}
 		})
