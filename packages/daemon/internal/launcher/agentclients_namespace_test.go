@@ -38,9 +38,9 @@ func openSocket(path string) string {
 	return "opened"
 }
 
-func TestTheAgentCannotOpenTheSocketOfItsClients(t *testing.T) {
+func TestTheSocketOfTheClientsIsHidden(t *testing.T) {
 	t.Parallel()
-	for name, microVM := range map[string]bool{"in a microVM": true, "outside one": false} {
+	for name, microVM := range map[string]bool{"microVM": true, "gVisor": false} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := newRoleCommandRig(t)
