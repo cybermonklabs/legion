@@ -19,12 +19,12 @@ if sys.argv[1] == 'waited':  # waited <replay.json> <time.jsonl>: how long the s
         row = rows[read['n']]
         if row['mode'] != 'meaning' or 'keywords_only' in row['target'] or read['status'] != 200 or read['degraded'] and read['why'] != 'meaning_timeout': continue
         of[read['server']].append(read)
-        if read['embedded'] is None or read['embedded'] < row['embedding_ms']: short.append(f"{read['server']} row {read['n']}, pass {read['turn']}: {read['embedded']} of {row['embedding_ms']} ms")
+        if read.get('embedded') is None or read['embedded'] < row['embedding_ms']: short.append(f"{read['server']} row {read['n']}, pass {read['turn']}: {read.get('embedded')} of {row['embedding_ms']} ms")
     for server, held in of.items():
-        print(f"WAITED {server}: the embedder held {sum(read['embedded'] is not None and read['embedded'] >= rows[read['n']]['embedding_ms'] for read in held)} of {len(held)} searches by meaning for at least the delay of its row")
+        print(f"WAITED {server}: the embedder held {sum(read.get('embedded') is not None and read['embedded'] >= rows[read['n']]['embedding_ms'] for read in held)} of {len(held)} searches by meaning for at least the delay of its row")
         for n in ('25', '105'):
             some = [read for read in held if read['n'] == n]
-            if some: print(f"WAITED {server} row {n}: its delay {rows[n]['embedding_ms']} ms, held for {[read['embedded'] and round(read['embedded']) for read in some]} ms, the whole request {[read['ms'] for read in some]} ms, {sum(read['degraded'] for read in some)} of {len(some)} answers degraded")
+            if some: print(f"WAITED {server} row {n}: its delay {rows[n]['embedding_ms']} ms, held for {[read.get('embedded') and round(read['embedded']) for read in some]} ms, the whole request {[read['ms'] for read in some]} ms, {sum(read['degraded'] for read in some)} of {len(some)} answers degraded")
     if short or not of: print(f'PROVES NOTHING: {len(short)} of {sum(map(len, of.values()))} searches by meaning were held for less than their delay, or the embedder reports nothing of them: {short[:3]}'); sys.exit(1)
     sys.exit(0)
 if sys.argv[1] == 'steps':  # steps <replay.json> <time.jsonl> <records.tsv> <out.jsonl>: the record's steps of each row's searches
