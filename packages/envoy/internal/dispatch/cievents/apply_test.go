@@ -565,3 +565,44 @@ func TestAWriteFenceOfTheCopyStreamIsAcknowledgedAlone(t *testing.T) {
 		}
 	}
 }
+
+// A repair message whose payload names CopyFenceKind is no fence, since only a fence subject on the
+// copy stream is one: it parks no_handler with its bytes, as a repair of any kind with no handler
+// does, while a fence of the copy stream in the same batch is still acknowledged alone (the
+// control). Mutant: applyOne's fence case keyed on the decoded kind (msg.Kind == CopyFenceKind)
+// instead of subjectKind(raw) (the repair is acknowledged as a fence and parks no row; fails).
+func TestARepairMessageOfTheCopyFenceKindIsParkedNoHandler(t *testing.T) {
+	t.Parallel()
+	fence := Raw{
+		Subject: cievidence.CopiesFenceSubjectPrefix + "fence-key", Data: []byte("not an envelope"), Stream: cievidence.CopiesStream,
+		StreamEpoch: applyEpoch, StreamSeq: 20, PublishedAt: published(20),
+	}
+	item := contracts.GithubCIRepairEnvelope(contracts.RepairInput{
+		Kind: CopyFenceKind, Repo: "octo-org/octo-repo", ObjectID: 7, Need: "1", HeadSHA: "abc123",
+		Reason: contracts.RepairOverdue, ReadAt: published(21), Status: 200, Phase: contracts.RepairPhaseObject,
+		Body: json.RawMessage(`{"id":7}`),
+	})
+	repair := envelopeRaw(t, item, applyEpoch, 21)
+	if msg, err := Decode(repair); err != nil || msg.Kind != CopyFenceKind || msg.Repair == nil {
+		t.Fatalf("the repair decodes as kind %q (a repair: %t), %v; want %s, a repair and no error", msg.Kind, msg.Repair != nil, err, CopyFenceKind)
+	}
+	pool := storetest.Open(t).Pool
+	results := applyCommitted(t, pool, NewRegistry(), fence, repair)
+	if len(results) != 2 {
+		t.Fatalf("the batch's results = %+v, want two", results)
+	}
+	if got := results[0]; got.Kind != CopyFenceKind || got.Outcome != Acknowledge || got.Parked != "" || got.Refused != "" || got.Err != nil {
+		t.Errorf("the fence's apply = %+v; want it acknowledged with nothing refused or parked", got)
+	}
+	if got := results[1]; got.Kind != CopyFenceKind || got.Outcome != Acknowledge || got.Parked != ParkedNoHandler || !errors.Is(got.Err, ErrNoHandler) {
+		t.Errorf("the repair's apply = %+v; want it parked no_handler", got)
+	}
+	if row, parked := readParked(t, pool, applyEpoch, 20); parked {
+		t.Errorf("the fence is parked as %+v, want no row", row)
+	}
+	row, parked := readParked(t, pool, applyEpoch, 21)
+	if !parked || row.reason != ParkedNoHandler || row.kind != CopyFenceKind || row.delivery != item.SourceEventID || row.payload != string(repair.Data) {
+		t.Errorf("the repair's parked row = %+v (held %t), want reason no_handler, kind %s, delivery %s and the bytes as they came",
+			row, parked, CopyFenceKind, item.SourceEventID)
+	}
+}
