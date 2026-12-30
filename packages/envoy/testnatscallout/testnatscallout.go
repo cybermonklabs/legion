@@ -42,6 +42,7 @@ type Hub struct {
 	server               *testnats.Server
 	adminKey, serviceKey string
 	adminSign            nats.SignatureHandler
+	adminSeedFile        string
 	log                  *logtest.Buffer
 	registry             *metrics.Registry
 	settings             natscallout.Settings
@@ -82,7 +83,7 @@ func Start(t testing.TB, services string, verify Verifier, options ...Option) *H
 	registry := metrics.New()
 	h := &Hub{
 		url: url, server: server,
-		adminKey: adminKey, serviceKey: keys.ServicePublic, adminSign: admin.Sign,
+		adminKey: adminKey, serviceKey: keys.ServicePublic, adminSign: admin.Sign, adminSeedFile: write("admin.seed", adminSeed),
 		log: log, registry: registry,
 		settings: natscallout.Settings{
 			URLs:     []string{url},
@@ -123,11 +124,15 @@ type Option func(testing.TB, *natscallout.Deps)
 
 func DaemonProjects(account string, projects ...string) Option {
 	return func(_ testing.TB, deps *natscallout.Deps) {
-		deps.DaemonProjects = func(caller, _ string) ([]string, bool) {
-			if caller != account {
+		others := deps.DaemonProjects
+		deps.DaemonProjects = func(caller, provider string) ([]string, bool) {
+			if caller == account {
+				return slices.Clone(projects), true
+			}
+			if others == nil {
 				return nil, false
 			}
-			return slices.Clone(projects), true
+			return others(caller, provider)
 		}
 	}
 }
@@ -170,6 +175,9 @@ const (
 	adminConnectTimeout = 10 * time.Second
 	adminReconnectWait  = 100 * time.Millisecond
 )
+
+// AdminSeedFile names the file of the admin's seed, for a program that a test starts on the hub.
+func (h *Hub) AdminSeedFile() string { return h.adminSeedFile }
 
 func (h *Hub) StaticKeys() []string { return []string{h.adminKey, h.serviceKey} }
 
