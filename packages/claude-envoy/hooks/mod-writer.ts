@@ -217,7 +217,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   let interrupted = false
   let responded = false
   let requested = false
-  let readStep: (() => void) | undefined
+  let step: { readonly uuids: ReadonlySet<string>; readonly read: () => void } | undefined
   let arrivals = 0
   const watched = new Map<string, WatchedRow>()
   const turnPrompts = new Set<TurnPrompt>()
@@ -933,15 +933,23 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     armed: ModCallArguments["session.withdraw"],
     turnId: string,
     engine: WriterHost,
+    inStep: ReadonlySet<string> | undefined,
   ): Promise<ModWithdrawal> => {
     const rows: [string, WatchedRow][] = []
+    const inDoubt: WatchedRow[] = []
     const withdrawn = new Set<string>()
     for (const entry of watched) {
-      const [, row] = entry
+      const [uuid, row] = entry
       if (row.turnId !== turnId || row.message.kind !== "person") continue
+      if (inStep?.has(uuid) === true) {
+        inDoubt.push(row)
+        watched.delete(uuid)
+        continue
+      }
       rows.push(entry)
       withdrawn.add(row.message.messageId)
     }
+    settleRows(inDoubt, "let go")
     for (const id of armed.waiting) withdrawn.add(id)
     for (const person of unwritten) {
       person.isWithdrawn = true
@@ -1040,8 +1048,9 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     if (armed !== undefined) withdrawal = undefined
     const engine = options.engine()
     interrupted = reason === "aborted"
-    if (!interrupted) readStep?.()
-    readStep = undefined
+    if (!interrupted) step?.read()
+    const inStep = step?.uuids
+    step = undefined
     leavePrompts(turnId, reason)
     const leaveTurn = (): Promise<void> => {
       if (reason === "aborted") {
@@ -1063,7 +1072,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       await leaveTurn()
       return undefined
     }
-    const stop = commitWithdrawal(armed, turnId, engine)
+    const stop = commitWithdrawal(armed, turnId, engine, inStep)
     committed = { token: armed.token, stop }
     const ended = await stop
     await leaveTurn()
@@ -1104,16 +1113,19 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
         row.missesRequest = false
         return !misses
       })
-      const read = (): void => {
-        if (readStep !== read) return
-        readStep = undefined
-        settlePrompts(prompts)
-        for (const [uuid] of rows) watched.delete(uuid)
-        settleRows(rows.map(([, row]) => row))
+      const begun = {
+        uuids: new Set([...prompts, ...rows].map(([uuid]) => uuid)),
+        read: (): void => {
+          if (step !== begun) return
+          step = undefined
+          settlePrompts(prompts)
+          for (const [uuid] of rows) watched.delete(uuid)
+          settleRows(rows.map(([, row]) => row))
+        },
       }
-      readStep = read
+      step = begun
       void writeHeldRows()
-      return read
+      return begun.read
     },
     responded: (): void => {
       responded = true
@@ -1121,7 +1133,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     promptEnters: writeHeldRows,
     sessionEnded: (): void => {
       sessionsEnded += 1
-      readStep = undefined
+      step = undefined
       watched.clear()
       turnPrompts.clear()
       storedPrompts.clear()

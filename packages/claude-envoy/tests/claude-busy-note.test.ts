@@ -876,6 +876,27 @@ test.each([
   expect(shown).toEqual(Array.from({ length: rows }, () => true))
 })
 
+test.each([
+  "stands",
+  "is gone",
+] as const)("a Stop just after a step began calls the outcome of its message not known where its line %s, and the message stays away", async (line) => {
+  const at = await conversation()
+  const running = busyProcess(at, IDLE)
+  const sent = running.send(FIRST)
+  await until("the prompt's row", () => running.known.length === 1)
+  const [started = ""] = running.known
+  running.writer.turnStarted(TURN)
+  running.writer.stepBegins()
+  if (line === "is gone") at.takeBack(started)
+  expect(await running.stop()).toEqual({ withdrawn: [], named: [] })
+  await sent.settled
+  expect(running.read).toEqual([])
+  expect(running.told).toEqual([{ error: CLAUDE_STOP_NOT_KNOWN }])
+  expect(await running.outcomes()).toEqual(["stop-not-known"])
+  await running.writer.promptEnters()
+  expect(await at.showing(WORDS)).toHaveLength(1)
+})
+
 test("a gap's notice that waits at an Escape is recorded only once a request carries it", async () => {
   const at = await conversation()
   const running = busyProcess(at, { holdsRequests: true })

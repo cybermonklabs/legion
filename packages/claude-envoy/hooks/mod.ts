@@ -168,7 +168,7 @@ interface SessionLink {
     next: (input: CommandRunInput) => Promise<CommandRunResult>,
   ) => Promise<CommandRunResult>
   readonly promptEnters: () => Promise<void>
-  readonly stepBegins: () => { readonly answered: () => void; readonly ended: () => void }
+  readonly stepBegins: () => { readonly requested: () => void; readonly ended: () => void }
   readonly appended: (
     row: SessionAppendInput,
     door: ModAppendDoor,
@@ -908,13 +908,13 @@ function createLink(): SessionLink {
     composerCommand,
     promptEnters: writer.promptEnters,
     stepBegins() {
-      const answered = writer.stepBegins()
+      const requested = writer.stepBegins()
       let isOpen = true
       void sleep(UNSENT_STEP_MS).then(() => {
-        if (isOpen) answered()
+        if (isOpen) requested()
       })
       return {
-        answered,
+        requested,
         ended: () => {
           isOpen = false
         },
@@ -1075,12 +1075,12 @@ export function register(on: On): void {
         ...(stopReason === undefined ? {} : { stopReason }),
       })
     }
-    const { answered, ended } = link.stepBegins()
+    const { requested, ended } = link.stepBegins()
     const stream = next(request)
     let snapshotAt = 0
     try {
       for await (const chunk of stream) {
-        answered()
+        requested()
         accumulate(step, chunk)
         const now = Date.now()
         if (now - snapshotAt >= STEP_SNAPSHOT_MS) {
