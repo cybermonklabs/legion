@@ -357,7 +357,7 @@ func TestACompleteReadLeavesOwedTheRepairsItCannotShowRead(t *testing.T) {
 // partial read's line lists why it left read_at (uncounted). Controls: a repair read that fails,
 // alone, leaves read_at at each of three passes and brings no complete read forward, so a
 // repository whose GitHub reads fail still gives way; and a durable behind at the pass's start that
-// has caught up by the repository's turn leaves nothing uncounted.
+// has caught up before the pass asks it leaves nothing uncounted.
 //
 // Fails where only the slow reconcile and a gap bring a complete read: the second pass, with more
 // than one bound still owed or the durable still behind, reads no list and leaves read_at. Fails
@@ -386,7 +386,7 @@ func TestAnUncountedPartialReadOwesTheNextPassACompleteRead(t *testing.T) {
 		{"the delivery durable behind at the repository's turn", func(_ *testing.T, _ *WindowReconcile, _ *windowTestGitHub, feed *windowTestFeed) {
 			feed.consumer.AckFloor, feed.consumer.Pending = feed.stream.LastSeq-1, 1
 		}, []int{0, 1, 0}, []bool{false, true, true}, [][]string{{windowLeftEvents}, {}}},
-		{"control: the durable catches up during the pass, before the repository's turn", func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, feed *windowTestFeed) {
+		{"control: the durable catches up before the pass asks it", func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, feed *windowTestFeed) {
 			oweListedWindowRepairs(t, r, fake, windowRepairMarker, 100)
 			healthy := feed.consumer
 			feed.consumer.AckFloor, feed.consumer.Pending = feed.stream.LastSeq-1, 1
@@ -443,17 +443,19 @@ func TestAnUncountedPartialReadOwesTheNextPassACompleteRead(t *testing.T) {
 // file as its reason, but brings no complete read forward: each partial read asks for an owed file
 // itself, and a complete read would renew read_at without it, so that a repository whose file
 // GitHub never gives would read Not judged for good in place of giving way
-// (mergewindow.GitHubReadBound). Once GitHub gives the file, a partial read moves read_at.
+// (mergewindow.GitHubReadBound). The same holds where the durable is behind too, as at the second
+// pass. Once GitHub gives the file, a partial read moves read_at.
 //
-// Control: holds where only the slow reconcile and a gap bring a complete read. Fails where any
-// uncounted partial read brings one forward: the second pass is whole and moves read_at.
+// Control: holds where only the slow reconcile and a gap bring a complete read. Fails where the
+// file, or the durable beside it, brings one forward: the pass after is whole and moves read_at.
 func TestAnUnreadCodeOwnersFileBringsNoCompleteReadForward(t *testing.T) {
 	t.Parallel()
 	g := &codeOwnersGitHub{rules: []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})},
 		codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"}, codeOwnersRefused: true}
 	r := newCodeOwnersReconcile(t, g)
 	ctx := t.Context()
-	r.WithEventFeed(caughtUpFeed())
+	feed := caughtUpFeed()
+	r.WithEventFeed(feed)
 	if err := r.Repair(ctx); err != nil {
 		t.Fatalf("the cold start: %v", err)
 	}
@@ -461,6 +463,10 @@ func TestAnUnreadCodeOwnersFileBringsNoCompleteReadForward(t *testing.T) {
 	var logs logtest.Buffer
 	r.logger = slog.New(slog.NewJSONHandler(&logs, nil))
 	for pass := range 3 {
+		feed.consumer = caughtUpFeed().consumer
+		if pass == 1 {
+			feed.consumer.AckFloor, feed.consumer.Pending = feed.stream.LastSeq-1, 1
+		}
 		if err := r.Repair(ctx); err != nil {
 			t.Fatalf("repair pass %d with the file refused: %v", pass+1, err)
 		}
@@ -478,7 +484,7 @@ func TestAnUnreadCodeOwnersFileBringsNoCompleteReadForward(t *testing.T) {
 		t.Errorf("the pass that read the file left read_at %s and complete_read_at %s, want read_at past %s and the complete read left at %s", readAt, completeAt, cold, complete)
 	}
 	refused := []string{windowLeftCodeOwners}
-	if left, want := windowUncounted(t, &logs), [][]string{refused, refused, refused, {}}; !slices.EqualFunc(left, want, slices.Equal[[]string]) {
+	if left, want := windowUncounted(t, &logs), [][]string{refused, {windowLeftCodeOwners, windowLeftEvents}, refused, {}}; !slices.EqualFunc(left, want, slices.Equal[[]string]) {
 		t.Errorf("the partial reads logged uncounted %q, want %q", left, want)
 	}
 }

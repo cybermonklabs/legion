@@ -369,15 +369,12 @@ func (r *WindowReconcile) windowRepairsDue(ctx context.Context, repo windowRepo,
 	return due, false, nil
 }
 
-// windowRepairsOwed is the repairs one query found owed: numbers and owedAt pair by index, and at is
-// that query's time by the database's clock, which mergeable_read_at is written by too.
 type windowRepairsOwed struct {
 	at      time.Time
 	numbers []int
 	owedAt  []time.Time
 }
 
-// owedWindowRepairs reads the repairs owed of numbers, or every one of the repository where numbers is nil.
 func (r *WindowReconcile) owedWindowRepairs(ctx context.Context, repo string, numbers []int) (windowRepairsOwed, error) {
 	var owed windowRepairsOwed
 	err := r.pool.QueryRow(ctx, `

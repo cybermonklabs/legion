@@ -749,8 +749,8 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		readAt = &through.at
 	}
 	forced := 0
-	if slices.Contains(left, windowLeftBound) || slices.Contains(left, windowLeftEvents) {
-		forced = windowColdReadPeriods - 1 // windowColdStartOwed then has the next pass read it whole.
+	if !slices.Contains(left, windowLeftCodeOwners) && (slices.Contains(left, windowLeftBound) || slices.Contains(left, windowLeftEvents)) {
+		forced = windowColdReadPeriods - 1
 	}
 	if _, err := duty.ExecFenced(ctx, r.pool, `
 		delete from pull_request_event_window_checks c

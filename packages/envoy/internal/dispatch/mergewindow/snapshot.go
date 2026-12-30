@@ -51,8 +51,8 @@ type SnapshotPullRequest struct {
 
 // SnapshotInput is every fact the snapshot's rules read: the start time of the last read that
 // renewed the repository's read_at (ReadAt, nil before the first; GitHubReadBound), its default branch and that branch's head,
-// the checks its rules require and what else that read found of them (Snapshot.Rules), whether
-// that read found the repository private (Snapshot.Private), the deployment's approval check
+// the checks its rules require and what else the last finished read found of them (Snapshot.Rules),
+// whether that read found the repository private (Snapshot.Private), the deployment's approval check
 // (Snapshot.ApprovalCheck), the heads of its open merge groups, its merge queue as the last
 // recorded read of it found it, front first, and when that read began (QueueReadAt, nil before
 // the first), the CI serving mode of the read (Snapshot.EventCIEvidence), its pull requests, and
