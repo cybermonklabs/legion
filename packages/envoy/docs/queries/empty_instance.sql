@@ -9,6 +9,8 @@
 -- evidence of an empty instance id, so it would make a row of its own, never one of `true`.
 -- A record counts once by its lifetime id and record sequence number, since a copy made again over
 -- the same hours repeats entries.
+-- A count with no row of `true` proves nothing for the parts of the window that
+-- record_gaps_tails.sql names, so its rows are reported beside this count.
 
 SET TimeZone = 'UTC';
 

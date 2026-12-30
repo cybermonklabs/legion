@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 # scripts/search-measure/dispatch_read_test reads this package, so that a 5xx code added
 # here cannot quietly become a refusal that client never tries again.
 filegroup(
@@ -17,11 +19,6 @@ go_library(
         ["*.go"],
         exclude = ["*_test.go"],
     ),  # keep
-    embedsrcs = glob([
-        "codes.go",
-        "*_codes.go",
-        "*_code.go",
-    ]),  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/apicode",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
