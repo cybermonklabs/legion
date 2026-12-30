@@ -38,8 +38,8 @@ func proofRepairProve(t *testing.T, pool *store.Pool, epoch, first, last int64, 
 func proofRepairWork(rig *laneRepairRig, first, last, retained int64, observed time.Time) int64 {
 	rig.t.Helper()
 	return laneRepairInsert(rig.t, rig.pool, `insert into ci_loss_recovery
-		(stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase)
-		values ($1,$2,$3,$4,$5,$6,'waiting') returning id`, rig.epoch, first, last, retained, rig.from, observed)
+		(stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase,request_retained_through,request_earliest_at)
+		values ($1,$2,$3,$4,$5,$6,'waiting',$4,$5) returning id`, rig.epoch, first, last, retained, rig.from, observed)
 }
 
 // proofRepairProvedAfter reads the stage-1 position (proved_after_*) of the rig's work row
@@ -581,6 +581,7 @@ func TestStageOneReadsAProvedReceiptOnlyWhenNoCopyOfItsDeliveryCanStillBeApplied
 	t.Run("no other copy of the delivery is retained: read", func(t *testing.T) {
 		t.Parallel()
 		rig := proofRepairStageOneRig(t)
+		proofRepairStore(rig, 15, 30)
 		if got := stageOne(t, rig); got != 1 {
 			t.Errorf("the pass sent %d GitHub object reads, want the one of the debt at 12", got)
 		}
@@ -593,6 +594,7 @@ func TestStageOneReadsAProvedReceiptOnlyWhenNoCopyOfItsDeliveryCanStillBeApplied
 		t.Parallel()
 		rig := proofRepairStageOneRig(t)
 		rig.retainCopy("lost-12", 15)
+		proofRepairStore(rig, 16, 30)
 		if got := stageOne(t, rig); got != 0 {
 			t.Errorf("the pass sent %d GitHub object reads for a debt whose delivery has a copy the intake can still apply, want none", got)
 		}
@@ -659,6 +661,7 @@ func TestAProvedRangeWaitsForTheCopyStreamToPassIt(t *testing.T) {
 		{"end_of_range", 17, false},
 		{"short_apply", 18, false},
 		{"short_stream", 19, false},
+		{"migrated_prefix", 18, false},
 		{"proof_only", 18, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -687,6 +690,14 @@ func TestAProvedRangeWaitsForTheCopyStreamToPassIt(t *testing.T) {
 			}
 			proofRepairProve(t, rig.pool, rig.epoch, 16, 17, rig.from)
 			proofRepairWork(rig, 16, 17, tc.watermark, time.Now().UTC().Add(time.Hour))
+			if tc.name == "migrated_prefix" {
+				rig.exec(`update ci_loss_recovery set request_retained_through=null
+					where stream_epoch=$1 and first_seq=16 and last_seq=17`, rig.epoch)
+			}
+			if tc.proofOnly {
+				rig.exec(`update ci_loss_recovery set request_retained_through=null, request_earliest_at=null
+					where stream_epoch=$1 and first_seq=16 and last_seq=17`, rig.epoch)
+			}
 			cursors := laneRepairCursors(t, rig.pool)
 			if len(cursors) != 1 || !cursors[0].proved {
 				t.Fatalf("work ranges = %+v, want the proved range 16..17", cursors)
@@ -697,11 +708,15 @@ func TestAProvedRangeWaitsForTheCopyStreamToPassIt(t *testing.T) {
 			if got := rig.requests.Load(); got != 0 {
 				t.Errorf("repair with copy 15 still retained sent %d GitHub requests, want 0", got)
 			}
+			t.Logf("while the stream retains copy 15: %d charged HTTP requests, %d total", rig.requests.Load(), rig.requests.Load())
 			if got := laneRepairClaimed(t, rig.pool, "proved-16"); got != 0 {
 				t.Errorf("repair with copy 15 still retained claimed the debt through %d, want no claim", got)
 			}
 			if row := rig.row(16, 17); row.phase != "ready" || row.coveredEpoch != rig.receipts || row.covered == nil {
 				t.Errorf("proved range while copy 15 is retained = %+v, want recorded receipt coverage", row)
+			}
+			if tc.name == "migrated_prefix" && laneRepairCursors(t, rig.pool)[0].requestWatermark != 0 {
+				t.Fatal("repair filled the request watermark while copy 15 was retained")
 			}
 
 			if err := rig.js.PurgeStream(cievidence.CopiesStream, &natsgo.StreamPurgeRequest{Sequence: 18}); err != nil {
@@ -717,7 +732,9 @@ func TestAProvedRangeWaitsForTheCopyStreamToPassIt(t *testing.T) {
 				if got := laneRepairClaimed(t, rig.pool, "proved-16"); got != 0 {
 					t.Errorf("repair before the watermark claimed the debt through %d, want no claim", got)
 				}
-				proofRepairStore(rig, 19, 19)
+				if ack, err := rig.js.Publish(laneRepairCopyTopic, []byte("copy")); err != nil || ack.Sequence != 19 {
+					t.Fatalf("store copy 19: %v, %v", ack, err)
+				}
 			}
 			if tc.proofOnly {
 				durable, err := rig.client.CIConsumerInfoOn(t.Context(), cievidence.CopiesStream, bus.DispatchCIDurable)
@@ -731,6 +748,7 @@ func TestAProvedRangeWaitsForTheCopyStreamToPassIt(t *testing.T) {
 				if got := rig.requests.Load(); got != 0 {
 					t.Fatalf("proof-only range sent %d GitHub requests after the stream passed it, want 0", got)
 				}
+				t.Logf("after the stream passed a proof-only range: %d charged HTTP requests, %d total", rig.requests.Load(), rig.requests.Load())
 				if got := laneRepairClaimed(t, rig.pool, "proved-16"); got != 0 {
 					t.Fatalf("proof-only range claimed the receipt through %d, want no claim", got)
 				}
@@ -743,6 +761,14 @@ func TestAProvedRangeWaitsForTheCopyStreamToPassIt(t *testing.T) {
 			if got := rig.reads.Load(); got != 1 || laneRepairClaimed(t, rig.pool, "proved-16") == 0 {
 				t.Errorf("repair after the stream passed the range sent %d object reads, want one read and a claim", got)
 			}
+			if got := rig.requests.Load(); got != 3 {
+				t.Errorf("authorized repair sent %d physical requests with cold credentials, want three", got)
+			}
+			if tc.name == "migrated_prefix" && laneRepairCursors(t, rig.pool)[0].requestWatermark != 18 {
+				t.Fatal("repair did not save the live watermark of the passed range")
+			}
+			t.Logf("authorized range after the stream passed: %d object GET, %d total HTTP requests including cold credentials",
+				rig.reads.Load(), rig.requests.Load())
 		})
 	}
 }

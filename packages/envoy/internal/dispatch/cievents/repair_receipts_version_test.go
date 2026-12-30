@@ -72,8 +72,9 @@ func newVersionRig(t *testing.T) *versionRig {
 		t.Fatal(err)
 	}
 	// The ready range the scan pages for, which authorizes each claim (claimExpiredReceipt).
-	if err := rig.pool.QueryRow(ctx, `insert into ci_loss_recovery (stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase)
-		values ($1,1,6,6,now(),now(),'ready') returning id, earliest_at`, rig.copyEpoch).Scan(&rig.auth.id, &rig.auth.earliest); err != nil {
+	if err := rig.pool.QueryRow(ctx, `insert into ci_loss_recovery
+		(stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase,request_retained_through,request_earliest_at)
+		values ($1,1,6,6,now(),now(),'ready',6,now()) returning id, earliest_at`, rig.copyEpoch).Scan(&rig.auth.id, &rig.auth.earliest); err != nil {
 		t.Fatal(err)
 	}
 	app := newReaderRig(t, func(w http.ResponseWriter, r *http.Request) {
