@@ -40,12 +40,12 @@ type projectLoss struct {
 }
 
 func (loss projectLoss) before(answer ciphertoken.Introspection) ciphertoken.Introspection {
-	answer.Projects, answer.OmittedProjects = loss.listed, nil
+	answer.Projects, answer.IssuedProjects = loss.listed, nil
 	return answer
 }
 
 func (loss projectLoss) after(answer ciphertoken.Introspection) ciphertoken.Introspection {
-	answer.Projects, answer.OmittedProjects = nil, loss.lost
+	answer.Projects, answer.IssuedProjects = []string{}, loss.listed
 	for _, project := range loss.listed {
 		if !slices.Contains(loss.lost, project) {
 			answer.Projects = append(answer.Projects, project)
@@ -138,10 +138,19 @@ type gateWalk struct {
 	targets []gateTarget
 }
 
-func newGateWalk(t *testing.T) *gateWalk {
+func newGateWalk(t *testing.T, version core.ApiVersionForTest) *gateWalk {
 	t.Helper()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
-	walk := &gateWalk{rig: rig, routes: api.ServerRoutesForTest(rig.Served)}
+	walk := &gateWalk{rig: rig}
+	for _, route := range api.ServerRoutesForTest(rig.Served) {
+		switch route.Version {
+		case version:
+			walk.routes = append(walk.routes, route)
+		case core.ApiV1, core.ApiV2:
+		default:
+			t.Fatalf("%s %s is of version %d, which no test walks", route.Method, route.Pattern, route.Version)
+		}
+	}
 	for _, project := range []string{veiledProject, keptProject, secretProject} {
 		if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
 			t.Fatalf("create project %s: status=%d body=%s", project, created.Code, created.Body.String())
@@ -206,49 +215,89 @@ func (walk *gateWalk) each(t *testing.T, visit func(route core.ApiRouteForTest, 
 	}
 }
 
-func TestALostProjectOpensNoRouteForAWorkflow(t *testing.T) {
+func TestALostProjectOpensNoV1RouteForAWorkflow(t *testing.T) {
 	t.Parallel()
-	walkTheRoutesAfterALoss(t, lossNamed(t, "a workflow's named token"))
+	walkTheRoutesAfterALoss(t, core.ApiV1, lossNamed(t, "a workflow's named token"))
 }
 
-func TestALostProjectOpensNoRouteForAClusterAccount(t *testing.T) {
+func TestALostProjectOpensNoV2RouteForAWorkflow(t *testing.T) {
 	t.Parallel()
-	walkTheRoutesAfterALoss(t, lossNamed(t, "a cluster account's named token"))
+	walkTheRoutesAfterALoss(t, core.ApiV2, lossNamed(t, "a workflow's named token"))
 }
 
-func TestALostProjectOpensNoRouteForAFullMembersNamedToken(t *testing.T) {
+func TestALostProjectOpensNoV1RouteForAClusterAccount(t *testing.T) {
 	t.Parallel()
-	walkTheRoutesAfterALoss(t, lossNamed(t, "a full member's named token"))
+	walkTheRoutesAfterALoss(t, core.ApiV1, lossNamed(t, "a cluster account's named token"))
 }
 
-func TestALostProjectOpensNoRouteForALimitedMembersNamedToken(t *testing.T) {
+func TestALostProjectOpensNoV2RouteForAClusterAccount(t *testing.T) {
 	t.Parallel()
-	walkTheRoutesAfterALoss(t, lossNamed(t, "a limited member's named token"))
+	walkTheRoutesAfterALoss(t, core.ApiV2, lossNamed(t, "a cluster account's named token"))
 }
 
-func TestALostProjectOpensNoRouteForAFullMembersPersonToken(t *testing.T) {
+func TestALostProjectOpensNoV1RouteForAFullMembersNamedToken(t *testing.T) {
 	t.Parallel()
-	walkTheRoutesAfterALoss(t, lossNamed(t, "a full member's person token"))
+	walkTheRoutesAfterALoss(t, core.ApiV1, lossNamed(t, "a full member's named token"))
 }
 
-func TestALostProjectOpensNoRouteForALimitedMembersPersonToken(t *testing.T) {
+func TestALostProjectOpensNoV2RouteForAFullMembersNamedToken(t *testing.T) {
 	t.Parallel()
-	walkTheRoutesAfterALoss(t, lossNamed(t, "a limited member's person token"))
+	walkTheRoutesAfterALoss(t, core.ApiV2, lossNamed(t, "a full member's named token"))
 }
 
-func TestALostProjectOpensNoRouteForALimitedMemberWhoKeepsAProject(t *testing.T) {
+func TestALostProjectOpensNoV1RouteForALimitedMembersNamedToken(t *testing.T) {
 	t.Parallel()
-	walkTheRoutesAfterALoss(t, lossNamed(t, "a limited member's person token that keeps a project"))
+	walkTheRoutesAfterALoss(t, core.ApiV1, lossNamed(t, "a limited member's named token"))
 }
 
-func TestALostProjectOpensNoRouteForALimitedMemberWhoLostBothProjects(t *testing.T) {
+func TestALostProjectOpensNoV2RouteForALimitedMembersNamedToken(t *testing.T) {
 	t.Parallel()
-	walkTheRoutesAfterALoss(t, lossNamed(t, "a limited member's person token that lost both its projects"))
+	walkTheRoutesAfterALoss(t, core.ApiV2, lossNamed(t, "a limited member's named token"))
 }
 
-func walkTheRoutesAfterALoss(t *testing.T, loss projectLoss) {
+func TestALostProjectOpensNoV1RouteForAFullMembersPersonToken(t *testing.T) {
+	t.Parallel()
+	walkTheRoutesAfterALoss(t, core.ApiV1, lossNamed(t, "a full member's person token"))
+}
+
+func TestALostProjectOpensNoV2RouteForAFullMembersPersonToken(t *testing.T) {
+	t.Parallel()
+	walkTheRoutesAfterALoss(t, core.ApiV2, lossNamed(t, "a full member's person token"))
+}
+
+func TestALostProjectOpensNoV1RouteForALimitedMembersPersonToken(t *testing.T) {
+	t.Parallel()
+	walkTheRoutesAfterALoss(t, core.ApiV1, lossNamed(t, "a limited member's person token"))
+}
+
+func TestALostProjectOpensNoV2RouteForALimitedMembersPersonToken(t *testing.T) {
+	t.Parallel()
+	walkTheRoutesAfterALoss(t, core.ApiV2, lossNamed(t, "a limited member's person token"))
+}
+
+func TestALostProjectOpensNoV1RouteForALimitedMemberWhoKeepsAProject(t *testing.T) {
+	t.Parallel()
+	walkTheRoutesAfterALoss(t, core.ApiV1, lossNamed(t, "a limited member's person token that keeps a project"))
+}
+
+func TestALostProjectOpensNoV2RouteForALimitedMemberWhoKeepsAProject(t *testing.T) {
+	t.Parallel()
+	walkTheRoutesAfterALoss(t, core.ApiV2, lossNamed(t, "a limited member's person token that keeps a project"))
+}
+
+func TestALostProjectOpensNoV1RouteForALimitedMemberWhoLostBothProjects(t *testing.T) {
+	t.Parallel()
+	walkTheRoutesAfterALoss(t, core.ApiV1, lossNamed(t, "a limited member's person token that lost both its projects"))
+}
+
+func TestALostProjectOpensNoV2RouteForALimitedMemberWhoLostBothProjects(t *testing.T) {
+	t.Parallel()
+	walkTheRoutesAfterALoss(t, core.ApiV2, lossNamed(t, "a limited member's person token that lost both its projects"))
+}
+
+func walkTheRoutesAfterALoss(t *testing.T, version core.ApiVersionForTest, loss projectLoss) {
 	t.Helper()
-	walk := newGateWalk(t)
+	walk := newGateWalk(t, version)
 	deployments, projects := 0, 0
 	for _, route := range walk.routes {
 		switch route.Scope {
@@ -284,34 +333,51 @@ func walkTheRoutesAfterALoss(t *testing.T, loss projectLoss) {
 	t.Logf("before the loss %d requests of %s reached a handler and %d were refused", reached, loss.name, refused)
 }
 
-func TestATokenThatNeverNamedAProjectIsHeldToNone(t *testing.T) {
+func TestAnAccountThatNeverNamedAProjectIsHeldToNoneOnV1(t *testing.T) {
 	t.Parallel()
-	walk := newGateWalk(t)
-	person := personsToken(lossFullMember, ciphertoken.ProjectScopeNamed)(walk.rig.Caller.Jkt)
-	person.Projects = nil
-	walk.rig.Broker.Says("account", apitest.PersonlessAccountToken(walk.rig.Caller.Jkt))
-	walk.rig.Broker.Says("person", person)
+	holdATokenWithoutAProjectToNone(t, core.ApiV1, apitest.PersonlessAccountToken)
+}
+
+func TestAnAccountThatNeverNamedAProjectIsHeldToNoneOnV2(t *testing.T) {
+	t.Parallel()
+	holdATokenWithoutAProjectToNone(t, core.ApiV2, apitest.PersonlessAccountToken)
+}
+
+func TestAPersonsTokenThatNeverNamedAProjectIsHeldToNoneOnV1(t *testing.T) {
+	t.Parallel()
+	holdATokenWithoutAProjectToNone(t, core.ApiV1, personsToken(lossFullMember, ciphertoken.ProjectScopeNamed))
+}
+
+func TestAPersonsTokenThatNeverNamedAProjectIsHeldToNoneOnV2(t *testing.T) {
+	t.Parallel()
+	holdATokenWithoutAProjectToNone(t, core.ApiV2, personsToken(lossFullMember, ciphertoken.ProjectScopeNamed))
+}
+
+func holdATokenWithoutAProjectToNone(t *testing.T, version core.ApiVersionForTest, token func(jkt string) ciphertoken.Introspection) {
+	t.Helper()
+	walk := newGateWalk(t, version)
+	const never = "a-token-that-never-named-a-project"
+	answer := token(walk.rig.Caller.Jkt)
+	answer.Projects = nil
+	walk.rig.Broker.Says(never, answer)
 	held := func(answer gateAnswer) bool {
 		return answer.code == apicode.ProjectScope.V1Name() || answer.code == apicode.ProjectScopeDeployment.V1Name()
 	}
-	bound, deployments := map[core.ApiVersionForTest]int{}, 0
+	bound, deployments := 0, 0
 	walk.each(t, func(route core.ApiRouteForTest, target gateTarget, send func(string) gateAnswer) {
 		if held(send(apitest.ScopedToken)) {
-			bound[route.Version]++
+			bound++
 		}
-		for _, caller := range []string{"account", "person"} {
-			answer := send(caller)
-			if held(answer) {
-				t.Errorf("%s %s at %s answers the %s that never named a project %s", route.Method, route.Pattern, target.name, caller, answer)
-			}
-			if answer.reached && route.Scope == core.ScopeDeploymentForTest {
-				deployments++
-			}
+		answer := send(never)
+		if held(answer) {
+			t.Errorf("%s %s at %s answers a token that never named a project %s", route.Method, route.Pattern, target.name, answer)
+		}
+		if answer.reached && route.Scope == core.ScopeDeploymentForTest {
+			deployments++
 		}
 	})
-	if bound[core.ApiV1] == 0 || bound[core.ApiV2] == 0 || deployments == 0 {
-		t.Fatalf("a token of one project was held to it %d times on v1 and %d on v2, and %d writes of the deployment were allowed, so the walk proves nothing",
-			bound[core.ApiV1], bound[core.ApiV2], deployments)
+	if bound == 0 || deployments == 0 {
+		t.Fatalf("a token of one project was held to it %d times, and %d writes of the deployment were allowed, so the walk proves nothing", bound, deployments)
 	}
-	t.Logf("a token of one project was held to it %d times on v1 and %d on v2; %d writes of the deployment were allowed", bound[core.ApiV1], bound[core.ApiV2], deployments)
+	t.Logf("a token of one project was held to it %d times; %d writes of the deployment were allowed", bound, deployments)
 }

@@ -495,21 +495,17 @@ type Introspection struct {
 	// daemon's one project; for a ProjectScopeNone token, none. Sorted, each once; absent for none
 	// unless the listener requested the effective-project answer, which keeps an explicit empty list.
 	Projects []string `json:"projects,omitzero"`
-	// IssuedProjects is the token's original project list when the listener requests effective
-	// projects. It preserves the issued identity while Projects reflects current authorization.
+	// IssuedProjects is every project that the token's trade named, also one that the broker left
+	// out of Projects at the trade already, since the token's person or service may not reach it. It
+	// says who the token is and grants nothing: Projects alone does that, and stands beside it as an
+	// explicit empty list where no project is left. A project here that Projects leaves out is one
+	// that the token lost. The listener gets the member by asking for the effective projects. No
+	// answer to another reader has it yet: it is for one whose token's trade left a project out.
 	IssuedProjects []string `json:"issued_projects,omitzero"`
 	// ProjectsCheckedAt is the oldest original Dispatch check among all issued projects,
 	// including refused ones, in Unix milliseconds. Tokens without a person or issued project
 	// use this introspection's check time. Zero means no usable check time.
 	ProjectsCheckedAt int64 `json:"projects_checked_at,omitempty"`
-	// OmittedProjects are the projects that the token's trade listed and that Projects leaves out,
-	// since its person or service may no longer reach them. Nothing writes it yet. A writer may put
-	// here only project keys, sorted, each once and none of them in Projects, on a token whose
-	// ProjectScope reads as ProjectScopeNamed or ProjectScopePerson under BaseProjectScope, and only
-	// so that both lists together are a list that the token could have had. It leaves the member out
-	// where it omitted nothing. A reader refuses every other answer that has the member
-	// (ciphertoken), and one built before it reads Projects alone.
-	OmittedProjects []string `json:"omitted_projects,omitempty"`
 	// Scope is the OAuth scope the token was granted, space-separated as RFC 7662 spells it. An
 	// exchanged token holds ScopeRead when a read entry minted it or its trade asked for it, and
 	// then ScopePerson beside it ("read person") for a ProjectScopeReadPerson token that names
