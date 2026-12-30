@@ -139,7 +139,7 @@ func TestReadKeptRoleCursorAnswersTheCursorTheStreamHolds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the cursor the walk confirmed with: %v", err)
 	}
-	if want := (bus.KeptRoleCursor{Kept: 18}); read.Cursor != want || read.Sequence != next {
+	if want := (bus.KeptRoleCursor{Kept: 18}); !read.Cursor.Equal(want) || read.Sequence != next {
 		t.Fatalf("the cursor read back as %+v at %d, want %+v at %d: the newest write is what counts", read.Cursor, read.Sequence, want, next)
 	}
 	if read.Cursor.ClaimOutstanding(read.Written, time.Now) {
