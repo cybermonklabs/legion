@@ -1496,13 +1496,6 @@ impl<'a> Engine<'a> {
                 }
                 continue;
             }
-            for layer in self.today.layers_of(asker, note.question) {
-                // Another unit was decided since, and got another answer.
-                if !layer.found.by_asker && layer.found.answer != note.answer {
-                    return true;
-                }
-                next.extend(&layer.notes);
-            }
             // Nobody kept what that answer was, and with which answer of the other.
             if self.today.unlayered(asker, note.question).next().is_some() {
                 let mut rests = rests_on(&self.store, &self.today, &self.held)(unit, note.question).into_iter();
