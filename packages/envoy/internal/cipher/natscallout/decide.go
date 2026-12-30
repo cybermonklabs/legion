@@ -36,6 +36,9 @@ type Deps struct {
 	Metrics          *Metrics
 	Hold             *HoldView
 	ClickHouseIssuer string
+	// LoginShare draws the share of its longest life that one login of a service gets. The deployed
+	// service draws with DrawLoginShare. Nil gives each login the whole.
+	LoginShare func() float64
 }
 
 func (d Deps) now() time.Time {
@@ -72,6 +75,9 @@ type Decision struct {
 	// UnreadAuthority is why this service cannot read the authority that the broker's answer names for
 	// a session, which then gets no role send.
 	UnreadAuthority error
+	// TokenLeft is how long the token of a service had left when it signed in, where that is less than
+	// endingToken, and 0 otherwise.
+	TokenLeft time.Duration
 }
 
 const (
@@ -491,6 +497,10 @@ func (d answerDeadline) refusal(now time.Time) *Refusal {
 
 const longestServiceToken = machine.MaxTokenLoginLifetime + ciphertoken.ProofClockSkew
 
+// endingToken is the least time that a renewed token has left at a sign-in. A login of a token with
+// less lasts to the token's end, since a share of it would have the service sign in ever faster.
+const endingToken = 2 * time.Minute
+
 func decideService(ctx context.Context, deps Deps, services []config.NATSService, req Request, layout natslayout.Layout) (Decision, error) {
 	began := deps.now()
 	caller, err := deps.ServiceToken(ctx, req.Password)
@@ -532,6 +542,16 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	if longest := began.Add(natsgrant.MailLoginLife); entry.Kind == config.NATSRoleService && expires.After(longest) {
 		expires = longest
 	}
-	return outsideTheHold(ctx, deps, Decision{Name: entry.Name(), Grant: grant, Expires: expires,
+	var ending time.Duration
+	// The topology tool does not sign in again.
+	if entry.Kind != config.NATSTopology {
+		if left := caller.Expiry.Sub(began); left < endingToken {
+			ending = left
+		} else if deps.LoginShare != nil {
+			longest := min(userLife, expires.Sub(began))
+			expires = began.Add(time.Duration(float64(longest) * deps.LoginShare()))
+		}
+	}
+	return outsideTheHold(ctx, deps, Decision{Name: entry.Name(), Grant: grant, Expires: expires, TokenLeft: ending,
 		Account: layout.Place(natslayout.Occupant{Kind: string(entry.Kind), User: req.User})})
 }

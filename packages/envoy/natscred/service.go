@@ -1,17 +1,14 @@
 package natscred
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"os"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -56,143 +53,29 @@ func IsServiceUser(user string) bool {
 	})
 }
 
-const ServiceRenewBefore = 10 * time.Minute
-
-const servicePoll = time.Second
-
-const serviceProbeCutoff = 30 * time.Second
-
 type TokenReader interface {
 	Read() (string, error)
 }
 
-func Service(reader TokenReader) (nats.Option, Keeper) {
-	return serviceCredentialOf(reader, ServiceUser)
-}
+// Service is the connection credential of a service. It reads the token at each sign-in, and the auth
+// service ends each login within 15 minutes, so a renewed token needs nothing more to reach the server.
+func Service(reader TokenReader) nats.Option { return serviceCredential(reader, ServiceUser) }
 
-func StepDown(reader TokenReader) (nats.Option, Keeper) {
-	return serviceCredentialOf(reader, StepDownUser)
-}
+// StepDown is the connection credential of the step-down service.
+func StepDown(reader TokenReader) nats.Option { return serviceCredential(reader, StepDownUser) }
 
 // RoleService is the connection credential of the role service.
-func RoleService(reader TokenReader) (nats.Option, Keeper) {
-	return serviceCredentialOf(reader, RoleServiceUser)
-}
+func RoleService(reader TokenReader) nats.Option { return serviceCredential(reader, RoleServiceUser) }
 
-func serviceCredentialOf(reader TokenReader, user string) (nats.Option, Keeper) {
-	credential := &serviceCredential{user: user, reader: reader}
-	return allOf(nats.UserInfoHandler(credential.userInfo), nats.IgnoreAuthErrorAbort()), credential
-}
-
-type serviceCredential struct {
-	user   string
-	reader TokenReader
-	clock  clock.Clock
-
-	mu        sync.Mutex
-	presented string
-}
-
-func (c *serviceCredential) userInfo() (string, string) {
-	token, err := c.reader.Read()
-	if err != nil {
-		token = ""
+func serviceCredential(reader TokenReader, user string) nats.Option {
+	signIn := func() (string, string) {
+		token, err := reader.Read()
+		if err != nil {
+			return user, ""
+		}
+		return user, token
 	}
-	c.mu.Lock()
-	c.presented = token
-	c.mu.Unlock()
-	return c.user, token
-}
-
-func (c *serviceCredential) token() string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.presented
-}
-
-func (c *serviceCredential) clk() clock.Clock {
-	return cmp.Or[clock.Clock](c.clock, clock.Real())
-}
-
-func (c *serviceCredential) Keep(ctx context.Context, nc *nats.Conn) {
-	ctx, stop := untilClosed(ctx, nc)
-	defer stop()
-	for {
-		presented := c.token()
-		expiry, err := expiryOf(presented)
-		wait := servicePoll
-		if err == nil {
-			wait = expiry.Add(-ServiceRenewBefore).Sub(c.clk().Now())
-		}
-		if !c.sleep(ctx, wait) || nc.IsClosed() {
-			return
-		}
-		if err != nil || c.token() != presented {
-			continue
-		}
-		admitted, live := c.admitLater(ctx, nc, presented, expiry)
-		if !live {
-			return
-		}
-		if admitted && nc.ForceReconnect() != nil {
-			return
-		}
-		for c.token() == presented {
-			if !c.sleep(ctx, servicePoll) || nc.IsClosed() {
-				return
-			}
-		}
-	}
-}
-
-func (c *serviceCredential) admitLater(ctx context.Context, nc *nats.Conn, presented string, expiry time.Time) (admitted, live bool) {
-	cutoff := expiry.Add(-serviceProbeCutoff)
-	for c.clk().Now().Before(cutoff) && c.token() == presented {
-		if token, err := c.reader.Read(); err == nil {
-			if later, err := expiryOf(token); err == nil && later.After(expiry) && probe(nc, c.user, token) == nil {
-				return true, true
-			}
-		}
-		if !c.sleep(ctx, servicePoll) || nc.IsClosed() {
-			return false, false
-		}
-	}
-	return false, true
-}
-
-func probe(nc *nats.Conn, user, token string) error {
-	from := &nc.Opts
-	opts := nats.GetDefaultOptions()
-	opts.Url, opts.Servers, opts.NoRandomize, opts.IgnoreDiscoveredServers = from.Url, from.Servers, from.NoRandomize, from.IgnoreDiscoveredServers
-	opts.InProcessServer = from.InProcessServer
-	opts.Name = strings.TrimSpace(from.Name + " probe")
-	opts.Secure, opts.TLSConfig, opts.TLSHandshakeFirst = from.Secure, from.TLSConfig, from.TLSHandshakeFirst
-	opts.TLSCertCB, opts.RootCAsCB = from.TLSCertCB, from.RootCAsCB
-	opts.Timeout, opts.Dialer, opts.CustomDialer, opts.SkipHostLookup = from.Timeout, from.Dialer, from.CustomDialer, from.SkipHostLookup
-	opts.ProxyPath, opts.Compression = from.ProxyPath, from.Compression
-	opts.WebSocketConnectionHeaders, opts.WebSocketConnectionHeadersHandler = from.WebSocketConnectionHeaders, from.WebSocketConnectionHeadersHandler
-	opts.User, opts.Password = user, token
-	opts.AllowReconnect = false
-	conn, err := opts.Connect()
-	if err != nil {
-		return err
-	}
-	conn.Close()
-	return nil
-}
-
-func (c *serviceCredential) sleep(ctx context.Context, d time.Duration) bool {
-	if d <= 0 {
-		return ctx.Err() == nil
-	}
-	timer := c.clk().NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C():
-		return true
-	}
+	return allOf(nats.UserInfoHandler(signIn), nats.IgnoreAuthErrorAbort())
 }
 
 func ServiceFile(path, setting string) TokenReader {

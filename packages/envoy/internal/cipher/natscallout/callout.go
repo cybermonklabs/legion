@@ -199,7 +199,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		clock: clk,
 		answer: &answerer{issuer: issuer, xkey: xkey, account: account, deps: deps, services: settings.Services, decide: decide,
 			clock: clk, refusalWork: rs.refusalWork, drops: &drops{}, hub: newHubClock(),
-			dropped: &tally{clock: clk}, refusals: &tally{clock: clk}, failures: &tally{clock: clk}, unread: &tally{clock: clk}},
+			dropped: &tally{clock: clk}, refusals: &tally{clock: clk}, failures: &tally{clock: clk}, unread: &tally{clock: clk}, ending: &tally{clock: clk}},
 		slots:      make(chan struct{}, rs.slots),
 		delivered:  make(chan struct{}),
 		done:       make(chan struct{}),
@@ -334,7 +334,7 @@ type answerer struct {
 	refusalWork                 func()
 	drops                       *drops
 	dropped, refusals, failures *tally
-	unread                      *tally
+	unread, ending              *tally
 	hub                         *hubClock
 }
 
@@ -420,6 +420,9 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 	}
 	a.send(msg, req, user, refused, serverXKey)
 	a.deps.Metrics.record(kind, refused, a.clock.Now().Sub(received))
+	if refused == nil && decision.TokenLeft > 0 {
+		a.ending.add(decision.Name, func() string { return decision.TokenLeft.Round(time.Second).String() })
+	}
 	if refused != nil {
 		a.refusals.add(refused.Label, func() string {
 			detail := refused.Reason + " (" + kind + " from " + req.Host + ")"

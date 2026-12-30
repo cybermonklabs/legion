@@ -87,6 +87,21 @@ func awaitReady(t testing.TB, base string, status int) {
 	require.Contains(t, scrape(t, base), "\n"+ReadyMetric+" "+gauge+"\n", "the gauge says what /readyz says")
 }
 
+func TestTheServicesFirstTryAfterALossIsPromptAndNoLaterOne(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	token := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(token, []byte("a token\n"), 0o600))
+	values, err := ReadSettings([]string{"NATS_URLS=" + url, "NATS_SERVICE_TOKEN_FILE=" + token, "ENVOY_ROLE_LISTEN_ADDR=127.0.0.1:1"})
+	require.NoError(t, err)
+	conn, err := dial(values, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	t.Cleanup(conn.Close)
+	require.NotNil(t, conn.Opts.CustomReconnectDelayCB, "the first try waits a second")
+	require.Less(t, conn.Opts.CustomReconnectDelayCB(1), 50*time.Millisecond)
+	require.GreaterOrEqual(t, conn.Opts.CustomReconnectDelayCB(2), time.Second)
+}
+
 func TestTheServiceIsReadyWhileItIsConnectedAndServesAgainAfterALoss(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)

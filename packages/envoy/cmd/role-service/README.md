@@ -94,9 +94,10 @@ Go back in the other order:
 ## Connection
 
 The service connects to NATS as the CONNECT user `role-service`, with its token as the password.
-It connects in the background and again after each loss, and renews the connection before its token expires.
-The auth service ends each connection of this service 10 minutes after its sign-in at the latest (`natsgrant.MailLoginLife`), whatever the token's expiry, so the service signs in again at least that often.
-While it does, about a second, it takes no send, and a caller finds no role service unless a second process runs.
+It connects in the background and again after each loss, and reads its token again at each sign-in.
+The auth service ends each connection of this service 7 to 10 minutes after its sign-in, at a random moment and 10 minutes at the latest (`natsgrant.MailLoginLife`), or sooner where the token ends sooner, and the service signs in again at once.
+While it does, well under a second, it takes no send, and a caller finds no role service unless a second process runs.
+Two processes sign in again at different moments, so one of them is there almost always.
 A send that is running then still gets its answer once the connection is back: the listener's, or `unavailable`, `maybe_stored` where that answer was lost.
 Only where the connection stays away for longer than `native.RolePassWait` and one second after the send arrived does the caller get no answer, and the log says `role send's answer was not sent`.
 It needs no listener to start, and the two can start in either order.

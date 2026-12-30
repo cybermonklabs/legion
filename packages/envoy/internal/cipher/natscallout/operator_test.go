@@ -323,7 +323,7 @@ func (r *operatorAdmission) connectOperator(t *testing.T, reader natscred.TokenR
 
 func connectService(t *testing.T, url string, reader natscred.TokenReader, inbox string) *operatorConn {
 	t.Helper()
-	option, _ := natscred.Service(reader)
+	option := natscred.Service(reader)
 	return connectWith(t, url, option, inbox)
 }
 

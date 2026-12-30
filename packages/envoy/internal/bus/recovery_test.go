@@ -949,6 +949,14 @@ func TestAClosedConnectionIsReplacedOnceAndCloseLeavesNoneOpen(t *testing.T) {
 	})
 }
 
+func traceState(trace string) string {
+	header, _, _ := strings.Cut(trace, "\n")
+	_, state, _ := strings.Cut(header, "[")
+	state, _, _ = strings.Cut(state, "]")
+	state, _, _ = strings.Cut(state, ",")
+	return state
+}
+
 func closedConnectionIsReplacedOnce(t *testing.T, through func(uri string) []bus.ConnectOption) {
 	srv, uri := testnats.StartConfig(t, "jetstream {}\n", []string{"-js"}, true)
 	const name = "replaced-once"

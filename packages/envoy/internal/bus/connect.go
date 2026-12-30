@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net"
+	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -92,6 +94,29 @@ func promptRedial(take func(pass int, wait time.Duration) time.Duration) nats.Op
 		}
 		return nil
 	}
+}
+
+// promptFirstRedial makes the first try after a lost connection within promptRedialJitter. Each later
+// try waits as nats.go waits by default: the processes that a stopped hub cut off all try at once.
+func promptFirstRedial(o *nats.Options) error {
+	o.CustomReconnectDelayCB = func(pass int) time.Duration {
+		if pass == 1 {
+			return promptRedialWait(pass, rand.Int64N)
+		}
+		jitter := o.ReconnectJitter
+		if slices.ContainsFunc(o.Servers, namesTLS) {
+			jitter = o.ReconnectJitterTLS
+		}
+		return o.ReconnectWait + time.Duration(rand.Int64N(int64(max(jitter, 1))))
+	}
+	return nil
+}
+
+// namesTLS reports whether server has a scheme for which nats.go makes the whole connection TLS. nats.go
+// notes that on the connection's own copy of the options, which no option can read.
+func namesTLS(server string) bool {
+	scheme, _, _ := strings.Cut(server, "://")
+	return strings.EqualFold(scheme, "tls") || strings.EqualFold(scheme, "wss")
 }
 
 func allOf(options ...nats.Option) nats.Option {

@@ -106,7 +106,7 @@ func TestNatscredPrintsNoCredential(t *testing.T) {
 	cut := parts[0] + "." + parts[1]
 	notBase64 := parts[0] + ".*" + parts[1] + "." + parts[2]
 	notJSON := parts[0] + "." + base64.RawURLEncoding.EncodeToString([]byte("not JSON: "+parts[1])) + "." + parts[2]
-	noExpiry, noAccount := madeUpToken(without(madeUpClaims(), "exp")), madeUpToken(without(madeUpClaims(), "sub"))
+	noAccount := madeUpToken(without(madeUpClaims(), "sub"))
 	presentedToken := madeUpToken(without(madeUpClaims(), "aud"))
 	key, keyForms := madeUpKey(t)
 	seedRaw := sha256.Sum256([]byte("a made-up nkey seed pasted as a path"))
@@ -117,7 +117,7 @@ func TestNatscredPrintsNoCredential(t *testing.T) {
 	credentials := append([]credential{
 		{"the made-up token", token}, {"the made-up token cut short of its signature", cut},
 		{"the made-up token with a payload that is no base64url", notBase64}, {"the made-up token with a payload that is no JSON", notJSON},
-		{"the made-up token that names no expiry", noExpiry}, {"the made-up token that names no account", noAccount},
+		{"the made-up token that names no account", noAccount},
 		{"the made-up token the connection presented", presentedToken},
 		{"the made-up nkey seed", string(seed)}, {"the made-up opaque token", opaque},
 	}, keyForms...)
@@ -181,10 +181,6 @@ func TestNatscredPrintsNoCredential(t *testing.T) {
 			_, err := natscred.Identity(cut)
 			return err
 		}, []string{"the token is not a JWT"}},
-		{"a token cut short of its signature, read for its expiry (expiry.go, claimsOf)", func(t *testing.T) error {
-			_, err := natscred.ExpiryOf(cut)
-			return err
-		}, []string{"the token is not a JWT"}},
 		{"a token whose payload is no base64url (expiry.go, claimsOf)", func(t *testing.T) error {
 			_, err := natscred.Identity(notBase64)
 			return err
@@ -193,10 +189,6 @@ func TestNatscredPrintsNoCredential(t *testing.T) {
 			_, err := natscred.Identity(notJSON)
 			return err
 		}, []string{"the token is not a JWT"}},
-		{"a token that names no expiry (expiry.go, expiryOf)", func(t *testing.T) error {
-			_, err := natscred.ExpiryOf(noExpiry)
-			return err
-		}, []string{"the token names no expiry"}},
 		{"a token that names no account (expiry.go, Identity)", func(t *testing.T) error {
 			_, err := natscred.Identity(noAccount)
 			return err

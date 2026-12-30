@@ -52,7 +52,7 @@ func TestCredentialResolution(t *testing.T) {
 		{name: "an empty audience", env: map[string]string{natscred.ServiceGoogleAudienceEnvVar: " "}, refuses: []string{natscred.ServiceGoogleAudienceEnvVar}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			option, keeper, err := natscred.FromEnvironment(func(name string) (string, bool) {
+			option, err := natscred.FromEnvironment(func(name string) (string, bool) {
 				value, set := row.env[name]
 				return value, set
 			})
@@ -65,7 +65,6 @@ func TestCredentialResolution(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			require.Equal(t, row.user != "", keeper != nil, "only a service credential has a keeper")
 			if row.none {
 				require.Nil(t, option)
 				return

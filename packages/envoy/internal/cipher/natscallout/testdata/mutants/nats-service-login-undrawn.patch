@@ -1,0 +1,18 @@
+# nats-service-login-undrawn: each login of a service gets its whole life, so two processes that signed in together, or whose tokens end together, leave the hub at one moment.
+# package: ./internal/cipher/natscallout/
+# must fail: TestTwoLoginsOfOneMomentEndApart/a_service
+# must fail: TestTwoLoginsOfOneMomentEndApart/the_role_service
+# must fail: TestTwoLoginsOfOneMomentEndApart/a_service_whose_token_ends_first
+# package: ./natscred/
+# must fail: TestCopiesWhoseTokensEndTogetherSignInApartAndARunningRequestIsAnswered
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -549,7 +549,7 @@
+ 			ending = left
+ 		} else if deps.LoginShare != nil {
+ 			longest := min(userLife, expires.Sub(began))
+-			expires = began.Add(time.Duration(float64(longest) * deps.LoginShare()))
++			expires = began.Add(longest)
+ 		}
+ 	}
+ 	return outsideTheHold(ctx, deps, Decision{Name: entry.Name(), Grant: grant, Expires: expires, TokenLeft: ending,

@@ -113,7 +113,7 @@ func startChangedRoleHub(t *testing.T, change func(natsgrant.Permissions) natsgr
 
 func (h roleHub) roleService(t *testing.T) *nats.Conn {
 	t.Helper()
-	option, _ := natscred.RoleService(hourLong(roleServiceAccount))
+	option := natscred.RoleService(hourLong(roleServiceAccount))
 	return connectWith(t, h.url, option, natsgrant.RoleServiceInbox).Conn
 }
 
@@ -755,6 +755,19 @@ func TestOnlyTheRoleServicesUserAndAccountGetItsGrant(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, Decision{Name: "role-service/" + roleServiceAccount, Grant: natsgrant.RoleService(), Expires: now.Add(natsgrant.MailLoginLife)}, decision)
 	require.Nil(t, guard(config.GlobalNATSAccount, decision))
+
+	drawing := deps
+	drawing.LoginShare = func() float64 { return 1 }
+	decision, err = Decide(t.Context(), drawing, services, request("role-service", "role-service"))
+	require.NoError(t, err)
+	require.Equal(t, natsgrant.MailLoginLife, decision.Expires.Sub(now), "the longest login of a service that hands out mail")
+	drawing.LoginShare = DrawLoginShare
+	for range 100 {
+		decision, err = Decide(t.Context(), drawing, services, request("role-service", "role-service"))
+		require.NoError(t, err)
+		life := decision.Expires.Sub(now)
+		require.True(t, life >= 420*time.Second && life <= 600*time.Second, "a login of a service that hands out mail lasts %s", life)
+	}
 
 	_, err = Decide(t.Context(), deps, services, request("service", "role-service"))
 	requireNotListed(t, err, "service not listed: "+roleServiceAccount)

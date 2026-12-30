@@ -15,14 +15,6 @@ const (
 	ServiceGoogleAudienceEnvVar = natscred.ServiceGoogleAudienceEnvVar
 )
 
-func credential(lookup func(string) (string, bool)) (nats.Option, error) {
-	option, keeper, err := natscred.FromEnvironment(lookup)
-	if err != nil || keeper == nil {
-		return option, err
-	}
-	return allOf(option, keepAlongside(keeper)), nil
-}
-
 func ConnectsAsStaticUser(lookup func(string) (string, bool)) bool {
 	set := func(name string) bool { _, ok := lookup(name); return ok }
 	return (set(nkeySeedFileVariable) || set(NkeySeedEnvVar)) && !set(ServiceTokenFileEnvVar) && !set(ServiceGoogleAudienceEnvVar)
@@ -62,7 +54,7 @@ func (o connectOpts) connectCredential(environment func(string) (string, bool)) 
 	if o.credential != nil {
 		return o.credential, nil
 	}
-	return credential(environment)
+	return natscred.FromEnvironment(environment)
 }
 
 var HoldsSeed = natscred.HoldsSeed

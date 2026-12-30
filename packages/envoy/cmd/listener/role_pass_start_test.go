@@ -220,7 +220,7 @@ func (h *passHub) environment(t *testing.T, service string) func(string) (string
 
 func (h *passHub) roleService(t *testing.T) *passRig {
 	t.Helper()
-	option, _ := natscred.RoleService(natscred.ServiceFile(h.credential(t, passRoleService), natscred.ServiceTokenFileEnvVar))
+	option := natscred.RoleService(natscred.ServiceFile(h.credential(t, passRoleService), natscred.ServiceTokenFileEnvVar))
 	conn, err := natsgo.Connect(h.URL(), option, natsgo.CustomInboxPrefix(natsgrant.RoleServiceInbox))
 	if err != nil {
 		t.Fatalf("connect as the role service: %v", err)

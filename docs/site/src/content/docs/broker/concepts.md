@@ -107,6 +107,11 @@ The absolute `exp` and `not_held_until` fields describe the answer but set no lo
 NATS still uses those fields to bound its user's protocol expiry.
 The NATS auth service also ends every user it admits, a session's or a service's, at most 900 seconds after its decision began.
 It ends the role service's user at most 600 seconds after it (`natsgrant.MailLoginLife`).
+Each login of a service lasts a random share, from 0.7 to 1, of that time or of its token's rest, whichever is shorter.
+So two processes of one service that signed in together, or whose tokens end together, sign in again at different moments.
+A service reads its token's file again at each sign-in, so a renewed token reaches the hub at the next one.
+A login of an `operator` or `topology` entry has no such share, because their tools do not sign in again.
+A service whose token has less than two minutes left is admitted until the token's end, and the auth service logs `admitted a service whose token is about to expire` with the service and the time left, at most once a minute.
 An earlier token expiry, `not_held_until` or operator limit still ends the user sooner, and no token-lifetime setting widens the 900 seconds.
 
 The same listed resource servers can read many access tokens through `POST /v1/oauth/introspect/batch`.

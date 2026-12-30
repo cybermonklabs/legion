@@ -2,6 +2,7 @@ package natscallout
 
 import (
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -98,6 +99,12 @@ func (s *Service) report(final bool) {
 	}
 	if counts, first, ok := s.answer.unread.take(final); ok {
 		s.answer.logAt(slog.LevelWarn, "natscallout: admitted sessions that cannot send to a role, because the authority in the broker's answer cannot be read", countFields(counts, first)...)
+	}
+	if counts, first, ok := s.answer.ending.take(final); ok {
+		for _, service := range slices.Sorted(maps.Keys(counts)) {
+			s.answer.logAt(slog.LevelWarn, "natscallout: admitted a service whose token is about to expire, so it seems that nobody renews the token",
+				"service", service, "token_left", first[service], "count", counts[service])
+		}
 	}
 }
 

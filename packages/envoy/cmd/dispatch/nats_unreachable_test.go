@@ -415,3 +415,20 @@ func githubAppEnv(t *testing.T, apiBase string) map[string]string {
 		"DISPATCH_GITHUB_API_BASE": apiBase,
 	}
 }
+
+func TestDispatchsFirstTryAfterALostConnectionIsPromptAndNoLaterOne(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	conn, err := bus.Dial("dispatch-agent-stream", []string{url}, bootEnvironment(nil).lookup, serverBus()...)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(conn.Close)
+	delay := conn.Opts.CustomReconnectDelayCB
+	if delay == nil {
+		t.Fatal("the first try waits a second")
+	}
+	if first, second := delay(1), delay(2); first >= 50*time.Millisecond || second < time.Second {
+		t.Fatalf("the first try waits %s and the second %s, want under 50ms and at least 1s", first, second)
+	}
+}

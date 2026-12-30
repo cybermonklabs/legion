@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The NATS auth service gives each login of a service a length of its own: a random share, from 0.7 to 1, of 900 seconds (600 for the role service) or of the token's rest, whichever is shorter. Two processes of one service that signed in together, or whose tokens end together, no longer leave NATS at one moment. Logins of `operator` and `topology` entries keep their whole length. A service whose token has less than two minutes left is still admitted until the token's end, and the broker logs `natscallout: admitted a service whose token is about to expire` with the service and the time left, at most once a minute.
+  A service no longer reconnects by itself 10 minutes before its token expires, which cut every request that waited. It reads the token's file, or asks the machine's metadata server, at each sign-in, and the hub ends each login within 15 minutes, so replace the file before the token expires.
+  After a lost connection, Dispatch and the role service make their first try within 50 milliseconds, not after a second. Each later try waits a second as before.
+time: 2026-12-27T23:30:00Z
+custom:
+  Issue: INFRA-9913

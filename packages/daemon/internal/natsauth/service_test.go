@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -23,7 +22,6 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/testnatscallout"
 
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
@@ -609,19 +607,17 @@ func TestAServiceTokenConnectionIsAdmittedByTheAuthServiceAsTheDaemon(t *testing
 	})
 }
 
-const keeperBound = 30 * time.Second
-
 func TestEveryConnectionOfAServiceTokenConnectionPresentsTheTokenThroughTheAuthService(t *testing.T) {
 	t.Parallel()
 	hub := testnatscallout.Start(t, daemonServices, readServiceToken)
-	first := testnkeys.ServiceToken(daemonAccount, time.Now().Add(natscred.ServiceRenewBefore+2*time.Second))
+	first := testnkeys.ServiceToken(daemonAccount, time.Now().Add(3*time.Second))
 	file := tokenFile(t, first)
 	conn := connectService(t, hub, file, nil)
 
 	renewed := testnkeys.ServiceToken(daemonAccount, time.Now().Add(55*time.Minute))
 	writeToken(t, file, renewed)
-	testwait.WithinPolling(t, keeperBound, 100*time.Millisecond, "the keeper's probe and its reconnect presenting the renewed token", func() bool {
-		return presentations(hub.Tokens(), renewed) >= 2 && conn.IsConnected()
+	testwait.Eventually(t, "the connection to come back with the renewed token once the hub ended its login", func() bool {
+		return presentations(hub.Tokens(), renewed) >= 1 && conn.IsConnected()
 	})
 
 	rewritten := testnkeys.ServiceToken(daemonAccount, time.Now().Add(50*time.Minute))
@@ -634,10 +630,6 @@ func TestEveryConnectionOfAServiceTokenConnectionPresentsTheTokenThroughTheAuthS
 		return conn.IsConnected() && len(given) > 0 && given[len(given)-1] == rewritten
 	})
 
-	probe := t.Name() + " probe"
-	testwait.Eventually(t, "the hub listing the keeper's closed probe "+strconv.Quote(probe), func() bool {
-		return slices.ContainsFunc(hubConnections(t, hub, "auth=true&state=closed"), func(each hubConnection) bool { return each.Name == probe })
-	})
 	given := hub.Tokens()
 	requirePresentedInOrder(t, given, first, renewed, rewritten)
 	if refused := hub.Refused(t, "no_credential"); refused != 0 {
@@ -651,9 +643,6 @@ func TestEveryConnectionOfAServiceTokenConnectionPresentsTheTokenThroughTheAuthS
 	if len(decided) != len(given) {
 		t.Errorf("the hub lists %d connections the auth service decided, open or closed, and the service was given %d tokens: one connection for each CONNECT that presented one",
 			len(decided), len(given))
-	}
-	if !slices.ContainsFunc(slices.Collect(maps.Values(decided)), func(each hubConnection) bool { return each.Name == probe }) {
-		t.Errorf("the inventory of decided connections holds no keeper's probe %q", probe)
 	}
 	requireEveryDecidedConnectionIsTheDaemon(t, decided)
 }

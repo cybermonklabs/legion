@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A daemon that connects to NATS with a service token no longer reconnects by itself 10 minutes before the token expires, which cut every request that waited. The hub ends each login within 15 minutes, and the daemon then connects again with the token that the kubelet last wrote.
+time: 2026-12-27T23:30:00Z
+custom:
+  Issue: INFRA-9913

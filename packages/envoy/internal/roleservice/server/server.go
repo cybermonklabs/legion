@@ -42,9 +42,9 @@ func Run(ctx context.Context, values Values, logger *slog.Logger) error {
 }
 
 func dial(values Values, logger *slog.Logger) (*nats.Conn, error) {
-	option, keeper := natscred.RoleService(values.credential)
-	return bus.Dial("envoy-role-service", values.NATSURLs, values.lookup, bus.WithCredential(option, keeper),
-		bus.WithInboxPrefix(natsgrant.RoleServiceInbox), bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithLogger(logger))
+	return bus.Dial("envoy-role-service", values.NATSURLs, values.lookup, bus.WithCredential(natscred.RoleService(values.credential), nil),
+		bus.WithInboxPrefix(natsgrant.RoleServiceInbox), bus.WithConnectInBackground(), bus.WithSilentCutDetection(),
+		bus.WithPromptFirstReconnect(), bus.WithLogger(logger))
 }
 
 func runOn(ctx context.Context, conn *nats.Conn, listener net.Listener, trusted TrustedScopes, logger *slog.Logger) error {

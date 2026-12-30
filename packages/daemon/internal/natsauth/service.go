@@ -1,7 +1,6 @@
 package natsauth
 
 import (
-	"context"
 	"fmt"
 	"net/url"
 	"strings"
@@ -131,13 +130,8 @@ func ConnectService(urls []string, tokenFile, setting, name string, options ...n
 	if err := userinfoURL(urls, setting); err != nil {
 		return nil, err
 	}
-	credential, keeper := natscred.Service(natscred.ServiceFile(tokenFile, setting))
-	conn, err := dial(urls, name, append(options, credential, reportRefusals(time.Now)))
-	if err != nil {
-		return nil, err
-	}
-	go keeper.Keep(context.Background(), conn)
-	return conn, nil
+	credential := natscred.Service(natscred.ServiceFile(tokenFile, setting))
+	return dial(urls, name, append(options, credential, reportRefusals(time.Now)))
 }
 
 func Refused(err error) bool {

@@ -62,6 +62,26 @@ func connect(t *testing.T, url string, options ...nats.Option) (*nats.Conn, erro
 	return nc, err
 }
 
+func watchReconnects(count *atomic.Int64) (<-chan struct{}, nats.Option) {
+	first := make(chan struct{})
+	return first, nats.ReconnectHandler(func(*nats.Conn) {
+		if count.Add(1) == 1 {
+			close(first)
+		}
+	})
+}
+
+func awaitReconnect(t *testing.T, reconnected <-chan struct{}, within time.Duration, what string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), within)
+	defer cancel()
+	select {
+	case <-reconnected:
+	case <-ctx.Done():
+		t.Fatalf("wait for %s: %v", what, ctx.Err())
+	}
+}
+
 func TestConnectionProofVerifiesWithBrokertoken(t *testing.T) {
 	key, err := proof.NewKey()
 	require.NoError(t, err)

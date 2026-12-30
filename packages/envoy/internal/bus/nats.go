@@ -30,7 +30,7 @@ import (
 type ConnectOption interface{ apply(*connectOpts) }
 
 // DialOption is a ConnectOption Dial honours too: WithCredential, WithConnectInBackground,
-// WithSilentCutDetection, WithSilentCutPingInterval, WithPromptReconnect, WithWriteDeadline,
+// WithSilentCutDetection, WithSilentCutPingInterval, WithPromptReconnect, WithPromptFirstReconnect, WithWriteDeadline,
 // WithInboxPrefix, WithLogger, WithReconnectErrClock, WithClock, WithDialClock, WithReconnectWait
 // and WithRedialWait. Dial's name and environment are its parameters, so WithName and
 // WithEnvironment are not DialOptions, and neither are the options of a client's JetStream
@@ -80,6 +80,7 @@ type connectOpts struct {
 	silentCutDetection          bool
 	silentCutPingInterval       time.Duration
 	promptReconnect             bool
+	promptFirstReconnect        bool
 	consumerNames               consumernames.Mode
 	redialWait                  func(pass int, wait time.Duration) time.Duration
 	writeDeadline               time.Duration
@@ -117,6 +118,9 @@ func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 	}
 	if o.promptReconnect {
 		settings = append(settings, promptRedial(o.redialWait))
+	}
+	if o.promptFirstReconnect {
+		settings = append(settings, promptFirstRedial)
 	}
 	if o.writeDeadline > 0 {
 		settings = append(settings, nats.FlusherTimeout(o.writeDeadline))
@@ -251,6 +255,13 @@ func WithSilentCutPingInterval(interval time.Duration) DialOption {
 
 func WithPromptReconnect() DialOption {
 	return func(o *connectOpts) { o.promptReconnect = true }
+}
+
+// WithPromptFirstReconnect has the client make its first try within 50 ms of a lost connection and wait
+// a second before each later one, as it does without the option. It suits a client whose login the hub
+// ends while the hub itself is up.
+func WithPromptFirstReconnect() DialOption {
+	return func(o *connectOpts) { o.promptFirstReconnect = true }
 }
 
 func WithRedialWait(take func(pass int, wait time.Duration) time.Duration) DialOption {
@@ -481,8 +492,8 @@ type Client struct {
 // It takes the DialOptions: WithCredential, which presents a credential the caller holds in place
 // of the one environment names and reads no credential variable, WithConnectInBackground, which
 // returns the connection before it has connected (a core subscription made on it before then is
-// sent once it connects), WithSilentCutDetection, WithPromptReconnect, WithWriteDeadline,
-// WithInboxPrefix, WithLogger, WithReconnectErrClock, and, for a test, WithClock, WithDialClock,
+// sent once it connects), WithSilentCutDetection, WithPromptReconnect, WithPromptFirstReconnect,
+// WithWriteDeadline, WithInboxPrefix, WithLogger, WithReconnectErrClock, and, for a test, WithClock, WithDialClock,
 // WithReconnectWait and WithRedialWait.
 //
 // For JetStream-backed publishing or a durable consumer, use Connect; to reconcile the stream

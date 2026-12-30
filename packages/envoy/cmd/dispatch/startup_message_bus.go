@@ -93,7 +93,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 }
 
 func serverBus() []bus.DialOption {
-	return []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection()}
+	return []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithPromptFirstReconnect()}
 }
 
 func serverClient(extra ...bus.ConnectOption) []bus.ConnectOption {

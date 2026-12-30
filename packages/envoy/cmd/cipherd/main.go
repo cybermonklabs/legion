@@ -598,11 +598,7 @@ func main() {
 	if cfg.NATS.Enabled() {
 		slog.Info("NATS auth service", "state", "on", "services", len(cfg.NATS.Services), "edge_listeners", len(edgeListeners), "account", cfg.NATS.Account,
 			"clickhouse", cfg.NATS.ClickHouseIssuer != "")
-		deps := natscallout.Deps{
-			Introspect: natsIntrospect(provider), ServiceToken: natsTokens.Verify,
-			Log: slog.Default(), Metrics: natscallout.NewMetrics(registry),
-			ClickHouseIssuer: cfg.NATS.ClickHouseIssuer,
-		}
+		deps := natsAuthDeps(natsIntrospect(provider), natsTokens, registry, cfg.NATS.ClickHouseIssuer)
 		if cfg.NATS.HoldRead {
 			holdPool, err := openHoldPool(st, cfg.NATS.HoldPoolSize)
 			fatal(err)
@@ -1721,6 +1717,14 @@ func logIntrospectors(cfg config.Config) {
 			}
 		}
 		slog.Info("introspection binding", "account", account.Address, "introspectors", strings.Join(readers, " "))
+	}
+}
+
+func natsAuthDeps(introspect func(context.Context, string) (oauthwire.Introspection, error), tokens natscallout.PlatformTokens, registry *metrics.Registry, clickHouseIssuer string) natscallout.Deps {
+	return natscallout.Deps{
+		Introspect: introspect, ServiceToken: tokens.Verify,
+		Log: slog.Default(), Metrics: natscallout.NewMetrics(registry),
+		ClickHouseIssuer: clickHouseIssuer, LoginShare: natscallout.DrawLoginShare,
 	}
 }
 
