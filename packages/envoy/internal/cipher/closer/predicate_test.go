@@ -1,7 +1,9 @@
 package closer
 
 import (
+	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -11,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestPredicateCutLeavesStaticUsersAndNewerConnectionsAlone(t *testing.T) {
@@ -74,177 +75,167 @@ func TestPredicateCutLeavesStaticUsersAndNewerConnectionsAlone(t *testing.T) {
 	require.Equal(t, []State{Finished}, report.States)
 }
 
-func TestDelayedAnswerKeepsAReconnectionAfterTheFind(t *testing.T) {
-	t.Parallel()
-	for _, test := range []struct {
-		name string
-		bare bool
-		age  time.Duration
-	}{
-		{"predicate", false, 2 * time.Second},
-		{"without-labels", true, 2 * time.Second},
-		{"predicate-snapshot-still-uncertain", false, 4900 * time.Millisecond},
-		{"without-labels-snapshot-still-uncertain", true, 4900 * time.Millisecond},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			h := startHub(t)
-			d := startDoor(t, h, eachTwice(h))
-			c, _ := startCloser(t, h, d, clock.Real(), h.names)
-			awaitHeld(t, c)
-			labels := []string{endedPath}
-			if test.bare {
-				labels = nil
-			}
-			reconnected := h.connect(t, "n3", login{name: "session/reconnected", labels: labels})
-			d.change(func(server string, data map[string]any) {
-				for _, raw := range data["connections"].([]any) {
-					conn := raw.(map[string]any)
-					if server == "n3" && uint64(conn["cid"].(float64)) == reconnected.id {
-						now, err := time.Parse(time.RFC3339Nano, data["now"].(string))
-						require.NoError(t, err)
-						conn["start"] = now.Add(-test.age - 400*time.Millisecond).Format(time.RFC3339Nano)
-					}
-				}
-			})
-			row := Row{Number: 1, Age: test.age, ReadAt: c.o.Clock.Now(), Holds: func(Connection) bool { return true }}
-			report := delayedPredicateLook(t, c, d, row)
-			require.False(t, reconnected.IsClosed(), "delayed-reconnect: an answer cut a connection made after the find")
-			require.Equal(t, []State{ConnectionStays}, report.States, "delayed-reconnect: an uncertain connection let its row finish")
-		})
+const (
+	lookEvery   = 2 * time.Second
+	cutBound    = 10 * time.Second
+	serverLate  = 5 * time.Second
+	serverAhead = time.Hour
+)
+
+type starts struct {
+	clock clock.Clock
+
+	mu sync.Mutex
+	at map[uint64]time.Time
+}
+
+func (s *starts) set(each *client, at time.Time) *client {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.at[each.id] = at
+	return each
+}
+
+func (s *starts) tell(server string, data map[string]any) {
+	if server != "n3" {
+		return
 	}
-}
-
-func TestAnUncertainDelayedConnectionKeepsItsRowOpenUntilAPromptAnswer(t *testing.T) {
-	t.Parallel()
-	for _, bare := range []bool{false, true} {
-		t.Run(map[bool]string{false: "predicate", true: "without-labels"}[bare], func(t *testing.T) {
-			t.Parallel()
-			h := startHub(t)
-			d := startDoor(t, h, eachTwice(h))
-			c, seen := startCloser(t, h, d, clock.Real(), h.names)
-			awaitHeld(t, c)
-			labels := []string{endedPath}
-			if bare {
-				labels = nil
-			}
-			before := h.connect(t, "n3", login{name: "session/before-find", labels: labels})
-			editAge := func(age time.Duration) {
-				d.change(func(server string, data map[string]any) {
-					for _, raw := range data["connections"].([]any) {
-						conn := raw.(map[string]any)
-						if server == "n3" && uint64(conn["cid"].(float64)) == before.id {
-							now, err := time.Parse(time.RFC3339Nano, data["now"].(string))
-							require.NoError(t, err)
-							conn["start"] = now.Add(-age).Format(time.RFC3339Nano)
-						}
-					}
-				})
-			}
-			editAge(2200 * time.Millisecond)
-			row := Row{Number: 2, Age: 2 * time.Second, ReadAt: c.o.Clock.Now(), Holds: func(Connection) bool { return true }}
-			report := delayedPredicateLook(t, c, d, row)
-			require.False(t, before.IsClosed(), "in-between: the uncertain connection was cut")
-			require.Equal(t, []State{ConnectionStays}, report.States, "in-between: the row finished with a possible old connection")
-			editAge(10 * time.Second)
-			row.Age, row.ReadAt = 7*time.Second, c.o.Clock.Now()
-			report = lookOver(t, c, row)
-			require.Equal(t, []State{ConnectionStays}, report.States)
-			before.awaitCut(t)
-			require.NoError(t, seen.of(t, "n3", before.id).Err, "prompt-answer: the old connection was not cut")
-		})
-	}
-}
-
-func delayedPredicateLook(t *testing.T, c *Closer, d *door, row Row) Report {
-	return delayedPredicateLookFor(t, c, d, row, 600*time.Millisecond)
-}
-
-func delayedPredicateLookFor(t *testing.T, c *Closer, d *door, row Row, delay time.Duration) Report {
-	t.Helper()
-	d.hold("n3")
-	t.Cleanup(d.releaseAll)
-	reports := make(chan Report, 1)
-	go func() {
-		report, err := c.Look(testwait.Context(t), []Row{row})
-		if err != nil {
-			t.Errorf("look: %v", err)
+	now := s.clock.Now()
+	data["now"] = now.Add(serverAhead)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, raw := range data["connections"].([]any) {
+		conn := raw.(map[string]any)
+		at, known := s.at[uint64(conn["cid"].(float64))]
+		if !known {
+			at = now
 		}
-		reports <- report
-	}()
-	testwait.Until(t, "the list answer to be held", func() (int, bool) { return d.heldLists(), d.heldLists() == 1 })
-	testwait.Pause(delay)
-	d.releaseAll()
-	return testwait.Receive(t, "the delayed look to end", reports)
-}
-
-func TestAKnownConnectionsPresentRightDecidesAfterADelayedAnswer(t *testing.T) {
-	t.Parallel()
-	for _, lost := range []bool{true, false} {
-		t.Run(map[bool]string{true: "its-list-is-known-so-its-present-loss-cuts", false: "its-list-is-known-so-its-present-right-keeps"}[lost], func(t *testing.T) {
-			t.Parallel()
-			h := startHub(t)
-			d := startDoor(t, h, eachTwice(h))
-			c, seen := startCloser(t, h, d, clock.Real(), h.names)
-			awaitHeld(t, c)
-			conn := h.connect(t, "n3", login{name: "session/known", labels: []string{endedPath}})
-			d.change(func(server string, data map[string]any) {
-				for _, raw := range data["connections"].([]any) {
-					each := raw.(map[string]any)
-					if server == "n3" && uint64(each["cid"].(float64)) == conn.id {
-						now, err := time.Parse(time.RFC3339Nano, data["now"].(string))
-						require.NoError(t, err)
-						each["start"] = now.Add(-6400 * time.Millisecond).Format(time.RFC3339Nano)
-					}
-				}
-			})
-			row := Row{Number: 3, Age: 6 * time.Second, ReadAt: c.o.Clock.Now(), Holds: func(Connection) bool { return lost }}
-			report := delayedPredicateLook(t, c, d, row)
-			if lost {
-				require.Equal(t, []State{ConnectionStays}, report.States)
-				testwait.WithinPolling(t, 10*time.Second, 10*time.Millisecond, "present-loss: the snapshot-known connection to be cut", conn.IsClosed)
-				require.NoError(t, seen.of(t, "n3", conn.id).Err)
-			} else {
-				require.Equal(t, []State{Finished}, report.States)
-				require.False(t, conn.IsClosed(), "present-right: a known retained connection was cut")
-			}
-		})
+		conn["start"] = at.Add(serverAhead)
 	}
 }
 
-func TestAConnectionJustBeforeTheFindCannotStayUncertainAtEveryLook(t *testing.T) {
-	t.Parallel()
+func startTimed(t *testing.T) (*stepped, *starts) {
+	t.Helper()
 	h := startHub(t)
 	d := startDoor(t, h, eachTwice(h))
-	c, seen := startCloser(t, h, d, clock.Real(), h.names)
-	awaitHeld(t, c)
-	old := h.connect(t, "n3", login{name: "session/before", labels: []string{endedPath}})
-	reconnected := h.connect(t, "n3", login{name: "session/after", labels: []string{endedPath}})
-	for _, readAge := range []time.Duration{2 * time.Second, 6 * time.Second} {
-		d.change(func(server string, data map[string]any) {
-			for _, raw := range data["connections"].([]any) {
-				each := raw.(map[string]any)
-				if server != "n3" {
-					continue
+	s := startStepped(t, h, d, h.names)
+	began := &starts{clock: s.fake, at: map[uint64]time.Time{}}
+	d.change(began.tell)
+	return s, began
+}
+
+func (s *stepped) lookOn(t *testing.T, found time.Time, span time.Duration, rows []Row, after func(age time.Duration, report Report)) {
+	t.Helper()
+	for age := s.fake.Now().Sub(found); age < span; age += lookEvery {
+		asked := slices.Clone(rows)
+		for i := range asked {
+			asked[i].Age, asked[i].ReadAt = age, s.fake.Now()
+		}
+		lists := [][2]int{{3, 0}}
+		if s.late > 0 {
+			lists = [][2]int{{3, 1}, {2, 2}}
+		}
+		after(age, s.inquire(t, asked, nil, nil, lists...))
+		s.fake.Advance(found.Add(age + lookEvery).Sub(s.fake.Now()))
+	}
+}
+
+func (s *stepped) answerInTime(t *testing.T) {
+	t.Helper()
+	s.late = 0
+	s.door.releaseAll()
+	s.awaitRead(t, s.fake.Now())
+	s.settle(t, 0)
+}
+
+func TestAConnectionFromBeforeTheFindEndsInTimeHoweverLateItsServerAnswers(t *testing.T) {
+	t.Parallel()
+	const span = 14 * time.Second
+	for name, late := range map[string]time.Duration{"at-once": 0, "five-seconds-late": serverLate} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, began := startTimed(t)
+			found := s.fake.Now()
+			connect := func(name string, sinceFind time.Duration, labels ...string) *client {
+				return began.set(s.door.hub.connect(t, "n3", login{name: "session/" + name, labels: labels}), found.Add(sinceFind))
+			}
+			before := map[string]*client{}
+			for _, ago := range []time.Duration{6 * time.Second, 1500 * time.Millisecond, 100 * time.Millisecond} {
+				before[fmt.Sprintf("found by its label, began %s before", ago)] = connect(fmt.Sprintf("label-%s", ago), -ago, endedPath)
+				before[fmt.Sprintf("found by a predicate, began %s before", ago)] = connect(fmt.Sprintf("lost-%s", ago), -ago, otherPath)
+				before[fmt.Sprintf("without labels, began %s before", ago)] = connect(fmt.Sprintf("bare-%s", ago), -ago)
+			}
+			kept := map[string]*client{
+				"found by a predicate, began after the find": connect("lost-after", 100*time.Millisecond, otherPath),
+				"without labels, began after the find":       connect("bare-after", 100*time.Millisecond),
+				"with a right that stands":                   connect("kept", -6*time.Second, otherPath),
+			}
+			rows := []Row{{Number: 1, Label: endedPath}, {Number: 2, Holds: func(conn Connection) bool { return strings.HasPrefix(conn.User, "session/lost-") }}}
+			if late > 0 {
+				s.late = late
+				s.door.hold("n3")
+			}
+			s.lookOn(t, found, span, rows, func(age time.Duration, report Report) {
+				want := []State{Finished, Finished}
+				switch {
+				case late > 0:
+					want = []State{ServerSilent, ServerSilent}
+				case age == 0:
+					want = []State{ConnectionStays, ConnectionStays}
+				case age < settle:
+					want = []State{Waiting, Waiting}
+				case age == 3*lookEvery:
+					want = []State{Finished, ConnectionStays}
 				}
-				now, err := time.Parse(time.RFC3339Nano, data["now"].(string))
-				require.NoError(t, err)
-				switch uint64(each["cid"].(float64)) {
-				case old.id:
-					each["start"] = now.Add(-readAge - 200*time.Millisecond).Format(time.RFC3339Nano)
-				case reconnected.id:
-					each["start"] = now.Add(-readAge + 100*time.Millisecond).Format(time.RFC3339Nano)
+				require.Equal(t, want, report.States, "the rows %s after the find", age)
+				if late == 0 && age == 2*lookEvery {
+					before["found by a predicate, listed after the settle"] = connect("lost-listed-late", -100*time.Millisecond, otherPath)
+				}
+			})
+			var over []string
+			for name, each := range before {
+				if ended := s.seen.times(each); len(ended) == 0 {
+					over = append(over, name+": still there")
+				} else if after := ended[0].Sub(found); after > cutBound {
+					over = append(over, fmt.Sprintf("%s: ended after %s", name, after))
 				}
 			}
+			require.Empty(t, over, "in-time: connections from before the find that did not end within %s", cutBound)
+			for name, each := range kept {
+				require.Empty(t, s.seen.times(each), "after-find: a connection was cut that is %s", name)
+			}
+			for _, each := range before {
+				each.awaitCut(t)
+			}
+			s.answerInTime(t)
+			require.Equal(t, []State{Finished, Finished}, s.inquire(t, []Row{{Number: 1, Label: endedPath, Age: span, ReadAt: s.fake.Now()}, {Number: 2, Holds: rows[1].Holds, Age: span, ReadAt: s.fake.Now()}}, nil, nil, [2]int{3, 0}).States)
 		})
-		row := Row{Number: 4, Age: readAge, ReadAt: c.o.Clock.Now(), Holds: func(Connection) bool { return true }}
-		report := delayedPredicateLookFor(t, c, d, row, 300*time.Millisecond)
-		require.Equal(t, []State{ConnectionStays}, report.States)
-		require.False(t, reconnected.IsClosed(), "after-find: a connection younger than the read-age was cut")
-		if readAge < settle {
-			require.False(t, old.IsClosed(), "before-settle: a connection that the snapshot may miss was cut")
-		}
 	}
-	testwait.WithinPolling(t, 10*time.Second, 10*time.Millisecond, "bounded-uncertainty: the old lost connection to be cut", old.IsClosed)
-	require.NoError(t, seen.of(t, "n3", old.id).Err, "bounded-uncertainty: an old lost connection remained uncertain forever")
+}
+
+func TestASessionThatADelayedServerCutsWithoutNeedStaysOnceItIsBack(t *testing.T) {
+	t.Parallel()
+	s, began := startTimed(t)
+	found := s.fake.Now()
+	logins := map[string]login{"without labels": {name: "session/bare"}, "with a list that is not known yet": {name: "session/unknown", labels: []string{otherPath}}}
+	standing, ends := map[string]*client{}, map[string]int{}
+	for name, in := range logins {
+		standing[name] = began.set(s.door.hub.connect(t, "n3", in), found.Add(time.Second))
+	}
+	s.late = serverLate
+	s.door.holdQuestions("n3")
+	rows := []Row{{Number: 1, Holds: func(conn Connection) bool { return conn.User == "session/unknown" }}}
+	s.lookOn(t, found, 14*time.Second, rows, func(time.Duration, Report) {
+		for name, each := range standing {
+			if ended := s.seen.times(each); len(ended) > 0 {
+				ends[name]++
+				standing[name] = began.set(s.door.hub.connect(t, "n3", logins[name]), ended[0])
+			}
+		}
+	})
+	require.Equal(t, map[string]int{"without labels": 1, "with a list that is not known yet": 1}, ends, "returned: the times that each session was cut")
+	s.answerInTime(t)
+	report := s.look(t, Row{Number: 1, Holds: rows[0].Holds, Age: 14 * time.Second, ReadAt: s.fake.Now()}, nil, [2]int{3, 0})
+	require.Equal(t, []State{Finished}, report.States)
+	require.Len(t, s.seen.all(), len(ends), "returned: a session was cut again")
 }

@@ -104,11 +104,11 @@ func (l *cutLooks) look(ctx context.Context) error {
 	if since > lookLate {
 		l.metrics.late.Inc([2]string{"part", hubPart})
 	}
-	readAt := l.clock.Now()
 	open, err := l.ends.Open(ctx)
 	if err != nil {
 		return err
 	}
+	readAt := l.clock.Now()
 	for _, begun := range l.unbegun {
 		close(begun)
 	}
