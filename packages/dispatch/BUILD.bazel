@@ -66,6 +66,8 @@ _SIGN_OUT_TEST = "web/src/app-sign-out.test.tsx"
 
 _TREE_ROW_EDITS_TEST = "web/src/features/conversation-tree/tree-row-edits.test.tsx"
 
+_TREE_ROW_EDITS_2_TEST = "web/src/features/conversation-tree/tree-row-edits-2.test.tsx"
+
 filegroup(
     name = "design_lint_sources",
     srcs = glob(["web/src/**"]),
@@ -125,6 +127,7 @@ web_test_shards(
         exclude = _INBOX_TESTS + _INBOX_SEND_TESTS + [
             _SIGN_OUT_TEST,
             _TREE_ROW_EDITS_TEST,
+            _TREE_ROW_EDITS_2_TEST,
         ],
     ),
     small = [
@@ -177,6 +180,7 @@ test_suite(
         ":bun_test_web_inbox_send",
         ":bun_test_web_main",
         ":bun_test_web_tree_row_edits",
+        ":bun_test_web_tree_row_edits_2",
     ],
 )
 
@@ -185,6 +189,17 @@ web_test_shard(
     size = "small",
     srcs = [":web_unit_closure_srcs"],
     files = [_TREE_ROW_EDITS_TEST],
+    tags = [
+        "cpu:2",
+        "resources:memory:2800",
+    ],
+)
+
+web_test_shard(
+    name = "bun_test_web_tree_row_edits_2",
+    size = "small",
+    srcs = [":web_unit_closure_srcs"],
+    files = [_TREE_ROW_EDITS_2_TEST],
     tags = [
         "cpu:2",
         "resources:memory:2800",
@@ -811,6 +826,7 @@ filegroup(
         "e2e/fake-model.ts",
         "e2e/fake-model-helpers.ts",
         "e2e/filters.ts",
+        "e2e/hand-written-rows.ts",
         "e2e/harness-broker.ts",
         "e2e/harness-bus.ts",
         "e2e/harness-embedder.ts",
@@ -855,7 +871,7 @@ filegroup(
         "web/src/api/paths.ts",
         "web/src/components/control-names.ts",
         "web/src/lib/issue-key.ts",
-    ] + E2E_READS["e2e/harness-reaper.ts"] + E2E_READS["e2e/verified-identity.ts"] + glob(["e2e/testdata/github-provider/oauth/*.json"]),
+    ] + E2E_READS["e2e/hand-written-rows.ts"] + E2E_READS["e2e/harness-reaper.ts"] + E2E_READS["e2e/verified-identity.ts"] + glob(["e2e/testdata/github-provider/oauth/*.json"]),
     visibility = ["//docs/site:__pkg__"],
 )
 
@@ -1030,6 +1046,7 @@ filegroup(
         "//packages/dispatch-client:dispatch_cli",
         "//packages/envoy:dispatch_e2e_binaries",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "//packages/envoy/internal/dispatch/store/storetest/facts:hand_written_rows.sql",
         "//packages/envoy/scripts:build-dispatch-build.sh",
         "//packages/envoy/scripts:lib/pg-url.sh",
         "//scripts/e2e/lib:held-port.py",
@@ -2313,6 +2330,7 @@ e2e_import_closure(
         "e2e/fake-broker-token.ts",
         "e2e/fake-github-helpers.ts",
         "e2e/fake-listener-account-token",
+        "e2e/hand-written-rows.ts",
         "e2e/harness-broker.ts",
         "e2e/harness-embedder.ts",
         "e2e/harness-github-events.ts",
@@ -2332,7 +2350,14 @@ e2e_import_closure(
         "web/src/api/every-row.ts",
         "web/src/api/paths.ts",
     ],
-    reads = {path: "e2e/verified-identity.ts" for path in E2E_READS["e2e/verified-identity.ts"]},
+    reads = {
+        path: module
+        for module in [
+            "e2e/hand-written-rows.ts",
+            "e2e/verified-identity.ts",
+        ]
+        for path in E2E_READS[module]
+    },
     specs = [
         "e2e/api.ts",
         "e2e/fake-broker.ts",
