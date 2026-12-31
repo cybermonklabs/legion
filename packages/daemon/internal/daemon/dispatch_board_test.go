@@ -452,7 +452,7 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	switch {
 	case outsideTaskRosterRequest(req, b.project):
 		_, _ = io.WriteString(w, `{"grants":[]}`)
-	case req.Method == http.MethodGet && path == "/api/v1/issues":
+	case req.Method == http.MethodGet && path == "/api/v2/issues":
 		b.listIssues(req, w)
 	case req.Method == http.MethodGet && path == "/api/v2/openapi":
 		_, _ = io.WriteString(w, `{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`)
@@ -666,7 +666,8 @@ func (b *liveDispatch) listIssues(req *http.Request, w http.ResponseWriter) {
 	defer b.mu.Unlock()
 	listed := make([]map[string]any, 0, len(b.issues))
 	statuses := req.URL.Query()["status"]
-	for key, issue := range b.issues {
+	for _, key := range slices.Sorted(maps.Keys(b.issues)) {
+		issue := b.issues[key]
 		switch {
 		case b.parkedListing && len(statuses) > 0:
 			if issue.handed && issue.parent == "" && slices.Contains(statuses, issue.status) {
@@ -676,7 +677,7 @@ func (b *liveDispatch) listIssues(req *http.Request, w http.ResponseWriter) {
 			listed = append(listed, b.issueBody(key))
 		}
 	}
-	if err := json.NewEncoder(w).Encode(listed); err != nil && !clientGone(req, err) {
+	if err := json.NewEncoder(w).Encode(dispatchtest.Page(req.URL.Query(), listed)); err != nil && !clientGone(req, err) {
 		b.t.Errorf("write the Dispatch issue list: %v", err)
 	}
 }
@@ -1631,7 +1632,7 @@ func (b *liveDispatch) waitHeld(w http.ResponseWriter, req *http.Request) bool {
 	if req.Method == http.MethodPost && req.URL.Path == b.deliveryRankPath() {
 		hold = b.heldRank
 	}
-	if req.Method == http.MethodGet && req.URL.Path == "/api/v1/issues" && req.URL.Query().Get("project") != "" && b.heldListing != nil {
+	if req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues" && req.URL.Query().Get("project") != "" && b.heldListing != nil {
 		hold = b.heldListing
 		select {
 		case <-b.listingArrived:
