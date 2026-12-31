@@ -276,7 +276,9 @@ function AgentRow({
     >
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5">
         <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 max-md:any-pointer-coarse:gap-x-0">
-          <span className={`${BOX_PLACE} any-pointer-coarse:-mr-2 md:any-pointer-coarse:-mr-4`}>
+          <span
+            className={`${BOX_PLACE} any-pointer-coarse:-mr-2 max-md:any-pointer-coarse:h-11 md:any-pointer-coarse:-mr-4`}
+          >
             <Checkbox
               checked={selected}
               data-agent-select=""
@@ -738,8 +740,6 @@ function SelectionHeader({
     () => null
   );
   return (
-    // Reserve 44 px on touch for the check box's press area and for Clear selection, so selecting
-    // a row does not move the list. With a mouse alone, the header stays 32 px from 768 px.
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of the header took the focus, for the hand-off when a commit takes that control away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the header (`armOnPress`), so the header needs no role of its own.
     <div
       className={`mb-2 flex min-h-11 items-center gap-x-2 border-x px-3 md:min-h-8 any-pointer-coarse:min-h-11 ${borderTransparent}`}

@@ -23,6 +23,7 @@ import {
   patchIssue,
   seedAgentStreamConversations,
 } from "./api";
+import { pressFaults } from "./design-audits";
 import {
   chooseDisplay,
   control,
@@ -795,6 +796,9 @@ for (const width of [390, 1280]) {
       for (const box of [every, one, two]) {
         expect(await box.boundingBox()).toMatchObject({ height: 16, width: 16 });
       }
+      for (const box of [one, two]) {
+        expect.soft(await pressFaults(box, "th button, td :is(a, button)")).toEqual([]);
+      }
       for (const [box, other] of [
         [one, two],
         [two, one],
@@ -812,7 +816,7 @@ for (const width of [390, 1280]) {
       await tapBeside(every, 21, 21);
       await expect(one).not.toBeChecked();
       await expect(two).not.toBeChecked();
-      await tapBeside(every, -21, 0);
+      await tapBeside(every, -20, -20);
       await expect(every).toBeChecked();
       await expect(one).toBeChecked();
       await expect(two).toBeChecked();

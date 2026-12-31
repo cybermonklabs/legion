@@ -38,7 +38,7 @@ import {
   replyToMessageDelivery,
 } from "./api";
 import { recordClipboard } from "./clipboard";
-import { coveredPresses } from "./design-audits";
+import { coveredPresses, pressFaults } from "./design-audits";
 import { holdFirstRequest } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
 import { blankPlaces, withFontlessPage } from "./fontless";
@@ -833,6 +833,7 @@ for (const width of [360, 1280]) {
         }
         await tapBeside(box, 1);
         await expect(box).not.toBeChecked();
+        expect.soft(await pressFaults(box, "[data-agent-row] :is(a, button)")).toEqual([]);
       }
 
       for (const [id, box] of [
@@ -841,7 +842,7 @@ for (const width of [360, 1280]) {
       ] as const) {
         const name = agentRow(page, id).locator("[data-agent-toggle]");
         await expect(name).toHaveAttribute("aria-expanded", "false");
-        await name.tap({ position: { x: 1, y: 16 } });
+        await name.tap({ position: { x: 8, y: 4 } });
         await expect(name).toHaveAttribute("aria-expanded", "true");
         await expect(box).not.toBeChecked();
       }
