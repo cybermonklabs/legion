@@ -484,9 +484,9 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 // older one can be the consumer the marking restart has yet to delete, so the mark is left to that
 // restart. On a clustered server the stream leader's clock stamps the mark and the meta leader's
 // clock stamps the consumer's creation, so a skew between them larger than the time from that
-// creation to the mark takes the mark back too early; and a consumer made after the mark is still
-// the one the marking restart deletes where something else removed the consumer that restart read.
-// In both cases, where the marking restart then stops between its delete and its create, the
+// creation to the mark takes the mark back too early; and a consumer made after the mark can still
+// be the one the marking restart deletes where something else removed the consumer that restart
+// read. In both cases, where the marking restart then stops between its delete and its create, the
 // session waits for its next registration. The listener that wrote the mark puts the record back as
 // it found it on its next keep or create of the session's consumer; another listener's next restart
 // that makes the consumer again writes its own mark over it and then takes the record back empty; a
