@@ -1,9 +1,11 @@
 package admit
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -227,13 +229,56 @@ func (a *Admission) QueueRetainedListings(ctx context.Context, summaries []intak
 	})
 }
 
-func (a *Admission) clearRetainedListings(listings map[string]heldSummary) {
+// retainedListingTries is how many owed passes in a row a retained listing can fail before it is dropped. The listing
+// pass after the drop queues it again, so one listing that keeps failing neither stops the owed pass nor holds it.
+const retainedListingTries = 6
+
+const (
+	retainedListingFailedLine  = "admission: a retained listing failed and rolled back alone; it stays retained for the next owed pass"
+	retainedListingDroppedLine = "admission: a retained listing failed in owed passes in a row and is dropped; the next listing pass queues it again"
+)
+
+// clearRetainedListings ends the retained listings of a committed pass: an applied listing leaves, and a failed one
+// counts one more failure in a row, to be dropped at retainedListingTries.
+func (a *Admission) clearRetainedListings(listings map[string]heldSummary, failed map[string]error) {
+	type failure struct {
+		key     string
+		seq     int64
+		count   int
+		dropped bool
+		err     error
+	}
+	var failures []failure
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	for key, applied := range listings {
-		if a.retainedListings[key].stamp == applied.stamp {
-			delete(a.retainedListings, key)
+		err, fails := failed[key]
+		count := 0
+		if fails {
+			if a.retainedFailures == nil {
+				a.retainedFailures = make(map[string]int)
+			}
+			count = a.retainedFailures[key] + 1
+			a.retainedFailures[key] = count
 		}
+		drop := !fails || count >= retainedListingTries
+		if drop {
+			delete(a.retainedFailures, key)
+			if a.retainedListings[key].stamp == applied.stamp {
+				delete(a.retainedListings, key)
+			}
+		}
+		if fails {
+			failures = append(failures, failure{key: key, seq: applied.summary.Seq, count: count, dropped: drop, err: err})
+		}
+	}
+	a.mu.Unlock()
+	slices.SortFunc(failures, func(left, right failure) int { return cmp.Compare(left.key, right.key) })
+	for _, f := range failures {
+		if f.dropped {
+			a.log.Error(retainedListingDroppedLine, "issue", f.key, "seq", f.seq, "failures", f.count, "error", f.err)
+			continue
+		}
+		a.log.Warn(retainedListingFailedLine, "issue", f.key, "seq", f.seq, "failures", f.count, "limit", retainedListingTries, "error", f.err)
 	}
 }
 
