@@ -25,6 +25,7 @@ export type HostRecordsProofOperation =
   | "mod-before-next"
   | "mod-after-next"
   | "unknown-line"
+  | "mod-moves"
 export interface HostRecordsProofPoint {
   readonly binding?: Binding
   readonly uuid?: string
