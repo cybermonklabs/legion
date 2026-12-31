@@ -495,7 +495,7 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 	}
 	step := ownerStepOfRow(row)
 	finishing := r.finishing
-	if finished != nil && finished.news != nil {
+	if finished != nil && finished.news != nil && !record.NamesKept(row) {
 		finishing = func(ctx context.Context, _ record.OutboxRow, write func(context.Context, pgx.Tx) error) error {
 			return store.TransactScoped(ctx, r.pool, "finish an outbox row that tells of the design", treelock.Exclusive(), write)
 		}
@@ -528,6 +528,9 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 			if err := finished.news(ctx, tx); err != nil {
 				return err
 			}
+		}
+		if err := r.lookAfterNews(ctx, tx, row, true); err != nil {
+			return err
 		}
 		return r.expediteNextRoleMessage(ctx, tx, row)
 	}); err != nil {
@@ -572,8 +575,11 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 			r.log.Error(messageRefusedLine, "row", row.ID, "kind", row.Kind, "issue", row.Issue, "attempts", row.Attempts, "error", kept)
 		}
 		var follow func(context.Context, pgx.Tx) error
-		if row.Kind == record.OutboxKindRoleMessage {
+		switch row.Kind {
+		case record.OutboxKindRoleMessage:
 			follow = func(ctx context.Context, tx pgx.Tx) error { return r.expediteNextRoleMessage(ctx, tx, row) }
+		case record.OutboxKindAgentMessage:
+			follow = func(ctx context.Context, tx pgx.Tx) error { return r.lookAfterNews(ctx, tx, row, false) }
 		}
 		return r.endRefused(ctx, row, follow, told, false)
 	}
