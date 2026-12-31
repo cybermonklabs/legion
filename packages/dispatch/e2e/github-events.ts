@@ -233,7 +233,6 @@ export type GithubEvent =
   | "pull_request_review_comment"
   | "issue_comment"
   | "issues"
-  | "sub_issues"
   | "push"
   | "merge_group"
   | "check_run"

@@ -368,10 +368,8 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 					if err == nil {
 						slim, err = githubbody.ProjectSlim(event, body)
 					}
-					// A body that lacks a field ctx-memory needs, or holds one in a form ctx cannot read,
-					// goes as the marker, whose readers read the delivery's object from GitHub, rather
-					// than as a body they would take for whole. Where the marker would name no item
-					// (contracts.githubMarkerNamesItem), the envelope carries neither body nor marker.
+					// A body that lacks a field ctx-memory needs goes as the marker, whose readers read the
+					// delivery's object from GitHub, rather than as a body they would take for whole.
 					if errors.Is(err, githubbody.ErrIncomplete) {
 						input.BodyOmitted, input.BodyBytes, err = err.Error(), len(body), nil
 						projection, slim = "", ""

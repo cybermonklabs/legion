@@ -36,9 +36,9 @@ func IsLegionDaemonSession(id string) bool {
 // carries; empty means that no envelope carries a github_body. SlimBody is the cut of it the
 // delivery's own envelopes carry (githubbody.ProjectSlim); empty, they carry BodyProjection too.
 // BodyOmitted, set where BodyProjection is empty, is why the listener keeps no body its readers
-// could take for whole (a body that lacks a field they need, or holds one in a form they cannot
-// read, githubbody.ErrIncomplete): the delivery's own envelopes carry the github_body_omitted
-// marker with that reason and BodyBytes, the size of GitHub's body.
+// could take for whole (a body that lacks a field they need, githubbody.ErrIncomplete): the
+// delivery's own envelopes carry the github_body_omitted marker with that reason and BodyBytes, the
+// size of GitHub's body.
 type GithubEnvelopeInput struct {
 	Event          string
 	Delivery       string
@@ -157,8 +157,6 @@ const (
 // the others carry its cut (SlimBody). The other kinds that carry a body (an issue, an issue or
 // review comment, a sub-issue change) carry the whole projection, or its marker (BodyOmitted), on
 // each of their own envelopes, which ctx-memory reads: they have no copy, which would repeat them.
-// Where that marker would name no item a reader can read in its place (githubMarkerNamesItem),
-// they carry neither, as on main.
 //
 // Check settlements carry runs of pull requests. CI-results runs and runs on the repository's
 // own default branch also need the workflow envelope, even when GitHub associates an open
@@ -185,7 +183,7 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 	}
 	if input.BodyProjection != "" {
 		item.GithubEvent, item.GithubBody = input.Event, cmp.Or(input.SlimBody, input.BodyProjection)
-	} else if input.BodyOmitted != "" && githubMarkerNamesItem(input.Event, input.Body) {
+	} else if input.BodyOmitted != "" {
 		item = GithubBodyMarker(item, input, input.BodyBytes, input.BodyOmitted)
 	}
 	if copied, ok := githubDefaultBranchWorkflowCopy(input, item, defaultBranchEvent); ok {

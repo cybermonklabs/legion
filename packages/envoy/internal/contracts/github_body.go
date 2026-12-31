@@ -1,9 +1,6 @@
 package contracts
 
-import (
-	"strconv"
-	"strings"
-)
+import "strings"
 
 const GithubBodyHeadroom = 8 << 10
 
@@ -67,26 +64,4 @@ func GithubSubIssueSide(body map[string]any) string {
 		return "sub_issue"
 	}
 	return "parent_issue"
-}
-
-// githubMarkerNamesItem reports whether the github_body_omitted marker of a delivery names the
-// object its reader reads from GitHub in place of the body. Of an issue, comment or sub-issue
-// delivery that takes a number of 1 or more that fits 64 bits, and for a comment an id of the same
-// kind: ctx-memory fails its read of the repository's lane on a marker without them
-// (src/source/github/bus/changes.rs:105, 145-147, 257-262), while an envelope with neither a body
-// nor a marker has it read the repository from GitHub, as it does on main. Every other kind's
-// marker stays as it is.
-func githubMarkerNamesItem(event string, body map[string]any) bool {
-	positive := func(text string) bool {
-		n, err := strconv.ParseUint(text, 10, 64)
-		return err == nil && n > 0
-	}
-	marker := githubBodyObject(event, body)
-	switch event {
-	case "issue_comment", "pull_request_review_comment":
-		return positive(marker.Number) && positive(marker.ObjectID)
-	case "issues", "sub_issues":
-		return positive(marker.Number)
-	}
-	return true
 }

@@ -142,13 +142,9 @@ stays `null`.
 
 ctx-memory requires all of these fields but the repository's `full_name` and `id`, the
 installation's `id` and `pull_request`. A body that lacks a required field goes as
-`github_body_omitted` on each envelope. So does a body that holds one in a form ctx-memory cannot
-read: under a key that is not exactly its name, twice, as another JSON type, as a number that is
-not a whole one of 64 bits, or as `null` where GitHub sends none. Its `body_omitted` names the
-field, and its `number` and `object_id` name the item (the issue's or comment's `id`). Where the
-delivery has no such number, or a comment no such `id`, its envelopes carry neither a body nor a
-marker, as before this change, and ctx-memory reads the repository from GitHub. These kinds get no
-`body` copy, because their own envelopes carry the whole projection.
+`github_body_omitted` on each envelope. Its `body_omitted` names the field, and its `number` and
+`object_id` name the item (the issue's or comment's `id`). These kinds get no `body` copy, because
+their own envelopes carry the whole projection.
 
 With `ENVOY_GITHUB_CI_COPIES=on`, the webhook listener stores the full body of a continuous integration (CI) delivery in `ENVOY_CI_COPIES` for up to 12 hours.
 It copies `workflow_job`, `workflow_run`, `check_run`, `check_suite`, `merge_group`, `status` (using its state in place of the action), and a pull request's `enqueued` and `dequeued` actions.

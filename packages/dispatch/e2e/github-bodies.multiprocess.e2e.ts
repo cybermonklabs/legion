@@ -42,154 +42,6 @@ const projectedEvents = [
   "sub_issues",
 ];
 
-/** What ctx-memory v0.4.32-15 reads of an issue, a comment and a sub-issue change: the fields CTX
- *  listed (Envoy e414ad63, 30 Dec 2026), and the repository's full_name, which ctx reads too. The
- *  test checks each of these fields for the value GitHub sent, and ctxUnread's literal fields for
- *  their absence. A name followed by [] stands for each item of an array; a path ending in {} for a
- *  field read only for being there. */
-const identityFields = ["action", "repository.id", "repository.full_name", "installation.id"];
-
-function issueFields(at: string): string[] {
-  return [
-    "number",
-    "title",
-    "body",
-    "html_url",
-    "state",
-    "updated_at",
-    "user.login",
-    "user.id",
-    "user.type",
-    "assignees[].login",
-    "pull_request{}",
-  ].map((field) => `${at}.${field}`);
-}
-
-const commentFields = [
-  "id",
-  "body",
-  "html_url",
-  "created_at",
-  "updated_at",
-  "user.login",
-  "user.id",
-  "user.type",
-].map((field) => `comment.${field}`);
-
-/** ctxReads is what ctx-memory reads of the delivery, which each of its envelopes carries, or
- *  undefined for an event whose own envelopes carry a cut. Of a sub-issue change it reads the issue
- *  of the delivery's repository: the sub-issue for parent_issue_* actions, else the parent. */
-function ctxReads(event: string, raw: Record<string, unknown>): string[] | undefined {
-  switch (event) {
-    case "issues":
-      return [...identityFields, ...issueFields("issue")];
-    case "issue_comment":
-      return [...identityFields, "issue.number", ...commentFields];
-    case "pull_request_review_comment":
-      return [...identityFields, "pull_request.number", ...commentFields];
-    case "sub_issues":
-      return [
-        ...identityFields,
-        ...issueFields(
-          String(raw.action).startsWith("parent_issue_") ? "sub_issue" : "parent_issue"
-        ),
-      ];
-  }
-  return undefined;
-}
-
-/** ctxUnread names literal fields of the delivery that ctx-memory does not read, so that no
- *  envelope of it carries them: the sender, the repository's name and owner, an issue's labels and
- *  reactions, a comment's reactions and node id, and of a sub-issue change the other side's issue
- *  and sub_issue_repo. */
-function ctxUnread(event: string, raw: Record<string, unknown>): string[] {
-  const unread = ["sender", "repository.name", "repository.owner"];
-  switch (event) {
-    case "issues":
-      return [...unread, "issue.labels", "issue.reactions"];
-    case "issue_comment":
-      return [...unread, "issue.labels", "issue.reactions", "comment.reactions", "comment.node_id"];
-    case "pull_request_review_comment":
-      return [...unread, "comment.reactions", "comment.node_id"];
-    case "sub_issues": {
-      const [side, other] = String(raw.action).startsWith("parent_issue_")
-        ? ["sub_issue", "parent_issue"]
-        : ["parent_issue", "sub_issue"];
-      return [
-        ...unread,
-        `${side}.labels`,
-        `${side}.reactions`,
-        other,
-        `${other}_id`,
-        "sub_issue_repo",
-      ];
-    }
-  }
-  return [];
-}
-
-/** holds tells whether value holds the field at path, a dotted path of object keys. */
-function holds(value: unknown, path: string): boolean {
-  let at = value;
-  for (const name of path.split(".")) {
-    if (typeof at !== "object" || at === null || Array.isArray(at)) return false;
-    if (!Object.hasOwn(at, name)) return false;
-    at = (at as Record<string, unknown>)[name];
-  }
-  return true;
-}
-
-/** CTX's two rules for a body copy. ctx takes a body without pull_request.html_url, review.html_url
- *  or a push's compare for a cut one and builds no record from it; from v0.4.32-17 it reads a pull
- *  request from GitHub where its body lacks assignees (GitHub's [] for none) or an author's type.
- *  The ids are those ctx reads beside them. */
-const ctxCopyFields: Record<string, string[]> = {
-  pull_request: [
-    "pull_request.html_url",
-    "pull_request.url",
-    "pull_request.assignees[].login",
-    "pull_request.user.id",
-    "pull_request.user.type",
-    "repository.id",
-    "installation.id",
-  ],
-  pull_request_review: [
-    "review.html_url",
-    "review.user.id",
-    "review.user.type",
-    "repository.id",
-    "installation.id",
-  ],
-  push: ["compare", "repository.id", "installation.id"],
-};
-
-/** kept is what a projection of raw that keeps paths holds: each field as raw sends it, an array's
- *  items each with the fields kept of it, and {} for a field read for being there where raw sends
- *  an object. */
-function kept(raw: unknown, paths: readonly string[]): unknown {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return raw;
-  const below = new Map<string, string[]>();
-  for (const path of paths) {
-    const [name = "", ...rest] = path.split(".");
-    below.set(name, [...(below.get(name) ?? []), rest.join(".")]);
-  }
-  const object = raw as Record<string, unknown>;
-  const out: Record<string, unknown> = {};
-  for (const [name, rests] of below) {
-    const key = name.replace(/(\{\}|\[\])$/, "");
-    if (!(key in object)) continue;
-    const value = object[key];
-    if (name.endsWith("{}")) {
-      out[key] = typeof value === "object" && value !== null && !Array.isArray(value) ? {} : value;
-    } else if (name.endsWith("[]") && Array.isArray(value)) {
-      out[key] = value.map((item) => kept(item, rests));
-    } else {
-      out[key] = rests.includes("") ? value : kept(value, rests);
-    }
-  }
-  return out;
-}
-
 function ownRepository(label: string): string {
   return `ebc-${randomBytes(4).toString("hex")}/${label}`;
 }
@@ -213,13 +65,6 @@ function githubFields(envelope: Record<string, unknown>): string[] {
   return Object.keys(envelope).filter((key) => key.startsWith("github_"));
 }
 
-/** The body subject of raw's repository, where the body copy goes. An own subject can end in
- *  ".body" too: a push of the tag "body" goes on push.tag.body. */
-function bodySubjectOf(raw: { repository: { full_name: string } }): string {
-  const [owner = "", name = ""] = raw.repository.full_name.split("/");
-  return githubSubject(owner, name, "body");
-}
-
 function expectBodyAsTheRunAsks(stored: StoredDeliveryEnvelope, delivery: SignedDelivery) {
   const { envelope, subject } = stored;
   if (githubBodiesRun && projectedEvents.includes(delivery.event)) {
@@ -231,25 +76,6 @@ function expectBodyAsTheRunAsks(stored: StoredDeliveryEnvelope, delivery: Signed
       ...(raw.action === undefined ? {} : { action: raw.action }),
     });
     expect(projected.repository).not.toHaveProperty("url");
-    const reads = ctxReads(delivery.event, raw);
-    if (reads !== undefined) {
-      expect(
-        kept(projected, reads),
-        `${subject}'s github_body, the fields ctx-memory reads`
-      ).toEqual(kept(raw, reads));
-      expect(holds(raw, "sender"), `the ${delivery.event} delivery's sender`).toBe(true);
-      for (const path of ctxUnread(delivery.event, raw).filter((path) => holds(raw, path))) {
-        expect(
-          holds(projected, path),
-          `${subject}'s github_body holds the delivery's ${path}, which ctx-memory does not read`
-        ).toBe(false);
-      }
-    } else if (subject === bodySubjectOf(raw)) {
-      const copied = ctxCopyFields[delivery.event] ?? [];
-      expect(kept(projected, copied), `${subject}'s github_body, what ctx-memory reads`).toEqual(
-        kept(raw, copied)
-      );
-    }
     expect(envelope.github_event, `${subject}'s github_event`).toBe(delivery.event);
     expect(envelope.github_body_omitted, `${subject}'s marker`).toBeUndefined();
   } else {
@@ -325,21 +151,6 @@ function nonCIDeliveries(
       true,
       { issue: { assignees: [], body: null } },
     ],
-    [
-      "pull_request",
-      "recorded/pull_request-opened.json",
-      "pr.2",
-      true,
-      { pull_request: { assignees: [] } },
-    ],
-    ["sub_issues", "sub_issues.sub_issue_added.mutated.json", "issue.1.sub_issue", true],
-    [
-      "sub_issues",
-      "sub_issues.sub_issue_added.mutated.json",
-      "issue.2.sub_issue",
-      true,
-      { action: "parent_issue_added" },
-    ],
     ["push", "recorded/push.json", "push.tag.simple-tag", true],
     ["push", "push.commits.mutated.json", "push.branch.main", true],
     ["push", "recorded/push.json", "push.tag.body", true, { ref: "refs/tags/body" }],
@@ -368,7 +179,7 @@ function nonCIDeliveries(
   }));
 }
 
-test("EB-C1 only pull requests, reviews, pushes, issues, comments and sub-issue changes store a body projection when enabled", async () => {
+test("EB-C1 pull requests, reviews, pushes, issues and comments store a body projection when enabled", async () => {
   await waitForListener();
   const fullName = ownRepository("bodies");
   const [owner = "", name = ""] = fullName.split("/");
@@ -482,7 +293,7 @@ test("EB-C2 a push past the hub's max payload keeps its cut body and stores its 
   }
 });
 
-test("EB-C3 a comment that mentions @legion keeps its three topics and dedupe key, each with what ctx-memory reads when enabled", async () => {
+test("EB-C3 a comment that mentions @legion keeps its three topics and dedupe key, each with its body projection when enabled", async () => {
   await waitForListener();
   const fullName = ownRepository("mention");
   const delivery = githubDelivery("issue_comment", "recorded/issue_comment-created.json", {

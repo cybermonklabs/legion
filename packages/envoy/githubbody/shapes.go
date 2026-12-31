@@ -130,13 +130,9 @@ type pushCopyFields struct {
 // review_comment_built and their helpers (src/source/github/records.rs:61-108, 140-175, 211-246,
 // 446-456, 476-525). A field tagged githubbody:"required" is one without which ctx would build a
 // wrong record or none from a body it takes for whole, so a body without it goes as the
-// github_body_omitted marker (ErrIncomplete), as does one that names it other than exactly, names
-// it twice, or holds it as another JSON kind than its Go type, a number that is not a whole one
-// that fits 64 bits, or null where its type is no pointer: ctx reads keys exactly, and its read of
-// the lane fails on an item that is not an object or a number that is not an unsigned integer. The
-// repository's full_name and id and the installation's id are not required: ctx falls back to the
-// payload's, and GitHub sends an installation only to an App. An author or an issue's body that
-// GitHub sends as null stays null.
+// github_body_omitted marker (ErrIncomplete). The repository's full_name and id and the
+// installation's id are not required: ctx falls back to the payload's, and GitHub sends an
+// installation only to an App. An author or an issue's body that GitHub sends as null stays null.
 //
 // Of a sub_issues delivery only the issue of the delivery's repository: its parent where GitHub
 // sends the delivery to the parent's repository (sub_issue_added, sub_issue_removed), its sub-issue

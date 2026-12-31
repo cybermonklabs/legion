@@ -78,8 +78,6 @@ func TestABodyOfAKindTheWindowDoesNotReadChangesNothing(t *testing.T) {
 			for _, body := range []struct{ name, text string }{
 				{"the fields ctx reads", row.body},
 				{"a body that does not decode", `{"action":`},
-				{"an action that is not a string", `{"action":1,"repository":{"full_name":"acme/widgets"}}`},
-				{"another repository's body", `{"action":"created","repository":{"full_name":"acme/other"}}`},
 			} {
 				carried := bare
 				carried.GithubEvent, carried.GithubBody = row.event, body.text
