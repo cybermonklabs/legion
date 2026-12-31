@@ -838,7 +838,7 @@ class BazelBudget(unittest.TestCase):
             records = root / 'bazel-bep'
             bazel = root / 'bazel'
             bazel.write_text('#!/usr/bin/env bash\n'
-                             '[[ $ci_bazel_phase == "$BAZEL_PROBE_STOPPED" ]] || exit 0\n'
+                             '[[ $ci_bazel_phase == "$BAZEL_PROBE_STOPPED" ]] || { [[ $BAZEL_PROBE_BEHAVIOR$ci_bazel_phase == unrelatedtest-build ]] && sleep 4.4; exit 0; }\n'
                              'echo "Bazel locale=$LC_ALL"; echo "Bazel stderr" >&2\n'
                              'case $BAZEL_PROBE_BEHAVIOR in\n'
                              '  term) trap "exit 8" TERM; sleep infinity & wait ;;\n'
