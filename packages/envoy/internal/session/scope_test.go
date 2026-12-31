@@ -622,8 +622,8 @@ func TestARefusedRegistrationThatReadNoEntryNarrowsNone(t *testing.T) {
 		t.Fatalf("the narrowing left the mark %d, %v; want the first registration's credential kept and answered as replaced", narrowed.Mark, err)
 	}
 	stored, err := r.ReadCredential(ctx, sessionID)
-	if err != nil || stored.StoredAt.IsZero() || !slices.Equal(stored.projects.Named, []string{"INFRA", "PRIV"}) {
-		t.Fatalf("the entry records %v, stored at %v, %v; want both projects", stored.projects.Named, stored.StoredAt, err)
+	if err != nil || stored.StoredAt.IsZero() || !slices.Equal(stored.entry.TokenProjects().Named, []string{"INFRA", "PRIV"}) {
+		t.Fatalf("the entry records %v, stored at %v, %v; want both projects", stored.entry.TokenProjects().Named, stored.StoredAt, err)
 	}
 }
 
@@ -965,14 +965,14 @@ func TestAnEntryStoredAgainIsOfNoLaterRegistration(t *testing.T) {
 		{"no entry named, and one with no token stored since", "", "", after, true},
 		{"no entry named, and one stored before", "", "admission-b", before, false},
 	} {
-		if later := (UnnamedRecord{Since: cleared, replaces: row.named}).Precedes(EntryCredential{found: true, StoredAt: row.stored, admissionToken: row.token}); later != row.later {
+		if later := (UnnamedRecord{Since: cleared, replaces: row.named}).Precedes(EntryCredential{found: true, StoredAt: row.stored, entry: SessionEntry{AdmissionToken: row.token}}); later != row.later {
 			t.Errorf("%s: the entry is judged a later registration's: %t, want %t", row.name, later, row.later)
 		}
 	}
 	if (UnnamedRecord{Since: cleared, replaces: "admission-a"}).Precedes(EntryCredential{}) {
 		t.Errorf("a session with no entry is judged to have a later registration's")
 	}
-	if (UnnamedRecord{}).Precedes(EntryCredential{found: true, StoredAt: after, admissionToken: "admission-b"}) {
+	if (UnnamedRecord{}).Precedes(EntryCredential{found: true, StoredAt: after, entry: SessionEntry{AdmissionToken: "admission-b"}}) {
 		t.Errorf("control: a record that names a principal is judged cleared before an entry")
 	}
 }
@@ -987,7 +987,7 @@ func TestAClearedRecordNamesTheEntryThatStoodAtItsClear(t *testing.T) {
 	t.Parallel()
 	const person, other, sessionID = "person:ada@example.com", "person:eve@example.com", "ses_clear_names_entry"
 	stored := func(token string, at time.Duration) EntryCredential {
-		return EntryCredential{found: true, StoredAt: time.Now().Add(at), admissionToken: token}
+		return EntryCredential{found: true, StoredAt: time.Now().Add(at), entry: SessionEntry{AdmissionToken: token}}
 	}
 	first, second := stored("admission-a", -time.Minute), stored("admission-b", -time.Second)
 	later, none := stored("admission-b", time.Hour), EntryCredential{}
@@ -1074,7 +1074,7 @@ func TestListenersOfTwoBuildsLeaveNoMoreThanTheEarlierOne(t *testing.T) {
 			var standing StandingEntry
 			if row.clears == "this build" {
 				standing = func(context.Context) EntryCredential {
-					return EntryCredential{found: true, admissionToken: "admission-a"}
+					return EntryCredential{found: true, entry: SessionEntry{AdmissionToken: "admission-a"}}
 				}
 			}
 			if _, err := known.AdmitRegistration(ctx, sessionID, other, nil, func(Admission) (StandingEntry, error) { return standing, nil }); err != nil {
@@ -1093,9 +1093,9 @@ func TestListenersOfTwoBuildsLeaveNoMoreThanTheEarlierOne(t *testing.T) {
 				stored EntryCredential
 				later  bool
 			}{
-				{"the entry stored again", EntryCredential{found: true, StoredAt: after, admissionToken: "admission-a"}, row.storedAgain},
-				{"a later registration's entry", EntryCredential{found: true, StoredAt: after, admissionToken: "admission-b"}, true},
-				{"the entry as it stood", EntryCredential{found: true, StoredAt: before, admissionToken: "admission-a"}, false},
+				{"the entry stored again", EntryCredential{found: true, StoredAt: after, entry: SessionEntry{AdmissionToken: "admission-a"}}, row.storedAgain},
+				{"a later registration's entry", EntryCredential{found: true, StoredAt: after, entry: SessionEntry{AdmissionToken: "admission-b"}}, true},
+				{"the entry as it stood", EntryCredential{found: true, StoredAt: before, entry: SessionEntry{AdmissionToken: "admission-a"}}, false},
 			} {
 				if later := unnamed.Precedes(entry.stored); later != entry.later {
 					t.Errorf("%s is judged a later registration's: %t, want %t", entry.name, later, entry.later)
@@ -1123,7 +1123,7 @@ func TestAClaimRecordsNoScopeOnAClearedRecord(t *testing.T) {
 			}
 			if _, err := known.AdmitRegistration(ctx, sessionID, other, nil, func(Admission) (StandingEntry, error) {
 				return func(context.Context) EntryCredential {
-					return EntryCredential{found: true, admissionToken: claim.AdmissionToken}
+					return EntryCredential{found: true, entry: SessionEntry{AdmissionToken: claim.AdmissionToken}}
 				}, nil
 			}); err != nil {
 				t.Fatalf("admit another person's registration: %v", err)

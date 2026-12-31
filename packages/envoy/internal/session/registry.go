@@ -1442,33 +1442,26 @@ func KeptProjects(recorded, named []string) []string {
 // leader found it (ReadCredential), and the time the server stored that entry at. The zero value is
 // that of a session the bucket holds no writer's record for.
 type EntryCredential struct {
-	StoredAt       time.Time
-	found          bool
-	admissionToken string
-	brokerToken    bool
-	projects       TokenProjects
-	narrowedUntil  int64
-	updatedAt      int64
+	StoredAt time.Time
+	found    bool
+	entry    SessionEntry
 }
 
 func (c EntryCredential) stands(entry SessionEntry) bool {
-	return c.found && entry.AdmissionToken == c.admissionToken && entry.BrokerToken == c.brokerToken && entry.TokenProjects().sameCheck(c.projects) &&
-		entry.NarrowedUntil == c.narrowedUntil
+	return c.found && entry.AdmissionToken == c.entry.AdmissionToken && entry.BrokerToken == c.entry.BrokerToken &&
+		entry.TokenProjects().sameCheck(c.entry.TokenProjects()) && entry.NarrowedUntil == c.entry.NarrowedUntil
 }
 
 func (c EntryCredential) SameRegistration(entry SessionEntry) bool {
-	return entry.AdmissionToken == c.admissionToken
+	return entry.AdmissionToken == c.entry.AdmissionToken
 }
 
 // AdmissionToken is that of the registration that wrote the entry, none where the zero value stands
 // for no entry.
-func (c EntryCredential) AdmissionToken() string { return c.admissionToken }
+func (c EntryCredential) AdmissionToken() string { return c.entry.AdmissionToken }
 
-// Registration is what the entry says of its registration alone: the admission token, the
-// broker-token mark and the registration time. It is the zero value where there is no entry.
-func (c EntryCredential) Registration() SessionEntry {
-	return SessionEntry{AdmissionToken: c.admissionToken, BrokerToken: c.brokerToken, UpdatedAt: c.updatedAt}
-}
+// Entry is the whole entry that was read, the zero value where there is none.
+func (c EntryCredential) Entry() SessionEntry { return c.entry }
 
 func (r *SessionRegistry) ReadCredential(ctx context.Context, sessionID string) (EntryCredential, error) {
 	kv, _ := r.watcher.Handle()
@@ -1479,8 +1472,7 @@ func (r *SessionRegistry) ReadCredential(ctx context.Context, sessionID string) 
 	if !found {
 		return EntryCredential{}, nil
 	}
-	return EntryCredential{StoredAt: read.Entry.Created(), found: true, admissionToken: entry.AdmissionToken,
-		brokerToken: entry.BrokerToken, projects: entry.TokenProjects(), narrowedUntil: entry.NarrowedUntil, updatedAt: entry.UpdatedAt}, nil
+	return EntryCredential{StoredAt: read.Entry.Created(), found: true, entry: entry}, nil
 }
 
 // ErrCredentialReplaced says a session's entry records another credential than the one read.

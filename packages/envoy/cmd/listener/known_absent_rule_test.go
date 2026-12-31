@@ -661,7 +661,8 @@ func TestARegistrationWithoutATokenIsRefusedByTheKeyThatRegistered(t *testing.T)
 // TestTheFirstKeyOfASessionThatRegisteredWithoutOneIsAccepted: on an ordinary listener without the
 // store, a session that registered without a broker token, with the shared bearer or a verified
 // identity, claims a role with its first key. A registration after it is accepted, with that key and
-// without one: a claim makes no key the registration's.
+// without one: a claim makes no key the registration's. That key's registration names another project
+// than its claim.
 func TestTheFirstKeyOfASessionThatRegisteredWithoutOneIsAccepted(t *testing.T) {
 	t.Parallel()
 	for _, listener := range storelessListeners {
@@ -690,9 +691,10 @@ func TestTheFirstKeyOfASessionThatRegisteredWithoutOneIsAccepted(t *testing.T) {
 						requireWarned(t, tokenless(), knownBucketNotOpenWarning, "the registration without a token after the claim")
 						return
 					}
-					requireWarned(t, registrationRequest.send(t, c, owner, token, s, s.projects), knownBucketNotOpenWarning, "the first key's registration")
-					if after := s.state(t, c); !slices.Equal(after.Projects, s.projects) {
-						t.Errorf("the session's entry names %v, want %v", after.Projects, s.projects)
+					moved := []string{"INFRA"}
+					requireWarned(t, registrationRequest.send(t, c, owner, owner.token(c, s.id, moved...), s, moved), knownBucketNotOpenWarning, "the first key's registration")
+					if after := s.state(t, c); !slices.Equal(after.Projects, moved) {
+						t.Errorf("the session's entry names %v, want %v", after.Projects, moved)
 					}
 				})
 			}

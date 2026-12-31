@@ -3512,7 +3512,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				return err
 			}
 			rule := d.registrationRule(r, admission)
-			if refusal := rule.checkRead(held.entry.Registration(), held.err); refusal != nil {
+			if refusal := rule.checkRead(held.entry.Entry(), held.err); refusal != nil {
 				return refusal
 			}
 			if rule != nil && held.err != nil && !unavailable {

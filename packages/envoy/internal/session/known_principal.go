@@ -326,7 +326,7 @@ func (u UnnamedRecord) Precedes(entry EntryCredential) bool {
 	case u.Since.IsZero() || !entry.found:
 		return false
 	case u.replaces != "":
-		return entry.admissionToken != u.replaces
+		return entry.AdmissionToken() != u.replaces
 	}
 	return entry.StoredAt.After(u.Since)
 }
