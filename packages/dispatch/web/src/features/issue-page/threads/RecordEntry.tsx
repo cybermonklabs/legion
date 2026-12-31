@@ -1,14 +1,9 @@
 import { Button, CONTROL_ROW, PaletteScope } from "@legion/design/ui";
-import type { CSSProperties, ReactNode, Ref } from "react";
+import type { CSSProperties, ReactNode } from "react";
 
 import type { CommentWithTrees } from "../../../api/types";
 import { Timestamp } from "../../../components/list/age";
-import {
-  focusVisibleRing,
-  pageInkText,
-  pageMutedText,
-  pageQuietText,
-} from "../../../theme/shell-classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
 import { postDeletion } from "../../refs/post-marks";
 import { textSourceOf } from "../../refs/text-references";
 import type { DwellRef } from "../../shell/useDwell";
@@ -65,7 +60,6 @@ export function RecordEntry({
   author,
   depth,
   edit,
-  focusRef,
   markRef,
   onEdit,
   onQuote,
@@ -75,7 +69,6 @@ export function RecordEntry({
   readonly author: string;
   readonly depth: number;
   readonly edit?: ReactNode;
-  readonly focusRef?: Ref<HTMLLIElement>;
   readonly markRef?: DwellRef;
   readonly onEdit?: () => void;
   readonly onQuote?: (blocks: readonly string[]) => void;
@@ -85,12 +78,10 @@ export function RecordEntry({
   const deleted = postDeletion(post);
   return (
     <li
-      className={`min-w-0 space-y-1 ${ENTRY_INDENT} ${focusRef === undefined ? "" : `rounded-md ${focusVisibleRing}`}`}
+      className={`min-w-0 space-y-1 ${ENTRY_INDENT}`}
       data-depth={depth}
       data-thread-entry={post.id}
-      ref={focusRef}
       style={depthStyle(depth)}
-      tabIndex={focusRef === undefined ? undefined : -1}
     >
       <p className={`flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs ${pageQuietText}`}>
         <span className={`font-medium ${pageMutedText} [overflow-wrap:anywhere]`} {...authorText}>

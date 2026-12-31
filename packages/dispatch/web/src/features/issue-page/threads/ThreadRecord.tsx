@@ -79,13 +79,11 @@ type OpenBox = { readonly kind: "reply" | "edit"; readonly id: string };
 
 export function OpenedRecord({
   addressActs,
-  focus,
   issue,
   record,
   thread,
 }: {
   readonly addressActs?: RefObject<AbortController | undefined>;
-  readonly focus?: string;
   readonly issue: IssueDetails;
   readonly record: ThreadRecord;
   readonly thread: readonly ThreadRecord[];
@@ -94,11 +92,9 @@ export function OpenedRecord({
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
   const [open, setOpen] = useState<OpenBox>();
   const article = useRef<HTMLElement>(null);
-  const focused = useRef<HTMLLIElement>(null);
   useEffect(() => {
     if (addressActs?.current?.signal.aborted === true) return;
     if (article.current !== null) placeInView(article.current, { block: "nearest" });
-    focused.current?.focus();
   }, [addressActs]);
   const closed = issue.closed_at !== null;
   const newest = record.writes.reduce(
@@ -198,7 +194,6 @@ export function OpenedRecord({
               ),
             }
           : {})}
-        {...(focus === post.id ? { focusRef: focused } : {})}
         key={post.id}
         {...(newest.id === post.id ? { markRef } : {})}
         {...(own ? { onEdit: () => setOpen({ id: post.id, kind: "edit" }) } : {})}

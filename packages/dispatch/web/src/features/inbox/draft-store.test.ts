@@ -195,6 +195,32 @@ test("the first load drops every entry of a store the app no longer has, and non
   }).toEqual({ known: kept("bob", "Bob's reply"), retired: null });
 });
 
+test("the first load gives a Threads reply box the draft an older page kept under its former name, unless it holds its own", () => {
+  const { storage } = keptTab();
+  const kept = (body: string) =>
+    JSON.stringify({
+      login: "alice",
+      text: JSON.stringify({ body, replacement: "" }),
+      version: 1,
+    });
+  const at = (box: string, place: string) => JSON.stringify([box, "thread-1", place]);
+  const unsent = (key: string) => `dispatch.draft:unsent:${key}`;
+  storage.setItem(unsent(at("threads-message", "foot")), kept("At the foot"));
+  storage.setItem(unsent(at("threads-message", "post-1")), kept("Under a post"));
+  storage.setItem(unsent(at("threads-message", "post-2")), kept("The older words"));
+  storage.setItem(unsent(at("threads-reply", "post-2")), kept("The box's own words"));
+  const store = createDraftStore("unsent", storage);
+  store.signedIn("alice");
+  const body = (place: string) => JSON.parse(store.read(at("threads-reply", place))).body;
+  expect(["foot", "post-1", "post-2"].map(body)).toEqual([
+    "At the foot",
+    "Under a post",
+    "The box's own words",
+  ]);
+  expect(storage.getItem(unsent(at("threads-message", "foot")))).toBeNull();
+  expect(store.read(at("threads-message", "post-2"))).toContain("The older words");
+});
+
 test("the reply store takes up a reply that a store of text kept, as one written while the ask was settled", () => {
   const { storage } = keptTab();
   storage.setItem(

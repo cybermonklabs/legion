@@ -108,9 +108,30 @@ export function useDraftsNotKept(): readonly NotKeptReason[] {
   return useSyncExternalStore(subscribeNotKept, () => notKeptReasons);
 }
 
-function dropUnknownStores(storage: Storage): void {
+const RENAMED_BOXES = [
+  { from: `${ENTRY_PREFIX}unsent:["threads-message",`, to: `${ENTRY_PREFIX}unsent:["threads-reply",` },
+] as const;
+
+function renameOlderBoxes(storage: Storage): void {
+  for (const { from, to } of RENAMED_BOXES) {
+    for (const entry of entryNames(storage, from)) {
+      const renamed = `${to}${entry.slice(from.length)}`;
+      const kept = storage.getItem(entry);
+      if (kept === null || storage.getItem(renamed) !== null) continue;
+      try {
+        storage.setItem(renamed, kept);
+      } catch {
+        continue;
+      }
+      removeEntry(storage, entry);
+    }
+  }
+}
+
+function sweepOnce(storage: Storage): void {
   if (swept.has(storage)) return;
   swept.add(storage);
+  renameOlderBoxes(storage);
   const known = STORE_NAMES.map((name) => `${ENTRY_PREFIX}${name}:`);
   for (const entry of entryNames(storage, ENTRY_PREFIX)) {
     if (!known.some((prefix) => entry.startsWith(prefix))) removeEntry(storage, entry);
@@ -213,7 +234,7 @@ export function draftStore<D>(
   const load = (login: string): void => {
     const loaded = new Set<string>();
     if (storage !== undefined) {
-      dropUnknownStores(storage);
+      sweepOnce(storage);
       for (const entry of entryNames(storage, prefix)) {
         const key = entry.slice(prefix.length);
         const kept = readEntry(storage, entry);

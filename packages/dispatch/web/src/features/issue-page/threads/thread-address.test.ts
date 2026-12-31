@@ -5,7 +5,7 @@ import { movedThreadPage } from "../../../__tests__/comment-fixture";
 import type { CommentWithTrees, MessageRead } from "../../../api/types";
 import messagesBareBody from "./fixtures/messages-bare.json";
 import messagesNoneBody from "./fixtures/messages-none.json";
-import { focusedEntry, recordChoice } from "./thread-address";
+import { recordChoice } from "./thread-address";
 import { threadRecords } from "./thread-records";
 
 const PROJECT = "PDFD720CB";
@@ -89,11 +89,4 @@ describe("the choice a record opens under", () => {
     };
     expect(choicesOf(agentsOnly)).toEqual(["all"]);
   });
-});
-
-test("the history state names the entry it focuses, and any other state names none", () => {
-  expect(focusedEntry({ threadEntry: NOTE.message.id })).toBe(NOTE.message.id);
-  for (const state of [null, undefined, "note", { threadEntry: 7 }, { entry: NOTE.message.id }]) {
-    expect(focusedEntry(state)).toBeUndefined();
-  }
 });
