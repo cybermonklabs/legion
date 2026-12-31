@@ -37,12 +37,12 @@ Each concern goes through one module (paths under `web/src/`):
   Keeping the walk in one query lets the refresh scheduler finish it before reading again and keeps the previous complete rows visible meanwhile.
 
 - An issue's "Referenced by": `features/refs/referenced-by-pages.ts` keeps one owner of the reads for each issue and surface, since the lists of one issue on one surface draw from the same cached pages, and a press, a refresh or a Retry in one of them decides what each other one may say.
-  A list keeps only the number of rows it was asked to draw.
+  A list keeps only the number of rows it may draw, and a press whose read fails leaves that number as it was.
   The server pages by offset, so a link that goes while a later page is out moves the rows behind it, and that page skips one.
   The refresh that follows brings the row back; where it fails, the count can equal the rows drawn while one is missing, so Details keeps Show more over more than one page, and a press reads again from the first page.
-  A press that reads again and finds no more rows ends Show more until a later answer differs, since the count can name a row that no page gives.
+  A press that reads again and finds no more rows ends Show more until a later answer differs or a refresh fails, since the count can name a row that no page gives.
   That end says only that no more rows can be read: a list that draws fewer rows than the pages hold still names how many are left.
-  `features/refs/referenced-by-model-fixture.ts` states these rules apart from the list's code and checks them after each event of a sequence; `MODEL_DEPTH` sets the length of the sequences it tries, `MODEL_WALKS` how many random walks it makes, and `MODEL_SEED` the first seed of those walks.
+  `features/refs/referenced-by-model-fixture.ts` states these rules apart from the list's code and checks them after each event of a sequence.
 
 - Content writes: the store in `features/writes/`, which retries a write under one key and keeps it across a reload, so no write is lost or made twice.
   What the ending of a write leaves open is decided once, by `endingOf` in `keyed-write.ts`: a write of which a send got no answer may have been saved, unless a handler of Dispatch refuses a later send under the same key, since Dispatch looks the key up first and names it on such an answer (`ApiError.beforeKey`).
