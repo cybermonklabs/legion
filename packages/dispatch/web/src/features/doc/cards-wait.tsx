@@ -19,6 +19,7 @@ const FIRST_ASK = `${WAITING} .ProseMirror > :is(${ASK_BLOCK}, :has(${ASK_BLOCK}
 
 const CARDS_WAITING_RULES = [
   `${FIRST_ASK}, ${FIRST_ASK} ~ * { display: none; }`,
+  `${WAITING} .ProseMirror { min-height: 0; }`,
   `${WAITING} [data-ask-cards-rows] { display: none; }`,
   `${WAITING}:has(.ProseMirror ${ASK_BLOCK}) [data-ask-cards-rows] { display: block; }`,
 ].join("\n");

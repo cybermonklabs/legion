@@ -953,7 +953,10 @@ export function ProofDocument({
         const report = window.__dispatchPlacementReport;
         const started = report === undefined ? 0 : performance.now();
         const reads = places.reads;
-        if (handle.view.dom.getClientRects().length === 0) {
+        if (
+          handle.view.dom.getClientRects().length === 0 ||
+          handle.view.dom.closest(`[${CARDS_WAITING_ATTRIBUTE}]`) !== null
+        ) {
           marginRef.current.withdrawPlacements();
           return;
         }

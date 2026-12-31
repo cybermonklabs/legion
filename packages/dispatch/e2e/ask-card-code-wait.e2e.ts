@@ -104,10 +104,10 @@ function waits(page: Page): Promise<Waits> {
   return page.evaluate(() => (window as unknown as { __cardWait: Waits }).__cardWait);
 }
 
-function documentScrolls(seen: Waits): Map<string, number[]> {
+function documentScrolls(seen: Waits, margin = false): Map<string, number[]> {
   const boxes = new Map<string, number[]>();
   for (const [box, top] of seen.scrolls) {
-    if (box.includes("margin")) continue;
+    if (!margin && box.includes("margin")) continue;
     boxes.set(box, [...(boxes.get(box) ?? []), top]);
   }
   return boxes;
@@ -156,7 +156,9 @@ test("while the card's script loads, the text above the first question shows ove
   await expect(documentEditor(page).locator('[data-proof-block-type="ask"]')).toBeHidden();
   const above = await paragraph(page, ABOVE).boundingBox();
   const rowsBox = await rows(page).boundingBox();
-  expect(rowsBox?.y ?? 0).toBeGreaterThan((above?.y ?? 0) + (above?.height ?? 0) - 1);
+  const textEnd = (above?.y ?? 0) + (above?.height ?? 0);
+  expect(rowsBox?.y ?? 0).toBeGreaterThan(textEnd - 1);
+  expect((rowsBox?.y ?? 0) - textEnd, "the rows sit right under the text").toBeLessThan(48);
   await expect(page.getByRole("heading", { name: "Card wait" }).first()).toBeVisible();
 
   code.release();
@@ -292,7 +294,10 @@ test("an address naming a heading below the question, the question itself or a c
     await page.waitForTimeout(800);
     const after = await waits(page);
     console.log(`SCROLLS ${address} ${JSON.stringify(after.scrolls)}`);
-    for (const [box, tops] of documentScrolls({ ...after, scrolls: after.scrolls.slice(heard) })) {
+    for (const [box, tops] of documentScrolls(
+      { ...after, scrolls: after.scrolls.slice(heard) },
+      true
+    )) {
       const last = tops.at(-1) ?? 0;
       const astray = tops.filter((top) => Math.abs(top - last) > 48);
       expect(astray, `${address} moved ${box} through ${tops.join(", ")}`).toEqual([]);
@@ -319,7 +324,7 @@ test("every block that draws the card waits, an answered one too, and an older v
   await expect(page.getByTestId("version-view").getByText(BELOW)).toBeVisible();
   await page.getByRole("button", { name: "Diff vs current" }).click();
   await expect(page.getByRole("button", { name: "Show version" })).toBeVisible();
-  await expect(page.getByText(BELOW).first()).toBeVisible();
+  await expect(page.getByTestId("change-view").getByText(BELOW)).toBeVisible();
   code.release();
 });
 
