@@ -242,15 +242,6 @@ type admissionPageCounts struct {
 	Issues, Observations, Runs, PlanNodes int
 }
 
-func (s sizes) admissionPage() admissionPageCounts {
-	return admissionPageCounts{
-		Issues:       s.LegionPageIssues,
-		Observations: s.LegionPageIssues * observationsPerPageIssue,
-		Runs:         s.LegionPageIssues * runsPerLegionIssue,
-		PlanNodes:    plannedIssues(s.LegionPageIssues),
-	}
-}
-
 func (s sizes) legionObservations() int {
 	return s.LegionPageIssues*observationsPerPageIssue +
 		(s.LegionIssues-s.LegionPageIssues)*observationsPerClosedIssue +
@@ -262,10 +253,6 @@ func (s sizes) legionPageTrees() int {
 		return 0
 	}
 	return 1 + ceilDiv(s.LegionPageIssues-s.LegionLargeTree, legionPageTreeIssues)
-}
-
-func plannedIssues(n int) int {
-	return n - n/3
 }
 
 func ceilDiv(a, b int) int {
