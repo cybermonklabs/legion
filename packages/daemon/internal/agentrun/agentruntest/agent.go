@@ -184,6 +184,14 @@ func (a *Agent) Write(id, text string) {
 	})
 }
 
+// ShowAnswer is Turn.ShowAnswer outside the script of a turn.
+func (a *Agent) ShowAnswer() {
+	a.mu.Lock()
+	served := a.live
+	a.mu.Unlock()
+	served.store.answer()
+}
+
 // Send sends this session/update of the conversation at once, outside the script of a turn.
 func (a *Agent) Send(update map[string]any) {
 	a.mu.Lock()
@@ -794,12 +802,7 @@ func (t *Turn) Dismiss() {
 }
 
 // ShowAnswer writes the row of an answer of the model: it has read each message before it.
-func (t *Turn) ShowAnswer() {
-	t.live.store.write(map[string]any{
-		"type": "assistant", "uuid": uuid.NewString(),
-		"message": map[string]any{"role": "assistant", "model": Model, "content": []any{}},
-	})
-}
+func (t *Turn) ShowAnswer() { t.live.store.answer() }
 
 func (t *Turn) end(outcome Outcome) {
 	defer t.cancel()

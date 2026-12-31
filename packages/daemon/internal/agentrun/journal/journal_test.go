@@ -810,15 +810,17 @@ func TestATurnWithASavedStopEndsAsStopped(t *testing.T) {
 	}
 }
 
-// After a stop, nobody owes a new try of a turn that the program started itself, until a turn with a prompt began. A message
-// that came into such a turn changes nothing: the journal has it before the adapter refuses it.
+// After a stop, nobody owes a new try of a turn that the program started itself, until a turn with a prompt ended. A message
+// that came into such a turn changes nothing: the journal has it before the adapter refuses it. The same holds after a
+// refusal of the model.
 func TestATurnOfTheProgramAfterAStopOwesNoNewTry(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		first         []Kind
-		message, owes bool
+		first                  []Kind
+		refused, message, owes bool
 	}{
 		"right after the stop":        {},
+		"after a refusal":             {refused: true},
 		"after a compaction":          {first: []Kind{KindCompact}},
 		"after another one":           {first: []Kind{KindProgram, KindCompact, KindProgram}},
 		"after a turn with a prompt":  {first: []Kind{KindProgram, KindWork}, owes: true},
@@ -828,9 +830,12 @@ func TestATurnOfTheProgramAfterAStopOwesNoNewTry(t *testing.T) {
 			t.Run(name+", "+string(reason), func(t *testing.T) {
 				t.Parallel()
 				r := newRig(t)
-				turn := r.begin("message-1")
-				r.must(r.Stop(turn))
-				r.end(turn, launcherwire.EndReasonStopped)
+				turn, halts := r.begin("message-1"), Ending{Reason: launcherwire.EndReasonStopped}
+				if tc.refused {
+					halts = Ending{Reason: launcherwire.EndReasonFailed, Error: TurnError{Code: CodeModelRefused}}
+				}
+				_, err := r.EndTurn(turn, halts, nil)
+				r.must(err)
 				for i, kind := range append(tc.first, KindProgram) {
 					begun, err := r.BeginTurn(kind, "", "", 0, false)
 					r.must(err)
@@ -841,13 +846,14 @@ func TestATurnOfTheProgramAfterAStopOwesNoNewTry(t *testing.T) {
 						r.end(turn, launcherwire.EndReasonCompleted)
 					}
 				}
+				before, _ := r.Retry()
 				end, err := r.EndTurn(turn, Ending{Reason: reason, NextTry: start.Add(time.Minute)}, nil)
 				r.must(err)
 				r.reopen()
 				if _, owes := r.Owed(); owes != tc.owes {
 					t.Errorf("a new try is owed: %t, want %t", owes, tc.owes)
 				}
-				if retry, _ := r.Retry(); tc.owes == (retry == Retry{}) && reason == launcherwire.EndReasonFailed || !tc.owes && !end.NextTry.IsZero() {
+				if retry, _ := r.Retry(); tc.owes == (retry == before) && reason == launcherwire.EndReasonFailed || !tc.owes && !end.NextTry.IsZero() {
 					t.Errorf("Retry = %+v after the end %+v, want a new try: %t", retry, end, tc.owes)
 				}
 			})

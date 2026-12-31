@@ -106,6 +106,9 @@ func play(t *testing.T, lines []recorded, cancel func(r *rig, turn string), afte
 				}
 				said["user_message_uuids"] = real
 			}
+			if line.says("success") && line.Claude["is_error"] == false && line.Claude["num_turns"] != 0.0 {
+				r.agent.ShowAnswer()
+			}
 			r.agent.Raw(said)
 			synctest.Wait()
 		}
