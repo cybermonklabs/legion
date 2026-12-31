@@ -33,10 +33,6 @@ _STEP_MODELS_CHAIN = [
     "TestScriptedStandinIdentifiesOnlyIssuedSystemContexts",
     "TestScriptedStandinRetainsEachIssuedSubagentContext",
     "TestStepModelsLive",
-    "TestStepModelsStandinIdentifiesOnlyItsSystemContext",
-    "TestStepModelsStandinKeepsClaudePromptIdentity",
-    "TestStepModelsStandinKeepsSideAndPhaseGates",
-    "TestStepModelsStandinProgressesFromMainThroughChildAndBack",
     "TestTheProofsOmpHomeWaitsForABrowserChildWithoutHome",
 ]
 
@@ -83,6 +79,12 @@ _TREE_STOP = [
     "TestAWaitWakeHeldBeforeAStopTakesNoWorkAcrossARestartAndTheResume",
 ]
 
+_SESSION_PARK_STOP = [
+    "TestAReceivedStopCutsEachTurnItReachesFromItsCommitNotFromTheOutboxSweep",
+    "TestAStopTheDaemonMissedCutsEachTurnAtItsFirstSuccessfulRead",
+    "TestBacklogStopARetitleKeepsTheStopItsParkMade",
+]
+
 _ACCEPTANCE_BRIEF = [
     "TestTheAcceptanceBriefNamesBothCurrentPassReports",
 ]
@@ -115,6 +117,7 @@ PART_TESTS = (
     + _NEXT_CHANGE_DOORS
     + _HELD_SHUTDOWN
     + _TREE_STOP
+    + _SESSION_PARK_STOP
     + _REAL_TASK_PROCESS
     + _ACCEPTANCE_BRIEF
     + _RETRO_WAIT
@@ -132,6 +135,7 @@ def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
         "review-pass-merge-only",
         "review-pass-ci-ok",
         "review-pass-ci-ok-after-merge",
+        "nested-join",
     ]:
         _composed_workflow_test_part(case.replace("-", "_"), case, anchored(["TestComposedWorkflowsLive"]), daemon_test_env, daemon_test_data)
     for name, rows in [
@@ -376,6 +380,24 @@ def daemon_test_parts(daemon_test_env):
     )
 
     go_test_part(
+        name = "daemon_session_park_stop_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_SESSION_PARK_STOP),
+        ],
+        deadline = 60,
+        shared = True,
+        tags = ["x86_64"],
+        tools = [
+            "jj",
+            "tmux",
+        ],
+    )
+
+    go_test_part(
         name = "daemon_acceptance_brief_test",
         size = "small",
         timeout = "short",
@@ -552,9 +574,6 @@ def daemon_test_parts(daemon_test_env):
             "//packages/daemon/cmd/legion",
             "//packages/daemon/cmd/legiond",
             "//packages/envoy/cmd/dispatch:dispatch_test_plain",
-            "//scripts:e2e/step-models-check.sh",
-            "//scripts/e2e/lib:dispatch-read.sh",
-            "//scripts/e2e/lib:step-models-check.ts",
         ],
         deadline = 120,
         env = {

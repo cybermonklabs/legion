@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestEveryReadOfAnAnswerReadsTheAsksNodeNotItsRow(t *testing.T) {
@@ -30,6 +31,7 @@ func TestEveryReadOfAnAnswerReadsTheAsksNodeNotItsRow(t *testing.T) {
 	change := asks.Recorded(asks.StateAnswered, &answer, nil)
 	change.Who, change.At, change.Event = model.Actor{Kind: "user", ID: "alice"}, answer.At, graphstore.NoEvent
 	apitest.SettleAskAsTheCatchUp(t, database, askID, change)
+	facts.LetRowsDiffer(t, database.Pool)
 	if tag, err := database.Pool.Exec(ctx, `update asks set state = 'open', answer = null where id = $1`, askID); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("reopen the row of ask %s alone, as the release before writes it: %v", askID, err)
 	}
@@ -81,14 +83,18 @@ func TestEveryReadOfAnAnswerReadsTheAsksNodeNotItsRow(t *testing.T) {
 		t.Errorf("%s hold no ask %s", workflow, askID)
 	}
 
-	const questions = "the spec's open questions (GET /api/v1/issues/{key}/decisions open_questions, specOpenQuestions)"
-	decided := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/decisions", nil, "alice")
+	const questions = "the spec's open questions (GET /api/v2/issues/{key}/decisions?include=open_questions, openIssueAsksV2)"
+	decided := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/decisions?include=open_questions", nil, "alice")
 	if decided.Code != http.StatusOK {
 		t.Fatalf("%s: status=%d body=%s", questions, decided.Code, decided.Body.String())
 	}
-	for _, question := range apitest.DecodeBody[struct {
-		OpenQuestions []model.Ask `json:"open_questions"`
-	}](t, decided).OpenQuestions {
+	open := apitest.DecodeBody[struct {
+		OpenQuestions *[]model.Ask `json:"open_questions"`
+	}](t, decided).OpenQuestions
+	if open == nil {
+		t.Fatalf("%s: body=%s, want the open_questions that include names", questions, decided.Body.String())
+	}
+	for _, question := range *open {
 		if question.ID == askID {
 			t.Errorf("%s hold ask %s, %s, which its node holds answered by alice", questions, askID, question.State)
 		}
@@ -216,6 +222,7 @@ func TestEveryAnswerAPersonsPagesShowReadsTheAsksNode(t *testing.T) {
 			ID string `json:"id"`
 		} `json:"ask"`
 	}](t, requested).Ask.ID
+	facts.LetRowsDiffer(t, database.Pool)
 	for _, answer := range []struct {
 		id, by string
 		body   map[string]any
@@ -335,6 +342,7 @@ func TestTheAnsweredQuestionsOfOtherProjectsAreReadOffTheirNodes(t *testing.T) {
 	offered := testserver.SeedAnsweredQuestion(t, handler, database, embedder, owner,
 		"When the backlog grows, which store do we empty first?", words, 0.9, 2)
 	apitest.ProcessAllPending(t, database, embedder)
+	facts.LetRowsDiffer(t, database.Pool)
 	if tag, err := database.Pool.Exec(context.Background(), `update asks set state = 'open', answer = null where id = $1`, offered); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("reopen the row of ask %s alone, as the release before writes it: %v", offered, err)
 	}
