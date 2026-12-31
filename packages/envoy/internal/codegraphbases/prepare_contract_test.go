@@ -502,7 +502,7 @@ func TestPrepareRetainsIndependentCandidateBesideWithdrawnReceipt(t *testing.T) 
 			base := filepath.Join(repoDir, "bases", prior.entry.Generation)
 			tombstone := repositoryWithdrawalPath(repoDir, prior.entry.Generation, objectTestRepositoryID)
 			if tc.withdrawn {
-				if err := markWithdrawal(repoDir, objectTestRepo, engine.index.Hash, prior.entry.Generation, objectTestRepositoryID, allWithdrawalSuppliers); err != nil {
+				if err := markWithdrawal(repoDir, objectTestRepo, engine.index.Hash, prior.entry.Generation, objectTestRepositoryID); err != nil {
 					t.Fatal(err)
 				}
 				lifecycleExists(t, filepath.Join(base, "withdrawn"), true)
