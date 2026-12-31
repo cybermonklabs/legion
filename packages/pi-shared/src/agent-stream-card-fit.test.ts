@@ -91,29 +91,56 @@ test("T13 keeps the title prefix before 10 MiB of whitespace", () => {
 test("T13 bounds characters examined in a 10 MiB whitespace title", () => {
   const source = Buffer.alloc(10 * mib, 32).toString();
   const cap = AGENT_STREAM_LIMITS.toolChars + AGENT_STREAM_LIMITS.toolTitleChars;
+  const isSource = (value: unknown) => typeof value === "string" && value.length === source.length;
+  const single = new Set<PropertyKey>(["at", "charAt", "charCodeAt", "codePointAt"]);
+  const copies = new Set<PropertyKey>(["slice", "substr", "substring"]);
+  const scans = [
+    "exec",
+    "test",
+    Symbol.match,
+    Symbol.matchAll,
+    Symbol.replace,
+    Symbol.search,
+    Symbol.split,
+  ];
   let examined = 0;
-  const charAt = String.prototype.charAt;
-  const charCodeAt = String.prototype.charCodeAt;
-  const at = spyOn(String.prototype, "charAt").mockImplementation(function (
-    this: string,
-    index: number
-  ) {
-    if (this.length === source.length) examined += 1;
-    return charAt.call(this, index);
-  });
-  const code = spyOn(String.prototype, "charCodeAt").mockImplementation(function (
-    this: string,
-    index: number
-  ) {
-    if (this.length === source.length) examined += 1;
-    return charCodeAt.call(this, index);
-  });
+  const restore: (() => void)[] = [];
+  const watch = (
+    target: object,
+    key: PropertyKey,
+    cost: (receiver: unknown, args: unknown[], result: unknown) => number
+  ) => {
+    const descriptor = Reflect.getOwnPropertyDescriptor(target, key);
+    const original: unknown = descriptor?.value;
+    if (descriptor === undefined || key === "constructor" || typeof original !== "function") return;
+    Reflect.defineProperty(target, key, {
+      ...descriptor,
+      value: function (this: unknown, ...args: unknown[]) {
+        const result: unknown = Reflect.apply(original, this, args);
+        examined += cost(this, args, result);
+        return result;
+      },
+    });
+    restore.push(() => Reflect.defineProperty(target, key, descriptor));
+  };
+  let title: string | undefined;
   try {
-    expect(toolCallTitle({ command: source })).toBeUndefined();
+    for (const key of Reflect.ownKeys(String.prototype)) {
+      watch(String.prototype, key, (receiver, _args, result) => {
+        if (!isSource(receiver)) return 0;
+        if (single.has(key)) return 1;
+        if (copies.has(key)) return typeof result === "string" ? result.length : source.length;
+        return source.length;
+      });
+    }
+    for (const key of scans) {
+      watch(RegExp.prototype, key, (_receiver, args) => (isSource(args[0]) ? source.length : 0));
+    }
+    title = toolCallTitle({ command: source });
   } finally {
-    at.mockRestore();
-    code.mockRestore();
+    for (const undo of restore) undo();
   }
+  expect(title).toBeUndefined();
   expect(examined).toBeGreaterThan(0);
   expect(examined).toBeLessThanOrEqual(cap);
 }, 30_000);

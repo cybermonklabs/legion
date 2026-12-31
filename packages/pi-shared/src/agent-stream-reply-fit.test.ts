@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
 import {
   AGENT_STREAM_HISTORY_PROBE,
+  AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
+  AGENT_STREAM_REPLAY_WAIT_MS,
   AGENT_STREAM_REPLY_MAX_BYTES,
   type AgentStreamFrame,
   type AgentStreamReplay,
@@ -34,7 +36,9 @@ async function historyWire(
 function fixture(replyBytes = LIMIT) {
   let metadata: TranscriptSources = { kind: "none" };
   const failures: string[] = [];
+  const clock = { at: 0 };
   const stream = new AgentStreamPublisher({
+    monotonic: () => clock.at,
     now: () => 1_000,
     publish: () => undefined,
     replyBytes,
@@ -44,7 +48,7 @@ function fixture(replyBytes = LIMIT) {
   const setMetadata = (chars: number) => {
     metadata = { kind: "sessions", sessions: [`雪${"x".repeat(chars)}`] };
   };
-  return { stream, failures, setMetadata, sources: () => metadata };
+  return { clock, stream, failures, setMetadata, sources: () => metadata };
 }
 
 function required(wire: string | undefined): string {
@@ -207,3 +211,126 @@ test("T3 serializes each frame of a trimmed reply at most twice: to measure it a
   expect(dropped).toBeGreaterThan(150);
   expect(Math.max(...serialized.values())).toBeLessThanOrEqual(2);
 });
+
+test("T3 seals a full image piece at exactly one MiB, then reduces its sources, then refuses it", async () => {
+  const data = Buffer.alloc(AGENT_STREAM_LIMITS.historyBytes, 1).toString("base64");
+  const pictured = (replyBytes = LIMIT) => {
+    const made = fixture(replyBytes);
+    made.stream.attachHistory(
+      SESSION,
+      { read: () => materializedHistory([]) },
+      () => false,
+      SECRET
+    );
+    made.stream.noteViewer();
+    made.stream.record(
+      SUBJECT,
+      {
+        content: [{ text: "Generated a picture", type: "text" }],
+        details: { images: [{ data, mimeType: "image/png" }] },
+        isError: false,
+        role: "toolResult",
+        timestamp: 1,
+        toolCallId: "picture",
+        toolName: "generate_image",
+      },
+      false
+    );
+    const frame = made.stream.replay(SESSION).frames.find((frame) => frame.kind === "tool-result");
+    const cursor = frame?.kind === "tool-result" ? frame.result.images?.[0]?.cursor : undefined;
+    if (cursor === undefined) throw new Error("Replay has no picture cursor");
+    return { ...made, cursor };
+  };
+  const { stream, failures, setMetadata, sources, cursor } = pictured();
+  setMetadata(0);
+  const minimal = JSON.parse(required(await stream.historyReply(SESSION, cursor)));
+  expect(minimal.image.next).toEqual(expect.any(String));
+  expect(data.startsWith(minimal.image.data)).toBe(true);
+  const room = LIMIT - Buffer.byteLength(JSON.stringify(minimal));
+  setMetadata(room);
+  const exact = required(await stream.historyReply(SESSION, cursor));
+  expect(Buffer.byteLength(exact)).toBe(LIMIT);
+  expect(JSON.parse(exact)).toEqual({ ...minimal, transcriptSources: sources() });
+  setMetadata(room + 1);
+  const reduced = required(await stream.historyReply(SESSION, cursor));
+  expect(Buffer.byteLength(reduced)).toBeLessThanOrEqual(LIMIT);
+  expect(JSON.parse(reduced)).toEqual({
+    ...minimal,
+    transcriptSources: UNKNOWN_TRANSCRIPT_SOURCES,
+  });
+  expect(failures).toEqual([]);
+  const fits = Buffer.byteLength(
+    JSON.stringify({ ...minimal, transcriptSources: UNKNOWN_TRANSCRIPT_SOURCES })
+  );
+  for (const [replyBytes, sealed] of [
+    [fits, true],
+    [fits - 1, false],
+  ] as const) {
+    const tight = pictured(replyBytes);
+    tight.setMetadata(LIMIT);
+    const wire = await tight.stream.historyReply(SESSION, tight.cursor);
+    expect(wire === undefined ? undefined : Buffer.byteLength(wire)).toBe(
+      sealed ? replyBytes : undefined
+    );
+    expect(tight.failures).toEqual(sealed ? [] : ["reply-envelope"]);
+  }
+});
+
+test.each(["deadline", "backlog"] as const)(
+  "T3 seals the empty replay a pending request gets on its %s at exactly one MiB, then reduces its sources, then refuses it",
+  async (arm) => {
+    const pending = async (made: ReturnType<typeof fixture>) => {
+      const { promise: ready, resolve: release } = Promise.withResolvers<void>();
+      made.stream.trackReady(ready);
+      const held =
+        arm === "backlog"
+          ? Array.from({ length: 8 }, () => made.stream.requestReplay(SESSION))
+          : [];
+      const reply = made.stream.requestReplay(SESSION);
+      expect(typeof reply === "string" || reply === undefined).toBe(arm === "backlog");
+      made.clock.at += AGENT_STREAM_REPLAY_WAIT_MS;
+      release();
+      await Promise.all(held);
+      return await reply;
+    };
+    const made = fixture();
+    made.setMetadata(0);
+    const minimal = JSON.parse(required(await pending(made)));
+    expect(minimal).toEqual({
+      frames: [],
+      session_id: SESSION,
+      transcriptSources: made.sources(),
+      v: AGENT_STREAM_PROTOCOL,
+    });
+    const room = LIMIT - Buffer.byteLength(JSON.stringify(minimal));
+    made.setMetadata(room);
+    const exact = required(await pending(made));
+    expect(Buffer.byteLength(exact)).toBe(LIMIT);
+    expect(JSON.parse(exact)).toEqual({ ...minimal, transcriptSources: made.sources() });
+    made.setMetadata(room + 1);
+    const reduced = required(await pending(made));
+    expect(Buffer.byteLength(reduced)).toBeLessThanOrEqual(LIMIT);
+    expect(JSON.parse(reduced)).toEqual({
+      ...minimal,
+      transcriptSources: UNKNOWN_TRANSCRIPT_SOURCES,
+    });
+    expect(made.failures).toEqual([]);
+    const fits = Buffer.byteLength(
+      JSON.stringify({ ...minimal, transcriptSources: UNKNOWN_TRANSCRIPT_SOURCES })
+    );
+    for (const [replyBytes, sealed] of [
+      [fits, true],
+      [fits - 1, false],
+    ] as const) {
+      const tight = fixture(replyBytes);
+      tight.setMetadata(LIMIT);
+      const wire = await pending(tight);
+      expect(wire === undefined ? undefined : Buffer.byteLength(wire)).toBe(
+        sealed ? replyBytes : undefined
+      );
+      expect(tight.failures.filter((reason) => reason === "reply-envelope")).toEqual(
+        sealed ? [] : arm === "backlog" ? Array(9).fill("reply-envelope") : ["reply-envelope"]
+      );
+    }
+  }
+);
