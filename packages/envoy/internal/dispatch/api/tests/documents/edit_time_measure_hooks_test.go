@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"math/rand/v2"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -555,15 +557,69 @@ func (s *editServer) measured(t *testing.T, shape editShape) editedDocument {
 	return s.found(t, measuredDocument, `select a.issue_key, a.id from artifacts a join issues i on i.key = a.issue_key where a.is_primary and i.title = $1`)
 }
 
+func (s *editServer) commentOnRows(t *testing.T, document editedDocument, wanted, openEach int) {
+	t.Helper()
+	start := time.Now()
+	tree := treeOf(t, decodedState(t, s.stored(t, document)))
+	markdown := markdownOf(t, tree)
+	var phrases []string
+	for _, block := range tree.Children {
+		if block.Type != "table" {
+			continue
+		}
+		rows := block.Children[1:]
+		for at, row := range rows {
+			if at > len(rows)/2-10 && at < len(rows)/2+60 {
+				continue
+			}
+			longest := ""
+			pmdoc.Walk(row, func(node *pmdoc.Node) bool {
+				if text := plainTextOf(node); node.Type == "paragraph" && len(text) > len(longest) {
+					longest = text
+				}
+				return true
+			})
+			if phrase := uniquePhrase(markdown, longest); phrase != "" {
+				phrases = append(phrases, phrase)
+			}
+		}
+	}
+	if len(phrases) < wanted {
+		t.Fatalf("the document has %d rows to comment on, want %d", len(phrases), wanted)
+	}
+	open := 0
+	for number := range wanted {
+		created := apitest.CreateThreadComment(t, s.handler, document.issue, map[string]any{
+			"body": fmt.Sprintf("Remark %d.", number), "anchor": map[string]any{"artifact": document.id, "quote": phrases[number*len(phrases)/wanted]},
+		}, "alice")
+		if created.Anchor == nil || created.Anchor.BlockID == nil || *created.Anchor.BlockID == "" {
+			t.Fatalf("comment %d pinned no block: %+v", number, created.Anchor)
+		}
+		if number%openEach == 0 {
+			open++
+			continue
+		}
+		if closed := apitest.DispatchRequest(t, s.handler, http.MethodPost, "/api/v1/comments/"+created.ID+"/resolve", nil, "alice"); closed.Code != http.StatusOK {
+			t.Fatalf("close comment %d: status=%d body=%s", number, closed.Code, closed.Body.String())
+		}
+	}
+	marks := len(pmdoc.ListMarks(treeOf(t, decodedState(t, s.stored(t, document)))))
+	fmt.Printf("COMMENTS open=%d closed=%d marks=%d rows=%d took=%.1fs\n", open, wanted-open, marks, len(phrases), time.Since(start).Seconds())
+}
+
 func filledShape(t *testing.T, shape editShape) storetest.Filled {
 	t.Helper()
-	return storetest.Filled{Key: "edit time: " + shape.name + os.Getenv("EDIT_TIME_FILLED_KEYS"), Fill: func(_ context.Context, database *store.Store) error {
+	return storetest.Filled{Key: "edit time: " + shape.name + os.Getenv("EDIT_TIME_FILLED_KEYS") + os.Getenv("EDIT_TIME_COMMENTS"), Fill: func(_ context.Context, database *store.Store) error {
 		start := time.Now()
 		server := newEditServer(t, database, nil)
 		server.linkIssues(t)
 		server.uploadWarmUp(t)
 		document := server.uploadMeasured(t, shape)
 		server.index(t)
+		if os.Getenv("EDIT_TIME_COMMENTS") != "" {
+			server.commentOnRows(t, document, 220, 11)
+			server.index(t)
+		}
 		server.replaceStored(t, document, shape.stored(t, server.stored(t, document)))
 		op, _, ok := placesOf(t, server.stored(t, document)).operation(editChange, 1)
 		if !ok {
