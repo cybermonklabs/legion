@@ -747,11 +747,11 @@ on a private network.
 
 A failed write of the record logs at ERROR and leaves the preceding attempt in `github`.
 
-The delivery intake also reads GitHub, for each webhook event, and has no entry of its own: look
-at `delivery_reconcile`, which checks the same App's access and does the work of the events that
-[the intake kept for it](/legion/dispatch/server/background-loops/#the-github-intake).
-A server without an App key does that work too, but its `delivery_reconcile` stays `off`: there, a
-failed read is only in the ERROR line `dispatch delivery: replay owed deliveries`.
+The delivery intake has no entry of its own.
+With a GitHub App, `delivery_reconcile` checks its access and does the work of the events [the intake kept for it](/legion/dispatch/server/background-loops/#the-github-intake).
+A worker with NATS and a database but no GitHub reader still stores pull request events and replays any pull request events it kept.
+Without the App, the reconcile pass records no GitHub read attempt.
+A failed read by a worker using the broker reader appears in the ERROR line `dispatch delivery: replay owed deliveries`.
 
 An attempt is one pass of a loop, on the server that holds the loop's lease. It is recorded when
 the pass ends, in place of the attempt before it. A pass records nothing when it sent GitHub
@@ -1574,10 +1574,10 @@ The room-sync listener and sender always use `dispatch-listener <process id>` an
 | --- | ---: | ---: |
 | `api` or `api,rooms` | 78 | 0 |
 | `rooms` | 71 | 0 |
-| `worker` or `rooms,worker` | 141 | 50 |
-| `api,worker` or `all` | 142 | 50 |
+| `worker` or `rooms,worker` | 143 | 52 |
+| `api,worker` or `all` | 144 | 52 |
 
-A process without `worker` has no lease caller. With `worker` there are fifty, among them two for the keyword fill and its hold's renewal, one for the BM25 counts fill and the search word counts' walk after it, separate callers for the key fill, the anchor-artifact spelling fill, the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, two for the push sender's hold and its renewal, and four for the holds of the search upkeep and the embedding queue and their renewals.
+A process without `worker` has no lease caller. With `worker` there are 52, among them two for the standalone CI record watch's hold and renewal, two for the keyword fill and its hold's renewal, one for the BM25 counts fill and the search word counts' walk after it, separate callers for the key fill, the anchor-artifact spelling fill, the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, two for the push sender's hold and its renewal, and four for the holds of the search upkeep and the embedding queue and their renewals.
 
 ### Delivery-rank cutover
 

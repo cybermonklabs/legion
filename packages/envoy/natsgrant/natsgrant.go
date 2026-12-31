@@ -555,7 +555,7 @@ func privateProjectsCalls(write bool) []string {
 }
 
 func DispatchDurables() []string {
-	return []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable}
+	return []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable, bus.DispatchPullRequestDurable}
 }
 
 // DispatchControlReads are Dispatch's two reads of the control store (topology.ControlStream), each

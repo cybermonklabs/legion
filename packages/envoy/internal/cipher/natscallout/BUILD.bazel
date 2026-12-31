@@ -87,6 +87,8 @@ LEVEL_MOVES = ["TestLoginLevelHubChangesALevel"]
 LEVEL_GOLDENS = [
     "//packages/envoy/infra/core:testdata/authorization-login-level-0.golden",
     "//packages/envoy/infra/core:testdata/authorization-login-level-1.golden",
+    "//packages/envoy/infra/core:testdata/authorization-login-level-2.golden",
+    "//packages/envoy/infra/core:testdata/authorization-login-level-3.golden",
     "//packages/envoy/infra/core:testdata/authorization-login-level-none.golden",
     "//packages/envoy/infra/core:testdata/authorization-login-level-none-queued.golden",
 ]
@@ -942,7 +944,7 @@ go_test_part(
     args = [
         "-test.run",
         anchored(LEVEL_MOVES),
-        "-test.parallel=4",
+        "-test.parallel=6",
     ],
     data = LEVEL_GOLDENS,
     race = "on",
