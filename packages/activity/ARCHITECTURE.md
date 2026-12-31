@@ -464,7 +464,7 @@ Past 10,000 such sessions the answer keeps only its first model read's withdrawa
 The SQL that marks a session withheld reads the holds itself, so a statement built before a hold decides by the holds of the read that runs it.
 Clients tell these refusals from other unknown sources by the code alone, never by the message.
 An Ask child revalidates the original witnesses and the digest of the original rows against one committed read-only snapshot.
-The main process checks holds before admitting the verifier and checks them again with the current snapshot after it replies.
+The main process checks holds before admitting the verifier and checks them, and the sessions the answer shows, again with the current snapshot after it replies, since a hold can be recorded while the verifier runs.
 An answer with no identifiable scope returns 409 `answer_scope_unverified`.
 Missing or changed restoration proof returns 409 `answer_visibility_unverified`.
 The name checks and the answer's reads are separate reads, so a publish between them can change the generation the answer reports.

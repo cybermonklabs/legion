@@ -184,6 +184,8 @@ export type HoldService = {
   storeReads: string[];
   /** Runs `hook` as each later store read starts, until it is called with `undefined`. */
   duringStoreRead: (hook: (() => void) | undefined) => void;
+  /** Runs `hook` as each later Ask child starts, until it is called with `undefined`. */
+  duringSpawn: (hook: (() => void) | undefined) => void;
   /**
    * Runs each later Ask question in an Ask child in this process, over the routes' read model,
    * with `query` as its answer step; without one, a child never answers.
@@ -203,6 +205,7 @@ export async function holdService(dbPath: string): Promise<HoldService> {
   const surfaces = await loadSurfaceModules();
   const storeReads: string[] = [];
   let storeHook: (() => void) | undefined;
+  let spawnHook: (() => void) | undefined;
   const store: StoreReader = (sql: string) => {
     storeReads.push(sql);
     storeHook?.();
@@ -235,6 +238,7 @@ export async function holdService(dbPath: string): Promise<HoldService> {
       },
       spawnSurface(name, receive): SurfaceChild {
         spawned.push(name);
+        spawnHook?.();
         let deliver: (message: unknown) => void = () => undefined;
         let killed = false;
         const exited = Promise.withResolvers<number>();
@@ -271,6 +275,9 @@ export async function holdService(dbPath: string): Promise<HoldService> {
     storeReads,
     duringStoreRead(hook) {
       storeHook = hook;
+    },
+    duringSpawn(hook) {
+      spawnHook = hook;
     },
     answerAsk(query) {
       askQuery = query;

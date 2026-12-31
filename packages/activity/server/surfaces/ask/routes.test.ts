@@ -129,6 +129,7 @@ async function service(
   };
   let visibilityFails = false;
   let held: boolean | "unreadable" = false;
+  let withholds = false;
   const handle = createHandler(
     mainRoutes({
       spawnSurface,
@@ -141,6 +142,7 @@ async function service(
         if (held === "unreadable") throw new Error("Planted hold read failure.");
         return held;
       },
+      answerWithholds: () => withholds,
     })
   );
   return {
@@ -153,6 +155,10 @@ async function service(
     /** Sets what a hold check of the question's scope answers. */
     holdScope(next: boolean | "unreadable") {
       held = next;
+    },
+    /** Sets what a check of a saved answer's shown sessions answers: true when a hold withholds one. */
+    withholdShown(next: boolean) {
+      withholds = next;
     },
   };
 }
@@ -246,7 +252,7 @@ async function issueEventsService({
       };
     },
   });
-  const { handle, children, model, failVisibilityRead } = await service(
+  const { handle, children, model, failVisibilityRead, withholdShown } = await service(
     query,
     undefined,
     beforeReplay,
@@ -468,6 +474,7 @@ async function issueEventsService({
     model,
     replay,
     start,
+    withholdShown,
     withdraw,
     refuseReceipt,
     setOpenRelatedProject(project: EventsProject | null) {
@@ -2104,6 +2111,54 @@ test("a verified replay checks for a hold published while the verification was r
     fixture.model.close();
   }
 });
+
+// Fails if status or cancel serves a saved answer when a hold that withholds a session it shows
+// lands while the read replays its evidence: the shown sessions are checked again after the
+// replay. Before the read, the same check refuses with no replay; with nothing withheld, the
+// replay serves the answer.
+for (const route of ["status", "cancel"] as const)
+  test(`${route} of a saved answer checks the sessions it shows again after the evidence replay`, async () => {
+    const checked = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const fixture = await issueEventsService({
+      async beforeReplay() {
+        checked.resolve();
+        await release.promise;
+      },
+    });
+    const answer = async (response: Response) => ({
+      status: response.status,
+      code: JSON.parse(await response.text()).error?.code,
+    });
+    try {
+      const saved = await fixture.completed(demoEventsQuestion);
+      fixture.moveDemoToOpen(true);
+      await fixture.publish();
+      const children = fixture.children.length;
+      fixture.withholdShown(true);
+      expect(await answer(await fixture.replay(saved.id, route))).toEqual({
+        status: 409,
+        code: "stale_generation",
+      });
+      expect(fixture.children.length).toBe(children);
+      fixture.withholdShown(false);
+      const raced = fixture.replay(saved.id, route);
+      await checked.promise;
+      expect(fixture.children.length).toBe(children + 1);
+      fixture.withholdShown(true);
+      release.resolve();
+      expect(await answer(await raced)).toEqual({ status: 409, code: "stale_generation" });
+      fixture.withholdShown(false);
+      expect(await answer(await fixture.replay(saved.id, route))).toEqual({
+        status: 200,
+        code: undefined,
+      });
+      expect(fixture.children.length).toBe(children + 2);
+    } finally {
+      release.resolve();
+      fixture.model.close();
+    }
+  });
 
 test("aborting a replay kills its child and leaves the saved answer available", async () => {
   const checked = Promise.withResolvers<void>();

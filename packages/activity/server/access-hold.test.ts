@@ -1125,6 +1125,85 @@ test("an Ask answer that names a session ends stale when a hold withholds that s
   }
 });
 
+const titlesWithEvents =
+  "SELECT l.issue_key, l.host, l.session_id, l.title, (SELECT count(*) FROM issue_events e WHERE e.issue_key = l.issue_key) AS events FROM session_links l ORDER BY l.session_id";
+
+/**
+ * Moves OTHER-2 to the project MOVED, with the store's witness for MOVED, so that a saved answer
+ * that read the issue events of OTHER needs a replay of its evidence; returns the move back.
+ */
+function moveOther2() {
+  service.db.run("UPDATE issues SET project = 'MOVED' WHERE issue_key = 'OTHER-2'");
+  service.db.run(
+    "INSERT OR REPLACE INTO visible_projects (project, issue_key) VALUES ('MOVED', 'OTHER-2')"
+  );
+  return () => {
+    service.db.run("UPDATE issues SET project = 'OTHER' WHERE issue_key = 'OTHER-2'");
+    service.db.run("DELETE FROM visible_projects WHERE project = 'MOVED'");
+  };
+}
+
+// Fails if status or cancel serves a saved answer that shows a session's title when a hold that
+// withholds the session is recorded while the read replays the answer's evidence in an Ask child:
+// the main process checks the shown sessions again after the replay. Without the hold, the same
+// replay serves the answer.
+test("a hold recorded while a saved Ask answer's evidence is replayed refuses that read", async () => {
+  service.db.run(
+    "INSERT OR REPLACE INTO visible_projects (project, issue_key) VALUES ('OTHER', 'OTHER-1')"
+  );
+  const saved = async () => {
+    const id = await startAsk({ project: "OTHER" }, exploratory);
+    const answer = await settleAsk(id);
+    expect(answer).toMatchObject({ status: 200, job: { status: "complete" } });
+    expect(answer.text).toContain(sharedTitle);
+    return id;
+  };
+  let moveBack = () => {};
+  let landed = false;
+  try {
+    service.answerAsk(exploreWith(titlesWithEvents));
+    const plain = await saved();
+    moveBack = moveOther2();
+    let spawns = service.spawned.length;
+    const served = await call("/api/ask/status", { id: plain });
+    expect({ status: served.status, replays: service.spawned.length - spawns }).toEqual({
+      status: 200,
+      replays: 1,
+    });
+    expect(served.text).toContain(sharedTitle);
+    moveBack();
+    for (const route of ["status", "cancel"] as const) {
+      const id = await saved();
+      moveBack = moveOther2();
+      landed = false;
+      service.duringSpawn(() => {
+        if (landed) return;
+        landed = true;
+        holdDemo();
+      });
+      spawns = service.spawned.length;
+      const read = await call(`/api/ask/${route}`, { id }, route === "cancel" ? {} : undefined);
+      service.duringSpawn(undefined);
+      expect({
+        route,
+        landed,
+        replays: service.spawned.length - spawns,
+        status: read.status,
+        code: JSON.parse(read.text).error?.code,
+      }).toEqual({ route, landed: true, replays: 1, status: 409, code: "stale_generation" });
+      expect(read.text).not.toContain(sharedTitle);
+      restoreIssueTimelineVisibility(service.db, ["DEMO"]);
+      moveBack();
+    }
+  } finally {
+    service.duringSpawn(undefined);
+    service.answerAsk(undefined);
+    restoreIssueTimelineVisibility(service.db, ["DEMO"]);
+    moveBack();
+    service.db.run("DELETE FROM visible_projects WHERE project = 'OTHER'");
+  }
+});
+
 // Fails if Ask's transcript evidence shows a session's transcript or title when a hold that
 // withholds the session is recorded while the store reads that transcript: it checks again after
 // the read. Without the hold, the same read shows both and reports the session as shown.

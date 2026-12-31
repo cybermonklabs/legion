@@ -328,10 +328,12 @@ export function mainRoutes(deps: MainRouteDependencies) {
     const job = ownedJob(id, caller);
     if (deps.currentGrant) await checkJobGrant(job, caller, signal);
     // Status, cancel and a follow-up read the saved answer, also one that recorded no read proof.
-    const refused =
+    // The check runs again after the replay below, which waits for a child while a hold can land.
+    const savedRefusal = () =>
       job.state.status === "complete"
         ? (scopeRefusal(job.selection.scope) ?? shownRefusal(job.shown, staleAnswer))
         : undefined;
+    const refused = savedRefusal();
     if (refused) throw refused;
     const proof = job.issueEventsProof;
     if (!proof) return use(job);
@@ -355,6 +357,8 @@ export function mainRoutes(deps: MainRouteDependencies) {
       if (!check || check.generation !== current.generation || check.revision !== current.revision)
         throw replayBusy();
       if (check.state === "held") throw accessDenied();
+      const after = savedRefusal();
+      if (after) throw after;
       job.replayCheck = check;
     }
     if (check.state !== "confirmed") throw replayUnknown();
