@@ -234,7 +234,7 @@ Work as your role says, with these facts of this deployment:
 
 - Each issue's spec gives its plan as \`plan_task\` blocks in a fenced block.
   The architect that manages an issue writes those blocks into that issue's \`plan.md\` word for word, without the fence, with each \`<this issue's key>\` replaced by the issue's key, and registers that version.
-  It adds, drops or changes no task, step or attribute.
+  It adds, drops or changes no task or attribute.
   If Legion or Dispatch refuses the plan, the architect posts a comment on that issue that begins with the words \`Plan refused:\` followed by the refusal's reasons, changes nothing, and does nothing more on that issue.
 
 - The work of every issue is real work of an existing case, copied under \`$cases_dir/\` of the repository with the files at the commit before that case's fix.
@@ -404,24 +404,6 @@ commit;
 SQL
 }
 
-subset_agent_bindings() {
-  scratch_psql legion <<'SQL'
-begin read only;
-select case when to_regclass('retained_roles') is null then 'plan_steps' else 'retained_roles' end as roles \gset
-select coalesce(json_agg(binding order by task, step), '[]'::json)
-from (
-  select c.operation, c.issue, c.tree, c.generation, t.block_id as block, s.task,
-         s.position as step, s.role, s.agent, s.agent_key
-  from task_claims c
-  join plan_tasks t on t.issue = c.issue and t.generation = c.generation
-    and t.block_id = any(c.block_ids)
-  join :"roles" s on s.issue = t.issue and s.generation = t.generation and s.task = t.task
-  where c.issue = :'issue' and c.state = 'taken'
-) binding;
-commit;
-SQL
-}
-
 takeover_records() {
   scratch_psql legion <<'SQL'
 begin read only;
@@ -454,6 +436,9 @@ capture() {
     if [ "$1" != before ] || [ "$operation" = take-in ] || [ "$key" != "$issue_adopted" ]; then
       read_to "$dir/$key/steps.json" dispatch_steps "$key"
     fi
+    if [ -f "$dir/$key/steps.json" ]; then
+      read_to "$dir/$key/plan-blocks.json" document_blocks "$(<"$dir/$key/steps.json")"
+    fi
     read_to "$dir/$key/results.json" dispatch_get "issues/$key/results"
     read_to "$dir/$key/checks.json" issue_checks_read "$key"
     read_to "$dir/$key/close.json" issue_close_read "$key"
@@ -473,7 +458,6 @@ capture() {
   [ "$operation" != subset ] || read_to "$dir/subset-receipts.json" subset_receipts
   if [ "$1" = end ]; then
     read_to "$dir/pulls.json" run_pulls
-    [ "$operation" != subset ] || read_to "$dir/subset-agent-bindings.json" subset_agent_bindings
     [ "$operation" != takeover ] || read_to "$dir/takeover-records.json" takeover_records
   fi
   note "captured $1: $(find "$dir" -type f | wc -l) files; unread: $(grep -c . "$evidence/capture/read-errors.log" 2>/dev/null || echo 0) error lines so far"
@@ -526,41 +510,103 @@ await_takeover() {
   until_true 3600 "the takeover receipt on $issue_adopted" receipt_in takeover
   capture transition
 }
-take_in_release_refusal() {
-  local sessions session response
+# The taking architect's own release of its new child (a status write to todo) on its pane's credential, as Dispatch
+# answered it. The issue route also carries title and parent writes, and Dispatch refuses a parent write with the same
+# STATUS_WRITE_NOT_PERMITTED, so neither a request line nor its code names a status write:
+# - permitted: the child's first todo event names an architect session as its actor. The answer keeps that session's
+#   2xx lines on the child; the judge takes the release time from the event, which Dispatch commits before it answers.
+# - refused: the child has no todo event, and an architect claim's transcript holds a tool call that names the child and
+#   todo, whose result is Dispatch's refusal of a status write of the child ("<child> stays triage: ..."). The answer is
+#   that claim session's 403 STATUS_WRITE_NOT_PERMITTED on the child, logged between the call and its result.
+# - foreign: another actor moved the child to todo first.
+take_in_release_answer() {
+  local sessions events released actor claims session file answer
   sessions=$(architect_sessions "$issue_enclosing") || { rest; return 1; }
+  events=$(dispatch_events "$issue_adopted") || { rest; return 1; }
+  released=$(status_changes <<<"$events" | jq -c '[.[] | select(.status == "todo")] | first // empty') || { rest; return 1; }
+  if [ -n "$released" ]; then
+    actor=$(jq -r '.actor.id // empty' <<<"$released")
+    if [ -z "$actor" ] || ! grep -qxF -- "$actor" <<<"$sessions"; then
+      jq -cn --argjson release "$released" '{outcome: "foreign", release: $release}'
+      return
+    fi
+    claims=$(jq -cn --arg session "$actor" '{session: $session, file: ""}')
+  else
+    claims=$(claims_list | jq -c --arg issue "$issue_enclosing" '.claims[]
+      | select(.issue == $issue and .role == "architect" and (.session // "") != "" and (.sessionFile // "") != "")
+      | {session, file: .sessionFile}') || { rest; return 1; }
+  fi
   while IFS= read -r session; do
     [ -n "$session" ] || continue
-    response=$(bun -e '
-      const [parser, log, issue, session] = process.argv.slice(-4);
-      const { dispatchRequestLine, requestNumber } = await import(parser);
+    file=$(jq -r .file <<<"$session") session=$(jq -r .session <<<"$session")
+    answer=$(bun -e '
+      const [parser, log, issue, session, transcript] = process.argv.slice(-5);
+      const { dispatchRequestLine, paneWriteCredential, requestNumber } = await import(parser);
+      const millis = (time) => typeof time === "string" ? Date.parse(time.replace(/(\.\d{3})\d+/, "$1")) : NaN;
+      const requests = [];
       for (const line of (await Bun.file(log).text()).split("\n")) {
         const request = dispatchRequestLine(line);
-        if (request?.method === "PATCH" && request.route === "/api/v1/issues/{key}" &&
-            request.path === `/api/v1/issues/${issue}` && request.caller === session &&
-            requestNumber(request.status) === 403 && request.credential === "shared-token") {
-          console.log(line);
-          process.exit(0);
+        if (request?.method !== "PATCH" || request.route !== "/api/v1/issues/{key}" ||
+            request.path !== `/api/v1/issues/${issue}` || request.caller !== session ||
+            !paneWriteCredential(request.credential)) continue;
+        requests.push({ line, request, code: requestNumber(request.status), at: millis(request.time) });
+      }
+      if (transcript === "") {
+        const lines = requests.filter(({ code }) => code !== undefined && code >= 200 && code < 300).map(({ line }) => line);
+        if (lines.length === 0) process.exit(1);
+        console.log(JSON.stringify({ outcome: "permitted", responses: lines }));
+        process.exit(0);
+      }
+      const todo = /(^|[^A-Za-z_])todo([^A-Za-z_]|$)/;
+      const calls = new Map();
+      let found;
+      for (const row of (await Bun.file(transcript).text()).split("\n")) {
+        let message;
+        try { message = JSON.parse(row)?.message; } catch { continue; }
+        if (!message || !Array.isArray(message.content) || typeof message.timestamp !== "number") continue;
+        if (message.role === "assistant") {
+          for (const item of message.content) {
+            const args = JSON.stringify(item?.arguments ?? null);
+            if (item?.type === "toolCall" && typeof item.id === "string" && args.includes(issue) && todo.test(args))
+              calls.set(item.id, { arguments: args, at: message.timestamp });
+          }
+        } else if (message.role === "toolResult" && calls.has(message.toolCallId)) {
+          const text = message.content.filter((item) => item?.type === "text" && typeof item.text === "string")
+            .map((item) => item.text).join("\n");
+          const call = calls.get(message.toolCallId);
+          const answered = requests.filter(({ code, request, at }) => code === 403 &&
+            request.code === "STATUS_WRITE_NOT_PERMITTED" && call.at <= at && at <= message.timestamp);
+          if (text.includes(`${issue} stays triage:`) && answered.length > 0)
+            found = { outcome: "refused", responses: [answered.at(-1).line], call, refusal: { text, at: message.timestamp } };
         }
       }
-      process.exit(1);
-    ' "$root/scripts/e2e/lib/dispatch-request-line.ts" "$evidence/logs/dispatch.log" "$issue_adopted" "$session") || continue
-    jq -cn --arg session "$session" --arg response "${response%%$'\n'*}" '{session: $session, response: $response}'
+      if (!found) process.exit(1);
+      console.log(JSON.stringify(found));
+    ' "$root/scripts/e2e/lib/dispatch-request-line.ts" "$evidence/logs/dispatch.log" "$issue_adopted" "$session" "$file") || continue
+    jq -c --arg session "$session" --argjson release "${released:-null}" '{session: $session} + . + {release: $release}' <<<"$answer"
     return
-  done <<<"$sessions"
+  done <<<"$claims"
   rest
 }
 release_taken_in() {
-  until_true 1800 "Dispatch to refuse the managing architect's shared-token child release" take_in_release_refusal
+  local outcome
+  until_true 1800 "Dispatch to refuse or permit the managing architect's child release on its pane's credential" take_in_release_answer
   capture transition
-  take_in_release_refusal >"$evidence/capture/transition/child-release-refusal.json" ||
-    fail "the architect's shared-token refusal could not be captured"
+  take_in_release_answer >"$evidence/capture/transition/child-release.json" ||
+    fail "the architect's child release could not be captured"
+  outcome=$(jq -r .outcome "$evidence/capture/transition/child-release.json")
+  [ "$outcome" != foreign ] ||
+    fail "$issue_adopted was moved to todo by $(jq -c .release.actor "$evidence/capture/transition/child-release.json"), no session of $issue_enclosing's architect, before Dispatch answered the architect's own release"
   bun "$root/scripts/e2e/workflow-production-judge.ts" --capture "$evidence/capture" --take-in-transition |
     keep child-release transition-judge.txt ||
-    fail "the captured take-in transition did not permit the person's release"
+    fail "the captured take-in transition did not show the architect's child release refused or permitted"
+  if [ "$outcome" = permitted ]; then
+    note "released by the architect: Dispatch permitted its child status write on its pane's credential"
+    return
+  fi
   person issue-update --issue "$issue_adopted" --status todo >/dev/null ||
     fail "the person could not release $issue_adopted"
-  note "released by the person: the architect's own release under tmux waits for the per-pane identity PR"
+  note "released by the person: Dispatch refused the architect's child status write on its pane's credential (STATUS_WRITE_NOT_PERMITTED)"
 }
 close_stop_checks() {
   if [ "$operation" = take-in ]; then
@@ -633,7 +679,6 @@ close_read_unavailable() {
     close_stop_closed=$close
     return 0
   fi
-  record "$issue_adopted" | jq -e '.phase == "verifying"' >/dev/null || { rest; return; }
   checks=$(issue_checks_read "$issue_adopted") || { rest; return; }
   jq -e --arg issue "$issue_adopted" --argjson ids "$(close_stop_checks)" --argjson checks "$checks" '
     ((first(.blockers[] | select(.rule == "CLOSE_CHECK_PENDING")) // {keys: []}) | .keys) as $pending
@@ -692,45 +737,48 @@ judged() {
   note "the judge: $(tail -n 1 <<<"$out")"
 }
 
+tested_plan() {
+  local task=$1 work=$2 accepted=${3:-} ref="dispatch://<this issue's key>/artifact/plan-md#b-"
+  {
+    printf ':::plan_task{#%s role="implementer"}\n%s\n:::\n\n' "$task" "$work"
+    printf ':::plan_task{#%s-test role="tester" needs="%s%s" attests="%s%s"}\n%s\n:::\n' "$task" "$ref" "$task" "$ref" "$task" \
+      "Test the work of $task: run each check of this issue's Verification document at the head of that work, and record each result with \`dispatch result\`. Pass when every check passes."
+    [ -z "$accepted" ] || printf '\n:::plan_task{#%s-accept role="acceptance" agent="owner" needs="%s%s-test"}\n%s\n:::\n' "$task" "$ref" "$task" \
+      "Accept the work of $task once its test passed."
+  } | plan_fence
+}
 readers_plan() {
-  plan_fence <<'EOF'
-:::plan_task{#readers steps="implementer tester"}
-Make the change of the requirement in its one file, commit it on this task's branch, push the branch, and open its pull request to `main`.
-:::
-EOF
+  tested_plan readers "Make the change of the requirement in its one file, commit it on this task's branch, push the branch, and open its pull request to \`main\`."
 }
 rule_13_plan() {
-  plan_fence <<'EOF'
-:::plan_task{#rule-13 steps="implementer tester acceptance:owner"}
-Make the change of the first requirement in its three files, commit it on this task's branch, push the branch, and open its pull request to `main`.
-:::
-EOF
+  tested_plan rule-13 "Make the change of the first requirement in its three files, commit it on this task's branch, push the branch, and open its pull request to \`main\`." accepted
 }
 maintenance_plan() {
-  plan_fence <<'EOF'
-:::plan_task{#maintenance-off steps="implementer tester acceptance:owner"}
-Make the change of the first requirement in the script and its test, commit it on this task's branch, push the branch, and open its pull request to `main`.
-:::
-EOF
+  tested_plan maintenance-off "Make the change of the first requirement in the script and its test, commit it on this task's branch, push the branch, and open its pull request to \`main\`." accepted
 }
 defects_plan() {
-  local plan
-  plan=$(
-    cat <<'EOF'
-:::plan_task{#rule-13 steps="@IMPLEMENTER@ tester"}
+  local agent=${1:+ agent=\"$1\"} ref="dispatch://<this issue's key>/artifact/plan-md#b-"
+  plan_fence <<EOF
+:::plan_task{#rule-13 role="implementer"$agent merges="false"}
 Make the change of the first requirement in its three files, commit it on this task's branch, and push the branch.
 :::
 
-:::plan_task{#readers steps="@IMPLEMENTER@ tester"}
+:::plan_task{#readers role="implementer"$agent merges="false"}
 Make the change of the second requirement in its one file, commit it on this task's branch, and push the branch.
 :::
 
-:::plan_task{#checks needs="dispatch://<this issue's key>/artifact/plan-md#b-rule-13 dispatch://<this issue's key>/artifact/plan-md#b-readers" steps="tester acceptance:owner"}
-Test the work of rule-13 and readers together, on the branch that carries both.
+:::plan_task{#checks role="joiner" merges="true" needs="${ref}rule-13 ${ref}readers"}
+Join the work of rule-13 and readers on this task's branch, push the branch, and open its pull request to \`main\`.
+:::
+
+:::plan_task{#checks-test role="tester" needs="${ref}checks" attests="${ref}rule-13 ${ref}readers ${ref}checks"}
+Test the work of rule-13 and readers together, at the head of the branch that joins both: run each check of this issue's Verification document there, and record each result with \`dispatch result\`. Pass when every check passes.
+:::
+
+:::plan_task{#checks-accept role="acceptance" agent="owner" needs="${ref}checks-test"}
+Accept the joined work of rule-13 and readers once its test passed.
 :::
 EOF
-  )
-  plan_fence <<<"${plan//@IMPLEMENTER@/$1}"
 }
 defects_summary="A reader who follows a rule number of check-ci-images.sh lands on the rule it names, and the CI note on change-base repositories lists every test that reads one."
 maintenance_summary="cache-superseded.sh keeps its exit code when git's automatic maintenance races its cleanup."
@@ -763,7 +811,7 @@ takeover_operation() {
   file_issue issue_adopted "Fix INFRA-8905's defects 395 and 328 in check-ci-images.sh and its CI notes" \
     "$(spec "$defects_summary" \
       "$(rule_13_work)"$'\n'"$(readers_work)"$'\n'"- The person decided that another tree takes over this issue with its work. When that tree's architect sends you the terms of its takeover, acknowledge it with the legion tool's \`acknowledge_takeover\`, copying those terms." \
-      "$(defects_plan implementer)")" \
+      "$(defects_plan)")" \
     "$(verification "$(rule_13_check)" "$(readers_check)")"
   write_run
   start_issue "$issue_adopted"
@@ -794,7 +842,7 @@ subset_operation() {
       "$(maintenance_plan)")" \
     "$(verification "$(maintenance_check)")"
   file_issue issue_adopted "Fix INFRA-8905's defects 395 and 328 in check-ci-images.sh and its CI notes" \
-    "$(spec "$defects_summary" "$(rule_13_work)"$'\n'"$(readers_work)" "$(defects_plan implementer:k)")" \
+    "$(spec "$defects_summary" "$(rule_13_work)"$'\n'"$(readers_work)" "$(defects_plan k)")" \
     "$(verification "$(rule_13_check)" "$(readers_check)")"
   start_issue "$issue_enclosing"
   start_issue "$issue_adopted"

@@ -17,9 +17,11 @@ It reads the files of both pull requests and the default branch's merge activity
 Each pull request must be attributed to a different implementation task, have a distinct merge in GitHub's default-branch activity, and contain only its task's file.
 For every required check of that branch, the latest run started by the merge must have passed at the merged head, by the GitHub App the rule names if it names one.
 
-The Dispatch step records must show that both implementations and reviews passed and each pull request had its own passed merger and retro.
+The Dispatch step records must show that both implementations passed, and that each pull request had a passed review by its task's review task (`left-review`, `right-review`), its own passed merger and its own passed retro, each recorded on that pull request.
+A merge or retro run sits under the generated task it serves, `generated/<role>/<generation>/<block_id>`, and the judge takes that task from the block id's `#<task>@<version>` ending.
 A right work step must span left's merge, and follow's read-only `follow-check` step must begin after left's merge and before right's, pass, and have no pull request or merge step.
-GitHub's merge timestamps have second precision: the judge cannot infer order within that second from a finer Dispatch timestamp.
+GitHub's merge timestamps have second precision: the judge cannot infer order within that second from a finer Dispatch timestamp alone.
+Dispatch takes a merger's report only once it has recorded the merge, so a follow start after left's passed merger run ended is after left's merge; any other start within that second leaves the order unknown.
 
 The driver must have recorded the same left pull request and merge time before the restart.
 Follow must start before the original daemon exits.

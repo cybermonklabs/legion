@@ -41,7 +41,14 @@ export type StepRecord = {
   result: string;
   end_commit: string | null;
 };
-export type Task = { task: string; planned?: { name: string }[]; steps: StepRecord[] };
+export type PlanDocument = { artifact_id: string; version: number };
+export type Task = {
+  task: string;
+  document?: PlanDocument | null;
+  needs?: string[] | null;
+  steps: StepRecord[];
+};
+export type PlanBlock = { id: string; block_id: string; role: string | undefined };
 export type Receipt = {
   kind?: string;
   operation: string;
@@ -56,12 +63,17 @@ type IssueEvent = {
   type: string;
   created_at: string;
   actor?: { id: string };
-  payload?: { taken_in?: Receipt; status?: string; changed?: string[] };
+  payload?: {
+    taken_in?: Receipt;
+    status?: string;
+    changed?: string[];
+    artifact_id?: string | null;
+    version?: number | null;
+  };
 };
 export type DaemonIssue = {
   tree: string;
   phase?: string;
-  tasks: { id: string; state?: string }[];
 };
 export type CloseRead = {
   issue: string;
@@ -217,6 +229,130 @@ export function issueTasks(capture: Capture, snapshot: Snapshot, key: string): T
 
 export function records(capture: Capture, snapshot: Snapshot): StepRecord[] {
   return issueTasks(capture, snapshot, capture.run.adopted).flatMap((task) => task.steps);
+}
+
+export type WorkflowAttempt = {
+  id: string;
+  task: string;
+  team_issue?: string;
+  launches: { session?: string; agent_key?: string }[];
+};
+
+export type WorkflowRead = {
+  issue: string;
+  plan: { tasks: { id: string }[]; artifact_id?: string | null; version?: number | null } | null;
+  attempts: WorkflowAttempt[];
+};
+
+// Dispatch's workflow read (GET /api/v2/issues/{key}/workflow): the plan in force and every attempt with its launches.
+export function workflowRead(capture: Capture, snapshot: Snapshot, key: string): WorkflowRead {
+  const name = `${snapshot}/${key}/workflow.json`;
+  const read = capture.read<WorkflowRead>(name);
+  const attempts = read.attempts ?? [];
+  requireEvidence(
+    read.issue === key &&
+      (read.plan === null ||
+        (Array.isArray(read.plan?.tasks) && read.plan.tasks.every((task) => isText(task?.id)))) &&
+      Array.isArray(attempts) &&
+      attempts.every(
+        (attempt) =>
+          isText(attempt?.id) &&
+          isText(attempt.task) &&
+          (attempt.launches === null || Array.isArray(attempt.launches))
+      ),
+    `${name} is not Dispatch's workflow read of ${key} with its plan's task IDs and its attempts`
+  );
+  return {
+    issue: read.issue,
+    plan: read.plan,
+    attempts: attempts.map((attempt) => ({ ...attempt, launches: attempt.launches ?? [] })),
+  };
+}
+
+// The tasks of the plan in force: the workflow read's plan names them. The steps read gives each task of the newest
+// plan that plan's document, and a run-only row the document of the plan its run started under, so a generated row
+// (generated/<role>/<generation>/<block_id>) can carry the same document. The plan's own rows are the rows with its
+// document that are not generated; their tasks must be the plan's tasks exactly, once each, so two reads that disagree
+// (a plan made between them) prove nothing.
+export function planTasks(capture: Capture, snapshot: Snapshot, key: string): Task[] {
+  const plan = workflowRead(capture, snapshot, key).plan;
+  if (plan === null) return [];
+  const selected = plan.tasks.map((task) => task.id);
+  const held = issueTasks(capture, snapshot, key).filter(
+    (task) =>
+      !task.task.startsWith("generated/") &&
+      task.document !== null &&
+      task.document !== undefined &&
+      task.document.artifact_id === plan.artifact_id &&
+      task.document.version === plan.version
+  );
+  const ids = held.map((task) => task.task);
+  requireEvidence(
+    isText(plan.artifact_id) &&
+      new Set(selected).size === selected.length &&
+      new Set(ids).size === ids.length &&
+      ids.length === selected.length &&
+      ids.every((id) => selected.includes(id)),
+    `${snapshot}/${key}: Dispatch's workflow read gives the plan ${plan.artifact_id}@${plan.version} the tasks [${selected}], and its steps read gives that document to [${ids}]`
+  );
+  return held;
+}
+
+export function planBlocks(capture: Capture, snapshot: Snapshot, key: string): PlanBlock[] {
+  const name = `${snapshot}/${key}/plan-blocks.json`;
+  const documents = capture.read<
+    {
+      artifact_id?: string;
+      version?: number;
+      blocks?: {
+        id?: string;
+        block_id?: string;
+        type?: string;
+        attributes?: { name?: string; value?: string }[] | null;
+      }[];
+    }[]
+  >(name, "array");
+  const held = new Set(
+    planTasks(capture, snapshot, key).map(
+      (task) => `${task.document?.artifact_id}@${task.document?.version}`
+    )
+  );
+  requireEvidence(held.size > 0, `${snapshot}/${key}/steps.json holds no plan task`);
+  const read = documents.filter((document) =>
+    held.has(`${document.artifact_id}@${document.version}`)
+  );
+  requireEvidence(
+    read.length === held.size && read.every((document) => Array.isArray(document.blocks)),
+    `${name} lacks the blocks of plan document(s) [${[...held]}]`
+  );
+  const blocks = read.flatMap((document) =>
+    (document.blocks ?? [])
+      .filter((block) => block.type === "plan_task")
+      .map((block) => ({
+        id: block.id,
+        block_id: block.block_id,
+        role: (block.attributes ?? []).find((attribute) => attribute.name === "role")?.value,
+      }))
+  );
+  requireEvidence(
+    blocks.length > 0 && blocks.every((block) => isText(block.id) && isText(block.block_id)),
+    `${name} has no plan_task block, or one without an id and block_id`
+  );
+  return blocks as PlanBlock[];
+}
+
+export function servingTask(
+  capture: Capture,
+  snapshot: Snapshot,
+  key: string
+): (task: string) => string {
+  const ids = new Map(
+    planBlocks(capture, snapshot, key).map((block) => [block.block_id, block.id])
+  );
+  return (task) => {
+    const served = task.match(/^generated\/[a-z]+\/\d+\/(.+)$/)?.[1];
+    return served === undefined ? task : (ids.get(served) ?? task);
+  };
 }
 
 export function architectSessions(capture: Capture, snapshot: Snapshot, key: string): string[] {

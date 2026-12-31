@@ -159,6 +159,9 @@ trap 'exit 143' TERM
 
 
 write_legion_config() {
+  local project_settings='{}'
+  # On the proxy route both roles act as the implement App, and GitHub refuses that App's approval of its own pull request.
+  [ "$github_route" != proxy ] || project_settings='{review_on_github: comment}'
   cat >"$work/legion.yaml" <<EOF
 project: $project
 port: $port_daemon
@@ -174,7 +177,7 @@ dispatch_url: http://127.0.0.1:$port_dispatch
 dispatch_token_broker: true
 dispatch_token_file: $work/dispatch-token
 projects:
-  $project: {}
+  $project: $project_settings
 gates:
   design: off
 admission_cap: 6
@@ -422,15 +425,62 @@ runs_of() {
 
 
 
-merges_of() {
-  jq -c '[.tasks[] | .task as $task | .steps[] | select(.kind == "merge" and .result == "passed")
-    | {task: $task, started_at, ended_at}]' <<<"$1"
+# The tasks of the steps read $1 that the plan in force names, by Dispatch's workflow read $2 (GET /api/v2/issues/{key}/workflow);
+# [] while no plan is in force. The steps read gives each task of the newest plan that plan's document, and a run-only row the
+# document of the plan its run started under, so a generated row (generated/<role>/<generation>/<block_id>) can carry the same
+# document. The plan's own rows are the rows with its document that are not generated; their tasks must be the plan's tasks
+# exactly, once each, so two reads that disagree fail.
+plan_tasks() {
+  jq -c --argjson workflow "$2" '
+    ($workflow.plan // null) as $plan
+    | if $plan == null then []
+      else
+        ($plan.tasks | if type == "array" then map(.id) else error("the workflow read gives no task list of its plan") end) as $ids
+        | {artifact_id: $plan.artifact_id, version: $plan.version} as $document
+        | [.tasks[] | select((.task | startswith("generated/") | not) and .document != null
+            and {artifact_id: .document.artifact_id, version: .document.version} == $document)] as $held
+        | if ($document.artifact_id | type) == "string" and ($ids | unique | length) == ($ids | length)
+            and ($held | map(.task) | unique | length) == ($held | length) and ($held | map(.task) | sort) == ($ids | sort) then $held
+          else error("the workflow read gives the plan \($document | tojson) the tasks \($ids | tojson), and the steps read gives that document to \($held | map(.task) | tojson)") end
+      end' <<<"$1"
 }
 
 
+document_blocks() {
+  local documents document answer all='[]'
+  documents=$(jq -c '[.tasks[].document | select(. != null) | {artifact_id, version}] | unique | .[]' <<<"$1") || return 1
+  while IFS= read -r document; do
+    [ -n "$document" ] || continue
+    answer=$(dispatch_get "artifacts/$(jq -r .artifact_id <<<"$document")/versions/$(jq -r .version <<<"$document")?blocks=true&task-identities=true") || return 1
+    all=$(jq -c --argjson all "$all" --argjson document "$document" '
+      if (.blocks | type) == "array" then $all + [$document + {blocks: [.blocks[] | {id, block_id, type, attributes}]}]
+      else error("Dispatch answered no blocks of \($document)") end' <<<"$answer") || return 1
+  done <<<"$documents"
+  printf '%s\n' "$all"
+}
+
+
+merges_of() {
+  local documents
+  documents=$(document_blocks "$1") || return 1
+  jq -c --argjson documents "$documents" '
+    ([$documents[].blocks[] | select(.type == "plan_task" and (.block_id // "") != "") | {key: .block_id, value: .id}] | from_entries) as $ids
+    | [.tasks[] | .task as $key | .steps[] | select(.kind == "merge" and .result == "passed")
+      | (($key | capture("^generated/merger/[0-9]+/(?<serves>.+)$") | .serves) // null) as $serves
+      | {task: (if $serves == null then $key else ($ids[$serves] // $key) end), key: $key, started_at, ended_at, repo, pull_request}]' <<<"$1"
+}
+
+
+# The pull request of task $2 of issue $1 in the run's repository: its passed merge run's, else its newest step's.
 task_pull() {
-  record "$1" | jq -r --arg task "$2" '([.tasks[]? | select(.id == $task) | .pullRequest.number] + [.pullRequests[]? | select(.task == $task) | .number])
-    | map(select(. != null)) | first // empty'
+  local steps merges
+  steps=$(dispatch_steps "$1") || return 1
+  merges=$(merges_of "$steps") || return 1
+  jq -r --arg task "$2" --arg repo "${repo:?}" --argjson merges "$merges" '
+    def here: (.repo // "" | ascii_downcase) == ($repo | ascii_downcase);
+    ([$merges[] | select(.task == $task and here) | .pull_request]
+      + ([.tasks[] | select(.task == $task) | .steps[] | select(here) | .pull_request] | reverse))
+    | map(select(. != null)) | first // empty' <<<"$steps"
 }
 
 

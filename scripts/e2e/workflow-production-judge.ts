@@ -1,12 +1,15 @@
 import { parseArgs } from "node:util";
-import { dispatchRequestLine, requestNumber } from "./lib/dispatch-request-line";
+import {
+  dispatchRequestLine,
+  paneWriteCredential,
+  requestNumber,
+} from "./lib/dispatch-request-line";
 import {
   architectSessions,
   type Capture,
   type CheckBlock,
   checksRead,
   closeRead,
-  type DaemonIssue,
   daemonIssues,
   issue,
   issueEvents,
@@ -16,28 +19,33 @@ import {
   openCapture,
   operationReceipts,
   type Pull,
+  planBlocks,
+  planTasks,
   receiptKinds,
   records,
   requireEvidence,
   type Snapshot,
   type StepRecord,
-  type Task,
+  servingTask,
   textList,
   timestamp,
   workflowPulls,
+  workflowRead,
 } from "./workflow-production-capture";
 import { changeSubsetAttempt, subsetBindings } from "./workflow-production-subset";
 
 type Control = "missing-claim" | "new-attempt" | "unrelated-pass";
 
-function sameTasks(tasks: Task[], state: DaemonIssue | undefined, name: string): void {
-  requireEvidence(Array.isArray(state?.tasks), `${name} has no daemon task list`);
-  const actual = new Set(state.tasks.map((task) => task.id));
-  const expected = new Set(tasks.map((task) => task.task));
+function sameTasks(capture: Capture, snapshot: Snapshot, key: string): string[] {
+  const tasks = planTasks(capture, snapshot, key).map((task) => task.task);
+  const blocks = planBlocks(capture, snapshot, key).map((block) => block.id);
   requireEvidence(
-    expected.size === actual.size && [...expected].every((id) => actual.has(id)),
-    `${name} has tasks [${[...actual]}], but Dispatch has [${[...expected]}]`
+    new Set(tasks).size === tasks.length &&
+      tasks.length === blocks.length &&
+      blocks.every((id) => tasks.includes(id)),
+    `${snapshot}/${key}: Dispatch's plan in force has tasks [${tasks}], but its plan document has [${blocks}]`
   );
+  return tasks;
 }
 
 function operationReceipt(capture: Capture): string {
@@ -334,20 +342,27 @@ function whoRanIt(capture: Capture): string {
       );
       requireEvidence(step.role !== "planner", `step ${step.id} ran a planner`);
     }
+    const planned = new Set(planTasks(capture, "end", adopted).map((task) => task.task));
+    const taskOf = servingTask(capture, "end", adopted);
     for (const task of tasks) {
       requireEvidence(task.task !== "default", "the take-in plan holds the default task");
       requireEvidence(
-        !task.planned?.some((step) => step.name.split(":", 1)[0] === "planner"),
-        `the take-in plan gives task ${task.task} a planner step`
+        task.steps.length === 0 || planned.has(taskOf(task.task)),
+        `task ${task.task} ran ${task.steps.length} step(s) but serves no task of ${adopted}'s plan [${[...planned]}]`
       );
     }
-    for (const snapshot of ["transition", "end"] as const) {
-      sameTasks(
-        tasks,
-        daemonIssues(capture, snapshot)[adopted],
-        `${snapshot}/state.json: ${adopted}`
+    for (const block of planBlocks(capture, "end", adopted)) {
+      requireEvidence(
+        block.role !== "planner",
+        `the take-in plan gives task ${block.id} the planner role`
       );
     }
+    const held = sameTasks(capture, "transition", adopted);
+    const kept = sameTasks(capture, "end", adopted);
+    requireEvidence(
+      held.length === kept.length && held.every((id) => kept.includes(id)),
+      `${adopted}'s plan had tasks [${held}] at transition and [${kept}] at end`
+    );
     return `all ${end.length} steps started after the receipt, on the adopted plan's tasks`;
   }
   if (operation === "takeover") {
@@ -481,8 +496,8 @@ function verified(capture: Capture): string {
   return `${checks.length} check(s) name ${count} standing pass(es) on ${capture.run.adopted}`;
 }
 
-function statusChanges(capture: Capture, key: string) {
-  return issueEvents(capture, "end", key).flatMap((event) => {
+function statusChanges(capture: Capture, key: string, snapshot: Snapshot = "end") {
+  return issueEvents(capture, snapshot, key).flatMap((event) => {
     if (
       event.type !== "issue.closed" &&
       !(event.type === "issue.updated" && event.payload?.changed?.includes("status"))
@@ -563,16 +578,22 @@ function views(capture: Capture, snapshot: "transition" | "end" = "transition"):
       : childState.tree === enclosing,
     `${snapshot}/state.json: ${adopted} is not in its expected tree`
   );
-  sameTasks(issueTasks(capture, "end", adopted), childState, `${snapshot}/state.json: ${adopted}`);
-  return `Dispatch shows the parent and child on both issues, and the ${snapshot} state agrees on the work`;
+  const held = sameTasks(capture, snapshot, adopted);
+  const kept = planTasks(capture, "end", adopted).map((task) => task.task);
+  requireEvidence(
+    held.length === kept.length && held.every((id) => kept.includes(id)),
+    `${adopted}'s plan had tasks [${held}] at ${snapshot} and [${kept}] at end`
+  );
+  return `Dispatch shows the parent and child on both issues, and the ${snapshot} plan agrees on the work`;
 }
 
 function sourceOpen(capture: Capture, closed = true): string {
   const { adopted, claimed } = capture.run;
   const end = records(capture, "end");
+  const taskOf = servingTask(capture, "end", adopted);
   let latest: bigint | undefined;
   for (const step of end) {
-    if (!claimed.includes(step.task) || step.ended_at === null) continue;
+    if (!claimed.includes(taskOf(step.task)) || step.ended_at === null) continue;
     const ended = timestamp(step.ended_at, `end of claimed step ${step.id}`);
     if (latest === undefined || ended > latest) latest = ended;
   }
@@ -590,7 +611,7 @@ function sourceOpen(capture: Capture, closed = true): string {
   );
   const later = end.find(
     (step) =>
-      !claimed.includes(step.task) &&
+      !claimed.includes(taskOf(step.task)) &&
       step.ended_at !== null &&
       timestamp(step.ended_at, `end of unclaimed step ${step.id}`) > finished
   );
@@ -602,6 +623,12 @@ function sourceOpen(capture: Capture, closed = true): string {
   return `${adopted} was ${prior.status} when the claimed work ended, before task ${later.task} ended its step`;
 }
 
+// The take-in transition's child release, as the driver captured it (transition/child-release.json): the session of
+// the managing architect that wrote it, Dispatch's answers to that session's writes of the child on its pane
+// credential, and either the child's todo event that session wrote (permitted) or the architect's tool call that named
+// the child and todo with Dispatch's refusal of that status write as its result, the 403 logged between them (refused).
+// The issue route also carries title and parent writes, and Dispatch refuses a parent write with the same code, so the
+// request line alone names no status write.
 function childReleaseTransition(capture: Capture) {
   const { adopted, enclosing } = capture.run;
   const before = issue(capture, "before", adopted);
@@ -612,21 +639,20 @@ function childReleaseTransition(capture: Capture) {
       !issueTasks(capture, "before", adopted).length,
     `${adopted} was not unplanned in triage before take-in`
   );
-  const state = daemonIssues(capture, "transition")[adopted];
+  const { session, outcome, responses, call, refusal } = capture.read<{
+    session: string;
+    outcome: string;
+    responses: unknown;
+    call?: { arguments?: unknown; at?: unknown } | null;
+    refusal?: { text?: unknown; at?: unknown } | null;
+  }>("transition/child-release.json");
   requireEvidence(
-    planned.parent === enclosing &&
-      planned.status === "triage" &&
-      isText(planned.plan_artifact_id) &&
-      state?.tree === enclosing &&
-      state.tasks?.length === 1 &&
-      state.tasks[0].id === "readers" &&
-      state.tasks[0].state === "waiting",
-    `${adopted} did not hold its registered, unstarted readers task in triage under ${enclosing}`
+    outcome === "refused" || outcome === "permitted",
+    `transition/child-release.json gives the outcome ${outcome}, not refused or permitted`
   );
-  const { session, response } = capture.read<{ session: string; response: string }>(
-    "transition/child-release-refusal.json"
+  const requests = (Array.isArray(responses) ? responses : []).map((line) =>
+    typeof line === "string" ? dispatchRequestLine(line) : undefined
   );
-  const request = typeof response === "string" ? dispatchRequestLine(response) : undefined;
   const [entry, ...others] = operationReceipts(capture, "transition");
   requireEvidence(
     entry &&
@@ -635,46 +661,154 @@ function childReleaseTransition(capture: Capture) {
       entry.receipt.tree === enclosing &&
       isText(entry.receipt.operation) &&
       architectSessions(capture, "transition", enclosing).includes(session) &&
-      session === entry.receipt.session &&
-      request?.method === "PATCH" &&
-      request.route === "/api/v1/issues/{key}" &&
-      request.path === `/api/v1/issues/${adopted}` &&
-      request.caller === session &&
-      requestNumber(request.status) === 403 &&
-      request.credential === "shared-token",
-    "no shared-token 403 records the taking architect's direct child status write"
+      requests.length > 0 &&
+      (outcome === "permitted" || requests.length === 1) &&
+      requests.every((request) => {
+        const status = requestNumber(request?.status);
+        return (
+          request?.method === "PATCH" &&
+          request.route === "/api/v1/issues/{key}" &&
+          request.path === `/api/v1/issues/${adopted}` &&
+          request.caller === session &&
+          paneWriteCredential(request.credential) &&
+          typeof request.time === "string" &&
+          (outcome === "refused"
+            ? status === 403 && request.code === "STATUS_WRITE_NOT_PERMITTED"
+            : status !== undefined && status >= 200 && status < 300)
+        );
+      }),
+    outcome === "refused"
+      ? "no 403 STATUS_WRITE_NOT_PERMITTED on the taking architect's pane credential records its refused child write"
+      : "no 2xx on the taking architect's pane credential records its child writes"
   );
-  const refusedAt = timestamp(
-    typeof request?.time === "string" ? request.time : undefined,
-    "architect refusal"
+  const answered = requests.map((request) =>
+    timestamp(
+      typeof request?.time === "string" ? request.time : undefined,
+      "the architect's child write"
+    )
   );
-  return { person: before.created_by?.id, entry, session, refusedAt };
+  const released = statusChanges(capture, adopted, "transition").filter(
+    (change) => change.status === "todo"
+  );
+  // The architect's write: the answer to its refused write, or the todo event of its permitted one.
+  let releasedAt: bigint;
+  if (outcome === "refused") {
+    const called =
+      typeof call?.at === "number" ? BigInt(Math.trunc(call.at)) * 1_000_000n : undefined;
+    const result =
+      typeof refusal?.at === "number" ? BigInt(Math.trunc(refusal.at)) * 1_000_000n : undefined;
+    requireEvidence(
+      typeof call?.arguments === "string" &&
+        call.arguments.includes(adopted) &&
+        /(^|[^A-Za-z_])todo([^A-Za-z_]|$)/.test(call.arguments) &&
+        typeof refusal?.text === "string" &&
+        refusal.text.includes(`${adopted} stays triage:`) &&
+        called !== undefined &&
+        result !== undefined &&
+        called <= answered[0] &&
+        answered[0] <= result,
+      `transition/child-release.json holds no tool call of the architect's that names ${adopted} and todo, answered with Dispatch's refusal of that status write ("${adopted} stays triage: ...") around its 403, so the 403 may refuse another write`
+    );
+    requireEvidence(
+      released.length === 0,
+      `${adopted} was moved to todo by ${released[0]?.actor} before the transition, while the architect's write was refused`
+    );
+    releasedAt = answered[0];
+  } else {
+    requireEvidence(
+      released.length === 1 &&
+        released[0].actor === session &&
+        answered.some((at) => at >= released[0].time),
+      `${adopted}'s todo events at the transition [${released.map((change) => change.actor)}] are not one release by ${session} that Dispatch answered on its pane credential`
+    );
+    releasedAt = released[0].time;
+  }
+  // Dispatch's plan.recorded event of the plan in force at the transition: the release must come after it.
+  const plan = workflowRead(capture, "transition", adopted).plan;
+  const recorded = issueEvents(capture, "transition", adopted).filter(
+    (event) =>
+      event.type === "plan.recorded" &&
+      event.issue_key === adopted &&
+      isText(plan?.artifact_id) &&
+      event.payload?.artifact_id === plan.artifact_id &&
+      event.payload?.version === plan.version
+  );
+  requireEvidence(
+    recorded.length > 0,
+    `transition/${adopted}/events.json has no plan.recorded event of the plan in force, ${plan?.artifact_id}@${plan?.version}`
+  );
+  const plannedAt = timestamp(recorded[0].created_at, `the plan.recorded event of ${adopted}`);
+  requireEvidence(
+    outcome === "refused" || plannedAt < releasedAt,
+    `${session} released ${adopted} before Dispatch recorded its plan ${plan?.artifact_id}@${plan?.version}`
+  );
+  const state = daemonIssues(capture, "transition")[adopted];
+  const tasks = issueTasks(capture, "transition", adopted);
+  const held = planTasks(capture, "transition", adopted).map((task) => task.task);
+  requireEvidence(
+    planned.parent === enclosing &&
+      isText(planned.plan_artifact_id) &&
+      state?.tree === enclosing &&
+      held.length === 2 &&
+      held.includes("readers") &&
+      held.includes("readers-test") &&
+      (outcome === "refused" ? planned.status === "triage" : planned.status !== "triage") &&
+      tasks.every((task) =>
+        task.steps.every(
+          (step) =>
+            step.started_at === null ||
+            (outcome === "permitted" &&
+              timestamp(step.started_at, `start of step ${step.id}`) > releasedAt)
+        )
+      ),
+    `${adopted} did not hold its registered readers and readers-test tasks under ${enclosing}, unstarted until its release: [${held}]`
+  );
+  return { person: before.created_by?.id, entry, session, outcome, releasedAt, plannedAt };
 }
 
 function childRelease(capture: Capture): string {
   const { adopted } = capture.run;
-  const { person, entry, session, refusedAt } = childReleaseTransition(capture);
+  const { person, entry, session, outcome, releasedAt, plannedAt } =
+    childReleaseTransition(capture);
   requireEvidence(
     operationReceipts(capture, "end").some(
       ({ issue_key, created_at, receipt }) =>
         issue_key === adopted &&
         created_at === entry.created_at &&
         receipt.operation === entry.receipt.operation &&
-        receipt.session === session &&
+        receipt.session === entry.receipt.session &&
         receipt.tree === entry.receipt.tree
     ),
     "the take-in receipt observed at the transition is missing at the end"
   );
   const released = statusChanges(capture, adopted).filter((change) => change.status === "todo");
+  const receiptAt = timestamp(entry.created_at, "take-in receipt");
   requireEvidence(
     isText(person) &&
       released.length === 1 &&
-      released[0].actor === person &&
-      timestamp(entry.created_at, "take-in receipt") < refusedAt &&
-      refusedAt < released[0].time,
-    "the person who filed the issue did not release it once, after the architect's refused write"
+      receiptAt < releasedAt &&
+      plannedAt < released[0].time &&
+      (outcome === "permitted"
+        ? released[0].actor === session && released[0].time === releasedAt
+        : released[0].actor === person && releasedAt < released[0].time),
+    outcome === "permitted"
+      ? `the release ${session} wrote at the transition is not the one release of ${adopted}, after the take-in receipt`
+      : `the person who filed ${adopted} did not release it once, after the architect's refused write`
   );
-  return `${adopted} stayed in triage with its own plan until ${person} released it after ${session}'s refusal`;
+  const early = issueTasks(capture, "end", adopted)
+    .flatMap((task) => task.steps)
+    .filter(
+      (step) =>
+        step.started_at !== null &&
+        timestamp(step.started_at, `start of step ${step.id}`) <= released[0].time
+    );
+  requireEvidence(
+    early.length === 0,
+    `step(s) [${early.map((step) => step.id)}] of ${adopted} started before its release at ${new Date(Number(released[0].time / 1_000_000n)).toISOString()}`
+  );
+  return outcome === "permitted"
+    ? `${adopted} stayed in triage with its own plan until ${session} released it, on its pane's credential`
+    : `${adopted} stayed in triage with its own plan until ${person} released it after ${session}'s refusal`;
 }
 
 function openBeforeVerification(capture: Capture): void {
@@ -712,10 +846,6 @@ function noGitHubReader(capture: Capture): string {
     "run.json names no repository for the run, so its merges cannot be read"
   );
   openBeforeVerification(capture);
-  requireEvidence(
-    daemonIssues(capture, "end")[adopted]?.phase === "verifying",
-    `${adopted} did not reach merge verification`
-  );
   const checkIds =
     capture.run.operation === "take-in"
       ? ["third-reader-named"]

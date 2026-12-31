@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { dispatchRequestLine, requestNumber } from "./dispatch-request-line";
+import { dispatchRequestLine, paneWriteCredential, requestNumber } from "./dispatch-request-line";
 
 const agent = "dispatch/21.41.1 (@sjawhar/pi-envoy) status=500";
 const text = `time=2026-12-18T17:42:40.802Z level=INFO msg="dispatch: request" method=POST route=/api/v1/issues/{key}/comments path=/api/v1/issues/ACME-7/comments caller_kind=session caller="" user_agent=${JSON.stringify(agent)} status=201 elapsed_ms=387 bytes=651`;
@@ -67,4 +67,29 @@ test("Only a line whose message is the request's whole is a request line", () =>
   }
   expect(requestNumber("2x")).toBeUndefined();
   expect(requestNumber(1.5)).toBeUndefined();
+});
+
+test("A pane's write credential is the shared token or a broker token naming its writer", () => {
+  const line = `time=2026-12-18T17:42:41Z level=INFO msg="dispatch: request" method=PATCH route=/api/v1/issues/{key} path=/api/v1/issues/ACME-8 caller_kind=session caller=legion-acme-acme-7-architect credential=broker-token:service:legion-daemon status=403`;
+  expect(paneWriteCredential(dispatchRequestLine(line)?.credential)).toBe(true);
+  for (const credential of [
+    "shared-token",
+    "broker-token:sami@example.com",
+    "broker-token:service:legion-daemon",
+  ]) {
+    expect(paneWriteCredential(credential)).toBe(true);
+  }
+  for (const credential of [
+    "broker-token",
+    "broker-token:",
+    "broker-token: sami@example.com",
+    "token:sami@example.com",
+    "service:issuer/legion",
+    "anonymous",
+    "",
+    undefined,
+    403,
+  ]) {
+    expect(paneWriteCredential(credential)).toBe(false);
+  }
 });

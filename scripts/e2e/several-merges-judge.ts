@@ -126,7 +126,10 @@ export function judge(e: Evidence): string[] {
       [beforePid, afterPid].every((pid) => Number.isSafeInteger(pid) && pid > 1),
     "the restart did not identify two distinct daemon processes"
   );
-  check(Number.isInteger(port) && port > 0 && port <= 65535, "the restart names no valid daemon port");
+  check(
+    Number.isInteger(port) && port > 0 && port <= 65535,
+    "the restart names no valid daemon port"
+  );
   const stoppedAt = clock(restart.stoppedAt, "the original daemon's stop");
   const startedAt = clock(restart.startedAt, "the restarted daemon's start");
   const healthyAt = clock(restart.healthyAt, "the restart's health check");
@@ -156,6 +159,7 @@ export function judge(e: Evidence): string[] {
   };
 
   const lines: string[] = [];
+  const mergers = new Map<string, Step>();
   for (const merge of [left, right]) {
     const { task, number, mergedAt, paths } = merge;
     const path = `runs/${e.issue}/${task}.txt`;
@@ -167,8 +171,9 @@ export function judge(e: Evidence): string[] {
         "right handed off before the restarted daemon answered its health check"
       );
     }
-    passed(task, "step", "reviewer", number);
+    passed(`${task}-review`, "step", "reviewer", number);
     const merger = passed(task, "merge", "merger", number);
+    mergers.set(task, merger);
     const retro = passed(task, "retro", undefined, number);
     const at = clock(mergedAt);
     check(
@@ -204,6 +209,9 @@ export function judge(e: Evidence): string[] {
   observed(overlapping.id && overlapping.session, "the overlapping right step names no agent");
   let firstFollow = passed("follow", "step", "follow-check");
   let firstFollowAt = clock(firstFollow.started_at, "follow's start");
+  // Dispatch takes a merger's report only once it has recorded the merge, so a start after left's merger run ended is
+  // after left's merge, inside GitHub's second too.
+  const leftReported = clock(mergers.get("left")?.ended_at, "left's merger end");
   for (const s of e.steps.filter((s) => s.task === "follow")) {
     observed(s.pull_request !== undefined, "follow's record gives no pull request field");
     check(s.kind !== "merge" && s.pull_request === null, "follow opened or merged a pull request");
@@ -213,8 +221,8 @@ export function judge(e: Evidence): string[] {
       `follow started before left's merge (${s.started_at} vs ${left.mergedAt})`
     );
     observed(
-      start >= leftAt + second,
-      "follow started within the second of left's merge; their order is unknown"
+      start >= leftAt + second || start > leftReported,
+      "follow started within the second of left's merge, before left's merger run ended; their order is unknown"
     );
     if (s.kind === "step" && s.role === "follow-check" && start < firstFollowAt) {
       firstFollow = s;
@@ -399,7 +407,12 @@ async function evidence(repo: string, capture: string, restartFile: string): Pro
       return r.parameters.required_status_checks;
     });
   observed(required.length, "the fixture's default branch has no observed required check rule");
-  const steps = stepsRead.tasks.flatMap((t) => t.steps.map((s) => ({ ...s, task: t.task })));
+  const steps = stepsRead.tasks.flatMap((t) =>
+    t.steps.map((s) => ({
+      ...s,
+      task: t.task.match(/^generated\/[a-z]+\/\d+\/.*#([^#@]+)@\d+$/)?.[1] ?? t.task,
+    }))
+  );
   const merges: Merge[] = [];
   for (const pull of pulls) {
     observed(typeof pull.merged === "boolean", `#${pull.number} has no GitHub merge state`);
@@ -511,7 +524,10 @@ if (import.meta.main) {
     });
     const drop = v["drop-merge"];
     observed(
-      v.repo && v.capture && v.restart && (drop === undefined || drop === "left" || drop === "right"),
+      v.repo &&
+        v.capture &&
+        v.restart &&
+        (drop === undefined || drop === "left" || drop === "right"),
       "usage: several-merges-judge.ts --repo OWNER/REPO --capture DIR --restart FILE [--drop-merge left|right]"
     );
     let e: Evidence;

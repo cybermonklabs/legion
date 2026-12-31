@@ -17,11 +17,11 @@ function capture(): Evidence {
     pullCount: 2,
     steps: [
       ["left", "step", "implementer", 21, "01", "04"],
-      ["left", "step", "reviewer", 21, "05", "10"],
+      ["left-review", "step", "reviewer", 21, "05", "10"],
       ["left", "merge", "merger", 21, "11", "22"],
       ["left", "retro", "implementer", 21, "11", "23"],
       ["right", "step", "implementer", 22, "02", "31"],
-      ["right", "step", "reviewer", 22, "32", "36"],
+      ["right-review", "step", "reviewer", 22, "32", "36"],
       ["right", "merge", "merger", 22, "37", "42"],
       ["right", "retro", "implementer", 22, "37", "44"],
       ["follow", "step", "follow-check", null, "25", "52"],
@@ -138,6 +138,24 @@ test("rejects a dependent that started before its need merged", () => {
   expect(() => judge(e)).toThrow();
 });
 
+test("accepts a dependent that starts in its need's merge second after that merge's merger ended", () => {
+  const e = capture();
+  const follow = e.steps.find((s) => s.task === "follow");
+  const merger = e.steps.find((s) => s.task === "left" && s.kind === "merge");
+  assert.ok(follow && merger);
+  merger.ended_at = "2026-12-22T16:10:20.300Z";
+  follow.started_at = "2026-12-22T16:10:20.500Z";
+  expect(judge(e).join("\n")).toContain("follow started 2026-12-22T16:10:20.500Z");
+});
+
+test("does not order a dependent that starts in its need's merge second before that merge's merger ended", () => {
+  const e = capture();
+  const follow = e.steps.find((s) => s.task === "follow");
+  assert.ok(follow);
+  follow.started_at = "2026-12-22T16:10:20.500Z";
+  expect(() => judge(e)).toThrow(Unknown);
+});
+
 test("rejects a dependent that starts after the second merge", () => {
   const e = capture();
   const follow = e.steps.find((s) => s.task === "follow");
@@ -151,6 +169,27 @@ test("cannot infer a task's retro from the other task's passed retro", () => {
   expect(() =>
     judge({ ...e, steps: e.steps.filter((s) => s.task !== "right" || s.kind !== "retro") })
   ).toThrow(Unknown);
+});
+
+test("does not take a review recorded on the implemented task as the review task's", () => {
+  const e = capture();
+  for (const step of e.steps) {
+    if (step.task === "left-review") step.task = "left";
+  }
+  expect(() => judge(e)).toThrow("no Dispatch record for left-review's reviewer");
+});
+
+test("does not take a review or retro recorded on the other pull request", () => {
+  for (const [task, kind] of [
+    ["right-review", "step"],
+    ["right", "retro"],
+  ]) {
+    const e = capture();
+    const row = e.steps.find((s) => s.task === task && s.kind === kind);
+    assert.ok(row);
+    row.pull_request = 21;
+    expect(() => judge(e)).toThrow(`no passed record for ${task}'s`);
+  }
 });
 
 test("rejects manual close and a close that precedes the standing pass", () => {

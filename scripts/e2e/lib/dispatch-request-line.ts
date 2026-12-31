@@ -27,6 +27,10 @@ export function requestNumber(value: unknown): number | undefined {
   return typeof value === "string" && /^\d+$/.test(value) ? Number(value) : undefined;
 }
 
+export function paneWriteCredential(value: unknown): boolean {
+  return value === "shared-token" || (typeof value === "string" && /^broker-token:\S+$/.test(value));
+}
+
 function unquoted(value: string): string {
   try {
     return JSON.parse(value) as string;

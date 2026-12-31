@@ -17,7 +17,7 @@ proof_verdict
 Sourcing it defines functions, sets the rig's variables empty, sources the libraries the rig runs on ([`lib/rig.sh`](./rig.md#librigsh), [`lib/workflow.sh`](./workflow.md#libworkflowsh) and the others it names at its top) and sets the run's traps: `cleanup` on `EXIT`, and the `ERR`, `HUP`, `INT` and `TERM` traps.
 It checks and starts nothing until the proof calls `proof_prerequisites` and `proof_rig`.
 Each proof keeps its own instructions (`write_instructions`), which `proof_rig` calls, and its own checks.
-The daemon's `legion.yaml` (`write_legion_config`: the design gate off, an admission cap of 6) and the pane's agent the endpoint watcher reads (`agent_descendant`) are this file's, since every agent of these proofs is an Oh My Pi pane.
+The daemon's `legion.yaml` (`write_legion_config`: the design gate off, an admission cap of 6, and on the proxy route `review_on_github: comment` for the project, since there both roles act as the implement App and GitHub refuses that App's approval of its own pull request) and the pane's agent the endpoint watcher reads (`agent_descendant`) are this file's, since every agent of these proofs is an Oh My Pi pane.
 
 Each item below names a function, then what it does.
 
@@ -36,9 +36,9 @@ Each item below names a function, then what it does.
 
   ends the daemon and its tmux server five minutes before the daemon's airlock grant ends, or at the first airlock refusal in the daemon's log
 
-- `record`, `dispatch_steps`, `dispatch_events`, `status_changes`, `daemon_actor`, `runs_of`, `merges_of`, `task_pull`, `plan_refusal`, `plan_refusals`, `compare_holds`, `pull`, `architect_sessions`, `architect_ready`, `issue_done`
+- `record`, `dispatch_steps`, `dispatch_events`, `status_changes`, `daemon_actor`, `runs_of`, `plan_tasks`, `document_blocks`, `merges_of`, `task_pull`, `plan_refusal`, `plan_refusals`, `compare_holds`, `pull`, `architect_sessions`, `architect_ready`, `issue_done`
 
-  the reads a check judges: the daemon's record of an issue, Dispatch's step runs and event log of an issue, its status changes, a task's runs and merges, a task's pull request, the architect's refusal of a plan, GitHub's compare and pull request (each read may take [`lib/workflow.sh`](./workflow.md#libworkflowsh)'s `gh_seconds`, 120 s), and the sessions of an issue's architect
+  the reads a check judges: the daemon's record of an issue (its phase and tree; the daemon keeps no plan record of a task-form plan), Dispatch's step runs and event log of an issue, its status changes, a task's runs, the tasks of the plan in force (`plan_tasks STEPS WORKFLOW`: the rows of a steps read, other than generated `generated/<role>/<generation>/<block_id>` rows, that carry the document of the plan Dispatch's workflow read `GET /api/v2/issues/{key}/workflow` has in force; their tasks must be that plan's tasks exactly, once each, else it fails; `[]` while no plan is in force), the blocks of each plan document a steps read names (`document_blocks`, from `GET /api/v1/artifacts/{id}/versions/{v}?blocks=true&task-identities=true`), the merge runs that passed, each mapped through those blocks to the plan task it merges (`merges_of`, which keeps the raw task key where no block maps it), a task's pull request in the run's repository from Dispatch's steps (`task_pull`: its passed merge run's, else its newest step's), the architect's refusal of a plan, GitHub's compare and pull request (each read may take [`lib/workflow.sh`](./workflow.md#libworkflowsh)'s `gh_seconds`, 120 s), and the sessions of an issue's architect
 
 - `scenario NAME [NEED…] -- FUNCTION`, `keep CHECK NAME`, `fact NAME [VALUE]`, `rest`, `every_launch_endpoint_checked`
 
