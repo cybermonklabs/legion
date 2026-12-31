@@ -53,6 +53,7 @@ const (
 	pickSubject      = "subject"
 	pickScope        = "scope"
 	aspectGeneral    = "general"
+	aspectRecords    = "records"
 )
 
 const (
@@ -83,19 +84,53 @@ var aspects = map[string]string{
 	aspectChart:      "Does `request` ask for a chart, a graph or a plot?",
 	aspectTable:      "Does `request` ask for a table, or for a breakdown of how many there are of each kind?",
 	aspectCount:      "Does `request` ask how many of something there are?",
+}
+
+// knowledgeAspects are the aspects that say, before Dispatch reads anything, whether a question asks what
+// general knowledge answers, what Dispatch or GitHub holds, or both.
+var knowledgeAspects = map[string]string{
 	aspectGeneral: "Does `request`, read with the `earlier` turns of its conversation that it follows on from, ask in whole or in part for what general knowledge answers and no record of Dispatch or GitHub holds, such as what a term or an idea means, how something works or a fact about the world, " +
 		"or for text written for the person to read, such as a draft, a rewrite or a translation? Answer no when it asks only what Dispatch or GitHub holds or how the person's work goes.",
+	aspectRecords: "Does `request`, read with the `earlier` turns of its conversation that it follows on from, ask in whole or in part about what Dispatch or GitHub holds or how the person's work goes, such as an issue, a project, a document, a comment, an ask, an agent, a person's work or a pull request, " +
+		"or can it be read as such a question, as words such as this, here or it can on the page of `this_issue`? Answer no when it asks only what general knowledge answers, or for text to read that needs nothing of Dispatch.",
 }
 
 type firstLook struct {
 	this, children, discussion, document, asks, work, history, blockers bool
-	listing, askListing, chart, table, count, general                   bool
+	listing, askListing, chart, table, count, general, records          bool
 	subject, scope                                                      string
 	listingNoul, askListingNoul                                         float64
 }
 
 func (l firstLook) listsAsks() bool {
 	return l.askListing && (!l.listing || l.askListingNoul > l.listingNoul)
+}
+
+// generalOnly says that general knowledge alone answers the question, so Dispatch reads nothing.
+func (l firstLook) generalOnly() bool { return l.general && !l.records }
+
+// lookAtSubject asks, before any read, whether the question asks what general knowledge answers,
+// what Dispatch or GitHub holds, or both.
+func (a *answer) lookAtSubject(ctx context.Context) error {
+	state := a.state()
+	state.ThisIssue = a.request.Issue
+	encoded, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	questions := make(map[string]agentloop.Question, len(knowledgeAspects))
+	for id, words := range knowledgeAspects {
+		questions[id] = noul("%s", words)
+	}
+	found, err := a.run.Decide(ctx, encoded, questions)
+	if err != nil {
+		return err
+	}
+	if missed := misanswered(questions, found); missed != "" {
+		return fmt.Errorf("question: the decision model answered no %s", missed)
+	}
+	a.look.general, a.look.records = decisions(found).yes(aspectGeneral), decisions(found).yes(aspectRecords)
+	return nil
 }
 
 func (a *answer) firstQuestions(subjects map[string]string) map[string]agentloop.Question {
@@ -135,7 +170,7 @@ func readFirstLook(found decisions) firstLook {
 		document: found.yes(aspectDocument), asks: found.yes(aspectAsks), work: found.yes(aspectWork),
 		history: found.yes(aspectHistory), blockers: found.yes(aspectBlockers), listing: found.yes(aspectListing),
 		askListing: found.yes(aspectAskListing) || found.yes(aspectAsksNamed), chart: found.yes(aspectChart), table: found.yes(aspectTable),
-		count: found.yes(aspectCount), general: found.yes(aspectGeneral), subject: found.pick(pickSubject), scope: found.pick(pickScope),
+		count: found.yes(aspectCount), subject: found.pick(pickSubject), scope: found.pick(pickScope),
 		listingNoul: found[aspectListing].Noul, askListingNoul: max(found[aspectAskListing].Noul, found[aspectAsksNamed].Noul),
 	}
 }
