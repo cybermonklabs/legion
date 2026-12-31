@@ -242,8 +242,8 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 			in := newIntake(tuningFor(t), nil, pool, nil, nil, events.NewBroker(), nil, NewAttributor())
 			in.windowRepos = windowRepos
 			return func(ctx context.Context) error {
-				_, err := in.route(ctx, nil, &envelope)
-				return err
+				_, failures := in.route(ctx, nil, &envelope)
+				return joined(failures)
 			}
 		}
 	}
@@ -253,6 +253,10 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 		t.Fatalf("a revocation is %d envelopes, want 1", len(revoked))
 	}
 	const mergedRows = `select coalesce(string_agg(number::text, ','), 'none') from delivery_pull_requests`
+	const keptEvents = `select coalesce(string_agg(format('%s tried %s times', delivery_guid, attempts), ', '), 'none') from delivery_owed_envelopes`
+	oweOne := func(t *testing.T, ctx context.Context, pool *store.Pool) {
+		oweEnvelope(t, ctx, pool, "owed", "a subject", `{"kind":"push"}`, "refused")
+	}
 	for _, row := range []struct {
 		name   string
 		seed   func(t *testing.T, ctx context.Context, pool *store.Pool)
@@ -339,6 +343,31 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 				return err
 			}
 		}, `select string_agg(repo, ',') from pull_request_heads`},
+		{"a kept event", nil, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
+			return func(ctx context.Context) error {
+				_, err := saveOwedEnvelope(ctx, pool, "late", "a subject", `{"kind":"push"}`, "refused", time.Time{})
+				return err
+			}
+		}, keptEvents},
+		{"the next attempt of a kept event", oweOne, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
+			reconcile := NewReconcile(pool, nil, events.NewBroker(), NewAttributor())
+			return func(ctx context.Context) error {
+				return reconcile.oweAgain(ctx, owedAttempt{delivery: owedDelivery{GUID: "owed"}, err: errors.New("refused")})
+			}
+		}, keptEvents},
+		{"the delete of a replayed event", oweOne, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
+			reconcile := NewReconcile(pool, nil, events.NewBroker(), NewAttributor())
+			return func(ctx context.Context) error {
+				_, err := reconcile.replayOwedDeliveries(ctx, nil, []string{"push"}, time.Now().Add(time.Minute), false, nil)
+				return err
+			}
+		}, keptEvents},
+		{"the expiry of a kept event", oweOne, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
+			reconcile := NewReconcile(pool, nil, events.NewBroker(), NewAttributor())
+			return func(ctx context.Context) error {
+				return reconcile.expireOwedDeliveries(ctx, time.Now().Add(time.Minute))
+			}
+		}, keptEvents},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
