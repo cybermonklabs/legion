@@ -9,9 +9,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -62,7 +62,7 @@ func (r ReasoningRig) As() apitest.Sender {
 	}
 }
 
-func (r ReasoningRig) Invoke(on, kind, login string, extra map[string]any) api.LensInvokedForTest {
+func (r ReasoningRig) Invoke(on, kind, login string, extra map[string]any) issues.LensInvokedForTest {
 	r.t.Helper()
 	body := map[string]any{"on": on, "kind": kind}
 	for key, value := range extra {
@@ -72,7 +72,7 @@ func (r ReasoningRig) Invoke(on, kind, login string, extra map[string]any) api.L
 	if response.Code != http.StatusCreated {
 		r.t.Fatalf("invoke a %s lens on %s as %s: status=%d body=%s", kind, on, login, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[api.LensInvokedForTest](r.t, response)
+	return apitest.DecodeBody[issues.LensInvokedForTest](r.t, response)
 }
 
 func (r ReasoningRig) Counts(kind, tupleKind string) (nodes, tuples int) {

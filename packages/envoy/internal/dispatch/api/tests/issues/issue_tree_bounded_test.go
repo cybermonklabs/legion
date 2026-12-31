@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -53,7 +53,7 @@ func TestIssueTreePreparationChargesEveryRepeatedTree(t *testing.T) {
 	if len(encoded) != exact {
 		t.Fatalf("wire accounting: got %d, want independently framed %d", len(encoded), exact)
 	}
-	source := *api.NewIssueTreeTextSourceForTest(api.IssueTreeTextSourceFieldsForTest{Trees: true})
+	source := *issues.NewIssueTreeTextSourceForTest(issues.IssueTreeTextSourceFieldsForTest{Trees: true})
 	got := newNode()
 	if err := source.Prepare(t.Context(), &got, exact); err != nil {
 		t.Fatalf("exact fit: %v", err)
@@ -114,11 +114,11 @@ func TestBoundedBlockTreeKeepsFootnotesAtTheFinalTreeBudget(t *testing.T) {
 			if test.name == "written" && len(augmented) <= len(want) {
 				t.Fatalf("temporary source = %d bytes, final tree = %d; want source larger than final allowance", len(augmented), len(want))
 			}
-			got, fits := api.BoundedBlockTreeUnderForTest(t.Context(), pmdoc.DisplayLatest, test.markdown, source, len(want))
+			got, fits := issues.BoundedBlockTreeUnderForTest(t.Context(), pmdoc.DisplayLatest, test.markdown, source, len(want))
 			if !fits || !bytes.Equal(got, want) {
 				t.Fatalf("exact final fit = %s, fits %v; want unchanged %s", got, fits, want)
 			}
-			if got, fits := api.BoundedBlockTreeUnderForTest(t.Context(), pmdoc.DisplayLatest, test.markdown, source, len(want)-1); fits || got != nil {
+			if got, fits := issues.BoundedBlockTreeUnderForTest(t.Context(), pmdoc.DisplayLatest, test.markdown, source, len(want)-1); fits || got != nil {
 				t.Fatalf("one byte short = %s, fits %v; want refusal", got, fits)
 			}
 			apitest.RequireFootnotedTree(t, test.name, want, &apitest.FootnotedReference{Label: test.wantLabels[0], Follows: "Read the note"}, "Read the note", ".")
@@ -133,11 +133,11 @@ func TestBoundedBlockTreeKeepsFootnotesAtTheFinalTreeBudget(t *testing.T) {
 			t.Fatal("the open fence unexpectedly exposed trailing synthetic definition nodes")
 		}
 		want := pmdoc.DisplayJSON(piece, pmdoc.DisplayLatest)
-		got, fits := api.BoundedBlockTreeUnderForTest(t.Context(), pmdoc.DisplayLatest, markdown, source, len(want))
+		got, fits := issues.BoundedBlockTreeUnderForTest(t.Context(), pmdoc.DisplayLatest, markdown, source, len(want))
 		if !fits || !bytes.Equal(got, want) {
 			t.Fatalf("fallback exact fit = %s, fits %v; want unchanged %s", got, fits, want)
 		}
-		if got, fits := api.BoundedBlockTreeUnderForTest(t.Context(), pmdoc.DisplayLatest, markdown, source, len(want)-1); fits || got != nil {
+		if got, fits := issues.BoundedBlockTreeUnderForTest(t.Context(), pmdoc.DisplayLatest, markdown, source, len(want)-1); fits || got != nil {
 			t.Fatalf("fallback one byte short = %s, fits %v; want refusal", got, fits)
 		}
 	})

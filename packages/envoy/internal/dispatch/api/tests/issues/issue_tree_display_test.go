@@ -15,10 +15,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -173,9 +173,9 @@ func TestIssueTreeAttributeProseCarriesOnlyItsKnownTreesUnderTheHeader(t *testin
 		"value":       "**41** ms\n\n" + apitest.BodyTreeFooter,
 		"taken_where": "The *staging* run\n\n" + apitest.BodyTreeFooter,
 	}
-	standard := apitest.DecodeBody[api.ConstraintReadForTest](t, apitest.PostTrees(t, rig.Handler, "/api/v1/issues/"+rig.Issue+"/constraints",
+	standard := apitest.DecodeBody[issues.ConstraintReadForTest](t, apitest.PostTrees(t, rig.Handler, "/api/v1/issues/"+rig.Issue+"/constraints",
 		standardFields, false, http.StatusCreated))
-	measurement := apitest.DecodeBody[api.ConstraintReadForTest](t, apitest.PostTrees(t, rig.Handler, "/api/v1/issues/"+rig.Issue+"/constraints",
+	measurement := apitest.DecodeBody[issues.ConstraintReadForTest](t, apitest.PostTrees(t, rig.Handler, "/api/v1/issues/"+rig.Issue+"/constraints",
 		measurementFields, false, http.StatusCreated))
 	verdict := "Keep **one** region.\n\n" + apitest.BodyTreeFooter
 	lens := rig.Invoke("dispatch://"+rig.Issue, "pre-mortem", "alice", map[string]any{"verdict": verdict})
@@ -185,7 +185,7 @@ func TestIssueTreeAttributeProseCarriesOnlyItsKnownTreesUnderTheHeader(t *testin
 		"early_warning": "Writes *queue*.\n\n" + apitest.BodyTreeFooter,
 		"prevention":    "Build the index *concurrently*.\n\n" + apitest.BodyTreeFooter,
 	}
-	risk := apitest.DecodeBody[api.RiskWrittenForTest](t, apitest.PostTrees(t, rig.Handler, "/api/v1/issues/"+rig.Issue+"/risks",
+	risk := apitest.DecodeBody[issues.RiskWrittenForTest](t, apitest.PostTrees(t, rig.Handler, "/api/v1/issues/"+rig.Issue+"/risks",
 		riskFields, false, http.StatusCreated))
 	want := map[string]map[string]string{
 		standard.ID: {
@@ -278,7 +278,7 @@ func TestIssueTreeByteBoundIncludesAttributeTreesAndKeepsTheContinuation(t *test
 	issue := apitest.CreateAtCutIssue(t, handler, "TRAB", "Attribute tree byte bounds", nil)
 	var want []string
 	for n := range 16 {
-		constraint := apitest.DecodeBody[api.ConstraintReadForTest](t, apitest.PostTrees(t, handler, "/api/v1/issues/"+issue+"/constraints",
+		constraint := apitest.DecodeBody[issues.ConstraintReadForTest](t, apitest.PostTrees(t, handler, "/api/v1/issues/"+issue+"/constraints",
 			map[string]any{
 				"measurement": fmt.Sprintf("Measurement %d\n\n", n) + strings.Repeat("A paragraph.\n\n", 900),
 				"value":       "**41** ms", "taken_where": "The *staging* run",
@@ -445,7 +445,7 @@ func TestIssueTreeContainerPlacementUsesTheIndexedDocumentRevision(t *testing.T)
 		"on": "dispatch://" + documentRef + "#b-quoted", "kind": "pre-mortem",
 	}, "alice")
 	apitest.RequireTaken(t, "invoke a lens under the quoted requirement", invoked, http.StatusCreated)
-	lens := apitest.DecodeBody[api.LensInvokedForTest](t, invoked)
+	lens := apitest.DecodeBody[issues.LensInvokedForTest](t, invoked)
 	var wantRisks []string
 	for n := range 51 {
 		created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/risks", map[string]any{
@@ -453,7 +453,7 @@ func TestIssueTreeContainerPlacementUsesTheIndexedDocumentRevision(t *testing.T)
 			"early_warning": "The *queue* grows.", "prevention": "Keep a **replica**.",
 		}, "alice")
 		apitest.RequireTaken(t, "write a risk below the quoted requirement's lens", created, http.StatusCreated)
-		wantRisks = append(wantRisks, apitest.DecodeBody[api.RiskWrittenForTest](t, created).ID)
+		wantRisks = append(wantRisks, apitest.DecodeBody[issues.RiskWrittenForTest](t, created).ID)
 	}
 	path := "/api/v2/issues/" + issue.Key + "/tree?" + url.Values{
 		"branch": {documentRef + "#" + holder},
