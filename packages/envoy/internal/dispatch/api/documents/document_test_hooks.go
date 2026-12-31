@@ -119,9 +119,8 @@ func (s *Server) getYjsState(w http.ResponseWriter, r *http.Request) {
 }
 
 type holdPersistenceInput struct {
-	Duration   string `json:"duration,omitempty"`
-	UntilFlush bool   `json:"until_flush,omitempty"`
-	Release    bool   `json:"release,omitempty"`
+	Duration string `json:"duration,omitempty"`
+	Release  bool   `json:"release,omitempty"`
 }
 
 func (s *Server) holdRoomPersistence(w http.ResponseWriter, r *http.Request) {
@@ -147,11 +146,7 @@ func (s *Server) holdRoomPersistence(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.DurationInput, `duration must be a positive Go duration, such as "300ms"`)
 		return
 	}
-	hold := hooks.HoldRoomPersistence
-	if input.UntilFlush {
-		hold = hooks.HoldRoomPersistenceUntilFlush
-	}
-	if err := hold(r.PathValue("id"), duration); err != nil {
+	if err := hooks.HoldRoomPersistence(r.PathValue("id"), duration); err != nil {
 		core.WriteDocumentTestHookError(w, r, err)
 		return
 	}

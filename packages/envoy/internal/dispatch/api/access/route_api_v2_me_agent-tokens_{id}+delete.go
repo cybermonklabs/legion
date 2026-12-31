@@ -21,6 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		AuthorizeStoredSuccess: (&Server{Server: s}).authorizeStoredAgentTokenV2,
 		Resource:               "agent-tokens", Kind: core.KindItemForAPI, Key: "{id}",
 		Shape:       core.RouteShape{Status: http.StatusNoContent},
+		ApproveOnly: true,
 		Scope:       core.ScopeSessionForAPI,
 		IDs:         v2TokenIDs(),
 		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, agentTokenMissingRefusal},

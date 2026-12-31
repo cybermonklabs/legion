@@ -15,6 +15,7 @@ import {
 import { MessageType, Y } from "@legion/proof-editor/sync-wire";
 import { writeVarUint, writeVarUint8Array } from "lib0/encoding";
 
+import { logFields } from "../scripts/dispatch-log-line";
 import type { BlockSchema, LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
 import { schemaCreatable } from "../web/src/features/doc/schema-creatable";
 import { plannerMention, plannerSession, reviewerSession, setLiveSessions } from "./agents";
@@ -68,13 +69,7 @@ import {
   watchWrites,
 } from "./keyed-writes";
 import { connect, isLiveSocketUrl, watchLiveSockets } from "./live-socket-watch";
-import {
-  processLogFields,
-  processLogLines,
-  restoreProcesses,
-  startProcess,
-  stopProcess,
-} from "./process-control";
+import { processLogLines, restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
 import { refuseLabelSave } from "./refused-label-write";
 import type { ProxiedRequest, ProxiedSocket } from "./round-robin-proxy";
@@ -195,7 +190,7 @@ const testWithAAlone = test.extend<{ browserWithAAlone: { browser: Browser; admi
       .poll(entries, { ...registry, message: "Dispatch A and B are live before the stop" })
       .toEqual([a, b].sort());
     const instance = processLogLines("a")
-      .map(processLogFields)
+      .map(logFields)
       .filter((fields) => fields?.message === "dispatch: registered this server process")
       .at(-1)?.instance;
     if (typeof instance !== "string" || instance === "") {
@@ -1878,15 +1873,16 @@ test(`safe delete: store across processes: held append: no socket on B receives 
 // SLOW(>=2s): three raw sockets, the document's lock held for crossProcessHeldMs, then the wait for
 test(`safe delete: store across processes: receipt on B: a socket on B gets no receipt for its edit before doc_updates holds it, and none of 1 when B's append fails${storeProbeBuildSuffix}`, async ({
   browser,
-}) => {
-  await setSafeDeleteSwitches("b", {});
-  const document = await crossProcessDocument("Receipt on B");
-  const { id } = document;
-  const installed = await readStoreProbeSchemas();
+}, testInfo) => {
   const opened: RoomProbe[] = [];
   let gate: StoreGate | undefined;
-  let resetFailureHook = false;
+  const settleDelayMs = 2 * testInfo.timeout;
   try {
+    await startProcess("b", { settleDelayMs });
+    await setSafeDeleteSwitches("b", {});
+    const document = await crossProcessDocument("Receipt on B");
+    const { id } = document;
+    const installed = await readStoreProbeSchemas();
     const replayer = await syncedProbe(browser, "b", document, installed, capableSocket);
     opened.push(replayer);
     const capableOnB = await syncedProbe(browser, "b", document, installed, capableSocket);
@@ -1953,10 +1949,9 @@ test(`safe delete: store across processes: receipt on B: a socket on B gets no r
     expect(last?.stored, "doc_updates holds G once the store is let go").toBe(true);
     expect(last?.receipts.replayer, "the socket's answer to G, once stored").toEqual([true]);
 
-    resetFailureHook = true;
-    await setSafeDeleteSwitches("b", { fail_next_append: id });
-    const failed = paragraphEdit(replayer.state(), `Edit H ${randomUUID()}`);
     const answeredBefore = receiptsOf(replayer).length;
+    const failed = paragraphEdit(replayer.state(), `Edit H ${randomUUID()}`);
+    await setSafeDeleteSwitches("b", { fail_next_append: id });
     await sendUpdate(replayer, id, failed);
     for (const [name, probe] of Object.entries({ replayer, ...others })) {
       await expect
@@ -1986,11 +1981,21 @@ test(`safe delete: store across processes: receipt on B: a socket on B gets no r
         receipts: receiptsOf(replayer).slice(answeredBefore),
       })}`
     );
+
+    const retry = await syncedProbe(browser, "b", document, installed, capableSocket);
+    opened.push(retry);
+    await sendUpdate(retry, id, failed);
+    await expect
+      .poll(() => receiptsOf(retry), { message: "the fresh socket's receipt for its replay of H" })
+      .toEqual([true]);
+    expect(await storedHolds(id, failed), "doc_updates holds H after the replay's receipt").toBe(
+      true
+    );
   } finally {
     try {
       await closeStoreProbes(gate, opened);
     } finally {
-      if (resetFailureHook) await setSafeDeleteSwitches("b", {});
+      await restoreProcesses();
     }
   }
 });

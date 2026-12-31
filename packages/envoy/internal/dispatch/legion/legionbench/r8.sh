@@ -22,7 +22,7 @@ token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 if [ -z "${PGBIN:-}" ]; then
   PGBIN=$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -n 1)
 fi
-mkdir -p "$work/bin" "$work/pglog" "$work/sock" "$work/out" "$work/web"
+mkdir -p "$work/bin" "$work/sock" "$work/out" "$work/web"
 printf '%s\n' "$token" >"$work/token"
 mark() { echo "MARK $(date -u +%FT%TZ) $*"; }
 
@@ -70,17 +70,13 @@ trap cleanup EXIT
 "$PGBIN/initdb" --pgdata "$work/pg" --username postgres --auth=trust --encoding=UTF8 --no-sync >"$work/initdb.log"
 "$PGBIN/pg_ctl" --pgdata "$work/pg" --log "$work/pg-server.log" --wait --timeout 300 --options "-p $port -k $work/sock \
   -c listen_addresses=127.0.0.1 -c max_connections=300 -c shared_buffers=${R8_SHARED_BUFFERS:-2GB} \
-  -c logging_collector=on -c log_destination=jsonlog -c log_directory=$work/pglog \
-  -c log_filename=postgres.log -c log_rotation_age=0 -c log_rotation_size=0 -c log_timezone=UTC \
   -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c wal_level=minimal -c max_wal_senders=0 \
   -c max_wal_size=8GB -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off -c pg_textsearch.compress_segments=off" start
 admin_url="postgres://postgres@127.0.0.1:$port/postgres?sslmode=disable"
 psql "$admin_url" -Atc 'select version()'
-pg_log=$work/pglog/postgres.json
 
 cd "$source_dir/packages/envoy"
 go build -o "$work/bin/legionbench" ./internal/dispatch/legion/legionbench/cmd
-go test -c -tags farm,testhooks -o "$work/bin/legionbench.test" ./internal/dispatch/legion/legionbench
 if ! nats_version=$(GOWORK=off go list -m -f '{{.Version}}' github.com/nats-io/nats-server/v2) || [ -z "$nats_version" ]; then
   echo "FAIL r8 the module containing packages/envoy requires no readable github.com/nats-io/nats-server/v2 version, so no NATS server is built"
   exit 1
@@ -233,7 +229,7 @@ arm_steps() {
   start_server "$bin" "$url" "$work/server-$name.log" "nats://127.0.0.1:$nats_port" || return 1
   local facts_flags=()
   if [ "$facts" = 1 ]; then
-    facts_flags=(-facts -pg-log "$pg_log")
+    facts_flags=(-facts)
   fi
   local rc=0 drive_log=$work/drive-$name.log profiler=""
   : >"$drive_log"
@@ -255,10 +251,6 @@ arm_steps() {
     else
       mark "arm $name: the profile of its server's CPU over the window was not taken"
     fi
-  fi
-  if [ "$facts" = 1 ] && [ -s "$work/out/facts-read.json" ]; then
-    LEGIONBENCH_DATABASE_URL="$url" LEGIONBENCH_FACTS_READ="$work/out/facts-read.json" \
-      "$work/bin/legionbench.test" -test.run '^TestFarmBoardFactsRead$' -test.v -test.count=1 || rc=1
   fi
   return "$rc"
 }

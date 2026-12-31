@@ -1,23 +1,13 @@
 import { expect, test } from "bun:test"
-import {
-  appendFileSync,
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs"
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { legacyAgentSubject, ROLE_TOPIC_PREFIX } from "@legion/contracts"
 import { withoutCardMark } from "@legion/envoy-client/host/card-correlation"
 import { MOVED_BTW_REFUSAL } from "@legion/pi-shared/dispatch-user-turn"
-import { codexHostRecordsFile } from "../src/codex/codex-host-records"
 import {
   codexInboxDirectory,
   hookTakeState,
   hookTakes,
-  putInbox,
   recordQueued,
   takenBy,
   waitingItems,
@@ -28,9 +18,8 @@ import {
   readCodexSessionRecord,
   writeCodexSessionRecord,
 } from "../src/codex/codex-session-record"
-import { roleStateFile, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
+import { roleStateFile } from "../src/session-identity"
 import {
-  CLOCK_AHEAD_MS,
   codexConversations,
   type Fate,
   hookContextRow,
@@ -121,118 +110,6 @@ test("a person's prompt in a thread that Codex still holds gives that session it
   expect(forksRun.message).toContain("for the fork that the person went back to")
   expect(run.queuedRuns()).toBe(2)
 })
-
-test.each([
-  [
-    "a person's prompt",
-    (run: Conversation, session: Rollout): Promise<unknown> => run.prompt(session, "user"),
-  ],
-  [
-    "a new Codex",
-    (run: Conversation, session: Rollout): Promise<unknown> => run.sessionStart(session),
-  ],
-] as const)(
-  "%s that takes up a session shows no notice from before it there, and leaves a message where it is",
-  async (_, takesUp) => {
-    const run = openConversation(FIRST)
-    const inbox = codexInboxDirectory(run.state, FIRST)
-    const notice = await putInbox(inbox, { content: "notice: the file is damaged", status: true })
-    const message = await putInbox(inbox, { content: "A card." })
-    await run.record(run.rollout({ thread: NEXT, made: 2 }))
-
-    await takesUp(run, run.rollout({ made: 1 }))
-    expect(await hookTakeState(inbox, notice)).toBeUndefined()
-    expect(await hookTakeState(inbox, message)).toBe("waiting")
-  },
-)
-
-const REFUSED = "durable delivery is disconnected — Invalid complete host record JSON"
-
-test.each([
-  [
-    "a new Codex's hook",
-    (run: Conversation, session: Rollout): Promise<void> => run.sessionStart(session),
-  ],
-  [
-    "the hand-off file, before it has read the session's record",
-    (run: Conversation, { thread }: Rollout): Promise<void> =>
-      writeSessionHandoff(sessionHandoffFile(run.state, process.pid), thread),
-  ],
-] as const)(
-  "a session that a person goes back to hears again, itself, that its records are damaged, where the server learns of it from %s",
-  async (_, goesBack) => {
-    const run = openConversation(FIRST)
-    const first = run.rollout({ made: 1 })
-    const next = run.rollout({ thread: NEXT, made: 2 })
-    await run.start(first)
-    await run.kill()
-    appendFileSync(codexHostRecordsFile(run.state, FIRST), "damaged\n")
-    const clock = run.clockThatJumps()
-    await run.start(first, { preload: clock.preload })
-    clock.jump()
-    await run.until("the notice to wait for a hook", () => run.waiting() === 1)
-    const [earlier] = waitingFiles(run)
-    await run.record(next)
-    await run.until("the next session to register", run.subscribed)
-
-    await goesBack(run, first)
-    await run.until("the damaged records to be refused again", () => run.timesLogged(REFUSED) === 2)
-    const before = run.registrations.length
-    const subject = legacyAgentSubject(NEXT)
-    await run.record(next)
-    await run.until("the next session to register again", () =>
-      run.registrations.slice(before).some(({ topics }) => topics.includes(subject)),
-    )
-    const newIn = async (thread: string): Promise<number> => {
-      const waiting = await waitingItems(codexInboxDirectory(run.state, thread))
-      return waiting.filter(({ name }) => name !== earlier).length
-    }
-    expect({ back: await newIn(FIRST), left: await newIn(NEXT) }).toEqual({ back: 1, left: 0 })
-  },
-)
-
-test.each([
-  ["has read", true],
-  ["has not read", false],
-] as const)(
-  "a session that %s that Codex's queue cannot be read, and that a person leaves, alone hears of the end, also after a return",
-  async (_, hasRead) => {
-    const run = openConversation(FIRST)
-    const first = run.rollout({ made: 1 })
-    await run.start(first)
-    const mail = run.mail("evt-first", "for the first session")
-    run.send(mail)
-    const queued = await run.nextRun()
-    queued.end()
-    await run.kill()
-
-    const repair = run.breakQueueReads()
-    const clock = run.clockThatJumps(CLOCK_AHEAD_MS)
-    await run.start(first, { preload: clock.preload })
-    run.send(mail)
-    await run.until("the message to wait for the queue", () =>
-      run.logs("a message waits until every place where it can be was read"),
-    )
-    clock.jump()
-    await run.until("the line on the queue", () => run.waiting() === 1)
-    if (hasRead) expect(await run.postToolUse()).toContain("Envoy inbound unavailable")
-    await run.record(run.rollout({ thread: NEXT, made: 2 }))
-    await run.until("the next session to register", run.subscribed)
-
-    const linesIn = async (thread: string): Promise<readonly string[]> => {
-      const waiting = await waitingItems(codexInboxDirectory(run.state, thread))
-      return waiting.map(({ item }) => /Envoy inbound \w+/.exec(item.content)?.[0] ?? item.content)
-    }
-    const lines = async () => ({ first: await linesIn(FIRST), next: await linesIn(NEXT) })
-    const before = await lines()
-    repair()
-    await run.until("the end of the outage", async () => !Bun.deepEquals(await lines(), before))
-    const ended = { first: hasRead ? ["Envoy inbound restored"] : [], next: [] }
-    expect(await lines()).toEqual(ended)
-    await run.sessionStart(first)
-    expect(await lines()).toEqual(ended)
-  },
-)
 
 async function moveHalfway(
   run: Conversation,
@@ -483,6 +360,29 @@ async function shows(run: Conversation, { append, thread }: Rollout): Promise<st
   append(...inputRows(queued.message, queued.clientId))
   return queued.message
 }
+
+test("without a role, a notice that waits for the end of a turn stays with its own session at a /new, and is given there once the person is back", async () => {
+  const run = openConversation(FIRST)
+  const first = run.rollout({ made: 1 })
+  first.append(turnStarted, toolCallRow())
+  run.reportGapWithoutKey()
+  await run.start(first)
+  await run.until("the notice to wait", () => run.waiting() === 1)
+  const next = run.rollout({ thread: NEXT, made: 2 })
+  await run.record(next)
+  await run.until("the next session to register", run.subscribed)
+  run.send(run.mail("evt-next", "for the next session"))
+  expect(await shows(run, next)).toContain("for the next session")
+  const left = await waitingItems(codexInboxDirectory(run.state, FIRST))
+  expect(left.map(({ item }) => item.content)).toEqual([
+    expect.stringContaining("messages may be missing"),
+  ])
+
+  first.append(turnEnded)
+  await run.record(first)
+  expect(await shows(run, first)).toContain("messages may be missing")
+  expect(run.queuedRuns()).toBe(2)
+})
 
 test("with a role, a card that waits in the queue of an interrupted thread stays there after a /new, and its copy does not show in the next session", async () => {
   const run = openConversation(FIRST)

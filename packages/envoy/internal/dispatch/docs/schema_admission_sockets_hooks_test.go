@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"maps"
 	"math"
 	"net/url"
 	"slices"
@@ -39,13 +40,29 @@ func probeWritable(t *testing.T, connection *gws.Conn, artifactID string) bool {
 	return flag == 1
 }
 
-func admission(t *testing.T, serverURL, artifactID string, query url.Values, token string) (socket, authenticated bool) {
+func admission(t *testing.T, service *Service, serverURL, artifactID string, query url.Values, token string) (socket, authenticated bool) {
 	t.Helper()
+	before := schemaSockets(service)
 	connection := mustDialPage(t, serverURL, artifactID, query)
 	socket = probeWritable(t, connection, artifactID)
 	authenticated = tokenWritable(t, connection, artifactID, token)
 	_ = connection.Close()
+	testwait.Until(t, "the service to drop the socket it closed", func() (string, bool) {
+		var opened int
+		for held := range schemaSockets(service) {
+			if _, earlier := before[held]; !earlier {
+				opened++
+			}
+		}
+		return fmt.Sprintf("the service still holds %d socket(s) the admission opened", opened), opened == 0
+	})
 	return socket, authenticated
+}
+
+func schemaSockets(service *Service) map[*schemaAdmission]struct{} {
+	service.schemaAdmissions.mu.Lock()
+	defer service.schemaAdmissions.mu.Unlock()
+	return maps.Clone(service.schemaAdmissions.sockets)
 }
 
 func paragraphMarkdown(paragraphs int) string {
@@ -104,14 +121,7 @@ func waitForTheRevokedCloseToQueue(t *testing.T, socket *serverSocket, inFlight 
 		if writes, closedAt := socket.record(); !closedAt.IsZero() || len(writes) > inFlight+1 {
 			t.Fatalf("with write %d still in flight, the server made %d writes to the revoked page's socket and closed it at %v, want neither a later write nor a close", inFlight+1, len(writes), closedAt)
 		}
-		var closing string
-		for _, trace := range goroutinetest.Traces() {
-			if strings.Contains(trace, "websocket.(*peer).closeForCause(") {
-				closing = trace
-			}
-		}
-		header, frames, _ := strings.Cut(closing, "\n")
-		return closing, strings.Contains(header, " [select") && strings.HasPrefix(frames, "github.com/gorilla/websocket.(*Conn).WriteControl(")
+		return goroutinetest.AnyWaitsAt("websocket.(*peer).closeForCause(", "select", "websocket.(*Conn).WriteControl(")
 	})
 }
 

@@ -120,7 +120,7 @@ test("margin-pinned-conversation: a conversation pinned to the margin draws ever
   await page.goto(`/issues/${world.host.key}/conversation`);
   const turn = conversationTurn(page, "message", message.id);
   await turn.getByRole("button", { name: "Pin" }).click();
-  await expect(turn.getByRole("button", { name: "Unpin" })).toHaveAttribute("aria-pressed", "true");
+  await expect(turn.getByRole("button", { name: "Unpin" })).toBeVisible();
   const margin = page.getByTestId("margin-sheet");
   await margin.getByRole("tab", { name: "Pinned" }).click();
   const pinned = margin

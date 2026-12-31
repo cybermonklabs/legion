@@ -291,7 +291,7 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 		ended.Cause.Kind = runtime.DeathMissingCheckout
 		return ended
 	case exited && state.LastExit.Code == shimwire.LauncherExitSetupFailed:
-		return observe(runtime.Gone, "pod %s (uid %s) role %s reports generation %d failed setting up its namespaces before its shim started; last lines of %s:\n%s",
+		return observe(runtime.Gone, "pod %s (uid %s) role %s reports generation %d failed to prepare the role before its agent started; last lines of %s:\n%s",
 			name, pod.UID, role, state.LastExit.Generation, role, r.roleLog(ctx, name, container, role, builtRoles(pod.Spec)))
 	case exited:
 		return observe(runtime.Gone, "pod %s (uid %s) role %s reports generation %d exited (code %d, signal %s)",

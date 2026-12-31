@@ -433,7 +433,7 @@ func TestFrozenListChangeUsesExpiryWithoutAFalseProof(t *testing.T) {
 				}
 				continue
 			}
-			if !errors.Is(err, nats.ErrAuthorization) {
+			if !s.wasRefused(err) {
 				t.Fatalf("the sign-in of %s with another list ended with %v, want in or refused", session.name, err)
 			}
 			if look := s.lookOf(t, session.name); look != nil {

@@ -84,6 +84,62 @@ func TestAProviderErrorTurnKeepsItsTaskAndSendsItAgainOnAGrowingLadder(t *testin
 	}
 }
 
+func TestATaskThatNamesItsLaunchWaitsAfterAProviderErrorInEitherOrder(t *testing.T) {
+	t.Parallel()
+	const delivery = "binding-1"
+	launch := claim.TaskLaunch{Issue: "LEGION-1", Task: "build", Attempt: "attempt-1", Launch: 1}
+	for _, resultFirst := range []bool{false, true} {
+		t.Run(map[bool]string{false: "the turn ends, then its result", true: "the result comes first"}[resultFirst], func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			h.reach(StateReady)
+			h.must(RequestDeliver{Claim: testToken, ID: delivery, Task: providerErrorTaskText, TaskLaunch: &launch})
+			h.must(StreamTurnStart{Claim: testToken, DeliveryID: delivery})
+			for attempt, wait := range []time.Duration{promptRetryFirst, 2 * promptRetryFirst} {
+				ends := []Event{
+					StreamTurnEnd{Claim: testToken},
+					StreamPromptResult{Claim: testToken, DeliveryID: delivery, AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529},
+				}
+				if resultFirst {
+					slices.Reverse(ends)
+				}
+				for _, end := range ends {
+					h.mustQuiet(end)
+				}
+				h.must(ProjectReleaseCleared{Claim: testToken})
+				if message := h.climbs(attempt+1, wait); !strings.HasSuffix(message, providerErrorTaskText) {
+					t.Fatalf("attempt %d sent %q, want the task again", attempt+1, message)
+				}
+			}
+		})
+	}
+}
+
+// TestATaskIsHandedOutOnlyAfterTheWaitForItsProviderError: a turn on a task that names its launch ended
+// in a provider's error, and no shim is connected that the daemon could send the task to. An agent that
+// asks for the task gets nothing during the wait after the error, and the task once it is over.
+func TestATaskIsHandedOutOnlyAfterTheWaitForItsProviderError(t *testing.T) {
+	t.Parallel()
+	const delivery = "binding-1"
+	launch := claim.TaskLaunch{Issue: "LEGION-1", Task: "build", Attempt: "attempt-1", Launch: 1}
+	h := newHarness(t)
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: testToken, ID: delivery, Task: providerErrorTaskText, TaskLaunch: &launch})
+	h.must(StreamTurnStart{Claim: testToken, DeliveryID: delivery})
+	h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
+	h.conns.Remove(testToken)
+	ask := func() AskedTask {
+		return h.m.AskExactTask(h.claim(), delivery, launch, func() bool { return false })
+	}
+	if asked := ask(); asked != (AskedTask{}) {
+		t.Fatalf("an agent that asks during the wait got %+v, want nothing", asked)
+	}
+	h.advance(promptRetryFirst)
+	if asked := ask(); asked != (AskedTask{Task: providerErrorTaskText, DeliveryID: delivery}) {
+		t.Fatalf("an agent that asks after the wait got %+v, want the task %s", asked, delivery)
+	}
+}
+
 func TestAPromptResultIsOrderedByItsTurnReport(t *testing.T) {
 	t.Parallel()
 	const completed = shimwire.PromptStatusCompleted

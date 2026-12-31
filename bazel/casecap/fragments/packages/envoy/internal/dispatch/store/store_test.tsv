@@ -359,7 +359,6 @@
 ["TestTextTreePartitionBoundsParse"]	1800
 ["TestTextVersionsAtRefusesACutPastTheReach"]	1800
 ["TestTextVersionsUnwrittenQueryMatchesMain"]	1800
-["TestTextVersionsUnwrittenQueryReadsEventsThroughItsPrimaryKey"]	1800
 ["TestTheAnyRoleMigrationKeepsTheStoredHoldersAndTakesTheRoleGrammar"]	1800
 ["TestTheAskBlockMigrationsOweEveryStoredAsk"]	1800
 ["TestTheBlockEmbeddingMigrationsLockOneTableEach"]	1800
@@ -404,7 +403,6 @@
 ["TestTheIssueCreateMigrationKeepsStoredScopesAndAdmitsIssueCreate"]	1800
 ["TestTheIssueResolvedMigrationsApplyBesideWritesInBothLockOrders"]	1800
 ["TestTheIssueResolvedMigrationsTakeNoAccessExclusiveLockOnReadTables"]	1800
-["TestTheIssuesSearchTriggerIndexesAVersionWrittenAfterIt"]	1800
 ["TestTheItemBlockMigrationsOweEveryStoredItem"]	1800
 ["TestTheKeywordRelationAnswersEachDeletedPostsDeletedAt"]	1800
 ["TestTheKeywordRelationAnswersTheContractColumns"]	1800

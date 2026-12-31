@@ -41,7 +41,16 @@ func postJSON(path, body string) *http.Request {
 
 func routeAnswer(t *testing.T, handler http.HandlerFunc, req *http.Request) <-chan *httptest.ResponseRecorder {
 	t.Helper()
-	return startWebhookDelivery(handler, req.WithContext(testwait.Context(t)))
+	ctx := testwait.Context(t)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, req.WithContext(ctx))
+		if !testwait.PastGiveUp(ctx) {
+			answered <- recorder
+		}
+	}()
+	return answered
 }
 
 func finishUnansweredPublish(t *testing.T, fake *clocktest.Fake, started time.Time, awaitPublish func()) {

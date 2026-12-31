@@ -8,6 +8,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { DatadogRum } from "@datadog/browser-rum-slim";
+import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 
 import { markdownWorkerThreshold } from "../web/src/features/refs/markdown-worker-threshold";
 import { type FakeSession, setLiveSessions } from "./agents";
@@ -26,8 +27,6 @@ import {
   dashboardOrigin,
   e2eAgentToken,
   patchIssue,
-  publishAgentStreamFrame,
-  publishAgentStreamImagePiece,
   putArchitectureSource,
   syncArchitectureSource,
   uploadAgentPicture,
@@ -57,6 +56,7 @@ import { commentField, refPicker } from "./ref-picker";
 import type { ProxiedRequest } from "./round-robin-proxy";
 import { liveWindowSeconds } from "./seed";
 import { navigateInApp } from "./sends";
+import { answerAgentStream } from "./stack-bus";
 import {
   type Browser,
   type BrowserContext,
@@ -114,6 +114,13 @@ test.beforeAll(() => {
 
 test.beforeEach(async () => {
   expect((await fetch(new URL("/_proxy/reset", baseUrl), { method: "POST" })).status).toBe(204);
+});
+
+let stopAgentStream: (() => Promise<void>) | undefined;
+
+test.afterEach(async () => {
+  await stopAgentStream?.();
+  stopAgentStream = undefined;
 });
 
 const machine = "two-builds-host";
@@ -301,10 +308,17 @@ async function seedEveryRoute(dist: Dist): Promise<Seeded> {
     delivery: "steer",
     session_ids: [session.session_id],
   });
-  await publishAgentStreamImagePiece(session.session_id, "picture-1", PNG_RED);
-  await publishAgentStreamFrame(
-    session.session_id,
-    {
+  stopAgentStream = await answerAgentStream(session.session_id, {
+    history: {
+      "picture-1": {
+        frames: [],
+        image: { data: PNG_RED },
+        kind: "history",
+        session_id: session.session_id,
+        v: 1,
+      },
+    },
+    replay: {
       frames: [
         {
           kind: "message",
@@ -356,8 +370,7 @@ async function seedEveryRoute(dist: Dist): Promise<Seeded> {
       session_id: session.session_id,
       v: 1,
     },
-    "replay"
-  );
+  });
   const agentArtifact = await uploadAgentPicture(session.session_id, "shot.png");
   await seedDeliverySettings();
   if (hasChunk(dist, "DeliveryPage")) {
@@ -785,7 +798,6 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
         ]
       : []),
     {
-      addsNoAsset: true,
       route: "/issues/:key/*",
       shows: (page) => [page.getByRole("list", { name: "Issue activity" })],
       url: `${issue}/activity`,
@@ -844,6 +856,15 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
           .or(heading(page, "Page not found")),
       ],
       url: "/projects/CORE/access",
+    },
+    {
+      addsNoAsset: true,
+      route: "/projects/:key/finished",
+      shows: (page) => {
+        const finished = page.getByRole("table", { exact: true, name: "Finished issues" });
+        return dist === given.dists.a ? [finished] : [finished.or(heading(page, "Page not found"))];
+      },
+      url: "/projects/CORE/finished",
     },
     {
       addsNoAsset: true,
@@ -1430,16 +1451,76 @@ for (const [pageProcess, assetProcess] of [
   }
 }
 
+test("a Finished page reads the same issue across Dispatch builds", async ({ browser }) => {
+  await createProject({ key: "CLOSED", name: "Closed work" });
+  const issue = await createIssue({
+    project: "CLOSED",
+    title: "An issue from the shared database",
+  });
+  await patchIssue(issue.key, { status: "done" });
+  const context = await browser.newContext();
+  try {
+    await context.addCookies([{ name: processPinCookie, url: baseUrl, value: "a" }]);
+    await signIn(context, "alice");
+    const page = await context.newPage();
+    const plans = (url: URL) => url.pathname === "/api/v2/projects/CLOSED/plans";
+    const attribution = responseAttributionHeader.toLowerCase();
+    for (const process of ["a", "b"] as const) {
+      await page.route(plans, (route) =>
+        route.continue({ headers: { ...route.request().headers(), ...pinnedTo(process) } })
+      );
+      const answered = page.waitForResponse((response) => plans(new URL(response.url())));
+      const document = await page.goto("/projects/CLOSED/finished");
+      expect(JSON.parse(document?.headers()[attribution] ?? "{}")).toMatchObject({ process: "a" });
+      const response = await answered;
+      expect(response.status()).toBe(200);
+      expect(JSON.parse(response.headers()[attribution] ?? "{}")).toMatchObject({ process });
+      const payload = (await response.json()) as { items: Record<string, unknown>[] };
+      expect(payload.items).toHaveLength(1);
+      const record = payload.items[0];
+      expect(record).toMatchObject({ issue: issue.key, title: issue.title, failed_steps: 0 });
+      if (process === "a" || record?.attempts !== undefined) {
+        expect(record).toMatchObject({ attempts: 0, failures: 0, plans: [] });
+        console.log(`Finished plans from ${process}: current fields`);
+      } else {
+        expect(record).not.toHaveProperty("attempts");
+        expect(record).not.toHaveProperty("failures");
+        expect(record).not.toHaveProperty("plans");
+        console.log(`Finished plans from ${process}: legacy fields`);
+      }
+      const table = page.getByRole("table", { exact: true, name: "Finished issues" });
+      const link = table.getByRole("link", { exact: true, name: `${issue.key} ${issue.title}` });
+      await expect(link).toHaveAttribute("href", `/issues/${issue.key}`);
+      await page.unroute(plans);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+function buildsAnswer(path: string, serving: string, live: readonly string[]): unknown {
+  if (path === "/api/v1/dashboard/builds") return { live, serving };
+  return {
+    items: live.map((entry) => ({ entry, serving: entry === serving })),
+    limit: 50,
+    offset: 0,
+    total: live.length,
+  } satisfies PageOfDashboardBuildV2;
+}
+
 async function focusedTab(
   browser: Browser,
-  process: DispatchProcess
-): Promise<{ readonly page: Page; readonly builds: unknown }> {
+  process: DispatchProcess,
+  live: readonly string[]
+): Promise<Page> {
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: process }]);
   await signIn(context, "alice");
   const page = await context.newPage();
-  const answered = page.waitForResponse(
-    (response) => new URL(response.url()).pathname === "/api/v1/dashboard/builds"
+  const answered = page.waitForResponse((response) =>
+    ["/api/v1/dashboard/builds", "/api/v2/dashboard-builds"].includes(
+      new URL(response.url()).pathname
+    )
   );
   await measuredLoad(page, given.dists[process], process, process, "focused tab", () =>
     page.goto("/")
@@ -1448,7 +1529,9 @@ async function focusedTab(
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   const response = await answered;
   expect(response.status()).toBe(200);
-  const builds: unknown = await response.json();
+  expect(await response.json(), "the builds that the page itself was told of").toEqual(
+    buildsAnswer(new URL(response.url()).pathname, given.dists[process].entry, live)
+  );
   await response.finished();
   await page.evaluate(async () => {
     for (let frame = 0; frame < 3; frame++) {
@@ -1457,18 +1540,15 @@ async function focusedTab(
       await promise;
     }
   });
-  return { builds, page };
+  return page;
 }
 
 test("a tab of build A focused while A and B are both live shows no new-version notice", async ({
   browser,
 }) => {
-  const { builds: answer, page } = await focusedTab(browser, "a");
+  const { a, b } = given.dists;
+  const page = await focusedTab(browser, "a", [...new Set([a.entry, b.entry])].sort());
   try {
-    expect(answer).toEqual({
-      live: [...new Set([given.dists.a.entry, given.dists.b.entry])].sort(),
-      serving: given.dists.a.entry,
-    });
     await expect(heading(page, "Inbox")).toBeVisible();
     expect(await page.getByRole("status", { name: "A new version is available" }).count()).toBe(0);
   } finally {
@@ -1496,9 +1576,7 @@ test("a tab of build B focused once only build A is live shows the new-version n
   let page: Page | undefined;
   try {
     expect(moved, "B's registry row").not.toEqual([]);
-    const tab = await focusedTab(browser, "b");
-    page = tab.page;
-    expect(tab.builds).toEqual({ live: [a.entry], serving: b.entry });
+    page = await focusedTab(browser, "b", [a.entry]);
     const notice = page.getByRole("status", { name: "A new version is available" });
     if (given.verdict.verdict === "one build") {
       await expect(heading(page, "Inbox")).toBeVisible();

@@ -370,6 +370,11 @@ func (s *Service) refreshSettledAnchors(ctx context.Context, tx pgx.Tx, artifact
 }
 
 func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, actor model.Actor, decided string, settled, unversioned bool) error {
+	if unversioned {
+		if err := oweDocumentWindows(ctx, tx, artifactID); err != nil {
+			return err
+		}
+	}
 	var surviving []string
 	if settled {
 		surviving = anchorMarkIDs(tree)
@@ -430,9 +435,7 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 		}
 		changed = append(changed, changedAnchor{mark: mark, refresh: refresh, comment: anchorTable(mark.markType) == "comments"})
 	}
-	if s.afterAnchorRefresh != nil {
-		s.afterAnchorRefresh(artifactID, len(changed))
-	}
+	s.serviceSeams.runAfterAnchorRefresh(artifactID, len(changed))
 	ledger := queueFor(ctx, tx)
 	written := make([]changedAnchor, 0, len(changed))
 	for _, anchor := range changed {

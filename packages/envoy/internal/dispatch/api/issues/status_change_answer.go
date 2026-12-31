@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -33,37 +34,30 @@ func (s *Server) projectStatusChange(ctx context.Context, named string, issue *m
 	if (issue == nil && len(changed) == 0) || !core.ViewerHidesRows(ctx) {
 		return changed
 	}
-	keys := make([]*string, len(changed))
-	fields := make([]**string, 0, 2+4*len(changed))
-	lists := make([]*[]string, 0, 1+len(changed))
+	changed = slices.Clone(changed)
+	var projection core.IssueKeyProjection
 	if issue != nil {
-		fields = append(fields, &issue.Parent, &issue.PriorityFrom)
-		lists = append(lists, &issue.UnmetBlockers)
+		projection.Issue(issue)
 	}
+	keys := make([]string, 0, len(changed))
 	for i := range changed {
 		entry := &changed[i]
-		keys[i] = &entry.Key
-		if issue == nil || entry.Key != issue.Key {
-			fields = append(fields, &keys[i])
-		}
-		fields = append(fields, &entry.Parent)
+		keys = append(keys, entry.Key)
+		projection.Fields = append(projection.Fields, &entry.Parent)
 		if entry.Issue != nil {
-			fields = append(fields, &entry.Issue.Parent, &entry.Issue.PriorityFrom)
-			lists = append(lists, &entry.Issue.UnmetBlockers)
+			projection.Issue(entry.Issue)
 		}
 	}
+	withheld := core.WithheldIssueKeys(ctx, s.Deps.Store.Pool, append(keys, projection.Keys()...))
+	projection.Withhold(withheld)
 	below, err := core.BelowHiddenIssues(ctx, s.Deps.Store.Pool, named)
 	if err != nil {
 		slog.WarnContext(ctx, "dispatch: omit unverified issues from a status change's reply", "route", core.RouteName(ctx), "error", err)
 	}
-	core.ProjectIssueKeys(ctx, s.Deps.Store.Pool, lists, fields...)
-	seen := make([]core.StatusChangeEntry, 0, len(changed))
-	for i, entry := range changed {
-		if keys[i] != nil && (entry.Key == named || err == nil && !below[entry.Key]) {
-			seen = append(seen, entry)
-		}
-	}
-	return seen
+	return slices.DeleteFunc(changed, func(entry core.StatusChangeEntry) bool {
+		answered := issue != nil && entry.Key == issue.Key
+		return !answered && withheld(entry.Key) || entry.Key != named && (err != nil || below[entry.Key])
+	})
 }
 
 // It shapes the handler's refusals and the keyed layer's (refuseStatusChangeKey); every other
@@ -86,6 +80,9 @@ func (s *Server) WriteStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 	if decodeErr := json.Unmarshal(refused.Body.Bytes(), &body); decodeErr != nil {
 		s.WriteStatusChangeRefusal(w, r, fmt.Errorf("read the refusal of a status change: %w", decodeErr), changed)
 		return
+	}
+	if refused.Code == apicode.WriteConflict {
+		body.Error = "another write of the dependency graph was in the way of this one; the changes that this answer lists stand. Send the request again to go on after them. If it has an expected_sequence and no Idempotency-Key, read the issue first and send its new last_seq"
 	}
 	maps.Copy(w.Header(), refused.HeaderForAPI)
 	core.WriteBody(w, r, refused.Code, refused.CallStatus, func(name string) any {

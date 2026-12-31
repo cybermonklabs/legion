@@ -30,13 +30,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Status: http.StatusCreated, Response: core.CommentWriteResponse{}, Advice: displaymodel.WriteAdvice{},
 			Refusals: append(core.AnchorRefusalAnswers(), core.UploadPreconditionRefusalAnswers()...),
 		},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		Delegation: core.DelegationIssueCommentForAPI,
+		Scope:      core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		Replay: core.ReplayRecovered(s, s.ReplayComment),
 		Refusals: core.CommentWriteRefusals(
 			core.IssueMissingRefusal, core.IssueClosedRefusal, core.RetiredDecisionsWrittenRefusal,
 			core.DocumentPreconditionRefusal, core.AnchorDocumentMissingRefusal,
 			core.UnderRefusal, core.AfterRefusal, core.RespondsToRefusal,
 		),
-		RefusalForm: core.RefusalProblem,
 	}
 })

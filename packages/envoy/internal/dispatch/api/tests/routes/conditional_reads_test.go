@@ -33,13 +33,14 @@ var routeCacheControls = map[string]string{
 }
 
 var routesWithTheirOwnValidator = map[string]bool{
-	"GET /api/v2/artifacts/{id}/comments": true,
-	"GET /api/v2/comments/{id}/body":      true,
-	"GET /api/v2/issues/{key}/comments":   true,
-	"GET /api/v2/issues/{key}/events":     true,
-	"GET /api/v2/issues/{key}/references": true,
-	"GET /api/v2/me/inbox":                true,
-	"GET /api/v2/reference-targets":       true,
+	"GET /api/v2/artifacts/{id}/comments":      true,
+	"GET /api/v2/comments/{id}/body":           true,
+	"GET /api/v2/issues/{key}/comments":        true,
+	"GET /api/v2/issues/{key}/comment-threads": true,
+	"GET /api/v2/issues/{key}/events":          true,
+	"GET /api/v2/issues/{key}/references":      true,
+	"GET /api/v2/me/inbox":                     true,
+	"GET /api/v2/reference-targets":            true,
 }
 
 type conditionalRead func(gzip bool, ifNoneMatch string) *httptest.ResponseRecorder
