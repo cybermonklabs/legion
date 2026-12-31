@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -83,13 +84,9 @@ func TestAnEarlierReleasesDatabaseMigratesWithoutPgTextsearch(t *testing.T) {
 					ranking.Ranker(), ranking.Reason(), err, serverOffersNoTextsearch)
 			}
 			built, err := store.BuildSearchIndexes(ctx)
-			want := []SearchIndexBuildResult{
-				{Name: "search_items_kind_written_at", Outcome: SearchIndexBuilt},
-				{Name: SearchAuthorIndex, Outcome: SearchIndexBuilt},
-				{Name: "search_items_search", Outcome: SearchIndexBuilt},
-			}
-			if err != nil || !slices.Equal(built, want) {
-				t.Errorf("BuildSearchIndexes built %+v, %v; want the indexes that are no bm25 index, %+v", built, err, want)
+			want := slices.DeleteFunc(searchIndexBuildResults(), func(built SearchIndexBuildResult) bool { return strings.Contains(built.Name, "bm25") })
+			if err != nil || !slices.Equal(built, want) || len(want) != 6 {
+				t.Errorf("BuildSearchIndexes built %+v, %v; want the six indexes that are no bm25 index, %+v", built, err, want)
 			}
 			requireSearchIndexesReady(t, store, true, "with the indexes of the built-in ranking built")
 			applications := appliedMigrations(t, store)

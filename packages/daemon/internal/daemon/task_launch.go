@@ -230,7 +230,7 @@ func (w *workflowRuntime) settleRefusedLaunch(ctx context.Context, client dispat
 		return err
 	}
 	w.deferTaskLaunch(launch, revision, errors.Join(refusal, err))
-	return nil
+	return w.custodyRefusals.refused(ctx, launch.Claim, launch, refusal)
 }
 
 func (w *workflowRuntime) deferTaskLaunch(launch store.SavedTaskLaunch, revision int64, reason error) {
@@ -390,13 +390,21 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 		if c.UnfinishedLaunch() || found && taskProcessSearchOwed(c, []store.SavedTaskLaunch{launch}) {
 			s := supervision{supervisor: sup, runtime: sup.deps.Runtime}
-			if _, err := s.recoverUnfinishedTaskProcess(ctx, m); err != nil {
+			if _, err := s.recoverUnfinishedTaskProcess(ctx, m, true); err != nil {
+				if held := (unprovedEnd{}); errors.As(err, &held) {
+					return errors.Join(err, w.noticeUnprovedTaskEnd(ctx, held.launch, err))
+				}
 				return err
 			}
+			w.unprovedEnds.Delete(launch.TaskLaunch)
 			c = m.View().Claim
 			if found && !isOutsideTaskLaunch(launch) && c.Locator == nil && launch.ProcessLocator == nil && launch.Session == "" {
 				launch.ProcessGeneration = 0
 			}
+		}
+		if launch.ProcessGeneration == c.Generation && c.Locator != nil && c.ProcessEndedAt().IsZero() {
+			// The claim runs the start, so an earlier look that had no answer says nothing more.
+			w.unprovedEnds.Delete(launch.TaskLaunch)
 		}
 		if found && launch.EndedAt == nil && launch.ProcessGeneration == c.Generation && !c.ProcessEndedAt().IsZero() {
 			outside := isOutsideTaskLaunch(launch)
@@ -799,7 +807,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		return w.settleRefusedLaunch(ctx, client, issue, snapshot.Revision, slot, launch, err)
 	}
 	if err != nil {
-		return err
+		return errors.Join(err, w.custodyRefusals.refused(ctx, worker, launch, err))
 	}
 	if confirmed.Placement == nil {
 		return errors.New("Dispatch returned no task launch placement")
@@ -832,8 +840,12 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		byCommand = processByCommand
 	}
 	noDelivery = byCommand
+	branch, err := w.taskLaunchBranch(ctx, snapshot, attempt, launch, *confirmed.Placement)
+	if err != nil {
+		return err
+	}
 	text, err := renderTaskLaunchBrief(snapshot, attempt, launch, confirmed,
-		taskTextOptions{CommentReviews: sup.deps.CommentReviews, TaskByCommand: byCommand})
+		taskTextOptions{CommentReviews: sup.deps.CommentReviews, TaskByCommand: byCommand, Branch: branch})
 	if err != nil {
 		return err
 	}
@@ -843,12 +855,13 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			w.custodyRefusals.note(w.log, launch.TaskLaunch, err)
 			var refused *dispatch.Error
 			if errors.As(err, &refused) && refused.Status == http.StatusConflict {
-				return fmt.Errorf("bind task text for %s attempt %s launch %d: %w", launch.Issue, launch.Attempt, launch.Launch, err)
+				return errors.Join(fmt.Errorf("bind task text for %s attempt %s launch %d: %w", launch.Issue, launch.Attempt, launch.Launch, err),
+					w.custodyRefusals.refused(ctx, worker, launch, err))
 			}
-			return nil
+			return w.settleRefusedLaunch(ctx, client, issue, snapshot.Revision, slot, launch, err)
 		}
 		if err != nil {
-			return err
+			return errors.Join(err, w.custodyRefusals.refused(ctx, worker, launch, err))
 		}
 		if bound.Placement == nil || *bound.Placement != *confirmed.Placement {
 			return store.ErrTaskCustodyChanged
@@ -1025,7 +1038,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	var mismatch runtime.MissingCheckout
 	if !errors.As(err, &mismatch) || mismatch.CheckoutMismatchRevision() != confirmed.Placement.Revision ||
 		confirmed.Placement.Revision == "" && (tmuxRuntime == nil || launchSpec.ImportedWorktree == "") {
-		return err
+		return errors.Join(err, w.custodyRefusals.refused(ctx, worker, launch, err))
 	}
 	if err := w.bootStore.RecordTaskCheckoutMismatch(ctx, launch, m.View().Claim.Generation); err != nil {
 		return err
@@ -1872,7 +1885,7 @@ func (w *workflowRuntime) endOutsideTaskScope(ctx context.Context, launch store.
 		if readErr == nil && saved.BindingID == launch.BindingID && saved.ScopeEnd != nil {
 			return nil
 		}
-		return errors.Join(err, readErr)
+		return errors.Join(err, readErr, w.noticeUnprovedTaskEnd(ctx, launch, err))
 	}
 	end := runtime.Observation{Locator: *launch.ProcessLocator, Kind: runtime.Gone, At: w.clockNow()}
 	if observed != nil {
@@ -1965,7 +1978,7 @@ func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch stor
 	}
 	if c.UnfinishedLaunch() || c.State == supervise.StateFailed && c.Locator == nil || taskProcessSearchOwed(c, []store.SavedTaskLaunch{launch}) {
 		s := supervision{supervisor: sup, runtime: sup.deps.Runtime}
-		if _, err := s.recoverUnfinishedTaskProcess(ctx, m); err != nil {
+		if _, err := s.recoverUnfinishedTaskProcess(ctx, m, true); err != nil {
 			return err
 		}
 		if m.View().Claim.Locator == nil {

@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
@@ -133,6 +134,11 @@ func (s *clickhouseCodeStore) coverReplicas(ctx context.Context) (int, error) {
 	return len(registered), nil
 }
 
+const (
+	readsAfterKill = 20
+	pauseAfterKill = 50 * time.Millisecond
+)
+
 const runningStatements = `SELECT query_id FROM system.processes WHERE user = currentUser() AND query_id != queryID()` + jsonRows
 
 func endEarlierStatements(ctx context.Context, replica replicaClient) error {
@@ -156,13 +162,20 @@ func endEarlierStatements(ctx context.Context, replica replicaClient) error {
 	if err := replica.client.Exec(ctx, "KILL QUERY WHERE user = currentUser() AND query_id IN ("+quotedList(ids)+") SYNC"); err != nil {
 		return fmt.Errorf("kill the job's statements %v running on %s: %w", ids, replica.address, err)
 	}
-	if ids, err = running(); err != nil {
-		return fmt.Errorf("read the job's statements running on %s after the kill: %w", replica.address, err)
+	for range readsAfterKill {
+		if ids, err = running(); err != nil {
+			return fmt.Errorf("read the job's statements running on %s after the kill: %w", replica.address, err)
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(pauseAfterKill):
+		}
 	}
-	if len(ids) > 0 {
-		return fmt.Errorf("the job's statements %v still run on %s after the kill", ids, replica.address)
-	}
-	return nil
+	return fmt.Errorf("the job's statements %v still run on %s after the kill", ids, replica.address)
 }
 
 func (s *clickhouseCodeStore) newestStamp(ctx context.Context, repository string) (int64, error) {
