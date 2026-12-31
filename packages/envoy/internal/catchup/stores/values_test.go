@@ -42,8 +42,6 @@ func sizedRecord(t *testing.T, body []byte, size int) []byte {
 	return []byte(start + strings.Repeat("a", padding) + end)
 }
 
-// fullSession fills each published list. Its copies come from a log that is gone: only then does each
-// position carry a log_id of its own, which is the longer form.
 func fullSession() Session {
 	const last = uint64(9_007_199_254_740_991)
 	mailbox, log, store := strings.Repeat("m", 97), strings.Repeat("l", 97), strings.Repeat("s", 64)
