@@ -346,6 +346,7 @@ type SessionConsumerStart struct {
 	Name           string
 	CreatedAt      time.Time
 	Created        bool
+	FoundGone      bool
 	Adopted        bool
 	Updated        bool
 	StartSeq       uint64
@@ -485,7 +486,10 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 // then takes the record back empty; a deregistration's delete writes its own record over it. A
 // record that a delete wrote, or none, leaves the consumer to the session's next
 // registration, and the restart answers ErrSessionConsumerNotFound. A read of the record that
-// fails fails the restart, which creates nothing.
+// fails fails the restart, which creates nothing. A restart that found the consumer gone with no
+// start pending says FoundGone where its read of the record failed or found a mark, beside the
+// error of that read or of its create too, so its caller can count the session as without a
+// consumer from that find on; ErrSessionConsumerNotFound is that find itself and says no more.
 func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
 	return s.restartAtFloor(ctx, sessionID, subjects, dropNothing)
 }
@@ -684,6 +688,7 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 	var startSeq uint64
 	redeliver := false
 	var prior *jetstream.ConsumerInfo
+	foundGone := false
 	switch {
 	case err == nil:
 		startSeq = ackFloor(info) + 1
@@ -719,13 +724,13 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 		if !ok {
 			floor, mark, marked, readErr := s.restartMarkedFloor(ctx, sessionID, stream.wait)
 			if readErr != nil {
-				return SessionConsumerStart{}, readErr
+				return SessionConsumerStart{FoundGone: true}, readErr
 			}
 			if !marked {
 				return SessionConsumerStart{}, err
 			}
 			s.holdRestartRecord(name, mark)
-			pending = floor + 1
+			pending, foundGone = floor+1, true
 		}
 		startSeq = pending
 	default:
@@ -733,10 +738,10 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 	}
 	start, err := s.create(ctx, sessionID, name, filters, consumerStart{seq: startSeq, judged: judged, pastEnd: pastEnd})
 	if err != nil {
-		return SessionConsumerStart{}, err
+		return SessionConsumerStart{FoundGone: foundGone}, err
 	}
 	s.setPendingStart(name, 0)
-	start.Redeliver = redeliver
+	start.Redeliver, start.FoundGone = redeliver, foundGone
 	if prior != nil {
 		start = start.withPrior(prior)
 	}

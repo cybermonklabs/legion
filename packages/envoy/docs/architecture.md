@@ -1765,6 +1765,7 @@ A purge stores each consumer's acknowledgement floor at the stream's first seque
 ### Consumers and restarts
 
 `envoy_sessions_without_consumer` counts the sessions whose relay on this listener found no consumer (`restartFailed`'s `ErrSessionConsumerNotFound`) and that have not registered since, and `envoy_session_consumer_missing_total` counts each time a session's consumer went missing.
+A relay whose restart finds the consumer gone and then cannot read the session's resume record, or finds a restart's mark there, counts that find too (`bus.SessionConsumerStart.FoundGone`), whether or not its create from the mark lands, so a session whose read or create fails again and again stays counted until a create lands.
 
 A relay that finds no consumer, and no record that a restart marked, looks again 1, 3, 7, 15 and 30 s later (`lookAgain`), and pauses until the session's next registration only when the last look finds none.
 Another listener's restart may have deleted the consumer and not made it again yet.

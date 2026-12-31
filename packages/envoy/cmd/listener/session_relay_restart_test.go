@@ -397,6 +397,46 @@ func TestARelayThatLooksForItsConsumerHoldsNoRestartTurn(t *testing.T) {
 	requireFrames(t, standIn.receive(t, 1), item)
 }
 
+func TestARelayThatFindsItsConsumerGoneCountsTheSessionWhileItsCreateFromAMarkFails(t *testing.T) {
+	t.Parallel()
+	for _, fails := range []int{0, 2} {
+		t.Run(fmt.Sprintf("the create fails %d times", fails), func(t *testing.T) {
+			t.Parallel()
+			m := startConsumerToMiss(t)
+			m.settle(t)
+			failed := failCreates(t, m.relayRig, m.sessionID, fails)
+			mark := mustJSON(t, bus.SessionResumeRecord{Floor: m.floor, StreamID: m.streamID(t), Restart: "the mark of a cut restart"})
+			if _, err := m.harness.client.JS().Publish(bus.SessionResumeSubject(m.sessionID), mark); err != nil {
+				t.Fatalf("store the mark of a restart that another listener cut before its create: %v", err)
+			}
+			m.finds++
+			awaitSessionConsumerStored(t, m.harness.client.Conn, m.sessionID)
+			if err := m.harness.client.JS().DeleteConsumer(bus.Stream, fixedConsumerName(t, m.sessionID)); err != nil {
+				t.Fatalf("delete the consumer of %s under its pull, as the cut restart did: %v", m.sessionID, err)
+			}
+			awaitLines(t, m.relayRig, "session relay pull ended; restarting at the ack floor", m.sessionID, 1)
+			at := m.fake.Now().Add(relayRetryFirst)
+			m.stored = nil
+			for range 2 {
+				item, _ := m.storeEvent(t, m.agent)
+				m.stored = append(m.stored, item)
+			}
+			m.fake.AwaitArmedAt(t, "the relay's retry after its pull ended", at)
+			m.fake.Set(at)
+			retry := 2 * relayRetryFirst
+			for range fails {
+				awaitCreateFailure(t, failed)
+				awaitCounts(t, m.met, outcomeCounts{consumerMissingMetric: 1, sessionsWithoutConsumerMetric: 1})
+				at = at.Add(retry)
+				m.fake.AwaitArmedAt(t, "the relay's retry after its create from the mark failed", at)
+				m.fake.Set(at)
+				retry *= 2
+			}
+			m.requireRelayed(t)
+		})
+	}
+}
+
 func requireNoConsumer(t *testing.T, consumers *bus.SessionConsumers, sessionID string) {
 	t.Helper()
 	if info, err := consumers.Info(context.Background(), sessionID); !errors.Is(err, bus.ErrSessionConsumerNotFound) {

@@ -1795,6 +1795,9 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
 		return bus.SessionConsumerStart{}, nil, relayRetry
 	}
+	if start.FoundGone {
+		m.consumerCounts().foundNone(ctx, sessionID)
+	}
 	if err == nil {
 		run.missingUntil = time.Time{}
 	}
@@ -2024,9 +2027,11 @@ const (
 // sessionConsumerCounts counts the session consumers this listener's relays found missing, and
 // each recreation of a session's consumer, which is no relay start. A session is without its
 // consumer from its relay's restart that found none (restartFailed's
-// bus.ErrSessionConsumerNotFound) until something gives it one again or its relay leaves this
-// listener: its next registration's consumer call (registered), a repair (repaired), a later
-// restart of its relay that finds or makes one (started), or the relay's end here (left). A
+// bus.ErrSessionConsumerNotFound), or that found it gone and could not read the session's resume
+// record or found a restart's mark there (bus.SessionConsumerStart.FoundGone), until something
+// gives it one again or its relay leaves this listener: its next registration's consumer call
+// (registered), a repair (repaired), a later restart of its relay that finds or makes one
+// (started), or the relay's end here (left). A
 // start that keeps its consumer (the keep of RestartAtFloor, KeepListed) counts no restart. A nil
 // sessionConsumerCounts counts nothing: a test's delivery that reads no count.
 type sessionConsumerCounts struct {

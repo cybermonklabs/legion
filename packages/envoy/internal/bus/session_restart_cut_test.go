@@ -528,8 +528,8 @@ func TestARestartOfAnotherListenerMakesTheGoneConsumerFromACutRestartsRecordAlon
 				next.recordReadFault = row.readFault
 				next.pendingMu.Unlock()
 				start, restarted := next.RestartAtFloor(ctx, session, filters)
-				if !errors.Is(restarted, unreadable) {
-					t.Fatalf("the restart whose record read failed = %+v, %v; want %v, so that its relay tries again", start, restarted, unreadable)
+				if !errors.Is(restarted, unreadable) || !start.FoundGone {
+					t.Fatalf("the restart whose record read failed = %+v, %v; want %v, so that its relay tries again, and the consumer found gone, so that the relay counts the session without one", start, restarted, unreadable)
 				}
 				if _, err := next.Info(ctx, session); !errors.Is(err, ErrSessionConsumerNotFound) {
 					t.Fatalf("the consumer of %s reads %v after that restart, want none", session, err)
@@ -546,8 +546,8 @@ func TestARestartOfAnotherListenerMakesTheGoneConsumerFromACutRestartsRecordAlon
 			}
 			start, restarted := next.RestartAtFloor(ctx, session, filters)
 			if !row.made {
-				if !errors.Is(restarted, ErrSessionConsumerNotFound) {
-					t.Fatalf("the restart = %+v, %v; want %v, which leaves the consumer to the session's next registration", start, restarted, ErrSessionConsumerNotFound)
+				if !errors.Is(restarted, ErrSessionConsumerNotFound) || start.FoundGone {
+					t.Fatalf("the restart = %+v, %v; want %v, which leaves the consumer to the session's next registration and is the relay's own find", start, restarted, ErrSessionConsumerNotFound)
 				}
 				if _, err := next.Info(ctx, session); !errors.Is(err, ErrSessionConsumerNotFound) {
 					t.Fatalf("the consumer of %s reads %v after the restart, want none", session, err)
@@ -557,8 +557,8 @@ func TestARestartOfAnotherListenerMakesTheGoneConsumerFromACutRestartsRecordAlon
 			if !recorded || floor == 0 {
 				t.Fatalf("control: the cut restart left floor %d, held %t; want a floor above 0 of this stream, so that the start it gives is not the stream's first", floor, recorded)
 			}
-			if restarted != nil || !start.Created || start.StartSeq != floor+1 {
-				t.Fatalf("the restart = %+v, %v; want the consumer made at the record's floor %d plus 1", start, restarted, floor)
+			if restarted != nil || !start.Created || start.StartSeq != floor+1 || !start.FoundGone {
+				t.Fatalf("the restart = %+v, %v; want the consumer found gone and made at the record's floor %d plus 1", start, restarted, floor)
 			}
 			requireNext(t, pullSession(t, next, session), held, "the message the cut restart left unconfirmed")
 		})
@@ -583,8 +583,8 @@ func TestARestartThatLosesItsCreateFromAMarkToARegistrationKeepsTheRegistrations
 	if registered != nil {
 		t.Fatalf("control: the registration at another listener: %v", registered)
 	}
-	if !errors.Is(restarted, jetstream.ErrConsumerExists) {
-		t.Fatalf("the restart whose create met the registration's consumer = %+v, %v; want %v, which its relay retries", start, restarted, jetstream.ErrConsumerExists)
+	if !errors.Is(restarted, jetstream.ErrConsumerExists) || !start.FoundGone {
+		t.Fatalf("the restart whose create met the registration's consumer = %+v, %v; want %v, which its relay retries, with the consumer found gone", start, restarted, jetstream.ErrConsumerExists)
 	}
 	retried, err := next.RestartAtFloor(ctx, session, filters)
 	if err != nil || retried.Created {
