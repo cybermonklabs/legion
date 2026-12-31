@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
+	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -36,7 +37,7 @@ func TestAFollowUpLeavesOutAnEarlierAnswerWhoseReadsThePersonMayNoLongerMake(t *
 	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable for the winter")
 	vault := testserver.CreateTestIssue(t, w.Alice, "VAULT", "Harbour code 4242 opens the east gate")
 	writer := &apitest.RecordedWriter{Answer: "[" + vault + "](1) says the harbour code is 4242."}
-	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, "", func(a *core.AgentListener) { api.ServerDepsForTest(api.AgentListenerSForTest(a)).ChangeWriter = writer })
+	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, "", testserver.AgentWrites(writer))
 
 	first := testserver.AskAndWait(t, w.Bob, api.GoingRunInputForTest{Words: "what is " + vault + " about", Line: "ask"})
 	asked := writer.Count()
@@ -67,7 +68,7 @@ func TestAQuestionThatSaysMeIsAskedForThePersonWhoAsks(t *testing.T) {
 	w := testserver.NewCommandWitness(t)
 	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable for the winter")
 	writer := &apitest.RecordedWriter{Answer: "Dispatch holds no answer to this."}
-	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, "", func(a *core.AgentListener) { api.ServerDepsForTest(api.AgentListenerSForTest(a)).ChangeWriter = writer })
+	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, "", testserver.AgentWrites(writer))
 	testserver.AskAndWait(t, w.Bob, api.GoingRunInputForTest{Words: "what is assigned to me", Line: "ask"})
 	if input := writer.Since(0); !strings.Contains(input, "The person asking is "+apitest.CommandWitnessBob) {
 		t.Fatalf("the writer was not told who asks:\n%s", input)
@@ -87,7 +88,7 @@ func TestCommandBarAnswersNothingFromAProjectThePersonMayNotSee(t *testing.T) {
 	writer := &apitest.RecordedWriter{Answer: question.NoAnswer + "."}
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"listing", "table"},
 		Picks: map[string]string{"scope": "all", "group": "project", "shape": "table", "status": "any", "assignee": "any", "label": "any"}}, "",
-		func(a *core.AgentListener) { api.ServerDepsForTest(api.AgentListenerSForTest(a)).ChangeWriter = writer })
+		testserver.AgentWrites(writer))
 
 	words := "what is " + vault + " about, and how many issues does each project have"
 	for _, reader := range []struct {
@@ -135,12 +136,12 @@ func TestTheCommandBarReadsOnlyTheRoutesItIsGiven(t *testing.T) {
 	ctx, w := t.Context(), testserver.NewCommandWitness(t)
 	key := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable for the winter")
 	w.Ask(t, api.GoingRunInputForTest{Words: "what is open on the ferry", Line: "ask"})
-	planner := core.ServerChangePlannerForTest(w.Server.Server, ctx)
-	claim, refusal := core.AgentListenerClaimForTest(planner, ctx, agentwire.ClaimRequest{Instance: "mounted-reads"})
+	agent, listener := testserver.AgentOf(w.Server, ctx)
+	claim, refusal := core.AgentListenerClaimForTest(listener, ctx, agentwire.ClaimRequest{Instance: "mounted-reads"})
 	if refusal != nil || claim.Run == nil {
 		t.Fatalf("claim the run: %+v, %v", claim, refusal)
 	}
-	work := *core.NewQuestionWorkForTest(core.QuestionWorkFieldsForTest{ChangeWork: core.NewChangeWorkForTest(core.ChangeWorkFieldsForTest{A: planner, Run: *claim.Run})})
+	work := goingagent.NewWork(agent, *claim.Run).Question()
 	for _, read := range []struct {
 		path    string
 		mounted bool
@@ -176,6 +177,8 @@ func TestTheFirstLineIsWhatTheTypedDecisionsReadInTheWords(t *testing.T) {
 		{"how many open bugs are there", []string{"asks"}, question.LineAsk},
 		{"close FERRY-1", []string{"op:status"}, question.LineDo},
 		{"post a comment that the ramp is fixed", []string{"beyond"}, question.LineDo},
+		{"draft a release note for FERRY-1", []string{"beyond", question.Drafts}, question.LineAsk},
+		{"translate the ramp note into French", []string{question.Drafts}, question.LineAsk},
 		{"the ramp sticks in frost, make it a bug", []string{"op:create"}, question.LineFile},
 		{"why is FERRY-1 late, and close it", []string{"asks", "op:status"}, question.LineDo},
 		{"FERRY-1", []string{"asks"}, question.LineSearch},
@@ -222,7 +225,7 @@ func TestWordsThatAskAndChangeAreAnsweredBeforeThePlan(t *testing.T) {
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry ramp sticks in frost")
 	writer := &apitest.RecordedWriter{Answer: "[" + issue + "](1) waits for a spare part."}
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"asks", "op:status"}, Picks: map[string]string{"status:" + issue: "done"}},
-		"", func(a *core.AgentListener) { api.ServerDepsForTest(api.AgentListenerSForTest(a)).ChangeWriter = writer })
+		"", testserver.AgentWrites(writer))
 	path := w.Ask(t, api.GoingRunInputForTest{Words: "why is " + issue + " still open, and close it", Line: "do"})
 	if run := w.Reaches(t, path, "waiting"); run.Plan == nil || len(run.Plan.Rows) != 1 {
 		t.Fatalf("the run waits with %+v, want a plan of one row", run.Plan)
@@ -243,7 +246,9 @@ func TestAQuestionThatAsksForNoChangeEndsOnItsAnswer(t *testing.T) {
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry ramp sticks in frost")
 	writer := &apitest.RecordedWriter{Answer: "[" + issue + "](1) waits for a spare part."}
 	script := testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"asks"}}, "",
-		func(a *core.AgentListener) { api.ServerDepsForTest(api.AgentListenerSForTest(a)).ChangeWriter = writer })
+		func(_ *goingagent.Agent, a *core.AgentListener) {
+			api.ServerDepsForTest(api.AgentListenerSForTest(a)).ChangeWriter = writer
+		})
 	answered := w.Ask(t, api.GoingRunInputForTest{Words: "why is " + issue + " still open", Line: "do"})
 	if run := w.Reaches(t, answered, "done"); run.Plan != nil {
 		t.Fatalf("a question that asks for no change made a plan: %+v", run.Plan)
@@ -256,6 +261,22 @@ func TestAQuestionThatAsksForNoChangeEndsOnItsAnswer(t *testing.T) {
 	w.Reaches(t, unasked, "done")
 	if got := w.Replies(t, unasked); !strings.HasPrefix(got, "I can create or split issues") {
 		t.Fatalf("words that ask nothing and change nothing replied %q, want the planner's offer of what it can change", got)
+	}
+}
+
+func TestADraftForThePersonToReadIsWrittenWithNoPlan(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry ramp sticks in frost")
+	writer := &apitest.RecordedWriter{Answer: "Release note: the ferry ramp no longer sticks in frost ([" + issue + "](1))."}
+	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"beyond", question.Drafts}}, "",
+		testserver.AgentWrites(writer))
+	path := w.Ask(t, api.GoingRunInputForTest{Words: "draft a release note for " + issue, Line: "do"})
+	if run := w.Reaches(t, path, "done"); run.Plan != nil {
+		t.Fatalf("a request for a draft made a plan: %+v", run.Plan)
+	}
+	if got, want := w.Replies(t, path), "Release note: the ferry ramp no longer sticks in frost (["+issue+"](dispatch://"+issue+"))."; got != want {
+		t.Fatalf("a request for a draft replied %q, want the draft, %q", got, want)
 	}
 }
 
@@ -287,7 +308,9 @@ func TestAStreamedDraftTheCheckRefusesIsReplacedByTheNextDraft(t *testing.T) {
 	second := "[" + issue + "](1) waits for a spare part."
 	writer := &streamedDrafts{drafts: []string{"[" + issue + "](1) waits for 9 spare parts.", second}}
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"asks"}}, "",
-		func(a *core.AgentListener) { api.ServerDepsForTest(api.AgentListenerSForTest(a)).Answerer = writer })
+		func(_ *goingagent.Agent, a *core.AgentListener) {
+			api.ServerDepsForTest(api.AgentListenerSForTest(a)).Answerer = writer
+		})
 	path := w.Ask(t, api.GoingRunInputForTest{Words: "why is " + issue + " still open", Line: "ask"})
 	w.Reaches(t, path, "done")
 	if got, want := w.Replies(t, path), "["+issue+"](dispatch://"+issue+") waits for a spare part."; got != want {
@@ -312,7 +335,9 @@ func TestAQuestionAndAnUnclearChangeKeepTheAnswerAndThenThePlannersQuestion(t *t
 	answer := "Dispatch holds no answer to this."
 	writer := &apitest.RecordedWriter{Answer: answer}
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"asks", "op:status", "key:" + unknown}}, "",
-		func(a *core.AgentListener) { api.ServerDepsForTest(api.AgentListenerSForTest(a)).ChangeWriter = writer })
+		func(_ *goingagent.Agent, a *core.AgentListener) {
+			api.ServerDepsForTest(api.AgentListenerSForTest(a)).ChangeWriter = writer
+		})
 	path := w.Ask(t, api.GoingRunInputForTest{Words: "is " + unknown + " still open, and close it", Line: "do"})
 	run := w.Reaches(t, path, "done")
 	rows, err := w.Db.Pool.Query(t.Context(), `select coalesce(data->>'then', '') || ': ' || (data->>'text') from going_run_events
@@ -338,12 +363,12 @@ func TestAnAnswerBeforeAPlanIsNotWrittenAgainAfterARestart(t *testing.T) {
 	ctx, w := t.Context(), testserver.NewCommandWitness(t)
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry ramp sticks in frost")
 	path := w.Ask(t, api.GoingRunInputForTest{Words: "why is " + issue + " still open, and close it", Line: "do"})
-	planner := core.ServerChangePlannerForTest(w.Server.Server, ctx)
-	claim, refusal := core.AgentListenerClaimForTest(planner, ctx, agentwire.ClaimRequest{Instance: "before-restart"})
+	agent, listener := testserver.AgentOf(w.Server, ctx)
+	claim, refusal := core.AgentListenerClaimForTest(listener, ctx, agentwire.ClaimRequest{Instance: "before-restart"})
 	if refusal != nil || claim.Run == nil {
 		t.Fatalf("claim the run: %+v, %v", claim, refusal)
 	}
-	if err := core.ChangeWorkShowForTest((core.NewChangeWorkForTest(core.ChangeWorkFieldsForTest{A: planner, Run: *claim.Run})), ctx, "Replied", core.GoingReplyFrameForTest,
+	if err := goingagent.NewWork(agent, *claim.Run).Question().Show(ctx, question.FrameReply,
 		map[string]string{"text": "Answered before the restart.", "then": question.ThenPlan}); err != nil {
 		t.Fatal(err)
 	}
@@ -352,7 +377,7 @@ func TestAnAnswerBeforeAPlanIsNotWrittenAgainAfterARestart(t *testing.T) {
 	}
 	writer := &apitest.RecordedWriter{Answer: "Answered again."}
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"asks", "op:status"}, Picks: map[string]string{"status:" + issue: "done"}},
-		"", func(a *core.AgentListener) { api.ServerDepsForTest(api.AgentListenerSForTest(a)).ChangeWriter = writer })
+		"", testserver.AgentWrites(writer))
 	if run := w.Reaches(t, path, "waiting"); run.Plan == nil {
 		t.Fatal("the run after the restart waits with no plan")
 	}

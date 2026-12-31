@@ -52,7 +52,14 @@ import { useConversationHere } from "./features/conversation-tree/tree-here";
 import { TextAskBlockCard } from "./features/doc/AskBlockCard";
 import { HISTORY_PATH } from "./features/going/history/history-route";
 import { GoingOnPage } from "./features/going/page/GoingOnPage";
-import { SidePanel, usePanelCovers } from "./features/going/panel/SidePanel";
+import {
+  LazySidePanel,
+  PANEL_DOCKED_WIDTH,
+  preloadSidePanel,
+  usePanelCovers,
+  usePanelDocks,
+  usePanelOpen,
+} from "./features/going/panel/side-panel-loader";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { inboxSignInAddress } from "./features/inbox/entry-state";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
@@ -621,6 +628,9 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
     () => ({ onOpen: () => setBarOpen(true), open: barOpen }),
     [barOpen]
   );
+  useEffect(() => {
+    if (barOpen) void preloadSidePanel().catch(() => undefined);
+  }, [barOpen]);
   useRecordRecents();
   const [sidebarHidden, setSidebarHidden] = useUserPreference(
     "shell.sidebar",
@@ -645,6 +655,12 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
   const [agentColumnHidden, setAgentColumnHidden] = useState(false);
   const [agentColumnWidth, setAgentColumnWidth] = useState<number>(DEFAULT_COLUMN_WIDTH);
   const isCompactViewport = useMediaQuery(COMPACT_VIEWPORT_QUERY);
+  const panelDocks = usePanelDocks() && !isCompactViewport;
+  const [marginBesidePanel, setMarginBesidePanel] = useState(false);
+  if (!panelDocks && marginBesidePanel) setMarginBesidePanel(false);
+  const marginFolded = panelDocks ? !marginBesidePanel : marginHidden;
+  const foldMargin = (folded: boolean) =>
+    panelDocks ? setMarginBesidePanel(!folded) : setMarginHidden(folded);
   const workspace = useAgentWorkspace(user.login, isCompactViewport);
   useWorkspaceDocumentLinks(workspace.navigation);
   const [agentSheetOpen, setAgentSheetOpen] = useState(false);
@@ -666,10 +682,10 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
     location.search,
     conversationHere.tree && !issueFrame
   );
-  const marginRailShown = hasMargin && marginHidden;
+  const marginRailShown = hasMargin && marginFolded;
   const agentColumnShown = workspace.shown && !agentColumnHidden;
   const rightRailShown = marginRailShown || (workspace.shown && agentColumnHidden);
-  const marginColumnShown = hasMargin && !marginHidden;
+  const marginColumnShown = hasMargin && !marginFolded;
   const fullWidth = sidebarHidden && !marginColumnShown && !agentColumnShown;
   const mainLayoutClass =
     sidebarHidden && rightRailShown
@@ -754,6 +770,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
       window.localStorage.removeItem(key);
     })();
   }, [user.login, writePin]);
+  const panelOpen = usePanelOpen();
   const panelCovers = usePanelCovers();
   const panelInset =
     iconRailShown || (!isCompactViewport && sidebarHidden)
@@ -912,7 +929,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
           label: "Toggle margin",
           run: () => {
             armBarFor(document.activeElement);
-            setMarginHidden(!marginHidden);
+            foldMargin(!marginFolded);
           },
           when: () => !isCompactViewport && hasMargin,
         }
@@ -1208,15 +1225,22 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
           </main>
           <ErrorBoundary region="the margin" resetKey={location.pathname}>
             <MarginColumn
-              collapsed={marginHidden}
-              onCollapsedChange={setMarginHidden}
+              collapsed={marginFolded}
+              onCollapsedChange={foldMargin}
+              railRight={panelDocks ? PANEL_DOCKED_WIDTH : undefined}
               onWidthChange={setMarginWidth}
               width={marginWidth}
             />
           </ErrorBoundary>
         </PageReadTogether>
         <SearchPalette onClose={() => setBarOpen(false)} open={barOpen} />
-        <SidePanel inset={panelInset} />
+        {panelOpen ? (
+          <ErrorBoundary region="the side panel" resetKey={location.pathname}>
+            <Suspense fallback={null}>
+              <LazySidePanel inset={panelInset} />
+            </Suspense>
+          </ErrorBoundary>
+        ) : null}
         <div className="pointer-events-none fixed inset-x-0 bottom-3 z-40 flex flex-col items-center gap-2 px-4">
           <ErrorBoundary region="the command bar's page parts" resetKey={location.pathname}>
             <GoingOnPage barOpen={barOpen} onOpen={() => setBarOpen(true)} />

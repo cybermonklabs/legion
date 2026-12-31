@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -25,7 +24,7 @@ type conversation struct {
 func (w CommandWitness) Converse(t *testing.T, as http.Handler) *conversation {
 	t.Helper()
 	writer := &apitest.RecordedWriter{Answer: apitest.HarbourAnswer}
-	script := StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, "", func(a *core.AgentListener) { api.ServerDepsForTest(api.AgentListenerSForTest(a)).ChangeWriter = writer })
+	script := StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, "", AgentWrites(writer))
 	return &conversation{w: w, As: as, Writer: writer, Script: script}
 }
 

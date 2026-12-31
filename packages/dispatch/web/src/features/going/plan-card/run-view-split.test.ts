@@ -39,3 +39,31 @@ test("the page's first script reaches the plan card's drawing only on demand", (
   );
   expect(reached.filter((file) => file.startsWith("features/going/blocks/"))).toEqual([]);
 });
+
+test("the page's first script reaches the side panel only on demand", () => {
+  const reached = [...staticallyReached(join(SOURCES, "main.tsx"))].map((file) =>
+    relative(SOURCES, file)
+  );
+  expect(reached, "the walk reaches the panel's store").toContain(
+    "features/going/panel/panel-store.ts"
+  );
+  expect(reached).not.toContain("features/going/panel/SidePanel.tsx");
+});
+
+test("the Inbox and History reach the plan card's drawing only on demand", () => {
+  for (const page of [
+    "features/inbox/inbox-surface.tsx",
+    "features/going/history/HistoryPage.tsx",
+  ]) {
+    const reached = [...staticallyReached(join(SOURCES, page))].map((file) =>
+      relative(SOURCES, file)
+    );
+    expect(reached, `${page} reaches the run it draws`).toContain(
+      "features/going/plan-card/useRun.ts"
+    );
+    expect(
+      reached.filter((file) => file.startsWith("features/going/plan-card/PlanCard")),
+      page
+    ).toEqual([]);
+  }
+});

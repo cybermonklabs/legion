@@ -56,7 +56,7 @@ func TestARunThatEndsWithApprovedChangesUnmadeSaysWhichWereNotMade(t *testing.T)
 	before := w.Issues(t)
 	w.LastTryOf(t, path)
 	w.LapseMembershipInWrites(t, 1000)
-	w.PlannerCarriesOut(t, 0)
+	w.PlannerCarriesOut(t, lastTryAtOnce)
 	w.Unchanged(t, before)
 	var state, reason string
 	if err := w.Db.Pool.QueryRow(ctx, `select state, coalesce(stop_reason, '') from going_runs where id = $1::uuid`,
@@ -97,7 +97,7 @@ func TestTheLastTryOfAChangeThatMeetsAServerFaultKeepsItsLastNamedRefusal(t *tes
 				core.WriteJSON(out, http.StatusInternalServerError, core.ErrorBodyForTest{Code: apicode.InternalError.Name(), Error: "internal server error"})
 			})
 			(*api.ServerGoingWritesForTest(w.Server)) = faulty
-			w.PlannerCarriesOut(t, 0)
+			w.PlannerCarriesOut(t, lastTryAtOnce)
 			if row := w.ReadPlan(t, path).Rows[0]; row.State != "failed" || row.Reason != tc.told || writes != 2 {
 				t.Fatalf("after %d writes the change is %s %q, want failed %q after two", writes, row.State, row.Reason, tc.told)
 			}
@@ -163,7 +163,7 @@ func TestAChangeWhoseWriteCommitsAfterItsLastTryWasAnsweredIsDone(t *testing.T) 
 		}
 		_ = gate.Rollback(context.WithoutCancel(ctx))
 	}()
-	w.PlannerCarriesOut(t, 0)
+	w.PlannerCarriesOut(t, lastTryAtOnce)
 	testwait.Receive(t, "the commit to be let through", released)
 	w.RequireClosedOnce(t, path, issue)
 }
@@ -177,9 +177,9 @@ func TestALastTryWhoseIssuesStayLockedFailsEachOfTheirChangesWithItsReasonAndCar
 	w.LastTryOf(t, path)
 	hold := apitest.HoldIssueElsewhere(t, storetest.SecondProcess(t, w.Db), busy...)
 	planner, run := w.PlannerClaims(t, time.Minute)
-	*core.AgentListenerRunTimeForTest(planner) = 12 * time.Second
+	planner.RunTime = 12 * time.Second
 	started := time.Now()
-	core.AgentListenerWorkChangeForTest(planner, ctx, apitest.PlannerWitness, run)
+	planner.Work(ctx, run)
 	took := time.Since(started)
 	waiting, err := storetest.LockWaiters(ctx, hold.Tx)
 	if err != nil {
@@ -235,8 +235,8 @@ func TestALastTryGivesTheChangeAfterARefusedOneItsCallThoughEarlierChangesTookTi
 	})
 	*api.ServerGoingWritesForTest(w.Server) = later
 	planner, run := w.PlannerClaims(t, time.Minute)
-	*core.AgentListenerRunTimeForTest(planner) = 30 * time.Second
-	core.AgentListenerWorkChangeForTest(planner, t.Context(), apitest.PlannerWitness, run)
+	planner.RunTime = 30 * time.Second
+	planner.Work(t.Context(), run)
 	rows := w.Reaches(t, path, "done").Plan.Rows
 	held.Lock()
 	defer held.Unlock()
@@ -267,8 +267,8 @@ func TestALastTryWithMoreChangesThanItsTimeAllowsStoresEachAsFailedWithItsReason
 	})
 	*api.ServerGoingWritesForTest(w.Server) = slow
 	planner, run := w.PlannerClaims(t, time.Minute)
-	*core.AgentListenerRunTimeForTest(planner) = 2 * time.Second
-	core.AgentListenerWorkChangeForTest(planner, t.Context(), apitest.PlannerWitness, run)
+	planner.RunTime = 2 * time.Second
+	planner.Work(t.Context(), run)
 	rows := w.Reaches(t, path, "done").Plan.Rows
 	for i, row := range rows {
 		if row.State != "failed" || row.Reason != core.GoingRowUnwrittenWordsForTest {
@@ -302,8 +302,8 @@ func TestTheFinalWriteOfALastTryEndsInTimeToKeepItsOwnRefusal(t *testing.T) {
 	})
 	*api.ServerGoingWritesForTest(w.Server) = busy
 	planner, run := w.PlannerClaims(t, time.Minute)
-	*core.AgentListenerRunTimeForTest(planner) = 6 * time.Second
-	core.AgentListenerWorkChangeForTest(planner, t.Context(), apitest.PlannerWitness, run)
+	planner.RunTime = 6 * time.Second
+	planner.Work(t.Context(), run)
 	if row := w.Reaches(t, path, "done").Plan.Rows[0]; row.State != "failed" || row.Reason != "the issue stayed busy until the write's time ended" {
 		t.Fatalf("a final write answered only as its time ended left the change %s %q, want failed with that answer's refusal", row.State, row.Reason)
 	}
@@ -317,9 +317,9 @@ func TestAFinalCallThatEndsOnItsOwnLimitWithinItsShareStoresTheChangeAsFailed(t 
 	path := w.ApproveClose(t, issue)
 	before := w.Issues(t)
 	w.LastTryOf(t, path)
-	planner, run := w.PlannerClaims(t, 0)
+	planner, listener, run := w.PlannerClaimsOn(t, time.Nanosecond)
 	callTime := 2 * time.Second
-	*core.AgentListenerCallTimeForTest(planner) = callTime
+	*core.AgentListenerCallTimeForTest(listener) = callTime
 	gate, err := w.Db.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -332,7 +332,7 @@ func TestAFinalCallThatEndsOnItsOwnLimitWithinItsShareStoresTheChangeAsFailed(t 
 		t.Fatal(err)
 	}
 	started := time.Now()
-	core.AgentListenerWorkChangeForTest(planner, ctx, apitest.PlannerWitness, run)
+	planner.Work(ctx, run)
 	took := time.Since(started)
 	var held bool
 	if err := gate.QueryRow(ctx, `select exists(select from pg_locks where pid = pg_backend_pid() and locktype = 'advisory' and granted)`).Scan(&held); err != nil || !held {

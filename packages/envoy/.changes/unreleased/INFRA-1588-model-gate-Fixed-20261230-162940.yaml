@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The command bar's agent asks Dispatch whether its person may still be served before each request to a model, a try again included, whatever the kind of the model.
+time: 2026-12-30T16:29:40Z
+custom:
+  Issue: INFRA-1588

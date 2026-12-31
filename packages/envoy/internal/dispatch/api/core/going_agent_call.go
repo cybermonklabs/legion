@@ -22,8 +22,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
+// call runs one call of the agent within the time the agent gives it. A final try's write ends
+// early enough in that time to store its outcome, and a final try that fails without an outcome is
+// stored as failed.
 func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
-	return a.callWith(ctx, request, goingTry{})
+	try := a.tryOf(ctx, request)
+	calling := ctx
+	if request.WithinMS > 0 {
+		var cancel context.CancelFunc
+		calling, cancel = context.WithTimeout(ctx, time.Duration(request.WithinMS)*time.Millisecond)
+		defer cancel()
+	}
+	answer, refusal := a.callWith(calling, request, try)
+	if try.final && refusal != nil && passingRefusal(refusal) {
+		return a.keepFailed(ctx, request, try, refusal)
+	}
+	return answer, refusal
 }
 
 func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequest, try goingTry) (answer agentwire.CallAnswer, refusal *agentwire.Error) {
@@ -62,12 +76,37 @@ func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequ
 		if approved {
 			return answer, goingAgentRefusal(agentwire.CodeCallRefused, "run the approved rows before making another decision")
 		}
+		if refusal := a.maySeeSources(ctx, request, caller); refusal != nil {
+			return answer, refusal
+		}
 		return a.decisionCall(ctx, request, woken)
+	case agentwire.KindGrant:
+		return a.grantCall(ctx, request, caller)
 	case agentwire.KindRoute:
 		answer, refusal = a.routeCall(ctx, request, caller, try)
+	case agentwire.KindReadType:
+		var err error
+		answer, err = a.S.goingReadType(ctx, caller.Actor, request.Arguments)
+		if err != nil {
+			var invalid GoingArgumentError
+			if errors.As(err, &invalid) {
+				refusal = goingAgentRefusal(agentwire.CodeBadRequest, "%s", invalid.Error())
+			} else {
+				refusal = goingAgentFailed(agentwire.CallCall, err)
+			}
+		}
+	case agentwire.KindGitHub:
+		answer, refusal = a.githubRead(ctx, request, caller)
+	case agentwire.KindWeb:
+		answer, refusal = a.webRead(ctx, request)
+	case agentwire.KindWebSearch:
+		answer, refusal = a.webSearch(ctx, request)
 	case agentwire.KindBlock:
 		answer, refusal = a.blockCall(ctx, request, caller)
 	case agentwire.KindPlan:
+		if refusal := a.keepPlanSources(ctx, request); refusal != nil {
+			return answer, refusal
+		}
 		return a.planCall(ctx, request)
 	default:
 		return answer, goingAgentRefusal(agentwire.CodeBadRequest, "unsupported call kind %q", request.Kind)
@@ -159,11 +198,15 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 		}
 	}()
 	decider := *a.S.Deps.Decider
-	if a.decisionTime != 0 {
-		decider.Timeout = a.decisionTime
+	if a.DecisionTime != 0 {
+		decider.Timeout = a.DecisionTime
 	}
 	result, err := decider.decide(running, input.Questions, input.State, func(ctx context.Context) error {
-		if _, refusal := a.authorizeCall(ctx, request); refusal != nil {
+		caller, refusal := a.authorizeCall(ctx, request)
+		if refusal != nil {
+			return refusal
+		}
+		if refusal := a.maySeeSources(ctx, request, caller); refusal != nil {
 			return refusal
 		}
 		return nil
@@ -186,6 +229,9 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallRequest, caller ResolvedCaller, try goingTry) (agentwire.CallAnswer, *agentwire.Error) {
 	if request.Row != nil || goingWriteTool(request.Tool) {
 		return a.callApprovedRow(ctx, request, caller, try)
+	}
+	if request.Read != "" {
+		return a.plannerRead(ctx, request, caller)
 	}
 	path, refusal := a.readPath(ctx, request)
 	if refusal != nil {

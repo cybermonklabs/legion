@@ -8,7 +8,7 @@ import { useIsHuman } from "../../hooks/useIsHuman";
 import { compareTimestamps } from "../../lib/timestamps";
 import { commandBarWaitBorder, textPrimaryOnSurface } from "../../theme/classes";
 import { card, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
-import { RunView } from "../going/plan-card/PlanCard";
+import { loadRunView, useRunView } from "../going/plan-card/run-view-store";
 import { restingModel } from "../going/plan-card/usePlanBar";
 import { useRun } from "../going/plan-card/useRun";
 import {
@@ -34,14 +34,16 @@ function OpenedPlan({
   const login = useQuery(whoAmIQuery()).data?.login;
   const live = useRun(plan.run, login);
   const viewRef = useRef<HTMLDivElement>(null);
+  const runView = useRunView();
   const waits = live.plan?.state === "waiting";
   useEffect(() => {
     if (!waits) void queryClient.invalidateQueries({ queryKey: waitingPlansKey });
   }, [queryClient, waits]);
   if (live.gone) return <p className={`mt-2 text-sm ${dangerText}`}>{PLAN_GONE}</p>;
+  if (runView === undefined) return null;
   return (
     <div className="-mx-3 mt-2">
-      <RunView model={restingModel(live, login, toBox, [])} viewRef={viewRef} />
+      <runView.RunView model={restingModel(live, login, toBox, [])} viewRef={viewRef} />
     </div>
   );
 }
@@ -103,6 +105,10 @@ export function InboxPlansSection(): ReactNode {
     (plan) => !listed.some((waiting) => waiting.run === plan.run)
   );
   const shown = [...listed, ...answeredHere].sort(newestFirst);
+  const anyShown = shown.length > 0;
+  useEffect(() => {
+    if (anyShown) void loadRunView().catch(() => undefined);
+  }, [anyShown]);
   if (plans.isError && shown.length === 0) {
     return <p className={dangerText}>{WAITING_PLANS_NOT_LOADED}</p>;
   }

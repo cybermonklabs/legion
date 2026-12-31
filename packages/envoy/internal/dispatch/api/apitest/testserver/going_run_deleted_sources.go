@@ -8,12 +8,23 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-func Reads(w core.QuestionWorkForTest, t *testing.T, path, held string) {
+func (w ClaimedQuestion) Finishes(t *testing.T, reply string) {
+	t.Helper()
+	if err := w.Show(t.Context(), question.FrameReply, map[string]string{"text": reply}); err != nil {
+		t.Fatal(err)
+	}
+	if _, refusal := core.AgentListenerEndForTest(w.Listener, t.Context(), agentwire.EndRequest{Run: w.RunField.ID, LeaseToken: w.RunField.LeaseToken, State: agentwire.StateDone}); refusal != nil {
+		t.Fatal(refusal)
+	}
+}
+
+func (w ClaimedQuestion) Reads(t *testing.T, path, held string) {
 	t.Helper()
 	read, err := w.Get(t.Context(), "Read "+path, path)
 	if err != nil || read.Status != http.StatusOK || !strings.Contains(string(read.Body), held) {
@@ -36,14 +47,18 @@ func (w CommandWitness) PlanFromTheVault(t *testing.T, summary, title string) st
 	CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
 	CreateTestIssue(t, w.Alice, "VAULT", "Harbour code "+apitest.HarbourCode)
 	run := w.Claimed(t, w.Bob, "change the ferry title from the vault")
-	Reads(run, t, "/api/v2/issues/VAULT-1", apitest.HarbourCode)
-	request := core.QuestionWorkRequestForTest(&run, agentwire.KindPlan)
-	request.Proposal = &agentwire.PlanProposal{Summary: summary, Changes: []agentwire.PlanChange{apitest.E4Rename(t, "FERRY-1", title)}}
-	if _, refusal := core.QuestionWorkRetriedForTest(&run, t.Context(), request); refusal != nil {
+	run.Reads(t, "/api/v2/issues/VAULT-1", apitest.HarbourCode)
+	var step int
+	if err := w.Db.Pool.QueryRow(t.Context(), `select coalesce(max(step), 0) + 1 from going_run_steps where run_id = $1::uuid`, run.RunField.ID).Scan(&step); err != nil {
+		t.Fatal(err)
+	}
+	request := agentwire.CallRequest{Run: run.RunField.ID, LeaseToken: run.RunField.LeaseToken, Step: step, Call: 1, Kind: agentwire.KindPlan,
+		Proposal: &agentwire.PlanProposal{Summary: summary, Changes: []agentwire.PlanChange{apitest.E4Rename(t, "FERRY-1", title)}}}
+	if _, refusal := core.AgentListenerCallForTest(run.Listener, t.Context(), request); refusal != nil {
 		t.Fatal(refusal)
 	}
-	if _, refusal := core.AgentListenerEndForTest(core.QuestionWorkAForTest(&run), t.Context(), agentwire.EndRequest{Run: core.QuestionWorkRunForTest(&run).ID, LeaseToken: core.QuestionWorkRunForTest(&run).LeaseToken, State: agentwire.StateWaiting}); refusal != nil {
+	if _, refusal := core.AgentListenerEndForTest(run.Listener, t.Context(), agentwire.EndRequest{Run: run.RunField.ID, LeaseToken: run.RunField.LeaseToken, State: agentwire.StateWaiting}); refusal != nil {
 		t.Fatal(refusal)
 	}
-	return apitest.CommandBarRuns + "/" + core.QuestionWorkRunForTest(&run).ID
+	return apitest.CommandBarRuns + "/" + run.RunField.ID
 }
