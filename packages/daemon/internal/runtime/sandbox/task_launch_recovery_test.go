@@ -2,9 +2,14 @@ package sandbox
 
 import (
 	"context"
+	"errors"
+	"sync/atomic"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -53,23 +58,44 @@ func TestSandboxTaskScopeEndUsesTheRecordedTerminatedPodAfterRestart(t *testing.
 	if err := restarted.StopTaskScope(g.ctx, loc, spec.Generation); err != nil {
 		t.Fatalf("release using the same process proof: %v", err)
 	}
-	wrong := loc
-	otherPod := *loc.Sandbox
-	otherPod.PodUID = "a-different-pod-uid"
-	wrong.Sandbox = &otherPod
-	wrong.Incarnation = runtime.SandboxIncarnation(otherPod.PodUID, spec.Generation)
-	if proven, err := restarted.TaskScopeEnd(g.ctx, wrong, spec.Generation); proven || err == nil {
-		t.Fatalf("the same pod name with a different UID certified scope end: %t, %v", proven, err)
+}
+
+func TestAPodThatTheClusterNoLongerKnowsHasEndedItsTask(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	spec := workerSpec(t)
+	spec.Generation = 17
+	loc := g.spawn(spec)
+	restarted := secondRuntime(t, g, func(*Options) {})()
+	var unread atomic.Bool
+	g.kube.PrependReactor("get", "pods", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+		return unread.Load(), nil, apierrors.NewInternalError(errors.New("the cluster does not answer"))
+	})
+	want := func(state string, loc runtime.Locator, ended bool) {
+		t.Helper()
+		proven, err := restarted.TaskScopeEnd(g.ctx, loc, spec.Generation)
+		if proven != ended || (err != nil) != unread.Load() {
+			t.Errorf("%s: the end is proven %t with error %v, want %t", state, proven, err, ended)
+		}
+		if err := restarted.StopTaskScope(g.ctx, loc, spec.Generation); (err == nil) != ended {
+			t.Errorf("%s: the stop answered %v, want proof %t", state, err, ended)
+		}
 	}
+	want("the pod runs and its launcher is not connected", loc, false)
+	earlier, sandbox := loc, *loc.Sandbox
+	sandbox.PodUID = "an-earlier-pod-of-the-name"
+	earlier.Sandbox, earlier.Incarnation = &sandbox, runtime.SandboxIncarnation(sandbox.PodUID, spec.Generation)
+	want("the name has a later pod", earlier, true)
+	unread.Store(true)
+	want("the cluster does not answer for the later pod", earlier, false)
+	unread.Store(false)
 	if err := g.kube.Tracker().Delete(podsGVR, testNamespace, loc.Sandbox.Name); err != nil {
 		t.Fatal(err)
 	}
-	if proven, err := restarted.TaskScopeEnd(g.ctx, loc, spec.Generation); proven || err == nil {
-		t.Fatalf("a missing pod certified scope end: %t, %v", proven, err)
-	}
-	if err := restarted.StopTaskScope(g.ctx, loc, spec.Generation); err == nil {
-		t.Fatal("a missing pod without launcher proof certified that the scope ended")
-	}
+	unread.Store(true)
+	want("the cluster does not answer for the deleted pod", loc, false)
+	unread.Store(false)
+	want("the pod is deleted", loc, true)
 }
 
 // TestEachProofOfOneGenerationsEndHasAnIDOfItsOwn matters when two tasks ask at one time: the
@@ -81,7 +107,7 @@ func TestEachProofOfOneGenerationsEndHasAnIDOfItsOwn(t *testing.T) {
 	loc := g.spawn(spec)
 	scripted := g.scriptedStartLauncher(spec.Claim, spec.Generation, func(shimwire.LauncherStart) *shimwire.LauncherStartResult { return nil })
 	g.eventually("the runtime to hold the scripted launcher's first state", func() bool {
-		_, ready := g.r.launchers.state(spec.Claim, loc.Sandbox.PodUID)
+		_, ready := g.r.launchers.State(spec.Claim, loc.Sandbox.PodUID)
 		return ready
 	})
 	var ids [2]string

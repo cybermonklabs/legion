@@ -107,7 +107,7 @@ func (s *supervision) launchUnfinished(ctx context.Context, waiting map[claim.To
 }
 
 func (s *supervision) releaseUnfinishedClaim(ctx context.Context, token claim.Token, m *supervise.Machine) releaseOutcome {
-	if exact, err := s.recoverUnfinishedTaskProcess(ctx, m); exact || err != nil {
+	if exact, err := s.recoverUnfinishedTaskProcess(ctx, m, true); exact || err != nil {
 		if err != nil {
 			s.log.Warn("recover the task process", "claim", token, "error", err)
 			return releaseRefused
@@ -130,7 +130,9 @@ func (s *supervision) releaseUnfinishedClaim(ctx context.Context, token claim.To
 	return releaseQueued
 }
 
-func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *supervise.Machine) (bool, error) {
+// recoverUnfinishedTaskProcess settles a start of a task that the claim did not finish. With ask it also
+// asks the launcher for the end of the start, which can take as long as a stop.
+func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *supervise.Machine, ask bool) (bool, error) {
 	st := s.supervisor.store
 	if st == nil {
 		return false, nil
@@ -183,7 +185,7 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 			if err != nil {
 				return true, errors.Join(readErr, err)
 			}
-			if stopper, ok := s.runtime.(runtime.TaskScopeStopper); ok && !ended && readErr == nil && !found {
+			if stopper, ok := s.runtime.(runtime.TaskScopeStopper); ok && ask && !ended && readErr == nil && !found {
 				// The launcher keeps no exit of a start that it refused, so only its answer to a stop says
 				// that nothing of it is left. The claim's view can show a launch that still goes on. A launch
 				// holds the claim until it is over, so this waits for that and stops no good start.
