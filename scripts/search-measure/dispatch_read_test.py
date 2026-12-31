@@ -116,6 +116,7 @@ class ReadOnlyDispatchTest(unittest.TestCase):
                     ReadOnlyDispatch().get(ISSUE_PATH)
                 self.assertEqual(refusal.exception.status, status)
                 self.assertEqual(refusal.exception.body, '{"error": "no"}')
+                self.assertTrue(refusal.exception.__cause__.closed)
                 self.assertEqual([path for path, _ in self.proxy.requests], [ISSUE_PATH])
         self.sleep.assert_not_called()
 

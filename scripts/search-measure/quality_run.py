@@ -450,8 +450,7 @@ class _SearchDispatch(ReadOnlyDispatch):
             raise RunRefused(str(error)) from None
         except urllib.error.HTTPError as error:
             status, error_name = error.code, f"{type(error).__name__} {error.code}"
-            with error:
-                refusal = refusal_of(error)
+            refusal = refusal_of(error)
             if program_wrong(refusal):
                 raise RunRefused(f"GET {route} answered {refusal.code}") from None
         except (OSError, http.client.HTTPException) as error:
