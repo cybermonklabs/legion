@@ -224,7 +224,7 @@ func TestAStopPastItsExitDeadlineSaysWhatIsStillOpen(t *testing.T) {
 			if row.request {
 				go func() {
 					if response, err := server.Client().Get(server.URL); err == nil {
-						response.Body.Close()
+						_ = response.Body.Close()
 					}
 				}()
 				awaitRequest()
