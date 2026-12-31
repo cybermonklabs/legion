@@ -71,6 +71,11 @@ var unreadHeaders = []struct {
 	{"Content-Length", "the length of the body, which the body's own comparison holds; an addition, or a member unreadMembers leaves out, changes it with that member", true},
 }
 
+// Each answer of these routes carries the header with a value of its own. The previous release may send none.
+var ownValueHeaders = []struct{ route, name, reason string }{
+	{"GET /api/v2/asks", contracts.DispatchAsOfHeader, "the moment the list was read, which each read takes from its own clock"},
+}
+
 const addedCallerHeader = "Dispatch-Caller"
 
 var callerVaryFields = []string{"Authorization", "Cookie", "X-Dispatch-User", "X-Goog-IAP-JWT-Assertion"}
@@ -250,6 +255,17 @@ func answerDifference(read versionRead, base, other versionAnswer, builds readin
 		}
 		baseHeader.Del(unread.name)
 		otherHeader.Del(unread.name)
+	}
+	for _, own := range ownValueHeaders {
+		if own.route != read.route {
+			continue
+		}
+		_, inBase := baseHeader[own.name]
+		_, inOther := otherHeader[own.name]
+		if inOther && (inBase || builds == acrossBuilds) {
+			baseHeader.Del(own.name)
+			otherHeader.Del(own.name)
+		}
 	}
 	if builds == acrossBuilds && grewPastCompression(base, other) {
 		otherHeader.Del("Content-Encoding")
@@ -452,8 +468,16 @@ func queryKeyRefusal(answer any) (map[string]any, []string, bool) {
 }
 
 func gainedQueryKey(read versionRead, base, other versionAnswer) string {
-	refused, err := decodeVersionJSON(base.body)
-	if err != nil || base.status != http.StatusBadRequest || !readsAPastTime(other) {
+	key := unknownQueryKey(read, base)
+	if !takesAnswerToKeyPreviousReleaseLacks(other) {
+		return ""
+	}
+	return key
+}
+
+func unknownQueryKey(read versionRead, answer versionAnswer) string {
+	refused, err := decodeVersionJSON(answer.body)
+	if err != nil || answer.status != http.StatusBadRequest {
 		return ""
 	}
 	refusal, _, unknown := queryKeyRefusal(refused)
@@ -467,13 +491,36 @@ func gainedQueryKey(read versionRead, base, other versionAnswer) string {
 	return ""
 }
 
-func readsAPastTime(answer versionAnswer) bool {
+func (m versionManifest) missingVersionKey(read versionRead, base, other versionAnswer) string {
+	key := unknownQueryKey(read, base)
+	target, err := url.ParseRequestURI(read.target)
+	if key == "" || err != nil || read.route != "GET /api/v2/artifacts/{id}/versions/{number}" ||
+		other.status != http.StatusNotFound || refusalCode(other) != "VERSION_NOT_FOUND" {
+		return ""
+	}
+	target.Path = strings.Replace(target.Path, "/api/v2/", "/api/v1/", 1)
+	target.RawQuery = url.Values{key: target.Query()[key]}.Encode()
+	old := m.answers[versionRead{target: target.RequestURI()}.key()]
+	if old.status != http.StatusNotFound || refusalCode(old) != "NOT_FOUND" {
+		return ""
+	}
+	return key
+}
+
+func refusalCode(answer versionAnswer) string {
+	var refusal struct{ Code string }
+	if json.Unmarshal(answer.body, &refusal) != nil {
+		return ""
+	}
+	return refusal.Code
+}
+
+func takesAnswerToKeyPreviousReleaseLacks(answer versionAnswer) bool {
 	if answer.status == http.StatusOK {
 		return true
 	}
-	var refusal struct{ Code string }
-	return answer.status == http.StatusBadRequest && json.Unmarshal(answer.body, &refusal) == nil &&
-		(refusal.Code == contracts.DispatchAsOfNotServed || refusal.Code == contracts.DispatchInvalidAsOf)
+	code := refusalCode(answer)
+	return answer.status == http.StatusBadRequest && (code == contracts.DispatchAsOfNotServed || code == contracts.DispatchInvalidAsOf)
 }
 
 func TestPreviousComparisonPassesOverAQueryKeyThatOnlyThisBuildServes(t *testing.T) {
@@ -515,6 +562,53 @@ func TestPreviousComparisonPassesOverAQueryKeyThatOnlyThisBuildServes(t *testing
 			}
 			var want []string
 			if row.additionOfTheKey {
+				want = []string{read.subject + ", " + read.String() + ", query key as_of"}
+			}
+			if !slices.Equal(additions, want) {
+				t.Errorf("the comparison names the additions %q; want %q", additions, want)
+			}
+		})
+	}
+}
+
+func TestPreviousComparisonHoldsAMissingVersionToTheOldRoutesAnswer(t *testing.T) {
+	t.Parallel()
+	const refused = `{"code":"QUERY_KEY_UNKNOWN","error":"this route does not declare the query key \"as_of\"; it declares include","key":"as_of","declared":["include"]}`
+	const missing = `{"code":"VERSION_NOT_FOUND","error":"plan.md has no version 4"}`
+	const oldMissing = `{"code":"NOT_FOUND","error":"not found"}`
+	const versionRoute = "GET /api/v2/artifacts/{id}/versions/{number}"
+	for _, row := range []struct {
+		name, route string
+		builds      readingBuilds
+		oldStatus   int
+		old, answer string
+		passes      bool
+	}{
+		{name: "the old route does not find it either", route: versionRoute, builds: acrossBuilds, oldStatus: http.StatusNotFound, old: oldMissing, answer: missing, passes: true},
+		{name: "the old route answers it", route: versionRoute, builds: acrossBuilds, oldStatus: http.StatusOK, old: `{"number":4}`, answer: missing},
+		{name: "the old route finds no document", route: versionRoute, builds: acrossBuilds, oldStatus: http.StatusNotFound, old: `{"code":"ARTIFACT_NOT_FOUND"}`, answer: missing},
+		{name: "this build finds no document", route: versionRoute, builds: acrossBuilds, oldStatus: http.StatusNotFound, old: oldMissing, answer: `{"code":"ARTIFACT_NOT_FOUND"}`},
+		{name: "one build stops finding it", route: versionRoute, builds: oneBuild, oldStatus: http.StatusNotFound, old: oldMissing, answer: missing},
+		{name: "another route", route: "GET /api/v2/artifacts/{id}", builds: acrossBuilds, oldStatus: http.StatusNotFound, old: oldMissing, answer: missing},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			read := versionRead{subject: "plan.md version 4", route: row.route, target: "/api/v2/artifacts/a1/versions/4?as_of=2026-12-01T05%3A00%3A00Z&include=blocks"}
+			twin := versionRead{subject: read.subject, route: "GET /api/v1/artifacts/{id}/versions/{number}", target: "/api/v1/artifacts/a1/versions/4?as_of=2026-12-01T05%3A00%3A00Z"}
+			reading := func(status int, body string) versionManifest {
+				return readEvery([]versionRead{read, twin}, func(request versionRead) versionAnswer {
+					answer := versionAnswer{status: status, header: http.Header{"Content-Type": {"application/json"}}, body: []byte(body)}
+					if request == twin {
+						answer.status, answer.body = row.oldStatus, []byte(row.old)
+					}
+					return answer
+				})
+			}
+			line, additions := reading(http.StatusBadRequest, refused).difference(read, reading(http.StatusNotFound, row.answer), row.builds)
+			if (line == "") != row.passes || !row.passes && !strings.Contains(line, "it answered 404") {
+				t.Errorf("the comparison fails with %q; want it to pass: %t", line, row.passes)
+			}
+			var want []string
+			if row.passes {
 				want = []string{read.subject + ", " + read.String() + ", query key as_of"}
 			}
 			if !slices.Equal(additions, want) {
@@ -702,6 +796,10 @@ func (m versionManifest) difference(read versionRead, reading versionManifest, b
 	case !answered:
 		difference = "the reading holds no answer to it"
 	default:
+		if key := m.missingVersionKey(read, base, other); builds == acrossBuilds && key != "" {
+			additions = []string{"query key " + key}
+			break
+		}
 		difference, additions = answerDifference(read, base, other, builds)
 	}
 	named := read.subject + ", " + read.String()
@@ -1083,6 +1181,39 @@ func TestPreviousComparisonAllowsOnlyTheVaryMemberThatARouteGained(t *testing.T)
 	}
 }
 
+func TestReadBackComparesNoValueOfAHeaderThatEachAnswerGivesItsOwn(t *testing.T) {
+	t.Parallel()
+	const asks, first, second = "GET /api/v2/asks", "2026-12-31T17:00:00Z", "2026-12-31T17:00:01Z"
+	for _, row := range []struct {
+		name, route       string
+		builds            readingBuilds
+		previous, current string
+		equal             bool
+	}{
+		{"one build names two times", asks, oneBuild, first, second, true},
+		{"two builds name two times", asks, acrossBuilds, first, second, true},
+		{"one build stops naming its time", asks, oneBuild, first, "", false},
+		{"one build begins to name its time", asks, oneBuild, "", second, false},
+		{"this build names the time that the previous release did not", asks, acrossBuilds, "", second, true},
+		{"this build names no time that the previous release did", asks, acrossBuilds, first, "", false},
+		{"another route names two times", "GET /api/v2/me/inbox", acrossBuilds, first, second, false},
+		{"another route gains a time", "GET /api/v2/me/inbox", acrossBuilds, "", second, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			answer := func(asOf string) versionAnswer {
+				header := http.Header{"Content-Type": {"application/json"}}
+				if asOf != "" {
+					header.Set(contracts.DispatchAsOfHeader, asOf)
+				}
+				return versionAnswer{status: http.StatusOK, header: header, body: []byte(`{"items":[]}`)}
+			}
+			if difference, _ := answerDifference(versionRead{route: row.route}, answer(row.previous), answer(row.current), row.builds); (difference == "") != row.equal {
+				t.Errorf("comparison = %q, want equal %t", difference, row.equal)
+			}
+		})
+	}
+}
+
 var specFormSuccessorLink = regexp.MustCompile(`^</api/v2/artifacts/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/spec-form>; rel="successor-version"$`)
 
 func namesTheSpecFormSuccessor(route string, previous, current []string) bool {
@@ -1227,7 +1358,7 @@ func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRout
 			return questions
 		}(),
 		reads[6].key(): func() versionAnswer {
-			refusal := answer("application/json", `{"code":"QUERY_KEY_UNKNOWN","error":"this route does not declare the query key \"as_of\"; it declares download, include, session","key":"as_of","declared":["download","include","session"]}`)
+			refusal := answer("application/problem+json", `{"type":"https://example.com/problems/#query_key_unknown","title":"Bad Request","status":400,"detail":"this route does not declare the query key \"as_of\"; it declares download, include, session","code":"QUERY_KEY_UNKNOWN","key":"as_of","declared":["download","include","session"]}`)
 			refusal.status = http.StatusBadRequest
 			refusal.header["Vary"] = slices.Clone(callerVaryFields)
 			return refusal
@@ -1253,7 +1384,7 @@ func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRout
 		case reads[5]:
 			answer.header.Set("ETag", `"qm3.sealed-under-another-nonce"`)
 		case reads[6]:
-			answer.body = []byte(`{"code":"QUERY_KEY_UNKNOWN","error":"this route does not declare the query key \"as_of\"; it declares download, include, session, task-identities","key":"as_of","declared":["download","include","session","task-identities"]}`)
+			answer.body = []byte(`{"type":"https://example.com/problems/#query_key_unknown","title":"Bad Request","status":400,"detail":"this route does not declare the query key \"as_of\"; it declares download, include, session, task-identities","code":"QUERY_KEY_UNKNOWN","key":"as_of","declared":["download","include","session","task-identities"]}`)
 		}
 		answer.header.Set("Content-Length", strconv.Itoa(len(answer.body)))
 		return answer
@@ -1319,16 +1450,16 @@ func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRout
 		{"a query key the previous release's refusal declares, which this build's refusal does not", reads[6],
 			changedJSON(func(object map[string]any) {
 				object["declared"] = []any{"download", "include", "task-identities"}
-				object["error"] = `this route does not declare the query key "as_of"; it declares download, include, task-identities`
+				object["detail"] = `this route does not declare the query key "as_of"; it declares download, include, task-identities`
 			})},
 		{"the previous release's declared keys in another order", reads[6],
 			changedJSON(func(object map[string]any) {
 				object["declared"] = []any{"include", "download", "session", "task-identities"}
-				object["error"] = `this route does not declare the query key "as_of"; it declares include, download, session, task-identities`
+				object["detail"] = `this route does not declare the query key "as_of"; it declares include, download, session, task-identities`
 			})},
 		{"the refusal's message, changed beside the keys it names", reads[6],
 			changedJSON(func(object map[string]any) {
-				object["error"] = strings.Replace(object["error"].(string), "does not declare", "never declares", 1)
+				object["detail"] = strings.Replace(object["detail"].(string), "does not declare", "never declares", 1)
 			})},
 		{"the key the refusal names, changed", reads[6],
 			changedJSON(func(object map[string]any) { object["key"] = "as_at" })},

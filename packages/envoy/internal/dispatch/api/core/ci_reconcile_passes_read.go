@@ -46,17 +46,16 @@ func CiPassStateOf(pass PassRecord, running bool) ciPassState {
 	}
 }
 
-func ScanCIPass(row pgx.Row, more ...any) (pass PassRecord, live bool, err error) {
+func ScanCIPass(row pgx.Row) (pass PassRecord, live, newest bool, err error) {
 	var outcome *string
 	var counts passCounts
-	columns := append([]any{&pass.ID, &pass.Instance, &pass.StartedAt, &pass.EndedAt, &outcome,
-		&counts.RESTRequests, &counts.Records, &counts.Heads, &counts.HeadsKnown, &live}, more...)
-	if err := row.Scan(columns...); err != nil {
-		return PassRecord{}, false, fmt.Errorf("read the CI reconcile passes: %w", err)
+	if err := row.Scan(&pass.ID, &pass.Instance, &pass.StartedAt, &pass.EndedAt, &outcome,
+		&counts.RESTRequests, &counts.Records, &counts.Heads, &counts.HeadsKnown, &live, &newest); err != nil {
+		return PassRecord{}, false, false, fmt.Errorf("read the CI reconcile passes: %w", err)
 	}
 	if outcome != nil {
 		pass.State = ciPassState(*outcome)
 		pass.Counts = &counts
 	}
-	return pass, live, nil
+	return pass, live, newest, nil
 }
