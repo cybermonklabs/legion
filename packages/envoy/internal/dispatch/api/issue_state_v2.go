@@ -336,10 +336,12 @@ func (run *issueStateRun) open(ctx context.Context, tx pgx.Tx, preparation *issu
 			return opening, core.ErrIssueStatePlanMoved
 		}
 	}
-	if !change.DryRun && !preparation.reading {
+	if !change.DryRun {
 		if err := docs.ClaimIssueDocuments(ctx, tx, locks.changesAsks...); err != nil {
 			return opening, err
 		}
+	}
+	if !change.DryRun && !preparation.reading {
 		seeds, err := withIssueBlockers(ctx, tx, locks.rankSeeds)
 		if err != nil {
 			return opening, err
