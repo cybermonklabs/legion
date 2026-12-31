@@ -79,6 +79,9 @@ type windowSource struct {
 	readinessStatus *windowReadinessStatus
 	// wakes names the repositories whose decisions a ruleset delivery starts (windowRulesetSource).
 	wakes []string
+	// delivery is the GUID of a ruleset delivery, which keys the wake's journal entries
+	// (writeRulesetWake).
+	delivery string
 }
 
 func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[string]string, fields map[string]json.RawMessage) (windowSource, error) {
@@ -121,7 +124,9 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 		if !readinessTopic {
 			return windowSource{}, nil
 		}
-		return windowRulesetSource(repos, envelope.Topic, payload), nil
+		source := windowRulesetSource(repos, envelope.Topic, payload)
+		source.delivery = envelope.SourceEventID
+		return source, nil
 	}
 	if repo, number, ok := windowMergeConflictOf(repos, envelope.Topic); ok {
 		return windowSource{repo: repo, owes: windowRepairMergeConflict, number: number}, nil
