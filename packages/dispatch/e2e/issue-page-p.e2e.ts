@@ -1510,7 +1510,7 @@ function pressAreaOf(
 }
 
 // SLOW(>=2s): the header's seed and a load of the issue
-test("with a mouse the title's block covers no part of the outline that the focus draws on the header's counts", async ({
+test("with a mouse the outline that the focus draws on the header's counts has the corner of the frame it stands in, and the title's block does not cover its top", async ({
   browser,
 }) => {
   const seeded = await seedHeader();
@@ -1531,16 +1531,24 @@ test("with a mouse the title's block covers no part of the outline that the focu
         count.evaluate((button) => {
           const { outlineOffset, outlineStyle, outlineWidth } = getComputedStyle(button);
           const reach = Number.parseFloat(outlineOffset) + Number.parseFloat(outlineWidth);
-          const { left, right, top } = button.getBoundingClientRect();
+          const { height, left, right, top } = button.getBoundingClientRect();
+          const corner = (element: Element | null) =>
+            element === null
+              ? Number.NaN
+              : Math.min(
+                  Number.parseFloat(getComputedStyle(element).borderTopLeftRadius),
+                  height / 2
+                );
           const hit = document.elementFromPoint((left + right) / 2, top - reach + 0.5);
           return {
             covered: hit === null || hit.closest("[data-identity-block]") !== null,
             drawn: outlineStyle !== "none" && reach > 0,
+            followsFrame: corner(button) >= corner(button.parentElement),
           };
         });
       await expect
         .poll(reading, { message: `the outline on the count of ${what}` })
-        .toEqual({ covered: false, drawn: true });
+        .toEqual({ covered: false, drawn: true, followsFrame: true });
     }
   } finally {
     await context.close();
@@ -1549,7 +1557,7 @@ test("with a mouse the title's block covers no part of the outline that the focu
 
 for (const width of [IPHONE_13.width, 1366]) {
   // SLOW(>=2s): the header's seed and a load of the issue on a touch screen
-  test(`on a touch screen ${width} px wide the header's counts take a press over 44 px and cover no control above or below them`, async ({
+  test(`on a touch screen ${width} px wide the header's counts take a press down 44 px of their middle, over no visible link or button`, async ({
     browser,
   }) => {
     const seeded = await seedHeader();
