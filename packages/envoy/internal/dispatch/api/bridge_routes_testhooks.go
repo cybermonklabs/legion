@@ -5,8 +5,10 @@ package api
 import (
 	"context"
 	"io"
+	"maps"
 	"net/http"
 	apiMoveHttp "net/http"
+	"slices"
 
 	"github.com/swaggest/openapi-go/openapi31"
 
@@ -205,3 +207,5 @@ var (
 	UnstatedKeptAnswersForTest   = unstatedKeptAnswers
 	RecoveredNamingWritesForTest = recoveredNamingWrites
 )
+
+func KeptAnswerRowsForTest() []string { return slices.Sorted(maps.Keys(keptAnswers)) }
