@@ -532,6 +532,58 @@ func TestAReaderReadsOnWhenItsConnectionBreaksInAMessageWithAPin(t *testing.T) {
 	}
 }
 
+type endsAfterItsFirstMessage struct {
+	jetstream.Consumer
+	t *testing.T
+}
+
+func (c endsAfterItsFirstMessage) Consume(handle jetstream.MessageHandler, options ...jetstream.PullConsumeOpt) (jetstream.ConsumeContext, error) {
+	handled := make(chan struct{})
+	consuming, err := c.Consumer.Consume(func(message jetstream.Msg) {
+		handle(message)
+		close(handled)
+	}, options...)
+	if err != nil {
+		return nil, err
+	}
+	testwait.Receive(c.t, "the first message to be handled", handled)
+	consuming.Stop()
+	testwait.Receive(c.t, "the pull to end", consuming.Closed())
+	return consuming, nil
+}
+
+func TestAReaderReadsOnWhenItsPullEndsByItselfAfterAMessageWithAPin(t *testing.T) {
+	t.Parallel()
+	for round := range 8 {
+		t.Run(fmt.Sprintf("round %d", round), func(t *testing.T) {
+			t.Parallel()
+			r := newPullRig(t)
+			consumer := r.consumer(t, time.Minute)
+			if _, err := r.admin.PublishMsg(testwait.Context(t), &nats.Msg{Subject: "notifications.pull.pinned", Header: nats.Header{pinHeader: {"x"}}}); err != nil {
+				t.Fatal(err)
+			}
+			handled := make(chan string, 2)
+			_, ended := r.read(t, endsAfterItsFirstMessage{consumer, t}, func(message jetstream.Msg) {
+				if err := message.DoubleAck(testwait.Context(t)); err != nil {
+					t.Error(err)
+				}
+				handled <- message.Subject()
+			})
+			r.publish(t, 1)
+			for _, want := range []string{"notifications.pull.pinned", "notifications.pull.0"} {
+				select {
+				case got := <-handled:
+					if got != want {
+						t.Fatalf("handled %s, want %s", got, want)
+					}
+				case err := <-ended:
+					t.Fatalf("the reader ended with %v before it handled %s", err, want)
+				}
+			}
+		})
+	}
+}
+
 func TestAReaderStopsWhileItsConnectionIsAway(t *testing.T) {
 	t.Parallel()
 	for _, held := range []bool{false, true} {
