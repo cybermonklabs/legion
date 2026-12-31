@@ -40,7 +40,7 @@ import {
 } from "./session-delivery";
 import { reconnect as reconnectElsewhere } from "./session-elsewhere";
 import { isAnswerBeingSaved } from "./session-news";
-import { paced, reconnect as reconnectRefusals } from "./session-refusals";
+import { numbered, paced, reconnect as reconnectRefusals } from "./session-refusals";
 import {
   type HeartbeatFence,
   later,
@@ -101,6 +101,7 @@ export function newSession(inputs: {
     changedTries: 0,
     wholeTries: 0,
     lost: { tries: 0 },
+    confirming: { tries: 0, newest: 0 },
     ready: false,
   };
 }
@@ -420,7 +421,7 @@ function watch(turn: Turn): void {
   const waits = [
     notBefore(list, mailHeldSince),
     ...Object.values(lanes),
-    ...turn.state.refusals.pending.values(),
+    ...numbered(turn.state.refusals, turn.state.mailbox).values(),
   ];
   let missing = Infinity;
   let paused = Infinity;
