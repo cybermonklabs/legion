@@ -30,6 +30,9 @@ case $set in
     part spec blocks-spec change,list-beside ''
     part spec-bare blocks-spec-no-statistics list-beside ''
     ;;
+  declined)
+    part declined blocks,blocks-rule-first,blocks-forced-as-it-stands,blocks-forced-line-break change ''
+    ;;
   *) echo "it knows no set '$set'"; exit 2 ;;
 esac
 exit "$status"
