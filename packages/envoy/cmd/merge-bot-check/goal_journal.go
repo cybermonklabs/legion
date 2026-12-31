@@ -299,6 +299,10 @@ func goalCheckEvidence(r *goalRecord, land landedRecord, who string, bases []mer
 			out.unread("landed commit %s evidence job %s has no complete failed-target file", land.Commit, j.Name)
 			continue
 		}
+		if file.Infrastructure != "" && !file.BuildServiceMark() {
+			out.unread("landed commit %s evidence job %s: %s", land.Commit, j.Name, file.Infrastructure)
+			continue
+		}
 		for _, target := range file.Targets {
 			if target.BuildServiceFailure() {
 				continue
@@ -331,7 +335,8 @@ func goalCheckBaseEvidence(r *goalRecord, land landedRecord, who string, refs []
 			continue
 		}
 		leg, ok := legs[job.ID]
-		if !ok || leg.cause.Unknown != "" || len(leg.cause.NoResult) != 0 || !leg.cause.Complete && len(leg.cause.Targets) == 0 {
+		if !ok || leg.cause.Unknown != "" || len(leg.cause.NoResult) != 0 ||
+			!leg.cause.Complete && !slices.ContainsFunc(leg.cause.Targets, func(t mergebot.CauseTarget) bool { return !t.BuildService }) {
 			out.unread("landed commit %s evidence job %s has no complete failed-target file after comparison with the base", land.Commit, job.Name)
 			continue
 		}

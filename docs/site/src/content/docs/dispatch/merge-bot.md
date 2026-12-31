@@ -468,11 +468,15 @@ other infrastructure class, such as `spawn.TIMEOUT`, `spawn.OUT_OF_MEMORY`,
 flagfile), and a signal failure of a build leave the cause unknown, since an action's own work can
 cause them. Where a build failure coincided with a rise in the recorded machine or job-cgroup
 out-of-memory kill count, the reader treats the file as infrastructure evidence, and the cause is
-unknown. Where the writer marks the file for a Bazel exit
-none of 0, 1 and 3, it records the exit as `infrastructure_exit`. Exit 2, a bad option, and exit 4,
-no test target, leave the cause unknown, since a member's options or targets can cause them. Any
-other such exit means the job has no result: its failed targets name no member, and the group runs
-again.
+unknown. Where the writer marks the file for a Bazel exit none of 0, 1 and 3, it records the exit
+as `infrastructure_exit`. Only the build service's own exits mean the job has no result: 8
+(interrupted), 32 and 34 (remote execution), 36 (the local environment), 38 (publishing the build's
+events) and 39 (the remote cache evicted a blob). The job's failed targets then name no member. If
+no member is uniquely named and no shared failure requires a split, the group runs again. A target
+beside such an exit that failed for a class an action's own work can cause makes the cause unknown.
+So does every other exit, since a member's change can cause it: 2 (a bad option), 4 (no test
+target), 7 (analysis), 33 (Bazel out of memory), 37 (Bazel's crash), 48 (a broken
+`MODULE.bazel`) and the rest.
 
 For a recorded one-job staging run, the reader takes `bep.json` from the root of `bazel-bep`.
 The Bazel Build Event Protocol can name failed tests and actions, but not the input files needed

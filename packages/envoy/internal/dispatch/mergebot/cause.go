@@ -65,17 +65,24 @@ func (f *FailedTargetsFile) hasGraph() bool {
 }
 
 func (f *FailedTargetsFile) usesMemberChanges() bool {
-	return f != nil && f.supportedVersion() && !f.TargetsOnly && (f.Infrastructure == "" || f.buildServiceMark()) && f.hasGraph() &&
+	return f != nil && f.supportedVersion() && !f.TargetsOnly && (f.Infrastructure == "" || f.BuildServiceMark()) && f.hasGraph() &&
 		slices.ContainsFunc(f.Targets, func(t FailedTarget) bool {
 			return slices.Contains(FailedStatuses, t.Status) && t.knownFailure()
 		})
 }
 
+var buildServiceExits = []int32{8, 32, 34, 36, 38, 39}
+
 func (f *FailedTargetsFile) noResult() bool {
-	return !f.TargetsOnly && f.Infrastructure != "" && f.InfrastructureExit != 0 && f.InfrastructureExit != 2 && f.InfrastructureExit != 4
+	return !f.TargetsOnly && f.Infrastructure != "" && slices.Contains(buildServiceExits, f.InfrastructureExit) &&
+		!slices.ContainsFunc(f.Targets, func(t FailedTarget) bool {
+			return slices.Contains(FailedStatuses, t.Status) && t.UnknownBuildFailure() != "" && !t.BuildServiceFailure()
+		})
 }
 
-func (f *FailedTargetsFile) buildServiceMark() bool {
+// BuildServiceMark is whether the file's infrastructure mark is the one the writer gives a target
+// that failed for a fault of the build service, so that the mark names no other fault.
+func (f *FailedTargetsFile) BuildServiceMark() bool {
 	return !f.TargetsOnly && f.Infrastructure != "" && f.InfrastructureExit == 0 && slices.ContainsFunc(f.Targets, func(t FailedTarget) bool {
 		return slices.Contains(FailedStatuses, t.Status) && t.BuildServiceFailure() && t.BuildFailureMark() == f.Infrastructure
 	})
@@ -216,7 +223,7 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 			c.Unknown, c.UnknownNamesOnlyMembers = fmt.Sprintf("failed-target file %d is of version %d, and this reader reads versions %d and %d", i+1, f.Version, FailedTargetsVersionOne, FailedTargetsVersion), true
 			continue
 		}
-		if f.Infrastructure != "" && !f.noResult() && !f.buildServiceMark() {
+		if f.Infrastructure != "" && !f.noResult() && !f.BuildServiceMark() {
 			c.Unknown, c.UnknownNamesOnlyMembers = fmt.Sprintf("failed-target file %d: %s, so it names no member", i+1, f.Infrastructure), false
 		}
 		if f.TargetsOnly {
@@ -264,7 +271,7 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 		remainingComplete := f.LegDefects != nil && len(*f.LegDefects) == 0
 		omitted, service := false, false
 		var comparison map[string][]baseFailure
-		if f.Version == FailedTargetsVersion && (f.Infrastructure == "" || f.buildServiceMark()) && len(base) > 0 {
+		if f.Version == FailedTargetsVersion && (f.Infrastructure == "" || f.BuildServiceMark()) && len(base) > 0 {
 			comparison = baseFailuresOf(job.Name, f.BazelOptions, base)
 		}
 		var rule reachRule

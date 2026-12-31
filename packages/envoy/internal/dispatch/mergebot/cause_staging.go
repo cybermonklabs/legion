@@ -58,6 +58,9 @@ func baseFailuresOf(job string, options []string, base []BaseFile) map[string][]
 		}
 		ref := BaseRun{Run: b.Run, Attempt: b.Attempt}
 		for _, target := range b.File.Targets {
+			if target.BuildServiceFailure() {
+				continue
+			}
 			failures[target.Label] = append(failures[target.Label], baseFailure{ref, target.Status, target.Records})
 		}
 	}

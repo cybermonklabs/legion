@@ -146,7 +146,7 @@ func goalReplayedBase(e runEvidence, refs []mergebot.BaseRun, archives []archive
 			}
 			if slices.ContainsFunc(base, func(b mergebot.BaseFile) bool {
 				return b.Job == job.Name && slices.Equal(file.BazelOptions, b.File.BazelOptions) &&
-					slices.ContainsFunc(b.File.Targets, func(bt mergebot.FailedTarget) bool { return bt.Label == target.Label })
+					slices.ContainsFunc(b.File.Targets, func(bt mergebot.FailedTarget) bool { return bt.Label == target.Label && !bt.BuildServiceFailure() })
 			}) {
 				if leg.mismatch == nil {
 					leg.mismatch = make(map[string]bool)
