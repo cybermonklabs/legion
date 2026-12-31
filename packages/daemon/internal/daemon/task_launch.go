@@ -579,6 +579,13 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			}
 			number = last.Number + 1
 		}
+		// Before the reservation: once launch 1 is saved, a later pass reads the attempt as launched and only
+		// repeats the old failure.
+		if exists && newAttempt {
+			if err := m.TakeNewTaskAttempt(ctx); err != nil {
+				return err
+			}
+		}
 		launch, err = w.bootStore.ReserveTaskLaunch(ctx, claim.TaskLaunch{
 			Issue: snapshot.Issue, Task: slot.Key, Attempt: attempt.ID, Launch: number,
 		}, attempt.TeamRun, worker)
@@ -600,11 +607,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	if err := w.takeTaskReadmission(ctx, m, issue); err != nil {
 		return err
-	}
-	if newAttempt {
-		if err := m.TakeNewTaskAttempt(ctx); err != nil {
-			return err
-		}
 	}
 	c := m.View().Claim
 	processByCommand := w.agentRunOrdered(c.Token, c.Generation)
