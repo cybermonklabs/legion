@@ -1375,7 +1375,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   if (shown === undefined) {
     return {
       box: undefined,
-      foot: undefined,
+      foot: onTop === row ? undefined : row,
       handOff: undefined,
       head: undefined,
       kept:

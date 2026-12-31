@@ -36,6 +36,7 @@ export type FileNewIssue = typeof fileNewIssue;
 export function useNewIssueOffer({
   context,
   file = fileNewIssue,
+  listed = [],
   login,
   offered,
   onOpen,
@@ -44,6 +45,7 @@ export function useNewIssueOffer({
 }: {
   readonly context: RunContext;
   readonly file?: FileNewIssue;
+  readonly listed?: readonly string[];
   readonly login: string | undefined;
   readonly offered: boolean;
   readonly onOpen: (key: string) => void;
@@ -86,7 +88,7 @@ export function useNewIssueOffer({
     );
   };
   const openRow: OfferRow | undefined =
-    issue === "" || undone
+    issue === "" || undone || listed.includes(issue)
       ? undefined
       : {
           id: NEW_ISSUE_OPTION_ID,

@@ -725,7 +725,8 @@ function PaletteDialog({
   const degraded = search.data?.degraded;
   const lifted = exactHits(results, searchText);
   const groups = groupResults([...lifted, ...results.filter((result) => !lifted.includes(result))]);
-  const keyOrTitle = /^[a-z][a-z0-9]{1,9}-[1-9][0-9]*$/iu.test(searchText) || lifted.length > 0;
+  const typedKey = /^[a-z][a-z0-9]{1,9}-[1-9][0-9]*$/iu.test(searchText);
+  const keyOrTitle = typedKey || lifted.length > 0;
   const login = whoAmI.data?.login;
   const capabilityRead = useQuery(goingCapabilityQuery());
   const capability = capabilityRead.data;
@@ -760,11 +761,15 @@ function PaletteDialog({
   });
   const showHits = queryEnabled && !waitingForQuery && search.data !== undefined;
   const fixedLine = nextStep(searchText, named);
-  const question = (answered ?? fixedLine) === "ask";
   const newIssue = useNewIssueOffer({
     context: scope.context,
+    listed: showHits
+      ? results.flatMap((hit) =>
+          hit.owner.kind === "issue" && hit.owner.key !== undefined ? [hit.owner.key] : []
+        )
+      : [],
     login,
-    offered: ((showHits && results.length === 0) || answered === "file") && !question && canChange,
+    offered: queryEnabled && !typedKey && canChange,
     onOpen: (key) => {
       navigate(buildIssuePath({ key, kind: "issue" }));
       onClose();
@@ -793,10 +798,21 @@ function PaletteDialog({
     words: searchText,
   });
   const listed = changeBar.view === undefined;
-  const lead: OfferRow | undefined = fileLeads ? newIssue?.row : changeBar.lead;
+  const hitsShown = showHits && results.length > 0;
+  const stepsBelow = actionNamed || ((keyOrTitle || !changeBar.marked) && hitsShown);
+  const lead: OfferRow | undefined = fileLeads
+    ? newIssue?.row
+    : stepsBelow
+      ? undefined
+      : changeBar.lead;
   const leadMarked = lead !== undefined && (fileLeads || changeBar.marked);
+  const doRow = changeBar.lead?.line === "do" ? changeBar.lead : changeBar.foot;
+  const secondRows = fileLeads && doRow !== undefined ? [doRow] : [];
   const leadRows = lead === undefined ? [] : [lead];
-  const footDoRows = changeBar.foot === undefined ? [] : [changeBar.foot];
+  const footDoRows = [changeBar.lead, doRow].filter(
+    (row, place, all): row is NonNullable<typeof row> =>
+      row !== undefined && all.indexOf(row) === place && row !== lead && !secondRows.includes(row)
+  );
   const answerAllowed =
     queryEnabled && !keyOrTitle && listed && !fileLeads && changeBar.lead?.line !== "do";
   const project = filters.project ?? "";
@@ -903,6 +919,7 @@ function PaletteDialog({
     footSections.reduce((count, section) => count + section.options.length, 0) + footDoRows.length;
   const rows: PaletteRow[] = [
     ...leadRows,
+    ...secondRows,
     ...commandSections.flatMap((section) => section.options.map((option) => option.row)),
     ...hitGroups.flatMap((group) => group.rows),
     ...allHitsRows,
@@ -927,12 +944,14 @@ function PaletteDialog({
           : searchOut
             ? -1
             : 0;
-  const leadFirst = lead !== undefined && changeBar.marked && exact === -1;
+  const leadFirst = leadMarked && exact === -1;
   const outranked =
     !active.picked &&
     chosen !== -1 &&
     chosen !== exact &&
-    (exact !== -1 || rows[chosen]?.id === changeBar.foot?.id || (leadFirst && chosen !== 0));
+    (exact !== -1 ||
+      [...secondRows, ...footDoRows].some((row) => row.id === rows[chosen]?.id) ||
+      (leadFirst && chosen !== 0));
   const leadArrived = !active.picked && active.id === null && lead !== undefined && firstPick === 0;
   const activeIndex =
     (chosen === -1 && (!reranked || leadArrived)) || outranked
@@ -1291,6 +1310,11 @@ function PaletteDialog({
               {restRows === 0 ? null : (
                 // biome-ignore lint/plugin/native-control: the hits are the list the bar's combobox points into; the shared lists draw no combobox popup.
                 <div aria-label="Search results" id={RESULTS_ID} role="listbox">
+                  {secondRows.map((row) => (
+                    <fieldset aria-label="Change" className="min-w-0" key={row.id}>
+                      {stepOption(row, true)}
+                    </fieldset>
+                  ))}
                   {commandSections.map((section) => (
                     <CommandGroup
                       activeId={activeRow?.id}
@@ -1353,7 +1377,7 @@ function PaletteDialog({
                   ))}
                   {footDoRows.map((row) => (
                     <fieldset
-                      aria-label="Change"
+                      aria-label={row.line === "ask" ? "Ask" : "Change"}
                       className={`min-w-0 border-t ${borderDefault}`}
                       key={row.id}
                     >
