@@ -172,6 +172,7 @@ type Service struct {
 	eventHorizon        *events.Horizon
 	objectPassFinished  atomic.Int64
 	maxPendingItems     int
+	historySizeLimit    time.Duration
 	roomItemLimit       int
 	rooms               sync.Map
 	shutdownRooms       sync.Map
@@ -609,6 +610,7 @@ func New(deps Deps) *Service {
 		safeDeleteHooks:   deps.SafeDeleteHooks,
 		storeDelivery:     cmp.Or(deps.StoreDeliveryLimit, documentStoreDeliveryLimit),
 		taskProgressTest:  &taskProgressTest{},
+		historySizeLimit:  historySizeLimit,
 	}
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
 		"max_live_rooms", roomCap, "max_doc_connections", connectionCap)
