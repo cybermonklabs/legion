@@ -529,7 +529,12 @@ function createStore(login: string, issueKey: string): HeldStore {
       return;
     }
     if (line.edit === undefined && onlyClashes(line)) return;
-    if (!resumed && isRefused(line)) return;
+    if (!resumed && isRefused(line)) {
+      if (line.failed === undefined && unsaved(line)) {
+        patch(key, { failed: TREE_WORDS.notes.textUnsaved(TREE_WORDS.notes.refused) });
+      }
+      return;
+    }
     const held = line.edit;
     if (!resumed && retries.has(key) && held !== undefined && sameWords(line, held)) return;
     if (flying.has(key)) {
@@ -575,7 +580,6 @@ function createStore(login: string, issueKey: string): HeldStore {
             failed: undefined,
             negative: line.savedNegative,
             putBack: edit?.key ?? line.putBack,
-            refused: undefined,
           }),
     });
   };

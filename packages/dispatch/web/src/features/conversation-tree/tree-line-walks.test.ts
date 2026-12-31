@@ -1375,6 +1375,23 @@ const CASES: readonly {
     ],
     what: "a read that shows somebody changed only the row words holds back only those, so a Fails when nobody else changed goes out with the next words and no note says again that somebody changed the row",
   },
+  {
+    kind: "post",
+    sent: [{ body: "T2" }, { body: "T0" }],
+    steps: [
+      "type:T2",
+      "leave",
+      "reopen",
+      "type:T0",
+      "forget",
+      "forbid",
+      "type:",
+      "leave",
+      "reopen",
+      "type:T0",
+    ],
+    what: "words refused outright, then emptied so that the row shows its saved words, and typed again are not sent again and the row says they are not saved",
+  },
 ];
 
 for (const { what, kind, start = "saved", steps, sent, line, row } of CASES) {
