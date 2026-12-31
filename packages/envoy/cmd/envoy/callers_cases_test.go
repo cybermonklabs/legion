@@ -21,7 +21,7 @@ const (
 	byProse    = "prose, comments, Markdown emphasis and links, HTML in Markdown"
 	byEvasion  = "a spelling built to evade"
 	byArgument = "envoy as an argument of a program outside the wrapper list"
-	byWordData = "data that starts with the word envoy: an unknown first word in a string literal or argument list with no flag word, no -- after envoy and no command/args keys"
+	byWordData = "prose: data that starts with the word envoy, an unknown first word in a string literal or argument list with no flag word, no -- after envoy and no command/args keys"
 	byData     = "data that no program runs: a heredoc body, a JSON or YAML string value"
 	byFileType = "a file type outside the four places"
 )
@@ -506,6 +506,23 @@ var callerCases = []callerCase{
 	find("c5-case-body", "scripts/a.sh", "#!/bin/sh\ncase \"$1\" in\n  list) envoy ps ;;\nesac\n", 3, envoyPs),
 	pass("c5-case-pattern", "scripts/a.sh", "#!/bin/sh\ncase \"$1\" in\n  envoy) echo ps ;;\nesac\n"),
 	find("c5-unclosed-quote", "docs/a.md", "Run `envoy nats keeper's grant --json`.\n", 1, "envoy has no command nats"),
+
+	find("r5-healthcheck-continued", "deploy/Dockerfile", "FROM x\nHEALTHCHECK --interval=30s --timeout=5s \\\n  CMD envoy ps --json || exit 1\n", 3, envoyPs),
+	find("r5-onbuild-exec", "deploy/Dockerfile", "ONBUILD CMD [\"envoy\", \"ps\"]\n", 1, envoyPs),
+	pass("r5-healthcheck-none", "deploy/Dockerfile", "HEALTHCHECK NONE\nCMD [\"envoy\", \"session\", \"list\"]\n"),
+	pass("r4d-F4", "scripts/a.sh", "#!/bin/sh\nenvoy session list --title \"-wip\" --json\n"),
+	pass("r4d-F4d", "cmd/a/main.go", "exec.Command(\"envoy\", \"session\", \"list\", \"--title\", \"-wip\", \"--json\")\n"),
+	pass("r5-value-flag-list", "src/a.ts", "spawn(\"envoy\", [\"topic\", \"publish\", \"t\", \"--message\", \"--bogus\"])\n"),
+	pass("r5-value-flag-span", "docs/a.md", "Run `envoy session list --title -wip --json`.\n"),
+	find("r5-value-flag-list-control", "src/a.ts", "spawn(\"envoy\", [\"topic\", \"publish\", \"t\", \"--bogus\"])\n", 1, noBogus),
+	find("r4d-W1", "scripts/a.sh", "#!/bin/sh\nxargs -I{} envoy ps {}\n", 2, envoyPs),
+	find("r4d-W2", "scripts/a.sh", "#!/bin/sh\nsudo -iu agent envoy ps\n", 2, envoyPs),
+	find("r4d-W3", "scripts/a.sh", "#!/bin/sh\nxargs --replace={} envoy ps {}\n", 2, envoyPs),
+	pass("r5-sudo-cluster-user", "scripts/a.sh", "#!/bin/sh\nsudo -iu envoy whoami\n"),
+	find("r4d-A3", "src/a.ts", "const job = { command: \"envoy\", args: [\"ps\"] as const }\n", 1, envoyPs),
+	find("r5-daemon-job-shape", "scripts/e2e/a-job.yaml", "spec:\n  template:\n    spec:\n      containers:\n        - name: job\n          command: [\"/bin/bash\", \"-c\"]\n          args:\n            - |\n              set -euo pipefail\n              envoy ps --json\n", 10, envoyPs),
+	limited(byFileType, "r4-S4-diff", "internal/codesurvival/testdata/diffs/a.diff", "-Run the `envoy broadcast` script.\n+Run `envoy session broadcast`.\n"),
+	find("r5-dashdash-string", "cmd/a/main.go", "s := \"envoy -- ps\"\n", 1, "envoy runs no command after --"),
 
 	find("c-ts-literal", "packages/example/src/send.ts", "spawn(\"sh\", [\"-c\", \"envoy send \" + target + \" ready\"])\n", 1, "envoy send "),
 	find("c-shell", "scripts/example.sh", "#!/bin/sh\nholder=$(envoy role --json ops-lead | jq -r .holder)\n", 2, "envoy role "),
