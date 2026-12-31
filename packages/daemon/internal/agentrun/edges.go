@@ -189,8 +189,9 @@ type Daemon interface {
 //
 // Background gives the ID and the Name of each background job that runs, always in the same order. When the
 // program dies, the runner tells the agent which jobs these were. A job that started in the turn that runs can
-// be missing until that turn ends. A program that tells the agent itself gives none. A job that runs again,
-// such as a subagent with a further task, has another ID: the journal knows for days what it told of the first.
+// be missing until that turn ends. A job with Blocks has ended, and no Signal has said so yet. A program that
+// tells the agent itself gives none. A job that runs again, such as a subagent with a further task, has another
+// ID: the journal knows for days what it told of the first.
 //
 // Shows says whether the conversation, as the program keeps it on the disk, shows this prompt of the
 // runner. Place says where the model can see a message there, whoever put it there, and gives the zero

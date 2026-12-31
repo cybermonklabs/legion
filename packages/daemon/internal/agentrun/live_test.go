@@ -220,7 +220,7 @@ func (tc liveCase) run(t *testing.T, program liveProgram, r *rig, seen *recorder
 	}
 	command := "sleep " + seconds + "; tee " + kept + " < /proc/sys/kernel/random/uuid"
 	over := func() bool { return len(r.daemon.ends()) > before }
-	ask := fmt.Sprintf(tc.job.ask+"Do not wait for it, and do not ask for its output. When its output reaches you later, "+
+	ask := fmt.Sprintf(tc.job.ask+"Do not wait for it, do not ask for its output, and never look for it in a file. When its output reaches you later, "+
 		"write exactly that output into the file %s with %s, and then end your turn. ", command, file, program.writes)
 	stop := func(turn string) launcherwire.StopAnswer {
 		return send(r, launcherwire.StopRequest{ID: uuid.NewString(), Conversation: r.opened, Turn: turn}, launcherwire.DecodeStopAnswer).within(time.Minute)

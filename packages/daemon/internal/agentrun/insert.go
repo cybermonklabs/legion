@@ -160,7 +160,11 @@ func (r *runner) runsOn() {
 
 func running(jobs []Job) (held []journal.Held) {
 	for _, job := range jobs {
-		held = append(held, journal.Held{ID: job.ID, Name: job.Name, State: journal.HeldRuns})
+		state := journal.HeldRuns
+		if job.Blocks != nil {
+			state = journal.HeldEnded
+		}
+		held = append(held, journal.Held{ID: job.ID, Name: job.Name, State: state})
 	}
 	return held
 }
