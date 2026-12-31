@@ -1964,3 +1964,45 @@ func holderWindowHead(state cistore.State) cievents.Head {
 	}
 	return head
 }
+
+func TestWindowReconcilesSevenHundredCurrentCIHeads(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const repo = "acme/widgets"
+	const count = 700
+	r, fake := newWindowTestReconcileWithClock(t, nil, clock.Real())
+	r.ci = cievents.StoreReader{Queryer: r.pool}
+	pulls := make([]map[string]any, 0, count)
+	runs := make([]cieventstest.Run, 0, count)
+	for n := 1; n <= count; n++ {
+		head := fmt.Sprintf("%040x", n)
+		pulls = append(pulls, windowTestPullAt(n, "main", head))
+		runs = append(runs, cieventstest.Run{Repo: repo, SHA: head, Name: "ci-ok", ID: int64(n),
+			SuiteID: int64(n), Conclusion: "success"})
+		if err := UpsertPullRequestHead(ctx, r.pool, nil, PullRequestHead{Repo: repo, Number: n, HeadSHA: head,
+			HeadRef: fmt.Sprintf("branch-%d", n), BaseRef: "main", State: "open"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cieventstest.New(t, r.pool).Head(runs...)
+	fake.mu.Lock()
+	fake.pulls = pulls
+	fake.mu.Unlock()
+	acquires := r.pool.Stat().AcquireCount()
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("the reconcile acquired %d database connections", r.pool.Stat().AcquireCount()-acquires)
+	fake.mu.Lock()
+	pages := fake.listReads
+	fake.mu.Unlock()
+	var checked, successful int
+	if err := r.pool.QueryRow(ctx, `select count(*), count(*) filter (where not unread and failed_checks = '{}'::text[]
+			and settlement->'passed'->>'ci-ok' = 'success' and ci_window_evidence_current(repo, head_sha, settlement))
+		from pull_request_event_window_checks where repo = $1`, repo).Scan(&checked, &successful); err != nil {
+		t.Fatal(err)
+	}
+	if pages != 7 || checked != count || successful != count {
+		t.Fatalf("reconcile used %d pages and stored %d checked, %d current successful heads", pages, checked, successful)
+	}
+}
