@@ -377,14 +377,19 @@ The four share one module, which pins their dependency versions, and one image; 
   While no project is private, these routes run for each full member the statements that know nothing of this rule.
   An agent's messages and files ask whether the reader may read the agent's conversation (`access.SessionClause` with `access.SessionContentClause`, which `access.PartyClause` holds for a file), and the message list also asks for each message (`access.MessageClause`).
   An agent reads what it wrote itself, also to an agent whose answers it may not read, so each list, count and mark of a person's conversations with agents asks for the answers of the agent that is addressed (`access.ConversationClause`) and not for the first message.
+  Each reply in it then follows the rule for messages (`inboxsql.ReplyRead`), with two exceptions.
+  A new reply ends a dismissal for the person whether they may read it or not, because a trigger does that (`user_agent_thread_dismissed_clear`).
+  An answer that the daemon writes in the name of the addressed agent is in the lists, and `GET /messages/{id}` holds it back while a project is private, because it goes by the session of the daemon's credential.
   A message to an agent that its sender may not see, or that nobody knows, is stored and tried as every other, but the answer and each later read show its attempt as it was at the commit (`access.AttemptClause`) and name no recipient, because the result of the attempt can hold the agent's title.
   A stop for such an agent is not sent.
-  The answers of a session are the exception: they close only for a session that `session_projects`, `session_reached_projects`, a credential that it used (`agent_sessions`) or the listener's stored list places in a private project hidden from the reader, and never for the session itself.
+  The answer kept for a stop's idempotency key goes back only to a caller who still sees the agent.
+  The answers of a session are the exception: they close for a session that `session_projects`, `session_reached_projects`, a credential that it used (`agent_sessions`) or the listener's stored list places in a private project hidden from the reader, and never for the session itself.
   A personal token proves a person and not a session, so a stricter rule would take its own answers from an agent that works with one.
-  An agent of a private project that none of the four names yet therefore still answers there to everyone, except that each direct message in them goes by its parties (`access.DirectMessageClause`), as in the conversation itself.
   The same rule leaves a post on a file of such a session's conversation out of the answers of another session that the post was delivered to.
   The unsubscribe requests of a session close by that rule too, to each caller whose credential proves no session, but not for a session that a broker token proved last for the caller's own person: its program has to end what it follows in a project that this person no longer sees.
   For the same callers the list of any other session leaves out a request about an issue or a document of a private project that they may not read.
+  Each direct message in the answers goes by its parties (`access.DirectMessageClause`), as in the conversation itself.
+  The answers of a session of which Dispatch has no record close as well, to every caller that names a person but the session itself and a personal token (`sessionanswers.Unfound`).
 
 - `internal/dispatch/asks/routes` answers the requests for asks.
   It holds no SQL and no handle on the database: it calls `asks` and the use cases, and takes from the web server, through one interface (`Kit`), what a request and its caller are, and whether that caller may read the ask that a write names.
@@ -575,7 +580,7 @@ The four share one module, which pins their dependency versions, and one image; 
   By its block id or its place alone an option is not certain, so what was under it comes back too.
   An option that somebody added goes, but its line alone: what stands under it goes to the option before it, else to the one after it, else behind the ask, since one Enter in a line hangs everything under that option on such an item.
   A typed block that stood under an option and now stands elsewhere in the document stays there, and the option comes back without it and without a list or quote that it leaves empty (`dropTyped`): a second one would be a second question to a person, or a second task.
-  What the write would be refused for does not come back, since each settlement would be refused again and the document would never settle: a picture comes back without its link, and where anything else is left, the plain words come back (`pmdoc.RefuseUncreatable`).
+  What the write would be refused for does not come back, since each settlement would be refused again and the document would never settle: the plain words come back in its place (`pmdoc.RefuseUncreatable`).
   An edit that changes such an ask is taken, and an agent's answer names the answered asks whose words will come back (`answered_asks_reverting`).
 
 - The decided words of an ask come back under their old block ids and with the comments on them, where that is certain: a link or a comment that follows a wrong one lands on other words, and neither a version nor the ask's row holds an id or a comment's mark.
@@ -1127,6 +1132,19 @@ The four share one module, which pins their dependency versions, and one image; 
   So do the lists of a person's reviews, the Inbox and `GET /api/v1/asks/open` for another issue that a row names above its own (`parent_issue_key`, `priority_from`): `core.IssueKeySeen`, and `access.ProjectClause` with `access.KeyProjectSQL` in the statement of `GET /api/v1/asks/open`.
   `GET /api/v1/me/state` reads the project of each issue that a person marked from its key too.
   The list of a person's marks reads an issue mark's project from `user_issue_state.issue_key` in the same way.
+
+- An issue-tree page reads block text, authored order and rendering context from one indexed document revision in its repeatable-read transaction.
+  A deferred index is retryable; an address the graph cannot project is not pending work, so it cannot keep the whole issue read waiting for an index that will never place it.
+  Current reference reads keep serving their retained indexed blocks during a rebuild, so their container reads do not require the issue-tree read's non-null revision marker.
+  Forward children, their counts and branch authorization share qualified placement through current graph edges and relational document or item ownership.
+  An owner identity alone grants no branch access: each reached owner must satisfy the reader's visibility, access and lifecycle rules.
+  Direct container branches and their descendants can be authorized through visible stored block ancestry even when the default typed-block projection omits them.
+  Ordinary, Plan-view and child-issue pages prepare one candidate's complete display fields only when admission reaches it, within the remaining serialized allowance.
+  The allowance charges every tree occurrence and cursor; a rejected candidate stops later display preparation.
+  Uncached trees are size-checked before full JSON-shape expansion, and cached trees are length-checked before assignment.
+  These bounded reads construct cold display trees within the transaction instead of acquiring another pooled connection for stored trees.
+  Footnote stand-ins use checked exact escaped input length before construction, separately from the final emitted tree's allowance.
+  That temporary bound includes the indexed revision's actual labels, including legacy readable documents, rather than the current write-growth limit.
 
 - The `/api/v2` issue list holds its reader's access rule: no row names or counts an issue its reader may not read, and a walk up or down a chain stops at the first such issue.
   The walks of the lists of a person's answers and reviews stop there too: up to the `root` of an item, and down from the issue that `root=` names (`refs.IssueWalks`).
@@ -2456,7 +2474,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   On the broker's wake lane and the notice lane, `internal/bus` stores an id that `native.LaneMessageIDAllowed` accepts as it is, because their readers apply no other.
   The listener stores its own notice through `PublishOwnNotice`, which keeps the notice's random id on a session's agent subject too, so a repeat of a recorded notice after the notice lane starts storing is stored once across the two subjects.
   From any other writer, an id of that form on another subject is keyed.
-  Predictable replay, repair, backfill and lane-control ids use the normal storage codec.
+  Predictable repair, backfill and lane-control ids use the normal storage codec.
   Keep and receipt headers are authoritative only on listener-owned lanes, the listener's unqualified agent subjects and Dispatch's own form for a session.
   Only the first two carry an origin header: a copy on Dispatch's form was first published there.
   On other subjects, `KeepOf` returns only the stored subject as the origin.

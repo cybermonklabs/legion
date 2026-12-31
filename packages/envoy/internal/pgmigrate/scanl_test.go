@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package pgmigrate
 
 import (
@@ -56,4 +58,17 @@ func lexingWork(text string) int {
 	}
 	redactedQueryWith(text, hooks)
 	return scanned
+}
+
+func redactedQueryWith(text string, hooks *lexHooks) string {
+	return redactReadings(text, readingWith(text, true, hooks), readingWith(text, false, hooks))
+}
+
+func readingWith(text string, standardConformingStrings bool, hooks *lexHooks) reading {
+	var r reading
+	l := lexer{text: text, standardConformingStrings: standardConformingStrings, emit: func(token sqlToken) {
+		r.tokens = append(r.tokens, token)
+	}, failAt: -1, hooks: *hooks}
+	r.failure = l.lex()
+	return r
 }
