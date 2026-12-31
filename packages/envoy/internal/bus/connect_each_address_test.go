@@ -410,7 +410,7 @@ func TestATryOfTheFirstRoundLastsTheConnectTimeoutAndTheBackgroundHearsASlowServ
 					time.Sleep(slow)
 					client, server := net.Pipe()
 					go func() {
-						defer server.Close()
+						defer func() { _ = server.Close() }()
 						if answers(server, slow) {
 							heardOut.Add(1)
 						}
