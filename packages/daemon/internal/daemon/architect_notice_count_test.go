@@ -27,9 +27,11 @@ func TestTheArchitectsMessagesOfOneTree(t *testing.T) {
 	rig.boot(doorGrandchild, claim.RoleArchitect, "ses-second-architect")
 	deliverEveryNotice(rig)
 
-	rig.apply("first-done", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: rig.board.revision(doorChild) + 1,
-		Type: "issue.closed", Status: record.DoneStatus, Title: doorChild, Parent: doorRoot, Rank: "V", HandedOver: true,
-		PersonActor: "a-person", StatusChanged: true})
+	// Dispatch commits the close, and the daemon applies the event it decodes, as it applies any close of a child.
+	closed := intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: rig.board.revision(doorChild) + 1,
+		Type: "issue.closed", Status: record.DoneStatus, Title: doorChild, Parent: doorRoot, Rank: "V", HandedOver: true, PersonActor: "a-person"}
+	rig.commitMove(closed)
+	rig.apply("first-done", closed)
 	deliverEveryNotice(rig)
 
 	if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Done {
