@@ -238,6 +238,11 @@ func (c *serviceCredential) Keep(ctx context.Context, nc *nats.Conn) {
 	}
 }
 
+// admitLater reads the token again a second after each attempt that finds no token it may take: a
+// read that begins more than ServiceRenewBefore before the token it presented expires takes a token
+// that expires no sooner than it, and a later read takes only a later token, such as one the kubelet
+// has written. Once the reader holds such a token and the hub would admit it, Keep reconnects, and
+// the reconnect reads the token again.
 func (c *serviceCredential) admitLater(ctx context.Context, nc *nats.Conn, connected <-chan nats.Status, expiry time.Time) (relogged, live bool) {
 	usable := func() bool { return nc.Status() == nats.CONNECTED }
 	for {
