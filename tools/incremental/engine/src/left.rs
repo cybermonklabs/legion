@@ -83,6 +83,8 @@ pub struct Leftover {
     pub content: String,
     /// The directory that was the output, where each result that left the file had it only in one.
     pub whole: Option<Whole>,
+    /// Whether it is certain that nobody has it, also where it stays for what is on the way to it.
+    pub is_nobodys: bool,
     /// The directories in which it lies that units have as their outputs now, and not with this file, and the outputs that come
     /// in its place.
     pub within: Vec<(String, PathBuf)>,
@@ -153,6 +155,8 @@ pub struct Left<'l> {
     dirs: Dirs,
     /// Which of the directories that were asked for are there, and whether one is there by itself and not by a link of its name.
     is_there: HashMap<PathBuf, Option<bool>>,
+    /// Whether something is at a path that was asked for.
+    is_at: HashMap<PathBuf, bool>,
     /// The directories that are as a result had them, each with the paths of all that is in it and the units whose results left it.
     wholes: BTreeMap<PathBuf, (Whole, Vec<PathBuf>, Vec<String>)>,
     by_path: HashMap<PathBuf, usize>,
@@ -270,6 +274,7 @@ impl<'l> Left<'l> {
             files: Vec::new(),
             dirs: HashMap::new(),
             is_there: HashMap::new(),
+            is_at: HashMap::new(),
             wholes: BTreeMap::new(),
             by_path: HashMap::new(),
             by_place: HashMap::new(),
@@ -339,6 +344,16 @@ impl<'l> Left<'l> {
             dir = above(dir);
         }
         is_first.unwrap_or(true)
+    }
+
+    /// Whether something is at this path, looked at once.
+    pub fn is_at(&mut self, at: &Path) -> bool {
+        if let Some(known) = self.is_at.get(at) {
+            return *known;
+        }
+        let is = fs::symlink_metadata(at).is_ok();
+        self.is_at.insert(at.to_owned(), is);
+        is
     }
 
     /// Takes over which directories are there from another look at the same moment.
@@ -575,7 +590,7 @@ impl<'l> Left<'l> {
             within.dedup();
             found.concerned.extend(within.iter().map(|(unit, _)| unit.clone()));
             let (path, content) = (**whole).clone();
-            let one = Leftover { at: at.clone(), path, content, whole: Some(whole.clone()), within };
+            let one = Leftover { at: at.clone(), path, content, whole: Some(whole.clone()), is_nobodys: true, within };
             for unit in of {
                 found.concerned.insert(unit.clone());
                 found.goes.entry(unit.clone()).or_default().push(one.clone());
@@ -590,7 +605,14 @@ impl<'l> Left<'l> {
             }
             found.concerned.extend(file.within.iter().map(|(unit, _)| unit.clone()));
             let (at, path, content) = (file.at.clone(), file.path.clone(), file.content.clone());
-            let one = Leftover { at, path, content, whole: file.whole.clone(), within: file.within.clone() };
+            let one = Leftover {
+                at,
+                path,
+                content,
+                whole: file.whole.clone(),
+                is_nobodys: matches!(file.is, Whose::Nobodys),
+                within: file.within.clone(),
+            };
             for unit in &file.of {
                 found.concerned.insert(unit.clone());
                 match &why {
