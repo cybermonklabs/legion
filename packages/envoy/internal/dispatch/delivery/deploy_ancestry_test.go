@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -158,6 +160,17 @@ func (rig *attributionRig) merged(t *testing.T, repo string, number int, merge s
 	}
 }
 
+func (rig *attributionRig) reopened(t *testing.T, repo string, number int, at time.Time) {
+	t.Helper()
+	if err := UpsertPullRequestHead(rig.ctx, rig.pool, nil, PullRequestHead{
+		Repo: repo, Number: number, HeadSHA: commitNumbered(100), HeadRef: "change", BaseRef: "main", State: "open",
+		Title: "feat: a change", URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, number),
+		EventAt: &at, FromEvent: true, Reopened: true,
+	}); err != nil {
+		t.Fatalf("reopen %s#%d: %v", repo, number, err)
+	}
+}
+
 func (rig *attributionRig) deployed(t *testing.T, repo, program, commit string, deployedAt time.Time) int64 {
 	t.Helper()
 	var id int64
@@ -245,12 +258,10 @@ func TestAPullRequestThatMergesAgainTakesNoDeployOfItsFirstMerge(t *testing.T) {
 		t.Fatalf("the pass lists %v (%v), want acme/widgets#1 alone", listed, err)
 	}
 
-	if _, err := rig.pool.Exec(rig.ctx, `delete from delivery_pull_requests where repo = 'acme/widgets' and number = 1`); err != nil {
-		t.Fatalf("delete the row, as the reopen does: %v", err)
-	}
+	rig.reopened(t, "acme/widgets", 1, merged.Add(90*time.Minute))
 	rig.merged(t, "acme/widgets", 1, commitNumbered(102), merged.Add(2*time.Hour))
-	if err := attributePullRequest(rig.ctx, rig.pool, listed[0], ofFirst); err != nil {
-		t.Fatal(err)
+	if stored, err := attributePullRequest(rig.ctx, rig.pool, listed[0], ofFirst); err != nil || stored {
+		t.Errorf("the pass stored the deploy of the first merge: %t (%v), want that it stores nothing", stored, err)
 	}
 	if got := rig.shownDeploys(t)["acme/widgets"]; got != 0 {
 		t.Errorf("the second merge shows the deploy %d of the first, want none", got)
@@ -262,6 +273,84 @@ func TestAPullRequestThatMergesAgainTakesNoDeployOfItsFirstMerge(t *testing.T) {
 	if got := rig.shownDeploys(t)["acme/widgets"]; got != ofSecond {
 		t.Errorf("after the next pass the pull request shows the deploy %d, want %d, whose commit holds the second merge (%d holds the first)", got, ofSecond, ofFirst)
 	}
+}
+
+// TestASecondMergeStoredBeforeItsReopenKeepsNoDeployOfTheFirst: a pull request stands under two
+// spellings of its repository, both with the deploy that holds its merge, and its issue has the event of
+// that deploy. The same merge stored again changes nothing. Then its second merge is stored, and the
+// reopen that came before it only after that. No row shows the first merge's deploy any more. The next
+// pass finds the deploy that holds the second merge, and the issue gets the event of that one too.
+func TestASecondMergeStoredBeforeItsReopenKeepsNoDeployOfTheFirst(t *testing.T) {
+	t.Parallel()
+	rig := newAttributionRig(t)
+	seedDeployedIssues(t, rig.ctx, rig.pool)
+	settings, err := GetSettings(rig.ctx, rig.pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const firstRun, secondRun = "900", "901"
+	merged := time.Now().Add(-48 * time.Hour)
+	stored := func(commit int, at time.Time) {
+		t.Helper()
+		created, issue := merged.Add(-time.Hour), deployedIssue
+		if err := UpsertPullRequest(rig.ctx, rig.pool, DeliveryPullRequest{
+			Repo: "acme/widgets", Number: 1, Title: "feat: a change", URL: "https://github.com/acme/widgets/pull/1",
+			Author: "octocat", CreatedAt: &created, MergedAt: &at, MergeCommitSHA: new(commitNumbered(commit)), IssueKey: &issue,
+		}); err != nil {
+			t.Fatalf("store the merge at commit %d: %v", commit, err)
+		}
+	}
+	deployed := func(commit int, at time.Time, run string) int64 {
+		t.Helper()
+		id := rig.deployed(t, "acme/widgets", "renderer", commitNumbered(commit), at)
+		if _, err := rig.pool.Exec(rig.ctx, `update deploys set run_id = $2::text::bigint where id = $1`, id, run); err != nil {
+			t.Fatalf("give the deploy %d its run %s: %v", id, run, err)
+		}
+		return id
+	}
+	requireEvents := func(when string, want ...string) {
+		t.Helper()
+		if _, err := RecordDeployedEvents(rig.ctx, rig.pool, settings, events.NewBroker()); err != nil {
+			t.Fatalf("%s: record the deployed events: %v", when, err)
+		}
+		var runs []string
+		for _, event := range deployedEvents(t, rig.ctx, rig.pool, deployedIssue) {
+			runs = append(runs, string(event.Payload["run_id"]))
+		}
+		if !slices.Equal(runs, want) {
+			t.Errorf("%s: %s has the deployed events of the runs %v, want %v", when, deployedIssue, runs, want)
+		}
+	}
+	requireShown := func(when string, want map[string]int64) {
+		t.Helper()
+		if shown := rig.shownDeploys(t); !maps.Equal(shown, want) {
+			t.Errorf("%s: the pull request shows the deploys %v, want %v", when, shown, want)
+		}
+	}
+
+	stored(101, merged)
+	rig.merged(t, "Acme/Widgets", 1, commitNumbered(101), merged)
+	ofFirst := deployed(1, merged.Add(time.Hour), firstRun)
+	rig.compares.answer(commitNumbered(1), commitNumbered(101), answerBehind)
+	rig.pass(t)
+	requireEvents("after the first deploy", firstRun)
+	stored(101, merged)
+	requireShown("once the first merge is stored again", map[string]int64{"acme/widgets": ofFirst, "Acme/Widgets": ofFirst})
+	requireEvents("once the first merge is stored again", firstRun)
+
+	stored(102, merged.Add(2*time.Hour))
+	requireShown("once the second merge is stored", map[string]int64{"acme/widgets": 0, "Acme/Widgets": 0})
+	if kept := rig.deployOf(t, "acme/widgets", 1); kept != 0 {
+		t.Errorf("once the second merge is stored the kept table holds the deploy %d, want none", kept)
+	}
+	requireEvents("once the second merge is stored", firstRun)
+
+	rig.reopened(t, "acme/widgets", 1, merged.Add(90*time.Minute))
+	ofSecond := deployed(2, merged.Add(3*time.Hour), secondRun)
+	rig.compares.answer(commitNumbered(2), commitNumbered(102), answerBehind)
+	rig.pass(t)
+	requireShown("after the late reopen and the next pass", map[string]int64{"acme/widgets": ofSecond})
+	requireEvents("after the late reopen and the next pass", firstRun, secondRun)
 }
 
 func TestAPullRequestIsNotDeployedByACommitThatDoesNotContainItsMergeWhateverTheTimes(t *testing.T) {

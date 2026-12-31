@@ -80,10 +80,10 @@ func TestARowThatOverlapsTheAttributionShowsThePullRequestsDeploy(t *testing.T) 
 				t.Errorf("LIST: the pass's list holds %s#%d, which has the deploy %d", pr.repo, pr.number, first)
 			}
 			if tc.listed {
-				if err := attributePullRequest(rig.ctx, rig.pool, unattributedPullRequest{
+				if stored, err := attributePullRequest(rig.ctx, rig.pool, unattributedPullRequest{
 					repo: "Acme/Widgets", number: 1, merge: merge, mergedAt: merged,
-				}, late); err != nil {
-					t.Fatal(err)
+				}, late); err != nil || stored {
+					t.Errorf("the pass that listed the second row stored the late deploy: %t (%v), want that it stores nothing", stored, err)
 				}
 			}
 			rig.pass(t)
@@ -113,8 +113,8 @@ func TestARowThatOverlapsTheAttributionShowsThePullRequestsDeploy(t *testing.T) 
 
 // TestADeployThatTheReleaseBeforeIsStoringStays: a server of the release before writes without the
 // lease. Its transaction holds the deploy of a pull request's one row when a second row is stored and a
-// pass gives the pull request another deploy. That pass stores nothing, and after the next one both rows
-// show the first deploy.
+// pass has found another deploy that holds the merge. The pass stores nothing, and after the next one both
+// rows show the first deploy.
 func TestADeployThatTheReleaseBeforeIsStoringStays(t *testing.T) {
 	t.Parallel()
 	rig := newAttributionRig(t)
@@ -136,7 +136,8 @@ func TestADeployThatTheReleaseBeforeIsStoringStays(t *testing.T) {
 	pool, pid := oneConnectionPool(t, rig.pool)
 	attributed := make(chan error, 1)
 	go func() {
-		attributed <- attributePullRequest(rig.ctx, pool, unattributedPullRequest{repo: "Acme/Widgets", number: 1, merge: merge, mergedAt: merged}, late)
+		_, err := attributePullRequest(rig.ctx, pool, unattributedPullRequest{repo: "Acme/Widgets", number: 1, merge: merge, mergedAt: merged}, late)
+		attributed <- err
 	}()
 	if err, answered := storetest.WaitForQueuedBehind(t, earlier, pid, attributed); answered {
 		t.Fatalf("the pass's write ended (%v) while the earlier release's was open: the two did not overlap", err)
@@ -169,7 +170,8 @@ func TestAPassThatLostItsLeaseAttributesNoDeploy(t *testing.T) {
 	for name, write := range map[string]func(context.Context) error{
 		"the deploys of other rows": func(ctx context.Context) error { return takeDeploysOfOtherRows(ctx, rig.pool) },
 		"the deploy it found": func(ctx context.Context) error {
-			return attributePullRequest(ctx, rig.pool, unattributedPullRequest{repo: "acme/widgets", number: 1, merge: merge, mergedAt: merged}, deploy)
+			_, err := attributePullRequest(ctx, rig.pool, unattributedPullRequest{repo: "acme/widgets", number: 1, merge: merge, mergedAt: merged}, deploy)
+			return err
 		},
 	} {
 		fence, err := duty.AdvanceGeneration(rig.ctx, rig.pool, deliveryReconcileLease)
