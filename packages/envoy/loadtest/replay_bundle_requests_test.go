@@ -99,12 +99,12 @@ func TestRequestBodiesBundle(t *testing.T) {
 			return
 		}
 		switch r.Method + " " + r.URL.Path {
-		case "POST /api/v1/issues/ACME-1/artifacts":
+		case "POST /api/v2/issues/ACME-1/artifacts":
 			if len(request.Content) > contracts.MarkdownDocumentMaxBytes || !strings.HasPrefix(request.Content, second) {
 				http.Error(w, "seed did not leave the second section", http.StatusBadRequest)
 				return
 			}
-		case "POST /api/v1/artifacts/local-D1/edits":
+		case "POST /api/v2/artifacts/local-D1/edits":
 			if len(request.Ops) != 2 || request.Ops[0].Op != "delete" || request.Ops[0].Block != "padding" ||
 				request.Ops[1].Op != "insert" || request.Ops[1].Before != "block:second" || request.Ops[1].Markdown != first {
 				http.Error(w, "restore did not replace padding with the first section", http.StatusBadRequest)
@@ -122,8 +122,8 @@ func TestRequestBodiesBundle(t *testing.T) {
 		path string
 		body map[string]any
 	}{
-		{"/api/v1/issues/ACME-1/artifacts", docCreateBody("spec", initial)},
-		{"/api/v1/artifacts/local-D1/edits", historyEditBody(ops)},
+		{"/api/v2/issues/ACME-1/artifacts", docCreateBody("spec", initial)},
+		{"/api/v2/artifacts/local-D1/edits", historyEditBody(ops)},
 	} {
 		if res := client.call(t.Context(), http.MethodPost, req.path, who{}, req.body); !res.ok() {
 			t.Errorf("%s did not fit or round-trip: HTTP %d %s (%v)", req.path, res.status, res.body, res.err)
@@ -151,7 +151,7 @@ func TestReplayEditsBundle(t *testing.T) {
 		defer mu.Unlock()
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/v1/issues/ACME-1":
-		case "POST /api/v1/artifacts/local-D1/edits":
+		case "POST /api/v2/artifacts/local-D1/edits":
 			var req struct {
 				Ops []struct{ Op, Find, With string }
 			}

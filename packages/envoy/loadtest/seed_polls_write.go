@@ -47,7 +47,7 @@ func writePollsBlockSpecs(ctx context.Context, a *api, specs []pollsBlockSpecPla
 	var done atomic.Int64
 	for _, bs := range specs {
 		g.Go(func() error {
-			res := a.callRetry(gctx, http.MethodGet, "/api/v1/artifacts/"+bs.issue.ArtifactID+"/text", who{}, nil)
+			res := a.callRetry(gctx, http.MethodGet, "/api/v2/artifacts/"+bs.issue.ArtifactID+"?include=text", who{}, nil)
 			if !res.ok() {
 				return fmt.Errorf("read spec %s (%s): %d %s %v", bs.issue.Key, bs.issue.ArtifactID, res.status, trunc(res.body), res.err)
 			}
@@ -72,7 +72,7 @@ func writePollsBlockSpecs(ctx context.Context, a *api, specs []pollsBlockSpecPla
 				"precondition": map[string]any{"document": doc.Token},
 				"actor":        sessionActor("ses-polls"),
 			}
-			up := a.callRetryKeyed(gctx, http.MethodPost, "/api/v1/issues/"+bs.issue.Key+"/artifacts", who{}, body, "polls-spec-"+bs.issue.Key)
+			up := a.callRetryKeyed(gctx, http.MethodPost, "/api/v2/issues/"+bs.issue.Key+"/artifacts", who{}, body, "polls-spec-"+bs.issue.Key)
 			if !up.landed() && (up.err != nil || up.status != http.StatusCreated) {
 				return fmt.Errorf("upload spec with blocks on %s: %d %s %v", bs.issue.Key, up.status, trunc(up.body), up.err)
 			}
@@ -100,7 +100,7 @@ func writePollsCopyDocs(ctx context.Context, a *api, copies []pollsCopyPlan, blo
 				"content": "# Copied Question\n\n" + pollsQuestionBlockMarkdown(cp.blockID, cp.question),
 				"actor":   sessionActor("ses-polls"),
 			}
-			res := a.callRetryKeyed(gctx, http.MethodPost, "/api/v1/issues/"+cp.issue.Key+"/artifacts", who{}, body, "polls-copy-"+cp.issue.Key)
+			res := a.callRetryKeyed(gctx, http.MethodPost, "/api/v2/issues/"+cp.issue.Key+"/artifacts", who{}, body, "polls-copy-"+cp.issue.Key)
 			landed := res.landed()
 			if !landed && (res.err != nil || res.status != http.StatusCreated) {
 				return fmt.Errorf("upload copy doc on %s: %d %s %v", cp.issue.Key, res.status, trunc(res.body), res.err)

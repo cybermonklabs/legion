@@ -139,7 +139,7 @@ func newSeedDispatch(t *testing.T, refuseReview bool) *seedDispatch {
 			if refuseReview && (write.kind == "page" || write.kind == "index") {
 				s.log = append(s.log, write)
 				w.WriteHeader(http.StatusRequestEntityTooLarge)
-				_, _ = io.WriteString(w, `{"error":"document exceeds cap","code":"CAP_EXCEEDED"}`)
+				_, _ = io.WriteString(w, `{"error":"document exceeds cap","code":"REQUEST_TOO_LARGE"}`)
 				return
 			}
 			n := len(s.log) + 1
@@ -170,7 +170,7 @@ func newSeedDispatch(t *testing.T, refuseReview bool) *seedDispatch {
 	}
 	handle("POST /api/v1/projects", "project")
 	handle("POST /api/v1/issues", "issue")
-	handle("POST /api/v1/issues/{issue}/artifacts", "document")
+	handle("POST /api/v2/issues/{issue}/artifacts", "document")
 	handle("POST /api/v1/issues/{issue}/comments", "thread")
 	handle("POST /api/v1/comments/{id}/resolve", "resolve")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

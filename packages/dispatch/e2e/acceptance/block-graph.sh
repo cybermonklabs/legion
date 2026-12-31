@@ -165,13 +165,9 @@ upload() {
 }
 
 block_ids() {
-  get "/api/v1/issues/$key/artifacts/$2/text"
-  want_status 200 "$1" "read $2's text"
-  cp "$work/body" "$work/text.json"
-  get "/api/v1/issues/$key/artifacts/$2/blocks"
-  want_status 200 "$1" "read $2's blocks"
-  jq --slurpfile text "$work/text.json" \
-    '$text[0].markdown as $md | map({key: $md[.from:.to], value: .id}) | from_entries' \
+  get "/api/v2/issues/$key/artifacts?slug=$2&include=text,blocks"
+  only_document "$1" "read $2's blocks" "$2"
+  jq '.markdown as $md | .blocks | map({key: $md[.from:.to], value: .id}) | from_entries' \
     "$work/body" >"$work/ids.json" || fail "$1" "read $2's blocks" "unreadable: $(body)"
 }
 
@@ -253,9 +249,9 @@ printf 'This document cites %s\n' "$x" >"$work/cites.md"
 upload A2 cites.md "$work/cites.md"
 cites="$doc_ref"
 cites_id="$doc_id"
-get "/api/v1/block-links?from=$(q "$cites")&to=$(q "$spec")"
+get "/api/v2/block-links?from=$(q "$cites")&to=$(q "$spec")"
 want_status 200 A2 "block-links cites.md -> spec answers"
-expect A2 "block-links cites.md -> spec holds the link to X" '["ship_it"]' '[.links[].to.block_id]'
+expect A2 "block-links cites.md -> spec holds the link to X" '["ship_it"]' '[.items[].to.block_id]'
 x_sources="$(jq -cn --arg c "$comment" --arg d "$cites" '["block comment/\($c)#b1 of \($c)", $d] | sort')"
 readonly source_of='.node.document // "\(.node.kind) \(.node.id) of \(.node.parent.id)"'
 get "/api/v1/references?to=$(q "$x")"
@@ -270,9 +266,9 @@ pass A2 "?to=X of the deleted block is 404"
 get "/api/v1/references?from=$(q "$comment_ref")"
 want_status 200 A2 "?from=<comment> answers"
 expect A2 "?from=<comment> has no edge after the delete" 0 '.edges | length'
-get "/api/v1/block-links?from=$(q "$cites")&to=$(q "$spec")"
+get "/api/v2/block-links?from=$(q "$cites")&to=$(q "$spec")"
 want_status 200 A2 "block-links answers"
-expect A2 "block-links cites.md -> spec has no link after the delete" 0 '.links | length'
+expect A2 "block-links cites.md -> spec has no link after the delete" 0 '.items | length'
 
 doc_edit A2 "restore X with its id" spec \
   "$(jq -cn --arg m "$(callout ship_it 'Ship the block graph.')" \
@@ -285,13 +281,13 @@ get "/api/v1/references?from=$(q "$comment_ref")"
 want_status 200 A2 "?from=<comment> answers"
 expect A2 "?from=<comment> lists its edge to X again" "$(jq -cn --arg r "$x" '[["mentions",$r]]')" \
   '[.edges[] | [.kind, .node.ref]]'
-get "/api/v1/block-links?from=$(q "$cites")&to=$(q "$spec")"
+get "/api/v2/block-links?from=$(q "$cites")&to=$(q "$spec")"
 want_status 200 A2 "block-links answers"
 expect A2 "block-links cites.md -> spec lists the link to X again" '["ship_it"]' \
-  '[.links[].to.block_id]'
+  '[.items[].to.block_id]'
 
-get "/api/v1/issues/$key/artifacts/spec/text"
-want_status 200 A2/A15 "read the spec's version"
+get "/api/v2/issues/$key/artifacts?slug=spec&include=text"
+only_document A2/A15 "read the spec's version" spec
 pinned_version="$(jq -er '.version' "$work/body")" || fail A2/A15 "read the spec's version" "$(body)"
 pin="$x@v$pinned_version"
 get "/api/v1/references?to=$(q "$x")"
@@ -346,16 +342,16 @@ block_ids A4 spec
 id_for A4 "A third way stays open: $(block_ref "$rollout" first_call)"
 back_from="$block_id"
 
-get "/api/v1/block-links?from=$(q "$rollout")&to=$(q "$spec")"
+get "/api/v2/block-links?from=$(q "$rollout")&to=$(q "$spec")"
 want_status 200 A4 "block-links rollout.md -> spec answers"
 expect A4 "block-links rollout.md -> spec has exactly the two links" \
   "$(jq -cn --arg a "$hold_from" --arg b "$third_from" '[[$a,"hold_line"],[$b,"third_way"]] | sort')" \
-  '[.links[] | [.from.block_id, .to.block_id]] | sort'
-get "/api/v1/block-links?from=$(q "$spec")&to=$(q "$rollout")"
+  '[.items[] | [.from.block_id, .to.block_id]] | sort'
+get "/api/v2/block-links?from=$(q "$spec")&to=$(q "$rollout")"
 want_status 200 A4 "block-links spec -> rollout.md answers"
 expect A4 "block-links spec -> rollout.md has exactly the one link" \
   "$(jq -cn --arg a "$back_from" '[[$a,"first_call"]]')" \
-  '[.links[] | [.from.block_id, .to.block_id]] | sort'
+  '[.items[] | [.from.block_id, .to.block_id]] | sort'
 
 printf '%s\n\nParagraph Q stands alone.\n\nParagraph R stands last.\n' \
   "$(callout callout_p 'Paragraph P sits in the callout.')" >"$work/changes.md"
@@ -369,8 +365,8 @@ id_for A5 "Paragraph Q stands alone."
 q_id="$block_id"
 id_for A5 "Paragraph R stands last."
 r="$block_id"
-get "/api/v1/issues/$key/artifacts/changes-md/text"
-want_status 200 A5 "read changes.md's version"
+get "/api/v2/issues/$key/artifacts?slug=changes-md&include=text"
+only_document A5 "read changes.md's version" changes-md
 first="$(jq -er '.version' "$work/body")" || fail A5 "read changes.md's version" "$(body)"
 versions() {
   jq -cSn --arg p "$p" --arg q "$q_id" --arg r "$r" \
@@ -398,13 +394,13 @@ expect A5 "after Q's edit Q alone moves to $q_version" \
 for document in "spec $spec $spec_id" "cites.md $cites $cites_id" \
   "rollout.md $rollout $rollout_id" "changes.md $changes $changes_id"; do
   read -r name ref id <<<"$document"
-  get "/api/v1/artifacts/$id/blocks"
+  get "/api/v2/artifacts/$id?include=blocks"
   want_status 200 R6/A10 "read $name's blocks"
-  jq -c '[.[].id] | sort' "$work/body" >"$work/listed.json" || fail R6/A10 "read $name's blocks" "$(body)"
-  [[ "$(<"$work/listed.json")" != "[]" ]] || fail R6/A10 "$name has blocks" "GET …/blocks is []"
+  jq -c '[.blocks[].id] | sort' "$work/body" >"$work/listed.json" || fail R6/A10 "read $name's blocks" "$(body)"
+  [[ "$(<"$work/listed.json")" != "[]" ]] || fail R6/A10 "$name has blocks" "its blocks are []"
   get "/api/v1/references?to=$(q "$ref")&kind=part_of"
   want_status 200 R6/A10 "?to=$name&kind=part_of answers"
-  expect R6/A10 "$name's part_of set equals its /blocks ids" "$(<"$work/listed.json")" \
+  expect R6/A10 "$name's part_of set equals the ids of its blocks" "$(<"$work/listed.json")" \
     '[.edges[] | select(.kind == "part_of") | .node.block_id] | sort'
 done
 
@@ -414,8 +410,8 @@ list="$doc_ref"
 block_ids R7 list-md
 id_for R7 "The second item cites $spec"
 item_paragraph="$block_id"
-get "/api/v1/issues/$key/artifacts/list-md/blocks"
-want_status 200 R7 "read list.md's blocks"
+get "/api/v2/issues/$key/artifacts?slug=list-md&include=blocks"
+only_document R7 "read list.md's blocks" list-md .blocks
 expect R7 "the second item's text is a paragraph block" '["paragraph"]' \
   --arg id "$item_paragraph" '[.[] | select(.id == $id) | .type]'
 get "/api/v1/references?from=$(q "$list")"
@@ -495,8 +491,8 @@ ask_ref="$child_ref/ask/$ask"
 run R12 "reword the ask" edit-ask --ask "$ask" \
   --question "The block graph check reads this ask's facts, reworded. $recommendation"
 
-get "/api/v1/issues/$child/artifacts/spec/text"
-want_status 200 R12 "read $child's spec version"
+get "/api/v2/issues/$child/artifacts?slug=spec&include=text"
+only_document R12 "read $child's spec version" spec
 anchored_version="$(jq -er '.version' "$work/body")" ||
   fail R12 "read $child's spec version" "$(body)"
 run R12 "comment on a quote of $child's spec" comment --issue "$child" --artifact spec \
@@ -581,17 +577,17 @@ node_of R12 "$spec"
 spec_node="$node"
 node_of R12 "$(block_ref "$spec" hold_line)"
 hold_node="$node"
-get "/api/v1/block-links?from=$(q "$rollout")&to=$(q "$spec")"
+get "/api/v2/block-links?from=$(q "$rollout")&to=$(q "$spec")"
 want_status 200 R12 "block-links rollout.md -> spec answers"
 expect R12 "block-links' from is rollout.md as its own reference reads it" "$rollout_node" \
   "$defs .from | same"
 expect R12 "block-links' to is the spec as its own reference reads it" "$spec_node" \
   "$defs .to | same"
 expect R12 "every link's two ends carry all six facts" true \
-  '[.links[] | .from, .to | has("made_by") and has("made_at") and has("changed_by")
+  '[.items[] | .from, .to | has("made_by") and has("made_at") and has("changed_by")
     and has("changed_at") and has("parent") and has("parent_version")] | length == 4 and all'
 expect R12 "the link to hold_line ends at the block as its own reference reads it" "[$hold_node]" \
-  "$defs"'[.links[] | select(.to.block_id == "hold_line") | .to | same]'
+  "$defs"'[.items[] | select(.to.block_id == "hold_line") | .to | same]'
 
 component_node() {
   local component_ref="dispatch://$component_project/component/$component"
@@ -693,10 +689,10 @@ node_line R12 "dispatch read --issue $child prints its facts" \
   "Node: issue $child_ref · made by session $session" " · changed by session $session" \
   " · part of dispatch://$key"
 
-get "/api/v1/artifacts/$spec_id/references"
+get "/api/v2/artifacts/$spec_id/references"
 want_status 200 older-route "GET /artifacts/<spec>/references answers"
-expect older-route "referenced_by keeps rollout.md" 1 \
-  --arg d "$rollout_id" '[.referenced_by[] | select(.kind == "artifact" and .id == $d)] | length'
+expect older-route "its incoming references keep rollout.md" 1 \
+  --arg d "$rollout_id" '[.items[] | select(.kind == "artifact" and .id == $d)] | length'
 
 agent_actor="$(jq -cn --arg s "$session" '{kind: "session", id: $s}')"
 run A7 "comment X of two paragraphs" comment --issue "$key" --body $'Alpha.\n\nBeta.'
@@ -1381,17 +1377,17 @@ pelicans hum beneath a frosted chapel."
   printf '# Shift notes\n\n%s %s\n' "$a9_filler" "$a9_passage" >"$work/long.md"
   upload A9 long.md "$work/long.md"
   a9_doc_id="$doc_id"
-  get "/api/v1/artifacts/$a9_doc_id/blocks"
+  get "/api/v2/artifacts/$a9_doc_id?include=blocks"
   want_status 200 A9 "read the long document's blocks"
-  a9_block_id="$(jq -er 'max_by(.to - .from) | .id' "$work/body")" ||
+  a9_block_id="$(jq -er '.blocks | max_by(.to - .from) | .id' "$work/body")" ||
     fail A9 "the long document holds one block longer than the rest" "$(body)"
   expect A9 "the document's longest block is longer than 32,000 characters" true \
-    --arg b "$a9_block_id" '[.[] | select(.id == $b) | .to - .from][0] > 32000'
+    --arg b "$a9_block_id" '[.blocks[] | select(.id == $b) | .to - .from][0] > 32000'
 
   a9_block_embedded() {
-    get "/api/v1/artifacts/$a9_doc_id/blocks"
+    get "/api/v2/artifacts/$a9_doc_id?include=blocks"
     [[ "$status" == 200 ]] || return 1
-    [[ "$(jq -r --arg b "$a9_block_id" '.[] | select(.id == $b) | .embedding // ""' \
+    [[ "$(jq -r --arg b "$a9_block_id" '.blocks[] | select(.id == $b) | .embedding // ""' \
       "$work/body")" == embedded ]]
   }
   wait_until A9 "every window covering the long block carries a vector of its current text" \
