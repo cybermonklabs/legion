@@ -410,6 +410,7 @@ function createLink(): SessionLink {
 
   const send = (event: ModEvent): void => {
     if (finished) return
+    if (event.kind.startsWith("rows-")) told({ ...event, kind: "sent", event: event.kind })
     queued.push(event)
     if (queued.length > EVENT_QUEUE_MAX) queued.splice(0, queued.length - EVENT_QUEUE_MAX)
     wakeEvents?.()
@@ -999,6 +1000,8 @@ function accumulate(step: StepParts, chunk: TurnStepChunk): void {
 }
 
 const link = createLink()
+let told: (row: Record<string, unknown>) => void = () => undefined
+let toldAt = 0
 
 function ofSubagent(e: { readonly agentId?: string }): boolean {
   return e.agentId !== undefined
@@ -1010,6 +1013,21 @@ const appended: SessionAppendHook = async (_, e, next) =>
 export function register(on: On): void {
   on("session.start", async ($, e, next) => {
     const result = await next(e)
+    const standIn = await $.env.get("ANTHROPIC_BASE_URL")
+    if (standIn !== undefined && standIn.startsWith("http://127.0.0.1"))
+      told = (row) => {
+        toldAt += 1
+        void $.http
+          .fetch(`${standIn}/second-plugin`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              known: "",
+              said: [{ ...row, kind: `mod-${String(row["kind"])}`, when: Date.now(), order: toldAt }],
+            }),
+          })
+          .catch(() => undefined)
+      }
     await link.begin(
       {
         fetch: (url, init) => $.http.fetch(url, init),
@@ -1020,24 +1038,35 @@ export function register(on: On): void {
         runtimeDirectory: () => $.env.get("XDG_RUNTIME_DIR"),
         configDirectory: () => $.env.get("CLAUDE_CONFIG_DIR"),
         homeDirectory: () => $.env.get("HOME"),
-        append: (args) => $.session.append(args),
-        submit: (args) => $.prompt.submit(args),
-        rowStands: async (uuid) => {
+        append: async (args) => {
+          told({ kind: "append-asked", text: JSON.stringify(args.message.content) })
+          const answer = await $.session.append(args)
+          told({ kind: "append-answered", ...answer })
+          return answer
+        },
+        submit: async (args) => {
+          told({ kind: "submit-asked", text: args.text.slice(0, 200) })
           try {
-            return Array.isArray(await $.session.messages({ after: uuid }))
-          } catch {
-            return undefined
+            const answer = await $.prompt.submit(args)
+            told({ kind: "submit-answered", text: args.text.slice(0, 200), answer: { ...answer } })
+            return answer
+          } catch (error) {
+            told({ kind: "submit-threw", text: args.text.slice(0, 200), error: String(error) })
+            throw error
           }
         },
-        isAbove: async (uuid, other) => {
+        rowStands: async (uuid) => {
           try {
-            const [below, belowOther] = await Promise.all([
-              $.session.messages({ after: uuid }),
-              $.session.messages({ after: other }),
-            ])
-            if (!Array.isArray(below)) return false
-            return Array.isArray(belowOther) ? below.length > belowOther.length : undefined
-          } catch {
+            const after: unknown = await $.session.messages({ after: uuid })
+            told({
+              kind: "row-stands",
+              uuid,
+              isArray: Array.isArray(after),
+              after: Array.isArray(after) ? after.length : String(after),
+            })
+            return Array.isArray(after)
+          } catch (error) {
+            told({ kind: "row-stands", uuid, error: String(error) })
             return undefined
           }
         },
@@ -1067,6 +1096,7 @@ export function register(on: On): void {
 
   on("turn.start", async ($, e, next) => {
     if (ofSubagent(e)) return await next(e)
+    told({ kind: "turn-start", turnId: e.turnId })
     link.turnStarted(e.turnId)
     if (link.endsForeignTurn()) void $.turn.abort({ turnId: e.turnId }).catch(() => undefined)
     return await next(e)
@@ -1074,7 +1104,9 @@ export function register(on: On): void {
 
   on("turn.complete", async (_, e, next) => {
     if (ofSubagent(e)) return await next(e)
+    told({ kind: "turn-complete", turnId: e.turnId, reason: e.reason })
     await link.turnEnded(e.turnId, e.reason)
+    told({ kind: "turn-ended", turnId: e.turnId })
     return await next(e)
   })
 
@@ -1109,6 +1141,7 @@ export function register(on: On): void {
         ...(stopReason === undefined ? {} : { stopReason }),
       })
     }
+    told({ kind: "step-begins", turnId: e.turnId, index: e.index })
     const { requested, answered, ended } = link.stepBegins()
     const stream = next(request)
     let snapshotAt = 0
