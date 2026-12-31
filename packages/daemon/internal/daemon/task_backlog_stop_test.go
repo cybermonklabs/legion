@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -378,6 +379,93 @@ func (r *backlogStopRig) giveUp(t *testing.T, key string) {
 	t.Helper()
 	r.w.wakeIssueReconcile(key)
 	r.settle(t)
+}
+
+func (r *backlogStopRig) storeGiveUp(t *testing.T, fact intake.DispatchIssue, seq uint64) record.IntakeFailure {
+	t.Helper()
+	id := 1000 + fact.Seq
+	raw, found, err := r.client.IssueEvent(t.Context(), fact.Key, id)
+	if err != nil || !found {
+		t.Fatalf("read the event of %s at %d: found %t, error %v", fact.Key, fact.Seq, found, err)
+	}
+	var event struct{ Type string }
+	if err := json.Unmarshal(raw, &event); err != nil {
+		t.Fatal(err)
+	}
+	subject := "notifications.dispatch.issue." + fact.Key + "." + event.Type
+	eventID := intake.DispatchEventID(id)
+	envelope, err := json.Marshal(map[string]any{
+		"event_id": eventID, "source": "dispatch", "source_event_id": fmt.Sprint(id), "topic": subject,
+		"dedupe_key": eventID, "issued_at": 1, "payload_summary": fact.Key + " " + event.Type,
+		"payload": string(raw), "trace_id": eventID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	message := record.IntakeMessage{Project: "CAPTURE", Consumer: "legion-go-CAPTURE-dispatch", Subject: subject,
+		StreamSeq: seq, StoredAt: now.Add(-3 * time.Hour), Payload: envelope, EventSource: "dispatch", EventID: eventID}
+	var given record.IntakeFailure
+	if err := store.Transact(t.Context(), r.w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		failure, err := r.w.records.NoteFailure(ctx, tx, message, 21, "the handler failed", now.Add(-2*time.Hour))
+		if err != nil {
+			return err
+		}
+		given, _, err = r.w.records.GiveUpIntakeMessage(ctx, tx, "CAPTURE", failure.ID, record.GiveUpBound, "the handler failed", now.Add(-time.Hour))
+		return err
+	}); err != nil || given.ID == 0 {
+		t.Fatalf("record the give-up of %s: id %d, error %v", eventID, given.ID, err)
+	}
+	return given
+}
+
+func (r *backlogStopRig) operatorGiveUps(t *testing.T) *intake.GiveUps {
+	t.Helper()
+	records := r.w.consumers.Records()
+	records.Spec.ReadDispatchEvent = r.client.IssueEvent
+	records.Spec.PrepareRepository = r.w.prepareRepository
+	r.w.taskIssues.configureIntake(&records.Spec)
+	records.Held = r.w.admission.HoldsIssue
+	giveUps, err := intake.NewGiveUps(records, r.w.handlers...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return giveUps
+}
+
+func TestANativeOperatorReplayAppliesTheCurrentBacklogOnce(t *testing.T) {
+	t.Parallel()
+	rig := newBacklogStopRig(t, true)
+	backlog := rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("backlog"))
+	given := rig.storeGiveUp(t, backlog, 11)
+	operator := rig.operatorGiveUps(t)
+	selector := record.IntakeSelector{ID: given.ID}
+	answer, err := operator.Replay(t.Context(), selector, "operator")
+	if err != nil || len(answer.Replayed) != 1 || answer.Replayed[0].Outcome != intake.ReplayApplied || answer.Remaining != 0 {
+		t.Fatalf("operator replay of %d = %+v, error %v, want one applied and none left", given.ID, answer, err)
+	}
+	got := backlogStopViewOf(t, rig.w.pool, backlogStopRoot)
+	if got.Phase == phase.Implementing || got.StoppedBy != backlogStopRoot || got.DispatchStatus != "backlog" ||
+		got.LastDispatchSeq != backlog.Seq {
+		t.Fatalf("operator replay of the current backlog leaves %s at %+v, want it stopped at revision %d", backlogStopRoot, got, backlog.Seq)
+	}
+	applied, err := intake.Applied(t.Context(), rig.w.pool, "dispatch", []string{given.EventID})
+	if err != nil || !applied[given.EventID] {
+		t.Fatalf("read the processed receipt of %s: %v, error %v", given.EventID, applied, err)
+	}
+	actor := backlogStopActor(t, rig.w.pool, backlogStopRoot)
+	if actor != "user:a-person" {
+		t.Fatalf("the replayed stop keeps actor %q, want user:a-person", actor)
+	}
+	if _, err := operator.Replay(t.Context(), selector, "operator"); !errors.As(err, new(*record.IntakeGiveUpClosedError)) {
+		t.Fatalf("retry the replay after losing its answer: %v, want the give-up already closed", err)
+	}
+	rig.settle(t)
+	if after := backlogStopViewOf(t, rig.w.pool, backlogStopRoot); after.Slot || after.StoppedBy != got.StoppedBy ||
+		after.LastDispatchSeq != got.LastDispatchSeq {
+		t.Fatalf("%s after the replay retry = %+v, want the same stop and a free slot", backlogStopRoot, after)
+	}
+	rig.client.noWrites(t)
 }
 
 // rosterRead is the read after a consumer gap (configureIntake sets DispatchGap to requestRoster).
