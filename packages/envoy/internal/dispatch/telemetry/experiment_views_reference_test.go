@@ -218,6 +218,30 @@ func TestExperimentStoreAttribution(t *testing.T) {
 		}
 	})
 
+	t.Run("coverage cases", func(t *testing.T) {
+		experimenttest.UseExactViews(t, store, "", "", nil)
+		from, to := start.Add(2*time.Nanosecond), end.Add(-3*time.Nanosecond)
+		const layout = "2006-01-02 15:04:05.999999999"
+		standIn := store.Query(t, telemetrytest.Admin, "SELECT toHour(hour_utc), coverage FROM events.experiment_session_hours_exact_public("+
+			"issues = ['XA-1'], since = '"+from.Format(layout)+"', until = '"+to.Format(layout)+"', first_id = 'mixed', end_id = 'n', "+
+			"host_filter = '"+host+"') WHERE session_id = 'mixed' ORDER BY hour_utc")
+		if want := "5\tfull\n6\tpartial\n7\tnone\n8\tpartial"; standIn != want {
+			t.Fatalf("control: the exact hours of mixed give (hour, coverage) %q, want %q: full coverage at 5:00, partial at 6:00 and 8:00, none at 7:00", standIn, want)
+		}
+		hours, err := exact.ExperimentExactHours(t.Context(), experimentsScope, issues, from, to, experimentPage("clean", "n"), host)
+		if err != nil || len(hours) != 2 {
+			t.Fatalf("exact hours = %+v, %v, want the hours of clean and mixed", hours, err)
+		}
+		slices.SortFunc(hours, func(a, b telemetry.ExperimentPublishedHours) int { return cmp.Compare(a.SessionID, b.SessionID) })
+		if clean := hours[0]; clean.SessionID != "clean" || clean.Hours != 1 || clean.ObservedHours != 1 {
+			t.Errorf("exact hours of clean session = %+v, want its one hour with full coverage published and observed", clean)
+		}
+		if mixed := hours[1]; mixed.SessionID != "mixed" || mixed.Hours != 4 || mixed.ObservedHours != 3 {
+			t.Errorf("exact hours of mixed session = %+v, want four published hours, of which the hour with full coverage "+
+				"and the two with partial coverage are observed and the hour with no coverage is not", mixed)
+		}
+	})
+
 	t.Run("credited rows", func(t *testing.T) {
 		experimenttest.UseExactViews(t, store, "mixed", "full", credits)
 		page := experimentPage("clean", "n")

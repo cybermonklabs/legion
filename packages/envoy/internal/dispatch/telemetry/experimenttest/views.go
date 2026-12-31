@@ -202,7 +202,8 @@ var tieScopeBinding = viewColumn{"scope_binding", "String", "concat(issue_key, '
 
 var hourScopeBinding = viewColumn{"scope_binding", "String", "concat(ties.issue_key, ':', hours.host, ':', hours.session_id)"}
 
-var hourCoverage = viewColumn{"coverage", "String", "if(hours.published_at <= greatest(" + tiesSinceParameter + ", hours.hour_utc), 'none', 'full')"}
+var hourCoverage = viewColumn{"coverage", "String", "multiIf(hours.published_at <= greatest(" + tiesSinceParameter + ", hours.hour_utc), 'none', " +
+	"hours.published_at >= least(" + tiesUntilParameter + ", hours.hour_utc + INTERVAL 1 HOUR), 'full', 'partial')"}
 
 func creditedTieColumns(partial, full string) []viewColumn {
 	return append(slices.Clone(tieColumns),
