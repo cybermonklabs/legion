@@ -26,6 +26,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "check-ins", Kind: core.KindReportForAPI,
 		Shape:     core.RouteShape{Status: http.StatusOK, Response: sessionCheckInsView{}},
 		NoCommand: "program-only:check-ins",
-		Refusals:  []apicode.Refusal{core.UndeclaredKeyRefusal, sessionIDMalformedRefusal, checkInsOfAnotherSession, core.ActingSessionMismatchRefusal},
+		Refusals:  []apicode.Refusal{core.UndeclaredKeyRefusal, core.SessionIDMalformedRefusal, checkInsOfAnotherSession, core.ActingSessionMismatchRefusal},
 	}
 })

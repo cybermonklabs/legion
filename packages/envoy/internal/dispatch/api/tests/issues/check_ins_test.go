@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -974,9 +975,9 @@ func TestTheCheckInClockHooksDeclareTheOffsetBody(t *testing.T) {
 
 func personTokenListing(t *testing.T, f checkInFixture, owner string, projects ...string) string {
 	t.Helper()
-	plaintext, hash := api.NewAgentTokenForTest()
+	plaintext, hash := apiaccess.NewAgentTokenForTest()
 	if _, err := f.Database.Pool.Exec(t.Context(), `insert into agent_tokens (owner, name, token_hash, prefix, scopes, projects)
-		values ($1, 'listing', $2, $3, $4, $5)`, owner, hash[:], plaintext[len("dsp_"):len("dsp_")+api.AgentTokenPrefixLengthForTest],
+		values ($1, 'listing', $2, $3, $4, $5)`, owner, hash[:], plaintext[len("dsp_"):len("dsp_")+apiaccess.AgentTokenPrefixLengthForTest],
 		[]string{model.ScopePerson}, projects); err != nil {
 		t.Fatalf("insert %s's personal token: %v", owner, err)
 	}

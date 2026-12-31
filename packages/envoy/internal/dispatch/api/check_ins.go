@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -203,7 +204,7 @@ func (s *server) checkInThread(ctx context.Context, q core.Queryer, issueKey, co
 	case err != nil:
 		return "", err
 	}
-	root, askID, err := threadRootOf(ctx, q, canonical)
+	root, askID, err := conversations.ThreadRootOf(ctx, q, canonical)
 	switch {
 	case err != nil:
 		return "", err
@@ -220,54 +221,6 @@ func (s *server) checkInThread(ctx context.Context, q core.Queryer, issueKey, co
 		return "", core.Errorf(apicode.CheckInThreadKind, "the first comment %s of comment %s's thread is deleted, so no answer can be posted in that thread", root, commentID)
 	}
 	return root, nil
-}
-
-const removeCheckInSQL = `update check_ins set state = 'removed', updated_at = $2 where id = $1`
-
-func liveCheckInOf(ctx context.Context, tx pgx.Tx, issueKey string) (checkins.Row, bool, error) {
-	row, err := checkins.ScanRow(tx.QueryRow(ctx, `select `+checkins.RowColumns+` `+checkins.RowFrom+
-		` where ci.issue_key = $1 and ci.state <> 'removed' for update of ci`, issueKey))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return checkins.Row{}, false, nil
-	}
-	if err != nil {
-		return checkins.Row{}, false, fmt.Errorf("read the check-in of %s: %w", issueKey, err)
-	}
-	return row, true, nil
-}
-
-func (s *server) removeDeletedThreadCheckIn(ctx context.Context, tx pgx.Tx, queue core.WriteQueue, comment model.Comment, actor model.Actor) (*model.Event, error) {
-	if comment.IssueKey == nil {
-		return nil, nil
-	}
-	row, found, err := liveCheckInOf(ctx, tx, *comment.IssueKey)
-	if err != nil || !found || row.ThreadID != comment.ID {
-		return nil, err
-	}
-	if err := core.QueueExec(queue, removeCheckInSQL, row.ID, s.CheckInClock().Now()); err != nil {
-		return nil, err
-	}
-	row.State = model.CheckInStateRemoved
-	return s.QueueEvent(queue, model.CheckInChangedEvent.New(core.IssueOwner(row.IssueKey).Event("", actor, nil), actor,
-		checkInChange(row, model.CheckInChangeRemoved, "")))
-}
-
-func checkInChange(row checkins.Row, change, previous string) model.CheckInChangedPayload {
-	return model.CheckInChangedPayload{
-		CheckInID: row.ID, ThreadID: row.ThreadID, SessionID: row.SessionID, PreviousSessionID: previous, State: row.State, Change: change,
-	}
-}
-
-func (s *server) appendCheckInChanges(ctx context.Context, tx pgx.Tx, actor model.Actor, issueKey string, changes ...model.CheckInChangedPayload) ([]model.Event, error) {
-	written := make([]model.Event, 0, len(changes))
-	for _, change := range changes {
-		event, err := s.AppendEvent(ctx, tx, model.CheckInChangedEvent.New(core.IssueOwner(issueKey).Event("", actor, nil), actor, change))
-		if err != nil {
-			return nil, err
-		}
-		written = append(written, event)
-	}
-	return written, nil
 }
 
 func (s *server) putCheckIn(w http.ResponseWriter, r *http.Request) {
@@ -296,7 +249,7 @@ func (s *server) putCheckIn(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(ctx)
 	login, now := model.CanonicalLogin(actor.ID), s.CheckInClock().Now()
-	row, found, err := liveCheckInOf(ctx, tx, key)
+	row, found, err := core.LiveCheckInOf(ctx, tx, key)
 	if err == nil && found && row.OwnerLogin != login {
 		err = core.Errorf(apicode.CheckInNotOwner, "only %s, who turned on the check-in of %s, changes it", row.OwnerLogin, key)
 	}
@@ -325,7 +278,7 @@ func (s *server) putCheckIn(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) finishCheckInWrite(w http.ResponseWriter, r *http.Request, tx pgx.Tx, actor model.Actor, row checkins.Row, status int, changes []model.CheckInChangedPayload) {
 	ctx := r.Context()
-	events, err := s.appendCheckInChanges(ctx, tx, actor, row.IssueKey, changes...)
+	events, err := s.AppendCheckInChanges(ctx, tx, actor, row.IssueKey, changes...)
 	var views []checkInView
 	if err == nil {
 		views, err = s.checkInViews(ctx, tx, `ci.id = $1`, row.ID)
@@ -372,11 +325,11 @@ func startCheckIn(ctx context.Context, tx pgx.Tx, issueKey, thread, login string
 	if err != nil {
 		return checkins.Row{}, nil, err
 	}
-	return row, []model.CheckInChangedPayload{checkInChange(row, model.CheckInChangeCreated, "")}, nil
+	return row, []model.CheckInChangedPayload{core.CheckInChange(row, model.CheckInChangeCreated, "")}, nil
 }
 
 func moveCheckIn(ctx context.Context, tx pgx.Tx, old checkins.Row, thread string, input checkInInput, now time.Time) (checkins.Row, []model.CheckInChangedPayload, error) {
-	if _, err := tx.Exec(ctx, removeCheckInSQL, old.ID, now); err != nil {
+	if _, err := tx.Exec(ctx, core.RemoveCheckInSQL, old.ID, now); err != nil {
 		return checkins.Row{}, nil, fmt.Errorf("end check-in %s in thread %s: %w", old.ID, old.ThreadID, err)
 	}
 	next := old
@@ -390,7 +343,7 @@ func moveCheckIn(ctx context.Context, tx pgx.Tx, old checkins.Row, thread string
 	if row.SessionID != old.SessionID {
 		previous = old.SessionID
 	}
-	change := checkInChange(row, model.CheckInChangeMoved, previous)
+	change := core.CheckInChange(row, model.CheckInChangeMoved, previous)
 	change.PreviousThreadID = old.ThreadID
 	return row, []model.CheckInChangedPayload{change}, nil
 }
@@ -415,11 +368,11 @@ func changeCheckIn(ctx context.Context, tx pgx.Tx, row *checkins.Row, input chec
 	if input.SessionID != nil && *input.SessionID != row.SessionID {
 		previous := row.SessionID
 		row.SessionID = *input.SessionID
-		changes = append(changes, checkInChange(*row, model.CheckInChangeAgent, previous))
+		changes = append(changes, core.CheckInChange(*row, model.CheckInChangeAgent, previous))
 	}
 	if input.Prompt != nil && *input.Prompt != row.Prompt || input.IntervalHours != nil && *input.IntervalHours != row.IntervalHours {
 		applyCheckInInput(row, checkInInput{Prompt: input.Prompt, IntervalHours: input.IntervalHours})
-		changes = append(changes, checkInChange(*row, model.CheckInChangeSettings, ""))
+		changes = append(changes, core.CheckInChange(*row, model.CheckInChangeSettings, ""))
 	}
 	if input.State != nil && *input.State != row.State {
 		row.State = *input.State
@@ -427,7 +380,7 @@ func changeCheckIn(ctx context.Context, tx pgx.Tx, row *checkins.Row, input chec
 		if row.State == model.CheckInStateActive {
 			change, row.AnchorAt = model.CheckInChangeResumed, now
 		}
-		changes = append(changes, checkInChange(*row, change, ""))
+		changes = append(changes, core.CheckInChange(*row, change, ""))
 	}
 	if len(changes) == 0 {
 		return nil, nil
@@ -459,7 +412,7 @@ func (s *server) deleteCheckIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	row, found, err := liveCheckInOf(ctx, tx, key)
+	row, found, err := core.LiveCheckInOf(ctx, tx, key)
 	switch {
 	case err != nil:
 	case !found:
@@ -471,12 +424,12 @@ func (s *server) deleteCheckIn(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if _, err := tx.Exec(ctx, removeCheckInSQL, row.ID, s.CheckInClock().Now()); err != nil {
+	if _, err := tx.Exec(ctx, core.RemoveCheckInSQL, row.ID, s.CheckInClock().Now()); err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("remove check-in %s: %w", row.ID, err))
 		return
 	}
 	row.State = model.CheckInStateRemoved
-	s.finishCheckInWrite(w, r, tx, actor, row, http.StatusOK, []model.CheckInChangedPayload{checkInChange(row, model.CheckInChangeRemoved, "")})
+	s.finishCheckInWrite(w, r, tx, actor, row, http.StatusOK, []model.CheckInChangedPayload{core.CheckInChange(row, model.CheckInChangeRemoved, "")})
 }
 
 func (s *server) getIssueCheckIn(w http.ResponseWriter, r *http.Request) {

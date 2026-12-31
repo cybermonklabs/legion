@@ -13,7 +13,11 @@ export function PostBody({
   return deleted === null ? (
     <MarkdownBody {...body} surface={surface} />
   ) : (
-    <DeletedBody deleted={deleted} onRendered={body.onRendered} />
+    <DeletedBody
+      deleted={deleted}
+      elementTiming={body.elementTiming}
+      onRendered={body.onRendered}
+    />
   );
 }
 

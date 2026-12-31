@@ -8,7 +8,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -78,7 +78,7 @@ func TestTheAgentsLastActivityAnswersWhatMainsStatementDid(t *testing.T) {
 	if len(want) != 2 {
 		t.Fatalf("main's last activity answered %v; want the two sessions with events of their own", want)
 	}
-	if got := agentActivityRows(t, database, api.AgentLastActivityQueryForTest); !slices.Equal(got, want) {
+	if got := agentActivityRows(t, database, access.AgentLastActivityQueryForTest); !slices.Equal(got, want) {
 		t.Fatalf("the last activity answered\n%v\nwant main's rows\n%v", got, want)
 	}
 }
@@ -91,14 +91,14 @@ func TestTheAgentsLastActivityReadsEventsThroughTheSessionActorIndex(t *testing.
 		(0, 'check_in.reminded', '{"kind":"session","id":"planner"}', '{"issue":"TEST-1"}', false, '2026-09-13T17:00:00Z')`); err != nil {
 		t.Fatalf("write the reminder: %v", err)
 	}
-	plan := apitest.PlanWithoutSeqScans(t, database, api.AgentLastActivityQueryForTest, agentActivitySessions)
+	plan := apitest.PlanWithoutSeqScans(t, database, access.AgentLastActivityQueryForTest, agentActivitySessions)
 	if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
 		t.Errorf("the last activity reads %v, which no index serves:\n%s", unkeyed, plan)
 	}
 	const index = "events_session_actor_created_at_idx"
 	explaintest.NewIndexKeys(database.Pool).RequireIndexKeyed(t, plan, index, "the last activity", explaintest.CondRequired)
 
-	root, raw := apitest.AnalyzePlan(t, database, api.AgentLastActivityQueryForTest, agentActivitySessions)
+	root, raw := apitest.AnalyzePlan(t, database, access.AgentLastActivityQueryForTest, agentActivitySessions)
 	read := 0
 	for _, node := range root.EveryNode() {
 		if node.IndexName != index {
