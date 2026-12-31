@@ -17,7 +17,7 @@ tests() { local n=$1 want=$2 q rx l; shift 2; for q in "$@"; do rx=${RX:-$(grep 
 T=packages/envoy/internal/dispatch/api/tests/search/z_tester_words_test.go; cp $KIT/z_tester_words_test.go $T
 export RX='^(TestZTesterEachStatementOfASearchAtACutReadsNoAskOrMessageItsTextsDoNotReach|TestASearchAtACutTestsNoAskOrMessageItsTextsDoNotReach|TestADocumentsTextAtACutBuildsNoAskOfAnotherIssue)$'
 tests head pass api/tests/search api/tests/routes
-for n in every-message-read every-message-read-whole every-ask-read every-ask-read-whole; do python3 $KIT/controls16.py $n || { bad=1; git checkout -q HEAD -- .; continue; }; echo "BREAK $n: $(git diff --stat | tail -1)"; tests $n any api/tests/search; git checkout -q HEAD -- .; done
+for n in ${WORK:-every-message-read every-message-read-whole every-ask-read every-ask-read-whole}; do python3 $KIT/controls16.py $n || { bad=1; git checkout -q HEAD -- .; continue; }; echo "BREAK $n: $(git diff --stat | tail -1)"; tests $n any api/tests/search; git checkout -q HEAD -- .; done
 rm -f $T; unset RX
 for n in ${BREAKS:-}; do python3 $KIT/controls16.py $n || { bad=1; git checkout -q HEAD -- .; continue; }; echo "BREAK $n: $(git diff --stat | tail -1)"; tests $n any api/tests/search api/tests/routes; git checkout -q HEAD -- .; done
 echo "REST_DONE unexpected=$bad"; exit $bad
