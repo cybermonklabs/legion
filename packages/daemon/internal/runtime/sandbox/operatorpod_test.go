@@ -195,6 +195,9 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 		{name: "the Lattice CA volume name with Lattice off", pod: Pod{Volumes: []corev1.Volume{
 			{Name: "lattice-ca", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "operator-ca"}}},
 		}}},
+		{name: "the Lattice server in a pod that uses Lattice", lattice: true, pod: env("LEGION_LATTICE_SERVER", "https://lattice.operator.example"),
+			want: envSets("LEGION_LATTICE_SERVER", "Legion sets for issue pods whose workspace uses Lattice (runtime.kubernetes.sandbox.lattice)")},
+		{name: "the Lattice server with Lattice off, which main accepts", pod: env("LEGION_LATTICE_SERVER", "https://lattice.operator.example")},
 		{name: "a mount where an issue pod holds the home's volumes", pod: mountAt("/var/run/legion/home"),
 			want: overlaps("/var/run/legion/home", "/var/run/legion/home", false)},
 		{name: "a mount under where an issue pod holds the home's volumes", pod: mountAt("/var/run/legion/home/operator"),
@@ -295,12 +298,18 @@ func TestOnlyAPodThatUsesLatticeReservesTheLatticeNames(t *testing.T) {
 			Volumes:      []corev1.Volume{{Name: "lattice-ca", VolumeSource: operatorCA}},
 			VolumeMounts: []corev1.VolumeMount{{Name: "lattice-ca", MountPath: "/etc/operator-ca", ReadOnly: true}},
 		}},
+		{"the Lattice server variable", "LEGION_LATTICE_SERVER", Pod{Env: map[string]string{"LEGION_LATTICE_SERVER": "https://lattice.operator.example"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			if err := CheckPod(tc.pod, claim.Roles, nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange, false, false); err != nil {
+				t.Fatalf("CheckPod of the overlay for a pod that uses no Lattice = %v, want it accepted as main accepts it", err)
+			}
 			selected, sibling := rootSpec(t), childSpec(t)
 			sibling.Repository = selected.Repository
-			overlay := func(opts *Options) { opts.Pod.Volumes, opts.Pod.VolumeMounts = tc.pod.Volumes, tc.pod.VolumeMounts }
+			overlay := func(opts *Options) {
+				opts.Pod.Env, opts.Pod.Volumes, opts.Pod.VolumeMounts = tc.pod.Env, tc.pod.Volumes, tc.pod.VolumeMounts
+			}
 			off := sandboxRuntime(t, SandboxConfig{}, overlay)
 			for _, spec := range []runtime.SpawnSpec{selected, sibling} {
 				if _, err := off.prepare(spec); err != nil {

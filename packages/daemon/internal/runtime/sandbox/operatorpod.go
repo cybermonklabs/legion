@@ -56,7 +56,7 @@ func exchangeOf(agentSecrets *AgentSecrets, broker bool) PodExchange {
 
 const agentDirVariable = "PI_CODING_AGENT_DIR"
 
-func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[string]setter {
+func podVariables(pod Pod, launchSecrets []string, exchange PodExchange, lattice bool) map[string]setter {
 	set := map[string]setter{}
 	add := func(name, who string, operatorMay bool) {
 		if _, taken := set[name]; !taken {
@@ -70,7 +70,9 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 	add(ompdirs.ConfigRootVariable, "replaces the config root Oh My Pi keeps the agent directory and a session's path key under (Legion's runtime sets none)", false)
 	add(agentDirVariable, "moves the agent directory Oh My Pi keeps a file session under (Legion's runtime sets none, and keeps every pod's sessions in the database runtime.kubernetes.session_store names)", false)
 	add(launcher.TestPGVariable, "Legion's runtime sets in every role of an issue pod whose deployment serves the pod's own test database (runtime.kubernetes.test_postgres), and refuses here whether or not it does, since a pod env naming another server would point every test at it", false)
-	add(latticeServerVariable, "Legion sets for issue pods whose workspace uses Lattice (runtime.kubernetes.sandbox.lattice)", false)
+	if lattice {
+		add(latticeServerVariable, "Legion sets for issue pods whose workspace uses Lattice (runtime.kubernetes.sandbox.lattice)", false)
+	}
 	const claude = "Legion's runtime sets for a role it launches on Claude Code (worker_backends)"
 	for _, pair := range claudelaunch.Environment("") {
 		name, _, _ := strings.Cut(pair, "=")
@@ -128,15 +130,15 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 }
 
 // CheckPod refuses an operator pod overlay that collides with what Legion puts in a pod.
-// lattice says whether the pod uses a Lattice workspace: only such a pod reserves the
-// names of the Lattice credential volumes and the paths they mount at.
+// lattice says whether the pod uses a Lattice workspace: only such a pod reserves
+// LEGION_LATTICE_SERVER, the names of the Lattice credential volumes and the paths they mount at.
 func CheckPod(pod Pod, issueRoles []claim.Role, providerKeys map[string]string, tools Tools, launchSecrets, providersSecrets []string, store ompsessions.Store, exchange PodExchange, blockWork, lattice bool) error {
 	sessionDSNKey := store.DSNSecretKey()
 	if slices.Contains(providersSecrets, sessionDSNKey) {
 		return fmt.Errorf("runtime.kubernetes.session_dsn_secret %s is the providers Secret's key the pod mounts as the launch secret %s: name a key of its own for the session database's URL",
 			sessionDSNKey, sessionDSNKey)
 	}
-	variables := podVariables(pod, launchSecrets, exchange)
+	variables := podVariables(pod, launchSecrets, exchange, lattice)
 	for _, name := range slices.Sorted(maps.Keys(pod.Env)) {
 		if s := variables[name]; !s.operatorMay {
 			return fmt.Errorf("runtime.kubernetes.pod.env sets %s, which %s", name, s.who)

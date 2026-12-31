@@ -201,6 +201,30 @@ func latticeTestWorkspaces(t *testing.T) (string, string) {
 	return dir, task
 }
 
+// An operator's runtime.kubernetes.pod.env may set LEGION_LATTICE_SERVER in a pod whose workspace
+// is a Git checkout, as before Lattice. The launcher keeps it from every role there, so no role
+// turns on Lattice behavior; a Lattice issue workspace keeps it.
+func TestAnOperatorLatticeServerInAGitWorkspaceReachesNoRole(t *testing.T) {
+	// Not parallel: t.Setenv sets the roles container's environment the launcher reads.
+	const operator = "https://lattice.operator.example"
+	const expansion = "${" + workspace.LatticeServerEnv + "-unset} ${" + latticeSaveSocketVariable + "-unset}"
+	t.Run("a Git workspace", func(t *testing.T) {
+		t.Setenv(workspace.LatticeServerEnv, operator)
+		g := newRig(t)
+		if got := g.told(1, expansion, nil, ""); got != "unset unset" {
+			t.Errorf("a role of a Git workspace is told %q, want \"unset unset\": no Lattice server and no save socket", got)
+		}
+	})
+	t.Run("a Lattice issue workspace", func(t *testing.T) {
+		t.Setenv(workspace.LatticeServerEnv, operator)
+		dir, _ := latticeTestWorkspaces(t)
+		g := newSessionRig(t, Config{Workspace: dir})
+		if got := g.told(1, expansion, nil, ""); got != operator+" unset" {
+			t.Errorf("a role of a Lattice issue workspace is told %q, want %q", got, operator+" unset")
+		}
+	})
+}
+
 func TestLatticeSavesObserveToolWrites(t *testing.T) {
 	t.Parallel()
 	dir, task := latticeTestWorkspaces(t)

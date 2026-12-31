@@ -89,7 +89,6 @@ var runtimeOwned = func() map[string]bool {
 		claudelaunch.SessionVariable: true, ompsessions.StorageVariable: true, ompsessions.DSNFileVariable: true,
 		launcher.TestPGVariable:          true,
 		runtime.SessionExclusiveVariable: true,
-		latticeServerVariable:            true,
 		runtime.SystemPromptArmsVariable: true,
 	}
 	for _, name := range []string{
@@ -113,6 +112,11 @@ var runtimeOwned = func() map[string]bool {
 	return owned
 }()
 
+// latticeOwned is what the runtime sets in an issue pod whose workspace uses Lattice. A launch spec
+// sets none of it. The operator's runtime.kubernetes.pod.env may set it for a pod that uses no
+// Lattice (CheckPod with lattice false), as before Lattice.
+var latticeOwned = map[string]bool{latticeServerVariable: true}
+
 var composed = map[string]string{
 	settingsOverlays:                "the runtime composes in every pod from the operator's own overlays and the role's own (role_config_files)",
 	runtime.SpendAttributesVariable: "the runtime composes in every pod from the operator's own attributes and the launch's issue and role",
@@ -120,6 +124,7 @@ var composed = map[string]string{
 
 var runtimeOwnedOrComposed = func() map[string]bool {
 	names := maps.Clone(runtimeOwned)
+	maps.Copy(names, latticeOwned)
 	for name := range composed {
 		names[name] = true
 	}

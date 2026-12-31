@@ -179,6 +179,7 @@ func Run(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
+	server := latticeServer(cfg, managers[0].logf)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if cfg.ReapOrphans {
@@ -215,7 +216,7 @@ func Run(ctx context.Context, cfg Config) error {
 	for _, m := range managers {
 		m.watchmanSock = sock
 	}
-	saveSocket, lattice := serveLattice(ctx, cfg, os.Getenv(workspace.LatticeServerEnv), latticeProcess{cfg: cfg, guard: pids}, managers[0].log.linef)
+	saveSocket, lattice := serveLattice(ctx, cfg, server, latticeProcess{cfg: cfg, guard: pids}, managers[0].log.linef)
 	for _, m := range managers {
 		m.latticeSaveSocket = saveSocket
 	}
@@ -247,6 +248,38 @@ func Run(ctx context.Context, cfg Config) error {
 	<-watching
 	<-lattice
 	return ctx.Err()
+}
+
+// latticeServer returns the Lattice endpoint the roles container names when the pod's issue
+// workspace on disk is a Lattice issue workspace. Otherwise it removes LEGION_LATTICE_SERVER from the
+// launcher's environment before any role, lock sweep, watchman or contained command starts, so an
+// operator's runtime.kubernetes.pod.env value in a Git pod, a kept Git pod included, turns on no
+// Lattice behavior.
+func latticeServer(cfg Config, log func(string, ...any)) string {
+	server := os.Getenv(workspace.LatticeServerEnv)
+	if server == "" {
+		return ""
+	}
+	dir := cfg.Workspace
+	var err error
+	if dir == "" {
+		dir, err = os.Getwd()
+	}
+	var ws workspace.Workspace
+	if err == nil {
+		ws, err = workspace.WorkspaceOf(dir)
+	}
+	if err == nil && ws.Lattice && !ws.TaskCopy {
+		return server
+	}
+	if err == nil {
+		err = errors.New("it is not a Lattice issue workspace")
+	}
+	log("launcher: %s is set, but the workspace %s does not use Lattice (%v): the roles run without it", workspace.LatticeServerEnv, dir, err)
+	if unset := os.Unsetenv(workspace.LatticeServerEnv); unset != nil {
+		log("launcher: unset %s: %v", workspace.LatticeServerEnv, unset)
+	}
+	return ""
 }
 
 func serveMetadataFor(ctx context.Context, cfg Config, managers []*manager, logf func(string, ...any)) (<-chan struct{}, error) {
