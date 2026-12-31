@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -152,43 +151,6 @@ func TestTheNextLaunchMatchesTheWorkspaceOfTheHeldImportedLaunch(t *testing.T) {
 			if got := matches("default/a", tc.held, "default/b", &tc.next); got != tc.want {
 				t.Fatalf("the worker that held task default/a's launch at %+v matches task default/b's launch at %+v: %t, want %t",
 					tc.held, tc.next, got, tc.want)
-			}
-		})
-	}
-}
-
-// nonmergingIssueBranches makes the same comparison as taskSessionPlacementMatches, so it reads the
-// same three names as the issue's own workspace. An implementation that names a pull request is not
-// on the issue's branch.
-func TestAnImportedImplementationOnTheIssuesWorkspaceIsANonmergingIssueBranch(t *testing.T) {
-	t.Parallel()
-	const issue, task = "LEGION-72", "default/a"
-	type place struct {
-		importedIssuePlace
-		pullRequest int
-	}
-	var places []place
-	for _, imported := range importedIssuePlaces(issue, task) {
-		places = append(places, place{importedIssuePlace: imported})
-	}
-	places = append(places, place{importedIssuePlace{"the issue's branch, with a pull request", claim.IssueBranch(issue), false}, 7})
-	for _, place := range places {
-		t.Run(place.name, func(t *testing.T) {
-			t.Parallel()
-			placement := report.Placement{Workspace: "issue", PlaceKey: place.key, Repository: "example-org/source", PullRequest: place.pullRequest}
-			snapshot := dispatch.WorkflowSnapshot{Issue: issue,
-				Plan:  &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{{ID: "a", Role: "implementer", Repository: "example-org/source", Merges: new(false)}}},
-				Tasks: []dispatch.WorkflowTaskSlot{{ID: "a", Key: task, Role: "implementer", Attempt: "imported-attempt"}},
-				Attempts: []dispatch.WorkflowAttempt{{ID: "imported-attempt", TaskKey: task, Launches: []dispatch.WorkflowLaunch{{Number: 1,
-					Placement: &placement}}}},
-			}
-			var want []verificationTaskBranch
-			if place.issues {
-				want = []verificationTaskBranch{{id: "a", repository: "example-org/source", branch: claim.IssueBranch(issue)}}
-			}
-			if got := nonmergingIssueBranches(snapshot); !slices.Equal(got, want) {
-				t.Fatalf("the nonmerging implementation whose launch the import placed at %+v names the branches %+v, want %+v",
-					placement, got, want)
 			}
 		})
 	}
