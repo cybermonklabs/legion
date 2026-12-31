@@ -8,7 +8,7 @@ import {
 import type { z } from "zod";
 import { ADDED, captured } from "../../test/approval-readers";
 import { keyedLayer } from "../../test/keyed-layer";
-import { answerErrors, answersOf, instance, onRoute, routeAnswer } from "../../test/route-answers";
+import { answerErrors, answersOf, onRoute, routeAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
 import {
   DISPATCH_ANSWER_LOST,
@@ -611,7 +611,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
     for (const row of rows) {
       const [answer] = answersOf(row.route);
       if (answer === undefined) throw new Error(`${row.route} declares no 2xx`);
-      const original = instance(answer.schema, "most") as Record<string, unknown>;
+      const original = answer.instance("most") as Record<string, unknown>;
       let body: Record<string, unknown>;
       if (row.method === "acceptMessageDelivery") {
         body = { ...original, withdrawn_at: withdrawnAt };
@@ -635,7 +635,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
     const [patched] = answersOf("PATCH /api/v1/issues/{key}");
     if (patched === undefined) throw new Error("PATCH /api/v1/issues/{key} declares no 2xx");
     const answered = {
-      ...(instance(patched.schema, "most") as Record<string, unknown>),
+      ...(patched.instance("most") as Record<string, unknown>),
       advances: [{ id: "ship-the-daemon", inherited: false, title: "Ship the daemon" }],
       external_links: [{ url: "https://example.com/pr/1", kind: "pr", title: "The pull request" }],
     };
@@ -691,7 +691,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
       if (row === undefined || answer === undefined) {
         throw new Error(`the table drives no ${method}`);
       }
-      const { due_date: _, ...withoutDueDate } = instance(answer.schema, "least") as Record<
+      const { due_date: _, ...withoutDueDate } = answer.instance("least") as Record<
         string,
         unknown
       >;
@@ -743,7 +743,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
       for (const extent of ["least", "most"] as const) {
         const which = `${extent} ${answer.status} answer${answer.branch === 0 ? "" : ` (branch ${answer.branch})`}`;
         test(`${label}: the ${which} is the call's answer`, async () => {
-          const answered = instance(answer.schema, extent);
+          const answered = answer.instance(extent);
           expect(answerErrors(row.route, answer.status, answered)).toEqual([]);
           const body = JSON.stringify(answered);
           const got = await outcome(row, answer.status, "application/json", body, "this");
@@ -768,7 +768,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
     const first = answers[0];
     if (first === undefined) throw new Error(`${row.route} declares no 2xx answer`);
     const status = first.status;
-    const least = instance(first.schema, "least");
+    const least = first.instance("least");
     test(`${label}: the least ${status} answer naming no key back is not the call's answer`, async () => {
       const got = await outcome(row, status, "application/json", JSON.stringify(least), "none");
       expect({ landed: got.landed, unknown: got.unknown, missing: got.missing }).toEqual({
