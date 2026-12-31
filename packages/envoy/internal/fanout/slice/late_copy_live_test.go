@@ -1,0 +1,364 @@
+//go:build natslive && unix
+
+package slice
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/copywrite"
+	"github.com/sjawhar/envoy/internal/fanout/route"
+	"github.com/sjawhar/envoy/internal/fanout/state"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+func TestACopyThatLandsAfterTheTakeoversReadingIsNotWrittenAgain(t *testing.T) {
+	rig := newRig(t)
+	known, fresh := rig.name(0), rig.name(1)
+	rig.list(known)
+	first := rig.runner(rig.take("first"), nil)
+	first.begin()
+	one := rig.mail(known, "one")
+	rig.passed(one)
+	first.stop()
+	standing := rig.copies(known)[0].seq
+	rig.list(fresh)
+	underWay := map[string]uint64{known: rig.mail(known, "under way"), fresh: rig.mail(fresh, "under way to a session without a row")}
+
+	second := rig.runner(rig.take("second"), nil)
+	reads, landed := make(chan string, len(underWay)), make(chan struct{})
+	var landing sync.Once
+	defer landing.Do(func() { close(landed) })
+	second.holds.beforeNewest = func(session string) {
+		reads <- session
+		<-landed
+	}
+	second.begin()
+	for range underWay {
+		testwait.Receive(t, "the read of a session's newest copy", reads)
+	}
+	testwait.Until(t, "the new owner to have both messages", func() (int64, bool) {
+		read := second.Counts().Read
+		return read, read == 3
+	})
+	late := map[string]uint64{
+		known: rig.storedCopy(known, standing, underWay[known], strings.Repeat("ab", 32)),
+		fresh: rig.storedCopy(fresh, 0, underWay[fresh], strings.Repeat("cd", 32)),
+	}
+	landing.Do(func() { close(landed) })
+	rig.passed(underWay[fresh])
+	for session, want := range map[string][]uint64{known: {one, underWay[known]}, fresh: {underWay[fresh]}} {
+		if got := sourcesOf(rig.copies(session)); !slices.Equal(got, want) {
+			t.Fatalf("a former owner's copy landed after the takeover's reading, and its message was copied again: %s has copies of %v, want %v", session, got, want)
+		}
+		if row, _ := rig.row(session); row.Copy != late[session] || row.LogSeq != underWay[session] {
+			t.Fatalf("the row of %s is at copy %d of message %d, want the landed copy %d of message %d", session, row.Copy, row.LogSeq, late[session], underWay[session])
+		}
+	}
+}
+
+type rowHook struct {
+	State
+	before func(ctx context.Context, row native.FanoutRow)
+}
+
+func (h rowHook) WriteRow(ctx context.Context, slice int, session string, row native.FanoutRow, revision uint64) (state.Answer, error) {
+	h.before(ctx, row)
+	return h.State.WriteRow(ctx, slice, session, row, revision)
+}
+
+func TestTheNextOwnerFindsTheCopyBelowAGap(t *testing.T) {
+	rig := newRig(t)
+	session := rig.name(0)
+	rig.list(session)
+	first := rig.runner(rig.start("first"), nil)
+	first.begin()
+	rig.passed(rig.mail(session, "one"))
+	first.stop()
+	rig.forgetRow(session)
+	underWay := rig.mail(session, "under way")
+
+	second := rig.runner(rig.take("second"), func(_ *Config, d *Dependencies) {
+		d.State = rowHook{State: d.State, before: func(ctx context.Context, _ native.FanoutRow) { <-ctx.Done() }}
+	})
+	reads, landed := make(chan struct{}, 1), make(chan struct{})
+	var landing sync.Once
+	defer landing.Do(func() { close(landed) })
+	second.holds.beforeNewest = func(string) {
+		reads <- struct{}{}
+		<-landed
+	}
+	second.begin()
+	testwait.Receive(t, "the read of the session's newest copy", reads)
+	rig.storedCopy(session, rig.copies(session)[0].seq, underWay, strings.Repeat("ab", 32))
+	landing.Do(func() { close(landed) })
+	testwait.Until(t, "the gap of the second owner", func() (int, bool) {
+		gaps := len(gapsOf(t, rig, session))
+		return gaps, gaps == 1
+	})
+	second.stop()
+
+	third := rig.runner(rig.take("third"), nil)
+	reading := make(chan struct{})
+	defer close(reading)
+	third.holds.beforeMail = func(uint64) { <-reading }
+	third.begin()
+	rig.passed(underWay)
+	if made, gaps := rig.madeOf(session, underWay), gapsOf(t, rig, session); made != 1 || len(gaps) != 1 {
+		t.Fatalf("the newest entry was a gap that names no message, and the next owner left %d copies of message %d and %d gaps, want one of each", made, underWay, len(gaps))
+	}
+	if row, _ := rig.row(session); row.LogSeq != underWay || !row.Gap {
+		t.Fatalf("the row is at message %d, a gap: %t, want the gap with message %d", row.LogSeq, row.Gap, underWay)
+	}
+}
+
+type silentWriter struct {
+	Writer
+	silent  atomic.Bool
+	settled chan struct{}
+}
+
+func (w *silentWriter) Known(session string, seq uint64, at int64) {
+	w.Writer.Known(session, seq, at)
+	if !w.silent.Load() {
+		select {
+		case w.settled <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (w *silentWriter) Send(c route.Copy, m route.Message, done func(copywrite.Result)) {
+	if w.silent.CompareAndSwap(true, false) {
+		done(copywrite.Result{Copy: c, Cause: copywrite.NoAnswer, Answer: copywrite.Answer{Outcome: copywrite.Unknown}})
+		return
+	}
+	w.Writer.Send(c, m, done)
+}
+
+func TestARefusedRowTakesTheLaterCopyAndKeepsItsOwnList(t *testing.T) {
+	rig := newRig(t)
+	session := rig.name(0)
+	rig.list(session)
+	first := rig.runner(rig.start("first"), nil)
+	first.begin()
+	rig.passed(rig.mail(session, "one"))
+	first.stop()
+	former, _ := rig.row(session)
+	underWay := rig.mail(session, "under way")
+
+	var marks <-chan marked
+	settled, asked, landed, reading := make(chan struct{}, 1), make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var asking, landing, read sync.Once
+	defer landing.Do(func() { close(landed) })
+	defer read.Do(func() { close(reading) })
+	second := rig.runner(rig.take("second"), func(_ *Config, d *Dependencies) {
+		marks = tellMarks(d)
+		writer := &silentWriter{Writer: d.Writer, settled: settled}
+		writer.silent.Store(true)
+		d.Writer = writer
+		d.State = rowHook{State: d.State, before: func(_ context.Context, row native.FanoutRow) {
+			if row.List != nil && row.List.LogSeq > underWay {
+				asking.Do(func() { close(asked) })
+				<-landed
+			}
+		}}
+	})
+	second.holds.beforeMail = func(uint64) { <-reading }
+	second.begin()
+	mark := testwait.Receive(t, "the mark of the session without an answer", marks)
+	testwait.Receive(t, "the look at the newest copy after the missing answer", settled)
+	added := rig.list(session, "notifications.team.build")
+	testwait.Receive(t, "the row that names the second list", asked)
+	late := rig.storedCopy(session, former.Copy, underWay, strings.Repeat("ab", 32))
+	former.Steps = append([]uint64{former.Copy}, former.Steps...)
+	former.Copy, former.MessageID, former.LogSeq = late, strings.Repeat("ab", 32), underWay
+	former.StoredAt, former.LogTime = rig.storedAt(native.MailboxStream, late).UnixNano(), rig.storedAt(bus.Stream, underWay).UnixNano()
+	rig.put(rig.rowKey(session), former)
+	landing.Do(func() { close(landed) })
+	rig.passed(added)
+	if row, _ := rig.row(session); row.List == nil || row.List.LogSeq != added || row.Copy != late || row.LogSeq != underWay {
+		t.Fatalf("the place passed list %d while the row names %+v at copy %d of message %d, want that list at the former owner's copy %d of message %d", added, row.List, row.Copy, row.LogSeq, late, underWay)
+	}
+	read.Do(func() { close(reading) })
+	rig.giveOwed(second, mark)
+	testwait.Until(t, "the end of the mark", func() (bool, bool) {
+		stands := rig.hasMark(session)
+		return stands, !stands
+	})
+	if made := rig.madeOf(session, underWay); made != 1 {
+		t.Fatalf("message %d stands %d times after the owed pass, want once", underWay, made)
+	}
+}
+
+func TestALostRowTakesTheNumberOfACopyThatLandedLate(t *testing.T) {
+	rig := newRig(t)
+	cases := map[string]string{"its row gone": rig.name(0), "an old list in its row": rig.name(1)}
+	first := rig.runner(rig.start("first"), nil)
+	first.begin()
+	one, underWay, late := map[string]uint64{}, map[string]uint64{}, map[string]uint64{}
+	for _, session := range cases {
+		rig.list(session)
+		one[session] = rig.mail(session, "one")
+		rig.passed(one[session])
+	}
+	first.stop()
+	gone, old := cases["its row gone"], cases["an old list in its row"]
+	rig.forgetRow(gone)
+	row, _ := rig.row(old)
+	row.List.StoredAt = time.Now().Add(-73 * time.Hour).UnixNano()
+	rig.put(rig.rowKey(old), row)
+	var last uint64
+	for _, session := range cases {
+		last = rig.mail(session, "under way")
+		underWay[session] = last
+	}
+
+	second := rig.runner(rig.take("second"), nil)
+	reads, landed := make(chan string, len(cases)), make(chan struct{})
+	var landing sync.Once
+	defer landing.Do(func() { close(landed) })
+	second.holds.beforeNewest = func(session string) {
+		reads <- session
+		<-landed
+	}
+	second.begin()
+	for range cases {
+		testwait.Receive(t, "the read of a session's newest copy", reads)
+	}
+	for _, session := range cases {
+		late[session] = rig.storedCopy(session, rig.copies(session)[0].seq, underWay[session], strings.Repeat("ab", 32))
+	}
+	landing.Do(func() { close(landed) })
+	testwait.Until(t, "the messages under way to be passed or held back", func() (int64, bool) {
+		held := second.Counts().HeldBack
+		return held, held == int64(len(cases)) || rig.place().LogSeq >= last
+	})
+	var unknown []string
+	for name, session := range cases {
+		if row, _ := rig.row(session); rig.madeOf(session, underWay[session]) != 1 || row.LogSeq != underWay[session] {
+			unknown = append(unknown, name)
+		}
+	}
+	if slices.Sort(unknown); len(unknown) != 0 {
+		t.Fatalf("a former owner's copy landed before the gap row_lost, and its message was not known as copied for the session with %s", strings.Join(unknown, " and with "))
+	}
+	for name, session := range cases {
+		gaps, copies := gapsOf(t, rig, session), rig.copies(session)
+		if len(gaps) != 1 || gaps[0].Reason != native.FanoutGapRowLost || len(copies) != 3 || copies[2].header.Kind != native.SessionLiveGap || copies[2].header.MailboxBefore != late[session] {
+			t.Fatalf("the session with %s has the entries %+v with the gaps %+v, want one row_lost behind the late copy %d", name, copies, gaps, late[session])
+		}
+		if row, _ := rig.row(session); row.LogSeq != underWay[session] || row.Copy != copies[2].seq {
+			t.Fatalf("the row of the session with %s is at entry %d of message %d, want the gap %d and message %d", name, row.Copy, row.LogSeq, copies[2].seq, underWay[session])
+		}
+	}
+}
+
+func TestAMessageMissingBelowALateCopyHoldsItsSessionAndThePlace(t *testing.T) {
+	rig := newRig(t)
+	session, other := rig.name(0), rig.name(1)
+	rig.list(session)
+	rig.list(other)
+	first := rig.runner(rig.take("first"), func(cfg *Config, _ *Dependencies) { cfg.Window = 4 })
+	var next atomic.Bool
+	sending, landed := make(chan struct{}), make(chan struct{})
+	var landing sync.Once
+	defer landing.Do(func() { close(landed) })
+	first.holds.beforeCopy = func(name string, _ uint64) {
+		if name == session && next.Swap(false) {
+			close(sending)
+			<-landed
+		}
+	}
+	first.begin()
+	one := rig.mail(session, "one")
+	rig.passed(one)
+	next.Store(true)
+	missing := rig.mail(session, "missing")
+	testwait.Receive(t, "the copy of the second message", sending)
+	later := rig.mail(session, "later")
+	late := rig.storedCopy(session, rig.copies(session)[0].seq, later, strings.Repeat("ab", 32))
+	landing.Do(func() { close(landed) })
+	testwait.Until(t, "the message to be held back", func() (int64, bool) {
+		held := first.Counts().HeldBack
+		return held, held == 1
+	})
+	rig.mail(other, "in the window")
+	last := rig.mail(other, "the last of the window")
+	testwait.Until(t, "the other session's row", func() (uint64, bool) {
+		row, _ := rig.row(other)
+		return row.LogSeq, row.LogSeq == last
+	})
+	time.Sleep(5 * first.cfg.PlaceEvery)
+	if place := rig.place(); place.LogSeq >= missing || place.MailboxSeq >= late {
+		t.Errorf("message %d has no copy, and the place passed to message %d and entry %d, want it below that message and below the late copy %d", missing, place.LogSeq, place.MailboxSeq, late)
+	}
+	if got := sourcesOf(rig.copies(session)); !slices.Equal(got, []uint64{one, later}) || rig.hasMark(session) {
+		t.Errorf("the held session has copies of %v and a mark: %t, want nothing behind the late copy of %d and no mark", got, rig.hasMark(session), later)
+	}
+	if row, _ := rig.row(session); row.LogSeq != one {
+		t.Fatalf("the row of the held session is at message %d, want %d", row.LogSeq, one)
+	}
+}
+
+func TestTheMailboxPlaceStaysAtWhatTheNewOwnerHasRead(t *testing.T) {
+	rig := newRig(t)
+	active, absent := rig.name(0), rig.name(1)
+	rig.list(active)
+	rig.list(absent)
+	first := rig.runner(rig.take("first"), nil)
+	first.begin()
+	rig.mail(active, "one")
+	passed := rig.mail(absent, "two")
+	rig.passed(passed)
+	first.stop()
+
+	start := rig.take("second")
+	read := start.Place.MailboxSeq
+	release := make(chan struct{})
+	var once sync.Once
+	defer once.Do(func() { close(release) })
+	var told sync.Map
+	second := rig.runner(start, func(cfg *Config, d *Dependencies) {
+		cfg.Hold = 2 * time.Second
+		d.Stored = func(session string, row native.FanoutRow) { told.Store(session, row.Copy) }
+	})
+	reached := make(chan uint64, 64)
+	second.holds.beforeMail = func(seq uint64) {
+		select {
+		case reached <- seq:
+		default:
+		}
+		<-release
+	}
+	second.begin()
+	rig.passed(rig.mail(active, "after the claim"))
+	stood := testwait.Receive(t, "the new owner's reading of the mailboxes", reached)
+	late := rig.storedCopy(absent, 2, passed, strings.Repeat("ab", 32))
+	more := rig.mail(active, "more")
+	place := rig.passed(more)
+	newest := rig.copies(active)[2].seq
+	if place.MailboxSeq >= stood {
+		t.Fatalf("the mailbox place passed to %d during the hold, above %d through which the new owner has read, so the late copy %d would never be found", place.MailboxSeq, max(read, stood-1), late)
+	}
+	once.Do(func() { close(release) })
+	testwait.Until(t, "the late copy to be in the absent session's row", func() (uint64, bool) {
+		row, _ := rig.row(absent)
+		return row.Copy, row.Copy == late
+	})
+	testwait.Until(t, "the wake part to hear of the late copy", func() (any, bool) {
+		copy, _ := told.Load(absent)
+		return copy, copy == late
+	})
+	testwait.Until(t, "the mailbox place to follow the reading", func() (uint64, bool) {
+		at := rig.place().MailboxSeq
+		return at, at == newest
+	})
+}

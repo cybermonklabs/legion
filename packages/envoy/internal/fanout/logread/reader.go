@@ -21,14 +21,13 @@ func (h *Hole) Error() string { return fmt.Sprintf("log hole: %d through %d", h.
 // Reader owns one ordered reading of the log.
 type Reader struct {
 	stream, consumer, logID string
+	durable, placed         bool
 	next, deliverySeq       uint64
+	passed, jumpedAt        uint64
 	js                      jetstream.JetStream
-	handle                  jetstream.Consumer
 	window                  int
-	batch                   jetstream.MessageBatch
-	messages                <-chan jetstream.Msg
+	pull                    *pull
 	pending                 route.Message
-	batchCancel             context.CancelFunc
 	beforePull              error
 	wait                    unanswered.Wait
 	terminal                error
@@ -49,13 +48,18 @@ type delivered interface {
 
 func (r *Reader) accept(m delivered) (route.Message, bool, error) {
 	meta, err := m.Metadata()
-	if err != nil || meta.Stream != r.stream || meta.Consumer != r.consumer ||
-		meta.NumDelivered != 1 || meta.Sequence.Stream < r.next ||
-		meta.Sequence.Consumer <= r.deliverySeq {
+	if err != nil || meta.Stream != r.stream || meta.Consumer != r.consumer || meta.NumDelivered != 1 {
 		r.dropped.Add(1)
 		return route.Message{}, false, nil
 	}
-	if meta.Sequence.Consumer != r.deliverySeq+1 {
+	if meta.Sequence.Stream < r.next || meta.Sequence.Consumer <= r.deliverySeq {
+		r.dropped.Add(1)
+		if r.durable {
+			return route.Message{}, false, ErrSetBack
+		}
+		return route.Message{}, false, nil
+	}
+	if r.durable && r.jumps(meta.Sequence.Stream) || !r.durable && meta.Sequence.Consumer != r.deliverySeq+1 {
 		r.dropped.Add(1)
 		return route.Message{}, false, errDeliveryOrder
 	}
@@ -64,6 +68,14 @@ func (r *Reader) accept(m delivered) (route.Message, bool, error) {
 		LogID: r.logID, Seq: meta.Sequence.Stream, StoredAt: meta.Timestamp.UnixNano(),
 		Subject: m.Subject(), Header: m.Headers(), Data: m.Data(),
 	}, true, nil
+}
+
+func (r *Reader) jumps(seq uint64) bool {
+	if seq <= r.next+uint64(r.pullSize()) || r.jumpedAt == r.next {
+		return false
+	}
+	r.jumpedAt = r.next
+	return true
 }
 
 // Dropped counts rejected deliveries.

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/row.go b/packages/envoy/internal/fanout/slice/row.go
+--- a/packages/envoy/internal/fanout/slice/row.go
++++ b/packages/envoy/internal/fanout/slice/row.go
+@@ -31,7 +31,7 @@
+ 	case gap:
+ 		logSeq = 0
+ 		if row.Copy == 0 || sameStay(row, r) {
+-			logSeq = max(row.LogSeq, r.Gap.LastLostLogSeq)
++			logSeq = r.Gap.LastLostLogSeq
+ 		}
+ 	case r.Header.Kind == native.SessionMailCopyKindProjectRemoved && row.Copy != 0 && sameStay(row, r) && row.LogSeq > logSeq:
+ 		logSeq, logTime, gap = row.LogSeq, row.LogTime, row.Gap

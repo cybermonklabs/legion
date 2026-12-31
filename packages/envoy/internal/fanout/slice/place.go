@@ -1,0 +1,374 @@
+package slice
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"log/slog"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/route"
+	"github.com/sjawhar/envoy/internal/fanout/state"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+type behind struct {
+	mark   native.FanoutBehind
+	stored bool
+	joined bool
+	ending bool
+	left   int
+	turn   uint64
+
+	from     uint64
+	compared bool
+	asks     bool
+	told     bool
+}
+
+type owing struct {
+	of   *behind
+	left int
+	done func(error)
+}
+
+type markWrite struct {
+	s    *session
+	end  bool
+	to   *native.FanoutBehind
+	done func(error)
+}
+
+func (c *core) pumpOwner() {
+	switch {
+	case c.ownerBusy:
+	case c.renewal:
+		c.renewClaim()
+	case c.placeDue && c.writePlace():
+	case len(c.marks) > 0:
+		c.writeMark(c.marks[0])
+	}
+}
+
+func (c *core) writePlace() bool {
+	c.placeDue = false
+	if c.looked == nil && c.stopCause == "" {
+		return false
+	}
+	p, m := c.placed, c.placedMessage
+	if c.looked != nil && !c.signed {
+		p, m = *c.looked, c.lookedMessage
+	}
+	moved := !c.written || p.LogSeq != c.placed.LogSeq || p.MailboxSeq != c.placed.MailboxSeq || p.NamedSeq != c.placed.NamedSeq
+	atEnd := c.read == p.LogSeq && c.stopCause == ""
+	stands := c.stopCause != "" && p.LogSeq == c.placed.LogSeq && time.Since(c.stoodSince) >= c.cfg.PlaceEvery
+	if p.LogSeq == c.placed.LogSeq {
+		p.Stopped = c.placed.Stopped
+	}
+	switch {
+	case stands && (p.Stopped == nil || p.Stopped.Cause != c.stopCause):
+		p.Stopped = &native.FanoutStop{Cause: c.stopCause, Since: c.stoodSince.UnixNano()}
+	case moved, atEnd && time.Since(time.Unix(0, c.placed.EmptyAt)) >= c.cfg.EmptyEvery:
+	default:
+		return false
+	}
+	c.ownerBusy = true
+	owner := c.owner
+	c.work(func(ctx context.Context) func() {
+		if atEnd {
+			log, err := storeOf(ctx, c.d.Log, bus.Stream)
+			switch {
+			case err == nil && log.id != c.stores.Log.Now.Stream:
+				return func() { c.stop(ErrStoreChanged) }
+			case err == nil && log.last <= p.LogSeq:
+				p.EmptyAt = log.at.UnixNano()
+			case !moved:
+				return func() { c.ownerBusy = false }
+			}
+		}
+		answer, err := c.d.State.WritePlace(ctx, c.cfg.Slice, p, owner)
+		return func() { c.placeAnswered(p, m, answer, err) }
+	})
+	return true
+}
+
+func (c *core) placeAnswered(p native.FanoutPlace, m *route.Message, answer state.Answer, err error) {
+	c.ownerBusy = false
+	switch {
+	case errors.Is(err, state.ErrOwnerNumberLowered):
+		c.stop(err)
+	case answer.Outcome == state.Refused:
+		c.verifyClaim()
+	case err != nil || answer.Outcome != state.Stored:
+		slog.WarnContext(c.ctx, "fanout: a slice's place has no answer", "slice", c.cfg.Slice, "log_seq", p.LogSeq, "error", err)
+	default:
+		if p.LogSeq > c.placed.LogSeq {
+			c.stoodSince = time.Now()
+		}
+		c.placed, c.placedMessage, c.written = p, m, true
+		c.front.committed(p)
+		c.r.count.places.Add(1)
+		for len(c.passing) > 0 && c.passing[0] <= p.LogSeq {
+			passed := c.passing[0]
+			c.passing = c.passing[1:]
+			c.r.holds.listPassed(passed)
+		}
+	}
+}
+
+func (c *core) verifyClaim() {
+	c.ownerBusy = true
+	c.work(func(ctx context.Context) func() {
+		owner, err := c.d.State.ReadOwner(ctx, c.cfg.Slice)
+		return func() {
+			switch {
+			case err != nil && !errors.Is(err, nats.ErrKeyNotFound):
+				c.later(c.verifyClaim)
+			case owner.Process != c.owner.Process, owner != c.owner && !c.renewal:
+				c.stop(ErrClaimLost)
+			default:
+				c.ownerBusy = false
+			}
+		}
+	})
+}
+
+func (c *core) renewClaim() {
+	c.ownerBusy = true
+	c.work(func(ctx context.Context) func() {
+		renewed, err := c.d.Renew(ctx, c.cfg.Slice)
+		return func() {
+			switch {
+			case errors.Is(err, state.ErrOwnerNumberLowered):
+				c.stop(err)
+			case err != nil:
+				c.later(c.verifyClaim)
+			default:
+				c.owner, c.ownerBusy, c.renewal = renewed, false, false
+			}
+		}
+	})
+}
+
+func (c *core) writeMark(w markWrite) {
+	c.ownerBusy = true
+	owner, mark := c.owner, w.s.behind.mark
+	if w.to != nil {
+		mark = *w.to
+	}
+	c.work(func(ctx context.Context) func() {
+		var answer state.Answer
+		var err error
+		if w.end {
+			answer, err = c.d.State.EndBehind(ctx, c.cfg.Slice, w.s.name, owner)
+		} else {
+			answer, err = c.d.State.WriteBehind(ctx, c.cfg.Slice, w.s.name, mark, owner)
+		}
+		return func() {
+			c.ownerBusy = false
+			switch {
+			case errors.Is(err, state.ErrOwnerNumberLowered):
+				c.stop(err)
+			case answer.Outcome == state.Refused:
+				c.verifyClaim()
+			case err != nil || answer.Outcome != state.Stored:
+				c.renewal = true
+			case w.end:
+				c.marks = c.marks[1:]
+				c.markEnded(w.s)
+			case w.to != nil:
+				c.marks = c.marks[1:]
+				w.s.behind.mark = mark
+				w.done(nil)
+			default:
+				c.marks = c.marks[1:]
+				c.markStored(w.s)
+			}
+		}
+	})
+}
+
+func (c *core) fallBehind(s *session, reason string) {
+	if s.heldBack {
+		return
+	}
+	switch b := s.behind; {
+	case b == nil:
+	case b.ending:
+		s.again = reason
+		return
+	case !b.stored:
+		return
+	default:
+		c.startAgain(s)
+		return
+	}
+	if len(s.open) == 0 {
+		return
+	}
+	first := s.open[0].m
+	first.Seq = cmp.Or(s.open[0].from, first.Seq)
+	list, _ := s.listAt(first.Seq)
+	mark := native.FanoutBehind{
+		LogID: first.LogID, LogSeq: first.Seq, List: list.Raw, ListLogSeq: list.Entry.Seq, ListLogID: c.logID,
+		ListWriteID: list.Entry.WriteID, ListCountFrom: list.counts(), Change: list.Entry.Change, Reason: reason,
+	}
+	if _, err := mark.Encode(); err != nil {
+		slog.ErrorContext(c.ctx, "fanout: a session cannot be marked behind and holds its slice's place",
+			"slice", c.cfg.Slice, "session", s.name, "log_seq", first.Seq, "error", err)
+		return
+	}
+	s.behind = &behind{mark: mark}
+	c.d.Writer.TakeBack(s.name)
+	c.marks = append(c.marks, markWrite{s: s})
+}
+
+func (c *core) markStored(s *session) {
+	s.behind.stored = true
+	c.r.count.marks.Add(1)
+	c.leaveToMark(s)
+}
+
+func (c *core) startAgain(s *session) {
+	s.behind.joined = false
+	c.d.Writer.TakeBack(s.name)
+	c.leaveToMark(s)
+}
+
+func (c *core) leaveToMark(s *session) {
+	if s.heldBack {
+		return
+	}
+	var own []*openCopy
+	for _, o := range s.open {
+		if o.own && o.from == 0 {
+			if o.work != nil {
+				c.front.complete(o.work)
+				o.work = nil
+			}
+			own = append(own, o)
+			continue
+		}
+		if o.work != nil {
+			c.front.complete(o.work)
+		}
+		if o.owed != nil {
+			c.giveBack(o.owed)
+		}
+		o.work, o.owed = nil, nil
+	}
+	s.open, s.gapFirst = own, false
+	c.tellMarked(s)
+	c.writeRow(s)
+}
+
+func (c *core) tellMarked(s *session) {
+	if c.startWaits(s) {
+		return
+	}
+	s.behind.turn++
+	s.behind.told = true
+	if c.d.Marked != nil {
+		mark := s.behind.mark
+		mark.LogSeq = max(mark.LogSeq, s.behind.from)
+		c.d.Marked(s.name, mark, s.behind.turn)
+	}
+}
+
+func (c *core) gave(s *session, w *owing) {
+	if w.left > 0 || w.done == nil {
+		return
+	}
+	w.done(nil)
+	w.done = nil
+	w.of.left--
+	c.endServed(s)
+}
+
+func (c *core) giveBack(w *owing) {
+	if w.done != nil {
+		w.done(ErrOwedAgain)
+		w.done = nil
+		w.of.left--
+	}
+}
+
+func (s *session) owes(turn uint64) bool {
+	return s != nil && s.behind != nil && s.behind.stored && !s.behind.joined && s.behind.turn == turn
+}
+
+func (c *core) owed(name string, turn uint64, m route.Message, copies []route.Copy, done func(error)) {
+	s := c.sessions[name]
+	if m.LogID == c.stores.Log.Now.Stream {
+		m.LogID = c.logID
+	}
+	if !s.owes(turn) {
+		done(ErrOwedAgain)
+		return
+	}
+	given := bySession(m, copies)[name]
+	w := &owing{of: s.behind, left: len(given), done: done}
+	s.behind.left++
+	for _, o := range given {
+		o.owed = w
+		s.open = append(s.open, o)
+	}
+	c.gave(s, w)
+	c.send(s)
+}
+
+func (c *core) caughtUp(name string, turn, through uint64) (joined bool, read uint64, err error) {
+	s := c.sessions[name]
+	switch {
+	case !s.owes(turn):
+		return false, c.applied, ErrOwedAgain
+	case through < c.applied:
+		return false, c.applied, nil
+	}
+	s.behind.joined = true
+	c.endServed(s)
+	return true, c.applied, nil
+}
+
+func (c *core) standing() (uint64, map[string]native.FanoutBehind) {
+	behind := make(map[string]native.FanoutBehind)
+	for name, s := range c.sessions {
+		if s.behind != nil && s.behind.stored {
+			behind[name] = s.behind.mark
+		}
+	}
+	return c.front.p.LogSeq, behind
+}
+
+func (c *core) rewriteMark(name string, mark native.FanoutBehind, done func(error)) {
+	s := c.sessions[name]
+	if s == nil || s.behind == nil || !s.behind.stored || s.behind.ending {
+		done(ErrNotBehind)
+		return
+	}
+	if _, err := mark.Encode(); err != nil {
+		done(err)
+		return
+	}
+	c.marks = append(c.marks, markWrite{s: s, to: &mark, done: done})
+}
+
+func (c *core) endServed(s *session) {
+	if b := s.behind; b != nil && b.joined && b.left == 0 && !b.ending {
+		b.ending = true
+		c.marks = append(c.marks, markWrite{s: s, end: true})
+	}
+}
+
+func (c *core) markEnded(s *session) {
+	s.behind = nil
+	c.noneCanLand(s)
+	c.r.count.marksEnded.Add(1)
+	if reason := s.again; reason != "" {
+		s.again = ""
+		c.fallBehind(s, reason)
+	}
+}

@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/route/apply.go b/packages/envoy/internal/fanout/route/apply.go
+--- a/packages/envoy/internal/fanout/route/apply.go
++++ b/packages/envoy/internal/fanout/route/apply.go
+@@ -138,6 +138,9 @@
+ 
+ func (s *State) addInstruction(id string, m Message, verdict *Verdict) {
+ 	e := s.inForce(id, m.StoredAt)
++	if end, judge, how := s.chainEnd(id, m.StoredAt); how == reached {
++		id, e = end, judge
++	}
+ 	if e == nil || e.Kind == EntryMoveBackEnd || !s.owned(id) {
+ 		return
+ 	}

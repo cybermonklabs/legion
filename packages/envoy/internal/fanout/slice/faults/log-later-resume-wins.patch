@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/fanout/slice/recover.go b/packages/envoy/internal/fanout/slice/recover.go
+--- a/packages/envoy/internal/fanout/slice/recover.go
++++ b/packages/envoy/internal/fanout/slice/recover.go
+@@ -28,10 +28,7 @@
+ 	through, known := s.Stores.Log.Bound(of)
+ 	seq := uint64(0)
+ 	if known {
+-		seq = min(s.Place.LogSeq, through)
+-		if of != s.Stores.Log.Now {
+-			seq = min(seq, s.Stores.Resume)
+-		}
++		seq = max(s.Place.LogSeq, min(through, s.Stores.Resume))
+ 	}
+ 	place := native.FanoutPlace{
+ 		LogID: s.Stores.Log.ID(), LogSeq: seq, Began: s.Place.Began,

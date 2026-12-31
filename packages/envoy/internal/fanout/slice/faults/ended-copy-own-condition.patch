@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/own.go b/packages/envoy/internal/fanout/slice/own.go
+--- a/packages/envoy/internal/fanout/slice/own.go
++++ b/packages/envoy/internal/fanout/slice/own.go
+@@ -85,7 +85,7 @@
+ 		slog.ErrorContext(c.ctx, "fanout: a session's newest copy is damaged, and its next one goes on past it", "slice", c.cfg.Slice, "session", s.name, "copy", s.row.Copy)
+ 	}
+ 	s.settling, s.tell = false, false
+-	c.d.Writer.Recover(s.name, s.row.Copy, s.row.StoredAt, min(newest.Answer.Seq, s.row.Copy))
++	c.d.Writer.Known(s.name, s.row.Copy, s.row.StoredAt)
+ 	if verdict == look.Damaged {
+ 		c.tellDamaged(s)
+ 	}

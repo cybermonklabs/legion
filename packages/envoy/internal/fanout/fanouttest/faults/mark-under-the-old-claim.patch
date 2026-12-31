@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/fanouttest/claim.go b/packages/envoy/internal/fanout/fanouttest/claim.go
 --- a/packages/envoy/internal/fanout/fanouttest/claim.go
 +++ b/packages/envoy/internal/fanout/fanouttest/claim.go
-@@ -105,6 +105,9 @@
+@@ -108,6 +108,9 @@
  		if refused {
  			return s.takeNumber(ctx)
  		}

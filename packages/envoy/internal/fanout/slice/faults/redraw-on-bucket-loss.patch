@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/loss.go b/packages/envoy/internal/fanout/slice/loss.go
+--- a/packages/envoy/internal/fanout/slice/loss.go
++++ b/packages/envoy/internal/fanout/slice/loss.go
+@@ -189,7 +189,7 @@
+ 	}
+ 	switch {
+ 	case s.now != "":
+-		next.Value = s.now
++		next.Before = s.now
+ 	case missing && s.before == "" && l.copies:
+ 		return next, fmt.Errorf("%w: the %s", ErrLossUnproven, s.name)
+ 	case !missing && s.before == key.StreamID:

@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/followers/server.go b/packages/envoy/internal/fanout/followers/server.go
+--- a/packages/envoy/internal/fanout/followers/server.go
++++ b/packages/envoy/internal/fanout/followers/server.go
+@@ -70,9 +70,6 @@
+ 			body = encode(refused{V: Version, Refusal: &Refusal{Code: RefusedAnswerTooLarge,
+ 				Reason: fmt.Sprintf("the answer of slice %d has %d bytes, and the server takes %d", slice, len(body), limit)}})
+ 		}
+-		if !s.memory.Owned(slice) {
+-			continue
+-		}
+ 		s.send(msg.Reply, body)
+ 	}
+ }

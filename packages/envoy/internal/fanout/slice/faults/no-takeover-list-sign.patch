@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/sign.go b/packages/envoy/internal/fanout/slice/sign.go
+--- a/packages/envoy/internal/fanout/slice/sign.go
++++ b/packages/envoy/internal/fanout/slice/sign.go
+@@ -419,7 +419,7 @@
+ 	if err := s.readLists(ctx, cfg, d); err != nil {
+ 		return nil, err
+ 	}
+-	return s.lookAtRowLists(ctx, cfg, judge)
++	return nil, nil
+ }
+ 
+ func (s *Start) highest() (look.Known, string) {

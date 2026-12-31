@@ -26,7 +26,6 @@ const (
 	maximumPlaceStoredBytes          = maximumOwnerConditionHeaderBytes + native.FanoutPlaceMaxBytes
 	maximumOwnerStoredBytes          = maximumConditionHeaderBytes + native.FanoutOwnerMaxBytes
 	maximumSignStoredBytes           = maximumOwnerConditionHeaderBytes + native.FanoutSignMaxBytes
-	maximumMailStoredBytes           = maximumConditionHeaderBytes + native.AnswerMaxBytes
 	maximumLossStoredBytes           = maximumConditionHeaderBytes + native.FanoutLossMaxBytes
 	gapRowMaxBytes                   = native.FanoutRowMaxBytes - len(`"log_time":"9223372036854775807"`) + len(`"gap":true`)
 	signByWriteIDMaxBytes            = native.FanoutSignMaxBytes - len(`"publication_digest":""`) - 64 + len(`"write_id":""`) + 32
@@ -88,18 +87,6 @@ func TestMaximumStoredFanoutForms(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mailKey, err := native.MailKey(strings.Repeat("a", native.MarkOwnerMaxBytes), sid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len("$KV.envoy_fanout."+mailKey) != native.FanoutMailSubjectMaxBytes {
-		t.Fatalf("mail subject has %d bytes, want %d", len("$KV.envoy_fanout."+mailKey), native.FanoutMailSubjectMaxBytes)
-	}
-	seeded, err := raw(mailKey, nats.Header{"KV-Operation": {"DEL"}}, nil)()
-	if err != nil {
-		t.Fatal(err)
-	}
-	mailRevision := seeded.Seq
 	owner, taken, err := st.TakeOwner(ctx, 7, "seed", 0)
 	if err != nil || taken.Outcome != Stored {
 		t.Fatalf("the slice's owner: %+v, %v", taken, err)
@@ -137,10 +124,7 @@ func TestMaximumStoredFanoutForms(t *testing.T) {
 	gapRow := row
 	gapRow.Gap, gapRow.LogTime = true, 0
 	mark := native.FanoutBehind{LogID: store, LogSeq: seq, List: json.RawMessage(`{"a":"` + strings.Repeat("l", native.SessionListMaxBytes-8) + `"}`), ListLogSeq: seq, ListLogID: store, ListWriteID: id, ListCountFrom: seq, Change: seq, Reason: native.FanoutBehindRightsNotReadable, NewSession: &native.FanoutNewSession{Counts: counts, LogFirst: seq}}
-	place := native.FanoutPlace{LogID: store, LogSeq: seq, LogAt: ns, MailboxID: store, MailboxSeq: seq, NamedSeq: seq, NamedLogID: store, NamedAt: ns, EmptyAt: ns, Stopped: &native.FanoutStop{Cause: native.FanoutStopHubRefused, Since: ns}}
-	mail := func() ([]byte, error) {
-		return native.EncodeAnswer(native.Answer{ID: strings.Repeat("f", 32), State: native.AnswerStateNone, UpTo: &native.MailCopy{Copy: native.JSONSequenceMax, Stores: strings.Repeat("f", 32)}})
-	}
+	place := native.FanoutPlace{LogID: store, LogSeq: seq, LogAt: ns, Began: &native.FanoutBegan{LogID: store, LogSeq: seq}, MailboxID: store, MailboxSeq: seq, NamedSeq: seq, NamedLogID: store, NamedAt: ns, EmptyAt: ns, Stopped: &native.FanoutStop{Cause: native.FanoutStopHubRefused, Since: ns}}
 	forms := []struct {
 		name, key             string
 		write                 func() (Answer, error)
@@ -157,7 +141,6 @@ func TestMaximumStoredFanoutForms(t *testing.T) {
 			_, answer, err := st.TakeOwner(ctx, 7, strings.Repeat("\"", 256), owner.Revision)
 			return answer, err
 		}, native.FanoutOwnerMaxBytes, maximumOwnerStoredBytes},
-		{"mail", mailKey, written(mailKey, ownCondition(mailRevision), mail), native.AnswerMaxBytes, maximumMailStoredBytes},
 	}
 	measure := func(t *testing.T, key string, write func() (Answer, error), dataBytes, totalBytes int) uint64 {
 		t.Helper()

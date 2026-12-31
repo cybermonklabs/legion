@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/fanout/slice/place.go b/packages/envoy/internal/fanout/slice/place.go
+--- a/packages/envoy/internal/fanout/slice/place.go
++++ b/packages/envoy/internal/fanout/slice/place.go
+@@ -159,6 +159,7 @@
+ 	if w.to != nil {
+ 		mark = *w.to
+ 	}
++	mark.NewSession = nil
+ 	c.work(func(ctx context.Context) func() {
+ 		var answer state.Answer
+ 		var err error

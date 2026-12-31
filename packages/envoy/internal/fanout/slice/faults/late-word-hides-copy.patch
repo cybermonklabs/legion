@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/slice/session.go b/packages/envoy/internal/fanout/slice/session.go
+--- a/packages/envoy/internal/fanout/slice/session.go
++++ b/packages/envoy/internal/fanout/slice/session.go
+@@ -311,6 +311,9 @@
+ 		return c.reads.GetMsg(native.MailboxStream, seq, nats.Context(ctx))
+ 	})
+ 	entry.gaps = gaps
++	if r.Header.Kind == native.SessionMailCopyKindProjectRemoved {
++		return entry, err
++	}
+ 	if err != nil || floor == nil || floor.Answer.Seq == r.Answer.Seq {
+ 		return entry, err
+ 	}

@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/slice/core.go b/packages/envoy/internal/fanout/slice/core.go
+--- a/packages/envoy/internal/fanout/slice/core.go
++++ b/packages/envoy/internal/fanout/slice/core.go
+@@ -145,6 +145,9 @@
+ 	passed := newestPassed(start.Lists, start.Place.LogSeq)
+ 	entries := c.lookAtLists(start, passed)
+ 	for _, list := range start.Lists {
++		if row := start.Rows[list.Entry.Session].Row.List; row != nil && list.Entry.Seq > row.LogSeq && list.Entry.Seq <= start.Place.LogSeq {
++			continue
++		}
+ 		entries = append(entries, list.Entry)
+ 		if c.owns(list.Entry.Session) {
+ 			c.session(list.Entry.Session).addList(list)

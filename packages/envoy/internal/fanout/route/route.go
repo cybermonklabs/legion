@@ -371,7 +371,7 @@ func (s *State) applyEntry(listed string, m Message) (Verdict, error) {
 		return verdict, nil
 	}
 	if reason != "" {
-		gap, err := gapCopy(end, judge, reason, m.StoredAt, m.LogID)
+		gap, err := Gap(end, *judge, native.FanoutGap{Reason: reason, Since: uint64(m.StoredAt / 1e6)}, m.LogID)
 		if err != nil {
 			return Verdict{}, err
 		}

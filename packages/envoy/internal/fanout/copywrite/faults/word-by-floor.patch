@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
+--- a/packages/envoy/internal/fanout/copywrite/copywrite.go
++++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
+@@ -341,7 +341,7 @@
+ 	own := r.Header.MessageID == req.copy.MessageID
+ 	switch {
+ 	case req.isRemoval():
+-		return r.isRemoval() && own
++		return r.isRemoval() && own || r.stay() == req.stay() && r.number() > req.message.Seq
+ 	case r.stay() != req.stay():
+ 		return false
+ 	case r.isGap():

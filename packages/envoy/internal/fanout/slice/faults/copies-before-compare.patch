@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/starting.go b/packages/envoy/internal/fanout/slice/starting.go
+--- a/packages/envoy/internal/fanout/slice/starting.go
++++ b/packages/envoy/internal/fanout/slice/starting.go
+@@ -176,7 +176,7 @@
+ 		return false
+ 	}
+ 	c.compareWaiting(s, b)
+-	return true
++	return false
+ }
+ 
+ func (c *core) noteStart(s *session, st *starting) {

@@ -68,10 +68,16 @@ The four share one module, which pins their dependency versions, and one image; 
   It is ready once it has opened its stores and NATS has its subscriptions, with or without a listener, since the two can start in any order.
   `cmd/role-service/README.md` holds its settings, the order of a move to it and back, its answers, metrics, logs and stop.
 
-- `internal/fanout` holds the pure recipient route, ordered log reader, conditional mailbox writer and checkpoint store.
+- `internal/fanout` holds the parts of fan-out, which copies each message of the notification log into the mailboxes of the sessions that it is for.
+  `route` decides the recipients, `logread` reads the log in order, `copywrite` writes the conditional copies, and `state` keeps the rows, marks, places, claims, notes and loss values.
+  `owner` claims the slices of one process and ends those of a dead one, and `slice` runs one claimed slice: its takeover, its copies, its two places, its lists and its recovery.
+  `oldlog` gives a session that is behind the mail that its mark owes, in passes whose pace all programs share.
+  `look` judges what a store still holds and which gap a session is owed, and `signkey` compares a noted sign of loss with the store.
+  `notice` wakes the reader of an unread copy, and `followers` answers who follows a topic.
+  No program runs these packages yet.
   Copies of one session stay ordered while unrelated sessions proceed independently.
-  A copy that stands in a mailbox proves that each message up to its number was handled, within its own stay and log alone; a gap proves this up to its last lost number.
-  A `project_removed` word at the same number is proved by its own id alone, since one list entry can owe a word for each of several projects.
+  A higher number in a mailbox never proves that a message was served: only the message's own copy or a gap that covers it does, within its own stay and log alone.
+  A `project_removed` word is proved by its own id alone, and one that is missing is written behind whatever stands, so the newest entry of a mailbox can name a lower number than an earlier one.
   Its test harness replays eight slices, each under its own owner claim, without a service shell; the full-day pace proof runs separately under measured CPU and memory limits.
 
 - `eventline` holds the form and the writer of the traffic measurement's event lines: one structured line on standard error for each event that the measurement counts.

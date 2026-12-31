@@ -1,6 +1,7 @@
+diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -236,7 +236,7 @@
+@@ -332,7 +332,7 @@
  
  func (r *Result) number() uint64 {
  	if r.isGap() {

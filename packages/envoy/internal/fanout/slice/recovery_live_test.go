@@ -1,0 +1,183 @@
+//go:build natslive && unix
+
+package slice
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+func (r *rig) taken(process string) Start {
+	r.t.Helper()
+	start, err := Take(r.ctx, Config{Slice: r.slice, RetryEvery: 20 * time.Millisecond, LossMargin: time.Nanosecond}, r.takeover(process))
+	if err != nil {
+		r.t.Fatalf("%s takes the slice: %v", process, err)
+	}
+	r.goOnUnder(start)
+	return start
+}
+
+func (r *rig) firstSince(at time.Time) uint64 {
+	r.t.Helper()
+	for seq := uint64(1); ; seq++ {
+		if !r.storedAt(bus.Stream, seq).Before(at) {
+			return seq
+		}
+	}
+}
+
+func TestARecoveryDrawsBothValuesAndMakesLostCopiesAgain(t *testing.T) {
+	rig := newRig(t)
+	session, waits := rig.name(0), rig.name(1)
+	rig.list(session)
+	waitsList := rig.list(waits)
+	first := rig.runner(rig.start("first"), nil)
+	first.begin()
+	var mails []uint64
+	for _, text := range []string{"one", "two", "three", "four"} {
+		mails = append(mails, rig.mail(session, text))
+		rig.passed(mails[len(mails)-1])
+	}
+	first.stop()
+	last := mails[3]
+	owner := rig.owner()
+	mark := native.FanoutBehind{
+		LogID: rig.logID, LogSeq: last, List: rig.stored[1].Raw, ListLogSeq: waitsList, ListLogID: rig.logID, ListWriteID: writeID(1),
+		ListCountFrom: waitsList, Change: 1, Reason: native.FanoutBehindCopiesInLine,
+	}
+	if _, err := rig.states.WriteBehind(rig.ctx, rig.slice, waits, mark, owner); err != nil {
+		t.Fatal(err)
+	}
+	before, old := rig.stores, rig.place()
+	copies := rig.copies(session)
+	mailboxesAt := rig.storedAt(native.MailboxStream, copies[0].seq)
+	rig.recovered(bus.Stream, last)
+	rig.recovered(native.MailboxStream, copies[2].seq)
+	for _, c := range copies[2:] {
+		rig.drop(native.MailboxStream, c.seq)
+	}
+	writes := rig.watch(">")
+	start := rig.taken("second")
+
+	log, _ := rig.loss(native.FanoutLossStoreLog)
+	mailboxes, _ := rig.loss(native.FanoutLossStoreMailboxes)
+	if log.Value == before.Log.Now.Loss || mailboxes.Value == before.Mailboxes.Now.Loss {
+		t.Fatalf("after the recovery the log has the loss value %s and the mailboxes %s, want two new ones", log.Value, mailboxes.Value)
+	}
+	if log.Before != before.Log.Now.Loss || mailboxes.Before != before.Mailboxes.Now.Loss || log.StreamID != rig.identity(bus.Stream) || mailboxes.StreamID != rig.identity(native.MailboxStream) {
+		t.Fatalf("the drawn values name %+v and %+v, want the values before them and the present streams", log, mailboxes)
+	}
+	if log.Through != last-1 || log.At != uint64(rig.storedAt(bus.Stream, last-1).UnixMilli()) {
+		t.Fatalf("nothing of the log counts as lost through %d at %d, want message %d and its stored time", log.Through, log.At, last-1)
+	}
+	if mailboxes.Through != copies[0].seq || mailboxes.At != uint64(mailboxesAt.UnixMilli()) {
+		t.Fatalf("nothing of the mailboxes counts as lost through %d at %d, want copy %d and its stored time %d", mailboxes.Through, mailboxes.At, copies[0].seq, mailboxesAt.UnixMilli())
+	}
+	resume := rig.firstSince(time.UnixMilli(int64(mailboxes.At))) - 1
+	place := rig.place()
+	if place.LogSeq != resume || place.LogID != rig.logID || place.MailboxID != rig.mailboxID || place.MailboxSeq != mailboxes.Through {
+		t.Fatalf("the recovered place is %+v, want log message %d and copy %d under the new identities", place, resume, mailboxes.Through)
+	}
+	if place.NamedSeq != resume || place.NamedLogID != rig.logID || place.NamedAt != rig.storedAt(bus.Stream, resume).UnixNano() {
+		t.Fatalf("the recovered place still represents message %d of %s from the old place %d", place.NamedSeq, place.NamedLogID, old.NamedSeq)
+	}
+	var order []string
+	for len(order) < 3 {
+		key := strings.TrimPrefix(writes.message().Subject, "$KV."+native.FanoutBucket+".")
+		if !strings.HasPrefix(key, "owner.") {
+			order = append(order, key)
+		}
+	}
+	if want := []string{"loss.log", "loss.mailboxes", "place.3"}; !slices.Equal(order, want) {
+		t.Fatalf("the recovery wrote %v, want %v", order, want)
+	}
+
+	var marks <-chan marked
+	second := rig.runner(start, func(_ *Config, d *Dependencies) { marks = tellMarks(d) })
+	second.begin()
+	if told := testwait.Receive(t, "the old mark", marks); told.mark.LogSeq != resume || told.mark.LogID != rig.logID {
+		t.Fatalf("a mark at the old number %d is told as message %d of %s, want the resume point %d", last, told.mark.LogSeq, told.mark.LogID, resume)
+	}
+	rig.passed(last)
+	if got := sourcesOf(rig.copies(session)); !slices.Equal(got, mails) {
+		t.Fatalf("after the recovery the session has copies of %v, want the lost ones made again and each of %v once", got, mails)
+	}
+}
+
+func TestTheLowerResumePointOfTheTwoKeysWins(t *testing.T) {
+	rig := newRig(t)
+	session := rig.name(0)
+	rig.list(session)
+	first := rig.runner(rig.start("first"), nil)
+	first.begin()
+	var mails []uint64
+	for _, text := range []string{"one", "two", "three"} {
+		mails = append(mails, rig.mail(session, text))
+	}
+	rig.passed(mails[2])
+	first.stop()
+	for store, stream := range map[string]string{native.FanoutLossStoreLog: bus.Stream, native.FanoutLossStoreMailboxes: native.MailboxStream} {
+		loss, revision := rig.loss(store)
+		rig.recovered(stream, mails[2])
+		next := native.FanoutLoss{Value: strings.Repeat("ab", 16), Before: loss.Value, Through: mails[0], At: uint64(time.Now().Add(time.Hour).UnixMilli()), StreamID: rig.identity(stream)}
+		if _, err := rig.states.WriteLoss(rig.ctx, store, next, revision); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if start := rig.taken("second"); start.Place.LogSeq != mails[0] {
+		t.Fatalf("the slice goes on from message %d, want the log's own point %d below the mailboxes' one", start.Place.LogSeq, mails[0])
+	}
+}
+
+func TestARecoveryWithNothingLeftCountsItsTimeFromThePlaces(t *testing.T) {
+	rig := newRig(t)
+	rig.mail(rig.foreign(), "the only one")
+	named := time.Now().Add(-30 * time.Hour)
+	place := native.FanoutPlace{
+		LogID: rig.logID, LogSeq: 1, LogAt: rig.storedAt(bus.Stream, 1).UnixNano(), MailboxID: rig.mailboxID, MailboxSeq: 9, NamedSeq: 1, NamedLogID: rig.logID,
+		NamedAt: named.UnixNano(), Began: &native.FanoutBegan{LogID: rig.logID},
+	}
+	rig.putPlace(place)
+	rig.recovered(bus.Stream, 0)
+	rig.recovered(native.MailboxStream, 0)
+	rig.taken("second")
+	mailboxes, _ := rig.loss(native.FanoutLossStoreMailboxes)
+	if want := uint64(named.Add(-72 * time.Hour).UnixMilli()); mailboxes.Through != 0 || mailboxes.At != want {
+		t.Fatalf("mailboxes with nothing left count as whole through %d until %d, want 0 and 72 hours before the newest message that a place represents, %d", mailboxes.Through, mailboxes.At, want)
+	}
+}
+
+func TestALostBucketKeepsTheValuesThatItsCopiesName(t *testing.T) {
+	rig := newRig(t)
+	session := rig.name(0)
+	rig.storedCopy(session, 0, rig.mail(session, "copied"), messageID)
+	before := rig.stores
+	purge := func() {
+		t.Helper()
+		if err := rig.raw.PurgeStream("KV_"+native.FanoutBucket, nats.Context(rig.ctx)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	purge()
+	if start := rig.taken("first"); start.Stores.Log.Now != before.Log.Now || start.Stores.Mailboxes.Now != before.Mailboxes.Now {
+		t.Fatalf("a lost bucket changed the identities to %s and %s, want those that the newest copy names", rig.logID, rig.mailboxID)
+	}
+	rig.recovered(bus.Stream, 1)
+	rig.recovered(native.MailboxStream, 1)
+	purge()
+	start := rig.taken("second")
+	if start.Stores.Log.Now.Loss == before.Log.Now.Loss || start.Stores.Mailboxes.Now.Loss == before.Mailboxes.Now.Loss || start.Stores.Mailboxes.LossBefore != before.Mailboxes.Now.Loss {
+		t.Fatalf("a value of an earlier stream was taken for the present one: %+v", start.Stores)
+	}
+	if log, _ := rig.loss(native.FanoutLossStoreLog); log.Through != 0 {
+		t.Fatalf("a rebuilt value counts as whole through %d, want 0 where nothing proves it", log.Through)
+	}
+}

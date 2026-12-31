@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/session.go b/packages/envoy/internal/fanout/slice/session.go
+--- a/packages/envoy/internal/fanout/slice/session.go
++++ b/packages/envoy/internal/fanout/slice/session.go
+@@ -315,7 +315,7 @@
+ 		return entry, err
+ 	}
+ 	below := c.sourceUnderPresent(*floor)
+-	entry.below = &below
++	_ = below
+ 	return entry, nil
+ }
+ 

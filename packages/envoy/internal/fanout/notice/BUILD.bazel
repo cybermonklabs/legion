@@ -1,0 +1,121 @@
+load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags natslive
+# gazelle:exclude notice_live_test.go
+# gazelle:exclude notice_test.go
+# gazelle:exclude presence_test.go
+
+go_library(
+    name = "notice",
+    srcs = [
+        "notice.go",
+        "presence.go",
+        "publish.go",
+        "schedule.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/fanout/notice",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/presence",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+# keep
+go_test(
+    name = "notice_live_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "notice_live_test.go",
+        "notice_test.go",
+        "presence_test.go",
+    ],
+    deadline = 60,
+    embed = [":notice"],
+    gotags = ["natslive"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/presence",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+_WAKES = "TestAnUnreadCopyWakesItsSessionOnceForEachAbsence/"
+
+_READY = "TestReadyGoesOutOnceTheFirstListAndTheBorderHavePassed/"
+
+_CONTROLS = [
+    (
+        "late-first-look",
+        _WAKES + "no-presence",
+        "no-presence: [\"wake done ses_a at 2m0s\"], want [\"wake done ses_a at 1m0s\"]",
+    ),
+    ("no-ready-owed-without-setting", "TestARowOwesReadyThoughNoBorderIsSet", "after the restart with the setting: [], want [\"ready accepted ses_a at 0s\"]"),
+    (
+        "presence-window-wrong",
+        _WAKES + "presence-301-s-old",
+        "presence-301-s-old: [\"wake done ses_a at 6m0s\"], want [\"wake done ses_a at 1m0s\"]",
+    ),
+    (
+        "ready-before-border",
+        _READY + "only-the-clock-is-past-the-border",
+        "only-the-clock-is-past-the-border: [\"ready accepted ses_a at 1s\"], want []",
+    ),
+    (
+        "take-up-own-copies-only",
+        _WAKES + "former-owner-s-copy",
+        "former-owner-s-copy: [], want [\"wake done ses_a at 1m0s\"]",
+    ),
+    (
+        "wake-on-unknown-presence",
+        _WAKES + "unknown-presence",
+        "unknown-presence: [\"wake done ses_a at 1m0s\"], want []",
+    ),
+    (
+        "wake-only-on-new-copy",
+        _WAKES + "presence-known-again-without-a-new-copy",
+        "presence-known-again-without-a-new-copy: [], want [\"wake done ses_a at 5m0s\"]",
+    ),
+]
+
+# keep
+[go_control_run_test(
+    name = "control_" + fault.replace("-", "_"),
+    size = "small",
+    timeout = "short",
+    deadline = 60,
+    filter = test,
+    library = ":notice",
+    message = message,
+    patch = "faults/" + fault + ".patch",
+    services = [],
+    target_compatible_with = ["@platforms//os:linux"],
+    test = ":notice_live_test",
+) for fault, test, message in _CONTROLS]
+
+# keep
+control_run_inventory_test(
+    name = "control_run_inventory_test",
+    size = "small",
+    timeout = "short",
+    patches = glob(["faults/*.patch"]),
+    roots = ["packages/envoy/internal/fanout/notice/faults/"],
+    runs = [":control_" + fault.replace("-", "_") for fault, _, _ in _CONTROLS],
+)

@@ -1,0 +1,27 @@
+diff --git a/packages/envoy/internal/fanout/slice/session.go b/packages/envoy/internal/fanout/slice/session.go
+--- a/packages/envoy/internal/fanout/slice/session.go
++++ b/packages/envoy/internal/fanout/slice/session.go
+@@ -62,6 +62,8 @@
+ 	rowLost  bool
+ 	from     uint64
+ 	unjudged bool
++	tried    bool
++	stood    bool
+ 	work     *logWork
+ 	flight   *copyWork
+ 	owed     *owing
+@@ -184,10 +186,13 @@
+ func (c *core) send(s *session) {
+ 	for s.sent == nil && len(s.open) > 0 && c.maySend(s) {
+ 		o := s.open[0]
++		if !o.unjudged && !o.tried {
++			o.tried, o.stood = true, s.has(o)
++		}
+ 		if o.unjudged || s.starting() != nil && !o.own || !c.ready(s) {
+ 			return
+ 		}
+-		if s.has(o) {
++		if o.stood {
+ 			s.open = s.open[1:]
+ 			s.gapFirst = s.gapFirst && !o.own
+ 			c.r.count.covered.Add(1)

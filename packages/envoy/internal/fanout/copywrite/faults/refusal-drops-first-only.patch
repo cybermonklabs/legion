@@ -1,11 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -192,7 +192,7 @@
+@@ -282,7 +282,7 @@
  func (w *Writer) run(s *session, quiet bool, req request, pos position) {
  	pos.read = pos.read.upTo(req)
  	result, pos := w.write(req, pos)
--	pos.read = pos.read.pruned()
+-	pos.read = pos.read.pruned(req)
 +	pos.read = nil
  	w.mu.Lock()
  	s.position = pos
- 	s.queue[0] = request{}
+ 	s.blocked = result.Answer.Outcome != Stored

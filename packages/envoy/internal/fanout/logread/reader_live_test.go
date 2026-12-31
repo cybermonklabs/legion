@@ -20,15 +20,16 @@ import (
 )
 
 type liveRig struct {
-	js     jetstream.JetStream
-	conn   *nats.Conn
-	stream jetstream.Stream
+	cluster *testnats.Cluster
+	js      jetstream.JetStream
+	conn    *nats.Conn
+	stream  jetstream.Stream
 }
 
-func newLiveRig(t testing.TB) liveRig {
+func newLiveRig(t testing.TB, opts ...nats.Option) liveRig {
 	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
-	conn := testnats.Connect(t, cluster.URL())
+	conn := testnats.Connect(t, cluster.URL(), opts...)
 	t.Cleanup(conn.Close)
 	js, err := jetstream.New(conn)
 	if err != nil {
@@ -43,7 +44,7 @@ func newLiveRig(t testing.TB) liveRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return liveRig{js: js, conn: conn, stream: stream}
+	return liveRig{cluster: cluster, js: js, conn: conn, stream: stream}
 }
 
 func (rig liveRig) publish(t testing.TB, count int) {

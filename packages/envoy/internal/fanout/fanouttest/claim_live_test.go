@@ -74,7 +74,7 @@ func startSlice(t *testing.T, on func(s *oneSlice, key string, n int, send bucke
 	if err != nil {
 		t.Fatal(err)
 	}
-	bucket := FanoutBucket()
+	bucket := FanoutBucket("fanout")
 	bucket.Replicas = 1
 	if _, err := js.AddStream(&bucket); err != nil {
 		t.Fatal(err)
