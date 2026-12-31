@@ -100,6 +100,7 @@ func (r *detachedRig) withholdFromHolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	entry.Projects, entry.BrokerToken = []string{"INFRA"}, true
+	entry.ProjectsCheckedAt = r.private.now().UnixMilli()
 	if err := r.deps.sessions.Put(detachedHolder, entry); err != nil {
 		t.Fatal(err)
 	}
