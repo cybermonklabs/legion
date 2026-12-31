@@ -868,7 +868,12 @@ func TestUnreadableReportHoldsTheTaskBack(t *testing.T) {
 				r := start(t)
 				r.daemon.answer = agentrun.StartAnswer{Launch: firstLaunch}
 				repair := spoil(t, r, r.save(report()))
-				if answer, waits := r.startTask().(launcherwire.MustWait); !waits || answer.Reason == "" || r.daemon.asked != 0 {
+				var first any
+				r.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome {
+					first = r.startTask()
+					return agentruntest.Outcome{}
+				})
+				if answer, waits := first.(launcherwire.MustWait); !waits || answer.Reason == "" || r.daemon.asked != 0 {
 					t.Fatalf("the agent may start its finished work again: a saved report could not be read, and the runner took that as no report (the daemon was asked %d times)", r.daemon.asked)
 				}
 				if err := repair(); err != nil {
