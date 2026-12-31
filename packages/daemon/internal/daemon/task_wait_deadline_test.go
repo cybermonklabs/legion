@@ -43,8 +43,9 @@ func TestADeadlineEndsTheWaitOfALaunchWhoseProcessEndedAndTheTaskGetsOneNextLaun
 		t.Fatalf("the process of launch 1 died during the wait: state=%s end=%+v, want queued with the observed end of generation %d",
 			c.State, c.ProcessEnded, g.first.ProcessGeneration)
 	}
-	if ended := g.latest(); ended.Launch != 1 || ended.EndedAt == nil {
-		t.Fatalf("after its process died, the latest launch is %d (ended %v), want launch 1 ended", ended.Launch, ended.EndedAt)
+	if ended := g.latest(); ended.Launch != 1 || ended.EndedAt != nil {
+		t.Fatalf("after its process died, the latest launch is %d (ended %v), want launch 1 with no recorded end: only the reconcile "+
+			"records it, and the standing wait holds the reconcile's launch", ended.Launch, ended.EndedAt)
 	}
 	if launches := g.launchDecisions(); len(launches) != 0 {
 		t.Fatalf("while wait %s stands, the reconcile decided %+v, want no launch", taskWaitDeadlineID, launches)
