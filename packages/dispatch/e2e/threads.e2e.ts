@@ -429,7 +429,7 @@ test("on a touch screen 1440 px wide, a tap on an agent's name over Resolve or E
   }
 });
 
-// SLOW(>=2s): a folded thread in the Conversation, then the same thread in the document's margin
+// SLOW(>=2s): one folded thread in the Conversation, another in the document's margin
 test("on a touch screen 1440 px wide, a tap on the line under a folded thread takes the agent or Reply, and a tap on the thread's text opens the thread", async ({
   browser,
 }) => {
@@ -440,47 +440,64 @@ test("on a touch screen 1440 px wide, a tap on the line under a folded thread ta
     spec: "The quick brown fox",
     title: "Tap under a folded thread",
   });
-  const root = await createComment(
+  const planner = {
+    actor: {
+      id: plannerSession.session_id,
+      kind: "session" as const,
+      origin: { session_title: plannerSession.title },
+    },
+    as: "agent" as const,
+  };
+  const line = await createComment(
     issue.key,
     {
-      anchor: { artifact: "spec", quote: "brown" },
       body: `${plannerMention} take a look`,
-      delivery: "btw" as const,
+      delivery: "btw",
       mentions: [{ target: `session:${plannerSession.session_id}` }],
     },
-    {
-      actor: {
-        id: plannerSession.session_id,
-        kind: "session",
-        origin: { session_title: plannerSession.title },
-      },
-      as: "agent",
-    }
+    planner
+  );
+  const quoted = await createComment(
+    issue.key,
+    { anchor: { artifact: "spec", quote: "brown" }, body: "Which brown is it?" },
+    planner
   );
   const alice = await asUser(browser, "alice", TOUCH_1440);
+  const keepReply = async (card: Locator) => {
+    await card.getByRole("textbox", { name: "Reply" }).fill("On it.");
+    await card.getByRole("button", { name: "Cancel reply" }).click();
+    const kept = card.getByRole("status").filter({ hasText: " is kept. Press " });
+    await expect(kept).toBeVisible();
+    return kept.getByRole("link", { name: plannerSession.title });
+  };
 
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/conversation`);
-    const text = (card: Locator) => card.getByRole("button", { name: /take a look/ });
-    const folded = threadCard(page, root.id);
-    const recipient = folded
+    const oneLine = threadCard(page, line.id);
+    const text = oneLine.getByRole("button", { name: /take a look/ });
+    const recipient = oneLine
       .getByRole("list", { name: "Mention deliveries" })
       .getByRole("link", { name: plannerSession.title });
     await expect(recipient).toBeVisible();
-    expect(await tappedBeside(page, recipient, text(folded))).toBe(plannerSession.title);
+    const taken: Record<string, string> = {};
+    taken.recipient = await tappedBeside(page, recipient, text);
+    const author = await keepReply(await expandedThread(page, line.id));
+    taken.author = await tappedBeside(page, author, text);
 
     await openSpec(page, issue.key, "The quick brown fox");
-    const card = await openMarginCard(page, root.id);
-    await card.getByRole("textbox", { name: "Reply" }).fill("On it.");
-    await card.getByRole("button", { name: "Cancel reply" }).click();
-    const kept = card.getByRole("status");
-    await expect(kept).toHaveText(/ is kept\. Press Reply /);
-    const author = kept.getByRole("link", { name: plannerSession.title });
+    const card = await openMarginCard(page, quoted.id);
+    await keepReply(card);
     const reply = card.getByRole("button", { exact: true, name: "Reply" });
-    expect(await tappedBeside(page, author, text(card))).toBe(plannerSession.title);
-    expect(await tappedBeside(page, reply, text(card))).toBe("Reply");
-    expect(await tappedBeside(page, text(card), reply)).toContain("take a look");
+    const question = card.getByRole("button", { name: /Which brown is it/ });
+    taken.reply = await tappedBeside(page, reply, question);
+    taken.question = await tappedBeside(page, question, reply);
+    expect(taken).toEqual({
+      author: plannerSession.title,
+      question: expect.stringContaining("Which brown is it?"),
+      recipient: plannerSession.title,
+      reply: "Reply",
+    });
   } finally {
     await alice.close();
   }
