@@ -546,6 +546,7 @@ change_base(
 change_base(
     name = "login_level_records_base",
     archive = True,
+    names = ["1.json"],
     paths = ["packages/envoy/natslevel/records/"],
 )
 
