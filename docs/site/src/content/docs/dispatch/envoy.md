@@ -653,7 +653,8 @@ A session asks it for itself alone, with a credential that proves the session.
 A credential that neither holds that scope nor proves a session, such as the shared token, gets `403 OAUTH_SCOPE_REQUIRED`, whether or not it names one in `actor`, and Dispatch records nothing.
 The session's subscription then ends in the agent's own program, or a person unsubscribes the agent on the page.
 
-The Envoy plugins of Oh My Pi, Claude Code and Codex do this from their next release on.
+The Envoy plugins of Oh My Pi, Claude Code and Codex do this.
+An older plugin, and a Claude Code session that keeps no host records, end the topics when the request's message arrives and report nothing, so the request stays open.
 The program ends each request once: it takes the topics out of what the session follows, then out of the listener's record, and reports the request when the listener has confirmed that or the session follows the topic again.
 It asks for open requests at its start, after a gap in the session's messages, and at a new connection three days after Dispatch's last answer.
 Where the listener refuses, the request stays open, the agent is told once, and the program tries again at its next start.
