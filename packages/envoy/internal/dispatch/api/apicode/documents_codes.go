@@ -90,7 +90,7 @@ var (
 )
 
 var (
-	InvalidAnchor = both("INVALID_ANCHOR", http.StatusBadRequest, "An anchor is invalid: for example it names no document, names another document than the project document it is written on, or does not name exactly one non-empty quote or mark_id; only a quote may carry occurrence.")
+	InvalidAnchor = both("INVALID_ANCHOR", http.StatusBadRequest, "An anchor is invalid: for example it names no document, names another document than the project document it is written on, does not name exactly one non-empty quote or mark_id, or quotes text where its mark cannot stand, such as the front matter; only a quote may carry occurrence.")
 )
 
 var (
