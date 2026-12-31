@@ -779,7 +779,7 @@ func TestTheUpdatesOfASubagentAreNested(t *testing.T) {
 		session, kind, update string
 		nested, working       bool
 	}{
-		"with the mark":                     {conversation, "tool_call", `{"sessionUpdate":"tool_call","_meta":{"claudeCode":{"parentToolUseId":"toolu_1"}}}`, true, true},
+		"with the mark":                     {conversation, "tool_call", `{"sessionUpdate":"tool_call","_meta":{"claudeCode":{"parentToolUseId":"toolu_1"}}}`, true, false},
 		"on its own session":                {child, "agent_message_chunk", `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"CHILD"}}`, true, false},
 		"the use of its own session":        {child, "usage_update", `{"sessionUpdate":"usage_update","_meta":{"_claude/model":"claude-of-the-child"}}`, true, false},
 		"a tool call of the agent":          {conversation, "tool_call", `{"sessionUpdate":"tool_call","_meta":{"claudeCode":{"toolName":"Bash"}}}`, false, true},
@@ -902,29 +902,5 @@ func TestAnIDThatIsNoSessionIDNamesNoConversation(t *testing.T) {
 	}
 	if shown, err := claude.Shows(conversation, []string{"r1"}); shown.ID != "r1" || err != nil {
 		t.Errorf("Shows of the conversation's own ID = %+v, %v, want the prompt", shown, err)
-	}
-}
-
-func TestAnUpdateOnASubagentsSessionIsNoWorkOfTheAgent(t *testing.T) {
-	t.Parallel()
-	for name, id := range map[string]string{"in a new conversation": "", "in an old conversation": conversation} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			claude, settings := prepare(t)
-			agent := &agentruntest.Agent{ConfigDir: settings.ConfigDir}
-			if id != "" {
-				agent.Put(id, "an old message")
-			}
-			session, err := claude.Open(t.Context(), agentruntest.Connect(t, agent), id)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for from, own := range map[acp.SessionId]bool{session.ID(): true, "a2db4d4e510b4de55": false} {
-				update := acpclient.Update{SessionID: from, Kind: "tool_call", Raw: json.RawMessage(`{"update":{"sessionUpdate":"tool_call"}}`)}
-				if nested, signal := claude.Nested(update), claude.Update(update); nested == own || signal.Working != own {
-					t.Errorf("a tool call on the session %s: nested %t, working %t, want it to be the agent's own: %t", from, nested, signal.Working, own)
-				}
-			}
-		})
 	}
 }

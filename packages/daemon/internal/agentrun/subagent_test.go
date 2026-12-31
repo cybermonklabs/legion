@@ -218,6 +218,7 @@ func TestATurnForASubagentsEndIsATurnOfItsOwn(t *testing.T) {
 		}
 		r.launch()
 		r.turn("m1", "Start two subagents.").next()
+		r.agent.Send(map[string]any{"sessionUpdate": "subagent_update", "sessionId": "a2db4d4e510b4de55", "state": map[string]any{"state": "running"}})
 		pass(time.Second)
 		for _, own := range []agentruntest.Outcome{{CostUSD: 2, Subagent: true}, {CostUSD: 4}} {
 			r.agent.SendFrom("a2db4d4e510b4de55", map[string]any{"sessionUpdate": "tool_call", "toolCallId": "toolu_1", "title": "sleep 20"})
