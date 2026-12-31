@@ -76,6 +76,7 @@ func TestALandingComparesATreeOnceGitHubAnswersIt(t *testing.T) {
 		t.Fatalf("setup: merges=%v\n%s", got, w.logs.String())
 	}
 	w.g.commits["member-commit-1"] = tested
+	w.now = w.now.Add(mergebot.MergeCallWait)
 	w.landSteps(t, w.g, 1)
 	if got := logLines(w.logs.String(), "level=ERROR", untestedTreeLine, "number=1"); len(got) != 1 || !landed(t, w.stagingRig) {
 		t.Fatalf("landed=%t, %d errors name #1, want 1:\n%s", landed(t, w.stagingRig), len(got), w.logs.String())
@@ -89,30 +90,31 @@ func TestALandingComparesItsLastTreeWithNoReadOfGitHub(t *testing.T) {
 	delete(w.g.commits, "member-commit-1")
 	w.g.wrongTree = true
 	w.landSteps(t, w.g, 2)
-	if got := logLines(w.logs.String(), "level=ERROR", untestedTreeLine, "number=2", "tree=another-tree", "tested=tree"); len(got) != 1 {
-		t.Fatalf("%d errors name #2, want 1:\n%s", len(got), w.logs.String())
+	for range 2 {
+		w.stepAfter(t, mergebot.MergeCallWait)
 	}
-	w.requireOpen(t, "with a merge that is not compared,")
-	w.stepAfter(t, mergebot.MergeCallWait)
-	if !landed(t, w.stagingRig) || len(logLines(w.logs.String(), untestedTreeLine)) != 1 {
-		t.Fatalf("a minute later the landing did not end, or the difference was logged again:\n%s", w.logs.String())
+	got := logLines(w.logs.String(), "level=ERROR", untestedTreeLine, "number=2", "tree=another-tree", "tested=tree")
+	if len(got) != 1 || len(logLines(w.logs.String(), untestedTreeLine)) != 1 {
+		t.Fatalf("%d errors name #2, want 1 and no other:\n%s", len(got), w.logs.String())
 	}
 }
 
-// A comparison that fails at the last merge gets another try before the landing ends.
-func TestALandingComparesItsMergesBeforeItEnds(t *testing.T) {
+// A comparison that fails holds no landing open. The bot makes it once GitHub answers, also after the
+// landing ended.
+func TestALandingThatEndedIsStillComparedWithItsTestedTrees(t *testing.T) {
 	w := newTreeLanding(t, "tested-1", "tree")
 	tested := w.g.commits["member-commit-1"]
 	delete(w.g.commits, "member-commit-1")
 	w.landSteps(t, w.g, 2)
-	if got := w.g.merges(); len(got) != 2 {
-		t.Fatalf("setup: merges=%v\n%s", got, w.logs.String())
+	if got := w.g.merges(); len(got) != 2 || !landed(t, w.stagingRig) || len(logLines(w.logs.String(), untestedTreeLine)) != 0 {
+		t.Fatalf("the merge that is not compared held the landing: merges=%v landed=%t\n%s", got, landed(t, w.stagingRig), w.logs.String())
 	}
-	w.requireOpen(t, "with a merge that is not compared,")
 	w.g.commits["member-commit-1"] = tested
-	w.step(t)
-	if got := logLines(w.logs.String(), "level=ERROR", untestedTreeLine, "number=1"); len(got) != 1 || !landed(t, w.stagingRig) {
-		t.Fatalf("landed=%t, %d errors name #1, want 1:\n%s", landed(t, w.stagingRig), len(got), w.logs.String())
+	for range 2 {
+		w.stepAfter(t, mergebot.MergeCallWait)
+	}
+	if got := logLines(w.logs.String(), "level=ERROR", untestedTreeLine, "number=1"); len(got) != 1 || len(w.told) != 1 || w.told[0].Number != 1 {
+		t.Fatalf("told=%+v and %d errors name #1, want one of each:\n%s", w.told, len(got), w.logs.String())
 	}
 }
 
@@ -124,8 +126,8 @@ func TestAStacksDifferenceIsToldOnceWhileAnotherLayerIsUnread(t *testing.T) {
 	w.pull(1).Draft = true
 	w.builder.changeFails, w.builder.changeTree = 2, "another-tree"
 	w.landSteps(t, g, 5)
-	if got := g.merges(); len(got) != 1 || !w.open(t) || len(departures(t, w.stagingRig, w.staging)) != 1 {
-		t.Fatalf("setup: merges=%v open=%t\n%s", got, w.open(t), w.logs.String())
+	if got := g.merges(); len(got) != 1 || !landed(t, w.stagingRig) || len(departures(t, w.stagingRig, w.staging)) != 1 {
+		t.Fatalf("setup: merges=%v landed=%t\n%s", got, landed(t, w.stagingRig), w.logs.String())
 	}
 	w.stepAfter(t, mergebot.MergeCallWait)
 	w.step(t)

@@ -196,7 +196,7 @@ type LandStore interface {
 	IntentStands(ctx context.Context, id int64) error
 	LeaseStands(ctx context.Context) error
 	PostedSuccess(ctx context.Context, id int64) error
-	SetDirectMergePending(ctx context.Context, id int64, pending bool) error
+	SetDirectMergePending(ctx context.Context, id int64) error
 	RecordDirectMerge(ctx context.Context, id int64, commit string) error
 	MarkStackCall(ctx context.Context, id int64, call bool) error
 	RecordStackMerge(ctx context.Context, id int64, request string) error
@@ -204,7 +204,8 @@ type LandStore interface {
 	ConfirmMergeAndStop(ctx context.Context, repo string, staging uuid.UUID, id int64, layers []MergeLayer, reason string) error
 	RefuseMerge(ctx context.Context, id int64, kind, reason string) error
 	RecordLayerMerges(ctx context.Context, id int64, layers []MergeLayer) error
-	RecordTestedTrees(ctx context.Context, id int64, layers []MergeLayer, owed []int) error
+	RecordTestedTrees(ctx context.Context, id int64, layers []MergeLayer) (owed []int, err error)
+	UncomparedStagings(ctx context.Context, repo string) ([]uuid.UUID, error)
 	UntoldMerges(ctx context.Context, repo string, limit int) ([]MergeNotice, error)
 	PlanFailure(ctx context.Context, id int64, layers []MergeLayer, reason string) (MergeAction, error)
 	SetFailurePostAttempt(ctx context.Context, id int64, index int, at *time.Time) error

@@ -168,6 +168,7 @@ type Bot struct {
 
 	landingClocks map[string]*landingClock
 	startHolds    map[string]*startHold
+	compareAfter  map[string]time.Time
 	inactiveAt    time.Time
 
 	sweep map[string]map[string]headSweep

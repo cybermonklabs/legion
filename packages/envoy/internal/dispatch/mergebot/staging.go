@@ -789,7 +789,7 @@ func (b *Bot) stackMergeInDoubt(ctx context.Context, repo string) (bool, error) 
 }
 
 func (b *Bot) finishStagings(ctx context.Context, repo string) error {
-	var pending error
+	pending := b.compareMerges(ctx, repo)
 	if b.Teller != nil {
 		left, err := b.Stagings.UntoldLeft(ctx, repo, 100)
 		pending = errors.Join(pending, err)

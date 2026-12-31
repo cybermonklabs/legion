@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -190,28 +191,48 @@ func TestMergeBotTellerExplainsEachDepartureWithoutPrivateRankText(t *testing.T)
 	}
 }
 
+func confirmedMerge(t *testing.T, s *mergebotstore.Store, database *store.Store, left mergebot.StagingLeft) (int64, []mergebot.MergeLayer) {
+	t.Helper()
+	layers := []mergebot.MergeLayer{{Number: 2, Head: strings.Repeat("b", 40)}}
+	var id int64
+	if err := database.Pool.QueryRow(t.Context(), `insert into merge_bot_merges(repo,staging,action,main_before,layers) values($1,$2,'success_posted','base',$3) returning id`,
+		left.Repo, left.Staging, layers).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	layers[0].Commit, layers[0].Parent, layers[0].Tree = strings.Repeat("c", 40), "base", "merged-tree"
+	if err := s.ConfirmMerge(t.Context(), id, layers, false); err != nil {
+		t.Fatal(err)
+	}
+	return id, layers
+}
+
+func recordTestedTree(t *testing.T, s *mergebotstore.Store, id int64, layers []mergebot.MergeLayer, tree string, owed ...int) {
+	t.Helper()
+	layers = slices.Clone(layers)
+	layers[0].TestedTree = tree
+	if got, err := s.RecordTestedTrees(t.Context(), id, layers); err != nil || !slices.Equal(got, owed) {
+		t.Fatalf("the record of the tested tree %s owes %v (%v), want %v", tree, got, err, owed)
+	}
+}
+
 // A merge that did not give the change that its staging tested owes its pull request's issue one
-// comment, and the merge stands.
+// comment, and the merge stands. Two processes can compare one merge: the first record stands, and
+// the second one owes nothing.
 func TestMergeBotTellerTellsAnUntestedTreeOnce(t *testing.T) {
 	t.Parallel()
 	teller, database, left := newTellerCase(t, mergebot.ModeLand)
 	s, ctx := mergebotstore.New(database.Pool), t.Context()
-	layer := mergebot.MergeLayer{Number: 2, Head: strings.Repeat("b", 40)}
-	var id int64
-	if err := database.Pool.QueryRow(ctx, `insert into merge_bot_merges(repo,staging,action,main_before,layers) values($1,$2,'success_posted','base',$3) returning id`,
-		left.Repo, left.Staging, []mergebot.MergeLayer{layer}).Scan(&id); err != nil {
-		t.Fatal(err)
-	}
-	layer.Commit, layer.Tree = strings.Repeat("c", 40), "merged-tree"
-	if err := s.ConfirmMerge(ctx, id, []mergebot.MergeLayer{layer}, false); err != nil {
-		t.Fatal(err)
+	id, layers := confirmedMerge(t, s, database, left)
+	if stagings, err := s.UncomparedStagings(ctx, left.Repo); err != nil || !slices.Equal(stagings, []uuid.UUID{left.Staging}) {
+		t.Fatalf("not compared: %v (%v), want %s", stagings, err, left.Staging)
 	}
 	if owed, err := s.UntoldMerges(ctx, left.Repo, 10); err != nil || len(owed) != 0 {
 		t.Fatalf("control: a merge whose trees were not compared owes %+v (%v)", owed, err)
 	}
-	layer.TestedTree = "tested-tree"
-	if err := s.RecordTestedTrees(ctx, id, []mergebot.MergeLayer{layer}, []int{layer.Number}); err != nil {
-		t.Fatal(err)
+	recordTestedTree(t, s, id, layers, "tested-tree", 2)
+	recordTestedTree(t, s, id, layers, "another-tree")
+	if stagings, err := s.UncomparedStagings(ctx, left.Repo); err != nil || len(stagings) != 0 {
+		t.Fatalf("not compared: %v (%v), want none", stagings, err)
 	}
 	owed, err := s.UntoldMerges(ctx, left.Repo, 10)
 	if err != nil || len(owed) != 1 || owed[0].IssueKey != "HIDDEN-1" || owed[0].Number != 2 {
@@ -382,6 +403,7 @@ func TestMergeBotTellPrintsTheBuildFailuresLogLine(t *testing.T) {
 type pullRequestComments struct {
 	err  error
 	sent []string
+	on   func()
 }
 
 func (p *pullRequestComments) RepositoryPullRequestsToken(context.Context, string, string) (string, time.Time, error) {
@@ -394,6 +416,9 @@ func (p *pullRequestComments) CreateIssueComment(_ context.Context, token, owner
 	}
 	if p.err == nil {
 		p.sent = append(p.sent, fmt.Sprintf("%s/%s#%d: %s", owner, repo, number, body))
+	}
+	if p.on != nil {
+		p.on()
 	}
 	return githubapp.IssueComment{ID: 1}, p.err
 }
@@ -429,17 +454,46 @@ func TestMergeBotTellerTellsAPullRequestWithNoIssueOnThePullRequest(t *testing.T
 	if told, err := teller.Tell(t.Context(), left[0]); !told || err != nil || len(untold()) != 0 {
 		t.Fatalf("Tell = %t %v; want the notice told", told, err)
 	}
+	if told, err := teller.Tell(t.Context(), left[0]); told || err != nil {
+		t.Fatalf("a second Tell = %t %v; want nothing told", told, err)
+	}
 	if len(pulls.sent) != 1 || !strings.HasPrefix(pulls.sent[0], "acme/widgets#2: #2 at bbbbbbbbbbbb left merge bot staging ") ||
 		!strings.HasSuffix(pulls.sent[0], "Run: https://github.com/acme/widgets/actions/runs/402\nFailed test:\n```\n//pkg:x_test\n```") {
 		t.Fatalf("comments on the pull request = %q; want one, with the run and the failed test, and no line of its log", pulls.sent)
 	}
-	notice := mergebot.MergeNotice{Repo: "acme/widgets", Staging: left[0].Staging, Number: 2, Head: left[0].Head, Commit: strings.Repeat("c", 40), Tree: "merged-tree", TestedTree: "tested-tree"}
-	if _, err := teller.TellMerge(t.Context(), notice); err != nil || len(pulls.sent) != 2 || !strings.Contains(pulls.sent[1], "Tree: merged-tree\nExpected tree: tested-tree\n") {
-		t.Fatalf("TellMerge = %v, comments %q; want a second one, with both trees", err, pulls.sent)
+	id, layers := confirmedMerge(t, records, database, left[0])
+	recordTestedTree(t, records, id, layers, "tested-tree", 2)
+	owed, err := records.UntoldMerges(t.Context(), "acme/widgets", 10)
+	if err != nil || len(owed) != 1 {
+		t.Fatalf("setup: owed notices = %+v (%v)", owed, err)
+	}
+	owed[0].IssueKey = ""
+	for i, want := range []bool{true, false} {
+		if told, err := teller.TellMerge(t.Context(), owed[0]); told != want || err != nil {
+			t.Fatalf("TellMerge %d = %t %v, want %t", i+1, told, err, want)
+		}
+	}
+	if len(pulls.sent) != 2 || !strings.Contains(pulls.sent[1], "Tree: merged-tree\nExpected tree: tested-tree\n") {
+		t.Fatalf("comments %q; want a second one, with both trees", pulls.sent)
 	}
 	var comments int
 	if err := database.Pool.QueryRow(t.Context(), `select count(*) from comments`).Scan(&comments); err != nil || comments != 0 {
 		t.Fatalf("%d comments on issues (%v), want none", comments, err)
+	}
+}
+
+// A bot that stops right after GitHub took the comment still marks the notice as told.
+func TestMergeBotTellerMarksACommentThatGitHubTookAsTheBotStops(t *testing.T) {
+	t.Parallel()
+	teller, database, left := newTellerCaseLeaving(t, mergebot.ModeLand, 0, 0, func(l *mergebot.StagingLeft) { l.IssueKey = "" })
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	pulls := &pullRequestComments{on: stop}
+	if told, err := teller.OnPullRequests(pulls).Tell(ctx, left); !told || err != nil || len(pulls.sent) != 1 {
+		t.Fatalf("Tell = %t %v, comments %q; want one that is told", told, err, pulls.sent)
+	}
+	if owed, err := mergebotstore.New(database.Pool).UntoldLeft(t.Context(), left.Repo, 10); err != nil || len(owed) != 0 {
+		t.Fatalf("still owed %+v (%v)", owed, err)
 	}
 }
 

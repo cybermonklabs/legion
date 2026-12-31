@@ -314,6 +314,7 @@ func TestALayerThatGitFindsInConflictLeavesWithTheLayersAboveIt(t *testing.T) {
 		t.Run(fmt.Sprintf("layer #%d of 2", row.number), func(t *testing.T) {
 			t.Parallel()
 			w := newWaitingLanding(t, 3, 1, 2)
+			w.g.stacks[1] = []int{1}
 			w.builder.landConflict = &conflicts.StageConflict{Number: row.number, Files: []string{"pkg/x.go"}}
 			w.landSteps(t, w.g, 5)
 			w.requireMerges(t, "after the conflict", row.merges...)
@@ -345,19 +346,19 @@ func TestALandingWaitsForTheGitWorkerBeforeAMerge(t *testing.T) {
 	w.requireMerges(t, "after the answer", "merge #1 head-1", "merge #2 head-2")
 }
 
-// The journal holds the refusals, so a bot that restarts after one waits a minute again and then
-// counts its call as the second.
+// The journal holds the refusals with their times, so a bot that restarts after one calls again a
+// minute after that refusal, and counts the call as the second.
 func TestALandingCountsARefusalAcrossARestart(t *testing.T) {
 	const call = "merge #1 head-1"
 	w := newWaitingLanding(t, 2)
 	w.g.refuse[1] = notMergeable
 	w.step(t)
 	mergebot.RestartForTest(w.b)
-	w.step(t)
-	w.stepAfter(t, mergebot.MergeCallWait-time.Second)
-	w.requireMerges(t, "in the minute after the restart", call)
-	w.stepAfter(t, time.Second)
-	w.requireMerges(t, "a minute after the restart", call, call, "merge #2 head-2")
+	w.stepAfter(t, mergebot.MergeCallWait/2)
+	w.stepAfter(t, mergebot.MergeCallWait/3)
+	w.requireMerges(t, "in the minute after the refusal", call)
+	w.stepAfter(t, mergebot.MergeCallWait/2)
+	w.requireMerges(t, "a minute after the refusal", call, call, "merge #2 head-2")
 	w.requireLeft(t, 1, "GitHub refused the merge of #1: "+notMergeable)
 }
 
@@ -380,4 +381,171 @@ func TestALandingWaitsForARequiredCheckThatOnlyTheTestMergeShows(t *testing.T) {
 	w.stepAfter(t, time.Second)
 	w.requireMerges(t, "at the limit", "merge #2 head-2")
 	w.requireLeft(t, 1, "no merge for 10 minutes: the head of #1 does not show the required check "+check)
+}
+
+// GitHub can give the test merge of a pull request while its conflict result is late. The required
+// check that this merge shows then counts, and the landing sends its call after a minute.
+func TestALandingTakesARequiredCheckFromTheTestMergeThatGitHubGave(t *testing.T) {
+	const check = "merge-ref-check"
+	for _, row := range []struct {
+		conclusion string
+		merges     []string
+	}{
+		{"SUCCESS", []string{"merge #1 head-1"}},
+		{"FAILURE", []string{"merge #2 head-2"}},
+	} {
+		t.Run(row.conclusion, func(t *testing.T) {
+			t.Parallel()
+			w := newWaitingLanding(t, 2)
+			for _, number := range []int{1, 2} {
+				o := w.pull(number).GitHubReadiness
+				o.Rules.Required = append(slices.Clone(o.Rules.Required), check)
+				o.Rules.Checks.CheckApps[check] = []int64{mergewindowtest.RequiredCheckApp}
+				o.MergeChecks.Contexts = append(o.MergeChecks.Contexts, mergewindow.GitHubCheckEvidence{Name: check, Run: 9, App: mergewindowtest.RequiredCheckApp, State: "COMPLETED", Conclusion: "SUCCESS"})
+			}
+			shown := *w.pull(1).GitHubReadiness.MergeChecks
+			shown.Contexts = slices.Clone(shown.Contexts)
+			shown.Contexts[len(shown.Contexts)-1].Conclusion = row.conclusion
+			w.noConflictResult(1)
+			o := w.pull(1).GitHubReadiness
+			o.MergeCommit, o.MergeChecks = "test-merge-1", &shown
+			w.step(t)
+			w.stepAfter(t, mergebot.MergeCallWait)
+			w.requireMerges(t, "after a minute", row.merges...)
+		})
+	}
+}
+
+type unreadAfterRefusal struct {
+	*landingGitHub
+	kept map[int]*landingPull
+}
+
+func (u *unreadAfterRefusal) hide(number int, err error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if err != nil {
+		u.kept[number] = u.pulls[number]
+		delete(u.pulls, number)
+	}
+}
+
+func (u *unreadAfterRefusal) answer() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	maps.Copy(u.pulls, u.kept)
+	clear(u.kept)
+}
+
+func (u *unreadAfterRefusal) SquashMerge(ctx context.Context, repo string, number int, head, message string, workflows bool) (string, error) {
+	commit, err := u.landingGitHub.SquashMerge(ctx, repo, number, head, message, workflows)
+	u.hide(number, err)
+	return commit, err
+}
+
+func (u *unreadAfterRefusal) MergeStack(ctx context.Context, repo string, top int, head, message string, workflows bool) (string, error) {
+	request, err := u.landingGitHub.MergeStack(ctx, repo, top, head, message, workflows)
+	u.hide(top, err)
+	return request, err
+}
+
+// GitHub can refuse a merge and then not answer the read of the pull request. The refusal counts all
+// the same: the next call goes out a minute later, and the second refusal takes the unit out.
+func TestARefusalCountsWhereGitHubDoesNotAnswerTheReadAfterIt(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		size   int
+		layers []int
+		refuse func(*landingGitHub)
+		call   string
+		left   map[int]string
+		others []string
+	}{
+		{"one pull request", 2, nil, func(g *landingGitHub) { g.refuse[1] = notMergeable }, "merge #1 head-1",
+			map[int]string{1: mergebot.LeftNotReady}, []string{"merge #2 head-2"}},
+		{"a stack", 3, []int{1, 2}, func(g *landingGitHub) { delete(g.stacks, 2) }, "merge-async #2 head-2",
+			map[int]string{1: mergebot.LeftNotReady, 2: mergebot.LeftLayerBelow}, []string{"merge #3 head-3"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := newWaitingLanding(t, row.size, row.layers...)
+			row.refuse(w.g)
+			unread := &unreadAfterRefusal{landingGitHub: w.g, kept: map[int]*landingPull{}}
+			w.b.Writes = unread
+			w.step(t)
+			unread.answer()
+			w.stepAfter(t, mergebot.MergeCallWait-time.Second)
+			w.requireMerges(t, "in the minute after the refusal", row.call)
+			w.stepAfter(t, time.Second)
+			unread.answer()
+			w.step(t)
+			w.requireMerges(t, "after the second refusal", append([]string{row.call, row.call}, row.others...)...)
+			got := map[int]string{}
+			for number, left := range departures(t, w.stagingRig, w.staging) {
+				got[number] = left.reason
+			}
+			if failure := landingFailureOf(t, w.stagingRig, w.staging); !maps.Equal(got, row.left) || failure != "" || !landed(t, w.stagingRig) {
+				t.Fatalf("left %v, want %v; failure=%q landed=%t\n%s", got, row.left, failure, landed(t, w.stagingRig), w.logs.String())
+			}
+		})
+	}
+}
+
+type slowWorker struct {
+	mergebot.StagingBuilder
+	hangs  bool
+	limits []time.Duration
+}
+
+func (s *slowWorker) Stage(ctx context.Context, req conflicts.StageRequest) (conflicts.StageAnswer, error) {
+	if req.Push {
+		return s.StagingBuilder.Stage(ctx, req)
+	}
+	limit := time.Duration(-1)
+	if at, bound := ctx.Deadline(); bound {
+		limit = time.Until(at)
+	}
+	s.limits = append(s.limits, limit)
+	if s.hangs {
+		<-ctx.Done()
+		return conflicts.StageAnswer{}, ctx.Err()
+	}
+	return s.StagingBuilder.Stage(ctx, req)
+}
+
+// A git worker that hangs uses up the lease of each pass. The bot still says what the landing waits
+// for, though every pass ends with its lease.
+func TestALandingSaysThatItWaitsWhereEachPassEndsWithItsLease(t *testing.T) {
+	w := newWaitingLanding(t, 2)
+	w.b.Builder = &slowWorker{StagingBuilder: w.b.Builder, hangs: true}
+	lease := w.b.WindowLease
+	w.b.WindowLease = func(ctx context.Context, pass func(context.Context) error) (bool, error) {
+		return lease(ctx, func(ctx context.Context) error {
+			ctx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+			defer cancel()
+			return pass(ctx)
+		})
+	}
+	w.step(t)
+	w.stepAfter(t, mergebot.LandingWaitLimit)
+	w.requireMerges(t, "with no answer of git")
+	w.requireOpen(t, "with no answer of git")
+	if wait := w.first(t).LandingWait; w.warnings("") != 1 || wait == nil {
+		t.Fatalf("%d warnings and the wait %+v, want one of each:\n%s", w.warnings(""), wait, w.logs.String())
+	}
+}
+
+func TestALandingBoundsEachMergeOfTheGitWorker(t *testing.T) {
+	w := newWaitingLanding(t, 2)
+	worker := &slowWorker{StagingBuilder: w.b.Builder}
+	w.b.Builder = worker
+	w.landSteps(t, w.g, 2)
+	if !landed(t, w.stagingRig) || len(worker.limits) < 2 {
+		t.Fatalf("setup: landed=%t with %d merges of git\n%s", landed(t, w.stagingRig), len(worker.limits), w.logs.String())
+	}
+	for _, limit := range worker.limits {
+		if limit < 0 || limit > mergebot.GitMergeLimit {
+			t.Fatalf("the limits of git's merges are %v, want at most %s each", worker.limits, mergebot.GitMergeLimit)
+		}
+	}
 }

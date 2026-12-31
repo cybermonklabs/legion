@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
@@ -24,12 +25,12 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 	case err == errPeerReadPending:
 		return nil, nil, memberWait(member, fmt.Sprintf("the merge window still reads whether #%d conflicts with another pull request", member.Number), nil)
 	case err == errNoWindowAdmission:
-		return nil, []int{}, fmt.Errorf("member #%d has no current window admission", member.Number)
+		return nil, nil, noWindowVerdict(member, seen.evaluation)
 	case err != nil:
 		wait := memberWait(member, fmt.Sprintf("member #%d issue facts are unreadable", member.Number), err)
 		wait.named = nil
 		return nil, nil, wait
-	case !r.Ready && r.Check != "" && !noConflictAtGitHub(asked) && !asked.GitHubReadiness.HeadShows(r.Check):
+	case !r.Ready && r.Check != "" && !noConflictAtGitHub(asked) && asked.GitHubReadiness.MergeCommit == "" && !asked.GitHubReadiness.HeadShows(r.Check):
 		return nil, nil, memberWait(member, fmt.Sprintf(
 			"the head of #%d does not show the required check %s, and GitHub gives no test merge that could show it", member.Number, r.Check), nil)
 	case !r.Ready && r.Reason == LeftOutFactNotRead:
@@ -42,6 +43,19 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 		return nil, others, fmt.Errorf("member #%d is not ready: %s", member.Number, fact)
 	}
 	return checks, nil, nil
+}
+
+func noWindowVerdict(member Member, e mergewindow.Evaluation) *landWait {
+	wait := memberWait(member, fmt.Sprintf("the merge window has no verdict of #%d at its tested head", member.Number), nil)
+	wait.named = nil
+	for _, h := range e.Heads {
+		for _, v := range h.PullRequests {
+			if h.Head == member.Head && v.Number == member.Number && len(v.Unread) > 0 {
+				wait.reason += ", since it has not read " + strings.Join(v.Unread, ", ")
+			}
+		}
+	}
+	return wait
 }
 
 func noConflictAtGitHub(pr mergewindow.PullRequest) bool {

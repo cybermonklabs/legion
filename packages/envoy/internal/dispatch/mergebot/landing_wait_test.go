@@ -135,6 +135,9 @@ func TestAMemberThatALandingWaitsForLeavesOnlyWhereTheNextGroupGoesWithoutIt(t *
 			w.readiness.Evaluation.Heads = []mergewindow.HeadVerdict{{Head: "head-2", PullRequests: []mergewindow.PullRequestVerdict{
 				{Number: 2, Kind: mergewindow.NotJudged, ConflictReadPending: true}}}}
 		}, "the merge window still reads whether #2 conflicts", 2},
+		{"the window has no verdict of a member", func(w *waitingLanding) {
+			w.noVerdict(2)
+		}, "the merge window has no verdict of #2 at its tested head, since it has not read the revisions of the CI records", 2},
 		{"GitHub does not answer for a member", func(w *waitingLanding) {
 			delete(w.g.pulls, 1)
 		}, "GitHub does not answer the merge bot's read of #1", 1},
@@ -165,6 +168,32 @@ func TestAMemberThatALandingWaitsForLeavesOnlyWhereTheNextGroupGoesWithoutIt(t *
 			w.step(t)
 			w.requireLeft(t, row.member, "no merge for 10 minutes: "+row.reason)
 		})
+	}
+}
+
+func (w *waitingLanding) noVerdict(numbers ...int) {
+	e := &w.readiness.Evaluation
+	e.Admissions = slices.DeleteFunc(slices.Clone(e.Admissions), func(a mergewindow.Admission) bool { return slices.Contains(numbers, a.Number) })
+	for _, number := range numbers {
+		e.Heads = append(e.Heads, mergewindow.HeadVerdict{Head: w.pull(number).Head, PullRequests: []mergewindow.PullRequestVerdict{
+			{Number: number, Kind: mergewindow.NotJudged, Unread: []string{"the revisions of the CI records"}}}})
+	}
+}
+
+// One pass of the window that could not read a fact of the whole repository has a verdict of no
+// member. That is no verdict against one: the landing waits for the next pass, and nobody leaves.
+func TestAPassOfTheWindowThatJudgesNobodyTakesNobodyOut(t *testing.T) {
+	w := newWaitingLanding(t, 3)
+	judged := w.readiness.Evaluation
+	w.noVerdict(1, 2, 3)
+	w.step(t)
+	w.requireMerges(t, "with no verdict")
+	w.requireOpen(t, "with no verdict")
+	w.readiness.Evaluation = judged
+	w.landSteps(t, w.g, 3)
+	w.requireMerges(t, "after the next pass", "merge #1 head-1", "merge #2 head-2", "merge #3 head-3")
+	if !landed(t, w.stagingRig) || len(w.all(t)) != 1 {
+		t.Fatalf("the landing did not end from its one staging:\n%s", w.logs.String())
 	}
 }
 
@@ -249,6 +278,42 @@ func TestALandingShowsWhatItWaitsForAfterAMinute(t *testing.T) {
 	w.step(t)
 	if wait := w.first(t).LandingWait; wait != nil || len(w.g.merges()) != 1 {
 		t.Fatalf("the landing went on with %v and still shows %+v", w.g.merges(), wait)
+	}
+}
+
+// A bot that restarts goes on with the wait that it stored, so restarts do not put off the warning.
+func TestALandingsWaitGoesOnAcrossARestart(t *testing.T) {
+	w := newWaitingLanding(t, 2)
+	w.pull(2).Rank.Known = false
+	w.step(t)
+	w.stepAfter(t, mergebot.LandingWaitLimit/2)
+	mergebot.RestartForTest(w.b)
+	w.step(t)
+	w.stepAfter(t, mergebot.LandingWaitLimit/2-time.Second)
+	if got := w.warnings(""); got != 0 {
+		t.Fatalf("the bot warned %d times before the limit:\n%s", got, w.logs.String())
+	}
+	w.stepAfter(t, time.Second)
+	if got := w.warnings("the delivery rank of #2 is not read"); got != 1 {
+		t.Fatalf("the bot warned %d times at the limit, want once:\n%s", got, w.logs.String())
+	}
+}
+
+// Each member that left is told once, also where none is left to merge and the staging is discarded.
+func TestALandingThatEveryMemberLeftOwesNoSecondNotice(t *testing.T) {
+	w := newWaitingLanding(t, 2)
+	w.pull(1).Draft = true
+	w.g.refuse[2] = notMergeable
+	holdNewStagings(w.stagingRig)
+	w.step(t)
+	w.stepAfter(t, mergebot.MergeCallWait)
+	w.step(t)
+	left := departures(t, w.stagingRig, w.staging)
+	if w.open(t) || len(left) != 2 || !left[1].told || !left[2].told {
+		t.Fatalf("setup: open=%t left=%+v\n%s", w.open(t), left, w.logs.String())
+	}
+	if owed, err := w.s.UntoldLeft(t.Context(), stagingRepo, 10); err != nil || len(owed) != 0 {
+		t.Fatalf("the ended staging owes %+v (%v), want nothing", owed, err)
 	}
 }
 

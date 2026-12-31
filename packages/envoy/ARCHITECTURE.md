@@ -2053,6 +2053,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Each member's change was tested, so a member that left takes nothing from the others, and a new test would only delay them.
   Dispatch's git worker decides whether a pull request conflicts with the default branch, just before its merge, and a conflict takes that pull request out.
   GitHub's own conflict result is late and can be wrong, so it stops no merge: a missing one holds the merge call for a short time only, and GitHub's answer to that call counts.
+  The comparison of a merge with the tested change stops nothing either, so it runs with no lease, and the first record of it stands.
 
 - The parts of a GitHub event fail each on its own.
   A head that is not stored does not stop the read of the merged head's CI record, because an earlier read can have stored that head.

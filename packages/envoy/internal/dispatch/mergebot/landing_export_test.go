@@ -3,7 +3,7 @@ package mergebot
 import "context"
 
 func RestartForTest(b *Bot) {
-	b.swept, b.sweep, b.landingClocks, b.startHolds = nil, nil, nil, nil
+	b.swept, b.sweep, b.landingClocks, b.startHolds, b.compareAfter = nil, nil, nil, nil, nil
 }
 
 // SweptForTest marks the start sweep of repo as done.

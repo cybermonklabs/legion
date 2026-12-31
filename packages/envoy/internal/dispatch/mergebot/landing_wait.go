@@ -96,6 +96,9 @@ func (l *landing) step(ctx context.Context) error {
 		if err := l.stepOnce(ctx); !errors.Is(err, errMemberLeft) {
 			return err
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 	}
 	return l.stepOnce(ctx)
 }
@@ -103,7 +106,7 @@ func (l *landing) step(ctx context.Context) error {
 func (l *landing) stepOnce(ctx context.Context) error {
 	clock := l.b.landingClocks[l.s.Repo]
 	if clock == nil || clock.staging != l.s.ID {
-		clock = &landingClock{staging: l.s.ID, at: l.b.now()}
+		clock = l.newClock(ctx)
 		if l.b.landingClocks == nil {
 			l.b.landingClocks = map[string]*landingClock{}
 		}
@@ -125,13 +128,53 @@ func (l *landing) stepOnce(ctx context.Context) error {
 	if errors.Is(err, errMemberLeft) {
 		since := clock.at
 		l.restart(clock)
-		clock.at = since
+		if settled, countErr := l.countSettled(ctx); countErr == nil {
+			clock.at, clock.settled = since, settled
+		}
 	}
 	return err
 }
 
+func (l *landing) newClock(ctx context.Context) *landingClock {
+	clock := &landingClock{staging: l.s.ID, at: l.b.now()}
+	stored := l.s.LandingWait
+	if stored == nil || !stored.Since.Before(clock.at) {
+		return clock
+	}
+	settled, err := l.countSettled(ctx)
+	if err != nil {
+		return clock
+	}
+	clock.at, clock.settled, clock.failing = stored.Since, settled, l.failure != ""
+	return clock
+}
+
+func (l *landing) countSettled(ctx context.Context) (int, error) {
+	ctx, cancel := unitContext(ctx)
+	defer cancel()
+	merges, err := l.store.Merges(ctx, l.s.Repo, l.s.ID)
+	if err != nil {
+		return 0, err
+	}
+	members, err := l.remainingMembers(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return l.settledUnits(members, merges), nil
+}
+
+func (l *landing) settledUnits(members []Member, merges []MergeAction) int {
+	settled := len(l.s.Members) - len(members)
+	for _, unit := range StagingUnits(members) {
+		if _, confirmed := confirmedIn(merges, unit); confirmed {
+			settled++
+		}
+	}
+	return settled
+}
+
 func (l *landing) restart(clock *landingClock) {
-	*clock = landingClock{staging: l.s.ID, settled: l.settled, failing: l.failure != "", at: l.b.now(), shown: clock.shown, written: clock.written}
+	*clock = landingClock{staging: l.s.ID, settled: l.settled, failing: l.failure != "", at: l.b.now()}
 }
 
 func (l *landing) hold(ctx context.Context, clock *landingClock, err error) error {
@@ -141,9 +184,8 @@ func (l *landing) hold(ctx context.Context, clock *landingClock, err error) erro
 	} else {
 		wait = &landWait{reason: "a step of the landing fails each time, with an error that the merge bot's log holds", cause: err}
 	}
-	if ctx.Err() != nil {
-		return err
-	}
+	ctx, cancel := unitContext(ctx)
+	defer cancel()
 	l.show(ctx, clock, wait)
 	now := l.b.now()
 	if now.Sub(clock.at) < LandingWaitLimit {
@@ -214,13 +256,16 @@ func (l *landing) awaitMergeCall(ctx context.Context, unit []Member, noResult in
 	if err != nil {
 		return err
 	}
-	refusals, last := refusalsOf(merges, unit)
-	if refusals > 1 {
-		return l.leaveNotReady(ctx, unit[0], unit[0].Head, last.refusal(), []int{})
+	refusals, last, err := l.leaveRefused(ctx, merges, unit)
+	if err != nil {
+		return err
 	}
 	now, top := l.b.now(), unit[len(unit)-1]
 	if refusals > 0 && l.clock.notDone.IsZero() {
 		l.clock.notDone = now
+		if last.RefusedAt.Before(now) {
+			l.clock.notDone = last.RefusedAt
+		}
 	}
 	switch {
 	case l.clock.notDone.IsZero():
@@ -232,9 +277,23 @@ func (l *landing) awaitMergeCall(ctx context.Context, unit []Member, noResult in
 			return mergeCallNotSent(top, nil)
 		}
 	case now.Sub(l.clock.notDone) < MergeCallWait:
-		return memberWait(top, last.refusal(), nil)
+		return mergeRefused(top, last)
 	}
 	return nil
+}
+
+func mergeRefused(top Member, last MergeAction) *landWait {
+	wait := memberWait(top, last.refusal(), nil)
+	wait.named = nil
+	return wait
+}
+
+func (l *landing) leaveRefused(ctx context.Context, merges []MergeAction, unit []Member) (int, MergeAction, error) {
+	refusals, last := refusalsOf(merges, unit)
+	if refusals > 1 {
+		return refusals, last, l.leaveNotReady(ctx, unit[0], unit[0].Head, last.refusal(), nil)
+	}
+	return refusals, last, nil
 }
 
 func refusalsOf(merges []MergeAction, unit []Member) (int, MergeAction) {

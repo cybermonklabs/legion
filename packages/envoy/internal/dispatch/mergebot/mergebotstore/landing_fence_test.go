@@ -64,7 +64,7 @@ func TestALandingWriteOfAFormerLeaseHolderIsRefused(t *testing.T) {
 			return s.MarkStackCall(ctx, id, true)
 		}},
 		{write: "SetDirectMergePending", posted: true, call: func(ctx context.Context, s *mergebotstore.Store, _ mergebot.Staging, id int64, _ []mergebot.MergeLayer) error {
-			return s.SetDirectMergePending(ctx, id, true)
+			return s.SetDirectMergePending(ctx, id)
 		}},
 		{write: "BindLandingTargetChecks", build: true, call: func(ctx context.Context, s *mergebotstore.Store, g mergebot.Staging, _ int64, _ []mergebot.MergeLayer) error {
 			bound, err := s.BindLandingTargetChecks(ctx, g, 1, map[int][]mergebot.GroupTargetCheck{1: {{ID: "check-1", Target: "//pkg:core_test", Test: "//pkg:core_test"}}}, true)
@@ -235,7 +235,10 @@ func TestAFormerLeaseHolderStillRecordsItsDirectSquash(t *testing.T) {
 		holds  func(mergebot.MergeLayer) bool
 	}{
 		{"the call was never sent", func(ctx context.Context, s *mergebotstore.Store, id int64) error {
-			return s.SetDirectMergePending(ctx, id, false)
+			return s.MarkStackCall(ctx, id, false)
+		}, func(l mergebot.MergeLayer) bool { return !l.DirectPending && l.DirectReply == "" }},
+		{"GitHub's refusal", func(ctx context.Context, s *mergebotstore.Store, id int64) error {
+			return s.RefuseMerge(ctx, id, mergebot.RefusedByGitHub, "a rule")
 		}, func(l mergebot.MergeLayer) bool { return !l.DirectPending && l.DirectReply == "" }},
 		{"the squash GitHub returned", func(ctx context.Context, s *mergebotstore.Store, id int64) error {
 			return s.RecordDirectMerge(ctx, id, "squash-1")
@@ -251,7 +254,7 @@ func TestAFormerLeaseHolderStillRecordsItsDirectSquash(t *testing.T) {
 			if err := s.PostedSuccess(t.Context(), id); err != nil {
 				t.Fatal(err)
 			}
-			if err := s.SetDirectMergePending(t.Context(), id, true); err != nil {
+			if err := s.SetDirectMergePending(t.Context(), id); err != nil {
 				t.Fatal(err)
 			}
 			former := leaseHolder(t, p)
@@ -299,5 +302,58 @@ func TestAMergeOnAnotherCommitIsRecordedWithTheStopOfItsLanding(t *testing.T) {
 				t.Error("the lease's holder can still merge the landing's next unit")
 			}
 		})
+	}
+}
+
+// GitHub refuses a call for a pull request that somebody else merged. The row first holds that
+// refusal, and then the finding that the merge is none of the landing's.
+func TestAMergeMadeOutsideTheLandingReplacesGitHubsRefusal(t *testing.T) {
+	t.Parallel()
+	s, _, g := passedStaging(t)
+	id, err := s.IntendMerge(t.Context(), g.Repo, g.ID, g.Members[:1], "main-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, refusal := range []struct{ kind, reason string }{
+		{mergebot.RefusedByGitHub, "Pull Request is not mergeable"},
+		{mergebot.RefusedMergedOutside, "unconfirmed merge: another parent"},
+	} {
+		if err := s.RefuseMerge(t.Context(), id, refusal.kind, refusal.reason); err != nil {
+			t.Fatalf("RefuseMerge as %s: %v", refusal.kind, err)
+		}
+		rows, err := s.Merges(t.Context(), g.Repo, g.ID)
+		if err != nil || len(rows) != 1 || rows[0].RefusedKind != refusal.kind || rows[0].Refused != refusal.reason {
+			t.Fatalf("the journal holds %+v, %v; want the refusal %+v", rows, err, refusal)
+		}
+	}
+	if err := s.RefuseMerge(t.Context(), id, mergebot.RefusedByGitHub, "Pull Request is not mergeable"); err == nil {
+		t.Fatal("a later refusal of GitHub took the place of the merge made outside the landing")
+	}
+}
+
+// A member that left its landing was told then. It is in no staging any more, and the end of the
+// staging owes a notice to the members that stayed.
+func TestTheEndOfALandingOwesNothingToAMemberThatLeft(t *testing.T) {
+	t.Parallel()
+	s, p, g := passedStaging(t)
+	ctx, gone, stayed := t.Context(), g.Members[1], g.Members[0]
+	if err := s.RecordLandingDepartures(ctx, []mergebot.StagingLeft{{Repo: g.Repo, Staging: g.ID, Number: gone.Number, Head: gone.Head, Reason: mergebot.LeftNotReady, Test: "draft"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Exec(ctx, `insert into merge_bot_tells(repo,number,head,staging,comment_id) values($1,$2,$3,$4,'comment')`, g.Repo, gone.Number, gone.Head, g.ID); err != nil {
+		t.Fatal(err)
+	}
+	if heads, err := s.InFlightMembers(ctx, g.Repo); err != nil || len(heads) != 1 || heads[0].Number != stayed.Number {
+		t.Fatalf("in flight %+v (%v), want #%d alone", heads, err, stayed.Number)
+	}
+	if err := s.PauseLanding(ctx, g.Repo, g.ID, "GitHub does not answer"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.DiscardStaging(ctx, g.Repo, g.ID, "stopped"); !ok || err != nil {
+		t.Fatalf("DiscardStaging = %v, %v", ok, err)
+	}
+	owed, err := s.UntoldLeft(ctx, g.Repo, 10)
+	if err != nil || len(owed) != 1 || owed[0].Number != stayed.Number || owed[0].Reason != mergebot.StagingStalled {
+		t.Fatalf("owed %+v (%v), want one notice of the stall, to #%d", owed, err, stayed.Number)
 	}
 }

@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
@@ -15,37 +17,81 @@ func (l *landing) untestedTree(layer MergeLayer) {
 		"repo", l.s.Repo, "staging", l.s.ID, "number", layer.Number, "commit", layer.Commit, "tree", layer.Tree, "tested", layer.TestedTree)
 }
 
-func (l *landing) compareTestedTrees(ctx context.Context, merges []MergeAction) bool {
-	compared, differs := true, false
+func (b *Bot) compareMerges(ctx context.Context, repo string) error {
+	store, stored := b.Stagings.(LandStore)
+	reads, read := b.StagingGitHub.(LandReads)
+	if !stored || !read || b.now().Before(b.compareAfter[repo]) {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, landUnitBudget)
+	defer cancel()
+	owed, err := store.UncomparedStagings(ctx, repo)
+	for _, id := range owed {
+		err = errors.Join(err, b.compareStaging(ctx, store, reads, repo, id))
+	}
+	if err != nil {
+		if b.compareAfter == nil {
+			b.compareAfter = map[string]time.Time{}
+		}
+		b.compareAfter[repo] = b.now().Add(MergeCallWait)
+	}
+	return err
+}
+
+func (b *Bot) compareStaging(ctx context.Context, store LandStore, reads LandReads, repo string, id uuid.UUID) error {
+	s, found, err := b.Stagings.Staging(ctx, repo, id)
+	if err != nil || !found {
+		return err
+	}
+	merges, err := store.Merges(ctx, repo, id)
+	if err != nil {
+		return err
+	}
+	l := &landing{b: b, store: store, reads: reads, s: s}
+	if _, err := l.remainingMembers(ctx); err != nil {
+		return err
+	}
+	if err := l.compareTestedTrees(ctx, merges); err != nil {
+		return fmt.Errorf("compare the merges of staging %s with the trees that it tested: %w", id, err)
+	}
+	return nil
+}
+
+func (l *landing) compareTestedTrees(ctx context.Context, merges []MergeAction) error {
+	var failed error
+	differs := false
 	for _, a := range merges {
 		if a.ConfirmedAt.IsZero() {
 			continue
 		}
-		layers, owed, unread := slices.Clone(a.Layers), []int{}, []error(nil)
+		layers, compared := slices.Clone(a.Layers), false
 		for i := range layers {
 			layer := &layers[i]
+			if layer.Tree == "" || layer.Parent == "" {
+				continue
+			}
 			if layer.TestedTree == "" {
 				tree, err := l.testedTree(ctx, *layer, differs)
 				if err != nil {
-					unread = append(unread, err)
+					failed = errors.Join(failed, err)
 					continue
 				}
-				if layer.TestedTree = tree; layer.Tree != tree {
-					owed = append(owed, layer.Number)
-					l.untestedTree(*layer)
-				}
+				layer.TestedTree, compared = tree, true
 			}
 			differs = differs || layer.Tree != layer.TestedTree
 		}
-		if slices.Equal(layers, a.Layers) && len(unread) == 0 {
+		if !compared {
 			continue
 		}
-		if err := errors.Join(append(unread, l.store.RecordTestedTrees(ctx, a.ID, layers, owed))...); err != nil {
-			compared = false
-			l.b.log().Warn("dispatch: merge bot: a merge is not compared with the tree that its staging tested", "repo", l.s.Repo, "staging", l.s.ID, "merge", a.ID, "error", err)
+		owed, err := l.store.RecordTestedTrees(ctx, a.ID, layers)
+		failed = errors.Join(failed, err)
+		for _, layer := range layers {
+			if slices.Contains(owed, layer.Number) {
+				l.untestedTree(layer)
+			}
 		}
 	}
-	return compared
+	return failed
 }
 
 func (l *landing) testedTree(ctx context.Context, merged MergeLayer, differs bool) (string, error) {
@@ -90,7 +136,13 @@ func (l *landing) mergesInGit(ctx context.Context, unit []Member, base, branch s
 	return memberLeft(l.leave(ctx, m, m.Head, LeftConflict, strings.Join(answer.Conflict.Files, ", "), nil))
 }
 
+// GitMergeLimit bounds one merge that the git worker makes for a landing, well under the minute of
+// the merge window's lease: a worker that does not answer leaves the pass time to say so.
+const GitMergeLimit = 15 * time.Second
+
 func (l *landing) gitMerge(ctx context.Context, members []Member, base string) (conflicts.StageAnswer, error) {
+	ctx, cancel := context.WithTimeout(ctx, GitMergeLimit)
+	defer cancel()
 	access, ok := l.b.membersAccess(ctx, l.s.Repo, members)
 	if !ok {
 		return conflicts.StageAnswer{}, fmt.Errorf("the merge bot has no access to stage #%d", members[0].Number)

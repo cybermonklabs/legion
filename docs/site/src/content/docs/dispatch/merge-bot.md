@@ -755,8 +755,8 @@ pull request, head and staging. A failed transaction can be retried; a committed
 a duplicate comment. A pull request without an issue gets the comment on the pull request, from
 Dispatch's GitHub App with a token of `pull_requests: write`, and a marker with a null comment ID.
 That comment leaves out the log line and the cause details, which stay in Dispatch, since the
-repository can be public. The bot writes it before the marker, so a crash between the two can repeat
-it. Where GitHub refuses it for good, for example on a locked pull request, the bot logs a warning
+repository can be public. The bot takes the marker first and commits it once GitHub took the
+comment, so only a lost answer or a lost commit can repeat the comment. Where GitHub refuses it for good, for example on a locked pull request, the bot logs a warning
 and does not send it again. An `unknown`, `stalled` or cancellation result reports its real reason, without inventing a failing
 test. A `not_ready` departure names the fact that held the member in place of a test.
 
@@ -877,8 +877,9 @@ the two trees. A difference stops nothing: the bot logs the error
 `dispatch: merge bot: a merge gave an untested tree`, tells that pull request's issue, and merges the
 rest of the group. One different tree makes the trees of the later merges different too. So after it
 the bot compares each later merge as after a departure, by its own change, and reports each one that
-differs. A comparison that the bot cannot make holds no merge, and the next step makes it. After the last merge
-the landing stays open for it for at most one minute.
+differs. The comparison holds no merge and no landing. Each staging step makes the ones that are owed,
+also after their landing ended, and one minute after a comparison that failed it tries again. A
+merge that could not be compared for 24 hours is not compared.
 
 On a failed landing, the bot posts failure on unmerged heads, including units it never attempted.
 The main failure record can use a squash GitHub made outside the landing when the journal
@@ -996,15 +997,18 @@ same heads can be tested again on the same base.
 ### Waits
 
 A passed group is tested, so a landing that must wait keeps it, and no clock ends it. The bot waits
-for a fact that it cannot read, for the merge window's judgment of the default branch, or for GitHub
-itself. A merge call that did not reach GitHub is such a wait: the bot calls again each minute, and
-the member does not leave for it.
+for a fact that it cannot read, for the merge window's judgment of the default branch or of a member,
+for Dispatch's git worker, or for GitHub itself. A member leaves on a verdict against it, such as a
+hold, and not because the merge window has no verdict of it. The git worker has 15 seconds for one
+merge (`mergebot.GitMergeLimit`). A merge call that did not reach GitHub is also a wait: the bot
+calls again each minute, and the member does not leave for it.
 
 After 10 minutes without a merge or a departure, and again every 10 minutes, the bot logs the warning
 `dispatch: merge bot: landing stands still` with the reason. It logs the same line where it can start
 no staging, and where a passed staging is open in a mode in which the bot does nothing. From one
 minute on, `GET /api/v2/merge-bot/staging` shows the wait as `landing_wait`, with its reason, its
 pull request where it waits for one, and the time of the last merge or departure, or of the pass. A
+bot that restarts goes on from that time, and counts the minute after a refusal from the refusal. A
 reader who misses a project sees that there is a wait, and not its words.
 
 A failed check post or a plain merge whose outcome is unknown stops that step. The bot clears

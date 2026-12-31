@@ -26,8 +26,6 @@ func TellMergeTx(ctx context.Context, tx pgx.Tx, n mergebot.MergeNotice) (bool, 
 	return tag.RowsAffected() == 1, err
 }
 
-// untoldMergesRead is how many of a repository's newest merges UntoldMerges reads. The bot tells a
-// notice within a step of the merge, so an older one is owed only where each try failed.
 const untoldMergesRead = 500
 
 var untoldMergesQuery = fmt.Sprintf(`select a.id,a.repo,a.staging,(l->>'number')::integer,l->>'head',coalesce(m->'rank'->>'issue_key',''),

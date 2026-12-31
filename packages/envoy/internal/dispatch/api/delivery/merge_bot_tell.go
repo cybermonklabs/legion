@@ -52,9 +52,7 @@ func (t *MergeBotTeller) OnPullRequests(pulls PullRequestComments) *MergeBotTell
 
 func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (bool, error) {
 	if left.IssueKey == "" {
-		if err := t.tellPullRequest(ctx, left); err != nil {
-			return false, err
-		}
+		return t.tellPullRequest(ctx, left)
 	}
 	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (bool, error) {
 		return t.tellUnderSchema(ctx, left)
@@ -68,13 +66,11 @@ func (t *MergeBotTeller) tellUnderSchema(ctx context.Context, left mergebot.Stag
 		return false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if left.IssueKey != "" {
-		if err := core.LockPatchOwners(ctx, tx, left.IssueKey); err != nil {
-			return false, err
-		}
+	if err := core.LockPatchOwners(ctx, tx, left.IssueKey); err != nil {
+		return false, err
 	}
-	quiet := left.IssueKey == ""
-	if !quiet && mergeBotForkNotice(left) {
+	quiet := false
+	if mergeBotForkNotice(left) {
 		if quiet, err = mergebotstore.ForkToldTx(ctx, tx, left); err != nil {
 			return false, err
 		}
@@ -102,25 +98,25 @@ func (t *MergeBotTeller) tellUnderSchema(ctx context.Context, left mergebot.Stag
 	})
 }
 
-func (t *MergeBotTeller) tellPullRequest(ctx context.Context, left mergebot.StagingLeft) error {
+func (t *MergeBotTeller) tellPullRequest(ctx context.Context, left mergebot.StagingLeft) (bool, error) {
 	tx, err := t.s.Begin(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	mode := ""
+	mode, told := "", false
 	if mergeBotForkNotice(left) {
-		if told, err := mergebotstore.ForkToldTx(ctx, tx, left); err != nil || told {
-			return err
+		if told, err = mergebotstore.ForkToldTx(ctx, tx, left); err != nil {
+			return false, err
 		}
+	}
+	if inserted, err := mergebotstore.InsertTellTx(ctx, tx, left, ""); err != nil || !inserted {
+		return false, err
 	}
 	if left.Reason != mergebot.LeftFromFork {
 		if mode, err = mergebotstore.StagingModeTx(ctx, tx, left); err != nil {
-			return err
+			return false, err
 		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return err
 	}
 	left.Log = ""
 	if left.Detail != "" {
@@ -128,9 +124,26 @@ func (t *MergeBotTeller) tellPullRequest(ctx context.Context, left mergebot.Stag
 	}
 	body, err := mergeBotTellBody(left, mode)
 	if err != nil {
-		return err
+		return false, err
 	}
-	return t.commentOnPullRequest(ctx, left.Repo, left.Number, body)
+	if told {
+		body = ""
+	}
+	return t.commentAndCommit(ctx, tx, left.Repo, left.Number, body)
+}
+
+const pullRequestCommentLimit = store.IdleTransactionTimeout * 2 / 3
+
+func (t *MergeBotTeller) commentAndCommit(ctx context.Context, tx pgx.Tx, repo string, number int, body string) (bool, error) {
+	if body != "" {
+		sending, cancel := context.WithTimeout(ctx, pullRequestCommentLimit)
+		defer cancel()
+		if err := t.commentOnPullRequest(sending, repo, number, body); err != nil {
+			return false, err
+		}
+	}
+	err := tx.Commit(context.WithoutCancel(ctx))
+	return err == nil, err
 }
 
 func (t *MergeBotTeller) commentOnPullRequest(ctx context.Context, repo string, number int, body string) error {
@@ -156,15 +169,10 @@ func (t *MergeBotTeller) commentOnPullRequest(ctx context.Context, repo string, 
 // merge did not give the default branch the tested change.
 func (t *MergeBotTeller) TellMerge(ctx context.Context, n mergebot.MergeNotice) (bool, error) {
 	if n.IssueKey == "" {
-		if err := t.commentOnPullRequest(ctx, n.Repo, n.Number, mergeNoticeBody(n)); err != nil {
-			return false, err
-		}
+		return t.tellMergeOnPullRequest(ctx, n)
 	}
 	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (bool, error) {
 		tx, err := t.s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			if n.IssueKey == "" {
-				return nil
-			}
 			return core.LockPatchOwners(ctx, tx, n.IssueKey)
 		})
 		if err != nil {
@@ -174,12 +182,20 @@ func (t *MergeBotTeller) TellMerge(ctx context.Context, n mergebot.MergeNotice) 
 		if owed, err := mergebotstore.TellMergeTx(ctx, tx, n); err != nil || !owed {
 			return false, err
 		}
-		if n.IssueKey == "" {
-			err := tx.Commit(ctx)
-			return err == nil, err
-		}
 		return t.comment(ctx, tx, n.IssueKey, mergeNoticeBody(n), func(*store.WriteBatch, string) {})
 	})
+}
+
+func (t *MergeBotTeller) tellMergeOnPullRequest(ctx context.Context, n mergebot.MergeNotice) (bool, error) {
+	tx, err := t.s.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if owed, err := mergebotstore.TellMergeTx(ctx, tx, n); err != nil || !owed {
+		return false, err
+	}
+	return t.commentAndCommit(ctx, tx, n.Repo, n.Number, mergeNoticeBody(n))
 }
 
 func mergeNoticeBody(n mergebot.MergeNotice) string {
