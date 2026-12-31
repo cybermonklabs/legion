@@ -310,7 +310,8 @@ func (w *shadowWorld) runParts(prefix, commit, base string, labels []string, res
 			status := cmp.Or(results[label], "PASSED")
 			read.BEP.Built = append(read.BEP.Built, label)
 			read.BEP.Tests[label] = bepTest{Status: status, Ran: true}
-			cases := []testCase{{Name: shadowCaseName(label), Status: status}}
+			// A FLAKY test passed on a later attempt: its test.xml case passed.
+			cases := []testCase{{Name: shadowCaseName(label), Status: strings.Replace(status, "FLAKY", "PASSED", 1)}}
 			read.TestXML[label] = cases
 			reports = append(reports, targetReport{Target: label, Result: status, Cases: cases})
 			if status != "PASSED" {

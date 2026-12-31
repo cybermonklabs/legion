@@ -1057,6 +1057,13 @@ func checkCachePair(out *result, pair *cachePairRead) {
 	}
 }
 
+// passedBuildOnly reports whether a part ended with Bazel's exit 4, "no test targets", with no
+// test and no failure in its BEP: the bot takes it as a passed part that only builds targets, and
+// exit 4 beside a test or a failure as no result (mergebot's build_result.go).
+func passedBuildOnly(part buildPartRead) bool {
+	return part.Exit != nil && *part.Exit == 4 && part.BEP != nil && len(part.BEP.Tests) == 0 && len(part.BEP.Failed) == 0
+}
+
 func partsOutcome(parts []buildPartRead) (string, error) {
 	if len(parts) == 0 {
 		return "", errors.New("it holds no part result")
@@ -1068,10 +1075,7 @@ func partsOutcome(parts []buildPartRead) (string, error) {
 			return "", fmt.Errorf("part %s's Bazel exit was not read", part.Job)
 		case *part.Exit == 1 || *part.Exit == 3:
 			outcome = "failed"
-		case *part.Exit == 4 && part.BEP != nil && len(part.BEP.Tests) == 0 && len(part.BEP.Failed) == 0:
-			// Bazel's exit 4 is "no test targets": the bot takes it as a passed part that only
-			// builds targets, and as no result where the part has a test or a failure
-			// (mergebot's build_result.go).
+		case passedBuildOnly(part):
 		case *part.Exit != 0:
 			return "none", nil
 		case part.BEP != nil && slices.ContainsFunc(slices.Collect(maps.Values(part.BEP.Tests)), func(t bepTest) bool {

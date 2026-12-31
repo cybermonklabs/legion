@@ -810,7 +810,12 @@ func checkShadowTrain(out *result, r *buildShadowRecord, a *shadowAnalysis, base
 		return
 	}
 	query := shadowQueryAt(r, a.s.ID)
-	if query == nil {
+	switch {
+	case query == nil && a.verdict == "":
+		// A staging with no accepted run has no list of //... read, and no verdict to compare;
+		// its own rules already say so.
+		return
+	case query == nil:
 		out.unread("the train's full run: the list of //... at the staging commit %s was not read", a.s.SHA)
 		return
 	}
@@ -927,7 +932,8 @@ func checkShadowTrain(out *result, r *buildShadowRecord, a *shadowAnalysis, base
 			rows[label] = true
 		}
 	}
-	or := func(s string) string { return cmp.Or(s, "not run") }
+	// The rows give statuses in lower case: an output that is not PASS names no PASS.
+	or := func(s string) string { return cmp.Or(strings.ToLower(s), "not run") }
 	for _, label := range slices.Sorted(maps.Keys(rows)) {
 		match := "no"
 		if a.firstMatch[label] || trainMatch[label] {

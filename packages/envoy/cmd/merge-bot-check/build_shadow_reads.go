@@ -202,9 +202,10 @@ func bepFailedLabels(bep *bepRead) []string {
 	return slices.Sorted(maps.Keys(failed))
 }
 
-// partFailed reports whether a part failed: a Bazel exit other than 0, or a failed label.
+// partFailed reports whether a part failed: a Bazel exit other than 0, save a passed part that
+// only builds targets, or a failed label.
 func partFailed(part buildPartRead) bool {
-	return part.Exit != nil && *part.Exit != 0 || len(bepFailedLabels(part.BEP)) > 0
+	return part.Exit != nil && *part.Exit != 0 && !passedBuildOnly(part) || len(bepFailedLabels(part.BEP)) > 0
 }
 
 // readFailedTargets reads the failed-targets.json of each failed part that lists one, by the

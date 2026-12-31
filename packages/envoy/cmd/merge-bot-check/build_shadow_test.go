@@ -29,8 +29,8 @@ func TestBuildShadowPasses(t *testing.T) {
 		}},
 		{"b-second-run-runs-the-new-failure-alone", newShadowWorldB, []string{
 			"staging 01a2a77e-4500-7000-8000-000000000001: the second run runs exactly its target set //a:a_test",
-			"//a:a_test: first run FAILED, second run FAILED, train FAILED, base match no",
-			"//b:b_test: first run FAILED, second run not run, train FAILED, base match yes",
+			"//a:a_test: first run failed, second run failed, train failed, base match no",
+			"//b:b_test: first run failed, second run not run, train failed, base match yes",
 			"staging 01a2a77e-4500-7000-8000-000000000001: the bot gave failed (outcome failed, verdict leaves)",
 			"the train's full run gives failed: new failures //a:a_test",
 		}},
@@ -57,7 +57,7 @@ func TestBuildShadowPasses(t *testing.T) {
 			return w
 		}, []string{
 			"staging 01a2a77e-4500-7000-8000-000000000001: the second run runs exactly its target set //a:a_test",
-			"//a:a_test: first run FAILED, second run PASSED, train PASSED, base match no",
+			"//a:a_test: first run failed, second run passed, train passed, base match no",
 			"staging 01a2a77e-4500-7000-8000-000000000001: the bot gave passed (outcome passed, verdict passed)",
 		}},
 		{"f-a-second-run-with-no-result-then-an-outside-cancel-push-that-passes", func(t *testing.T) *shadowWorld {
@@ -73,7 +73,7 @@ func TestBuildShadowPasses(t *testing.T) {
 			return w
 		}, []string{
 			"staging 01a2a77e-4500-7000-8000-000000000001: the second run runs exactly its target set //a:a_test",
-			"//a:a_test: first run FAILED, second run PASSED, train PASSED, base match no",
+			"//a:a_test: first run failed, second run passed, train passed, base match no",
 		}},
 		// A second run is a push that names targets, whatever its reason.
 		{"a-second-run-whose-reason-is-retry", func(t *testing.T) *shadowWorld {
@@ -126,7 +126,7 @@ func TestBuildShadowPasses(t *testing.T) {
 			w := newShadowWorld(t)
 			w.comments[0].EditedAt = new(shadowTime("2026-12-24T10:45:00Z"))
 			return w
-		}, []string{"comment c-1 on INFRA-7964, written at 2026-12-24T10:30:00Z"}},
+		}, []string{"comment c-1 on INFRA-7964, written at 2026-12-24T10:30:00Z before the planted group 01a2a77e-4600-7000-8000-000000000002 started at 2026-12-24T11:00:00Z, names #104 and //c:c_test"}},
 		{"a-comment-on-the-second-page", func(t *testing.T) *shadowWorld {
 			w := newShadowWorld(t)
 			planted := w.comments[0]
@@ -136,7 +136,7 @@ func TestBuildShadowPasses(t *testing.T) {
 			}
 			w.comments = append(w.comments, planted)
 			return w
-		}, []string{"comment c-1 on INFRA-7964, written at 2026-12-24T10:30:00Z"}},
+		}, []string{"comment c-1 on INFRA-7964, written at 2026-12-24T10:30:00Z before the planted group 01a2a77e-4600-7000-8000-000000000002 started at 2026-12-24T11:00:00Z, names #104 and //c:c_test"}},
 		{"a-merge-bot-post-for-another-group-at-a-member-head", func(t *testing.T) *shadowWorld {
 			w := newShadowWorld(t)
 			w.journal = append(w.journal, dispatchJournalEntry{ID: 5, Staging: shadowLandStaging, Action: "success_posted", MainBefore: sha("c0c0"), Layers: []dispatchJournalLayer{},

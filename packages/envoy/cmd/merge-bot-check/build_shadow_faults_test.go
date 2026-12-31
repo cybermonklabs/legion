@@ -35,7 +35,9 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 		edit(&part.read)
 		w.parts[job] = part
 	}
-	left := func(w *shadowWorld, entries ...dispatchStagingLeft) { w.staging(p).Left = entries }
+	left := func(w *shadowWorld, entries ...dispatchStagingLeft) {
+		w.staging(p).Left = append([]dispatchStagingLeft{}, entries...)
+	}
 	own := func(number int, head, test string) dispatchStagingLeft {
 		return dispatchStagingLeft{Number: number, Head: sha(head), Reason: mergebot.LeftOwnFailure, Test: test, Told: true}
 	}
@@ -142,6 +144,16 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 				r.TestXML = map[string][]testCase{}
 			})
 		}, 1, "run " + g + "/1: no part tested //c:c_test, a test of //..."},
+
+		{"first-run-part-with-a-size-filter", nil, func(w *shadowWorld) {
+			setPart(w, "mbb-0001-1-p1", func(r *buildPartRead) { r.BEP.SizeFilters = []string{"small"} })
+		}, 1, "run " + g + "/1: part mbb-0001-1-p1's Bazel command holds the size filter --test_size_filters=small"},
+
+		// The bot's verdict is the outcome of its last accepted push.
+		{"staging-with-no-accepted-result", nil, func(w *shadowWorld) {
+			w.resetPushes(g)
+			w.noResult(g, 1, "first", nil, 0)
+		}, 1, "staging " + g + " ended with no result"},
 
 		// A failed first run with a target set gets one second run that runs exactly that set.
 		{"failed-first-run-with-a-set-and-no-second-run", newShadowWorldB, func(w *shadowWorld) {
