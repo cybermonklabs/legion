@@ -20,7 +20,7 @@ type askedRoleService struct{ body []byte }
 
 func (s *askedRoleService) MaxPayload() int64 { return 0 }
 
-func (s *askedRoleService) Request(_ context.Context, body []byte) (envoybus.RoleServiceAnswer, error) {
+func (s *askedRoleService) Request(_ context.Context, body []byte, _ func() bool) (envoybus.RoleServiceAnswer, error) {
 	s.body = body
 	return envoybus.RoleServiceAnswer{}, envoybus.ErrNobodyListens
 }

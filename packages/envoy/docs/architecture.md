@@ -4292,12 +4292,12 @@ It leaves an already-started request its answer window, since ending it at the s
 
 Where Dispatch has a role sender (`RoleSender` in the API's and the outbox's `Deps`), comments,
 messages and event copies for a role go to Envoy's role service, and never to the outbox's own forwards and keeps.
+A message with a check tied to its resolved session is the exception.
+It keeps the listener's send route; after its turn comes, the relay checks that the check still names that session before it records the first try.
 The role service chooses the holder, so a read of Dispatch's own that refused one decides nothing there: the attempt keeps neither its error nor its session, and an error on an attempt is always one that ended a try.
 After a lost answer a session can have a mention that its attempt does not name in the end, since the retry can reach another holder.
 Each other copy of that comment therefore goes out under the mention's key, to whichever session it is bound: a session that has the mention drops the copy, and one that has not gets it once (`decideRoleIntentCopy`, `decidePostIntentCopy`).
 That holds for a mention of the copy's own event alone, since an edit's copy has another text.
-A message with a check tied to its resolved session is the exception.
-It keeps the listener's send route; after its turn comes, the relay checks that the check still names that session before it records the first try.
 `internal/dispatch/rolesend` holds the rules that both sides follow.
 Each try of one attempt has the
 same key, so the stream drops a repeat: `publish.<dedupe id>` for a post, by the id that the attempt's
