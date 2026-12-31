@@ -104,10 +104,23 @@ export function markGone(id: string): void {
   forgetRun(id);
 }
 
+const endsSeen = new Set<string>();
+
+export function endSeen(id: string | undefined): boolean {
+  return id !== undefined && endsSeen.has(id);
+}
+
+export function seeEnd(id: string): void {
+  if (endsSeen.has(id)) return;
+  endsSeen.add(id);
+  for (const listener of listeners) listener();
+}
+
 export function resetKeptRun(): void {
   choices = new Map();
   stopsOwed.clear();
   barDraft = undefined;
   runsGone.clear();
+  endsSeen.clear();
   told(NONE);
 }

@@ -277,7 +277,11 @@ func (f *filler) wordsSaid(schema map[string]any) map[string]string {
 	for _, span := range quoted(f.said) {
 		add(span, "The words “"+span+"”, which `request` quotes.")
 	}
-	for _, key := range issueKeys(f.said) {
+	keys := issueKeys(f.said)
+	if known, err := f.ofKnownProjects(keys); err == nil {
+		keys = known
+	}
+	for _, key := range keys {
 		add(key, "The issue key "+key+", which `request` names.")
 	}
 	for _, word := range labelWords(f.said) {

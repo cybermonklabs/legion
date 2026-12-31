@@ -32,6 +32,7 @@ const (
 
 	sourceProject  = "project"
 	sourceIssue    = "issue"
+	sourcePlace    = "place_issue"
 	sourceDocument = "artifact"
 	sourceComment  = "comment"
 	sourceAsk      = "ask"
@@ -851,7 +852,7 @@ func hiddenRows(ctx context.Context, q Queryer, reader model.Actor, viewer model
 	asked := make(map[string][]string)
 	for source := range wanted {
 		switch source.kind {
-		case sourceProject, sourceIssue, sourceDocument, sourceComment, sourceAsk, sourceMessage, sourcePerson:
+		case sourceProject, sourceIssue, sourcePlace, sourceDocument, sourceComment, sourceAsk, sourceMessage, sourcePerson:
 			asked[source.kind] = append(asked[source.kind], source.id)
 		case sourceSession:
 		case sourceOpen:
@@ -867,7 +868,8 @@ func hiddenRows(ctx context.Context, q Queryer, reader model.Actor, viewer model
 		}
 	}
 	rows, err := q.Query(ctx, hiddenSourcesSQL, access.VisibilityArgument(viewer), refs.VisibilityArg(reader), access.SeesEveryRow(viewer),
-		asked[sourceProject], asked[sourceDocument], asked[sourceComment], asked[sourceAsk], asked[sourceMessage], asked[sourceIssue], asked[sourcePerson])
+		asked[sourceProject], asked[sourceDocument], asked[sourceComment], asked[sourceAsk], asked[sourceMessage], asked[sourceIssue], asked[sourcePerson],
+		asked[sourcePlace])
 	if err != nil {
 		return nil, fmt.Errorf("read which sources a reader may not see: %w", err)
 	}
@@ -920,6 +922,11 @@ var hiddenSourcesSQL = `
 		select from messages m where m.id = ` + store.CastableUUID("wanted.id") + ` and m.deleted_at is null
 			and ($3 or ` + access.MessageClause("m", "$1") + `) and ` + refs.VisibleKind("message", "m.id::text", "$2") + `)
 	union all
-	select 'issue', wanted.key from unnest($9::text[]) wanted(key) where not $3 and ` + access.IssueKeyHiddenClause("wanted.key", "$1") + `
+	select 'issue', wanted.key from unnest($9::text[]) wanted(key) where not exists (
+		select from issues i where i.key = wanted.key and ($3 or ` + access.ProjectClause("i.project_key", "$1") + `))
 	union all
-	select 'person', wanted.id from unnest($10::text[]) wanted(id) where not ($3 or ` + access.PersonClause("wanted.id", "$1") + `)`
+	select 'person', wanted.id from unnest($10::text[]) wanted(id) where not ($3 or ` + access.PersonClause("wanted.id", "$1") + `)
+	union all
+	select 'place_issue', wanted.key from unnest($11::text[]) wanted(key) where (not $3 and ` + access.IssueKeyHiddenClause("wanted.key", "$1") + `)
+		or (not exists (select from issues i where i.key = wanted.key) and exists (select from projects p
+			where p.key = substring(wanted.key from '^(.*)-[^-]*$') and substring(wanted.key from '-([0-9]+)$')::numeric < p.next_number))`

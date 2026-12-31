@@ -27,10 +27,7 @@ func seededStore(t *testing.T) (*store.Store, *Seed, []Task, *Store) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	database := storetest.Open(t)
-	if written, err := WriteSeed(ctx, database, seed); err != nil || !written {
-		t.Fatalf("WriteSeed = %v, %v; want the seed written", written, err)
-	}
+	database := storetest.OpenFilled(t, seededTemplate)
 	before, err := ReadStore(ctx, database.Pool)
 	if err != nil {
 		t.Fatal(err)
