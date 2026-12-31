@@ -93,7 +93,7 @@ func runOnceScript(t onceTask) string {
 	return strings.Join(lines, "\n")
 }
 
-func startIfStoppedScript(cluster, service, region string, heldBy []string) string {
+func startIfStoppedScript(cluster, service, region string, heldBy []string, replicas int) string {
 	ecs := "--cluster " + core.ShellQuote(cluster) + " --region " + core.ShellQuote(region)
 	svc := core.ShellQuote(service)
 	families := make([]string, len(heldBy))
@@ -116,7 +116,7 @@ for family in ` + strings.Join(families, " ") + `; do
     exit 1
   fi
 done
-aws ecs update-service ` + ecs + ` --service ` + svc + ` --desired-count 1 --force-new-deployment \
+aws ecs update-service ` + ecs + ` --service ` + svc + ` --desired-count ` + fmt.Sprint(replicas) + ` --force-new-deployment \
   --query 'service.desiredCount' --output text
 echo "Dispatch was stopped: started it with a new deployment of the applied task definition"
 `

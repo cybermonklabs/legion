@@ -82,6 +82,13 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	problems.invalid(conversationFrameSetting, err)
 	boot.TrustedProxyRanges, err = parseTrustedProxyRanges(env.get("DISPATCH_TRUSTED_PROXY_RANGES"))
 	problems.invalid("DISPATCH_TRUSTED_PROXY_RANGES", err)
+	switch strings.TrimSpace(env.get("DISPATCH_TRUSTED_PROXY_MODE")) {
+	case "", "gclb":
+	case "append":
+		boot.AppendProxyClientIP = true
+	default:
+		problems.invalid("DISPATCH_TRUSTED_PROXY_MODE", errors.New("DISPATCH_TRUSTED_PROXY_MODE must be gclb or append"))
+	}
 	if problems.stop() {
 		return boot
 	}

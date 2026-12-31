@@ -2,6 +2,7 @@ package rendering
 
 import (
 	"fmt"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -191,6 +192,9 @@ var ListenerLogSignals = []LogSignal{
 
 func (s LogSignal) AlarmName(name string) string { return name + "-" + s.alarm }
 
+// AlarmKey is the part of the alarm name after the deployment's prefix.
+func (s LogSignal) AlarmKey() string { return s.alarm }
+
 func (s LogSignal) MetricName() string { return s.metric }
 
 func (s LogSignal) Description(logGroup string) string { return fmt.Sprintf(s.description, logGroup) }
@@ -221,47 +225,70 @@ func ListenerMetricFilters(name, namespace string) []MetricFilter {
 	return filters
 }
 
-var dispatchMetricFilters = []struct {
-	name, pattern, metric string
-	broker                bool
-}{
-	{
-		name:    "stream-subject-dropped-filter",
-		pattern: "[t, l=%^level=WARN$%, m=%^msg=.envoy$%, w2=nats, w3=stream, w4=subject, w5=replaced, w6=by, w7=an, w8=overlapping, w9=one*, ...]",
-		metric:  "StreamSubjectsDropped",
-	},
-	{
-		name:    "stream-subject-dropped-json-filter",
-		pattern: `{ $.severity = "WARNING" && $.message = "envoy nats stream subject replaced by an overlapping one" }`,
-		metric:  "StreamSubjectsDropped",
-	},
-	{
-		name:    "nested-pool-acquire-filter",
-		pattern: "[t, l=%^level=ERROR$%, m=%^msg=.dispatch:$%, w2=second, w3=pooled, w4=connection, w5=requested, w6=while, w7=one, w8=is, w9=held*, ...]",
-		metric:  "NestedPoolAcquire",
-	},
-	{
-		name:    "nested-pool-acquire-json-filter",
-		pattern: `{ $.severity = "ERROR" && $.message = "dispatch: second pooled connection requested while one is held" }`,
-		metric:  "NestedPoolAcquire",
-	},
-	{name: "broker-caller-token-written-filter", pattern: `"dispatch-broker-caller: token written"`, metric: "BrokerCallerTokenWritten", broker: true},
+// DispatchErrorLogSignals identifies Dispatch errors that alarm on the first matching line.
+var DispatchErrorLogSignals = []LogSignal{
+	dispatchLogRecord("nested-pool-acquire", "nested-pool-acquire", "NestedPoolAcquire", "ERROR",
+		"dispatch: second pooled connection requested while one is held",
+		"A Dispatch caller tried to acquire a second connection from the shared pool while already holding one. "+
+			"The pool guard refused the acquire. Read the stack in %s and move the read onto its existing transaction."),
+	dispatchLogRecord("index-build-failed", "index-build-failed", "IndexBuildFailed", "ERROR",
+		"dispatch: an index build failed",
+		"A Dispatch background index build failed for a cause that a retry cannot fix. The worker leaves it alone until another worker starts. "+
+			"Read `index`, `table`, `sqlstate` and `error` in %s."),
+	dispatchLogRecord("index-build-overdue", "index-build-overdue", "IndexBuildOverdue", "ERROR",
+		"dispatch: an index build is overdue",
+		"A Dispatch index is still due after six hours. Read `index`, `table`, `owed_since` and `building` in %s. "+
+			"Each running Dispatch process checks at startup and then hourly."),
+	dispatchLogRecord("outbox-inbox-refused", "outbox-inbox-refused", "OutboxInboxRefused", "ERROR",
+		"dispatch outbox: the server refused the outbox's inbox",
+		"NATS refused Dispatch's outbox reply subscription. That outbox keeps events unsent until it can reconnect with the corrected grant, "+
+			"even if Dispatch stays ready. Check `/healthz` and read `inbox` and `reason` in %s."),
 }
 
-// DispatchMetricFilters returns the log metric filters an aws:Dispatch named name, whose
-// metricNamespace is namespace, registers, in the order it registers them:
-// <name>-stream-subject-dropped-filter and <name>-stream-subject-dropped-json-filter,
-// <name>-nested-pool-acquire-filter and <name>-nested-pool-acquire-json-filter, and, when broker
-// (the component's broker input is set), <name>-broker-caller-token-written-filter. Each line of
-// Dispatch's server has a filter for its slog text form and one for the JSON form of a build
-// whose server writes through logging.NewCloudHandler, both counting into the same metric.
+// DispatchSearchCoverageLogSignal counts the final line of a completed coverage report.
+var DispatchSearchCoverageLogSignal = dispatchLogRecord(
+	"search-coverage-silent", "search-coverage-reported", "SearchCoverageReported", "INFO",
+	"dispatch embedqueue: search coverage reported",
+	"No Dispatch worker logged a complete search coverage report in the alarm's evaluation window. "+
+		"One worker normally writes the report every 15 minutes. Check the worker service and read %s for `dispatch embedqueue: search coverage not reported`.",
+)
+
+// DispatchBrokerCallerLogSignal counts token refreshes by the EKS broker-caller sidecar.
+var DispatchBrokerCallerLogSignal = LogSignal{
+	alarm:  "broker-caller-token-stale",
+	metric: "BrokerCallerTokenWritten",
+	filters: []struct{ name, pattern string }{
+		{"broker-caller-token-written-filter", `"dispatch-broker-caller: token written"`},
+	},
+	description: "Dispatch's `broker-caller` container wrote no service account token in the alarm's evaluation window. " +
+		"Calls to the secrets broker fail after the last token expires. Read %s, stream prefix `broker-caller`. " +
+		"`aws eks get-token failed` points to the task credentials. HTTP 401 or 403 points to the EKS access entry, " +
+		"the Role binding or the Legion daemon guard. A TokenRequest that never completed points to the cluster network path.",
+}
+
+func dispatchLogRecord(alarm, name, metric, level, message, description string) LogSignal {
+	textMessage := strings.NewReplacer(" ", `\x20`, "'", `\x27`).Replace(message)
+	return LogSignal{
+		alarm:  alarm,
+		metric: metric,
+		filters: []struct{ name, pattern string }{
+			{name + "-filter", `%^time=\S+\x20level=` + level + `\x20msg=\x22` + textMessage + `\x22\x20%`},
+			{name + "-json-filter", fmt.Sprintf(`{ $.severity = %q && $.message = %q }`, level, message)},
+		},
+		description: description,
+	}
+}
+
+// DispatchMetricFilters renders the filters of a Dispatch service running all roles.
+// The broker flag adds the legacy EKS broker-caller token filter.
 func DispatchMetricFilters(name, namespace string, broker bool) []MetricFilter {
 	var filters []MetricFilter
-	for _, f := range dispatchMetricFilters {
-		if f.broker && !broker {
-			continue
-		}
-		filters = append(filters, MetricFilter{LogicalName: name + "-" + f.name, Pattern: f.pattern, MetricName: f.metric, MetricNamespace: namespace})
+	for _, s := range DispatchErrorLogSignals {
+		filters = append(filters, s.MetricFilters(name, namespace)...)
+	}
+	filters = append(filters, DispatchSearchCoverageLogSignal.MetricFilters(name, namespace)...)
+	if broker {
+		filters = append(filters, DispatchBrokerCallerLogSignal.MetricFilters(name, namespace)...)
 	}
 	return filters
 }

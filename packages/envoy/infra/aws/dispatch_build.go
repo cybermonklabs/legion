@@ -15,6 +15,8 @@ import (
 	"github.com/pulumi/pulumi-command/sdk/go/command/local"
 	"github.com/pulumi/pulumi-random/sdk/v4/go/random"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+
+	"github.com/sjawhar/envoy/infra/core"
 )
 
 const dispatchPort = 8766
@@ -37,12 +39,15 @@ type dispatchBuild struct {
 	credentials                                     *secretsmanager.Secret
 	credentialsVersion                              *secretsmanager.SecretVersion
 	secretPolicies                                  []pulumi.Resource
+	secretVersions                                  []pulumi.Resource
 	secrets                                         dispatchSecretArns
 	signInClient                                    *cognito.UserPoolClient
-	files, assets, migration, backupBucket          *s3.Bucket
+	files, migration, backupBucket                  *s3.Bucket
 	backupKey                                       *kms.Key
-	bootstrap, assetCopy                            *local.Command
+	bootstrap                                       *local.Command
+	bootstrapTriggers                               pulumi.Array
 	targetGroup                                     *dispatchTargetGroup
+	mergeWindow                                     *dispatchMergeWindow
 	service                                         *ecs.Service
 	backfillTask, restoreTask, backupTask           *ecs.TaskDefinition
 	backfillLogs, restoreLogs, backupLogs           *cloudwatch.LogGroup
@@ -50,7 +55,7 @@ type dispatchBuild struct {
 }
 
 type dispatchSecretArns struct {
-	agentToken, signingKey, signInClientSecret, appPem pulumi.StringOutput
+	agentToken, signingKey, pushKey, signInClientSecret, appPem pulumi.StringOutput
 }
 
 func (b *dispatchBuild) tags(suffix string) pulumi.StringMap {
@@ -67,7 +72,7 @@ func (b *dispatchBuild) build() error {
 	b.account = caller.AccountId()
 	b.ids = callerIDs(caller, b.region, b.secretAdministrators())
 	var err error
-	if b.network, err = resolveTaskNetwork(b.ctx, b.s.name, b.args.VpcId, b.args.SubnetIds, b.tags(""), b.child, b.invoke); err != nil {
+	if b.network, err = resolveDispatchNetwork(b.ctx, b.s.name, b.args.VpcId, b.args.SubnetIds, b.tags(""), b.child, b.invoke); err != nil {
 		return err
 	}
 	b.vpcId, b.subnetIds = b.network.vpcId, pulumi.StringArray(b.network.subnets).ToStringArrayOutput()
@@ -109,9 +114,6 @@ func (b *dispatchBuild) build() error {
 		return err
 	}
 	if err := b.newBackfill(); err != nil {
-		return err
-	}
-	if err := b.newAssetCopy(); err != nil {
 		return err
 	}
 	if err := b.newService(); err != nil {
@@ -222,6 +224,20 @@ func (b *dispatchBuild) newSecrets() error {
 	} else if b.secrets.signingKey, err = generated("signing-key", 64, "The key Dispatch "+s.base+" signs its cookies with"); err != nil {
 		return err
 	}
+	if args.PushKeySecretArn != nil {
+		b.secrets.pushKey = args.PushKeySecretArn.ToStringOutput()
+	} else {
+		key, err := random.NewRandomBytes(b.ctx, s.logical("push-vapid-key-bytes"), &random.RandomBytesArgs{
+			Length: pulumi.Int(32),
+		}, withOpts(b.child, pulumi.Protect(s.protect))...)
+		if err != nil {
+			return err
+		}
+		if b.secrets.pushKey, err = b.newSecret("push-vapid-key", "The stable browser push key for Dispatch "+s.base,
+			key.Base64.ApplyT(core.DispatchVAPIDKey).(pulumi.StringOutput), pulumi.Protect(s.protect)); err != nil {
+			return err
+		}
+	}
 	if args.GithubAppPemSecretArn != nil {
 		b.secrets.appPem = args.GithubAppPemSecretArn.ToStringOutput()
 	}
@@ -234,22 +250,24 @@ func (b *dispatchBuild) newSecrets() error {
 		b.roles.execution, b.roles.bootstrap, b.roles.backup, b.roles.restore, b.roles.backfill)
 }
 
-func (b *dispatchBuild) newSecret(part, description string, value pulumi.StringOutput) (pulumi.StringOutput, error) {
+func (b *dispatchBuild) newSecret(part, description string, value pulumi.StringOutput, opts ...pulumi.ResourceOption) (pulumi.StringOutput, error) {
 	args := &secretsmanager.SecretArgs{
 		Name: pulumi.String(b.s.secretPrefix + part), Description: pulumi.String(description), Tags: b.tags(""),
 	}
 	if b.s.disposable {
 		args.RecoveryWindowInDays = pulumi.Int(0)
 	}
-	secret, err := secretsmanager.NewSecret(b.ctx, b.s.logical(part), args, b.child...)
+	secret, err := secretsmanager.NewSecret(b.ctx, b.s.logical(part), args, withOpts(b.child, opts...)...)
 	if err != nil {
 		return pulumi.StringOutput{}, err
 	}
-	if _, err := secretsmanager.NewSecretVersion(b.ctx, b.s.logical(part+"-version"), &secretsmanager.SecretVersionArgs{
+	version, err := secretsmanager.NewSecretVersion(b.ctx, b.s.logical(part+"-version"), &secretsmanager.SecretVersionArgs{
 		SecretId: secret.ID(), SecretString: pulumi.ToSecret(value).(pulumi.StringOutput),
-	}, b.child...); err != nil {
+	}, b.child...)
+	if err != nil {
 		return pulumi.StringOutput{}, err
 	}
+	b.secretVersions = append(b.secretVersions, version)
 	if err := b.restrictSecret(part, secret, b.roles.execution); err != nil {
 		return pulumi.StringOutput{}, err
 	}

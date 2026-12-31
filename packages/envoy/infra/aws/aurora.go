@@ -1,6 +1,9 @@
 package aws
 
 import (
+	"slices"
+
+	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/cloudwatch"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ec2"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/iam"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/kms"
@@ -76,7 +79,7 @@ func (b *dispatchBuild) newAurora() (databaseServer, error) {
 		ClusterIdentifier:        pulumi.String(s.physical("db")),
 		Engine:                   pulumi.String("aurora-postgresql"),
 		EngineMode:               pulumi.String("provisioned"),
-		EngineVersion:            pulumi.String(auroraEngineVersion),
+		EngineVersion:            pulumi.String(s.databaseEngineVersion),
 		AllowMajorVersionUpgrade: pulumi.Bool(true),
 		ApplyImmediately:         pulumi.Bool(true),
 		MasterUsername:           pulumi.String(auroraMasterUsername),
@@ -88,7 +91,7 @@ func (b *dispatchBuild) newAurora() (databaseServer, error) {
 		},
 		StorageEncrypted:      pulumi.Bool(true),
 		DeletionProtection:    pulumi.Bool(s.protect),
-		BackupRetentionPeriod: pulumi.Int(7),
+		BackupRetentionPeriod: pulumi.Int(14),
 		CopyTagsToSnapshot:    pulumi.Bool(true),
 		Tags:                  tags,
 	}
@@ -104,17 +107,15 @@ func (b *dispatchBuild) newAurora() (databaseServer, error) {
 	if err != nil {
 		return databaseServer{}, err
 	}
-	writer, err := rds.NewClusterInstance(b.ctx, s.logical("db-writer"), &rds.ClusterInstanceArgs{
-		ClusterIdentifier:  cluster.ID(),
-		Identifier:         pulumi.String(s.physical("db-writer")),
-		InstanceClass:      pulumi.String("db.serverless"),
-		Engine:             rds.EngineTypeAuroraPostgresql,
-		EngineVersion:      pulumi.String(auroraEngineVersion),
-		PubliclyAccessible: pulumi.Bool(false),
-		Tags:               tags,
-	}, withOpts(b.child, pulumi.DeleteBeforeReplace(true))...)
+	writer, err := b.newAuroraInstance(cluster, "db-writer", nil, nil)
 	if err != nil {
 		return databaseServer{}, err
+	}
+	if b.args.DatabaseStandby {
+		zone := b.auroraStandbyZone(writer.AvailabilityZone, cluster.AvailabilityZones)
+		if _, err := b.newAuroraInstance(cluster, "db-standby", zone, pulumi.Int(1)); err != nil {
+			return databaseServer{}, err
+		}
 	}
 	secret := cluster.MasterUserSecrets.Index(pulumi.Int(0)).SecretArn().Elem()
 	var secretPolicy *secretsmanager.SecretPolicy
@@ -143,6 +144,72 @@ func (b *dispatchBuild) newAurora() (databaseServer, error) {
 		masterSecretArn: secret,
 		masterUsername:  auroraMasterUsername,
 		securityGroup:   group.ID().ToStringOutput(),
-		connectRoles:    pulumi.StringArray{}.ToStringArrayOutput(),
 	}, nil
+}
+
+func (b *dispatchBuild) newAuroraInstance(cluster *rds.Cluster, part string, zone pulumi.StringPtrInput, tier pulumi.IntPtrInput) (*rds.ClusterInstance, error) {
+	s := b.s
+	tags := b.tags("-db")
+	instance, err := rds.NewClusterInstance(b.ctx, s.logical(part), &rds.ClusterInstanceArgs{
+		ClusterIdentifier:                  cluster.ID(),
+		Identifier:                         pulumi.String(s.physical(part)),
+		InstanceClass:                      pulumi.String("db.serverless"),
+		Engine:                             rds.EngineTypeAuroraPostgresql,
+		EngineVersion:                      pulumi.String(s.databaseEngineVersion),
+		AvailabilityZone:                   zone,
+		PromotionTier:                      tier,
+		AutoMinorVersionUpgrade:            pulumi.Bool(false),
+		PerformanceInsightsEnabled:         pulumi.Bool(true),
+		PerformanceInsightsRetentionPeriod: pulumi.Int(7),
+		PubliclyAccessible:                 pulumi.Bool(false),
+		Tags:                               tags,
+	}, withOpts(b.child, pulumi.DeleteBeforeReplace(true))...)
+	if err != nil {
+		return nil, err
+	}
+	_, err = cloudwatch.NewMetricAlarm(b.ctx, s.logical(part+"-acu-saturated"), &cloudwatch.MetricAlarmArgs{
+		Name: pulumi.String(s.physical(part + "-acu-saturated")),
+		AlarmDescription: pulumi.String("Dispatch Aurora instance at or above 90% of its capacity for 3 of 4 15-minute periods. " +
+			"Check the instance's top SQL by database load in Performance Insights before raising databaseMaxCapacity."),
+		Namespace:          pulumi.String("AWS/RDS"),
+		MetricName:         pulumi.String("ACUUtilization"),
+		Dimensions:         pulumi.StringMap{"DBInstanceIdentifier": instance.Identifier},
+		Statistic:          pulumi.String("Average"),
+		Period:             pulumi.Int(900),
+		EvaluationPeriods:  pulumi.Int(4),
+		DatapointsToAlarm:  pulumi.Int(3),
+		Threshold:          pulumi.Float64(90),
+		ComparisonOperator: pulumi.String("GreaterThanOrEqualToThreshold"),
+		TreatMissingData:   pulumi.String("missing"),
+		AlarmActions:       pulumi.Array{b.alarmTopic},
+		OkActions:          pulumi.Array{b.alarmTopic},
+		Tags:               tags,
+	}, b.child...)
+	return instance, err
+}
+
+func (b *dispatchBuild) auroraStandbyZone(firstInstanceZone pulumi.StringOutput, clusterZones pulumi.StringArrayOutput) pulumi.StringPtrOutput {
+	zones := []any{firstInstanceZone, clusterZones}
+	for _, subnet := range b.network.subnets {
+		zones = append(zones, ec2.LookupSubnetOutput(b.ctx, ec2.LookupSubnetOutputArgs{
+			Id: subnet.ToStringOutput().ToStringPtrOutput(),
+		}, b.invoke).AvailabilityZone())
+	}
+	return pulumi.All(zones...).ApplyT(func(values []any) (string, error) {
+		first, eligible := values[0].(string), values[1].([]string)
+		if first == "" {
+			return "", core.InputErrorf("databaseStandby", "could not determine the first Aurora instance's Availability Zone")
+		}
+		var standby string
+		for _, value := range values[2:] {
+			zone := value.(string)
+			if zone != first && slices.Contains(eligible, zone) && (standby == "" || zone < standby) {
+				standby = zone
+			}
+		}
+		if standby == "" {
+			return "", core.InputErrorf("databaseStandby", "databaseStandby needs an eligible cluster subnet outside Availability Zone %s", first)
+		}
+		return standby, nil
+	}).(pulumi.StringOutput).ToStringPtrOutput()
 }

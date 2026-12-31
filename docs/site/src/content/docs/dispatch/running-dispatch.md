@@ -1326,14 +1326,11 @@ It is empty by default, so Dispatch trusts no proxy, and a range of length 0, su
 So does an IPv4-mapped IPv6 range, such as `::ffff:10.129.0.0/119`, which no peer is ever inside, since Dispatch reads each peer's address as the IPv4 address it holds: write it as an IPv4 range.
 Do not list a range that covers a peer that is no proxy: that peer could then choose the address that Dispatch logs and limits.
 The setting decides the caller address of each request, which the access log names in `address` and the broker token check's per-address limit counts.
-From a listed proxy, the caller address is the entry second from the right of the one `X-Forwarded-For` line: the client address that a proxy such as Google's internal Application Load Balancer appends before the address of its forwarding rule.
+By default, a request from a listed proxy uses the second entry from the right of the one `X-Forwarded-For` line. Google Cloud's Application Load Balancer appends the client address followed by the forwarding rule address.
 From a listed proxy, an IPv6 client's caller address is the /64 that holds its address, since one host or one site holds a whole /64.
-Dispatch never reads an entry to the left of it, because the caller wrote it.
-A request from a listed proxy whose header that proxy could not have written is answered `400` with the code `FORWARDED_FOR_INVALID`, before any credential is read.
-Such a header is not one line, holds fewer than two entries, or has a second entry from the right that is no IP address.
-So a proxy that appends the client alone cannot be listed.
-A request from any other peer keeps the rightmost `X-Forwarded-For` entry as its caller address, or the connection's own address when there is none.
-On `envoy-infra`'s `gcp:Dispatch`, `trustedProxyRanges` renders the setting.
+Set `DISPATCH_TRUSTED_PROXY_MODE=append` for a proxy that appends the client address alone, such as an AWS Application Load Balancer in `append` mode. Dispatch uses the last entry and accepts an optional port. If that header is absent in `append` mode, Dispatch uses the connection's peer address so load balancer health checks can connect.
+A malformed header from a trusted proxy returns `400 FORWARDED_FOR_INVALID` before Dispatch reads any credential. A connection from any other peer uses the connection's own address and ignores `X-Forwarded-For`.
+Set `trustedProxyRanges` on `gcp:Dispatch` or `listener.trustedProxyRanges` on `aws:Dispatch`. The AWS component selects `append` for trusted load balancer proxies.
 
 Dispatch keeps an idle client connection open for 650 seconds.
 An internal Application Load Balancer keeps an idle connection to a backend for 600 seconds, a value Google fixes, and asks for a backend idle timeout above it.

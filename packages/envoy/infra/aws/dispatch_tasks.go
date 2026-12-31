@@ -14,7 +14,6 @@ import (
 
 const (
 	awsCliImage             = "public.ecr.aws/aws-cli/aws-cli@sha256:bdb0dd07c54dfc7fe6526387dcf23eaab269875a20d647ae4de8196ea04d6bd4"
-	defaultWebDist          = "/srv/dispatch-web"
 	backupKeyPrefix         = "dispatch"
 	databaseTaskWaitMinutes = 30
 	databaseTaskTimeout     = "40m"
@@ -158,69 +157,6 @@ func (b *dispatchBuild) filesPolicy() pulumi.StringOutput {
 	}).(pulumi.StringOutput)
 }
 
-func (b *dispatchBuild) newAssetCopy() error {
-	s := b.s
-	execution, err := b.newTaskRole(dispatchAssetExecutionRole, "-assets")
-	if err != nil {
-		return err
-	}
-	attachment, err := b.attachExecutionPolicy("asset-copy-execution-policy", execution)
-	if err != nil {
-		return err
-	}
-	task, err := b.newTaskRole(dispatchAssetTaskRole, "-assets")
-	if err != nil {
-		return err
-	}
-	write, err := b.inlinePolicy("asset-copy-task-write", task, b.assets.Arn.ApplyT(func(arn string) string {
-		return policyDocument(allow("s3:PutObject", arn+"/assets/*"))
-	}).(pulumi.StringOutput))
-	if err != nil {
-		return err
-	}
-	logs, err := b.logGroup("asset-copy-log-group", s.physical("asset-copy"), 14, "-assets")
-	if err != nil {
-		return err
-	}
-	source, copier, volume := s.logical("asset-source"), s.logical("asset-copy"), s.logical("assets")
-	definitions := pulumi.All(b.assets.Bucket, logs.Name, b.region).ApplyT(func(v []any) string {
-		bucket, group, region := v[0].(string), v[1].(string), v[2].(string)
-		return core.PyJSON([]core.Object{
-			{
-				{Key: "name", Value: source},
-				{Key: "image", Value: b.args.Image},
-				{Key: "essential", Value: false},
-				{Key: "user", Value: "0"},
-				{Key: "entryPoint", Value: []string{"/bin/sh", "-ec"}},
-				{Key: "command", Value: []string{"cp -a " + cmp.Or(b.args.WebDist, defaultWebDist) + "/assets/. /assets"}},
-				{Key: "mountPoints", Value: []core.Object{mountAt(volume, "/assets", false)}},
-				{Key: "logConfiguration", Value: awslogs(group, region, source)},
-			},
-			{
-				{Key: "name", Value: copier},
-				{Key: "image", Value: awsCliImage},
-				{Key: "essential", Value: true},
-				{Key: "entryPoint", Value: []string{"/bin/sh", "-ec"}},
-				{Key: "command", Value: []string{"set -eu\naws s3 cp --recursive /assets \"s3://" + bucket + "/assets\" --no-progress\n"}},
-				{Key: "dependsOn", Value: []core.Object{{{Key: "containerName", Value: source}, {Key: "condition", Value: "SUCCESS"}}}},
-				{Key: "mountPoints", Value: []core.Object{mountAt(volume, "/assets", true)}},
-				{Key: "logConfiguration", Value: awslogs(group, region, copier)},
-			},
-		}, core.PyJSONOptions{EnsureASCII: true})
-	}).(pulumi.StringOutput)
-	copyTask, err := b.fargateDefinition("asset-copy-task", fargateTask{
-		family: s.physical("asset-copy"), cpu: "256", memory: "512", executionRoleArn: execution.Arn, taskRoleArn: task.Arn,
-		containerDefinitions: definitions, tags: b.tags("-assets"),
-	}, scratchVolumes(volume), []pulumi.Resource{attachment, write})
-	if err != nil {
-		return err
-	}
-	b.assetCopy, err = b.runOnce("asset-copy-first-run", copyTask, logs,
-		onceTask{containerName: copier, exitContainer: copier, otherContainers: []string{source}}, "15m",
-		pulumi.Array{copyTask.Arn}, pulumi.DependsOn([]pulumi.Resource{copyTask}))
-	return err
-}
-
 func (b *dispatchBuild) newBackup() error {
 	s := b.s
 	attachment, err := b.attachExecutionPolicy("backup-execution-policy", b.roles.backup)
@@ -271,7 +207,7 @@ func (b *dispatchBuild) newBackup() error {
 		return core.PyJSON([]core.Object{
 			{
 				{Key: "name", Value: dump},
-				{Key: "image", Value: postgresImage},
+				{Key: "image", Value: s.databaseClientImage},
 				{Key: "essential", Value: false},
 				{Key: "entryPoint", Value: []string{"/bin/sh", "-ec"}},
 				{Key: "command", Value: []string{script}},

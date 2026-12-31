@@ -145,10 +145,10 @@ func TestAPreviousTokenIsLoggedOncePerCallerEveryTenMinutes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		logged := warnings(t)
 		tokens := sharedTokens(t, "new-token old-token")
-		authenticate := func(path, forwardedFor, userAgent, token string) {
+		authenticate := func(path, remote, forwardedFor, userAgent, token string) {
 			t.Helper()
 			request := httptest.NewRequest(http.MethodGet, path, nil)
-			request.RemoteAddr = "192.0.2.4:51000"
+			request.RemoteAddr = remote
 			if forwardedFor != "" {
 				request.Header.Set("X-Forwarded-For", forwardedFor)
 			}
@@ -166,10 +166,10 @@ func TestAPreviousTokenIsLoggedOncePerCallerEveryTenMinutes(t *testing.T) {
 			return lines
 		}
 
-		authenticate("/api/v1/whoami", "198.51.100.9, 203.0.113.7", "agent/1", "new-token")
+		authenticate("/api/v1/whoami", "203.0.113.7:51000", "198.51.100.9, 198.51.100.66", "agent/1", "new-token")
 		lineCount(0, "the first value")
 
-		authenticate("/api/v1/whoami", "198.51.100.9, 203.0.113.7", "agent/1", "old-token")
+		authenticate("/api/v1/whoami", "203.0.113.7:51000", "198.51.100.9, 198.51.100.66", "agent/1", "old-token")
 		line := lineCount(1, "the second value")[0]
 		for key, want := range map[string]any{
 			"level":      "WARN",
@@ -183,26 +183,26 @@ func TestAPreviousTokenIsLoggedOncePerCallerEveryTenMinutes(t *testing.T) {
 			}
 		}
 
-		authenticate("/ws/doc/room", "203.0.113.7", "agent/1", "old-token")
-		authenticate("/api/v1/issues", "10.0.0.1, 203.0.113.7", "agent/1", "old-token")
+		authenticate("/ws/doc/room", "203.0.113.7:51001", "198.51.100.67", "agent/1", "old-token")
+		authenticate("/api/v1/issues", "203.0.113.7:51002", "10.0.0.1, 198.51.100.68", "agent/1", "old-token")
 		lineCount(1, "the same caller again")
 
-		authenticate("/api/v1/issues", "203.0.113.7", "agent/2", "old-token")
+		authenticate("/api/v1/issues", "203.0.113.7:51000", "198.51.100.66", "agent/2", "old-token")
 		lineCount(2, "another User-Agent")
-		authenticate("/api/v1/issues", "203.0.113.8", "agent/1", "old-token")
+		authenticate("/api/v1/issues", "203.0.113.8:51000", "198.51.100.66", "agent/1", "old-token")
 		lineCount(3, "another address")
-		authenticate("/api/v1/issues", "", "agent/1", "old-token")
+		authenticate("/api/v1/issues", "192.0.2.4:51000", "", "agent/1", "old-token")
 		if lines := lineCount(4, "no X-Forwarded-For"); lines[3]["address"] != "192.0.2.4" {
 			t.Errorf("without X-Forwarded-For, address = %v, want the connection's 192.0.2.4", lines[3]["address"])
 		}
 
 		synctest.Sleep(callerLogWindow - time.Second)
-		authenticate("/api/v1/whoami", "203.0.113.7", "agent/1", "old-token")
+		authenticate("/api/v1/whoami", "203.0.113.7:51000", "198.51.100.66", "agent/1", "old-token")
 		lineCount(4, "the same caller a second short of ten minutes")
 		synctest.Sleep(time.Second)
-		authenticate("/api/v1/whoami", "203.0.113.7", "agent/1", "old-token")
+		authenticate("/api/v1/whoami", "203.0.113.7:51000", "198.51.100.66", "agent/1", "old-token")
 		lineCount(5, "the same caller ten minutes on")
-		authenticate("/api/v1/whoami", "203.0.113.7", "agent/1", "new-token")
+		authenticate("/api/v1/whoami", "203.0.113.7:51000", "198.51.100.66", "agent/1", "new-token")
 		lineCount(5, "the first value ten minutes on")
 
 		resolved := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)

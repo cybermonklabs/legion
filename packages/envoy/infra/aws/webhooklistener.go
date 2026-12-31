@@ -184,15 +184,19 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 		return nil, err
 	}
 
-	var tokenArn, tokenVersion pulumi.StringOutput
+	var tokenArn pulumi.StringOutput
+	var tokenDependency pulumi.ResourceOption
 	if args.ApiTokenSecretArn != nil {
-		tokenArn, tokenVersion = args.ApiTokenSecretArn.ToStringOutput(), args.ApiTokenSecretVersionId.ToStringOutput()
+		tokenArn = args.ApiTokenSecretArn.ToStringOutput()
+		tokenDependency = dependsOnInput(args.ApiTokenSecretVersionId)
 	} else {
 		token, err := newAPIToken(ctx, name, tags, child)
 		if err != nil {
 			return nil, err
 		}
-		tokenArn, tokenVersion = token.secretArn, token.versionId
+		tokenArn = token.secretArn
+		// The version's ID is unknown when previewing a fresh install.
+		tokenDependency = pulumi.DependsOn([]pulumi.Resource{token.version})
 	}
 
 	var policies []pulumi.Resource
@@ -296,7 +300,7 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 		family: s.family, cpu: s.cpu, memory: s.memory,
 		executionRoleArn: executionRole, taskRoleArn: taskRole,
 		containerDefinitions: definitions, tags: tags,
-	}.args(), append(slices.Clip(child), pulumi.DependsOn(policies), dependsOnInput(tokenVersion))...)
+	}.args(), append(slices.Clip(child), pulumi.DependsOn(policies), tokenDependency)...)
 	if err != nil {
 		return nil, err
 	}

@@ -138,6 +138,15 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TRUSTED_PROXY_RANGES": "192.0.2.0/24,example.com"}, "DISPATCH_TRUSTED_PROXY_RANGES entry 2 of 2 must be a CIDR")
 	},
+	"DISPATCH_TRUSTED_PROXY_MODE": func(t *testing.T) {
+		for value, wantClientLast := range map[string]bool{"": false, "gclb": false, "append": true} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_TRUSTED_PROXY_MODE": value})
+			if options := appContextOptions(boot, routes.AppContextOptions{}); options.AppendProxyClientIP != wantClientLast {
+				t.Errorf("DISPATCH_TRUSTED_PROXY_MODE=%q: router AppendProxyClientIP = %v, want %v", value, options.AppendProxyClientIP, wantClientLast)
+			}
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TRUSTED_PROXY_MODE": "preserve"}, "DISPATCH_TRUSTED_PROXY_MODE must be gclb or append")
+	},
 	"XDG_CONFIG_HOME": func(t *testing.T) {
 		configHome := filepath.Dir(filepath.Dir(writeFile(t, filepath.Join("legion", "envoy.json"),
 			`{"envoy": {"natsUrls": ["nats://from-config-home:4222"]}, "dispatch": {"serverUrl": "https://from-config-home.example"}}`)))

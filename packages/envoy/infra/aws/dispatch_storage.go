@@ -30,17 +30,6 @@ func (b *dispatchBuild) newBuckets() error {
 		return err
 	}
 
-	if b.assets, err = newPrivateBucket(b.ctx, s.logical("asset-store-bucket"), s.logical("asset-store"), privateBucket{
-		physical: b.bucketName("assets"), forceDestroy: true, tags: b.tags("-assets"),
-	}, true, nil, b.child); err != nil {
-		return err
-	}
-	if _, err := s3.NewBucketLifecycleConfiguration(b.ctx, s.logical("asset-store-lifecycle"), &s3.BucketLifecycleConfigurationArgs{
-		Bucket: b.assets.ID(), Rules: s3.BucketLifecycleConfigurationRuleArray{lifecycleRule("expire-assets-after-30d", 30, 0, 0)},
-	}, b.child...); err != nil {
-		return err
-	}
-
 	migration := s.logical("migration-bucket")
 	if b.migration, err = newPrivateBucket(b.ctx, migration, migration, privateBucket{
 		physical: b.bucketName("migration"), forceDestroy: s.disposable, tags: b.tags("-restore"),

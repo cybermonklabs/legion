@@ -118,8 +118,17 @@ func TestDispatchInjectsItsOwnNATSSeedThroughECS(t *testing.T) {
 	env, _ := dispatchContainerOf(t, children)
 	dispatchNatsSeedSetting(t, children, env)
 	for _, task := range children {
-		if task.Type == "aws:ecs/taskDefinition:TaskDefinition" && task.Name != "dispatch-task" {
-			assert.NotContains(t, task.Inputs["containerDefinitions"].StringValue(), dispatchNatsSecret, task.Name)
+		if task.Type != "aws:ecs/taskDefinition:TaskDefinition" {
+			continue
+		}
+		definitions := task.Inputs["containerDefinitions"].StringValue()
+		switch task.Name {
+		case "dispatch-task":
+			// Checked above, including the environment name.
+		case "dispatch-migrate-task":
+			assert.Contains(t, definitions, dispatchNatsSecret, "the release migration validates the same NATS credential")
+		default:
+			assert.NotContains(t, definitions, dispatchNatsSecret, task.Name)
 		}
 	}
 	role := children["dispatch-execution-role"]
@@ -244,6 +253,8 @@ func TestEnvoyDispatchConfigCheckAcceptsTheRenderedECSEnvironment(t *testing.T) 
 					value = "postgres://dispatch:example@127.0.0.1/dispatch?sslmode=disable"
 				case "DISPATCH_APP_PEM_B64":
 					_, value = githubtest.Key(t)
+				case "DISPATCH_PUSH_VAPID_KEY":
+					value = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE"
 				}
 				values[name] = value
 			}

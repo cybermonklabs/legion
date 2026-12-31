@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/pulumi/pulumi-random/sdk/v4/go/random"
+	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
@@ -306,6 +307,39 @@ func TestWebhookListenerWithoutAnAPITokenMakesItsOwn(t *testing.T) {
 		}
 	}
 	require.Equal(t, "arn:example:example-listener-api-token", tokenRef)
+}
+
+func TestWebhookListenerPreviewWaitsForItsAPITokenVersion(t *testing.T) {
+	m := newMocks()
+	m.Preview = true
+	computed := m.Computed
+	m.Computed = func(args pulumi.MockResourceArgs) (string, resource.PropertyMap) {
+		if args.TypeToken == secretVersionType {
+			// A new SecretVersion has no version ID at preview.
+			return "", nil
+		}
+		return computed(args)
+	}
+	err := m.Run(func(ctx *pulumi.Context) error {
+		aws, err := newAWSProvider(ctx)
+		if err != nil {
+			return err
+		}
+		rnd, err := random.NewProvider(ctx, "example-random", nil)
+		if err != nil {
+			return err
+		}
+		_, err = envoyaws.NewWebhookListener(ctx, "example-listener", minimalListenerArgs(), pulumi.Providers(aws, rnd))
+		return err
+	})
+	require.NoError(t, err)
+	children := childrenOf(t, m)
+	const name = "example-listener-api-token-version"
+	requireRegistered(t, children, secretVersionType, name)
+	requireRegistered(t, children, taskDefinitionType, "example-listener-task")
+	version := "urn:pulumi:s::p::" + webhookListenerType + "$" + secretVersionType + "::" + name
+	require.Contains(t, children["example-listener-task"].RPC.GetDependencies(), version,
+		"the saved task definition must depend on the new token version before its ID is known")
 }
 
 func TestWebhookListenerRefusesToMakeATokenWithoutARandomProvider(t *testing.T) {

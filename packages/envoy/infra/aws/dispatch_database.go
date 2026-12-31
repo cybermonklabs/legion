@@ -1,8 +1,10 @@
 package aws
 
 import (
+	"cmp"
 	_ "embed"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,31 +22,91 @@ import (
 
 const postgresImage = "postgres:17.12-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325"
 
+const postgres18Image = "postgres:18.7-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5"
+
+var dispatchEngineVersionPattern = regexp.MustCompile(`^([1-9][0-9]*)\.[0-9]+(\.[0-9]+)?$`)
+
+func resolveDispatchDatabaseSettings(args *DispatchArgs) (engineVersion, clientImage string, minCapacity, maxCapacity float64, err error) {
+	requiredMajor := 17
+	defaultClient := postgresImage
+	if external := args.ExistingDatabaseServer; external != nil {
+		switch {
+		case args.DatabaseEngineVersion != "":
+			return "", "", 0, 0, core.InputErrorf("databaseEngineVersion", "databaseEngineVersion applies only to the Aurora cluster the component creates")
+		case args.DatabaseStandby:
+			return "", "", 0, 0, core.InputErrorf("databaseStandby", "databaseStandby applies only to the Aurora cluster the component creates")
+		case args.DatabaseConnectRoles != nil && external.ConnectRoles != nil:
+			return "", "", 0, 0, core.InputErrorf("databaseConnectRoles", "set either databaseConnectRoles or existingDatabaseServer.connectRoles")
+		}
+		defaultClient = postgres18Image
+	} else {
+		engineVersion = cmp.Or(args.DatabaseEngineVersion, auroraEngineVersion)
+		version := dispatchEngineVersionPattern.FindStringSubmatch(engineVersion)
+		if version == nil {
+			return "", "", 0, 0, core.InputErrorf("databaseEngineVersion", "databaseEngineVersion must be an Aurora PostgreSQL version, such as 17.12 or 18.3")
+		}
+		major, parseErr := strconv.Atoi(version[1])
+		if parseErr != nil || major < 17 {
+			return "", "", 0, 0, core.InputErrorf("databaseEngineVersion", "databaseEngineVersion must be PostgreSQL 17 or newer")
+		}
+		requiredMajor = major
+		if major >= 18 {
+			defaultClient = postgres18Image
+		}
+	}
+	clientImage = cmp.Or(args.DatabaseClientImage, defaultClient)
+	if major := officialPostgresClientMajor(clientImage); major > 0 && major < requiredMajor {
+		return "", "", 0, 0, core.InputErrorf("databaseClientImage", "databaseClientImage uses PostgreSQL %d; use an Alpine-based client image of PostgreSQL %d or newer", major, requiredMajor)
+	}
+	minCapacity, maxCapacity = 0.5, 8
+	if args.DatabaseMinCapacity != nil {
+		minCapacity = *args.DatabaseMinCapacity
+	}
+	if args.DatabaseMaxCapacity != nil {
+		maxCapacity = *args.DatabaseMaxCapacity
+	}
+	if !(minCapacity >= 0 && maxCapacity >= 1 && minCapacity <= maxCapacity && maxCapacity <= 256) {
+		return "", "", 0, 0, core.InputErrorf("databaseMaxCapacity", "the database's capacity %g to %g ACUs is not a range Aurora Serverless v2 takes (0 to 256, max at least 1)", minCapacity, maxCapacity)
+	}
+	return engineVersion, clientImage, minCapacity, maxCapacity, nil
+}
+
 type databaseServer struct {
-	endpoint        pulumi.StringOutput
-	masterValueFrom pulumi.StringOutput
-	masterSecretArn pulumi.StringOutput
-	masterUsername  string
-	securityGroup   pulumi.StringOutput
-	connectRoles    pulumi.StringArrayOutput
+	endpoint          pulumi.StringOutput
+	masterValueFrom   pulumi.StringOutput
+	masterSecretArn   pulumi.StringOutput
+	masterUsername    string
+	securityGroup     pulumi.StringOutput
+	connectRoles      pulumi.StringArrayOutput
+	connectRolesInput string
 }
 
 func (b *dispatchBuild) resolveDatabaseServer() (databaseServer, error) {
+	var db databaseServer
+	roles, field := b.args.DatabaseConnectRoles, "databaseConnectRoles"
 	if e := b.args.ExistingDatabaseServer; e != nil {
-		roles := pulumi.StringArray{}.ToStringArrayOutput()
 		if e.ConnectRoles != nil {
-			roles = e.ConnectRoles.ToStringArrayOutput()
+			roles, field = e.ConnectRoles, "existingDatabaseServer.connectRoles"
 		}
-		return databaseServer{
+		db = databaseServer{
 			endpoint:        e.Endpoint.ToStringOutput(),
 			masterValueFrom: e.MasterSecretArn.ToStringOutput(),
 			masterSecretArn: e.MasterSecretArn.ToStringOutput(),
 			masterUsername:  e.MasterUsername,
 			securityGroup:   e.SecurityGroupId.ToStringOutput(),
-			connectRoles:    roles,
-		}, nil
+		}
+	} else {
+		var err error
+		db, err = b.newAurora()
+		if err != nil {
+			return databaseServer{}, err
+		}
 	}
-	return b.newAurora()
+	if roles == nil {
+		roles = pulumi.StringArray{}
+	}
+	db.connectRoles, db.connectRolesInput = roles.ToStringArrayOutput(), field
+	return db, nil
 }
 
 func percentEncode(s string) string {
@@ -163,9 +225,9 @@ func (b *dispatchBuild) newBootstrap() error {
 	definitions := pulumi.All(b.db.endpoint, b.db.masterValueFrom, b.credentials.Arn, logs.Name, b.db.connectRoles, b.region).
 		ApplyT(func(v []any) (string, error) {
 			roles := v[4].([]string)
-			for _, r := range roles {
+			for i, r := range roles {
 				if !identifierRe.MatchString(r) {
-					return "", fmt.Errorf("%s %s: existingDatabaseServer.connectRoles holds %q, which is not a PostgreSQL role name", dispatchType, s.name, r)
+					return "", fmt.Errorf("%s %s: %s[%d] is not a PostgreSQL role name", dispatchType, s.name, b.db.connectRolesInput, i)
 				}
 			}
 			bundle := ""
@@ -201,12 +263,12 @@ func (b *dispatchBuild) newBootstrap() error {
 	if err != nil {
 		return err
 	}
-	triggers := pulumi.Array{task.Arn, b.db.endpoint, b.db.masterSecretArn, b.credentials.Arn, version.VersionId, pulumi.String(b.args.Image)}
-	if b.args.ExistingDatabaseServer == nil {
-		triggers = append(triggers, pulumi.String(auroraEngineVersion))
+	b.bootstrapTriggers = pulumi.Array{task.Arn, b.db.endpoint, b.db.masterSecretArn, b.credentials.Arn, version.VersionId, pulumi.String(b.args.Image)}
+	if s.databaseEngineVersion != "" {
+		b.bootstrapTriggers = append(b.bootstrapTriggers, pulumi.String(s.databaseEngineVersion))
 	}
 	b.bootstrap, err = b.runOnce("database-bootstrap", task, logs,
-		onceTask{containerName: container, waitMinutes: databaseTaskWaitMinutes}, databaseTaskTimeout, triggers,
+		onceTask{containerName: container, waitMinutes: databaseTaskWaitMinutes}, databaseTaskTimeout, b.bootstrapTriggers,
 		pulumi.DependsOn(append([]pulumi.Resource{task, version}, b.secretPolicies...)), b.keptPolicies())
 	return err
 }

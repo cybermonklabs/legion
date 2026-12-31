@@ -19,35 +19,34 @@ func forwardedRequest(peer string, forwarded []string) *http.Request {
 	return request
 }
 
-func TestAPeerOutsideEveryRangeKeepsTheRightmostEntry(t *testing.T) {
-	const peer = "127.0.0.1:40000"
+func TestAPeerOutsideEveryRangeCannotSetTheClientAddress(t *testing.T) {
+	const peer = "192.0.2.50:40000"
 	for _, list := range []struct {
 		name       string
 		configured []netip.Prefix
 	}{
 		{"no range", nil},
 		{"an empty list", []netip.Prefix{}},
-		{"a range the peer is outside", []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}},
+		{"a range the peer is outside", []netip.Prefix{netip.MustParsePrefix("192.0.2.0/28")}},
 	} {
 		for _, row := range []struct {
 			name      string
 			forwarded []string
-			want      string
 		}{
-			{"one entry the caller wrote", []string{"198.51.100.66"}, "198.51.100.66"},
-			{"a forged line of two entries", []string{"198.51.100.8, 198.51.100.66"}, "198.51.100.66"},
-			{"a forged line of three entries", []string{"198.51.100.8, 203.0.113.7, 198.51.100.66"}, "198.51.100.66"},
-			{"two lines", []string{"198.51.100.8", "203.0.113.7, 198.51.100.66"}, "198.51.100.66"},
-			{"no header", nil, "127.0.0.1"},
+			{"one entry the caller wrote", []string{"198.51.100.66"}},
+			{"a forged line of two entries", []string{"198.51.100.8, 198.51.100.66"}},
+			{"a forged line of three entries", []string{"198.51.100.8, 203.0.113.7, 198.51.100.66"}},
+			{"two lines", []string{"198.51.100.8", "203.0.113.7, 198.51.100.66"}},
+			{"no header", nil},
 		} {
 			t.Run(list.name+", "+row.name, func(t *testing.T) {
 				request := forwardedRequest(peer, row.forwarded)
 				got, err := ResolveForwardedAddress(request, list.configured)
-				if got != row.want || err != nil {
-					t.Errorf("ResolveForwardedAddress from %s with X-Forwarded-For %q under %s = %q, %v; want %q, the rightmost entry (the connection's own address with none)", peer, row.forwarded, list.name, got, err, row.want)
+				if got != "192.0.2.50" || err != nil {
+					t.Errorf("ResolveForwardedAddress from %s with X-Forwarded-For %q under %s = %q, %v; want the socket IP, 192.0.2.50", peer, row.forwarded, list.name, got, err)
 				}
-				if got := ForwardedAddress(request); got != row.want {
-					t.Errorf("ForwardedAddress from %s with X-Forwarded-For %q and no resolved address = %q, want %q", peer, row.forwarded, got, row.want)
+				if got := ForwardedAddress(request); got != "192.0.2.50" {
+					t.Errorf("ForwardedAddress from %s with X-Forwarded-For %q and no resolved address = %q, want the socket IP, 192.0.2.50", peer, row.forwarded, got)
 				}
 			})
 		}

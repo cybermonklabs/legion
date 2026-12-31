@@ -1,8 +1,16 @@
 set -eu
 : "${DISPATCH_DB_PASSWORD:?}"
+dump_version="$(LC_ALL=C pg_dump --version)"
+dump_version="${dump_version#'pg_dump (PostgreSQL) '}"
+dump_major="${dump_version%%[!0-9]*}"
+if [ -z "$dump_major" ]; then
+  echo "databaseClientImage: could not determine the pg_dump major version" >&2
+  exit 1
+fi
 {{.Bundle}}export PGPASSWORD="$DISPATCH_MASTER_PASSWORD"
 psql --set=ON_ERROR_STOP=1 \
   --host="$DISPATCH_DB_HOST" --username="$DISPATCH_MASTER_USERNAME" --dbname=postgres \
+  --set=dispatch_dump_major="$dump_major" \
   --set=dispatch_database="$DISPATCH_DATABASE" \
 {{.Sets}}  --set=dispatch_username="$DISPATCH_DB_USERNAME" <<'SQL'
 \getenv dispatch_password DISPATCH_DB_PASSWORD
@@ -11,6 +19,14 @@ SELECT current_setting('server_version_num')::int < 170000 AS dispatch_server_be
 \if :dispatch_server_below_17
 DO $$ BEGIN
   RAISE EXCEPTION 'Dispatch needs PostgreSQL 17 or later, and this server runs %. An Aurora upgrade to 17 may not have completed. AWS writes the reason to the pg_upgrade log files of the cluster''s writer instance.', current_setting('server_version');
+END $$;
+\endif
+SELECT current_setting('server_version_num')::int / 10000 AS dispatch_server_major \gset
+SELECT :dispatch_dump_major < :dispatch_server_major AS dispatch_client_too_old \gset
+\if :dispatch_client_too_old
+\warn pg_dump major :dispatch_dump_major cannot dump PostgreSQL :dispatch_server_major
+DO $$ BEGIN
+  RAISE EXCEPTION 'databaseClientImage must supply pg_dump from the server''s PostgreSQL major version or newer';
 END $$;
 \endif
 SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'dispatch_database'
@@ -51,6 +67,7 @@ WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'dispatch_reader') \gex
 {{.Grant}}\connect :dispatch_database
 SET search_path = pg_catalog, pg_temp;
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
+CREATE EXTENSION IF NOT EXISTS btree_gin WITH SCHEMA public;
 DO $$ BEGIN
   IF EXISTS (SELECT FROM pg_extension e JOIN pg_available_extensions a ON a.name = e.extname
               WHERE e.extname = 'vector' AND e.extversion <> a.default_version) THEN

@@ -85,6 +85,31 @@ Configure a credential for every caller before applying the upgrade to a server 
 If the server has an anonymous fallback, make each publish and subscribe allow start with a literal subject token.
 Keep JetStream administration on authenticated users.
 
+### Dispatch on Amazon
+
+Provide `listener` for a multi-task deployment. Point `listener.listenerArn` at an HTTPS Application Load Balancer listener with a certificate for `listener.hostname`. Set the load balancer DNS name, ARN suffix, security group and an available rule priority. Give `listener.trustedProxyRanges` the subnets of the proxy addresses and set the load balancer's `routing.http.xff_header_processing.mode` to `append`. For sign-in, set `signIn` to the Cognito pool, identity provider, issuer and admitted group. Dispatch registers the HTTPS `/auth/callback` on the client it creates.
+
+With `tailnet`, the Tailscale sidecar provides HTTPS for its DNS name. Its persisted node identity is held by one API task, so an update of that task interrupts traffic until its replacement is ready. A separate worker can scale independently.
+
+For replicas behind the load balancer, set one `roles` entry with `roles: [all]`, or choose `[api, rooms]` and `[worker]` in two entries. Give each a `name` and either `replicas` or an `autoscaler` with `minReplicas`, `maxReplicas`, and `targetCpuUtilization`. `cpu` uses ECS CPU units and `memory` uses MiB. Set `poolSizes` on each role to tune its PostgreSQL pools. Set `connectionBudget` to the connections reserved for Dispatch. The check includes the migration and all tasks ECS can start during the rollout.
+
+The image supplies `/srv/dispatch-web`, `curl`, and `/bin/sh`.
+The component runs the image's migration once after database bootstrap and before updating the app services, load balancer target group, listener rule, or private DNS.
+Keep the old release serving during compatible migrations.
+The new services wait for `/readyz` before they take traffic.
+Use `startService: false` while restoring data into a new stack, then turn it back on to migrate and start the servers.
+
+Set `databaseStandby: true` for an Aurora instance in a second Availability Zone. With `existingDatabaseServer`, supply the database server and let its owner manage failover. `databaseEngineVersion` selects the version of the managed cluster. `databaseClientImage` applies to bootstrap, dump and restore. For an external server newer than the default PostgreSQL 18 client, configure an Alpine client image at least as new as the server. `databaseConnectRoles` grants database connection permission to existing roles. Keep the database and storage resources in the preview when upgrading, and use the published restore task for recovery.
+
+When Dispatch creates its VPC, each Availability Zone has its own NAT gateway.
+On upgrade, traffic from the second private zone starts using the Elastic IP of its new NAT gateway with the same subnet and route table association.
+Include the new Elastic IP in any external allowlists.
+For a supplied VPC, configure egress routes in each private subnet.
+
+`appSettings` configures issue write policies, inbound identity and route allowlists, GitHub App and verdict settings, browser origins, embedding, profiling and NATS. Set `pushKeySecretArn` to reuse an existing VAPID web push key. Set `legionStateTokens` to `{url, secret}` entries with each project's exact Dispatch origin and its Secrets Manager token ARN. Supply a digest-pinned `mergeWindowImage` and `appSettings.mergeWindowRepos` to enable the private merge-window conflict service.
+
+Use `envoyAwsTokenAudience` for Dispatch's calls to the listener and `broker: {url, audience, awsRoleToken: true}` for calls to the broker's HTTPS API. Use each recipient's configured audience. The broker's endpoint needs a certificate the Dispatch image trusts. The component's task role name is `<namePrefix><component name>-task-role`, under `iamPath`, which defaults to `/<component name>/`. Configure that full role ARN in the listener's AWS allowlist and as `dispatchPrincipal`, and grant it the required operations in the broker. In a single update, form the ARN from the account, path and name so the listener need not wait for the Dispatch component that waits for it. Read back `taskRoleArn` from the component after the update.
+
 ### The AWS provider for `aws:NatsService`
 
 #### The consumer contract

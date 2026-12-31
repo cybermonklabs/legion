@@ -25,7 +25,7 @@ type network struct {
 }
 
 func newNetwork(ctx *pulumi.Context, name string, tags pulumi.StringMap, child []pulumi.ResourceOption,
-	invoke pulumi.InvokeOption,
+	invoke pulumi.InvokeOption, zonalEgress bool,
 ) (*network, error) {
 	zones := awssdk.GetAvailabilityZonesOutput(ctx, awssdk.GetAvailabilityZonesOutputArgs{
 		State: pulumi.String("available"),
@@ -78,29 +78,52 @@ func newNetwork(ctx *pulumi.Context, name string, tags pulumi.StringMap, child [
 	if err != nil {
 		return nil, err
 	}
-	address, err := ec2.NewEip(ctx, name+"-nat-eip", &ec2.EipArgs{Domain: pulumi.String("vpc"), Tags: tags}, child...)
-	if err != nil {
-		return nil, err
+	type routeTable struct {
+		name, kind  string
+		route       ec2.RouteTableRouteArgs
+		subnets     []pulumi.StringInput
+		firstSubnet int
 	}
-	nat, err := ec2.NewNatGateway(ctx, name+"-nat", &ec2.NatGatewayArgs{
-		AllocationId: address.AllocationId,
-		SubnetId:     public[0],
-		Tags:         tags,
-	}, append(append([]pulumi.ResourceOption{}, child...), pulumi.DependsOn([]pulumi.Resource{gateway}))...)
-	if err != nil {
-		return nil, err
+	tables := []routeTable{{
+		name: name + "-public-routes", kind: "public",
+		route: ec2.RouteTableRouteArgs{CidrBlock: pulumi.String("0.0.0.0/0"), GatewayId: gateway.ID()}, subnets: public,
+	}}
+	egress := []pulumi.Resource{}
+	natCount := 1
+	if zonalEgress {
+		natCount = len(private)
 	}
-
-	egress := []pulumi.Resource{nat}
-	for _, table := range []struct {
-		kind    string
-		route   ec2.RouteTableRouteArgs
-		subnets []pulumi.StringInput
-	}{
-		{"public", ec2.RouteTableRouteArgs{CidrBlock: pulumi.String("0.0.0.0/0"), GatewayId: gateway.ID()}, public},
-		{"private", ec2.RouteTableRouteArgs{CidrBlock: pulumi.String("0.0.0.0/0"), NatGatewayId: nat.ID()}, private},
-	} {
-		routes, err := ec2.NewRouteTable(ctx, name+"-"+table.kind+"-routes", &ec2.RouteTableArgs{
+	for i := range natCount {
+		suffix := ""
+		tableName := name + "-private-routes"
+		if i > 0 {
+			suffix = "-" + strconv.Itoa(i)
+			tableName = name + "-private" + suffix + "-route-table"
+		}
+		address, err := ec2.NewEip(ctx, name+"-nat-eip"+suffix, &ec2.EipArgs{Domain: pulumi.String("vpc"), Tags: tags}, child...)
+		if err != nil {
+			return nil, err
+		}
+		nat, err := ec2.NewNatGateway(ctx, name+"-nat"+suffix, &ec2.NatGatewayArgs{
+			AllocationId: address.AllocationId,
+			SubnetId:     public[i],
+			Tags:         tags,
+		}, withOpts(child, pulumi.DependsOn([]pulumi.Resource{gateway}))...)
+		if err != nil {
+			return nil, err
+		}
+		egress = append(egress, nat)
+		tableSubnets := private
+		if zonalEgress {
+			tableSubnets = private[i : i+1]
+		}
+		tables = append(tables, routeTable{
+			name: tableName, kind: "private", subnets: tableSubnets, firstSubnet: i,
+			route: ec2.RouteTableRouteArgs{CidrBlock: pulumi.String("0.0.0.0/0"), NatGatewayId: nat.ID()},
+		})
+	}
+	for _, table := range tables {
+		routes, err := ec2.NewRouteTable(ctx, table.name, &ec2.RouteTableArgs{
 			VpcId:  vpc.ID(),
 			Routes: ec2.RouteTableRouteArray{table.route},
 			Tags:   tags,
@@ -109,7 +132,7 @@ func newNetwork(ctx *pulumi.Context, name string, tags pulumi.StringMap, child [
 			return nil, err
 		}
 		for i, subnet := range table.subnets {
-			association, err := ec2.NewRouteTableAssociation(ctx, name+"-"+table.kind+"-"+strconv.Itoa(i)+"-routes", &ec2.RouteTableAssociationArgs{
+			association, err := ec2.NewRouteTableAssociation(ctx, name+"-"+table.kind+"-"+strconv.Itoa(table.firstSubnet+i)+"-routes", &ec2.RouteTableAssociationArgs{
 				RouteTableId: routes.ID(),
 				SubnetId:     subnet,
 			}, child...)
@@ -132,9 +155,21 @@ type taskNetwork struct {
 func resolveTaskNetwork(ctx *pulumi.Context, name string, vpcId pulumi.StringInput, subnets []pulumi.StringInput,
 	tags pulumi.StringMap, child []pulumi.ResourceOption, invoke pulumi.InvokeOption,
 ) (taskNetwork, error) {
+	return resolveNetworkWithEgress(ctx, name, vpcId, subnets, tags, child, invoke, false)
+}
+
+func resolveDispatchNetwork(ctx *pulumi.Context, name string, vpcId pulumi.StringInput, subnets []pulumi.StringInput,
+	tags pulumi.StringMap, child []pulumi.ResourceOption, invoke pulumi.InvokeOption,
+) (taskNetwork, error) {
+	return resolveNetworkWithEgress(ctx, name, vpcId, subnets, tags, child, invoke, true)
+}
+
+func resolveNetworkWithEgress(ctx *pulumi.Context, name string, vpcId pulumi.StringInput, subnets []pulumi.StringInput,
+	tags pulumi.StringMap, child []pulumi.ResourceOption, invoke pulumi.InvokeOption, zonalEgress bool,
+) (taskNetwork, error) {
 	switch {
 	case len(subnets) == 0:
-		made, err := newNetwork(ctx, name, tags, child, invoke)
+		made, err := newNetwork(ctx, name, tags, child, invoke, zonalEgress)
 		if err != nil {
 			return taskNetwork{}, err
 		}

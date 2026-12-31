@@ -92,6 +92,7 @@ type bootConfig struct {
 	Push                     pushSettings
 	ConversationFrameOrigins []string
 	TrustedProxyRanges       []netip.Prefix
+	AppendProxyClientIP      bool
 	FileStoreBucket          string
 	LargeFileStorage         string
 	ListenAddr               string

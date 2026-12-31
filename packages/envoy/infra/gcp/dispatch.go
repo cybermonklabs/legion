@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -219,6 +218,10 @@ type DispatchArgs struct {
 
 	AdoptedNetwork *DispatchAdoptedNetworkArgs `pulumi:"adoptedNetwork,optional"`
 
+	EnableFileStore bool                        `pulumi:"enableFileStore,optional"`
+	FileStoreBucket pulumi.StringInput          `pulumi:"fileStoreBucket,optional"`
+	DatabaseBackup  *DispatchDatabaseBackupArgs `pulumi:"databaseBackup,optional"`
+
 	ClusterOnly *bool `pulumi:"clusterOnly,optional"`
 
 	Replicas                      *int               `pulumi:"replicas,optional"`
@@ -352,6 +355,9 @@ func (a *DispatchArgs) Annotate(an infer.Annotator) {
 			"Use unique system:serviceaccount:<namespace>:<name>=<issuer name> entries. "+
 			"Requires named oidcIssuer entries and oidcAudience. Unset or empty admits no session move consumers.")
 	an.Describe(&a.AdoptedNetwork, "An externally owned VPC and subnet used by the cluster and Cloud SQL instance managed by this component.")
+	an.Describe(&a.EnableFileStore, "Create a Cloud Storage bucket for Dispatch uploads and grant its Kubernetes service account object create and get. Set without fileStoreBucket.")
+	an.Describe(&a.FileStoreBucket, "Bare name of an externally owned Cloud Storage bucket for Dispatch uploads. Its owner supplies Workload Identity access. Set without enableFileStore.")
+	an.Describe(&a.DatabaseBackup, "Nightly Cloud SQL logical exports to a separate Cloud Storage bucket and an alert if a recent dump cannot be verified.")
 }
 
 // DispatchClusterArgs name the GKE cluster existingCluster runs Dispatch in, as the gcp provider's
@@ -407,11 +413,7 @@ type DispatchProcessArgs struct {
 func (p *DispatchProcessArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "DispatchProcess") }
 
 // DispatchLegionStateTokenArgs is one project's Legion state reader token (legionStateTokens).
-type DispatchLegionStateTokenArgs struct {
-	Project  string             `pulumi:"project"`
-	StateURL string             `pulumi:"stateUrl"`
-	Secret   pulumi.StringInput `pulumi:"secret" provider:"secret"`
-}
+type DispatchLegionStateTokenArgs core.DispatchLegionStateToken
 
 // Annotate names the type gcp:DispatchLegionStateToken in the schema, for the reason
 // NATSUserArgs's gives.
@@ -419,27 +421,10 @@ func (t *DispatchLegionStateTokenArgs) Annotate(a infer.Annotator) {
 	a.SetToken("gcp", "DispatchLegionStateToken")
 }
 
-func dispatchLegionStateTokens(tokens []DispatchLegionStateTokenArgs) (keys []string, urls string, err error) {
-	keys = make([]string, 0, len(tokens))
-	bindings := make([]statetoken.Binding, 0, len(tokens))
-	for i, token := range tokens {
-		if !dispatchProjectKey.MatchString(token.Project) {
-			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens[%d].project %q is no Dispatch project key: %s", i, token.Project, contracts.ProjectKeyRule)
-		}
-		if slices.Contains(keys, token.Project) {
-			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens names project %s twice: Dispatch reads one token file for each project", token.Project)
-		}
-		stateURL, refusal := statetoken.StateURL(token.StateURL)
-		if refusal != "" {
-			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens[%d] (%s).stateUrl %s: it is the daemon URL that project's Legion setting names, the only URL Dispatch presents the token to", i, token.Project, refusal)
-		}
-		if token.Secret == nil {
-			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens[%d] (%s) names no secret: the Secret Manager secret whose value is that project's token", i, token.Project)
-		}
-		keys = append(keys, token.Project)
-		bindings = append(bindings, statetoken.Binding{Project: token.Project, URL: stateURL})
-	}
-	return keys, statetoken.Format(bindings), nil
+func dispatchLegionStateTokens(tokens []DispatchLegionStateTokenArgs) ([]string, string, error) {
+	return core.DispatchLegionStateTokens(tokens, func(token DispatchLegionStateTokenArgs) core.DispatchLegionStateToken {
+		return core.DispatchLegionStateToken(token)
+	})
 }
 
 var dispatchProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
@@ -457,6 +442,9 @@ func dispatchOutageIssueProjects(projects []string) ([]string, error) {
 }
 
 func dispatchSeededInput(args *DispatchArgs) (string, bool) {
+	if input := dispatchBackupSeededInput(args.DatabaseBackup); input != "" {
+		return input, true
+	}
 	for _, value := range []struct {
 		input string
 		value string
@@ -1208,6 +1196,9 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"signInWorkspaceDomains", len(args.SignInWorkspaceDomains) > 0},
 		{"migrateStep", args.MigrateStep},
 		{"migrateDeadlineSeconds", args.MigrateDeadlineSeconds != nil},
+		{"enableFileStore", args.EnableFileStore},
+		{"fileStoreBucket", args.FileStoreBucket != nil},
+		{"databaseBackup", args.DatabaseBackup != nil},
 		{"parentStatusRuleProjects", len(args.ParentStatusRuleProjects) > 0},
 		{"issueCreateScope", args.IssueCreateScope},
 		{"requireOutsideTaskArchitectSession", args.RequireOutsideTaskArchitectSession},
@@ -1929,6 +1920,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return newDispatchClusterOnlySettings(args)
 	}
 	if err := refuseDispatchHostname(args.Hostname); err != nil {
+		return dispatchSettings{}, err
+	}
+	if err := validateDispatchStorage(args); err != nil {
 		return dispatchSettings{}, err
 	}
 	tailnetGroup, signInGroup := dispatchTailnetInputs(args, false), dispatchSignInInputs(args)
@@ -2893,7 +2887,7 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 	if err != nil {
 		return nil, err
 	}
-	uids, err := newDispatchKubernetes(ctx, comp, name, args, s, cloud, database)
+	uids, err := newDispatchKubernetes(ctx, comp, name, args, s, cloud, database, gcpProvider)
 	if err != nil {
 		return nil, err
 	}

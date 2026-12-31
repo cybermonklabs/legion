@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"log/slog"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -20,12 +19,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// cloudWatchMatches reports whether CloudWatch Logs' filter pattern counts line, for the two
-// kinds of pattern aws:Dispatch registers: a quoted term, which matches a line holding it, and a
-// space-delimited pattern, `[a, b=x, c=%re%, d=x*, ...]`, whose fields name the line's
-// whitespace-separated words in order. A field with no `=` matches any word, `=x` the word x,
-// `=x*` a word starting with x, `=%re%` a word re matches, and a last `...` any further words;
-// without it the line has exactly as many words as the pattern has fields.
 func cloudWatchMatches(t *testing.T, pattern, line string) bool {
 	t.Helper()
 	if strings.HasPrefix(pattern, `"`) {
@@ -33,37 +26,7 @@ func cloudWatchMatches(t *testing.T, pattern, line string) bool {
 		require.True(t, ok && term != "" && !strings.Contains(term, `"`), "a single quoted term: %q", pattern)
 		return strings.Contains(line, term)
 	}
-	body, ok := strings.CutPrefix(pattern, "[")
-	require.True(t, ok, "pattern %q is a quoted term or a space-delimited pattern", pattern)
-	body, ok = strings.CutSuffix(body, "]")
-	require.True(t, ok, "space-delimited pattern %q ends with ]", pattern)
-	require.False(t, strings.ContainsAny(body, "&|{}"), "the matcher only reads individual field tests")
-	fields := strings.Split(body, ",")
-	words := strings.Fields(line)
-	rest := false
-	if last := strings.TrimSpace(fields[len(fields)-1]); last == "..." {
-		rest, fields = true, fields[:len(fields)-1]
-	}
-	if len(words) < len(fields) || (!rest && len(words) != len(fields)) {
-		return false
-	}
-	for i, field := range fields {
-		_, want, named := strings.Cut(strings.TrimSpace(field), "=")
-		switch {
-		case !named:
-		case strings.HasPrefix(want, "%") && strings.HasSuffix(want, "%") && len(want) > 1:
-			if !regexp.MustCompile(want[1 : len(want)-1]).MatchString(words[i]) {
-				return false
-			}
-		case strings.HasSuffix(want, "*"):
-			if !strings.HasPrefix(words[i], strings.TrimSuffix(want, "*")) {
-				return false
-			}
-		case words[i] != want:
-			return false
-		}
-	}
-	return true
+	return filterMatches(t, pattern, line)
 }
 
 func dispatchFilter(t *testing.T, children map[string]pulumitest.Registration, name string) string {
@@ -124,17 +87,9 @@ func TestDispatchLogFiltersCountTheLinesDispatchWrites(t *testing.T) {
 		require.False(t, filterMatches(t, poolJSONPattern, line), "the JSON filter counts no text line: %s", line)
 	}
 
-	// Dispatch no longer owns the stream. Its registered filter still recognizes lines from
-	// older Dispatch binaries that reconciled the stream and wrote the warning.
-	const legacyMessage = "envoy nats stream subject replaced by an overlapping one"
-	legacyLine := `time=fixture level=WARN msg="` + legacyMessage + `" dropped=notifications.legion.example.> kept=[notifications.legion.>]`
-	legacyPattern := dispatchFilter(t, children, "stream-subject-dropped-filter")
-	require.True(t, cloudWatchMatches(t, legacyPattern, legacyLine))
-	requireDispatchFilterControls(t, legacyPattern, legacyLine, "WARN", legacyMessage)
-	legacyJSONLine := `{"time":"fixture","severity":"WARNING","message":"` + legacyMessage + `","dropped":"notifications.legion.example.>","kept":["notifications.legion.>"]}`
-	legacyJSONPattern := dispatchFilter(t, children, "stream-subject-dropped-json-filter")
-	require.True(t, filterMatches(t, legacyJSONPattern, legacyJSONLine))
-	requireDispatchJSONFilterControls(t, legacyJSONPattern, legacyJSONLine, "WARNING", legacyMessage)
+	for _, name := range []string{"dispatch-stream-subject-dropped", "dispatch-stream-subject-dropped-filter", "dispatch-stream-subject-dropped-json-filter"} {
+		assertNotRegistered(t, children, name)
+	}
 }
 
 func requireDispatchJSONFilterControls(t *testing.T, pattern, line, severity, message string) {
@@ -184,8 +139,14 @@ func TestDispatchRegistersTheRenderedFilters(t *testing.T) {
 			require.NoError(t, json.Unmarshal(stdout.Bytes(), &rendered))
 
 			want := []expectation{
-				{"stream-subject-dropped-filter", "stream-subject-dropped", "StreamSubjectsDropped"},
-				{"stream-subject-dropped-json-filter", "stream-subject-dropped", "StreamSubjectsDropped"},
+				{"index-build-failed-filter", "index-build-failed", "IndexBuildFailed"},
+				{"index-build-failed-json-filter", "index-build-failed", "IndexBuildFailed"},
+				{"index-build-overdue-filter", "index-build-overdue", "IndexBuildOverdue"},
+				{"index-build-overdue-json-filter", "index-build-overdue", "IndexBuildOverdue"},
+				{"outbox-inbox-refused-filter", "outbox-inbox-refused", "OutboxInboxRefused"},
+				{"outbox-inbox-refused-json-filter", "outbox-inbox-refused", "OutboxInboxRefused"},
+				{"search-coverage-reported-filter", "search-coverage-silent", "SearchCoverageReported"},
+				{"search-coverage-reported-json-filter", "search-coverage-silent", "SearchCoverageReported"},
 				{"nested-pool-acquire-filter", "nested-pool-acquire", "NestedPoolAcquire"},
 				{"nested-pool-acquire-json-filter", "nested-pool-acquire", "NestedPoolAcquire"},
 			}
@@ -195,10 +156,15 @@ func TestDispatchRegistersTheRenderedFilters(t *testing.T) {
 				})
 			}
 			require.Len(t, rendered, len(want))
-			for i, w := range want {
-				require.Equal(t, "dispatch-"+w.filter, rendered[i].LogicalName)
-				require.Equal(t, w.metric, rendered[i].MetricName)
-				require.Equal(t, namespace, rendered[i].MetricNamespace)
+			byName := make(map[string]rendering.MetricFilter, len(rendered))
+			for _, filter := range rendered {
+				byName[filter.LogicalName] = filter
+			}
+			for _, w := range want {
+				f, ok := byName["dispatch-"+w.filter]
+				require.True(t, ok, "renderer includes %s", w.filter)
+				require.Equal(t, w.metric, f.MetricName)
+				require.Equal(t, namespace, f.MetricNamespace)
 				a, ok := children["dispatch-"+w.alarm]
 				require.True(t, ok, "aws:Dispatch registers %s", w.alarm)
 				require.Equal(t, metricAlarmType, a.Type)
@@ -220,4 +186,108 @@ func TestDispatchRegistersTheRenderedFilters(t *testing.T) {
 			require.ElementsMatch(t, registered, rendered)
 		})
 	}
+}
+
+func assertNotRegistered(t *testing.T, children map[string]pulumitest.Registration, name string) {
+	t.Helper()
+	_, found := children[name]
+	if found {
+		t.Errorf("unexpected resource %s", name)
+	}
+}
+
+func TestDispatchSearchCoverageAlarmUsesTheWorkerHeartbeat(t *testing.T) {
+	t.Parallel()
+	children, err := runDefaultDispatch(t, minimalDispatchArgs())
+	require.NoError(t, err)
+
+	alarm := children["dispatch-search-coverage-silent"]
+	require.Equal(t, metricAlarmType, alarm.Type)
+	require.Equal(t, "SearchCoverageReported", alarm.Inputs["metricName"].StringValue())
+	require.Equal(t, "Sum", alarm.Inputs["statistic"].StringValue())
+	require.Equal(t, 1.0, alarm.Inputs["threshold"].NumberValue())
+	require.Equal(t, "LessThanThreshold", alarm.Inputs["comparisonOperator"].StringValue())
+	require.Equal(t, "breaching", alarm.Inputs["treatMissingData"].StringValue())
+	require.Equal(t, 900.0, alarm.Inputs["period"].NumberValue())
+	require.Equal(t, 4.0, alarm.Inputs["evaluationPeriods"].NumberValue())
+	require.Equal(t, 4.0, alarm.Inputs["datapointsToAlarm"].NumberValue())
+
+	backup := children["dispatch-backup-dump-absent"]
+	require.Equal(t, metricAlarmType, backup.Type)
+	require.Equal(t, "DumpBytes", backup.Inputs["metricName"].StringValue())
+	require.Equal(t, "Dispatch/dispatch-backup", backup.Inputs["namespace"].StringValue())
+	require.Equal(t, "breaching", backup.Inputs["treatMissingData"].StringValue())
+}
+
+func TestDispatchSplitRolesWatchErrorsFromBothGroupsAndCoverageFromWorkers(t *testing.T) {
+	t.Parallel()
+	args := minimalDispatchArgs()
+	args.Roles = []envoyaws.DispatchRoleArgs{
+		{Name: "web", Roles: []string{"api", "rooms"}, Replicas: new(1)},
+		{Name: "jobs", Roles: []string{"worker"}, Replicas: new(2)},
+	}
+	children, err := runDefaultDispatch(t, args)
+	require.NoError(t, err)
+
+	logGroups := map[string][]string{}
+	for _, resource := range children {
+		if resource.Type != metricFilterType {
+			continue
+		}
+		metric := resource.Inputs["metricTransformation"].ObjectValue()
+		name := metric["name"].StringValue()
+		logGroups[name] = append(logGroups[name], resource.Inputs["logGroupName"].StringValue())
+		require.Equal(t, "Dispatch/dispatch", metric["namespace"].StringValue())
+		require.Equal(t, "1", metric["value"].StringValue())
+		require.Equal(t, "0", metric["defaultValue"].StringValue())
+	}
+	bothGroups := []string{"/ecs/dispatch", "/ecs/dispatch", "/ecs/dispatch-worker", "/ecs/dispatch-worker"}
+	for alarm, metric := range map[string]string{
+		"nested-pool-acquire":  "NestedPoolAcquire",
+		"index-build-failed":   "IndexBuildFailed",
+		"index-build-overdue":  "IndexBuildOverdue",
+		"outbox-inbox-refused": "OutboxInboxRefused",
+	} {
+		require.ElementsMatch(t, bothGroups, logGroups[metric], metric)
+		r := children["dispatch-"+alarm]
+		require.Equal(t, metricAlarmType, r.Type)
+		require.Equal(t, metric, r.Inputs["metricName"].StringValue())
+		require.Equal(t, "Dispatch/dispatch", r.Inputs["namespace"].StringValue())
+		require.Equal(t, "Sum", r.Inputs["statistic"].StringValue())
+		require.Equal(t, "GreaterThanOrEqualToThreshold", r.Inputs["comparisonOperator"].StringValue())
+		require.Equal(t, "notBreaching", r.Inputs["treatMissingData"].StringValue())
+		require.Equal(t, 1.0, r.Inputs["threshold"].NumberValue())
+	}
+	require.ElementsMatch(t, []string{"/ecs/dispatch-worker", "/ecs/dispatch-worker"}, logGroups["SearchCoverageReported"])
+	var alarmNames []string
+	for name, resource := range children {
+		if resource.Type == metricAlarmType && resource.Inputs["metricName"].IsString() &&
+			resource.Inputs["metricName"].StringValue() == "SearchCoverageReported" {
+			alarmNames = append(alarmNames, name)
+		}
+	}
+	require.Equal(t, []string{"dispatch-search-coverage-silent"}, alarmNames)
+}
+
+func TestDispatchAlarmUpgradeReusesTheRetiredRegexFilterSlot(t *testing.T) {
+	t.Parallel()
+	children, err := runDefaultDispatch(t, minimalDispatchArgs())
+	require.NoError(t, err)
+	replacement := children["dispatch-index-build-failed-filter"]
+	require.Equal(t, metricFilterType, replacement.Type)
+	require.True(t, replacement.RPC.GetDeleteBeforeReplace())
+	require.Len(t, replacement.RPC.GetAliases(), 1)
+	prior := replacement.RPC.GetAliases()[0].GetSpec()
+	require.NotNil(t, prior)
+	require.Equal(t, "dispatch-stream-subject-dropped-filter", prior.GetName())
+
+	regexFilters := 0
+	for _, resource := range children {
+		if resource.Type == metricFilterType && resource.Inputs["logGroupName"].StringValue() == "/ecs/dispatch" &&
+			strings.Contains(resource.Inputs["pattern"].StringValue(), "%") {
+			regexFilters++
+		}
+	}
+	require.Positive(t, regexFilters)
+	require.LessOrEqual(t, regexFilters, 5, "CloudWatch regex-bearing filters allowed in one log group")
 }

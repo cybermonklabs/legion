@@ -3,6 +3,9 @@ package aws
 import (
 	"cmp"
 	"fmt"
+	"maps"
+	"slices"
+	"path"
 	"strconv"
 	"strings"
 
@@ -10,7 +13,6 @@ import (
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ecs"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/lb"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/servicediscovery"
-	"github.com/pulumi/pulumi-command/sdk/go/command/local"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/sjawhar/envoy/infra/aws/rendering"
@@ -40,6 +42,9 @@ func (b *dispatchBuild) newService() error {
 	if err != nil {
 		return err
 	}
+	if b.mergeWindow, err = b.newMergeWindow(); err != nil {
+		return err
+	}
 	if b.roles.task, err = b.newTaskRole(dispatchTaskRole, ""); err != nil {
 		return err
 	}
@@ -47,11 +52,18 @@ func (b *dispatchBuild) newService() error {
 	if err != nil {
 		return err
 	}
-	readArns := []any{b.credentials.Arn, b.secrets.signingKey}
+	readArns := []any{b.credentials.Arn, b.secrets.signingKey, b.secrets.pushKey}
 	if args.SignIn != nil {
 		readArns = append(readArns, b.secrets.signInClientSecret)
 	}
 	readArns = append(readArns, b.secrets.agentToken, args.EnvoyApiTokenSecretArn)
+	for _, token := range args.LegionStateTokens {
+		readArns = append(readArns, token.Secret)
+	}
+	appSecrets := args.AppSettings.secretInputs()
+	for _, name := range slices.Sorted(maps.Keys(appSecrets)) {
+		readArns = append(readArns, appSecrets[name])
+	}
 	if args.NatsSeedSecretArn != nil {
 		readArns = append(readArns, args.NatsSeedSecretArn)
 	}
@@ -84,12 +96,6 @@ func (b *dispatchBuild) newService() error {
 			return err
 		}
 	}
-	assetRead, err := b.inlinePolicy("task-asset-read", b.roles.task, b.assets.Arn.ApplyT(func(arn string) string {
-		return policyDocument(allow("s3:ListBucket", arn), allow("s3:GetObject", arn+"/assets/*"))
-	}).(pulumi.StringOutput))
-	if err != nil {
-		return err
-	}
 	filesAccess, err := b.inlinePolicy("task-files-access", b.roles.task, b.filesPolicy())
 	if err != nil {
 		return err
@@ -106,110 +112,111 @@ func (b *dispatchBuild) newService() error {
 		return err
 	}
 
-	var rule *lb.ListenerRule
-	if l := args.Listener; l != nil {
-		if rule, err = b.newTargetGroup(l); err != nil {
-			return err
-		}
-	}
-
-	definitions := b.containerDefinitions(logs)
 	volumes := ecs.TaskDefinitionVolumeArray{}
-	if args.Broker != nil {
+	legacyBrokerToken := args.Broker != nil && !args.Broker.AwsRoleToken
+	if legacyBrokerToken {
 		volumes = append(volumes, scratchVolumes(brokerCallerContainer)...)
 	}
+	if len(args.LegionStateTokens) > 0 {
+		volumes = append(volumes, scratchVolumes(dispatchStateTokensContainer)...)
+	}
 	waits := []pulumi.Resource{attachment, read}
+	tokens := b.awsRoleTokens()
+	if len(tokens) > 0 {
+		audiences := make([]string, 0, len(tokens))
+		for _, token := range tokens {
+			audiences = append(audiences, token.audience)
+			volumes = append(volumes, scratchVolumes(token.name)...)
+		}
+		mint, err := b.inlinePolicy("task-mint-role-token", b.roles.task, pulumi.String(awsRoleTokenPolicy(audiences...)))
+		if err != nil {
+			return err
+		}
+		waits = append(waits, mint)
+	}
 	if exec != nil {
 		waits = append(waits, exec)
 	}
-	waits = append(waits, assetRead, filesAccess, bedrock)
+	waits = append(waits, filesAccess, bedrock)
 	waits = append(waits, b.secretPolicies...)
-	var tailnetState *tailnetNodeState
-	if args.Tailnet != nil {
-		if tailnetState, err = newTailnetNodeState(b.ctx, s.name, b.tags, filesystemPlace{
-			vpcId: b.vpcId, subnets: b.network.subnets, taskGroup: b.taskGroup,
-		}, b.roles.task, b.child); err != nil {
+	waits = append(waits, b.secretVersions...)
+	migration, err := b.newMigration(volumes, waits)
+	if err != nil {
+		return err
+	}
+	afterMigration := pulumi.DependsOn([]pulumi.Resource{migration})
+	var rule *lb.ListenerRule
+	if l := args.Listener; l != nil {
+		if rule, err = b.newTargetGroup(l, afterMigration); err != nil {
 			return err
 		}
-		waits = append(waits, tailnetState.write)
-		volumes = append(volumes, tailnetState.volume())
 	}
-	task, err := b.fargateDefinition("task", fargateTask{
-		family: s.physical(""), cpu: "1024", memory: "4096", executionRoleArn: b.roles.execution.Arn, taskRoleArn: b.roles.task.Arn,
-		containerDefinitions: definitions, tags: b.tags(""),
-	}, volumes, waits, b.keptPolicies())
-	if err != nil {
-		return err
-	}
-
-	serviceArgs := &ecs.ServiceArgs{
-		Cluster:                       b.cluster,
-		TaskDefinition:                task.Arn,
-		DesiredCount:                  pulumi.Int(1),
-		LaunchType:                    pulumi.String("FARGATE"),
-		EnableExecuteCommand:          pulumi.Bool(args.EcsExec),
-		WaitForSteadyState:            pulumi.Bool(true),
-		HealthCheckGracePeriodSeconds: pulumi.Int(core.DispatchStartupBudgetSeconds + dispatchProbeRecoverySeconds),
-		NetworkConfiguration: ecs.ServiceNetworkConfigurationArgs{
-			Subnets: b.subnetIds, SecurityGroups: pulumi.StringArray{b.taskGroup}, AssignPublicIp: pulumi.Bool(false),
-		},
-		Tags: b.tags(""),
-	}
-	serviceWaits := []pulumi.Resource{b.assetCopy, b.bootstrap}
-	if rule != nil {
-		serviceArgs.LoadBalancers = ecs.ServiceLoadBalancerArray{ecs.ServiceLoadBalancerArgs{
-			TargetGroupArn: b.targetGroup.arn, ContainerName: pulumi.String(s.name), ContainerPort: pulumi.Int(dispatchPort),
-		}}
-		serviceWaits = append(serviceWaits, rule)
-	}
-	if tailnetState != nil {
-		serviceWaits = append(serviceWaits, tailnetState.oneTaskAtATime(serviceArgs)...)
-	}
+	serviceWaits := []pulumi.Resource{b.bootstrap, migration}
 	serviceWaits = append(serviceWaits, b.network.egress()...)
 	serviceWaits = append(serviceWaits, b.groupRules...)
-	b.service, err = ecs.NewService(b.ctx, s.logical("service"), serviceArgs, withOpts(b.child,
-		pulumi.DependsOn(serviceWaits),
-		pulumi.IgnoreChanges([]string{"desiredCount"}),
-		pulumi.Timeouts(&pulumi.CustomTimeouts{Create: "45m", Update: "45m"}),
-	)...)
+	if b.mergeWindow != nil {
+		serviceWaits = append(serviceWaits, b.mergeWindow.service)
+	}
+	logGroups := []dispatchAlarmLogGroup{{
+		logs: logs, reportsSearchCoverage: s.serviceRoles.Worker == nil, writesBrokerCallerToken: legacyBrokerToken,
+	}}
+	if worker := s.serviceRoles.Worker; worker != nil {
+		workerLogs, err := b.logGroup("worker-log-group", s.physical("worker"), 14, "-worker")
+		if err != nil {
+			return err
+		}
+		logGroups = append(logGroups, dispatchAlarmLogGroup{
+			name: "worker", logs: workerLogs, reportsSearchCoverage: true, writesBrokerCallerToken: legacyBrokerToken,
+		})
+		service, err := b.newAppService("worker-", worker, workerLogs, volumes, waits, serviceWaits, nil)
+		if err != nil {
+			return err
+		}
+		serviceWaits = append(serviceWaits, service)
+	}
+	if args.Tailnet != nil {
+		tailnet, err := newTailnetNodeState(b.ctx, s.name, b.tags, filesystemPlace{
+			vpcId: b.vpcId, subnets: b.network.subnets, taskGroup: b.taskGroup,
+		}, b.roles.task, b.child)
+		if err != nil {
+			return err
+		}
+		waits = append(waits, tailnet.write)
+		volumes = append(volumes, tailnet.volume())
+		serviceWaits = append(serviceWaits, tailnet.fs.ready()...)
+	}
+	b.service, err = b.newAppService("", s.serviceRoles.API, logs, volumes, waits, serviceWaits, rule)
 	if err != nil {
 		return err
 	}
-	start := pulumi.All(b.cluster, b.service.Name, b.region).ApplyT(func(v []any) string {
-		return startIfStoppedScript(v[0].(string), v[1].(string), v[2].(string), []string{s.physical("restore"), s.physical("backup")})
-	}).(pulumi.StringOutput)
-	if _, err := local.NewCommand(b.ctx, s.logical("start-if-stopped"), &local.CommandArgs{
-		Create: start, Update: start, Interpreter: pulumi.ToStringArray([]string{"/bin/bash", "-c"}), Triggers: pulumi.Array{task.Arn},
-	}, withOpts(b.child, pulumi.DependsOn([]pulumi.Resource{b.service}))...); err != nil {
+	if err := b.newPrivateDns(afterMigration); err != nil {
 		return err
 	}
-	roll := pulumi.All(b.cluster, b.service.Name, b.region, b.credentialsVersion.VersionId).ApplyT(func(v []any) string {
-		return rollOnNewLoginScript(v[0].(string), v[1].(string), v[2].(string), v[3].(string))
-	}).(pulumi.StringOutput)
-	if _, err := local.NewCommand(b.ctx, s.logical("roll-on-new-login"), &local.CommandArgs{
-		Create: pulumi.String("true"), Update: roll, Interpreter: pulumi.ToStringArray([]string{"/bin/bash", "-c"}),
-	}, withOpts(b.child, pulumi.DependsOn([]pulumi.Resource{b.service, b.bootstrap}))...); err != nil {
+	if err := b.newLogAlarms(logGroups); err != nil {
 		return err
 	}
-	if err := b.newPrivateDns(); err != nil {
-		return err
+	if len(tokens) > 0 {
+		if err := b.newRoleTokenAlarm(); err != nil {
+			return err
+		}
 	}
-	return b.newAlarms(logs)
+	return b.newServiceAlarms()
 }
 
-func (b *dispatchBuild) newTargetGroup(l *DispatchListenerArgs) (*lb.ListenerRule, error) {
+func (b *dispatchBuild) newTargetGroup(l *DispatchListenerArgs, dependency pulumi.ResourceOption) (*lb.ListenerRule, error) {
 	s := b.s
+	opts := append(slices.Clip(b.child), dependency)
 	group, err := lb.NewTargetGroup(b.ctx, s.logical("target-group"), &lb.TargetGroupArgs{
 		Name: pulumi.String(s.physical("tg")), TargetType: pulumi.String("ip"), Port: pulumi.Int(dispatchPort),
 		Protocol: pulumi.String("HTTP"), VpcId: b.vpcId, DeregistrationDelay: pulumi.Int(30),
 		HealthCheck: lb.TargetGroupHealthCheckArgs{
 			Enabled: pulumi.Bool(true), HealthyThreshold: pulumi.Int(2), UnhealthyThreshold: pulumi.Int(3),
-			Interval: pulumi.Int(30), Matcher: pulumi.String("200-399"), Path: pulumi.String("/healthz"),
+			Interval: pulumi.Int(30), Matcher: pulumi.String("200"), Path: pulumi.String("/readyz"),
 			Port: pulumi.String(strconv.Itoa(dispatchPort)), Protocol: pulumi.String("HTTP"),
 		},
 		Stickiness: lb.TargetGroupStickinessArgs{Enabled: pulumi.Bool(true), Type: pulumi.String("lb_cookie"), CookieDuration: pulumi.Int(86400)},
 		Tags:       b.tags(""),
-	}, b.child...)
+	}, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -222,15 +229,23 @@ func (b *dispatchBuild) newTargetGroup(l *DispatchListenerArgs) (*lb.ListenerRul
 			HostHeader: lb.ListenerRuleConditionHostHeaderArgs{Values: pulumi.ToStringArray([]string{l.Hostname})},
 		}},
 		Tags: b.tags(""),
-	}, b.child...)
+	}, opts...)
 }
 
-func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.StringOutput {
+func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup, roleEnv map[string]string, primary, migrate bool) pulumi.StringOutput {
 	s, args := b.s, b.args
 	inputs := pulumi.StringMap{
 		"logGroup": logs.Name, "natsUrl": args.NatsUrl, "credentials": b.credentials.Arn,
 		"signingKey": b.secrets.signingKey, "agentToken": b.secrets.agentToken, "envoyUrl": args.EnvoyUrl,
 		"envoyToken": args.EnvoyApiTokenSecretArn, "filesBucket": b.files.Bucket, "region": b.region,
+	}
+	maps.Copy(inputs, args.AppSettings.inputs())
+	if b.mergeWindow != nil {
+		inputs["mergeWindowUrl"] = b.mergeWindow.url
+	}
+	inputs["pushKey"] = b.secrets.pushKey
+	for i, token := range args.LegionStateTokens {
+		inputs[stateTokenSecretName(i)] = token.Secret
 	}
 	if args.NatsSeedSecretArn != nil {
 		inputs["natsSeed"] = args.NatsSeedSecretArn
@@ -243,10 +258,10 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 	if args.GithubAppPemSecretArn != nil {
 		inputs["appPem"] = b.secrets.appPem
 	}
-	if br := args.Broker; br != nil {
+	if br := args.Broker; br != nil && !br.AwsRoleToken {
 		inputs["eksName"], inputs["eksEndpoint"], inputs["eksCa"] = br.EksClusterName, br.EksClusterEndpoint, br.EksClusterCaData
 	}
-	if args.Tailnet != nil {
+	if primary && !migrate && args.Tailnet != nil {
 		inputs["tailnetSecret"] = args.Tailnet.ClientSecretArn
 	}
 	if es := args.EventStore; es != nil {
@@ -270,6 +285,18 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 			environment("DISPATCH_LISTEN_HOST", "0.0.0.0"),
 			environment("DISPATCH_PORT", strconv.Itoa(dispatchPort)),
 			environment("DISPATCH_IDENTITY", "cookie"),
+			environment("DISPATCH_MIGRATE_STEP", "on"),
+		}
+		appEnv, appSecrets, err := b.appSettings(v)
+		if err != nil {
+			return "", err
+		}
+		env = append(env, appEnv...)
+		for _, name := range slices.Sorted(maps.Keys(roleEnv)) {
+			env = append(env, environment(name, roleEnv[name]))
+		}
+		if primary && !migrate {
+			env = append(env, dispatchFrontDoorProxyEnvironment(args)...)
 		}
 		if args.ProjectOwnerFallback != "" {
 			env = append(env, environment(core.EnvDispatchProjectOwnerFallback, args.ProjectOwnerFallback))
@@ -279,9 +306,6 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 				environment("DISPATCH_SIGNIN_ISSUER", str("issuer")),
 				environment("DISPATCH_SIGNIN_CLIENT_ID", str("clientId")),
 				environment("DISPATCH_SIGNIN_GROUP", args.SignIn.Group))
-		}
-		if args.GithubAppPemSecretArn != nil {
-			env = append(env, environment("DISPATCH_APP_CLIENT_ID", args.GithubAppClientId))
 		}
 		if args.WebDist != "" {
 			env = append(env, environment("DISPATCH_WEB_DIST", args.WebDist))
@@ -314,16 +338,35 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 			}
 		}
 		mounts := []core.Object{}
-		if br := args.Broker; br != nil {
+		if len(args.LegionStateTokens) > 0 {
+			dir := core.DispatchLegionStateTokenDir
 			env = append(env,
-				environment("DISPATCH_AGENT_SECRETS_URL", br.Url),
-				environment("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", brokerCallerTokenFile))
-			mounts = append(mounts, mountAt(brokerCallerContainer, brokerCallerTokenDir, true))
+				environment("DISPATCH_LEGION_STATE_TOKEN_DIR", dir),
+				environment("DISPATCH_LEGION_STATE_TOKEN_URLS", s.legionStateTokenURLs))
+			mounts = append(mounts, mountAt(dispatchStateTokensContainer, dir, true))
+		}
+		if br := args.Broker; br != nil {
+			env = append(env, environment("DISPATCH_AGENT_SECRETS_URL", br.Url))
+			if !br.AwsRoleToken {
+				env = append(env, environment("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", brokerCallerTokenFile))
+				mounts = append(mounts, mountAt(brokerCallerContainer, brokerCallerTokenDir, true))
+			}
+		}
+		tokens := b.awsRoleTokens()
+		var dependencies []core.Object
+		for _, token := range tokens {
+			if token.setting != "" {
+				env = append(env, environment(token.setting, path.Join(token.directory, "token")))
+			}
+			mounts = append(mounts, mountAt(token.name, token.directory, true))
+			dependencies = append(dependencies, core.Object{{Key: "containerName", Value: token.name}, {Key: "condition", Value: "HEALTHY"}})
 		}
 		secrets := []core.Object{
 			secretFrom("DATABASE_URL", str("credentials")+":database_url::"),
 			secretFrom("DISPATCH_SIGNING_KEY", str("signingKey")),
+			secretFrom("DISPATCH_PUSH_VAPID_KEY", str("pushKey")),
 		}
+		secrets = append(secrets, appSecrets...)
 		if args.SignIn != nil {
 			secrets = append(secrets, secretFrom("DISPATCH_SIGNIN_CLIENT_SECRET", str("clientSecret")))
 		}
@@ -345,18 +388,42 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 			{Key: "image", Value: args.Image},
 			{Key: "essential", Value: true},
 			{Key: "entryPoint", Value: []string{"/usr/local/bin/envoy-dispatch"}},
-			{Key: "portMappings", Value: []core.Object{{{Key: "containerPort", Value: dispatchPort}, {Key: "protocol", Value: "tcp"}}}},
+			{Key: "logConfiguration", Value: awslogs(group, region, s.name)},
 			{Key: "environment", Value: env},
 			{Key: "mountPoints", Value: mounts},
 			{Key: "secrets", Value: secrets},
-			{Key: "healthCheck", Value: core.Object{
-				{Key: "command", Value: []string{"CMD-SHELL", "curl -sf http://$(hostname -i | cut -d' ' -f1):" + strconv.Itoa(dispatchPort) + "/livez || exit 1"}},
-				{Key: "interval", Value: 30}, {Key: "timeout", Value: 5}, {Key: "retries", Value: 3}, {Key: "startPeriod", Value: 300},
-			}},
-			{Key: "logConfiguration", Value: awslogs(group, region, s.name)},
 		}}
-		containers[0] = append(containers[0], rendering.EcsExecLabels(args.EcsExec)...)
-		if br := args.Broker; br != nil {
+		if len(args.LegionStateTokens) > 0 {
+			dependencies = append(dependencies, core.Object{{Key: "containerName", Value: dispatchStateTokensContainer}, {Key: "condition", Value: "SUCCESS"}})
+			containers = append(containers, b.stateTokenWriter(region, group, str))
+		}
+		if len(dependencies) > 0 {
+			containers[0] = append(containers[0], core.Field{Key: "dependsOn", Value: dependencies})
+		}
+		var tokenMounts []roleTokenMount
+		for _, token := range tokens {
+			containers = append(containers, token.writer(args.Image, region, group))
+			tokenMounts = append(tokenMounts, roleTokenMount{token.name, token.directory})
+		}
+		if !migrate && len(tokenMounts) > 0 {
+			containers = append(containers, awsRoleTokenMonitor(args.Image, region, group, s.logical("role-token-monitor"),
+				s.metricNamespace, cmp.Or(args.Environment, s.base), tokenMounts))
+		}
+		if migrate {
+			containers[0] = append(containers[0], core.Field{Key: "command", Value: []string{"migrate"}})
+		} else {
+			probe := core.Object{
+				{Key: "command", Value: []string{"CMD-SHELL", "curl -sf http://$(hostname -i | cut -d' ' -f1):" + strconv.Itoa(dispatchPort) + "/readyz || exit 1"}},
+				{Key: "interval", Value: 30}, {Key: "timeout", Value: 5}, {Key: "retries", Value: 3}, {Key: "startPeriod", Value: 300},
+			}
+			containers[0] = append(containers[0], core.Object{
+				{Key: "portMappings", Value: []core.Object{{{Key: "containerPort", Value: dispatchPort}, {Key: "protocol", Value: "tcp"}}}},
+				{Key: "healthCheck", Value: probe},
+				{Key: "stopTimeout", Value: 90},
+			}...)
+			containers[0] = append(containers[0], rendering.EcsExecLabels(args.EcsExec)...)
+		}
+		if br := args.Broker; br != nil && !br.AwsRoleToken {
 			containers = append(containers, core.Object{
 				{Key: "name", Value: brokerCallerContainer},
 				{Key: "image", Value: awsCliImage},
@@ -381,7 +448,7 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 				{Key: "logConfiguration", Value: awslogs(group, region, brokerCallerContainer)},
 			})
 		}
-		if t := args.Tailnet; t != nil {
+		if t := args.Tailnet; primary && !migrate && t != nil {
 			containers = append(containers, tailnetSidecar(t.Image, t.Tags, t.Hostname, str("tailnetSecret"), group, region, dispatchPort))
 		}
 		if len(missing) > 0 {
@@ -421,11 +488,12 @@ func tailnetSidecar(image string, tags []string, hostname, secretArn, group, reg
 	}
 }
 
-func (b *dispatchBuild) newPrivateDns() error {
+func (b *dispatchBuild) newPrivateDns(dependencies ...pulumi.ResourceOption) error {
 	p, l := b.args.PrivateDns, b.args.Listener
 	if p == nil {
 		return nil
 	}
+	opts := append(slices.Clip(b.child), dependencies...)
 	logical := cmp.Or(p.ServiceLogicalName, b.s.logical("internal-cloudmap"))
 	label := firstLabel(l.Hostname)
 	service, err := servicediscovery.NewService(b.ctx, logical, &servicediscovery.ServiceArgs{
@@ -437,68 +505,34 @@ func (b *dispatchBuild) newPrivateDns() error {
 			},
 		},
 		Tags: b.tags(""),
-	}, b.child...)
+	}, opts...)
 	if err != nil {
 		return err
 	}
 	_, err = servicediscovery.NewInstance(b.ctx, logical+"-instance", &servicediscovery.InstanceArgs{
 		InstanceId: pulumi.String(label), ServiceId: service.ID(),
 		Attributes: pulumi.StringMap{"AWS_ALIAS_DNS_NAME": l.LoadBalancerDnsName},
-	}, b.child...)
+	}, opts...)
 	return err
 }
 
-type logAlarm struct {
-	alarm, description              string
-	period, evaluations, datapoints int
-	operator, missing               string
+func (b *dispatchBuild) newRoleTokenAlarm() error {
+	s := b.s
+	const part = "role-token-stale"
+	return b.alarm(part, &cloudwatch.MetricAlarmArgs{
+		Name: pulumi.String(s.physical(part)),
+		AlarmDescription: pulumi.String("A Dispatch task lacks a current AWS role token. Check the token writers in /ecs/" +
+			s.physical("") + " and the worker log group, if configured, for Security Token Service or file errors."),
+		Namespace: pulumi.String(s.metricNamespace), MetricName: pulumi.String(roleTokenFreshMetric),
+		Dimensions: pulumi.StringMap{"Environment": pulumi.String(cmp.Or(b.args.Environment, s.base))},
+		Statistic:  pulumi.String("Minimum"), Period: pulumi.Int(60), EvaluationPeriods: pulumi.Int(3), DatapointsToAlarm: pulumi.Int(3),
+		Threshold: pulumi.Float64(1), ComparisonOperator: pulumi.String("LessThanThreshold"), TreatMissingData: pulumi.String("breaching"),
+	})
 }
 
-func (b *dispatchBuild) newAlarms(logs *cloudwatch.LogGroup) error {
+func (b *dispatchBuild) newServiceAlarms() error {
 	s := b.s
 	logGroup := "/ecs/" + s.physical("")
-	// The alarms follow the order of rendering.DispatchMetricFilters.
-	alarms := []logAlarm{
-		{
-			alarm:       "stream-subject-dropped",
-			description: "A Dispatch start dropped another deployment's `ENVOY_NOTIFICATIONS` subject because it overlaps one of its own (`envoy nats stream subject replaced by an overlapping one`) — that deployment receives nothing on the dropped subject until it starts again; read " + logGroup + " for the dropped and kept subjects, then reconcile the subject lists across the deployments.",
-			period:      300, evaluations: 1, operator: "GreaterThanOrEqualToThreshold", missing: "notBreaching",
-		},
-		{
-			alarm:       "nested-pool-acquire",
-			description: "A Dispatch caller asked the shared connection pool for a second connection while holding one (`dispatch: second pooled connection requested while one is held`). That is the shape that wedged the pool on 2026-09-24: the second acquire waits for a connection only the callers queued behind the first one's lock can release. The pool guard refuses it rather than deadlocking, so this is a caller that still needs converting, not an outage in progress; read " + logGroup + " for the stack it logs and move that read onto the transaction it is already inside.",
-			period:      300, evaluations: 1, operator: "GreaterThanOrEqualToThreshold", missing: "notBreaching",
-		},
-	}
-	if b.args.Broker != nil {
-		alarms = append(alarms, logAlarm{
-			alarm:       "broker-caller-token-stale",
-			description: "Dispatch's `broker-caller` container wrote no ServiceAccount token for 30 minutes, so its calls to the agent-secrets broker fail once the last token expires (people cannot approve or list credential requests). Read " + logGroup + ", stream prefix `broker-caller`: `aws eks get-token failed` is the task role's credentials; HTTP 401 or 403 is the EKS access entry, the Role binding or the Legion daemon guard; a TokenRequest that did not complete is the network path to the cluster's endpoint; no lines at all means the container stopped (Dispatch keeps running without it) or Dispatch is stopped.",
-			period:      900, evaluations: 2, datapoints: 2, operator: "LessThanThreshold", missing: "breaching",
-		})
-	}
-	filters := rendering.DispatchMetricFilters(s.name, s.metricNamespace, b.args.Broker != nil)
-	for _, a := range alarms {
-		f := filters[0]
-		for len(filters) > 0 && filters[0].MetricName == f.MetricName {
-			if err := newMetricFilter(b.ctx, filters[0], logs.Name, b.child); err != nil {
-				return err
-			}
-			filters = filters[1:]
-		}
-		args := &cloudwatch.MetricAlarmArgs{
-			Name: pulumi.String(s.physical(a.alarm)), AlarmDescription: pulumi.String(a.description),
-			Namespace: pulumi.String(f.MetricNamespace), MetricName: pulumi.String(f.MetricName), Statistic: pulumi.String("Sum"),
-			Period: pulumi.Int(a.period), EvaluationPeriods: pulumi.Int(a.evaluations), Threshold: pulumi.Float64(1),
-			ComparisonOperator: pulumi.String(a.operator), TreatMissingData: pulumi.String(a.missing),
-		}
-		if a.datapoints > 0 {
-			args.DatapointsToAlarm = pulumi.Int(a.datapoints)
-		}
-		if err := b.alarm(a.alarm, args); err != nil {
-			return err
-		}
-	}
 	if b.args.Tailnet != nil && s.runningTaskAlarm {
 		description := b.service.Name.ApplyT(func(name string) string {
 			return runningTaskAlarmDescription("Dispatch's service "+name, logGroup, true)
@@ -514,8 +548,8 @@ func (b *dispatchBuild) newAlarms(logs *cloudwatch.LogGroup) error {
 	dimensions := pulumi.StringMap{"TargetGroup": b.targetGroup.arnSuffix, "LoadBalancer": l.LoadBalancerArnSuffix}
 	if err := b.alarm("unhealthy-targets", &cloudwatch.MetricAlarmArgs{
 		Name: pulumi.String(s.physical("unhealthy-targets")),
-		AlarmDescription: pulumi.String("The Dispatch target is failing its health check, `/healthz`, which answers 503 when the database is unreachable (`\"db\":false`) or when the NATS server refuses a starting task the outbox's inbox (`outbox_inbox_refused`: Dispatch's NATS grant lacks its reply-prefix row, and the outbox sends nothing), or the task is not serving; read " +
-			logGroup + " and the service events."),
+		AlarmDescription: pulumi.String("A Dispatch target is failing the load balancer's /readyz check. " +
+			"Read the missing prerequisites in the readiness response, the ECS service events and " + logGroup + "."),
 		Namespace: pulumi.String("AWS/ApplicationELB"), MetricName: pulumi.String("UnHealthyHostCount"), Dimensions: dimensions,
 		Statistic: pulumi.String("Maximum"), Period: pulumi.Int(60), EvaluationPeriods: pulumi.Int(2), DatapointsToAlarm: pulumi.Int(1),
 		Threshold: pulumi.Float64(1), ComparisonOperator: pulumi.String("GreaterThanOrEqualToThreshold"), TreatMissingData: pulumi.String("notBreaching"),
@@ -524,8 +558,8 @@ func (b *dispatchBuild) newAlarms(logs *cloudwatch.LogGroup) error {
 	}
 	return b.alarm("no-healthy-targets", &cloudwatch.MetricAlarmArgs{
 		Name: pulumi.String(s.physical("no-healthy-targets")),
-		AlarmDescription: pulumi.String("No healthy target behind " + s.name + ": HealthyHostCount below 1 for 3 consecutive minutes, or the target group reporting nothing at all, which is what it does with no target registered (counted as breaching; that case pages after 8 consecutive missing minutes). Its unhealthy-targets alarm cannot see an empty target group, because it counts registered targets failing their check. Dispatch's only task is gone or its replacement never became healthy: read the service events and the stopped task's stoppedReason (2026-10-02's was an OutOfMemoryError), then " +
-			logGroup + "."),
+		AlarmDescription: pulumi.String("Dispatch has no healthy targets. HealthyHostCount is below 1 for three consecutive minutes. " +
+			"Missing data also counts as breaching when the target group is empty. Read the ECS service events, stopped task reasons and " + logGroup + "."),
 		Namespace: pulumi.String("AWS/ApplicationELB"), MetricName: pulumi.String("HealthyHostCount"), Dimensions: dimensions,
 		Statistic: pulumi.String("Minimum"), Period: pulumi.Int(60), EvaluationPeriods: pulumi.Int(3), DatapointsToAlarm: pulumi.Int(3),
 		Threshold: pulumi.Float64(1), ComparisonOperator: pulumi.String("LessThanThreshold"), TreatMissingData: pulumi.String("breaching"),

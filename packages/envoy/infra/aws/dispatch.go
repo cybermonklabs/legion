@@ -25,10 +25,13 @@ type DispatchArgs struct {
 	Image                string `pulumi:"image"`
 	WebDist              string `pulumi:"webDist,optional"`
 	ProjectOwnerFallback string `pulumi:"projectOwnerFallback,optional"`
+	MergeWindowImage     string `pulumi:"mergeWindowImage,optional"`
+	AppSettings          *DispatchApplicationArgs `pulumi:"appSettings,optional"`
 
 	NatsUrl                pulumi.StringInput `pulumi:"natsUrl"`
 	NatsSeedSecretArn      pulumi.StringInput `pulumi:"natsSeedSecretArn,optional"`
 	EnvoyUrl               pulumi.StringInput `pulumi:"envoyUrl"`
+	EnvoyAwsTokenAudience  string             `pulumi:"envoyAwsTokenAudience,optional"`
 	EnvoyApiTokenSecretArn pulumi.StringInput `pulumi:"envoyApiTokenSecretArn"`
 	OwnReplyInbox          bool               `pulumi:"ownReplyInbox,optional"`
 
@@ -61,12 +64,17 @@ type DispatchArgs struct {
 	ClusterArn pulumi.StringInput `pulumi:"clusterArn,optional"`
 
 	EcsExec bool `pulumi:"ecsExec,optional"`
+	Roles            []DispatchRoleArgs `pulumi:"roles,optional"`
+	ConnectionBudget *int               `pulumi:"connectionBudget,optional"`
 
 	ExistingDatabaseServer         *DispatchDatabaseServerArgs `pulumi:"existingDatabaseServer,optional"`
 	DatabaseName                   string                      `pulumi:"databaseName,optional"`
 	DatabaseUser                   string                      `pulumi:"databaseUser,optional"`
 	DatabaseMinCapacity            *float64                    `pulumi:"databaseMinCapacity,optional"`
 	DatabaseMaxCapacity            *float64                    `pulumi:"databaseMaxCapacity,optional"`
+	DatabaseEngineVersion          string                      `pulumi:"databaseEngineVersion,optional"`
+	DatabaseStandby                bool                        `pulumi:"databaseStandby,optional"`
+	DatabaseConnectRoles           pulumi.StringArrayInput     `pulumi:"databaseConnectRoles,optional"`
 	DatabaseTls                    string                      `pulumi:"databaseTls,optional"`
 	DatabaseMasterSecretProtection string                      `pulumi:"databaseMasterSecretProtection,optional"`
 	DatabaseClientImage            string                      `pulumi:"databaseClientImage,optional"`
@@ -77,6 +85,8 @@ type DispatchArgs struct {
 
 	AgentTokenSecretArn               pulumi.StringInput  `pulumi:"agentTokenSecretArn,optional"`
 	SigningKeySecretArn               pulumi.StringInput  `pulumi:"signingKeySecretArn,optional"`
+	PushKeySecretArn                  pulumi.StringInput  `pulumi:"pushKeySecretArn,optional"`
+	LegionStateTokens                 []DispatchLegionStateTokenArgs `pulumi:"legionStateTokens,optional"`
 	GithubAppPemSecretArn             pulumi.StringInput  `pulumi:"githubAppPemSecretArn,optional"`
 	GithubAppClientId                 string              `pulumi:"githubAppClientId,optional"`
 	SignInClientSecretArn             pulumi.StringInput  `pulumi:"signInClientSecretArn,optional"`
@@ -119,6 +129,7 @@ type DispatchListenerArgs struct {
 	LoadBalancerSecurityGroupId pulumi.StringInput `pulumi:"loadBalancerSecurityGroupId"`
 	RulePriority                int                `pulumi:"rulePriority"`
 	Hostname                    string             `pulumi:"hostname"`
+	TrustedProxyRanges           []string           `pulumi:"trustedProxyRanges,optional"`
 }
 
 func (a *DispatchListenerArgs) Annotate(an infer.Annotator) { an.SetToken("aws", "DispatchListener") }
@@ -155,12 +166,13 @@ func (a *DispatchSignInArgs) Annotate(an infer.Annotator) { an.SetToken("aws", "
 
 type DispatchBrokerArgs struct {
 	Url                string             `pulumi:"url"`
-	Namespace          string             `pulumi:"namespace"`
-	ServiceAccount     string             `pulumi:"serviceAccount"`
+	Namespace          string             `pulumi:"namespace,optional"`
+	ServiceAccount     string             `pulumi:"serviceAccount,optional"`
 	Audience           string             `pulumi:"audience"`
-	EksClusterName     pulumi.StringInput `pulumi:"eksClusterName"`
-	EksClusterEndpoint pulumi.StringInput `pulumi:"eksClusterEndpoint"`
-	EksClusterCaData   pulumi.StringInput `pulumi:"eksClusterCaData"`
+	EksClusterName     pulumi.StringInput `pulumi:"eksClusterName,optional"`
+	EksClusterEndpoint pulumi.StringInput `pulumi:"eksClusterEndpoint,optional"`
+	EksClusterCaData   pulumi.StringInput `pulumi:"eksClusterCaData,optional"`
+	AwsRoleToken       bool               `pulumi:"awsRoleToken,optional"`
 }
 
 func (a *DispatchBrokerArgs) Annotate(an infer.Annotator) { an.SetToken("aws", "DispatchBroker") }
@@ -188,6 +200,7 @@ type Dispatch struct {
 	TaskSecurityGroupId          pulumi.StringOutput      `pulumi:"taskSecurityGroupId"`
 	Region                       pulumi.StringOutput      `pulumi:"region"`
 	ExecutionRoleArn             pulumi.StringOutput      `pulumi:"executionRoleArn"`
+	TaskRoleArn                  pulumi.StringOutput      `pulumi:"taskRoleArn"`
 	DatabaseName                 pulumi.StringOutput      `pulumi:"databaseName"`
 	DatabaseCredentialsSecretArn pulumi.StringOutput      `pulumi:"databaseCredentialsSecretArn"`
 	AlarmTopicArn                pulumi.StringOutput      `pulumi:"alarmTopicArn"`
@@ -213,6 +226,8 @@ type dispatchSettings struct {
 	metricNamespace, backupMetricNamespace string
 	databaseName, databaseUser, schedule   string
 	databaseClientImage                    string
+	databaseEngineVersion                  string
+	legionStateTokenURLs                    string
 	protect, scheduleBoundary, disposable  bool
 	startService                           bool
 	runningTaskAlarm                       bool
@@ -222,6 +237,7 @@ type dispatchSettings struct {
 	minCapacity, maxCapacity               float64
 	publicURL                              string
 	signInClientName                       string
+	serviceRoles                           DispatchRoleSettings
 }
 
 func (s dispatchSettings) physical(part string) string {
@@ -241,34 +257,34 @@ var (
 	leadingMajorRe      = regexp.MustCompile(`^[0-9]+`)
 )
 
-func officialPostgresBelow17(image string) bool {
+func officialPostgresClientMajor(image string) int {
 	ref, err := reference.ParseNormalizedNamed(image)
 	if err != nil {
-		return false
+		return 0
 	}
 	tagged, ok := ref.(reference.Tagged)
 	if !ok {
-		return false
+		return 0
 	}
 	host, port, explicit := strings.Cut(strings.ToLower(reference.Domain(ref)), ":")
 	if number, err := strconv.Atoi(port); explicit && (err != nil || number != 443) {
-		return false
+		return 0
 	}
 	path := reference.Path(ref)
 	switch host {
 	case "docker.io", "index.docker.io", "registry-1.docker.io", "registry.hub.docker.com":
 		if path != "postgres" && path != "library/postgres" {
-			return false
+			return 0
 		}
 	case "public.ecr.aws":
 		if path != "docker/library/postgres" {
-			return false
+			return 0
 		}
 	default:
-		return false
+		return 0
 	}
-	major, err := strconv.Atoi(leadingMajorRe.FindString(tagged.Tag()))
-	return err == nil && major < 17
+	major, _ := strconv.Atoi(leadingMajorRe.FindString(tagged.Tag()))
+	return major
 }
 
 func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) {
@@ -292,8 +308,15 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 	if args.ExistingDatabaseServer != nil && args.DatabaseMasterSecretProtection != "" {
 		return dispatchSettings{}, core.InputErrorf("databaseMasterSecretProtection", "databaseMasterSecretProtection applies only to a database the component makes")
 	}
-	if officialPostgresBelow17(args.DatabaseClientImage) {
-		return dispatchSettings{}, core.InputErrorf("databaseClientImage", "databaseClientImage %q is a PostgreSQL client below 17, whose pg_restore cannot read the dumps that the backup writes: name an Alpine-based image of PostgreSQL 17 or later, such as postgres:17.12-alpine, or leave databaseClientImage unset", args.DatabaseClientImage)
+	engine, client, minCapacity, maxCapacity, err := resolveDispatchDatabaseSettings(args)
+	if err != nil {
+		return dispatchSettings{}, err
+	}
+	_, tokenURLs, err := core.DispatchLegionStateTokens(args.LegionStateTokens, func(token DispatchLegionStateTokenArgs) core.DispatchLegionStateToken {
+		return core.DispatchLegionStateToken(token)
+	})
+	if err != nil {
+		return dispatchSettings{}, err
 	}
 	encryptAlarmTopic, err := alarmTopicEncryption(args.AlarmTopicEncryption, args.AlarmTopicArn != nil)
 	if err != nil {
@@ -325,6 +348,9 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 		}
 		if !strings.Contains(l.Hostname, ".") {
 			return dispatchSettings{}, core.InputErrorf("listener.hostname", "listener.hostname %q is not a DNS name", l.Hostname)
+		}
+		if err := validateDispatchListenerProxyRanges(l.TrustedProxyRanges); err != nil {
+			return dispatchSettings{}, err
 		}
 	}
 	if t := args.Tailnet; t != nil {
@@ -395,6 +421,24 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 	if b := args.Broker; b != nil && !strings.HasPrefix(b.Url, "https://") {
 		return dispatchSettings{}, core.InputErrorf("broker.url", "broker.url %q is not an https URL", b.Url)
 	}
+	if err := checkDispatchBrokerIdentity(args.Broker); err != nil {
+		return dispatchSettings{}, err
+	}
+	if args.EnvoyAwsTokenAudience != "" {
+		if err := core.CheckAWSRoleTokenAudience("envoyAwsTokenAudience", args.EnvoyAwsTokenAudience); err != nil {
+			return dispatchSettings{}, err
+		}
+	}
+	if err := args.AppSettings.check(); err != nil {
+		return dispatchSettings{}, err
+	}
+	var mergeWindowRepos []string
+	if args.AppSettings != nil {
+		mergeWindowRepos = args.AppSettings.MergeWindowRepos
+	}
+	if err := refuseDispatchMergeWindow(args.NamePrefix+name, args.MergeWindowImage, mergeWindowRepos); err != nil {
+		return dispatchSettings{}, err
+	}
 	if es := args.EventStore; es != nil {
 		for _, in := range []struct {
 			input string
@@ -427,7 +471,9 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 		databaseName:          cmp.Or(args.DatabaseName, "dispatch"),
 		databaseUser:          cmp.Or(args.DatabaseUser, "dispatch"),
 		schedule:              cmp.Or(args.BackupSchedule, "cron(0 0 * * ? *)"),
-		databaseClientImage:   cmp.Or(args.DatabaseClientImage, postgresImage),
+		databaseClientImage:   client,
+		databaseEngineVersion: engine,
+		legionStateTokenURLs:  tokenURLs,
 		protect:               args.DeletionProtection == nil || *args.DeletionProtection,
 		scheduleBoundary:      args.ScheduleRoleBoundary == nil || *args.ScheduleRoleBoundary,
 		disposable:            args.Disposable,
@@ -438,8 +484,8 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 		scheduleBoundaryDescription: cmp.Or(args.BackupScheduleBoundaryDescription,
 			"The boundary of the role that starts Dispatch's nightly backup: it may run the backup task and pass its two roles, and nothing else."),
 
-		minCapacity: 0.5,
-		maxCapacity: 4,
+		minCapacity: minCapacity,
+		maxCapacity: maxCapacity,
 	}
 	s.backupBucket = args.BackupBucketName
 	if s.prefix == "" {
@@ -450,15 +496,6 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 		if len(s.physical(longest))+len(bucketNameSuffixMax) > 63 {
 			return dispatchSettings{}, core.InputErrorf("namePrefix", "%q with its account-and-region suffix is longer than the 63 characters a bucket's name takes: shorten the component's name, or set namePrefix", s.physical(longest))
 		}
-	}
-	if args.DatabaseMinCapacity != nil {
-		s.minCapacity = *args.DatabaseMinCapacity
-	}
-	if args.DatabaseMaxCapacity != nil {
-		s.maxCapacity = *args.DatabaseMaxCapacity
-	}
-	if s.minCapacity < 0 || s.maxCapacity < 1 || s.minCapacity > s.maxCapacity || s.maxCapacity > 256 {
-		return dispatchSettings{}, core.InputErrorf("databaseMaxCapacity", "the database's capacity %g to %g ACUs is not a range Aurora Serverless v2 takes (0 to 256, max at least 1)", s.minCapacity, s.maxCapacity)
 	}
 	for _, in := range []struct{ input, v string }{{"databaseName", s.databaseName}, {"databaseUser", s.databaseUser}} {
 		if !identifierRe.MatchString(in.v) {
@@ -491,6 +528,10 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 	}
 	if args.SignIn != nil {
 		s.signInClientName = cmp.Or(args.SignIn.ClientName, s.base)
+	}
+	s.serviceRoles, err = ResolveDispatchRoles(args.Roles, args.ConnectionBudget, args.Tailnet != nil)
+	if err != nil {
+		return dispatchSettings{}, err
 	}
 	return s, nil
 }
@@ -545,6 +586,14 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 			return arn, nil
 		}).(pulumi.StringOutput)
 	}
+	if checked.PushKeySecretArn != nil {
+		checked.PushKeySecretArn = dispatchSecretARN("pushKeySecretArn", checked.PushKeySecretArn)
+	}
+	checked.LegionStateTokens = slices.Clone(checked.LegionStateTokens)
+	for i := range checked.LegionStateTokens {
+		token := &checked.LegionStateTokens[i]
+		token.Secret = dispatchSecretARN(fmt.Sprintf("legionStateTokens[%d].secret", i), token.Secret)
+	}
 	args = &checked
 
 	comp := &Dispatch{}
@@ -560,9 +609,11 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 	comp.Image = pulumi.String(args.Image).ToStringOutput()
 	held := pulumi.String("").ToStringOutput()
 	comp.ServiceName = held
+	comp.TaskRoleArn = held
 	comp.BackupTaskDefinitionArn, comp.BackupLogGroupName, comp.BackupAlarmName = held, held, held
 	if s.startService {
 		comp.ServiceName = b.service.Name
+		comp.TaskRoleArn = b.roles.task.Arn
 		comp.BackupTaskDefinitionArn = b.backupTask.Arn
 		comp.BackupLogGroupName = b.backupLogs.Name
 		comp.BackupAlarmName = b.backupAlarm.Name

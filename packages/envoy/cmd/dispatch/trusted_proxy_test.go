@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -108,6 +109,55 @@ func TestAConfiguredPeerIsReadSecondFromTheRight(t *testing.T) {
 	}
 }
 
+func TestDispatchTrustsOnlyTheClientAddressAddedByItsProxy(t *testing.T) {
+	logged := &cmdtest.LockedBuffer{}
+	logtest.SetDefault(t, slog.NewJSONHandler(logged, nil))
+	t.Cleanup(accesslog.SetOutput(logged))
+	through := func(mode string) *trustedProxyRig {
+		boot := resolveWith(t, map[string]string{
+			"DISPATCH_TRUSTED_PROXY_RANGES": "127.0.0.1/32",
+			"DISPATCH_TRUSTED_PROXY_MODE":   mode,
+		})
+		return &trustedProxyRig{logged: logged, handler: routerFor(t, boot, routes.AppContextOptions{
+			ServerURL: brokerOrigin, People: peoplestore.NewPgPeopleStore(nil, testSigningKey, nil),
+		})}
+	}
+	alb, gclb := through("append"), through("")
+	for _, row := range []struct {
+		name      string
+		proxy     *trustedProxyRig
+		peer      string
+		forwarded []string
+		address   string
+		code      int
+	}{
+		{"only the ALB client value", alb, trustedProxyPeer, []string{"203.0.113.7"}, "203.0.113.7", http.StatusOK},
+		{"caller chose an earlier value", alb, trustedProxyPeer, []string{"198.51.100.66, 203.0.113.7"}, "203.0.113.7", http.StatusOK},
+		{"ALB IPv6 client with a port", alb, trustedProxyPeer, []string{"198.51.100.66, [2001:db8:7:1::9]:43210"}, "2001:db8:7:1::/64", http.StatusOK},
+		{"ALB request without the header", alb, trustedProxyPeer, nil, "127.0.0.1", http.StatusOK},
+		{"malformed ALB client value", alb, trustedProxyPeer, []string{"198.51.100.66, unknown"}, "127.0.0.1", http.StatusBadRequest},
+		{"more than one ALB header line", alb, trustedProxyPeer, []string{"203.0.113.7", "198.51.100.66"}, "127.0.0.1", http.StatusBadRequest},
+		{"GCLB appends client and forwarding rule", gclb, trustedProxyPeer, []string{"198.51.100.66, 203.0.113.7, 10.0.0.9"}, "203.0.113.7", http.StatusOK},
+		{"GCLB refuses a missing forwarding rule", gclb, trustedProxyPeer, []string{"203.0.113.7"}, "127.0.0.1", http.StatusBadRequest},
+		{"direct peer forging both ALB entries", alb, "192.0.2.50:40000", []string{"198.51.100.66, 203.0.113.7"}, "192.0.2.50", http.StatusOK},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			before := len(logtest.JSONLines(t, logged.String()))
+			response := row.proxy.requestFrom(row.peer, "Bearer agent-token", row.forwarded...)
+			if response.Code != row.code {
+				t.Fatalf("proxy request answered %d %s, want %d", response.Code, response.Body.String(), row.code)
+			}
+			if row.code == http.StatusBadRequest && errorCode(response) != "FORWARDED_FOR_INVALID" {
+				t.Errorf("refusal body = %s, want FORWARDED_FOR_INVALID", response.Body.String())
+			}
+			lines := row.proxy.requestLines(t, before)
+			if len(lines) != 1 || lines[0]["address"] != row.address {
+				t.Errorf("proxy request logged %v, want one line with address %s", lines, row.address)
+			}
+		})
+	}
+}
+
 type trustedProxyRig struct {
 	logged  *cmdtest.LockedBuffer
 	broker  *ciphertokentest.StubBroker
@@ -132,8 +182,12 @@ func trustedProxyRouter(t *testing.T, env map[string]string) *trustedProxyRig {
 }
 
 func (rig *trustedProxyRig) through(authorization string, forwarded ...string) *httptest.ResponseRecorder {
+	return rig.requestFrom(trustedProxyPeer, authorization, forwarded...)
+}
+
+func (rig *trustedProxyRig) requestFrom(peer, authorization string, forwarded ...string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(http.MethodGet, brokerOrigin+"/api/v1/whoami", nil)
-	request.RemoteAddr = trustedProxyPeer
+	request.RemoteAddr = peer
 	for _, line := range forwarded {
 		request.Header.Add("X-Forwarded-For", line)
 	}

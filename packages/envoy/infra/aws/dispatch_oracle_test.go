@@ -312,7 +312,25 @@ func componentChildrenNamed(t *testing.T, name string, m *pulumitest.Mocks) map[
 // If this test fails because it is brittle, delete it.
 func TestDispatchConstructTakesEveryInputFromAnotherResource(t *testing.T) {
 	want := readOracleRegistrationNames(t, "oracle/dispatch.registrations.json",
-		"dispatch-census", "dispatch-census-log-group", "dispatch-census-task")
+		"dispatch-census", "dispatch-census-log-group", "dispatch-census-task",
+		// The packaged web tree replaces the generated S3 asset cache and copy task.
+		"dispatch-asset-copy-execution-policy", "dispatch-asset-copy-execution-role",
+		"dispatch-asset-copy-first-run", "dispatch-asset-copy-log-group", "dispatch-asset-copy-task",
+		"dispatch-asset-copy-task-role", "dispatch-asset-copy-task-write", "dispatch-task-asset-read",
+		"dispatch-asset-store-bucket", "dispatch-asset-store-encryption", "dispatch-asset-store-lifecycle",
+		"dispatch-asset-store-ownership-controls", "dispatch-asset-store-policy", "dispatch-asset-store-public-access-block",
+		// The listener owns the stream. The primary text filter slot becomes the failed-index filter.
+		"dispatch-stream-subject-dropped", "dispatch-stream-subject-dropped-filter", "dispatch-stream-subject-dropped-json-filter",
+	)
+	want = append(want,
+		"dispatch-migrate", "dispatch-migrate-task", "dispatch-migrate-log-group",
+		"dispatch-push-vapid-key", "dispatch-push-vapid-key-bytes",
+		"dispatch-push-vapid-key-version", "dispatch-push-vapid-key-policy",
+		"dispatch-index-build-failed", "dispatch-index-build-failed-filter", "dispatch-index-build-failed-json-filter",
+		"dispatch-index-build-overdue", "dispatch-index-build-overdue-filter", "dispatch-index-build-overdue-json-filter",
+		"dispatch-outbox-inbox-refused", "dispatch-outbox-inbox-refused-filter", "dispatch-outbox-inbox-refused-json-filter",
+		"dispatch-search-coverage-silent", "dispatch-search-coverage-reported-filter", "dispatch-search-coverage-reported-json-filter",
+	)
 	for _, row := range []struct {
 		name   string
 		dryRun bool

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -29,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/emptypb"
 	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
@@ -133,6 +135,7 @@ type prodRenderShape struct {
 	shape     string
 	typ       string
 	name      string
+	parent    string
 	inputs    map[string]property.Value
 	providers map[tokens.Package]p.ProviderReference
 	dependsOn []resource.URN
@@ -459,53 +462,97 @@ func prodRenderDocument(t *testing.T, shapes []prodRenderShape) []byte {
 	return prodRenderEncode(t, map[string]any{"components": components})
 }
 
-func prodRenderConstruct(t *testing.T, engine *prodRenderEngine, shape prodRenderShape) (p.ConstructResponse, error) {
+func constructWithRenderMonitor(t *testing.T, mocks *pulumitest.Mocks, shape prodRenderShape) (p.ConstructResponse, error) {
+	t.Helper()
+	return newProdRenderConstructor(t, mocks, nil)(shape)
+}
+
+func newProdRenderConstructor(t *testing.T, mocks *pulumitest.Mocks,
+	checkErrorHook func(context.Context, *pulumirpc.Callback, *pulumirpc.RegisterResourceRequest) error,
+) func(prodRenderShape) (p.ConstructResponse, error) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
+	t.Cleanup(cancel)
 	envoyInfra, err := pulumitest.Provider()
 	require.NoError(t, err, "provider.New")
 	engineAddr, _, err := fake.StartEngineServer(ctx, fake.NewEngineServer())
 	require.NoError(t, err, "serve the fake engine")
 	host, err := comProvider.NewHostClient(engineAddr)
 	require.NoError(t, err, "dial the fake engine")
-	defer func() {
+	t.Cleanup(func() {
 		if err := host.Close(); err != nil {
 			t.Errorf("close the fake engine's client: %v", err)
 		}
-	}()
-	monitor := &prodRenderMonitor{ResourceMonitorServer: fake.NewResourceMonitorServer(engine.mocks), mocks: engine.mocks}
+	})
+	monitor := &prodRenderMonitor{
+		ResourceMonitorServer: fake.NewResourceMonitorServer(mocks), mocks: mocks,
+		errorHooks: make(map[string]*pulumirpc.Callback), checkErrorHook: checkErrorHook,
+	}
 	monitorAddr, _, err := fake.StartMonitorServer(ctx, monitor)
 	require.NoError(t, err, "serve the monitor")
 	server, err := p.RawServer("envoy-infra", "0.0.1", envoyInfra)(host)
 	require.NoError(t, err, "serve the plugin")
-	providers := make(map[string]string, len(shape.providers))
-	for pkg, ref := range shape.providers {
-		providers[string(pkg)] = string(ref.Urn) + "::" + string(ref.ID)
+	return func(shape prodRenderShape) (p.ConstructResponse, error) {
+		providers := make(map[string]string, len(shape.providers))
+		for pkg, ref := range shape.providers {
+			providers[string(pkg)] = string(ref.Urn) + "::" + string(ref.ID)
+		}
+		dependencies := make([]string, len(shape.dependsOn))
+		for i, urn := range shape.dependsOn {
+			dependencies[i] = string(urn)
+		}
+		response, err := server.Construct(ctx, &pulumirpc.ConstructRequest{
+			Project: "p", Stack: "s", Config: map[string]string{}, ConfigSecretKeys: []string{},
+			Parallel: 1, MonitorEndpoint: monitorAddr, DryRun: mocks.Preview,
+			Type: shape.typ, Name: shape.name, Parent: shape.parent, Inputs: propertyrpc.Marshal(property.NewMap(shape.inputs)),
+			Providers: providers, Dependencies: dependencies, AcceptsOutputValues: true,
+		})
+		if err != nil {
+			return p.ConstructResponse{}, err
+		}
+		state, err := propertyrpc.Unmarshal(response.GetState())
+		if err != nil {
+			return p.ConstructResponse{}, err
+		}
+		return p.ConstructResponse{Urn: resource.URN(response.GetUrn()), State: state}, nil
 	}
-	dependencies := make([]string, len(shape.dependsOn))
-	for i, urn := range shape.dependsOn {
-		dependencies[i] = string(urn)
-	}
-	response, err := server.Construct(ctx, &pulumirpc.ConstructRequest{
-		Project: "p", Stack: "s", Config: map[string]string{}, ConfigSecretKeys: []string{},
-		Parallel: 1, MonitorEndpoint: monitorAddr,
-		Type: shape.typ, Name: shape.name, Inputs: propertyrpc.Marshal(property.NewMap(shape.inputs)),
-		Providers: providers, Dependencies: dependencies, AcceptsOutputValues: true,
-	})
-	if err != nil {
-		return p.ConstructResponse{}, err
-	}
-	state, err := propertyrpc.Unmarshal(response.GetState())
-	if err != nil {
-		return p.ConstructResponse{}, err
-	}
-	return p.ConstructResponse{Urn: resource.URN(response.GetUrn()), State: state}, nil
 }
 
 type prodRenderMonitor struct {
 	*fake.ResourceMonitorServer
-	mocks pulumi.MockResourceMonitor
+	mocks          pulumi.MockResourceMonitor
+	mu             sync.Mutex
+	errorHooks     map[string]*pulumirpc.Callback
+	checkErrorHook func(context.Context, *pulumirpc.Callback, *pulumirpc.RegisterResourceRequest) error
+}
+
+func (m *prodRenderMonitor) RegisterErrorHook(_ context.Context, req *pulumirpc.RegisterErrorHookRequest) (*emptypb.Empty, error) {
+	m.mu.Lock()
+	name := req.GetName()
+	if _, exists := m.errorHooks[name]; exists {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("error hook %q is already registered", name)
+	}
+	m.errorHooks[name] = req.GetCallback()
+	m.mu.Unlock()
+	return &emptypb.Empty{}, nil
+}
+
+func (m *prodRenderMonitor) RegisterResource(ctx context.Context, req *pulumirpc.RegisterResourceRequest) (*pulumirpc.RegisterResourceResponse, error) {
+	for _, name := range req.GetHooks().GetOnError() {
+		m.mu.Lock()
+		callback := m.errorHooks[name]
+		m.mu.Unlock()
+		if callback == nil {
+			return nil, fmt.Errorf("error hook %q was not registered", name)
+		}
+		if m.checkErrorHook != nil {
+			if err := m.checkErrorHook(ctx, callback, req); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return m.ResourceMonitorServer.RegisterResource(ctx, req)
 }
 
 func (m *prodRenderMonitor) ReadResource(_ context.Context, in *pulumirpc.ReadResourceRequest) (*pulumirpc.ReadResourceResponse, error) {
@@ -531,7 +578,7 @@ func (m *prodRenderMonitor) ReadResource(_ context.Context, in *pulumirpc.ReadRe
 func prodRenderComponent(t *testing.T, shape prodRenderShape) map[string]any {
 	t.Helper()
 	engine := newProdRenderEngine()
-	response, err := prodRenderConstruct(t, engine, shape)
+	response, err := constructWithRenderMonitor(t, engine.mocks, shape)
 	require.NoError(t, err, "construct %s, %s %s", shape.shape, shape.typ, shape.name)
 	registrations := engine.mocks.Registrations()
 	require.NotEmpty(t, registrations, "construct %s registered nothing", shape.shape)

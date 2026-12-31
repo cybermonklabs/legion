@@ -1253,7 +1253,7 @@ func TestTrustedProxyLive(t *testing.T) {
 		}
 	})
 
-	t.Run("c-l-proxy (3) a peer in no configured range keeps the rightmost entry", func(t *testing.T) {
+	t.Run("c-l-proxy (3) a peer in no configured range cannot choose the client IP", func(t *testing.T) {
 		for _, ranges := range []string{"", "192.0.2.0/24"} {
 			name := "DISPATCH_TRUSTED_PROXY_RANGES=" + ranges
 			if ranges == "" {
@@ -1282,8 +1282,8 @@ func TestTrustedProxyLive(t *testing.T) {
 				for _, line := range []struct {
 					what, address string
 				}{{"the header request's line", headerLine["address"]}, {"the previous-token request's line", previousLine["address"]}, {"the previous-token line", noted["address"]}} {
-					if line.address != "198.51.100.66" {
-						t.Errorf("%s names address %s, want 198.51.100.66, the rightmost entry, as a peer in no range is read", line.what, line.address)
+					if line.address != "127.0.0.1" {
+						t.Errorf("%s names address %s, want 127.0.0.1, the direct connection's peer", line.what, line.address)
 					}
 				}
 			})

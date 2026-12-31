@@ -8,6 +8,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -15,12 +16,10 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// Each alarm on a line of Dispatch's server counts that line once in either form, so neither alarm
-// goes quiet while a build of the other form writes to the log group: the slog text the server
-// writes, and the JSON object of a build whose server installs logging.NewCloudHandler. Each line
-// is the writer's record, its message and attributes as its source passes them, rendered through
-// the handler a build installs as the default: slog.NewTextHandler or logging.NewCloudHandler. The
-// controls are the same records at INFO, which no filter counts.
+// Each alarm counts its own log record once. The inputs use the messages, levels and field
+// shapes of the real emitters, rendered through the slog handlers used by Dispatch builds.
+// A change that counts the wrong level, matches a phrase in an attribute, or counts only one
+// log format must fail here.
 func TestDispatchLogAlarmsCountTheirLineInEitherForm(t *testing.T) {
 	children, err := runDefaultDispatch(t, minimalDispatchArgs())
 	require.NoError(t, err)
@@ -45,9 +44,24 @@ func TestDispatchLogAlarmsCountTheirLineInEitherForm(t *testing.T) {
 		args    []any
 	}{
 		{
-			metric: "StreamSubjectsDropped", level: slog.LevelWarn,
-			message: "envoy nats stream subject replaced by an overlapping one",
-			args:    []any{slog.String("dropped", "notifications.legion.>"), slog.Any("kept", []string{"notifications.legion.*", "notifications.legion.*.*"})},
+			metric: "IndexBuildFailed", level: slog.LevelError,
+			message: "dispatch: an index build failed",
+			args:    []any{"index", "public.example_k", "table", "public.example", "sqlstate", "23505", "error", "duplicate key"},
+		},
+		{
+			metric: "IndexBuildOverdue", level: slog.LevelError,
+			message: "dispatch: an index build is overdue",
+			args:    []any{"index", "public.example_k", "table", "public.example", "owed_since", time.Unix(0, 0).UTC(), "building", false},
+		},
+		{
+			metric: "OutboxInboxRefused", level: slog.LevelError,
+			message: "dispatch outbox: the server refused the outbox's inbox",
+			args:    []any{"inbox", "_INBOX_envoy.dispatch.example.>", "reason", "Permissions Violation for Subscription"},
+		},
+		{
+			metric: "SearchCoverageReported", level: slog.LevelInfo,
+			message: "dispatch embedqueue: search coverage reported",
+			args:    []any{"items", int64(2), "current", int64(1), "lacking", int64(1), "failed", int64(0), "window_seconds", int64(43200)},
 		},
 		{
 			metric: "NestedPoolAcquire", level: slog.LevelError,
@@ -56,22 +70,44 @@ func TestDispatchLogAlarmsCountTheirLineInEitherForm(t *testing.T) {
 		},
 	} {
 		for _, form := range forms {
-			for _, level := range []slog.Level{row.level, slog.LevelInfo} {
-				t.Run(row.metric+" "+form.name+" "+level.String(), func(t *testing.T) {
+			wrongLevel := slog.LevelWarn
+			if row.level == slog.LevelError {
+				wrongLevel = slog.LevelInfo
+			}
+			for _, sample := range []struct {
+				name, message string
+				level         slog.Level
+				attrs         []any
+				want          int
+			}{
+				{"wrong level", row.message, wrongLevel, row.args, 0},
+				{"longer message", row.message + " again", row.level, row.args, 0},
+				{"phrase in an attribute", "dispatch: a diagnostic", row.level, []any{"error", row.message}, 0},
+				{"emitted record", row.message, row.level, row.args, 1},
+			} {
+				t.Run(row.metric+"/"+form.name+"/"+sample.name, func(t *testing.T) {
 					var out bytes.Buffer
-					slog.New(form.handler(&out)).Log(t.Context(), level, row.message, row.args...)
+					slog.New(form.handler(&out)).Log(t.Context(), sample.level, sample.message, sample.attrs...)
 					event := strings.TrimSuffix(out.String(), "\n")
-					counted := 0
-					for _, pattern := range patterns[row.metric] {
-						if filterMatches(t, pattern, event) {
-							counted++
+					for metric, filters := range patterns {
+						counted := 0
+						for _, pattern := range filters {
+							if strings.HasPrefix(pattern, `"`) {
+								continue
+							}
+							if filterMatches(t, pattern, event) {
+								counted++
+							}
 						}
+						want := 0
+						if metric == row.metric {
+							want = sample.want
+						}
+						require.Equal(t, want, counted, "filters %q for %s against %s", filters, metric, event)
 					}
-					want := 0
-					if level == row.level {
-						want = 1
+					if sample.want > 0 {
+						require.NotEmpty(t, patterns[row.metric], "no filter registered for %s", row.metric)
 					}
-					require.Equal(t, want, counted, "the filters of %s, %q, against %s", row.metric, patterns[row.metric], event)
 				})
 			}
 		}
@@ -93,10 +129,12 @@ func filterMatches(t *testing.T, pattern, event string) bool {
 			}
 		}
 		return jsonFilterMatches(t, pattern, record)
+	case strings.HasPrefix(pattern, "%") && strings.HasSuffix(pattern, "%"):
+		return regexp.MustCompile(pattern[1 : len(pattern)-1]).MatchString(event)
 	case strings.HasPrefix(pattern, "["):
 		return spaceDelimitedMatches(t, pattern, event)
 	}
-	t.Fatalf("neither a JSON nor a space-delimited pattern: %s", pattern)
+	t.Fatalf("neither a JSON, space-delimited nor regex pattern: %s", pattern)
 	return false
 }
 

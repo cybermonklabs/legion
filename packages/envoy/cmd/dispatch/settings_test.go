@@ -869,7 +869,7 @@ func sharedAgentTokenListReachesTheAPI(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("previous-token log lines = %v, want one for the API caller", lines)
 	}
-	for key, value := range map[string]any{"entry": float64(2), "address": "203.0.113.7", "path": "/api/v1/whoami"} {
+	for key, value := range map[string]any{"entry": float64(2), "address": "192.0.2.1", "path": "/api/v1/whoami"} {
 		if lines[0][key] != value {
 			t.Errorf("the previous-token log line's %s = %v, want %v (line %v)", key, lines[0][key], value, lines[0])
 		}

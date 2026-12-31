@@ -110,26 +110,32 @@ func ForwardedAddress(r *http.Request) string {
 	if address, resolved := r.Context().Value(forwardedAddressKey{}).(string); resolved {
 		return address
 	}
-	address, _ := ResolveForwardedAddress(r, nil)
-	return address
+	return peerAddress(r)
 }
 
 func ResolveForwardedAddress(r *http.Request, configured []netip.Prefix) (string, error) {
+	return resolveForwardedAddress(r, configured, false)
+}
+
+// ResolveAppendedForwardedAddress reads a trusted proxy's last entry. Connections without a
+// forwarded header, such as load balancer health checks, use the socket peer's address.
+func ResolveAppendedForwardedAddress(r *http.Request, configured []netip.Prefix) (string, error) {
+	return resolveForwardedAddress(r, configured, true)
+}
+
+func resolveForwardedAddress(r *http.Request, configured []netip.Prefix, clientLast bool) (string, error) {
 	peer := peerAddress(r)
+	if !inRanges(peer, configured) {
+		return peer, nil
+	}
 	forwarded := r.Header.Values("X-Forwarded-For")
-	if inRanges(peer, configured) {
+	if !clientLast {
 		return cipheraddr.ForwardedClient(forwarded)
 	}
-	if len(forwarded) > 0 {
-		last := forwarded[len(forwarded)-1]
-		if comma := strings.LastIndexByte(last, ','); comma >= 0 {
-			last = last[comma+1:]
-		}
-		if address := strings.TrimSpace(last); address != "" {
-			return address, nil
-		}
+	if len(forwarded) == 0 {
+		return peer, nil
 	}
-	return peer, nil
+	return cipheraddr.AppendedClient(forwarded)
 }
 
 type forwardedAddressKey struct{}

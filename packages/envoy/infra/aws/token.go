@@ -9,7 +9,8 @@ import (
 const apiTokenLength = 64
 
 type apiToken struct {
-	secretArn, versionId pulumi.StringOutput
+	secretArn pulumi.StringOutput
+	version   *secretsmanager.SecretVersion
 }
 
 func newAPIToken(ctx *pulumi.Context, name string, tags pulumi.StringMap, child []pulumi.ResourceOption) (apiToken, error) {
@@ -34,5 +35,5 @@ func newAPIToken(ctx *pulumi.Context, name string, tags pulumi.StringMap, child 
 	if err != nil {
 		return apiToken{}, err
 	}
-	return apiToken{secretArn: secret.Arn, versionId: version.VersionId}, nil
+	return apiToken{secretArn: secret.Arn, version: version}, nil
 }

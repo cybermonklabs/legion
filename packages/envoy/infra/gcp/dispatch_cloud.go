@@ -40,6 +40,7 @@ type dispatchCluster struct {
 
 type dispatchDatabase struct {
 	connectionName            pulumi.StringOutput
+	projectID                 pulumi.StringOutput
 	waitFor                   []pulumi.Resource
 	migrateWaitFor            []pulumi.Resource
 	password                  *random.RandomPassword
@@ -374,6 +375,7 @@ func newDispatchDatabase(ctx *pulumi.Context, comp *Dispatch, name string, args 
 	}
 	return &dispatchDatabase{
 		connectionName: connectionName, waitFor: waitFor, migrateWaitFor: migrateWaitFor, password: password, signing: signing,
+		projectID: project.ProjectId().Elem(),
 		agentToken: agentToken, listenerToken: listenerToken,
 		principal: principal, poolRoot: poolRoot, seedAccessor: seedAccessor, listenerSeedAccessor: listenerSeedAccessor,
 		azureKeyAccessor: azureKeyAccessor, chatTokenAccessor: chatTokenAccessor, webSearchKeyAccessor: webSearchKeyAccessor, legionStateTokenAccessors: legionStateTokenAccessors,

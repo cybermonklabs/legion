@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -21,49 +20,6 @@ func TestDispatchConnectionsPerPodIsTheServers(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, store.ConnectionsPerProcess, dispatchConnectionsPerPod,
 		"dispatchConnectionsPerPod must be envoy-dispatch's store.ConnectionsPerProcess")
-	server := store.PoolTable()
-	require.Len(t, dispatchPoolTable, len(server))
-	for i, row := range &dispatchPoolTable {
-		want := server[i]
-		require.Equal(t, want.Name, row.name, "pool row %d", i)
-		require.Equal(t, want.Roles, row.roles, row.name)
-		require.Equal(t, want.Configurable, row.configurable, row.name)
-		require.Equal(t, want.Setting, row.setting, row.name)
-		require.Equal(t, want.Default, row.defaultSize, row.name)
-		require.Equal(t, want.Floor, row.floor, row.name)
-	}
-
-	for _, word := range []string{"api", "rooms", "worker", "api,rooms", "api,worker", "rooms,worker", "all"} {
-		mask, err := roles.Parse(word)
-		require.NoError(t, err)
-		require.Equal(t, store.LeaseCallersFor(mask), leaseCallersFor(mask), word)
-		require.Equal(t, store.ConnectionsFor(mask, store.PoolSizes{}), dispatchRoleDemand(mask, nil), word)
-		for i, row := range &dispatchPoolTable {
-			require.Equal(t, server[i].FloorFor(mask), row.floorFor(mask), "%s floor for %s", row.name, word)
-			require.Equal(t, server[i].DefaultFor(mask), row.defaultFor(mask), "%s default for %s", row.name, word)
-		}
-		t.Run(word, func(t *testing.T) {
-			for i, row := range &dispatchPoolTable {
-				if !row.configurable || mask&row.roles == 0 {
-					continue
-				}
-				t.Run(row.setting, func(t *testing.T) {
-					size := server[i].DefaultFor(mask) + 1
-					var sizes DispatchPoolSizesArgs
-					*row.field(&sizes) = &size
-					require.Equal(t, store.ConnectionsFor(mask, store.PoolSizes(sizes)), dispatchRoleDemand(mask, &sizes))
-				})
-			}
-		})
-	}
-}
-
-// An entry whose roles include worker counts the background index builds' pool in its shared
-// size, set or not, as envoy-dispatch does: a worker entry that sets shared to 16 opens 109
-// connections. The control is a demand that keeps a set size as set, 115.
-func TestAWorkerEntrysSharedSizeHoldsTheBackgroundIndexBuildsPool(t *testing.T) {
-	t.Parallel()
-	require.Equal(t, 109, dispatchRoleDemand(roles.Of(roles.Worker), &DispatchPoolSizesArgs{Shared: pulumi.IntRef(16)}))
 }
 
 func TestTheREADMEsConnectionBaselineIsThisBuilds(t *testing.T) {

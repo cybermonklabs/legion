@@ -415,8 +415,8 @@ func TestTheLineNamesTheAddressAndUserAgentAndKeepsThePathEscaped(t *testing.T) 
 	Handler("/api/v1/issues/{key}", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil).
 		ServeHTTP(httptest.NewRecorder(), request)
 	got := line(t, logged)
-	carries(t, got, `path=/api/v1/issues/a%2Fb%3Ftoken%3Dsecret`, `address=203.0.113.9`, `peer=192.0.2.1`, `user_agent=dispatch-cli/1.0`)
-	for _, forbidden := range []string{"hidden-query", "token=secret"} {
+	carries(t, got, `path=/api/v1/issues/a%2Fb%3Ftoken%3Dsecret`, `address=192.0.2.1`, `peer=192.0.2.1`, `user_agent=dispatch-cli/1.0`)
+	for _, forbidden := range []string{"hidden-query", "token=secret", "198.51.100.7", "203.0.113.9"} {
 		if strings.Contains(got, forbidden) {
 			t.Fatalf("access-log line %q carries %q", got, forbidden)
 		}

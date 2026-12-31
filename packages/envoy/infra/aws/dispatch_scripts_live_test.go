@@ -114,7 +114,6 @@ func newScriptRig(t *testing.T) *rig {
 		"/home/envoy", r.root+"/home/envoy",
 		"/usr/local/bin/envoy-dispatch", r.root+"/usr/local/bin/envoy-dispatch",
 		"/srv/dispatch-web", r.root+"/srv/dispatch-web",
-		" /assets", " "+r.root+"/assets",
 	)
 	require.NoError(t, os.Chmod(r.root, 0o700))
 	for _, dir := range []string{"work/bin", "work/s3", "dump", "tmp", "usr/local/bin"} {
@@ -356,7 +355,11 @@ func (r *rig) requirePasswordInNoArguments(t *testing.T) {
 // database another role owns without changing it, and fails naming a connect role that is gone.
 func TestTheDatabaseBootstrapAsRendered(t *testing.T) {
 	t.Parallel()
-	children := renderedDispatch(t)
+	m := newDispatchMocks(t, "oracle/dispatch.values.json")
+	args := dispatchArgsFromValues(t, "oracle/dispatch.values.json")
+	args.DatabaseClientImage = PostgresClientImage
+	require.NoError(t, runDispatch(t, m, args, true))
+	children := componentChildren(t, m)
 	bootstrap := renderedContainerOf(t, children, "dispatch-bootstrap-task", "dispatch-database-bootstrap")
 	requireRenderedImage(t, children, bootstrap, PostgresClientImage)
 	r := newRig(t, "PGBIN")
@@ -583,7 +586,7 @@ func TestTheBootstrapCreatesPgTextsearchWhereTheServerLoadsIt(t *testing.T) {
 	t.Parallel()
 	d := newDataRig(t, loadsPgTextsearch...)
 	t.Run("a new database", func(t *testing.T) {
-		require.Equal(t, "pg_textsearch public,vector public", d.sql(t, "dispatch",
+		require.Equal(t, "btree_gin public,pg_textsearch public,vector public", d.sql(t, "dispatch",
 			"SELECT string_agg(extname || ' ' || extnamespace::regnamespace, ',' ORDER BY extname) FROM pg_extension WHERE extname <> 'plpgsql'"))
 		d.asService(t, `
 CREATE TABLE notes (body text);
@@ -644,32 +647,31 @@ SELECT concat_ws(' | ',
 // read and write Dispatch's data.
 type dataRig struct {
 	*rig
-	login                     credentials
-	bootstrap                 renderedContainer
-	dump, upload, restore     renderedContainer
-	assetSource, assetUpload  renderedContainer
-	assetBucket, backupBucket string
+	login                 credentials
+	bootstrap             renderedContainer
+	dump, upload, restore renderedContainer
+	backupBucket          string
 }
 
 func newDataRig(t *testing.T, settings ...string) *dataRig {
 	t.Helper()
-	children := renderedDispatch(t)
+	m := newDispatchMocks(t, "oracle/dispatch.values.json")
+	args := dispatchArgsFromValues(t, "oracle/dispatch.values.json")
+	args.DatabaseClientImage = PostgresClientImage
+	require.NoError(t, runDispatch(t, m, args, true))
+	children := componentChildren(t, m)
 	r := newRig(t, "PGBIN", settings...)
 	d := &dataRig{
-		rig:         r,
-		login:       r.renderedCredentials(t, children),
-		bootstrap:   renderedContainerOf(t, children, "dispatch-bootstrap-task", "dispatch-database-bootstrap"),
-		dump:        renderedContainerOf(t, children, "dispatch-backup-task", "dispatch-backup-dump"),
-		upload:      renderedContainerOf(t, children, "dispatch-backup-task", "dispatch-backup"),
-		restore:     renderedContainerOf(t, children, "dispatch-restore-task", "dispatch-restore"),
-		assetSource: renderedContainerOf(t, children, "dispatch-asset-copy-task", "dispatch-asset-source"),
-		assetUpload: renderedContainerOf(t, children, "dispatch-asset-copy-task", "dispatch-asset-copy"),
-		assetBucket: children["dispatch-asset-store-bucket"].Inputs["bucket"].StringValue(),
+		rig:       r,
+		login:     r.renderedCredentials(t, children),
+		bootstrap: renderedContainerOf(t, children, "dispatch-bootstrap-task", "dispatch-database-bootstrap"),
+		dump:      renderedContainerOf(t, children, "dispatch-backup-task", "dispatch-backup-dump"),
+		upload:    renderedContainerOf(t, children, "dispatch-backup-task", "dispatch-backup"),
+		restore:   renderedContainerOf(t, children, "dispatch-restore-task", "dispatch-restore"),
 	}
 	requireRenderedImage(t, children, d.dump, PostgresClientImage)
 	requireRenderedImage(t, children, d.restore, PostgresClientImage)
 	requireRenderedImage(t, children, d.upload, AWSCLIImage)
-	requireRenderedImage(t, children, d.assetUpload, AWSCLIImage)
 	code, out := d.runBootstrap(t, "dispatch")
 	require.Zero(t, code, out)
 	// The stand-in aws records each call's arguments and answers `s3 cp` by copying between the
@@ -946,45 +948,8 @@ CREATE INDEX issues_title_bm25 ON issues USING bm25 (title) WITH (text_config = 
 	code, out = d.restoreFrom(t, "nightly.dump")
 	require.Zero(t, code, out)
 	require.Equal(t, dumped, d.state(t))
-	require.Equal(t, "pg_textsearch "+masterRole+",vector "+masterRole, d.sql(t, "dispatch",
+	require.Equal(t, "btree_gin "+masterRole+",pg_textsearch "+masterRole+",vector "+masterRole, d.sql(t, "dispatch",
 		"SELECT string_agg(extname || ' ' || extowner::regrole, ',' ORDER BY extname) FROM pg_extension WHERE extname <> 'plpgsql'"))
-}
-
-// The asset copy, run as rendered: the source container copies every file of the web app's
-// assets, hidden and nested ones included, onto the shared volume, and the upload container
-// copies all of it to the asset bucket with `s3 cp --recursive` (no size or time condition, so a
-// file of the same size is written again), and fails when the upload fails.
-func TestTheAssetCopyAsRendered(t *testing.T) {
-	t.Parallel()
-	d := newDataRig(t)
-	source := d.assetSource.Command[0]
-	match := regexp.MustCompile(`^cp -a (\S+)/assets/\. /assets$`).FindStringSubmatch(source)
-	require.NotNil(t, match, "the source container copies a web dist's assets: %q", source)
-	webDist := match[1]
-	code, out := d.run(t, []string{"/bin/sh", "-ec", "mkdir -p " + webDist + "/assets/nested /work/assets && " +
-		"echo app > " + webDist + "/assets/app.js && echo map > " + webDist + "/assets/nested/app.js.map && " +
-		"echo hidden > " + webDist + "/assets/.vite && ln -sfn /work/assets /assets"}, nil)
-	require.Zero(t, code, out)
-	code, out = d.script(t, d.assetSource, nil)
-	require.Zero(t, code, out)
-	_, listed := d.run(t, []string{"/bin/sh", "-c", "cd /work/assets && find . -type f | sort"}, nil)
-	require.Equal(t, "./.vite\n./app.js\n./nested/app.js.map\n", listed)
-
-	code, out = d.run(t, []string{"/bin/sh", "-ec", "ln -sfn /work/assets /assets"}, nil)
-	require.Zero(t, code, out)
-	d.awsCalls(t)
-	code, out = d.script(t, d.assetUpload, nil)
-	require.Zero(t, code, out)
-	calls := d.awsCalls(t)
-	require.Len(t, calls, 1)
-	require.NotEmpty(t, d.assetBucket)
-	require.Equal(t, "s3 cp --recursive /assets s3://"+d.assetBucket+"/assets --no-progress", calls[0])
-	_, uploaded := d.run(t, []string{"/bin/sh", "-c", "cd /work/s3/" + d.assetBucket + "/assets && find . -type f | sort"}, nil)
-	require.Equal(t, listed, uploaded)
-
-	d.run(t, []string{"touch", "/work/s3-fails"}, nil)
-	code, out = d.script(t, d.assetUpload, nil)
-	require.NotZero(t, code, "a failed upload fails the copy: %s", out)
 }
 
 // brokerStubs are the stand-ins the broker-caller loop meets: aws answers `eks get-token` with

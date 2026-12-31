@@ -67,7 +67,7 @@ func TestDatabaseClientImage(t *testing.T) {
 		images := taskImages(t, children)
 		require.Equal(t, tagged, images["dispatch-bootstrap-task/dispatch-database-bootstrap"])
 		require.Equal(t, tagged, images["dispatch-restore-task/dispatch-restore"])
-		require.Regexp(t, imageByDigest, images["dispatch-backup-task/dispatch-backup-dump"])
+		require.Equal(t, tagged, images["dispatch-backup-task/dispatch-backup-dump"])
 	})
 	t.Run("broker", func(t *testing.T) {
 		args := minimalBrokerArgs()

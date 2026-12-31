@@ -78,6 +78,7 @@ type AppContext struct {
 	devSignInHost, devSignInOrigin string
 	hosts                          hostOrigins
 	trustedProxies                 []netip.Prefix
+	appendProxyClientIP            bool
 	eventHead                      func(context.Context) (int64, error)
 	now                            func() time.Time
 	cspReports, cspReportsRefused  *metrics.Counter
@@ -144,6 +145,7 @@ type AppContextOptions struct {
 	DevSignIn                bool
 	Telemetry                *telemetry.Reader
 	TrustedProxyRanges       []netip.Prefix
+	AppendProxyClientIP      bool
 	ConversationFrameOrigins []string
 	ConversationTreeOff      bool
 	// GitHubFacts is what the GitHub proxy answers from instead of GitHub: the pull requests and
@@ -299,6 +301,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		devSignInOrigin:     devSignInOrigin,
 		hosts:               hosts,
 		trustedProxies:      opts.TrustedProxyRanges,
+		appendProxyClientIP: opts.AppendProxyClientIP,
 		apiDeps:             apiDeps,
 		eventHead:           eventHead,
 		lifetime:            opts.Lifetime,

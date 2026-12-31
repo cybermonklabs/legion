@@ -21,8 +21,6 @@ const (
 	dispatchRestoreTaskRole        = "restore-task-role"
 	dispatchBackfillExecutionRole  = "backfill-files-execution-role"
 	dispatchBackfillTaskRole       = "backfill-files-task-role"
-	dispatchAssetExecutionRole     = "asset-copy-execution-role"
-	dispatchAssetTaskRole          = "asset-copy-task-role"
 )
 
 func trustPolicy(service string) string {

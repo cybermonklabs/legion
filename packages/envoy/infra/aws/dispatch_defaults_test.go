@@ -136,10 +136,9 @@ func TestDispatchDefaultsMakeWhatItRunsOn(t *testing.T) {
 		}
 	}
 	for logical, name := range map[string]string{
-		"dispatch-files-bucket":       "dispatch-files-000000000000-us-west-2",
-		"dispatch-asset-store-bucket": "dispatch-assets-000000000000-us-west-2",
-		"dispatch-migration-bucket":   "dispatch-migration-000000000000-us-west-2",
-		"dispatch-backup-bucket":      "dispatch-pg-backups-000000000000-us-west-2",
+		"dispatch-files-bucket":     "dispatch-files-000000000000-us-west-2",
+		"dispatch-migration-bucket": "dispatch-migration-000000000000-us-west-2",
+		"dispatch-backup-bucket":    "dispatch-pg-backups-000000000000-us-west-2",
 	} {
 		require.Equal(t, name, children[logical].Inputs["bucket"].StringValue(), logical)
 	}
@@ -152,7 +151,7 @@ func TestDispatchDefaultsMakeWhatItRunsOn(t *testing.T) {
 
 	t.Run("private database", func(t *testing.T) {
 		require.False(t, children["dispatch-db-writer"].Inputs["publiclyAccessible"].BoolValue())
-		require.Equal(t, 7.0, children["dispatch-db"].Inputs["backupRetentionPeriod"].NumberValue())
+		require.Equal(t, 14.0, children["dispatch-db"].Inputs["backupRetentionPeriod"].NumberValue())
 		require.Equal(t, "aurora-postgresql", children["dispatch-db"].Inputs["engine"].StringValue())
 	})
 	t.Run("bootstrap requires TLS outside RDS", func(t *testing.T) {
@@ -205,10 +204,10 @@ func TestAnExistingClusterUpgradesInPlaceAtTheNextUpdate(t *testing.T) {
 			"masterUserSecretKmsKeyId":         "arn:aws:test::dispatch-database-master-key",
 			"dbSubnetGroupName":                "dispatch-db",
 			"vpcSecurityGroupIds":              []any{"dispatch-db-sg_id"},
-			"serverlessv2ScalingConfiguration": map[string]any{"minCapacity": 0.5, "maxCapacity": 4.0},
+			"serverlessv2ScalingConfiguration": map[string]any{"minCapacity": 0.5, "maxCapacity": 8.0},
 			"storageEncrypted":                 true,
 			"deletionProtection":               true,
-			"backupRetentionPeriod":            7.0,
+			"backupRetentionPeriod":            14.0,
 			"copyTagsToSnapshot":               true,
 			"finalSnapshotIdentifier":          "dispatch-db-final",
 			"tags":                             map[string]any{"service": "dispatch-db"},
@@ -219,12 +218,15 @@ func TestAnExistingClusterUpgradesInPlaceAtTheNextUpdate(t *testing.T) {
 		require.Equal(t, map[string]any{
 			"engineVersion": "17.12",
 
-			"clusterIdentifier":  "dispatch-db_id",
-			"identifier":         "dispatch-db-writer",
-			"instanceClass":      "db.serverless",
-			"engine":             "aurora-postgresql",
-			"publiclyAccessible": false,
-			"tags":               map[string]any{"service": "dispatch-db"},
+			"clusterIdentifier":                  "dispatch-db_id",
+			"identifier":                         "dispatch-db-writer",
+			"instanceClass":                      "db.serverless",
+			"engine":                             "aurora-postgresql",
+			"publiclyAccessible":                 false,
+			"autoMinorVersionUpgrade":            false,
+			"performanceInsightsEnabled":         true,
+			"performanceInsightsRetentionPeriod": 7.0,
+			"tags":                               map[string]any{"service": "dispatch-db"},
 		}, children["dispatch-db-writer"].Inputs.Mappable())
 	})
 	for change, trigger := range map[string]string{"an engine upgrade": "17.12", "a new Dispatch image": exampleDispatchImage} {
@@ -324,8 +326,8 @@ func TestDispatchStartServiceFalseHoldsBackTheService(t *testing.T) {
 	args.EcsExec = true
 	on, err := runDefaultDispatch(t, args)
 	require.NoError(t, err)
-	require.NotContains(t, on["dispatch-service"].Inputs, resource.PropertyKey("deploymentMaximumPercent"))
-	require.NotContains(t, on["dispatch-service"].Inputs, resource.PropertyKey("deploymentMinimumHealthyPercent"))
+	require.Equal(t, 200.0, on["dispatch-service"].Inputs["deploymentMaximumPercent"].NumberValue())
+	require.Equal(t, 100.0, on["dispatch-service"].Inputs["deploymentMinimumHealthyPercent"].NumberValue())
 	require.NotContains(t, on, "dispatch-tsnet-efs")
 	off := false
 	args.StartService = &off
@@ -344,20 +346,24 @@ func TestDispatchStartServiceFalseHoldsBackTheService(t *testing.T) {
 		"dispatch-backup-schedule-boundary", "dispatch-backup-schedule-role", "dispatch-backup-schedule-run-task",
 		"dispatch-backup-target", "dispatch-backup-task", "dispatch-backup-task-role", "dispatch-backup-task-write-dumps",
 		"dispatch-broker-caller-token-stale", "dispatch-broker-caller-token-written-filter",
-		"dispatch-execution-policy", "dispatch-execution-secrets-read", "dispatch-listener-rule",
-		"dispatch-log-group", "dispatch-nested-pool-acquire", "dispatch-nested-pool-acquire-filter",
-		"dispatch-nested-pool-acquire-json-filter", "dispatch-no-healthy-targets", "dispatch-roll-on-new-login",
-		"dispatch-service", "dispatch-start-if-stopped", "dispatch-stream-subject-dropped",
-		"dispatch-stream-subject-dropped-filter", "dispatch-stream-subject-dropped-json-filter",
-		"dispatch-target-group", "dispatch-task", "dispatch-task-asset-read", "dispatch-task-bedrock-embed-access",
-		"dispatch-task-ecs-exec-session", "dispatch-task-files-access", "dispatch-task-role", "dispatch-unhealthy-targets",
+		"dispatch-execution-policy", "dispatch-execution-secrets-read",
+		"dispatch-index-build-failed", "dispatch-index-build-failed-filter", "dispatch-index-build-failed-json-filter",
+		"dispatch-index-build-overdue", "dispatch-index-build-overdue-filter", "dispatch-index-build-overdue-json-filter",
+		"dispatch-listener-rule", "dispatch-log-group", "dispatch-migrate", "dispatch-migrate-log-group", "dispatch-migrate-task",
+		"dispatch-nested-pool-acquire", "dispatch-nested-pool-acquire-filter", "dispatch-nested-pool-acquire-json-filter",
+		"dispatch-no-healthy-targets", "dispatch-outbox-inbox-refused", "dispatch-outbox-inbox-refused-filter",
+		"dispatch-outbox-inbox-refused-json-filter", "dispatch-roll-on-new-login", "dispatch-search-coverage-reported-filter",
+		"dispatch-search-coverage-reported-json-filter", "dispatch-search-coverage-silent",
+		"dispatch-service", "dispatch-start-if-stopped", "dispatch-target-group", "dispatch-task",
+		"dispatch-task-bedrock-embed-access", "dispatch-task-ecs-exec-session", "dispatch-task-files-access",
+		"dispatch-task-role", "dispatch-unhealthy-targets",
 	}, missing)
 	require.Contains(t, held, "dispatch-signin-client")
 	require.Contains(t, held, "dispatch-backup-bucket")
 	require.Contains(t, held, "dispatch-internal-cloudmap")
 }
 
-func TestDispatchHoldsBackARefusedReleaseOnlyThroughTheTargetGroup(t *testing.T) {
+func TestDispatchProbesReadinessOnBothFrontDoors(t *testing.T) {
 	for _, row := range []struct {
 		name   string
 		args   *envoyaws.DispatchArgs
@@ -370,8 +376,8 @@ func TestDispatchHoldsBackARefusedReleaseOnlyThroughTheTargetGroup(t *testing.T)
 			group, behind := children["dispatch-target-group"]
 			require.Equal(t, row.behind, behind, "a target group is rendered")
 			if behind {
-				require.Equal(t, "/healthz", group.Inputs["healthCheck"].ObjectValue()["path"].StringValue())
-				require.NotContains(t, service, resource.PropertyKey("deploymentMinimumHealthyPercent"), "ECS's default minimum of 100 % keeps the earlier task serving")
+				require.Equal(t, "/readyz", group.Inputs["healthCheck"].ObjectValue()["path"].StringValue())
+				require.Equal(t, 100.0, service["deploymentMinimumHealthyPercent"].NumberValue(), "keep the earlier task serving")
 			} else {
 				require.Equal(t, 0.0, service["deploymentMinimumHealthyPercent"].NumberValue())
 			}
@@ -383,8 +389,8 @@ func TestDispatchHoldsBackARefusedReleaseOnlyThroughTheTargetGroup(t *testing.T)
 			require.NoError(t, json.Unmarshal([]byte(children["dispatch-task"].Inputs["containerDefinitions"].StringValue()), &containers))
 			require.NotEmpty(t, containers)
 			command := strings.Join(containers[0].HealthCheck.Command, " ")
-			require.Contains(t, command, ":8766/livez", "the container's health check")
-			require.NotContains(t, command, "/healthz", "the container's health check")
+			require.Contains(t, command, ":8766/readyz", "the container must be ready before receiving traffic")
+			requireWaitsFor(t, children, "dispatch-service", "dispatch-migrate")
 		})
 	}
 }
@@ -413,19 +419,24 @@ func TestDispatchRolesCarryTheBoundary(t *testing.T) {
 	args.PermissionsBoundaryArn = pulumi.String("arn:aws:iam::000000000000:policy/example-boundary")
 	children, err := runDefaultDispatch(t, args)
 	require.NoError(t, err)
-	roles := 0
+	var roles []string
 	for name, c := range children {
 		if c.Type != "aws:iam/role:Role" {
 			continue
 		}
-		roles++
+		roles = append(roles, name)
 		want := "arn:aws:iam::000000000000:policy/example-boundary"
 		if name == "dispatch-backup-schedule-role" {
 			want = "arn:aws:test::dispatch-backup-schedule-boundary"
 		}
 		require.Equal(t, want, children[name].Inputs["permissionsBoundary"].StringValue(), name)
 	}
-	require.Equal(t, 12, roles)
+	require.ElementsMatch(t, []string{
+		"dispatch-backfill-files-execution-role", "dispatch-backfill-files-task-role",
+		"dispatch-backup-execution-role", "dispatch-backup-schedule-role", "dispatch-backup-task-role",
+		"dispatch-bootstrap-execution-role", "dispatch-execution-role",
+		"dispatch-restore-execution-role", "dispatch-restore-task-role", "dispatch-task-role",
+	}, roles)
 }
 
 func TestDispatchRefusals(t *testing.T) {

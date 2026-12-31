@@ -96,11 +96,35 @@ func ForwardedClient(lines []string) (string, error) {
 	if err != nil {
 		return "", ErrForwardedAddress
 	}
+	return forwardedBucket(addr), nil
+}
+
+// AppendedClient reads the address from a single X-Forwarded-For line whose sender added the
+// client at the right edge, as an AWS Application Load Balancer does in append mode. The appender
+// may also include the client's port. The caller must authenticate the appender by other means.
+func AppendedClient(lines []string) (string, error) {
+	if len(lines) != 1 {
+		return "", ErrForwardedLines
+	}
+	line := lines[0]
+	last := strings.TrimSpace(line[strings.LastIndexByte(line, ',')+1:])
+	addr, err := netip.ParseAddr(last)
+	if err != nil {
+		endpoint, err := netip.ParseAddrPort(last)
+		if err != nil {
+			return "", err
+		}
+		addr = endpoint.Addr()
+	}
+	return forwardedBucket(addr), nil
+}
+
+func forwardedBucket(addr netip.Addr) string {
 	addr = Canonical(addr)
 	if addr.Is6() {
-		return netip.PrefixFrom(addr, 64).Masked().String(), nil
+		return netip.PrefixFrom(addr, 64).Masked().String()
 	}
-	return addr.String(), nil
+	return addr.String()
 }
 
 var (

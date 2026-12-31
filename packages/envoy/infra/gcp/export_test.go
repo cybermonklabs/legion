@@ -14,6 +14,7 @@ var (
 	ShellCommandUntilTheTestDeadline = shellCommandUntilTheTestDeadline
 	ScriptContext                    = scriptContext
 	UntilTheTestDeadline             = untilTheTestDeadline
+	DispatchBucketRoleRetryDelay     = dispatchBucketRoleRetryDelay
 )
 
 func ResolveNatsHub(args *NatsHubArgs) error {
@@ -266,16 +267,16 @@ type DispatchPoolSetting struct {
 }
 
 func DispatchPoolSettings() []DispatchPoolSetting {
-	var settings []DispatchPoolSetting
-	for _, row := range &dispatchPoolTable {
-		if row.configurable {
-			settings = append(settings, DispatchPoolSetting{
-				Setting: row.setting,
-				Set:     func(sizes *DispatchPoolSizesArgs, value *int) { *row.field(sizes) = value },
-			})
-		}
+	return []DispatchPoolSetting{
+		{"DISPATCH_POOL_SIZE_SHARED", func(s *DispatchPoolSizesArgs, v *int) { s.Shared = v }},
+		{"DISPATCH_POOL_SIZE_EVENT_HORIZON", func(s *DispatchPoolSizesArgs, v *int) { s.EventHorizon = v }},
+		{"DISPATCH_POOL_SIZE_ROOMS", func(s *DispatchPoolSizesArgs, v *int) { s.Rooms = v }},
+		{"DISPATCH_POOL_SIZE_ROOM_APPENDS", func(s *DispatchPoolSizesArgs, v *int) { s.RoomAppends = v }},
+		{"DISPATCH_POOL_SIZE_COMPACTION", func(s *DispatchPoolSizesArgs, v *int) { s.Compaction = v }},
+		{"DISPATCH_POOL_SIZE_LEASES", func(s *DispatchPoolSizesArgs, v *int) { s.Leases = v }},
+		{"DISPATCH_POOL_SIZE_OUTBOX", func(s *DispatchPoolSizesArgs, v *int) { s.Outbox = v }},
+		{"DISPATCH_POOL_SIZE_TEXT_TREES", func(s *DispatchPoolSizesArgs, v *int) { s.TextTrees = v }},
 	}
-	return settings
 }
 
 func DispatchKubeconfig(endpoint, ca, name string) string {

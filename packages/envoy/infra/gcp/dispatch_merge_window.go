@@ -15,11 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
-const dispatchMergeWindowPort = 8780
-
-const dispatchMergeWindowGitDir = "/var/lib/merge-window"
-
-const dispatchMergeWindowUID = 10001
+const dispatchMergeWindowPort = core.DispatchMergeWindowPort
 
 func dispatchMergeWindowName(s dispatchSettings) string {
 	return s.hostname + "-merge-window"
@@ -58,14 +54,6 @@ func refuseDispatchMergeWindowQueueCaps(caps map[string]int, repos []string) err
 	return nil
 }
 
-func dispatchMergeWindowQueueCaps(caps map[string]int) string {
-	entries := make([]string, 0, len(caps))
-	for _, repo := range slices.Sorted(maps.Keys(caps)) {
-		entries = append(entries, repo+"="+strconv.Itoa(caps[repo]))
-	}
-	return strings.Join(entries, ",")
-}
-
 func refuseDispatchMergeWindowRunningHolderLimits(limits map[string]string, repos []string) error {
 	named := map[string]bool{}
 	for _, repo := range slices.Sorted(maps.Keys(limits)) {
@@ -84,13 +72,6 @@ func refuseDispatchMergeWindowRunningHolderLimits(limits map[string]string, repo
 	return nil
 }
 
-func dispatchMergeWindowRunningHolderLimits(limits map[string]string) string {
-	entries := make([]string, 0, len(limits))
-	for _, repo := range slices.Sorted(maps.Keys(limits)) {
-		entries = append(entries, repo+"="+strings.TrimSpace(limits[repo]))
-	}
-	return strings.Join(entries, ",")
-}
 func refuseDispatchMergeBotModes(modes map[string]string, repos []string) error {
 	named := map[string]bool{}
 	for _, repo := range slices.Sorted(maps.Keys(modes)) {
@@ -125,14 +106,6 @@ func dispatchMergeBotMode(value string) string {
 	return "drain"
 }
 
-func dispatchMergeBotModes(modes map[string]string) string {
-	entries := make([]string, 0, len(modes))
-	for _, repo := range slices.Sorted(maps.Keys(modes)) {
-		entries = append(entries, repo+"="+modes[repo])
-	}
-	return strings.Join(entries, ",")
-}
-
 func refuseDispatchMergeBotGroupSizes(sizes map[string]int, modes map[string]string, repos []string) error {
 	named := map[string]int{}
 	for _, repo := range slices.Sorted(maps.Keys(sizes)) {
@@ -161,10 +134,6 @@ func refuseDispatchMergeBotGroupSizes(sizes map[string]int, modes map[string]str
 	return nil
 }
 
-func dispatchMergeBotGroupSizes(sizes map[string]int) string {
-	return dispatchMergeWindowQueueCaps(sizes)
-}
-
 func refuseDispatchRepositoryList(input string, names, repos []string) error {
 	named := map[string]bool{}
 	for i, repo := range names {
@@ -180,14 +149,10 @@ func refuseDispatchRepositoryList(input string, names, repos []string) error {
 	return nil
 }
 
-func dispatchRepositoryList(names []string) string {
-	return strings.Join(slices.Sorted(slices.Values(names)), ",")
-}
-
 func dispatchMergeWindowPod(image string) corev1.PodSpecArgs {
 	probe := &corev1.ProbeArgs{HttpGet: &corev1.HTTPGetActionArgs{Path: pulumi.String("/livez"), Port: pulumi.Int(dispatchMergeWindowPort)}}
-	podSecurity := restrictedPodSecurity(dispatchMergeWindowUID)
-	podSecurity.FsGroup = pulumi.Int(dispatchMergeWindowUID)
+	podSecurity := restrictedPodSecurity(core.DispatchMergeWindowUID)
+	podSecurity.FsGroup = pulumi.Int(core.DispatchMergeWindowUID)
 	containerSecurity := restrictedContainerSecurity()
 	containerSecurity.ReadOnlyRootFilesystem = pulumi.Bool(true)
 	return corev1.PodSpecArgs{
@@ -198,13 +163,13 @@ func dispatchMergeWindowPod(image string) corev1.PodSpecArgs {
 			Name: pulumi.String("merge-window"), Image: pulumi.String(image), Resources: sizedResources("16", "32Gi", "1Gi"),
 			Ports:         corev1.ContainerPortArray{corev1.ContainerPortArgs{ContainerPort: pulumi.Int(dispatchMergeWindowPort)}},
 			LivenessProbe: probe, ReadinessProbe: probe,
-			VolumeMounts:    corev1.VolumeMountArray{corev1.VolumeMountArgs{Name: pulumi.String("git"), MountPath: pulumi.String(dispatchMergeWindowGitDir)}},
+			VolumeMounts:    corev1.VolumeMountArray{corev1.VolumeMountArgs{Name: pulumi.String("git"), MountPath: pulumi.String(core.DispatchMergeWindowGitDir)}},
 			SecurityContext: containerSecurity,
 		}},
 		Volumes: corev1.VolumeArray{corev1.VolumeArgs{Name: pulumi.String("git"), Ephemeral: &corev1.EphemeralVolumeSourceArgs{
 			VolumeClaimTemplate: &corev1.PersistentVolumeClaimTemplateArgs{Spec: corev1.PersistentVolumeClaimSpecArgs{
 				AccessModes: pulumi.StringArray{pulumi.String("ReadWriteOnce")},
-				Resources:   &corev1.VolumeResourceRequirementsArgs{Requests: pulumi.StringMap{"storage": pulumi.String("20Gi")}},
+				Resources:   &corev1.VolumeResourceRequirementsArgs{Requests: pulumi.StringMap{"storage": pulumi.String(strconv.Itoa(core.DispatchMergeWindowCacheGiB) + "Gi")}},
 			}},
 		}}},
 	}

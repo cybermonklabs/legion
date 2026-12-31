@@ -46,7 +46,7 @@ func prodRenderDispatchRun(t *testing.T, shape prodRenderShape, inputs map[strin
 	delete(shape.inputs, "priorityClassName")
 	maps.Copy(shape.inputs, inputs)
 	engine := newProdRenderEngine()
-	_, err := prodRenderConstruct(t, engine, shape)
+	_, err := constructWithRenderMonitor(t, engine.mocks, shape)
 	require.NoError(t, err)
 	return engine.mocks
 }

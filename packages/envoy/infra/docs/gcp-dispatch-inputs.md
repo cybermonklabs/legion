@@ -361,7 +361,7 @@ It renders `DISPATCH_TRUSTED_PROXY_RANGES` on the app's container, the entries c
 For a request whose connection comes from inside a listed range, Dispatch takes the client address that the proxy appended, the second entry from the right of the one `X-Forwarded-For` line, and an IPv6 client by its /64.
 That address keys the broker token's introspection limit and is the `address` of the request's log line.
 A request from such a proxy whose header the proxy could not have written is answered `400 FORWARDED_FOR_INVALID` (see [`DISPATCH_TRUSTED_PROXY_RANGES`](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/#dispatch_trusted_proxy_ranges)).
-Every other connection keeps the rightmost entry.
+Every other connection uses the peer address and ignores `X-Forwarded-For`.
 Each entry is a CIDR written as the network it names (`10.0.0.0/8`, not `10.0.0.1/8`), with a prefix longer than `/0`, as Dispatch refuses to start on any other.
 An IPv4-mapped IPv6 prefix (`::ffff:10.129.0.0/119`) is refused too: Dispatch reads each peer's address as the IPv4 address it holds, so no peer is ever inside one; write it as an IPv4 prefix.
 A range of `/0` (`0.0.0.0/0` or `::/0`) would trust every peer's `X-Forwarded-For`, so any caller would pick its own address.
@@ -663,6 +663,55 @@ On AWS, the administrator bootstrap creates `dispatch_app`, `dispatch_open` and 
 Apply the component version that makes these roles before moving `image` to a Dispatch release that needs them.
 The bootstrap refuses a pre-existing `dispatch_app` or `dispatch_open` that holds, or can switch into a role that holds, `LOGIN`, `SUPERUSER`, `CREATEROLE`, `REPLICATION` or `BYPASSRLS`, rather than altering that role.
 It grants each of the two with `SET TRUE, INHERIT FALSE` where the login cannot switch into it yet; a membership that already allows the switch stays as it is.
+
+### Uploaded files and nightly database dumps
+
+Managed upload and dump buckets use Pulumi error hooks to retry bucket grants while newly created custom roles propagate.
+Use Pulumi CLI 3.244.0 or later so the engine can retry these create errors.
+
+Set `enableFileStore: true` to create a Cloud Storage bucket for Dispatch uploads.
+The bucket is regional, with uniform bucket-level access, public access prevention and deletion protection.
+Dispatch sets `DISPATCH_FILE_STORE_BUCKET=gs://<bucket>` on its app containers and uses their Workload Identity service account.
+The component grants that account by its Kubernetes UID only `storage.objects.create` and `storage.objects.get` under `files/sha256/`.
+
+For a bucket you already manage, set `fileStoreBucket` to its bare bucket name and leave `enableFileStore` unset.
+It can come from another resource or stack output.
+Keep the bucket and its IAM grants in their owning stack, with uniform bucket-level access and object create and get for Dispatch's identity.
+The component only sets `DISPATCH_FILE_STORE_BUCKET` in this mode.
+When both inputs are unset, it sets no bucket and Dispatch stores uploads in PostgreSQL.
+When moving an existing deployment to `fileStoreBucket`, pass the same bucket name and remove the deployment's environment override in that apply.
+
+Set `databaseBackup` to add a nightly logical dump to a separate protected Cloud Storage bucket.
+It takes `image`, a digest-pinned Google Cloud CLI image with `gcloud`, its Python interpreter, GNU `date` and the system CA bundle at `/etc/ssl/certs/ca-certificates.crt`.
+Set `notificationChannels` to a nonempty list of Cloud Monitoring channel resource names in the cluster's project.
+For example, use `projects/example-project/notificationChannels/1234`.
+The Pulumi deployer needs to create custom IAM roles, set project and bucket IAM, and manage Cloud Logging metrics and Cloud Monitoring alert policies.
+For a Cloud SQL instance in another project, the export identity's role and grant are created in that instance's project.
+The deployer needs `cloudsql.instances.get` in that project to look up the instance's export service account.
+The Kubernetes jobs need access to the Google Cloud APIs through Workload Identity, and GKE workload logging must collect their standard output.
+
+The `<hostname>-database-dump` CronJob requests a serverless Cloud SQL export every day at 02:00 UTC.
+It exports `databaseName` from the same Cloud SQL instance the app uses.
+The job ends when Cloud SQL accepts the export request.
+Cloud SQL runs its own PostgreSQL client and writes `dispatch/YYYY-MM-DD.sql.gz`.
+The job can request an export only on that instance.
+Cloud SQL checks its instance service account's create permission on the dedicated dump bucket before export.
+The service account can create objects in that bucket but cannot read, list or delete them.
+The bucket expires dumps after 30 days.
+Cloud SQL's instance backups and point-in-time recovery are configured independently.
+
+The `<hostname>-database-dump-check` CronJob reads the size of the expected object every ten minutes.
+Before 06:00 UTC, either today's completed dump or yesterday's counts.
+At or after 06:00 UTC, the check requires today's nonempty object.
+Its service account can only read dump objects in that bucket.
+Cloud Monitoring opens an incident if it receives no successful check in 30 minutes and the condition continues for five minutes.
+The policy can be created as soon as Pulumi registers the log metric, while the metric descriptor propagates to Cloud Monitoring.
+On a fresh installation, the alarm can open before the first dump.
+After 02:00 UTC, if today's dump is still absent and no export is in progress, use `kubectl -n <namespace> create job <hostname>-database-dump-first --from=cronjob/<hostname>-database-dump` to request it.
+Check the dump from a trial by restoring it with `gcloud sql import sql` to a separate Cloud SQL instance with the same PostgreSQL major version, extensions and database roles.
+
+Omit `databaseBackup` to keep the current backup setup.
+The component creates its dump bucket separately from any existing export jobs, so adopting an upload bucket does not move or replace a dump store.
 
 ### Replicas and graceful shutdown
 
