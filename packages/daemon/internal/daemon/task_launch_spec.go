@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 type taskLaunchSpecKey struct{}
@@ -22,6 +23,7 @@ type taskLaunchSpecKey struct{}
 type taskLaunchSpec struct {
 	Definition          dispatch.WorkflowTask
 	Placement           report.Placement
+	ImportedWorktree    string
 	ConfirmedReviewBase *string
 	ReviewComparison    *report.ReviewComparison
 	Snapshot            dispatch.WorkflowSnapshot
@@ -40,6 +42,14 @@ func (task taskLaunchSpec) usesRepositoryRole(role claim.Role) bool {
 func (task taskLaunchSpec) generatedRetro(role claim.Role) bool {
 	d := task.Definition
 	return role == claim.RoleRetro && d.Role == string(role) && d.ID == d.BlockID && strings.HasPrefix(d.ID, "generated/retro/")
+}
+
+func (task taskLaunchSpec) taskWorktree(issue string) runtime.TaskWorktree {
+	name := task.ImportedWorktree
+	if name == "" {
+		name = workspace.NativeTaskWorktree(issue, task.Placement.PlaceKey)
+	}
+	return runtime.TaskWorktree{Name: name, Revision: task.Placement.Revision}
 }
 
 func taskRuntimeRole(name string) claim.Role {
