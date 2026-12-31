@@ -31,6 +31,7 @@ var ownerRunFunctions = []string{
 	"delivery_rank_queue_inputs",
 	"delivery_rank_setting_revision",
 	"delivery_rank_visibility_revision",
+	"events_session_projects_inserted",
 	"file_text_search_items_queue",
 	"going_request_guard",
 	"going_requests_fill",
@@ -41,6 +42,7 @@ var ownerRunFunctions = []string{
 	"graph_nodes_interaction_guard",
 	"graph_tuples_interaction_guard",
 	"interaction_guard",
+	"issue_sessions_session_projects_inserted",
 	"priority_members_recompute",
 }
 
