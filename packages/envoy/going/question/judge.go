@@ -117,13 +117,20 @@ func (l firstLook) generalOnly() bool { return l.general && !l.records }
 // beside the first reads: whether the question asks what general knowledge answers, what Dispatch
 // or GitHub holds, or both, and in the same decision the questions of the request's Settle. The
 // function it returns waits for it and gives what Settle read. A run with no call to spare for it
-// reads the question as one about Dispatch, and Settle reads no answers.
+// reads the question as one about Dispatch, and Settle reads no answers. An answer without Settle
+// whose request holds answers to each of the decision's questions takes them and makes no call.
 func (a *answer) lookAtSubject(ctx context.Context) func() (Settled, error) {
 	questions := make(map[string]agentloop.Question, len(knowledgeAspects))
 	for id, words := range knowledgeAspects {
 		questions[id] = noul("%s", words)
 	}
 	settle := a.request.Settle
+	if looked := decisions(a.request.Looked); settle == nil && looked != nil && misanswered(questions, looked) == "" {
+		return func() (Settled, error) {
+			a.look.general, a.look.records = looked.yes(aspectGeneral), looked.yes(aspectRecords)
+			return Settled{Answers: true}, nil
+		}
+	}
 	asked := maps.Clone(questions)
 	if settle != nil {
 		for id, question := range settle.Questions {

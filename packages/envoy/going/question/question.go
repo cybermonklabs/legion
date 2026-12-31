@@ -70,7 +70,10 @@ type Read struct {
 // Reads chooses the reads of the Dispatch API the answer makes beside its own, nil for none, and
 // Level is the run's level, which bounds how many of them it makes. Settle, when it is set, judges
 // what the words ask for in the answer's first typed decision, while the first reads run, before
-// anything is shown.
+// anything is shown. Looked holds the answers of that first decision from an earlier answer of
+// the same words in the same run, one that its Settle ended so that a plan came first: an answer
+// without Settle takes them and does not ask that decision again when they answer each of its
+// questions.
 type Request struct {
 	Words    string
 	Issue    string
@@ -83,6 +86,7 @@ type Request struct {
 	Reads    Reads
 	Level    string
 	Settle   *Settle
+	Looked   map[string]agentloop.Decision
 }
 
 // Settle is the judgment of what the words ask for, of a run that settles its own line. Its
