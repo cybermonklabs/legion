@@ -16,9 +16,10 @@ body: |-
   GitHub proxy's member read, a commit's branch and merge answers, and a merge window's unread
   readiness facts name the error's structured fields instead of its text. The lines of a sign-in the
   issuer refused also name the refusal's code and operation, the issuer's error code, and its
-  description where the issuer gives no `error_uri`; a code exchange's line names neither where the
-  token endpoint's address holds a credential, which the issuer's words could repeat. No other
-  answer changes.
+  description where the issuer gives no `error_uri`; a code exchange's line never names the
+  description where the token endpoint's address holds a credential, which the issuer's words could
+  repeat, and there it names the error code only where the issuer also gives an `error_uri` and the
+  code is a registered one, such as `invalid_client`. No other answer changes.
 time: 2026-12-29T07:30:00Z
 custom:
     Issue: router-refusal-writer

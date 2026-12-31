@@ -273,12 +273,12 @@ const pullRequestShipColumns = `ship.ship_deploy, ship.ship_run, ship.ship_at,
 		where lower(earliest.repo) = (select lower(shipping.repo) from deploys shipping where shipping.id = ship.ship_deploy)
 	) as ship_lead_timed`
 
-func scanShippedPullRequest(row pgx.Row, extra ...any) (DeliveryPullRequest, error) {
+func scanShippedPullRequest(row pgx.Row) (DeliveryPullRequest, error) {
 	var deployID *int64
 	var deploy PullRequestDeploy
 	var deployedAt *time.Time
 	var leadTimed *bool
-	pr, err := scanPullRequest(row, append([]any{&deployID, &deploy.RunID, &deployedAt, &leadTimed}, extra...)...)
+	pr, err := scanPullRequest(row, &deployID, &deploy.RunID, &deployedAt, &leadTimed)
 	if err != nil {
 		return DeliveryPullRequest{}, err
 	}

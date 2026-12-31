@@ -94,7 +94,7 @@ func TestAnElementThisBuildReadsButCannotCreateIsReadAndNeverCreated(t *testing.
 
 	_, err = ParseForWrite(markdown, nil)
 	refusesFuture(t, "write markdown holding future", err)
-	_, err = ParseFragment(markdown, false, NewWriteBudget())
+	_, err = ParseFragment(markdown, NewWriteBudget())
 	refusesFuture(t, "write a fragment holding future", err)
 	plain, err := Parse("Question?\n")
 	if err != nil {
