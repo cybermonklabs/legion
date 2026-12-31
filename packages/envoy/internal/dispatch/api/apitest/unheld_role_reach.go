@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
@@ -27,7 +26,7 @@ func RolePublishes(t *testing.T, listener *stoppedAgentListener, role string) ma
 	t.Helper()
 	found := map[string]string{}
 	for _, publish := range listener.Published() {
-		if publish["topic"] != subjectnamestest.RoleTopic(role) {
+		if publish["topic"] != "notifications.role."+role {
 			continue
 		}
 		post, _ := publish["dispatch_post"].(map[string]any)
