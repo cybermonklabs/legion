@@ -5,9 +5,11 @@
 
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { setLiveSessions } from "./agents";
-import { createIssue, createProject, getIssue, patchIssue } from "./api";
+import { createAsk, createIssue, createProject, getIssue, patchIssue } from "./api";
+import { indexedBlockAsk } from "./editor";
 import {
   agentRowId,
+  asSession,
   holdReadMarks,
   OTHER_SESSION,
   replyRowId,
@@ -621,4 +623,170 @@ for (const surface of SURFACES) {
       expect(after.value).toBe("half a reply");
     });
   }
+}
+
+const ASKED = "Card first: does the answer box take the words typed at once?";
+
+const ASKED_NEXT = "Card second: a question the reader moves to while an answer waits.";
+
+const QUESTIONS = [
+  { decision: false, name: "an ordinary question", reads: /\/api\/v1\/asks\// },
+  { decision: true, name: "a decision whose document is held", reads: /\/api\/v1\/artifacts\// },
+] as const;
+
+type Question = (typeof QUESTIONS)[number];
+
+async function seedQuestions(question: Question): Promise<Seeded> {
+  await setLiveSessions([THREAD_SESSION, OTHER_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const title = "Card drawn before its read";
+  const block = (name: string, words: string) =>
+    `:::ask{#${name} urgency="med"}\n${words}\n\n- Ship\n- Hold\n:::\n\n`;
+  const issue = await createIssue(
+    question.decision
+      ? {
+          project: "CORE",
+          spec: `Intro.\n\n${block("writer", ASKED)}Between.\n\n${block("reader", ASKED_NEXT)}After.\n`,
+          title,
+        }
+      : { project: "CORE", title }
+  );
+  await patchIssue(issue.key, { assignee: "alice", priority: PRIORITY });
+  const options = [{ label: "Ship" }, { label: "Hold" }];
+  const first = question.decision
+    ? await indexedBlockAsk(issue.key, "writer")
+    : await createAsk(issue.key, { options, question: ASKED }, asSession());
+  const second = question.decision
+    ? await indexedBlockAsk(issue.key, "reader")
+    : await createAsk(issue.key, { options, question: ASKED_NEXT }, asSession());
+  return {
+    first: first.id,
+    key: issue.key,
+    second: second.id,
+    threads: {
+      [first.id]: { id: first.id, words: ASKED },
+      [second.id]: { id: second.id, words: ASKED_NEXT },
+    },
+  };
+}
+
+function answerState(page: Page, id: string, note = false) {
+  return page.evaluate(
+    ({ id, note }) => {
+      const seen = window as unknown as { notedAnswer?: Element | null };
+      const field = [
+        ...document.querySelectorAll<HTMLTextAreaElement>(
+          `[data-ask-answer-form="${id}"] [data-ask-answer]`
+        ),
+      ].find((each) => each.getClientRects().length > 0);
+      if (note) seen.notedAnswer = field ?? null;
+      const card = document.querySelector(`[data-ask-card="${id}"]`);
+      const picked = [...(card?.querySelectorAll<HTMLInputElement>("input[type=radio]") ?? [])]
+        .filter((radio) => radio.checked && radio.getClientRects().length > 0)
+        .map((radio) => radio.closest("label")?.textContent?.trim() ?? radio.value);
+      return {
+        caret: field?.selectionStart ?? -1,
+        focused: field !== undefined && document.activeElement === field,
+        picked,
+        same: field !== undefined && seen.notedAnswer === field,
+        top: field === undefined ? null : Math.round(field.getBoundingClientRect().top),
+        value: field?.value ?? null,
+      };
+    },
+    { id, note }
+  );
+}
+
+const CARD_KEYS = [
+  { key: "Enter", letters: true, name: "Enter" },
+  { key: "1", letters: false, name: "the digit for an option" },
+  { key: "3", letters: true, name: "the digit for Other" },
+] as const;
+
+for (const surface of SURFACES) {
+  for (const question of QUESTIONS) {
+    for (const single of [false, true]) {
+      for (const each of CARD_KEYS) {
+        test(`card at once: on ${surface.name}, ${single ? "in the single layout" : "beside the list"}, ${each.name} on ${question.name}, read held, acts at once${single ? " @phone" : ""}`, async ({
+          page,
+        }) => {
+          const seeded = await seedQuestions(question);
+          const reads = await holdThreadReads(page, question.reads);
+          const listed = await openList(page, surface, seeded, single);
+          const row = page.locator(surface.root).locator(`[data-inbox-row="${listed.from}"]`);
+          if (single) {
+            await row.focus();
+          } else {
+            await clickRow(page, surface, listed.from);
+            await expect(row).toHaveAttribute("data-inbox-selected", "true");
+          }
+          await page.keyboard.press(each.key);
+          if (each.letters) await page.keyboard.type("half a reply");
+          const held = await answerState(page, listed.from, true);
+          console.log(
+            `MEASURE card ${surface.name} ${single ? "single" : "beside"} ${question.decision ? "decision" : "ordinary"} ${each.key} held ${JSON.stringify(held)}`
+          );
+          reads.release();
+          await page.waitForTimeout(1_500);
+          const after = await answerState(page, listed.from);
+          console.log(
+            `MEASURE card ${surface.name} ${single ? "single" : "beside"} ${question.decision ? "decision" : "ordinary"} ${each.key} after ${JSON.stringify(after)}`
+          );
+          if (each.letters) {
+            expect(held.value, "the answer box takes the letters while the read is held").toBe(
+              "half a reply"
+            );
+            expect(after.same, "the same answer box after the read").toBe(true);
+            expect(after.focused).toBe(true);
+            expect(after.value).toBe("half a reply");
+          } else {
+            expect(held.picked, "the option is picked while the read is held").toEqual(["Ship"]);
+          }
+          const issue = await getIssue(seeded.key);
+          expect(issue.priority, "the issue keeps its priority").toBe(PRIORITY);
+          expect((issue.open_asks ?? []).map((ask) => ask.id).sort(), "nothing is sent").toEqual(
+            [seeded.first, seeded.second].sort()
+          );
+        });
+      }
+    }
+  }
+}
+
+for (const surface of SURFACES) {
+  test(`card at once: on ${surface.name}, r on a question's thread, read held, takes the letters at once`, async ({
+    page,
+  }) => {
+    await setLiveSessions([THREAD_SESSION, OTHER_SESSION]);
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "A question's thread" });
+    await patchIssue(issue.key, { assignee: "alice", priority: PRIORITY });
+    const words = "Card thread: which window does the mirror replay?";
+    await seedAskThread(issue.key, words, "Noted and filed.");
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await holdReadMarks(page);
+    const reads = await holdThreadReads(page, /\/api\/v1\/asks\//);
+    await page.goto(surface.address(issue.key));
+    await page
+      .locator(surface.root)
+      .locator("[data-inbox-row]")
+      .filter({ hasText: words })
+      .locator('time[data-list-part="age"]')
+      .first()
+      .click();
+    await expect(page.locator(surface.pane).getByText(words).first()).toBeVisible();
+    await page.keyboard.press("r");
+    await page.keyboard.type("half a reply");
+    const held = await boxState(page, surface, true);
+    console.log(`MEASURE question thread ${surface.name} held ${JSON.stringify(held)}`);
+    reads.release();
+    await page.waitForTimeout(1_500);
+    const after = await boxState(page, surface);
+    console.log(`MEASURE question thread ${surface.name} after ${JSON.stringify(after)}`);
+    expect(held.value, "the reply box takes the letters while the read is held").toBe(
+      "half a reply"
+    );
+    expect(after.same).toBe(true);
+    expect(after.focused).toBe(true);
+  });
 }
