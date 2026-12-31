@@ -2,7 +2,6 @@ package githubrate
 
 import (
 	"bytes"
-	"cmp"
 	"compress/gzip"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
@@ -65,7 +64,7 @@ func isSubmittedTooQuickly(message string) bool {
 
 // ruleBody is what the rule read of a body: whether it read GitHub's envelope whole (read), the
 // highest rate limit its messages name (said), the kind of the first top-level message that is a
-// non-rate one (topNonRate): a REST envelope's message or a line of git's text, never an error of
+// non-rate one (topNonRate): a REST envelope's message, never an error of
 // an errors array, since GitHub's documented exclusion is of the top-level message (rule (A)),
 // empty for none; and whether a message, the top-level one or an error's, says it was submitted too
 // quickly (quick), which ruleKind reads as the secondary limit on a 422 alone.
@@ -246,46 +245,6 @@ func decodeRuleBody(reader io.Reader, compressed bool) (ruleBody, bool) {
 	return read, read.read
 }
 
-// parseRuleText reads the text body of an answer of git's smart HTTP (ReadTextAnswer): GitHub's
-// JSON envelope where the body is one (parseRuleBody), else each line, trimmed of the space around
-// it, as a message (ruleMessage), so a line that starts with a documented rate message names its
-// limit, one that starts with a non-rate message (nonRateMessages) names that, and one that names
-// either only after words of its own names nothing. Text has no errors array, so each line is a
-// top-level message, and the first non-rate one names topNonRate. Text in which no line names one
-// is nothing the rule decoded: its ruleBody is not read, and the rule names the answer a gap, but
-// for a 403 whose headers name its limit (decodeRuleText).
-func parseRuleText(body []byte) ruleBody {
-	if read := parseRuleBody(body); read.read {
-		return read
-	}
-	var read ruleBody
-	for line := range bytes.Lines(body) {
-		message := string(bytes.TrimSpace(line))
-		if said, nonRate := ruleMessage(message); said != NoLimit || nonRate != "" {
-			read.read = true
-			read.note("", message)
-			read.topNonRate = cmp.Or(read.topNonRate, nonRate)
-		}
-	}
-	return read
-}
-
-// decodeRuleText is the reader of the text body of an answer of git's smart HTTP (parseRuleText)
-// that ReadTextAnswer reads: a body that is cut off, passes the inspection limit or has an encoding
-// the reader does not read is a gap whatever its headers, and text that names nothing is one too,
-// but for an answer whose headers name its limit already (headed: a 403 with X-RateLimit-Remaining
-// 0 or a Retry-After), whose class needs nothing of its text.
-func decodeRuleText(headed bool) func(io.Reader, bool) (ruleBody, bool) {
-	return func(reader io.Reader, compressed bool) (ruleBody, bool) {
-		body, whole := peekRuleBody(reader, compressed)
-		if !whole {
-			return ruleBody{}, false
-		}
-		read := parseRuleText(body)
-		return read, read.read || headed
-	}
-}
-
 // readGraphQLRule reads a query's answer as GitHub's GraphQL envelope: an object whose data is an
 // object or whose errors list at least one error, each of its errors naming its type or its
 // message. Anything else, an empty body, {} or an error object that names neither ({"errors":[{}]})
@@ -332,7 +291,7 @@ func readRefusal(response *http.Response, graphQL bool, finish func(ruleReading)
 
 // readRuleAnswer reads one of GitHub's answers by the rule as its body passes: the body of a 403, a
 // 422 or a 429, or of a query's 200 (query), with decode, the reader of that body's form
-// (decodeRuleBody, readGraphQLRule, decodeRuleText). A 401 refuses the credential whatever its body
+// (decodeRuleBody, readGraphQLRule). A 401 refuses the credential whatever its body
 // says, so its body is left unread and the reading names NonRateUnauthorized. Any other answer
 // refused nothing, and its body is left as it was, unread.
 func readRuleAnswer(response *http.Response, query bool, decode func(io.Reader, bool) (ruleBody, bool), finish func(ruleReading)) {
@@ -379,8 +338,7 @@ func readRuleAnswer(response *http.Response, query bool, decode func(io.Reader, 
 	observeQuotaBody(response, parse, done)
 }
 
-// AnswerReading is the refusal rule's reading of one of GitHub's answers (ReadAnswer,
-// ReadTextAnswer).
+// AnswerReading is the refusal rule's reading of one of GitHub's answers (ReadAnswer).
 type AnswerReading struct {
 	mu     sync.Mutex
 	status int
@@ -415,28 +373,6 @@ func ReadAnswer(status int, header http.Header, body io.ReadCloser, graphQL bool
 	reading := &AnswerReading{status: status, header: header}
 	response := &http.Response{StatusCode: status, Header: header, Body: body}
 	readRefusal(response, graphQL, reading.finish)
-	return response.Body, reading
-}
-
-// ReadTextAnswer reads an answer of git's smart HTTP on github.com (its ref advertisement and its
-// pack exchange) by the rule ReadAnswer keeps, as its body passes, unchanged, to whoever reads the
-// body it returns. The body of a 403 or a 429 there is text, not GitHub's JSON: it is read to the
-// inspection limit as GitHub's envelope where it is one, else line by line, each line, trimmed of
-// the space around it, a message that names a limit or a non-rate refusal only where it starts with
-// one of the documented messages. Text has no errors array, so each line is a top-level message,
-// and a 403 with a line of a non-rate message is no rate refusal unless another line names a limit,
-// which wins. Text in which no line starts with one is nothing the rule decoded: a 403 whose
-// headers name its limit (X-RateLimit-Remaining 0 primary, else a Retry-After secondary) is of that
-// class and names no gap, since its class needs nothing of its text, and any other answer's reading
-// names a gap, of the class the headers give (unclassified for a 403 with no rate evidence), as it
-// does for a body that is cut off, passes the limit or has an encoding the reader does not read. A
-// 401, and a 403 of a non-rate message, refuse for no rate, as they do for ReadAnswer. Every other
-// answer, a 200's pack among them, is returned as it was, unread, and its reading names neither.
-func ReadTextAnswer(status int, header http.Header, body io.ReadCloser) (io.ReadCloser, *AnswerReading) {
-	reading := &AnswerReading{status: status, header: header}
-	response := &http.Response{StatusCode: status, Header: header, Body: body}
-	headed := status == http.StatusForbidden && ruleKind(status, header, ruleBody{}) != UnclassifiedLimit
-	readRuleAnswer(response, false, decodeRuleText(headed), reading.finish)
 	return response.Body, reading
 }
 

@@ -555,146 +555,6 @@ func TestTheCallLineNamesTheClassOfARateLimitRefusal(t *testing.T) {
 	}
 }
 
-// githubHostsRules binds the rig's one name, made a github-app name by useGitHubAppGrant, to the
-// bound host, github.com and uploads.github.com, with no method or path rule.
-func githubHostsRules() proxyrules.Rules {
-	return proxyrules.Rules{
-		Kinds: []proxyrules.Kind{swapKind("github", []string{boundHost, gitHost, gitHubUploadsHost}, "authorization")},
-		Names: []proxyrules.Binding{swapBinding(workerName, "github")},
-	}
-}
-
-// TestEveryGitHubHostGetsTheRefusalRule: a 429 from any GitHub host the airlock carries names its
-// class by the refusal rule, as a call to the API does: a release asset upload to
-// uploads.github.com, a call to github.com that is no git call, and git's ref advertisement or pack
-// exchange on github.com, with .git or without, whose body the rule reads as text
-// (TestAGitSmartHTTPRefusalGetsTheRefusalRule). A body that is no JSON envelope of GitHub's, or
-// text that names no documented message, is a gap. The named reverts:
-// proxy-github-hosts-rule-on-the-api-alone, proxy-git-429-names-no-class.
-func TestEveryGitHubHostGetsTheRefusalRule(t *testing.T) {
-	const secondary = `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`
-	const plain = "too many requests\n"
-	waited := http.Header{"Retry-After": {"1"}}
-	for _, row := range []struct {
-		name, host, address, method, path string
-		header                            http.Header
-		body, class                       string
-		gap                               bool
-	}{
-		{"a release asset upload naming the secondary limit", gitHubUploadsHost, "93.184.216.39", http.MethodPost, "/repos/zed/widget/releases/1/assets", http.Header{}, secondary, "secondary", false},
-		{"a release asset upload with Retry-After and no JSON", gitHubUploadsHost, "93.184.216.39", http.MethodPost, "/repos/zed/widget/releases/1/assets", waited, plain, "secondary", true},
-		{"a release download from github.com", gitHost, "93.184.216.38", http.MethodGet, "/zed/widget/releases/download/v1/widget.tar.gz", waited, plain, "secondary", true},
-		{"git's ref advertisement", gitHost, "93.184.216.38", http.MethodGet, "/zed/widget.git/info/refs", waited, plain, "secondary", true},
-		{"git's pack exchange on a path without .git", gitHost, "93.184.216.38", http.MethodPost, "/zed/widget/git-upload-pack", waited, plain, "secondary", true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			r := newRuledRig(t, githubHostsRules(), Options{GitHubAPIHost: boundHost})
-			r.useGitHubAppGrant()
-			r.serveGitHubHost(row.host, row.address).AnswerWith(func(w http.ResponseWriter, _ *http.Request, _ proxyrulestest.Request) bool {
-				for name, values := range row.header {
-					w.Header()[name] = values
-				}
-				w.WriteHeader(http.StatusTooManyRequests)
-				_, _ = io.WriteString(w, row.body)
-				return true
-			})
-			answer, body := r.do(r.client(workerPlaceholder), row.method, "https://"+row.host+row.path, "", "Authorization", "Bearer "+workerPlaceholder)
-			if answer.StatusCode != http.StatusTooManyRequests || body != row.body {
-				t.Fatalf("the call answered %d %q; want the host's 429 %q as sent", answer.StatusCode, body, row.body)
-			}
-			line := r.logs.callsAtLeast(t, 1)[0]
-			if got := line.fields["class"]; got != row.class {
-				t.Errorf("the call line's class = %#v; want %q (line %v)", got, row.class, line.fields)
-			}
-			if got, named := line.fields["inspection_gap"]; named != row.gap || row.gap && got != true {
-				t.Errorf("the call line's inspection_gap = %#v (named %t); want named %t (line %v)", got, named, row.gap, line.fields)
-			}
-		})
-	}
-}
-
-// TestAGitSmartHTTPRefusalGetsTheRefusalRule: a 403 or a 429 that github.com gives git's smart
-// HTTP, a pack exchange or a ref advertisement that carried the broker's token, names its class on
-// its call line by the refusal rule the API's answers get, its body read as the text it is
-// (githubrate.ReadTextAnswer): primary for no request remaining, else secondary for Retry-After,
-// else the limit a line of the text starts with ("You have triggered an abuse detection mechanism"
-// secondary, "API rate limit exceeded" primary), else unclassified. A line that starts with a
-// permission's message makes a 403 no refusal, whatever its headers say. Text in which no line
-// starts with any of these messages, one that quotes a message after words of its own among them,
-// is nothing the rule decoded, so the line says inspection_gap, as it does for a body that is not
-// there, but for a 403 whose X-RateLimit-Remaining 0 or Retry-After names its class: its line names
-// that class and no gap, since the class needs nothing of its text. A 200 names neither, and its
-// pack reaches git byte for byte as github.com sent it, as every answer's body does. The named
-// reverts: proxy-git-smart-http-bypasses-the-rule, proxy-git-429-names-no-class.
-func TestAGitSmartHTTPRefusalGetsTheRefusalRule(t *testing.T) {
-	const (
-		pack       = "/zed/widget.git/git-upload-pack"
-		refs       = "/zed/widget.git/info/refs"
-		wants      = "0032want 0123456789abcdef0123456789abcdef01234567\n00000009done\n"
-		abuse      = "You have triggered an abuse detection mechanism. Please wait a few minutes before you try again.\n"
-		installed  = "API rate limit exceeded for installation ID 7002.\n"
-		nameless   = "Something went wrong.\n"
-		quoted     = "Your fetch was refused: You have triggered an abuse detection mechanism.\n"
-		permission = "Resource not accessible by integration\n"
-		packed     = "0008NAK\nPACK\x00\x00\x00\x02\x00\x00\x00\x01\x9d\x0ax\x9c\x00\xffYou have triggered an abuse detection mechanism.\n"
-	)
-	waited := http.Header{"Retry-After": {"60"}}
-	spent := http.Header{"X-Ratelimit-Remaining": {"0"}}
-	for _, row := range []struct {
-		name, method, path string
-		status             int
-		header             http.Header
-		body, class        string
-		gap                bool
-	}{
-		{"a pack exchange's 403 with Retry-After whose text names nothing", http.MethodPost, pack, http.StatusForbidden, waited, nameless, "secondary", false},
-		{"a pack exchange's 403 with Retry-After whose text names the installation's limit", http.MethodPost, pack, http.StatusForbidden, waited, installed, "secondary", false},
-		{"a pack exchange's headerless 403 naming abuse detection", http.MethodPost, pack, http.StatusForbidden, http.Header{}, abuse, "secondary", false},
-		{"a ref advertisement's headerless 403 naming the installation's limit", http.MethodGet, refs, http.StatusForbidden, http.Header{}, installed, "primary", false},
-		{"a ref advertisement's 403 with no request remaining whose text names nothing", http.MethodGet, refs, http.StatusForbidden, spent, nameless, "primary", false},
-		{"a pack exchange's headerless 403 whose text names nothing", http.MethodPost, pack, http.StatusForbidden, http.Header{}, nameless, "unclassified", true},
-		{"a pack exchange's headerless 403 quoting abuse detection after words of its own", http.MethodPost, pack, http.StatusForbidden, http.Header{}, quoted, "unclassified", true},
-		{"a permission's 403 with no request remaining", http.MethodPost, pack, http.StatusForbidden, spent, permission, "", false},
-		{"a pack exchange's bare 429", http.MethodPost, pack, http.StatusTooManyRequests, http.Header{}, "", "unclassified", true},
-		{"a pack exchange's 200", http.MethodPost, pack, http.StatusOK, http.Header{}, packed, "", false},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			r := newRuledRig(t, githubRules(), Options{GitHubAPIHost: boundHost})
-			r.useGitHubAppGrant()
-			git := r.serveGitHost()
-			git.AnswerWith(func(w http.ResponseWriter, _ *http.Request, _ proxyrulestest.Request) bool {
-				for name, values := range row.header {
-					w.Header()[name] = values
-				}
-				w.WriteHeader(row.status)
-				_, _ = io.WriteString(w, row.body)
-				return true
-			})
-			sent := ""
-			if row.method == http.MethodPost {
-				sent = wants
-			}
-			answer, body := r.do(r.client(workerPlaceholder), row.method, "https://"+gitHost+row.path, sent, "Authorization", gitBasic(workerPlaceholder))
-			if answer.StatusCode != row.status || body != row.body {
-				t.Fatalf("git's call answered %d %q; want github.com's %d %q byte for byte", answer.StatusCode, body, row.status, row.body)
-			}
-			if seen := git.Requests(); len(seen) != 1 || seen[0].Header.Get("Authorization") != gitBasic(githubZedToken) || seen[0].Body != sent {
-				t.Fatalf("github.com was sent %+v; want the one call, carrying zed's installation token and git's body as written", seen)
-			}
-			line := r.logs.callsAtLeast(t, 1)[0]
-			if got := line.fields["upstream_status"]; got != int64(row.status) {
-				t.Errorf("the call line's upstream_status = %#v; want %d (line %v)", got, row.status, line.fields)
-			}
-			if got, named := line.fields["class"]; row.class == "" && named || row.class != "" && got != row.class {
-				t.Errorf("the call line's class = %#v (named %t); want %q (line %v)", got, named, row.class, line.fields)
-			}
-			if got, named := line.fields["inspection_gap"]; named != row.gap || row.gap && got != true {
-				t.Errorf("the call line's inspection_gap = %#v (named %t); want named %t (line %v)", got, named, row.gap, line.fields)
-			}
-		})
-	}
-}
-
 // heldRecordGrants is the fake grants with the broker's record of Event Streams subscriptions,
 // whose record of a create waits for the row: the proxy records a create's subscription once
 // GitHub has answered it and before any of that answer reaches the command
@@ -887,7 +747,10 @@ func TestTheCallLineNamesTheMomentGitHubsAnswerArrived(t *testing.T) {
 	}
 }
 
-func TestTheGitTransportRecordsARefusalThenTheNextResponse(t *testing.T) {
+// TestAGitTransport429NamesItsOwnClass: a 429 github.com gives git's own transport names class
+// git_transport on its call line, since it names no budget of the API's, and the call git sends
+// again, which github.com answers, names none. The named revert: proxy-git-429-names-no-class.
+func TestAGitTransport429NamesItsOwnClass(t *testing.T) {
 	r := newRuledRig(t, githubRules(), Options{GitHubAPIHost: boundHost})
 	r.useGitHubAppGrant()
 	git := r.serveGitHost()
@@ -910,8 +773,8 @@ func TestTheGitTransportRecordsARefusalThenTheNextResponse(t *testing.T) {
 		if got := fields["upstream_status"]; got != int64(want) {
 			t.Errorf("call %d logged upstream_status %#v; want %d (line %v)", index+1, got, want, fields)
 		}
-		if want == http.StatusTooManyRequests && fields["class"] != "secondary" {
-			t.Errorf("the refused git call's line names class %#v; want secondary (line %v)", fields["class"], fields)
+		if want == http.StatusTooManyRequests && fields["class"] != "git_transport" {
+			t.Errorf("the refused git call's line names class %#v; want git_transport (line %v)", fields["class"], fields)
 		}
 		if got, named := fields["class"]; want == http.StatusOK && named {
 			t.Errorf("the answered git call's line names class %#v; want none (line %v)", got, fields)

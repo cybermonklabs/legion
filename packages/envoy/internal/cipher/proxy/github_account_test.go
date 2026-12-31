@@ -42,20 +42,13 @@ func githubRules() proxyrules.Rules {
 // trusts upstream, and answers it.
 func (r *rig) serveGitHost() *proxyrulestest.Service {
 	r.t.Helper()
-	return r.serveGitHubHost(gitHost, "93.184.216.38")
-}
-
-// serveGitHubHost puts a stand-in service behind host, one of GitHub's hosts that resolves to
-// address, signed by the authority the proxy trusts upstream, and answers it.
-func (r *rig) serveGitHubHost(host, address string) *proxyrulestest.Service {
-	r.t.Helper()
-	service, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Hosts: []string{host}, Authority: r.service.Authority()})
+	service, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Hosts: []string{gitHost}, Authority: r.service.Authority()})
 	if err != nil {
-		r.t.Fatalf("the stand-in %s: %v", host, err)
+		r.t.Fatalf("the stand-in github.com: %v", err)
 	}
 	r.t.Cleanup(service.Close)
-	r.addresses[host] = []netip.Addr{netip.MustParseAddr(address)}
-	r.dialTo[net.JoinHostPort(host, "443")] = service.Addr()
+	r.addresses[gitHost] = []netip.Addr{netip.MustParseAddr("93.184.216.38")}
+	r.dialTo[net.JoinHostPort(gitHost, "443")] = service.Addr()
 	return service
 }
 

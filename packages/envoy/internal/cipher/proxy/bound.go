@@ -80,17 +80,17 @@ type boundResult struct {
 	arrived time.Time
 	cache   string
 	// rate is what the service's own answer said of the rate limit the call was counted under,
-	// and the refusal rule's reading of it, for a call to a GitHub host (readGitHubAnswer). A 304
-	// of a conditional read carries GitHub's rate headers too, at what GitHub did not charge. Zero
-	// for a call to any other host, and where no answer arrived.
+	// and the refusal rule's reading of it, for a call to GitHub's API host (readGitHubAnswer). A
+	// 304 of a conditional read carries GitHub's rate headers too, at what GitHub did not charge.
+	// Zero for a call to any other host, and where no answer arrived.
 	rate githubRate
 }
 
 // githubRate is what one of GitHub's answers says, read once, as it arrives (readGitHubAnswer):
 // its x-ratelimit-resource, -remaining and -used, the two counts set only where the answer carried
 // a whole number; reading, the refusal rule's reading of the answer as its body passes
-// (githubrate.ReadAnswer, or githubrate.ReadTextAnswer for git's smart HTTP on github.com); and
-// arrived, the moment its status and headers arrived on the proxy's clock.
+// (githubrate.ReadAnswer); and arrived, the moment its status and headers arrived on the proxy's
+// clock.
 type githubRate struct {
 	resource        string
 	remaining, used int64
@@ -102,21 +102,16 @@ type githubRate struct {
 // readGitHubAnswer is the one place the proxy reads one of GitHub's answers, a carried call's
 // (boundStatusTransport) and an owner lookup's (askRepositoryOwner) alike: its rate-limit headers,
 // and the refusal rule's reading of it, which it hands answer's body to, so that whoever reads the
-// body reads it through the rule. text is whether the answer is git's smart HTTP on github.com,
-// whose refusals are text and not the API's JSON; graphQL is whether it answers a query. arrived is
-// the moment its status and headers arrived.
-func readGitHubAnswer(answer *http.Response, text, graphQL bool, arrived time.Time) githubRate {
+// body reads it through the rule. graphQL is whether it answers a query. arrived is the moment its
+// status and headers arrived.
+func readGitHubAnswer(answer *http.Response, graphQL bool, arrived time.Time) githubRate {
 	rate := githubRate{resource: answer.Header.Get("X-Ratelimit-Resource"), arrived: arrived}
 	remaining, remainingErr := strconv.ParseInt(answer.Header.Get("X-Ratelimit-Remaining"), 10, 64)
 	used, usedErr := strconv.ParseInt(answer.Header.Get("X-Ratelimit-Used"), 10, 64)
 	if remainingErr == nil && usedErr == nil {
 		rate.remaining, rate.used, rate.counted = remaining, used, true
 	}
-	if text {
-		answer.Body, rate.reading = githubrate.ReadTextAnswer(answer.StatusCode, answer.Header, answer.Body)
-	} else {
-		answer.Body, rate.reading = githubrate.ReadAnswer(answer.StatusCode, answer.Header, answer.Body, graphQL)
-	}
+	answer.Body, rate.reading = githubrate.ReadAnswer(answer.StatusCode, answer.Header, answer.Body, graphQL)
 	return rate
 }
 
@@ -156,12 +151,8 @@ type boundStatusTransport struct {
 	base   http.RoundTripper
 	result *boundResult
 	// clock is the proxy's own (Options.Clock), read as each answer arrives.
-	clock clock.Clock
-	// github is whether the refusal rule reads the call's answer: a call to any GitHub host. git is
-	// whether the call is git's smart HTTP on github.com (isGitSmartHTTP), whose refusals are text
-	// and not the API's JSON. api is whether the host is GitHub's API, the one host whose POST
-	// /graphql is a query.
-	github, git, api bool
+	clock  clock.Clock
+	github bool
 	// answered is Server.upstreamAnswered, a test's seam; nil does nothing.
 	answered func(*http.Request)
 }
@@ -174,8 +165,8 @@ func (t *boundStatusTransport) RoundTrip(r *http.Request) (*http.Response, error
 		t.result.arrived = t.clock.Now()
 		t.result.upstreamStatus = answer.StatusCode
 		if t.github {
-			graphQL := t.api && r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/graphql")
-			t.result.rate = readGitHubAnswer(answer, t.git, graphQL, t.result.arrived)
+			graphQL := r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/graphql")
+			t.result.rate = readGitHubAnswer(answer, graphQL, t.result.arrived)
 		}
 		if t.answered != nil {
 			t.answered(r)
@@ -837,13 +828,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		lined.slot = ""
 	}
 	result := &boundResult{}
-	// The refusal rule reads the answers of every GitHub host the call can go to: the API, the
-	// uploads host and github.com. Git's own smart HTTP on github.com (isGitSmartHTTP) answers a
-	// refusal in text and not in the API's JSON, so its answers are read as text
-	// (githubrate.ReadTextAnswer), and a 200's pack is not read at all.
-	gitTransport := info.host == gitHubGitHost && isGitSmartHTTP(r.Method, r.URL.Path)
-	ruled := isGitHubHost(info.host, s.gitHubAPIHost)
-	transport = &boundStatusTransport{base: transport, result: result, clock: s.clock, github: ruled, git: gitTransport, api: info.host == s.gitHubAPIHost, answered: s.upstreamAnswered}
+	transport = &boundStatusTransport{base: transport, result: result, clock: s.clock, github: info.host == s.gitHubAPIHost, answered: s.upstreamAnswered}
 	if info.host == s.gitHubAPIHost && s.githubCalls != nil {
 		// broker_airlock_github_calls_total counts each call GitHub answers, by the grant this
 		// request is handled for, its name and the installation of the slot whose token it
@@ -869,7 +854,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	}
 	// upstreamFields is what a call's one line says of the answer its service gave:
 	// upstream_status, the moment the answer arrived (observed_timestamp_seconds), the cache, the
-	// installation of the slot whose token the call carried, and, for a call to a GitHub host,
+	// installation of the slot whose token the call carried, and, for a call to GitHub's API host,
 	// which the refusal rule reads, the rate GitHub counted it under and what the rule's reading of
 	// it gives (githubRate.fields). A carried call's line names them (logCarried), and so does the
 	// refusal of a call whose grant stopped carrying it after its service answered and before any
@@ -879,7 +864,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		var fields []any
 		if result.upstreamStatus != 0 {
 			fields = append(fields, "upstream_status", result.upstreamStatus)
-			if !ruled {
+			if info.host != s.gitHubAPIHost {
 				// The moment the answer of a host the rule does not read arrived
 				// (boundResult.arrived), as githubRate.fields names a GitHub answer's.
 				fields = append(fields, "observed_timestamp_seconds", result.arrived.Unix())
@@ -893,13 +878,17 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		if logged := cmp.Or(installation, account.Installation); logged != 0 {
 			fields = append(fields, "installation", logged)
 		}
-		// A call to a GitHub host names the moment GitHub's answer arrived and the rate limit
+		// A call to GitHub's API host names the moment GitHub's answer arrived and the rate limit
 		// GitHub counted it under, beside the route callFields names, so an hour of lines is
 		// counted by what each call asked and what it cost, and the class of a rate-limit refusal,
 		// which neither a 403's status nor a 200's tells, or the kind of a refusal of no rate
-		// (non_rate_refusal), which a 403's status does not tell either.
-		if ruled {
+		// (non_rate_refusal), which a 403's status does not tell either. A 429 of git's own transport
+		// names a class of its own, since it names no budget of the API's.
+		switch {
+		case info.host == s.gitHubAPIHost:
 			fields = append(fields, result.rate.fields()...)
+		case info.host == gitHubGitHost && result.upstreamStatus == http.StatusTooManyRequests:
+			fields = append(fields, "class", githubrate.GitTransportClass)
 		}
 		return fields
 	}
