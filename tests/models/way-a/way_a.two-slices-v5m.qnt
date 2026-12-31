@@ -114,7 +114,7 @@ module wayATwoSlices {
   }
 
 
-  action loses(first: int, lostOne: int) = all {
+  action loses(first: int, lostOne: int): bool = all {
     st.cut == 0, first >= firstLeft, first <= st.last,
     lostOne >= first, lostOne <= st.last, lostOne > st.had,
     st' = { ...st,
@@ -138,7 +138,7 @@ module wayATwoSlices {
 
 
 
-  action takes(s: str) = {
+  action takes(s: str): bool = {
     val unchecked = FAULT == "takeover-writes-unchecked"
     val asked = s == "B" and asks(0)
     all {
@@ -152,17 +152,17 @@ module wayATwoSlices {
       },
     }
   }
-  action checks(s: str) = all {
+  action checks(s: str): bool = all {
     st.owners.get(s).up, not(st.owners.get(s).checked), formerAnswers or endsWrong(s) == Set(),
     st' = { ...st, owners: st.owners.setBy(s, o => { ...o, checked: true }) },
   }
 
-  action stops(s: str) = all {
+  action stops(s: str): bool = all {
     st.owners.get(s).up,
     st' = { ...st, owners: st.owners.set(s, DOWN),
       owes: st.owes and s == "A", reaches: st.reaches and s == "A", due: st.due and s == "A" },
   }
-  action reads(s: str, stale: bool) = {
+  action reads(s: str, stale: bool): bool = {
     val o = st.owners.get(s)
     val n = bigger(o.pos + 1, firstLeft)
     val copied = stale and s == "B" and n == st.target
@@ -177,7 +177,7 @@ module wayATwoSlices {
     }
   }
 
-  action settles(s: str) = {
+  action settles(s: str): bool = {
     val o = st.owners.get(s)
     all {
       o.checked, not(st.young), nothingOwed(s), firstLeft <= o.pos + 1, not(differs(s)),
@@ -190,7 +190,7 @@ module wayATwoSlices {
   }
 
 
-  action moves(s: str) = {
+  action moves(s: str): bool = {
     val o = st.owners.get(s)
     val r = st.places.get(s)
     val ns = r.lost.union(o.lost)
@@ -206,7 +206,7 @@ module wayATwoSlices {
   }
 
 
-  action rewrites(s: str) = {
+  action rewrites(s: str): bool = {
     val r = st.places.get(s)
     val o = st.owners.get(s)
     all {
@@ -243,7 +243,7 @@ module wayATwoSlices {
       owners: SIDES.mapBy(s => { ...st.owners.get(s), recent: false }) },
   }
 
-  action halfDay(relay: bool) = {
+  action halfDay(relay: bool): bool = {
     val awake = st.owners.get("B").up and SLEEP == "none"
     val asked = awake and asks(11)
     val nextGap = if (st.gapAge == NONE or 12 * (st.gapAge + 1) >= SPARE) NONE else st.gapAge + 1
