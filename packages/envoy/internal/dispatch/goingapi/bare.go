@@ -26,9 +26,13 @@ func (c Catalogue) Bare(call Call, hidden string) Call {
 	operation, _, _ := c.Match(call.Method, call.Path, call.Body)
 	bare := Call{Method: call.Method, Path: call.Path}
 	if call.Query != nil {
-		bare.Query = make(map[string]string, len(call.Query))
-		for key, value := range call.Query {
-			bare.Query[key] = c.BareQuery(operation, key, value, hidden)
+		bare.Query = make(map[string]QueryValues, len(call.Query))
+		for key, sent := range call.Query {
+			kept := make(QueryValues, len(sent))
+			for at, value := range sent {
+				kept[at] = c.BareQuery(operation, key, value, hidden)
+			}
+			bare.Query[key] = kept
 		}
 	}
 	if call.Body != nil {

@@ -70,7 +70,6 @@ func TestAQuestionsReadIsOneDispatchCallOfItsPath(t *testing.T) {
 		"https://example.com/api/v2/issues",
 		"//example.com/api/v2/issues",
 		"/web/issues/DEMO-1",
-		"/api/v2/issues?limit=5&limit=6",
 		"/api/v2/issues?q=%zz",
 		"%zz",
 	} {
@@ -458,5 +457,37 @@ func TestReadsOfEachRecordGoSideBySideAndAreSavedInTheirOrder(t *testing.T) {
 	}
 	if !slices.Equal(running, wantRunning) || !slices.Equal(saved, wantSaved) {
 		t.Errorf("the reads showed\n%s\nand saved\n%s\nwant\n%s\nand\n%s", strings.Join(running, "\n"), strings.Join(saved, "\n"), strings.Join(wantRunning, "\n"), strings.Join(wantSaved, "\n"))
+	}
+}
+
+func TestAQuestionsReadOfSeveralIdsSendsAndSavesEachOfThem(t *testing.T) {
+	t.Parallel()
+	const path = "/api/v2/agents/states?id=session-impl-01&id=session-impl-02"
+	wire := &fakeWire{}
+	wire.answer = func(_ context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
+		return agentwire.CallAnswer{Status: 200, Body: []byte(`{"read":"` + readOf(request) + `"}`)}, nil
+	}
+	run := agentwire.ClaimedRun{ID: "run-ids", LeaseToken: "lease-ids", History: []agentwire.SavedStep{{Step: 4, Kind: agentwire.StepModel}}}
+	read, err := NewWork(&Agent{Wire: wire}, run).Question().Get(t.Context(), "Read the states of the sessions", path)
+	if err != nil {
+		t.Fatalf("a read of two ids of a key that takes a list was refused: %v", err)
+	}
+	if read.Status != 200 || string(read.Body) != `{"read":"`+path+`"}` {
+		t.Errorf("the read answered %d %s, want the answer of %s", read.Status, read.Body, path)
+	}
+	var sent, saved []string
+	for _, e := range wire.seen() {
+		switch {
+		case e.call != nil:
+			sent = append(sent, string(e.call.Arguments))
+		case e.step != nil && e.step.Kind == agentwire.StepTool:
+			saved = append(saved, string(e.step.Body))
+		}
+	}
+	if len(sent) != 1 || !strings.Contains(sent[0], `"id":["session-impl-01","session-impl-02"]`) {
+		t.Errorf("the server was sent %v, want one call with both ids in order", sent)
+	}
+	if len(saved) != 1 || !strings.Contains(saved[0], "session-impl-01") || !strings.Contains(saved[0], "session-impl-02") {
+		t.Errorf("the run saved %v, want one read step with both ids", saved)
 	}
 }
