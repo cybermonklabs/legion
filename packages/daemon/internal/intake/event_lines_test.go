@@ -290,6 +290,7 @@ func TestAnEventForTheIssueWorkerWritesOneLineForEachAnswer(t *testing.T) {
 func TestTheIntakeWritesOneLineForEachAnswerItSends(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Daemon, "CAPTURE", 20*time.Millisecond)
 	pool := migratedPool(t)
+	recordCaptureIssue(t, pool, "CAPTURE-3")
 	js, stream := testJetStream(t)
 	spec := boundSpec(&lockedBuffer{}, 2, time.Nanosecond)
 	spec.HandlerLimit, _ = HandlerLimitFor(spec.AckWait)
