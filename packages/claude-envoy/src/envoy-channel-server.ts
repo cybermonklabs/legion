@@ -3573,13 +3573,19 @@ function installRelay(
     await refusalOf(ledger.released(topics, settledShortKeys))
   }
 
+  const listenerLine = (began: number, isOver: boolean): StatusLine => ({
+    of: "listener",
+    session: identity.id,
+    outage: began,
+    isOver,
+  })
   const inboundOutage = inboundUnavailableWithTopics(
-    (outage) => {
+    (outage, began) => {
       const { line, told, wakes } = INBOUND_UNAVAILABLE_LINES[outage.kind]
       const retrying = registrations.retryingText(UNREACHED_RETRY_TEXT)
       sessionStderr(line(outage.why, retrying))
       const text = inboundUnavailableNoticeText(outage, retrying)
-      const shown = wakes ? showNotice(text) : showStatus(text)
+      const shown = wakes ? showNotice(text) : showStatus(text, listenerLine(began, false))
       shown.catch((noticeError: unknown) => {
         sessionStderr(
           `envoy-channel: the session could not be told ${told} — ${messageFor(noticeError)}\n`,
@@ -3587,11 +3593,11 @@ function installRelay(
       })
     },
     {
-      restored: ({ kind }) => {
+      restored: ({ kind }, began) => {
         const { line, told, wakes } = INBOUND_RESTORED_LINES[kind]
         sessionStderr(line)
         const text = inboundRestoredNoticeText(kind)
-        const shown = wakes ? showNotice(text) : showStatus(text)
+        const shown = wakes ? showNotice(text) : showStatus(text, listenerLine(began, true))
         shown.catch((noticeError: unknown) => {
           sessionStderr(
             `envoy-channel: the session could not be told ${told} — ${messageFor(noticeError)}\n`,
@@ -3764,8 +3770,9 @@ function installRecordRestore(
     if (outage === undefined) {
       outage = recordsOutage({
         ...(removalLoses === undefined ? {} : { removalLoses }),
-        show: (text, isOver) => {
-          showStatus(text, { of: "records", isOver }).catch((error: unknown) => {
+        show: (text, isOver, began) => {
+          const line = { of: "records", session: sessionId, outage: began, isOver } as const
+          showStatus(text, line).catch((error: unknown) => {
             sessionStderr(
               `envoy-channel: the session could not be told whether its records answer — ${messageFor(error)}\n`,
             )

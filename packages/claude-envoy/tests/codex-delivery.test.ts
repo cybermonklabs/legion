@@ -19,6 +19,7 @@ import {
   type HandledIdentity,
   type PersonIdentity,
 } from "@legion/envoy-client/host/identity"
+import type { StatusLine } from "@legion/envoy-client/host/records-outage"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { settled as settledBeforeDeadline, until } from "@legion/test-fixtures/wait"
 import { CodexQueueUnansweredError } from "../src/codex/codex-cli"
@@ -28,6 +29,7 @@ import * as codexInbox from "../src/codex/codex-inbox"
 import {
   type CodexInboxItem,
   codexInboxDirectory,
+  discardStatusLines,
   discardWaiting,
   HOOK_CONTEXT_MAX_BYTES,
   inboxContext,
@@ -740,8 +742,10 @@ describe("createCodexDelivery", () => {
   test("a line of an outage takes the place of the one before it that no hook has shown, and its end takes that one away", async () => {
     const directory = inbox()
     const { delivery } = harness(directory)
-    const tell = async (content: string, of: string, isOver = false): Promise<void> =>
-      await delivery.deliver({ content, status: true, line: { of, isOver } })
+    const tell = async (content: string, of: StatusLine["of"], isOver = false): Promise<void> => {
+      const line = { of, session: "session/1", outage: 1, isOver }
+      await delivery.deliver({ content, status: true, line })
+    }
     const contents = async (): Promise<readonly string[]> =>
       (await waitingItems(directory)).map(({ item }) => item.content)
 
@@ -758,6 +762,45 @@ describe("createCodexDelivery", () => {
     delivery.stop()
   })
 
+  function outagesOf(directory: string) {
+    const { delivery } = harness(directory)
+    const tell = (outage: number, isOver = false): Promise<void> => {
+      const content = `outage ${outage} ${isOver ? "is over" : "began"}`
+      const line = { of: "places", session: "session/1", outage, isOver } as const
+      return delivery.deliver({ content, status: true, line })
+    }
+    const waiting = async (): Promise<readonly string[]> =>
+      (await waitingItems(directory)).map(({ item }) => item.content)
+    return { delivery, tell, waiting }
+  }
+
+  test("the end of an outage is told to a session that has read of it, although it has not read the newer line about it", async () => {
+    const directory = inbox()
+    const { delivery, tell, waiting } = outagesOf(directory)
+    await tell(1)
+    expect(await takeInbox(directory, "hook")).toHaveLength(1)
+    await tell(1)
+    expect(await waiting()).toEqual(["outage 1 began"])
+    await tell(1, true)
+    expect(await waiting()).toEqual(["outage 1 is over"])
+    await delivery.stop()
+  })
+
+  test("the end of an outage is not told to a session that lost the line about it unread, although it has read of an earlier outage", async () => {
+    const directory = inbox()
+    const { delivery, tell, waiting } = outagesOf(directory)
+    await tell(1)
+    expect(await takeInbox(directory, "hook")).toHaveLength(1)
+    await tell(1, true)
+    expect(await takeInbox(directory, "hook")).toHaveLength(1)
+    const next = Date.now()
+    await tell(next)
+    await discardStatusLines(directory)
+    await tell(next, true)
+    expect(await waiting()).toEqual([])
+    await delivery.stop()
+  })
+
   test("a line about one session waits in that session's inbox alone, and neither it nor its end takes away a line of another session", async () => {
     const inboxes = inbox()
     const inboxOf = (session: string): string => join(inboxes, session)
@@ -766,29 +809,34 @@ describe("createCodexDelivery", () => {
       sessionId: () => "left",
       queue: async () => undefined,
     })
-    const tell = async (session: string, content: string, isOver = false): Promise<void> => {
-      const line = { of: "records", isOver }
+    const tell = async (
+      session: string,
+      content: string,
+      outage: number,
+      isOver = false,
+    ): Promise<void> => {
+      const line = { of: "records", session, outage, isOver } as const
       await delivery.deliver({ content, status: true, line }, undefined, session)
     }
     const contents = async (session: string): Promise<readonly string[]> =>
       (await waitingItems(inboxOf(session))).map(({ item }) => item.content)
     const waiting = async () => ({ left: await contents("left"), back: await contents("back") })
 
-    await tell("left", "the file of the left session is damaged")
-    await tell("back", "the file of the other session is damaged")
+    await tell("left", "the file of the left session is damaged", 1)
+    await tell("back", "the file of the other session is damaged", 2)
     expect(await waiting()).toEqual({
       left: ["the file of the left session is damaged"],
       back: ["the file of the other session is damaged"],
     })
-    await tell("back", "the records of the other session answer", true)
+    await tell("back", "the records of the other session answer", 2, true)
     expect(await waiting()).toEqual({
       left: ["the file of the left session is damaged"],
       back: [],
     })
 
     expect(await takeInbox(inboxOf("left"), "hook")).toHaveLength(1)
-    await tell("back", "the file of the other session is damaged again")
-    await tell("left", "the records of the left session answer", true)
+    await tell("back", "the file of the other session is damaged again", 3)
+    await tell("left", "the records of the left session answer", 1, true)
     expect(await waiting()).toEqual({
       left: ["the records of the left session answer"],
       back: ["the file of the other session is damaged again"],

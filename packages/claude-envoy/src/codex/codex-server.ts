@@ -1711,8 +1711,9 @@ function startCodexThreadRuntime(
       const known = outages.get(thread)
       if (known !== undefined) return known
       const outage = recordsOutage({
-        show: (text, isOver) => {
-          const item = { content: text, status: true, line: { of: "places", isOver } } as const
+        show: (text, isOver, began) => {
+          const line = { of: "places", session: sessionOf(thread), outage: began, isOver } as const
+          const item = { content: text, status: true, line } as const
           codexDelivery.deliver(item, undefined, thread).catch((error: unknown) => {
             warn(`the session could not be told whether its messages wait — ${messageFor(error)}`)
           })

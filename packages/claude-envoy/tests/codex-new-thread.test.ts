@@ -6,6 +6,8 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs"
 import { dirname, join } from "node:path"
@@ -17,8 +19,10 @@ import {
   codexInboxDirectory,
   hookTakeState,
   hookTakes,
+  noteHookTake,
   putInbox,
   recordQueued,
+  takeInbox,
   takenBy,
   waitingItems,
 } from "../src/codex/codex-inbox"
@@ -45,6 +49,7 @@ import {
 } from "./codex-record-fixture"
 import { sideCodex } from "./codex-shared-fixture"
 import { ISSUE_MESSAGE_TOPIC } from "./dispatch-frames"
+import { otherProcess } from "./other-process"
 
 const openConversation = codexConversations()
 const FIRST = "01a2b5d3-56bd-7681-b489-339810d0ce49"
@@ -122,7 +127,7 @@ test("a person's prompt in a thread that Codex still holds gives that session it
   expect(run.queuedRuns()).toBe(2)
 })
 
-test.each([
+const takesUpBy = [
   [
     "a person's prompt",
     (run: Conversation, session: Rollout): Promise<unknown> => run.prompt(session, "user"),
@@ -131,7 +136,9 @@ test.each([
     "a new Codex",
     (run: Conversation, session: Rollout): Promise<unknown> => run.sessionStart(session),
   ],
-] as const)(
+] as const
+
+test.each(takesUpBy)(
   "%s that takes up a session shows no notice from before it there, and leaves a message where it is",
   async (_, takesUp) => {
     const run = openConversation(FIRST)
@@ -143,6 +150,40 @@ test.each([
     await takesUp(run, run.rollout({ made: 1 }))
     expect(await hookTakeState(inbox, notice)).toBeUndefined()
     expect(await hookTakeState(inbox, message)).toBe("waiting")
+  },
+)
+
+test.each(takesUpBy)(
+  "%s that takes up a session leaves there the end of an outage that it has read about, and of no other",
+  async (_, takesUp) => {
+    const run = openConversation(FIRST)
+    const inbox = codexInboxDirectory(run.state, FIRST)
+    const put = (outage: number, isOver: boolean): Promise<string> => {
+      const line = { of: "records", session: FIRST, outage, isOver } as const
+      return putInbox(inbox, { content: `outage ${outage}`, status: true, line })
+    }
+    const take = async (outage: number): Promise<string> => {
+      const name = await put(outage, false)
+      expect(await takeInbox(inbox, "hook")).toHaveLength(1)
+      return name
+    }
+    const killed = otherProcess()
+    await killed.end()
+    await take(1)
+    await noteHookTake(inbox, await take(3), {
+      id: crypto.randomUUID(),
+      hook: killed.identity,
+      codex: killed.identity,
+      turnId: null,
+      toolUseId: null,
+    })
+    const lines = [await put(1, true), await put(2, false), await put(2, true), await put(3, true)]
+    await run.record(run.rollout({ thread: NEXT, made: 2 }))
+
+    await takesUp(run, run.rollout({ made: 1 }))
+    const isLeft = async (name: string): Promise<boolean> =>
+      (await hookTakeState(inbox, name)) !== undefined
+    expect(await Promise.all(lines.map(isLeft))).toEqual([true, false, false, false])
   },
 )
 
@@ -190,6 +231,34 @@ test.each([
     expect({ back: await newIn(FIRST), left: await newIn(NEXT) }).toEqual({ back: 1, left: 0 })
   },
 )
+
+test("a session that has read that its records are damaged, and that a person goes back to, hears of the repair, although it has not read the line that it was told again", async () => {
+  const run = openConversation(FIRST)
+  const first = run.rollout({ made: 1 })
+  await run.start(first)
+  await run.kill()
+  const records = codexHostRecordsFile(run.state, FIRST)
+  const { size } = statSync(records)
+  appendFileSync(records, "damaged\n")
+  const clock = run.clockThatJumps()
+  await run.start(first, { preload: clock.preload })
+  clock.jump()
+  expect(await run.postToolUse()).toContain("Envoy inbound unavailable")
+  await run.record(run.rollout({ thread: NEXT, made: 2 }))
+  await run.until("the next session to register", run.subscribed)
+  await run.record(first)
+  await run.until("the line to wait again", () => run.waiting() === 1)
+
+  truncateSync(records, size)
+  await run.until("the session to take mail", run.subscribed)
+  run.send(run.mail("evt-after", "after the repair"))
+  const queued = await run.nextRun()
+  queued.end()
+  const waiting = await waitingItems(codexInboxDirectory(run.state, FIRST))
+  expect(waiting.map(({ item }) => item.content)).toEqual([
+    expect.stringContaining("Envoy inbound restored"),
+  ])
+})
 
 test.each([
   ["has read", true],
