@@ -464,13 +464,13 @@ MD
 The census reads the corpus first, as dispatch://$a/artifact/decisions-md#b-q-doc-plain records.
 MD
   seed_upload notes_a "$a" notes.md "$seed_dir/notes-a.md"
-  seed_request agent POST "/api/v1/issues/$a/comments" \
+  seed_request agent POST "/api/v2/issues/$a/comments" \
     "$(jq -cn --arg b "Which reader comes first is settled in dispatch://$a/artifact/decisions-md#b-q-doc-plain." \
       --argjson a "$(seed_actor)" '{body: $b, actor: $a}')"
   seed_want 201 "comment citing decisions-md#b-q-doc-plain"
   seed_field "comment citing decisions-md#b-q-doc-plain" .id
   seed_record comment_decisions_block "$seed_value"
-  seed_request agent POST "/api/v1/issues/$a/comments" \
+  seed_request agent POST "/api/v2/issues/$a/comments" \
     "$(jq -cn --arg b "The format was asked in dispatch://$a/spec#b-q-left-format." \
       --argjson a "$(seed_actor)" '{body: $b, actor: $a}')"
   seed_want 201 "comment citing spec#b-q-left-format"

@@ -91,7 +91,7 @@ async function copy(
           return failEdit ? json({ code: "EDIT_FAILED" }, 500) : json({ id: "ask-copy" });
         case "GET /api/v1/asks/ask-copy":
           return json({ ask: { answer: null, edited_at: null } });
-        case `POST /api/v1/issues/${KEY}/comments`:
+        case `POST /api/v2/issues/${KEY}/comments`:
           return json({ id: "comment-copy" });
       }
       return json({ code: "NO_STAND_IN" }, 404);

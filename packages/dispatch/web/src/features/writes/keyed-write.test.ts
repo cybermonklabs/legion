@@ -283,7 +283,7 @@ test("a spent key stops a write that sends it and lets one that does not through
 
   const refusal = await writeUnderKey(() => Promise.resolve({}), spent, {
     carried: "POST",
-    planned: { body: { body: "hello" }, method: "POST", path: "/api/v1/issues/CORE-1/comments" },
+    planned: { body: { body: "hello" }, method: "POST", path: "/api/v2/issues/CORE-1/comments" },
   }).catch((error: unknown) => error);
   expect(refusal).toBeInstanceOf(SendExpiredError);
 });

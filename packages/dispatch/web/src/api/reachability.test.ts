@@ -36,7 +36,7 @@ test("a write's route is told once it answers, and is forgotten as it does", () 
 
 test("each write route is kept on its own", () => {
   const patch = routeOf("PATCH", "/api/v1/issues/CORE-1");
-  const post = routeOf("POST", "/api/v1/issues/CORE-1/comments");
+  const post = routeOf("POST", "/api/v2/issues/CORE-1/comments");
   const told = learned(() => {
     unreachable(patch);
     unreachable(post);

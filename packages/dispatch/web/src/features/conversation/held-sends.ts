@@ -755,6 +755,9 @@ export class HeldSends {
       if (!sameAddress(held.request, request)) return false;
       retry = held;
       takesPlaceOf = held.id;
+      if (held.restored === true && request.owner.kind === "issue") {
+        wire = this.#writes.requestUnder(held.id, request.sendKey);
+      }
     }
     const method = sendMethod(request);
     const { edit, owner } = request;

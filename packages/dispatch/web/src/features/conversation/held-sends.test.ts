@@ -21,7 +21,7 @@ import {
 } from "../../__tests__/kept-sends-harness";
 import { ApiError, api, commentBodyRequest, NetworkError } from "../../api/client";
 import { agentMessagesQuery } from "../../api/queries";
-import type { Comment, Message } from "../../api/types";
+import type { Comment, CommentWithTrees, Message } from "../../api/types";
 import { armHeldControl, pressOfWrite } from "../../components/focus-place";
 import { useSending } from "../../hooks/useSending";
 import { INBOX_THREAD_SEND } from "../inbox/inbox-row";
@@ -789,6 +789,59 @@ test("unknown outcome: a message a reload interrupted after its request went out
       createAgentMessage.mockRestore();
       tab.close();
     }
+  });
+});
+
+test("a comment an earlier build sent to an older address is retried there under its key, and goes to a new destination at the new address", async () => {
+  const name: MutationKey = ["conversation-composer", "CORE-1"];
+  const retried = async (movedTo?: string) => {
+    const tab = keptTab();
+    const createComment = spyOn(api, "createComment").mockImplementation((key, input, bounds) => {
+      bounds.sent?.({ body: input, method: "POST", path: `/api/v1/issues/${key}/comments` });
+      return Promise.withResolvers<CommentWithTrees>().promise;
+    });
+    try {
+      heldOf(tab).held.send(name, request);
+      await settle();
+    } finally {
+      createComment.mockRestore();
+    }
+    pressedLongAgo(tab, "send-0");
+    const send = spyOn(api, "send").mockResolvedValue({});
+    try {
+      const { held, writes } = heldOf(tab);
+      writes.resume("alice");
+      await settle();
+      const resumed = held.get(name);
+      expect(resumed?.status === "refused" && resumed.refusal).toBeInstanceOf(SendStoppedError);
+      expect(send).not.toHaveBeenCalled();
+      if (movedTo !== undefined) {
+        held.carry(name, request, {
+          owner: { issueKey: movedTo, kind: "issue" },
+          replyTo: null,
+        });
+      }
+      retryHeld(held, name);
+      await settle();
+      expect(held.get(name)).toBeUndefined();
+      expect(send).toHaveBeenCalledTimes(1);
+      const [wire, bounds] = send.mock.calls[0] ?? [];
+      return { key: bounds?.key, wire };
+    } finally {
+      send.mockRestore();
+      tab.close();
+    }
+  };
+
+  await onFakeClock(async () => {
+    expect(await retried()).toEqual({
+      key: "send-0",
+      wire: { body: { body: "Held" }, method: "POST", path: "/api/v1/issues/CORE-1/comments" },
+    });
+    const moved = await retried("CORE-2");
+    expect(moved.wire).toMatchObject({ body: { body: "Held" }, method: "POST" });
+    expect(moved.wire?.path).toBe("/api/v2/issues/CORE-2/comments");
+    expect(moved.key).not.toBe("send-0");
   });
 });
 

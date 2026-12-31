@@ -263,15 +263,15 @@ readonly collide_node="$issue_a/decisions-md#q-doc-collide"
 readonly nowhere_address="dispatch://$issue_a/spec#b-r-never-written"
 readonly nowhere_node="$issue_a/spec#r-never-written"
 
-send agent POST "/api/v1/issues/$issue_c/comments" \
+send agent POST "/api/v2/issues/$issue_c/comments" \
   "$(jq -cn --arg b "Issue C reads the answer of $moved_address." --argjson a "$(seed_actor)" '{body: $b, actor: $a}')"
 want_status 201 capture "a comment on $issue_c cites $moved_address through the base release"
 field capture "the comment's id" '.id'
 readonly comment_c="$value"
-send agent POST "/api/v1/issues/$issue_a/comments" \
+send agent POST "/api/v2/issues/$issue_a/comments" \
   "$(jq -cn --arg b "The line that names a moved block is settled in $collide_address." --argjson a "$(seed_actor)" '{body: $b, actor: $a}')"
 want_status 201 capture "a comment on $issue_a cites $collide_address through the base release"
-send agent POST "/api/v1/issues/$issue_a/comments" \
+send agent POST "/api/v2/issues/$issue_a/comments" \
   "$(jq -cn --arg b "No block was ever written at $nowhere_address." --argjson a "$(seed_actor)" '{body: $b, actor: $a}')"
 want_status 201 capture "a comment on $issue_a cites $nowhere_address through the base release"
 field capture "the comment's id" '.id'

@@ -851,7 +851,7 @@ test("a Keep the reader stopped says it may have been made, not a message's word
 test("a change the reader stopped says it may have been posted, not a message's words", async () => {
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue(issueView());
   const comment = answerIssueComments().mockRejectedValue(
-    new NetworkError("/api/v1/issues/CORE-1/comments", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/issues/CORE-1/comments", new TypeError("Failed to fetch"))
   );
   const text = spyDecisionsText();
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });

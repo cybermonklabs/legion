@@ -609,9 +609,9 @@ export function createArtifactReviewRequest(id: string, input: CreateArtifactRev
 
 export function createCommentRequest(
   key: string,
-  input: Body<"/api/v1/issues/{key}/comments", "post">
+  input: Body<"/api/v2/issues/{key}/comments", "post">
 ) {
-  return writeRequest("post", "/api/v1/issues/{key}/comments", { key }, input);
+  return writeRequest("post", "/api/v2/issues/{key}/comments", { key }, input);
 }
 
 export function createArtifactCommentRequest(
@@ -1868,7 +1868,7 @@ export class DispatchApiClient {
 
   createComment(
     key: string,
-    input: Body<"/api/v1/issues/{key}/comments", "post">,
+    input: Body<"/api/v2/issues/{key}/comments", "post">,
     bounds: WriteBounds
   ) {
     return this.send(

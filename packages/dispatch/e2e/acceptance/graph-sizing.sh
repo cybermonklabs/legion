@@ -339,7 +339,7 @@ send POST "/api/v1/issues" "$(jq -cn --arg p "$project" --arg s "$session" \
 want_status 201 C2 "create the issue"
 key="$(jq -er '.key' "$work/body")" || fail C2 "create the issue" "no key: $(body)"
 pass C2 "created $key in $project"
-send POST "/api/v1/issues/$key/comments" "$(jq -cn --arg s "$session" \
+send POST "/api/v2/issues/$key/comments" "$(jq -cn --arg s "$session" \
   '{body: "A write of this run, so the sizing window holds one.", actor: {kind: "session", id: $s}}')"
 want_status 201 C2 "write a comment"
 comment="$(jq -er '.id' "$work/body")" || fail C2 "write a comment" "no id: $(body)"
@@ -363,7 +363,7 @@ curl -sS -o /dev/null -c "$work/jar" -G --data-urlencode "login=$login" "$base/a
   fail C2 "sign $login in" "the dev sign-in route left no cookie; this driver needs a person to write a comment"
 status="$(curl -sS -X POST -o "$work/body" -w '%{http_code}' -b "$work/jar" -H "Origin: $origin" \
   -H 'Content-Type: application/json' --data-binary '{"body":"A remark the person wrote, for the census of persons."}' \
-  "$base/api/v1/issues/$key/comments" 2>"$work/curl")" || status="curl failed: $(<"$work/curl")"
+  "$base/api/v2/issues/$key/comments" 2>"$work/curl")" || status="curl failed: $(<"$work/curl")"
 want_status 201 C2 "$login comments on $key"
 populated_polls=0
 while :; do

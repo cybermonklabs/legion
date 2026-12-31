@@ -81,7 +81,7 @@ test("a picture pasted into an issue message shows inline in the conversation", 
     const syntax = `![shot.png](dispatch://${issue.key}/artifact/shot-png@v1)`;
     await expect(field).toHaveValue(`The broken layout: ${syntax}`);
 
-    const sent = posted(page, `/api/v1/issues/${issue.key}/comments`);
+    const sent = posted(page, `/api/v2/issues/${issue.key}/comments`);
     await field.press("Control+Enter");
     expect((await expectSucceeded(sent)).request().postDataJSON()).toMatchObject({
       body: `The broken layout: ${syntax}`,
@@ -226,7 +226,7 @@ test("a picture written into a spec draws in the editor and in a past version, w
     await pastePicture(field, "shot.png");
     await expectSucceeded(uploaded);
     await expect(field).toHaveValue(syntax);
-    const sent = posted(page, `/api/v1/issues/${issue.key}/comments`);
+    const sent = posted(page, `/api/v2/issues/${issue.key}/comments`);
     await field.press("Control+Enter");
     await expectSucceeded(sent);
 

@@ -113,7 +113,7 @@ test("tree-ask-inbox: a digit picks an option, Ask back and Decline work, and ea
   ]);
   const earlier = "An earlier reply on this question.";
   const replied = await send(
-    `/api/v1/issues/${key}/comments`,
+    `/api/v2/issues/${key}/comments`,
     { ask_id: id, body: earlier },
     "session"
   );
@@ -251,7 +251,7 @@ for (const [width, height] of [
     const reply = "Five seconds after the last key.";
     const replied = await rowBoxes(page);
     const sent = await send(
-      `/api/v1/issues/${key}/comments`,
+      `/api/v2/issues/${key}/comments`,
       { ask_id: id, body: reply },
       "session"
     );

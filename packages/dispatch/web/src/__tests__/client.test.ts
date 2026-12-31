@@ -1964,7 +1964,7 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v1/me/replies?issue=CORE-1&limit=200"],
     ["GET", "/api/v1/me/replies?artifact=artifact-1&limit=200"],
     ["PUT", "/api/v1/me/threads/comment-1/read"],
-    ["POST", "/api/v1/issues/CORE-1/comments"],
+    ["POST", "/api/v2/issues/CORE-1/comments"],
     ["PUT", "/api/v2/comments/comment-1/state"],
     ["PUT", "/api/v2/comments/comment-1/state"],
     ["PUT", "/api/v2/comments/comment-1/state"],

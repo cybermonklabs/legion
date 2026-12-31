@@ -927,7 +927,7 @@ test("a reply with a quote begins its own record, and a thread on a deleted node
       page,
       recordBox(page, "foot"),
       "Fifty would scroll.",
-      `/api/v1/issues/${key}/comments`
+      `/api/v2/issues/${key}/comments`
     );
     await page.reload();
     await expect(
@@ -1417,7 +1417,7 @@ test("@ in a box that writes a comment names an agent, and a box that writes a m
     const field = commentBox.getByRole("textbox", { exact: true, name: REPLY_BOX });
     await field.press("End");
     await field.pressSequentially(" can you check the list?");
-    const answered = answerTo(page, "POST", `/api/v1/issues/${key}/comments`);
+    const answered = answerTo(page, "POST", `/api/v2/issues/${key}/comments`);
     await commentBox.getByRole("button", { exact: true, name: SEND }).click();
     const id = await createdId(await answered);
     const stored = (await getComment(seed.comments.remark)).replies?.find((one) => one.id === id);
@@ -1886,7 +1886,7 @@ test("a write that lands while Threads is open is drawn with no reload, and the 
       page,
       recordBox(page, "foot"),
       "My own reply.",
-      `/api/v1/issues/${key}/comments`
+      `/api/v2/issues/${key}/comments`
     );
     await expect(
       recordEntry(page, own.id),
@@ -2360,7 +2360,7 @@ test("a thread is one record: a reply sent in Threads is drawn in Conversation, 
       page,
       recordBox(page, "foot"),
       "A reply from Threads to the remark.",
-      `/api/v1/issues/${key}/comments`
+      `/api/v2/issues/${key}/comments`
     );
     expect(
       (await getComment(seed.comments.remark)).replies?.find((one) => one.id === toRemark.id)
@@ -2376,7 +2376,7 @@ test("a thread is one record: a reply sent in Threads is drawn in Conversation, 
       page,
       recordBox(page, seed.asks.openReply),
       "A reply from Threads in the open ask.",
-      `/api/v1/issues/${key}/comments`
+      `/api/v2/issues/${key}/comments`
     );
     const askReply = (await getComment(inAsk.id)).comment;
     expect(askReply.ask_id, "the reply in the open ask is stored on another ask").toBe(
@@ -2436,7 +2436,7 @@ test.skip("a thread is one record: a reply sent in Threads is drawn in Conversat
       page,
       recordBox(page, "foot"),
       "A reply from Threads on the spec's words.",
-      `/api/v1/issues/${seed.key}/comments`
+      `/api/v2/issues/${seed.key}/comments`
     );
     await gotoIssue(page, presetPath(seed.key, "spec"));
     await expect(

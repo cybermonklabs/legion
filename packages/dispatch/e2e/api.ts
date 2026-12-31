@@ -869,10 +869,10 @@ export function keepDecision(
 
 export function createComment(
   issue: string,
-  input: Body<"/api/v1/issues/{key}/comments", "post">,
+  input: Body<"/api/v2/issues/{key}/comments", "post">,
   options: ApiOptions = {}
 ) {
-  return post("/api/v1/issues/{key}/comments", { body: input, params: { key: issue } }, options);
+  return post("/api/v2/issues/{key}/comments", { body: input, params: { key: issue } }, options);
 }
 
 function putCommentState(
@@ -941,7 +941,7 @@ export function replyToCommentBlock(
   issue: string,
   comment: string,
   block: string,
-  input: Omit<Body<"/api/v1/issues/{key}/comments", "post">, "reply_to" | "reply_to_block">,
+  input: Omit<Body<"/api/v2/issues/{key}/comments", "post">, "reply_to" | "reply_to_block">,
   options: ApiOptions = {}
 ) {
   return createComment(issue, { ...input, reply_to: comment, reply_to_block: block }, options);

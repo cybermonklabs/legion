@@ -411,7 +411,7 @@ class FakeDispatch {
         (issue) => json(this.messages.filter((m) => m.message.issue_key === issue)),
       ],
       [
-        /^POST \/api\/v1\/issues\/([^/]+)\/comments$/,
+        /^POST \/api\/v2\/issues\/([^/]+)\/comments$/,
         (issue) => {
           const comment = {
             id: this.id("comment"),

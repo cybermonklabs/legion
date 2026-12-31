@@ -763,7 +763,7 @@ make_spec_fixture() {
   fi
 
   if ((with_suggestion == 1)); then
-    person_send POST "/api/v1/issues/${tree_child}/comments" "$(jq -cn \
+    person_send POST "/api/v2/issues/${tree_child}/comments" "$(jq -cn \
       --arg slug "$spec_doc_slug" \
       '{body: "Replace Alpha marker.", anchor: {artifact: $slug, quote: "Alpha marker sentence."}, suggestion: {replace_with: "Beta accepted sentence."}}')"
     fixture_want_status 201 "create suggestion on ${tree_child}'s ${spec_doc_name}"
@@ -1323,7 +1323,7 @@ make_rename_fixture() {
 
 make_resolved_thread_fixture() {
   make_unmarked_tree 1
-  person_send POST "/api/v1/issues/${tree_child}/comments" \
+  person_send POST "/api/v2/issues/${tree_child}/comments" \
     "$(jq -cn --arg b "A thread of tree ${tree_seq} to reopen." '{body: $b}')"
   fixture_want_status 201 "create a comment thread on ${tree_child}"
   spec_comment_id="$(jq -er '.id' "$work/body")" || fixture_fail "read the thread's id" "$(body)"

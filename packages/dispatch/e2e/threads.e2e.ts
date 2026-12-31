@@ -228,7 +228,7 @@ test("a Conversation reply after an agent-authored reply targets the root withou
     page.on("request", (request) => {
       if (
         request.method() === "POST" &&
-        request.url().endsWith(`/api/v1/issues/${issue.key}/comments`)
+        request.url().endsWith(`/api/v2/issues/${issue.key}/comments`)
       ) {
         submittedReplies.push(request.postDataJSON() as Record<string, unknown>);
       }
@@ -885,7 +885,7 @@ async function seedSuggestion(
     suggestion: { replace_with: "cat" },
   });
   return {
-    comments: `**/api/v1/issues/${issue.key}/comments`,
+    comments: `**/api/v2/issues/${issue.key}/comments`,
     issueKey: issue.key,
     suggestionId: suggestion.id,
   };
