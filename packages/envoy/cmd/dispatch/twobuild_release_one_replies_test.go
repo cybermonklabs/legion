@@ -109,7 +109,7 @@ func postReleaseOneComment(t *testing.T, p *dispatchProcess, issue string, input
 	return releaseOneID(t, "a comment on "+issue, releaseOneCall(t, p, http.MethodPost, "/api/v1/issues/"+issue+"/comments", input, header), http.StatusCreated)
 }
 
-type releaseOneReply struct {
+type releaseOneThreadReply struct {
 	id, what, mode string
 	agents         map[string]string
 }
@@ -119,18 +119,18 @@ type releaseOneReply struct {
 // from then on. Each agent gets its one card and no ordinary copy.
 func requireReleaseOneRepliesReachTheirAgents(
 	t *testing.T, roll *releaseOneRoll, writer *dispatchProcess, issue, sender, when string, threads []releaseOneAgentThread,
-) []releaseOneReply {
+) []releaseOneThreadReply {
 	t.Helper()
 	next := map[string]string{"steer": "aside", "aside": "btw", "btw": "steer"}
-	var replies []releaseOneReply
+	var replies []releaseOneThreadReply
 	for index, thread := range threads {
 		id := postReleaseOneComment(t, writer, issue, map[string]any{"body": "It is the new one, " + when + ".", "reply_to": thread.root}, asReleaseOnePerson())
-		replies = append(replies, releaseOneReply{id, "the base's reply " + when + " below " + thread.name, thread.mode, map[string]string{thread.target: thread.session}})
+		replies = append(replies, releaseOneThreadReply{id, "the base's reply " + when + " below " + thread.name, thread.mode, map[string]string{thread.target: thread.session}})
 		other, mode := releaseOneSessionID(), next[thread.mode]
 		id = postReleaseOneComment(t, writer, issue, map[string]any{
 			"body": "[@Osprey](dispatch://agent/" + other + ") can check it, " + when + ".", "reply_to": thread.root, "delivery": mode,
 		}, asReleaseOnePerson())
-		replies = append(replies, releaseOneReply{id, "the base's reply " + when + " that names another agent below " + thread.name, mode,
+		replies = append(replies, releaseOneThreadReply{id, "the base's reply " + when + " that names another agent below " + thread.name, mode,
 			map[string]string{thread.target: thread.session, "session:" + other: other}})
 		threads[index].mode = mode
 	}
@@ -180,7 +180,7 @@ func requireReleaseOneRepliesReachTheirAgents(
 	return replies
 }
 
-func requireReleaseOneRepliesSentOnce(t *testing.T, roll *releaseOneRoll, replies []releaseOneReply) {
+func requireReleaseOneRepliesSentOnce(t *testing.T, roll *releaseOneRoll, replies []releaseOneThreadReply) {
 	t.Helper()
 	releaseOneAwaitPasses(t, roll.database, releaseOneDeliverySweepLease, 3, "the sweeps after the replies")
 	for _, reply := range replies {
