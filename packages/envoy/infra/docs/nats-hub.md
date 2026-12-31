@@ -678,9 +678,10 @@ callout ([A reload, not a replacement](#a-reload-not-a-replacement)). Beside `pr
 waits on the hub pods' NetworkPolicy, so no pod takes the tag, by reload or by restart, before the
 policy that closes 8222 is applied. On `gcp:NatsHub` the VM takes the demands and the tag when the
 group replaces the VM. Switch no Dispatch project to private (its owner's or an administrator's
-`PUT /api/v2/projects/{key}/access` naming `"visibility": "private"`, which the release that adds
-that route still refuses `409 PRIVATE_SWITCH_UNAVAILABLE`) until the hub's update has completed on
-every server: every pod of the clustered hub has restarted, or the VM hub's new VM is up.
+`PUT /api/v2/projects/{key}/access` naming `"visibility": "private"`, which Dispatch refuses
+`409 PRIVATE_SWITCH_UNAVAILABLE` unless `DISPATCH_PRIVATE_SWITCH` names the project) until the hub's
+update has completed on every server: every pod of the clustered hub has restarted, or the VM hub's
+new VM is up.
 
 Turn the hub's `privateProjects` off only after every project is public again; a project switched
 back to public releases what was written while it was private. Nothing orders the apply that
@@ -2385,6 +2386,7 @@ Its store `ENVOY_ROLE_MAILBOXES` moves into `MAILBOXES` at the containment cut, 
 It has no JetStream: each call of the login (`natsgrant.SessionMove`) is a same-name service import into it from the account that holds the call's store, and it imports `$JS.API.INFO`, which the login does not hold, as each account without JetStream does.
 The records of moves, `KV_envoy_transfers`, sit in `JETSTREAM` at the first hold and in `STORE` at the containment cut, and their key writes, `$KV.envoy_transfers.>`, cross into `MOVETOOL` alone at each step.
 At the containment cut `CLIENTS` imports of them only the two leader reads of the listeners and of Dispatch, `$JS.API.STREAM.INFO.KV_envoy_transfers` and `$JS.API.STREAM.MSG.GET.KV_envoy_transfers`.
+`Measure`, whose grant holds `STREAM.INFO` for every stream, can list the bucket's keys through the first of these, which are session ids, as it can on a hub without a layout step, and it reads no record.
 At the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach them, as they reach every store there.
 The calls of catch-up's storage input may read the records, and the declaration refuses every other call of it on them.
 At the containment cut nothing but the tool's login, and the operator while the writer hold is held, can put anything into the records:
