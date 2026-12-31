@@ -25,7 +25,7 @@ type ProjectControllerInput struct {
 
 func (writer IssueWriter) ProvesProjectDaemon(project string) bool {
 	return writer.Actor.Proven && CredentialProvesSession(writer.Actor) &&
-		writer.Actor.ID == LegionDaemonSessionPrefix+project && writer.CallerProject.Is(project) &&
+		writer.Actor.ID == LegionDaemonSessionPrefix+project && writer.CallerProject == project &&
 		writer.Credential.Holds(model.ScopeLegionStatus) && writer.Credential.Session == writer.Actor.ID &&
 		!writer.Credential.Holds(model.ScopePerson)
 }
@@ -60,7 +60,7 @@ func readProjectP0ControllerMatch(ctx context.Context, q Queryer, project, sessi
 
 func projectControllerMatches(ctx context.Context, q Queryer, writer IssueWriter, project, statement string) (bool, error) {
 	if !writer.Actor.Proven || !CredentialProvesSession(writer.Actor) ||
-		!writer.CallerProject.Allows(project) {
+		(writer.CallerProject != "" && writer.CallerProject != project) {
 		return false, nil
 	}
 	return queryProjectControllerMatch(ctx, q, statement, project, writer.Actor.ID)

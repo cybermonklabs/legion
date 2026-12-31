@@ -82,7 +82,7 @@ func (fold issueFold) mark(actor model.Actor) *model.IssueCloseMark {
 func authorizeChildFold(ctx context.Context, q Queryer, writer IssueWriter, step IssueWriteStep) (statusAuthorization, error) {
 	refusal := fmt.Sprintf("%s stays %s: folding a child needs the current parent's proven architect.", step.Key, step.StatusBefore)
 	if step.ParentBefore == nil || !provenFoldActor(writer) ||
-		!writer.CallerProject.Allows(step.Project) {
+		(writer.CallerProject != "" && writer.CallerProject != step.Project) {
 		return statusAuthorization{}, statusWriteRefusal(refusal)
 	}
 	scope, err := readChildStatusScope(ctx, q, step.Key, step.ParentBefore, nil, writer.Credential.Session, true)

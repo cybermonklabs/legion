@@ -121,11 +121,8 @@ func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStop
 	}
 	var pause Pause
 	var stops []PauseStopClaim
-	err = TransactScoped(ctx, s.pool, "pause", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	err = TransactKept(ctx, s.pool, "pause", func(ctx context.Context, tx pgx.Tx) error {
 		pause, stops = Pause{}, nil
-		if err := LockAdmission(ctx, tx); err != nil {
-			return err
-		}
 		standing, open, err := readOpenPause(ctx, tx, req.Project, "")
 		if err != nil {
 			return err

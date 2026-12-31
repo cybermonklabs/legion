@@ -1,0 +1,8 @@
+kind: Fixed
+custom:
+  Issue: INFRA-7332
+body: |-
+  A session keeps its topics of a private project when a registration that the listener refuses and a
+  newer one that names the project arrive at almost the same moment. Before, the refused one could
+  remove those topics after the newer one was stored, and the session got nothing on them until it
+  registered again.

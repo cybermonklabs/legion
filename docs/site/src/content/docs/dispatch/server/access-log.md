@@ -42,7 +42,7 @@ An issue list's line names only the query parameters that the lists take (`query
 
 Dashboard pages and assets, health checks and metrics scrapes write no access line, so that they do not bury the callers; a page or asset request refused for its `X-Forwarded-For` does write one.
 A missing line does not prove that a request never arrived: the `403` for a cookie write from another origin or at a former address, the `421` for a wrong host in local sign-in mode, the `503 NOT_READY` of a process that is starting or stopping, and the `307` that Go's request router gives an unclean path or one without its trailing slash come before any route and write none.
-After `DISPATCH_API_V1_END`, the `410` for a request to a path under `/api/v1` does write one, so that its `address` and `user_agent` show what still calls that version; a `/api/v1` read that a `GET /api/v2/reference-reads` request names is answered `410` too, with no line of its own.
+The `410 API_V1_ENDED` for a request under `/api/v1` that no route serves writes one under the route `unmatched`, so that its `address` and `user_agent` show what still sends it.
 On a line whose `caller_kind` is `session`, the session id is the caller's own text unless `credential` starts with `broker-token:`.
 For callers that share one credential, `address` and `user_agent` can tell them apart.
 A `499` on a write does not say whether it committed: the client can leave while the commit runs.
@@ -54,6 +54,41 @@ So two equal values mean the same search only within one process.
 
 To trace a result read that used a secrets broker token, join its access line by `log_id` to the `dispatch: broker-backed GitHub token used` line and, where GitHub compared the commits, the `dispatch: broker-backed GitHub comparison answered` line.
 Join the token line's `grant_id` to `grant` on the broker's `broker: released a grant` line, and that line's `request` to `request_id` on the broker's `broker: grant log` decision line.
+
+### Where a document edit's time went
+
+The line of a `POST` to a document's `edits` route also has these fields:
+
+- `edit_queue_wait_ms`: its wait for its turn among the writes to the document's issue in this process, or to the document where it has no issue, before and after its load and without the load.
+
+- `edit_lock_wait_ms`: the time in which it opened its transaction once it had its turn.
+  In it the edit gets a database connection, takes the lock that all writes to the document's issue share, or all writes to the document where it has no issue, and makes its first checks under that lock.
+  It is long when another Dispatch process has the lock.
+  A try that found the lock busy, after which the edit waited for its turn again, is not in it.
+
+- `edit_lock_held_ms`: the time from then to the end of its commit or its rollback, with its waits for any further locks.
+  The database can release the lock earlier when it aborts the transaction.
+
+- `edit_load_ms`: its loads of the document from the database, whole or only the updates that a copy in memory lacks, with decoding and construction of the copy that the edit changes, including a check or copy of a document already in memory during the load.
+
+- `edit_servers_wait_ms`: its questions to other Dispatch processes about the document, from each send to the answer of the process that owns it or to the end of the wait, including a failed send.
+  It asks only when another process owns the document.
+  An edit that writes text asks what that process holds of it.
+  An edit that replaces the stored history of a document past the decode limit asks whether the document is open there, and can also ask whether that process still runs.
+
+- `edit_document_open`: whether this process had the document open when the edit first read it, including prevalidation.
+
+- `edit_history_bytes`: the size of the document's stored history, read before the edit waits for its turn.
+  A write that commits during that wait is not in it.
+
+A missing field is a step that the edit did not need or did not reach, so a `0` is a measured 0.
+An edit that ends before its transaction is open, such as one refused because its issue is closed, has no `edit_lock_held_ms`.
+`edit_history_bytes` is also missing when its read failed or took longer than 250 ms: the edit goes on without it.
+An edit of an open document usually loads nothing.
+A true `edit_document_open` beside an `edit_load_ms` means that a later read needed the stored history: the open copy was behind the database, or it closed in between.
+An edit with operations or a `precondition` loads a document that is not open before it asks for the lock, so that load is not part of `edit_lock_held_ms`.
+A later load and the wait for another process are part of `edit_lock_held_ms` when they happen under the lock, so do not add them to it.
+After its commit, an edit that added text checks that the document kept it, and can load the document again: that time is in `elapsed_ms` alone.
 
 ## Access writer
 
@@ -84,8 +119,8 @@ Neither the drain nor the possible metrics response waits for those pipe writes.
 
 Each whole-document Markdown upload that replaces a document's text writes an INFO line once its transaction commits:
 
-```text
-msg="dispatch: an upload orphaned the open anchors of blocks its comparisons' bounds left undecided" artifact=<artifact-id> orphans=<count>
+```json
+{"time":"2026-12-31T05:55:15.446Z","severity":"INFO","message":"dispatch: an upload orphaned the open anchors of blocks its comparisons' bounds left undecided","artifact":"<artifact-id>","orphans":0}
 ```
 
 `orphans` counts open anchors left orphaned on blocks whose alignment did not finish within its share of the upload's work budget, or that the comparison by words reached after its own budget had ended.
