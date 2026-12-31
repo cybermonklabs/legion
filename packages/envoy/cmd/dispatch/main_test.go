@@ -57,6 +57,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -2658,9 +2659,9 @@ func readKeywordFillWrites(t *testing.T, database *store.Store) keywordFillWrite
 	t.Helper()
 	var writes keywordFillWrites
 	if err := database.Pool.QueryRow(context.Background(), `
-		select (select count(*) from duty_holds where name = 'search-text-versions-fill'),
+		select (select count(*) from duty_holds where name = $1),
 		       (select count(*) from search_text_versions),
-		       (select count(*) from search_text_versions_fill)`).Scan(&writes.holds, &writes.rows, &writes.cursors); err != nil {
+		       (select count(*) from search_text_versions_fill)`, textversions.HoldName).Scan(&writes.holds, &writes.rows, &writes.cursors); err != nil {
 		t.Fatalf("read the hold, the rows and the cursor row of the keyword fill: %v", err)
 	}
 	return writes

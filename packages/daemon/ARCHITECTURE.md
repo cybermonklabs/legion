@@ -321,6 +321,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   An `issue.stopped` notice can leave out the stopped ancestor, where the daemon may not know that issue.
   Such a stop has the effect of a stop by an issue of another project; the record names `HiddenAncestor` (`internal/record/stop.go`) as its source, never the issue that got the notice, so that issue's own moves neither use up the notice nor gain authority over it.
   A listing can update the Dispatch status the daemon shows, but only the issue's own authorized event can resume a stop.
+  A listing that shows a stopped issue at `todo` records that status at the move it proves, and no later than a `todo` the record shows whose event has not arrived; that event still resumes the stop, once.
   Resuming a parent does not resume its stopped descendants.
   Stopped roots keep their queue entry and visible blockers without becoming eligible for a slot.
   Verification parks with no stop recorded still resume on an in-workflow status.
@@ -664,6 +665,14 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A project's `github_apps.one_app_for_both_roles` gives up that split: every role acts as the one App; with a key each role's token holds its own role's permissions, and an App on `token_command` gives every role what its command's profile releases, which the daemon does not narrow to the role's set.
   A role an issue's plan defines acts by its type: the implement App for the type implementation, the review App for any other.
   The `gh` shim picks the credential for the owner a command names, so no agent supplies a token; the jj overlay and `legion git`, not roles, write commit attribution.
+
+- A daemon that mints with an App's own key keeps that App's installation list for five minutes (`installationListKept` in `internal/appauth/appauth.go`), the window it already keeps a refused narrowing for, so the sandbox credential refresh, which builds every bundle each minute, reads `GET /app/installations` about once in five minutes for each App, not once for each bundle.
+  It reads the list again at once when a mint needs an owner the list lacks, when an installation answers 404, when a token GitHub refused is forgotten, and when the controller's default owner is not in the list; a rate refusal reads nothing again.
+  A failed read fails each bundle as before, and no list is served past its five minutes.
+  Each mint still reads its installation before the exchange (`exchangeGranted` in `internal/appauth/permissions.go`), so the kept list changes which installations a bundle asks for and never the permissions a token asks for.
+  A mint that finds its installation suspended takes that owner out of the kept list, as a fresh list would, so no later bundle reads or exchanges for it.
+  So a new installation of an owner no pod names, an uninstall, a suspension no mint finds, a reinstall, or an uninstall of the controller's default owner reaches the bundles within about six minutes.
+  An App on `token_command` reads its installations as before.
 
 - The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may name an agent to stop, retry or compact, to give a fresh session, or whose turn to cancel.
   A round its `replace_pod` opens reads no workspace, and nobody looks for unpushed work first: what is not on origin when Legion replaces the pod is lost with its disk, unless the replacement reuses the pod's kept volume.
