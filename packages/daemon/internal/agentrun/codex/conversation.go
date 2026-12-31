@@ -182,7 +182,7 @@ func (c *Codex) heard(agent string) map[string]bool {
 				calls[row.Call] = made
 			case "function_call_output", "custom_tool_call_output":
 				said := string(row.Output)
-				if cell := runsOn.FindStringSubmatch(said); cell != nil && !calls[row.Call].script.IsZero() {
+				if cell := runsOn.FindStringSubmatch(said); cell != nil {
 					scripts[cell[1]] = calls[row.Call]
 					break
 				}
@@ -347,6 +347,7 @@ var (
 	results  = []string{`"type":"agent_message"`, `"type":"compacted"`, `"type":"token_usage_record"`, `"type":"turn_aborted"`}
 	commands = []string{`"type":"world_state"`, `"type":"CommandExecution"`, `"type":"function_call`, `"type":"custom_tool_call`}
 	process  = regexp.MustCompile(`session(?:_id\W+| ID )(\d+)`)
-	runsOn   = regexp.MustCompile(`Script running with cell ID ([\w:.-]+)`)
-	waits    = regexp.MustCompile(`"cell_id"\s*:\s*"([^"]+)"`)
+	// Only at the start of an answer: a command can print these words too.
+	runsOn = regexp.MustCompile(`^(?:\[\{"type":"input_text","text":)?"Script running with cell ID ([\w:.-]+)`)
+	waits  = regexp.MustCompile(`"cell_id"\s*:\s*"([^"]+)"`)
 )

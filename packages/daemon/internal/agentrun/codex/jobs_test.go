@@ -318,6 +318,7 @@ func TestACommandThatEndsInItsOwnTurnGivesItsResultWhenTheModelDidNotHearOfIt(t 
 		"a stop took its answer from the model, which waited for it":                    {[]string{starts, end, answer("40.700", "call_1", stopped)}, over, false},
 		"a stop took the answer to the collecting of its output":                        {[]string{starts, first, collects, end, answer("40.700", "call_2", stopped)}, over, true},
 		"a script waited for it":                                                        {[]string{starting, end, answer("40.700", "call_1s", cellEnds)}, over, false},
+		"a script waited for it, and printed the words of a script that runs on":        {[]string{starting, end, answer("40.700", "call_1s", strings.Replace(cellEnds, "done", "Script running with cell ID 7", 1))}, over, false},
 		"a script that ran on waited for it":                                            {[]string{starting, answer("37.000", "call_1s", cellRuns), waiting, end, answer("40.700", "call_2", cellEnds)}, over, false},
 		"a script that ran on waited for it, and the model did not wait for the script": {[]string{starting, answer("37.000", "call_1s", cellRuns), end}, over, true},
 		"a script left it running":                                                      {[]string{starting, answer("37.000", "call_1s", cellEnds), end}, over, true},
