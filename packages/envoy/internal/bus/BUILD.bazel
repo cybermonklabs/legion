@@ -15,6 +15,7 @@ go_library(
         "adoption.go",
         "ask_leader.go",
         "async.go",
+        "batch_send.go",
         "bucket_grant.go",
         "callback_lines.go",
         "ci_publish.go",
