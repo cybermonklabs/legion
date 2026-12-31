@@ -5,7 +5,12 @@ import { readGitHubArchitecture } from "../github/architecture.ts";
 import { type PacketReads, withGitHubPacketReads } from "../github/packet-reads.ts";
 import { PacketBindingChanged } from "../github/packet-snapshot.ts";
 import { type ArgumentEntry, writeGitHubPackets } from "../github/packets.ts";
-import { type GitHubRead, readAsGitHubOwner } from "../github/transport.ts";
+import {
+  type GitHubRead,
+  GitHubReadError,
+  githubReadError,
+  readAsGitHubOwner,
+} from "../github/transport.ts";
 import type { WorkItem } from "../registry.ts";
 import { readCodeowners } from "./codeowners.ts";
 import { readFullDiff } from "./diff.ts";
@@ -15,7 +20,7 @@ import {
   readDecisionWords,
   readDiscussion,
 } from "./discussion.ts";
-import { commitSha, pullBinding, pullTarget, readPull } from "./review-api.ts";
+import { commitSha, pullBinding, pullPath, pullTarget, readPull } from "./review-api.ts";
 import { orgInScope } from "./scope.ts";
 
 interface PacketDependencies {
@@ -87,7 +92,7 @@ async function prepare(
   const limits: string[] = [];
   let unavailable = "the full pull request diff";
   try {
-    const fullDiff = await readFullDiff(read, config, target.repository, base, head, pull);
+    const fullDiff = await readFullDiff(read, config, target, base, head, pull);
     facts.fullDiff = fullDiff;
     evidence.push({ link: diffLink, text: `Complete diff from ${base} to ${head}` });
     unavailable = "CODEOWNERS at the pull request base";
@@ -109,7 +114,7 @@ async function prepare(
     );
     unavailable = "the owner's words and the pull request discussion";
     const author = stringField(field(pull, "user"), "login").toLowerCase();
-    if (!author) throw new Error("GitHub did not return the pull request author");
+    if (!author) throw githubReadError(pullPath(target), "did not return the pull request author");
     const discussionFailures = await readDiscussion(
       read,
       config,
@@ -136,6 +141,7 @@ async function prepare(
       reads.invalidate
     );
   } catch (error) {
+    if (error instanceof GitHubReadError) await reads.invalidate(error.path, error.message);
     failures.push(
       `Could not read ${unavailable}: ${error instanceof Error ? error.message : String(error)}`
     );

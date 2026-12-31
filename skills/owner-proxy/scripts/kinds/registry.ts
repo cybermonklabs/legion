@@ -12,6 +12,8 @@ export type JsonValue =
 
 export interface GitHubReadObservation {
   path: string;
+  request?: string;
+  item?: string;
   error?: string;
 }
 

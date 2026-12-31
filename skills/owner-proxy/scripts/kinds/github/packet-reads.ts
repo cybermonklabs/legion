@@ -1,18 +1,15 @@
-import { createHash } from "node:crypto";
-import { lstat, mkdir, rm } from "node:fs/promises";
-import { homedir } from "node:os";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { ProxyConfig } from "../../lib/config.ts";
 import { requireCurrentLedger } from "../../lib/lifecycle-location.ts";
-import { appendRunReport } from "../../lib/run-report-file.ts";
 import { withReadBudget, withWakeDeadline } from "../../lib/wake-deadline.ts";
-import { stableRevision } from "../../lib/wake-state.ts";
 import type { DispatchRead } from "../dispatch/transport.ts";
 import type { WorkItem } from "../registry.ts";
+import { packetDigest, packetLocation, withPacketLock } from "./packet-location.ts";
 import {
+  finishPacketAttempt,
   type ReadObservation,
   recordPacketDiagnostics,
-  reportPacketReads,
 } from "./packet-read-notices.ts";
 import {
   mutableDeploymentRead,
@@ -26,7 +23,7 @@ import {
   verifyReplayedReads,
 } from "./packet-snapshot.ts";
 import { remainingGitHubSourceMs } from "./source-deadline.ts";
-import type { GitHubRead } from "./transport.ts";
+import { type GitHubRead, GitHubReadError } from "./transport.ts";
 
 class PacketDeadline extends Error {
   constructor(readonly path: string) {
@@ -38,34 +35,11 @@ export interface PacketReads {
   read: GitHubRead;
   live: GitHubRead;
   decisions(read: DispatchRead): DispatchRead;
-  invalidate(path: string): Promise<void>;
+  invalidate(path: string, reason?: string): Promise<void>;
   bind(): Promise<void>;
   recheck(): Promise<void>;
   check(): void;
   failures: string[];
-}
-
-const digest = (value: string) => createHash("sha256").update(value).digest("hex");
-
-async function withPacketLock<T>(path: string, prepare: () => Promise<T>): Promise<T> {
-  const lock = Bun.spawn(
-    ["flock", "--nonblock", "--no-fork", path, "sh", "-c", "printf locked && exec cat >/dev/null"],
-    {
-      stdin: "pipe",
-      stdout: "pipe",
-      stderr: "inherit",
-    }
-  );
-  const ready = lock.stdout.getReader();
-  try {
-    if ((await ready.read()).done)
-      throw new Error("Another process is preparing this GitHub packet");
-    return await prepare();
-  } finally {
-    lock.stdin.end();
-    ready.releaseLock();
-    await lock.exited;
-  }
 }
 
 export async function withGitHubPacketReads(
@@ -97,27 +71,7 @@ async function readGitHubPacket(
     });
 
   const ledgerRef = requireCurrentLedger(config);
-  const subject = digest(
-    JSON.stringify([
-      config.path,
-      ledgerRef,
-      config.owner.github.toLowerCase(),
-      config.owner.email.toLowerCase(),
-      work.kind,
-      work.project,
-      work.item,
-    ])
-  );
-  const key = digest(
-    JSON.stringify([2, subject, config.changed_at, stableRevision(work.revision)])
-  );
-  const state = process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
-  const root = join(state, "legion", "owner-proxy", "github-packets");
-  await mkdir(root, { recursive: true, mode: 0o700 });
-  const stat = await lstat(root);
-  if (!stat.isDirectory() || stat.uid !== process.getuid?.() || stat.mode & 0o077)
-    throw new Error("Unsafe owner proxy GitHub packet state directory");
-  const directory = join(root, subject);
+  const { directory, key } = await packetLocation(work, config, ledgerRef);
   return withPacketLock(`${directory}.lock`, async () => {
     let bound = false;
     let prepared = false;
@@ -141,10 +95,13 @@ async function readGitHubPacket(
     const forgetRead = async (path: string) => {
       for (const file of cachePaths.get(path) ?? []) await rm(file, { force: true });
     };
-    const invalidate = async (path: string) => {
+    const invalidate = async (
+      path: string,
+      reason = `Unreadable GitHub packet evidence at ${path}`
+    ) => {
       await forgetRead(path);
       const read = latestRead.get(path);
-      if (read) failed(read, path, `Unreadable GitHub packet evidence at ${path}`);
+      if (read) failed(read, path, reason);
     };
     const replayed: ReplayedRead[] = [];
     const readAt =
@@ -155,15 +112,20 @@ async function readGitHubPacket(
         const occurrence = calls.get(request) ?? 0;
         calls.set(request, occurrence + 1);
         const read = JSON.stringify([request, occurrence]);
-        latestRead.set(path, read);
-        const file = join(directory, digest(read));
+        const file = join(directory, packetDigest(read));
+        const remember = (location: string) => {
+          latestRead.set(location, read);
+          if (!replay) return;
+          const files = cachePaths.get(location) ?? new Set<string>();
+          files.add(file);
+          cachePaths.set(location, files);
+        };
+        remember(path);
         if (replay) {
           if (!bound) throw new Error("The GitHub packet subject must be verified before replay");
-          const files = cachePaths.get(path) ?? new Set<string>();
-          files.add(file);
-          cachePaths.set(path, files);
           const saved = await readResponse(file);
           if (saved) {
+            if (saved.path) remember(saved.path);
             if (work.kind === "deployments" && mutableDeploymentRead(path))
               replayed.push({
                 identity: file,
@@ -173,28 +135,34 @@ async function readGitHubPacket(
             return restoreResponse(saved);
           }
         }
+        let activePath: (() => string | undefined) | undefined;
         try {
           const response = await withReadBudget(
             remainingGitHubSourceMs(),
-            () => (cut ??= new PacketDeadline(path)),
+            () => (cut ??= new PacketDeadline(activePath?.() ?? path)),
             (remaining) =>
-              send(config, owner, path, accept, Math.ceil(remaining)).then(snapshotResponse)
+              send(config, owner, path, accept, Math.ceil(remaining), (observe) => {
+                activePath = observe;
+              }).then(snapshotResponse)
           );
           const ok = response.status >= 200 && response.status < 300;
           const missingContent = response.status === 404 && path.includes("/contents/");
-          if (ok || missingContent) readings.set(read, { read, path });
-          else failed(read, path, `${path} returned HTTP ${response.status}`);
-          check(path);
+          const observed = response.path ?? path;
+          remember(observed);
+          if (ok || missingContent) readings.set(read, { read, path: observed });
+          else failed(read, observed, `${observed} returned HTTP ${response.status}`);
+          check(observed);
           if (replay && (ok || missingContent)) await saveCheckpoint(file, response);
           return restoreResponse(response);
         } catch (error) {
-          if (remainingGitHubSourceMs() <= 0) cut ??= new PacketDeadline(path);
+          const observed = error instanceof GitHubReadError ? error.path : (activePath?.() ?? path);
+          if (remainingGitHubSourceMs() <= 0) cut ??= new PacketDeadline(observed);
           failed(
             read,
-            path,
+            observed,
             cut
-              ? new PacketDeadline(path).message
-              : `${path}: ${error instanceof Error ? error.message : String(error)}`
+              ? new PacketDeadline(observed).message
+              : `${observed}: ${error instanceof Error ? error.message : String(error)}`
           );
           throw cut ?? error;
         }
@@ -231,41 +199,20 @@ async function readGitHubPacket(
         failures.push(cut.message);
       throw error instanceof PacketBindingChanged ? error : (cut ?? error);
     } finally {
-      const failedReads = [...readings.values()].filter(({ error }) => error !== undefined);
-      if (bound && prepared && failures.length > 0) {
-        const cached = [...cachePaths.keys()].sort((a, b) => b.length - a.length);
-        const invalid = new Set<string>();
-        for (const message of failures) {
-          if (
-            failedReads.some(
-              ({ error, path }) => message.includes(error ?? "") || (path && message.includes(path))
-            )
-          )
-            continue;
-          const path = cached.find((path) => message.includes(path));
-          if (path) await invalidate(path);
-          else for (const cachedPath of cached) invalid.add(cachedPath);
-        }
-        for (const path of invalid) await forgetRead(path);
-      }
-      recordPacketDiagnostics(readings, failures);
-      const complete = prepared && [...readings.values()].every(({ error }) => error === undefined);
-      if (bound && complete) await rm(directory, { recursive: true });
-      await reportPacketReads(
-        `${directory}.episodes`,
-        config,
-        ledgerRef,
-        work,
+      const checkCache = bound && prepared;
+      const unmapped = await recordPacketDiagnostics(
         readings,
-        complete
-      ).catch((error: unknown) =>
-        appendRunReport({
-          type: "packet_report_error",
-          owner: config.owner.github,
-          item: work.item,
-          error: String(error),
-        }).catch((journalError: unknown) => console.error(String(journalError)))
+        failures,
+        checkCache ? [...cachePaths.keys()] : [],
+        invalidate
       );
+      if (checkCache && unmapped) {
+        for (const path of cachePaths.keys()) await forgetRead(path);
+      }
+      await finishPacketAttempt(directory, config, ledgerRef, work, readings, {
+        bound,
+        prepared,
+      });
     }
   });
 }

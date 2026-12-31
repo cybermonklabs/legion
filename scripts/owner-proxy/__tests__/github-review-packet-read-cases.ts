@@ -1,4 +1,4 @@
-import { expect, spyOn } from "bun:test";
+import { expect } from "bun:test";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { prepareReviewPackets } from "../../../skills/owner-proxy/scripts/kinds/code-owner-reviews/packets.ts";
@@ -6,6 +6,7 @@ import { verdictFor } from "../../../skills/owner-proxy/scripts/kinds/github/jud
 import type { GitHubRead } from "../../../skills/owner-proxy/scripts/kinds/github/transport.ts";
 import type { WorkItem } from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+import { withWakeDeadline } from "../../../skills/owner-proxy/scripts/lib/wake-deadline.ts";
 import { recordGitHubFault, recordGitHubRead } from "./github-wire-fixture.ts";
 import { checkGitHubPacketCutoff } from "./github-wire-packet-cutoff.ts";
 
@@ -141,7 +142,6 @@ export const reviewPacketReadCases = endpointCases.map((route) => ({
     let elapsed = 0;
     let bindings = 0;
     let reached = 0;
-    const clock = spyOn(performance, "now").mockImplementation(() => elapsed);
     const read: GitHubRead = recordGitHubRead(async (_config, _owner, path) => {
       const request = new URL(path, "https://api.github.com");
       const where = request.pathname;
@@ -173,7 +173,7 @@ export const reviewPacketReadCases = endpointCases.map((route) => ({
           }
           return Response.json(row);
         }
-        elapsed += 43_000;
+        elapsed += 30_000;
       }
       return reviewResponse(
         path,
@@ -183,11 +183,13 @@ export const reviewPacketReadCases = endpointCases.map((route) => ({
     });
     let directory: string | undefined;
     try {
-      const prepare = () => prepareReviewPackets(work, config, { read });
+      const prepared = withWakeDeadline({ monotonicNow: () => elapsed }, () =>
+        prepareReviewPackets(work, config, { read })
+      );
       if ("binding" in route) {
-        await expect(prepare()).rejects.toThrow();
+        await expect(prepared).rejects.toThrow();
       } else {
-        directory = await prepare();
+        directory = await prepared;
         const { facts } = await Bun.file(join(directory, "facts.json")).json();
         if (fault === "slow" && "discussion" in route) {
           expect(facts.cannotRead).toBeUndefined();
@@ -218,7 +220,6 @@ export const reviewPacketReadCases = endpointCases.map((route) => ({
       }
       expect(reached).toBeGreaterThan(0);
     } finally {
-      clock.mockRestore();
       if (directory) await rm(directory, { recursive: true });
     }
   },

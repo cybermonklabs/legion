@@ -1,6 +1,6 @@
 import { remainingWakeMs, withReadBudget } from "../../lib/wake-deadline.ts";
 import type { SourceScope } from "../registry.ts";
-import type { GitHubRead } from "./transport.ts";
+import { type GitHubRead, GitHubReadError } from "./transport.ts";
 
 const persistenceAndNoticeMs = 35_000;
 
@@ -18,22 +18,45 @@ export function observeGitHubReadFailure(
   observe: SourceScope["observeGitHubRead"],
   path: string,
   label: string,
-  error: unknown
+  error: unknown,
+  item?: string
 ): void {
   if (!observe || (error instanceof GitHubSourceDeadline && error.path === undefined)) return;
   const cause = error instanceof Error ? error.message : String(error);
-  observe({ path, error: `${label}: ${cause}` });
+  const actual =
+    error instanceof GitHubSourceDeadline || error instanceof GitHubReadError
+      ? (error.path ?? path)
+      : path;
+  observe({
+    path: actual,
+    ...(actual !== path && { request: path }),
+    error: `${label}: ${cause}`,
+    item,
+  });
 }
 
 export function boundedGitHubSourceRead(read: GitHubRead, remainingMs: () => number): GitHubRead {
-  return async (config, repository, path, accept, transportMs) => {
+  return async (config, repository, path, accept, transportMs, observe) => {
     const remaining = remainingMs();
     if (remaining <= 0) throw new GitHubSourceDeadline();
-    if (!Number.isFinite(remaining)) return read(config, repository, path, accept, transportMs);
+    if (!Number.isFinite(remaining))
+      return read(config, repository, path, accept, transportMs, observe);
+    let activePath: (() => string | undefined) | undefined;
     return withReadBudget(
       remaining,
-      () => new GitHubSourceDeadline(path),
-      (budget) => read(config, repository, path, accept, Math.min(budget, transportMs ?? Infinity))
+      () => new GitHubSourceDeadline(activePath?.() ?? path),
+      (budget) =>
+        read(
+          config,
+          repository,
+          path,
+          accept,
+          Math.min(budget, transportMs ?? Infinity),
+          (getPath) => {
+            activePath = getPath;
+            observe?.(getPath);
+          }
+        )
     );
   };
 }

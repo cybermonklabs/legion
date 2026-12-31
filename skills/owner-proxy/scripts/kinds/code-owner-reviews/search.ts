@@ -106,18 +106,22 @@ async function searchQueries(
           return {
             matches,
             overflow,
+            malformed: errors.size > 0,
             cursor:
               !overflow && next ? { page: page + 1, count, seen: [...seen], consumed } : undefined,
           };
         } catch (error) {
           observeGitHubReadFailure(scope.observeGitHubRead, path, query, error);
-          progress.cursors.delete(query);
           return recordReviewReadFailure(progress, query, error);
         }
       },
       (search, result) => {
         if (!result) return;
         for (const candidate of result.matches) candidates.add(candidate);
+        if (result.malformed && !result.overflow) {
+          progress.unread.delete(search.query);
+          return;
+        }
         if (result.cursor) {
           progress.cursors.set(search.query, result.cursor);
           nextQueries.push(search);

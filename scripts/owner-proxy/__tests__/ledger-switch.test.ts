@@ -12,6 +12,7 @@ import {
   readLedgerLocation,
   writeLedgerLocation,
 } from "../../../skills/owner-proxy/scripts/lib/lifecycle-location.ts";
+import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 
 const cli = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url).pathname;
 const session = "00000000-0000-0000-0000-000000000001";
@@ -67,14 +68,15 @@ async function fixture(mode: "shadow" | "decide" = "shadow") {
         })
       );
     }
-    async function invoke(command: string) {
+    async function invoke(command: string, dispatchOrigin?: string) {
       const child = Bun.spawn([process.execPath, cli, command, "--config", path], {
         env: {
           ...process.env,
           OMP_SESSION_ID: session,
           DISPATCH_URL: "http://127.0.0.1:1",
-          OWNER_PROXY_ISOLATED_DISPATCH_ORIGIN: undefined,
+          OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION: undefined,
           XDG_STATE_HOME: dir,
+          ...(dispatchOrigin && attestDispatchFixture(dir, dispatchOrigin)),
         },
         stdout: "pipe",
         stderr: "pipe",
@@ -95,12 +97,24 @@ async function fixture(mode: "shadow" | "decide" = "shadow") {
 
 test("moves the complete history before activating the destination and keeps a single cutover receipt", async () => {
   const rig = await fixture();
+  let dispatchRequests = 0;
+  const dispatch = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch() {
+      dispatchRequests += 1;
+      return new Response(null, { status: 500 });
+    },
+  });
   try {
     const expected = await rig.source.readDays();
-    expect(await rig.invoke("start")).toMatchObject({
+    rig.config(true);
+    expect(await rig.invoke("start", dispatch.url.origin)).toMatchObject({
       code: 1,
       answer: { error: expect.stringContaining("switch-ledger") },
     });
+    expect(dispatchRequests).toBe(0);
+    rig.config();
     expect(await rig.invoke("wake")).toMatchObject({
       code: 1,
       answer: { error: expect.stringContaining("switch-ledger") },
@@ -124,6 +138,7 @@ test("moves the complete history before activating the destination and keeps a s
     });
     expect(await rig.target.readDays()).toEqual(after);
   } finally {
+    dispatch.stop(true);
     rmSync(rig.dir, { recursive: true, force: true });
   }
 }, 30_000);

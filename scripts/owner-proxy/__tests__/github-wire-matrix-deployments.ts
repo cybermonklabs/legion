@@ -33,6 +33,8 @@ const waiting = `${base}/actions/runs?status=waiting&per_page=100`;
 const run = `${base}/actions/runs/40`;
 const pendingPath = `${run}/pending_deployments`;
 const order = `${base}/actions/runs?created=%3E%3D2026-12-01T00%3A19%3A00Z&per_page=100`;
+const deployedComparison = `${base}/compare/${olderHead}...${runHead}?per_page=100`;
+const associatedPulls = `${base}/commits/${runHead}/pulls?per_page=100`;
 const approvals = `${base}/actions/runs/41/approvals?per_page=100`;
 const proofList = `${base}/deployments?sha=${runHead}&environment=sandbox&per_page=100`;
 const statuses = `${base}/deployments/340/statuses?per_page=100`;
@@ -119,9 +121,10 @@ async function deploymentProfile(
       projectRepositories: { WIRE: repo, SIBLING: siblingRepo },
     },
     responses,
+    kind: "deployments",
     item: item.item,
     sibling: item.item.replace(repo, siblingRepo),
-  } satisfies Omit<Profile, "malformed" | "receiptClue">;
+  } satisfies Omit<Profile, "malformed">;
 }
 
 function addPrior(responses: Map<string, Reply>) {
@@ -259,7 +262,7 @@ for (const url of [waiting, `${waiting}&page=2`, pendingPath]) {
           requiredReply(responses, url),
           url === pendingPath ? undefined : "workflow_runs"
         ),
-        receiptClue: /waiting deployments in example\/service|pending gates for example\/service/,
+        failureScope: "request",
         absentWhenUnread: true,
         malformedSiblingQueued: true,
       };
@@ -283,7 +286,6 @@ for (const first of [proofList, statuses, jobs]) {
             requiredReply(profile.responses, url),
             first === jobs ? "jobs" : undefined
           ),
-          receiptClue: item.item,
           provedJob: 850,
         };
       },
@@ -320,12 +322,12 @@ for (const url of [order, `${order}&page=2`, approvals, `${approvals}&page=2`, w
             ? { json: { type: "symlink" } }
             : malformedEntry(requiredReply(responses, url));
       }
-      return { ...profile, malformed, receiptClue: /order|approval|workflow|listing/i };
+      return { ...profile, malformed, recoveredAction: url.startsWith(order) ? "approve" : "reject" };
     },
   });
 }
 
-for (const artifact of ["release-diff", "preview"]) {
+for (const artifact of ["release-diff", "preview", "custom-preview"]) {
   const first = `${run}/artifacts?name=${artifact}&per_page=100`;
   for (const url of [first, `${first}&page=2`]) {
     deployments.push({
@@ -350,52 +352,78 @@ for (const artifact of ["release-diff", "preview"]) {
         return {
           ...profile,
           malformed: malformedEntry(requiredReply(responses, url), "artifacts"),
-          receiptClue: /artifact|preview/i,
         };
       },
     });
   }
 }
 
-const singletonProof: readonly (readonly [string, string, string?, RegExp?])[] = [
+const singletonProof: readonly (readonly [string, string, string?])[] = [
   ["current run", run],
   ["repository default branch", base],
   ["branch tip", `${base}/branches/main`],
-  ["deployed file comparison", `${base}/compare/${olderHead}...${runHead}?per_page=100`, "files"],
-  ["pulls associated with commit", `${base}/commits/${runHead}/pulls?per_page=100`, "rows"],
+  ["deployed file comparison", deployedComparison, "files"],
+  ["deployed file comparison", `${deployedComparison}&page=2`],
+  ["pulls associated with commit", associatedPulls, "rows"],
+  ["pulls associated with commit", `${associatedPulls}&page=2`, "rows"],
   ["prior deployment list", prior, "rows"],
+  ["prior deployment list", `${prior}&page=2`, "rows"],
   ["prior successful job", priorJob],
-  ["archive API", archive, undefined, /artifact|preview|ZIP/i],
-  ["Actions archive download", signedActions, undefined, /artifact|preview|ZIP/i],
-  ["Azure Blob archive download", signedAzure, undefined, /artifact|preview|ZIP/i],
+  ["archive API", archive],
+  ["Actions archive download", signedActions],
+  ["Azure Blob archive download", signedAzure],
 ];
-for (const [name, url, collection, clue] of singletonProof) {
+for (const [name, url, collection] of singletonProof) {
   deployments.push({
     name: `deployment ${name}`,
     url,
     stage: "packet",
     named,
     async profile() {
-      const unpinned = url === prior || url === priorJob;
+      const unpinned = url === prior || url === `${prior}&page=2` || url === priorJob;
       const download = url === signedAzure ? signedAzure : signedActions;
       const profile = await deploymentProfile({ unpinned, download });
       if (unpinned) addPrior(profile.responses);
-      const malformed = collection
-        ? malformedEntry(
-            requiredReply(profile.responses, url),
-            collection === "rows" ? undefined : collection
-          )
-        : url === archive || url === download
-          ? { body: Uint8Array.of(255) }
-          : { json: null };
+      const { responses } = profile;
+      if (url === `${prior}&page=2`) {
+        const previous = requiredReply(responses, prior).json as { id: number }[];
+        addPagePair(responses, prior, [{ ...previous[0], id: 338, environment: "other" }], previous);
+      } else if (url === `${associatedPulls}&page=2`) {
+        const previous = requiredReply(responses, `${base}/pulls/4`).json as object;
+        responses.set(`${base}/pulls/5`, { json: { ...previous, number: 5, merged: false } });
+        addPagePair(responses, associatedPulls, [{ number: 5 }], [{ number: 4 }]);
+      } else if (url === `${deployedComparison}&page=2`) {
+        const intermediate = "d".repeat(40);
+        const initialCommit = { sha: intermediate, parents: [{ sha: olderHead }] };
+        const finalCommit = { sha: runHead, parents: [{ sha: intermediate }] };
+        const full = requiredReply(responses, deployedComparison).json as Record<string, unknown>;
+        const first = { ...full, ahead_by: 2, total_commits: 2, commits: [initialCommit] };
+        const second = { ...first, commits: [finalCommit] };
+        addPagePair(responses, deployedComparison, first, second);
+        responses.set(`${base}/commits/${intermediate}/pulls?per_page=100`, { json: [{ number: 4 }] });
+      }
+      const malformed =
+        collection === "rows" || collection === "files"
+          ? malformedEntry(
+              requiredReply(responses, url),
+              collection === "rows" ? undefined : collection
+            )
+          : url === archive || url === download
+            ? { body: Uint8Array.of(255) }
+            : { json: null };
       return {
         ...profile,
         malformed,
-        receiptClue: clue ?? /deployment|preview|comparison/i,
-        ...(url === download && { download: true as const, deadlineRead: archive }),
+        ...(url === download && { download: true as const }),
       };
     },
   });
 }
 
 export const deploymentCases = deployments;
+
+export async function definitiveDeploymentProfile() {
+  const profile = await deploymentProfile();
+  addApprovalHistory(profile.responses, false, false);
+  return { ...profile, malformed: { json: null }, failedComparison: deployedComparison };
+}

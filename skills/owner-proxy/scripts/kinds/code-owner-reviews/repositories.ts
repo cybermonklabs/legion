@@ -1,22 +1,25 @@
-import { asObject, isStrings, stringField } from "../../lib/json.ts";
+import { stringField } from "../../lib/json.ts";
 import type { ProjectIndex } from "../github/projects.ts";
 import { observeGitHubReadFailure } from "../github/source-deadline.ts";
 import { type GitHubRead, githubPage } from "../github/transport.ts";
-import type { JsonValue, SourceScope } from "../registry.ts";
+import type { SourceScope } from "../registry.ts";
+import {
+  hasUnreadRepositoryPages,
+  type RepositoryListCursor,
+} from "./repository-list-checkpoint.ts";
 import { repositoryName } from "./review-api.ts";
 import { batches, projectFor, type ReviewReadProgress, recordReviewReadFailure } from "./scope.ts";
+
+export {
+  checkpointRepositoryLists,
+  recordedRepositoryLists,
+} from "./repository-list-checkpoint.ts";
 
 export interface SearchScope {
   organization: string;
   qualifier: string;
   repository?: string;
   fallback?: true;
-}
-
-interface RepositoryListCursor {
-  page: number | null;
-  repositories: Set<string>;
-  malformedPages: number[];
 }
 
 export interface RepositoryListProgress extends ReviewReadProgress {
@@ -127,22 +130,20 @@ export async function visitReviewScopes(
       };
       progress.repositoryLists.set(organization, cursor);
       includeRepositories(organization, cursor.repositories);
-      for (const page of cursor.malformedPages) {
-        progress.failures.add(
-          `${repositoryListLabel(organization, page)}: unreadable or out-of-scope repository rows`
-        );
-      }
+      const retries = [...cursor.malformedPages];
+      for (const page of retries) progress.unread.add(repositoryListLabel(organization, page));
       if (cursor.page !== null) progress.unread.add(repositoryListLabel(organization, cursor.page));
-      return { organization, cursor };
+      return { organization, cursor, retries };
     })
-    .filter(({ cursor }) => cursor.page !== null);
+    .filter(({ cursor }) => hasUnreadRepositoryPages(cursor));
 
   await search(newlyListed.splice(0));
   while (remaining.length && !progress.deadline) {
     const nextLists: typeof remaining = [];
     await batches(
       remaining,
-      async ({ organization, cursor: { page } }) => {
+      async ({ organization, cursor, retries }) => {
+        const page = retries[0] ?? cursor.page;
         if (page === null || progress.deadline) return undefined;
         const base = `/orgs/${organization}/repos?type=all&per_page=100`;
         const path = page === 1 ? base : `${base}&page=${page}`;
@@ -162,21 +163,27 @@ export async function visitReviewScopes(
         }
       },
       (entry, result) => {
-        if (!result) return;
-        const { organization, cursor } = entry;
-        const label = repositoryListLabel(organization, result.page);
-        progress.unread.delete(label);
-        if (result.malformed) {
-          cursor.malformedPages.push(result.page);
-          progress.failures.add(`${label}: unreadable or out-of-scope repository rows`);
+        const { organization, cursor, retries } = entry;
+        const retry = retries.shift();
+        if (result) {
+          const label = repositoryListLabel(organization, result.page);
+          progress.unread.delete(label);
+          if (result.malformed) {
+            if (retry === undefined) cursor.malformedPages.push(result.page);
+            progress.failures.add(`${label}: unreadable or out-of-scope repository rows`);
+          } else if (retry !== undefined) {
+            cursor.malformedPages = cursor.malformedPages.filter((page) => page !== retry);
+          }
+          if (retry === undefined) {
+            cursor.page = result.nextPage;
+            if (cursor.page !== null)
+              progress.unread.add(repositoryListLabel(organization, cursor.page));
+          }
+          for (const repository of result.repositories) cursor.repositories.add(repository);
+          includeRepositories(organization, result.repositories);
         }
-        cursor.page = result.nextPage;
-        for (const repository of result.repositories) cursor.repositories.add(repository);
-        if (cursor.page !== null) {
-          progress.unread.add(repositoryListLabel(organization, cursor.page));
+        if ((result || retry !== undefined) && (retries.length || cursor.page !== null))
           nextLists.push(entry);
-        }
-        includeRepositories(organization, result.repositories);
       },
       async () => {
         await search(newlyListed.splice(0));
@@ -184,40 +191,4 @@ export async function visitReviewScopes(
     );
     remaining = nextLists;
   }
-}
-
-export function recordedRepositoryLists(value: unknown): Map<string, RepositoryListCursor> {
-  const lists = new Map<string, RepositoryListCursor>();
-  for (const [organization, row] of Object.entries(asObject(value) ?? {})) {
-    const { page, repositories, malformedPages } = asObject(row) ?? {};
-    if (
-      (page === null || (typeof page === "number" && Number.isSafeInteger(page) && page >= 1)) &&
-      isStrings(repositories) &&
-      Array.isArray(malformedPages) &&
-      malformedPages.every(
-        (invalidPage) =>
-          Number.isSafeInteger(invalidPage) &&
-          invalidPage >= 1 &&
-          (page === null || invalidPage < page)
-      )
-    ) {
-      lists.set(organization, { page, repositories: new Set(repositories), malformedPages });
-    }
-  }
-  return lists;
-}
-
-export function checkpointRepositoryLists(
-  repositoryLists: ReadonlyMap<string, RepositoryListCursor>,
-  keepCompleted: boolean
-) {
-  const lists = [...repositoryLists].filter(([, { page }]) => page !== null || keepCompleted);
-  const saved = lists.map<[string, JsonValue]>(([organization, { repositories, ...cursor }]) => [
-    organization,
-    { ...cursor, repositories: [...repositories] },
-  ]);
-  return {
-    pending: lists.some(([, { page }]) => page !== null),
-    continuation: saved.length ? Object.fromEntries(saved) : undefined,
-  };
 }

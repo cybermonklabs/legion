@@ -140,7 +140,7 @@ function reviewFixture(
   return response;
 }
 
-function reviewProfile(ownerFile?: string): Omit<Profile, "malformed" | "receiptClue"> {
+function reviewProfile(ownerFile?: string): Omit<Profile, "malformed"> {
   return {
     options: {
       now: fixtureTime,
@@ -152,6 +152,7 @@ function reviewProfile(ownerFile?: string): Omit<Profile, "malformed" | "receipt
       ...reviewFixture(secondary, 23),
       [search("org:example"), { json: results([match(secondary, 23), match(repo, 24)]) }],
     ]),
+    kind: "code_owner_reviews",
     item: reviewItem(repo, 24),
     recoveredArrival: reviewArrival,
     sibling: reviewItem(secondary, 23),
@@ -169,7 +170,6 @@ const discovery: Case[] = [
     profile: () => ({
       ...reviewProfile(),
       malformed: { json: null },
-      receiptClue: "example/managed#24",
       absentWhenUnread: true,
     }),
   },
@@ -184,7 +184,6 @@ const discovery: Case[] = [
         return {
           ...profile,
           malformed: malformedEntry(requiredReply(profile.responses, url)),
-          receiptClue: "example/managed#24",
         };
       },
     })
@@ -197,8 +196,13 @@ for (const [scope, teamQuery, later] of [
   ["repository", true, false],
   ["repository", true, true],
   ["org", false, false],
+  ["org", false, true],
+  ["org", true, false],
+  ["org", true, true],
   ["excluded", false, false],
+  ["excluded", false, true],
   ["excluded", true, false],
+  ["excluded", true, true],
 ] as const) {
   const qualifier =
     scope === "repository"
@@ -260,14 +264,24 @@ for (const [scope, teamQuery, later] of [
             state: "closed",
           },
         });
-        addPagePair(responses, first, results([previous], 3), results([spare, good], 3));
+        const total = siblingInSearch.length + 3;
+        addPagePair(
+          responses,
+          first,
+          results([...siblingInSearch, previous], total),
+          results([spare, good], total)
+        );
       } else responses.set(first, { json: results([...siblingInSearch, spare, good]) });
       return {
         ...profile,
         options,
         responses,
-        malformed: { json: results([...siblingInSearch, null, good], later ? 3 : undefined) },
-        receiptClue: qualifier,
+        malformed: {
+          json: later
+            ? results([null, good], siblingInSearch.length + 3)
+            : results([...siblingInSearch, null, good]),
+        },
+        failureScope: "request",
         absentWhenUnread: true,
         malformedSiblingQueued: true,
       };
@@ -302,7 +316,7 @@ for (const url of [listing, `${listing}&page=2`]) {
         options: { ...options, projects, projectRepositories },
         responses,
         malformed: malformedEntry(requiredReply(responses, url)),
-        receiptClue: /repository list for org:example page [12]/,
+        failureScope: "request",
         absentWhenUnread: true,
         malformedSiblingQueued: true,
       };
@@ -310,22 +324,16 @@ for (const url of [listing, `${listing}&page=2`]) {
   });
 }
 
-const packetReads: readonly (readonly [string, string, Reply | undefined, RegExp])[] = [
-  [
-    "identity during a review packet",
-    "/user",
-    { json: { login: null } },
-    /identity|owner mismatch|credential/i,
-  ],
-  ["review diff", comparison, undefined, /comparison|diff/i],
-  ["review architecture revision", commit, { json: { sha: base } }, /architecture/i],
+const packetReads: readonly (readonly [string, string, Reply | undefined])[] = [
+  ["identity during a review packet", "/user", { json: { login: null } }],
+  ["review diff", comparison, undefined],
+  ["review architecture revision", commit, { json: { sha: base } }],
   ...ownerFiles.map(
     (file) =>
       [
         `review ${file}`,
         `${root}/contents/${file}?ref=${base}`,
         { body: Uint8Array.of(255) },
-        /CODEOWNERS|UTF-8/i,
       ] as const
   ),
   ...["ARCHITECTURE.md", "src/ARCHITECTURE.md"].map(
@@ -334,11 +342,10 @@ const packetReads: readonly (readonly [string, string, Reply | undefined, RegExp
         `review ${file}`,
         `${root}/contents/${file}?ref=${base}`,
         { body: Uint8Array.of(255) },
-        /ARCHITECTURE|principles|UTF-8/i,
       ] as const
   ),
 ];
-const packet: Case[] = packetReads.map(([name, url, malformed, receiptClue]) => ({
+const packet: Case[] = packetReads.map(([name, url, malformed]) => ({
   name,
   url,
   stage: "packet",
@@ -349,8 +356,6 @@ const packet: Case[] = packetReads.map(([name, url, malformed, receiptClue]) => 
     return {
       ...profile,
       malformed: malformed ?? malformedEntry(requiredReply(profile.responses, comparison), "files"),
-      receiptClue,
-      ...(url === "/user" && { deadlineRead: pull }),
     };
   },
 }));
@@ -368,7 +373,6 @@ for (const endpoint of [`${root}/issues/24/comments`, `${pull}/reviews`, `${pull
         return {
           ...profile,
           malformed: malformedEntry(requiredReply(profile.responses, url)),
-          receiptClue: endpoint,
         };
       },
     });

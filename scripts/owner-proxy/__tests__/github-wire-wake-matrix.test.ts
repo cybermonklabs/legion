@@ -4,8 +4,11 @@ import type { ProxyEntry } from "../../../skills/owner-proxy/scripts/lib/entry.t
 import {
   assertGitHubWireRequests,
   canonicalGitHubWireRoute,
+  confirmedGitHubWireFailure,
   emitGitHubWireEvidence,
   type GitHubWireFault,
+  githubFailureRead,
+  githubWirePaths,
   recordGitHubFault,
   recordGitHubWireRequest,
 } from "./github-wire-fixture.ts";
@@ -13,11 +16,10 @@ import inventory from "./github-wire-inventory.json";
 import {
   type Case,
   faultKinds,
-  type Profile,
   route,
   type WakePath,
 } from "./github-wire-matrix-cases.ts";
-import { deploymentCases } from "./github-wire-matrix-deployments.ts";
+import { definitiveDeploymentProfile, deploymentCases } from "./github-wire-matrix-deployments.ts";
 import { reviewCases } from "./github-wire-matrix-reviews.ts";
 import {
   createGithubWireWakeDriver,
@@ -52,66 +54,23 @@ function traceEvidence(trace: GithubWireTrace) {
   return {
     run: trace.run,
     command: trace.command,
+    method: trace.method,
     sequence: trace.sequence,
     url: trace.url,
     status: trace.status,
+    fault: trace.fault,
     outcome: trace.outcome,
   };
-}
-
-function matchesClue(body: string, clue: string | RegExp) {
-  return typeof clue === "string" ? body.includes(clue) : clue.test(body);
-}
-
-function confirmedFailure(
-  driver: GithubWireWakeDriver,
-  run: number,
-  rows: readonly ProxyEntry[],
-  profile: Profile,
-  scenario: Case,
-  fault: GitHubWireFault
-) {
-  return driver.receipts().find((receipt) => {
-    if (
-      receipt.run !== run ||
-      receipt.status !== "created" ||
-      (fault === "503" && !/503/.test(receipt.body)) ||
-      (fault === "cutoff" && !/deadline|budget/.test(receipt.body)) ||
-      (fault === "cutoff" &&
-        scenario.stage === "packet" &&
-        !receipt.body.includes(profile.deadlineRead ?? scenario.url)) ||
-      (fault !== "cutoff" && !matchesClue(receipt.body, profile.receiptClue))
-    )
-      return false;
-    const confirmation = rows.find(
-      (row) =>
-        row.type === "report" &&
-        row.owner_receipt === receipt.id &&
-        row.delivery_key === receipt.key &&
-        row.owner_delivered === true &&
-        typeof row.failure_at === "string"
-    );
-    if (!confirmation) return false;
-    if (scenario.stage === "discovery") return confirmation.failure_type === "source_unreadable";
-    if (confirmation.failure_item === profile.item)
-      return confirmation.failure_type === "source_unreadable";
-    const members = confirmation.report_batch_members;
-    return (
-      Array.isArray(members) &&
-      rows.some(
-        (row) =>
-          row.type === "report" &&
-          row.failure_type === "source_unreadable" &&
-          row.failure_item === profile.item &&
-          members.includes(row.id)
-      )
-    );
-  });
 }
 
 test("every inventory shape has its own command path or an independent transport probe", () => {
   const runnable = new Set(cases.map(({ url }) => canonicalGitHubWireRoute(url)));
   expect(runnable.size).toBe(cases.length);
+  for (const scenario of cases) {
+    expect(githubWirePaths(canonicalGitHubWireRoute(scenario.url))).toEqual(
+      scenario.named === true ? ["periodic", "named"] : ["periodic"]
+    );
+  }
   for (const url of transportOnly) runnable.add(canonicalGitHubWireRoute(url));
   expect([...runnable].sort()).toEqual([...inventory].sort());
 });
@@ -151,34 +110,13 @@ test(
           prohibited.some(({ url }) => canonicalGitHubWireRoute(url) === shape)
         )
       ).toEqual([]);
-      for (const scenario of prohibited) {
-        for (const fault of faultKinds) {
-          emitGitHubWireEvidence({
-            shape: canonicalGitHubWireRoute(scenario.url),
-            path: "named",
-            fault,
-            outcome: "unreachable",
-            reason: scenario.named,
-            checkedRun: result.run,
-          });
-        }
-      }
-      for (const url of transportOnly) {
-        expect(actual).not.toContain(canonicalGitHubWireRoute(url));
-        for (const path of ["periodic", "named"] as const) {
-          for (const fault of faultKinds) {
-            emitGitHubWireEvidence({
-              shape: canonicalGitHubWireRoute(url),
-              path,
-              fault,
-              outcome: "unreachable",
-              reason:
-                "Production discovers reviews with search and numbered pulls. The GitHub transport test drives this open-pull page directly.",
-              checkedRun: path === "named" ? result.run : undefined,
-            });
-          }
-        }
-      }
+      for (const url of transportOnly) expect(actual).not.toContain(canonicalGitHubWireRoute(url));
+      emitGitHubWireEvidence({
+        outcome: "named-routing",
+        run: result.run,
+        item: review.item,
+        requests: result.trace.map(traceEvidence),
+      });
     } finally {
       await driver.close();
     }
@@ -197,8 +135,12 @@ async function exercise(scenario: Case, path: WakePath, fault: GitHubWireFault) 
   };
   const problems: string[] = [];
   let fixture: GithubWireWakeDriver | undefined;
+  let observedFault: GithubWireTrace | undefined;
   try {
     const profile = await scenario.profile();
+    evidence.item = profile.item;
+    evidence.sibling = profile.sibling;
+    evidence.failureScope = profile.failureScope ?? "item";
     const good = profile.responses.get(scenario.url);
     if (!good) throw new Error(`Missing clean response for ${scenario.url}`);
     const driver = await createGithubWireWakeDriver({
@@ -211,17 +153,26 @@ async function exercise(scenario: Case, path: WakePath, fault: GitHubWireFault) 
       if (!profile.delivery) throw new Error(`Missing named delivery for ${scenario.name}`);
       return driver.wake(namedArgs, profile.delivery);
     };
+    let healthyOrigin: WorkItem | undefined;
+    if (profile.siblingDelivery && (scenario.stage === "discovery" || path === "named")) {
+      const sibling = await driver.wake(namedArgs, profile.siblingDelivery);
+      healthyOrigin = sibling.work.find(({ item }) => item === profile.sibling);
+      expect(sibling.exitCode, sibling.stdout + sibling.stderr).toBe(0);
+      expect(healthyOrigin?.arrived).toBe(profile.recoveredArrival);
+    }
     let work: WorkItem | undefined;
     if (scenario.stage === "packet") {
       const initial = await firstWake();
       work = initial.work.find(({ item }) => item === profile.item);
-      evidence.originWake = { run: initial.run, work };
-      if (!work)
-        throw new Error(`Wake did not queue ${profile.item}: ${initial.stdout} ${initial.stderr}`);
-    } else if (profile.siblingDelivery) {
-      const sibling = await driver.wake(namedArgs, profile.siblingDelivery);
-      expect(sibling.work.some(({ item }) => item === profile.sibling)).toBe(true);
+      healthyOrigin ??= initial.work.find(({ item }) => item === profile.sibling);
+      evidence.originWake = { run: initial.run, path: initial.wakePath, work };
+      expect(initial.exitCode, initial.stdout + initial.stderr).toBe(0);
+      if (!work || !healthyOrigin?.arrived)
+        throw new Error(`Wake did not queue ${profile.item} and its healthy sibling`);
+      if (path === "named")
+        expect(initial.trace.some(({ url }) => url.includes("/search/"))).toBe(false);
     }
+    const priorRows = new Set((await driver.ledger()).map(({ id }) => id));
     const cutoffMs = 200_000;
     const response =
       fault === "503"
@@ -229,7 +180,7 @@ async function exercise(scenario: Case, path: WakePath, fault: GitHubWireFault) 
         : fault === "malformed"
           ? profile.malformed
           : { ...good, pauseMs: cutoffMs + 1 };
-    const scripted = route(scenario.url, response);
+    const scripted = route(scenario.url, { ...response, fault });
     driver.setRoute(scripted);
     const priorSequence = driver.trace().at(-1)?.sequence ?? 0;
     const affected = work ? driver.judge(work) : firstWake();
@@ -239,7 +190,7 @@ async function exercise(scenario: Case, path: WakePath, fault: GitHubWireFault) 
         driver.waitForRequest("GET", scripted.url, priorSequence),
         affected.then(() => undefined),
       ]);
-      beganPending = started?.outcome === "pending";
+      beganPending = started?.outcome === "pending" && started.fault === "cutoff";
       if (beganPending) driver.advance(cutoffMs);
     }
     const first = await affected;
@@ -247,6 +198,7 @@ async function exercise(scenario: Case, path: WakePath, fault: GitHubWireFault) 
       (row) =>
         row.method === "GET" &&
         row.url === scripted.url &&
+        row.fault === fault &&
         (fault === "cutoff"
           ? row.outcome === "cancelled"
           : row.outcome === "responded" && row.status === (fault === "503" ? 503 : 200))
@@ -254,8 +206,7 @@ async function exercise(scenario: Case, path: WakePath, fault: GitHubWireFault) 
     if (target && (fault !== "cutoff" || beganPending)) {
       evidence.faultRequest = traceEvidence(target);
       if (fault === "malformed") evidence.injectedResponse = response;
-      recordGitHubWireRequest(target.url);
-      recordGitHubFault(target.url, fault);
+      evidence.beganPending = beganPending;
       if (profile.download && target.requestHeaders.authorization !== undefined)
         problems.push("Signed download received a bearer");
     } else {
@@ -264,32 +215,43 @@ async function exercise(scenario: Case, path: WakePath, fault: GitHubWireFault) 
         .filter(({ url }) => url === scripted.url)
         .map(traceEvidence);
     }
-    const firstRows = await driver.ledger();
-    const firstItem = latestItem(firstRows, profile.item);
+    const firstRows = (await driver.ledger()).filter(({ id }) => !priorRows.has(id));
+    const firstItem = "terminal" in first ? first.terminal : latestItem(firstRows, profile.item);
     const initialWork = "work" in first ? first.work : [];
+    if ("wakePath" in first) evidence.originWake = { run: first.run, path: first.wakePath };
     const partialWork = initialWork.find(({ item }) => item === profile.item);
     evidence.first = {
       run: first.run,
       code: first.exitCode,
       item: firstItem,
+      error: first.exitCode ? first.stdout + first.stderr : undefined,
       work: initialWork.map(({ item, revision, arrived }) => ({ item, revision, arrived })),
     };
-    const receipt = confirmedFailure(driver, first.run, firstRows, profile, scenario, fault);
-    if (receipt)
-      evidence.receipt = {
-        id: receipt.id,
-        key: receipt.key,
-        run: receipt.run,
-        command: receipt.command,
-      };
+    const receipt =
+      target &&
+      confirmedGitHubWireFailure(driver.receipts(), target, firstRows, {
+        kind: profile.kind,
+        item: profile.failureScope === "request" ? undefined : profile.item,
+      });
+    if (receipt) evidence.receipt = receipt;
     else {
       evidence.sameRunReceipts = driver.receipts().filter(({ run }) => run === first.run);
-      problems.push("No confirmed owner receipt for the failed read in the same invocation");
+      evidence.reportRows = firstRows.filter(({ type }) => type === "report");
+      problems.push(
+        `No confirmed owner receipt for ${githubFailureRead(scripted.url)} in the same invocation`
+      );
     }
     if (scenario.stage === "discovery") {
+      if (first.exitCode !== 0) problems.push("The affected discovery wake failed");
+      if (path === "named" && first.trace.some(({ url }) => url.includes("/search/")))
+        problems.push("The named wake started periodic review discovery");
       const healthy = initialWork.find(({ item }) => item === profile.sibling);
-      if (!healthy || healthy.arrived === null)
+      evidence.unaffectedWork = healthy;
+      if (!healthy?.arrived)
         problems.push("The healthy sibling lost its known arrival in the affected wake");
+      if (healthy && healthyOrigin && healthy.arrived !== healthyOrigin.arrived)
+        problems.push("The failed read changed the sibling's verified arrival");
+      if (healthy && healthyOrigin) expect(healthy.revision).toEqual(healthyOrigin.revision);
       if (fault === "malformed" && profile.malformedSiblingQueued) {
         if (!partialWork)
           problems.push("A valid same-page entry was not queued alongside the malformed entry");
@@ -301,11 +263,24 @@ async function exercise(scenario: Case, path: WakePath, fault: GitHubWireFault) 
       ) {
         problems.push("The unreadable item retained an arrival time or deployment job proof");
       }
-    } else if (fault === "cutoff") {
-      if (firstItem?.type === "verdict")
-        problems.push("A packet deadline sealed a verdict instead of leaving work pending");
-    } else if (firstItem?.type === "verdict" && firstItem.verdict === "act") {
-      problems.push("Unreadable packet evidence authorized an action");
+    } else if (fault === "cutoff" && (first.exitCode === 0 || firstItem)) {
+      problems.push("A packet deadline launched the judge instead of leaving work pending");
+    } else if (
+      fault !== "cutoff" &&
+      first.exitCode === 0 &&
+      (firstItem?.type !== "retry" || firstItem.verdict !== "cannot_judge")
+    ) {
+      problems.push("Unreadable packet evidence did not leave a retryable refusal");
+    }
+    const unaffected =
+      work && healthyOrigin && scenario.url !== "/user"
+        ? await driver.judge(healthyOrigin)
+        : undefined;
+    if (unaffected) {
+      evidence.siblingVerdict = unaffected.terminal;
+      const result = unaffected.terminal;
+      if (result?.type !== "verdict" || result.verdict !== "act" || result.action !== "approve")
+        problems.push("The unaffected sibling did not approve while the target read was failing");
     }
     driver.setRoute(route(scenario.url, good));
     driver.advanceWall(60_000);
@@ -321,7 +296,13 @@ async function exercise(scenario: Case, path: WakePath, fault: GitHubWireFault) 
           : "The next wake did not recover the original work"
       );
     }
-    if (!sibling) problems.push("The next wake did not return the unaffected item");
+    if (unaffected?.terminal) {
+      if (sibling || latestItem(await driver.ledger(), profile.sibling)?.id !== unaffected.terminal.id)
+        problems.push("The next wake reopened the unaffected sibling's definitive verdict");
+      else evidence.siblingSealed = true;
+    } else if (!sibling) {
+      problems.push("The next wake did not return the unaffected item");
+    }
     if (resumed && profile.provedJob !== undefined && revisionJob(resumed) !== profile.provedJob) {
       problems.push("The recovered deployment did not regain its proven job identity");
     }
@@ -333,22 +314,21 @@ async function exercise(scenario: Case, path: WakePath, fault: GitHubWireFault) 
       problems.push("The recovered review did not regain its verified request time");
     }
     if (work && resumed) expect(resumed.revision).toEqual(work.revision);
-    const completionTrace =
-      scenario.stage === "packet"
-        ? resumed
-          ? (await driver.judge(resumed)).trace
-          : []
-        : next.trace;
-    if (scenario.stage === "packet" && sibling) {
-      await driver.judge(sibling);
-      const result = latestItem(await driver.ledger(), sibling.item);
-      evidence.siblingVerdict = result?.verdict;
-      if (result?.type !== "verdict" || result.verdict !== "act" || result.action !== "approve") {
-        problems.push("The independent sibling did not reach its expected approval");
-      }
+    const completion =
+      scenario.stage === "packet" && resumed ? await driver.judge(resumed) : undefined;
+    const completionTrace = scenario.stage === "packet" ? (completion?.trace ?? []) : next.trace;
+    if (scenario.stage === "packet" && !unaffected && sibling) {
+      const result = await driver.judge(sibling);
+      evidence.siblingVerdict = result.terminal;
+      expect(result.terminal).toMatchObject({ type: "verdict", verdict: "act", action: "approve" });
     }
     const recoveredRead = completionTrace.find(
-      (row) => row.url === scripted.url && row.outcome === "responded" && row.status !== 503
+      (row) =>
+        row.method === "GET" &&
+        row.url === scripted.url &&
+        row.fault === undefined &&
+        row.outcome === "responded" &&
+        row.status === (good.status ?? 200)
     );
     evidence.next = {
       run: next.run,
@@ -357,7 +337,7 @@ async function exercise(scenario: Case, path: WakePath, fault: GitHubWireFault) 
       recoveredRead: recoveredRead && traceEvidence(recoveredRead),
     };
     if (!recoveredRead) problems.push("The next wake never completed the original failed GET");
-    if (fault === "cutoff" && recoveredRead && scripted.url.endsWith("&page=2")) {
+    if (recoveredRead && scripted.url.endsWith("&page=2")) {
       const previousPage = scripted.url.slice(0, -"&page=2".length);
       if (
         completionTrace.some(
@@ -367,28 +347,107 @@ async function exercise(scenario: Case, path: WakePath, fault: GitHubWireFault) 
         problems.push("The retry fetched page 1 before resuming the interrupted page 2");
       }
     }
-    if (scenario.stage === "packet" && resumed) {
-      const final = latestItem(await driver.ledger(), profile.item);
-      evidence.resumedVerdict = final?.verdict;
-      if (final?.type !== "verdict")
-        problems.push("The resumed judge did not finish the original work");
+    if (completion) {
+      evidence.resumedVerdict = completion.terminal;
+      expect(completion.terminal).toMatchObject({
+        type: "verdict",
+        verdict: "act",
+        action: profile.recoveredAction ?? "approve",
+      });
     }
-    try {
-      for (const { url } of driver.trace()) recordGitHubWireRequest(url);
-    } finally {
-      assertGitHubWireRequests();
+    if (problems.length === 0 && target) {
+      observedFault = target;
     }
-    if (problems.length === 0) evidence.outcome = "observed";
     expect(problems).toEqual([]);
   } catch (error) {
     evidence.error = String(error);
     throw error;
   } finally {
     evidence.problems = problems;
-    emitGitHubWireEvidence(evidence);
-    await fixture?.close();
+    if (fixture) {
+      try {
+        const trace = fixture.trace();
+        for (const { url } of trace) recordGitHubWireRequest(url);
+        if (observedFault) {
+          recordGitHubFault(observedFault.url, fault);
+          evidence.outcome = "observed";
+        } else evidence.trace = trace.map(traceEvidence);
+      } catch (error) {
+        evidence.outcome = "failed";
+        evidence.wireError = String(error);
+        throw error;
+      } finally {
+        try {
+          assertGitHubWireRequests();
+        } finally {
+          emitGitHubWireEvidence(evidence);
+          await fixture.close();
+        }
+      }
+    } else emitGitHubWireEvidence(evidence);
   }
 }
+
+test("a failed deployment comparison never replays an independently proven rejection", async () => {
+  const profile = await definitiveDeploymentProfile();
+  const driver = await createGithubWireWakeDriver({
+    ...profile.options,
+    routes: [...profile.responses].map(([url, reply]) => route(url, reply)),
+  });
+  try {
+    const wake = await driver.wake();
+    expect(wake.exitCode, wake.stdout + wake.stderr).toBe(0);
+    const work = wake.work.find(({ item }) => item === profile.item);
+    if (!work) throw new Error(`The periodic wake did not queue ${profile.item}`);
+
+    const failed = route(profile.failedComparison, { status: 503, fault: "503" });
+    driver.setRoute(failed);
+    const judge = await driver.judge(work);
+    const target = judge.trace.find(
+      ({ url, method, status, fault }) =>
+        method === "GET" && url === failed.url && status === 503 && fault === "503"
+    );
+    if (!target) throw new Error(`The judge did not send GET ${failed.url}`);
+    const rows = await driver.ledger();
+    expect(confirmedGitHubWireFailure(driver.receipts(), target, rows, profile)).toBeDefined();
+    expect(judge.terminal).toMatchObject({
+      type: "verdict",
+      verdict: "act",
+      action: "reject",
+      supersession: expect.arrayContaining([
+        expect.objectContaining({
+          item: "https://github.com/example/service/actions/runs/41#environment-5",
+          confirmation: "approved",
+        }),
+      ]),
+    });
+    const clean = profile.responses.get(profile.failedComparison);
+    if (!clean) throw new Error("Missing clean deployment comparison fixture");
+    driver.setRoute(route(profile.failedComparison, clean));
+    driver.advanceWall(60_000);
+    const next = await driver.wake();
+    expect(next.exitCode, next.stdout + next.stderr).toBe(0);
+    expect(next.work.some(({ item }) => item === profile.item)).toBe(false);
+    const replay = await driver.judge(work);
+    expect(replay.exitCode).toBe(1);
+    expect(replay.trace).toEqual([]);
+    expect(replay.stdout + replay.stderr).toContain("Item already has a judge or verdict");
+    const verdicts = (await driver.ledger()).filter(
+      ({ type, item }) => type === "verdict" && item === profile.item
+    );
+    expect(verdicts.map(({ id }) => id)).toEqual([judge.terminal?.id]);
+    emitGitHubWireEvidence({
+      outcome: "definitive-no-replay",
+      item: profile.item,
+      faultRequest: traceEvidence(target),
+      verdict: judge.terminal,
+      nextWake: next.run,
+      replay: replay.run,
+    });
+  } finally {
+    await driver.close();
+  }
+}, cliTestTimeoutMs);
 
 for (const scenario of cases) {
   const shape = canonicalGitHubWireRoute(scenario.url);

@@ -7,6 +7,8 @@ import { deploymentVerdict } from "../../../skills/owner-proxy/scripts/kinds/dep
 import { withGitHubPacketReads } from "../../../skills/owner-proxy/scripts/kinds/github/packet-reads.ts";
 import { PacketBindingChanged } from "../../../skills/owner-proxy/scripts/kinds/github/packet-snapshot.ts";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
+import { runReportPath } from "../../../skills/owner-proxy/scripts/lib/run-report-file.ts";
 import {
   base,
   date,
@@ -237,3 +239,67 @@ test("dismissing pull request 4's approval after an order-page cutoff prevents d
     expect(paths.indexOf(reviewPath)).toBeGreaterThan(paths.indexOf(orderPage2));
   });
 });
+
+for (const fault of ["503", "malformed"] as const) {
+  test(`a deployment packet retries the ${fault} artifact page before refreshing its saved prefix`, async () => {
+    await fixture(async (config) => {
+      const first = `${base}/actions/runs/40/artifacts?name=release-diff&per_page=100`;
+      const second = `${first}&page=2`;
+      const table = routes();
+      const { artifacts } = table[first] as { artifacts: unknown[] };
+      table[first] = Response.json(
+        { total_count: 1, artifacts: [] },
+        { headers: { link: `<https://api.github.com${second}>; rel="next"` } }
+      );
+      table[second] = { total_count: 1, artifacts };
+      const paths: string[] = [];
+      let interrupted = true;
+      const transport = recordGitHubRead(async (_config, _repo, path) => {
+        paths.push(path);
+        if (path === second && interrupted) {
+          return fault === "503"
+            ? new Response(null, { status: 503 })
+            : Response.json({ total_count: 1, artifacts: [null] });
+        }
+        if (!(path in table)) throw new Error(`Unexpected GitHub request ${path}`);
+        const value = table[path];
+        return value instanceof Response ? value.clone() : Response.json(value);
+      });
+      const attempt = async () => {
+        const packet = await prepareDeploymentPackets(item, config, transport);
+        try {
+          const { facts } = await Bun.file(join(packet, "facts.json")).json();
+          return deploymentVerdict(facts.deploymentFacts);
+        } finally {
+          await rm(packet, { recursive: true, force: true });
+        }
+      };
+
+      expect(await attempt()).toMatchObject({ verdict: "cannot_judge" });
+      expect(paths.indexOf(second)).toBeGreaterThan(paths.indexOf(first));
+      const reports = (await openLedger(config.ledger).readDays()).filter(
+        (row) => row.type === "report" && row.failure_item === item.item
+      );
+      expect(reports).toHaveLength(1);
+      const localReports = (await Bun.file(runReportPath()).text())
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+      expect(localReports).toContainEqual(
+        expect.objectContaining({
+          type: "report",
+          failure: expect.objectContaining({
+            item: item.item,
+            message: expect.stringContaining(second),
+          }),
+        })
+      );
+
+      interrupted = false;
+      paths.length = 0;
+      expect(await attempt()).toMatchObject({ verdict: "act", action: "approve" });
+      expect(paths.indexOf(second)).toBeGreaterThanOrEqual(0);
+      expect(paths.indexOf(first)).toBeGreaterThan(paths.indexOf(second));
+    });
+  });
+}

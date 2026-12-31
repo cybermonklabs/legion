@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { githubResponsePath, withGitHubResponsePath } from "./request.ts";
 import type { GitHubRead } from "./transport.ts";
 
 export class PacketBindingChanged extends Error {}
 
-type SavedResponse = { status: number; headers: [string, string][]; body: string };
+type SavedResponse = { status: number; headers: [string, string][]; body: string; path?: string };
 
 export async function saveCheckpoint(path: string, value: SavedResponse | string) {
   const pending = `${path}.${randomUUID()}`;
@@ -39,11 +40,19 @@ export async function readResponse(path: string): Promise<SavedResponse | undefi
 
 export async function snapshotResponse(reply: Response): Promise<SavedResponse> {
   const bytes = Buffer.from(await reply.arrayBuffer());
-  return { status: reply.status, headers: [...reply.headers], body: bytes.toString("base64") };
+  return {
+    status: reply.status,
+    headers: [...reply.headers],
+    body: bytes.toString("base64"),
+    path: githubResponsePath(reply),
+  };
 }
 
 export function restoreResponse(saved: SavedResponse): Response {
-  return new Response(saved.body ? Buffer.from(saved.body, "base64") : null, saved);
+  return withGitHubResponsePath(
+    new Response(saved.body ? Buffer.from(saved.body, "base64") : null, saved),
+    saved.path
+  );
 }
 
 export function mutableDeploymentRead(path: string): boolean {

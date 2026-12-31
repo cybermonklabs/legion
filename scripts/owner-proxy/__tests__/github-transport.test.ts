@@ -59,7 +59,7 @@ test.each(["HTTP 503", "malformed login"])(
       )
     );
     await expect(githubRequest("owner", "fixture", path, undefined, request)).rejects.toThrow(
-      fault === "HTTP 503" ? "identity read returned HTTP 503" : "owner mismatch"
+      fault === "HTTP 503" ? "/user: identity read returned HTTP 503" : "/user: owner mismatch"
     );
     expect(paths).toEqual(["/user"]);
   }
@@ -142,13 +142,20 @@ test.each(["HTTP 503", "malformed ZIP"])(
         { preconnect: fetch.preconnect }
       )
     );
+    const endpoints: string[] = [];
     const response = await githubRequest(
       "owner",
       "fixture",
       `/repos/${repo}/actions/artifacts/7/zip`,
       undefined,
-      request
+      request,
+      (endpoint) => endpoints.push(endpoint)
     );
+    expect(endpoints).toEqual([
+      "/user",
+      `/repos/${repo}/actions/artifacts/7/zip`,
+      "https://results.actions.githubusercontent.com/artifact.zip",
+    ]);
     if (fault === "HTTP 503") expect(response.status).toBe(503);
     else {
       const bytes = await boundedPreviewArchive(response);

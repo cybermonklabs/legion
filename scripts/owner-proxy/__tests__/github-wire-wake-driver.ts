@@ -2,6 +2,7 @@ import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type {
   GitHubReviewDelivery,
   WorkItem,
@@ -11,6 +12,7 @@ import { newEntry, type ProxyEntry } from "../../../skills/owner-proxy/scripts/l
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import type { WakeResult } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
 import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
+import type { GitHubWireFault } from "./github-wire-fixture.ts";
 import type { FixtureClock } from "./github-wire-wake-clock.fixture.ts";
 import type { RelayedGitHubRequest } from "./github-wire-wake-fetch.fixture.ts";
 import type { RelayedDispatchRequest } from "./github-wire-wake-process.fixture.ts";
@@ -29,6 +31,7 @@ export interface GithubWireResponse {
   body?: string | Uint8Array;
   headers?: Record<string, string>;
   pauseMs?: number;
+  fault?: GitHubWireFault;
 }
 
 export interface GithubWireRoute {
@@ -41,6 +44,7 @@ export interface GithubWireTrace extends RelayedGitHubRequest {
   sequence: number;
   command: Command;
   status?: number;
+  fault?: GitHubWireFault;
   outcome: Outcome;
 }
 
@@ -100,8 +104,8 @@ export interface GithubWireWakeDriver {
   wake(
     args?: readonly string[],
     input?: GitHubReviewDelivery
-  ): Promise<CliResult<WakeResult> & { work: WorkItem[] }>;
-  judge(work: WorkItem): Promise<CliResult<JudgeLaunch>>;
+  ): Promise<CliResult<WakeResult> & { work: WorkItem[]; wakePath: "named" | "periodic" }>;
+  judge(work: WorkItem): Promise<CliResult<JudgeLaunch> & { terminal?: ProxyEntry }>;
   holdNextNotice(): HeldNotice;
   killJudge(pid: number): void;
   setRoute(route: GithubWireRoute): void;
@@ -220,7 +224,6 @@ export async function createGithubWireWakeDriver(
       outcome: "pending",
     };
     observations.push(entry);
-    for (const listener of requestListeners) listener(entry);
     const authorization = entry.requestHeaders.authorization;
     const expectedAuth =
       new URL(entry.url).origin === "https://api.github.com" ? `Bearer ${githubBearer}` : undefined;
@@ -236,6 +239,8 @@ export async function createGithubWireWakeDriver(
     }
     const response = script.responses[Math.min(script.index, script.responses.length - 1)];
     script.index += 1;
+    entry.fault = response.fault;
+    for (const listener of requestListeners) listener(entry);
     if (response.pauseMs !== undefined) {
       const { promise, resolve } = Promise.withResolvers<void>();
       const abort = () => resolve();
@@ -520,9 +525,34 @@ export async function createGithubWireWakeDriver(
     ledgerPath,
     async wake(args = [], input) {
       const result = await cli<WakeResult>("wake", args, input);
-      return { ...result, work: "work" in result.data ? result.data.work : [] };
+      return {
+        ...result,
+        work: "work" in result.data ? result.data.work : [],
+        wakePath: args.includes("--github-event-json") ? "named" : "periodic",
+      };
     },
-    judge: (work) => cli<JudgeLaunch>("judge", ["--work-json", "-"], work),
+    async judge(work) {
+      const result = await cli<JudgeLaunch>("judge", ["--work-json", "-"], work);
+      if (result.exitCode !== 0) return result;
+      if (!("session" in result.data) || !result.data.session || !Number.isInteger(result.data.pid)) {
+        throw new Error(`The judge CLI did not identify its worker: ${result.stdout} ${result.stderr}`);
+      }
+      const { session } = result.data;
+      const terminal = (await ledger.readDays()).findLast(
+        (row) =>
+          row.judge_session === session &&
+          row.kind === work.kind &&
+          row.item === work.item &&
+          row.project === work.project &&
+          isDeepStrictEqual(row.revision, work.revision) &&
+          typeof row.finished === "string" &&
+          (row.type === "verdict" || row.type === "retry" || row.type === "cancelled")
+      );
+      if (!terminal) {
+        throw new Error(`Judge ${session} produced no terminal ledger row for ${work.item}: ${result.stderr}`);
+      }
+      return { ...result, terminal };
+    },
     holdNextNotice() {
       if (holdNotice) throw new Error("A fixture notice is already scheduled to pause");
       const { promise: entered, resolve, reject } = Promise.withResolvers<NoticeAttempt>();

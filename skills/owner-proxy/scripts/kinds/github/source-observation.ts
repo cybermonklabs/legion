@@ -10,6 +10,8 @@ function requestIdentity(path: string): string {
   return pathname + url.search;
 }
 
+type ScopedObservation = { path: string; request: string; item?: string; error?: string };
+
 export async function reportGitHubRequests(
   state: WakeState,
   kind: string,
@@ -17,18 +19,22 @@ export async function reportGitHubRequests(
   observations: readonly GitHubReadObservation[],
   item?: string
 ): Promise<readonly string[]> {
-  const latest = new Map<string, GitHubReadObservation>();
+  const latest = new Map<string, ScopedObservation>();
   const failures: string[] = [];
   for (const observation of observations) {
-    const request = requestIdentity(observation.path);
+    const request = requestIdentity(observation.request ?? observation.path);
+    const subject = observation.item ?? item;
+    const key = JSON.stringify([request, subject]);
     if (observation.error !== undefined) failures.push(observation.error);
-    if (!latest.get(request)?.error || observation.error !== undefined)
-      latest.set(request, observation);
+    if (!latest.get(key)?.error || observation.error !== undefined)
+      latest.set(key, { path: observation.path, request, item: subject, error: observation.error });
   }
-  for (const [request, { error }] of latest) {
+  for (const { path, request, item, error } of latest.values()) {
     await state.observeGitHubRead(
       { kind, request, item },
-      error === undefined ? { recovered: true } : { read: "request", at, message: error }
+      error === undefined
+        ? { recovered: true }
+        : { read: "request", at, message: error.includes(path) ? error : `${path}: ${error}` }
     );
   }
   return failures;

@@ -81,6 +81,7 @@ async function requestArrival(
   observe: SourceScope["observeGitHubRead"]
 ) {
   const { repository, number } = target;
+  const item = `https://github.com/${repository}/pull/${number}`;
   const label = reviewReadLabel(target, "arrival");
   const latest = new Map(Object.entries(cursor.latest));
   const base = `/repos/${repository}/issues/${number}/events?per_page=100`;
@@ -94,7 +95,7 @@ async function requestArrival(
         return { body, next };
       })
       .catch((error) => {
-        observeGitHubReadFailure(observe, path, label, error);
+        observeGitHubReadFailure(observe, path, label, error, item);
         if (error instanceof ReviewScanDeadline) throw error;
         const message = error instanceof Error ? error.message : String(error);
         throw new ReviewHistoryPageUnreadable(message, { cause: error });
@@ -123,10 +124,10 @@ async function requestArrival(
     }
     if (malformed) {
       const message = "GitHub returned unreadable request history";
-      observe?.({ path, error: `${label}: ${message}` });
+      observe?.({ path, item, error: `${label}: ${message}` });
       throw new ReviewHistoryPageUnreadable(message);
     }
-    observe?.({ path });
+    observe?.({ path, item });
     if (!next) break;
     cursor.page += 1;
     cursor.latest = Object.fromEntries(latest);
@@ -169,6 +170,7 @@ export async function readPending(
   observe?: SourceScope["observeGitHubRead"]
 ): Promise<PendingReview> {
   const path = pullPath(target);
+  const requestedItem = `https://github.com/${target.repository}/pull/${target.number}`;
   const { item, head, base, active } = await readPull(read, config, target)
     .then((pull) => {
       const binding = pullBinding(pull, target);
@@ -177,10 +179,16 @@ export async function readPending(
       return { ...binding, active };
     })
     .catch((error) => {
-      observeGitHubReadFailure(observe, path, reviewReadLabel(target, "verification"), error);
+      observeGitHubReadFailure(
+        observe,
+        path,
+        reviewReadLabel(target, "verification"),
+        error,
+        requestedItem
+      );
       throw error;
     });
-  observe?.({ path });
+  observe?.({ path, item: requestedItem });
   if (!active.size) return { item: null };
   const observedAt = new Date().toISOString();
   const cursor = resumeArrival(

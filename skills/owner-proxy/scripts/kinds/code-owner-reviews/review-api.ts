@@ -1,6 +1,11 @@
 import type { ProxyConfig } from "../../lib/config.ts";
 import { field, stringField } from "../../lib/json.ts";
-import { type GitHubRead, githubPages } from "../github/transport.ts";
+import {
+  githubPageResponses,
+  type GitHubRead,
+  githubReadError,
+  githubResponsePath,
+} from "../github/transport.ts";
 
 export const repositoryName = /^[a-z\d-]+\/(?!\.{1,2}$)[a-z\d_.-]+$/i;
 export const commitSha = /^[0-9a-f]{40}$/i;
@@ -35,8 +40,9 @@ export function pullBinding(pull: unknown, expected: PullTarget) {
     !commitSha.test(head) ||
     (state !== "open" && state !== "closed")
   ) {
-    throw new Error(
-      `GitHub did not return the pull request bound to ${expected.repository}#${expected.number}`
+    throw githubReadError(
+      pullPath(expected),
+      `did not return the pull request bound to ${expected.repository}#${expected.number}`
     );
   }
   return { item, head, base: stringField(base, "sha"), state };
@@ -47,9 +53,14 @@ export async function readPull(
   config: ProxyConfig,
   target: PullTarget
 ): Promise<unknown> {
-  const response = await read(config, target.repository, pullPath(target));
-  if (!response.ok) throw new Error(`GitHub pull request read returned HTTP ${response.status}`);
-  return await response.json();
+  const path = pullPath(target);
+  const response = await read(config, target.repository, path);
+  const actual = githubResponsePath(response) ?? path;
+  if (!response.ok)
+    throw githubReadError(actual, `pull request read returned HTTP ${response.status}`);
+  return response.json().catch(() => {
+    throw githubReadError(actual, "pull request reply is not JSON");
+  });
 }
 
 export async function* reviewRows(
@@ -58,9 +69,14 @@ export async function* reviewRows(
   ownerOrRepository: string,
   path: string
 ) {
-  for await (const page of githubPages(read, config, ownerOrRepository, path)) {
-    if (!Array.isArray(page)) throw new Error(`GitHub ${path.split("?")[0]} did not return a list`);
-    yield* page as unknown[];
+  for await (const { body, path: page } of githubPageResponses(
+    read,
+    config,
+    ownerOrRepository,
+    path
+  )) {
+    if (!Array.isArray(body)) throw githubReadError(page, "did not return a list");
+    yield* body as unknown[];
   }
 }
 

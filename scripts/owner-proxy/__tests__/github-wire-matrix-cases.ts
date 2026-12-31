@@ -22,13 +22,14 @@ export type Case = {
 export type Profile = {
   options: Omit<DriverOptions, "routes">;
   responses: Map<string, Reply>;
+  kind: "code_owner_reviews" | "deployments";
   item: string;
   sibling: string;
   delivery?: GitHubReviewDelivery;
   siblingDelivery?: GitHubReviewDelivery;
   malformed: Reply;
-  receiptClue: string | RegExp;
-  deadlineRead?: string;
+  failureScope?: "request";
+  recoveredAction?: "approve" | "reject";
   absentWhenUnread?: boolean;
   malformedSiblingQueued?: boolean;
   provedJob?: number;

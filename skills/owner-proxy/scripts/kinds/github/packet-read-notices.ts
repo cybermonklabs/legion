@@ -72,27 +72,43 @@ function confirmedEpisodes(records: readonly ProxyEntry[]) {
   return keys;
 }
 
+function diagnosticNamesRead(message: string, path: string): boolean {
+  return (
+    message.includes(`${path}: `) ||
+    message.includes(`${path} returned `) ||
+    message.includes(`${path}. `) ||
+    message.endsWith(path)
+  );
+}
+
 const diagnostic = "packet diagnostic: ";
 
-export function recordPacketDiagnostics(
+export async function recordPacketDiagnostics(
   readings: Map<string, ReadObservation>,
-  messages: readonly string[]
-) {
+  messages: readonly string[],
+  cachedPaths: string[],
+  invalidate: (path: string, reason: string) => Promise<void>
+): Promise<boolean> {
   const failed = [...readings.values()].filter(({ error }) => error !== undefined);
+  const sorted = cachedPaths.sort((a, b) => b.length - a.length);
+  let unmapped = false;
   for (const error of messages) {
-    const status = /\bHTTP \d+\b/.exec(error)?.[0];
     if (
       failed.some(
-        (row) =>
-          error.includes(row.error ?? "") ||
-          (row.path && error.includes(row.path)) ||
-          (status && row.error?.includes(status))
+        (row) => row.error === error || (row.path && diagnosticNamesRead(error, row.path))
       )
     )
       continue;
+    const path = sorted.find((candidate) => diagnosticNamesRead(error, candidate));
+    if (path !== undefined) {
+      await invalidate(path, error);
+      continue;
+    }
+    unmapped = true;
     const read = diagnostic + (error.split(": ", 1)[0] || "packet evidence");
     readings.set(read, { read, error });
   }
+  return unmapped;
 }
 
 function endCompletedDiagnostics(active: Iterable<Episode>) {
@@ -106,7 +122,29 @@ function endCompletedDiagnostics(active: Iterable<Episode>) {
   return ended;
 }
 
-export async function reportPacketReads(
+export async function finishPacketAttempt(
+  directory: string,
+  config: ProxyConfig,
+  ledger: string,
+  work: WorkItem,
+  observations: ReadonlyMap<string, ReadObservation>,
+  { bound, prepared }: { bound: boolean; prepared: boolean }
+) {
+  const complete = prepared && [...observations.values()].every(({ error }) => error === undefined);
+  if (bound && complete) await rm(directory, { recursive: true });
+  try {
+    await reportPacketReads(`${directory}.episodes`, config, ledger, work, observations, complete);
+  } catch (error) {
+    await appendRunReport({
+      type: "packet_report_error",
+      owner: config.owner.github,
+      item: work.item,
+      error: String(error),
+    }).catch((journalError: unknown) => console.error(String(journalError)));
+  }
+}
+
+async function reportPacketReads(
   path: string,
   config: ProxyConfig,
   ledgerRef: string,

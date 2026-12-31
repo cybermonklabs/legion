@@ -204,7 +204,9 @@ export class WakeState {
   async observeGitHubRead(read: GitHubSourceRead, outcome: GitHubReadOutcome) {
     const { kind, item } = read;
     const exact = "request" in read;
-    const scope = JSON.stringify(exact ? [kind, read.request] : [kind, read.path, item]);
+    const scope = JSON.stringify(
+      exact ? (item ? [kind, read.request, item] : [kind, read.request]) : [kind, read.path, item]
+    );
     const prefix = `github-source-read:${JSON.stringify(scope)}:`;
     const previous = this.records.findLast(
       (entry) =>

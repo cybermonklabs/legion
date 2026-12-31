@@ -1,5 +1,6 @@
 import { field, stringField } from "../../lib/json.ts";
-import { observeGitHubReadFailure } from "../github/source-deadline.ts";
+import { GitHubSourceDeadline, observeGitHubReadFailure } from "../github/source-deadline.ts";
+import { githubReadError } from "../github/transport.ts";
 import type { SourceScope } from "../registry.ts";
 import {
   type DeploymentReads,
@@ -75,11 +76,12 @@ export async function gateProof(
     try {
       const { body, next } = await api.page(endpoint, page);
       decode(body, next);
-      observe?.({ path });
+      observe?.({ path, item: label });
       return next;
     } catch (error) {
-      observeGitHubReadFailure(observe, path, label, error);
-      throw error;
+      observeGitHubReadFailure(observe, path, label, error, label);
+      if (error instanceof GitHubSourceDeadline) throw error;
+      throw githubReadError(path, error);
     }
   }
 
