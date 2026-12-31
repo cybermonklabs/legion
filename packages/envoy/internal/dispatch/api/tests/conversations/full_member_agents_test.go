@@ -265,6 +265,21 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 	})
 }
 
+func newPrivateAnswersFixture(t *testing.T) (f *testserver.AnswersFixture, token string) {
+	t.Helper()
+	f = testserver.NewAnswersFixture(t)
+	token = apitest.MintPersonalToken(t, f.Handler, "alice", "an agent's token", []string{}).Token
+	apitest.AccessWrite(t, f.Database, "make the project private", func(tx pgx.Tx) error {
+		if _, _, err := access.SetOwner(t.Context(), tx, f.Deps.Events, "ANS", "alice", model.BrowserActor("alice")); err != nil {
+			return err
+		}
+		_, _, err := access.SetVisibility(t.Context(), tx, f.Deps.Events, "ANS", model.ProjectPrivate, model.BrowserActor("alice"))
+		return err
+	})
+	apitest.SeedExec(t, f.Database, "mark the session pairs filled", `insert into session_projects_filled default values on conflict do nothing`)
+	return f, token
+}
+
 func TestAnAgentThatNothingRecordsGetsItsMessageInItsFirstAnswers(t *testing.T) {
 	t.Parallel()
 	const agent, recordedFirst = apitest.AnswersSession, "The use was on record before the list was read."
@@ -295,16 +310,7 @@ func TestAnAgentThatNothingRecordsGetsItsMessageInItsFirstAnswers(t *testing.T) 
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			f := testserver.NewAnswersFixture(t)
-			token := apitest.MintPersonalToken(t, f.Handler, "alice", "an agent's token", []string{}).Token
-			apitest.AccessWrite(t, f.Database, "make the project private", func(tx pgx.Tx) error {
-				if _, _, err := access.SetOwner(t.Context(), tx, f.Deps.Events, "ANS", "alice", model.BrowserActor("alice")); err != nil {
-					return err
-				}
-				_, _, err := access.SetVisibility(t.Context(), tx, f.Deps.Events, "ANS", model.ProjectPrivate, model.BrowserActor("alice"))
-				return err
-			})
-			apitest.SeedExec(t, f.Database, "mark the session pairs filled", `insert into session_projects_filled default values on conflict do nothing`)
+			f, token := newPrivateAnswersFixture(t)
 			cursor := f.List(t, agent, "").Cursor
 			message := f.Direct(t, agent, map[string]any{"body": "Please check the server.", "delivery": "btw"}, "alice")
 			f.PublishOutbox(t)
@@ -328,6 +334,25 @@ func TestAnAgentThatNothingRecordsGetsItsMessageInItsFirstAnswers(t *testing.T) 
 			if len(items) != 1 || items[0].ID != message || items[0].Text != recordedFirst {
 				t.Errorf("the first read answers %s, want the message %s as it stood once the use was on record", response.Body, message)
 			}
+		})
+	}
+}
+
+func TestAnAgentRepliesToItsDirectMessageOnceItReadItsAnswers(t *testing.T) {
+	t.Parallel()
+	for version, replies := range map[string]string{"v1": "/reply", "v2": "/replies"} {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			f, token := newPrivateAnswersFixture(t)
+			message := f.Direct(t, apitest.AnswersSession, map[string]any{"body": "Please check the server.", "delivery": "btw"}, "alice")
+			reply := func() *httptest.ResponseRecorder {
+				return apitest.AgentRequest(t, f.Handler, http.MethodPost, "/api/"+version+"/messages/"+message+replies,
+					map[string]any{"actor": apitest.NamedSession(apitest.AnswersSession), "attempt": 1, "body": "The server runs."}, token)
+			}
+			apitest.RequireRefused(t, reply(), http.StatusNotFound, "MESSAGE_NOT_FOUND")
+			apitest.WantStatus(t, "the agent's read of its answers",
+				apitest.AgentRequest(t, f.Handler, http.MethodGet, "/api/"+version+"/agents/"+apitest.AnswersSession+"/answers", nil, token), http.StatusOK)
+			apitest.WantStatus(t, "the agent's reply after the read", reply(), http.StatusCreated)
 		})
 	}
 }
