@@ -778,6 +778,9 @@ func (s *Server) PrepareIssueWrite(
 			named = append(named, blockers...)
 		}
 	}
+	if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '20s', true)`); err != nil {
+		return IssueWriteResult{}, err
+	}
 	chain, err := scope.lockOwners(ctx, tx, key, issueOwnerChain{
 		parent: input.Status != nil || parentProvided, onReopen: ruleStatus && !closes,
 		authority: authorityChain || call.Close.needsManagingParent(),
