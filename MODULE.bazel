@@ -728,3 +728,13 @@ go_module_cache_repository(
     platform_key = "legion",
     platform_manifest = "//:.github/go-release-targets.json",
 )
+
+go_release_platforms_repository = use_repo_rule("//bazel/go:release_platforms.bzl", "go_release_platforms_repository")
+
+go_release_platforms_repository(
+    name = "envoy_release_platforms",
+    manifests = {
+        "//:.github/agent-secrets-client-targets.json": "agent-secrets-client",
+        "//:.github/go-release-targets.json": "envoy",
+    },
+)
