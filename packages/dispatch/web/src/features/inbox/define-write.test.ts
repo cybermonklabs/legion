@@ -54,7 +54,7 @@ test("a pending Define reads its completion after the draft stream ends", async 
   restores.push(post, stream, get);
   const completed = await runningDefine(signedIn(), { ask_id: "ask-1" }, "lease").definition;
   expect(completed).toBe(definition);
-  expect(stream.mock.calls[0]?.[0]).toBe("/api/v1/definitions/definition-lease/stream");
+  expect(stream.mock.calls[0]?.[0]).toBe("/api/v2/definitions/definition-lease/stream");
   expect(get).toHaveBeenCalledTimes(1);
 });
 
@@ -84,6 +84,37 @@ test("a silent draft stream cannot hide a definition another server finished", a
     } finally {
       writesOf(client).signedOut("alice");
       await settle();
+    }
+  });
+});
+
+test("a Define stream silent for 15 seconds is given up and asked for again a second later", async () => {
+  await onFakeClock(async () => {
+    const pending = { ...definitionOf(), definitions: [], state: "defining" as const };
+    const post = spyOn(api, "defineWords").mockResolvedValue(pending);
+    const stream = spyOn(api, "readStream").mockImplementation(
+      async () => new Response(new ReadableStream())
+    );
+    const get = spyOn(api, "getDefinition").mockResolvedValue(pending);
+    restores.push(post, stream, get);
+    const client = signedIn();
+    const result = runningDefine(client, { ask_id: "ask-1" }, "lease").definition.catch(
+      (error: unknown) => error
+    );
+    try {
+      await settle();
+      await tick(14_500);
+      expect(get).toHaveBeenCalled();
+      expect(stream.mock.calls[0]?.[1].aborted).toBe(false);
+      await tick(500);
+      expect(stream.mock.calls[0]?.[1].aborted).toBe(true);
+      expect(stream).toHaveBeenCalledTimes(1);
+      await tick(1_000);
+      expect(stream).toHaveBeenCalledTimes(2);
+      expect(stream.mock.calls[1]?.[1].aborted).toBe(false);
+    } finally {
+      writesOf(client).signedOut("alice");
+      expect(await result).toBeInstanceOf(DefineFailedError);
     }
   });
 });
@@ -305,8 +336,8 @@ for (const status of [500, 503]) {
 }
 
 for (const [failure, error] of [
-  ["a network failure", new NetworkError("/api/v1/definitions", new TypeError("Failed to fetch"))],
-  ["silence", new RequestTimeoutError("/api/v1/definitions", 15_000)],
+  ["a network failure", new NetworkError("/api/v2/definitions", new TypeError("Failed to fetch"))],
+  ["silence", new RequestTimeoutError("/api/v2/definitions", 15_000)],
   ["a 408", new ApiError(408, { error: "Request timed out" })],
   ["a 429", new ApiError(429, { error: "Try later" }, 1_000)],
   ["KEY_IN_FLIGHT", new ApiError(409, { code: "KEY_IN_FLIGHT", error: "Still running" }, 1_000)],
@@ -421,7 +452,7 @@ test("a running Define has no Pending changes row at 30 seconds", async () => {
 test("a reload sends no kept Define again", async () => {
   const held = Promise.withResolvers<Definition>();
   const send = spyOn(api, "defineWords").mockImplementation((input, bounds) => {
-    bounds.sent?.({ body: input, method: "POST", path: "/api/v1/definitions" });
+    bounds.sent?.({ body: input, method: "POST", path: "/api/v2/definitions" });
     return held.promise;
   });
   const replay = spyOn(api, "send").mockResolvedValue(definitionOf() as never);

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
@@ -882,7 +883,7 @@ func writeMatrixLenses(t *testing.T, fill capabilityMatrixFill) error {
 	defer func() { _ = tx.Rollback(fill.ctx) }()
 	person, key := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}, matrixRecord(matrixLenses)
 	reader := apitest.RecordedReader(t, tx, person)
-	_, on, err := api.FindEndUnderIssueForTest(fill.ctx, tx, reader, key, matrixLensSpec)
+	_, on, err := issues.FindEndUnderIssueForTest(fill.ctx, tx, reader, key, matrixLensSpec)
 	if err != nil {
 		return err
 	}

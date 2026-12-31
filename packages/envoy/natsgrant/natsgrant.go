@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/nats-io/nats.go"
@@ -192,6 +193,13 @@ func EdgeInboxPrefix(machineID string) string {
 // (<prefix>.outbox).
 func DispatchReplyPrefix(machineID string) string {
 	return ReplyRoot + ".dispatch." + bus.ListenerSpelling(machineID)
+}
+
+// DispatchEndpointsReplyPrefix is where the listener's endpoints for Dispatch answer that Dispatch's
+// requests. It lies beside the outbox's inbox, which takes any message under it as the stream's
+// answer.
+func DispatchEndpointsReplyPrefix(machineID string) string {
+	return DispatchReplyPrefix(machineID) + ".endpoints"
 }
 
 func EdgeRelayReplyPrefix(machineID string) string {
@@ -604,16 +612,21 @@ func DispatchOutboxInbox(machineID string) string {
 // so that start is refused the read of the first other consumer it lists, and returns the
 // refusal), the session-access replies and requests, the writes of the privacy answer and
 // session-use floor, the sessions' presence records' two leader reads (KVRead) and batched direct
-// get, which lists every session without a consumer, since a create under a free name would cover
-// fan-out's reader of that bucket too, the control store's two leader reads (DispatchControlReads),
-// and last the read of the held roles from the role service (native.RoleHoldersSubject) under its own
-// machine id in the listener's spelling. The presence and control reads are allows with no deny
-// beside them, so a hub takes them by a reload and no deny digest changes. Subscribe: the account
-// replies of the listener beside envoy-dispatch, for storeWords as Listener takes them, every
-// session's agent stream frames and its lines on the ACP relay, the document-room subjects, the session-access
-// requests and replies,
-// the server's answers about the stored privacy answer and session-use floor, and every subject under
-// Dispatch's reply prefix (DispatchReplyPrefix). Only Dispatch subscribes bus.SessionUseFloorReplyPrefix.
+// get, which lists every session without a consumer, since a create under a free name would cover fan-out's reader of
+// that bucket too, the requests to the listener's endpoints for this Dispatch and their answers
+// (native.DispatchEndpoints, DispatchEndpointsReplyPrefix), since envoy-dispatch asks and the
+// listener beside it answers as this one user, the control store's two leader reads
+// (DispatchControlReads), and last the read of the held roles from the role service
+// (native.RoleHoldersSubject) under its own machine id in the listener's spelling. The presence
+// and control reads are allows with no deny beside them, so a hub takes them by a reload and no
+// deny digest changes. Subscribe: the account replies of the listener beside envoy-dispatch, for
+// storeWords as Listener takes them, every session's agent stream frames and its lines on the ACP
+// relay, the document-room subjects, the session-access requests and replies, the server's answers
+// about the stored privacy answer and session-use floor, every subject under Dispatch's reply prefix
+// (DispatchReplyPrefix),
+// and each endpoint's requests in the endpoints' queue group alone (bus.DispatchEndpointsQueue), since a plain
+// subscription would take a second copy of each. Only Dispatch subscribes
+// bus.SessionUseFloorReplyPrefix.
 // Dispatch also serves session-access requests on DispatchSessionAccessQueue, of the listeners in
 // the cluster and of each edge listener on its own subject, and publishes their replies. Its
 // co-located listener can ask the same service as one of the cluster's.
@@ -652,7 +665,7 @@ func DispatchOutboxInbox(machineID string) string {
 // (contracts.LegionWakeSubject), and its listener_ready on the shared one alone
 // (cmd/listener/wake.go). It keeps every session's agent subject
 // too (contracts.LegacyAgentSubject): Dispatch queues a person's targeted message there for a
-// session no store of the listener's holds (internal/dispatch/api/message_queue_publish.go).
+// session no store of the listener's holds (internal/dispatch/api/conversations/message_queue_publish.go).
 //
 // Dispatch may also publish private.*.notifications.dispatch.record.>, the private form of a
 // project's Legion records. NATS cannot require its first project token to equal the record's own,
@@ -722,11 +735,18 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 	publish = append(publish, kvSubjects+bus.PrivacyAnswerBucket+"."+bus.SessionUseFloorKey)
 	publish = append(publish, KVRead(native.PresenceBucket)...)
 	publish = append(publish, jsAPI+"DIRECT.GET."+kvStream+native.PresenceBucket)
+	subscribe := append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", acprelay.Subject("*", "up.*"), bus.DispatchSessionAccessSubjects+" "+bus.DispatchSessionAccessQueue, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">", bus.SessionUseFloorReplyPrefix+">", DispatchReplyPrefix(machineID)+".>")
+	for _, endpoint := range native.DispatchEndpoints() {
+		subject := native.DispatchEndpointPrefix(endpoint) + bus.ListenerSpelling(machineID)
+		publish = append(publish, subject)
+		subscribe = append(subscribe, subject+" "+bus.DispatchEndpointsQueue)
+	}
+	publish = append(publish, DispatchEndpointsReplyPrefix(machineID)+".>")
 	publish = append(publish, DispatchControlReads()...)
 	publish = append(publish, roleCall(native.RoleHoldersSubject(bus.ListenerSpelling(machineID)))...)
 	return built(Permissions{
 		Publish:     publish,
-		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", acprelay.Subject("*", "up.*"), bus.DispatchSessionAccessSubjects+" "+bus.DispatchSessionAccessQueue, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">", bus.SessionUseFloorReplyPrefix+">", DispatchReplyPrefix(machineID)+".>"),
+		Subscribe:   subscribe,
 		PublishDeny: append(listener.PublishDeny, resumeLane),
 	})
 }
@@ -991,6 +1011,18 @@ func CaptureRead() Permissions {
 // credential allows. nats-server closes a connection when its user ends, so a service's keeper logs
 // in again before then; natscred.LoginLife holds the one value both read.
 const CalloutUserLife = natscred.LoginLife
+
+// ShortestCalloutLife is the shortest life that the hub's auth callout draws for a service's login with
+// left to live, which is CalloutUserLife or the rest of its token, whichever is less. The callout draws
+// evenly from here up to left, so that logins that began together need not end together. With less than
+// two minutes left it draws nothing: a client that renews early would else sign in again and again at
+// the end of a token that nobody renews.
+func ShortestCalloutLife(left time.Duration) time.Duration {
+	if left < 2*time.Minute {
+		return left
+	}
+	return left * 7 / 10
+}
 
 // AuditSubject is the subject nats-server publishes its JetStream audit events on, each in the
 // account that serves the request.
@@ -1269,17 +1301,31 @@ func operatorHeld() []string {
 	return append(publish, operatorHeldRows()...)
 }
 
+// Operator is the grant of the administrator's login in phase, a phase of the writer hold. A phase
+// outside the three, as while the hold row cannot be read, gets the released grant without the
+// deletes of the role service's stores (RoleServiceStores), since a hold may stand then.
 func Operator(phase OperatorPhase) Permissions {
 	var publish []string
 	switch phase {
+	case OperatorPhaseReleased:
+		publish = append(operatorReleased(), roleServiceStoreDeletes()...)
 	case OperatorPhasePrepare:
-		publish = operatorPrepare()
+		publish = append(operatorPrepare(), roleServiceStoreDeletes()...)
 	case OperatorPhaseHeld:
 		publish = operatorHeld()
 	default:
 		publish = operatorReleased()
 	}
 	return operatorGrant(phase, publish)
+}
+
+// HeldClientsOperator is the grant of the administrator's login in the account CLIENTS while the hold
+// row reads held at a layout step: Operator(prepare) without the deletes of the role service's stores
+// (RoleServiceStores). The two differ because a hold must not let this login delete a store that a
+// move reads: under a hold, the operator user of the account that holds the store has the deletes
+// (OperatorHeldIn).
+func HeldClientsOperator() Permissions {
+	return operatorGrant(OperatorPhasePrepare, operatorPrepare())
 }
 
 func operatorGrant(phase OperatorPhase, publish []string) Permissions {
