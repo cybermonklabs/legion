@@ -20,24 +20,6 @@ func WorkflowAdmissionEligible(open, handedOver bool, status string, blockedBy [
 		(status == "todo" || slices.Contains(model.IssueStatusesInFlight, status))
 }
 
-// ReadWorkflowAdmissionBlockers uses the selected workflow's rule for the same issue on both the
-// snapshot read and the checked grant. The daemon starts the default task plan if no plan exists.
-func ReadWorkflowAdmissionBlockers(ctx context.Context, q store.Queryer, issue string, plan *workflowstore.Plan) (held, closed []string, err error) {
-	if plan == nil || len(plan.Tasks) == 0 || plan.TaskForm() {
-		var closedBeforeCutover []string
-		if err := q.QueryRow(ctx, store.TaskAdmissionBlockersQuery("$1"), issue).Scan(&held, &closed, &closedBeforeCutover); err != nil {
-			return nil, nil, err
-		}
-		if len(closedBeforeCutover) != 0 {
-			held = append(held, closedBeforeCutover...)
-			slices.Sort(held)
-		}
-		return held, closed, nil
-	}
-	err = q.QueryRow(ctx, `select `+store.IssueUnmetBlockersOf("$1"), issue).Scan(&held)
-	return held, nil, err
-}
-
 func checkIssueAdmission(ctx context.Context, q Queryer, call IssueWriteCall, issue model.Issue) error {
 	if !call.Fields.CheckAdmission {
 		return nil
@@ -48,12 +30,8 @@ func checkIssueAdmission(ctx context.Context, q Queryer, call IssueWriteCall, is
 	if !call.Writer.ProvesProjectDaemon(issue.Project) {
 		return Errorf(apicode.StatusWriteNotPermitted, "only the issue project's daemon can check admission for a slot")
 	}
-	plan, err := workflowstore.NewestPlan(ctx, q, issue.Key)
-	if err != nil {
-		return err
-	}
-	blockedBy, _, err := ReadWorkflowAdmissionBlockers(ctx, q, issue.Key, plan)
-	if err != nil {
+	var blockedBy []string
+	if err := q.QueryRow(ctx, `select `+store.IssueUnmetBlockersOf("$1"), issue.Key).Scan(&blockedBy); err != nil {
 		return err
 	}
 	if !WorkflowAdmissionEligible(issue.ClosedAt == nil, carriesLegion(issue.Labels), issue.Status, blockedBy) {
@@ -81,14 +59,12 @@ func readWorkflowIssueFacts(ctx context.Context, tx pgx.Tx, workflow *workflowst
 	}
 	facts := report.WorkflowIssueFacts{Children: []report.WorkflowChildSnapshot{}, Admission: report.WorkflowAdmissionFacts{BlockedBy: []string{}}}
 	var parent *string
+	var blockedBy []string
 	if err := tx.QueryRow(ctx, `
-		select i.status, exists(select 1 from unnest(i.labels) as label where `+legion.LabelSQL+`), nullif(i.rank, ''), i.parent_key
+		select i.status, exists(select 1 from unnest(i.labels) as label where `+legion.LabelSQL+`), nullif(i.rank, ''), i.parent_key,
+		       `+store.IssueUnmetBlockersOf("i.key")+`
 		from issues i where i.key = $1`, workflow.Issue).
-		Scan(&facts.Status, &facts.Labeled, &facts.Admission.Rank, &parent); err != nil {
-		return report.WorkflowIssueFacts{}, err
-	}
-	blockedBy, closed, err := ReadWorkflowAdmissionBlockers(ctx, tx, workflow.Issue, workflow.Plan)
-	if err != nil {
+		Scan(&facts.Status, &facts.Labeled, &facts.Admission.Rank, &parent, &blockedBy); err != nil {
 		return report.WorkflowIssueFacts{}, err
 	}
 	facts.Admission.Eligible = WorkflowAdmissionEligible(workflow.Open, facts.Labeled, facts.Status, blockedBy)
@@ -97,11 +73,6 @@ func readWorkflowIssueFacts(ctx context.Context, tx pgx.Tx, workflow *workflowst
 		return report.WorkflowIssueFacts{}, err
 	}
 	facts.Admission.BlockedBy = append(facts.Admission.BlockedBy, visible...)
-	for _, blocker := range visible {
-		if slices.Contains(closed, blocker) {
-			facts.Admission.ClosedWithoutDelivery = append(facts.Admission.ClosedWithoutDelivery, blocker)
-		}
-	}
 	if err := workflow.ReadTaskRoles(ctx, tx); err != nil {
 		return report.WorkflowIssueFacts{}, err
 	}
