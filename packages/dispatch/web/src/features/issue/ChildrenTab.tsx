@@ -52,7 +52,7 @@ export function ChildrenTab({ issue }: { issue: IssueDetails }): ReactNode {
             </span>
           </div>
           <div
-            className={`mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm ${textSecondaryOnSurface}`}
+            className={`mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm xl:any-pointer-coarse:has-[[data-layout-more]]:mt-3 ${textSecondaryOnSurface}`}
           >
             <Timestamp at={child.active_at} />
             {(child.external_links ?? []).length === 0 ? null : (

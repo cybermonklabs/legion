@@ -16,6 +16,7 @@ import { seedFakeGithub } from "./fake-github-helpers";
 import { openIssueDetails } from "./issue-details";
 import { gotoIssue, marginShell, openDetails } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
+import { besideTouchTest } from "./mouse-beside-touch";
 import { readPresses } from "./press-areas";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -25,6 +26,8 @@ const MORE = "button[data-layout-more], [data-layout-more] > button";
 const TOGGLE = "[data-list-group-toggle]";
 const PINNED_CELL = "[data-issue-row] > td.sticky";
 const WIDTHS = [390, 1280];
+const LONG_TITLE =
+  "A child whose title is as long as the line of its links, so that it stands right over the button that shows the rest of them";
 
 function rolesWithTheirMoreAt(length: number): string[] {
   const long = "a-role-whose-name-takes-half-a-line-of-the-row-of-its-agent".slice(0, 56);
@@ -67,7 +70,7 @@ async function seed() {
     advances.push(id);
     await patchIssue(full.key, { advances });
   }
-  const child = await createIssue({ parent: full.key, project: "CORE", title: "A child" });
+  const child = await createIssue({ parent: full.key, project: "CORE", title: LONG_TITLE });
   await patchIssue(child.key, { external_links: pulls(40) });
   for (const title of ["First in the queue", "Second in the queue", "Third in the queue"]) {
     const queued = await createIssue({ project: "CORE", title });
@@ -281,6 +284,32 @@ for (const width of WIDTHS) {
     }
   });
 }
+
+// SLOW(>=2s): twelve priorities are seeded, a browser of its own starts, and an issue is read closed and opened.
+besideTouchTest(
+  `with a mouse beside touch at 1024 px, "+N", "Show fewer" and Edit priorities in an issue's Details take a 44 px press that meets no other control`,
+  async ({ besideTouch }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const { key } = await createIssue({ project: "CORE", title: "It advances twelve priorities" });
+    const advances: string[] = [];
+    for (const index of TWELVE) {
+      advances.push((await createPriority({ owner: "alice", title: `P ${index}` })).id);
+    }
+    await patchIssue(key, { advances });
+    const context = await asUser(besideTouch, "alice", { viewport: { height: 900, width: 1024 } });
+    try {
+      const page = await context.newPage();
+      await page.goto(`/issues/${key}`);
+      await openIssueDetails(page);
+      const buttons = page.getByTestId("issue-advances").getByRole("button");
+      await expectClear(buttons, 2, "the priorities of an issue at 1024 px, closed");
+      await buttons.and(page.locator(MORE)).click();
+      await expectClear(buttons, 2, "the priorities of an issue at 1024 px, opened");
+    } finally {
+      await context.close();
+    }
+  }
+);
 
 const LONG_EPIC =
   "An epic with a name as long as a whole line of a wide list, so that the parts that come after its name stand on another line";
