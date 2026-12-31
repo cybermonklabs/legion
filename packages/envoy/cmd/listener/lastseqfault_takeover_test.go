@@ -196,7 +196,7 @@ func TestLastSeqFaultTheTakeoverRecord(t *testing.T) {
 // Once the fault has cleared, the second listener runs lsfSweeps sweeps of the record's passes, as
 // the claim's own handover runs them on the listener that took the claim (startHandover,
 // runTakenRoleDrain, roleSetHandler, role_takeover.go), on its clock. Skipped and Effects are
-// read as in row A1; a handover pass copies a role message of any role (takenFrame),
+// read as in row A1; a handover pass copies a role message of any role (takeCheckedFrame),
 // and drops one stored before the record's base less its keep window (runTakeoverPass).
 func TestLastSeqFaultTheHandoverRecord(t *testing.T) {
 	subject := bus.HandoverSubject(lsfTakenRole, lsfPrevious, lsfSuccessor)

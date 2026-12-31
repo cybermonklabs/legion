@@ -15,6 +15,7 @@ import {
   inputClasses,
   linkHoverText,
   linkText,
+  pressClearance,
   textPrimaryOnCanvas,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
@@ -219,7 +220,7 @@ export function ArtifactHeader({
               </div>
             ) : null}
             {toolbar === undefined ? null : (
-              <div className="flex flex-wrap items-center gap-3">
+              <div className={`flex flex-wrap items-center gap-3 ${pressClearance}`}>
                 {!correctionIsOffered(artifact) ? null : (
                   <CorrectTitle
                     artifact={artifact}

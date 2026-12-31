@@ -116,7 +116,7 @@ export function DecisionCard({
     <article
       aria-current={selected ? "true" : undefined}
       aria-label={`Decision: ${heading}`}
-      className={`rounded-xl border p-3 text-sm shadow-sm ${
+      className={`rounded-lg border p-3 text-sm shadow-sm ${
         active ? `${selectedCardBorder} ${selectedCardBg}` : card
       } ${unsure ? `border-l-4 ${decisionUnsureBorder}` : ""}`}
       data-decision-unsure={unsure ? "true" : undefined}
