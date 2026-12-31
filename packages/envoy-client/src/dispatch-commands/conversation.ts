@@ -5,7 +5,6 @@ import {
   type CommentWriteResponse,
   type CreateCommentInput,
   DELIVERY_DUPLICATE_WINDOW_HOURS,
-  isIdPrefix,
   type Message,
   type MessageDelivery,
   type MessageDeliveryMode,
@@ -26,6 +25,7 @@ import {
 import { ToolInputError } from "../tool-input-errors";
 import { legionRunsPostedIssue, renderAdvice } from "./advice";
 import { movedApprovalLine, resolveReplyToAsk, setAskFollow } from "./asks";
+import { replyOwnerProblem } from "./check";
 import {
   type CommandContext,
   type DispatchToolResult,
@@ -44,6 +44,7 @@ import {
 } from "./failures";
 import { refuseUnplacedComment } from "./older-server";
 import {
+  commentRefOf,
   itemReplyTo,
   messageArgumentId,
   messageArgumentProblem,
@@ -564,6 +565,22 @@ async function directReplyCommand(
   );
 }
 
+async function refuseReplyOffOwner(
+  { args, client, input }: CommandContext,
+  owner: Owner,
+  resolved: ResolvedArtifact | undefined
+): Promise<void> {
+  const document = commentRefOf(optionalString(args, "reply_to") ?? "")?.artifact;
+  const sameDocument =
+    owner.kind !== "project" ||
+    document === undefined ||
+    document === optionalString(args, "artifact") ||
+    (await resolveArtifact(client, owner, document, { canonical: true })).artifact.id ===
+      resolved?.artifact.id;
+  const problem = replyOwnerProblem(input.args, owner, sameDocument);
+  if (problem !== undefined) throw new ToolInputError(input.tool, [problem]);
+}
+
 async function replyToComment(
   { args, client, input }: CommandContext,
   issue: () => string,
@@ -572,16 +589,6 @@ async function replyToComment(
   const target = itemReplyTo(args, "reply_to");
   if (target === undefined) return undefined;
   const { id } = target;
-  if (normalizeUUID(id) === undefined && !isIdPrefix(id)) {
-    if (!/^[0-9a-f]+$/i.test(id)) return target;
-    throw new ToolInputError(
-      input.tool,
-      [
-        `reply_to ${id} is too short: give the whole comment id, or at least its first 8 characters.`,
-      ],
-      { aboutAFlag: false }
-    );
-  }
   const [name, list] =
     resolved?.owner.kind === "project"
       ? [resolvedTopic(resolved).label, () => client.getArtifactComments(resolved.artifact.id)]
@@ -610,6 +617,7 @@ async function ownedComment(
     return owner.issue;
   };
   const anchored = resolved ? anchor(resolved.artifact, args) : undefined;
+  await refuseReplyOffOwner(context, owner, resolved);
   const replyTo = await replyToComment(context, issue, resolved);
   const replyToAskTarget = itemReplyTo(args, "reply_to_ask");
   const replyToAsk =

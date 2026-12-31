@@ -6,6 +6,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -118,15 +119,20 @@ func commandCallOf(command string, given goingtools.Arguments) commandCall {
 		if targets, named := goingtools.ArgumentList[json.RawMessage](call.arguments["mentions"]); named {
 			call.arguments["mentions"] = eachAs("target", targets)
 		}
-		call.splitReply("reply_to", "comment", "reply_to_block")
-		call.splitReply("reply_to_ask", "ask", "reply_to_block")
-		ask := call.text("reply_to_ask")
-		if id, whole := core.CommandUUID(ask); whole {
-			call.send("reply_to_ask", id)
-		} else if mentions.IsIDPrefix(ask) {
-			call.send("reply_to_ask", call.unresolved("reply_to_ask",
-				"the command looks for a short id among the open asks of the issue or document: give the ask's whole id"))
+		if link, held := commentLink(call.text("reply_to")); held {
+			call.send("reply_to", link.ID)
+			if link.Block != "" {
+				call.send("reply_to_block", link.Block)
+			}
 		}
+		call.splitReply("reply_to_ask", "ask", "reply_to_block")
+		if id, whole := core.CommandUUID(call.text("reply_to_ask")); whole {
+			call.send("reply_to_ask", id)
+		}
+		call.holdShortID("reply_to",
+			"the command looks for a short id among the comments of the issue or document: give the comment's whole id")
+		call.holdShortID("reply_to_ask",
+			"the command looks for a short id among the open asks of the issue or document: give the ask's whole id")
 	case "dispatch_message":
 		call.splitReply("in_reply_to", "message", "in_reply_to_block")
 		if link, held := dispatchLink(call.text("in_reply_to")); held && link.Kind == "message" {
@@ -209,6 +215,9 @@ func (call *commandCall) takeOwner(command string) {
 		return
 	}
 	if ref == "" {
+		if command == "dispatch_comment" {
+			call.takeOwnerOfReply()
+		}
 		return
 	}
 	named := "issue"
@@ -223,6 +232,20 @@ func (call *commandCall) takeOwner(command string) {
 	}
 	call.send(named, call.unresolved("ref",
 		"the command reads the issue, the project and the document of the call from ref: name them themselves"))
+}
+
+func (call *commandCall) takeOwnerOfReply() {
+	link, held := commentLink(call.text("reply_to"))
+	switch {
+	case !held:
+	case link.IssueKey != "":
+		call.send("issue", link.IssueKey)
+	default:
+		call.send("project", link.Project)
+		if call.text("artifact") == "" {
+			call.send("artifact", link.Document)
+		}
+	}
 }
 
 func ownerNotNamedStep() core.CapabilityStepAnswer {
@@ -279,6 +302,12 @@ func (call *commandCall) splitReply(argument, kind, block string) {
 	call.send(block, link.Block)
 }
 
+func (call *commandCall) holdShortID(argument, why string) {
+	if given := call.text(argument); mentions.IsIDPrefix(given) && refs.CanStartUUID(given) {
+		call.send(argument, call.unresolved(argument, why))
+	}
+}
+
 func (call *commandCall) text(argument string) string {
 	return call.arguments.Text(argument)
 }
@@ -319,6 +348,21 @@ func dispatchLink(value string) (text.Ref, bool) {
 	link, held := text.LocateSpan(value, text.Origins{}, false)
 	path, _, _ := strings.Cut(value, "#")
 	return link, held && strings.Contains(path, "/"+link.ID)
+}
+
+var commentOfDocument = regexp.MustCompile(`^dispatch://[A-Z][A-Z0-9]{1,9}/artifact/([^/]+)/comment/`)
+
+func commentLink(value string) (text.Ref, bool) {
+	link, held := dispatchLink(value)
+	if at := commentOfDocument.FindStringSubmatchIndex(value); at != nil {
+		name := value[at[2]:at[3]]
+		if _, fragment, _ := strings.Cut(name, "#"); strings.Contains(name, "@") || strings.HasPrefix(fragment, "b-") {
+			return text.Ref{}, false
+		}
+		link, held = dispatchLink(value[:at[2]] + "named" + value[at[3]:])
+		link.Document = name
+	}
+	return link, held && link.Pin == 0 && (link.Kind == "comment" || link.Kind == "block" && link.Item == "comment")
 }
 
 // findNamedTargets fills in the stand-ins that name a row, each once its caller is known to read

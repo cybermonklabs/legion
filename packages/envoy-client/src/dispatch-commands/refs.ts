@@ -214,9 +214,18 @@ export async function resolveIdPrefix<Item extends { readonly id: string }>(
 ): Promise<string> {
   const fullID = normalizeUUID(id);
   if (fullID !== undefined) return fullID;
-  if (!isIdPrefix(id)) {
+  const digits = id.replaceAll("-", "");
+  if (!isIdPrefix(id) || digits.length < 8) {
     throw new ToolInputError(tool, [
       `${kind} id ${id} must be a full uuid or a prefix of at least 8 hex characters`,
+    ]);
+  }
+  const hyphenated = digits
+    .replace(/^(.{8})(.{0,4})(.{0,4})(.{0,4})/, "$1-$2-$3-$4-")
+    .replace(/-+$/, "");
+  if (!`${hyphenated}-`.startsWith(id)) {
+    throw new ToolInputError(tool, [
+      `${kind} id ${id} must have the hyphens of a uuid in their places: write ${hyphenated}`,
     ]);
   }
   const prefix = id.toLowerCase();

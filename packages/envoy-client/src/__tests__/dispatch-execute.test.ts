@@ -1974,19 +1974,30 @@ describe("executeDispatchTool", () => {
   };
   const TWIN_COMMENT = "6f1d2c3b-0000-4f60-8b7c-9d0e1f2a3b4c";
   const OTHER_COMMENT = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+  const DOCUMENT_COMMENT = "6f1d2c3b-4a6f-4f60-8b7c-9d0e1f2a3b4c";
+  const DOCUMENT_TWIN = "6f1d2c3b-1111-4f60-8b7c-9d0e1f2a3b4c";
+  const SESSION_ISSUE_COMMENT = "6f1d2c3b-4a70-4f60-8b7c-9d0e1f2a3b4c";
   const threadsOfBothOwners = () =>
     recordingDispatch((method, path) => {
-      const listed = (owner: { readonly issue_key?: string; readonly artifact_id?: string }) =>
+      const listed = (
+        owner: { readonly issue_key?: string; readonly artifact_id?: string },
+        named: string,
+        twin: string
+      ) =>
         response([
           commentAt(OTHER_COMMENT, owner),
-          commentAt(NAMED_COMMENT, owner),
-          commentAt(TWIN_COMMENT, owner, { body: "", deleted_at: "2026-12-21T01:00:00Z" }),
+          commentAt(named, owner),
+          commentAt(twin, owner, { body: "", deleted_at: "2026-12-21T01:00:00Z" }),
         ]);
       switch (`${method} ${path}`) {
         case "GET /api/v1/issues/DSP-42/comments":
-          return listed({ issue_key: "DSP-42" });
+          return listed({ issue_key: "DSP-42" }, NAMED_COMMENT, TWIN_COMMENT);
         case "GET /api/v1/artifacts/doc-1/comments":
-          return listed({ artifact_id: "doc-1" });
+          return listed({ artifact_id: "doc-1" }, DOCUMENT_COMMENT, DOCUMENT_TWIN);
+        case "GET /api/v1/issues/LEGION-3/comments":
+          return response([commentAt(SESSION_ISSUE_COMMENT, { issue_key: "LEGION-3" })]);
+        case "POST /api/v1/issues/LEGION-3/comments":
+          return response({ id: "comment-2", issue_key: "LEGION-3", ask_id: null }, 201);
         case "GET /api/v1/projects/CORE/artifacts/runbook.md":
         case "GET /api/v1/projects/CORE/artifacts/runbook-md":
           return response(RUNBOOK);
@@ -2000,8 +2011,8 @@ describe("executeDispatchTool", () => {
       }
       throw new Error(`unexpected request: ${method} ${path}`);
     });
-  const ON_ISSUE = "/api/v1/issues/DSP-42/comments";
-  const ON_DOCUMENT = "/api/v1/artifacts/doc-1/comments";
+  const ON_ISSUE = { path: "/api/v1/issues/DSP-42/comments", id: NAMED_COMMENT };
+  const ON_DOCUMENT = { path: "/api/v1/artifacts/doc-1/comments", id: DOCUMENT_COMMENT };
 
   test.each([
     ["a unique start", { issue: "DSP-42", reply_to: "6f1d2c3b-4a" }, ON_ISSUE, undefined],
@@ -2037,7 +2048,7 @@ describe("executeDispatchTool", () => {
     ],
     [
       "a project document's comment reference",
-      { reply_to: `dispatch://CORE/artifact/runbook-md/comment/${NAMED_COMMENT}` },
+      { reply_to: `dispatch://CORE/artifact/runbook-md/comment/${DOCUMENT_COMMENT}` },
       ON_DOCUMENT,
       undefined,
     ],
@@ -2067,7 +2078,7 @@ describe("executeDispatchTool", () => {
     ],
   ])(
     "--reply-to sends the whole id of %s, though LEGION_ISSUE names another issue",
-    async (_, args, path, block) => {
+    async (_, args, { path, id }, block) => {
       const dispatch = threadsOfBothOwners();
 
       await sessionCall("dispatch_comment", { ...args, body: "Agreed." }, dispatch.fetchImpl);
@@ -2078,7 +2089,7 @@ describe("executeDispatchTool", () => {
           path,
           body: {
             body: "Agreed.",
-            reply_to: NAMED_COMMENT,
+            reply_to: id,
             ...(block === undefined ? {} : { reply_to_block: block }),
             actor: expect.anything(),
           },
@@ -2086,6 +2097,25 @@ describe("executeDispatchTool", () => {
       ]);
     }
   );
+
+  test("--reply-to looks up a start alone on LEGION_ISSUE", async () => {
+    const dispatch = threadsOfBothOwners();
+
+    await sessionCall(
+      "dispatch_comment",
+      { reply_to: "6f1d2c3b-4a", body: "Agreed." },
+      dispatch.fetchImpl
+    );
+
+    expect(dispatch.calls).toEqual([
+      { method: "GET", path: "/api/v1/issues/LEGION-3/comments" },
+      {
+        method: "POST",
+        path: "/api/v1/issues/LEGION-3/comments",
+        body: { body: "Agreed.", reply_to: SESSION_ISSUE_COMMENT, actor: expect.anything() },
+      },
+    ]);
+  });
 
   test.each([
     [
@@ -2096,7 +2126,7 @@ describe("executeDispatchTool", () => {
     [
       "several comments of a project document",
       { reply_to: "dispatch://CORE/artifact/runbook.md/comment/6f1d2c3b" },
-      `reply_to 6f1d2c3b names 2 comments on CORE/runbook-md: ${NAMED_COMMENT} (user sami: Is the dashboard still down?), ${TWIN_COMMENT} (user sami: deleted). Write more of the id.`,
+      `reply_to 6f1d2c3b names 2 comments on CORE/runbook-md: ${DOCUMENT_COMMENT} (user sami: Is the dashboard still down?), ${DOCUMENT_TWIN} (user sami: deleted). Write more of the id.`,
     ],
     [
       "no comment",
@@ -2106,7 +2136,7 @@ describe("executeDispatchTool", () => {
     [
       "too few characters",
       { issue: "DSP-42", reply_to: "6f1d2c3" },
-      "reply_to 6f1d2c3 is too short: give the whole comment id, or at least its first 8 characters.",
+      "comment id 6f1d2c3 must be a full uuid or a prefix of at least 8 hex characters",
     ],
   ])("--reply-to refuses a start that names %s, and posts nothing", async (_, args, problem) => {
     const dispatch = threadsOfBothOwners();
@@ -2140,7 +2170,50 @@ describe("executeDispatchTool", () => {
     [
       "a comment of another issue than --issue",
       { issue: "DSP-1", reply_to: `dispatch://DSP-42/comment/${NAMED_COMMENT}` },
-      `issue DSP-1 and reply_to dispatch://DSP-42/comment/${NAMED_COMMENT} name two issues`,
+      `issue DSP-1 and reply_to dispatch://DSP-42/comment/${NAMED_COMMENT} name two owners; --reply-to dispatch://DSP-42/comment/${NAMED_COMMENT} alone writes on DSP-42`,
+    ],
+    [
+      "a comment of another issue than --ref",
+      { ref: "dispatch://DSP-1", reply_to: "dispatch://DSP-42/comment/6f1d2c3b-4a" },
+      "ref dispatch://DSP-1 and reply_to dispatch://DSP-42/comment/6f1d2c3b-4a name two owners; --reply-to dispatch://DSP-42/comment/6f1d2c3b-4a alone writes on DSP-42",
+    ],
+    [
+      "a start without its hyphen",
+      { issue: "DSP-42", reply_to: "6f1d2c3b4a" },
+      "comment id 6f1d2c3b4a must have the hyphens of a uuid in their places: write 6f1d2c3b-4a",
+    ],
+    [
+      "a reference with a start whose hyphen is out of place",
+      { reply_to: "dispatch://DSP-42/comment/6f1d-2c3b4a5e" },
+      "comment id 6f1d-2c3b4a5e must have the hyphens of a uuid in their places: write 6f1d2c3b-4a5e",
+    ],
+    [
+      "a project document's comment beside --issue",
+      { issue: "ALP-8", reply_to: "dispatch://CORE/artifact/runbook/comment/c0000000" },
+      "issue ALP-8 and reply_to dispatch://CORE/artifact/runbook/comment/c0000000 name two owners; --reply-to dispatch://CORE/artifact/runbook/comment/c0000000 alone writes on CORE/runbook",
+    ],
+    [
+      "an issue's comment beside a project document",
+      {
+        project: "CORE",
+        artifact: "other",
+        reply_to: "dispatch://DSP-42/comment/c0000000",
+      },
+      "project CORE, artifact other and reply_to dispatch://DSP-42/comment/c0000000 name two owners; --reply-to dispatch://DSP-42/comment/c0000000 alone writes on DSP-42",
+    ],
+    [
+      "a comment of another project's document",
+      {
+        project: "OPS",
+        artifact: "runbook",
+        reply_to: "dispatch://CORE/artifact/runbook/comment/c0000000",
+      },
+      "project OPS, artifact runbook and reply_to dispatch://CORE/artifact/runbook/comment/c0000000 name two owners",
+    ],
+    [
+      "an id that is no comment id",
+      { issue: "DSP-42", reply_to: "not-a-comment-id" },
+      "comment id not-a-comment-id must be a full uuid or a prefix of at least 8 hex characters",
     ],
   ])("--reply-to refuses %s before any call", async (_, args, problem) => {
     const dispatch = threadsOfBothOwners();
@@ -2158,6 +2231,156 @@ describe("executeDispatchTool", () => {
     if (!(failure instanceof ToolInputError)) throw new Error("expected ToolInputError");
     expect(failure.problems).toEqual([expect.stringContaining(problem)]);
     expect(dispatch.calls).toEqual([]);
+  });
+
+  const threadsThatStartAlike = () => {
+    const document = (id: string, slug: string) => ({
+      ...RUNBOOK,
+      id,
+      slug,
+      name: `${slug}.md`,
+    });
+    const runbook = document("doc-1", "runbook");
+    const other = document("doc-2", "other");
+    return recordingDispatch((method, path) => {
+      const posted = { id: "comment-2", issue_key: null, ask_id: null };
+      switch (`${method} ${path}`) {
+        case "GET /api/v1/issues/resolve?ref=owner%2Frepo%235":
+          return response({ key: "ALP-8" });
+        case "GET /api/v1/projects/CORE/artifacts/runbook":
+        case "GET /api/v1/projects/CORE/artifacts/runbook.md":
+          return response(runbook);
+        case "GET /api/v1/projects/CORE/artifacts/other":
+          return response(other);
+        case "GET /api/v1/issues/ALP-8/comments":
+          return response([
+            commentAt("c0000000-0000-4000-8000-000000000001", { issue_key: "ALP-8" }),
+          ]);
+        case "GET /api/v1/issues/DSP-42/comments":
+          return response([
+            commentAt("c0000000-0000-4000-8000-000000000002", { issue_key: "DSP-42" }),
+          ]);
+        case "GET /api/v1/artifacts/doc-1/comments":
+          return response([
+            commentAt("c0000000-0000-4000-8000-000000000003", { artifact_id: "doc-1" }),
+          ]);
+        case "GET /api/v1/artifacts/doc-2/comments":
+          return response([
+            commentAt("c0000000-0000-4000-8000-000000000004", { artifact_id: "doc-2" }),
+          ]);
+        case "POST /api/v1/issues/ALP-8/comments":
+          return response({ ...posted, issue_key: "ALP-8" }, 201);
+        case "POST /api/v1/artifacts/doc-1/comments":
+        case "POST /api/v1/artifacts/doc-2/comments":
+          return response(posted, 201);
+      }
+      if (path.startsWith("/api/v2/projects/CORE/artifacts")) {
+        return response({ items: [runbook, other], limit: 200, offset: 0, total: 2 });
+      }
+      throw new Error(`unexpected request: ${method} ${path}`);
+    });
+  };
+
+  test.each([
+    [
+      "another document of the project",
+      { project: "CORE", artifact: "other" },
+      "dispatch://CORE/artifact/runbook/comment/c0000000",
+      "project CORE, artifact other",
+      "CORE/runbook",
+    ],
+    [
+      "another document than --artifact alone",
+      { artifact: "other" },
+      "dispatch://CORE/artifact/runbook/comment/c0000000",
+      "artifact other",
+      "CORE/runbook",
+    ],
+    [
+      "another document than the one a quote is in",
+      { artifact: "other", quote: "Restart the server." },
+      "dispatch://CORE/artifact/runbook/comment/c0000000",
+      "artifact other",
+      "CORE/runbook",
+    ],
+    [
+      "another document than --ref",
+      { ref: "dispatch://CORE/artifact/other" },
+      "dispatch://CORE/artifact/runbook/comment/c0000000",
+      "ref dispatch://CORE/artifact/other",
+      "CORE/runbook",
+    ],
+    [
+      "another issue than an external one",
+      { issue: "owner/repo#5" },
+      "dispatch://DSP-42/comment/c0000000",
+      "issue owner/repo#5",
+      "DSP-42",
+    ],
+  ])(
+    "--reply-to refuses a comment of %s before it looks up the start of its id",
+    async (_, selectors, replyTo, named, owner) => {
+      const dispatch = threadsThatStartAlike();
+
+      const failure = await sessionCall(
+        "dispatch_comment",
+        { ...selectors, reply_to: replyTo, body: "Agreed." },
+        dispatch.fetchImpl
+      ).then(
+        () => undefined,
+        (error: unknown) => error
+      );
+
+      expect(failure).toBeInstanceOf(ToolInputError);
+      if (!(failure instanceof ToolInputError)) throw new Error("expected ToolInputError");
+      expect(failure.problems).toEqual([
+        `${named} and reply_to ${replyTo} name two owners; --reply-to ${replyTo} alone writes on ${owner}`,
+      ]);
+      expect(dispatch.calls.filter(({ path }) => path.endsWith("/comments"))).toEqual([]);
+    }
+  );
+
+  test.each([
+    [
+      "a document named another way",
+      { project: "CORE", artifact: "runbook.md" },
+      "dispatch://CORE/artifact/runbook/comment/c0000000",
+      "/api/v1/artifacts/doc-1/comments",
+      "c0000000-0000-4000-8000-000000000003",
+    ],
+    [
+      "the document that --artifact alone names",
+      { artifact: "runbook" },
+      "dispatch://CORE/artifact/runbook/comment/c0000000",
+      "/api/v1/artifacts/doc-1/comments",
+      "c0000000-0000-4000-8000-000000000003",
+    ],
+    [
+      "the document that --artifact alone names another way",
+      { artifact: "runbook.md" },
+      "dispatch://CORE/artifact/runbook/comment/c0000000",
+      "/api/v1/artifacts/doc-1/comments",
+      "c0000000-0000-4000-8000-000000000003",
+    ],
+    [
+      "an external issue named by its key",
+      { issue: "owner/repo#5" },
+      "dispatch://ALP-8/comment/c0000000",
+      "/api/v1/issues/ALP-8/comments",
+      "c0000000-0000-4000-8000-000000000001",
+    ],
+  ])("--reply-to takes a comment of %s", async (_, selectors, replyTo, path, id) => {
+    const dispatch = threadsThatStartAlike();
+
+    await sessionCall(
+      "dispatch_comment",
+      { ...selectors, reply_to: replyTo, body: "Agreed." },
+      dispatch.fetchImpl
+    );
+
+    expect(dispatch.calls.filter(({ method }) => method === "POST")).toEqual([
+      { method: "POST", path, body: expect.objectContaining({ reply_to: id }) },
+    ]);
   });
 
   test("--reply-to beside a quote comments on the passage of LEGION_ISSUE's document", async () => {
@@ -16388,6 +16611,28 @@ describe("executeDispatchTool", () => {
       throw new Error(`unexpected request: ${pathname}`);
     };
 
+  async function uploadRefusal(content: string, stored: string): Promise<string> {
+    const posts: Array<Record<string, unknown>> = [];
+    const failure = await executeDispatchTool({
+      tool: "dispatch_artifact",
+      args: { issue: "DSP-42", name: "notes.md", content },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: storedSpellingFetch(stored, posts) as typeof fetch,
+    }).then(
+      () => undefined,
+      (error: unknown) => error
+    );
+
+    expect(failure).toBeInstanceOf(ToolInputError);
+    if (!(failure instanceof ToolInputError)) throw new Error("expected ToolInputError");
+    expect(posts).toEqual([]);
+    return failure.problems[0] ?? "";
+  }
+
   // If this test fails because it is brittle, delete it.
   test.each([
     ["#c-attribute-order", "c-attribute-order"],
@@ -16623,25 +16868,9 @@ describe("executeDispatchTool", () => {
   test("names each line that differs in both forms, past a line the store adds or drops", async () => {
     const content = "# Notes\nFirst.\n\n* one\n* two\n\nTitle\n=====\n\nLast.\n";
     const stored = "# Notes\n\nFirst.\n\n- one\n- two\n\n# Title\n\nLast.\n";
-    const posts: Array<Record<string, unknown>> = [];
 
-    const failure = await executeDispatchTool({
-      tool: "dispatch_artifact",
-      args: { issue: "DSP-42", name: "notes.md", content },
-      cwd: "/workspace",
-      host: "omp",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl: storedSpellingFetch(stored, posts) as typeof fetch,
-    }).then(
-      () => undefined,
-      (error: unknown) => error
-    );
+    const problem = await uploadRefusal(content, stored);
 
-    expect(failure).toBeInstanceOf(ToolInputError);
-    if (!(failure instanceof ToolInputError)) throw new Error("expected ToolInputError");
-    const problem = failure.problems[0] ?? "";
     expect(problem).toStartWith(
       'Dispatch stores this text under another spelling: the store writes a line 2, "".'
     );
@@ -16661,68 +16890,198 @@ describe("executeDispatchTool", () => {
         "--- the text Dispatch stores ---\n",
       ].join("\n")
     );
-    expect(posts).toEqual([]);
   });
 
   test("keeps the lines of a long text paired past a line the store adds", async () => {
     const given = Array.from({ length: 600 }, (_, n) => `* item ${n}`);
     const stored = given.map((item) => item.replace("*", "-"));
     stored.splice(20, 0, "");
-    const posts: Array<Record<string, unknown>> = [];
 
-    const failure = await executeDispatchTool({
-      tool: "dispatch_artifact",
-      args: { issue: "DSP-42", name: "notes.md", content: `${given.join("\n")}\n` },
-      cwd: "/workspace",
-      host: "omp",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl: storedSpellingFetch(`${stored.join("\n")}\n`, posts) as typeof fetch,
-    }).then(
-      () => undefined,
-      (error: unknown) => error
-    );
+    const problem = await uploadRefusal(`${given.join("\n")}\n`, `${stored.join("\n")}\n`);
 
-    expect(failure).toBeInstanceOf(ToolInputError);
-    if (!(failure instanceof ToolInputError)) throw new Error("expected ToolInputError");
-    const lines = (failure.problems[0] ?? "").split("\n");
+    const lines = problem.split("\n");
     const givenForms = given.map((item, n) => `given line ${n + 1}: "${item}"`);
     givenForms.splice(20, 0, "given: no line");
     expect(lines.filter((line) => line.startsWith("given"))).toEqual(givenForms);
     expect(lines.filter((line) => line.startsWith("stored"))).toEqual(
       stored.map((item, n) => `stored line ${n + 1}: "${item}"`)
     );
-    expect(posts).toEqual([]);
   });
 
-  test("quotes both forms of a long line around the character where they part", async () => {
-    const line = (word: string) =>
-      `${"one two three ".repeat(40)}${word}${" four five six".repeat(40)}`;
-    const window = (word: string) =>
-      `${JSON.stringify(line(word).slice(460, 660))} (cut before and after 200 of its 1123 characters)`;
-    const posts: Array<Record<string, unknown>> = [];
+  const filler = "one two three ".repeat(40);
+  const partOf = (line: string, from: number, to: number) =>
+    `${JSON.stringify(line.slice(from, to))} (characters ${from + 1} to ${to} of ${line.length})`;
 
-    const failure = await executeDispatchTool({
-      tool: "dispatch_artifact",
-      args: { issue: "DSP-42", name: "notes.md", content: `# Notes\n\n${line("old")}\n` },
-      cwd: "/workspace",
-      host: "omp",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl: storedSpellingFetch(`# Notes\n\n${line("new")}\n`, posts) as typeof fetch,
-    }).then(
-      () => undefined,
-      (error: unknown) => error
-    );
+  test("quotes both forms of a long line around each place where they part", async () => {
+    const url = `https://example.com/${"a".repeat(280)}`;
+    const line = (mark: string, link: string) =>
+      `${filler}${mark}bold${mark} ${filler.repeat(3)}${link} ${filler}end`;
+    const given = line("*", `<${url}>`);
+    const stored = line("_", `[${url}](${url})`);
 
-    expect(failure).toBeInstanceOf(ToolInputError);
-    if (!(failure instanceof ToolInputError)) throw new Error("expected ToolInputError");
-    expect(failure.problems[0]).toContain(
-      `\ngiven line 3: ${window("old")}\nstored line 3: ${window("new")}\n`
+    const problem = await uploadRefusal(`# Notes\n\n${given}\n`, `# Notes\n\n${stored}\n`);
+
+    expect(problem).toContain(
+      [
+        "\nEach line that differs, as given and as Dispatch stores it:",
+        `given line 3: ${partOf(given, 460, 666)}`,
+        `stored line 3: ${partOf(stored, 460, 666)}`,
+        `given line 3: ${partOf(given, 2147, 2348)}`,
+        `stored line 3: ${partOf(stored, 2147, 2348)}`,
+        `given line 3: ${partOf(given, 2448, 2649)}`,
+        `stored line 3: ${partOf(stored, 2448, 2951)}`,
+        "The text below is cut after ",
+      ].join("\n")
     );
-    expect(posts).toEqual([]);
+  });
+
+  test("quotes each given line of a long stored line where it parts", async () => {
+    const given = [`* ${filler}first`, `  ${filler}*last*`];
+    const stored = `- ${filler}first ${filler}_last_`;
+
+    const problem = await uploadRefusal(`${given.join("\n")}\n`, `${stored}\n`);
+
+    expect(problem).toContain(
+      [
+        "\nEach line that differs, as given and as Dispatch stores it:",
+        `given line 1: ${partOf(given[0] ?? "", 0, 101)}`,
+        `stored line 1: ${partOf(stored, 0, 101)}`,
+        `given line 1: ${partOf(given[0] ?? "", 467, 567)}`,
+        `given line 2: ${partOf(given[1] ?? "", 0, 101)}`,
+        `stored line 1: ${partOf(stored, 467, 667)}`,
+        `given line 2: ${partOf(given[1] ?? "", 462, 568)}`,
+        `stored line 1: ${partOf(stored, 1028, 1134)}`,
+        "--- the text Dispatch stores ---",
+      ].join("\n")
+    );
+  });
+
+  test("quotes the whole of a long line that the store writes", async () => {
+    const line = `[1]: ${filler}end`;
+
+    const problem = await uploadRefusal("# Notes\n", `# Notes\n${line}\n`);
+
+    expect(problem).toContain(`\ngiven: no line\nstored line 2: ${JSON.stringify(line)}\n`);
+  });
+
+  test.each([
+    [
+      "a wrapped list item with its one stored line",
+      "* Read the plan before you\n  start the work.\n* Run the tests.\n* Push the branch.\n",
+      "- Read the plan before you start the work.\n- Run the tests.\n- Push the branch.\n",
+      [
+        'given line 1: "* Read the plan before you"',
+        'given line 2: "  start the work."',
+        'stored line 1: "- Read the plan before you start the work."',
+        'given line 3: "* Run the tests."',
+        'stored line 2: "- Run the tests."',
+        'given line 4: "* Push the branch."',
+        'stored line 3: "- Push the branch."',
+      ],
+    ],
+    [
+      "a wrapped item whose first line is the shorter one",
+      "* a\n  long rest of the item\n* b\n",
+      "- a long rest of the item\n- b\n",
+      [
+        'given line 1: "* a"',
+        'given line 2: "  long rest of the item"',
+        'stored line 1: "- a long rest of the item"',
+        'given line 3: "* b"',
+        'stored line 2: "- b"',
+      ],
+    ],
+    [
+      "each underlined heading with its own stored heading",
+      "One\n===\nTwo\n===\nThree\n===\n",
+      "# One\n\n# Two\n\n# Three\n",
+      [
+        'given line 1: "One"',
+        'stored line 1: "# One"',
+        'given line 2: "==="',
+        "stored: no line",
+        "given: no line",
+        'stored line 2: ""',
+        'given line 3: "Two"',
+        'stored line 3: "# Two"',
+        'given line 4: "==="',
+        "stored: no line",
+        "given: no line",
+        'stored line 4: ""',
+        'given line 5: "Three"',
+        'stored line 5: "# Three"',
+        'given line 6: "==="',
+        "stored: no line",
+      ],
+    ],
+    [
+      "a heading's underline with no line, though the store keeps a rule that reads the same",
+      "Title\n---\n\n***\n",
+      "## Title\n\n---\n",
+      [
+        'given line 1: "Title"',
+        'stored line 1: "## Title"',
+        'given line 2: "---"',
+        "stored: no line",
+        'given line 4: "***"',
+        'stored line 3: "---"',
+      ],
+    ],
+    [
+      "a wrapped item with the stored line that adds words to it",
+      "* Mail <me@example.com>\n  or <you@example.com> now.\n* b\n",
+      "- Mail [me@example.com](mailto:me@example.com) or [you@example.com](mailto:you@example.com) now.\n- b\n",
+      [
+        'given line 1: "* Mail <me@example.com>"',
+        'given line 2: "  or <you@example.com> now."',
+        'stored line 1: "- Mail [me@example.com](mailto:me@example.com) or [you@example.com](mailto:you@example.com) now."',
+        'given line 3: "* b"',
+        'stored line 2: "- b"',
+      ],
+    ],
+    [
+      "each line that a lone carriage return ends with its own stored line",
+      "* one\r* two\r* three\n",
+      "- one\n- two\n- three\n",
+      [
+        'given line 1: "* one\\r"',
+        'stored line 1: "- one"',
+        'given line 2: "* two\\r"',
+        'stored line 2: "- two"',
+        'given line 3: "* three"',
+        'stored line 3: "- three"',
+      ],
+    ],
+    [
+      "a line of only punctuation with the one the store writes for it",
+      "Before.\n\n***\n* one\n",
+      "Before.\n\n---\n- one\n",
+      [
+        'given line 3: "***"',
+        'stored line 3: "---"',
+        'given line 4: "* one"',
+        'stored line 4: "- one"',
+      ],
+    ],
+  ])("pairs %s", async (_, content, stored, listed) => {
+    const problem = await uploadRefusal(content, stored);
+
+    expect(problem).toContain(
+      [
+        "\nEach line that differs, as given and as Dispatch stores it:",
+        ...listed,
+        "--- the text Dispatch stores ---\n",
+      ].join("\n")
+    );
+  });
+
+  test("lists no line when only the characters that end the lines differ", async () => {
+    const problem = await uploadRefusal("one\r\ntwo\n", "one\rtwo\n");
+
+    expect(problem).toStartWith(
+      "Dispatch stores this text under another spelling: each line reads the same, but the characters that end the lines differ. Send the text Dispatch stores"
+    );
+    expect(problem).not.toContain("Each line that differs");
   });
 
   test("names a long word by a window from the character where its spellings differ", async () => {
