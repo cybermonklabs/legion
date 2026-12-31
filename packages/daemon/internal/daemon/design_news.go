@@ -412,7 +412,7 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 			if err != nil {
 				return err
 			}
-			if waits {
+			if waits && !(judgeFault("the-look-asks-only-for-the-architect") && start.Role != claim.RoleArchitect) && !judgeFault("the-look-never-asks") {
 				continue
 			}
 			request.Claim = named

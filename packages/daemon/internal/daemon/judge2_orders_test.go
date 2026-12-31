@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"os"
@@ -32,11 +33,28 @@ import (
 
 // j2Agent is an agent that takes its tasks by command: the root's architect or its tester.
 type j2Agent struct {
-	name     string
-	role     claim.Role
-	token    claim.Token
+	name  string
+	role  claim.Role
+	token claim.Token
+	told  []j2Told
+	entry int64
+}
+
+// j2Told names a record of what an agent was told: of its own as the root's architect, or as the holder of an issue.
+type j2Told struct {
+	issue    string
 	audience record.DesignAudience
-	entry    int64
+}
+
+// j2News is what a message tells: for each record the version, and for each the number of the opening.
+type j2News map[string]int
+
+func (n j2News) of(kind string, told j2Told) int {
+	return n[kind+" of "+told.issue+"'s "+string(told.audience)]
+}
+
+func (n j2News) add(kind, issue string, audience record.DesignAudience, number int) {
+	n[kind+" of "+issue+"'s "+string(audience)] = number
 }
 
 type j2Heard struct {
@@ -44,8 +62,7 @@ type j2Heard struct {
 	key       string
 	agent     *j2Agent
 	text      string
-	version   int
-	opening   int
+	news      j2News
 	lost      bool
 	confirmed bool
 }
@@ -84,9 +101,13 @@ type j2Orders struct {
 	gateMove bool
 }
 
-func j2New(t *testing.T, seed uint64) *j2Orders {
+func j2New(t *testing.T, seed uint64, withChild bool) *j2Orders {
 	t.Helper()
-	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Implementing})
+	members := []pathMember{{key: pathRoot, at: phase.Implementing}}
+	if withChild {
+		members = append(members, pathMember{key: pathChild, parent: pathRoot, at: phase.Reviewing})
+	}
+	r := newNewsPathRig(t, 4, members...)
 	o := &j2Orders{newsPathRig: r, seed: seed, rnd: rand.New(rand.NewPCG(seed, 8609)), news: map[claim.Token][]byte{},
 		noLook: map[*j2Agent]bool{}, approved: 4, latest: 4, logs: &syncBuffer{}}
 	r.runner.log = slog.New(slog.NewTextHandler(o.logs, nil))
@@ -105,8 +126,16 @@ func j2New(t *testing.T, seed uint64) *j2Orders {
 		return task, news, err
 	}
 	r.runner.reportSender = o.send
-	architect := &j2Agent{name: "architect", role: claim.RoleArchitect, token: mustClaimToken(t, pathRoot, claim.RoleArchitect), audience: record.AudienceArchitect}
-	tester := &j2Agent{name: "tester", role: claim.RoleTester, token: mustClaimToken(t, pathRoot, claim.RoleTester), audience: record.AudienceHolder, entry: 1}
+	architect := &j2Agent{name: "architect", role: claim.RoleArchitect, token: mustClaimToken(t, pathRoot, claim.RoleArchitect), told: []j2Told{{pathRoot, record.AudienceArchitect}}}
+	tester := &j2Agent{name: "tester", role: claim.RoleTester, token: mustClaimToken(t, pathRoot, claim.RoleTester), told: []j2Told{{pathRoot, record.AudienceHolder}}, entry: 1}
+	if withChild {
+		r.told(pathChild, record.AudienceHolder, 4)
+		r.complete(pathChild)
+		if at := readIssue(t, r.pool, pathChild).Phase; at != phase.Accepting {
+			t.Fatalf("UNKNOWN: the child stands in %s, want accepting", at)
+		}
+		architect.told = append(architect.told, j2Told{pathChild, record.AudienceHolder})
+	}
 	o.agents = []*j2Agent{architect, tester}
 	return o
 }
@@ -126,7 +155,7 @@ func (o *j2Orders) report() {
 	}
 	var said strings.Builder
 	for _, h := range o.heard {
-		fmt.Fprintf(&said, "\n  row %d key %s to %s: version %d opening %d lost=%t confirmed=%t: %.160q", h.row, h.key, h.agent.name, h.version, h.opening, h.lost, h.confirmed, h.text)
+		fmt.Fprintf(&said, "\n  row %d key %s to %s: %v lost=%t confirmed=%t: %.160q", h.row, h.key, h.agent.name, h.news, h.lost, h.confirmed, h.text)
 	}
 	logs := strings.Split(o.logs.String(), "\n")
 	if len(logs) > 60 {
@@ -171,7 +200,7 @@ func (o *j2Orders) send(_ context.Context, msg notify.Message) error {
 		o.note("    Envoy does not answer for row %d", o.running)
 		return err
 	}
-	h := &j2Heard{row: o.running, key: msg.IdempotencyKey, agent: to, text: msg.Text}
+	h := &j2Heard{row: o.running, key: msg.IdempotencyKey, agent: to, text: msg.Text, news: j2News{}}
 	var carried record.DeliveryNews
 	if news := o.news[to.token]; len(news) > 0 {
 		if err := json.Unmarshal(news, &carried); err != nil {
@@ -182,7 +211,7 @@ func (o *j2Orders) send(_ context.Context, msg notify.Message) error {
 	gate := facts.Gates[record.DesignStepSpec]
 	open := (record.TreeGate{Steps: facts.Steps, Rows: facts.Gates}).Open()
 	for _, item := range carried.Items {
-		h.version = item.To
+		h.news.add("version", item.Issue, item.Audience, item.To)
 		if gate.ApprovedVersion == nil || *gate.ApprovedVersion != item.To {
 			o.bad("row %d tells %s of version %d while %v is approved", o.running, to.name, item.To, gate.ApprovedVersion)
 		}
@@ -191,7 +220,7 @@ func (o *j2Orders) send(_ context.Context, msg notify.Message) error {
 		}
 	}
 	for _, opening := range carried.Openings {
-		h.opening = opening.Seq
+		h.news.add("opening", opening.Issue, opening.Audience, opening.Seq)
 		if !opening.Closed && !strings.Contains(msg.Text, "The design gate of LEGION-800 opened") {
 			o.bad("row %d records opening %d as told and says %q", o.running, opening.Seq, msg.Text)
 		}
@@ -200,7 +229,7 @@ func (o *j2Orders) send(_ context.Context, msg notify.Message) error {
 		o.bad("row %d says %q while the gate stands open=%t", o.running, msg.Text, open)
 	}
 	o.heard = append(o.heard, h)
-	o.note("    %s hears row %d: version %d opening %d", to.name, o.running, h.version, h.opening)
+	o.note("    the %s hears row %d: %v", to.name, o.running, h.news)
 	if o.lose > 0 {
 		o.lose--
 		h.lost = true
@@ -553,17 +582,16 @@ func (o *j2Orders) breaksTheNextFinish() {
 
 type j2Before struct {
 	stopped bool
-	version int
-	owed    bool
-	seq     int
-	heard   int
+	told    map[j2Told]record.DesignTold
 }
 
 func (o *j2Orders) before(a *j2Agent) j2Before {
 	c, _, found := o.claimOf(a)
-	told := o.toldOf(pathRoot, a.audience)
-	took, _ := told.Took(record.DesignStepSpec)
-	return j2Before{stopped: found && c.StopHolds() && c.State == supervise.StateQueued, version: took, owed: told.OpeningOwed, seq: told.Opening, heard: len(o.heard)}
+	told := map[j2Told]record.DesignTold{}
+	for _, of := range a.told {
+		told[of] = o.toldOf(of.issue, of.audience)
+	}
+	return j2Before{stopped: found && c.StopHolds() && c.State == supervise.StateQueued, told: told}
 }
 
 // check is what has to hold after each event.
@@ -603,20 +631,26 @@ func (o *j2Orders) check(before map[*j2Agent]j2Before, mayStart bool) {
 		if was.stopped && !mayStart && found && (!c.StopHolds() || c.State != supervise.StateQueued) {
 			o.bad("the %s that a person stopped is %s, and its stop holds=%t", a.name, c.State, c.StopHolds())
 		}
-		told := o.toldOf(pathRoot, a.audience)
-		took, _ := told.Took(record.DesignStepSpec)
-		if took > was.version && !slices.ContainsFunc(o.heard, func(h *j2Heard) bool { return h.agent == a && h.version == took }) {
-			o.bad("the %s counts as told of version %d, and no message said it", a.name, took)
-		}
-		if was.owed && !told.OpeningOwed && !o.gateMove && !slices.ContainsFunc(o.heard, func(h *j2Heard) bool { return h.agent == a && h.opening == was.seq }) {
-			o.bad("the %s counts as told of opening %d, and no message said it", a.name, was.seq)
-		}
-		owed := owedNews.ArchitectOwed()
-		if a.audience == record.AudienceHolder {
-			_, owed = owedNews.Member(pathRoot)
-		}
-		if owed && found && looks == 0 && len(waiting) == 0 && len(starts) == 0 && !o.noLook[a] {
-			o.bad("the %s, which is %s, is owed news (told of version %d of %d, opening owed %t), and no row will look again", a.name, c.State, took, o.approved, told.OpeningOwed)
+		for _, of := range a.told {
+			told, before := o.toldOf(of.issue, of.audience), was.told[of]
+			took, _ := told.Took(record.DesignStepSpec)
+			took0, _ := before.Took(record.DesignStepSpec)
+			heard := func(kind string, number int) bool {
+				return slices.ContainsFunc(o.heard, func(h *j2Heard) bool { return h.agent == a && h.news.of(kind, of) == number })
+			}
+			if took > took0 && !heard("version", took) {
+				o.bad("the %s counts as told of version %d for %v, and no message said it", a.name, took, of)
+			}
+			if before.OpeningOwed && !told.OpeningOwed && !o.gateMove && !heard("opening", before.Opening) {
+				o.bad("the %s counts as told of opening %d for %v, and no message said it", a.name, before.Opening, of)
+			}
+			owed := owedNews.ArchitectOwed()
+			if of.audience == record.AudienceHolder {
+				_, owed = owedNews.Member(of.issue)
+			}
+			if owed && found && looks == 0 && len(waiting) == 0 && len(starts) == 0 && !o.noLook[a] {
+				o.bad("the %s, which is %s, is owed news for %v (told of version %d of %d, opening owed %t), and no row will look again", a.name, c.State, of, took, o.approved, told.OpeningOwed)
+			}
 		}
 	}
 	if len(rows) > 14 {
@@ -767,38 +801,40 @@ func (o *j2Orders) drain() {
 func (o *j2Orders) atRest() {
 	o.t.Helper()
 	facts := o.facts()
+	if gate := facts.Gates[record.DesignStepSpec]; gate.ApprovedVersion == nil || *gate.ApprovedVersion != o.approved {
+		o.bad("UNKNOWN: the record's approved version is %v, the test's is %d", gate.ApprovedVersion, o.approved)
+	}
 	for _, a := range o.agents {
-		told := o.toldOf(pathRoot, a.audience)
-		if took, _ := told.Took(record.DesignStepSpec); took != o.approved || told.OpeningOwed {
-			o.bad("at rest the %s was told of version %d and is owed an opening=%t; version %d is approved", a.name, took, told.OpeningOwed, o.approved)
-		}
-		if gate := facts.Gates[record.DesignStepSpec]; gate.ApprovedVersion == nil || *gate.ApprovedVersion != o.approved {
-			o.bad("UNKNOWN: the record's approved version is %v, the test's is %d", gate.ApprovedVersion, o.approved)
-		}
 		var heard []*j2Heard
 		for _, h := range o.heard {
 			if h.agent == a {
 				heard = append(heard, h)
 			}
 		}
-		if o.approved > 4 && !slices.ContainsFunc(heard, func(h *j2Heard) bool { return h.version == o.approved }) {
-			o.bad("the %s never heard of version %d", a.name, o.approved)
+		for _, of := range a.told {
+			told := o.toldOf(of.issue, of.audience)
+			if took, _ := told.Took(record.DesignStepSpec); took != o.approved || told.OpeningOwed {
+				o.bad("at rest the %s was told of version %d for %v and is owed an opening=%t; version %d is approved", a.name, took, of, told.OpeningOwed, o.approved)
+			}
+			if o.approved > 4 && !slices.ContainsFunc(heard, func(h *j2Heard) bool { return h.news.of("version", of) == o.approved }) {
+				o.bad("the %s never heard of version %d for %v", a.name, o.approved, of)
+			}
 		}
 		for i, first := range heard {
 			for _, next := range heard[i+1:] {
-				if first.key == next.key {
-					if first.version != next.version || first.opening != next.opening {
-						o.bad("the %s got (version %d, opening %d) and (version %d, opening %d) under one key %s: Envoy drops the second", a.name,
-							first.version, first.opening, next.version, next.opening, first.key)
+				same := maps.Equal(first.news, next.news)
+				switch {
+				case first.key == next.key && !same:
+					o.bad("the %s got %v and %v under one key %s: Envoy drops the second", a.name, first.news, next.news, first.key)
+				case first.key == next.key:
+				case same && len(first.news) > 0:
+					o.bad("the %s hears %v twice under the keys %s and %s", a.name, first.news, first.key, next.key)
+				case first.confirmed:
+					for what, number := range next.news {
+						if number <= first.news[what] {
+							o.bad("the %s hears %s %d under the key %s after %d was confirmed under %s", a.name, what, number, next.key, first.news[what], first.key)
+						}
 					}
-					continue
-				}
-				if first.version == next.version && first.opening == next.opening && first.version+first.opening > 0 {
-					o.bad("the %s hears (version %d, opening %d) twice under the keys %s and %s", a.name, first.version, first.opening, first.key, next.key)
-				}
-				if first.confirmed && (next.version > 0 && next.version <= first.version || next.opening > 0 && next.opening <= first.opening) {
-					o.bad("the %s hears (version %d, opening %d) under the key %s after (version %d, opening %d) was confirmed under %s", a.name, next.version, next.opening, next.key,
-						first.version, first.opening, first.key)
 				}
 			}
 		}
@@ -819,7 +855,7 @@ func (o *j2Orders) atRest() {
 		}
 		for i, first := range says {
 			for _, next := range says[i+1:] {
-				if first.confirmed && first.key != next.key || first.key != next.key && first.version == next.version && first.opening == next.opening {
+				if first.confirmed && first.key != next.key || first.key != next.key && maps.Equal(first.news, next.news) {
 					o.bad("the architect hears %q under the keys %s (confirmed %t) and %s", own.words, first.key, first.confirmed, next.key)
 				}
 			}
@@ -868,7 +904,7 @@ func j2Seeds(t *testing.T, fallback int) int {
 }
 
 func j2Run(t *testing.T, seed uint64, events int, deaths bool) {
-	o := j2New(t, seed)
+	o := j2New(t, seed, seed%3 == 0)
 	o.sets()
 	for range events {
 		o.step(deaths)
@@ -880,7 +916,7 @@ func j2Run(t *testing.T, seed uint64, events int, deaths bool) {
 	o.report()
 	heard, news := len(o.heard), 0
 	for _, h := range o.heard {
-		if h.version+h.opening > 0 {
+		if len(h.news) > 0 {
 			news++
 		}
 	}
@@ -917,7 +953,7 @@ func TestJudge2AFailedArchitectsNewsIsNotLost(t *testing.T) {
 	for _, replaced := range []bool{false, true} {
 		t.Run(fmt.Sprintf("a newer version while it is failed=%t", replaced), func(t *testing.T) {
 			t.Parallel()
-			o := j2New(t, 1)
+			o := j2New(t, 1, false)
 			o.sets()
 			architect := o.agents[0]
 			o.propose()
@@ -953,7 +989,7 @@ func TestJudge2AFailedArchitectsNewsIsNotLost(t *testing.T) {
 				rows(record.OutboxKindDesignChanges)
 				rows(record.OutboxKindAgentMessage)
 			}
-			told := o.toldOf(pathRoot, architect.audience)
+			told := o.toldOf(pathRoot, record.AudienceArchitect)
 			if took, _ := told.Took(record.DesignStepSpec); took != o.approved || told.OpeningOwed {
 				o.bad("the architect runs again and was told of version %d, owed an opening=%t, want version %d; %d rows wait", took, told.OpeningOwed, o.approved, len(o.queued()))
 			}

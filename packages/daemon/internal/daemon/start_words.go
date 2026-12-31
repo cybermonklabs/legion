@@ -96,8 +96,8 @@ func (r *outbox) queueStartWords(row record.OutboxRow, payload record.SuperviseR
 			return err
 		}
 		next := message
-		if waits {
-			if words.own == "" || payload.News {
+		if waits && !(judgeFault("task-ignores-waiting-news") && words.own != "") {
+			if words.own == "" || payload.News || judgeFault("own-words-dropped") {
 				return nil
 			}
 			if next, err = says(startNews{task: words.own, roundNamed: payload.RoundNamed}); err != nil {
@@ -118,6 +118,9 @@ func (r *outbox) queueNewsLook(ctx context.Context, tx pgx.Tx, tree string) erro
 	if err != nil {
 		return err
 	}
+	if judgeFault("a-look-joins-one-that-ran") {
+		return record.QueueDesignNews(ctx, r.records, tx, tree, r.now().UTC())
+	}
 	return r.records.Enqueue(ctx, tx, look)
 }
 
@@ -130,7 +133,7 @@ func (r *outbox) lookAfterNews(ctx context.Context, tx pgx.Tx, row record.Outbox
 		return fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 	}
 	message, ok := payload.(record.AgentMessage)
-	if !ok || message.Holds == nil || len(message.Holds.News) == 0 || message.Holds.NewsOnly && !alsoOfNewsAlone {
+	if !ok || message.Holds == nil || len(message.Holds.News) == 0 || message.Holds.NewsOnly && !alsoOfNewsAlone || judgeFault("no-look-after-a-task-with-news") && !message.Holds.NewsOnly {
 		return nil
 	}
 	issue, err := r.records.Issue(ctx, tx, row.Issue)
@@ -176,7 +179,7 @@ func newsAsLastSent(news []byte, last *record.FirstPublish) ([]byte, error) {
 	if err := json.Unmarshal([]byte(last.Payload), &sent); err != nil {
 		return nil, fmt.Errorf("read the news of the last send of a start's words: %w", err)
 	}
-	if sent.Tree == nil {
+	if sent.Tree == nil || judgeFault("the-tree-is-read-again") {
 		return news, nil
 	}
 	return withTree(news, sent.Tree)
@@ -187,9 +190,12 @@ func (r *outbox) wordsToSend(ctx context.Context, row record.OutboxRow, text str
 	if last != nil && last.Message == text {
 		return *last, nil
 	}
+	if last != nil && judgeFault("other-words-keep-the-key") {
+		return record.FirstPublish{Message: text, Payload: string(news), DedupeKey: last.DedupeKey}, nil
+	}
 	key := record.OutboxPublishKey(row.ID, row.CreatedAt)
 	said := text
-	if last != nil {
+	if last != nil && !judgeFault("the-key-forgets-the-key-before") {
 		said = last.DedupeKey + "\n" + text
 	}
 	sum := sha256.Sum256([]byte(said))
@@ -209,6 +215,9 @@ func (r *outbox) wordsToSend(ctx context.Context, row record.OutboxRow, text str
 
 func (r *outbox) stoppedByCommand(start record.OwedHolder) bool {
 	held := start.Run.Claim
+	if judgeFault("a-stop-is-not-seen-by-the-look") {
+		return false
+	}
 	return held.StopHolds() && r.supervisor != nil && r.supervisor.deps.TaskByCommand != nil &&
 		r.supervisor.deps.TaskByCommand(supervise.Claim{Token: start.Token, Role: held.Role, Generation: held.Launch, Pending: held.Pending})
 }
@@ -217,6 +226,9 @@ func (r *outbox) queueNewsMessage(ctx context.Context, tx pgx.Tx, facts record.N
 	words, err := r.newsOfStart(ctx, tx, facts, start.Issue, request, start.Token)
 	if err != nil || !words.says {
 		return err
+	}
+	if judgeFault("news-of-a-stopped-agent-is-not-marked-as-news-alone") {
+		request.News = false
 	}
 	message, err := r.startMessage(start.Issue.Key, request, &supervise.RequestDeliver{Generation: request.Generation}, words)
 	if err != nil {
@@ -263,7 +275,7 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 		stored.News = news
 		d, why, err = machine.DeliveryHolds(ctx, stored)
 	}
-	if err == nil && why == "" && stored.NewsOnly && len(stored.News) > 0 {
+	if err == nil && why == "" && (stored.NewsOnly || judgeFault("a-task-is-replaced-by-newer-news")) && len(stored.News) > 0 {
 		why, err = r.newsReplaced(ctx, held.Tree, row.Issue, message, token)
 	}
 	switch {
@@ -292,6 +304,9 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 			return err
 		case sent && len(d.News) > 0:
 			return &finishedWith{news: func(ctx context.Context, tx pgx.Tx) error {
+				if judgeFault("told-of-the-news-of-now") {
+					return store.TellDesignNews(ctx, tx, fmt.Sprintf("outbox row %d", row.ID), d.News, r.now().UTC())
+				}
 				return store.TellDesignNews(ctx, tx, fmt.Sprintf("outbox row %d", row.ID), []byte(words.Payload), r.now().UTC())
 			}}
 		case sent:
@@ -345,7 +360,7 @@ func (r *outbox) newsReplaced(ctx context.Context, tree, issue string, message r
 			return item.Issue == owed.Issue && item.Audience == owed.Audience && item.Agent == owed.Agent &&
 				item.Step == owed.Step && item.Artifact == owed.Artifact && item.To != owed.To
 		})
-	}) || slices.ContainsFunc(openings, func(owed record.DeliveryOpening) bool {
+	}) || !judgeFault("a-newer-opening-replaces-nothing") && slices.ContainsFunc(openings, func(owed record.DeliveryOpening) bool {
 		return slices.ContainsFunc(carried.Openings, func(opening record.DeliveryOpening) bool {
 			return opening.Issue == owed.Issue && opening.Audience == owed.Audience && opening.Agent == owed.Agent && opening.Seq != owed.Seq
 		})
@@ -375,7 +390,7 @@ func (r *outbox) newsWaits(ctx context.Context, tx pgx.Tx, issue string, token c
 		if err != nil {
 			return false, err
 		}
-		if waiting == token {
+		if waiting == token && !(judgeFault("two-names-are-two-agents") && string(agent.Claim) != "" && agent.Role != claim.RoleArchitect) {
 			return true, nil
 		}
 	}
