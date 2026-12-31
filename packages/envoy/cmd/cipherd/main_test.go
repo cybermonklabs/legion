@@ -389,7 +389,7 @@ func TestTheRequestMachineCarriesTheMintSources(t *testing.T) {
 		if mintSources != "" {
 			want["GCP_READER"] = source
 		}
-		m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+		m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, nil)
 		if !maps.Equal(m.GoogleMintSources, want) {
 			t.Errorf("with BROKER_SERVICE_ACCOUNT_MINT_SOURCES=%q the request Machine's GoogleMintSources = %v, want %v", mintSources, m.GoogleMintSources, want)
 		}
