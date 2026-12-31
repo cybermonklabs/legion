@@ -56,11 +56,23 @@ export async function markRead(key: string, seq: number): Promise<void> {
   );
 }
 
+export async function stepRecords(key: string): Promise<Json[]> {
+  const tasks: Json[] = [];
+  for (;;) {
+    const page = await must(
+      "GET",
+      `/api/v2/issues/${key}/step-tasks?limit=200&offset=${tasks.length}`,
+      { cookie: sessions.alice }
+    );
+    const items: Json[] = page.items ?? [];
+    tasks.push(...items);
+    if (items.length === 0 || tasks.length >= page.total)
+      return tasks.flatMap((task) => task.steps ?? []);
+  }
+}
+
 export async function stepRecord(key: string, id: string): Promise<Json | undefined> {
-  const steps = await must("GET", `/api/v1/issues/${key}/steps`, { cookie: sessions.alice });
-  for (const task of steps.tasks ?? [])
-    for (const run of task.steps ?? []) if (run.id === id) return run;
-  return undefined;
+  return (await stepRecords(key)).find((run) => run.id === id);
 }
 
 export const withoutChanged = (payload: Json) => {

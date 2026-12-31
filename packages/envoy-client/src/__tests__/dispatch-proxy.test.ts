@@ -2138,6 +2138,11 @@ function refusedRequests(): readonly RefusedRequest[] {
       names: "issue-update",
     },
     {
+      what: "PATCH /api/v2/issues/DSP-1",
+      send: sent("PATCH", "/api/v2/issues/DSP-1", json, JSON.stringify({ title: "Renamed" })),
+      names: "issue-update",
+    },
+    {
       what: "DELETE /api/v1/issues/DSP-1",
       send: sent("DELETE", "/api/v1/issues/DSP-1"),
       names: "api",

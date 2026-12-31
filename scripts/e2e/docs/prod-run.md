@@ -43,7 +43,7 @@ Share only sanitized excerpts; raw logs are private run material.
 ## Reading acceptance records
 
 `bun scripts/e2e/prod-run-judge.ts run-1 < evidence.json` judges a run of the joined task's one merge, and `run-2` a run of two merges; [`prod-run-judge.md`](prod-run-judge.md) lists each rule.
-`evidence.json` contains the independently transcribed plan's task IDs and role words in `plan`, the native `/steps` response in `steps`, and task-keyed copy and pull request inventories in `copies` and `prHeads`.
+`evidence.json` contains the independently transcribed plan's task IDs and role words in `plan`, the issue's key and the items of every page of its `GET /api/v2/issues/{key}/step-tasks` in `steps.issue` and `steps.tasks`, and task-keyed copy and pull request inventories in `copies` and `prHeads`.
 Use the actual default branch in `defaultBranch`.
 In `merges` retain each task, pull request number, base, merge commit SHA, merge time and landed paths.
 For `early`, retain the time the daemon applied that merge in `appliedAt`, not the GitHub merge time.

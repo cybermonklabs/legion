@@ -23,7 +23,7 @@ export async function newIssue(title: string, who = sessions.alice): Promise<str
     (
       await must(
         "POST",
-        "/api/v1/issues",
+        "/api/v2/issues",
         { cookie: who },
         { project: options.project, spec: "A run.\n", title }
       )

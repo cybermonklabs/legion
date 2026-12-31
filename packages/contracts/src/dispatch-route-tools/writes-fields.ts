@@ -17,6 +17,19 @@ const CREATE_INHERITED_P0_RULE =
   "The new issue's project daemon must use dispatch_token_broker with controller_p0 on. " +
   "The architect must prove its session if the parent's project requires proven sessions.";
 
+const LONGEST_REPO_LABEL = "repo:".length + 39 + "/".length + 100;
+
+function mayBeImportedRepoLabel(label: unknown): boolean {
+  if (typeof label !== "string") return false;
+  const sent = label.trim();
+  return sent.length <= LONGEST_REPO_LABEL && sent.toLowerCase().startsWith("repo:");
+}
+
+function labelsBesideTheImported(labels: readonly unknown[]): readonly unknown[] {
+  const imported = labels.findIndex(mayBeImportedRepoLabel);
+  return labels.filter((_, index) => index !== imported);
+}
+
 export const issueFieldWrites = ({
   ISSUE_REFERENCE,
   BOARD_NEIGHBOUR_REFUSAL,
@@ -235,9 +248,14 @@ export const issueFieldWrites = ({
           )
           .optional(),
         labels: z
-          .array(z.string({ min: 1, max: ISSUE_LABEL_MAX }), { max: MAX_ISSUE_LABELS })
+          .array(z.string({ min: 1, max: ISSUE_LABEL_MAX, exempt: mayBeImportedRepoLabel }), {
+            max: MAX_ISSUE_LABELS,
+            counted: labelsBesideTheImported,
+          })
           .describe(
-            `Replace the label set. Supply at most ${MAX_ISSUE_LABELS} labels, each up to ${ISSUE_LABEL_MAX} UTF-16 units. Use labels or labels_add, not both.`
+            `Replace the label set. Supply at most ${MAX_ISSUE_LABELS} labels, each up to ${ISSUE_LABEL_MAX} UTF-16 units. ` +
+              "The issue's own imported repository label is exempt from both limits when you send it back. " +
+              "Use labels or labels_add, not both."
           )
           .optional(),
         labels_add: z
@@ -365,7 +383,7 @@ export const issueFieldWrites = ({
         "Make an issue wait for the named issues. Concurrent writes to other links are preserved. " +
         "The result lists all blockers, the keys added, and the keys already present. " +
         `On BLOCKED_BY_INPUT, check for an invalid, hidden or self-reference. The write may not leave more than ${MAX_ISSUE_BLOCKERS} blockers in total. ` +
-        "On DEPENDENCY_CYCLE, choose links that do not make the issue wait on itself, and whose check reads at most 1,024 issue trees. " +
+        "On ISSUE_CYCLE, choose links that do not make the issue wait on itself, and whose check reads at most 1,024 issue trees. " +
         "On ISSUE_CLOSED, reopen the issue first. A refusal leaves all links unchanged. " +
         "An older server without this command leaves all links unchanged and exits 1. " +
         "To replace a blocker, add the new one before running dispatch issue blocker remove. If the cap prevents the addition, keep the old link.",

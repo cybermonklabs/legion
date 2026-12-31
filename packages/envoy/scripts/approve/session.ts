@@ -104,7 +104,7 @@ async function setup(): Promise<void> {
   if (project.status !== 201 && project.status !== 200)
     fail(`the project: ${JSON.stringify(project)}`);
   const issue = await described(
-    await box("POST", "/api/v1/issues", {
+    await box("POST", "/api/v2/issues", {
       project: "APV",
       title: "A document to approve",
       spec: "# Approve check\n\nThe document a session approves through Cipher's proxy.\n",
