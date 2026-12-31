@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { appendFileSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createConnection, createServer } from "node:net";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -9,10 +10,11 @@ import {
   type JudgeFacts,
 } from "../../skills/owner-proxy/scripts/lib/judge-packet.ts";
 import {
+  type DispatchRefusal,
   type DispatchReplay,
   type DispatchTrace,
   earlierRecords,
-  makeReplayDispatch,
+  makeDatedDispatch,
   servedValue,
   verifyJudgeReads,
 } from "./judge-replay";
@@ -40,13 +42,22 @@ export interface PreparedReplay {
 
 const EARLY_READS = ["owner_proxy_facts", "dispatch_decision_support", "owner_proxy_instructions"];
 
-interface AttemptOptions {
+const UNCAPTURED: Partial<Record<DispatchRefusal, true>> = {
+  miss: true,
+  unavailable: true,
+  postdated: true,
+  tape: true,
+};
+
+export interface AttemptOptions {
   checkout: string;
   output: string;
   model: string;
   answerSentinels: string[];
   omp?: string;
   evidenceCut?: ReplayEvidenceCut;
+  readDispatchAt?: (path: string) => Promise<unknown>;
+  requireCompleteDispatch?: boolean;
 }
 
 interface Verdict {
@@ -176,11 +187,6 @@ export async function runProductionAttempt(
   const shim = `#!${process.execPath}\nimport { serveHistoricalDispatch } from ${JSON.stringify(pathToFileURL(import.meta.path).href)};\nawait serveHistoricalDispatch(Bun.argv.slice(2));\n`;
   await Promise.all([
     writeFile(join(bin, "dispatch"), shim, { mode: 0o700 }),
-    writeFile(
-      join(root, "dispatch.json"),
-      JSON.stringify({ ...input.dispatch, reads: support, withheld, askedAt: item.evidence_at }),
-      { mode: 0o600 }
-    ),
     writeFile(join(packetDir, "facts.json"), JSON.stringify(input.facts), { mode: 0o600 }),
     writeFile(join(packetDir, "argument.json"), JSON.stringify(input.argument), { mode: 0o600 }),
     writeFile(
@@ -203,11 +209,26 @@ export async function runProductionAttempt(
       { mode: 0o600 }
     ),
   ]);
+  const served: DispatchTrace[] = [];
+  const dated = makeDatedDispatch(
+    { ...input.dispatch, reads: support, withheld, askedAt: item.evidence_at },
+    {
+      target: item,
+      answer: readAudit.answer,
+      argument: readAudit.argument,
+      labels: readAudit.labels,
+      earlier: readAudit.earlier,
+      readAt: opts.readDispatchAt,
+      log: (row) => served.push(row),
+    }
+  );
+  const lane = await mkdtemp(join(tmpdir().length > 80 ? "/tmp" : tmpdir(), "owner-proxy-"));
+  const socket = join(lane, "s");
   const work = { ...item, mode: "shadow", entry_id: null, free_at: null, packetDir };
   const env: NodeJS.ProcessEnv = {
     PATH: `${bin}:${process.env.PATH ?? ""}`,
     XDG_STATE_HOME: root,
-    OWNER_PROXY_REPLAY_ROOT: root,
+    OWNER_PROXY_REPLAY_SOCKET: socket,
   };
   for (const key of [
     "HOME",
@@ -226,23 +247,43 @@ export async function runProductionAttempt(
     if (process.env[key] !== undefined) env[key] = process.env[key];
   }
   if (opts.omp) env.OWNER_PROXY_OMP = resolve(opts.omp);
-  const proc = Bun.spawn(
-    [process.execPath, launcher, "judge", "--config", config, "--work-json", "-"],
-    {
-      cwd: checkout,
-      env,
-      stdin: new Blob([JSON.stringify(work)]),
-      stdout: "pipe",
-      stderr: "pipe",
-      timeout: 21 * 60_000,
-    }
-  );
-  const [out, err, code] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
-  await writeFile(join(root, "launcher.stderr"), err, { mode: 0o600 });
+  let closeReplay: (() => Promise<void>) | undefined;
+  let out: string;
+  let code: number;
+  try {
+    closeReplay = await listenForReplay(socket, dated.serve, (args) =>
+      served.push({
+        operation: args.join(" "),
+        servedAt: item.evidence_at,
+        refused: "The judge stopped waiting for the read",
+        refusal: "unavailable",
+      })
+    );
+    const proc = Bun.spawn(
+      [process.execPath, launcher, "judge", "--config", config, "--work-json", "-"],
+      {
+        cwd: checkout,
+        env,
+        stdin: new Blob([JSON.stringify(work)]),
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 21 * 60_000,
+      }
+    );
+    let err: string;
+    [out, err, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    await writeFile(join(root, "launcher.stderr"), err, { mode: 0o600 });
+  } finally {
+    await closeReplay?.();
+    await rm(lane, { recursive: true, force: true });
+    await writeFile(trace, served.map((row) => `${JSON.stringify(row)}\n`).join(""), {
+      mode: 0o600,
+    });
+  }
   if (code !== 0) throw new Error(`Production judge exited ${code}. See ${root}`);
   const { session } = JSON.parse(out);
   if (typeof session !== "string" || !/^[a-f0-9-]{36}$/.test(session))
@@ -267,9 +308,6 @@ export async function runProductionAttempt(
     throw new Error(`The production first verdict does not match its commitment. See ${root}`);
   }
   const directory = join(root, "legion/owner-proxy/judges", session);
-  const served: DispatchTrace[] = (await Bun.file(trace).exists())
-    ? jsonLines(await readFile(trace, "utf8"))
-    : [];
   const tools = jsonLines<Parameters<typeof verifyJudgeReads>[0]["tools"][number]>(
     await readFile(join(directory, "reads.jsonl"), "utf8")
   );
@@ -277,12 +315,22 @@ export async function runProductionAttempt(
   try {
     reads = verifyJudgeReads({
       ...readAudit,
+      earlier: [...readAudit.earlier, ...dated.earlier],
       fixedAt: first.verdict_before_at,
       dispatch: served,
       tools,
     });
   } catch (error) {
     throw new Error(`${error instanceof Error ? error.message : String(error)}. See ${root}`);
+  }
+  const uncaptured = served.filter((row) => row.refusal && UNCAPTURED[row.refusal]);
+  const unsafe = served.find((row) => row.refusal === "evidence");
+  if (opts.requireCompleteDispatch && unsafe) throw new Error(`${unsafe.refused}. See ${root}`);
+  if (opts.requireCompleteDispatch && uncaptured.length) {
+    const named = [...new Set(uncaptured.map((row) => `${row.operation} (${row.refusal})`))];
+    throw new Error(
+      `The replay left dated Dispatch reads uncaptured: ${named.join(", ")}. See ${root}`
+    );
   }
   const missing = EARLY_READS.filter(
     (name) =>
@@ -316,17 +364,85 @@ export async function runProductionAttempt(
   };
 }
 
+async function listenForReplay(
+  path: string,
+  serve: (args: string[]) => Promise<unknown>,
+  abandoned: (args: string[]) => void
+): Promise<() => Promise<void>> {
+  const pending = new Set<Promise<void>>();
+  const server = createServer((connection) => {
+    const chunks: Buffer[] = [];
+    let closed = false;
+    connection.on("error", () => {});
+    connection.on("close", () => {
+      closed = true;
+    });
+    connection.on("data", (chunk: Buffer) => {
+      chunks.push(chunk);
+      const received = Buffer.concat(chunks);
+      const end = received.indexOf(10);
+      if (end < 0) return;
+      connection.removeAllListeners("data");
+      const line = received.subarray(0, end).toString("utf8");
+      let args: string[];
+      try {
+        const parsed: unknown = JSON.parse(line);
+        args =
+          Array.isArray(parsed) && parsed.every((arg) => typeof arg === "string") ? parsed : [line];
+      } catch {
+        args = [line];
+      }
+      const answered = serve(args)
+        .then(
+          (value) => ({ value }),
+          (error) => ({ refused: error instanceof Error ? error.message : String(error) })
+        )
+        .then((reply) => {
+          if (closed) abandoned(args);
+          else connection.end(`${JSON.stringify(reply)}\n`);
+        });
+      pending.add(answered);
+      void answered.then(
+        () => pending.delete(answered),
+        () => {
+          pending.delete(answered);
+          abandoned(args);
+        }
+      );
+    });
+  });
+  const listening = Promise.withResolvers<void>();
+  server.once("error", listening.reject);
+  server.listen(path, () => listening.resolve());
+  await listening.promise;
+  return async () => {
+    server.close();
+    await Promise.all(pending);
+  };
+}
+
 export async function serveHistoricalDispatch(args: string[]) {
-  const root = process.env.OWNER_PROXY_REPLAY_ROOT;
-  if (!root) throw new Error("Historical Dispatch needs its private replay directory");
-  const data: DispatchReplay = await Bun.file(join(root, "dispatch.json")).json();
-  try {
-    const output = makeReplayDispatch(data, (row) =>
-      appendFileSync(join(root, "dispatch.jsonl"), `${JSON.stringify(row)}\n`, { mode: 0o600 })
-    )(args);
-    console.log(typeof output === "string" ? output : JSON.stringify(output));
-  } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
+  const socket = process.env.OWNER_PROXY_REPLAY_SOCKET;
+  if (!socket) throw new Error("Historical Dispatch needs its private replay socket");
+  const answered = Promise.withResolvers<{ value?: unknown; refused?: string }>();
+  const chunks: Buffer[] = [];
+  const connection = createConnection(socket, () => {
+    connection.write(`${JSON.stringify(args)}\n`);
+  });
+  connection.on("data", (chunk: Buffer) => chunks.push(chunk));
+  connection.on("end", () => {
+    try {
+      answered.resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+    } catch (error) {
+      answered.reject(error);
+    }
+  });
+  connection.on("error", answered.reject);
+  const reply = await answered.promise;
+  if (reply.refused !== undefined) {
+    console.error(reply.refused);
     process.exitCode = 1;
+    return;
   }
+  console.log(typeof reply.value === "string" ? reply.value : JSON.stringify(reply.value));
 }

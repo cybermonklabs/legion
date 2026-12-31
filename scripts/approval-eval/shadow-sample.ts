@@ -4,6 +4,7 @@ import {
   type SampleAnswer,
   type ShadowKind,
 } from "../../skills/owner-proxy/scripts/lib/sample-draw.ts";
+import { compareReplayTimes, replayNanoseconds } from "./replay-time";
 import { clopperPearsonUpper, DEFAULT_CONFIDENCE } from "./stats";
 
 export type {
@@ -45,7 +46,8 @@ export async function scoreShadow(
   answers: readonly SampleAnswer[],
   kind: ShadowKind,
   owner: string,
-  agrees: (sample: OpenedSample, answer: SampleAnswer) => Promise<boolean>
+  agrees: (sample: OpenedSample, answer: SampleAnswer) => Promise<boolean>,
+  order: "timestamp" | "journal" = "timestamp"
 ) {
   if (!owner) throw new Error("An owner identity is required for attribution");
   const who = owner.toLowerCase();
@@ -58,7 +60,8 @@ export async function scoreShadow(
       !sample.ask ||
       sampleAsks.has(sample.ask) ||
       fixSample(sample.item, sample.fixedAt).hash !== sample.hash ||
-      !(Date.parse(sample.fixedAt) < Date.parse(sample.openedAt))
+      replayNanoseconds(sample.openedAt) === null ||
+      (order === "timestamp" && !(compareReplayTimes(sample.fixedAt, sample.openedAt) < 0))
     ) {
       throw new Error(`Invalid or duplicated shadow commitment for ${sample.item.key}`);
     }
@@ -70,9 +73,9 @@ export async function scoreShadow(
         response.actor.act == null &&
         response.actor.id.toLowerCase() === who &&
         response.user.toLowerCase() === who &&
-        Date.parse(sample.openedAt) < Date.parse(response.at)
+        compareReplayTimes(sample.openedAt, response.at) < 0
     );
-    own.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+    own.sort((a, b) => compareReplayTimes(a.at, b.at));
     const answer = own[0];
     if (!answer) {
       unansweredAsks.push(sample.ask);

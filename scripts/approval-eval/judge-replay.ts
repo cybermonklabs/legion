@@ -1,3 +1,4 @@
+import { decisionReadPath } from "../../skills/owner-proxy/scripts/lib/judge-reader-tools.ts";
 import {
   type EarlierRecord,
   OWN_TEXT,
@@ -16,12 +17,63 @@ export interface DispatchReplay {
   withheld?: string[];
 }
 
+export type DispatchRefusal =
+  | "request"
+  | "undated"
+  | "later"
+  | "postdated"
+  | "withheld"
+  | "tape"
+  | "miss"
+  | "source"
+  | "unavailable"
+  | "evidence";
+
 export interface DispatchTrace {
   operation: string;
   servedAt: string;
   versionAt?: string;
   value?: unknown;
   refused?: string;
+  refusal?: DispatchRefusal;
+  read?: string;
+}
+
+export class ReplayRefusal extends Error {
+  constructor(
+    readonly refusal: DispatchRefusal,
+    message: string
+  ) {
+    super(message);
+  }
+}
+
+export class DispatchSourceRefusal extends Error {
+  constructor(
+    message: string,
+    readonly status?: number
+  ) {
+    super(message);
+  }
+}
+
+export function dispatchSocketReader(socket: string | undefined) {
+  if (socket === undefined) return undefined;
+  if (!socket.startsWith("/"))
+    throw new Error("The dated Dispatch read socket needs an absolute path");
+  return async (path: string): Promise<unknown> => {
+    const response = await fetch(`http://dispatch${path}`, {
+      unix: socket,
+      method: "GET",
+      redirect: "error",
+      signal: AbortSignal.timeout(40_000),
+    });
+    const detail = `Dated Dispatch returned HTTP ${response.status} for ${path}`;
+    if (response.status === 404 || response.status === 410)
+      throw new DispatchSourceRefusal(detail, response.status);
+    if (!response.ok) throw new Error(detail);
+    return await response.json();
+  };
 }
 
 /** The key a dated read is recorded and served under: the API path with its query sorted. */
@@ -147,6 +199,7 @@ export function makeReplayDispatch(
   return (args: string[]): unknown => {
     let operation = args.join(" ");
     let servedAt = data.askedAt;
+    let read: string | undefined;
     try {
       const [command, flag, value, asOf, time] = args;
       if (command === "whoami" && (args.length === 1 || (args.length === 2 && flag === "--json"))) {
@@ -160,24 +213,37 @@ export function makeReplayDispatch(
         value?.startsWith("/api/v1/")
       ) {
         const url = new URL(value, "https://example.invalid");
+        if (value.split("?")[0] !== url.pathname)
+          throw new ReplayRefusal("request", "A replay API read needs a canonical path");
         const date = url.searchParams.getAll("as_of");
         const until = url.searchParams.getAll("until");
         const historyRoute = /^\/api\/v1\/me\/(?:answers|reviews)$/.test(url.pathname);
-        if (historyRoute && date.length === 0 && until.length === 1 && until[0]) {
+        const bound =
+          historyRoute && date.length === 0 && until.length === 1 && until[0] ? "until" : "as_of";
+        if (bound === "until") {
           servedAt = until[0];
           url.searchParams.delete("until");
         } else {
           if (date.length !== 1 || !date[0] || until.length > 1)
-            throw new Error("A replay API read needs one as_of time");
+            throw new ReplayRefusal("undated", "A replay API read needs one as_of time");
           servedAt = date[0];
         }
         if (until.length && !(compareReplayTimes(until[0], servedAt) <= 0)) {
-          throw new Error("Read window until is later than as_of or cannot be dated");
+          throw new ReplayRefusal(
+            compareReplayTimes(until[0], servedAt) > 0 ? "later" : "undated",
+            "Read window until is later than as_of or cannot be dated"
+          );
         }
         url.searchParams.delete("as_of");
         operation = replayOperation(`${url.pathname}${url.search}`);
         if (withheld.some((id) => new RegExp(`^/api/v1/asks/${id}(?:/|$)`).test(url.pathname)))
-          throw new Error("The ask under judgement is withheld from the replay");
+          throw new ReplayRefusal(
+            "withheld",
+            "The ask under judgement is withheld from the replay"
+          );
+        const source = new URL(operation, "https://example.invalid");
+        source.searchParams.append(bound, servedAt);
+        read = `${source.pathname}${source.search}`;
       } else if (
         command === "doc-read" &&
         flag === "--ref" &&
@@ -189,15 +255,142 @@ export function makeReplayDispatch(
         operation = `doc-read ${value}`;
         servedAt = time;
       } else {
-        throw new Error("The replay accepts only explicitly dated Dispatch reads");
+        throw new ReplayRefusal(
+          "request",
+          "The replay accepts only explicitly dated Dispatch reads"
+        );
       }
+      if (replayNanoseconds(servedAt) === null)
+        throw new ReplayRefusal("undated", "Cannot date the evidence");
+      if (compareReplayTimes(servedAt, data.askedAt) > 0)
+        throw new ReplayRefusal("later", "Requested read is later than the decision request");
+      if (
+        !versions.some(
+          (entry) => entry.key === operation && compareReplayTimes(entry.at, servedAt) <= 0
+        )
+      )
+        throw new ReplayRefusal("miss", "No dated version at the requested time");
       const result = servedValue(JSON.parse(history.read(operation, servedAt)), withheld);
       log({ operation, servedAt, versionAt: history.reads.at(-1)?.versionAt, value: result });
       return result;
     } catch (error) {
-      log({ operation, servedAt, refused: error instanceof Error ? error.message : String(error) });
+      const refusal = error instanceof ReplayRefusal ? error.refusal : "tape";
+      log({
+        operation,
+        servedAt,
+        refused: error instanceof Error ? error.message : String(error),
+        refusal,
+        ...(refusal === "miss" && read ? { read } : {}),
+      });
       throw error;
     }
+  };
+}
+
+const RECORD_TIMES = ["at", "created_at", "edited_at", "answered_at", "updated_at"];
+
+function laterRecord(node: unknown, servedAt: string): boolean {
+  if (Array.isArray(node)) return node.some((child) => laterRecord(child, servedAt));
+  if (typeof node !== "object" || node === null) return false;
+  return Object.entries(node).some(([key, child]) =>
+    RECORD_TIMES.includes(key) && typeof child === "string"
+      ? compareReplayTimes(child, servedAt) > 0
+      : laterRecord(child, servedAt)
+  );
+}
+
+export interface DatedDispatchOptions {
+  target: { id: string; issue?: string };
+  answer: string[];
+  argument: string[];
+  labels?: string[];
+  earlier?: EarlierRecord[];
+  readAt?: (path: string) => Promise<unknown>;
+  log?: (row: DispatchTrace) => void;
+}
+
+export function makeDatedDispatch(data: DispatchReplay, options: DatedDispatchOptions) {
+  const { target, answer, argument, labels = [], readAt, log = () => {} } = options;
+  const known = options.earlier ?? [];
+  const withheld = data.withheld ?? [];
+  const earlier: EarlierRecord[] = [];
+  const pending: DispatchTrace[] = [];
+  const tape = makeReplayDispatch(data, (row) => pending.push(row));
+  const hidden = "Dispatch could not serve the dated read";
+
+  async function fromSource(
+    source: (path: string) => Promise<unknown>,
+    miss: DispatchTrace,
+    read: string
+  ): Promise<unknown> {
+    const { operation, servedAt } = miss;
+    const refuse = (refusal: DispatchRefusal, detail: string, told = hidden): never => {
+      log({ operation, servedAt, read, refused: detail, refusal });
+      throw new ReplayRefusal(refusal, told);
+    };
+    try {
+      decisionReadPath(read, servedAt);
+    } catch {
+      return refuse(
+        "miss",
+        `${miss.refused}; the dated source serves only decision reader routes`,
+        miss.refused
+      );
+    }
+    let value: unknown;
+    try {
+      value = await source(read);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      if (error instanceof DispatchSourceRefusal) {
+        return refuse(
+          "source",
+          detail,
+          `Dispatch refused the dated read${error.status ? ` (HTTP ${error.status})` : ""}`
+        );
+      }
+      return refuse("unavailable", detail);
+    }
+    if (value === undefined) return refuse("unavailable", "The dated source returned no value");
+    if (laterRecord(value, servedAt))
+      return refuse("postdated", "The dated source returned a record dated after its read");
+    const served = servedValue(value, withheld);
+    const shown = earlierRecords({
+      target,
+      requestedAt: data.askedAt,
+      sources: [],
+      reads: [{ operation, at: servedAt, value: served }],
+    });
+    try {
+      new ReplayRead(data.askedAt, [], {
+        answer,
+        argument,
+        labels,
+        earlier: [...known, ...shown],
+      }).packet(operation, JSON.stringify(served));
+    } catch (error) {
+      return refuse("evidence", error instanceof Error ? error.message : String(error));
+    }
+    earlier.push(...shown);
+    log({ operation, servedAt, versionAt: servedAt, read, value: served });
+    return served;
+  }
+
+  return {
+    earlier,
+    async serve(args: string[]): Promise<unknown> {
+      try {
+        const value = tape(args);
+        for (const row of pending.splice(0)) log(row);
+        return value;
+      } catch (error) {
+        const [miss] = pending.splice(0);
+        if (readAt && miss?.refusal === "miss" && miss.read)
+          return fromSource(readAt, miss, miss.read);
+        if (miss) log(miss);
+        throw error;
+      }
+    },
   };
 }
 

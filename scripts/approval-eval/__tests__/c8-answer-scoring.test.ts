@@ -160,7 +160,11 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',model:'
 
 test("C8 retries an UNKNOWN without a code notice and retains only request-valid cached votes", async () => {
   const run = await fixture("unknown", [
-    item("plain", "Keep the cache?"),
+    {
+      ...item("plain", "Keep the cache?"),
+      decisionRequestedAt: "2026-01-03T00:00:00.000001Z",
+      answeredAt: "2026-01-03T00:00:00.000002Z",
+    },
     item("code", "Review src/cache.ts?"),
   ]);
   expect(await runC8(run.args)).toBe(1);
@@ -318,15 +322,15 @@ test("C8 grades a recommended label against matching owner words when no option 
     expect(report.kinds.question.arms[arm]).toMatchObject({ agreed: 1, cases: 1 });
 }, 30000);
 
-test("C8 sends blank answer words, not ACTION, through substantive comparison", async () => {
-  for (const crlf of [false, true]) {
+for (const ending of ["LF", "CRLF"] as const) {
+  test(`C8 sends blank answer words, not ACTION, through substantive comparison (${ending})`, async () => {
     const answer = act
       .replace("ANSWER: Proceed", "ANSWER:\nAnswer continuation remains in the full response.")
       .replace("\nBASIS:", "\nAction continuation remains in the full response.\nBASIS:")
       .concat("\n- Basis continuation.\nLocal ledger: judgement recorded.")
-      .replaceAll("\n", crlf ? "\r\n" : "\n");
+      .replaceAll("\n", ending === "CRLF" ? "\r\n" : "\n");
     const run = await fixture(
-      `empty-words-${crlf}`,
+      `empty-words-${ending}`,
       [{ ...item("empty-words", "Which cache choice?"), words: "Keep it." }],
       answer
     );
@@ -351,5 +355,5 @@ test("C8 sends blank answer words, not ACTION, through substantive comparison", 
     const report = await Bun.file(join(run.out, "c8.json")).json();
     expect(report.votes).toHaveLength(9);
     expect(report.votes.every((vote: { valid: boolean }) => vote.valid)).toBe(true);
-  }
-}, 30000);
+  }, 90000);
+}

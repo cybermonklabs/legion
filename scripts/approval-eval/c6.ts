@@ -148,6 +148,7 @@ export async function runC6(args: string[]): Promise<number> {
       "new-facts": { type: "string" },
       "new-facts-sha256": { type: "string" },
       "source-acts": { type: "string" },
+      "dispatch-read-socket": { type: "string" },
       "models-file": { type: "string" },
     },
   });

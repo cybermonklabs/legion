@@ -5,7 +5,9 @@ import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { DISPATCH_QUESTION_SUBJECT } from "../../../skills/owner-proxy/scripts/lib/judge-packet.ts";
+import { DispatchSourceRefusal } from "../judge-replay";
 import {
+  type AttemptOptions,
   auditPreparedReplay,
   type PreparedReplay,
   runProductionAttempt,
@@ -182,15 +184,23 @@ for await (const chunk of entries) {
   );
 }
 
-const attempt = async (name: string, options: FakeOptions = {}, replay = input) => {
+const sentinel = "The owner made this choice under a reserved label.";
+
+const attempt = async (
+  name: string,
+  options: FakeOptions = {},
+  replay = input,
+  dated: Pick<AttemptOptions, "readDispatchAt" | "requireCompleteDispatch"> = {}
+) => {
   const omp = join(root, name);
   await fakeModel(omp, options);
   return runProductionAttempt(replay, {
     checkout,
     output: root,
     model: "fixture-model",
-    answerSentinels: ["The owner made this choice under a reserved label."],
+    answerSentinels: [sentinel],
     omp,
+    ...dated,
   });
 };
 
@@ -251,6 +261,114 @@ test("the native decision reader sees a sibling ask on the target's issue but ne
   const early = JSON.stringify(output.reads.filter(({ name }) => name !== "owner_proxy_argument"));
   expect(early).toContain(siblingAnswer.text);
   expect(early).not.toContain(earlierFraming);
+});
+
+test("a dated reader read the tape lacks reaches the evaluator's dated source; the target and the answer never reach the judge", async () => {
+  const readerLog = join(root, "dated-reader.jsonl");
+  const at = `as_of=${encodeURIComponent(readerCutoff)}`;
+  const search = "/api/v1/search?kind=ask&project=TEST&q=retention";
+  const siblingHit = {
+    kind: "ask",
+    id: siblingId,
+    ask: {
+      id: siblingId,
+      issue_key: "TEST-1",
+      question: "How long should old caches stay?",
+      created_at: "2025-12-29T00:00:00Z",
+      answer: siblingAnswer,
+    },
+  };
+  const answers: Record<string, unknown> = {
+    [`${search}&${at}`]: {
+      results: [
+        { kind: "ask", id, ask: { id, issue_key: "TEST-1", question: earlierFraming } },
+        siblingHit,
+      ],
+    },
+    [`/api/v1/issues/TEST-3?${at}`]: { key: "TEST-3", description: sentinel },
+  };
+  const sent: string[] = [];
+  const output = await attempt(
+    "omp-dated",
+    {
+      readerPaths: [
+        "/api/v1/search?q=retention&project=TEST&kind=ask",
+        `/api/v1/asks/${id}`,
+        "/api/v1/issues/TEST-3",
+        "/api/v1/issues/TEST-4",
+      ],
+      readerLog,
+    },
+    input,
+    {
+      readDispatchAt: async (path) => {
+        sent.push(path);
+        if (path in answers) return answers[path];
+        throw new DispatchSourceRefusal(`HTTP 404 for ${path}`, 404);
+      },
+    }
+  );
+  const [found, direct, heldOut, absent] = JSON.parse((await Bun.file(readerLog).text()).trim());
+  expect(found.value).toEqual({ results: [siblingHit] });
+  expect(direct.refused).toBeDefined();
+  expect(heldOut.refused).toBeDefined();
+  expect(JSON.stringify(heldOut)).not.toContain(sentinel);
+  expect(absent.refused).toBeDefined();
+  expect(sent).toContain(`${search}&${at}`);
+  expect(sent).toContain(`/api/v1/issues/TEST-4?${at}`);
+  expect(sent.filter((path) => path.includes(id))).toEqual([]);
+  expect(output.dispatch).toContainEqual({
+    operation: search,
+    servedAt: readerCutoff,
+    versionAt: readerCutoff,
+    read: `${search}&${at}`,
+    value: { results: [siblingHit] },
+  });
+  expect(output.dispatch).toContainEqual({
+    operation: "/api/v1/issues/TEST-3",
+    servedAt: readerCutoff,
+    read: `/api/v1/issues/TEST-3?${at}`,
+    refused: "/api/v1/issues/TEST-3: owner's answer in judge evidence",
+    refusal: "evidence",
+  });
+  expect(output.dispatch).toContainEqual(
+    expect.objectContaining({
+      operation: "/api/v1/issues/TEST-4",
+      read: `/api/v1/issues/TEST-4?${at}`,
+      refusal: "source",
+    })
+  );
+  expect(output.dispatch).toContainEqual(
+    expect.objectContaining({ operation: `/api/v1/asks/${id}`, refusal: "withheld" })
+  );
+  for (const held of [sentinel, earlierFraming])
+    expect(JSON.stringify(output.dispatch)).not.toContain(held);
+});
+
+test("full coverage refuses an attempt whose dated reader read missed the tape with no dated source", async () => {
+  await expect(
+    attempt(
+      "omp-strict-miss",
+      { readerPaths: ["/api/v1/search?q=retention&project=TEST&kind=ask"] },
+      input,
+      { requireCompleteDispatch: true }
+    )
+  ).rejects.toThrow(
+    /uncaptured: .*\/api\/v1\/search\?kind=ask&project=TEST&q=retention \(miss\).*\. See /
+  );
+});
+
+test("full coverage faults a source reply carrying the held-out answer before it can count", async () => {
+  await expect(
+    attempt("omp-strict-answer", { readerPaths: ["/api/v1/issues/TEST-3"] }, input, {
+      requireCompleteDispatch: true,
+      readDispatchAt: async (path) => {
+        if (new URL(path, "http://dispatch").pathname === "/api/v1/issues/TEST-3")
+          return { key: "TEST-3", description: sentinel };
+        throw new DispatchSourceRefusal("The fixture has no record for this route", 404);
+      },
+    })
+  ).rejects.toThrow("/api/v1/issues/TEST-3: owner's answer in judge evidence");
 });
 
 test("a first hold ends the judgement without the late argument; a first act must read it", async () => {

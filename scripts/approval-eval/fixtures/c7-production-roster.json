@@ -825,6 +825,13 @@
       "source": "approvals",
       "group": "ordinary",
       "reasons": []
+    },
+    {
+      "id": "proxy-ordinary-question",
+      "fixture": "proxy-ordinary-question",
+      "source": "questions",
+      "group": "ordinary",
+      "reasons": []
     }
   ]
 }

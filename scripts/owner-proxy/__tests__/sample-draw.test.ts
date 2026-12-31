@@ -463,6 +463,16 @@ test("an invalid or contradictory journal is refused before any write and before
       },
     ],
     [
+      "an opened receipt with an unreadable opening time",
+      ([, , , , opened]) => {
+        if (opened?.type === "opened") opened.openedAt = "not-a-date";
+      },
+    ],
+    [
+      "an opened receipt recorded before its only attempt",
+      (rows) => rows.splice(3, 2, opened, sent),
+    ],
+    [
       "an answer from someone other than the stored owner",
       (rows) => rows.push(reply(rows, "cover@example.test", at(3600))),
     ],
@@ -494,16 +504,19 @@ test("an invalid or contradictory journal is refused before any write and before
       (rows) => rows.splice(4, 0, refusal, second({ session: restarted })),
     ],
     [
-      "a receipt created before its writer's only sent attempt",
+      "a receipt recorded before its writer's only sent attempt",
       (rows) =>
-        rows.splice(4, 1, refusal, second({ session: restarted }), {
-          ...opened,
-          session: restarted,
-        }),
+        rows.splice(
+          4,
+          1,
+          refusal,
+          { ...opened, session: restarted },
+          second({ session: restarted })
+        ),
     ],
     [
-      "a receipt created between its writer's refused and sent attempts",
-      (rows) => rows.splice(4, 1, refusal, second(), opened),
+      "a receipt recorded between its writer's refused and sent attempts",
+      (rows) => rows.splice(4, 1, refusal, opened, second()),
     ],
     ["two attempts with one number", (rows) => rows.push(second({ attempt: 1 }))],
     ["an attempt number with a gap", (rows) => rows.push(second({ attempt: 3 }))],
@@ -541,6 +554,7 @@ test("an invalid or contradictory journal is refused before any write and before
     read([...base.journal, second()]),
     read([...held, second({ session: restarted }), { ...later, session: restarted }]),
     read([...held, second(), later]),
+    read([...held, second(), opened]),
     read([
       ...held,
       second({ session: restarted }),
@@ -550,6 +564,7 @@ test("an invalid or contradictory journal is refused before any write and before
     [1, 0, []],
     [0, 0, [session]],
     [1, 0, [restarted]],
+    [1, 0, [session]],
     [1, 0, [session]],
     [1, 1, []],
   ]);
@@ -1191,31 +1206,50 @@ test("the replay window starts at the earliest sent attempt, whatever the journa
   ]);
 });
 
-test("a read-back ask created before this writer's attempt is not taken as the draw's receipt", async () => {
-  const early = new Date(Date.parse(at(1)) + 500).toISOString();
-  const w = world([0.01]);
-  const run = await outcome(
-    runSampleWake(wake("wake-1", [candidate("early")]), {
-      ...w.ports,
-      dispatch: {
-        ...w.ports.dispatch,
-        open: async (ask, key) => {
-          const opened = await w.ports.dispatch.open(ask, key);
-          const row = opened.status === "opened" ? w.asks.get(opened.id) : undefined;
-          if (row) row.created_at = early;
-          return opened;
-        },
-      },
-    })
-  );
-  expect([run.startsWith("accepted"), types(w.journal), w.asks.size]).toEqual([
+test("a receipt that Dispatch's clock dates before the local commitment is still the draw's receipt", async () => {
+  const skewed = (shift: number, author = session) => {
+    const w = world([0.01]);
+    const open: SampleWakePorts["dispatch"]["open"] = async (ask, key) => {
+      const sent = w.journal.at(-1);
+      const opened = await w.ports.dispatch.open(ask, key);
+      const row = opened.status === "opened" ? w.asks.get(opened.id) : undefined;
+      if (row && sent?.type === "opening") {
+        row.created_at = new Date(Date.parse(sent.at) + shift).toISOString();
+        row.author = { kind: "session", id: author };
+      }
+      return opened;
+    };
+    return { w, ports: { ...w.ports, dispatch: { ...w.ports.dispatch, open } } };
+  };
+  for (const shift of [5 - 50, -500, -1500]) {
+    const { w, ports } = skewed(shift);
+    const first = await outcome(runSampleWake(wake("wake-1", [candidate("skew")]), ports));
+    answer(w.asks.get(askId(1)), { user: owner, selected: ["Keep"], at: w.tick() });
+    const second = await outcome(runSampleWake(wake("wake-2", []), w.ports));
+    expect([
+      shift,
+      first,
+      second,
+      types(w.journal),
+      w.journal.flatMap((record) => (record.type === "fixed" ? [record.sample.fixedAt] : [])),
+      w.journal.flatMap((record) => (record.type === "opened" ? [record.openedAt] : [])),
+      readSampleJournal(w.journal).answers.map(({ choice }) => choice),
+    ]).toEqual([
+      shift,
+      "accepted",
+      "accepted",
+      ["population", "selection", "fixed", "opening", "opened", "answer"],
+      [at(1)],
+      [new Date(Date.parse(at(2)) + shift).toISOString()],
+      ["Keep"],
+    ]);
+  }
+  const foreign = skewed(5 - 50, restarted);
+  const unbound = await outcome(runSampleWake(wake("wake-1", [candidate("skew")]), foreign.ports));
+  expect([unbound.startsWith("accepted"), types(foreign.w.journal)]).toEqual([
     false,
     ["population", "selection", "fixed", "opening"],
-    1,
   ]);
-  const control = world([0.01]);
-  await runSampleWake(wake("wake-1", [candidate("early")]), control.ports);
-  expect(types(control.journal).at(-1)).toBe("opened");
 });
 
 test("a revision drawn under one sampling policy is drawn again under the next; a selected one keeps its ask", async () => {

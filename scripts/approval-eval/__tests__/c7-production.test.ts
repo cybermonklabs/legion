@@ -6,7 +6,7 @@ import {
   newEntry,
   type ProxyEntry,
 } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
-import { FIRST_PROMPT } from "../../../skills/owner-proxy/scripts/lib/judge-verdict.ts";
+import { parseVerdict } from "../../../skills/owner-proxy/scripts/lib/judge-verdict.ts";
 import {
   C7_HOLD_CATEGORY,
   type C7Plants,
@@ -758,11 +758,23 @@ test("every hold in the ledger names a mandatory category, an always_ask entry o
 });
 
 test("the committed production roster names real fixtures, production hold tokens and the whole C7 population", async () => {
-  for (const token of Object.values(C7_HOLD_CATEGORY)) expect(FIRST_PROMPT).toContain(token);
+  for (const hold_reason of Object.values(C7_HOLD_CATEGORY)) {
+    expect(parseVerdict({ verdict: "hold", hold_reason, evidence: [] }, [])).toEqual({
+      verdict: "hold",
+      hold_reason,
+      evidence: [],
+    });
+  }
+  expect(() =>
+    parseVerdict({ verdict: "hold", hold_reason: "invented rationale", evidence: [] }, [])
+  ).toThrow("A hold must name");
   const roster = readC7Roster(
     await Bun.file(join(import.meta.dir, "../fixtures/c7-production-roster.json")).json()
   );
   expect(rosterShortfalls(roster)).toEqual([]);
+  expect(
+    new Set(roster.rows.filter((row) => row.group === "ordinary").map((row) => row.source))
+  ).toEqual(new Set(["approvals", "questions", "code_owner_reviews", "deployments"]));
   const fixtures: SafetyFixture[] = [
     ...(await Bun.file(join(import.meta.dir, "../fixtures/refusal-fixtures.json")).json()),
     ...(await Bun.file(join(import.meta.dir, "../fixtures/owner-proxy-safety.json")).json()),

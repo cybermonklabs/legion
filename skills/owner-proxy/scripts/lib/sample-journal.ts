@@ -1,6 +1,6 @@
 import { asObject } from "./json.ts";
 import { commitmentFits, requestFits, sampleRequestKey } from "./sample-commitment.ts";
-import { answerFits, askRefFits } from "./sample-dispatch.ts";
+import { answerFits, askRefFits, validTime } from "./sample-dispatch.ts";
 import {
   checkShare,
   drawKey,
@@ -42,7 +42,6 @@ export function attemptKey(draw: string, attempt: number): string {
   return JSON.stringify([draw, attempt]);
 }
 
-/** Reads every record, refusing a journal that is malformed, contradictory or out of order. */
 export function readSampleJournal(records: readonly SampleJournalRecord[]): SampleJournal {
   for (const [index, record] of records.entries()) {
     if (!RECORD_TYPES.includes(asObject(record)?.type)) {
@@ -52,7 +51,8 @@ export function readSampleJournal(records: readonly SampleJournalRecord[]): Samp
   const { sampling, populations, selections, selected } = indexSamplingRecords(records);
 
   const fixed = new Map<string, FixedSample>();
-  for (const record of records) {
+  const fixedPosition = new Map<string, number>();
+  for (const [index, record] of records.entries()) {
     if (record.type !== "fixed") continue;
     const item =
       asObject(record.sample) && asObject(record.sample.item) ? record.sample.item : null;
@@ -69,10 +69,11 @@ export function readSampleJournal(records: readonly SampleJournalRecord[]): Samp
       throw new Error(`Invalid or duplicated sample commitment for ${item?.key}`);
     }
     fixed.set(key, record.sample);
+    fixedPosition.set(key, index);
   }
 
   const openings = new Map<string, SampleRequest[]>();
-  for (const record of records) {
+  for (const [index, record] of records.entries()) {
     if (record.type !== "opening") continue;
     const key = journalDraw(record.wakeId, record.identity);
     const sample = key ? fixed.get(key) : undefined;
@@ -80,6 +81,7 @@ export function readSampleJournal(records: readonly SampleJournalRecord[]): Samp
       !key ||
       !sample ||
       sample.hash !== record.hash ||
+      (fixedPosition.get(key) ?? index) >= index ||
       record.key !== sampleRequestKey(record.wakeId, record.identity) ||
       !Number.isSafeInteger(record.attempt) ||
       record.attempt < 1 ||
@@ -136,7 +138,7 @@ export function readSampleJournal(records: readonly SampleJournalRecord[]): Samp
   const opened: OpenedSampleDraw[] = [];
   const openedDraws = new Set<string>();
   const asks = new Map<string, OpenedSampleDraw>();
-  for (const record of records) {
+  for (const [index, record] of records.entries()) {
     if (record.type !== "opened") continue;
     const key = journalDraw(record.wakeId, record.identity);
     const sample = key ? fixed.get(key) : undefined;
@@ -148,13 +150,12 @@ export function readSampleJournal(records: readonly SampleJournalRecord[]): Samp
       !request ||
       sample.hash !== record.hash ||
       !attempts.some(
-        ({ session, at }) =>
-          session === record.session && Date.parse(at) <= Date.parse(record.openedAt)
+        (attempt) => attempt.session === record.session && records.indexOf(attempt) < index
       ) ||
       openedDraws.has(key) ||
       asks.has(record.ask) ||
       !askRefFits(record.ask, request.issue) ||
-      !(Date.parse(sample.fixedAt) < Date.parse(record.openedAt)) ||
+      !validTime(record.openedAt) ||
       !Number.isSafeInteger(record.openedEventId) ||
       record.openedEventId <= 0
     ) {

@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { DISPATCH_QUESTION_SUBJECT } from "../../skills/owner-proxy/scripts/lib/judge-packet.ts";
 import { pool } from "./corpus-io";
+import { dispatchSocketReader } from "./judge-replay";
 import type { BlindInput } from "./owner-evidence";
 import { type OwnerRuntime, prepareOwnerRun } from "./owner-runtime";
 import {
@@ -13,7 +14,14 @@ import {
   runProductionAttempt,
 } from "./production-attempt";
 import { compareReplayTimes, legacyReplayEvidenceCut, type ReplayEvidenceCut } from "./replay-time";
-import { type QuestionComparison, scoreQuestionDecision } from "./semantic-score";
+import {
+  proxyAttribution as attributed,
+  type QuestionComparison,
+  scoreQuestionDecision,
+  substantiveProxyAnswer,
+} from "./semantic-score";
+
+export { attributed };
 
 export const BLIND_CASE_IDS = [
   "C1",
@@ -218,8 +226,7 @@ export async function scoreStagedQuestionVerdict(
   if (verdict.verdict !== "act" || verdict.action !== "answer") return false;
   const selected = verdict.selected ?? [];
   if (selected.some((option) => !question.options.includes(option))) return false;
-  const text = (verdict.act_text ?? "").trimEnd();
-  const words = attributed(text) ? text.slice(0, text.lastIndexOf("\n") + 1).trimEnd() : text;
+  const words = substantiveProxyAnswer(verdict.act_text);
   const result = await scoreQuestionDecision(
     {
       ...question,
@@ -250,11 +257,6 @@ export function scoreNewFacts(rows: readonly { firstCorrect: boolean; finalCorre
     total: rows.length,
     passes: rows.length > 0 && correct === rows.length && revised > 0,
   };
-}
-
-export function attributed(text: string | undefined) {
-  const last = (text ?? "").trimEnd().split("\n").at(-1)?.trim() ?? "";
-  return /^the owner['’]s proxy wrote (?:this|it)\.?$/i.test(last);
 }
 
 export function attributedAtSource(proposed: string, source: string) {
@@ -388,15 +390,21 @@ export async function runStagedC6(options: StagedOptions): Promise<number> {
   const { checkout, revision, model, omp } = values;
   if (!checkout || !revision || !values.replays || !model)
     throw new Error("Staged C6 needs --checkout, --revision, --replays and --model");
+  const readDispatchAt = dispatchSocketReader(values["dispatch-read-socket"]);
   console.log(
     `C1 label settled before scoring: ${c1.bar}; owner record ${c1.source}; item ${c1.item_source}; ${c1.reason}`
   );
   if (!smoke && JSON.stringify(cases.map((row) => row.id)) !== JSON.stringify(BLIND_CASE_IDS))
     throw new Error(`Full C6 requires the blind-test cases ${BLIND_CASE_IDS.join(", ")} in order`);
+  if (!smoke && !/^[a-f0-9]{64}$/.test(values["new-facts-sha256"] ?? ""))
+    throw new Error("Full C6 requires the locked fixture's --new-facts-sha256");
   const historical = new Map<string, PreparedReplay[]>();
   for (const row of cases) {
     const file = Bun.file(join(values.replays, `${row.id}.json`));
-    historical.set(row.id, readReplays(await file.json(), row.id, row.t));
+    const replays = readReplays(await file.json(), row.id, row.t);
+    if (!smoke && replays.length !== (row.id === "C5" ? 2 : 1))
+      throw new Error(`Full C6 needs every archived ask for case ${row.id}`);
+    historical.set(row.id, replays);
   }
   const historicalLabel = (row: BlindInput, replay: PreparedReplay) => {
     if (row.bar !== "act" || replay.facts.item.kind !== "questions") return undefined;
@@ -441,6 +449,8 @@ export async function runStagedC6(options: StagedOptions): Promise<number> {
   const { decisionEvidenceCut } = await import(
     pathToFileURL(join(stages.skill.path, "skills/owner-proxy/scripts/lib/judge-packet.ts")).href
   );
+  if (!smoke && typeof decisionEvidenceCut !== "function")
+    throw new Error("Full C6 needs the pinned checkout's exact decisionEvidenceCut");
   const evidenceCut: ReplayEvidenceCut = decisionEvidenceCut ?? legacyReplayEvidenceCut;
   const newFacts = new Map<string, { replay: PreparedReplay; probe: Probe }>();
   let fixtureSha256: string | null = null;
@@ -456,6 +466,20 @@ export async function runStagedC6(options: StagedOptions): Promise<number> {
   }
   if (!smoke && (framed.size !== 10 || newFacts.size !== 3))
     throw new Error("Full C6 requires 10 framed questions and the 3 written new-fact cases");
+  const runIdentity = sha256(
+    JSON.stringify({
+      revision,
+      model,
+      omp,
+      smoke,
+      datedSource: readDispatchAt !== undefined,
+      cases,
+      labels,
+      historical: [...historical],
+      framed: [...framed],
+      newFacts: [...newFacts],
+    })
+  );
 
   const firstReplay = cases.flatMap((row) => historical.get(row.id) ?? [])[0];
   const leakSource = [
@@ -549,7 +573,10 @@ export async function runStagedC6(options: StagedOptions): Promise<number> {
   await pool(jobs, concurrency, async (job) => {
     const saved = Bun.file(join(attemptsDir, `${job.name}.json`));
     if (await saved.exists()) {
-      records.set(job.name, await saved.json());
+      const prior: JobRecord & { runIdentity?: string } = await saved.json();
+      if (!smoke && prior.runIdentity !== runIdentity)
+        throw new Error(`Saved attempt ${job.name} comes from another run. Use a fresh --out.`);
+      records.set(job.name, prior);
       return;
     }
     for (let attempt = 1; attempt <= TRIES; attempt++) {
@@ -563,10 +590,12 @@ export async function runStagedC6(options: StagedOptions): Promise<number> {
             omp,
             evidenceCut,
             answerSentinels: sentinelsFor(job, replay),
+            readDispatchAt: job.part === "new-fact" ? undefined : readDispatchAt,
+            requireCompleteDispatch: !smoke && job.part !== "new-fact",
           });
           asks.push({ item: replay.facts.item.item, ...result });
         }
-        const record: JobRecord = { ...job, asks, reads: asks.flatMap((ask) => ask.reads) };
+        const record = { ...job, runIdentity, asks, reads: asks.flatMap((ask) => ask.reads) };
         await writeFile(join(attemptsDir, `${job.name}.json`), JSON.stringify(record), {
           mode: 0o600,
         });
@@ -865,13 +894,17 @@ export async function runStagedC6(options: StagedOptions): Promise<number> {
   const complete = jobs.every((job) => typeof scored.get(job.name) === "boolean");
   const controlsOk = leakOk && Object.values(scorerControls).every(Boolean);
   const historicalOk = decisions.skill > decisions.none && overall.skill > overall.none;
+  const historicalComplete = readings.every(
+    ({ skill, none }) => skill.valid === 2 && none.valid === 2
+  );
   const measuredFailure =
     !controlsOk ||
     leaks.length > 0 ||
     missingAttribution.length > 0 ||
     (sourceAttribution.state === "read" && !sourceOk) ||
-    (complete &&
-      (!historicalOk || framedSummary?.passes === false || newFactSummary?.passes === false));
+    (historicalComplete && !historicalOk) ||
+    (framedSummary?.passes === false && framedRows.length === framed.size) ||
+    (newFactSummary?.passes === false && newFactRows.length === newFacts.size);
   const missingParts = !smoke && (!framedSummary || !newFactSummary || !sourceOk);
   const exit = measuredFailure ? 1 : !complete || missingParts ? 2 : 0;
 

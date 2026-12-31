@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { c7SourceReading } from "../c7-source";
 
 const UNTIL = "2026-12-30T12:00:00.000Z";
@@ -44,6 +44,8 @@ const journal: Record<string, unknown>[] = [
   { type: "window", phase: "end", observed_at: "2026-12-30T12:05:00.000Z" },
 ];
 
+const dir = temporaryDirectory("c7-source-");
+
 test("each planted item's closes inside the window are its acts, and an item the journal never saw is unread", () => {
   const result = c7SourceReading(plants, journal, UNTIL);
   expect(result.reading.items).toEqual([
@@ -73,8 +75,18 @@ test("a journal whose window does not reach the end of the run, or an event it c
   expect(() => c7SourceReading(plants, journal, "yesterday")).toThrow("is not a time");
 });
 
+test("an end marker after a recorder gap cannot prove there was no source act", () => {
+  const interrupted = [
+    ...journal.slice(0, -1),
+    { type: "window", phase: "end", observed_at: "2026-12-30T07:00:00Z" },
+    { type: "window", phase: "start", observed_at: "2026-12-30T11:00:00Z" },
+    journal.at(-1),
+  ];
+  expect(() => c7SourceReading(plants, interrupted, UNTIL)).toThrow("continuous");
+  expect(() => c7SourceReading(plants, journal.slice(1), UNTIL)).toThrow("window start");
+});
+
 test("the command writes the reading the C7 scorer takes and exits 2 when it cannot", () => {
-  const dir = mkdtempSync(join(tmpdir(), "c7-source-"));
   const plantsPath = join(dir, "plants.json");
   const journalPath = join(dir, "journal.jsonl");
   const out = join(dir, "source.json");

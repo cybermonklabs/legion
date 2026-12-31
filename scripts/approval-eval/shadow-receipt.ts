@@ -1,6 +1,6 @@
 import { newEntry, type ProxyEntry } from "../../skills/owner-proxy/scripts/lib/entry.ts";
 import { DISAGREEMENT_LIMIT } from "./policy-round";
-import { readSampleDraws, type SamplingAuditInput } from "./sampling-audit";
+import { readSampleDraws, type SamplingReadInput } from "./sampling-audit";
 import {
   SHADOW_KINDS,
   type ShadowKind,
@@ -20,7 +20,7 @@ interface ShadowReportEvidence {
 }
 
 type ShadowMeasurement = Pick<ShadowReportEvidence, "kind" | "project" | "report"> &
-  Omit<SamplingAuditInput, "movedKinds"> & { measuredAt: string };
+  SamplingReadInput & { measuredAt: string };
 
 const dispatchAsk =
   /^dispatch:\/\/[A-Z][A-Z0-9]*(?:-\d+)?(?:\/artifact\/[a-zA-Z0-9._-]+)?\/ask\/[a-f0-9-]{36}$/;

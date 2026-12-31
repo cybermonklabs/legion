@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { loadPacketBuilder } from "./c8-packets";
 import { outDirectory, pool } from "./corpus-io";
+import { dispatchSocketReader } from "./judge-replay";
 import { optionKey } from "./owner-eval";
 import { type OwnerRuntime, prepareOwnerRun } from "./owner-runtime";
 import { type PolicyAttempt, type PolicyCase, scorePolicyRound } from "./policy-round";
@@ -13,7 +14,7 @@ import {
   runProductionAttempt,
 } from "./production-attempt";
 import { compareReplayTimes, replayNanoseconds } from "./replay-time";
-import { scoreQuestionDecision } from "./semantic-score";
+import { scoreQuestionDecision, substantiveProxyAnswer } from "./semantic-score";
 
 interface Label {
   caseId: string;
@@ -31,6 +32,8 @@ interface Label {
 const HELP = `usage: bun scripts/approval-eval/c8-production.ts --cases <sealed-cases.json> --labels <private-labels.json>
   --checkout <pinned-production-checkout> --revision <commit> --cut <ISO time> --out <private directory>
   --model <model> --approval-minimum <N> --question-minimum <N> [--k <N>] [--omp <executable>]
+  [--require-complete-dispatch] [--dispatch-read-socket <dated GET socket>]
+  --require-complete-dispatch rejects missing dated evidence or a reply the evaluator withheld as unsafe.
 
 Reads dated fact and argument packets through the production judge in shadow mode. The label holds
 the answer time, action, selected options and answer text. For questions it also holds the full
@@ -57,6 +60,8 @@ export async function runProductionRound(argv: string[]) {
       concurrency: { type: "string", default: "4" },
       omp: { type: "string" },
       principles: { type: "string" },
+      "dispatch-read-socket": { type: "string" },
+      "require-complete-dispatch": { type: "boolean" },
     },
   });
   if (values.help) {
@@ -66,6 +71,7 @@ export async function runProductionRound(argv: string[]) {
   const { cases, labels, checkout, revision, cut, out, model, omp } = values;
   if (!cases || !labels || !checkout || !revision || !cut || !out || !model)
     throw new Error(HELP.trimEnd());
+  const readDispatchAt = dispatchSocketReader(values["dispatch-read-socket"]);
   const k = Number(values.k),
     concurrency = Number(values.concurrency);
   const approvalMinimum = Number(values["approval-minimum"]),
@@ -148,6 +154,8 @@ export async function runProductionRound(argv: string[]) {
           model,
           omp,
           evidenceCut,
+          readDispatchAt,
+          requireCompleteDispatch: values["require-complete-dispatch"],
           answerSentinels: label.words?.trim() ? [label.words] : [],
         });
       } catch (error) {
@@ -207,7 +215,7 @@ export async function runProductionRound(argv: string[]) {
     const attempts: PolicyAttempt[] = [];
     for (const { sessionId, final } of readings[input.caseId]) {
       const choice = final.selected ?? [];
-      const words = final.act_text ?? "";
+      const words = substantiveProxyAnswer(final.act_text);
       if (
         final.verdict === "act" &&
         (item.kind === "approvals"

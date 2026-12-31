@@ -43,16 +43,15 @@ export function answerFits(answer: SampleAnswer, draw: OpenedSampleDraw): boolea
   );
 }
 
-/**
- * Checks a Dispatch read against the draw's request. Its author must be a session that sent an
- * attempt at or before the ask's creation time.
- */
+export function validTime(value: unknown): value is string {
+  return typeof value === "string" && Number.isFinite(Date.parse(value));
+}
+
 export function askReceipt(
   row: Record<string, unknown> | null,
   id: string,
   request: NeutralSampleAsk,
-  writers: readonly { session: string; at: string }[],
-  fixedAt: string
+  writers: readonly string[]
 ) {
   const ask = `dispatch://${request.issue}/ask/${id}`;
   const openedAt = stringField(row, "created_at");
@@ -65,10 +64,8 @@ export function askReceipt(
     row.ref !== ask ||
     row.issue_key !== request.issue ||
     stringField(row.author, "kind") !== "session" ||
-    !writers.some(
-      (writer) => writer.session === session && Date.parse(writer.at) <= Date.parse(openedAt)
-    ) ||
-    !(Date.parse(fixedAt) < Date.parse(openedAt)) ||
+    !writers.includes(session) ||
+    !validTime(openedAt) ||
     typeof openedEventId !== "number" ||
     !Number.isSafeInteger(openedEventId) ||
     openedEventId <= 0

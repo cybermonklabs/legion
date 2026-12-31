@@ -1,3 +1,5 @@
+import { readSampleJournal } from "../../skills/owner-proxy/scripts/lib/sample-draw.ts";
+import type { SampleJournalRecord } from "../../skills/owner-proxy/scripts/lib/sample-types.ts";
 import {
   type EligibleSample,
   type OpenedSample,
@@ -13,13 +15,20 @@ import {
   scoreShadow,
 } from "./shadow-sample";
 
-export interface SamplingAuditInput {
+interface SamplingProjection {
   records: readonly SamplingRecord[];
   opened: readonly { wakeId: string; sample: OpenedSample }[];
   answers: readonly SampleAnswer[];
-  owner: string;
-  movedKinds: readonly { kind: ShadowKind; at: string }[];
 }
+
+export type SamplingReadInput = { owner: string } & (
+  | SamplingProjection
+  | { journal: readonly SampleJournalRecord[] }
+);
+
+export type SamplingAuditInput = SamplingReadInput & {
+  movedKinds: readonly { kind: ShadowKind; at: string }[];
+};
 
 interface Wake {
   population: SamplingPopulation;
@@ -72,7 +81,7 @@ function drawKey(wakeId: string, item: SampleIdentity): string {
   return JSON.stringify([wakeId, sampleIdentityKey(item)]);
 }
 
-function openedDraws(opened: SamplingAuditInput["opened"], wakes: Map<string, CompletedWake>) {
+function openedDraws(opened: SamplingProjection["opened"], wakes: Map<string, CompletedWake>) {
   const joined = new Map<string, OpenedSample>();
   const asks = new Set<string>();
   for (const { wakeId, sample } of opened) {
@@ -194,8 +203,9 @@ function samplingBias(wakes: readonly CompletedWake[]) {
   return { bias, significance: SIGNIFICANCE, strata };
 }
 
-export async function readSampleDraws(input: Omit<SamplingAuditInput, "movedKinds">) {
-  const { records, opened, answers, owner } = input;
+export async function readSampleDraws(input: SamplingReadInput) {
+  const verifiedOrder = "journal" in input;
+  const { records, opened, answers } = verifiedOrder ? readSampleJournal(input.journal) : input;
   const indexedWakes = completedWakes(records);
   const wakes = [...indexedWakes.values()];
   const { joined, asks } = openedDraws(opened, indexedWakes);
@@ -210,8 +220,9 @@ export async function readSampleDraws(input: Omit<SamplingAuditInput, "movedKind
         samples,
         answers,
         kind,
-        owner,
-        async (sample, answer) => sample.item.verdict.choice === answer.choice
+        input.owner,
+        async (sample, answer) => sample.item.verdict.choice === answer.choice,
+        verifiedOrder ? "journal" : "timestamp"
       )
     );
   }

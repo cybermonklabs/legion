@@ -154,9 +154,9 @@ export async function runSampleWake(
       throw new Error(`Dispatch gave no outcome for sample request ${requestKey}`);
     }
     const { id } = outcome;
-    const writers = [...reached, { session: wake.session, at }];
+    const writers = [...reached.map(({ session }) => session), wake.session];
     const read = asObject(await dispatch.read(id));
-    const receipt = askReceipt(read, id, request, writers, commitment.fixedAt);
+    const receipt = askReceipt(read, id, request, writers);
     await journal.append({
       type: "opened",
       wakeId,
@@ -197,9 +197,7 @@ export async function runSampleWake(
       const id = draw.sample.ask.slice(draw.sample.ask.lastIndexOf("/") + 1);
       const read = asObject(await dispatch.read(id));
       const { sample, request, session } = draw;
-      // The journal already checked this receipt's writer and order; the read must still name it.
-      const writer = { session, at: sample.fixedAt };
-      const receipt = askReceipt(read, id, request, [writer], sample.fixedAt);
+      const receipt = askReceipt(read, id, request, [session]);
       if (receipt.openedAt !== sample.openedAt || receipt.openedEventId !== draw.openedEventId) {
         throw new Error(`Dispatch ask ${id} no longer matches its recorded receipt`);
       }

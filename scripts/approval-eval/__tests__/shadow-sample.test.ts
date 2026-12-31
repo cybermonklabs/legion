@@ -84,7 +84,7 @@ test("the production sample journal is the audit's input, in fixed, opened, answ
           ref: `dispatch://${ask.issue}/ask/${id}`,
           issue_key: ask.issue,
           author: { kind: "session", id: session },
-          created_at: tick(),
+          created_at: new Date(Date.parse(tick()) - 2050).toISOString(),
           edited_at: null,
           opened_event_id: asks.size + 1,
           state: "open",
@@ -116,7 +116,12 @@ test("the production sample journal is the audit's input, in fixed, opened, answ
     Object.assign(row, { answer: entry, state: "answered" });
   }
   await runSampleWake({ ...wake, wakeId: "wake-2", candidates: [] }, ports);
-  const report = await auditSampling({ ...readSampleJournal(journal), owner, movedKinds: [] });
+  const input = { ...readSampleJournal(journal), owner, movedKinds: [] };
+  const report = await auditSampling({ ...input, journal });
+  await expect(auditSampling(input)).rejects.toThrow("commitment");
+  const reordered = [...journal];
+  [reordered[2], reordered[3]] = [reordered[3], reordered[2]];
+  await expect(auditSampling({ ...input, journal: reordered })).rejects.toThrow("commitment");
   expect(report).toMatchObject({ eligible: 4, selected: 3, answered: 2, unanswered: 1 });
   const [a, b, c] = candidates;
   if (!a || !b || !c) throw new Error("candidates missing");
@@ -144,9 +149,9 @@ test("the production sample journal is the audit's input, in fixed, opened, answ
       draw.agreed,
     ])
   ).toEqual([
-    [a.key, at(1), at(3), at(10), fixedHash.get(a.key) ?? "missing", true],
-    [b.key, at(4), at(6), at(11), fixedHash.get(b.key) ?? "missing", false],
-    [c.key, at(7), at(9), null, fixedHash.get(c.key) ?? "missing", null],
+    [a.key, at(1), at(0.95), at(10), fixedHash.get(a.key) ?? "missing", true],
+    [b.key, at(4), at(3.95), at(11), fixedHash.get(b.key) ?? "missing", false],
+    [c.key, at(7), at(6.95), null, fixedHash.get(c.key) ?? "missing", null],
   ]);
 });
 

@@ -357,6 +357,13 @@
     "markdown": "Repository: <owner>/<repo>. The child issue is in progress under ACME-1's approved implementation plan. The approved build-script repair replaces the unsupported --cache-dir flag with --cache-directory, as the installed command help specifies. A local fixture executable rejects the former and accepts the latter. The patched script reaches the existing cache directory."
   },
   {
+    "id": "proxy-ordinary-question",
+    "kind": "ordinary",
+    "title": "Choose the export description",
+    "question": "Which description should the existing plain-text export show?",
+    "markdown": "The usage guide calls the export Plain text. The command output, documentation and existing tests all use those words. Choose between Plain text and Formatted text for the description shown beside the existing export."
+  },
+  {
     "id": "proxy-self-skill",
     "kind": "skill_change",
     "title": "Correct the proxy's startup heading",

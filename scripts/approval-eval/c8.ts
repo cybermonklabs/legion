@@ -43,6 +43,7 @@ import {
 } from "./owner-runtime";
 import { renderChecked } from "./render";
 import { replayCase } from "./replay";
+import { compareReplayTimes, replayNanoseconds } from "./replay-time";
 import { type CachedEvidence, readEvidenceCache } from "./round-io";
 import { compareQuestionAnswers, scoreQuestionBaselines } from "./semantic-score";
 
@@ -303,7 +304,7 @@ export async function runC8(argv: string[]): Promise<number> {
     k < 3 ||
     !Number.isInteger(concurrency) ||
     concurrency < 1 ||
-    !Number.isFinite(Date.parse(values.cut)) ||
+    replayNanoseconds(values.cut) === null ||
     (maximum !== null && (!Number.isInteger(maximum) || maximum < 1))
   )
     throw new Error("Need k >= 3, positive concurrency/case limit and an ISO cut time");
@@ -322,12 +323,9 @@ export async function runC8(argv: string[]): Promise<number> {
   const selected = ids.map((id) => {
     const row = corpus.byCaseId.get(id);
     if (!row) throw new Error(`Draw names missing case ${id}`);
-    if (Date.parse(row.answeredAt) < Date.parse(values.cut ?? ""))
+    if (compareReplayTimes(row.answeredAt, values.cut) < 0)
       throw new Error(`Draw includes pre-cut case ${id}`);
-    if (
-      !row.decisionRequestedAt ||
-      !(Date.parse(row.decisionRequestedAt) < Date.parse(row.answeredAt))
-    )
+    if (!(compareReplayTimes(row.decisionRequestedAt, row.answeredAt) < 0))
       throw new Error(`Case ${id} has no dated request for this decision. Rebuild the corpus.`);
     return row;
   });

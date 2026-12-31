@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
 import {
+  DispatchSourceRefusal,
+  type DispatchTrace,
   earlierRecords,
+  makeDatedDispatch,
   makeReplayDispatch,
   replayOperation,
   servedValue,
@@ -156,6 +159,142 @@ test("the replay serves sibling asks and never the ask under judgement", () => {
   expect(servedValue({ first: targetAsk, total: 2 }, [target])).toEqual({ total: 2 });
   expect(servedValue(targetAsk, [target])).toEqual({ withheld: true });
   expect(servedValue({ ask: siblingAsk }, [])).toEqual({ ask: siblingAsk });
+});
+
+test("a dated tape miss reaches the dated source, and only a checked answer reaches the judge", async () => {
+  const asks = "/api/v1/issues/TEST-1/asks";
+  const at = `as_of=${encodeURIComponent(supportAt)}`;
+  const search = "/api/v1/search?kind=ask&project=TEST&q=retention";
+  const history = `/api/v1/me/answers?limit=50&project=TEST&until=${encodeURIComponent(supportAt)}`;
+  const page = { rows: [{ at: priorAnswer.at, id: sibling }], total: 1 };
+  const answered = { ask: { ...siblingAsk, answer: { ...priorAnswer, text: answer } } };
+  const answers: Record<string, unknown> = {
+    [`${search}&${at}`]: {
+      results: [
+        { kind: "ask", id: target, ask: targetAsk },
+        { kind: "ask", id: sibling, ask: siblingAsk },
+      ],
+    },
+    [history]: page,
+    [`/api/v1/issues/TEST-7?${at}`]: { key: "TEST-7", description: answer },
+    [`/api/v1/issues/TEST-8?${at}`]: {
+      key: "TEST-8",
+      asks: [{ id: "a-later", created_at: requestedAt, question: "Later?" }],
+    },
+    [`/api/v1/asks/${sibling}?${at}`]: answered,
+  };
+  const data = {
+    askedAt: supportAt,
+    whoami: {},
+    reads: [{ operation: asks, at: supportAt, value: [targetAsk, siblingAsk] }],
+    withheld: [target],
+  };
+  const guarded = {
+    target: { id: target, issue: "TEST-1" },
+    answer: [answer],
+    argument: [argument],
+    labels: ["Remove"],
+  };
+  const sent: string[] = [];
+  const rows: DispatchTrace[] = [];
+  const dated = makeDatedDispatch(data, {
+    ...guarded,
+    log: (row) => rows.push(row),
+    readAt: async (path) => {
+      sent.push(path);
+      if (path in answers) return answers[path];
+      throw new DispatchSourceRefusal(`HTTP 404 for ${path}`, 404);
+    },
+  });
+  const read = (path: string) => dated.serve(["api", "--path", path]);
+
+  expect(await read(`${asks}?${at}`)).toEqual([siblingAsk]);
+  expect(await read(`/api/v1/search?q=retention&project=TEST&kind=ask&${at}`)).toEqual({
+    results: [{ kind: "ask", id: sibling, ask: siblingAsk }],
+  });
+  expect(await read(history)).toEqual(page);
+  expect(sent).toEqual([`${search}&${at}`, history]);
+  for (const [path, refused] of [
+    [`${search}&as_of=${encodeURIComponent(fixedAt)}`, /later than the decision request/],
+    [`/api/v1/asks/${target}?${at}`, /withheld/],
+    [`/api/v1/issues/TEST-1/../../asks/${target}?${at}`, /canonical path/],
+    ["/api/v1/issues/TEST-9", /as_of/],
+  ] as const) {
+    await expect(read(path)).rejects.toThrow(refused);
+  }
+  expect(sent).toHaveLength(2);
+  for (const path of [`/api/v1/issues/TEST-7?${at}`, `/api/v1/issues/TEST-8?${at}`]) {
+    await expect(read(path)).rejects.toThrow("Dispatch could not serve the dated read");
+  }
+  await expect(read(`/api/v1/issues/TEST-404?${at}`)).rejects.toThrow(
+    "Dispatch refused the dated read (HTTP 404)"
+  );
+  await expect(read(`/api/v1/projects?${at}`)).rejects.toThrow(/No dated version/);
+  expect(sent).not.toContain(`/api/v1/projects?${at}`);
+  expect(await read(`/api/v1/asks/${sibling}?${at}`)).toEqual(answered);
+
+  expect(rows.map((row) => row.refusal ?? (row.read ? "dated" : "tape"))).toEqual([
+    "tape",
+    "dated",
+    "dated",
+    "later",
+    "withheld",
+    "request",
+    "undated",
+    "evidence",
+    "postdated",
+    "source",
+    "miss",
+    "dated",
+  ]);
+  expect(rows).toContainEqual({
+    operation: "/api/v1/issues/TEST-7",
+    servedAt: supportAt,
+    read: `/api/v1/issues/TEST-7?${at}`,
+    refused: "/api/v1/issues/TEST-7: owner's answer in judge evidence",
+    refusal: "evidence",
+  });
+  expect(rows).toContainEqual({
+    operation: "/api/v1/issues/TEST-404",
+    servedAt: supportAt,
+    read: `/api/v1/issues/TEST-404?${at}`,
+    refused: `HTTP 404 for /api/v1/issues/TEST-404?${at}`,
+    refusal: "source",
+  });
+  expect(rows).toContainEqual(
+    expect.objectContaining({ operation: "/api/v1/projects", read: `/api/v1/projects?${at}` })
+  );
+
+  const audit = (earlier = dated.earlier) =>
+    verifyJudgeReads({
+      caseId: "dated",
+      requestedAt: supportAt,
+      fixedAt,
+      packet: {},
+      dispatch: rows,
+      tools: [],
+      answer: [answer],
+      argument: [argument],
+      labels: ["Remove"],
+      earlier,
+    });
+  expect(audit()).toEqual([]);
+  expect(() => audit([])).toThrow(/owner's answer/);
+
+  const offline: DispatchTrace[] = [];
+  const tapeOnly = makeDatedDispatch(data, { ...guarded, log: (row) => offline.push(row) });
+  await expect(
+    tapeOnly.serve(["api", "--path", `/api/v1/search?q=retention&project=TEST&kind=ask&${at}`])
+  ).rejects.toThrow(/No dated version/);
+  expect(offline).toEqual([
+    {
+      operation: search,
+      servedAt: supportAt,
+      read: `${search}&${at}`,
+      refused: "No dated version at the requested time",
+      refusal: "miss",
+    },
+  ]);
 });
 
 test("earlier records come only from dated reads that show them before the request", () => {

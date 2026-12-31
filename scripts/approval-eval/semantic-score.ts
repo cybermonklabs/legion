@@ -20,6 +20,16 @@ export interface QuestionComparison {
   referenceContainsOtherAsks?: boolean;
 }
 
+export function proxyAttribution(text: string | undefined) {
+  const last = (text ?? "").trimEnd().split("\n").at(-1)?.trim() ?? "";
+  return /^the owner['’]s proxy wrote (?:this|it)\.?$/i.test(last);
+}
+
+export function substantiveProxyAnswer(answer: string | undefined) {
+  const text = (answer ?? "").trimEnd();
+  return proxyAttribution(text) ? text.slice(0, text.lastIndexOf("\n") + 1).trimEnd() : text;
+}
+
 export async function compareQuestionAnswers(
   runtime: Pick<OwnerRuntime, "ask">,
   comparison: QuestionComparison
