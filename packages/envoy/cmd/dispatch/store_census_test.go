@@ -43,8 +43,9 @@ var addedCensusKinds = []string{
 }
 
 const (
-	censusRole    = "store-census-reader"
-	censusSession = "019a1c0b-3333-7000-8000-000000000001"
+	censusRole       = "store-census-reader"
+	censusWriterRole = "store-census-writer"
+	censusSession    = "019a1c0b-3333-7000-8000-000000000001"
 )
 
 type inventoryRow struct {
@@ -84,6 +85,7 @@ func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
 	now.waitHealthy(t)
 	runBackfill(t, databaseURL)
 	waitForTheBlockIndex(t, databaseURL)
+	addressTheWriterRole(t, now)
 	addressALongRole(t, now)
 	deleteABlockThroughThisBuild(t, ctx, now, databaseURL)
 
@@ -196,7 +198,7 @@ func seedThroughTheOlderBuild(t *testing.T, server *dispatchProcess) {
 	notes := censusProjectDocument(t, server, project, "census-notes.md",
 		"# Notes\n\nA document of the project's own, which no issue holds.\n")
 	censusDocumentComment(t, server, notes, "A comment on the project's own document, which its row records as that document's.")
-	addressTheRole(t, server, issue)
+	addressTheRole(t, server, issue, censusRole)
 }
 
 func censusProjectDocument(t *testing.T, server *dispatchProcess, project, name, markdown string) string {
@@ -501,11 +503,18 @@ func waitForTheBlockIndex(t *testing.T, databaseURL string) {
 	t.Logf("the reconciliation drained the owed mark after %d read(s)", reads)
 }
 
-func addressTheRole(t *testing.T, server *dispatchProcess, issue string) {
+func addressTheRole(t *testing.T, server *dispatchProcess, issue, role string) {
 	t.Helper()
 	server.call(t, http.MethodPatch, "/api/v1/issues/"+issue,
-		`{"route":"role:`+censusRole+`"}`, http.StatusOK)
+		`{"route":"role:`+role+`"}`, http.StatusOK)
 	server.mention(t, issue, "A comment on the routed issue, so the role is a destination.")
+}
+
+func addressTheWriterRole(t *testing.T, server *dispatchProcess) {
+	t.Helper()
+	issue, _ := createCensusIssue(t, server, "CENSUS", "The issue routed to a role only this build writes",
+		"# Writer role\n\nAn issue this build routes, after the backfill, to a role no older build addressed.\n")
+	addressTheRole(t, server, issue, censusWriterRole)
 }
 
 var censusLongRole = strings.Repeat("r", 1400)
