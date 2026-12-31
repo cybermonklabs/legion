@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const searchAsOfVectorsFirst = searchWordsParam + 1
+const searchAsOfVectorsFirst = searchMeaningSeenParam + 4
 
 func searchAsOfMeaningBoundQuery(versions store.TextVersions, ranksFirst bool, kinds SearchKinds) (statement string, unread []int) {
 	cut := searchAsOfLiteral(versions)
