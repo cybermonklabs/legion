@@ -209,7 +209,7 @@ func (r *endRecorder) TakenWaits(_ context.Context, session string) (map[string]
 	for _, saved := range r.ends() {
 		for _, key := range saved.ended.End.Saved {
 			if ownJob, taken := r.taken[key]; taken && saved.ended.Session == session {
-				waits[key] = store.TakenWait{Turn: saved.ended.End.Turn, Generation: saved.ended.Generation, OwnJob: ownJob}
+				waits[key] = store.TakenWait{Turn: saved.ended.End.Number, OwnJob: ownJob}
 			}
 		}
 	}
