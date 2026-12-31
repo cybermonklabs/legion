@@ -300,8 +300,10 @@ func wireFlakyTestDocument(t *testing.T, r *stagingRig, owner string) flakyTestD
 	t.Helper()
 	ctx := t.Context()
 	const issue = "TEST-90"
-	if _, err := r.p.Exec(ctx, `insert into projects (key,name,default_assignee,visibility,owner) values('TEST','Test','alice','public','alice');
-		insert into issues (key,project_key,number,title,status,repo,created_by,rank,assignee)
+	if _, err := r.p.Exec(ctx, `insert into projects (key,name,default_assignee,visibility,owner) values('TEST','Test','alice','public','alice')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.p.Exec(ctx, `insert into issues (key,project_key,number,title,status,repo,created_by,rank,assignee)
 		values ('TEST-90','TEST',90,'Failures of main','todo','acme/widgets','{"kind":"user","id":"alice"}','U',$1)`, owner); err != nil {
 		t.Fatal(err)
 	}
