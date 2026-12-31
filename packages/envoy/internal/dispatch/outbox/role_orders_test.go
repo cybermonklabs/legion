@@ -272,7 +272,8 @@ var orderLimits = []struct {
 		return o.turns() && !o.answerLost() && strings.Contains(wrong, "and 0 comments tell of it")
 	}},
 	{"a mention that is kept for its role and the copy for the issue's role are two messages, and a session that holds both roles is shown both", orderCounts{}, func(o order, wrong string) bool {
-		kept := o.try == tryKept || o.try == stoppedKept || o.then == thenAway && (o.try == tryNothing || o.try == stoppedBefore)
+		kept := o.try == tryKept || o.try == stoppedKept || o.fromListener && o.read == readsNobody ||
+			o.then == thenAway && (o.try == tryNothing || o.try == stoppedBefore)
 		return kept && o.reader == aHoldsRoute && shownBoth(wrong)
 	}},
 	{"after a lost answer too, a mention that is then kept and the copy for the issue's role are two messages", orderCounts{}, func(o order, wrong string) bool {
