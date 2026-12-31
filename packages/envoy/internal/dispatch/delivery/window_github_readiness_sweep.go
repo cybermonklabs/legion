@@ -580,13 +580,15 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	}
 	if err := tx.QueryRow(ctx, `
 		select f.github_readiness, f.github_readiness_fence, f.github_readiness_invalidated_at, c.settlement, c.version, e.settlement, e.version,
+			e.settlement is not null and ci_window_evidence_current(f.repo, e.head_sha, e.settlement),
 			(select max(x.recorded_at) from merge_window_readiness_policy_fences x where x.repo = f.repo)
 		from pull_request_window_facts f left join pull_request_window_checks c
 			on c.repo = f.repo and c.number = f.number and c.head_sha = $3 and not c.unread
 		left join pull_request_event_window_checks e
 			on e.repo = f.repo and e.number = f.number and e.head_sha = $3 and not e.unread and (select serving from ci_lane_serving)
 		where f.repo = $1 and f.number = $2 for update of f`,
-		repo.full, p.Number, observed).Scan(&held, &fence, &invalidated, &records.settlement, &checkVersion, &records.view, &viewVersion, &policyAt); err != nil {
+		repo.full, p.Number, observed).Scan(&held, &fence, &invalidated, &records.settlement, &checkVersion, &records.view, &viewVersion,
+		&records.viewCurrent, &policyAt); err != nil {
 		return false, err
 	}
 	if (invalidated != nil && !started.After(*invalidated)) || (policyAt != nil && !started.After(*policyAt)) {

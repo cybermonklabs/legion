@@ -428,9 +428,10 @@ type windowCheckRecords struct {
 
 // readinessChecksNotBehind is whether checks, the GitHub head checks of a readiness observation
 // under rules, show each required run that records, the window's stored checks of that head, hold,
-// or a newer one, and each required status of the record the window judges by, or a newer one. A
-// required run of an App the rules pin to another App, and a status of a context the rules pin to
-// an App, count for nothing.
+// or a newer one, and each required status that records hold, or a newer one. A status of the same
+// time in another state makes checks behind only where its record decides that second (see read).
+// A required run of an App the rules pin to another App, and a status of a context the rules pin
+// to an App, count for nothing.
 func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *mergewindow.GitHubReadinessRules, records windowCheckRecords) bool {
 	if checks == nil || rules == nil {
 		return true
@@ -458,6 +459,9 @@ func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *
 		if !slices.Contains(rules.Required, s.context) || len(rules.Checks.CheckApps[s.context]) > 0 {
 			continue
 		}
+		if s.at.IsZero() && !s.decides {
+			continue
+		}
 		if !slices.ContainsFunc(checks.Contexts, func(g mergewindow.GitHubCheckEvidence) bool {
 			if g.Name != s.context || g.Run != 0 {
 				return false
@@ -465,7 +469,7 @@ func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *
 			if s.at.IsZero() {
 				return strings.EqualFold(g.State, s.state)
 			}
-			return g.At.After(s.at) || g.At.Equal(s.at) && strings.EqualFold(g.State, s.state)
+			return g.At.After(s.at) || g.At.Equal(s.at) && (!s.decides || strings.EqualFold(g.State, s.state))
 		}) {
 			return false
 		}
@@ -474,19 +478,26 @@ func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *
 }
 
 // windowRecordStatus is a commit status that a stored record of a head's checks holds: its
-// context, its state and the time GitHub created it (zero where the record holds none).
+// context, its state, the time GitHub created it (zero where the record holds none), and whether
+// its record decides a status of that second (see windowCheckRecords.read).
 type windowRecordStatus struct {
 	context, state string
 	at             time.Time
+	decides        bool
 }
 
-// read answers the runs of both records and the statuses of the record the window judges by: the
-// event view where records hold it (the readiness check reads it only while Dispatch's CI lane
-// serves), else the legacy record. The event store orders statuses of one second by GitHub's id;
-// the legacy record beside it can lag, and its reducer can keep an older state of the same second.
+// read answers the runs and the statuses of both records. Each record keeps the time GitHub
+// created a status, so a status newer than the one a read of GitHub shows counts in either record:
+// a later read shows it or a newer one. A status of the same second counts only in the record that
+// decides it: the event view where records hold a current one (the readiness check reads the view
+// only while Dispatch's CI lane serves), else the legacy record. The event store orders statuses
+// of one second by GitHub's id; the legacy record can keep an older state of the same second, and
+// a view that is not current can miss a status, as the window's snapshot, which then reads no
+// checks from it, knows.
 func (records windowCheckRecords) read() ([]cistore.CheckRunRef, []windowRecordStatus, error) {
 	var runs []cistore.CheckRunRef
 	var statuses []windowRecordStatus
+	viewDecides := len(records.view) != 0 && records.viewCurrent
 	if len(records.settlement) != 0 {
 		var held windowSettlement
 		if err := json.Unmarshal(records.settlement, &held); err != nil {
@@ -495,7 +506,7 @@ func (records windowCheckRecords) read() ([]cistore.CheckRunRef, []windowRecordS
 		runs = held.evidence()
 		for _, status := range held.Statuses {
 			at, _ := time.Parse(time.RFC3339, status.CreatedAt)
-			statuses = append(statuses, windowRecordStatus{context: status.Context, state: status.State, at: at})
+			statuses = append(statuses, windowRecordStatus{context: status.Context, state: status.State, at: at, decides: !viewDecides})
 		}
 	}
 	if len(records.view) != 0 {
@@ -510,9 +521,8 @@ func (records windowCheckRecords) read() ([]cistore.CheckRunRef, []windowRecordS
 			}
 			runs = append(runs, ref)
 		}
-		statuses = statuses[:0]
 		for _, status := range held.Statuses {
-			statuses = append(statuses, windowRecordStatus{context: status.Context, state: status.State, at: status.CreatedAt})
+			statuses = append(statuses, windowRecordStatus{context: status.Context, state: status.State, at: status.CreatedAt, decides: viewDecides})
 		}
 	}
 	return runs, statuses, nil
