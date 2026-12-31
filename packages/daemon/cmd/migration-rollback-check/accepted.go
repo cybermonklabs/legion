@@ -71,7 +71,9 @@ func (r *recordMatch) take(finding string) bool {
 	return true
 }
 
-func recordFor(out io.Writer, path string, sql []byte, previous string) *recordMatch {
+// recordFor returns the record that accepts the migration at path, whose bytes at candidate are sql,
+// against the previous commit, and prints why a record for that path does not.
+func recordFor(out io.Writer, path string, sql []byte, previous, candidate string) *recordMatch {
 	for i := range acceptedMigrations {
 		record := &acceptedMigrations[i]
 		if record.path != path {

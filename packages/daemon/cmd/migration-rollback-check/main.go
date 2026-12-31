@@ -125,7 +125,7 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 			}
 		}
 		part.path = filename
-		part.record = recordFor(&accepted, filename, sql, previous)
+		part.record = recordFor(&accepted, filename, sql, previous, candidate)
 		if err != nil {
 			problems = append(problems, part.refuseStatements(&accepted, err))
 		}
