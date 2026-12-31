@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -448,6 +450,21 @@ func TestReadinessRepairCountsUncoveredReadsApartFromConflictQuestions(t *testin
 	}
 }
 
+func primeReadinessOf(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, first, count int) {
+	t.Helper()
+	fake.pulls = nil
+	for n := first; n < first+count; n++ {
+		seedWindowHead(t, t.Context(), r.pool, "acme/widgets", n, "main")
+		head := fmt.Sprintf("head-%d", n)
+		p := readinessTestPull("MERGEABLE", "base")
+		p["number"], p["headRefOid"], p["headRefName"] = n, head, fmt.Sprintf("branch-%d", n)
+		p["potentialMergeCommit"] = map[string]any{"oid": "test-merge-" + head, "statusCheckRollup": nil,
+			"parents": map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": head}}}}
+		fake.pulls = append(fake.pulls, p)
+	}
+	primeReadiness(t, r)
+}
+
 // One batch that GitHub fails leaves the pull requests of the others with their answers, in a run of
 // the repair and in a sweep. The sweep still fails, so it moves no coverage.
 func TestReadinessReadsTheOtherBatchesAfterOneFails(t *testing.T) {
@@ -465,17 +482,7 @@ func TestReadinessReadsTheOtherBatchesAfterOneFails(t *testing.T) {
 			ctx := t.Context()
 			clk := clocktest.New(windowTestStart)
 			r, fake := newReadinessTestReconcileWithClock(t, clk)
-			fake.pulls = nil
-			for n := first; n < first+pulls; n++ {
-				seedWindowHead(t, ctx, r.pool, "acme/widgets", n, "main")
-				head := fmt.Sprintf("head-%d", n)
-				p := readinessTestPull("MERGEABLE", "base")
-				p["number"], p["headRefOid"], p["headRefName"] = n, head, fmt.Sprintf("branch-%d", n)
-				p["potentialMergeCommit"] = map[string]any{"oid": "test-merge-" + head, "statusCheckRollup": nil,
-					"parents": map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": head}}}}
-				fake.pulls = append(fake.pulls, p)
-			}
-			primeReadiness(t, r)
+			primeReadinessOf(t, r, fake, first, pulls)
 			coverage := readinessCoverage(t, r)
 			var before time.Time
 			if err := r.pool.QueryRow(ctx, `update pull_request_window_facts set github_readiness_invalidated_at = clock_timestamp()
@@ -502,6 +509,71 @@ func TestReadinessReadsTheOtherBatchesAfterOneFails(t *testing.T) {
 				t.Fatalf("a run with a failed batch moved the coverage from %v to %v", coverage, after)
 			}
 		})
+	}
+}
+
+// A sweep that a later step ends still names each batch that GitHub failed before that step.
+func TestReadinessSweepNamesAFailedBatchWhenALaterStepFails(t *testing.T) {
+	t.Parallel()
+	const first = 7
+	r, fake := newReadinessTestReconcile(t)
+	primeReadinessOf(t, r, fake, first, windowReadinessCheckBatch+5)
+	lists := 0
+	fake.mu.Lock()
+	fake.pullsPerPage, fake.refuseBatchOf = windowReadinessCheckBatch, first
+	fake.reply = func(w http.ResponseWriter, _, query string) bool {
+		if !strings.Contains(query, "pullRequests(states:OPEN") {
+			return false
+		}
+		lists++
+		if lists == 1 {
+			return false
+		}
+		mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "INTERNAL", "message": "the second page was not read"}}})
+		return true
+	}
+	fake.mu.Unlock()
+	err := r.sweepGitHubReadiness(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "the second page was not read") {
+		t.Fatalf("setup: the second page did not end the sweep: %v", err)
+	}
+	if !strings.Contains(err.Error(), "read the readiness of [7 8 ") {
+		t.Fatalf("the sweep does not name the batch that failed before its second page: %v", err)
+	}
+}
+
+// The first sweep that covers a repository takes the answers from an earlier read away from the pull
+// requests it did not cover, and with them the last conflict result and the time of its first UNKNOWN.
+func TestTheFirstCoverageDropsTheKeptConflictResultOfAnUncoveredPullRequest(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	primeReadiness(t, r)
+	if tag, err := r.pool.Exec(ctx, `update pull_request_window_facts set github_readiness = github_readiness || jsonb_build_object(
+			'last_conflict', jsonb_build_object('conflict', 'MERGEABLE', 'merge_checks', null),
+			'unknown_since', github_readiness->'read_at', 'conflict_unanswered', true)
+		where repo = 'acme/widgets' and number = 7`); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("setup: keep a conflict result for #7: %d rows, %v", tag.RowsAffected(), err)
+	}
+	clearReadinessCoverage(t, r)
+	fake.mu.Lock()
+	fake.omitDirect = map[int]bool{7: true}
+	fake.mu.Unlock()
+	if err := r.sweepGitHubReadiness(ctx); err == nil {
+		t.Fatal("setup: a sweep that GitHub gave no answer for #7 reported no error")
+	}
+	if readinessCoverage(t, r) == nil {
+		t.Fatal("setup: the sweep did not cover the repository for the first time")
+	}
+	stored := readGitHubReadinessTest(t, r)
+	for _, field := range []string{"last_conflict", "unknown_since", "conflict_unanswered"} {
+		if stored[field] != nil {
+			t.Errorf("#7 keeps %s = %v from before the first coverage", field, stored[field])
+		}
+	}
+	if stored["conflict"] != "UNKNOWN" || stored["review"] != "" {
+		t.Errorf("setup: the first coverage did not take #7's answers away: %v", stored)
 	}
 }
 
