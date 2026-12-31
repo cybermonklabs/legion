@@ -259,7 +259,7 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 		return err
 	}
 	d, why, err := machine.DeliveryHolds(ctx, stored)
-	if err == nil && why == "" && last != nil && saysOf(d) != last.Message {
+	if err == nil && why == "" && last != nil && saysOf(d) != last.Message && row.ID < 0 {
 		stored.News = news
 		d, why, err = machine.DeliveryHolds(ctx, stored)
 	}
