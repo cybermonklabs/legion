@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
 
-import { type BlockSchema, DOCUMENT_SCHEMA_CLOSE_CODE } from "@legion/contracts";
-import type { Browser } from "@playwright/test";
+import type { BlockSchema } from "@legion/contracts";
 
 import { baseUrl } from "./api";
 import {
@@ -11,8 +10,7 @@ import {
   pinnedTo,
 } from "./harness-processes";
 import { sql } from "./psql";
-import { expect } from "./test";
-import { openRoomProbe, type RoomProbe } from "./witness/room-probe";
+import { processHook } from "./witness/surfaces";
 
 export const ADDED_TYPE = "claim";
 
@@ -146,97 +144,42 @@ export function shippedStagedCreatableSince(): number {
   return since;
 }
 
-async function writeCreatableSince(
-  kind: "supertag" | "attribute",
-  id: string,
-  version: number
-): Promise<void> {
+async function writeStagedCreatableSince(version: number): Promise<void> {
   if (!Number.isSafeInteger(version) || version < 1) {
     throw new Error(`invalid block schema version ${version}`);
   }
   await sql(
     `update graph_nodes set attributes = jsonb_set(attributes, '{creatable_since}', to_jsonb(${version}::int))
-     where kind = '${kind}' and id = '${id}'
+     where kind = 'supertag' and id = '${STAGED_TYPE}'
        and attributes->>'creatable_since' is distinct from '${version}'`
   );
 }
 
-export async function whileKindCreatable<T>(
-  browser: Browser,
-  probedArtifactId: string,
-  kind: string,
-  act: () => Promise<T>
-): Promise<T> {
-  const shipped = shippedSchema.types.find((type) => type.name === kind);
-  if (shipped === undefined) throw new Error(`blocks.json declares no ${kind}`);
-  const shippedCreatable = shipped.creatable_since ?? 1;
-  const processes = harnessProcessCount === 2 ? dispatchProcesses : [undefined];
-  const served = async () =>
-    Promise.all(
-      processes.map(
-        async (process) =>
-          (await installedSchema(process)).types.find((type) => type.name === kind)
-            ?.creatable_since ?? 1
-      )
-    );
-  const switchTo = async (creatable: number, written: () => void = () => undefined) => {
-    const probes: RoomProbe[] = [];
-    try {
-      for (const process of processes) {
-        probes.push(await openRoomProbe(browser, process ?? "a", probedArtifactId, "alice"));
-      }
-      await expect
-        .poll(
-          () =>
-            probes.every(
-              (probe) => probe.synced() || probe.failure() !== undefined || probe.closes.length > 0
-            ),
-          { message: `every switch probe of ${kind} took its room's state` }
-        )
-        .toBe(true);
-      for (const probe of probes) {
-        expect(probe.failure(), `the switch probe on ${probe.process}`).toBeUndefined();
-        expect(probe.closes, `the switch probe on ${probe.process}`).toEqual([]);
-      }
-      await writeCreatableSince("supertag", kind, creatable);
-      written();
-      await expect.poll(served).toEqual(processes.map(() => creatable));
-      for (const probe of probes) {
-        await expect
-          .poll(
-            () => probe.closes.some((close) => close.code === DOCUMENT_SCHEMA_CLOSE_CODE),
-            `the switch of ${kind} to creatable_since ${creatable} closed the document sockets of process ${probe.process}`
-          )
-          .toBe(true);
-      }
-    } finally {
-      await Promise.all(probes.map((probe) => probe.close()));
+async function setCreateStaged(on: boolean): Promise<void> {
+  for (const process of harnessProcessCount === 2 ? dispatchProcesses : (["a"] as const)) {
+    const path = "/api/v1/artifacts/_test/create-staged";
+    const { body, status } = await processHook(process, "PUT", path, { body: { on } });
+    if (status !== 204) {
+      throw new Error(`PUT ${path} on ${process} answered ${status}: ${JSON.stringify(body)}`);
     }
-  };
-  let lowered = false;
+  }
+}
+
+export async function whileStagedElementsAreCreated<T>(act: () => Promise<T>): Promise<T> {
   try {
-    await switchTo(builtSchemaVersion, () => {
-      lowered = true;
-    });
-    const result = await act();
-    await switchTo(shippedCreatable);
-    return result;
-  } catch (error) {
-    if (lowered) {
-      await writeCreatableSince("supertag", kind, shippedCreatable).catch((restore: unknown) => {
-        throw new AggregateError([error, restore], `${kind}'s creatable_since stays lowered`);
-      });
-    }
-    throw error;
+    await setCreateStaged(true);
+    return await act();
+  } finally {
+    await setCreateStaged(false);
   }
 }
 
 export async function stageType(): Promise<void> {
-  await writeCreatableSince("supertag", STAGED_TYPE, newerSchemaVersion);
+  await writeStagedCreatableSince(newerSchemaVersion);
 }
 
 export async function restoreStagedType(): Promise<void> {
-  await writeCreatableSince("supertag", STAGED_TYPE, shippedStagedCreatableSince());
+  await writeStagedCreatableSince(shippedStagedCreatableSince());
 }
 
 export async function servedStagedCreatableSince(): Promise<number | undefined> {
@@ -252,8 +195,4 @@ export function shippedTaskPullRequest() {
     );
   }
   return { ...attribute, since: attribute.since, creatable_since: attribute.creatable_since };
-}
-
-export async function setTaskPullRequestCreatableSince(version: number): Promise<void> {
-  await writeCreatableSince("attribute", "plan_task/pull_request", version);
 }

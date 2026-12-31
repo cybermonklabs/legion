@@ -746,6 +746,7 @@ filegroup(
         "testdata/task-form-near/**",
     ]) + [
         "schema/blocks.json",
+        "testdata/browser-attributes.json",
         "testdata/engine-answers.json",
         "testdata/fixtures.json",
         "testdata/plan-with-pull-request.json",
