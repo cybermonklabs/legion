@@ -38,9 +38,6 @@ const (
 	PrincipalGroup  = "group"
 )
 
-// PrincipalKinds are the kinds a project access row grants.
-var PrincipalKinds = []string{PrincipalPerson, PrincipalGroup}
-
 // groupName is the form of a group's name, which access_groups' own check repeats.
 var groupName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
 
@@ -346,11 +343,11 @@ func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visib
 		state = switchCommitted
 	}
 	if event.ID == 0 {
-		says, err := newestSwitchSays(ctx, tx, key, state)
+		projects, err := readPrivacy(ctx, tx, map[string]int64{key: 0}, `named.key is not null`)
 		if err != nil {
 			return model.ProjectAccess{}, model.Event{}, err
 		}
-		if says {
+		if says := projects[key]; says.Explained() && says.NewestState != switchPreparing {
 			return access, event, nil
 		}
 	}

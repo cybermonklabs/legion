@@ -427,6 +427,7 @@ go_library(
         "steps.go",
         "storable_text.go",
         "stream_caller.go",
+        "stream_origins.go",
         "subscribers.go",
         "suggestions.go",
         "task_dependent_notices.go",
@@ -617,6 +618,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "event_trees_test.go",
+        "going_plan_refusal_test.go",
         "issue_answer_replay_test.go",
         "json_fault_test.go",
         "kept_refusal_replay_test.go",
@@ -630,6 +632,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/apirefusal",
+        "//packages/envoy/internal/dispatch/goingplan",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
