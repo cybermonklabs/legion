@@ -4,7 +4,7 @@ import path from "node:path";
 import { atV1 } from "./dispatch-routes";
 import { type PlanStep, parseSteps, STEP_WORD } from "./plan-refusal";
 import type { PlanTask } from "./plan-tasks";
-import { readRecordedPlans } from "./recorded-plans";
+import { plansRoute, readRecordedPlans, readsPlans } from "./recorded-plans";
 import { WORLD_PROJECT } from "./rig-world";
 import { runFields } from "./run-names/run-names";
 import {
@@ -143,9 +143,13 @@ export function planWrites(evidence: OwnerWalkEvidence): number[] {
 }
 
 function readRule(evidence: OwnerWalkEvidence): ClauseResult {
-  const route = `/api/v1/projects/${evidence.world.plansProject}/plans`;
+  const { plansProject } = evidence.world;
+  const route = plansRoute(plansProject);
   const reads = evidence.proxy.flatMap((line, index) =>
-    line.method === "GET" && atV1(line.path) === route && line.status >= 200 && line.status < 300
+    line.method === "GET" &&
+    readsPlans(`${line.path}?${line.query}`, plansProject) &&
+    line.status >= 200 &&
+    line.status < 300
       ? [index]
       : []
   );

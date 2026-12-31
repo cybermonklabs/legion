@@ -218,11 +218,6 @@ const recording: CapturedRead[] = [
     markdown: "# Spec\n",
     sha256: "b".repeat(64),
   }),
-  capturedAnswer("/api/v1/projects/DEMO/plans?limit=50", {
-    issues: [plan],
-    project: "DEMO",
-    total: 1,
-  }),
 ];
 
 async function standIn(reads: readonly CapturedRead[], withheld: readonly string[] = []) {
@@ -342,7 +337,6 @@ const READS: readonly (readonly [v2: string, v1: string, answer: unknown])[] = [
     "/api/v1/artifacts/art-1/versions/1?blocks=true",
     { number: 1, markdown: "# Spec\n", blocks },
   ],
-  ["/api/v2/projects/DEMO/plans?limit=50", "/api/v1/projects/DEMO/plans?limit=50", page([plan])],
 ];
 
 test("a recording of /api/v1 reads answers each of them at /api/v2, in the /api/v2 form", async () => {
@@ -1231,11 +1225,7 @@ test("the /api/v1 reads a case stages for a /api/v2 read are enough to answer it
       token,
       version: 1,
     }),
-    capturedAnswer("/api/v1/projects/DEMO/plans?limit=100", {
-      issues: [plan],
-      project: "DEMO",
-      total: 1,
-    }),
+    capturedAnswer("/api/v2/projects/DEMO/plans?limit=20", page([plan], 20)),
     capturedAnswer("/api/v1/settings/project-default-assignees", [
       { project: "DEMO", assignee: "alice" },
     ]),
@@ -1271,7 +1261,7 @@ test("the /api/v1 reads a case stages for a /api/v2 read are enough to answer it
     "/api/v2/projects?include=default_assignee",
     "/api/v2/projects/DEMO/artifacts?slug=spec-md",
     "/api/v2/projects/DEMO/artifacts?slug=spec-md&issue=none&include=text",
-    "/api/v2/projects/DEMO/plans?limit=200",
+    "/api/v2/projects/DEMO/plans?limit=20",
   ];
   const unanswered: unknown[] = [];
   for (const read of reads) {

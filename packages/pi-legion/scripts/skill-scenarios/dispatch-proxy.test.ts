@@ -8,8 +8,8 @@ import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
 import type { Subprocess } from "bun";
-import { z } from "zod";
 import { scoreControllerP0 } from "./controller-p0";
+import { plansRoute } from "./recorded-plans";
 import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { clauseOf } from "./scored-run-fixtures";
 import {
@@ -54,11 +54,7 @@ function plansAnswer(project: string, key: (n: number) => string, planIds: reado
         version: null,
         tasks: [
           {
-            attesters: null,
-            guidance: { docs: "", skills: "" },
             id: "default",
-            needs: [],
-            role_prompt: null,
             steps: ["planner", "implementer", "tester", "reviewer", "acceptance:owner"],
           },
         ],
@@ -74,11 +70,7 @@ function plansAnswer(project: string, key: (n: number) => string, planIds: reado
       started_at: "2026-11-24T12:03:44.68222Z",
       ended_at: "2026-11-24T12:03:46.63200078Z",
       duration_seconds: 1,
-      experiment: null,
       failed_steps: n === 1 ? 1 : 0,
-      fixes: 0,
-      set_model_steps: { off: 0, on: 0, unknown: 0 },
-      variant: null,
     })),
   };
 }
@@ -88,9 +80,11 @@ interface Recording {
   readonly sourceFile: string;
 }
 
-function plantRecording(dir: string, recorded = (raw: string) => raw): Recording {
-  const planIds = [randomUUID(), randomUUID(), randomUUID()];
-  const raw = recorded(goJson(plansAnswer(CAPTURED, (n) => `${CAPTURED}-${n}`, planIds)));
+function plantRecording(
+  dir: string,
+  answer: unknown = { project: CAPTURED, issues: [] }
+): Recording {
+  const raw = goJson(answer);
   const answerFile = path.join(dir, "plans-answer.json");
   writeFileSync(answerFile, raw);
   const source: PlansAnswerSource = {
@@ -178,6 +172,95 @@ function startRefused(recording: Recording) {
   };
 }
 
+const REFUSED_QUERIES = [
+  "limit=0",
+  "limit=201",
+  "limit=-1",
+  "limit=abc",
+  "limit=1&limit=2",
+  "offset=-1",
+  "planned_or_rated=yes",
+  "from=2026-11-01",
+  "from=2026-11-02T00:00:00Z&to=2026-11-01T00:00:00Z",
+  "since=2026-11-01T00:00:00Z",
+];
+
+test("with --plans, answers a run's plans read from the recording under the run's keys, and nothing else", async () => {
+  const dir = freshDir();
+  const planIds = [randomUUID(), randomUUID(), randomUUID()];
+  const recording = plantRecording(dir, {
+    ...plansAnswer(CAPTURED, (n) => `${CAPTURED}-${n}`, planIds),
+    total: 3,
+    finished_total: 9,
+  });
+  const scratch = { project: RUN_PROJECT, issues: [], items: [], total: 0 };
+  const upstream = Bun.serve({
+    hostname: loopbackHost(),
+    port: 0,
+    fetch: () => Response.json(scratch),
+  });
+  try {
+    await withProxy(
+      dir,
+      upstream.url.origin,
+      ["--plans", recording.answerFile, RUN_PROJECT],
+      async (url) => {
+        const get = async (route: string) => (await fetch(`${url}${route}`)).json();
+        const page = (query: string) => get(`${plansRoute(RUN_PROJECT)}?${query}`);
+        const { issues, ...answer } = plansAnswer(
+          RUN_PROJECT,
+          (n) => worldIssueKey(40 + n),
+          planIds
+        );
+        const items = issues.map((issue) => ({
+          ...issue,
+          ratings: issue.ratings.map((rating) => ({
+            ...rating,
+            reason: rating.reason.replace(`${RUN_PROJECT}-12`, `${CAPTURED}-12`),
+          })),
+        }));
+        expect(await page("planned_or_rated=true&limit=20")).toEqual({
+          items,
+          total: 3,
+          limit: 20,
+          offset: 0,
+        });
+        expect(await page("limit=1")).toEqual({
+          items: items.slice(0, 1),
+          total: 9,
+          limit: 1,
+          offset: 0,
+        });
+        const window = "from=2026-11-01T00:00:00Z&to=2026-11-02T00:00:00%2B01:00";
+        expect(await page(`limit=200&offset=1&planned_or_rated=false&${window}`)).toEqual({
+          items: items.slice(1),
+          total: 9,
+          limit: 200,
+          offset: 1,
+        });
+        for (const query of ["", "?planned_or_rated=true&limit=20"]) {
+          const old = `/api/v1/projects/${RUN_PROJECT}/plans${query}`;
+          expect(await get(old), old).toEqual({
+            ...answer,
+            issues: items,
+            total: 3,
+            finished_total: 9,
+          });
+        }
+        for (const other of [
+          "/api/v1/projects/OTHER/plans",
+          plansRoute("OTHER"),
+          ...REFUSED_QUERIES.map((query) => `${plansRoute(RUN_PROJECT)}?${query}`),
+        ]) {
+          expect(await get(other), other).toEqual(scratch);
+        }
+      }
+    );
+  } finally {
+    await upstream.stop(true);
+  }
+});
+
 test("a recording that is not JSON stops the proxy before it listens, naming it", () => {
   const recording = plantRecording(freshDir());
   const raw = "plans answer begin\nnot a body\n";
@@ -195,92 +278,6 @@ test("a recording that is not JSON stops the proxy before it listens, naming it"
   expect(refused.stdout).not.toContain("listening on");
   expect(refused.stderr).toContain(recording.answerFile);
   expect(refused.stderr).toContain("is no JSON");
-});
-
-test("with --plans, the recorded plans are the answer at /api/v1 and, a page at a time, at /api/v2", async () => {
-  const dir = freshDir();
-  const recording = plantRecording(dir);
-  const asked: string[] = [];
-  const upstream = Bun.serve({
-    hostname: loopbackHost(),
-    port: 0,
-    fetch(request) {
-      asked.push(new URL(request.url).pathname);
-      return Response.json({ live: true });
-    },
-  });
-  const plans = (api: string) => `/api/${api}/projects/${RUN_PROJECT}/plans`;
-  try {
-    await withProxy(
-      dir,
-      upstream.url.origin,
-      ["--plans", recording.answerFile, RUN_PROJECT],
-      async (url, log) => {
-        const get = async (route: string) => (await fetch(`${url}${route}`)).json();
-        const { issues, project } = z
-          .object({ issues: z.array(z.unknown()), project: z.string() })
-          .parse(await get(plans("v1")));
-        expect([project, issues.length]).toEqual([RUN_PROJECT, 3]);
-        expect(await get(`${plans("v2")}?limit=2`)).toEqual({
-          items: issues.slice(0, 2),
-          total: 3,
-          limit: 2,
-          offset: 0,
-        });
-        expect(await get(`${plans("v2")}?limit=2&offset=2`)).toMatchObject({
-          items: issues.slice(2),
-          total: 3,
-        });
-        expect(await get(`${plans("v2")}?since=2026-01-01`)).toMatchObject({
-          status: 400,
-          code: "QUERY_KEY_UNKNOWN",
-        });
-        expect(asked).toEqual([]);
-        expect(await get("/api/v2/projects/OTHER/plans")).toEqual({ live: true });
-        expect(asked).toEqual(["/api/v2/projects/OTHER/plans"]);
-        expect(logged(log).map(({ path: route, status }) => [route, status])).toEqual([
-          [plans("v1"), 200],
-          [plans("v2"), 200],
-          [plans("v2"), 200],
-          [plans("v2"), 400],
-          ["/api/v2/projects/OTHER/plans", 200],
-        ]);
-      }
-    );
-  } finally {
-    await upstream.stop(true);
-  }
-});
-
-test("with --plans, a recording that /api/v2 cannot be answered whole from is not captured, and the run's Dispatch is not asked", async () => {
-  const dir = freshDir();
-  const recording = plantRecording(dir, (raw) => raw.replaceAll(/"failed_steps":\d+,/g, ""));
-  const asked: string[] = [];
-  const upstream = Bun.serve({
-    hostname: loopbackHost(),
-    port: 0,
-    fetch(request) {
-      asked.push(new URL(request.url).pathname);
-      return Response.json({ live: true });
-    },
-  });
-  try {
-    await withProxy(
-      dir,
-      upstream.url.origin,
-      ["--plans", recording.answerFile, RUN_PROJECT],
-      async (url) => {
-        const answer = await fetch(`${url}/api/v2/projects/${RUN_PROJECT}/plans`);
-        expect([answer.status, await answer.json()]).toMatchObject([
-          404,
-          { status: 404, code: "REBUILD_NOT_CAPTURED" },
-        ]);
-        expect(asked).toEqual([]);
-      }
-    );
-  } finally {
-    await upstream.stop(true);
-  }
 });
 
 test("with --writes, logs write evidence without either bearer and forwards multipart and gzip unchanged", async () => {

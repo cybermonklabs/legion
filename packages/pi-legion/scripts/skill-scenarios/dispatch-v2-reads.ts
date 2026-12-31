@@ -71,7 +71,6 @@ export const MOVED_READS: Readonly<Partial<Record<string, Move>>> = {
   "/messages/{id}/corrections": { v1: "/messages/{id}/history", under: "entries" },
   "/priorities": { under: "priorities" },
   "/priorities/{id}/acts": { v1: "/priorities/{id}/history" },
-  "/projects/{key}/plans": { under: "issues", query: { from: "since", to: "until" } },
   "/reference-targets": { under: "targets" },
   "/references": { under: "edges" },
   "/related-check-stats": { v1: "/related-checks" },
@@ -100,6 +99,7 @@ export const NO_V1_FORM: ReadonlySet<string> = new Set([
   "/me/marks/{kind}/{id}",
   "/nodes",
   "/projects/{key}/near-copy-checks",
+  "/projects/{key}/plans",
 ]);
 
 const THREAD_MEMBERS = [

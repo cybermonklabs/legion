@@ -2,17 +2,21 @@
 import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import type * as TypeScript from "typescript";
-import { atV1, isDispatchDocumentEdit } from "./dispatch-routes";
-import { type ApiAnswer, answered, isV2, refusedAtV2 } from "./dispatch-v2";
-import { v2Read } from "./dispatch-v2-reads";
-import { mapRecordedKeys, type RecordedPlansFiles, readRecordedPlans } from "./recorded-plans";
+import { isDispatchDocumentEdit } from "./dispatch-routes";
+import {
+  mapRecordedKeys,
+  oldPlansRoute,
+  plansRoute,
+  type RecordedPlansFiles,
+  readRecordedPlans,
+  recordedPlansPage,
+} from "./recorded-plans";
 import {
   ambiguousJsonMemberNames,
   type DispatchProxyLine,
   type DispatchWriteLine,
   JSON_MEMBER_NAME_BUDGET,
 } from "./scored-runs-contracts";
-import { notCapturedAnswer } from "./stand-in-answers";
 
 const USAGE =
   "usage: bun dispatch-proxy.ts <port> <upstream> <log> [--plans <answer> <project> | --writes <token file> <writes log>]";
@@ -52,38 +56,21 @@ async function writeLog(tokenFile: string, file: string) {
 
 const writes = rest[0] === "--writes" ? await writeLog(rest[1] ?? "", rest[2] ?? "") : undefined;
 
-function recordedPlans(
-  answerFile: string,
-  project: string
-): (url: URL) => Response | Promise<Response> | undefined {
+function recordedPlans(answerFile: string, project: string): (asked: URL) => string | undefined {
   let recording: RecordedPlansFiles;
   try {
     recording = readRecordedPlans(answerFile, project);
   } catch (error) {
     refuse(`the recording ${error instanceof Error ? error.message : String(error)}`);
   }
-  const path = `/api/v1/projects/${encodeURIComponent(project)}/plans`;
-  const answer: ApiAnswer = {
-    status: 200,
-    contentType: "application/json",
-    body: mapKeys(recording.raw.toString("utf8"), recording.source.keyMap),
-  };
-  const recorded = (route: string) =>
-    new URL(route, upstream).pathname === path ? answer : undefined;
-  return (url) => {
-    if (atV1(url.pathname) !== path) return undefined;
-    const served = isV2(url.pathname)
-      ? v2Read(url, {
-          read: recorded,
-          known: recorded,
-          artifact: () => undefined,
-          opened: () => false,
-          routes: [],
-        })
-      : answer;
-    if (served === undefined)
-      return refusedAtV2(url.pathname, notCapturedAnswer("dispatch", "for this route"));
-    return answered(served);
+  const { raw, source, held } = recording;
+  const encoded = encodeURIComponent(project);
+  const old = mapKeys(raw.toString("utf8"), source.keyMap);
+  return ({ pathname, searchParams }) => {
+    if (pathname === oldPlansRoute(encoded)) return old;
+    if (pathname !== plansRoute(encoded)) return undefined;
+    const page = recordedPlansPage(held.answer, searchParams);
+    return page && mapKeys(JSON.stringify(page), source.keyMap);
   };
 }
 
@@ -375,9 +362,11 @@ const server = Bun.serve({
       request.method === "GET" || request.method === "HEAD"
         ? undefined
         : await request.arrayBuffer();
+    const recorded = request.method === "GET" ? plans?.(url) : undefined;
     const response =
-      (request.method === "GET" ? await plans?.(url) : undefined) ??
-      (await forward(request, url, body));
+      recorded === undefined
+        ? await forward(request, url, body)
+        : new Response(recorded, { headers: { "Content-Type": "application/json" } });
     const line: DispatchProxyLine = {
       at: new Date().toISOString(),
       method: request.method,

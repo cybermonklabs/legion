@@ -81,28 +81,29 @@ export type DispatchReplay = {
   onFault: (fault: StandInFault) => void;
 };
 
-type RoundTrip = { readonly route: string; readonly stored: z.ZodType<string> };
+type RoundTrip = { readonly parserRoute: string; readonly stored: z.ZodType<string> };
 
-const MARKDOWN_TRIP: RoundTrip = {
-  route: "POST /api/v1/markdown/round-trip",
+const MARKDOWN_ROUND_TRIP: RoundTrip = {
+  parserRoute: "POST /api/v1/markdown/round-trip",
   stored: z.looseObject({ markdown: z.string().default("") }).transform(({ markdown }) => markdown),
 };
-const FILE_TRIP: RoundTrip = {
-  route: "POST /api/v1/markdown/file-round-trip",
+
+const FILE_ROUND_TRIP: RoundTrip = {
+  parserRoute: "POST /api/v1/markdown/file-round-trip",
   stored: z
     .looseObject({ file: z.base64().default("") })
     .transform(({ file }) => Buffer.from(file, "base64").toString("utf8")),
 };
 const ROUND_TRIPS: Readonly<Record<(typeof ROUND_TRIP_PATHS)[number], RoundTrip>> = {
-  "/api/v1/markdown/round-trip": MARKDOWN_TRIP,
-  "/api/v1/markdown/file-round-trip": FILE_TRIP,
-  "/api/v2/markdown-round-trips": MARKDOWN_TRIP,
-  "/api/v2/markdown-file-round-trips": FILE_TRIP,
+  "/api/v1/markdown/round-trip": MARKDOWN_ROUND_TRIP,
+  "/api/v1/markdown/file-round-trip": FILE_ROUND_TRIP,
+  "/api/v2/markdown-round-trips": MARKDOWN_ROUND_TRIP,
+  "/api/v2/markdown-file-round-trips": FILE_ROUND_TRIP,
 };
 
 type Call =
   | { readonly kind: "read" }
-  | { readonly kind: "round trip"; readonly writes: ReplayWrites; readonly route: string }
+  | { readonly kind: "round trip"; readonly writes: ReplayWrites; readonly parserRoute: string }
   | { readonly kind: "round trip"; readonly stored: string }
   | { readonly kind: "write" };
 
@@ -118,7 +119,8 @@ function callOf(
       ? ROUND_TRIPS[pathname as keyof typeof ROUND_TRIPS]
       : undefined;
   if (roundTrip === undefined) return { kind: "write" };
-  if (writes !== undefined) return { kind: "round trip", writes, route: roundTrip.route };
+  if (writes !== undefined)
+    return { kind: "round trip", writes, parserRoute: roundTrip.parserRoute };
   const stored = body === undefined ? undefined : roundTrip.stored.safeParse(parsedJson(body));
   return stored?.success ? { kind: "round trip", stored: stored.data } : { kind: "write" };
 }
@@ -454,7 +456,7 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
         return answered(undeclared);
       }
       if ("writes" in call) {
-        const answer = call.writes.roundTrip(call.route, body.text);
+        const answer = call.writes.roundTrip(call.parserRoute, body.text);
         await recordRead(answer.status, true);
         const response = new Response(answer.body, {
           status: answer.status,

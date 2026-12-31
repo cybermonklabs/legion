@@ -10,13 +10,12 @@ import {
   renamed,
   v1At,
 } from "./dispatch-v2-reads";
+import { PLANS_ROUTE } from "./planning-capture";
 
 interface V1Form {
   readonly routes: readonly string[];
   readonly unnamed?: string;
 }
-
-const V1_PLANS_MOST = 100;
 
 function v1Form(route: string): V1Form {
   const url = new URL(route, "http://localhost");
@@ -36,10 +35,10 @@ function v1Form(route: string): V1Form {
     ...(include.has("blocks") ? [`${base}/blocks`] : []),
     ...(include.has("text") && include.has("blocks") ? [`${base}/text?blocks=true`] : []),
   ];
-  const paged = (most = Infinity): V1Form => {
+  const paged = (): V1Form => {
     if (Number(url.searchParams.get("offset") ?? 0) > 0) return { routes: [] };
     const limit = found.route[2].query.get("limit")?.schema.default;
-    query.set("limit", String(Math.min(Number(url.searchParams.get("limit") ?? limit), most)));
+    query.set("limit", String(url.searchParams.get("limit") ?? limit));
     return { routes: [v1At(v1, params, query)] };
   };
   switch (template) {
@@ -110,8 +109,6 @@ function v1Form(route: string): V1Form {
             : []),
         ],
       };
-    case "/projects/{key}/plans":
-      return paged(V1_PLANS_MOST);
     default:
       query.delete("sort");
       return { routes: [v1At(v1, params, query)] };
@@ -127,7 +124,7 @@ function readAt(path: string) {
 }
 
 function capturedAsSent(route: string): boolean {
-  if (!isV2(route)) return true;
+  if (!isV2(route) || PLANS_ROUTE.test(route)) return true;
   const found = readAt(route)?.route;
   return found?.[2].query.has("as_of") === true && NO_V1_FORM.has(found[1].slice("/api/v2".length));
 }
