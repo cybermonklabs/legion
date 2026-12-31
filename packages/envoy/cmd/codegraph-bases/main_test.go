@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -12,8 +14,119 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
+	"time"
 )
+
+func TestRetireIndexAndGCStartTheDeadlineAtEligibility(t *testing.T) {
+	bin := t.TempDir()
+	driver := `#!/bin/sh
+case "$*" in
+  'base engine-id')
+    printf '%s\n' '{"engine":{},"hash":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"}'
+    ;;
+  'status --json')
+    printf '{"indexPath":"%s","mode":"shared","state":"ready"}\n' "$R8_TEST_INDEX"
+    ;;
+  'retirement-verifier --native-root-fd 3')
+    IFS= read -r request
+    cd -P "/proc/$$/fd/3" || exit 11
+    [ "$PWD/.codegraph" = "$R8_TEST_INDEX" ] || exit 13
+    printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"unknown"}\n' "$R8_TEST_INDEX"
+    ;;
+  *) exit 12 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "codegraph"), []byte(driver), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("CODEGRAPH_DIR", "")
+	for _, name := range []string{"direct", "collector-after-close"} {
+		t.Run(name, func(t *testing.T) {
+			checkout, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.CommandContext(t.Context(), "git", "-C", checkout, "init", "--quiet")
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git init: %v\n%s", err, out)
+			}
+			store := t.TempDir()
+			index := filepath.Join(checkout, ".codegraph")
+			t.Setenv("R8_TEST_INDEX", index)
+			if err := os.Mkdir(index, 0700); err != nil {
+				t.Fatal(err)
+			}
+			database := filepath.Join(index, "codegraph.db")
+			if err := os.WriteFile(database, []byte("legacy index"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			retire := []string{"retire-index", "--checkout", checkout, "--store", store}
+			collect := []string{"gc", "--store", store}
+			pending := filepath.Join(store, "pending-index-deletions", fmt.Sprintf("%x.json", sha256.Sum256([]byte(checkout))))
+			type receiptTimes struct {
+				EligibleAt time.Time `json:"eligibleAt"`
+				Deadline   time.Time `json:"deadline"`
+			}
+			readReceipt := func() receiptTimes {
+				t.Helper()
+				body, err := os.ReadFile(pending)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var times receiptTimes
+				if err := json.Unmarshal(body, &times); err != nil {
+					t.Fatal(err)
+				}
+				return times
+			}
+			invoke := func(args []string) {
+				t.Helper()
+				var diag bytes.Buffer
+				if err := run(t.Context(), args, io.Discard, &diag); err != nil {
+					t.Fatalf("%v: %v\n%s", args, err, &diag)
+				}
+			}
+			firstEligible := retire
+			if name == "collector-after-close" {
+				reader, err := os.OpenFile(filepath.Join(index, "codegraph.db.flock"), os.O_CREATE|os.O_RDONLY, 0600)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer reader.Close()
+				if err := syscall.Flock(int(reader.Fd()), syscall.LOCK_SH); err != nil {
+					t.Fatal(err)
+				}
+				invoke(retire)
+				invoke(collect)
+				if held := readReceipt(); !held.EligibleAt.IsZero() || !held.Deadline.IsZero() {
+					t.Fatalf("retirement deadline started while a reader still held the index: %+v", held)
+				}
+				if err := reader.Close(); err != nil {
+					t.Fatal(err)
+				}
+				firstEligible = collect
+			}
+			before := time.Now()
+			invoke(firstEligible)
+			first := readReceipt()
+			after := time.Now()
+			if first.EligibleAt.Before(before) || first.EligibleAt.After(after) || first.Deadline.Sub(first.EligibleAt) != time.Hour {
+				t.Fatalf("%s left deadline %v with eligibility %v, want one hour after eligibility observed during the command",
+					firstEligible[0], first.Deadline, first.EligibleAt)
+			}
+			invoke(collect)
+			if again := readReceipt(); !again.EligibleAt.Equal(first.EligibleAt) || !again.Deadline.Equal(first.Deadline) {
+				t.Fatalf("retry changed the original deadline: first %+v, now %+v", first, again)
+			}
+			if body, err := os.ReadFile(database); err != nil || string(body) != "legacy index" {
+				t.Fatalf("UNKNOWN verifier result changed the legacy database: %q, %v", body, err)
+			}
+		})
+	}
+}
 
 func TestPrepareRefusesEngineEntryOriginsBeforeRefresh(t *testing.T) {
 	var requests atomic.Int32

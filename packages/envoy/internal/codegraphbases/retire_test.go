@@ -287,11 +287,9 @@ func TestRetirementPreservesPendingRecordOnReadFailure(t *testing.T) {
 				c.CodeGraph = lifecycleCLI(t, "exit 17\n")
 				err = c.RetireIndex(t.Context(), checkout)
 			case "verification":
-				reader := lifecycleFlock(t, filepath.Join(index, legacyLock), unix.LOCK_SH)
-				if err := c.RetireIndex(t.Context(), checkout); err != nil {
+				if err := c.QueueRetirement(t.Context(), checkout); err != nil {
 					t.Fatal(err)
 				}
-				lifecycleRelease(t, reader)
 				before, readErr := os.ReadFile(pending)
 				if readErr != nil {
 					t.Fatal(readErr)
@@ -951,15 +949,6 @@ func TestRetirementScopesDiscoveryAroundMarkedSiblings(t *testing.T) {
 			collect := func() error { return c.retryPendingRetirements(t.Context()) }
 			if scenario == "visible" {
 				reader := lifecycleFlock(t, filepath.Join(sibling, legacyLock), unix.LOCK_SH)
-				queue, err := os.Open(filepath.Dir(pending))
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer queue.Close()
-				snapshot := time.Now()
-				collect = func() error {
-					return c.retryQueuedCheckout(t.Context(), int(queue.Fd()), checkout, pending, snapshot)
-				}
 				c.CodeGraph = lifecycleCLI(t, ": > discovery\nexit 17")
 				if err := collect(); err != nil {
 					t.Fatal(err)
@@ -1130,11 +1119,9 @@ func TestRetirementDoesNotCancelWhenTheBusyIndexWasReplaced(t *testing.T) {
 
 func TestRetirementDoesNotCancelWhenLockedStatusNamesAnotherIndex(t *testing.T) {
 	c, checkout, index, _ := retireFixture(t)
-	reader := lifecycleFlock(t, filepath.Join(index, legacyLock), unix.LOCK_SH)
-	if err := c.RetireIndex(t.Context(), checkout); err != nil {
+	if err := c.QueueRetirement(t.Context(), checkout); err != nil {
 		t.Fatal(err)
 	}
-	lifecycleRelease(t, reader)
 	pending := retirePendingFile(c, checkout)
 	before, err := os.ReadFile(pending)
 	if err != nil {
@@ -1358,6 +1345,8 @@ func TestRetirementReportsConsecutiveConservativeRollbacks(t *testing.T) {
 	db := filepath.Join(index, legacyDatabase)
 	var log bytes.Buffer
 	c.Log = &log
+	collector := c
+	collector.CodeGraph = lifecycleCLI(t, `printf '{"indexPath":"%s","mode":"unknown","state":"unknown"}\n' "$LIFECYCLE_INDEX_PATH"`)
 	for n := 1; n <= 2; n++ {
 		func() {
 			ctx, cancel := context.WithCancel(t.Context())
@@ -1366,8 +1355,8 @@ func TestRetirementReportsConsecutiveConservativeRollbacks(t *testing.T) {
 				t.Fatalf("interruption %d returned %v", n, err)
 			}
 		}()
-		if err := c.retireIndex(t.Context(), checkout, pending, false); !errors.Is(err, errRetirementRolledBack) {
-			t.Fatalf("rollback %d did not yield to a fresh attempt: %v", n, err)
+		if err := collector.GC(t.Context(), strings.Repeat("a", 64)); err != nil {
+			t.Fatalf("collect interrupted retirement %d: %v", n, err)
 		}
 		assertLegacyIndex(t, index, true)
 		record, err := readJSONFile[pendingIndexDeletion](pending)
@@ -2466,11 +2455,6 @@ func TestRetirementPreAdmissionTimeoutDoesNotSuppressAnotherView(t *testing.T) {
 				t.Fatal(err)
 			}
 			receipt := retirePendingFile(visible, checkout)
-			queue, err := unix.Open(filepath.Dir(receipt), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer unix.Close(queue)
 			t.Setenv("R160_VIEW_TIMEOUT", fmt.Sprint(timeout))
 			other := visible
 			other.CodeGraph = lifecycleCLI(t, `
@@ -2479,15 +2463,15 @@ func TestRetirementPreAdmissionTimeoutDoesNotSuppressAnotherView(t *testing.T) {
 [ "$R160_VIEW_TIMEOUT" = false ] || exec sleep 30
 printf '{"indexPath":"%s","mode":"unknown","state":"unknown"}\n' "$LIFECYCLE_INDEX_PATH"
 `)
-			sweepStart := time.Now()
-			err = other.retryQueuedCheckout(t.Context(), queue, checkout, receipt, sweepStart)
+			err := other.GC(t.Context(), strings.Repeat("a", 64))
 			if timeout && !errors.Is(err, context.DeadlineExceeded) || !timeout && err != nil {
 				t.Fatalf("first view discovery timeout=%t: %v", timeout, err)
 			}
 			lifecycleExists(t, filepath.Join(checkout, "tried-discovery"), true)
 			lifecycleExists(t, receipt, true)
+			lifecycleExists(t, receipt+".attempt", false)
 			assertLegacyIndex(t, index, true)
-			if err := visible.retryQueuedCheckout(t.Context(), queue, checkout, receipt, sweepStart); err != nil {
+			if err := visible.GC(t.Context(), strings.Repeat("a", 64)); err != nil {
 				t.Fatal(err)
 			}
 			lifecycleExists(t, receipt, false)
@@ -2820,11 +2804,9 @@ printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"
 
 func TestRetirementKeepsPendingWhenCollectionIsCanceledDuringVerification(t *testing.T) {
 	c, checkout, index, _ := retireFixture(t)
-	reader := lifecycleFlock(t, filepath.Join(index, legacyLock), unix.LOCK_SH)
-	if err := c.RetireIndex(t.Context(), checkout); err != nil {
+	if err := c.QueueRetirement(t.Context(), checkout); err != nil {
 		t.Fatal(err)
 	}
-	lifecycleRelease(t, reader)
 	pending := retirePendingFile(c, checkout)
 	before, err := os.ReadFile(pending)
 	if err != nil {
@@ -3520,7 +3502,7 @@ func TestR175InterruptedRetryRollsBackDespiteRetargetedAlias(t *testing.T) {
 	pending := retirePendingFile(c, checkout)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	if err := c.retireIndex(cancelAfterLegacyDatabaseUnlink{Context: ctx, cancel: cancel, database: db}, checkout, pending, false); !errors.Is(err, context.Canceled) {
+	if err := c.RetireIndex(cancelAfterLegacyDatabaseUnlink{Context: ctx, cancel: cancel, database: db}, checkout); !errors.Is(err, context.Canceled) {
 		t.Fatalf("interrupt converted retirement after first unlink: %v", err)
 	}
 	lifecycleExists(t, db, false)
@@ -3808,8 +3790,9 @@ func TestR175DiscardedRetryPreservesItsSiblingRecovery(t *testing.T) {
 	if got := readRetirementRemovalBytes(t, pending, filepath.Base(sibling)); string(got) != string(originalRecovery) {
 		t.Fatalf("discarding a replaced retry rewrote the original recovery: %s", got)
 	}
-	if err := c.retireIndex(t.Context(), checkout, pending, false); !errors.Is(err, errRetirementRolledBack) {
-		t.Fatalf("marked sibling recovery did not roll back: %v", err)
+	c.CodeGraph = lifecycleCLI(t, `printf '{"indexPath":"%s","mode":"unknown","state":"unknown"}\n' "$LIFECYCLE_INDEX_PATH"`)
+	if err := c.GC(t.Context(), strings.Repeat("a", 64)); err != nil {
+		t.Fatalf("collect marked sibling recovery: %v", err)
 	}
 	if body, err := os.ReadFile(db); err != nil || string(body) != "marked sibling content" {
 		t.Fatalf("sibling recovery did not restore the original database: %q, %v", body, err)
