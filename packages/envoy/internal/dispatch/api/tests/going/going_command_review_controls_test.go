@@ -578,47 +578,55 @@ func TestAKeyedReversalWhoseCommitFailsLandsOnceThroughARetry(t *testing.T) {
 	}
 }
 
-func TestAKeyedReversalWhoseWriteFailedLandsThroughARetry(t *testing.T) {
+func TestAKeyedReversalWhoseWriteFailsLandsThroughARetry(t *testing.T) {
 	t.Parallel()
-	w := testserver.NewCommandWitness(t)
-	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Unpublished chart")
-	path, client := w.Propose(t, "Publish the chart title", apitest.E4Rename(t, issue, "Published chart"))
-	plan := w.ReadPlan(t, path)
-	apitest.RequireCommandStatus(t, "approve the row", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
-	apitest.ApplyCommandRows(t, client, plan.Run, []int{0})
-
-	canonical := (*api.ServerGoingWritesForTest(w.Server))
-	send := func() *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
-		req.Header.Set(contracts.IdempotencyKeyHeader, "reverse-after-no-answer")
-		res := httptest.NewRecorder()
-		w.Alice.ServeHTTP(res, req)
-		return res
-	}
-	for _, tc := range []struct {
-		name  string
-		write http.HandlerFunc
-		want  apicode.Code
+	for name, failure := range map[string]struct {
+		write          http.HandlerFunc
+		status         int
+		code, waitsFor string
 	}{
-		{"answered nothing", func(http.ResponseWriter, *http.Request) {}, apicode.InternalError},
-		{"found the document service down", func(rw http.ResponseWriter, r *http.Request) {
-			core.WriteError(rw, r, apicode.DocServiceUnavailable, "document service unavailable")
-		}, apicode.DocServiceUnavailable},
+		"answers nothing": {func(http.ResponseWriter, *http.Request) {}, http.StatusInternalServerError, "INTERNAL", ""},
+		"lost to another write": {func(w http.ResponseWriter, _ *http.Request) {
+			core.WriteJSON(w, http.StatusServiceUnavailable, core.ErrorBody{Code: "WRITE_CONFLICT", Error: "the graph changed"})
+		}, http.StatusServiceUnavailable, "WRITE_CONFLICT", "1"},
+		"found the document service down": {func(w http.ResponseWriter, r *http.Request) {
+			core.WriteError(w, r, apicode.DocServiceUnavailable, "document service unavailable")
+		}, http.StatusServiceUnavailable, "DOC_SERVICE_UNAVAILABLE", ""},
 	} {
-		writes := http.NewServeMux()
-		writes.HandleFunc("/", tc.write)
-		(*api.ServerGoingWritesForTest(w.Server)) = writes
-		broken := send()
-		(*api.ServerGoingWritesForTest(w.Server)) = canonical
-		if code, _ := testserver.RefusalOf(t, broken); broken.Code != tc.want.Status() || code != tc.want.Name() {
-			t.Errorf("the reversal whose write %s: HTTP %d %s, want %d %s", tc.name, broken.Code, broken.Body, tc.want.Status(), tc.want.Name())
-		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Unpublished chart")
+			path, client := w.Propose(t, "Publish the chart title", apitest.E4Rename(t, issue, "Published chart"))
+			plan := w.ReadPlan(t, path)
+			apitest.RequireCommandStatus(t, "approve the row", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+			apitest.ApplyCommandRows(t, client, plan.Run, []int{0})
+
+			canonical := (*api.ServerGoingWritesForTest(w.Server))
+			failing := http.NewServeMux()
+			failing.HandleFunc("/", failure.write)
+			send := func() *httptest.ResponseRecorder {
+				req := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
+				req.Header.Set(contracts.IdempotencyKeyHeader, "reverse-after-a-failure")
+				res := httptest.NewRecorder()
+				w.Alice.ServeHTTP(res, req)
+				return res
+			}
+			(*api.ServerGoingWritesForTest(w.Server)) = failing
+			broken := send()
+			(*api.ServerGoingWritesForTest(w.Server)) = canonical
+			if broken.Code != failure.status || broken.Header().Get("Retry-After") != failure.waitsFor {
+				t.Errorf("the reversal whose write %s: HTTP %d, Retry-After %q, %s, want %d and %q",
+					name, broken.Code, broken.Header().Get("Retry-After"), broken.Body, failure.status, failure.waitsFor)
+			}
+			apitest.WantCode(t, broken, failure.code)
+			again := send()
+			if again.Code != http.StatusOK || apitest.Replayed(again) {
+				t.Fatalf("the same reversal sent again under its key: HTTP %d %s (replayed=%t), want 200 run", again.Code, again.Body, apitest.Replayed(again))
+			}
+			apitest.E4IssueTitle(t, w.Alice, issue, "", "Unpublished chart")
+		})
 	}
-	again := send()
-	if again.Code != http.StatusOK || apitest.Replayed(again) {
-		t.Fatalf("the same reversal sent again under its key: HTTP %d %s (replayed=%t), want 200 run", again.Code, again.Body, apitest.Replayed(again))
-	}
-	apitest.E4IssueTitle(t, w.Alice, issue, "", "Unpublished chart")
 }
 
 func TestAReversalWhoseKeyAnotherAttemptTookSaysSo(t *testing.T) {
