@@ -374,11 +374,13 @@ func TestBearersTheListenerCannotTakeAreRefusedWithoutTheirValue(t *testing.T) {
 func TestTwoJSONValuesAreInvalidJSON(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "envoy.json")
-	write(t, path, `{"envoy":{"enabled":true}} {"envoy":{"token":"second-value"}}`)
+	first := `{"envoy":{"enabled":true}} `
+	write(t, path, first+`{"envoy":{"token":"second-value"}}`)
 	_, err := envoysettings.Load(lookup(nil), path)
 	var invalid *envoysettings.FileError
-	if !errors.As(err, &invalid) || len(invalid.Problems) != 1 || !strings.HasPrefix(invalid.Problems[0].String(), "invalid JSON at line 1, column ") || strings.Contains(err.Error(), "second-value") {
-		t.Fatalf("two JSON values = %v; want one invalid JSON problem that holds no value", err)
+	want := fmt.Sprintf("%s: invalid JSON at line 1, column %d", path, len(first)+1)
+	if !errors.As(err, &invalid) || len(invalid.Problems) != 1 || err.Error() != want {
+		t.Fatalf("two JSON values = %v; want %q", err, want)
 	}
 }
 
@@ -444,8 +446,8 @@ func TestUnreadableFileIsAProblem(t *testing.T) {
 	dir := t.TempDir()
 	_, err := envoysettings.Load(lookup(nil), dir)
 	var invalid *envoysettings.FileError
-	if !errors.As(err, &invalid) || invalid.Path != dir || len(invalid.Problems) != 1 || invalid.Problems[0].String() != ": could not be read" {
-		t.Fatalf("directory as envoy.json = %#v", err)
+	if !errors.As(err, &invalid) || invalid.Path != dir || len(invalid.Problems) != 1 || invalid.Problems[0].String() != ": could not be read" || err.Error() != dir+": could not be read" {
+		t.Fatalf("directory as envoy.json = %#v: %v", err, err)
 	}
 	_, err = envoysettings.Load(lookup(map[string]string{}), "")
 	if err == nil || !strings.Contains(err.Error(), "HOME") {
