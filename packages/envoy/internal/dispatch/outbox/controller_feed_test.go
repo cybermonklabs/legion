@@ -179,6 +179,7 @@ func TestAControllerFeedRecordsTheRoleServicesExactPlacement(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	rig := newRoleRig(t)
+	provisionFeedReceipts(t, rig)
 	seedProject(t, rig.database)
 	const actual = "ses_feed_actual_holder"
 	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer})
