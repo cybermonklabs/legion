@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -447,6 +448,46 @@ func TestRoleAndAgentNamesCompareByWhomTheyName(t *testing.T) {
 			}
 			if got := copied(v); !slices.Equal(got, want) {
 				t.Errorf("%s: copies for %v, want %v", row.name, got, want)
+			}
+		})
+	}
+}
+
+func TestAWithheldTextThatCannotBeReadComesWithItsError(t *testing.T) {
+	t.Parallel()
+	uncuttable := dispatchText(issueOfACME, event("ACME", "issue.updated", `{"x":1,"X":2}`))
+	for _, row := range []struct {
+		name           string
+		list           visible.PrivateList
+		subject, first string
+		data           []byte
+		waits          bool
+		err            error
+	}{
+		{name: "nothing can be cut out of it", list: privates, subject: issueOfACME, first: issueOfACME, data: uncuttable, err: roleframe.ErrAmbiguousKey},
+		{name: "nothing can be cut out of it, and the list is unread", subject: issueOfACME, first: issueOfACME, data: uncuttable, waits: true},
+		{name: "two projects in one event", list: privates, subject: agentC, first: agentC, data: dispatchText(agentC, twoProjects), err: roleframe.ErrAmbiguousKey},
+		{name: "a first name that nobody can tell", list: privates, subject: agentC, data: envelope(agentC), err: errFirstUnknown},
+		{name: "a project that the rights do not hold", list: privates, subject: issueOfPRIV, first: issueOfPRIV, data: dispatchText(issueOfPRIV, event("PRIV", "issue.updated", `{}`))},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t, withList(row.list))
+			w.entry(entryText{Session: "ses_c", Kind: EntryList, Topics: []string{row.subject}, Projects: []string{"ACME"}})
+			m := w.message(row.subject, row.data)
+			m.First = row.first
+			v := w.apply(m)
+			if row.waits {
+				if !slices.Equal(v.Behind, []string{"ses_c"}) || len(v.Dropped)+len(v.Copies) != 0 {
+					t.Errorf("verdict %+v, want ses_c behind", v)
+				}
+				return
+			}
+			if len(v.Copies)+len(v.Behind) != 0 || len(v.Dropped) != 1 || v.Dropped[0].Session != "ses_c" || v.Dropped[0].Reason != DropWithheld {
+				t.Fatalf("verdict %+v, want the message withheld from ses_c", v)
+			}
+			if got := v.Dropped[0].Err; !errors.Is(got, row.err) {
+				t.Errorf("the drop's error is %v, want %v", got, row.err)
 			}
 		})
 	}

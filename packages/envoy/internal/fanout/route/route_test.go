@@ -459,7 +459,7 @@ func TestTheBorderOfDaemonInstructions(t *testing.T) {
 					t.Errorf("counts %+v, want %+v", w.s.Counts(), row.counts)
 				}
 				if row.drop != "" {
-					if len(v.Copies) != 0 || !slices.Equal(v.Dropped, []Drop{{"ses_a", row.drop}}) {
+					if len(v.Copies) != 0 || !slices.Equal(v.Dropped, []Drop{{Session: "ses_a", Reason: row.drop}}) {
 						t.Errorf("verdict %+v, want ses_a dropped as %s", v, row.drop)
 					}
 					return
@@ -596,12 +596,12 @@ func TestVisiblesAnswers(t *testing.T) {
 			}
 		}},
 		{Withheld, func(t *testing.T, v Verdict) {
-			if len(v.Copies) != 0 || !slices.Equal(v.Dropped, []Drop{{"ses_a", DropWithheld}}) {
+			if len(v.Copies) != 0 || !slices.Equal(v.Dropped, []Drop{{Session: "ses_a", Reason: DropWithheld}}) {
 				t.Errorf("verdict %+v, want ses_a dropped as withheld", v)
 			}
 		}},
 		{AnotherSession, func(t *testing.T, v Verdict) {
-			if len(v.Copies) != 0 || !slices.Equal(v.Dropped, []Drop{{"ses_a", DropAnotherSession}}) {
+			if len(v.Copies) != 0 || !slices.Equal(v.Dropped, []Drop{{Session: "ses_a", Reason: DropAnotherSession}}) {
 				t.Errorf("verdict %+v, want ses_a dropped as another session's", v)
 			}
 		}},
@@ -715,8 +715,8 @@ func TestAMessageWhoseEnvelopeDoesNotReadIsDropped(t *testing.T) {
 			w := newWorld(t)
 			w.list("ses_a", subject)
 			v := w.apply(w.message(subject, row.data))
-			if len(v.Copies) != 0 || !slices.Equal(v.Dropped, []Drop{{"ses_a", DropUnreadable}}) {
-				t.Errorf("verdict %+v, want ses_a dropped as unreadable", v)
+			if len(v.Copies) != 0 || len(v.Dropped) != 1 || v.Dropped[0].Session != "ses_a" || v.Dropped[0].Reason != DropUnreadable || v.Dropped[0].Err == nil {
+				t.Errorf("verdict %+v, want ses_a dropped as unreadable, with the error", v)
 			}
 		})
 	}

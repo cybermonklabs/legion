@@ -1,12 +1,12 @@
 diff --git a/packages/envoy/internal/fanout/route/judge.go b/packages/envoy/internal/fanout/route/judge.go
 --- a/packages/envoy/internal/fanout/route/judge.go
 +++ b/packages/envoy/internal/fanout/route/judge.go
-@@ -21,7 +21,7 @@
- func (v visibility) Judge(j Judgement) (Answer, []byte, error) {
+@@ -22,7 +22,7 @@
  	reader, private := v.reader(j.Session, j.Rights), v.private()
  	reader.Session, reader.Replaced = j.Session, j.Replaced
+ 	verdict := visible.Verdict{Answer: Whole}
 -	if j.First == "" {
 +	if j.First == "" && j.Session == "" {
- 		if answer := judgeFirstUnknown(reader, private); answer != Whole {
- 			return answer, nil, nil
- 		}
+ 		verdict.Answer, verdict.Err = judgeFirstUnknown(reader, private)
+ 	}
+ 	if verdict.Answer == Whole {

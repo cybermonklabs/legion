@@ -76,10 +76,10 @@ const (
 	// without github_body and what a Dispatch event holds for the servers alone. Where the message's
 	// mention keys pass their bound, the copy goes without them, and a mention may then show twice.
 	KindMessage = native.SessionMailCopyKindMessage
-	// KindTooLarge is the listener's word in place of a text whose finished body passes copyrules'
-	// bound, with the message's own other fields. Its summary is left out where the message names a
-	// project besides its origin_project or route cannot tell. Where the word does not fit with the
-	// mention keys they go, and then all of the word but its topic.
+	// KindTooLarge is Envoy's word in place of a text whose finished body passes copyrules' bound. Its
+	// size, its summary and its other fields are those of the text that the session may see, never of
+	// what is cut out of it. Where the word does not fit with the mention keys they go, and then all of
+	// the word but its topic.
 	KindTooLarge = native.SessionMailCopyKindTooLarge
 	// KindGap is fan-out's entry that mail may be missing.
 	KindGap = native.SessionLiveGap
@@ -106,8 +106,14 @@ type Verdict struct {
 // a private project's events, or whose text does not tell the event that the name tells.
 const ForgedPrivateName = "private_name"
 
-// Drop is a session that gets nothing of a message, and why.
-type Drop struct{ Session, Reason string }
+// Drop is a session that gets nothing of a message, and why. Err is always set with DropUnreadable, and
+// with DropWithheld where internal/visible has an error (visible.Verdict.Err), as for a text whose
+// projects nobody can tell. It is a *frameprojects.Failure where the code that cuts a text failed, which
+// the caller logs.
+type Drop struct {
+	Session, Reason string
+	Err             error
+}
 
 // The reasons of a Drop.
 const (
@@ -198,7 +204,8 @@ type Judgement struct {
 }
 
 // Visibility judges how much of one copy one session may see. This package calls it visible. Its data
-// counts only with Cut: with NotNow fan-out obeys the answer alone.
+// counts only with Cut: with NotNow fan-out obeys the answer alone. An error with Withheld is that of
+// visible.Verdict, and goes on in Drop.Err. With any other answer it means that there is no judgement.
 type Visibility interface {
 	Judge(j Judgement) (answer Answer, data []byte, err error)
 }

@@ -48,20 +48,20 @@ func (s *State) route(m Message) (Verdict, error) {
 			s.held.Untold++
 		}
 		answer, text, err := s.visible.Judge(asked)
-		if err != nil {
+		if err != nil && answer != Withheld {
 			return Verdict{}, fmt.Errorf("route: visible judged no copy of %s at %d for %s: %w", m.Subject, m.Seq, id, err)
 		}
 		switch answer {
 		case NotNow:
 			verdict.Behind = append(verdict.Behind, id)
 		case Withheld:
-			verdict.Dropped = append(verdict.Dropped, Drop{id, DropWithheld})
+			verdict.Dropped = append(verdict.Dropped, Drop{Session: id, Reason: DropWithheld, Err: err})
 		case AnotherSession:
-			verdict.Dropped = append(verdict.Dropped, Drop{id, DropAnotherSession})
+			verdict.Dropped = append(verdict.Dropped, Drop{Session: id, Reason: DropAnotherSession})
 		case Whole, Cut:
-			c, ok := msg.copyFor(id, r.judge, answer == Cut, text)
-			if !ok {
-				verdict.Dropped = append(verdict.Dropped, Drop{id, DropUnreadable})
+			c, err := msg.copyFor(id, r.judge, answer == Cut, text)
+			if err != nil {
+				verdict.Dropped = append(verdict.Dropped, Drop{Session: id, Reason: DropUnreadable, Err: err})
 				continue
 			}
 			verdict.Copies = append(verdict.Copies, c)
@@ -79,7 +79,7 @@ func (s *State) admit(m Message) (*mail, string) {
 		return nil, refusal
 	}
 	first := cmp.Or(m.First, m.Subject)
-	msg := &mail{Message: m, copied: visible.CopyOf(frame, first)}
+	msg := &mail{Message: m, frame: frame, copied: visible.CopyOf(frame, first)}
 	msg.copied.Projects, msg.copied.ProjectsKnown = projectsOutside(m)
 	if name, _ := msg.copied.PrivateName(); name != nil && name.Err != nil {
 		return nil, ForgedPrivateName
@@ -199,10 +199,10 @@ func (s *State) addInstruction(id string, m Message, verdict *Verdict) {
 	switch {
 	case !s.borderSet:
 		s.held.NoBorder++
-		verdict.Dropped = append(verdict.Dropped, Drop{id, DropNoBorder})
+		verdict.Dropped = append(verdict.Dropped, Drop{Session: id, Reason: DropNoBorder})
 	case m.StoredAt < s.border:
 		s.held.BeforeBorder++
-		verdict.Dropped = append(verdict.Dropped, Drop{id, DropBeforeBorder})
+		verdict.Dropped = append(verdict.Dropped, Drop{Session: id, Reason: DropBeforeBorder})
 	default:
 		s.add(id, e, id)
 	}

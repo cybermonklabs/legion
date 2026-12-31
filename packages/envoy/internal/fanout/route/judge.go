@@ -21,20 +21,23 @@ func NewVisibility(private func() visible.PrivateList, reader func(session strin
 func (v visibility) Judge(j Judgement) (Answer, []byte, error) {
 	reader, private := v.reader(j.Session, j.Rights), v.private()
 	reader.Session, reader.Replaced = j.Session, j.Replaced
+	verdict := visible.Verdict{Answer: Whole}
 	if j.First == "" {
-		if answer := judgeFirstUnknown(reader, private); answer != Whole {
-			return answer, nil, nil
-		}
+		verdict.Answer, verdict.Err = judgeFirstUnknown(reader, private)
 	}
-	verdict := visible.Judge(reader, private, j.Copied)
-	return verdict.Answer, verdict.Data, nil
+	if verdict.Answer == Whole {
+		verdict = visible.Judge(reader, private, j.Copied)
+	}
+	if verdict.Answer != Withheld {
+		verdict.Err = nil
+	}
+	return verdict.Answer, verdict.Data, verdict.Err
 }
 
 var errFirstUnknown = errors.New("route: nobody can tell the message's first name")
 
-func judgeFirstUnknown(reader visible.Reader, private visible.PrivateList) Answer {
-	answer, _ := visible.JudgeRecorded(reader, private, visible.RecordedFacts{OriginFamily: visible.OtherOrigin, ProjectErr: errFirstUnknown})
-	return answer
+func judgeFirstUnknown(reader visible.Reader, private visible.PrivateList) (Answer, error) {
+	return visible.JudgeRecorded(reader, private, visible.RecordedFacts{OriginFamily: visible.OtherOrigin, ProjectErr: errFirstUnknown})
 }
 
 func untold(j Judgement) bool {

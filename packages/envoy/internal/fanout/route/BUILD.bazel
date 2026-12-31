@@ -43,6 +43,7 @@ go_test(
         "//packages/envoy/internal/copyform",
         "//packages/envoy/internal/copyrules",
         "//packages/envoy/internal/frameprojects",
+        "//packages/envoy/internal/roleframe",
         "//packages/envoy/internal/visible",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
