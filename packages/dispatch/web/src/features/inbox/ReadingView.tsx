@@ -1,6 +1,15 @@
 import { type RefObject, useLayoutEffect, useRef, useState } from "react";
 
 import { focusLost } from "../../components/focus-place";
+import {
+  holdingText,
+  landText,
+  pressForText,
+  releaseText,
+  settleText,
+  textComing,
+  waitTextIn,
+} from "../../components/text-hold";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
 import { closestMatching } from "../shell/roving";
@@ -24,7 +33,22 @@ export const READING_VIEW_SCROLLER: ReadingViewTarget = { kind: "scroller" };
 
 export const INBOX_REPLY_BOX = ":is([data-inbox-thread-body], [data-held-foot]) textarea";
 
-type Landing = { readonly focus: HTMLElement } | { readonly press: HTMLElement };
+export type Landing = { readonly focus: HTMLElement } | { readonly press: HTMLElement };
+
+export function arrive(landing: Landing): void {
+  if ("press" in landing) pressForText(landing.press);
+  else landText(landing.focus);
+}
+
+export function textWaitEnds(view: HTMLElement): boolean {
+  if (!holdingText()) return false;
+  waitTextIn(view);
+  if (textComing(view) || view.querySelector("[data-inbox-thread], [data-ask-card]") === null) {
+    return false;
+  }
+  settleText();
+  return true;
+}
 
 export function landingIn(
   view: HTMLElement,
@@ -160,6 +184,7 @@ export function useReadingViewLanding({
   viewRef: RefObject<HTMLElement | null>;
 }): (id: string, target?: ReadingViewTarget) => void {
   const pending = useLeavingWatch<{
+    holding: boolean;
     id: string;
     target: ReadingViewTarget;
     scroller?: HTMLElement;
@@ -171,13 +196,20 @@ export function useReadingViewLanding({
     if (want === undefined) return;
     if (want.id !== openId) {
       pending.take();
+      if (want.holding) releaseText();
       return;
     }
     if (view === null) return;
     const land = (): boolean => {
       if (pending.held() !== want) return true;
       const active = document.activeElement;
+      if (holdingText(active)) want.holding = true;
+      else if (want.holding) {
+        pending.take();
+        return true;
+      }
       if (
+        !want.holding &&
         active !== null &&
         active !== document.body &&
         active !== want.scroller &&
@@ -187,10 +219,13 @@ export function useReadingViewLanding({
         return true;
       }
       const landing = landingIn(view, want.id, want.target);
-      if (landing === null) return false;
+      if (landing === null) {
+        if (!want.holding || !textWaitEnds(view)) return false;
+        pending.take();
+        return true;
+      }
       pending.take();
-      if ("press" in landing) landing.press.click();
-      else landing.focus.focus({ preventScroll: true });
+      arrive(landing);
       return true;
     };
     if (land()) return;
@@ -211,8 +246,8 @@ export function useReadingViewLanding({
         viewRef.current?.contains(active)
           ? active
           : undefined;
-      pending.start({ id, target, scroller }, (node) => {
-        if (node === scroller) return true;
+      pending.start({ holding: false, id, target, scroller }, (node) => {
+        if (node === scroller || holdingText(node)) return true;
         const row = node instanceof Element ? closestMatching(node, ROW_SELECTOR) : null;
         return row !== null && (!columns || row.getAttribute("data-inbox-row") === id);
       });

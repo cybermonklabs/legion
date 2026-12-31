@@ -14,6 +14,7 @@ import { askThreadQuery } from "../../api/queries";
 import type { AskRead, InboxRow, OpenAskOwner } from "../../api/types";
 import { askUrgency, urgencyAccent, urgencyMarks } from "../../components/list/urgency-words";
 import { QueryError } from "../../components/QueryError";
+import { joinedDraft, keepHeldWords, TEXT_BOX_COMING } from "../../components/text-hold";
 import { useTooltips } from "../../components/tooltips";
 import { useSending } from "../../hooks/useSending";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -36,6 +37,7 @@ import type { AskCardHeadFrameComponent } from "./AskCardHeadFrame";
 import type { AskCardHead } from "./AskFrameHead";
 import { AskThread, askUploadOwner } from "./AskThread";
 import { AskThreadDisclosure } from "./AskThreadDisclosure";
+import { setAnswerDraft } from "./answer-drafts";
 import { keepAnswerPlace } from "./answer-place";
 import type { OwnedAsk } from "./ask-name";
 import { INBOX_NOT_REFRESHED } from "./inbox-read-back";
@@ -134,6 +136,13 @@ export const AskCard = memo(function AskCard({
     takeInitialChangeFocus,
   });
   const { completed, displayedAsk, edits, questionReads, threadQuery } = form;
+  useEffect(
+    () =>
+      keepHeldWords("answer", ask.id, (words) =>
+        setAnswerDraft(ask.id, (text) => joinedDraft(text, words))
+      ),
+    [ask.id]
+  );
   const [referencesOpen, setReferencesOpen] = useState(false);
   const referencesPanelId = useId();
   const outline = frame === "outline";
@@ -379,6 +388,7 @@ export const AskCard = memo(function AskCard({
         }
         data-ask-card={displayedAsk.id}
         data-ask-options-pending={documentLoading ? "" : undefined}
+        {...(documentLoading ? { [TEXT_BOX_COMING]: displayedAsk.id } : undefined)}
         data-testid={completed === null ? `ask-${displayedAsk.id}` : undefined}
         ref={setArticle}
         tabIndex={article !== null && article.closest("[data-inbox-row]") === null ? -1 : undefined}

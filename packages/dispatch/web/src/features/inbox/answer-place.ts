@@ -1,6 +1,8 @@
 import { firstFocusableIn } from "../../components/focus-place";
+import { holdText, TEXT_BOX_COMING } from "../../components/text-hold";
 import { moveTheBox, placeInView, scrollportHeight, scrollportTop } from "../doc/readers-place";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
+import { inOwnCard } from "./option-digits";
 import { PANE_CONTENT_SELECTOR, PANE_SCROLLER_SELECTOR } from "./ReadingView";
 
 const ASK_HEADER_SELECTOR = "[data-ask-header]";
@@ -35,6 +37,23 @@ export function focusAnswerField(field: HTMLElement | null | undefined): void {
   if (field == null) return;
   field.focus({ preventScroll: true });
   keepAnswerVisible(field);
+}
+
+export function answerComing(card: Element | null | undefined): boolean {
+  return card?.hasAttribute(TEXT_BOX_COMING) === true;
+}
+
+export function holdAnswer(place: HTMLElement | null, card: Element | null): void {
+  const askId = card?.getAttribute("data-ask-card");
+  if (place === null || askId == null) return;
+  const cardNow = () => place.querySelector(`[data-ask-card="${CSS.escape(askId)}"]`);
+  holdText({
+    box: "answer",
+    coming: () => answerComing(cardNow()),
+    find: () => inOwnCard(cardNow(), "[data-ask-answer]"),
+    origin: document.activeElement,
+    place,
+  });
 }
 
 export function focusChangeForm(form: HTMLElement): void {

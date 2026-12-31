@@ -53,6 +53,7 @@ import {
   type SelectionOverflow,
   useLastMarkedPlace,
 } from "../../components/SelectionBar";
+import { holdText } from "../../components/text-hold";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { useFocusHandOff, useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { holdFirstScreenWithoutContent } from "../../lib/browser-timings";
@@ -138,7 +139,13 @@ import { AskOwnerLink } from "./AskOwnerLink";
 import { AskShortRow } from "./AskShortRow";
 import { AskAssignWritesContext, AskAssignWritesProvider } from "./AssignToMe";
 import { answerChangeUnderWay, askMovedTo, changedAskOf, useAnswerChanges } from "./answer-changes";
-import { changeFormIn, focusAnswerField, focusChangeForm } from "./answer-place";
+import {
+  answerComing,
+  changeFormIn,
+  focusAnswerField,
+  focusChangeForm,
+  holdAnswer,
+} from "./answer-place";
 import { outsideAskCard } from "./ask-card";
 import { askCardActions, useAskCardKeys } from "./ask-card-keys";
 import { askOrdinals } from "./ask-name";
@@ -198,7 +205,7 @@ import { ThreadMarkCheckbox } from "./MarkCheckbox";
 import { MARK_ALL_REFUSED_TEXT, MARK_ALL_STOPPED_TEXT, useMarkAllRead } from "./mark-all";
 import { useMotionHold } from "./motion-hold";
 import { listHoldsAsksOf } from "./one-read";
-import { ASK_OPTION_KEYS, askOptionForKey, inOwnCard } from "./option-digits";
+import { ASK_OPTION_KEYS, askOptionForKey, inOwnCard, ownCard } from "./option-digits";
 import {
   AskAnswerWritesContext,
   AskClarificationWritesContext,
@@ -2825,6 +2832,7 @@ function InboxBody({
   // The card's own `1`–`9` and Enter, which act on the card the reading column or the focused
   // row shows. Below 1280 px with no row open the list's own `1`–`9` and Enter open the focused
   // row instead (`open-option`, `open-row`), so these stand down there.
+  const cardComing = () => answerComing(ownCard(answerHand()));
   const cardLead: KeyBinding[] = [
     {
       effect: "moves nothing",
@@ -2842,6 +2850,9 @@ function InboxBody({
         const offered = ASK_OPTION_KEYS.slice(0, focusedOptionCount() + 1);
         if (id !== undefined && offered.some((key) => key === event.key)) {
           landOnRow(id, { key: event.key, kind: "option" });
+          if (event.key === offered.at(-1)) {
+            holdText({ box: "answer", origin: document.activeElement, place: hand() });
+          }
         }
       },
       when: () =>
@@ -2856,7 +2867,11 @@ function InboxBody({
       suppressRepeat: true,
       // The answer box stands in place in every ask body (`ask-body/AskBody.tsx`), the compact
       // one a decision block hosts among them, so Enter puts the caret in it.
-      run: () => focusAnswerField(inAnswerHand("[data-ask-answer]")),
+      run: () => {
+        const field = inAnswerHand("[data-ask-answer]");
+        if (field === null) holdAnswer(hand(), ownCard(answerHand()));
+        else focusAnswerField(field);
+      },
       // Enter is the list's key: it carries the reader from the row they are on into the
       // column's answer box. Everywhere else the key belongs to the control that holds the
       // focus - the card's own `Ask back instead` or an option inside the column, a row's owner
@@ -2875,8 +2890,10 @@ function InboxBody({
           ? (focusedRow() !== null ||
               document.activeElement === document.body ||
               document.activeElement === paneScroller()) &&
-            inAnswerHand("[data-ask-answer]") !== null
-          : !composing && !modalOverList() && inAnswerHand("[data-ask-answer]") !== null),
+            (inAnswerHand("[data-ask-answer]") !== null || cardComing())
+          : !composing &&
+            !modalOverList() &&
+            (inAnswerHand("[data-ask-answer]") !== null || cardComing())),
     },
   ];
   // The lead goes in with the card's other keys, in the help's order.

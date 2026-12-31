@@ -1,6 +1,11 @@
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
-import { type QueryClient, type UseQueryResult, useQuery } from "@tanstack/react-query";
+import {
+  type QueryClient,
+  type UseQueryResult,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   createContext,
   memo,
@@ -32,6 +37,7 @@ import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { usePaintMark } from "../../components/list/paint-mark";
 import { QueryError } from "../../components/QueryError";
+import { joinedDraft, keepHeldWords, TEXT_BOX_COMING } from "../../components/text-hold";
 import { useSending } from "../../hooks/useSending";
 import { useNearCards } from "../../lib/near-cards";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -110,7 +116,7 @@ import { PaneCardColumn } from "./pane-card-column";
 import { PANE_FILL, usePaneScroll } from "./pane-scroll";
 import { ApprovalLines } from "./ReadingPaneHead";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
-import { replyDraft } from "./reply-drafts";
+import { replyDraft, setReplyDraft } from "./reply-drafts";
 import { ThreadOn } from "./ThreadOn";
 import { ThreadLine, threadSubjectSource } from "./ThreadTitle";
 import { UnreadDot } from "./UnreadDot";
@@ -444,7 +450,32 @@ function FirstReadNote({ noun, read }: { noun: string; read: FirstRead }): React
 
 const REPLY_BOX_ROOM = "h-36 touch-floor:h-38";
 
+function useHeldRepliesKept(threadId: string, ask: boolean): void {
+  const client = useQueryClient();
+  useEffect(
+    () =>
+      keepHeldWords("reply", threadId, (words) => {
+        if (ask) {
+          setReplyDraft(threadId, (draft) => ({
+            text: joinedDraft(draft.text, words),
+            writtenSettled: draft.text !== "" && draft.writtenSettled,
+          }));
+          return;
+        }
+        const unsent = unsentDraftsOf(client);
+        const name = composerNameOf(threadSendKey(threadId));
+        const kept = unsent.read(name);
+        unsent.write(name, {
+          body: joinedDraft(kept?.body ?? "", words),
+          replacement: kept?.replacement ?? "",
+        });
+      }),
+    [ask, client, threadId]
+  );
+}
+
 function ThreadTurns({
+  awaitsComposer = false,
   composer,
   opening,
   markNewest,
@@ -455,6 +486,7 @@ function ThreadTurns({
   turnActions,
   unread,
 }: {
+  awaitsComposer?: boolean;
   composer: ReactNode;
   opening: FirstRead | undefined;
   markNewest: DwellRef;
@@ -466,6 +498,7 @@ function ThreadTurns({
   unread: ReadonlySet<string>;
 }): ReactNode {
   const threadId = thread.thread_id;
+  useHeldRepliesKept(threadId, thread.kind === "ask");
   const threadOn = thread.kind === "agent" ? null : threadOwner(thread);
   const framed = useContext(FramedThread);
   const columnThread = useContext(ColumnThread);
@@ -516,8 +549,14 @@ function ThreadTurns({
   );
   const inFlow = held ? null : composer;
   const awaitsReplyBox = columnThread && opening?.failed === false && root.deleted === null;
+  const boxComing =
+    composer === null && ((opening !== undefined && !opening.failed) || awaitsComposer);
   return (
-    <div className={framed ? "space-y-4" : "mt-2 space-y-2"} data-inbox-thread={threadId}>
+    <div
+      className={framed ? "space-y-4" : "mt-2 space-y-2"}
+      data-inbox-thread={threadId}
+      {...(boxComing ? { [TEXT_BOX_COMING]: threadId } : undefined)}
+    >
       {framed && thread.kind !== "ask" && (replies.length > 0 || thread.reply.id !== threadId) ? (
         <div className={`flex items-center ${dsMinHeight}`}>
           <RepliesHead count={replies.length} onOrderChange={setOrder} order={order} />
@@ -870,6 +909,7 @@ function AskThreadBody({
 }): ReactNode {
   const issueKey = thread.issue?.key;
   const { open, thread: read } = useInboxAskRead(thread.thread_id);
+  useHeldRepliesKept(thread.thread_id, true);
   const markNewest = useThreadRead(
     thread,
     issueKey !== undefined
@@ -910,7 +950,7 @@ function AskThreadBody({
   }
   if (read.data === undefined) {
     return (
-      <div className="relative">
+      <div className="relative" {...{ [TEXT_BOX_COMING]: thread.thread_id }}>
         <SubjectHeading />
         <LoadingSkeleton label="Opening the thread" />
       </div>
@@ -1058,6 +1098,7 @@ function AgentThreadBody({
         }
       >
         <ThreadTurns
+          awaitsComposer={agent === undefined && live.isPending}
           composer={
             agent === undefined || read === undefined || newest === undefined ? null : (
               <div data-inbox-agent-composer="" key={`composer:${thread.thread_id}`}>

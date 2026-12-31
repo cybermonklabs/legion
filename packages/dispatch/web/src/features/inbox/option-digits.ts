@@ -2,9 +2,14 @@ export const ASK_OPTION_KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"
 
 export type AskOptionDigit = (typeof ASK_OPTION_KEYS)[number];
 
+export function ownCard(hand: Element | null | undefined): Element | null {
+  if (hand == null) return null;
+  return hand.matches("[data-ask-card]") ? hand : hand.querySelector("[data-ask-card]");
+}
+
 export function allInOwnCard(hand: Element | null | undefined, selector: string): HTMLElement[] {
   if (hand == null) return [];
-  const card = hand.matches("[data-ask-card]") ? hand : hand.querySelector("[data-ask-card]");
+  const card = ownCard(hand);
   return [...(card ?? hand).querySelectorAll<HTMLElement>(selector)].filter(
     (match) => card === null || match.closest("[data-ask-card]") === card
   );
