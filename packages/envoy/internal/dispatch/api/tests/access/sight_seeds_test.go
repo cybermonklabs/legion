@@ -137,6 +137,8 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 	seedHiddenWorkflowChange(t, tour, f)
 	seedHiddenLiveSession(t, tour)
 	seedHiddenDocumentMark(t, tour, f)
+	apitest.RequireTaken(t, "pin HIDDEN's session as "+apitest.SightControl, apitest.DispatchRequest(t, tour.Handler, http.MethodPatch,
+		"/api/v2/me/marks/agent/"+apitest.SightHiddenSession, map[string]any{"pinned": true}, apitest.SightControl), http.StatusOK)
 }
 
 func seedHiddenLiveSession(t *testing.T, tour *testserver.RouteTour) {

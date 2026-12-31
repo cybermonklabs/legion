@@ -240,6 +240,7 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		return rig.Serve(asked)
 	}
 	apitest.WantStatus(t, "admit it", admit(), http.StatusOK)
+	apitest.WantStatus(t, "pin an agent", asPerson(http.MethodPatch, "/api/v2/me/marks/agent/ses-seen", map[string]any{"pinned": true})(), http.StatusOK)
 	return []apitest.GateRow{
 		{What: "a person's read of an issue", Gate: "core.ReadSightRow", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue, nil)},
 		{What: "a person's read of an issue's subscribers", Gate: "core.IssueProject", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/subscribers", nil)},
@@ -261,6 +262,7 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		{What: "a person's read of the roster, where an agent's role names a hidden project", Gate: "api.(*server).withoutHiddenRoles", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/agents", nil)},
 		{What: "a person's read of that agent's state", Gate: "api.(*server).withoutHiddenRoles", Status: http.StatusOK,
 			Send: asPerson(http.MethodGet, "/api/v2/agents/states?id=ses-of-a-pod", nil)},
+		{What: "a person's read of their marks on agents", Gate: "core.(*Server).LeaveOutUnseenReplies", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/me/agents/state", nil)},
 		{What: "a person's marks on a document", Gate: "api.(*server).hiddenDocuments", Status: http.StatusOK, Send: asPerson(http.MethodPatch, "/api/v2/me/marks",
 			map[string]any{"items": []map[string]any{{"kind": "document", "id": own.Document, "read_version": 1}}})},
 		{What: "a person's marks on an ask", Gate: "api.(*server).unseenAsks", Status: http.StatusOK, Send: asPerson(http.MethodPatch, "/api/v2/me/marks",

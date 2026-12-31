@@ -23,8 +23,9 @@ func (s *Server) LeaveOutUnseenReplies(ctx context.Context, states UserAgentStat
 	if access.SeesEveryRow(viewer) || len(states) == 0 {
 		return states, nil
 	}
+	defer AuthTimeOf(ctx).Span()()
 	rows, err := s.Deps.Store.Pool.Query(ctx, `select session_id from unnest($1::text[]) session_id
-		where not (`+access.SessionClause("session_id", "$2")+` and `+access.SessionContentClause("session_id", "$2")+`)`,
+		where not `+access.PartyClause("array['session:' || session_id]", "$2"),
 		slices.Sorted(maps.Keys(states)), access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("read which sessions the viewer does not read: %w", err)
