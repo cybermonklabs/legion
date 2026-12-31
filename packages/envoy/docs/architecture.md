@@ -293,7 +293,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   A broker of a build before the table sends its own wakes at once and reads no row, so during a roll each request's wake is sent by the broker that ended it, or by a later one of the new build.
 
 - Session replies: each relay frame's reply subject is the listener's reply inbox, then the session's id, then a random token (`bus.SessionReplySubject`, `crypto/rand.Text`), so no session can work out the token of a frame sent to another from its own. The relay moves a frame only on a reply whose subject names the session the frame was sent to: a reply that names another session, on the frame's token, moves nothing (`sessionRelays.onReply`). The first such reply is logged at WARN, then at most one each `relayRefusedReplyLogEvery`, each line counting in `held` the replies held back before it. The send route's connection probe and Dispatch's agent stream replay (`agentstream.NATS.Replay`), the other two requests a session answers, ask on such a subject too, each on a reply inbox of its own, so neither reaches the relay's reply handler.
-- Session trust: a session the NATS auth service admits holds a grant of its own, `natsgrant.Session`. A holder of the shared session user (`core.SessionPermissions`, a `gcp:NatsHub`'s `sessionUser`) or of a host user (`core.HostPermissions`) can still read any session's relay subject and publish `done` to the reply subject a frame carries, which acknowledges that session's message away, since the relay reads the session the subject names and not who published the reply. That stays open while a hub renders either user.
+- Session trust: a session the NATS auth service admits holds a grant of its own, `natsgrant.Session`. It answers the viewers of its own session on the ACP relay (package `acprelay`, `envoy.acp.<session>.*`); only Dispatch's grant opens a viewer, and no machine's grant reaches those subjects. A holder of the shared session user (`core.SessionPermissions`, a `gcp:NatsHub`'s `sessionUser`) or of a host user (`core.HostPermissions`) can still read any session's relay subject and publish `done` to the reply subject a frame carries, which acknowledges that session's message away, since the relay reads the session the subject names and not who published the reply. That stays open while a hub renders either user.
 - Each shared listener creates and reconciles `ENVOY_NOTIFICATIONS` and sets the replica count of its KV buckets (`ENVOY_NATS_REPLICAS`, read by `bus.ParseNATSReplicas`, which holds its default and bounds; more than one copy needs a clustered NATS).
   Its start uses `ENVOY_STREAM_MAX_BYTES` for the notification stream when set.
   It creates the stream at that count and limit, and each bucket it opens that it keeps no copy of at that count.
@@ -1490,6 +1490,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   A floor that was answered before the message's own read was sent needs no more, since the message was still stored then; for any other, one more read shows whether the message still is.
   Before a consumer's delete, the listener judges the session's record by that consumer's position, and saves its floor for the mail that the walk has still to pass (`sessionDelivery.keepSettledPosition`).
   It reads the stream's identity before the position and again after it, and saves nothing where the two differ.
+  The saved floor covers no mail before the first message that the position proves (`ExpiryProof.From`), or before the consumer's start where the position proves nothing, so a consumer that was made again settles no mail from before it (`sessionRelays.judgeStop`).
   A `done` that was lost before the message ended tells the session of a loss that is none, which is better than a loss nobody hears of.
 
 - **What other writes of the record do:** once no listener of an earlier build runs, each keeps this evidence, read from the bucket's leader and not from the listener's copy.
@@ -1669,8 +1670,27 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
 - **Mail that names a session:** a message on a per-session form is owed to the session that it names and to no other, whatever a follow covers, and one under a form's prefix that names no session is owed to nobody, as in delivery (`expiryReach.takes`).
 - **What the walk leaves out:** the listener's own lanes, a message on the wake or notice lane that delivery refuses (`copyrules.LaneMessageRefusal`), a message whose sender gave it a shorter `Nats-TTL`, and the reference of a CI copy, whose body lives in a stream of its own; a whole CI message counts.
 
+The session relay also uses this bus proof for a CI-copy reference whose exact GET on `ENVOY_CI_COPIES` answers not-found.
+The proof names that copy stream and the epoch recorded in the reference.
+Its session-serving NATS grant holds the exact `$JS.API.STREAM.INFO.ENVOY_CI_COPIES` beside the existing copy GET.
+`natsgrant.Listener` supplies it to `ListenerHost` and `Edge`, not to the base shared by Host and Dispatch.
+The [capability and deployment rules](../deploy/README.md#rolling-out-the-exact-copy-absence-proof) cover static rendering, callout renewal and account imports.
+Only a proven absence acknowledges the frame as `ci_copy_absent`.
+The leader's final state proves it in one of two ways, and only once that state passes every check: the deleted count matches the list, the span arithmetic holds, and the list is in order and within bounds.
+At the reference's own epoch, the reference's sequence is below the stream's first sequence or among its listed deletions.
+At an epoch newer than the reference's, the sequence is below that stream's first sequence, among its listed deletions, or above its last (`bus.ErrNewerStreamLacksSequence`).
+Everything else keeps the frame unacknowledged, logs the cause and uses the existing NAK retry: a readable copy, a missing copy stream, an unanswered or non-leader final proof, incomplete or inconsistent state, an epoch older than the reference's, a sequence the newer stream holds in range without listing it, and a lost sequence, also where it is below the first sequence or listed deleted.
+An epoch is only the stream's creation time, so another epoch alone proves nothing: a server that still holds a deleted stream can answer its older epoch, a restore changes the time, and a receipt can name an older epoch with the live stream's sequence ([recreating `ENVOY_CI_COPIES`](../deploy/README.md#recreating-envoy_ci_copies)).
+
+The rule leaves three cases, each reached only where an operator step was skipped:
+
+- **Two skipped recreations:** with copy streams E1, E2 and E3 made in turn and E3 live, a receipt can name E1 with E3's sequence, and a server that still holds E2 can answer at E2, newer than E1, with that sequence above its last, so the reference settles.
+- **A hub move with a writer running:** a restore whose snapshot lacks the copy settles the reference while only the source hub holds the copy; the move stops every writer first ([the same users](../infra/docs/nats-hub.md#the-same-users)).
+- **The same-epoch paths:** in the receipt race, a stale answer at the reference's own epoch with the sequence below its first settles the reference, and a stale GET that finds an older message at that sequence drops it; both come from the same-epoch proof and the copy's own checks, not from the newer-epoch proof.
+
 Dispatch's interior CI receipt recovery uses the same bus batch proof.
 Its recorded stream epoch and each selected receipt's tail requirement are checked on that same final detailed response before any GitHub repair read or debt claim.
+An epoch change on that response leaves the selected receipts unresolved.
 Processing stops at the first unresolved selected debt without advancing its cursor past that position.
 The independent prefix-recovery path keeps its own coverage proof.
 An unknown receipt alone authorizes no credentials, object request, claim, answer, or recovery-checked mark.

@@ -52,6 +52,7 @@ type Store struct {
 type storeSettings struct {
 	TextVersionsReachMargin        time.Duration
 	SearchItemsWorkerIdle          time.Duration
+	FileSearch                     FileSearch
 	searchIndexStepTimeout         time.Duration
 	searchIndexStepLockTimeout     time.Duration
 	searchIndexStepIdleTimeout     time.Duration
@@ -80,6 +81,7 @@ func (s *Store) RequestStore(pool *Pool) *Store {
 		Pool: pool,
 		storeSettings: storeSettings{
 			TextVersionsReachMargin: s.TextVersionsReachMargin,
+			FileSearch:              s.FileSearch,
 			locking:                 s.locking,
 		},
 		system: s,

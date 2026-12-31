@@ -120,7 +120,9 @@ require_loopback_env db_host LEGION_TEST_PG_DSN 'this run creates and drops its 
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/composed-workflows-builds.XXXXXXXX")
 target_go_dir=$scratch/target-go
 trap 'rm -rf -- "$scratch"' EXIT
-if [[ -z "$evidence" ]]; then evidence=$(mktemp -d "${TMPDIR:-/tmp}/composed-workflows-evidence.XXXXXXXX"); fi
+if [[ -z "$evidence" ]]; then
+  evidence=$(mktemp -d "${TEST_UNDECLARED_OUTPUTS_DIR:-${TMPDIR:-/tmp}}/composed-workflows-evidence.XXXXXXXX")
+fi
 mkdir -p "$evidence"
 evidence=$(cd "$evidence" && pwd -P)
 [[ -z "$(find "$evidence" -mindepth 1 -maxdepth 1 ! -name output.log -print -quit)" ]] ||

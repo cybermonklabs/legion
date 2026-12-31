@@ -114,7 +114,7 @@ The parent-status rule also covers child status and root backlog moves in listed
 
 A write to a project's object by a broker token of project scope `named`, or of results alone, that names one project is refused where its target resolves to no project, or to nothing.
 A personal token that lists one project, or a person's own broker token of project scope `person`, is not refused there.
-A `named` token that lost its one project stays held to that rule: it is refused each write of the whole deployment, and it reaches public projects alone.
+A `named` token that lost its one project stays held to that rule: it is refused each write of the whole deployment, and it reaches public projects at most.
 A lost project is one that the broker's answer names in `issued_projects` and leaves out of `projects`.
 A results token that lost its project writes no result.
 A restricted member's token that lost every project that it listed reaches no project, whatever its project scope.
