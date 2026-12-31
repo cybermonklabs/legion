@@ -705,6 +705,430 @@ fn a_unit_that_left_a_file_which_a_later_one_changed_is_decided_again() {
     }
 }
 
+/// Which answer of the plug-in it is by which a unit is kept.
+#[derive(Clone, Copy, Debug)]
+enum By {
+    /// One to a question of its own.
+    Own,
+    /// Whether the unit may be kept: "yes", and "no" once `made.txt` is another one.
+    MayKeep,
+    /// What the unit asks.
+    Asks,
+}
+
+/// `use` has a result by an answer of the plug-in that `made.txt` decides, and after that `make`, which nothing orders before
+/// it, makes that file another one. The plug-in may say on what the answer rests, or on what among other things, or nothing of
+/// it. `use` is kept, or its output is put back. In each case it runs in that run.
+#[test]
+fn a_unit_that_did_not_run_does_so_in_that_run_where_an_answer_is_another_one_by_the_end() {
+    let mut wrong = Vec::new();
+    let grounds = [file("made.txt"), Question::Made(()), Question::Output("make".to_owned(), "text".to_owned())];
+    let says_so = grounds.iter().flat_map(|one| [(Says::Grounds, Some(one)), (Says::Part, Some(one))]);
+    let all: Vec<(Says, Option<&Question>)> = says_so.chain([(Says::Alone, None)]).collect();
+    // The result can be an older one than that of the last run of `use`.
+    let results = [(false, false), (true, false), (true, true)];
+    for by in [By::Own, By::MayKeep, By::Asks] {
+        for (how, ground) in all.iter().copied() {
+            for (is_put_back, is_older) in results {
+                let scratch = Scratch::new();
+                let is_slow = Cell::new(false);
+                let rests: Vec<Question> = ground.cloned().into_iter().collect();
+                let answer = |_: Option<&str>, asked: &Question| match (by, asked) {
+                    (By::Own, Question::Own(..)) => says(how, &made(&scratch), &rests),
+                    (By::MayKeep, Question::MayKeep(name)) if name == "use" => {
+                        says(how, if made(&scratch) == "1" { "yes" } else { "no" }, &rests)
+                    }
+                    (By::Asks, Question::Asks(name)) if name == "use" => {
+                        let asks = json!({"asks": [file(&format!("missing/{}", made(&scratch)))]});
+                        let Given::Full(full) = value(asks) else { unreachable!() };
+                        Given::Full(match how {
+                            Says::Grounds => Full { rests_on: rests.to_vec(), complete: Complete::Yes, ..full },
+                            Says::Part => Full { rests_on: rests.to_vec(), ..full },
+                            Says::Alone => full,
+                        })
+                    }
+                    _ => yes(asked),
+                };
+                let units = vec![unit("first"), needs("use", &["first"])];
+                let mut plugin = readers_by_an_answer(&scratch, units, (matches!(by, By::Own), &is_slow), answer);
+                scratch.write("made.txt", "1");
+                scratch.write("in", "2");
+                (0..2).for_each(|_| drop(scratch.drive(&mut plugin)));
+                runs_nothing(&scratch, &mut plugin);
+                if is_older {
+                    scratch.write("made.txt", "2");
+                    scratch.drive(&mut plugin);
+                    scratch.write("made.txt", "1");
+                }
+                plugin.units.push(needs("make", &["first"]));
+                if is_put_back {
+                    fs::remove_file(scratch.path("use.txt")).unwrap();
+                }
+                plugin.started.borrow_mut().clear();
+                plugin.without_run.borrow_mut().clear();
+                let (ends, later) = drive_and_later(&scratch, &mut plugin);
+                let what = format!("{by:?}, {how:?} {ground:?}, put back: {is_put_back}, older: {is_older}");
+                assert_eq!(scratch.read("made.txt"), "2", "{what}");
+                let without = plugin.without_run.borrow().iter().any(|(_, one)| one.unit == "use");
+                assert!(without, "{what}: it had a result before `make` wrote, or this shows nothing: {ends:?}");
+                // An older result can be one for the new answer: then it is put back, and nothing starts.
+                let count = usize::from(!is_older);
+                if (scratch.read("use.txt").as_str(), starts(&plugin, "use"), later.len()) != ("used 2", count, 0) {
+                    let count = starts(&plugin, "use");
+                    wrong.push(format!("{what}: {}, {count} starts, {later:?}", scratch.read("use.txt")));
+                    continue;
+                }
+                runs_nothing(&scratch, &mut plugin);
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// `use` sees a file in part, or the answer of the plug-in to a question of its own that it reads from that file, and no question
+/// of its record names either. `make` writes another line of those that `use` used, after `use` was kept or had run, or one of
+/// the file that it did not use. No run ends with the old line in `use.txt` without a word.
+#[test]
+fn what_a_unit_saw_in_part_is_compared_at_the_end() {
+    let mut wrong = Vec::new();
+    let lines = own("lines", "");
+    let made = file("made.txt");
+    let (used, unused) = (("x2\ny1\n", 1), ("x1\ny2\n", 0));
+    let cases = [
+        (&made, None, vec![used, unused]),
+        (&lines, Some(&made), vec![used]),
+        (&lines, Some(&Question::Made(())), vec![used]),
+    ];
+    let cases = cases.iter().flat_map(|case| [(case, false), (case, true)]);
+    for ((sees, rests_on, changes), runs_first) in cases {
+        for (changed, runs) in changes {
+            let scratch = Scratch::new();
+            let mut plugin = reader_in_part(&scratch);
+            let sees = Some(vec![Seen::Asked((*sees).clone())]);
+            plugin.units = vec![unit("first"), Unit { sees, ..needs("use", &["first"]) }];
+            let mut run = plugin.run;
+            plugin.run = Box::new(move |name| {
+                let mut ran = run(name);
+                if name == "use" {
+                    ran.asked.push(Asked::Alone(file("why")));
+                }
+                ran
+            });
+            scratch.write("why", "1");
+            plugin.answer = Box::new(|_, asked: &Question| match asked {
+                Question::Own(..) => Given::Full(Full {
+                    file: Some(scratch.path("made.txt")),
+                    rests_on: rests_on.cloned().into_iter().collect(),
+                    complete: Complete::Yes,
+                    ..full()
+                }),
+                _ => yes(asked),
+            });
+            scratch.write("made.txt", "x1\ny1\n");
+            scratch.write("in", changed);
+            (0..2).for_each(|_| drop(scratch.drive(&mut plugin)));
+            runs_nothing(&scratch, &mut plugin);
+            plugin.units.push(needs("make", &[if runs_first { "use" } else { "first" }]));
+            if runs_first {
+                scratch.write("why", "2");
+            }
+            plugin.started.borrow_mut().clear();
+            plugin.without_run.borrow_mut().clear();
+            let (ends, later) = drive_and_later(&scratch, &mut plugin);
+            let count = starts(&plugin, "use");
+            let what =
+                format!("{rests_on:?}, runs first: {runs_first}, {changed:?}: {count} starts, {later:?}, {ends:?}");
+            assert_eq!(scratch.read("made.txt"), *changed, "{what}");
+            let was_kept = plugin.without_run.borrow().iter().any(|(_, one)| one.unit == "use" && one.end == KEPT);
+            assert_eq!(was_kept, !runs_first, "or this shows nothing: {what}");
+            println!("{}: {what}", scratch.read("use.txt"));
+            let has_it = scratch.read("use.txt") == format!("used {}", changed.lines().next().unwrap());
+            if runs_first && !has_it && later.contains_key("use") {
+                assert_eq!(count, 1, "{what}");
+            } else if has_it && later.is_empty() && count == runs + usize::from(runs_first) {
+                runs_nothing(&scratch, &mut plugin);
+            } else {
+                wrong.push(format!("{}: {what}", scratch.read("use.txt")));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// The plug-in is asked at the end of a run only for what a unit got before another one did something, and only where it did
+/// not say on what all that rests. It is asked for each such question once, however many units got the answer, in one request.
+/// Where nothing ran it is asked nothing more. The answer is the same here, so nothing starts.
+#[test]
+fn the_plug_in_is_asked_at_the_end_once_for_each_answer_without_all_its_grounds() {
+    for how in [Says::Grounds, Says::Part, Says::Alone] {
+        let scratch = Scratch::new();
+        let (is_slow, requests) = (Cell::new(false), Cell::new(0));
+        let answer = |_: Option<&str>, asked: &Question| match asked {
+            Question::Own(..) => says(how, &made(&scratch), &[file("made.txt")]),
+            // It says that this rests on nothing.
+            Question::MayKeep(_) => layer("yes", &[]),
+            _ => yes(asked),
+        };
+        let units =
+            vec![unit("first"), needs("use", &["first"]), needs("late", &["first"]), needs("other", &["first"])];
+        let mut plugin = readers_by_an_answer(&scratch, units, (true, &is_slow), answer);
+        let mut run = plugin.run;
+        plugin.run = Box::new(move |name| match name {
+            "other" => done(name, vec![Asked::Alone(file("in"))]),
+            _ => run(name),
+        });
+        plugin.begin = Some(Box::new(|| requests.set(requests.get() + 1)));
+        // So the others are decided while `other` runs.
+        (plugin.takes, plugin.slowest) = (2, Some("other".to_owned()));
+        scratch.write("made.txt", "1");
+        scratch.write("in", "1");
+        (0..2).for_each(|_| drop(scratch.drive(&mut plugin)));
+        let count = |plugin: &mut Closures, starts: &[&str]| {
+            requests.set(0);
+            plugin.asked.borrow_mut().clear();
+            plugin.started.borrow_mut().clear();
+            assert!(scratch.drive(plugin).values().all(End::is_good));
+            let started: Vec<String> = plugin.started.borrow().iter().flatten().map(|one| one.unit.clone()).collect();
+            assert_eq!(started, starts, "{how:?}");
+            let asked = plugin.asked.borrow();
+            let params = asked.iter().filter(|(_, asked)| *asked == own("param", "")).count();
+            let may_keep = asked.iter().filter(|(_, asked)| matches!(asked, Question::MayKeep(_))).count();
+            (params, may_keep, requests.get())
+        };
+        let nothing_ran = count(&mut plugin, &[]);
+        scratch.write("in", "2");
+        let one_ran = count(&mut plugin, &["other"]);
+        let more = usize::from(!matches!(how, Says::Grounds));
+        println!("{how:?}: {nothing_ran:?}, {one_ran:?}");
+        assert_eq!((nothing_ran.0, nothing_ran.1), (more, 4), "{how:?}: {nothing_ran:?}, {one_ran:?}");
+        assert_eq!((one_ran.0, one_ran.1), (2 * more, 4), "{how:?}: {nothing_ran:?}, {one_ran:?}");
+    }
+}
+
+/// `make` writes another `made.txt` after `use` was kept, and then it fails, or the run ends with an error there, as it does where
+/// a host is interrupted. After a unit that failed the plug-in is asked as after each other one, and `use` runs in that run. An
+/// error ends the run at once: the plug-in is asked nothing more, the run says nothing of `use`, and the next one runs it.
+#[test]
+fn a_run_asks_at_its_end_after_a_unit_that_failed_and_not_after_an_error() {
+    for is_error in [false, true] {
+        let scratch = Scratch::new();
+        let is_slow = Cell::new(false);
+        let plugin_of = |units: Vec<Unit>, goes_wrong: bool| {
+            let answer = |_: Option<&str>, asked: &Question| match asked {
+                Question::Own(..) => found(&made(&scratch)),
+                _ => yes(asked),
+            };
+            let mut plugin = readers_by_an_answer(&scratch, units, (true, &is_slow), answer);
+            let mut run = plugin.run;
+            plugin.run = Box::new(move |name| match run(name) {
+                // The engine asked nobody to run that one.
+                ran if name == "make" && goes_wrong && is_error => Ran { unit: "nobody".to_owned(), ..ran },
+                ran if name == "make" && goes_wrong => Ran { ended: Ended::Failed, outputs: BTreeMap::new(), ..ran },
+                ran => ran,
+            });
+            plugin
+        };
+        let mut units = vec![unit("first"), needs("use", &["first"])];
+        scratch.write("made.txt", "1");
+        scratch.write("in", "2");
+        let mut plugin = plugin_of(units.clone(), false);
+        (0..2).for_each(|_| drop(scratch.drive(&mut plugin)));
+        runs_nothing(&scratch, &mut plugin);
+        units.push(needs("make", &["first"]));
+        let mut plugin = plugin_of(units.clone(), true);
+        let ends = drive(&mut scratch.engine(&mut plugin), &[], 4);
+        let params = plugin.asked.borrow().iter().filter(|(_, asked)| *asked == own("param", "")).count();
+        assert_eq!(scratch.read("made.txt"), "2", "{ends:?}");
+        if is_error {
+            assert!(ends.is_err(), "{ends:?}");
+            assert_eq!((params, starts(&plugin, "use"), scratch.read("use.txt").as_str()), (1, 0, "used 1"));
+        } else {
+            let ends = ends.unwrap();
+            assert!(matches!(ends["make"], End::Failed(..)), "{ends:?}");
+            assert_eq!((starts(&plugin, "use"), scratch.read("use.txt").as_str()), (1, "used 2"), "{ends:?}");
+        }
+        let ends = scratch.drive(&mut plugin_of(units, false));
+        assert!(ends.values().all(End::is_good), "{ends:?}");
+        assert_eq!(scratch.read("use.txt"), "used 2", "{ends:?}");
+    }
+}
+
+/// `make` writes another `made.txt` after `use` was kept, and `back` writes the one from before that again. The answer by which
+/// `use` was kept is the same by the end, so it does not start.
+#[test]
+fn a_unit_whose_answer_is_the_same_again_by_the_end_does_not_run() {
+    for how in [Says::Grounds, Says::Part, Says::Alone] {
+        let scratch = Scratch::new();
+        let is_slow = Cell::new(false);
+        let answer = |_: Option<&str>, asked: &Question| match asked {
+            Question::Own(..) => says(how, &made(&scratch), &[file("made.txt")]),
+            _ => yes(asked),
+        };
+        let units = vec![unit("first"), needs("use", &["first"])];
+        let mut plugin = readers_by_an_answer(&scratch, units, (true, &is_slow), answer);
+        let mut run = plugin.run;
+        let files = &scratch;
+        plugin.run = Box::new(move |name| {
+            if name == "back" {
+                files.write("made.txt", "1");
+            }
+            run(name)
+        });
+        scratch.write("made.txt", "1");
+        scratch.write("in", "2");
+        (0..2).for_each(|_| drop(scratch.drive(&mut plugin)));
+        plugin.units.extend([needs("make", &["first"]), needs("back", &["make"])]);
+        plugin.started.borrow_mut().clear();
+        let (ends, later) = drive_and_later(&scratch, &mut plugin);
+        let count = ["make", "back", "use"].map(|unit| starts(&plugin, unit));
+        assert_eq!((count, scratch.read("made.txt").as_str()), ([1, 1, 0], "1"), "{how:?}: {ends:?}");
+        assert_eq!(later, BTreeMap::new(), "{how:?}: {ends:?}");
+    }
+}
+
+/// `one` and `other` each copy the text of the other one with a letter more, and the param of each is that text. So each run of
+/// one gives the other another answer, and it never ends by itself. Both were kept until `one` has to run. Then each starts
+/// twice at most, and the run says of each that has not what is there in the end that the next run starts it.
+#[test]
+fn two_units_that_change_each_others_answers_end_and_are_said() {
+    for how in [Says::Grounds, Says::Part, Says::Alone] {
+        let scratch = Scratch::new();
+        let text = |name: &str| fs::read_to_string(scratch.path(&format!("{name}.txt"))).unwrap_or_default();
+        let of = |name: &str| if name == "one" { "other" } else { "one" };
+        let grows = Cell::new(false);
+        let run = |name: &str| {
+            if name == "first" {
+                return done(name, Vec::new());
+            }
+            let (read, to) = (text(of(name)), format!("{name}.txt"));
+            scratch.write(&to, &if grows.get() { format!("{read}x") } else { "x".to_owned() });
+            let param = got(own("param", name), &read);
+            let asked = if name == "one" { vec![param, Asked::Alone(file("in"))] } else { vec![param] };
+            with_path(done(name, asked), "text", &to)
+        };
+        let answer = |_: Option<&str>, asked: &Question| match asked {
+            Question::Own(_, name) => says(how, &text(of(name)), &[file(&format!("{}.txt", of(name)))]),
+            _ => yes(asked),
+        };
+        let units = vec![unit("first"), needs("one", &["first"]), needs("other", &["first"])];
+        let mut plugin = Closures::new(units, answer, run);
+        scratch.write("in", "1");
+        (0..3).for_each(|_| drop(scratch.drive(&mut plugin)));
+        runs_nothing(&scratch, &mut plugin);
+        grows.set(true);
+        scratch.write("in", "2");
+        plugin.started.borrow_mut().clear();
+        let (ends, later) = drive_and_later(&scratch, &mut plugin);
+        let count = ["one", "other"].map(|unit| starts(&plugin, unit));
+        let texts = ["one", "other"].map(text);
+        println!("{how:?}: {count:?}, {texts:?}, {later:?}");
+        assert!(count.iter().all(|count| (1..=2).contains(count)), "{how:?}, {count:?}: {ends:?}");
+        for name in ["one", "other"] {
+            let has_it = text(name) == format!("{}x", text(of(name)));
+            assert_eq!(later.contains_key(name), !has_it, "{how:?}, {name}, {texts:?}: {later:?}");
+        }
+        assert!(!later.is_empty(), "{how:?}: no order of the two is right");
+    }
+}
+
+/// `one` rests on `made.txt` and on what `other` makes, and nobody says so; `other` needs `one`. `one` is kept or put back and
+/// `other` is kept, and after that `make` writes another `made.txt`. So `one` runs, `other` after it, and by the end
+/// `one` has not what is there. It does not start for that again, and the run says that the next one starts it.
+#[test]
+fn a_unit_that_changes_what_it_rests_on_itself_is_said_however_it_came_to_run() {
+    for is_put_back in [false, true] {
+        let scratch = Scratch::new();
+        let there = |path: &str| fs::read_to_string(scratch.path(path)).unwrap_or_default();
+        let first_word = |text: String| text.split(' ').next().unwrap_or_default().to_owned();
+        let now = |name: &str| match name {
+            "one" => format!("{} {}", there("made.txt"), there("other.txt")),
+            _ => first_word(there("one.txt")),
+        };
+        let run = |name: &str| match name {
+            "one" | "other" => {
+                let (text, to) = (now(name), format!("{name}.txt"));
+                scratch.write(&to, &text);
+                with_path(done(name, vec![got(own("param", name), &text)]), "text", &to)
+            }
+            "make" => {
+                scratch.write("made.txt", "2");
+                with_path(done(name, Vec::new()), "text", "made.txt")
+            }
+            _ => done(name, Vec::new()),
+        };
+        let answer = |_: Option<&str>, asked: &Question| match asked {
+            Question::Own(_, name) => found(&now(name)),
+            _ => yes(asked),
+        };
+        let units = vec![unit("first"), needs("one", &["first"]), needs("other", &["one"])];
+        let mut plugin = Closures::new(units, answer, run);
+        scratch.write("made.txt", "1");
+        (0..4).for_each(|_| drop(scratch.drive(&mut plugin)));
+        runs_nothing(&scratch, &mut plugin);
+        plugin.units.push(needs("make", &["first"]));
+        if is_put_back {
+            fs::remove_file(scratch.path("one.txt")).unwrap();
+        }
+        plugin.started.borrow_mut().clear();
+        let (ends, later) = drive_and_later(&scratch, &mut plugin);
+        let count = ["one", "other", "make"].map(|unit| starts(&plugin, unit));
+        assert_eq!(
+            (count, there("one.txt").as_str(), there("other.txt").as_str()),
+            ([1, 1, 1], "2 1", "2"),
+            "{ends:?}"
+        );
+        is_for_the_next_run(&scratch, &mut plugin, "one", &own("param", "one"), &later);
+        assert_eq!((there("one.txt").as_str(), there("other.txt").as_str()), ("2 2", "2"), "put back: {is_put_back}");
+    }
+}
+
+/// `late` runs, and is decided again in that run and kept, since `make` wrote where its answer rests and the answer is the
+/// same. After that only one unit does something, `then`, and that makes the answer another one: the plug-in had named only a
+/// part of what it rests on. The end of `late` itself was before it was decided again.
+#[test]
+fn a_unit_that_ran_and_was_kept_after_that_is_asked_for_where_one_other_ran_since() {
+    let scratch = Scratch::new();
+    let there = |path: &str| fs::read_to_string(scratch.path(path)).unwrap_or_default();
+    let run = |name: &str| match name {
+        "late" => {
+            scratch.write("late.txt", &format!("used {}", there("then.txt")));
+            let asked = vec![got(own("param", ""), &there("then.txt")), Asked::Alone(file("in"))];
+            with_path(done(name, asked), "text", "late.txt")
+        }
+        "make" => {
+            scratch.write("made.txt", &there("in"));
+            with_path(done(name, vec![Asked::Alone(file("in"))]), "text", "made.txt")
+        }
+        "then" => {
+            scratch.write("then.txt", &there("made.txt"));
+            with_path(done(name, Vec::new()), "text", "then.txt")
+        }
+        "slow" => done(name, vec![Asked::Alone(file("in"))]),
+        _ => done(name, Vec::new()),
+    };
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Own(..) => says(Says::Part, &there("then.txt"), &[file("made.txt")]),
+        Question::MayKeep(name) if name == "then" => found(&there("made.txt")),
+        _ => yes(asked),
+    };
+    let mut units =
+        vec![unit("first"), needs("late", &["first"]), needs("slow", &["first"]), needs("then", &["first"])];
+    units.push(needs("make", &["slow"]));
+    let mut plugin = Closures::new(units, answer, run);
+    // So `late` ends and `then` is decided while `slow` runs, and `make` comes after that.
+    (plugin.takes, plugin.slowest) = (2, Some("slow".to_owned()));
+    scratch.write("in", "1");
+    (0..4).for_each(|_| drop(scratch.drive(&mut plugin)));
+    runs_nothing(&scratch, &mut plugin);
+    scratch.write("in", "2");
+    plugin.started.borrow_mut().clear();
+    let (ends, later) = drive_and_later(&scratch, &mut plugin);
+    let count = ["late", "slow", "then", "make"].map(|unit| starts(&plugin, unit));
+    assert_eq!(scratch.read("then.txt"), "2", "{ends:?}");
+    assert_eq!(scratch.read("late.txt"), "used 2", "{count:?}, {later:?}: {ends:?}");
+    assert_eq!((count, later), ([2, 1, 1, 1], BTreeMap::new()), "{ends:?}");
+}
+
 /// `asks` says of its run what the plug-in said to it, and `writes` ends after it. Where the plug-in can't say that any more,
 /// nobody knows whether it is so: each run says that the next one starts `asks`. Where its run did not know it either, that
 /// is no news, and the next run starts it for that.
@@ -813,7 +1237,8 @@ fn an_answer_for_all_spares_nothing_where_the_standpoint_is_another_one_by_the_e
 
 /// `lists` runs and takes each table in `data`. After its end `counts` is kept, for which the plug-in says once more which
 /// tables there are, and the engine puts the output of `table` back beside them. No unit ends after that. What the plug-in
-/// said for `counts` is from before, so it is asked again at the end, and the run says that the next one starts `lists`.
+/// said for `counts` is from before, so it is asked again at the end. The run says that the next one starts `lists`, which ran
+/// already, and `counts`, which was kept by the old answer, runs in this one.
 #[test]
 fn an_answer_from_before_an_output_was_put_back_does_not_serve_at_the_end() {
     let scratch = Scratch::new();
@@ -851,8 +1276,12 @@ fn an_answer_from_before_an_output_was_put_back_does_not_serve_at_the_end() {
     settle(&mut plugin, &["lists", "counts"]);
     scratch.write("why", "2");
     plugin.started.borrow_mut().clear();
+    plugin.without_run.borrow_mut().clear();
     let (ends, later) = drive_and_later(&scratch, &mut plugin);
-    assert_eq!((&ends["counts"], &ends["table"]), (&KEPT, &RESTORED), "{ends:?}");
+    let was_kept = plugin.without_run.borrow().iter().any(|(_, one)| one.unit == "counts" && one.end == KEPT);
+    assert!(was_kept, "it was kept before, or this shows nothing: {ends:?}");
+    assert!(ran_for(&ends["counts"], &taken()), "{ends:?}");
+    assert_eq!(ends["table"], RESTORED, "{ends:?}");
     assert_eq!(tables(), "new.csv old.csv");
     assert_eq!((starts(&plugin, "lists"), later.len()), (1, 1), "{ends:?}, {later:?}");
     assert!(matches!(&later["lists"], Why::Changed { question, .. } if *question == taken()), "{later:?}");

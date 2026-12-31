@@ -6,12 +6,17 @@ mod common;
 
 use common::*;
 use incremental::drive::{End, drive};
-use incremental::message::{Answer, Asked, Claim, Ended, Full, Given, Question, Ran, Unit, Why};
+use incremental::message::{Answer, Asked, Claim, Ended, Full, Given, Load, Question, Ran, Unit, Use, Why};
 use incremental::store::Withdrawal;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::symlink;
+use std::rc::Rc;
+use std::sync::Mutex;
+
+/// The notes that the engine said.
+static TOLD: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// How often each unit started.
 type Starts = RefCell<BTreeMap<String, usize>>;
@@ -254,28 +259,39 @@ fn units_that_failed_start_once_where_one_before_them_wrote_what_it_is_asked_abo
 }
 
 /// What was asked for and did not run is no start: where the plug-in says of `takes` that all is to be decided again first, and
-/// where it is ended for a unit that takes too long while `takes` runs. Both happen more often than a unit can start.
+/// where it is ended for a unit that takes too long while `takes` runs. Both happen more often than a unit can start. After that
+/// `takes` runs, and `after` makes what it had looked for. So it has a second start, as if nothing had been before.
 #[test]
 fn a_unit_that_was_asked_for_and_did_not_run_has_not_started() {
     for is_ended in [false, true] {
         let scratch = Scratch::new();
         let asked = Cell::new(0);
         let run = |name: &str| {
+            if name == "after" {
+                scratch.write("in", "1");
+                return with_path(done(name, Vec::new()), "text", "in");
+            }
             asked.set(asked.get() + usize::from(name == "takes"));
-            let ended = if !is_ended && asked.get() < 5 { Ended::Again } else { Ended::Done };
-            Ran { ended, ..done(name, Vec::new()) }
+            if name != "takes" || !is_ended && asked.get() < 5 {
+                return Ran { ended: Ended::Again, ..done(name, Vec::new()) };
+            }
+            let there = if scratch.path("in").exists() { scratch.read("in") } else { "none".to_owned() };
+            scratch.write("out/takes", &there);
+            with_path(done(name, vec![Asked::Alone(file("in"))]), "text", "out/takes")
         };
         let long = ["1", "2", "3", "4"].map(|name| Unit { time_ms: Some(20), ..unit(name) });
-        let mut units = vec![unit("takes")];
+        let mut units = vec![unit("takes"), needs("after", &["takes"])];
         units.extend(long.into_iter().filter(|_| is_ended));
         let mut plugin = Closures::new(units, |_, asked| yes(asked), run);
         plugin.endless = ["1", "2", "3", "4"].map(str::to_owned).to_vec();
         (plugin.takes, plugin.slowest) = (2, Some("takes".to_owned()));
-        let ends = scratch.drive(&mut plugin);
-        assert!(ends["takes"].is_good(), "{is_ended}: {ends:?}");
+        let (ends, later) = drive_and_later(&scratch, &mut plugin);
+        let what = format!("{is_ended}, asked for {} times: {ends:?}, {later:?}", asked.get());
+        assert!(ends["takes"].is_good() && ends["after"].is_good(), "{what}");
         // Two that take too long can be over in the same moment, so `takes` is ended with them twice or three times.
-        let is_often = if is_ended { asked.get() > 2 } else { asked.get() == 5 };
-        assert!(is_often, "{is_ended}, asked for {} times: {ends:?}", asked.get());
+        assert!(if is_ended { asked.get() > 3 } else { asked.get() == 6 }, "{what}");
+        assert_eq!(scratch.read("out/takes"), "1", "{what}");
+        assert!(later.is_empty(), "{what}");
     }
 }
 
@@ -465,5 +481,142 @@ fn a_run_ends_in_which_somebody_withdraws_a_result_before_another_one_is_given_o
         }
         most_now.set(0);
         runs_nothing(&scratch, &mut plugin);
+    }
+}
+
+/// As a text and its table of contents: `text` writes a text with what is in `toc`, and `toc`, which needs `text`, makes that file from
+/// the text. That comes to rest in the third round, and then `text` has a result for each state of `toc`. The outputs go, as in a new
+/// checkout, and the program for the load of the project does not start. So no older result of `text` may be used, where what it is asked
+/// rests on the load. It had its two starts when something is withdrawn and all is decided once more: an older result would fit, and may
+/// not be used. `text` does not start a third time for that. It stays as it ended, the run says so, and the next run puts the older one
+/// back.
+#[test]
+fn a_unit_does_not_start_a_third_time_where_an_older_result_rests_on_a_load_that_does_not_hold() {
+    incremental::aside::tell_by(|text| TOLD.lock().unwrap().push(text.to_owned()));
+    for (holds, rests) in [(true, true), (false, false), (false, true)] {
+        let scratch = Scratch::new();
+        let (starts, store, is_last) = (Starts::default(), scratch.store(), Cell::new(false));
+        let there = |path: &str| if scratch.path(path).exists() { scratch.read(path) } else { "none".to_owned() };
+        let most = if holds || !rests { 1 } else { 2 };
+        let run = |name: &str| {
+            count(&starts, name);
+            if name == "toc" {
+                scratch.write("toc", if there("out/text") == "with none" { "1" } else { "2" });
+                return with_path(done(name, vec![Asked::Alone(file("out/text"))]), "text", "toc");
+            }
+            if is_last.get() && starts.borrow()["text"] == most {
+                let id = "of nobody".to_owned();
+                store.withdraw(&Withdrawal::Record { id, why: "a test".to_owned() }).unwrap();
+            }
+            scratch.write("out/text", &format!("with {}", there("toc")));
+            with_path(done(name, vec![got(own("text", "p"), "p"), Asked::Alone(file("toc"))]), "text", "out/text")
+        };
+        let answer = |_: Option<&str>, asked: &Question| match asked {
+            Question::Own(..) if rests => layer("p", &[Question::Load("project".to_owned())]),
+            Question::Own(..) => found("p"),
+            _ => yes(asked),
+        };
+        let mut plugin = Closures::new(vec![unit("text"), needs("toc", &["text"])], answer, run);
+        (0..3).for_each(|_| drop(scratch.drive(&mut plugin)));
+        ["toc", "out/text"].iter().for_each(|path| fs::remove_file(scratch.path(path)).unwrap());
+        starts.take();
+        is_last.set(true);
+        let before = TOLD.lock().unwrap().len();
+        let mut engine = scratch.engine(&mut plugin);
+        if !holds {
+            let load = Load { command: vec!["of-a-test".to_owned()], leaves_out: Vec::new() };
+            engine.begin_load(&load, Box::new(|_| Err("a test says so".to_owned()))).unwrap();
+        }
+        let ends = drive(&mut engine, &[], 4).unwrap();
+        drop(engine);
+        let what = format!("the load holds: {holds}, text rests on it: {rests}: {starts:?}, {ends:?}");
+        assert!(ends.values().all(End::is_good), "{what}");
+        assert_eq!(starts.borrow().get("text").copied().unwrap_or_default(), most, "{what}");
+        let told = TOLD.lock().unwrap()[before..].to_vec();
+        let says = "text: it started 2 times in this run and gets no further start, so its result is out of date: the next run";
+        let of_text = told.iter().filter(|line| line.starts_with(says)).count();
+        assert_eq!(of_text, usize::from(most == 2), "{what}: {told:?}");
+        assert_eq!((there("out/text"), there("toc")), (format!("with {}", 3 - most), "2".to_owned()), "{what}");
+        is_last.set(false);
+        starts.take();
+        let ends = scratch.drive(&mut plugin);
+        assert!(starts.borrow().is_empty(), "{what}, {told:?}, and then {starts:?}, {ends:?}");
+        assert_eq!(there("out/text"), "with 2", "{what}");
+        runs_nothing(&scratch, &mut plugin);
+    }
+}
+
+/// The units of which the plug-in holds a claim, by what it was asked and told.
+fn held(claims: &[String]) -> BTreeSet<&str> {
+    let mut held = BTreeSet::new();
+    for line in claims {
+        let (unit, what) = line.split_once(' ').unwrap();
+        match what {
+            "let go" => held.remove(unit),
+            "starts" => false,
+            _ => held.insert(unit),
+        };
+    }
+    held
+}
+
+/// Another run was there when `a` was to be put back, so it is decided again under its claim, and by then no result may be used: it
+/// has to run, and keeps the claim. But it starts no more in this run: it took too long in it (`took_long`), or it started as often as
+/// a unit can. Then its claim is given back at once, before `last`, which needs the other one, starts: else the other run waits for it as
+/// long as the units take that are left.
+#[test]
+fn the_claim_of_a_unit_that_does_not_start_any_more_is_given_back() {
+    for took_long in [true, false] {
+        let scratch = Scratch::new();
+        let (starts, store) = (Starts::default(), scratch.store());
+        let (is_on, claims) = (Cell::new(false), Rc::new(RefCell::new(Vec::new())));
+        let off = || {
+            store.withdraw(&Withdrawal::Off { why: "a test".to_owned() }).unwrap();
+        };
+        let run = |name: &str| {
+            count(&starts, name);
+            claims.borrow_mut().push(format!("{name} starts"));
+            let is_first = starts.borrow()[name] == 1;
+            if is_on.get() && (name == "a" || took_long && is_first) {
+                store.withdraw(&Withdrawal::On).unwrap();
+            }
+            let to = format!("out/{name}");
+            scratch.write(&to, "1");
+            with_path(done(name, Vec::new()), "text", &to)
+        };
+        let mut long = unit("a");
+        long.time_ms = Some(if took_long { 200 } else { 60_000 });
+        let units = vec![long, unit("beside"), needs("last", &["beside"])];
+        let mut plugin = Closures::new(units, |_, asked| yes(asked), run);
+        plugin.claims = claims.clone();
+        plugin.claim = Some(Box::new(|name, what| {
+            if name != "a" || !is_on.get() {
+                return Claim::Mine;
+            }
+            match what {
+                Use::Keep => fs::remove_file(scratch.path("out/a")).unwrap(),
+                Use::PutBack => off(),
+            }
+            Claim::Again
+        }));
+        scratch.drive(&mut plugin);
+        starts.take();
+        claims.take();
+        is_on.set(true);
+        if took_long {
+            off();
+            plugin.endless = vec!["a".to_owned()];
+        }
+        let ends = scratch.drive(&mut plugin);
+        let claims = claims.take();
+        let what = format!("{took_long}: {starts:?}, {ends:?}, {claims:?}");
+        let says = if took_long { "it took longer than its" } else { "it started 18 times in this run" };
+        assert!(matches!(&ends["a"], End::Failed(_, why) if why.contains(says)), "{what}");
+        assert!(claims.iter().any(|line| line == "a PutBack Again"), "{what}");
+        assert_eq!(held(&claims), BTreeSet::new(), "{what}");
+        let after = claims.iter().rposition(|line| line == "a PutBack Again").unwrap();
+        let place = |what: &str| claims[after..].iter().position(|line| line == what);
+        let (gone, starts) = (place("a let go").unwrap(), place("last starts"));
+        assert!(starts.map_or(took_long, |starts| gone < starts), "{what}");
     }
 }

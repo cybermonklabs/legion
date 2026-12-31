@@ -953,7 +953,8 @@ impl Today {
                 steady = steady && answer != Answer::Unknown && since == Some(Since::Same);
                 notes.push(from.store.facts.notes.number(Note { question: rest, answer, for_all: None }));
             }
-            if !(steady && is_layer) && !rests_on.is_empty() {
+            // A steady one that rests on nothing is noted too: then that is known.
+            if !is_layer && steady || !steady && !rests_on.is_empty() {
                 self.unlayered.entry(key).or_default().extend(rests_on);
             }
             if !steady {
