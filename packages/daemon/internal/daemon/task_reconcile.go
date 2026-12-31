@@ -1516,12 +1516,15 @@ func (q *taskIssueQueue) parentParkOfRead(ctx context.Context, snapshot dispatch
 		}
 		park, after = &named, source.Sequence
 	}
-	later, err := intake.ReadTaskParks(ctx, q.work.dispatch.EventsPage, snapshot.Issue, max(after, snapshot.Revision), snapshot.Revision)
+	later, err := intake.ReadTaskParks(ctx, q.work.dispatch.EventsPage, snapshot.Issue, after, snapshot.Revision)
 	if err != nil {
 		return nil, "", err
 	}
 	actor := ""
 	for i, event := range later {
+		if event.RepeatedPark {
+			continue
+		}
 		park, actor = nil, ""
 		if provenParentPark(event, snapshot.Status) {
 			park = &later[i]
