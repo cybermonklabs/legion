@@ -36,6 +36,7 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, daemonA
 		"AuditDrillControl()": AuditDrillControl(),
 		"HoldProbe()":         HoldProbe(),
 		"HoldCensus()":        HoldCensus(),
+		"ConnectionCut()":     ConnectionCut(),
 		"HeldDaemon()":        HeldDaemon(),
 		"HeldSession()":       HeldSession(),
 		"HeldAPI(Measure())":  HeldAPI(Measure()),
