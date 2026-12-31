@@ -249,11 +249,29 @@ func TestJudgeSharedAPersonsStopOfAnArchitectOverABoot(t *testing.T) {
 			if stopped.State != supervise.StateQueued || !stopped.StopHolds() {
 				t.Fatalf("after a person's stop the architect is %s with the stop held=%t, want it queued and stopped", stopped.State, stopped.StopHolds())
 			}
+			// The daemon's own number for a stop, so that no start written before it could lift it.
+			stopRow, err := outboxStopRow(r.trees)(r.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range 3 {
+				r.run(first)
+			}
+			if tried := r.architect().Claim(); tried.State != supervise.StateQueued || !tried.StopHolds() {
+				t.Fatalf("three tries of the waiting message started the stopped architect: it is %s", tried.State)
+			}
 			judgeBoots(r)
-			passes, starts := len(judgeRows(r, record.OutboxKindDesignChanges)), judgeRunsItsNews(r)
+			passes := judgeRows(r, record.OutboxKindDesignChanges)
+			for _, id := range passes {
+				r.run(id)
+			}
+			starts := judgeRows(r, record.OutboxKindSupervise)
+			for _, id := range starts {
+				r.run(id)
+			}
 			after := r.architect().Claim()
-			t.Logf("OBSERVED stop over a boot, by command %t: before the stop %s (task held=%t), after it %s (task held=%t, told of version %d); the boot queued %d passes and they %d starts; the architect is then %s, its stop holds=%t",
-				byCommand, before.State, supervise.HoldsTask(before.Pending), stopped.State, supervise.HoldsTask(stopped.Pending), r.toldVersion(), passes, starts, after.State, after.StopHolds())
+			t.Logf("OBSERVED stop over a boot, by command %t: before the stop %s (task held=%t), after it %s (task held=%t, told of version %d); the stop took number %d; the boot queued %d pass and it the starts %v; the architect is then %s, its stop holds=%t",
+				byCommand, before.State, supervise.HoldsTask(before.Pending), stopped.State, supervise.HoldsTask(stopped.Pending), r.toldVersion(), stopRow, len(passes), starts, after.State, after.StopHolds())
 			if after.State != supervise.StateQueued || !after.StopHolds() {
 				t.Errorf("the boot of the next daemon started the architect that a person had stopped: it is %s", after.State)
 			}
