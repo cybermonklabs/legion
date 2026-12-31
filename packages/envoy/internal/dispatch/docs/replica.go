@@ -301,6 +301,9 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 	case before.madeUnder(served) && len(note.touched) <= maxTouchedBlocks:
 		if spliced := r.splice(view, blocks, before); spliced != nil && r.rereadAsks(view, blocks) {
 			r.paths.noteIncremental.Add(1)
+			if _, agentWrite := txn.Origin.(*liveWriteOrigin); agentWrite {
+				spliced = before
+			}
 			r.take(note, before, spliced, view, blocks, inFragment)
 			r.finish(blocks, fragmentChanged)
 			return note
