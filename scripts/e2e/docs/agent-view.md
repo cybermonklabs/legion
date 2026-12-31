@@ -2,7 +2,7 @@
 
 - `agent-view.sh --program <claude|codex|omp> --case <case>`
 
-  what an agent sees and does when a real agent program runs behind its real ACP adapter with a real model, through the launcher's runner (`packages/daemon/internal/agentrun`), without a daemon and without Dispatch (INFRA-8609).
+  what an agent sees and does when a real agent program runs behind its real ACP adapter with a real model, through the launcher's runner (`packages/daemon/internal/agentrun`) (INFRA-8609). `own-turns` runs without a daemon and without Dispatch; the cases in the browser use a running Dispatch.
   With no `--case`, or a case it does not know, it exits 2 and names the cases; a case with no test for the program exits 2 too.
   `--case own-turns --program codex` runs `TestOwnTurnsOnCodex`: a background command and a background subagent each end while the agent is idle and in a later turn, and a command ends after a person stopped the turn that started it.
   The agent gets each result once, which it shows by writing the command's output into a file.
@@ -12,3 +12,20 @@
   `LEGION_TEST_CODEX` is the program of Codex, the one of that install when it is empty.
   Our image has the version of `.codex-pin`, which can differ from the one of the install, so run the case with both; `packages/daemon/docker/install-codex.sh` installs the version of the pin.
   A skip or a test that did not run is a failure.
+
+  **The cases in the browser** need a Dispatch and an idle agent of the program that Legion runs already.
+  Two people open its live view in Chromium, each with an own login:
+  - `two-viewers`: both see a turn from its message on, each writes once, and the second message goes into the running turn.
+  - `stop`: the second person stops the turn of the first, both see it, and no turn starts by itself after it.
+  - `lost-connection`: the second page is without a connection for 30 seconds of a turn, and then shows the same rows as the first.
+  - `side-question`: a "BTW" gets its answer, and a later turn does not know it.
+  - `shell`: a `!` command runs while the agent is idle and during a turn, starts no turn, and the agent knows both outputs later.
+  - `take-back`: the second person takes back a message that the agent works on; the turn stops, and the agent does not know the message any more.
+  - `who-may-write`: a token that may only read sends a message, a `!` command and a stop during a turn; each is refused, and the turn goes on.
+  - `earlier`: one person loads each earlier part up to the first message; no row stands twice. It needs a conversation with more than one part, else it says UNKNOWN and fails.
+  - `hang`: the program is frozen; the page says within a minute that the agent does not answer, and later that it does.
+
+  They need `LEGION_TEST_DISPATCH_PAGE`, the address of Dispatch; `LEGION_TEST_DISPATCH_AGENT`, the agent's session; `LEGION_TEST_FIRST_LOGIN` and `LEGION_TEST_SECOND_LOGIN`, each a file with the cookies of a signed-in person as Playwright's `storageState` saves them; `LEGION_TEST_FIRST_NAME` and `LEGION_TEST_SECOND_NAME`, the names that the page shows for them; and `LEGION_TEST_EVIDENCE`, a directory for the pictures.
+  `who-may-write` also needs `LEGION_TEST_READER_TOKEN_FILE`, the file of a read-only token of Dispatch.
+  `hang` also needs `LEGION_TEST_FREEZE` and `LEGION_TEST_THAW`, the commands that stop and continue the agent's program.
+  `LEGION_TEST_CHROMIUM` is the browser, Playwright's own when it is empty.
