@@ -321,7 +321,10 @@ _PARTS = {
         ["managing_close"],
         check = _SKIPS_CHECK,
     ),
-    "no_database_test": _part(["no_database"], **_NO_DATABASE),
+    "no_database_test": _part(
+        ["no_database"],
+        **dict(_NO_DATABASE, data = _CONTRACTS_DATA + ["//skills:using-dispatch/SKILL.md"])
+    ),
     # Package search's tests of the one keyword list, in parts that each end well inside 60 s.
     "one_list_depth_test": _part(
         ["one_list_depth"],
