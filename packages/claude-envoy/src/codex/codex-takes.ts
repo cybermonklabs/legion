@@ -5,6 +5,7 @@ import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import { createStoreHold, type StoreHold } from "@legion/envoy-client/host/record-delivery"
 import type { HostRead, Unavailable } from "@legion/envoy-client/host/records"
 import type { RecordsOutage } from "@legion/envoy-client/host/records-outage"
+import { type CameBy, isMovedFrom } from "../came-by-move"
 import { untilAborted } from "../claude-record-delivery"
 import { HeldElsewhereError } from "../held-elsewhere"
 import { StartupDeferral } from "../startup-deferral"
@@ -18,6 +19,7 @@ import {
   fitArgument,
   queueCodexRelayDelivery,
   queueMessage,
+  saysRepeat,
 } from "./codex-cli"
 import type { HeldEnd, Settled, SettleHelp } from "./codex-delivery"
 import type { CodexHeldInput, CodexHostRecords, CodexQueueRun } from "./codex-host-records"
@@ -27,6 +29,7 @@ import {
   forgetHookTakes,
   itemIdentity,
   recordQueued,
+  shownContent,
   withdrawWaiting,
 } from "./codex-inbox"
 import { RUN_SAVE_MAX_MS } from "./codex-run-claims"
@@ -77,7 +80,7 @@ export interface CodexTakeOptions {
   readonly hold: (sessionId: string) => StoreHold | undefined
   readonly process: () => CodexHeldInput["process"]
   readonly standing: () => SessionStanding
-  readonly outage: Pick<RecordsOutage, "answered" | "refused" | "waits">
+  readonly outageOf: (thread: string) => Pick<RecordsOutage, "answered" | "refused" | "waits">
   readonly signal: AbortSignal
   readonly lookAgainMs?: number
   readonly lookAgainMaxMs?: number
@@ -97,7 +100,7 @@ interface Waits {
   readonly end?: Promise<HeldEnd> | undefined
 }
 
-type Step = Settled | { readonly kind: "moved" } | Waits
+type Step = Settled | { readonly kind: "moved"; readonly mayBeRepeat: boolean } | Waits
 
 const isUnavailable = (answer: { readonly kind: string }): answer is Unavailable =>
   answer.kind === "unavailable"
@@ -106,7 +109,7 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
   const {
     stateDirectory,
     warn,
-    outage,
+    outageOf,
     signal: ends,
     lookAgainMs = LOOK_AGAIN_MS,
     lookAgainMaxMs = LOOK_AGAIN_MAX_MS,
@@ -168,16 +171,20 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
       if (lookers === 0) closeReader()
     }
   }
-  const unread = new Map<SettleHelp, string>()
+  const unread = new Map<SettleHelp, { readonly thread: string; readonly reason: string }>()
   const isRead = (help: SettleHelp): void => {
-    if (unread.delete(help) && unread.size === 0) outage.answered()
+    const waited = unread.get(help)
+    if (waited === undefined) return
+    unread.delete(help)
+    if (unread.values().some(({ thread }) => thread === waited.thread)) return
+    outageOf(waited.thread).answered()
   }
-  const isUnread = (help: SettleHelp, reason: string): void => {
-    if (!unread.values().some((told) => told === reason)) {
+  const isUnread = (thread: string, help: SettleHelp, reason: string): void => {
+    if (!unread.values().some((known) => known.reason === reason)) {
       warn(`a message waits until every place where it can be was read — ${reason}`)
     }
-    unread.set(help, reason)
-    outage.refused({ kind: "unavailable", reason }, PLACES)
+    unread.set(help, { thread, reason })
+    outageOf(thread).refused({ kind: "unavailable", reason }, PLACES)
   }
   const unanswered = new Map<string, { readonly since: number; readonly waits: Set<SettleHelp> }>()
   const isAnswered = (before: string, help: SettleHelp): void => {
@@ -252,7 +259,8 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
       unread: where.kind === "not known" ? where.reason : undefined,
       end: endOf(where, help),
     } as const
-    const moved = (isMoved: boolean): Step => (isMoved ? { kind: "moved" } : wait)
+    const moved = (isMoved: boolean, mayBeRepeat: boolean): Step =>
+      isMoved ? { kind: "moved", mayBeRepeat } : wait
     const answer = decideCopy(where, asked)
     switch (answer.kind) {
       case "wait":
@@ -260,15 +268,23 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
       case "stays":
         throw new HeldElsewhereError("Codex has this message for the session before this one")
       case "take out":
-        return moved(await takeOut(identity.sessionId, answer.copy))
+        return moved(
+          await takeOut(identity.sessionId, answer.copy),
+          saysRepeat(answer.copy.input.text),
+        )
       case "take away": {
         const { held, isSame, lane } = answer
         if (await isOwned(held)) {
           return asked === "own session" ? { kind: "join", held: { ...held, isSame } } : wait
         }
-        if (lane === "waiting") return moved(await withdrawWaiting(held.inbox, held.entry))
+        if (lane === "waiting") {
+          return moved(
+            await withdrawWaiting(held.inbox, held.entry),
+            held.item.mayBeRepeat === true,
+          )
+        }
         forgetHookTakes(held.inbox, held.entry)
-        return { kind: "moved" }
+        return { kind: "moved", mayBeRepeat: true }
       }
       case "shown": {
         const { held, isSame } = answer
@@ -288,7 +304,7 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
     }
   }
 
-  const pauses = (help: SettleHelp) => {
+  const pauses = (help: Pick<SettleHelp, "waits">) => {
     let pause = lookAgainMs
     return async ({ isWithCodex, end }: Pick<Waits, "isWithCodex" | "end">): Promise<void> => {
       if (isWithCodex || end !== undefined || pause === lookAgainMaxMs) help.waits()
@@ -305,6 +321,7 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
     help: SettleHelp,
   ): Promise<Settled> => {
     let hasWaited = false
+    let mayBeRepeat: boolean | undefined
     const pause = pauses(help)
     for (;;) {
       const step = await help.inTurn(async (): Promise<Step> => {
@@ -322,13 +339,14 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
       const reason = step.kind === "wait" ? step.unread : undefined
       if (leftAt === undefined) {
         if (reason === undefined) isRead(help)
-        else isUnread(help, reason)
+        else isUnread(thread, help, reason)
       } else if (reason === undefined) isAnswered(identity.sessionId, help)
       else if (isPastWait(identity.sessionId, help, reason)) {
         return { kind: "give", wasGiven: false }
       }
       if (step.kind === "moved") {
         hasWaited = false
+        mayBeRepeat = mayBeRepeat === true || step.mayBeRepeat
         continue
       }
       if (step.kind === "give" && hasWaited && !step.wasGiven) {
@@ -337,6 +355,7 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
           ? new StartupDeferral(answered)
           : new HeldElsewhereError(answered)
       }
+      if (step.kind === "give") return { kind: "give", wasGiven: mayBeRepeat ?? step.wasGiven }
       if (step.kind !== "wait") return step
       const { isWithCodex, end } = step
       if (isWithCodex || end !== undefined) hasWaited = true
@@ -349,6 +368,7 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
 
   const sessionsBefore = async (
     sessionId: string,
+    thread: string,
     help: SettleHelp,
   ): Promise<readonly SessionBefore[]> => {
     const pause = pauses(help)
@@ -359,25 +379,60 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
         return before
       } catch (error) {
         ends.throwIfAborted()
-        isUnread(help, messageFor(error))
+        isUnread(thread, help, messageFor(error))
       }
       await pause({ isWithCodex: false })
     }
   }
 
-  const settleBefore = async (identity: HandledIdentity, help: SettleHelp): Promise<void> => {
-    for (const { sessionId, leftAt } of await sessionsBefore(identity.sessionId, help)) {
+  const settleBefore = async (
+    identity: HandledIdentity,
+    thread: string,
+    by: CameBy,
+    help: SettleHelp,
+  ): Promise<void> => {
+    const before = await sessionsBefore(identity.sessionId, thread, help)
+    for (const { sessionId, leftAt, role } of before) {
+      if (!isMovedFrom(role, by)) continue
       await settleIn({ ...identity, sessionId }, sessionId, leftAt, help).finally(() =>
         unanswered.get(sessionId)?.waits.delete(help),
       )
     }
   }
 
+  const watchUnread = async (
+    identity: HandledIdentity,
+    thread: string,
+    help: SettleHelp,
+  ): Promise<void> => {
+    const pause = pauses({ waits: () => undefined })
+    while (unread.has(help)) {
+      await pause({ isWithCodex: false })
+      try {
+        await options.before.of(identity.sessionId)
+        const where = await whereabouts.whereIs(identity, thread)
+        if (where.kind !== "not known") isRead(help)
+      } catch {
+        ends.throwIfAborted()
+      }
+    }
+  }
+
+  const notCleared = new Set<string>()
   const clearShown = async (sessionId: string, { isOwned }: SettleHelp): Promise<void> => {
     for (const held of await whereabouts.entriesWithHooks(sessionId)) {
-      if (await isOwned(held)) continue
-      if ((await whereabouts.whereIsEntry(held)).kind !== "shown") continue
-      forgetHookTakes(held.inbox, held.entry)
+      try {
+        if (await isOwned(held)) continue
+        if ((await whereabouts.whereIsEntry(held)).kind !== "shown") continue
+        forgetHookTakes(held.inbox, held.entry)
+      } catch (error) {
+        ends.throwIfAborted()
+        const reason = messageFor(error)
+        if (!notCleared.has(reason)) {
+          warn(`a message that a hook took is looked up again later — ${reason}`)
+        }
+        notCleared.add(reason)
+      }
     }
   }
 
@@ -386,7 +441,7 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
 
   return {
     async queue(thread, item, relay) {
-      const argument = fitArgument(item.content, join(stateDirectory, "codex-long-messages"))
+      const argument = fitArgument(shownContent(item), join(stateDirectory, "codex-long-messages"))
       const sessionId = options.sessionOf(thread)
       const identity = itemIdentity(item)
       if (identity !== undefined && identity.sessionId !== sessionId) throw notOwn()
@@ -477,12 +532,15 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
             ? { kind: "join", held: { ...held, item } }
             : own
         }
-        const mayRepeat =
-          item.cameByMove === true && !options.standing().isPod && identity.source !== "envoy"
-        if (own.kind === "give" && mayRepeat) await settleBefore(identity, help)
+        const { cameBy } = item
+        if (own.kind === "give" && cameBy !== undefined && !options.standing().isPod) {
+          await settleBefore(identity, thread, cameBy, help)
+        }
         return own
-      }).finally(() => isRead(help))
-      outage.waits(settled)
+      }).finally(() => {
+        looking(() => watchUnread(identity, thread, help)).catch(() => undefined)
+      })
+      outageOf(thread).waits(settled)
       return await settled
     },
     movedFrom(item, thread) {

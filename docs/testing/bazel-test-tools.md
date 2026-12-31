@@ -227,7 +227,7 @@ The wrapper resolves `LEGION_TOOL_PATH`, `LEGION_TOOL_FILES` and `LEGION_TOOL_DI
 Tool declaration alone does not install or start a service.
 With `--config=ci`, tests start with a fixed system `PATH` by default.
 `bazel/sh/test-path.sh` shadows the names it lists when they resolve on the system path.
-`bazel/sh/test-path.sh`, which runs every test, also exports `LEGION_ACTION_DEADLINE_MS`, about 1 s before Bazel's TERM: a Go test binary that rules_go builds cuts `-test.timeout` to the time left until it each time the flag is set, and a deadline's budget ends there, rounded down to the second and at least 1 s long, where it comes first ([What a test's deadline does when it passes](bazel-test-deadlines.md)).
+`bazel/sh/test-path.sh`, which runs every test, also exports `LEGION_ACTION_DEADLINE_MS`, about 1 s before Bazel's TERM: a Go test binary that rules_go builds cuts `-test.timeout` to the time left until it each time the flag is set, and the end of a test's budget (`LEGION_DEADLINE_END`) lies 4 s before it, rounded down to the second, where that comes before the end of a deadline's budget; an end that has passed stays passed ([What a test's deadline does when it passes](bazel-test-deadlines.md)).
 Declare what a cacheable test reads as a Bazel input, and use test-owned services for servers it needs.
 Connection addresses configure connections; they do not establish that a server belongs to the test.
 
