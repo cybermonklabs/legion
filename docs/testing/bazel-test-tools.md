@@ -15,6 +15,7 @@ A part takes no cap from its base.
 A wrapped Go test's inner is an executable, not a second test.
 Run attributes belong to the public test; the inner also keeps the original user's `env`, its arguments, data, build constraints and visibility for source collectors.
 The public test sets `GO_TEST_RUN_FROM_BAZEL=1`, which rules_go's go_test sets only for its own run, so the binary changes to its package's directory.
+rules_go's generated test main unsets it before any test runs, so a test that must know Bazel runs it reads `TEST_SRCDIR`, as `testdb.RequireUnderBazel` does.
 A `go_test_part` reads build attributes and the user's `env` from `<of>_inner`, not the parent's generated tool variables; it takes its other run attributes and tags from `of`.
 When `data` is omitted, a part takes the data of its base Go test.
 Explicit `data` replaces the base's data for a non-shared part or tagged test.
@@ -257,6 +258,6 @@ The four non-pinned `go_module_proxy_repository` declarations (`@go_module_proxy
 Repository setup writes only their generated `BUILD.bazel` files, while each generated `go_module_proxy` action still declares the exact manifests, checksum files and graph inputs it reads.
 `pinned_go_module_proxy` keeps its source-label attributes because repository setup reads those files directly.
 
-Both `.github/workflows/ci.yaml` and `.github/workflows/main-cache.yaml` pass `--fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph` to both the base and head `bazel-diff generate-hashes` captures.
+The selection step of both `.github/workflows/ci.yaml` and `.github/workflows/main-cache.yaml` (`.github/scripts/ci-steps/select-affected-targets.sh`) passes `--fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph` to both the base and head `bazel-diff generate-hashes` captures.
 That option queries each named proxy repository's targets directly and matches repositories by complete apparent or mapped canonical name, so manifest edits inside or outside `//:go_work` (including the NATS fixture module) reach their actual proxy consumers without fanning out across sibling root repositories.
 Other external repositories keep their existing hashing.
