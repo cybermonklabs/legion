@@ -3206,9 +3206,9 @@ func requireKubernetesChild(t *testing.T, r pulumitest.Registration) {
 	require.Contains(t, r.RPC.GetDependencies(), "urn:pulumi:s::p::"+dispatchType+"$gcp:container/cluster:Cluster::example-dispatch")
 }
 
-// GKE marks the cluster's client key secret, which makes its whole masterAuth secret. The
-// kubeconfig takes only the CA certificate from it, so it reaches the provider plain and a preview
-// can read the namespace of each object through the provider.
+// The Google provider marks the cluster's client key sensitive, which makes its whole masterAuth
+// secret. The kubeconfig takes only the CA certificate from it, so it reaches the provider plain
+// and a preview can read the namespace of each object through the provider.
 func TestDispatchKubernetesProviderTakesAPlainKubeconfigFromASecretMasterAuth(t *testing.T) {
 	t.Parallel()
 	m := newMocks()
