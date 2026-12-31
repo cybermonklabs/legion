@@ -191,13 +191,8 @@ func reportSourceRefused(format string, args ...any) error {
 // kind of run it is. It reads none of Dispatch's records of the run's commit: bindTestReport does.
 func (s *server) testReportSource(r *http.Request, run oauthwire.Run, input cireportwire.TestReportInput) (testReportSource, error) {
 	ctx, project := r.Context(), r.PathValue("key")
-	isDefault, err := specresults.IsProjectsDefaultRepository(ctx, s.Deps.Store.Pool, project, run.Repository)
-	if err != nil {
+	if err := reportRepositoryIsTheProjects(ctx, s.Deps.Store.Pool, project, run.Repository); err != nil {
 		return testReportSource{}, err
-	}
-	if !isDefault {
-		return testReportSource{}, core.Errorf(apicode.RepositoryNotTheProjects,
-			"%s, the repository of this token's run, is not the default repository of project %s", run.Repository, project)
 	}
 	settings, held := s.Deps.RepositorySettings.Of(run.Repository)
 	switch {
@@ -350,8 +345,10 @@ type testReportChecks map[string]displaymodel.CheckBlock
 func (s *server) testReportChecksOf(ctx context.Context, q core.Queryer, project, issue string) (testReportChecks, error) {
 	var issueProject string
 	var private bool
+	stop := core.AuthTimeOf(ctx).Span()
 	err := q.QueryRow(ctx, `select i.project_key, p.visibility = 'private' from issues i join projects p on p.key = i.project_key
 		where i.key = $1`, issue).Scan(&issueProject, &private)
+	stop()
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -516,6 +513,9 @@ func (s *server) storeTestReport(ctx context.Context, source testReportSource, i
 	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('test-report:' || lower($1), 0))`, source.run.Repository); err != nil {
 		return receipt, err
 	}
+	if err := reportRepositoryIsTheProjects(ctx, tx, source.project, source.run.Repository); err != nil {
+		return receipt, err
+	}
 	if stored, replayed, err := replayReceipt(ctx, tx, report); err != nil || replayed {
 		return stored, err
 	}
@@ -535,4 +535,21 @@ func (s *server) storeTestReport(ctx context.Context, source testReportSource, i
 	}
 	receipt.ReportID = id
 	return receipt, nil
+}
+
+// reportRepositoryIsTheProjects refuses a report whose run's repository is not project's default
+// repository. storeTestReport asks again inside its transaction, since the project's default
+// repository can change after the first answer.
+func reportRepositoryIsTheProjects(ctx context.Context, q store.Queryer, project, repository string) error {
+	stop := core.AuthTimeOf(ctx).Span()
+	isDefault, err := specresults.IsProjectsDefaultRepository(ctx, q, project, repository)
+	stop()
+	if err != nil {
+		return err
+	}
+	if !isDefault {
+		return core.Errorf(apicode.RepositoryNotTheProjects,
+			"%s, the repository of this token's run, is not the default repository of project %s", repository, project)
+	}
+	return nil
 }
