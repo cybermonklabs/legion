@@ -6,7 +6,6 @@ export type {
   AgentLiveView,
   AgentPodRow,
   AgentStateRow,
-  AgentToken,
   Anchor,
   AnchorInput,
   AnswerAskInput,
@@ -54,7 +53,6 @@ export type {
   AskResolution,
   AskResolutionWithTrees,
   AskRewriteAnswer,
-  AskSnooze,
   AskThread,
   AskTurn,
   AskUrgency,
@@ -91,7 +89,6 @@ export type {
   CreateArtifactInput,
   CreateBroadcastInput,
   CreateCommentInput,
-  CreatedAgentToken,
   CreatedProject,
   CreateIssueInput,
   CreatePriorityInput,
@@ -104,9 +101,6 @@ export type {
   DecisionKeep,
   DecisionLink,
   DecisionResponse,
-  DefineInput,
-  Definition,
-  DefinitionAgent,
   DeliveryCapability,
   DeliveryDailyPoint,
   DeliveryDeployFlagCounts,
@@ -312,7 +306,9 @@ export type {
   WriteValue,
 } from "@legion/contracts";
 export type {
+  AgentToken,
   ArtifactV2,
+  CreatedAgentToken,
   Member,
   ProjectAccess,
   ProjectV2,
@@ -328,3 +324,5 @@ export interface ProjectDefaultAssignee {
 export type IssueCollaboratorLegionAgent = IssueCollaboratorAgent & {
   readonly legion: IssueCollaboratorLegion;
 };
+
+export type { DefineInput, Definition, DefinitionAgent } from "@legion/contracts/dispatch-api-v2";
