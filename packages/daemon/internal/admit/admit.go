@@ -1436,6 +1436,10 @@ func (a *Admission) summaryOutdated(summary intake.DispatchIssue, applied int64)
 	return true
 }
 
+// applyObservation applies one Dispatch event of a recorded issue. An event the record already
+// passed applies only as the listed resume of a stopped root (workflow.DispatchResumeAtListedSeq):
+// the person's own todo re-admits the root at its move, and the record keeps the title, rank,
+// priority, resolution and sequence of the newer listing.
 func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored record.Issue, observation intake.DispatchIssue) error {
 	if stored.Outdates(record.EventSeq, observation.Seq) && !workflow.DispatchResumeAtListedSeq(ctx, stored.Key, observation.Seq) {
 		return nil
@@ -1448,6 +1452,9 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 	o := observed{
 		Title: observation.Title, Parent: observation.Parent, Rank: observation.Rank, Priority: observation.Priority, Resolved: observation.Resolved,
 		Status: observation.Status, Shown: observation.Status, Ancestry: observation.Ancestry, HandedOver: handed, Seq: observation.Seq, ReadmittedSeq: readmitted, TodoMove: observation.TodoMove(),
+	}
+	if stored.Outdates(record.EventSeq, observation.Seq) {
+		o.Title, o.Rank, o.Priority, o.Resolved, o.Seq = stored.Title, stored.Rank, stored.Priority, stored.Resolved, stored.LastDispatchSeq
 	}
 	if stored.StoppedBy != "" && !record.OutOfWorkflow(observation.Status) {
 		o.Status = stored.Status

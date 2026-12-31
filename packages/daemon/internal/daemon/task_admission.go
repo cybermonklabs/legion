@@ -95,7 +95,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		}
 		recorded := records[fact.Key]
 		if w.taskIssues != nil && recorded != nil && recorded.Parent == nil && fact.Parent == "" && recorded.StoppedBy != "" &&
-			recorded.Project == w.dispatchProject && recorded.Behind(fact.Seq) {
+			recorded.Project == w.dispatchProject && (recorded.Behind(fact.Seq) || recorded.DispatchStatus == "todo" && fact.Seq == recorded.LastDispatchSeq) {
 			// A stopped root's own todo waits for its own event, as a stopped child's does: a listing that
 			// took its revision while the stop holds would leave that event outdated, so the root would stay
 			// done at its old generation once the issue worker's custody write clears the stop. A snapshot
@@ -411,13 +411,21 @@ func (w *workflowRuntime) recoverListedTaskChildTodo(ctx context.Context, fact i
 	return w.taskIssues.recoverTaskChildTodo(ctx, snapshot, w.dispatch.IssueEvent)
 }
 
+// listingHoldsStoppedTodo reads the stopped issue's own events up to upTo that the issue worker has not
+// taken: its stop notices, and the authorized todo that clears its hold. It reads from the todo the
+// record shows at its own sequence when that event has not applied yet (unappliedTodoFrom), so a
+// listing level with the record still hands that todo over.
 func (w *workflowRuntime) listingHoldsStoppedTodo(ctx context.Context, recorded record.Issue, upTo int64) ([]intake.IssueHint, error) {
 	if recorded.StoppedBy == "" {
 		return nil, nil
 	}
-	log, err := w.dispatch.EventsAfter(ctx, recorded.Key, recorded.LastDispatchSeq)
+	after, err := w.unappliedTodoFrom(ctx, recorded)
+	if err != nil || after >= upTo {
+		return nil, err
+	}
+	log, err := w.dispatch.EventsAfter(ctx, recorded.Key, after)
 	if err != nil {
-		return nil, fmt.Errorf("read the event log of %s after %d for a todo of the stopped child: %w", recorded.Key, recorded.LastDispatchSeq, err)
+		return nil, fmt.Errorf("read the event log of %s after %d for a todo of the stopped child: %w", recorded.Key, after, err)
 	}
 	entries, err := decodeEventLog(w.dispatchProject, recorded.Key, log)
 	if err != nil {
@@ -428,7 +436,7 @@ func (w *workflowRuntime) listingHoldsStoppedTodo(ctx context.Context, recorded 
 		if entry.seq > upTo {
 			break
 		}
-		if entry.seq <= recorded.LastDispatchSeq {
+		if entry.seq <= after {
 			continue
 		}
 		notice, err := ownStopNotice(log[i])

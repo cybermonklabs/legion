@@ -68,11 +68,21 @@ type todoProof struct {
 }
 
 // listingProof is the listing's listedWrite. A stopped issue's own unapplied todo in its event log
-// applies first (applyStoppedTodo); on the native route the issue worker applies it instead, as its
-// own event (todoProof.held). The proof also names the sequence of the issue's move back to todo
-// that a re-admission on the listing records (intake.DispatchIssue.TodoMoveSeq), or zero where the
-// event log up to the listing shows no such move.
+// applies first (applyStoppedTodo). On the native route only the issue worker's custody write clears
+// a stop, so the issue worker applies that todo instead, as its own event (todoProof.held): the
+// listing's own handlers would keep the stop and mark the event taken, and the issue worker would then
+// skip it as a duplicate. This holds also for a listing level with a record that shows the todo at its
+// own sequence before its event applied (listingHoldsStoppedTodo, as the task admission's listing
+// does). The proof also names the sequence of the issue's move back to todo that a re-admission on
+// the listing records (intake.DispatchIssue.TodoMoveSeq), or zero where the event log up to the
+// listing shows no such move.
 func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Issue, listed intake.DispatchIssue) (*intake.StatusChange, todoProof, error) {
+	if recorded.StoppedBy != "" && w.taskIssues != nil {
+		held, err := w.listingHoldsStoppedTodo(ctx, *recorded, listed.Seq)
+		if err != nil || len(held) > 0 {
+			return nil, todoProof{held: held}, err
+		}
+	}
 	if unprovenTodoChild(*recorded, listed) {
 		todo, err := w.unprovenTodoMove(ctx, *recorded, listed)
 		return nil, todo, err
@@ -83,15 +93,6 @@ func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Iss
 	var events []json.RawMessage
 	read := false
 	if recorded.StoppedBy != "" {
-		// Only the issue worker's custody write clears a stop on the native route: the listing's own
-		// handlers would apply the todo without it, and the issue worker would then skip that event
-		// as already processed (listingHoldsStoppedTodo, as the task admission's listing does).
-		if w.taskIssues != nil {
-			held, err := w.listingHoldsStoppedTodo(ctx, *recorded, listed.Seq)
-			if err != nil || len(held) > 0 {
-				return nil, todoProof{held: held}, err
-			}
-		}
 		after, err := w.unappliedTodoFrom(ctx, *recorded)
 		if err != nil {
 			return nil, todoProof{}, err
@@ -338,6 +339,10 @@ func (w *workflowRuntime) replayListedStops(ctx context.Context, events []intake
 	w.offerListedEvents(ctx, events, listed, func(rest []intake.IssueHint) { w.taskIssues.deferReplay(rest, listed) })
 }
 
+// offerListedEvents hands events a listing left to the issue worker to it in order, each once the
+// one before it applied. An event the queue refuses or fails to apply goes to retry with those after
+// it while the daemon lives (w.life), not only while the listing's own call lasts: a listing's
+// attempt ends before its later events are offered.
 func (w *workflowRuntime) offerListedEvents(ctx context.Context, events []intake.IssueHint, listed intake.IssueHint, retry func([]intake.IssueHint)) {
 	queue := w.taskIssues
 	var offer func(int)
@@ -354,7 +359,7 @@ func (w *workflowRuntime) offerListedEvents(ctx context.Context, events []intake
 				offer(i + 1)
 			}
 		}
-		if !queue.offer(ctx, events[i], applied) && ctx.Err() == nil {
+		if !queue.offer(ctx, events[i], applied) && (w.life == nil || w.life.Err() == nil) {
 			w.log.Warn("could not schedule the replay of an event a listing left to the issue worker; it is offered again as that event",
 				"issue", events[i].Issue, "event", events[i].Event, "seq", events[i].Revision)
 			retry(events[i:])

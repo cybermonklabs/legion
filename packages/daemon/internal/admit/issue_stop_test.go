@@ -379,8 +379,12 @@ func TestAListedTodoIsRecordedWithoutStartingAndDoesNotSpendThePersonsMove(t *te
 			}
 			seq := stopped.LastDispatchSeq + 1
 			beforeStarts := len(startsOf(t, rig.pool, ownerRoot))
+			title := stopped.Title
+			if tc.unproven {
+				title = "Retitled"
+			}
 			for _, l := range tc.listings {
-				listed := intake.ListedIssue(dispatch.IssueSummary{Key: ownerRoot, Title: stopped.Title, Status: "todo", Rank: stopped.Rank,
+				listed := intake.ListedIssue(dispatch.IssueSummary{Key: ownerRoot, Title: title, Status: "todo", Rank: stopped.Rank,
 					HandedOver: true, LastSeq: seq + l.past, ResolvedRepo: stopped.Repo})
 				if l.mover {
 					listed.StatusMoveSeq, listed.PersonActor = seq, "smoke"
@@ -404,6 +408,10 @@ func TestAListedTodoIsRecordedWithoutStartingAndDoesNotSpendThePersonsMove(t *te
 			}
 			rig.applyEvent("the-persons-todo", intake.DispatchIssue{Key: ownerRoot, Seq: seq, Type: "issue.updated", Status: "todo",
 				Title: stopped.Title, Rank: stopped.Rank, HandedOver: true, ResolvedRepo: stopped.Repo, PersonActor: "smoke", StatusChanged: true})
+			if resumed := issue(t, rig.pool, ownerRoot); tc.unproven && (resumed.Title != "Retitled" || resumed.LastDispatchSeq != seq+1) {
+				t.Fatalf("the person's todo at %d, older than the listing at %d, left %s titled %q at %d; want the listing's newer title %q and sequence %d kept",
+					seq, seq+1, ownerRoot, resumed.Title, resumed.LastDispatchSeq, "Retitled", seq+1)
+			}
 			if tc.retitled {
 				rig.applyEvent("a-retitle", intake.DispatchIssue{Key: ownerRoot, Seq: seq + 1, Type: "issue.updated", Status: "todo",
 					Title: "Retitled", Rank: stopped.Rank, HandedOver: true, ResolvedRepo: stopped.Repo, PersonActor: "smoke"})

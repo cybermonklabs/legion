@@ -335,6 +335,56 @@ func TestAStoppedRootsOwnTodoThatTheWorkflowsListingReadsFirstIsTheIssueWorkers(
 	}
 }
 
+// TestAStoppedRootsTodoRecordedAtItsOwnSequenceBeforeItAppliedIsHandedOverByALevelListing: a listing
+// that proved its person's move back to todo recorded the stopped root at that move's own sequence,
+// and the stream never delivers the todo's notification. A later listing level with that record, the
+// task admission's or the workflow's own, must still hand that todo to the issue worker
+// (listingHoldsStoppedTodo reads from the record's own unapplied todo, unappliedTodoFrom): the root
+// resumes once, and nothing else would ever clear its stop. The control delivers the notification.
+func TestAStoppedRootsTodoRecordedAtItsOwnSequenceBeforeItAppliedIsHandedOverByALevelListing(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		listing func(*testing.T, *backlogStopRig, intake.DispatchIssue)
+	}{
+		{name: "control: the todo's notification arrives", listing: func(t *testing.T, rig *backlogStopRig, todo intake.DispatchIssue) {
+			rig.receive(t, todo)
+		}},
+		{name: "the task admission's listing", listing: func(t *testing.T, rig *backlogStopRig, _ intake.DispatchIssue) { rig.pass(t) }},
+		{name: "the workflow's listing", listing: func(t *testing.T, rig *backlogStopRig, _ intake.DispatchIssue) {
+			rig.client.mu.Lock()
+			listing := slices.Clone(rig.client.listed)
+			rig.client.mu.Unlock()
+			if _, _, err := rig.w.reconcileListing(t.Context(), listing, nil, false, nil); err != nil {
+				t.Fatalf("the workflow's listing of %s: %v", backlogStopRoot, err)
+			}
+			rig.settle(t)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newBacklogStopRig(t, false)
+			rig.receive(t, rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("backlog")))
+			stopped := readIssue(t, rig.w.pool, backlogStopRoot)
+			if stopped == nil || stopped.StoppedBy != backlogStopRoot {
+				t.Fatalf("premise: %s after the person's backlog = %+v, want it stopped by itself", backlogStopRoot, stopped)
+			}
+			todo := rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("todo"))
+			if _, err := rig.w.pool.Exec(t.Context(), `update issues set dispatch_status = 'todo', last_dispatch_seq = $2 where key = $1`,
+				backlogStopRoot, todo.Seq); err != nil {
+				t.Fatalf("record %s at its todo's own sequence %d: %v", backlogStopRoot, todo.Seq, err)
+			}
+			tc.listing(t, rig, todo)
+			got := readIssue(t, rig.w.pool, backlogStopRoot)
+			if got.StoppedBy != "" || got.Generation != stopped.Generation+1 {
+				t.Fatalf("%s, recorded at its person's todo %d before that event applied, stands at %s/%s, sequence %d, generation %d, "+
+					"stopped by %q; want it resumed once by that todo at generation %d with no stop",
+					backlogStopRoot, todo.Seq, got.Phase, got.Status, got.LastDispatchSeq, got.Generation, got.StoppedBy, stopped.Generation+1)
+			}
+		})
+	}
+}
+
 // lostTodoReadDispatch serves the child's event log, but Dispatch cannot read its stored todo back
 // by id (IssueEvent finds nothing).
 type lostTodoReadDispatch struct{ *eventLogDispatch }
