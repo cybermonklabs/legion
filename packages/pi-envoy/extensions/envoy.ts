@@ -8877,7 +8877,6 @@ function installReconcile(
       let claimed: RoleClaimOutcome;
       try {
         claimed = await handle.claimRole(role, {
-          soft: true,
           keepsHeldRole: true,
           previousSessionID: asked.sessionID,
         });
