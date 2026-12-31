@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -126,8 +127,10 @@ func (c *SessionCredential) cacheKey(client *SessionClient) sessionCacheKey {
 }
 
 func (c *SessionCredential) access(ctx context.Context) (*sessionAccess, error) {
-	if err := c.mu.LockContext(ctx); err != nil {
-		return nil, err
+	waits, stop := context.WithTimeout(ctx, deviceLoginAttempt)
+	defer stop()
+	if err := c.mu.LockContext(waits); err != nil {
+		return nil, attemptWaitError(ctx, err, "this process's other request for the session's broker token")
 	}
 	defer c.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -159,9 +162,9 @@ func (c *SessionCredential) access(ctx context.Context) (*sessionAccess, error) 
 	c.client, c.clientKey = client, key
 	now := client.Client.Now()
 	lookup := sessionCacheLookup{dir: getenv("XDG_RUNTIME_DIR"), key: key, log: c.cfg.Log}
-	cache, err := lockSessionCache(ctx, lookup, true)
+	cache, err := lockSessionCache(waits, lookup, true)
 	if err != nil {
-		return nil, err
+		return nil, attemptWaitError(ctx, err, "another process's trade of this session's broker token, which holds the session cache lock")
 	}
 	if cache != nil {
 		defer cache.close()
@@ -197,6 +200,16 @@ func (c *SessionCredential) access(ctx context.Context) (*sessionAccess, error) 
 		cache.store(access)
 	}
 	return access, nil
+}
+
+func attemptWaitError(ctx context.Context, err error, holder string) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return fmt.Errorf("wait for %s: it ran past the %s trade attempt budget (AGENT_SECRETS_TRADE_ATTEMPT_MS): %w", holder, deviceLoginAttempt, err)
 }
 
 func sessionClientAccess(ctx context.Context, client *SessionClient, lookup sessionCacheLookup) (*sessionAccess, error) {
