@@ -244,6 +244,92 @@ fn a_directory_that_can_not_be_put_back_fails_in_the_status_as_in_the_run() {
     assert_eq!(names(&parent), ["tree"], "nothing is left beside it");
 }
 
+/// The files below `dir` that hold `bytes`.
+fn holding(dir: &std::path::Path, bytes: &[u8]) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let kind = fs::symlink_metadata(&path).unwrap().file_type();
+        if kind.is_dir() {
+            found.extend(holding(&path, bytes));
+        } else if kind.is_file() && fs::read(&path).is_ok_and(|read| read == bytes) {
+            found.push(path);
+        }
+    }
+    found
+}
+
+/// This user can not read the store's object of `bytes`, which the run puts back as the output `output` of `unit`, after
+/// `edited` was edited by hand. The run fails there, and the status says so before: both name that object, and not the
+/// output's directory, which this user can write; the unit behind waits.
+fn an_unreadable_object_is_named(
+    scratch: &Scratch,
+    plugin: &mut Closures,
+    bytes: &[u8],
+    (unit, output, behind, edited): Four,
+) {
+    runs_then_keeps(scratch, plugin);
+    scratch.write(edited, "edited");
+    let objects = holding(&scratch.store_dir(), bytes);
+    assert!(!objects.is_empty(), "the store holds {bytes:?}");
+    let mode =
+        |bits| objects.iter().for_each(|object| fs::set_permissions(object, fs::Permissions::from_mode(bits)).unwrap());
+    mode(0o000);
+    let said = status(&mut scratch.engine(plugin), &[]);
+    let ends = scratch.drive(plugin);
+    mode(0o444);
+    let said = said.expect("the status says what the run does, and does not end with the error");
+    let Now::Unplaced(unplaced) = &said[unit] else { panic!("{said:?}") };
+    assert!(
+        objects.iter().any(|object| object.to_string_lossy() == unplaced.path),
+        "{unplaced:?} names one of {objects:?}"
+    );
+    assert_eq!((unplaced.output.as_str(), unplaced.errno), (output, Some(libc::EACCES)), "{said:?}");
+    assert!(matches!(said[behind], Now::Waits(_)), "{said:?}");
+    assert_eq!(ends[unit], End::Unplaced(unplaced.clone()), "the run fails as the status says");
+    assert_eq!(scratch.read(edited), "edited", "nothing was written");
+}
+
+/// The unit, its output, the unit behind it, and the file edited by hand.
+type Four<'a> = (&'a str, &'a str, &'a str, &'a str);
+
+#[test]
+fn an_object_that_can_not_be_read_fails_in_the_status_as_in_the_run_and_both_name_it() {
+    if unsafe { libc::geteuid() } == 0 {
+        return; // root reads any file
+    }
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        scratch.write(&format!("out/{name}.txt"), &format!("the result of {name}\n"));
+        with_path(done(name, Vec::new()), "text", &format!("out/{name}.txt"))
+    };
+    let mut plugin = Closures::new(vec![unit("a"), needs("b", &["a"])], |_, asked| yes(asked), run);
+    an_unreadable_object_is_named(&scratch, &mut plugin, b"the result of a\n", ("a", "text", "b", "out/a.txt"));
+}
+
+#[test]
+fn an_object_below_a_directory_that_can_not_be_read_fails_in_the_status_as_in_the_run_and_both_name_it() {
+    if unsafe { libc::geteuid() } == 0 {
+        return; // root reads any file
+    }
+    let scratch = Scratch::new();
+    let run = |name: &str| match name {
+        "tree" => {
+            scratch.write("out/tree/a.txt", "the member a\n");
+            scratch.write("out/tree/b.txt", "the member b\n");
+            with_path(done(name, Vec::new()), "tree", "out/tree")
+        }
+        _ => done(name, vec![Asked::Alone(Question::Tree("out/tree".to_owned()))]),
+    };
+    let mut plugin = Closures::new(vec![unit("tree"), needs("reader", &["tree"])], |_, asked| yes(asked), run);
+    an_unreadable_object_is_named(
+        &scratch,
+        &mut plugin,
+        b"the member a\n",
+        ("tree", "tree", "reader", "out/tree/a.txt"),
+    );
+}
+
 /// The directory of an output is a link that leads to nothing. The run can not make a directory where the link is, so the
 /// status must not say that it puts the output back.
 #[test]
