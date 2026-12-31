@@ -43,21 +43,22 @@ func TestPreparedTaskImportFreezesOnlyTheObservedDurableJoin(t *testing.T) {
 	const workHead = "dddddddddddddddddddddddddddddddddddddddd"
 	branch := claim.TaskBranch(issue, "d")
 	for _, tc := range []struct {
-		name                string
-		move                bool
-		readmitFirst        bool
-		readmitOnRetry      bool
-		moveAuthority       bool
-		foreignImport       bool
-		moveCarriedHead     bool
-		moveDuringProof     bool
-		advanceOnly         bool
-		missingOriginalTask bool
-		provedWorkHead      string
-		unsupported         bool
-		strip               bool
-		stripDefinition     bool
-		wantError           string
+		name                 string
+		move                 bool
+		readmitFirst         bool
+		observeAfterHandover bool
+		readmitOnRetry       bool
+		moveAuthority        bool
+		foreignImport        bool
+		moveCarriedHead      bool
+		moveDuringProof      bool
+		advanceOnly          bool
+		missingOriginalTask  bool
+		provedWorkHead       string
+		unsupported          bool
+		strip                bool
+		stripDefinition      bool
+		wantError            string
 	}{
 		{name: "listed-only proof of the unreported work head freezes and retries byte for byte", provedWorkHead: workHead},
 		{name: "the unreported work head cannot be checked", wantError: "input_unavailable"},
@@ -67,6 +68,7 @@ func TestPreparedTaskImportFreezesOnlyTheObservedDurableJoin(t *testing.T) {
 		{name: "a replica acknowledges import but loses placement", provedWorkHead: workHead, strip: true, wantError: "prepared_placement_missing"},
 		{name: "readback omits the native pull assignment", provedWorkHead: workHead, stripDefinition: true, wantError: "prepared_placement_missing"},
 		{name: "readmitted orphan preserves the prepared import and its original input", readmitFirst: true, provedWorkHead: workHead},
+		{name: "readmitted orphan preserves its prepared input after Dispatch reports in progress", readmitFirst: true, observeAfterHandover: true, provedWorkHead: workHead},
 		{name: "a reply lost before handover keeps its original import after handover", readmitOnRetry: true, provedWorkHead: workHead},
 		{name: "a readmitted orphan rechecks current repository authority at the seal", readmitFirst: true, moveAuthority: true, provedWorkHead: workHead, wantError: "stale_inputs"},
 		{name: "a readmitted orphan cannot use another project's prepared import", readmitFirst: true, foreignImport: true, provedWorkHead: workHead, wantError: store.ErrTaskWorkflowImportSourceChanged.Error()},
@@ -86,7 +88,7 @@ func TestPreparedTaskImportFreezesOnlyTheObservedDurableJoin(t *testing.T) {
 			seedPreparedTaskImport(t, st, issue, repo, branch, inputHead, workHead)
 			var handover func()
 			if tc.readmitFirst || tc.readmitOnRetry {
-				handover = preparedImportHandover(t, pool, issue, repo)
+				handover = preparedImportHandover(t, pool, issue, repo, tc.observeAfterHandover)
 			}
 			if tc.readmitFirst {
 				handover()
@@ -289,7 +291,7 @@ func TestPreparedTaskImportFreezesOnlyTheObservedDurableJoin(t *testing.T) {
 	}
 }
 
-func preparedImportHandover(t *testing.T, pool *store.Pool, issue, repo string) func() {
+func preparedImportHandover(t *testing.T, pool *store.Pool, issue, repo string, observeAfterHandover bool) func() {
 	t.Helper()
 	const root = "LEGION-207"
 	ctx := t.Context()
@@ -336,6 +338,22 @@ func preparedImportHandover(t *testing.T, pool *store.Pool, issue, repo string) 
 		if tree != issue || generation != 2 || carried != 2 || project != preparedImportLocalProject || archivedProject != project {
 			t.Fatalf("handover of %s to tree %s at generation %d carried %d tasks in project %q with archive project %q",
 				issue, tree, generation, carried, project, archivedProject)
+		}
+		if observeAfterHandover {
+			stored := readIssue(t, pool, issue)
+			move := asTheIssueWorkerReads(t, pool, intake.DispatchIssue{
+				Key: issue, Seq: stored.LastDispatchSeq + 1, Type: "issue.updated", Status: "in_progress",
+				StatusChanged: true, Title: stored.Title, Parent: intake.ParentKey(stored.Parent), Rank: stored.Rank,
+				HandedOver: stored.HandedOver, Labels: []string{"legion"}, ResolvedRepo: repo,
+			})
+			applyFact(t, pool, "dispatch", "in-progress:"+issue, move, engine, admission)
+			var shown string
+			var todoMove, readmittedSeq int64
+			if err := pool.QueryRow(ctx, `select dispatch_status, todo_move_seq, readmitted_seq from issues where key = $1`,
+				issue).Scan(&shown, &todoMove, &readmittedSeq); err != nil || shown != "in_progress" || todoMove != 0 || readmittedSeq != 2 {
+				t.Fatalf("ordinary observation should keep readmission 2 and clear the Todo move: status %q, Todo %d, readmitted %d, error %v",
+					shown, todoMove, readmittedSeq, err)
+			}
 		}
 	}
 }

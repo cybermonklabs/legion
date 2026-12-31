@@ -23,10 +23,10 @@ func readTaskImportPreparedBasis(ctx context.Context, tx pgx.Tx, issue string, g
 	}
 	query := fmt.Sprintf(`with own as materialized (
 		select i.tree, i.generation, i.tree_generation, i.project, i.repo, i.github_repo, i.default_branch,
-			i.dispatch_status, i.stopped_by, i.readmitted_generation, i.readmitted_seq, i.todo_move_seq
+			i.dispatch_status, i.stopped_by, i.readmitted_generation, i.readmitted_seq
 		from issues i where i.key = $1 and (i.generation = $2 or (
 			i.generation - 1 = $2 and i.tree = i.key and i.tree_generation = i.generation
-			and i.readmitted_generation = i.generation and i.readmitted_seq > 0 and i.todo_move_seq >= i.readmitted_seq
+			and i.readmitted_generation = i.generation and i.readmitted_seq > 0
 			and exists (select 1 from handed_over_roots h where h.issue = i.key and h.generation = i.generation)
 		)) and exists (
 			select 1 from task_workflow_imports source
