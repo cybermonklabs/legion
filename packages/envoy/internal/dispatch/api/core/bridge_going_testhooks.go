@@ -14,6 +14,8 @@ import (
 // What the tests of going alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+var AgentFrameCodesForTest = agentFrameCodes
+
 var AgentListenerClaimChangeForTest = (*AgentListener).claimChange
 
 var AgentListenerClaimForTest = (*AgentListener).claim
@@ -33,6 +35,8 @@ var AgentListenerWorkChangeForTest = (*AgentListener).workChange
 type AgentResponseForTest = AgentResponse
 
 var ServerSerializeGoingWritesForTest = (*Server).serializeGoingWrites
+
+var ChangeEndingForTest = changeEnding
 
 const ChangeOnlyReplyForTest = changeOnlyReply
 
@@ -83,8 +87,6 @@ var GoingRequestBodyForTest = GoingRequestBody
 
 type GoingRosterForTest = goingRoster
 
-var GoingRowCheckRefusalForTest = goingRowCheckRefusal
-
 const GoingRowRefusedWordsForTest = goingRowRefusedWords
 
 func NewChangeWorkForTest(f ChangeWorkFieldsForTest) *changeWork {
@@ -98,6 +100,8 @@ func NewDeciderForTest(f DeciderFieldsForTest) *Decider {
 var ServerChangePlannerForTest = (*Server).changePlanner
 
 var ServerConfirmGoingApprovalForTest = (*Server).confirmGoingApproval
+
+var ServerGoingRowCheckRefusalForTest = (*Server).goingRowCheckRefusal
 
 func NewPlanBackendForTest(f PlanBackendFieldsForTest) *PlanBackend {
 	return &PlanBackend{writer: f.Writer, Holders: f.Holders}

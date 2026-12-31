@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // AdvisoryLock is a transaction's advisory lock on something that is no owner, which a write takes
@@ -200,9 +200,7 @@ func (p *Pool) BeginInTurn(ctx context.Context, opening func(ctx context.Context
 	if err := p.guard(ctx); err != nil {
 		return nil, err
 	}
-	if watch := watchedTurns.Load(); watch != nil {
-		watch.inTurn(p.pool.Config().ConnConfig.Database)
-	}
+	watchInTurn(p)
 	request, limits := turnRequestOf(ctx), p.TurnLimits()
 	limits.Wait = request.waitWithin(limits.Wait)
 	w := &turnWriter{pool: p, queue: p.turns, limits: limits, request: request, opening: opening}
@@ -366,6 +364,9 @@ func (w *turnWriter) takeKnown(ctx context.Context, tx *turnTx, known []turnWant
 			take = tx.try
 		}
 		if err := take(ctx, tx.Tx, batch, known[start].mode); err != nil {
+			if inLine && errors.Is(err, errTurnBusy) {
+				tx.elsewhere = batch[0]
+			}
 			return err
 		}
 		start = end
@@ -388,14 +389,13 @@ func (w *turnWriter) standFor(ctx context.Context, tx pgx.Tx, locks []turnLock, 
 		QueueLockWait(batch, "", statement, args...)
 	}
 	err := SendBatch(ctx, tx, batch)
-	var refused *pgconn.PgError
-	if limited && errors.As(err, &refused) && refused.Code == "57014" && ctx.Err() == nil {
-		return w.expired(locks[0])
+	switch {
+	case err == nil:
+		return nil
+	case ctx.Err() == nil && ReadSQLState(err).Is(pgerrcode.QueryCanceled):
+		return errTurnBusy
 	}
-	if err != nil {
-		return fmt.Errorf("wait in line for %s: %w", locks[0].name(), err)
-	}
-	return nil
+	return fmt.Errorf("wait in line for %s: %w", locks[0].name(), err)
 }
 
 func turnStatement(locks []turnLock, mode turnMode) (string, []any) {
