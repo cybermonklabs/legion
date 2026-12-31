@@ -40,6 +40,7 @@ type taskNoticeState struct {
 	read    bool
 	started bool
 	settled string
+	failed  time.Time
 }
 
 func (s *taskNoticeState) due(now time.Time, rest agentRest) bool {
