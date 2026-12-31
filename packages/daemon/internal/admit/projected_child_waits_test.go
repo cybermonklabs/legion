@@ -23,19 +23,22 @@ import (
 // wait on the child; without the task workflow both name the wait. On a Dispatch without the workflow route,
 // live admission's read of the parent finds no route and it judges the wait; the state, whose request reads
 // no Dispatch, names the wait too, also after a linger deadline's pass, which reads no Dispatch, judged on a
-// daemon that publishes the state. The pass that opens the parent's gate runs before the task workflow is on,
-// so the parent has given its slot back by the time the state is read.
+// daemon that publishes the state. On a plan whose tasks name no role (a plan by position), live admission
+// judges the wait as on the older wire, and the state names it too. The pass that opens the parent's gate runs
+// before the task workflow is on, so the parent has given its slot back by the time the state is read.
 func TestTheStateNamesTheChildWaitsLiveAdmissionJudges(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name         string
 		taskWorkflow bool
 		noRoute      bool
+		positional   bool
 		want         []string
 	}{
 		{name: "under the task workflow", taskWorkflow: true},
 		{name: "without the task workflow", want: []string{cfFirst}},
 		{name: "on a Dispatch without the workflow route", noRoute: true, want: []string{cfFirst}},
+		{name: "on a plan whose tasks name no role", positional: true, want: []string{cfFirst}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -52,6 +55,14 @@ func TestTheStateNamesTheChildWaitsLiveAdmissionJudges(t *testing.T) {
 			if tc.noRoute {
 				admission.UseTaskAdmission(func(context.Context, string) (dispatch.WorkflowSnapshot, error) {
 					return dispatch.WorkflowSnapshot{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE"}
+				}, func(string) {})
+				judged = admission.ReadTaskAdmission(judged, []string{cfRoot})
+			}
+			if tc.positional {
+				admission.UseTaskAdmission(func(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+					return dispatch.WorkflowSnapshot{Issue: key, Project: testProject, Revision: 9, Status: "in_progress", Open: true, Labeled: true,
+						Plan:      &dispatch.WorkflowPlan{ID: "positional", Source: "owner", Tasks: []dispatch.WorkflowTask{{ID: "work"}}},
+						Admission: dispatch.WorkflowAdmission{Eligible: true}}, nil
 				}, func(string) {})
 				judged = admission.ReadTaskAdmission(judged, []string{cfRoot})
 			}

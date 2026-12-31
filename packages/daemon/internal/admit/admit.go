@@ -3097,8 +3097,9 @@ func (a *Admission) carriedTaskReads(readings map[string]taskAdmissionRead, issu
 // SuppressImplicitChildWaits removes from facts the waits on open children that admission does not judge
 // (record.LineFacts.SuppressImplicitChildWaits), by the last Dispatch read of each live issue that live
 // admission judged with, which a pass that reads no Dispatch carries on: those of every issue it reads through
-// the task workflow, unless that read found Dispatch without the workflow route. The state's projection applies
-// it to the facts it shows (projection.Inputs), whose request holds no read of Dispatch.
+// the task workflow, unless that read found Dispatch without the workflow route or a plan whose tasks name no
+// role (taskAdmissionRead.fromOlderWire). The state's projection applies it to the facts it shows
+// (projection.Inputs), whose request holds no read of Dispatch.
 func (a *Admission) SuppressImplicitChildWaits(ctx context.Context, facts *record.LineFacts, issues []record.Issue) {
 	if judged := a.judgedTaskReads.Load(); judged != nil {
 		ctx = context.WithValue(ctx, taskAdmissionReadKey{}, *judged)
