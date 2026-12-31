@@ -12,7 +12,12 @@ export type LeftOut = { readonly topic: string; readonly what: readonly string[]
 export type NativeList = {
   readonly topics: readonly string[];
   readonly leavesOut?: readonly LeftOut[] | undefined;
-  readonly at: { readonly logId: string; readonly listSeq: string };
+  readonly at: {
+    readonly logId: string;
+    readonly listSeq: string;
+    readonly write: string;
+    readonly cameBy?: string | undefined;
+  };
 };
 export type SessionPath = "native" | "relay";
 export type MissingMailFacts = {
@@ -74,6 +79,7 @@ export type NativeSession = MissingMailFacts & {
 
 const text = /* @__PURE__ */ lazySchema("text", () => z.string().min(1));
 const time = /* @__PURE__ */ lazySchema("time", () => z.number().finite().nonnegative());
+const digits = /* @__PURE__ */ lazySchema("digits", () => z.string().regex(/^\d+$/));
 const answerFields = /* @__PURE__ */ lazySchema("answerFields", () => ({
   answer: z.enum(["taken", "later", "held", "unknown", "went-back"]),
   by: text.optional(),
@@ -96,7 +102,9 @@ const NativeListSchema = /* @__PURE__ */ lazySchema("NativeListSchema", () =>
     .object({
       topics: z.array(text),
       leavesOut: z.array(z.object({ topic: text, what: z.array(text) }).passthrough()).optional(),
-      at: z.object({ logId: text, listSeq: z.string().regex(/^\d+$/) }).passthrough(),
+      at: z
+        .object({ logId: text, listSeq: digits, write: text, cameBy: digits.optional() })
+        .passthrough(),
     })
     .passthrough()
 );

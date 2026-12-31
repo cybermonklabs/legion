@@ -1,4 +1,9 @@
-import { AGENT_INPUT_IN_FAMILY, parseAgentInputSubject } from "@legion/contracts/envoy-native";
+import {
+  AGENT_INPUT_IN_FAMILY,
+  parseAgentInputSubject,
+  type SessionHandledElsewhere,
+  type SessionMailPageGap,
+} from "@legion/contracts/envoy-native";
 import {
   type DeliveryReplyArgs,
   type DispatchDelivery,
@@ -9,15 +14,8 @@ import {
 import type { DispatchClientOptions } from "../dispatch-http";
 import { messageFor } from "../errors";
 import type { NativeClock } from "../native/clock";
-import type {
-  HostWord,
-  RoleGiven,
-  RoleName,
-  SessionGiven,
-  SessionMailHost,
-  SessionMailOptions,
-  TopicChange,
-} from "../native/host";
+import type { HostWord, MailStatus, RoleGiven, RoleName } from "../native/host";
+import type { TopicChange } from "../native/session-news";
 import { type DispatchAnswerEnd, sendDispatchAnswer } from "./dispatch-answer";
 import { isOwnSubject } from "./follows";
 import { deliveryTarget, frameIdentity } from "./frame-identity";
@@ -70,10 +68,13 @@ import {
   newsOf,
 } from "./records-native";
 import { savedFollows } from "./saved-follows";
+import type { SessionGiven, SessionMailHost, SessionMailOptions } from "./session-mail";
 import {
+  isToldWithList,
   lostProjectsNotice,
   type NativeStep,
   oldPathNotice,
+  savedListOf,
   stepOfNews,
   stepOfWishes,
   topicOrder,
@@ -168,10 +169,7 @@ export interface SessionMailHarness {
   wasRead(row: RowReference): Promise<boolean>;
 }
 
-export interface MailTimes {
-  readonly listConfirmedAt?: number;
-  readonly nothingMissingAt?: ReadonlyMap<string, number>;
-}
+export type MailTimes = Pick<MailStatus, "listConfirmedAt" | "nothingMissingAt">;
 
 export interface SessionMailHostSetup {
   readonly binding: Binding;
@@ -231,7 +229,7 @@ interface Mail {
   readonly role?: RoleName;
   readonly isOwnMailbox: boolean;
   readonly from?: string | undefined;
-  readonly elsewhere?: "yes" | "maybe" | undefined;
+  readonly elsewhere: SessionHandledElsewhere;
   readonly isMarkedRepeat: boolean;
   readonly givenAt?: number | undefined;
 }
@@ -357,6 +355,7 @@ function mailOf(given: MessageGiven): Mail {
         id: given.mail.copy,
         role: given.role,
         isOwnMailbox: false,
+        elsewhere: "no",
         isMarkedRepeat: given.mail.repeat,
       }
     : {
@@ -364,7 +363,7 @@ function mailOf(given: MessageGiven): Mail {
         id: given.mail.message_id,
         isOwnMailbox: given.from === undefined,
         from: given.from,
-        elsewhere: given.handledElsewhere,
+        elsewhere: given.mail.handled_elsewhere ?? "no",
         isMarkedRepeat: false,
         givenAt: given.givenAgain === true ? given.givenAt : undefined,
       };
@@ -500,7 +499,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   const coordinator = createDeliveryCoordinator({ records, now, recordId: newId, hold });
 
   const isOutsideRecord = ({ elsewhere, from, storedAt }: Mail): boolean =>
-    elsewhere !== undefined ||
+    elsewhere !== "no" ||
     (from !== undefined && setup.endedHere?.includes(from) !== true) ||
     (lostAt !== undefined && storedAt <= lostAt);
 
@@ -1193,9 +1192,17 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     return missingSince({
       ...native,
       listConfirmedAt: times?.listConfirmedAt ?? native.listConfirmedAt,
-      nothingMissingAt: times?.nothingMissingAt?.get(sessionId),
+      nothingMissingAt: times?.nothingMissingAt.get(sessionId),
     });
   };
+  const lossOf = (
+    gap: SessionMailPageGap,
+    followsSlept: true | undefined,
+    current: RecordView
+  ): Loss => ({
+    start: startOf(gap, missingIn(gap.session, current)),
+    followsSlept: followsSlept === true,
+  });
   const gapOf = (given: GapGiven, current: RecordView, admit: () => void): Gap => {
     if ("role" in given) {
       const { role, at } = given;
@@ -1204,36 +1211,35 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       return { given, gapId, lineId: `gap:${gapId}`, admit, start, followsSlept: false };
     }
     const { gap } = given;
-    const gapId = JSON.stringify([
-      gap.kind,
-      gap.session,
-      gap.mailbox_id,
-      gap.last_lost?.toString() ?? null,
-      gap.since,
-      gap.to ?? null,
-    ]);
+    const { gap_id: gapId, kind, session } = gap;
     return {
       given,
       gapId,
-      lineId: gap.kind === "went_back" ? oldPathNotice(gap.session) : `gap:${gapId}`,
+      lineId: kind === "went_back" ? oldPathNotice(session) : `gap:${gapId}`,
       admit,
-      start: startOf(gap, missingIn(gap.session, current)),
-      followsSlept: gap.followsSlept === true,
+      ...lossOf(gap, given.followsSlept, current),
     };
   };
   const listGivenBack = (current: RecordView): readonly string[] =>
     current.native.list?.topics ?? savedFollows(current).state?.topics ?? [];
   let slept: readonly string[] = [];
+  const sessionGapText = (
+    gap: SessionMailPageGap,
+    losses: readonly Loss[],
+    current: RecordView
+  ): string =>
+    gap.kind === "lost"
+      ? lossWords(gap.session, losses, {
+          sessionId,
+          topics: topicOrder(sessionId, slept),
+          replacesOthers: current.native.replaced.length > 0,
+        })
+      : gapWords(gap, sessionId);
   const gapText = (gaps: GapLine["gaps"], current: RecordView): string => {
     const [{ given }] = gaps;
-    if ("role" in given)
-      return roleGapWords(given.role, Math.max(...gaps.map(({ start }) => start.since)));
-    if (given.gap.kind !== "lost") return gapWords(given.gap, sessionId);
-    return lossWords(given.gap.session, gaps, {
-      sessionId,
-      topics: topicOrder(sessionId, slept),
-      replacesOthers: current.native.replaced.length > 0,
-    });
+    return "role" in given
+      ? roleGapWords(given.role, Math.max(...gaps.map(({ start }) => start.since)))
+      : sessionGapText(given.gap, gaps, current);
   };
 
   const tellGaps = async (told: GapLine, before: Promise<void>): Promise<void> => {
@@ -1286,7 +1292,8 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       await checked;
       const current = await view();
       const gap = gapOf(given, current, admit);
-      if (current.gaps.has(gap.gapId)) return undefined;
+      if (current.gaps.has(gap.gapId) || isToldWithList(current.native, gap.gapId))
+        return undefined;
       const shared = sharedNews(given);
       const isTold =
         shared !== undefined && (await heldBy(lineIdentity(gap.lineId))).by !== undefined;
@@ -1604,7 +1611,11 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       await inOrder(async () => {
         const current = await view();
         if (saved.listWasAsked === true) slept = listGivenBack(current);
-        const step = stepOfNews(current, saved, newId);
+        const step = stepOfNews(current, saved, {
+          newId,
+          wordsOfGap: (gap) =>
+            sessionGapText(gap, [lossOf(gap, gap.followsSlept, current)], current),
+        });
         if (step !== undefined) await keep(step);
       });
       if (saved.list !== undefined) firstList.resolve();
@@ -1657,14 +1668,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   const isNew = setup.startsFirst && list === undefined;
   const options: SessionMailOptions = {
     changes: [...native.changes.values()],
-    ...(list === undefined
-      ? {}
-      : {
-          savedList: {
-            topics: list.topics,
-            at: { ...list.at, listSeq: BigInt(list.at.listSeq) },
-          },
-        }),
+    ...(list === undefined ? {} : { savedList: savedListOf(list) }),
     listConfirmedAt: native.listConfirmedAt ?? firstAt,
     ...(pathChangeSaved === undefined ? {} : { pathChangeSaved }),
     replaced: native.replaced.map(({ session, answer }) =>

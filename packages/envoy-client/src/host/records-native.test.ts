@@ -34,7 +34,12 @@ import {
 } from "./records-test-fixtures";
 import { savedFollows } from "./saved-follows";
 
-const AT = { logId: "log-a", listSeq: "9007199254740993" };
+const AT = {
+  logId: "log-a",
+  listSeq: "9007199254740993",
+  write: "write-a",
+  cameBy: "9007199254740995",
+};
 
 const news = (id: string, payload: NativeSessionPayload): HostRecord<"native-session"> =>
   hostRecord(BINDING, "native-session", payload, T0, id);
@@ -188,9 +193,11 @@ describe("the list as Envoy last gave it", () => {
 
   test.each([
     ["no number", undefined],
-    ["no listSeq", { logId: "log-a" }],
-    ["no logId", { listSeq: "7" }],
-    ["a listSeq that JSON has rounded", { logId: "log-a", listSeq: 7 }],
+    ["no listSeq", { ...AT, listSeq: undefined }],
+    ["no logId", { ...AT, logId: undefined }],
+    ["no write", { ...AT, write: undefined }],
+    ["a listSeq that JSON has rounded", { ...AT, listSeq: 7 }],
+    ["a cameBy that JSON has rounded", { ...AT, cameBy: 7 }],
   ])("a list with %s is refused", (_name, at) => {
     const projection = createRecordProjection(BINDING);
     const line = JSON.stringify({
