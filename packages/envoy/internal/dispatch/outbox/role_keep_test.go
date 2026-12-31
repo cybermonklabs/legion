@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -319,7 +318,7 @@ func TestAKeptRoleRouteRetriedAfterALostAcknowledgementIsKeptOnce(t *testing.T) 
 			if len(lane) != 1 {
 				t.Fatalf("role %s's kept lane holds %d copies of the outbox's after the retry, want one", role, len(lane))
 			}
-			if _, after, known := bus.ValidatedKeptAttempt(lane[0], envelopeOf(t, lane[0]), role); !known || after != held {
+			if _, after, known := envoybustest.ValidatedKeptAttempt(lane[0], envelopeOf(t, lane[0]), role); !known || after != held {
 				t.Fatalf("the copy at %d follows %d (%t), want it to follow %d", lane[0].Sequence, after, known, held)
 			}
 		})

@@ -48,7 +48,7 @@ func keyedClient(t *testing.T, url string) *envoybustest.Client {
 
 func holdKeptID(t *testing.T, client *envoybustest.Client, subject string, item contracts.Envelope, keyed bool) uint64 {
 	t.Helper()
-	msgID := envoybustest.KeptMsgID(bus.MsgIDKey(item).String(), strings.TrimPrefix(item.Topic, contracts.RoleTopicPrefix))
+	msgID := envoybustest.KeptMsgID(envoybustest.MsgIDKey(item).String(), strings.TrimPrefix(item.Topic, contracts.RoleTopicPrefix))
 	if keyed {
 		named, err := json.Marshal([2]string{"envelope", msgID})
 		if err != nil {
