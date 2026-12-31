@@ -10293,8 +10293,9 @@ jq -e --arg c "$commit_ok" --arg i "$envimg" '.build_commit == $c and .build_ima
   fail "seed.meta.json does not name the head's build as the seed's: $(cat "$run_dir/seed.meta.json")"
 seed_seconds=$(jq -r '.seed_seconds | floor' "$run_dir/seed.meta.json")
 seed_to=$(date -u -d "@$(($(date -u -d "$created" +%s) + seed_seconds + 1))" +%Y-%m-%dT%H:%M:%SZ)
-grep -qE "/work/loadgen copy -target incluster .* -multiple 1 -private-projects none -out /work/copy -copy-id [^ ]+ -recovery-point $created -write-targets-from 1970-01-01T00:00:00Z -write-targets-to $seed_to( |$)" "$fake/runner-starts" ||
-  fail "tenfold --seed's multiply is not at multiple 1, with no private project, from the seed's created_at $created, with the seed's own events before $seed_to, its end, as its write targets: $(grep -- '/work/loadgen copy -target' "$fake/runner-starts")"
+grep -qE "/work/loadgen copy -target incluster .* -multiple 1 -private-projects none -out /work/copy -copy-id [^ ]+ -recovery-point $seed_to -write-targets-from 1970-01-01T00:00:00Z -write-targets-to $seed_to( |$)" "$fake/runner-starts" ||
+  fail "tenfold --seed's multiply is not at multiple 1, with no private project, from the seed's end $seed_to, with the seed's own events before it as its write targets: $(grep -- '/work/loadgen copy -target' "$fake/runner-starts")"
+grep -qE '^/work/loadgen seed-finish -pg-file "\$f".* -timeout 30m( sh)?$' "$fake/runner-starts" || fail "tenfold --seed's copy does not give its own seed-finish 30m: $(grep -- '/work/loadgen seed-finish' "$fake/runner-starts")"
 seedfin_at=$(grep -n -m1 ' sh seed-finish ' "$fake/kubectl.log" | cut -d: -f1)
 mult_at=$(grep -n -m1 'copy-multiply' "$fake/kubectl.log" | cut -d: -f1)
 run_at=$(grep -n -m1 'run -source mix' "$fake/kubectl.log" | cut -d: -f1)

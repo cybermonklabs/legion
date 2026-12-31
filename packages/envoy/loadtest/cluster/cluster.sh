@@ -10728,7 +10728,11 @@ cmd_tenfold() {
       seed_at=$(date -u -d "$snapshot" +%s) || die "tenfold: seed.meta.json's created_at '$snapshot' is not a time date reads"
       seed_seconds=$(jq -er '.seed_seconds | numbers | floor' "$RUN_DIR/seed.meta.json") ||
         die "tenfold: seed.meta.json holds no seed_seconds, the seed's length that ends its write targets' window"
-      write_from=1970-01-01T00:00:00Z write_to=$(hold_at $((seed_at + seed_seconds + 1)))
+      # The copy moves every time by its own start less this one, so with the seed's start its last rows would lie ahead of the clock.
+      snapshot=$(hold_at $((seed_at + seed_seconds + 1)))
+      write_from=1970-01-01T00:00:00Z write_to=$snapshot
+      # The vacuum at the end of the copy's seed-finish took 42 minutes on the seed's copy at multiple 2.
+      SEED_FINISH_TIMEOUT=30m SEED_FINISH_JOB_SECONDS=14400
       note "tenfold: the copy's write targets are the seed's own events before $write_to, the seed's end, since the seed wrote none on the mix's day ($(jq -r .source.from "$mix"))"
     else
       [ -z "$bucket" ] || restore_run "$DUMP_BUCKET" "$DUMP_PREFIX" "$DUMP_SA" "$DUMP_JOBS"
