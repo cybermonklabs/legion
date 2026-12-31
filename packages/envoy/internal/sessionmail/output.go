@@ -100,6 +100,7 @@ func ReportText(report Report) string {
 	for _, refusal := range report.RefusedAbovePlace {
 		fmt.Fprintf(&out, "  seq: %s notice: %s\n", num(refusal.Seq), refusal.Notice)
 	}
+	fmt.Fprintf(&out, "refused_left_out: %s\n", num(report.RefusedLeftOut))
 	fmt.Fprintln(&out, "Older refusals are omitted: the place has passed them; their dead-letter records remain for 72 hours.")
 	fmt.Fprintf(&out, "gaps: %s\n", listSize(report.Gaps))
 	for _, gap := range report.Gaps {

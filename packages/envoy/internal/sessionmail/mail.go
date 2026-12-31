@@ -124,6 +124,7 @@ type Report struct {
 	AtHost            []Copy         `json:"at_host"`
 	AtHostLeftOut     *Number        `json:"at_host_left_out"`
 	RefusedAbovePlace []Refused      `json:"refused_above_place"`
+	RefusedLeftOut    *Number        `json:"refused_left_out"`
 	Gaps              []Gap          `json:"gaps"`
 	GivenAgain        List[Progress] `json:"given_again"`
 	Late              *Number        `json:"late"`
