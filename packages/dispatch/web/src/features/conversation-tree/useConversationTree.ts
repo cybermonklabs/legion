@@ -18,6 +18,7 @@ export interface ConversationTreeRead {
   readonly nodes: readonly ConversationNode[];
   readonly first: ConversationPage | undefined;
   readonly loading: boolean;
+  readonly readAt: number;
   readonly error: Error | null;
   readonly refreshFailed: boolean;
   readonly retrying: boolean;
@@ -89,6 +90,7 @@ export function useConversationTree(issueKey: string, visible: boolean): Convers
     first: data?.pages[0],
     loading: read.isPending,
     nodes,
+    readAt: read.dataUpdatedAt,
     refreshFailed: data !== undefined && failedAgain,
     retry,
     retrying: read.isFetching,

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A session is told when Dispatch does not store the outcome of a command that its person wrote by an
+  edit of other words.
+time: 2026-12-31T07:00:00Z
+custom:
+  Issue: INFRA-8612

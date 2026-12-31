@@ -15,6 +15,7 @@ type projectsBootConfig struct {
 	Admins                   []string
 	AccessAccounts           []core.ServiceSubject
 	PrivacyStores            core.PrivacyStores
+	PrivateSwitch            []string
 	ProjectRepositoryReaders []core.ServiceSubject
 	SessionMoveConsumers     []core.ServiceSubject
 	ExclusionRosterReaders   map[string]string
@@ -52,20 +53,11 @@ func adminsSetting(env settingValues) ([]string, error) {
 
 func collectBootProjectsFeatures(env settingValues, boot bootConfig, issuersJudged bool, problems *settingProblems) bootConfig {
 	var err error
-	// A missing or invalid issuer must not mask a list entry with no subject.
 	readers := strings.Fields(env.get("DISPATCH_PROJECT_REPOSITORY_READERS"))
-	if issuersJudged {
-		boot.ProjectRepositoryReaders, err = serviceSubjects("DISPATCH_PROJECT_REPOSITORY_READERS", readers, boot.OIDCIssuers)
-	} else {
-		err = serviceSubjectShapes("DISPATCH_PROJECT_REPOSITORY_READERS", readers)
-	}
+	boot.ProjectRepositoryReaders, err = judgedServiceSubjects("DISPATCH_PROJECT_REPOSITORY_READERS", readers, boot.OIDCIssuers, issuersJudged)
 	problems.invalid("DISPATCH_PROJECT_REPOSITORY_READERS", err)
 	consumers := strings.Fields(env.get("DISPATCH_SESSION_MOVE_CONSUMERS"))
-	if issuersJudged {
-		boot.SessionMoveConsumers, err = serviceSubjects("DISPATCH_SESSION_MOVE_CONSUMERS", consumers, boot.OIDCIssuers)
-	} else {
-		err = serviceSubjectShapes("DISPATCH_SESSION_MOVE_CONSUMERS", consumers)
-	}
+	boot.SessionMoveConsumers, err = judgedServiceSubjects("DISPATCH_SESSION_MOVE_CONSUMERS", consumers, boot.OIDCIssuers, issuersJudged)
 	problems.invalid("DISPATCH_SESSION_MOVE_CONSUMERS", err)
 	var accessAccounts []string
 	for entry := range strings.SplitSeq(env.get("DISPATCH_ACCESS_ACCOUNTS"), ",") {
@@ -73,14 +65,17 @@ func collectBootProjectsFeatures(env settingValues, boot bootConfig, issuersJudg
 			accessAccounts = append(accessAccounts, subject)
 		}
 	}
-	if issuersJudged {
-		boot.AccessAccounts, err = serviceSubjects("DISPATCH_ACCESS_ACCOUNTS", accessAccounts, boot.OIDCIssuers)
-	} else {
-		err = serviceSubjectShapes("DISPATCH_ACCESS_ACCOUNTS", accessAccounts)
-	}
+	boot.AccessAccounts, err = judgedServiceSubjects("DISPATCH_ACCESS_ACCOUNTS", accessAccounts, boot.OIDCIssuers, issuersJudged)
 	problems.invalid("DISPATCH_ACCESS_ACCOUNTS", err)
 	boot.PrivacyStores, err = privacyStores(env.get(privacyStoresSetting), boot.OIDCIssuers, issuersJudged)
 	problems.invalid(privacyStoresSetting, err)
+	boot.PrivateSwitch, err = projectKeyList(env, "DISPATCH_PRIVATE_SWITCH")
+	problems.invalid("DISPATCH_PRIVATE_SWITCH", err)
+	if len(boot.PrivateSwitch) > 0 && boot.NATSCredential.StaticUser() {
+		seed := boot.NATSCredential.SeedVariable
+		problems.group("conflict", fmt.Errorf("DISPATCH_PRIVATE_SWITCH names a project, and %s makes Dispatch a static NATS user, whose grant writes no list of private projects for Envoy", seed),
+			"DISPATCH_PRIVATE_SWITCH", seed)
+	}
 	boot.ExclusionRosterReaders, err = exclusionRosterReaders(env.get("DISPATCH_EXCLUSION_ROSTER_READERS"))
 	problems.invalid("DISPATCH_EXCLUSION_ROSTER_READERS", err)
 	return boot
