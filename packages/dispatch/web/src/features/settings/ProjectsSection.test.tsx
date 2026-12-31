@@ -17,14 +17,13 @@ import { projectDefaultAssigneesQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   AuthenticatedUser,
-  DispatchUser,
   Project,
   ProjectDefaultAssignee,
   ProjectV2,
+  SignedInUserV2,
 } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { ProjectsSection } from "./ProjectsSection";
 
 beforeAll(async () => {
@@ -150,7 +149,7 @@ function renderSection({
   readUsers = () => Promise.resolve([{ login: "alice" }, { login: "bob" }, { login: "carol" }]),
   whoAmI = () => Promise.resolve({ event_head: "0", kind: "user", login: "alice" }),
 }: {
-  readUsers?: () => Promise<DispatchUser[]>;
+  readUsers?: () => Promise<SignedInUserV2[]>;
   whoAmI?: () => Promise<AuthenticatedUser>;
 } = {}) {
   let defaults = [{ assignee: "alice", project: "CORE" }];
@@ -191,7 +190,7 @@ function renderSection({
 
 test("the New project form's Default assignee list holds a text box that narrows the people, and a pick is who the project names", async () => {
   const user = userEvent.setup();
-  const people = Promise.withResolvers<DispatchUser[]>();
+  const people = Promise.withResolvers<SignedInUserV2[]>();
   const view = renderSection({ readUsers: () => people.promise });
   try {
     await screen.findByRole("cell", { name: "CORE" });
@@ -539,7 +538,7 @@ test("a default repository the server refuses shows the server's reason under th
   const user = userEvent.setup();
   const server = projectServer(withDefault);
   const refusal =
-    "this request's credential names project CORE, and PATCH /api/v2/projects/{key} belongs to the deployment rather than to a project";
+    "this request's credential names project CORE, and a project's default_repository belongs to the deployment rather than to a project";
   const patch = spyOn(api, "patchProject")
     .mockRejectedValueOnce(new ApiError(403, { code: "PROJECT_SCOPE_DEPLOYMENT", error: refusal }))
     .mockImplementation(server.patch);
@@ -726,10 +725,7 @@ test("a new project the reader stopped says Retry makes it again, not that it fa
     await stopTheLateWrite(queryClient);
 
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("the new project", "made", {
-        method: "POST",
-        stopped: new SendStoppedError(),
-      })
+      "Dispatch has not confirmed the new project: it may have been made. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be made twice."
     );
   } finally {
     realClock();
@@ -767,10 +763,7 @@ test("a default assignee save the reader stopped says Retry makes it again, not 
     await stopTheLateWrite(queryClient);
 
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("the default assignee", "saved", {
-        method: "PATCH",
-        stopped: new SendStoppedError(),
-      })
+      "Dispatch has not confirmed the default assignee: it may have been saved. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be saved twice."
     );
   } finally {
     realClock();
