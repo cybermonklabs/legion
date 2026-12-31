@@ -708,6 +708,8 @@ func takenTaskWorkerIsArchitect(snapshot dispatch.WorkflowSnapshot, slot dispatc
 	switch {
 	case !planned:
 		return false, ""
+	case opened.Definition.Role == architect:
+		return true, ""
 	case !linked:
 		return false, fmt.Sprintf("ready task %s has more than one newest attempt, and the one Dispatch links when it opens the task decides its worker",
 			slot.Key)
