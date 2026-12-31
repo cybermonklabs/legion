@@ -589,11 +589,19 @@ func visibleEnd(kinds NodeKinds, kindExpr, idExpr string, byRefKey bool, param s
 	if kinds.mayBeStanding() {
 		stale = ` and not ` + staleOfKindSQL(kindExpr, idExpr)
 	}
-	visible := visibleWhere(storedKindSQL(kindExpr), address, authorIsOfRow(`visible_node`, param))
+	visible := endVisibleCall(storedKindSQL(kindExpr), address, param)
 	if gated {
 		visible = authorOnlyGate(kindExpr, idExpr, visible)
 	}
 	return VisibilityMarker + `every kind */(` + visible + stale + `)`
+}
+
+// endVisibleCall is visibleWhere's test of an end of any kind, as a call of the store's
+// dispatch_end_visible (INFRA-9347 prototype on a scratch ref, not for merge). The function's body
+// is visibleWhere over its arguments, end_kind, end_id and end_viewer, as this registry renders it,
+// so the planner plans one call at each site rather than a read of graph_nodes.
+func endVisibleCall(kindSQL, address, param string) string {
+	return `dispatch_end_visible((` + kindSQL + `)::text, (` + address + `)::text, ` + param + `::jsonb)`
 }
 
 // gatedEnd is VisibleEnd's predicate over an end of any kind (AnyKind), the far end of a graph
