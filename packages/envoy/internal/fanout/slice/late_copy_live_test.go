@@ -250,6 +250,43 @@ func (w *silentWriter) Send(c route.Copy, m route.Message, done func(copywrite.R
 	w.Writer.Send(c, m, done)
 }
 
+func TestAGapsNumberCoversNoMessageThatTheLogStoredAfterIt(t *testing.T) {
+	rig := newRig(t)
+	sessions := []string{rig.name(0), rig.name(1)}
+	for _, session := range sessions {
+		rig.list(session)
+	}
+	first := rig.runner(rig.start("first"), nil)
+	first.begin()
+	one := []uint64{rig.mail(sessions[0], "one"), rig.mail(sessions[1], "one")}
+	rig.passed(one[1])
+	first.stop()
+	const again = 4
+	gaps := make([]uint64, len(sessions))
+	for i, session := range sessions {
+		gaps[i] = rig.storedGap(session, rig.copies(session)[0].seq, native.FanoutGap{Reason: native.FanoutGapListMissing, LastLostLogSeq: one[1] + 2*again, Since: 1})
+	}
+	want := [][]uint64{{one[0], 0}, {one[1], 0, 0}}
+	for round := range again {
+		for i, session := range sessions {
+			want[i] = append(want[i], rig.mail(session, fmt.Sprintf("under a number of the gap, round %d", round)))
+		}
+		if round == 0 {
+			rig.storedGap(sessions[1], gaps[1], native.FanoutGap{Reason: native.FanoutGapChainNotReadable, Since: 1})
+		}
+	}
+	second := rig.runner(rig.take("second"), nil)
+	second.begin()
+	last := rig.mail(sessions[1], "above the gap")
+	rig.passed(last)
+	want[1] = append(want[1], last)
+	for i, session := range sessions {
+		if got := sourcesOf(rig.copies(session)); !slices.Equal(got, want[i]) {
+			t.Fatalf("after gaps that name %d the mailbox %d holds the messages %v, want %v: 0 for each gap, and every message that the log stored after it", one[1]+2*again, i, got, want[i])
+		}
+	}
+}
+
 func TestARefusedRowTakesTheLaterCopyAndKeepsItsOwnList(t *testing.T) {
 	rig := newRig(t)
 	session := rig.name(0)
@@ -259,6 +296,9 @@ func TestARefusedRowTakesTheLaterCopyAndKeepsItsOwnList(t *testing.T) {
 	rig.passed(rig.mail(session, "one"))
 	first.stop()
 	former, _ := rig.row(session)
+	former.FromChange, former.FromListLogSeq = 1, 1
+	rig.put(rig.rowKey(session), former)
+	former.FromChange, former.FromListLogSeq = 0, 0
 	underWay := rig.mail(session, "under way")
 
 	var marks <-chan marked
@@ -291,8 +331,9 @@ func TestARefusedRowTakesTheLaterCopyAndKeepsItsOwnList(t *testing.T) {
 	rig.put(rig.rowKey(session), former)
 	landing.Do(func() { close(landed) })
 	rig.passed(added)
-	if row, _ := rig.row(session); row.List == nil || row.List.LogSeq != added || row.Copy != late || row.LogSeq != underWay {
-		t.Fatalf("the place passed list %d while the row names %+v at copy %d of message %d, want that list at the former owner's copy %d of message %d", added, row.List, row.Copy, row.LogSeq, late, underWay)
+	if row, _ := rig.row(session); row.List == nil || row.List.LogSeq != added || row.FromListLogSeq != 1 || row.Copy != late || row.LogSeq != underWay {
+		t.Fatalf("the place passed list %d while the row names %+v, the start by list %d and copy %d of message %d, want that list, the start by list 1 and the former owner's copy %d of message %d",
+			added, row.List, row.FromListLogSeq, row.Copy, row.LogSeq, late, underWay)
 	}
 	read.Do(func() { close(reading) })
 	rig.giveOwed(second, mark)

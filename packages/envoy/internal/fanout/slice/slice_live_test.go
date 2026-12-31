@@ -132,7 +132,7 @@ func TestARunningOwnerWritesItsWholeRowBackOverAnOlderOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	start.Rows = map[string]Row{session: {Revision: answer.Seq, Row: native.FanoutRow{
-		LogID: rig.logID, FromChange: 1, RemovalSeq: 1, ReadyOwed: &owed, SubagentBeforeList: &native.FanoutSubagentBeforeList{LogSeq: 1, StoredAt: 1},
+		LogID: rig.logID, FromChange: 1, FromListLogSeq: 1, RemovalSeq: 1, ReadyOwed: &owed, SubagentBeforeList: &native.FanoutSubagentBeforeList{LogSeq: 1, StoredAt: 1},
 	}}}
 	run := rig.runner(start, nil)
 	run.begin()
@@ -140,7 +140,7 @@ func TestARunningOwnerWritesItsWholeRowBackOverAnOlderOne(t *testing.T) {
 	first := rig.mail(session, "first")
 	rig.passed(first)
 	older, _ := rig.row(session)
-	older.FromChange, older.RemovalSeq, older.ReadyOwed, older.SubagentBeforeList = 0, 0, nil, nil
+	older.FromChange, older.FromListLogSeq, older.RemovalSeq, older.ReadyOwed, older.SubagentBeforeList = 0, 0, 0, nil, nil
 	rig.list(session, "notifications.team.build")
 	second := rig.mail(session, "second")
 	rig.passed(second)

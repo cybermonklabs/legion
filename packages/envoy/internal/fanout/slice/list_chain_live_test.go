@@ -126,33 +126,42 @@ func TestTheNextOwnerFindsWhatStandsBelowALateWord(t *testing.T) {
 	}
 }
 
-func TestALostRowThatStandsBelowAWordIsToldOnce(t *testing.T) {
+func TestALostRowThatStandsBelowAWordOrAnotherGapIsToldOnce(t *testing.T) {
 	rig := newRig(t)
-	session := rig.name(0)
-	rig.list(session)
+	names := []string{rig.name(0), rig.name(1)}
+	for _, name := range names {
+		rig.list(name)
+	}
 	first := rig.runner(rig.take("first"), nil)
 	first.begin()
-	one := rig.mail(session, "one")
-	rig.passed(one)
+	one := []uint64{rig.mail(names[0], "one"), rig.mail(names[1], "one")}
+	rig.passed(one[1])
 	first.stop()
-	rig.forgetRow(session)
-	last := rig.mail(session, "two")
+	for _, name := range names {
+		rig.forgetRow(name)
+	}
+	last := []uint64{rig.mail(names[0], "two"), rig.mail(names[1], "two")}
 	second := rig.runner(rig.take("second"), nil)
-	held := make(chan route.Copy, 1)
+	held := make(chan route.Copy, len(names))
 	second.d.Writer = heldWriter{Writer: second.d.Writer, held: held, holds: func(c route.Copy) bool { return c.Kind != native.SessionLiveGap }}
 	second.d.State = heldRows{State: rig.states, held: make(chan struct{}, 1), holds: func(string, native.FanoutRow) bool { return true }}
 	second.Runner = New(second.cfg, second.d)
 	second.begin()
-	testwait.Receive(t, "the copy behind the gap to be under way", held)
+	for range names {
+		testwait.Receive(t, "the copy behind the gap to be under way", held)
+	}
 	second.stop()
-	gap := rig.copies(session)[1]
-	rig.storedKind(native.SessionMailCopyKindProjectRemoved, session, gap.seq, one, strings.Repeat("ab", 32))
+	rig.storedKind(native.SessionMailCopyKindProjectRemoved, names[0], rig.copies(names[0])[1].seq, one[0], strings.Repeat("ab", 32))
+	rig.storedGap(names[1], rig.copies(names[1])[1].seq, native.FanoutGap{Reason: native.FanoutGapListMissing, LastLostLogSeq: one[1], Since: 1})
 
 	third := rig.runner(rig.take("third"), nil)
 	third.begin()
-	rig.passed(last)
-	if got := reasonsOf(t, rig, session); !slices.Equal(got, []string{native.FanoutGapRowLost}) || rig.madeOf(session, last) != 1 {
-		t.Fatalf("the former owner told the lost row below a word, and the mailbox tells %v with %d copies of the next message, want both once", got, rig.madeOf(session, last))
+	rig.passed(last[1])
+	want := [][]string{{native.FanoutGapRowLost}, {native.FanoutGapRowLost, native.FanoutGapListMissing}}
+	for i, above := range []string{"a word", "a gap with a number"} {
+		if got := reasonsOf(t, rig, names[i]); !slices.Equal(got, want[i]) || rig.madeOf(names[i], last[i]) != 1 {
+			t.Fatalf("the former owner told the lost row below %s, and the mailbox tells %v with %d copies of the next message, want %v and one copy", above, got, rig.madeOf(names[i], last[i]), want[i])
+		}
 	}
 }
 
@@ -208,12 +217,21 @@ func TestARowsListThatNobodyHoldsStopsTheTakeover(t *testing.T) {
 	rig.list(session)
 	first := rig.runner(rig.take("first"), nil)
 	first.begin()
-	list := rig.list(session)
+	list := rig.list(session, topic)
 	rig.passed(rig.mail(session, "by the second list"))
 	first.stop()
 	lost := recordWithout{rig, func(entry StoredList, _ uint64) bool { return entry.Entry.Seq == list }}
-	if _, err := rig.takeWith("reads the log", lost); err != nil {
+	start, err := rig.takeWith("reads the log", lost)
+	if err != nil {
 		t.Fatalf("a list that only the log holds ended the takeover with %v", err)
+	}
+	reads := rig.runner(start, nil)
+	reads.begin()
+	owed := rig.publish(topic, "on the second list's topic")
+	rig.passed(owed)
+	reads.stop()
+	if rig.madeOf(session, owed) != 1 {
+		t.Fatalf("a start went on without the list %d that its row names and only the log holds: no copy of message %d on its topic", list, owed)
 	}
 	row, _ := rig.row(session)
 	stood := row.List.StoredAt

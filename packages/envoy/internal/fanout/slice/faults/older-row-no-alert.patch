@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/session.go b/packages/envoy/internal/fanout/slice/session.go
 --- a/packages/envoy/internal/fanout/slice/session.go
 +++ b/packages/envoy/internal/fanout/slice/session.go
-@@ -446,9 +446,6 @@
+@@ -489,9 +489,6 @@
  	if stands.revision != w.on {
  		switch compareRow(stands.row, w.row, c.mailboxID) {
  		case standingOlder:

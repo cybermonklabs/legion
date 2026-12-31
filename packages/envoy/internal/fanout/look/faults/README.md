@@ -48,3 +48,7 @@ Each must fail in the case named below; the release source contains no fault swi
 
 `alarm-across-log-identities.patch` raises the older row's alarm for a row of another log.
 `TestRow/new-log-identity-newer-passed` must fail.
+
+`one-miss-believed.patch` takes one "no such message" for the truth, and `miss-not-read-again.patch` does not read again where the leader's state disagrees.
+`other-answer-taken.patch` takes each answer for its own.
+`TestASingleReadBelievesNoWrongAnswer` must fail for each.

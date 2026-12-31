@@ -122,7 +122,10 @@ Each must fail in the case named below; the release source contains no fault swi
 `TestALostRowTakesTheNumberOfACopyThatLandedLate` must fail for both of its sessions.
 
 `row-lost-told-again.patch` looks for a former owner's `row_lost` at the newest entry alone.
-`TestALostRowThatStandsBelowAWordIsToldOnce` must fail: the session gets that gap twice.
+`TestALostRowThatStandsBelowAWordOrAnotherGapIsToldOnce` must fail: the session gets that gap twice.
+
+`numbered-gap-ends-the-look.patch` looks for that gap no further than to the newest gap with a number.
+`TestALostRowThatStandsBelowAWordOrAnotherGapIsToldOnce` must fail: the lost row is told twice.
 
 `gap-hides-copy.patch` takes the source mark from the newest entry alone, also where that is a gap that names no message.
 `TestTheNextOwnerFindsTheCopyBelowAGap` must fail.
@@ -132,6 +135,42 @@ Each must fail in the case named below; the release source contains no fault swi
 
 `mailbox-miss-ends-the-chain.patch` takes an entry that one read does not find for gone.
 `TestAWrongAnswerHidesNoEntryOfAMailbox` must fail: the message of the copy below a late word is copied again.
+
+`gap-number-without-its-time.patch` takes a gap's number into the row without a time.
+`TestALateWordLeavesTheRowAtTheHigherNumber` must fail: the row's form refuses it.
+
+`gap-clears-row-time.patch` drops the row's time beside each gap that leaves its number.
+`TestWhatEachEntryLeavesOfTheRowsNumber` must fail for `copy_missing` and for `row_lost`.
+
+`gap-time-beside-higher-number.patch` gives the row's higher number the stored time of a gap.
+`TestWhatEachEntryLeavesOfTheRowsNumber` must fail.
+
+`gap-number-covers-later.patch` takes each message at or below a gap's number for covered.
+`TestAGapsNumberCoversNoMessageThatTheLogStoredAfterIt` must fail: none of the new messages at those numbers is copied.
+
+`gap-time-from-newest-entry.patch` compares a message with the stored time of the newest entry.
+`TestAGapsNumberCoversNoMessageThatTheLogStoredAfterIt` must fail: the message before the later gap is left out.
+
+`found-gap-over-later-copy.patch` lets a gap that is found late raise the row above a copy of a message that the log stored after that gap.
+`TestACopyStoredAfterAGapKeepsTheRowWhenTheGapIsFoundLater` must fail.
+
+`row-number-from-old-log.patch` keeps the log number of a row that comes under the present log.
+`TestARowOfTheLogBeforeHidesNoneOfTheNewMessagesAtItsNumbers` must fail: the new messages up to that number are not copied.
+
+`move-note-from-old-log.patch` keeps that row's note of a move's start.
+`TestARowOfTheLogBeforeHidesNoneOfTheNewMessagesAtItsNumbers` must fail: the messages before the list that was written back are not copied.
+
+`quiet-row-left.patch` stores no row on the start's own account.
+`TestEachStartStoresTheRowsThatItsLoadingChanged` must fail: the row stays under the log before.
+
+`old-row-swept.patch` stores such a row whatever the age of its list entry.
+`TestEachStartStoresTheRowsThatItsLoadingChanged` must fail: the session that ended long ago is read and told of a lost row.
+
+`swept-rows-in-mail-line.patch` reads for such a row in the quiet sessions' line.
+`TestMailOfAQuietSessionWaitsForNoRowThatAStartStores` must fail.
+
+`named-entry-not-loaded.patch` leaves out the list entry that a row names and only the log holds.
+`TestARowsListThatNobodyHoldsStopsTheTakeover` must fail: mail on that list's topic is not copied.
 
 `late-word-lowers-number.patch` gives the row the number of a word that was written late.
 `TestALateWordLeavesTheRowAtTheHigherNumber` must fail.
@@ -165,7 +204,7 @@ Each must fail in the case named below; the release source contains no fault swi
 `chain-order-by-own-number.patch` orders a replacement chain by the entries' own numbers.
 `TestAReplacementOlderByItsFirstWritingLeadsOn` must fail.
 
-`no-takeover-list-sign.patch` never looks for a list that only a row names.
+`no-takeover-list-sign.patch` goes on without a list that a row names and neither the records nor the log hold.
 `TestARowsListThatNobodyHoldsStopsTheTakeover` must fail.
 
 `place-before-list-row.patch` lets the place pass a list before the row names it.

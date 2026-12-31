@@ -776,7 +776,7 @@ func TestRefusalGapFloorCoversWaitingCopies(t *testing.T) {
 func TestGapFloorNeedsItsStayLogAndLostNumber(t *testing.T) {
 	js, reads := clusterWriter(t)
 	contextID := strings.Repeat("a", 64)
-	for _, name := range []string{"earlier-stay", "another-log", "unknown-last-lost", "missing-change", "bad-change"} {
+	for _, name := range []string{"earlier-stay", "another-log", "unknown-last-lost", "stored-before-the-message", "missing-change", "bad-change"} {
 		t.Run(name, func(t *testing.T) {
 			header := native.CopyHeader{MailboxID: "mailbox", LogID: "log", Change: 1, MessageID: strings.Repeat("a", 64), Kind: native.SessionLiveGap}
 			gap := native.FanoutGap{Reason: native.FanoutGapListChainBroken, LastLostLogSeq: 50, Since: 1}
@@ -813,6 +813,9 @@ func TestGapFloorNeedsItsStayLogAndLostNumber(t *testing.T) {
 			w := New(js, Config{MailboxID: "mailbox", QuietOpen: 1})
 			defer closeWriter(t, w)
 			c, m := copyFor(name, contextID, 40)
+			if name == "stored-before-the-message" {
+				m.StoredAt = time.Now().Add(time.Hour).UnixNano()
+			}
 			got := send(t, w, c, m)
 			if name == "missing-change" || name == "bad-change" {
 				if got.Answer.Outcome != Unknown || got.Cause != RecoveryRequired || got.Err == nil {

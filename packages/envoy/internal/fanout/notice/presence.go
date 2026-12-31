@@ -9,8 +9,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	fanoutlook "github.com/sjawhar/envoy/internal/fanout/look"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
 )
@@ -41,35 +41,31 @@ func isLive(newest, now time.Time) bool { return now.Sub(newest) <= contracts.Se
 // Reader reads the store of presences at its leader.
 type Reader struct {
 	js     jetstream.JetStream
-	leader nats.JetStreamContext
+	leader *fanoutlook.StreamLeader
 }
 
 // NewReader reads the presences through js.
-func NewReader(js jetstream.JetStream) (*Reader, error) {
-	leader, err := bus.JetStreamOn(js.Conn())
-	if err != nil {
-		return nil, err
-	}
-	return &Reader{js: js, leader: leader}, nil
+func NewReader(js jetstream.JetStream) *Reader {
+	return &Reader{js: js, leader: fanoutlook.NewStreamLeader(js, presenceStream)}
 }
 
 // ReadService reads the record of the service that writes the presences. A deleted one reads as none.
 func (r *Reader) ReadService(ctx context.Context) (ReadService, error) {
-	stored, err := r.leader.GetLastMsg(presenceStream, readServiceKey, nats.Context(ctx))
+	stored, err := r.leader.Newest(ctx, readServiceKey)
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return ReadService{}, nil
 	}
 	if err != nil {
 		return ReadService{}, fmt.Errorf("notice: read the record of the presences' writer: %w", err)
 	}
-	if stored.Header.Get("KV-Operation") != "" || stored.Header.Get(jetstream.MarkerReasonHeader) != "" {
+	if header := nats.Header(stored.Header); header.Get("KV-Operation") != "" || header.Get(jetstream.MarkerReasonHeader) != "" {
 		return ReadService{}, nil
 	}
 	record, err := native.DecodeReadServiceRecord(stored.Data)
 	if err != nil {
 		return ReadService{}, fmt.Errorf("notice: read the record of the presences' writer: %w", err)
 	}
-	return ReadService{ReadServiceRecord: record, StoredAt: stored.Time}, nil
+	return ReadService{ReadServiceRecord: record, StoredAt: time.Unix(0, stored.StoredAt)}, nil
 }
 
 // Newest reads when the server stored the newest presence of session. It is zero where there is none.

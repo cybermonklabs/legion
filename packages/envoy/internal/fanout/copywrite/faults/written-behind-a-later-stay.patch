@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -515,7 +515,7 @@
+@@ -519,7 +519,7 @@
  			}
  			continue
  		}

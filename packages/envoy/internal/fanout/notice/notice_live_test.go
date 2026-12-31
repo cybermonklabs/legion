@@ -107,11 +107,7 @@ func startLive(t *testing.T, subjects ...string) *liveRig {
 
 func (r *liveRig) own(t *testing.T, js Publisher, border time.Time, clock *clocktest.Fake) *Notices {
 	t.Helper()
-	presences, err := NewReader(r.js)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return New(js, Config{Presences: presences, Slice: r.slice, Border: border, Clock: clock})
+	return New(js, Config{Presences: NewReader(r.js), Slice: r.slice, Border: border, Clock: clock})
 }
 
 func runUntilStopped(t *testing.T, n *Notices) (stop func()) {
@@ -240,6 +236,42 @@ func TestLiveAbsentSessionsAreWokenOnTheirProjectsLaneAlone(t *testing.T) {
 	}
 	if stored := r.stored(t, publicLane); len(stored) != 1 {
 		t.Fatalf("%d messages on the public lane, want the one of ses_absent", len(stored))
+	}
+}
+
+func TestTheWritersRecordIsReadAgainWhereOneReadMissesIt(t *testing.T) {
+	r := startLive(t, "notifications.>")
+	want := native.ReadServiceRecord{Since: testwait.Now().Add(-2 * time.Hour).Truncate(time.Second), Previous: testwait.Now().Truncate(time.Second)}
+	record, err := native.EncodeReadServiceRecord(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.presence.Put(native.ReadServiceKey, record); err != nil {
+		t.Fatal(err)
+	}
+	conn, missed := r.js.Conn(), 0
+	relay, err := conn.Subscribe("missed.>", func(m *nats.Msg) {
+		api := "$JS.API" + strings.TrimPrefix(m.Subject, "missed")
+		if missed == 0 && strings.HasPrefix(api, "$JS.API.STREAM.MSG.GET.") {
+			missed++
+			_ = m.Respond([]byte(`{"type":"io.nats.jetstream.api.v1.stream_msg_get_response","error":{"code":404,"err_code":10037,"description":"no message found"}}`))
+			return
+		}
+		if answer, err := conn.Request(api, m.Data, 10*time.Second); err == nil {
+			_ = m.Respond(answer.Data)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = relay.Unsubscribe() })
+	js, err := jetstream.NewWithAPIPrefix(conn, "missed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := NewReader(js).ReadService(testnats.Context(t))
+	if err != nil || missed != 1 || !got.Since.Equal(want.Since) || !got.Previous.Equal(want.Previous) {
+		t.Fatalf("after %d reads that missed it, the writer's record is %+v (%v), want %+v", missed, got, err, want)
 	}
 }
 

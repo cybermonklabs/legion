@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/recover.go b/packages/envoy/internal/fanout/slice/recover.go
 --- a/packages/envoy/internal/fanout/slice/recover.go
 +++ b/packages/envoy/internal/fanout/slice/recover.go
-@@ -45,7 +45,7 @@
+@@ -46,7 +46,7 @@
  		switch {
  		case err == nil:
  			place.LogAt = at.StoredAt

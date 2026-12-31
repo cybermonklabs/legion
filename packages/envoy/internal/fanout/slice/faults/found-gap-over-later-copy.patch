@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/row.go b/packages/envoy/internal/fanout/slice/row.go
+--- a/packages/envoy/internal/fanout/slice/row.go
++++ b/packages/envoy/internal/fanout/slice/row.go
+@@ -65,7 +65,7 @@
+ 
+ func raiseSource(row *native.FanoutRow, r copywrite.Result) bool {
+ 	source := sourceNamed(r)
+-	if !sameStay(row, r) || source.logSeq <= row.LogSeq || source.gapAt != 0 && row.LogTime > source.gapAt {
++	if !sameStay(row, r) || source.logSeq <= row.LogSeq {
+ 		return false
+ 	}
+ 	row.Gap = row.Gap || r.Header.Kind == native.SessionLiveGap

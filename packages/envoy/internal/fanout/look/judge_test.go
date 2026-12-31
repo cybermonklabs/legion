@@ -247,6 +247,42 @@ func TestMissingRow(t *testing.T) {
 	}
 }
 
+func TestAMissingRowIsJudgedAsTheListsModelsJudgeIt(t *testing.T) {
+	began := func(id string, seq uint64) *native.FanoutBegan { return &native.FanoutBegan{LogID: id, LogSeq: seq} }
+	first := Entry{Kind: route.EntryList, Seq: 30}
+	next := Entry{Kind: route.EntryList, Seq: 30, Before: 20, WriteBefore: "before"}
+	renewal := Entry{Kind: route.EntryList, Seq: 30, FirstSeq: 5, FirstWrite: "first", Before: 20, WriteBefore: "before"}
+	for _, c := range []struct {
+		name   string
+		began  *native.FanoutBegan
+		next   Entry
+		newest uint64
+		want   bool
+	}{
+		{"the_entry_before_above_began", began(logID, 19), next, 0, true},
+		{"the_entry_before_at_began", began(logID, 20), next, 0, true},
+		{"the_entry_before_below_began", began(logID, 21), next, 0, false},
+		{"began_missing", nil, next, 0, true},
+		{"began_unread_in_the_current_log", began(logID, 0), next, 0, true},
+		{"began_in_another_log", began(otherID, 21), next, 0, true},
+		{"a_renewal_first_written_below_began", began(logID, 20), renewal, 0, true},
+		{"a_renewal_of_an_entry_below_began", began(logID, 21), renewal, 0, false},
+		{"a_first_list_after_began", began(logID, 1), first, 0, false},
+		{"a_first_list_with_began_missing", nil, first, 0, false},
+		{"a_first_list_that_rests_on_another", nil, Entry{Kind: route.EntryList, Seq: 30, RestsOn: 10}, 0, true},
+		{"a_list_with_a_first_number_alone", nil, Entry{Kind: route.EntryList, Seq: 30, FirstSeq: 10}, 0, true},
+		{"a_list_with_a_first_writing_alone_under_a_new_log", began(otherID, 1), Entry{Kind: route.EntryList, Seq: 30, FirstWrite: "first"}, 0, true},
+		{"an_end_without_an_entry_before", nil, Entry{Kind: route.EntryOwnEnd, Seq: 30}, 0, true},
+		{"a_handover_without_an_entry_before", nil, Entry{Kind: route.EntryHandover, Seq: 30}, 0, true},
+		{"a_first_list_beside_a_copy", began(logID, 1), first, 1, false},
+		{"a_first_list_beside_a_copy_with_began_in_another_log", began(otherID, 1), first, 1, true},
+	} {
+		if got := FirstRowAt(c.began, logID, c.next, c.newest).Lost; got != c.want {
+			t.Errorf("%s: the missing row counts as lost: %t, and the lists' models say %t", c.name, got, c.want)
+		}
+	}
+}
+
 func TestFirstRowAt(t *testing.T) {
 	present, earlier := &native.FanoutBegan{LogID: logID, LogSeq: 100}, &native.FanoutBegan{LogID: otherID, LogSeq: 100}
 	first := Entry{Kind: route.EntryList, Seq: 201}

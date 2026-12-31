@@ -1,6 +1,7 @@
 package slice
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -98,10 +99,27 @@ func (c *core) underPresent(row native.FanoutRow) native.FanoutRow {
 	row = cloneRow(row)
 	if row.Copy != 0 && row.MailboxID != c.mailboxID {
 		row = native.FanoutRow{
-			LogID: c.logID, FromChange: row.FromChange, RemovalSeq: row.RemovalSeq, ReadyOwed: row.ReadyOwed,
-			SubagentBeforeList: row.SubagentBeforeList, List: row.List, PreviousList: row.PreviousList,
+			LogID: row.LogID, FromChange: row.FromChange, FromListLogSeq: row.FromListLogSeq, RemovalSeq: row.RemovalSeq,
+			ReadyOwed: row.ReadyOwed, SubagentBeforeList: row.SubagentBeforeList, List: row.List, PreviousList: row.PreviousList,
 		}
 	}
+	if row.LogID == c.logID {
+		return row
+	}
+	of, _ := look.ParseIdentity(row.LogID)
+	through, _ := c.stores.Log.Bound(of)
+	if row.LogSeq > through {
+		gapAt := int64(0)
+		if through != 0 {
+			gapAt = cmp.Or(row.GapAt, row.StoredAt)
+		}
+		row.Gap, row.LogSeq, row.LogTime, row.GapAt = true, through, 0, gapAt
+	}
+	row.RemovalSeq = min(row.RemovalSeq, through)
+	if row.FromListLogSeq > through {
+		row.FromChange, row.FromListLogSeq = 0, 0
+	}
+	row.LogID = c.logID
 	return row
 }
 

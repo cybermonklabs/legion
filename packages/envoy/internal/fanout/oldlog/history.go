@@ -220,7 +220,7 @@ func (w *walk) start(e Listed, before *Listed) (uint64, bool) {
 	}
 	id, _ := look.ParseIdentity(e.From.LogID)
 	through, known := w.ancestry.Bound(id)
-	start := min(e.From.Seq, through)
+	start := min(e.From.Seq, through) + 1
 	return start, known && start <= w.at
 }
 

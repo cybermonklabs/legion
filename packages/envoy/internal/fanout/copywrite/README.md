@@ -42,7 +42,7 @@ A higher number proves nothing by itself: a former owner can have gone past a me
 
 |Queued|Proved by|
 |---|---|
-|A message|Its own copy, with its `message_id`, its number and its `Change`, under any log. Or a gap of the same stay and log whose last lost number is that number or a higher one.|
+|A message|Its own copy, with its `message_id`, its number and its `Change`, under any log. Or a gap of the same stay and log whose last lost number is that number or a higher one, where the log stored the message no later than the mailbox stored the gap.|
 |A `project_removed` word|The same `message_id` in any stay and any log.|
 |A gap|The same `message_id` in the same stay and log.|
 
@@ -56,6 +56,7 @@ The next write behind them is refused, and reads them again.
 A message without such a proof is not written behind an entry of its own stay and log whose number is its own or a higher one.
 It ends with `HeldBack`, and the result names the entry with the highest number: `Answer.Seq`, `Before`, `At`, `Header` and `Gap` are that entry's.
 The writer does not judge why the message has no copy, and its caller must not count it as served.
+A gap holds back no message that the log stored after it, since such a message stands at a number that is used again.
 A gap that names no number holds nothing back, since it does not say where in the log it belongs: a message that stands nowhere is written behind it.
 
 A missing word is written whatever numbers stand, so a word can stand behind a higher number.
@@ -175,6 +176,7 @@ The other patches of `faults/` break what the writer keeps and what it proves:
 |`same-source-from-earlier-stay`: a message's copy in another stay proves it|`TestSettleDoesNotReuseTheSameSourceFromAnEarlierStay`|
 |`own-copy-of-one-log`: a message's own copy proves it under the present log alone|`TestAMessagesOwnCopyProvesItUnderAnyLog`|
 |`later-copy-of-another-log-dropped`: forgets a later stay's copy that stands under another log|`TestALaterStaysCopyUnderAnotherLogIsKept`|
+|`gap-floor-without-its-time`: a gap's last lost number counts for a message that the log stored later|`TestGapFloorNeedsItsStayLogAndLostNumber`|
 |`gap-floor-ignored`: a gap's last lost number proves nothing|`TestRefusalGapFloorCoversWaitingCopies`|
 |`gap-loses-copy-floor`: keeps only the newest entry of a read|`TestNoNumberGapKeepsTheQualifyingCopyFloor`|
 |`gap-told-twice`: a gap never proves itself|`TestAGapStandsOnceForTwoOwners`|

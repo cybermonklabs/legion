@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/session.go b/packages/envoy/internal/fanout/slice/session.go
 --- a/packages/envoy/internal/fanout/slice/session.go
 +++ b/packages/envoy/internal/fanout/slice/session.go
-@@ -295,7 +295,8 @@
+@@ -298,7 +298,8 @@
  			if newest.Answer.Seq > s.row.Copy {
  				c.landed(s, newest)
  			}

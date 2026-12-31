@@ -6,9 +6,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -24,6 +26,22 @@ type intercepted struct {
 
 func (j *intercepted) PublishMsg(ctx context.Context, msg *nats.Msg, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
 	return j.publish(ctx, msg, opts...)
+}
+
+func TestMarksWrittenAtOnceUnderOneClaimAreAllStored(t *testing.T) {
+	t.Parallel()
+	s, _, _ := clusterState(t)
+	ctx := testwait.Context(t)
+	owner := claim(t, s, 0, "owner", 0)
+	var marks sync.WaitGroup
+	for i := range 16 {
+		marks.Go(func() {
+			if answer, err := s.WriteBehind(ctx, 0, fmt.Sprintf("session-%d", i), behindAt(uint64(10+i)), owner); err != nil || answer.Outcome != Stored {
+				t.Errorf("a mark that was written at once with others under one claim: %+v, %v", answer, err)
+			}
+		})
+	}
+	marks.Wait()
 }
 
 func TestAFormerOwnersLateMarkAndEndAreRefused(t *testing.T) {
