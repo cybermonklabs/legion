@@ -351,7 +351,7 @@ func (l *link) takeRole(ctx context.Context, asking string) (any, error) {
 	}
 	back, done := l.withhold(was.Lost)
 	defer done()
-	answer, err := l.claim(ctx, listenerwire.RoleSetRequest{Role: asking, ClientInstanceID: was.Instance})
+	answer, err := l.claim(ctx, listenerwire.RoleSetRequest{Role: asking, ClientInstanceID: was.Instance, PreviousSessionID: l.before(was)})
 	if err == nil {
 		err = l.has(role, was.Lost, back, func(a *asked) {
 			a.Role, a.Leaving = role, without(a.Leaving, topic)
