@@ -69,11 +69,10 @@ import {
 } from "../../theme/shell-classes";
 import { replyParentOf } from "../conversation/composer-model";
 import { listedReplies } from "../conversation/conversation-model";
-import { deliveryModesOf, MODE_LABELS } from "../conversation/delivery";
+import { capabilitiesForTarget, deliveryModesOf, MODE_LABELS } from "../conversation/delivery";
 import { useHeldSends } from "../conversation/held-sends";
 import { ReplyTurn, ThreadReplies } from "../conversation/ReplyTurn";
 import {
-  capabilitiesForTarget,
   RoleTarget,
   TargetedMessage,
   TargetedMessageCard,

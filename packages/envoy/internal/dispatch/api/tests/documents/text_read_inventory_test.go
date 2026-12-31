@@ -595,13 +595,15 @@ func scopedReadInventory() []scopedRead {
 
 		{route: "/api/v1/issues/{key}/decisions", kinds: ask, target: issue("/decisions"),
 			texts: []scopedTextAt{{path: "open_questions[]", kind: "ask"}, {path: "entries[]", id: scopedReadNode},
-				{path: "decisions[]", id: scopedReadHolder}, {path: "open_questions[].thread.replies[]", kind: "comment"},
+				{path: "entries[].shaped[].to", id: scopedReadHolder}, {path: "decisions[]", id: scopedReadHolder},
+				{path: "decisions[].links[].to", id: scopedReadHolder}, {path: "open_questions[].thread.replies[]", kind: "comment"},
 				{path: "open_questions[].thread.replies[].reply_block", id: scopedReadHolder}},
 			expect: scopedNames("bq1", "bq2", "bn1", "aS", "aD2", "aD3")},
 		{route: "/api/v2/issues/{key}/decisions", form: "open questions and entries", kinds: ask,
 			target: issueV2("/decisions?include=open_questions,entries"),
 			texts: []scopedTextAt{{path: "open_questions[]", kind: "ask"}, {path: "entries[]", id: scopedReadNode},
-				{path: "items[]", id: scopedReadHolder}, {path: "open_questions[].thread.replies[]", kind: "comment"},
+				{path: "entries[].shaped[].to", id: scopedReadHolder}, {path: "items[]", id: scopedReadHolder},
+				{path: "items[].links[].to", id: scopedReadHolder}, {path: "open_questions[].thread.replies[]", kind: "comment"},
 				{path: "open_questions[].thread.replies[].reply_block", id: scopedReadHolder}},
 			expect: scopedNames("bq1", "bq2", "bn1", "aS", "aD2", "aD3")},
 
@@ -833,9 +835,12 @@ var scopedOwnTexts = map[string]string{
 		"against that document itself (ApprovalSteps.tsx and ApprovalChip.tsx: documentSourceOf)",
 	"BroadcastRead.body_tree": "a broadcast's own body, which is no record: BroadcastPage.tsx draws it with no text " +
 		"source (the reading surface broadcast-sent-body)",
+	"DecisionReading.text_tree": "a reading block's own text, which the document that holds it names (artifact_id)",
 	"IssueDetails.components_reason_tree": "the reason an issue's components attachment gives, the issue's own text, " +
 		"which IssueComponentsLine.tsx draws with no text source (issue-components-reason)",
 	"IssueReadV2.components_reason_tree": "the same reason as IssueDetails.components_reason_tree, in the /api/v2 issue read",
+	"SuggestionWithTrees.replace_with_tree": "the replacement a comment suggests, which ThreadCard.tsx draws with no " +
+		"text source (margin-suggestion-diff)",
 	"TextAsk.answer_tree": "an answer embedded in the enclosing artifact (artifacts[].asks[] or " +
 		"items[].artifact.asks[]); AskBlockCard displays its plain answer, not this tree",
 	"TextAsk.selected_trees": "selected labels embedded in the enclosing artifact, like TextAsk.answer_tree; " +

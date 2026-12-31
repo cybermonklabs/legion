@@ -47,7 +47,7 @@ func TestV2PatchWritesAndRemovesTheProvenSessionsSetting(t *testing.T) {
 	rig := testserver.NewBrokerTokenRig(t)
 	const project, writer = "PROVENV2", "ses-turns-proven-sessions-on-v2"
 	path := "/api/v2/projects/" + project
-	if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": "Proven sessions on /api/v2"}); created.Code != http.StatusCreated {
+	if created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": project, "name": "Proven sessions on /api/v2"}); created.Code != http.StatusCreated {
 		t.Fatalf("a person's create of %s: status=%d body=%s", project, created.Code, created.Body.String())
 	}
 	requireSetting := func(t *testing.T, what string, want bool, updates int) {
