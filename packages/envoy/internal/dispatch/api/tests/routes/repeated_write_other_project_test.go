@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -20,10 +21,13 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -398,6 +402,37 @@ func TestACutRepeatedReviewCarriesWhatEveryRepeatCarries(t *testing.T) {
 		if differing := membersThatDiffer(t, firstRow(t, kept.Body.Bytes()), firstRow(t, again.Body.Bytes())); !slices.Equal(differing, []string{"reason"}) {
 			t.Errorf("the cut repeat's row with the preference %t differs from the uncut one's in %q, want its reason alone", prefer, differing)
 		}
+	}
+}
+
+// TestAKeptReviewWhoseTargetIsHiddenProjectsToItsRefusal projects a kept review for its person once the target of its
+// row is a stranger's: the projection refuses it as the route's judge does, and gives back none of the kept bytes.
+func TestAKeptReviewWhoseTargetIsHiddenProjectsToItsRefusal(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original chart")
+	path, _ := w.Propose(t, "Rename the chart", apitest.E4Rename(t, issue, "Renamed chart"))
+	plan := w.ReadPlan(t, path)
+	first := apitest.KeyedRequest(t, w.Alice, http.MethodPut, path+"/plan-review",
+		map[string]any{"decision": "reject", "plan": plan.Number, "version": plan.Version}, "", uuid.NewString())
+	requireWritten(t, "reject the plan", first, http.StatusOK)
+	stored := first.Body.Bytes()
+	project := func() ([]byte, error) {
+		request := core.AdmitCaller(httptest.NewRequest(http.MethodPut, path+"/plan-review", nil), core.ResolvedCaller{
+			Actor: model.Actor{Kind: "user", ID: apitest.CommandWitnessAlice, Credential: &model.Credential{Scopes: []string{model.ScopePerson}}},
+			Human: true,
+		})
+		return (&going.Server{Server: w.Server.Server}).ProjectKeptReview(request, stored)
+	}
+	if answer, err := project(); err != nil || !bytes.Equal(answer, stored) {
+		t.Fatalf("while its target is in sight, the kept review projects to %s, %v; want the kept bytes %s", answer, err, stored)
+	}
+	apitest.SeedExec(t, w.Db, "the review's project is a stranger's", `update projects set owner = 'stranger@example.com', visibility = 'private'
+		where key = split_part($1, '-', 1)`, issue)
+	answer, err := project()
+	var refused *apicode.Refused
+	if !errors.As(err, &refused) || refused.Code != apicode.GoingPlanNotFound || answer != nil {
+		t.Errorf("once its target is hidden, the kept review projects to %s, %v; want no bytes and the refusal %s", answer, err, apicode.GoingPlanNotFound.Name())
 	}
 }
 
