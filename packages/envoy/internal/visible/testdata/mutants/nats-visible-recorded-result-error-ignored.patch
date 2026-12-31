@@ -4,9 +4,9 @@
 # must fail: TestRecordedAsksOfAnEvent/uncuttable-result-list-unread
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -230,7 +230,7 @@
+@@ -265,7 +265,7 @@
+ 			unplacedHidden = !by.SeesUnplaced()
  		}
- 		unplacedHidden := facts.Unplaced && !by.SeesUnplaced()
  		err := facts.MentionErr
 -		if err == nil && resultHidden {
 +		if false {

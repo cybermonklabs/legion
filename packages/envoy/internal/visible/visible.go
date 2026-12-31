@@ -42,12 +42,7 @@ const (
 // Verdict is the answer for one copy and one session.
 type Verdict struct {
 	Answer Answer
-	// Data is the text to give out with Whole and Cut.
-	//
-	// With NotNow it is nil, but for a text that quotes a reply of a project that nobody can tell now.
-	// Then it is the text without the quote. The listener gives that out where the list of private
-	// projects is whole and only the rights are unread. A caller that stores a copy, or hands it out only
-	// once, waits instead, since it would lose the quote for good.
+	// Data is the text to give out with Whole and Cut. It is nil with every other answer.
 	Data []byte
 	// Err says why the text cannot be placed in a project, or why nothing can be cut out of it. It is a
 	// *frameprojects.Failure where the code that cuts failed, which the caller logs. A notice that an event
@@ -84,6 +79,13 @@ type Reader struct {
 	Member      Member
 	// ScopeOpensMail is false for rights that open no mail at all. ReaderOf reads it from stated rights.
 	ScopeOpensMail bool
+	// TokenProjects are the projects that the session's token names, also those whose messages it gets no
+	// more. CheckTooOld means that the rights are not known because their last check is too old, and
+	// NoToken that the session has no token. All three count only for the results of a check and for the
+	// projects of an event that reached no session, and only where such a project is public. ReaderOf sets
+	// none of them.
+	TokenProjects        []string
+	CheckTooOld, NoToken bool
 }
 
 // ReaderOf returns the reader that stated rights make. They open mail where they open a role send, and
@@ -214,8 +216,9 @@ func Judge(reader Reader, private PrivateList, copied Copy) Verdict {
 // reading mentions with every project visible, not one found only when hiding a mention.
 //
 // The other fields hold what a Dispatch event asks of its reader beside that. Unplaced is true where the
-// event names another session, or an item or a quote whose project it does not tell. Results are the
-// projects that the results of a check were recorded in, and ResultErr says why the event cannot be shown
+// event names another session, an item or a quote whose project it does not tell, or a list that was cut
+// short. Quote is true where such a quote is among them, and then the record waits for unread rights too.
+// Results are the projects that the results of a check were recorded in, and ResultErr says why the event cannot be shown
 // without one of them. Undelivered are the projects of the event that a notice says reached no session. In
 // both lists a project that the event does not tell stands as "", and the event's own project is left out.
 type RecordedFacts struct {
@@ -225,6 +228,7 @@ type RecordedFacts struct {
 	MentionedProjects []string
 	MentionErr        error
 	Unplaced          bool
+	Quote             bool
 	Results           []string
 	ResultErr         error
 	Undelivered       []string
@@ -253,7 +257,13 @@ func JudgeRecorded(reader Reader, private PrivateList, facts RecordedFacts) (Ans
 		for _, project := range facts.Results {
 			resultHidden = !by.SeesResult(project) || resultHidden
 		}
-		unplacedHidden := facts.Unplaced && !by.SeesUnplaced()
+		unplacedHidden := false
+		switch {
+		case facts.Quote:
+			unplacedHidden = !by.SeesUnknownQuote()
+		case facts.Unplaced:
+			unplacedHidden = !by.SeesUnplaced()
+		}
 		err := facts.MentionErr
 		if err == nil && resultHidden {
 			err = facts.ResultErr
@@ -290,15 +300,16 @@ func judge(reader Reader, private PrivateList, worst sight, named []string, read
 			return Verdict{Answer: NotNow}
 		}
 	}
-	waits, quoteWaits := false, false
+	waits := false
 	shown, hides, err := event.cut(frameprojects.Reader{
 		Session: reader.Session, Replaced: reader.Replaced,
-		Sees:             func(project string) bool { return reader.seesMentioned(project, private).now(&waits) },
-		SeesResult:       func(project string) bool { return reader.seesResult(project, event.owner, private).now(&waits) },
-		SeesUnplaced:     func() bool { return reader.seesUnplaced(private).now(&waits) },
-		SeesUnknownQuote: func() bool { return reader.seesEvery(private).now(&quoteWaits) },
+		Sees:              func(project string) bool { return reader.seesMentioned(project, private).now(&waits) },
+		SeesResult:        func(project string) bool { return reader.seesResult(project, event.owner, private).now(&waits) },
+		SeesUnplaced:      func() bool { return reader.seesUnplaced(private).now(&waits) },
+		SeesUnknownQuote:  func() bool { return reader.seesEvery(private).now(&waits) },
+		SeesCutReferences: func() bool { return reader.seesCutReferences(private).now(&waits) },
 	})
-	mayGoOutWhole := waits || quoteWaits || reader.Member == FullMember && private.State != ListWhole
+	mayGoOutWhole := waits || reader.Member == FullMember && private.State != ListWhole
 	switch {
 	case err != nil && mayGoOutWhole:
 		return Verdict{Answer: NotNow, Err: err}
@@ -306,8 +317,6 @@ func judge(reader Reader, private PrivateList, worst sight, named []string, read
 		return Verdict{Answer: Withheld, Err: err}
 	case waits:
 		return Verdict{Answer: NotNow}
-	case quoteWaits:
-		return Verdict{Answer: NotNow, Data: shown}
 	case hides:
 		return Verdict{Answer: Cut, Data: shown}
 	}
@@ -350,9 +359,14 @@ func (r Reader) seesMentioned(project string, private PrivateList) sight {
 }
 
 func (r Reader) seesResult(project, owner string, private PrivateList) sight {
+	public := private.State == ListWhole && !slices.Contains(private.Projects, project)
 	switch {
 	case project != "" && (project == owner || r.names(project)):
 		return seen
+	case public && project != "" && (r.NoToken || slices.Contains(r.TokenProjects, project)):
+		return seen
+	case public && r.CheckTooOld:
+		return hidden
 	case !r.RightsKnown:
 		return unread
 	}
@@ -408,6 +422,13 @@ func (r Reader) seesEvery(private PrivateList) sight {
 		worst = max(worst, r.sees(project, private))
 	}
 	return worst
+}
+
+func (r Reader) seesCutReferences(private PrivateList) sight {
+	if private.State == ListWhole && !r.RightsKnown {
+		return hidden
+	}
+	return r.seesEvery(private)
 }
 
 func (r Reader) seesProjectsOf(copied Copy, private PrivateList) sight {

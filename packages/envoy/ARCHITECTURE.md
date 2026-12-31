@@ -1134,8 +1134,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The private rule, the edge rule, the edge socket and the expiry record judge one scope of a copy that one function derives (`copyScopeOf`, `cmd/listener/copy_scope.go`): its session from the subject it is stored and shown under, its projects and repository from that subject, the subject it was first read on and the text.
   `internal/visible` decides what a reader may see of a copy, as one pure function that reads no store and no clock.
   The caller hands in the reader's rights, the copy with its trusted origin, what it knows of the private projects (the whole list, a part of it, or nothing yet), and whether it knows the projects that neither the subjects nor the text show (`Copy.ProjectsKnown`).
-  Where something that the caller does not know could change the answer, the answer is `NotNow`, and the caller asks again.
-  Of such an answer only the listener shows the text, without the quotes that it cannot judge, and only where it has the whole list of private projects.
+  Where something that the caller does not know could change the answer, the answer is `NotNow`, without a text, and the caller asks again.
   The text of every other answer is ready for the session: `visible.Judge` also takes out of it what a Dispatch event holds for the servers alone.
   The listener and its expiry record keep no private-project rule of their own: both read a copy's projects and judge them through `internal/visible`.
   A copy whose subject or origin is a private name goes only to a session whose rights name the project of that name, whatever the list of private projects says, and one whose text is not the event of its name goes to nobody.
@@ -1279,7 +1278,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So an agent stays hidden with its project when its person loses that project.
   What a session receives goes by those projects without the refused ones.
   The projects, the refused ones and the time of the check are written as one value (`session.TokenProjects`), and the two questions have a type each in `cmd/listener` (`sessionScope`, `mailAccess`).
-  `mailAccess` holds two lists: `receives` says of which private projects the session gets messages, and `named`, every project its token names, only whether a result or a notice of a public project is shown to it.
+  `mailAccess` holds two lists, which `visible.Reader` takes as `Projects` and `TokenProjects`: `receives` says of which private projects the session gets messages, and `named`, every project its token names, only whether a result or a notice of a public project is shown to it.
   A caller is judged by the projects Dispatch still allows its token, except about its own session: a token that names the session sees it where one of the projects it was issued for is one of the session's.
 
 - Mail uses the oldest original Dispatch project check that Cipher supplied with that registration or landed role claim, and that check counts for nine minutes.
@@ -1353,9 +1352,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   While a project is private, a `role.undelivered` reaches only a session whose token names each project of its `event_projects` but the event's own, and an edge listener asks for that one too.
   A session without a token gets it where every project of its `event_projects` is public, and the results of a `check.state_changed` by the same rule.
   Where a session's project check is too old, either event waits only if it names a private project.
-  While the list of private projects cannot be read, either event waits, unless a check that still counts already settles it.
+  While no reading of the private projects is young enough to count, either event waits where it names a project, other than its own, whose messages the session does not get (`visible.Judge`), because a session gets both whole where no project is private.
   Of a `check.state_changed` that does not say where its results were recorded (`result_sources`) it then keeps no result, and a `role.undelivered` without `event_projects` is withheld; an edge listener passes both whole.
-  While no reading of the private projects is young enough to count, a `check.state_changed` with a result of another project that the token does not name waits, and so does a `role.undelivered` of such a project's event (`visible.Judge`), because a session gets both whole where no project is private.
   A panic of the code that cuts an event costs that event and not the listener: the session does not get it, and the listener logs its id and type at ERROR.
   The event routes of Dispatch hide less (`contracts.DispatchEventRelationships`): the issues of other projects that the event of an issue, a check result or a comment names.
 

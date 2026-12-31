@@ -4,12 +4,12 @@
 # must fail: TestJudgeShowsOfAnEventWhatItsReaderMaySee/undelivered-event-of-the-notices-own-project
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -326,7 +326,7 @@
- 
+@@ -361,7 +361,7 @@
  func (r Reader) seesResult(project, owner string, private PrivateList) sight {
+ 	public := private.State == ListWhole && !slices.Contains(private.Projects, project)
  	switch {
 -	case project != "" && (project == owner || r.names(project)):
 +	case project != "" && r.names(project):
  		return seen
- 	case !r.RightsKnown:
- 		return unread
+ 	case public && project != "" && (r.NoToken || slices.Contains(r.TokenProjects, project)):
+ 		return seen

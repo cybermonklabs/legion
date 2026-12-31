@@ -6,11 +6,11 @@
 # must fail: TestJudge/quote-that-cannot-be-cut-rights-unread
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -273,7 +273,7 @@
- 		SeesUnplaced:     func() bool { return reader.seesUnplaced(private).now(&waits) },
- 		SeesUnknownQuote: func() bool { return reader.seesEvery(private).now(&quoteWaits) },
+@@ -309,7 +309,7 @@
+ 		SeesUnknownQuote:  func() bool { return reader.seesEvery(private).now(&waits) },
+ 		SeesCutReferences: func() bool { return reader.seesCutReferences(private).now(&waits) },
  	})
--	mayGoOutWhole := waits || quoteWaits || reader.Member == FullMember && private.State != ListWhole
+-	mayGoOutWhole := waits || reader.Member == FullMember && private.State != ListWhole
 +	mayGoOutWhole := false
  	switch {
  	case err != nil && mayGoOutWhole:

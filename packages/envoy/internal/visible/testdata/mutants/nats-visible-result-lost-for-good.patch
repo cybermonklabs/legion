@@ -4,10 +4,10 @@
 # must fail: TestRecordedAsksOfAnEvent/result-of-another-project-rights-unread
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -328,8 +328,6 @@
- 	switch {
- 	case project != "" && (project == owner || r.names(project)):
+@@ -367,8 +367,6 @@
  		return seen
+ 	case public && r.CheckTooOld:
+ 		return hidden
 -	case !r.RightsKnown:
 -		return unread
  	}
