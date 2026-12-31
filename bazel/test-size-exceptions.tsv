@@ -580,7 +580,9 @@
 //packages/envoy/cmd/dispatch:dispatch_test_shard_7	medium	moderate	120
 //packages/envoy/cmd/dispatch:dispatch_test_shard_8	medium	moderate	120
 //packages/envoy/cmd/dispatch:dispatch_test_shard_9	medium	moderate	120
+//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_documents_test	medium	moderate	120	//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	medium	moderate	120
+//packages/envoy/cmd/dispatch:dispatch_twobuild_same_documents_test	medium	moderate	120	//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	medium	moderate	120
 //packages/envoy/cmd/dispatch:dispatch_waiting_write_stop_test	medium	moderate	120	//packages/envoy/cmd/dispatch:dispatch_migrate_bounds_test
 //packages/envoy/cmd/dispatch:issue_create_clients_test	medium	moderate	180

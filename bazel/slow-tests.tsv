@@ -31,6 +31,8 @@
 //packages/envoy/cmd/dispatch:dispatch_full_margin_memory_test	TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound	120	no repair named yet
 //packages/envoy/cmd/dispatch:dispatch_issue_list_test	-	-	moved from //packages/envoy/cmd/dispatch:dispatch_memory_decode_cap_test
 //packages/envoy/cmd/dispatch:dispatch_memory_test	TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound	300	no repair named yet
+//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_documents_test	-	-	moved from //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test
+//packages/envoy/cmd/dispatch:dispatch_twobuild_same_documents_test	-	-	moved from //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test
 //packages/envoy/cmd/dispatch:dispatch_waiting_write_stop_test	-	-	moved from //packages/envoy/cmd/dispatch:dispatch_migrate_bounds_test
 //packages/envoy/cmd/listener:listener_expiry_runs_test	-	-	moved from //packages/envoy/cmd/listener:listener_test_shard_22
 //packages/envoy/infra/eventstore:eventstore_clickhouselive_test	TestABackupRestoresIntoANewStoreOfTwoReplicas	180	no repair named yet
