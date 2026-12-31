@@ -197,6 +197,14 @@ _PARTS = {
         check = _SKIPS_CHECK,
         tags = ["resources:memory:9600"],
     ),
+    "close_decisions_test": _part(
+        ["close_decisions"],
+        check = _SKIPS_CHECK,
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
+    ),
     "close_differential_cold_test": _part(
         ["close_differential_cold"],
         check = _SKIPS_CHECK,
@@ -208,6 +216,54 @@ _PARTS = {
     "close_differential_warm_test": _part(
         ["close_differential_warm"],
         check = _SKIPS_CHECK,
+    ),
+    "close_evidence_test": _part(
+        ["close_evidence"],
+        check = _SKIPS_CHECK,
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
+    ),
+    "close_installs_test": _part(
+        ["close_installs"],
+        check = _SKIPS_CHECK,
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
+    ),
+    "close_matrix_1_test": _part(
+        ["close_matrix_1"],
+        check = _SKIPS_CHECK,
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
+    ),
+    "close_matrix_2_test": _part(
+        ["close_matrix_2"],
+        check = _SKIPS_CHECK,
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
+    ),
+    "close_matrix_3_test": _part(
+        ["close_matrix_3"],
+        check = _SKIPS_CHECK,
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
+    ),
+    "close_requests_test": _part(
+        ["close_requests"],
+        check = _SKIPS_CHECK,
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
     ),
     "ci_failures_test": _part(
         ["ci_failures"],
