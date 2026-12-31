@@ -389,6 +389,10 @@ func (r *runner) settled(it *item) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	it.absent = message.Window
+	if t := r.unshown[it.id]; t != nil && t.answered() {
+		r.log.Error("the model answered the end of a job, and the conversation does not show it", "job", it.id, "turn", t.id)
+		r.told(it)
+	}
 	return true
 }
 

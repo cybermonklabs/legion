@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/launcherwire"
@@ -21,6 +22,7 @@ type sent struct {
 	named        bool
 	inside       bool
 	note         bool
+	unsure       bool
 	prompt       *turn
 	sought       []Sought
 	places       []Place
@@ -33,7 +35,7 @@ func (s *sent) before(other *sent) int {
 	case other.named && !s.named:
 		return 1
 	}
-	return cmp.Or(other.began.Compare(s.began), cmp.Compare(len(other.sought[0].Blocks), len(s.sought[0].Blocks)), s.went.Compare(other.went))
+	return cmp.Or(other.began.Compare(s.began), cmp.Compare(len(other.sought[0].Blocks), len(s.sought[0].Blocks)), s.went.Compare(other.went), strings.Compare(s.id, other.id))
 }
 
 func (r *runner) promptOf(t *turn) *sent {
@@ -126,7 +128,7 @@ func (r *runner) placeOf(s *sent, others []*sent) (place Place, sure, found bool
 		}
 	}
 	m := r.messages[s.id]
-	sure = m == nil || !m.unsure
+	sure = !s.unsure && (m == nil || !m.unsure)
 	for _, other := range others {
 		if s.named || !slices.ContainsFunc(other.places, func(theirs Place) bool { return r.unclaimed(other.id, theirs) && theirs.touches(place) }) {
 			continue
@@ -174,21 +176,30 @@ func (r *runner) prove(s *sent, place Place, sure bool) bool {
 	if first {
 		r.hub.MessageState(s.id, legionacp.MessageSaved)
 		if r.journal.Message(s.id).Unread {
-			r.watchers.Go(func() { r.untilRead(s.id, s.turn, s.conversation, place.Row) })
+			r.watchers.Go(func() { r.untilRead(s.id, s.turn, s.conversation, place) })
 		}
 	}
 	r.notify()
 	return true
 }
 
-func (r *runner) untilRead(id, turn, conversation, row string) {
+func (r *runner) isRead(conversation string, place Place) (bool, error) {
+	for _, id := range []string{place.Row, place.Message} {
+		if places, err := r.program.Shows(conversation, Sought{ID: id, Seen: true}); err != nil || len(places) > 0 {
+			return err == nil, err
+		}
+	}
+	return false, nil
+}
+
+func (r *runner) untilRead(id, turn, conversation string, place Place) {
 	for wait, late := firstLook, 0; late < missedLooks; wait = min(2*wait, slowestLook) {
 		_, over := r.journal.End(turn)
-		places, err := r.program.Shows(conversation, Sought{ID: row, Seen: true})
+		read, err := r.isRead(conversation, place)
 		switch {
 		case err != nil:
 			r.log.Error("look whether the model read a message", "message", id, "error", err)
-		case len(places) > 0:
+		case read:
 			if err := r.failure(r.journal.Seen(id)); err != nil {
 				r.log.Error("the journal does not say that the model read a message", "message", id, "error", err)
 			}
@@ -212,13 +223,15 @@ func (r *runner) untilRead(id, turn, conversation, row string) {
 
 func (r *runner) watchUnread() {
 	for _, id := range r.journal.Unread() {
-		row := ""
-		for held, lines := range r.claims {
-			if slices.ContainsFunc(lines, func(line written) bool { return line.Delivery == id }) {
-				row = held
+		var place Place
+		for _, lines := range r.claims {
+			for _, line := range lines {
+				if line.Delivery == id {
+					place = line.Place
+				}
 			}
 		}
 		turn, conversation := r.journal.Message(id).Turn, r.conversation
-		r.watchers.Go(func() { r.untilRead(id, turn, conversation, row) })
+		r.watchers.Go(func() { r.untilRead(id, turn, conversation, place) })
 	}
 }

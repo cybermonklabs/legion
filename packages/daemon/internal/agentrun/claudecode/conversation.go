@@ -172,7 +172,7 @@ func (r row) places(sought agentrun.Sought) (places []agentrun.Place) {
 	held, before := r.content(), beforeAnother(want)
 	for first := range len(held) - len(want) + 1 {
 		end := first + len(want)
-		if shown := held[first:end]; !reflect.DeepEqual(shown, want) && (end == len(held) || !reflect.DeepEqual(shown, before)) {
+		if shown := held[first:end]; !slices.EqualFunc(shown, want, shows) && (end == len(held) || !slices.EqualFunc(shown, before, shows)) {
 			continue
 		}
 		if len(held) > len(want) {
@@ -181,6 +181,12 @@ func (r row) places(sought agentrun.Sought) (places []agentrun.Place) {
 		places = append(places, place)
 	}
 	return places
+}
+
+func shows(held, wanted any) bool {
+	block, _ := held.(map[string]any)
+	words, _ := block["text"].(string)
+	return reflect.DeepEqual(held, wanted) || strings.HasPrefix(words, lostPicture) && reflect.DeepEqual(wanted, picture)
 }
 
 func beforeAnother(message []any) []any {
@@ -221,6 +227,9 @@ func (r row) content() []any {
 }
 
 var picture any = map[string]any{"type": "image"}
+
+// lostPicture begins the text that Claude Code 2.1.355 writes in the place of a picture that it cannot use.
+const lostPicture = "[Image could not be processed: "
 
 func text(text string) any { return map[string]any{"type": "text", "text": text} }
 

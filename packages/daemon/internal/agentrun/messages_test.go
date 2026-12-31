@@ -1084,6 +1084,10 @@ func TestTheMessageOfATurnIsSavedWhenASteeredOneIsShownFirst(t *testing.T) {
 				v.ended(asked, `{"stopReason":"end_turn"}`)
 				v.saw("m-81: "+first+", by "+ana, "m-82: Read the log., by "+ana, "m-82 is saved", "m-81 is saved")
 				v.steer("m-81", first, legionacp.OutcomeInjected)
+				r.dies()
+				if got := strings.Join(r.view("watch").messages(), "\n"); first != "/compact" && !strings.Contains(got, fmt.Sprintf("%q: %s by %q", "m-81", first, ana)) {
+					t.Fatalf("after a restart the messages are\n%s\nwant m-81 by %s", got, ana)
+				}
 			})
 		})
 	}
