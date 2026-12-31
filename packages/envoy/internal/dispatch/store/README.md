@@ -197,11 +197,18 @@ It fails too while that calibration measured another baseline than the newest of
 A calibration times the migration in three CI jobs, with the race detector on as in the store's tests (`calibration_run_test`); the job with the lowest 20 s figure counts.
 The jobs run where `ci` runs those tests: on the build service while the repository holds its secret, else on the GitHub runner.
 The n s figure is the lower of B × n / T and B + (n − T) / c: the set as built takes B blocks in T s, and c is the time that one more block takes, from a replay of the whole set without its baselines, or of its newest 300 files where those cost more.
-Both T and c count for a machine as busy as that of the reference, because other work on a machine makes each block slower: one set took 7.72 s to 10.35 s on three machines with the same processor and the same count of CPUs.
+Both T and c count for a machine as slow as those of `ci`, because other work on a machine makes each block slower: one set took 7.72 s to 10.35 s on three machines with the same processor and the same count of CPUs.
 The reference is a replay on the busiest machine that a calibration met, at a load average of 112: 1,241,008 blocks in 26.65 s, on which the set as built took 10.35 s for 1,037,501 blocks (`reference` in `cmd/coldmigration/calibration/calibration.go`).
-A record's T and c are multiplied by the reference's time for a block divided by that of the record's own replay, and never by less than 1.
+95 of 100 cases in `ci` take at most `ciOverReference` times as long as on that machine, for the same blocks.
+A record's T and c are multiplied by that ratio and by the reference's time for a block, divided by that of the record's own replay, and never by less than 1.
+So a new ratio changes the bound in force with no new calibration.
 The replay runs no baseline, so a new baseline does not change this factor; but it grows with each migration, so files whose blocks cost another time than those before them move the factor too.
-Measure the reference again after a change of the machines or of the tests' PostgreSQL that changes the time of a block, or when a race-built cold migration of the store's tests in `ci` takes longer than the reference's machine would for the same set.
+No later record replaces the reference, and the command never writes the ratio, which is 1 or more.
+Measure the ratio again after a change of the runner or of the tests' PostgreSQL that changes the time of a block, or when `ci` moves to another class of machine.
+For that, read the time of the case in every `ci` run of a span of days that really ran it, and in the failed runs too, because they are `ci` under load.
+The ratio of one run is its time, less 0.4 s for the copy and the test, over the time of the reference for the same count of blocks: 10.35 s less 28.01 µs for each block that the set lacks.
+For each class of machine, take the ratio that 95 of 100 runs do not pass; the higher of these, and at least 1, is `ciOverReference`.
+The highest ratio is no measure of `ci`, because it only grows with each run that is read.
 Each record names the class of its machine, the processor and the load average before the measurement, for a reader: no program compares them.
 A new baseline needs a new calibration, and so does a change of the machines, of the calibration's test or of the tests' PostgreSQL that makes `coldmigration_test` run longer for the same migrations on the same machine, by more than two runs differ anyway.
 A change that only adds migrations needs none.

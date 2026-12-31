@@ -1,8 +1,8 @@
 // Package calibration is the recorded calibration of a cold migration of Dispatch's migration set:
 // what coldmigration measured where CI runs the store's tests, and the counts of shared-buffer
-// blocks that a cold migration may take for a time. calibration.json holds the calibration in force, which names
-// the newest baseline of the set that it measured. coldmigration writes a record (--calibrate),
-// baseline cut puts it in place, and coldmigration_test takes its bound from it.
+// blocks that a cold migration may take for a time. calibration.json holds the calibration in force,
+// which names the newest baseline of the set that it measured. coldmigration writes a record
+// (--calibrate), baseline cut puts it in place, and coldmigration_test takes its bound from it.
 package calibration
 
 import (
@@ -41,6 +41,8 @@ type Migration struct {
 
 var reference = Migration{Files: 1223, Time: 26_654_960_141, Blocks: 1_241_008}
 
+const ciOverReference = 1.13
+
 func (m Migration) perBlock() float64 {
 	return m.Time.Seconds() / float64(m.Blocks)
 }
@@ -69,16 +71,16 @@ func (r Record) Cost() float64 {
 	return max(r.Replay.perBlock(), r.Newest.perBlock())
 }
 
-// LoadFactor is how many times longer a block of the replay took on the machine of the reference than
-// on the machine of this record, and never less than 1. The other work on a machine makes each block
-// slower, so the figures of a quiet machine would allow a cold migration that takes too long on a busy
-// one. The replay runs no baseline, so a new baseline leaves its time for a block as it is.
+// LoadFactor is how many times longer a block of the replay takes in ci than it took on the machine of
+// this record, and never less than 1. 95 of 100 runs in ci take at most ciOverReference times as long
+// as the machine of the reference. The other work on a machine makes each block slower, so the figures
+// of a quiet machine would allow a cold migration that takes too long on a busy one. The replay runs no
+// baseline, so a new baseline leaves its time for a block as it is.
 func (r Record) LoadFactor() float64 {
-	return max(1, reference.perBlock()/r.Replay.perBlock())
+	return max(1, ciOverReference*reference.perBlock()/r.Replay.perBlock())
 }
 
-// Figure is the count of blocks at which a cold migration takes the given seconds on a machine as busy
-// as that of the reference.
+// Figure is the count of blocks at which a cold migration takes the given seconds in ci.
 func (r Record) Figure(seconds float64) int64 {
 	load := r.LoadFactor()
 	blocks, took := float64(r.Set.Blocks), r.Set.Time.Seconds()*load
