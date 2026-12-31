@@ -637,7 +637,7 @@ func couldWriteAProjection(sql string) bool {
 		return true
 	}
 	const longS = 'ſ'
-	if (strings.Contains(lower, "execute") || strings.Contains(lower, "dblink") ||
+	if (strings.Contains(lower, "dblink") ||
 		strings.Contains(lower, "ts_stat") || strings.Contains(lower, "ts_rewrite") ||
 		strings.Contains(lower, "query_to_xml") || strings.ContainsRune(sql, longS)) &&
 		runsTextAsSQL.MatchString(sql) {
