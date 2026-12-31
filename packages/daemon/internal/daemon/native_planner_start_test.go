@@ -1,22 +1,29 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 // A root's planner is a task of the plan selected for it, and the daemon starts it when Dispatch
 // reports the task ready (applyTaskSnapshot, taskgraph.Decide, launchSelectedTask). Dispatch holds
-// back only a task that produces work until the design is approved (spec R37; Dispatch
+// back only a task that produces work until the design is approved (INFRA-3570 R37; Dispatch
 // RequiresSourceApproval), and the daemon reads neither the approval nor the root's children to
 // start a task. So the planner starts on the selected plan with or without the approval, and a
 // child the root's stop still holds does not hold it. The control: the root's own stop does.
@@ -41,14 +48,25 @@ func TestANativeRootStartsItsPlannerOnItsSelectedPlanWhetherOrNotItsDesignIsAppr
 			if _, err := st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, custodyTestIssue); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := st.Pool().Exec(ctx, `insert into issues (key, project, tree, parent, title, phase, generation, status, rank, last_dispatch_seq, stopped_by)
-				values ($1, 'LEGION', $2, $2, 'the stopped child', 'done', 1, 'in_progress', 'B', 1, $2)`, child, custodyTestIssue); err != nil {
-				t.Fatal(err)
-			}
-			if tc.rootStopped {
-				if _, err := st.Pool().Exec(ctx, `update issues set stopped_by = key where key = $1`, custodyTestIssue); err != nil {
-					t.Fatal(err)
+			stop := func(key, by string, seq int64) {
+				t.Helper()
+				records := record.NewStore()
+				if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+					if _, err := records.MarkStopped(ctx, tx, []string{key}, by); err != nil {
+						return err
+					}
+					_, err := records.HoldStopSeq(ctx, tx, key, by, seq)
+					return err
+				}); err != nil {
+					t.Fatalf("stop %s by %s at its own %d: %v", key, by, seq, err)
 				}
+			}
+			recordtest.Seed(t, st.Pool(), record.Issue{Key: child, Project: "LEGION", Tree: custodyTestIssue, Parent: record.ParentOf(custodyTestIssue),
+				Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: "the stopped child", Generation: 1,
+				Status: "in_progress", DispatchStatus: "in_progress", Rank: "B", LastDispatchSeq: 2}, phase.Done)
+			stop(child, custodyTestIssue, 2)
+			if tc.rootStopped {
+				stop(custodyTestIssue, "OTHER-1", 1)
 			}
 			r := newIssueRig(t)
 			r.sup.store, r.sup.deps.Store = st, st

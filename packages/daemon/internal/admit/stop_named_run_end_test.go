@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// namedStopRun is one row of flow_runs. Step runs are rows of step_starts, which a leave can end
-// while this row stays open; run_end_test.go reads only step_starts.
 type namedStopRun struct {
 	id      int64
 	beganBy string
@@ -77,10 +75,6 @@ func seedNamedStopRun(t *testing.T, pool *pgxpool.Pool, key string) int64 {
 	return id
 }
 
-// namedStopOwnTodo is a person's todo of a stopped issue as Dispatch sends it, with the status
-// changed. personMove derives the change from the record's Dispatch status, which a leave does not
-// rewrite, so after a stop it can say no change where Dispatch says one. The sequence passes the
-// stop's own event, whatever the leave recorded of it.
 func (r *ownerRig) namedStopOwnTodo(key string) {
 	r.t.Helper()
 	recorded := issue(r.t, r.pool, key)
@@ -90,11 +84,6 @@ func (r *ownerRig) namedStopOwnTodo(key string) {
 		PersonActor: "smoke", StatusChanged: true})
 }
 
-// admitReadChild runs an admission pass with what Dispatch's workflow read shows of a child: its
-// todo bound to its parent's task, read at its recorded sequence. The daemon reads that before each
-// pass (daemon/owed_pass.go, daemon/task_admission.go), and this rig reads nothing. Without the
-// read, the admission holds a todo child that is not handed over at its first phase until a read
-// names its parent (the LineFirstPhase read in promoteHolds), so the child never takes a slot.
 func (r *ownerRig) admitReadChild(key string) {
 	r.t.Helper()
 	recorded := issue(r.t, r.pool, key)
@@ -132,8 +121,6 @@ func TestANamedChildsStopEndsItsFlowRunAndItsOwnTodoStartsANewOne(t *testing.T) 
 			for key, parent := range map[string]string{ownerChild: ownerRoot, ownerSibling: ownerRoot, ownerGrandchild: ownerChild, ownerNephew: ownerSibling} {
 				seedMirrorChild(t, rig.pool, key, "in_progress", parent)
 			}
-			// An ended run of each issue lets the admission open the next one whether or not it reads
-			// the issue as begun before flow records.
 			seeded := seedNamedStopRun(t, rig.pool, ownerChild)
 			seedNamedStopRun(t, rig.pool, ownerRoot)
 
@@ -142,16 +129,17 @@ func TestANamedChildsStopEndsItsFlowRunAndItsOwnTodoStartsANewOne(t *testing.T) 
 			settleOwedPasses(t, rig.pool, rig.admission)
 			var reads []string
 			rig.admission.UseTaskReader(func(key string) { reads = append(reads, key) })
-			for _, step := range []struct {
-				id   string
-				fact intake.Fact
-			}{
-				{id: "root-register", fact: intake.GateRegistered{Issue: ownerRoot, ArtifactID: "artifact-root", Version: 1}},
-				{id: "root-approved", fact: intake.DispatchArtifact{Key: ownerRoot, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 1, Actor: alice}},
-			} {
-				if result, err := applyRankedFact(t, context.Background(), rig.pool, "api", step.id, step.fact, rig.admission.engine, rig.admission); err != nil || result.Refusal != nil {
-					t.Fatalf("%s = %+v, %v", step.id, result.Refusal, err)
-				}
+			register := intake.GateRegistered{Issue: ownerRoot, ArtifactID: "artifact-root", Version: 1}
+			if result, err := applyRankedFact(t, context.Background(), rig.pool, "api", "root-register", register, rig.admission.engine, rig.admission); err != nil || result.Refusal != nil {
+				t.Fatalf("root-register = %+v, %v", result.Refusal, err)
+			}
+			settleOwedPasses(t, rig.pool, rig.admission)
+			if slices.Contains(reads, ownerRoot) {
+				t.Fatalf("premise: the admission read the selected work of %s before its design was approved: task reads %v", ownerRoot, reads)
+			}
+			approved := intake.DispatchArtifact{Key: ownerRoot, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 1, Actor: alice}
+			if result, err := applyRankedFact(t, context.Background(), rig.pool, "api", "root-approved", approved, rig.admission.engine, rig.admission); err != nil || result.Refusal != nil {
+				t.Fatalf("root-approved = %+v, %v", result.Refusal, err)
 			}
 			settleOwedPasses(t, rig.pool, rig.admission)
 			if root := issue(t, rig.pool, ownerRoot); root.Status != "in_progress" || root.Awaiting != nil || !slices.Contains(reads, ownerRoot) {

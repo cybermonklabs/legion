@@ -557,16 +557,17 @@ func TestAResumedRootWorksOnAndCannotCloseWhileItsStoppedChildIsOpen(t *testing.
 
 	var reads []string
 	rig.admission.UseTaskReader(func(key string) { reads = append(reads, key) })
-	for _, step := range []struct {
-		id   string
-		fact intake.Fact
-	}{
-		{id: "root-register", fact: intake.GateRegistered{Issue: ownerRoot, ArtifactID: "artifact-root", Version: 1}},
-		{id: "root-approved", fact: intake.DispatchArtifact{Key: ownerRoot, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 1, Actor: alice}},
-	} {
-		if result, err := applyRankedFact(t, context.Background(), rig.pool, "api", step.id, step.fact, rig.admission.engine, rig.admission); err != nil || result.Refusal != nil {
-			t.Fatalf("%s = %+v, %v", step.id, result.Refusal, err)
-		}
+	register := intake.GateRegistered{Issue: ownerRoot, ArtifactID: "artifact-root", Version: 1}
+	if result, err := applyRankedFact(t, context.Background(), rig.pool, "api", "root-register", register, rig.admission.engine, rig.admission); err != nil || result.Refusal != nil {
+		t.Fatalf("root-register = %+v, %v", result.Refusal, err)
+	}
+	settleOwedPasses(t, rig.pool, rig.admission)
+	if slices.Contains(reads, ownerRoot) {
+		t.Fatalf("the admission read the selected work of %s before its design was approved: task reads %v", ownerRoot, reads)
+	}
+	approved := intake.DispatchArtifact{Key: ownerRoot, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 1, Actor: alice}
+	if result, err := applyRankedFact(t, context.Background(), rig.pool, "api", "root-approved", approved, rig.admission.engine, rig.admission); err != nil || result.Refusal != nil {
+		t.Fatalf("root-approved = %+v, %v", result.Refusal, err)
 	}
 	settleOwedPasses(t, rig.pool, rig.admission)
 	root = issue(t, rig.pool, ownerRoot)
