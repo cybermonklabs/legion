@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -88,7 +89,7 @@ func (r listedTodoRig) todoEvent() {
 	}
 }
 
-func newRunningChildTodoRig(t *testing.T, mover dispatch.Actor, statusRole string) listedTodoRig {
+func newRunningChildTodoRig(t *testing.T, mover dispatch.Actor, statusRole string, cursor int64) listedTodoRig {
 	t.Helper()
 	under := map[string]any{"parent": writeRoot, "rank": "B", "labels": []string{}}
 	moved := map[string]any{"parent": writeRoot, "rank": "B", "labels": []string{}}
@@ -99,11 +100,12 @@ func newRunningChildTodoRig(t *testing.T, mover dispatch.Actor, statusRole strin
 		nativeStatusMove(writeChild, 4, dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(writeChild)}, "in_progress", under),
 		nativeStatusMove(writeChild, 5, mover, "todo", moved),
 	}
-	w, _, _ := writeBoard(t, "todo", 5, log, nil)
+	w, client, _ := writeBoard(t, "todo", 5, log, nil)
+	w.dispatch = heldChildLog{client}
 	parent := writeRoot
 	putOutboxIssue(t, w.pool, w.records, record.Issue{Key: writeChild, Tree: writeRoot, Project: "CAPTURE", Title: writeChild,
 		Parent: &parent, Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "todo", Rank: "B",
-		LastDispatchSeq: 4, TodoMoveSeq: 2, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
+		LastDispatchSeq: cursor, TodoMoveSeq: 2, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
 	snapshot := dispatch.WorkflowSnapshot{Issue: writeChild, Project: "CAPTURE", Open: true, Status: "todo", Revision: 5,
 		Parent: &dispatch.WorkflowTaskReference{Issue: writeRoot, TaskKey: "default/child"}}
 	return placedListedTodoRig(t, w, snapshot)
@@ -121,26 +123,27 @@ func TestARunningChildsListedTodoDecidesAsItsOwnEventDoes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			outcome := func(t *testing.T, listingFirst bool) *record.Issue {
+			list := func(t *testing.T, cursor int64, replay int) *record.Issue {
 				t.Helper()
-				r := newRunningChildTodoRig(t, tc.mover, tc.statusRole)
-				if listingFirst {
-					r.listed()
-					got := readIssue(t, r.w.pool, writeChild)
-					if got.Generation != 2 || got.ReadmittedSeq != 5 || got.LastDispatchSeq != 5 {
-						t.Fatalf("the listing alone leaves generation %d, re-admission %d and cursor %d; want generation 2 on its todo at 5",
-							got.Generation, got.ReadmittedSeq, got.LastDispatchSeq)
-					}
-					r.todoEvent()
-				} else {
-					r.todoEvent()
-					r.listed()
+				r := newRunningChildTodoRig(t, tc.mover, tc.statusRole, cursor)
+				listAndWaitForReplay(t, r, replay)
+				got := readIssue(t, r.w.pool, writeChild)
+				if got.Generation != 2 || got.ReadmittedSeq != 5 || got.LastDispatchSeq != 5 {
+					t.Errorf("the listing alone leaves generation %d, re-admission %d and cursor %d; want generation 2 on its todo at 5",
+						got.Generation, got.ReadmittedSeq, got.LastDispatchSeq)
 				}
+				r.todoEvent()
 				return readIssue(t, r.w.pool, writeChild)
 			}
 			var byEvent, byListing *record.Issue
-			t.Run("event first", func(t *testing.T) { byEvent = outcome(t, false) })
-			t.Run("listing first", func(t *testing.T) { byListing = outcome(t, true) })
+			t.Run("event first", func(t *testing.T) {
+				r := newRunningChildTodoRig(t, tc.mover, tc.statusRole, 3)
+				r.todoEvent()
+				r.listed()
+				byEvent = readIssue(t, r.w.pool, writeChild)
+			})
+			t.Run("listing first with the daemon echo pending", func(t *testing.T) { byListing = list(t, 3, 2) })
+			t.Run("listing first with only one status change pending", func(t *testing.T) { list(t, 4, 0) })
 			if byEvent == nil || byListing == nil {
 				t.Fatalf("%s has no record after one of the two orders: event first %v, listing first %v", writeChild, byEvent != nil, byListing != nil)
 			}
@@ -155,6 +158,43 @@ func TestARunningChildsListedTodoDecidesAsItsOwnEventDoes(t *testing.T) {
 					byEvent.Generation, byEvent.ReadmittedSeq, byEvent.LastDispatchSeq)
 			}
 		})
+	}
+}
+
+func listAndWaitForReplay(t *testing.T, r listedTodoRig, want int) {
+	t.Helper()
+	ready := make(chan struct{})
+	r.queue.ready = ready
+	var applied atomic.Int32
+	r.queue.apply = func(context.Context, dispatch.WorkflowSnapshot) error {
+		applied.Add(1)
+		return nil
+	}
+	r.listed()
+	r.queue.mu.Lock()
+	queued := r.queue.issues[writeChild] != nil
+	r.queue.mu.Unlock()
+	close(ready)
+	if queued != (want > 0) {
+		t.Errorf("the listing offered replay = %t, want %d stored events applied", queued, want)
+		if queued {
+			t.FailNow()
+		}
+		return
+	}
+	if want == 0 {
+		return
+	}
+	testwait.Eventually(t, "the issue worker applies every event the listing offered", func() bool {
+		if int(applied.Load()) < want {
+			return false
+		}
+		r.queue.mu.Lock()
+		defer r.queue.mu.Unlock()
+		return len(r.queue.issues) == 0
+	})
+	if got := int(applied.Load()); got != want {
+		t.Errorf("the listing replay applied %d events, want %d", got, want)
 	}
 }
 
@@ -507,6 +547,16 @@ func newProbeRig(t *testing.T, shown string, moves []probeMove, seed func(*recor
 	return heldChildRig{t: t, w: w, queue: queue, snaps: snaps}
 }
 
+type listedChildOutcome struct {
+	generation uint64
+	readmitted int64
+	stoppedBy  string
+	stoppedAt  int64
+	phase      phase.Phase
+	waiting    bool
+	checks     string
+}
+
 // TestProbeListedTodoAgainstItsHistory: each history ends at todo. The listing that reads its end first
 // must leave the child as its own events leave it.
 func TestProbeListedTodoAgainstItsHistory(t *testing.T) {
@@ -515,8 +565,9 @@ func TestProbeListedTodoAgainstItsHistory(t *testing.T) {
 	controller := dispatch.Actor{Kind: "session", ID: "ses-controller"}
 	role := string(claim.RoleController)
 	entered := time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond)
-	wait, err := json.Marshal(record.StoredWait{Entered: entered, EnteredGeneration: 1,
-		Checks: []record.WaitCheck{{ID: "c-child", When: "merge", Answer: "no result", Since: entered}}})
+	openCheck := record.StoredWait{Entered: entered, EnteredGeneration: 1,
+		Checks: []record.WaitCheck{{ID: "c-child", When: "merge", Answer: "no result", Since: entered}}}
+	wait, err := json.Marshal(openCheck)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -524,31 +575,46 @@ func TestProbeListedTodoAgainstItsHistory(t *testing.T) {
 	verifying := func(child *record.Issue) {
 		child.Phase, child.CloseWaitSince, child.CloseWait = phase.Verifying, &entered, wait
 	}
+	reentered := func(at, stoppedAt int64) listedChildOutcome {
+		return listedChildOutcome{generation: 2, readmitted: at, stoppedAt: stoppedAt, phase: phase.Planning}
+	}
+	stopped := listedChildOutcome{generation: 1, stoppedBy: writeChild, stoppedAt: 5, phase: phase.Done}
+	keptCheck := listedChildOutcome{generation: 1, phase: phase.Verifying, waiting: true, checks: string(wait)}
 	for _, tc := range []struct {
 		name  string
 		moves []probeMove
 		seed  func(*record.Issue)
+		want  listedChildOutcome
 	}{
-		{"a agent todo", []probeMove{{seq: 5, by: agent, status: "todo"}}, nil},
-		{"b person todo, agent in_progress, agent todo", []probeMove{{seq: 5, by: person, status: "todo"}, {seq: 6, by: agent, status: "in_progress"}, {seq: 7, by: agent, status: "todo"}}, nil},
-		{"c person backlog, agent todo", []probeMove{{seq: 5, by: person, status: "backlog"}, {seq: 6, by: agent, status: "todo"}}, nil},
-		{"d agent backlog, same agent todo", []probeMove{{seq: 5, by: agent, status: "backlog"}, {seq: 6, by: agent, status: "todo"}}, nil},
-		{"e parent park by the agent, agent todo", []probeMove{{seq: 5, by: agent, status: "backlog", role: "managing_parent"}, {seq: 6, by: agent, status: "todo"}}, nil},
-		{"f person backlog, person todo, agent retitle", []probeMove{{seq: 5, by: person, status: "backlog"}, {seq: 6, by: person, status: "todo"}, {seq: 7, by: agent, status: "todo", title: true}}, nil},
-		{"g agent todo, person in_progress, person todo", []probeMove{{seq: 5, by: agent, status: "todo"}, {seq: 6, by: person, status: "in_progress"}, {seq: 7, by: person, status: "todo"}}, nil},
-		{"h controller backlog, agent todo", []probeMove{{seq: 5, by: controller, status: "backlog", role: role}, {seq: 6, by: agent, status: "todo"}}, nil},
-		{"i person todo", []probeMove{{seq: 5, by: person, status: "todo"}}, nil},
-		{"j person removes the label, person todo", []probeMove{{seq: 5, by: person, status: "in_progress", label: "removed"}, {seq: 6, by: person, status: "todo"}}, labelled},
-		{"k verifying: controller backlog, person todo", []probeMove{{seq: 5, by: controller, status: "backlog", role: role}, {seq: 6, by: person, status: "todo"}}, verifying},
-		{"l verifying: person todo", []probeMove{{seq: 5, by: person, status: "todo"}}, verifying},
-		{"m verifying: controller backlog, controller todo", []probeMove{{seq: 5, by: controller, status: "backlog", role: role}, {seq: 6, by: controller, status: "todo", role: role}}, verifying},
-		{"n agent backlog as managing parent, agent todo", []probeMove{{seq: 5, by: agent, status: "backlog", role: "managing_parent"}, {seq: 6, by: agent, status: "todo"}}, nil},
+		{"a agent todo", []probeMove{{seq: 5, by: agent, status: "todo"}}, nil, listedChildOutcome{generation: 1, phase: phase.Admitted}},
+		{"b person todo, agent in_progress, agent todo", []probeMove{{seq: 5, by: person, status: "todo"}, {seq: 6, by: agent, status: "in_progress"}, {seq: 7, by: agent, status: "todo"}}, nil, reentered(5, 0)},
+		{"c person backlog, agent todo", []probeMove{{seq: 5, by: person, status: "backlog"}, {seq: 6, by: agent, status: "todo"}}, nil, stopped},
+		{"d agent backlog, same agent todo", []probeMove{{seq: 5, by: agent, status: "backlog"}, {seq: 6, by: agent, status: "todo"}}, nil, reentered(6, 5)},
+		{"e parent park by the agent, agent todo", []probeMove{{seq: 5, by: agent, status: "backlog", role: "managing_parent"}, {seq: 6, by: agent, status: "todo"}}, nil, reentered(6, 0)},
+		{"f person backlog, person todo, agent retitle", []probeMove{{seq: 5, by: person, status: "backlog"}, {seq: 6, by: person, status: "todo"}, {seq: 7, by: agent, status: "todo", title: true}}, nil, reentered(6, 0)},
+		{"g agent todo, person in_progress, person todo", []probeMove{{seq: 5, by: agent, status: "todo"}, {seq: 6, by: person, status: "in_progress"}, {seq: 7, by: person, status: "todo"}}, nil, reentered(7, 0)},
+		{"h controller backlog, agent todo", []probeMove{{seq: 5, by: controller, status: "backlog", role: role}, {seq: 6, by: agent, status: "todo"}}, nil, stopped},
+		{"i person todo", []probeMove{{seq: 5, by: person, status: "todo"}}, nil, reentered(5, 0)},
+		{"j person removes the label, person todo", []probeMove{{seq: 5, by: person, status: "in_progress", label: "removed"}, {seq: 6, by: person, status: "todo"}}, labelled, reentered(6, 0)},
+		{"k verifying: controller backlog, person todo", []probeMove{{seq: 5, by: controller, status: "backlog", role: role}, {seq: 6, by: person, status: "todo"}}, verifying, keptCheck},
+		{"l verifying: person todo", []probeMove{{seq: 5, by: person, status: "todo"}}, verifying, reentered(5, 0)},
+		{"m verifying: controller backlog, controller todo", []probeMove{{seq: 5, by: controller, status: "backlog", role: role}, {seq: 6, by: controller, status: "todo", role: role}}, verifying, keptCheck},
+		{"n agent backlog as managing parent, agent todo", []probeMove{{seq: 5, by: agent, status: "backlog", role: "managing_parent"}, {seq: 6, by: agent, status: "todo"}}, nil, reentered(6, 0)},
 	} {
 		for _, shown := range []string{"in_progress", "todo"} {
 			t.Run(tc.name+", record shows "+shown, func(t *testing.T) {
 				t.Parallel()
 				last := tc.moves[len(tc.moves)-1].seq
-				run := func(order string) (out string) {
+				var replay int
+				if len(tc.moves) > 1 {
+					for _, move := range tc.moves {
+						if !move.title {
+							replay++
+						}
+					}
+				}
+				var beforeDelivery listedChildOutcome
+				run := func(order string) (out listedChildOutcome) {
 					t.Run(order, func(t *testing.T) {
 						r := newProbeRig(t, shown, tc.moves, tc.seed)
 						settle := func() {
@@ -558,13 +624,26 @@ func TestProbeListedTodoAgainstItsHistory(t *testing.T) {
 								return len(r.queue.issues) == 0
 							})
 						}
-						view := func() string {
+						view := func() listedChildOutcome {
 							got := readIssue(t, r.w.pool, writeChild)
-							return fmt.Sprintf("gen %d readmitted %d stopped %q at %d %s wait %t %s", got.Generation, got.ReadmittedSeq, got.StoppedBy, got.StopSeq, got.Phase, got.CloseWaitSince != nil, got.CloseWait)
+							out := listedChildOutcome{generation: got.Generation, readmitted: got.ReadmittedSeq,
+								stoppedBy: got.StoppedBy, stoppedAt: got.StopSeq, phase: got.Phase, waiting: got.CloseWaitSince != nil}
+							if len(got.CloseWait) != 0 && string(got.CloseWait) != "null" {
+								var current record.StoredWait
+								if err := json.Unmarshal(got.CloseWait, &current); err != nil {
+									t.Fatalf("decode %s's verification wait: %v", writeChild, err)
+								}
+								encoded, err := json.Marshal(current)
+								if err != nil {
+									t.Fatalf("encode %s's verification wait: %v", writeChild, err)
+								}
+								out.checks = string(encoded)
+							}
+							return out
 						}
 						if order == "listing" {
-							r.listing(last)
-							t.Logf("after the listing: %s", view())
+							listAndWaitForReplay(t, listedTodoRig{t: t, w: r.w, queue: r.queue, seq: last}, replay)
+							beforeDelivery = view()
 						}
 						for _, m := range tc.moves {
 							if order == "prompt" {
@@ -575,7 +654,7 @@ func TestProbeListedTodoAgainstItsHistory(t *testing.T) {
 							hint := intake.IssueHint{Issue: writeChild, Kind: "issue.updated", Event: 1000 + m.seq, Revision: m.seq,
 								Lifecycle: m.label == "removed" || !m.title && (dispatch.Parked(m.status) || m.status == "todo")}
 							if err := r.queue.reconcile(t.Context(), hint); err != nil {
-								t.Logf("event %d: %v", m.seq, err)
+								t.Fatalf("event %d: %v", m.seq, err)
 							}
 							settle()
 						}
@@ -585,7 +664,13 @@ func TestProbeListedTodoAgainstItsHistory(t *testing.T) {
 					return out
 				}
 				prompt, late, listing := run("prompt"), run("late"), run("listing")
-				t.Logf("RESULT %s | shown %s | prompt: %s | late: %s | listing first: %s", tc.name, shown, prompt, late, listing)
+				if prompt != tc.want || late != tc.want {
+					t.Errorf("the event orders left prompt %+v and late %+v, want %+v", prompt, late, tc.want)
+				}
+				if beforeDelivery != late {
+					t.Errorf("the listing without deliveries left %+v; want %+v from late events", beforeDelivery, late)
+				}
+				t.Logf("RESULT %s | shown %s | prompt: %+v | late: %+v | listing first: %+v", tc.name, shown, prompt, late, listing)
 				if listing != prompt && listing != late {
 					t.Errorf("DIFFERS from both event orders")
 				}
