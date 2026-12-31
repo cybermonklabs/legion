@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart, pull taskPull) error {
@@ -52,6 +53,9 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 		begun.StartPull = pull.snapshot()
 	}
 	begun.StartFirst = pull.first
+	if err := e.reviveArchitect(ctx, tx, s.issue, s.workPhase()); err != nil {
+		return err
+	}
 	if role == claim.RoleArchitect {
 		if err := e.startStandingStep(ctx, tx, s, pull); err != nil {
 			return err
@@ -144,6 +148,44 @@ func (e *Engine) startStandingStep(ctx context.Context, tx pgx.Tx, s TaskScope, 
 		return nil
 	}
 	return e.startNamedStep(ctx, tx, s, step, pull)
+}
+
+func (e *Engine) reviveArchitect(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase) error {
+	run, child, err := e.ownArchitectRun(ctx, tx, issue)
+	if err != nil || !child {
+		return err
+	}
+	if run.Claim == nil || run.Claim.State != supervise.StateFailed {
+		return nil
+	}
+	if architectStartQueued(run, at) {
+		return nil
+	}
+	start, err := e.childArchitectStart(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	if err := e.enqueue(ctx, tx, issue.Key, start); err != nil {
+		return err
+	}
+	e.logOnCommit(ctx, "workflow: a child's phase start starts its failed architect again", "issue", issue.Key, "tree", issue.Tree, "phase", at)
+	return nil
+}
+
+func (e *Engine) ownArchitectRun(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.RoleRun, bool, error) {
+	if claim.IsTreeRoot(issue.Key, issue.Tree) {
+		return record.RoleRun{}, false, nil
+	}
+	project, err := claim.ProjectToken(e.cfg.Project)
+	if err != nil {
+		return record.RoleRun{}, false, err
+	}
+	token, err := claim.NewToken(project, issue.Key, claim.RoleArchitect)
+	if err != nil {
+		return record.RoleRun{}, false, nil
+	}
+	run, err := e.store.RoleRun(ctx, tx, token, issue, claim.RoleArchitect)
+	return run, err == nil, err
 }
 
 func architectStartQueued(run record.RoleRun, current phase.Phase) bool {

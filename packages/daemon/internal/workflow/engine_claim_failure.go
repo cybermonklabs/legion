@@ -23,13 +23,12 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	if fact.Role == claim.RoleArchitect && fact.Claim != "" {
-		return intake.Result{}, nil
-	}
-	if claim.IsTreeArchitect(fact.Role, issue.Key, issue.Tree) {
+	if fact.Role == claim.RoleArchitect {
 		if err := e.forgetOwnerTold(ctx, tx, *issue); err != nil {
 			return intake.Result{}, err
 		}
+	}
+	if claim.IsTreeArchitect(fact.Role, issue.Key, issue.Tree) {
 		died := record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Reason: deathReason(fact, false)}
 		if issue.Phase == phase.Done {
 			return intake.Result{}, e.notice(ctx, tx, issue.Key, died)
@@ -48,7 +47,23 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		return intake.Result{}, e.enqueue(ctx, tx, issue.Key, record.ControllerNotice(died))
 	}
 	if fact.Role == claim.RoleArchitect {
-		return intake.Result{}, e.childArchitectFailed(ctx, tx, *issue, fact)
+		if !record.InWorkflow(*issue) {
+			return intake.Result{}, nil
+		}
+		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
+			return intake.Result{}, err
+		}
+		failed := record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Failure: noticeFailure(fact)}
+		restart, err := e.restartFailedOwner(ctx, tx, *issue)
+		switch {
+		case err != nil:
+			return intake.Result{}, err
+		case restart == ownerStopped:
+			e.logOnCommit(ctx, "workflow: the owner of a stopped acceptance failed; nothing starts it", "issue", issue.Key, "tree", issue.Tree)
+			return intake.Result{}, nil
+		}
+		failed.Reason = childRestartReason(*issue, restart)
+		return intake.Result{}, e.notice(ctx, tx, issue.Key, failed)
 	}
 	running := record.RunsAgain(*issue)
 	named := fact.PendingLook != nil && fact.PendingLook.Look > 0
@@ -127,97 +142,6 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	}
 	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: s.at(),
 		Failure: failure, Reason: deathReason(fact, failure != nil)})
-}
-
-func (e *Engine) childArchitectFailed(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.ClaimFailed) error {
-	run, wanted, err := e.failedChildArchitectRun(ctx, tx, issue, fact.Launch)
-	if err != nil || !wanted {
-		return err
-	}
-	if err := e.forgetOwnerTold(ctx, tx, issue); err != nil {
-		return err
-	}
-	failed := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: issue.Phase, Failure: noticeFailure(fact),
-		Reason:                fmt.Sprintf("%s's own architect failed. The daemon retries the failed claim after its retry delay.", issue.Key),
-		ChildArchitectFailure: &record.ChildArchitectFailure{Generation: issue.Generation, Launch: fact.Launch}}
-	if err := e.notice(ctx, tx, issue.Key, failed); err != nil {
-		return err
-	}
-	_, err = e.queueFailedChildArchitect(ctx, tx, issue, run)
-	return err
-}
-
-// RetryFailedChildArchitect repairs a missing start for a failure a previous boot already recorded.
-func (e *Engine) RetryFailedChildArchitect(ctx context.Context, tx pgx.Tx, key string, launch uint64) error {
-	issue, err := e.store.Issue(ctx, tx, key)
-	if err != nil || issue == nil {
-		return err
-	}
-	run, wanted, err := e.failedChildArchitectRun(ctx, tx, *issue, launch)
-	if err != nil || !wanted {
-		return err
-	}
-	_, err = e.queueFailedChildArchitect(ctx, tx, *issue, run)
-	return err
-}
-
-// RetryFailedChildArchitectOf queues the retry of a member's failed architect when the member's tree runs again.
-func (e *Engine) RetryFailedChildArchitectOf(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	if !record.WantsChildArchitect(issue) {
-		return nil
-	}
-	owner, err := record.OwnerClaim(issue)
-	if err != nil {
-		return err
-	}
-	held, err := e.store.RoleRun(ctx, tx, owner, issue, claim.RoleArchitect)
-	if err != nil || held.Claim == nil || held.Claim.State != supervise.StateFailed {
-		return err
-	}
-	run, wanted, err := e.failedChildArchitectRun(ctx, tx, issue, held.Claim.Launch)
-	if err != nil || !wanted {
-		return err
-	}
-	_, err = e.queueFailedChildArchitect(ctx, tx, issue, run)
-	return err
-}
-
-func (e *Engine) failedChildArchitectRun(ctx context.Context, tx pgx.Tx, issue record.Issue, launch uint64) (record.RoleRun, bool, error) {
-	if !record.WantsChildArchitect(issue) {
-		return record.RoleRun{}, false, nil
-	}
-	root, err := e.store.Issue(ctx, tx, issue.Tree)
-	if err != nil || root == nil || record.Stopped(*root) || root.StoppedBy != "" {
-		return record.RoleRun{}, false, err
-	}
-	owner, err := record.OwnerClaim(issue)
-	if err != nil {
-		return record.RoleRun{}, false, err
-	}
-	run, err := e.store.RoleRun(ctx, tx, owner, issue, claim.RoleArchitect)
-	if err != nil || run.Claim == nil || run.Claim.State != supervise.StateFailed || (run.Claim.Tree != issue.Tree && run.Claim.Tree != issue.Key) ||
-		run.Claim.Launch != launch || run.Claim.StopHolds() || ActingStop(run, *root) != 0 {
-		return record.RoleRun{}, false, err
-	}
-	return run, true, nil
-}
-
-func (e *Engine) queueFailedChildArchitect(ctx context.Context, tx pgx.Tx, issue record.Issue, run record.RoleRun) (ownerRestart, error) {
-	for _, queued := range run.Queued {
-		start := queued.Request
-		if start.Tree != issue.Tree || !start.StartsWork() || start.Phase != "" || start.RuleResume || start.FirstMessage {
-			continue
-		}
-		if start.RetryFailedLaunch != nil && *start.RetryFailedLaunch == run.Claim.Launch {
-			return ownerStartQueued, nil
-		}
-	}
-	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleArchitect,
-		Generation: issue.Generation, RetryFailedLaunch: new(run.Claim.Launch)}
-	if err := e.enqueue(ctx, tx, issue.Key, start); err != nil {
-		return ownerLeft, err
-	}
-	return ownerRestarted, nil
 }
 
 func workerLostKey(issue string, worker claim.Token, startRow int64) string {
