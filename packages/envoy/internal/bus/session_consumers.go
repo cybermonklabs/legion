@@ -279,17 +279,12 @@ func (s *SessionConsumers) SubscribeReplies(subject string, handler nats.MsgHand
 	return err
 }
 
-// SubscribeCopies subscribes copies, a channel the subscription shares with others, to subject on
-// the connection the pulls send on now (Pull). nats.go drops a message that finds copies full. The
-// subscription stays with that connection: one the client replaces is closed with it, and IsValid
-// then reads false.
-func (s *SessionConsumers) SubscribeCopies(subject string, copies chan *nats.Msg) (*nats.Subscription, error) {
-	return s.client.Connection().ChanSubscribe(subject, copies)
+// SubscribeCopies subscribes handle to subject on the connection the pulls send on now (Pull), as
+// an asynchronous subscription, whose messages ReadDelivered waits for. The subscription stays with
+// that connection: one the client replaces is closed with it, and IsValid then reads false.
+func (s *SessionConsumers) SubscribeCopies(subject string, handle nats.MsgHandler) (*nats.Subscription, error) {
+	return s.client.Connection().Subscribe(subject, handle)
 }
-
-// PayloadLimit is the largest message the server takes, as the client last read it from the
-// connection the pulls send on, 0 before the client's first connect.
-func (s *SessionConsumers) PayloadLimit() int64 { return s.client.PayloadLimit() }
 
 // FixedNames says whether the session consumers have fixed names (SessionConsumerName): a relay
 // knows a fixed name before its restart reads the consumer.
@@ -535,7 +530,8 @@ func restartOptionsOf(options []RestartOption) restartOptions {
 // that replicates reports its last delivery as its replicas applied it, which can trail the messages
 // it counts as awaiting an acknowledgement; where the read counts more of them than deliveries above
 // its ack floor, the restart reads the consumer again, every 10 ms for up to 250 ms, before it asks
-// held. The option implies RestartDeferred, and a start that keeps the consumer under it has
+// held. The option implies RestartDeferred. A start that keeps the consumer under it with no message
+// put back, as no message awaits an acknowledgement or held said the caller holds their copies, has
 // AdoptedRequests set.
 func RestartAdopting(held func(ctx context.Context, pending PendingDeliveries) bool) RestartOption {
 	return func(opts *restartOptions) { opts.held, opts.deferred = held, true }
@@ -836,7 +832,7 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 	}
 	s.setPendingStart(name, 0)
 	s.takeBackRestartRecord(ctx, sessionID, name, 0)
-	start := SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, FirstSeq: state.firstSeq, LastSeq: state.lastSeq, Redeliver: redeliver, Requeued: info.NumAckPending, HeldThrough: heldThrough, AdoptedRequests: opts.held != nil}.withPrior(info)
+	start := SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, FirstSeq: state.firstSeq, LastSeq: state.lastSeq, Redeliver: redeliver, Requeued: info.NumAckPending, HeldThrough: heldThrough, AdoptedRequests: opts.held != nil && (!redeliver || heldThrough != 0)}.withPrior(info)
 	if heldThrough != 0 {
 		start.Requeued = 0
 	}

@@ -104,7 +104,7 @@ func TestTheRelayCaptureAnswersEachCopyOfARangeOrNone(t *testing.T) {
 				c.record(deliveryCopy(t, c, consumer, seq, []byte("copy")))
 			}
 			if row.other {
-				other, err := c.consumers.SubscribeCopies(c.prefix+".another."+consumer, make(chan *natsgo.Msg, 1))
+				other, err := c.consumers.SubscribeCopies(c.prefix+".another."+consumer, func(*natsgo.Msg) {})
 				if err != nil {
 					t.Fatalf("subscribe another inbox: %v", err)
 				}
@@ -114,7 +114,7 @@ func TestTheRelayCaptureAnswersEachCopyOfARangeOrNone(t *testing.T) {
 			}
 			if row.late > 0 {
 				msg := deliveryCopy(t, c, consumer, row.late, []byte("copy"))
-				time.AfterFunc(50*time.Millisecond, func() { c.copies <- msg })
+				time.AfterFunc(50*time.Millisecond, func() { c.offer(msg) })
 			}
 			requireCopies(t, c, consumer, 0, row.through, row.want)
 		})
@@ -123,7 +123,7 @@ func TestTheRelayCaptureAnswersEachCopyOfARangeOrNone(t *testing.T) {
 
 // The capture keeps the copies of each consumer's last relayCaptureDepth deliveries, none older
 // than relayCaptureMaxAge, and holds at most relayCaptureBytes in all: the copies it keeps, and the
-// deliveries its channel can hold at the server's max payload. A range that reaches past what it
+// copies its queue holds for it to record, counted by size. A range that reaches past what it
 // keeps is not held, so the relay's restart does not adopt the consumer's requests on it
 // (TestARelayStartPastTheCaptureBoundMakesTheConsumerAgain).
 func TestTheRelayCaptureKeepsAtMost64CopiesFor60sIn64MiB(t *testing.T) {
@@ -136,20 +136,21 @@ func TestTheRelayCaptureKeepsAtMost64CopiesFor60sIn64MiB(t *testing.T) {
 	c := runningCapture(t, consumers, fake)
 
 	t.Run("queue", func(t *testing.T) {
-		payload := consumers.PayloadLimit()
-		if payload <= 0 {
-			t.Fatalf("UNKNOWN: the connection reports a max payload of %d, so the channel's size checks nothing", payload)
+		if relayCaptureQueueBytes+relayCaptureHeldBytes != relayCaptureBytes {
+			t.Fatalf("the queue holds %d bytes and the copies %d, want %d in all", relayCaptureQueueBytes, relayCaptureHeldBytes, relayCaptureBytes)
 		}
-		if queued := int64(cap(c.copies)) * payload; queued+int64(c.heldBytes) > relayCaptureBytes || cap(c.copies) < 1 {
-			t.Fatalf("the capture's channel holds %d deliveries of up to %d bytes beside %d bytes of copies, want at least one and %d bytes in all at most", cap(c.copies), payload, c.heldBytes, relayCaptureBytes)
+		stopped := newRelayCapture(consumers, c.prefix, fake, logging.NewWithWriter("test", io.Discard))
+		const queued = 16
+		data := bytes.Repeat([]byte("q"), relayCaptureQueueBytes/queued-1024)
+		for seq := uint64(1); seq <= queued+1; seq++ {
+			stopped.offer(&natsgo.Msg{Subject: "notifications.agent.ses_queued", Data: data, Reply: fmt.Sprintf("$JS.ACK.%s.s-ses_queued.1.%d.%d.0.0", bus.Stream, 1000+seq, seq)})
 		}
-		for _, row := range []struct {
-			payload         int64
-			queue, holdsMiB int
-		}{{0, 16, 48}, {1 << 20, 16, 48}, {8 << 20, 2, 48}, {32 << 20, 1, 32}, {64 << 20, 1, 0}} {
-			if queue, held := relayCaptureQueue(row.payload); queue != row.queue || held != row.holdsMiB<<20 {
-				t.Errorf("at a max payload of %d the channel holds %d deliveries and the copies %d bytes, want %d and %d MiB", row.payload, queue, held, row.queue, row.holdsMiB)
-			}
+		if len(stopped.copies) != queued || stopped.queued.Load() > relayCaptureQueueBytes {
+			t.Fatalf("a capture that records nothing queues %d copies of %d bytes, %d bytes in all; want %d copies and at most %d bytes", len(stopped.copies), len(data), stopped.queued.Load(), queued, relayCaptureQueueBytes)
+		}
+		stopped.drainCopies()
+		if len(stopped.copies) != 0 || stopped.queued.Load() != 0 {
+			t.Fatalf("after its queue is read the capture counts %d copies and %d bytes queued, want none", len(stopped.copies), stopped.queued.Load())
 		}
 	})
 
@@ -193,10 +194,69 @@ func TestTheRelayCaptureKeepsAtMost64CopiesFor60sIn64MiB(t *testing.T) {
 		c.mu.Lock()
 		kept := c.bytes
 		c.mu.Unlock()
-		if kept > c.heldBytes || kept < 40<<20 {
-			t.Fatalf("the capture keeps %d bytes, want the one copy of 40 MiB and no more than %d", kept, c.heldBytes)
+		if kept > relayCaptureHeldBytes || kept < 40<<20 {
+			t.Fatalf("the capture keeps %d bytes, want the one copy of 40 MiB and no more than %d", kept, relayCaptureHeldBytes)
 		}
 	})
+}
+
+// One stored message on a subject many sessions follow reaches each of their requests at once, so
+// the capture takes a copy for each consumer in one burst. It holds every copy.
+func TestTheRelayCaptureHoldsEachCopyOfOneMessageToManySessions(t *testing.T) {
+	t.Parallel()
+	const sessions = 128
+	url := testnats.URL(t)
+	ctx := testwait.Context(t)
+	owner, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("connect the stream's owner: %v", err)
+	}
+	t.Cleanup(owner.Close)
+	consumers, lost := captureConsumers(t, url), captureConsumers(t, url)
+	c := runningCapture(t, consumers, clock.Real())
+	shared := []string{contracts.LegacyAgentSubject("ses_fan_out_shared")}
+	names := make([]string, sessions)
+	pulls := make([]*bus.SessionPull, sessions)
+	for i := range sessions {
+		sessionID := fmt.Sprintf("ses_fan_out_%d", i)
+		made, err := consumers.Ensure(ctx, sessionID, shared, 0)
+		if err != nil {
+			t.Fatalf("ensure %s: %v", sessionID, err)
+		}
+		names[i] = made.Name
+		c.want(made.Name, true)
+		inbox, _ := c.inbox(made.Name, time.Now())
+		if pulls[i], err = lost.Pull(ctx, sessionID, made.Name, bus.PullInbox(inbox)); err != nil {
+			t.Fatalf("pull %s as the lost relay: %v", sessionID, err)
+		}
+		t.Cleanup(pulls[i].Stop)
+		waitForWaitingRequest(t, consumers, sessionID)
+	}
+	ack, err := owner.JS().Publish(shared[0], []byte("to every session"))
+	if err != nil {
+		t.Fatalf("store the shared message: %v", err)
+	}
+	for i, pull := range pulls {
+		if msg, err := pull.Next(ctx); err != nil || msg.StreamSeq != ack.Sequence {
+			t.Fatalf("the lost relay's request of %s took %v (%v), want the shared message at %d", names[i], msg, err, ack.Sequence)
+		}
+	}
+	if err := consumers.ReadDelivered(ctx); err != nil {
+		t.Fatalf("read what the capture's connection was sent: %v", err)
+	}
+	if !c.drain(ctx) {
+		t.Fatalf("the capture did not read its queue")
+	}
+	pending := bus.PendingDeliveries{LastConsumer: 1, LastStream: ack.Sequence, Messages: 1}
+	missing := 0
+	for _, name := range names {
+		if _, held, _ := c.copiesHeld(name, pending); !held {
+			missing++
+		}
+	}
+	if missing > 0 {
+		t.Fatalf("the capture holds no copy of the shared message for %d of %d consumers, want a copy for each", missing, sessions)
+	}
 }
 
 // A relay start adopts a consumer's waiting requests where the capture holds a copy of each

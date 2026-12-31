@@ -48,7 +48,7 @@ func TestTheHubGrantAdmitsTheAdoptedRelayInbox(t *testing.T) {
 	}
 	lineage := relayInboxPrefix(adopter.NewInbox()) + "." + newRelayInbox() + "." + created.Name
 	copies := make(chan *natsgo.Msg, 8)
-	if _, err := adopter.SubscribeCopies(lineage+".*", copies); err != nil {
+	if _, err := adopter.SubscribeCopies(lineage+".*", func(msg *natsgo.Msg) { copies <- msg }); err != nil {
 		t.Fatalf("subscribe the capture below the lineage's inbox: %v", err)
 	}
 	lostPull, err := lost.Pull(ctx, session, created.Name, bus.PullInbox(lineage))
@@ -92,7 +92,7 @@ func TestTheHubGrantAdmitsTheAdoptedRelayInbox(t *testing.T) {
 	if found := hub.violations(t); len(found) > 0 {
 		t.Fatalf("the hub server logged permissions violations: %v", found)
 	}
-	if _, err := adopter.SubscribeCopies("_DENIED_CONTROL.>", make(chan *natsgo.Msg, 1)); err != nil {
+	if _, err := adopter.SubscribeCopies("_DENIED_CONTROL.>", func(*natsgo.Msg) {}); err != nil {
 		t.Fatalf("subscribe the control: %v", err)
 	}
 	testwait.Until(t, "the hub server to log the control's refused subscription", func() (string, bool) {

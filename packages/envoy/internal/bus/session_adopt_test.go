@@ -51,7 +51,7 @@ func newAdoptRigAcking(t *testing.T, session string, ackWait time.Duration) *ado
 	}
 	r.name = created.Name
 	r.inbox = adopter.NewInbox() + "." + created.Name
-	if _, err := adopter.SubscribeCopies(r.inbox+".*", r.copies); err != nil {
+	if _, err := adopter.SubscribeCopies(r.inbox+".*", func(msg *nats.Msg) { r.copies <- msg }); err != nil {
 		t.Fatalf("subscribe the copies: %v", err)
 	}
 	return r

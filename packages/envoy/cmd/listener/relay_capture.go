@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -15,14 +16,15 @@ import (
 )
 
 const (
-	relayCaptureDepth          = 64
-	relayCaptureBytes          = 64 << 20
-	relayCaptureQueueBytes     = 16 << 20
-	relayCaptureDefaultPayload = 1 << 20
-	relayCaptureMaxAge         = bus.SessionConsumerAckWait
-	relayHeldWait              = 250 * time.Millisecond
-	relayHeldPoll              = 10 * time.Millisecond
-	relayAdoptMargin           = 5 * time.Second
+	relayCaptureDepth      = 64
+	relayCaptureBytes      = 64 << 20
+	relayCaptureQueueBytes = 16 << 20
+	relayCaptureHeldBytes  = relayCaptureBytes - relayCaptureQueueBytes
+	relayCaptureQueueDepth = 1 << 16
+	relayCaptureMaxAge     = bus.SessionConsumerAckWait
+	relayHeldWait          = 250 * time.Millisecond
+	relayHeldPoll          = 10 * time.Millisecond
+	relayAdoptMargin       = 5 * time.Second
 )
 
 type relayCapture struct {
@@ -31,7 +33,7 @@ type relayCapture struct {
 	clock     clock.Clock
 	logger    *logging.Logger
 	copies    chan *nats.Msg
-	heldBytes int
+	queued    atomic.Int64
 	drains    chan chan struct{}
 
 	mu        sync.Mutex
@@ -61,26 +63,34 @@ type capturedCopy struct {
 }
 
 func newRelayCapture(consumers *bus.SessionConsumers, prefix string, clk clock.Clock, logger *logging.Logger) *relayCapture {
-	queue, heldBytes := relayCaptureQueue(consumers.PayloadLimit())
 	return &relayCapture{
 		consumers: consumers,
 		prefix:    prefix,
 		clock:     clk,
 		logger:    logger,
-		copies:    make(chan *nats.Msg, queue),
-		heldBytes: heldBytes,
+		copies:    make(chan *nats.Msg, relayCaptureQueueDepth),
 		drains:    make(chan chan struct{}),
 		wanted:    map[string]bool{},
 		held:      map[string]*capturedConsumer{},
 	}
 }
 
-func relayCaptureQueue(maxPayload int64) (deliveries, heldBytes int) {
-	if maxPayload <= 0 {
-		maxPayload = relayCaptureDefaultPayload
+func (c *relayCapture) offer(msg *nats.Msg) {
+	size := int64(msg.Size())
+	if c.queued.Add(size) > relayCaptureQueueBytes {
+		c.queued.Add(-size)
+		return
 	}
-	queued := max(1, relayCaptureQueueBytes/maxPayload)
-	return int(queued), int(max(0, relayCaptureBytes-queued*maxPayload))
+	select {
+	case c.copies <- msg:
+	default:
+		c.queued.Add(-size)
+	}
+}
+
+func (c *relayCapture) take(msg *nats.Msg) {
+	c.queued.Add(-int64(msg.Size()))
+	c.record(msg)
 }
 
 func (c *relayCapture) run(ctx context.Context) {
@@ -89,7 +99,7 @@ func (c *relayCapture) run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case msg := <-c.copies:
-			c.record(msg)
+			c.take(msg)
 		case drained := <-c.drains:
 			c.drainCopies()
 			close(drained)
@@ -101,7 +111,7 @@ func (c *relayCapture) drainCopies() {
 	for {
 		select {
 		case msg := <-c.copies:
-			c.record(msg)
+			c.take(msg)
 		default:
 			return
 		}
@@ -150,10 +160,10 @@ func (c *relayCapture) record(msg *nats.Msg) {
 	}
 	held.last = meta.Sequence.Consumer
 	size := msg.Size()
-	for len(held.copies) > 0 && (len(held.copies) >= relayCaptureDepth || c.bytes+size > c.heldBytes) {
+	for len(held.copies) > 0 && (len(held.copies) >= relayCaptureDepth || c.bytes+size > relayCaptureHeldBytes) {
 		c.dropFirstLocked(held)
 	}
-	if c.bytes+size > c.heldBytes {
+	if c.bytes+size > relayCaptureHeldBytes {
 		return
 	}
 	held.copies = append(held.copies, capturedCopy{msg: msg, sequence: meta.Sequence.Consumer, stream: meta.Sequence.Stream, size: size, at: now})
@@ -298,7 +308,7 @@ func (c *relayCapture) subscribeLocked(consumer string, now time.Time) {
 		held = &capturedConsumer{}
 		c.held[consumer] = held
 	}
-	sub, err := c.consumers.SubscribeCopies(c.subjectLocked(consumer)+".*", c.copies)
+	sub, err := c.consumers.SubscribeCopies(c.subjectLocked(consumer)+".*", c.offer)
 	if err != nil {
 		held.sub = nil
 		if now.Sub(c.refusedAt) >= time.Minute {
