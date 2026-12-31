@@ -239,12 +239,13 @@ func (s *Server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	id, login := r.PathValue("id"), model.CanonicalLogin(actor.ID)
-	decision, state, decide := cipher.Decision{Approver: login}, "", client.Deny
+	decision, state := cipher.Decision{Approver: login}, ""
+	var decide func(ctx context.Context, recordID string, d cipher.Decision, browser bool) (json.RawMessage, error)
 	switch body := core.V2BodyArm(r).(type) {
 	case credentialRequestApproveV2Input:
 		decision.Code, decision.Scopes, state, decide = body.Code, body.Scopes, body.State, client.Approve
 	case credentialRequestDenyV2Input:
-		decision.Code, state = body.Code, body.State
+		decision.Code, state, decide = body.Code, body.State, client.Deny
 	case credentialRequestDismissV2Input:
 		state = body.State
 	default:

@@ -116,6 +116,7 @@ func (s *Server) putSpecSourceFrom(w http.ResponseWriter, r *http.Request, input
 		return
 	}
 	s.Publish(r.Context(), event)
+	source.CreatedBy = core.VisibleActor(r.Context(), source.Project, source.CreatedBy)
 	core.WriteJSON(w, http.StatusOK, source)
 }
 
@@ -124,7 +125,11 @@ func querySpecSources(ctx context.Context, q core.Queryer, clause string, args .
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.SpecSource, error) { return scanSpecSource(row) })
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.SpecSource, error) {
+		source, err := scanSpecSource(row)
+		source.CreatedBy = core.VisibleActor(ctx, source.Project, source.CreatedBy)
+		return source, err
+	})
 }
 
 func (s *Server) listProjectSpecSources(w http.ResponseWriter, r *http.Request) {
