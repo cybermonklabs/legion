@@ -125,27 +125,25 @@ func TestACarriedApprovalIsRecordedAsACarry(t *testing.T) {
 	apitest.ReviewDocument(t, handler, spec, "alice", "changes_requested", "Name the rollback path.")
 	requireRecordedCarry(t, handler, issue.Key, spec, 8, "artifact.changes_requested", "person", "null")
 
-	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/reviews", nil, "alice")
+	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/reviews", nil, "alice")
 	if listed.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/me/reviews: status=%d body=%s", listed.Code, listed.Body.String())
+		t.Fatalf("GET /api/v2/me/reviews: status=%d body=%s", listed.Code, listed.Body.String())
 	}
-	rows := apitest.DecodeBody[struct {
-		Rows []map[string]json.RawMessage `json:"rows"`
-	}](t, listed).Rows
+	rows := apitest.DecodeBody[core.PageForTest[map[string]json.RawMessage]](t, listed).Items
 	byVersion := make(map[string]map[string]json.RawMessage, len(rows))
 	for _, row := range rows {
 		byVersion[string(row["version"])] = row
 	}
 	wants := []struct{ version, carries string }{{"1", "null"}, {"3", "1"}, {"5", "1"}, {"6", "null"}, {"7", "null"}, {"8", "null"}}
 	if len(rows) != len(wants) || len(byVersion) != len(wants) {
-		t.Fatalf("GET /api/v1/me/reviews lists %d reviews of %d versions, want one of each of versions 1, 3, 5, 6, 7 and 8: %s", len(rows), len(byVersion), listed.Body.String())
+		t.Fatalf("GET /api/v2/me/reviews lists %d reviews of %d versions, want one of each of versions 1, 3, 5, 6, 7 and 8: %s", len(rows), len(byVersion), listed.Body.String())
 	}
 	for _, want := range wants {
 		row, present := byVersion[want.version]
 		if !present {
-			t.Fatalf("GET /api/v1/me/reviews lists no review of version %s: %s", want.version, listed.Body.String())
+			t.Fatalf("GET /api/v2/me/reviews lists no review of version %s: %s", want.version, listed.Body.String())
 		}
-		where := "the review of version " + want.version + " on GET /api/v1/me/reviews"
+		where := "the review of version " + want.version + " on GET /api/v2/me/reviews"
 		if got := apitest.CarriesVersionOf(t, where, row); got != want.carries {
 			t.Fatalf("%s holds carries_version %s, want %s", where, got, want.carries)
 		}
