@@ -1165,11 +1165,11 @@ export function RunHead({
 }): ReactNode {
   return (
     <div
-      className={`flex min-w-0 shrink-0 items-start gap-3 border-b px-3 py-2 md:items-center ${borderDefault}`}
+      className={`flex min-w-0 shrink-0 flex-wrap items-start gap-x-3 gap-y-2 border-b px-3 py-2 md:items-center ${borderDefault}`}
       data-plan-head=""
     >
       <h2
-        className={`min-w-0 flex-1 text-sm font-semibold md:flex md:items-baseline md:gap-2 ${textPrimaryOnSurface}`}
+        className={`min-w-[min(100%,12rem)] flex-1 text-sm font-semibold md:flex md:items-baseline md:gap-2 ${textPrimaryOnSurface}`}
       >
         <span className="line-clamp-2 md:block md:min-w-0 md:truncate">{title}</span>
         {issue === undefined ? null : (

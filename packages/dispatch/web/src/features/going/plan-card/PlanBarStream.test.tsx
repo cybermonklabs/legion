@@ -189,3 +189,15 @@ test("a table in an answer's words lets each cell wrap down to 6em, so three col
     bar.restore();
   }
 });
+
+test("on a phone the bar's run head keeps its title readable: its buttons wrap under the title", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    const head = document.querySelector<HTMLElement>("[data-plan-head]");
+    expect(head?.className.split(/\s+/u)).toContain("flex-wrap");
+    expect(head?.querySelector("h2")?.className.split(/\s+/u)).toContain("min-w-[min(100%,12rem)]");
+  } finally {
+    bar.restore();
+  }
+});
