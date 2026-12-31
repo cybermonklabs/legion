@@ -28,7 +28,7 @@ func storedAttempt(run int64, attempt int, branch, status, conclusion string, st
 		RunStartedAt: &start, UpdatedAt: nineAt(updated)}
 }
 
-type runReads struct{ listings, attempts atomic.Int32 }
+type runReads struct{ listings, attempts, jobs, failedJobs atomic.Int32 }
 
 func runsGitHub(t *testing.T, counts *runReads) mergebotgithub.Reads {
 	t.Helper()
@@ -47,6 +47,11 @@ func runsGitHub(t *testing.T, counts *runReads) mergebotgithub.Reads {
 		"runs/31/attempts/2/jobs": `{"total_count":1,"jobs":[{"name":"` + mergebot.CICheck + `","head_sha":"` + head + `","run_attempt":2,"status":"completed",` +
 			`"conclusion":"success","check_run_url":"https://api.github.com/repos/acme/widgets/check-runs/3101","steps":[{"name":"Set up job","status":"completed","conclusion":"success"}]}]}`,
 	}
+	failedJobs := map[string]int{
+		"runs/32/attempts/1/jobs":  http.StatusNotFound,
+		"runs/33/attempts/1/jobs":  http.StatusForbidden,
+		"runs/702/attempts/1/jobs": http.StatusNotFound,
+	}
 	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
 		path := strings.TrimPrefix(r.URL.Path, "/repos/"+repo+"/actions/")
 		switch {
@@ -60,10 +65,16 @@ func runsGitHub(t *testing.T, counts *runReads) mergebotgithub.Reads {
 			}
 			_, _ = fmt.Fprintf(w, `{"total_count":1,"workflow_runs":[`+item+`]}`, r.URL.Query().Get("head_sha"))
 		case attempts[path] != "":
-			if !strings.HasSuffix(path, "/jobs") {
+			if strings.HasSuffix(path, "/jobs") {
+				counts.jobs.Add(1)
+			} else {
 				counts.attempts.Add(1)
 			}
 			_, _ = fmt.Fprint(w, attempts[path])
+		case failedJobs[path] != 0:
+			counts.failedJobs.Add(1)
+			w.WriteHeader(failedJobs[path])
+			_, _ = fmt.Fprintf(w, `{"message":%q}`, http.StatusText(failedJobs[path]))
 		default:
 			t.Errorf("unexpected read %s", r.URL)
 			w.WriteHeader(http.StatusNotFound)
@@ -231,5 +242,74 @@ func TestMergeGroupRunsKeepTheStoredCompletedAttemptsForALaterGitHubRead(t *test
 		if listings, attempts := counts.listings.Swap(0), counts.attempts.Swap(0); listings != wantListings || attempts != 0 {
 			t.Errorf("pass %d sent %d runs listings and %d attempt reads, want %d and 0", pass+1, listings, attempts, wantListings)
 		}
+	}
+}
+
+// OwnCI reads the pass again from GitHub's listing where the jobs read of a run from a whole stored
+// answer answers not found (a run GitHub no longer has, which the record keeps), and gives main's
+// fact for that listing; a later stored answer that holds the run reads GitHub with no failed jobs
+// read. A jobs read GitHub refuses is no such answer: it stays unread on that pass with no listing,
+// as main's failed jobs read does. Mutants: no second read on that pass (the first call is unread);
+// the run kept in later stored answers (the second call fails a jobs read again); any failed jobs
+// read taken as not found (the refused case lists).
+func TestOwnCIReadsGitHubWhereGitHubDoesNotFindAStoredRun(t *testing.T) {
+	t.Parallel()
+	passed := mergebot.OwnCI{State: mergebot.OwnCIPassed, Run: 31}
+	refused := mergebot.OwnCI{State: mergebot.OwnCIUnread, Run: 33, Why: "jobs"}
+	for _, tc := range []struct {
+		name                   string
+		run                    int64
+		want                   [2]mergebot.OwnCI
+		listings, jobs, failed [2]int32
+	}{
+		{"a run GitHub does not find", 32, [2]mergebot.OwnCI{passed, passed}, [2]int32{1, 1}, [2]int32{1, 0}, [2]int32{1, 0}},
+		{"a run whose jobs GitHub refuses", 33, [2]mergebot.OwnCI{refused, refused}, [2]int32{0, 0}, [2]int32{0, 0}, [2]int32{1, 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var counts runReads
+			held := []cievents.StoredAttempt{
+				storedAttempt(31, 1, "feature", "completed", "failure", 0, 10), storedAttempt(31, 2, "feature", "completed", "success", 20, 30),
+				storedAttempt(tc.run, 1, "feature", "completed", "success", 40, 50),
+			}
+			reads := runsGitHub(t, &counts).WithStoredRuns(func(context.Context, string, string, string) (cievents.StoredRuns, error) {
+				return cievents.StoredRuns{Attempts: held, Whole: true}, nil
+			})
+			for call := range 2 {
+				if got := reads.OwnCI(t.Context(), repo, 7, head, "main"); !reflect.DeepEqual(got, tc.want[call]) {
+					t.Errorf("call %d answered %+v, want %+v", call+1, got, tc.want[call])
+				}
+				listings, jobs, failed := counts.listings.Swap(0), counts.jobs.Swap(0), counts.failedJobs.Swap(0)
+				if listings != tc.listings[call] || jobs != tc.jobs[call] || failed != tc.failed[call] {
+					t.Errorf("call %d sent %d runs listings, %d jobs reads and %d failed jobs reads, want %d, %d and %d",
+						call+1, listings, jobs, failed, tc.listings[call], tc.jobs[call], tc.failed[call])
+				}
+			}
+		})
+	}
+}
+
+// EventRun reads EventRuns once the bound run's jobs read (RunJobs) answered not found, though the
+// whole stored answer still holds the run: the record keeps a run GitHub no longer has, and main's
+// listing decides it. Mutant: the run kept in later stored answers (the second EventRun sends no
+// listing and answers the stored run).
+func TestEventRunReadsGitHubOnceGitHubDoesNotFindTheBoundRunsJobs(t *testing.T) {
+	t.Parallel()
+	var counts runReads
+	held := []cievents.StoredAttempt{storedAttempt(702, 1, pushBranch, "completed", "success", 0, 10)}
+	reads := runsGitHub(t, &counts).WithStoredRuns(func(context.Context, string, string, string) (cievents.StoredRuns, error) {
+		return cievents.StoredRuns{Attempts: held, Whole: true}, nil
+	})
+	stored := []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 702, Attempt: 1, Completed: true, Conclusion: "success", CompletedAt: nineAt(10)}, Branch: pushBranch}}
+	got, err := reads.EventRun(t.Context(), repo, head, mergebot.StagingRunEvent, 702)
+	if listings := counts.listings.Load(); err != nil || !reflect.DeepEqual(got, stored) || listings != 0 {
+		t.Fatalf("before the jobs read EventRun answered %+v, %v with %d runs listings; want %+v with none", got, err, listings, stored)
+	}
+	if _, err := reads.RunJobs(t.Context(), repo, 702); err == nil || counts.failedJobs.Load() != 1 {
+		t.Fatalf("RunJobs answered %v with %d failed jobs reads, want an error with 1", err, counts.failedJobs.Load())
+	}
+	got, err = reads.EventRun(t.Context(), repo, head, mergebot.StagingRunEvent, 702)
+	if listings := counts.listings.Load(); err != nil || len(got) != 0 || listings != 1 {
+		t.Errorf("after the jobs read EventRun answered %+v, %v with %d runs listings; want none with 1", got, err, listings)
 	}
 }
