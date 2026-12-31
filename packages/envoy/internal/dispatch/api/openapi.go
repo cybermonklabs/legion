@@ -37,7 +37,6 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/dispatchwire/invocations"
-	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -1004,7 +1003,7 @@ func routeFactsOf(route core.ApiRoute) RouteFacts {
 	facts := RouteFacts{
 		Method: route.Method, V2: route.Version == core.ApiV2, Decoded: route.Decoded(),
 		ApproveStates: route.ApproveStates, List: core.RouteIndexListOf(route), Position: core.RouteIndexPositionOf(route),
-		Body: route.Body.Kind, BodyNamesWriter: bodyNamesWriter(route.Body),
+		Body: route.Body.Kind, BodyNamesWriter: bodyDeclaresMember(route.Body, "actor"),
 		AddressesSessions: core.AddressesOneSession(route) || core.AddressesSessions(route.Body),
 		ActsAsPerson:      slices.Contains(callerRuleScopes(route.Caller), model.ScopePerson), Keyed: core.KeyedMethod(route),
 		Tagged: route.TagsItsAnswers(), ReportsRecipients: core.ReportsWriteRecipients(route), AmbiguousID: route.AnswersAmbiguousID(),
@@ -1014,17 +1013,6 @@ func routeFactsOf(route core.ApiRoute) RouteFacts {
 		_, facts.Offset = query.Field("offset")
 	}
 	return facts
-}
-
-func bodyNamesWriter(body core.RequestBodyForAPI) bool {
-	actors := []reflect.Type{reflect.TypeFor[*model.Actor](), reflect.TypeFor[*issues.Actor]()}
-	return slices.ContainsFunc(core.BodyTypes(body), func(typ reflect.Type) bool {
-		if typ.Kind() != reflect.Struct {
-			return false
-		}
-		field, found := typ.FieldByName("Actor")
-		return found && slices.Contains(actors, field.Type)
-	})
 }
 
 func CodeStatus(code apicode.Code) any {
