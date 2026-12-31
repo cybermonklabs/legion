@@ -1,0 +1,14 @@
+# nats-mailrules-unanswered-start-shows-one-chain: a read at the page's start without an answer counts as one that shows no second branch.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAPageWaitsWhileTheReadAtItsStartHasNoAnswer
+--- a/packages/envoy/internal/catchup/mailrules/stretch.go
++++ b/packages/envoy/internal/catchup/mailrules/stretch.go
+@@ -54,7 +54,7 @@
+ 		return false, true
+ 	}
+ 	if at == nil {
+-		return false, false
++		return false, true
+ 	}
+ 	return at.Readable && at.SessionMatches && at.Before != named, true
+ }

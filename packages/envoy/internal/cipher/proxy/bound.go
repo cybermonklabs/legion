@@ -80,7 +80,8 @@ type boundResult struct {
 	// charge. Zero where the answer carried none.
 	rate githubRate
 	// refusal is the refusal rule's reading of a GitHub API answer's body as the command reads it
-	// (githubrate.ReadAnswer); nil for a call to any other host.
+	// (githubrate.ReadAnswer), or of github.com's (githubrate.ReadGitAnswer); nil for a call to
+	// any other host.
 	refusal *githubrate.AnswerReading
 }
 
@@ -127,9 +128,9 @@ func (rate githubRate) fields() []any {
 }
 
 type boundStatusTransport struct {
-	base   http.RoundTripper
-	result *boundResult
-	github bool
+	base        http.RoundTripper
+	result      *boundResult
+	github, git bool
 }
 
 func (t *boundStatusTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -140,6 +141,9 @@ func (t *boundStatusTransport) RoundTrip(r *http.Request) (*http.Response, error
 			t.result.rate = githubRateOf(answer.Header)
 			graphQL := r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/graphql")
 			answer.Body, t.result.refusal = githubrate.ReadAnswer(answer.StatusCode, answer.Header, answer.Body, graphQL)
+		} else if t.git {
+			t.result.rate = githubRateOf(answer.Header)
+			answer.Body, t.result.refusal = githubrate.ReadGitAnswer(answer.StatusCode, answer.Header, answer.Body)
 		}
 	}
 	return answer, err
@@ -896,7 +900,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		lined.slot = ""
 	}
 	result := &boundResult{}
-	transport = &boundStatusTransport{base: transport, result: result, github: info.host == s.gitHubAPIHost}
+	transport = &boundStatusTransport{base: transport, result: result, github: info.host == s.gitHubAPIHost, git: info.host == gitHubGitHost}
 	if info.host == s.gitHubAPIHost && s.githubCalls != nil {
 		// broker_airlock_github_calls_total counts each call GitHub answers, by the grant this
 		// request is handled for, its name and the installation of the slot whose token it
@@ -1038,12 +1042,18 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// callFields names, so an hour of lines is counted by what each call asked and what it cost,
 		// and the class of a rate-limit refusal, which neither a 403's status nor a 200's tells. A
 		// 429 of git's own transport names a class of its own, since it names no budget of the API's.
+		// Any other call to github.com names the rate headers its answer carried, and a class only
+		// for a 403 whose answer names a rate limit (githubrate.ReadGitAnswer): none for one whose
+		// body is a documented permission message.
 		switch {
 		case info.host == s.gitHubAPIHost:
 			result.rate.class, result.rate.gap = result.refusal.Class()
 			fields = append(fields, result.rate.fields()...)
 		case info.host == gitHubGitHost && result.upstreamStatus == http.StatusTooManyRequests:
 			fields = append(fields, "class", githubrate.GitTransportClass)
+		case info.host == gitHubGitHost:
+			result.rate.class, result.rate.gap = result.refusal.Class()
+			fields = append(fields, result.rate.fields()...)
 		}
 		if aborted {
 			fields = append(fields, "aborted", true)
