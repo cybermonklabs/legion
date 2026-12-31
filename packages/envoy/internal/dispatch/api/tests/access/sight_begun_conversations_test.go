@@ -270,7 +270,8 @@ func TestAnAgentFindsNoConversationWhoseAnswersItMayNotRead(t *testing.T) {
 // TestAnAgentLearnsNothingOfWhatBecameOfItsMessageToAHiddenAgent: an outsider's agent writes to an agent of HIDDEN, which takes the
 // message and answers it, and to an agent that nobody knows. What it gets of the two differs in their ids alone: the two reads, the
 // repeat of the write, one more attempt and the event lists. The member reads what became of it, and once HIDDEN is public
-// everybody does.
+// everybody does. An agent of HIDDEN also writes into a visible agent's conversation, and an event list gives the outsider nothing
+// of that message.
 func TestAnAgentLearnsNothingOfWhatBecameOfItsMessageToAHiddenAgent(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
@@ -280,10 +281,17 @@ func TestAnAgentLearnsNothingOfWhatBecameOfItsMessageToAHiddenAgent(t *testing.T
 	if err := access.TieSession(t.Context(), f.Rig.Database.Pool, askingAgent, apitest.SightOutsider); err != nil {
 		t.Fatal(err)
 	}
+	if err := access.TieSession(t.Context(), f.Rig.Database.Pool, apitest.SightHiddenSession, apitest.SightControl); err != nil {
+		t.Fatal(err)
+	}
 	broker := testserver.NewBrokerCaller(t)
-	says := apitest.PersonScopedTokenAnswer(broker.Jkt)
-	says.Session, says.Person, says.Projects = askingAgent, apitest.SightOutsider, []string{apitest.SightSeen}
-	tour.BrokerSays("token-of-"+askingAgent, says)
+	for session, by := range map[string][2]string{
+		askingAgent: {apitest.SightOutsider, apitest.SightSeen}, apitest.SightHiddenSession: {apitest.SightControl, apitest.SightHidden},
+	} {
+		says := apitest.PersonScopedTokenAnswer(broker.Jkt)
+		says.Session, says.Person, says.Projects = session, by[0], []string{by[1]}
+		tour.BrokerSays("token-of-"+session, says)
+	}
 	serve := func(request *http.Request, key string) *httptest.ResponseRecorder {
 		if request.Method != http.MethodGet {
 			request.Header.Set(contracts.IdempotencyKeyHeader, key)
@@ -311,8 +319,8 @@ func TestAnAgentLearnsNothingOfWhatBecameOfItsMessageToAHiddenAgent(t *testing.T
 	before := apitest.EventHead(t, f.Rig.Database)
 	toHidden, toNobody := write(apitest.SightHiddenSession), write(unknownAgent)
 	testserver.AwaitBackgroundWrites(t, tour.Served)
-	reply := apitest.BearerRequest(t, f.Rig.Handler, http.MethodPost, "/api/v1/messages/"+toHidden.id+"/reply", map[string]any{
-		"actor": map[string]any{"kind": "session", "id": apitest.SightHiddenSession}, "attempt": 1, "body": "It is 80."})
+	reply := serve(broker.Presenting(t, http.MethodPost, "/api/v1/messages/"+toHidden.id+"/reply", "token-of-"+apitest.SightHiddenSession, map[string]any{
+		"actor": map[string]any{"kind": "session", "id": apitest.SightHiddenSession}, "attempt": 1, "body": "It is 80."}), uuid.NewString())
 	var answer struct {
 		ID string `json:"id"`
 	}
@@ -320,15 +328,33 @@ func TestAnAgentLearnsNothingOfWhatBecameOfItsMessageToAHiddenAgent(t *testing.T
 		t.Fatalf("the hidden agent answers: %d %s, want 201", reply.Code, reply.Body.String())
 	}
 	apitest.SeedExec(t, f.Rig.Database, "let the hidden agent have taken the message", `
-		update message_deliveries set accepted_at = now(), accepted_as = 'user_turn', envelope_id = 'the-hidden-envelope' where message_id = $1`, toHidden.id)
+		update message_deliveries set state = 'sent', accepted_at = now(), accepted_as = 'user_turn', envelope_id = 'the-hidden-envelope' where message_id = $1`, toHidden.id)
 	apitest.SeedExec(t, f.Rig.Database, "let the message to nobody have failed", `
 		update message_deliveries set state = 'failed', error = 'no live session' where message_id = $1`, toNobody.id)
-	apitest.SeedExec(t, f.Rig.Database, "write what became of the message, as the server writes it", `
+	person := func(login, method, path string, body any) *httptest.ResponseRecorder {
+		return serve(apitest.NewDispatchRequest(t, method, path, body, login), uuid.NewString())
+	}
+	inVisible := func(response *httptest.ResponseRecorder) sent {
+		t.Helper()
+		var made struct {
+			ID string `json:"id"`
+		}
+		if response.Code != http.StatusCreated || json.Unmarshal(response.Body.Bytes(), &made) != nil {
+			t.Fatalf("a message to a visible agent: %d %s, want 201", response.Code, response.Body.String())
+		}
+		return sent{id: made.ID, session: askingAgent}
+	}
+	begun := inVisible(person(apitest.SightOutsider, http.MethodPost, "/api/v1/agents/"+askingAgent+"/messages", map[string]any{"body": "Which way?", "delivery": "btw"}))
+	joined := inVisible(serve(broker.Presenting(t, http.MethodPost, "/api/v1/agents/"+askingAgent+"/messages", "token-of-"+apitest.SightHiddenSession,
+		map[string]any{"body": "This way.", "delivery": "btw", "in_reply_to": begun.id}), uuid.NewString()))
+	for _, message := range []sent{toHidden, joined} {
+		apitest.SeedExec(t, f.Rig.Database, "write what became of the message, as the server writes it", `
 		insert into events (project_key, issue_key, artifact_id, seq, type, actor, payload, notify)
 		select project_key, issue_key, artifact_id, seq, became.type, actor, jsonb_build_object('message_id', $1::text, 'attempt', 1, 'delivery', 'btw',
 			'session_id', $2::text, 'target', 'session:' || $2::text, 'title', $3::text, 'state', 'sent', 'accepted_as', 'user_turn', 'turn_id', 'turn'), false
 		from events cross join (values ('message.delivery'), ('message.accepted'), ('message.withdrawn')) became(type)
-		where events.type = 'message.created' and events.payload->>'id' = $1`, toHidden.id, toHidden.session, title)
+		where events.type = 'message.created' and events.payload->>'id' = $1`, message.id, message.session, title)
+	}
 
 	times := regexp.MustCompile(`\d{4}-\d\d-\d\dT[0-9:.]+Z`)
 	aside := func(text string, of sent) string {
@@ -350,7 +376,7 @@ func TestAnAgentLearnsNothingOfWhatBecameOfItsMessageToAHiddenAgent(t *testing.T
 		}
 	}
 	member := func(path string) *httptest.ResponseRecorder {
-		return serve(apitest.NewDispatchRequest(t, http.MethodGet, path, nil, apitest.SightControl), "")
+		return person(apitest.SightControl, http.MethodGet, path, nil)
 	}
 	became := []string{"message.delivery", "message.accepted", "message.withdrawn"}
 	eventsOf := func(response *httptest.ResponseRecorder, path string, of sent) []string {
@@ -388,6 +414,15 @@ func TestAnAgentLearnsNothingOfWhatBecameOfItsMessageToAHiddenAgent(t *testing.T
 		for _, kind := range append([]string{"message.created", "message.answered"}, became...) {
 			if !slices.Contains(got, kind) {
 				t.Errorf("%s gives the member %v, want %s too", path, got, kind)
+			}
+		}
+		if got := eventsOf(person(apitest.SightOutsider, http.MethodGet, path, nil), path, joined); len(got) != 0 {
+			t.Errorf("%s gives the outsider %v of the hidden agent's message to a visible agent, want nothing", path, got)
+		}
+		got = eventsOf(member(path), path, joined)
+		for _, kind := range append([]string{"message.created"}, became...) {
+			if !slices.Contains(got, kind) {
+				t.Errorf("%s gives the member %v of the hidden agent's message to a visible agent, want %s too", path, got, kind)
 			}
 		}
 	}

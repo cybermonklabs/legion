@@ -60,15 +60,30 @@ func LoadMessageDeliveryAttempt(ctx context.Context, q Queryer, messageID string
 
 const attemptVisibility = `(select arg from attempt_visibility)`
 
-var messageDeliveriesQuery = `
+var withheldAttemptsSQL = `
 		with attempt_visibility as materialized (select ` + access.ResolveArgumentSQL("$2") + ` as arg),
 		withheld as materialized (
 			select m.id from messages m
 			where m.id = any($1::uuid[]) and ` + access.ViewerFlag(attemptVisibility, "private") + ` and not ` + access.AttemptClause("m", attemptVisibility) + `
 		)
+	`
+
+var messageDeliveriesQuery = withheldAttemptsSQL + `
 		select ` + MessageDeliveryColumns + `, message_id in (select id from withheld)
 		from message_deliveries where message_id = any($1::uuid[]) order by message_id, attempt
 	`
+
+// AttemptsWithheld tells whether the caller gets the attempts of the message id only as they were committed
+// (access.AttemptClause).
+func AttemptsWithheld(ctx context.Context, q Queryer, id string) (bool, error) {
+	credential, err := replyReader(ctx)
+	if err != nil {
+		return false, err
+	}
+	var withheld bool
+	err = q.QueryRow(ctx, withheldAttemptsSQL+`select exists (select 1 from withheld)`, []string{id}, credential).Scan(&withheld)
+	return withheld, err
+}
 
 // AttemptsAsCommitted is what the writer of a message knew of its attempts when the message was stored. It tells nothing of the
 // agent that it went to, not even whether there is one.
