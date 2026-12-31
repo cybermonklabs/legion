@@ -905,10 +905,13 @@ It does not send the same object again.
 After a failed pass, the next pass starts after 5 seconds.
 Each failed pass in a sequence doubles this time, up to one minute.
 
-The grant that the daemon needs is get, watch and update on this one ConfigMap ([RBAC the Go daemon needs](rbac-the-go-daemon-needs.md#rbac-the-go-daemon-needs)).
+The grant that the daemon needs is get and update on `configmaps`, with `resourceNames: [<project>-callers]`, in the namespace `model-gateway-callers`, in the cluster where the gateway reads the record ([RBAC the Go daemon needs](rbac-the-go-daemon-needs.md#rbac-the-go-daemon-needs)).
+The grant has no create, no delete, no list and no watch.
+The daemon makes these requests as its own in-cluster ServiceAccount, unless `caller_records.kubeconfig` and `caller_records.context` name another identity.
 Without the object or the grant, the daemon still boots and runs its pods.
 It writes nothing, logs one warning, and tries again each minute.
-When the object and the grant are there again, it logs one line and writes the record.
+When a pass writes the record again, the daemon logs one line.
+Where `legion.yaml` sets no `caller_records` block, the daemon needs no grant, and it does not read or write the record.
 
 The loader refuses the file, and names the key, on any of these (`readCallerRecords`, `packages/daemon/internal/config/caller_records.go`):
 
@@ -922,11 +925,15 @@ The loader refuses the file, and names the key, on any of these (`readCallerReco
 
 - a key that the block does not know, `namespace` included;
 
-- the block under `runtime.kubernetes` (`runtime.kubernetes.caller_records`), its place in an earlier change that no release shipped;
+- the block under `runtime.kubernetes` (`runtime.kubernetes.caller_records`);
 
 - a block that is not a mapping, or one that names a member two times.
 
 The daemon refuses to boot with the block when its runtime tells it no callers (`runtime: tmux`).
+At boot, the daemon makes the client of the block from `kubeconfig` and `context`, or from its in-cluster credentials.
+It refuses to boot when it cannot, for example when the `kubeconfig` file is missing.
+`legion config check` and `legion probe-boot` make the same client, and refuse the same files.
+Thus, these refusals show before you stop the daemon that runs now.
 
 ### Removing the block, and rolling back
 

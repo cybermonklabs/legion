@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  The daemon can write its project's caller record, from which the model gateway reads the class of a model call.
+  Set the new top-level `caller_records` block in `legion.yaml`, with `issuer`, the exact `iss` of the pods' projected ServiceAccount tokens.
+  The record is the ConfigMap `<project>-callers` in the namespace `model-gateway-callers`, which the deployment makes.
+  The daemon needs get and update on that one ConfigMap.
+  It lists each issue pod, each warm pod that an issue adopted, and the controller's pod, with its class: `high` for the controller and for a P0 issue, `normal` for the other issues.
+  Without the block, the daemon does not read or write the record.
+  Without the object or the grant, the daemon still runs its pods and logs one warning.
+  `legion config check` and `legion probe-boot` refuse a block whose client the daemon cannot make, for example one whose `kubeconfig` file is missing.
+  Rollback: a release before this one refuses the key `caller_records`, so remove the block from `legion.yaml` before you roll back. The record needs no step: the gateway stops counting it 3 minutes after its last write.
+time: 2026-12-31T10:20:40Z
+custom:
+  Issue: caller-record

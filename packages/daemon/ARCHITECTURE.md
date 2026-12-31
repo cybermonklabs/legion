@@ -577,6 +577,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   If the replacement is cancelled, the daemon clears the record durably before it sends or ends work.
   It reaches no API, tool or state projection.
 
+- The caller record (`internal/callerrecord`) is an object that the deployment makes and the model gateway reads: the daemon only updates it, never creates or deletes it, and reads it before it lists the callers, so an update at that read's version never holds an older list than another writer's.
+
 - `git_base_url` is a deployment's defence, not a boundary: a role can rewrite its clone's remotes.
   A `git_ca_file` bundle is trusted only for that base's scheme, host, port and path prefix.
 
