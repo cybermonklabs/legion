@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -31,9 +32,9 @@ type selectedClaimPublication struct {
 	worker          *workflowRuntime
 }
 
-func installSelectedClaimPublication(st *store.Store, dispatchProject, projectToken string, now func() time.Time) *selectedClaimPublication {
+func installSelectedClaimPublication(st *store.Store, dispatchProject, projectToken string, now func() time.Time, worker *workflowRuntime) *selectedClaimPublication {
 	publication := &selectedClaimPublication{store: st, project: projectToken, dispatchProject: dispatchProject,
-		now: now, records: record.NewStore()}
+		now: now, records: record.NewStore(), worker: worker}
 	st.PG().SetBeforeCommit(publication.finalize)
 	return publication
 }
@@ -57,15 +58,7 @@ func (p *selectedClaimPublication) finalize(ctx context.Context, tx pgx.Tx) erro
 	if err != nil {
 		return err
 	}
-	slices.SortFunc(owners, func(a, b record.SelectedClaimOwner) int {
-		if a.Project < b.Project {
-			return -1
-		}
-		if a.Project > b.Project {
-			return 1
-		}
-		return 0
-	})
+	slices.SortFunc(owners, func(a, b record.SelectedClaimOwner) int { return cmp.Compare(a.Project, b.Project) })
 	now := time.Now().UTC()
 	if p.now != nil {
 		now = p.now().UTC()
@@ -241,12 +234,8 @@ func (p *selectedClaimPublication) selected(
 	for i, key := range keys {
 		issue := shown[key]
 		selected[i] = record.SelectedClaimBaseline{Issue: key, Trees: issue.Trees,
-			States: projection.SelectedClaimStates(key, phases[key], runsByIssue[key], issue.Claims, p.project)}
-		if !recorded[key] {
-			selected[i].Unrecorded = slices.ContainsFunc(issue.Claims, func(c *supervise.Claim) bool {
-				return !claim.IsController(c.Role, c.Issue, c.Tree)
-			})
-		}
+			Unrecorded: projection.ShowsUnrecorded(recorded[key], issue.Claims),
+			States:     projection.SelectedClaimStates(key, phases[key], runsByIssue[key], issue.Claims, p.project)}
 		if _, known := baselines[key]; boot && !known && len(issue.Hidden) != 0 {
 			prior := projection.SelectedClaimStates(key, phases[key], runsByIssue[key], issue.Hidden, p.project)
 			for role := range selected[i].States {
@@ -271,7 +260,7 @@ func selectedClaimChanges(old, next record.SelectedClaimBaseline, known, recorde
 	var changes []stateevent.FieldChange
 	if !recorded && (!known || old.Unrecorded != next.Unrecorded) {
 		before, after := stateevent.Null, stateevent.Null
-		unrecorded := json.RawMessage(`"unrecorded"`)
+		unrecorded, _ := json.Marshal(stateevent.Unrecorded)
 		if old.Unrecorded || !known && !next.Unrecorded {
 			before = unrecorded
 		}

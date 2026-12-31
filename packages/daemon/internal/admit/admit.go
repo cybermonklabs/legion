@@ -1223,6 +1223,10 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 			Status: "todo", Shown: summary.Status, Ancestry: summary.Ancestry, HandedOver: handed, Seq: summary.Seq, ReadmittedSeq: readmitted, TodoMove: readmitted,
 		}, false)
 	}
+	summary, err := a.heldAtListedTodo(ctx, tx, *stored, summary)
+	if err != nil {
+		return err
+	}
 	seq := max(stored.LastDispatchSeq, summary.Seq)
 	readmitted, proven := summary.ReadmissionSeq()
 	status := stored.Status
@@ -1303,6 +1307,26 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		return err
 	}
 	return a.engine.ReenterChild(ctx, tx, *refreshed, workflow.RecordedFact(*refreshed))
+}
+
+func (a *Admission) heldAtListedTodo(ctx context.Context, tx pgx.Tx, stored record.Issue, summary intake.DispatchIssue) (intake.DispatchIssue, error) {
+	if stored.StoppedBy == "" || summary.Status != "todo" || !stored.Behind(summary.Seq) {
+		return summary, nil
+	}
+	if stored.DispatchStatus == "todo" {
+		applied, err := a.store.DispatchIssueApplied(ctx, tx, stored.Key)
+		if err != nil {
+			return summary, fmt.Errorf("read how far the daemon has applied the issue facts of %s: %w", stored.Key, err)
+		}
+		if applied < stored.LastDispatchSeq {
+			summary.Seq = stored.LastDispatchSeq
+			return summary, nil
+		}
+	}
+	if move := summary.StatusMoveSeq; move > stored.LastDispatchSeq && move < summary.Seq {
+		summary.Seq = move
+	}
+	return summary, nil
 }
 
 // stampMovePastQueuedClose records on the child's stored wait a move that is not the daemon's and

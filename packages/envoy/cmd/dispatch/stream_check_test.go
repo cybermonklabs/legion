@@ -294,6 +294,16 @@ func streamCheckBus(t *testing.T, url string) (*natsgo.Conn, natsgo.JetStreamCon
 	return conn, js
 }
 
+func provisionStreamsBesideNotifications(t *testing.T, js natsgo.JetStreamContext) {
+	t.Helper()
+	if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
+		t.Fatalf("provision private-projects bucket: %v", err)
+	}
+	if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
+		t.Fatalf("provision CI evidence streams: %v", err)
+	}
+}
+
 func waitForStreamHealthAndMetric(t *testing.T, p *dispatchProcess, missing []string, gauge int) {
 	t.Helper()
 	line := fmt.Sprintf("envoy_dispatch_nats_stream_missing{stream=%q} %d\n", testnatsstream.NotificationsStream, gauge)
