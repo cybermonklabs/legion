@@ -240,6 +240,10 @@ func mayTakeNewTaskPlace(a *workflowstore.TaskAttempt, number int64) bool {
 			(workflowstore.GeneratedMerger(a.TaskKey) || a.Definition.Role == "merger" || workflowstore.IsGeneratedRetro(a))
 }
 
+func convertedMerger(a *workflowstore.TaskAttempt) bool {
+	return a.Definition.Role == "merger" && a.Definition.PullRequest > 0 && !workflowstore.GeneratedMerger(a.TaskKey)
+}
+
 func retainedTaskLaunch(ctx context.Context, tx pgx.Tx, issue string, a *workflowstore.TaskAttempt, number int64) (*workflowstore.AttemptLaunch, error) {
 	latest := a.LatestLaunch()
 	if !mayTakeNewTaskPlace(a, number) {
@@ -380,6 +384,10 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	}
 	if latest := a.LatestLaunch(); latest != nil && latest.Placement != nil && workflowstore.IsGeneratedRetro(a) &&
 		placement.Revision != latest.Placement.Revision && !workflow.RetroHeadApproved(a, placement) {
+		return nil, core.ErrReportStale
+	}
+	if latest := a.LatestLaunch(); latest != nil && convertedMerger(a) &&
+		(latest.Placement == nil || placement.Revision != latest.Placement.Revision) && !workflow.ConvertedMergerHeadApproved(placement) {
 		return nil, core.ErrReportStale
 	}
 	if workflowstore.GeneratedMerger(a.TaskKey) && mayTakeNewTaskPlace(a, number) {

@@ -247,6 +247,15 @@ func (w *TaskWorkflow) RetroHeadApproved(a *TaskAttempt, place *report.Placement
 	return false
 }
 
+// ConvertedMergerHeadApproved reports whether the present head of the pull request at place holds
+// the report of the producer whose result binds that pull request (MergeProducer): the head is the
+// reported commit, or a merge of main that carries the report. With no such producer, or a producer
+// with no report, no head is approved.
+func (w *TaskWorkflow) ConvertedMergerHeadApproved(place *report.Placement) bool {
+	producer := w.MergeProducer(place.Repository, place.PullRequest)
+	return producer != nil && w.pullHoldsReport(w.Pull(place.Repository, place.PullRequest), producer.Report)
+}
+
 func (w *TaskWorkflow) pullHoldsReport(pull *TaskPull, receipt *report.Receipt) bool {
 	return pull != nil && receipt != nil && receipt.Commit != "" &&
 		(pull.Head == receipt.Commit || slices.Contains(w.pullFacts(pull).carriedReceipts, receipt.ID))
