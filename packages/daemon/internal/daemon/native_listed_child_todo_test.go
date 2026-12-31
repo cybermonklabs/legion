@@ -747,6 +747,7 @@ func TestListedTodoReplayRetriesBeforeALaterNotification(t *testing.T) {
 	delivered := make(chan error, 1)
 	if r.queue.offer(t.Context(), later, func(err error) { delivered <- err }) {
 		if err := testwait.Receive(t, "the worker decides whether to apply the later todo", delivered); err == nil {
+			t.Error("the later notification reported success while the earlier replay was still owed")
 			if got := readIssue(t, r.w.pool, writeChild); got.Generation != 2 || got.ReadmittedSeq != 5 {
 				t.Errorf("the worker applied todo 7 before retrying todo 5: generation %d, readmitted at %d, cursor %d",
 					got.Generation, got.ReadmittedSeq, got.LastDispatchSeq)
@@ -1024,7 +1025,7 @@ func TestListedTodoReplayRunsBeforeANotificationAlreadyReading(t *testing.T) {
 		{seq: 6, by: session, status: "in_progress"},
 		{seq: 7, by: session, status: "todo"},
 	}, nil)
-	reading := make(chan struct{})
+	reading := make(chan context.Context, 1)
 	paused, finishRead := context.WithCancel(t.Context())
 	defer finishRead()
 	var first atomic.Bool
@@ -1032,7 +1033,7 @@ func TestListedTodoReplayRunsBeforeANotificationAlreadyReading(t *testing.T) {
 		if first.Swap(true) {
 			return nil
 		}
-		close(reading)
+		reading <- ctx
 		select {
 		case <-paused.Done():
 			return nil
@@ -1043,8 +1044,11 @@ func TestListedTodoReplayRunsBeforeANotificationAlreadyReading(t *testing.T) {
 	if !r.queue.offer(t.Context(), nativeLifecycleHint(writeChild, 7), nil) {
 		t.Fatal("the issue worker refused the later todo")
 	}
-	testwait.Receive(t, "the later todo has entered the issue worker", reading)
+	noticeCtx := testwait.Receive(t, "the later todo has entered the issue worker", reading)
 	listedTodoRig{t: t, w: r.w, queue: r.queue, seq: 7}.listed()
+	if err := noticeCtx.Err(); !errors.Is(err, context.Canceled) {
+		t.Errorf("the replay reservation leaves the earlier notification read with context error %v, want canceled", err)
+	}
 	finishRead()
 	testwait.Eventually(t, "the issue worker finishes the notification and listed replay", func() bool {
 		r.queue.mu.Lock()
