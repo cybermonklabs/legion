@@ -1,0 +1,5 @@
+kind: Added
+body: Repository cache workloads can publish packs to an Amazon S3 bucket and serve them to workspaces through signed download URLs.
+time: 2026-12-31T03:16:15Z
+custom:
+  Issue: INFRA-7056

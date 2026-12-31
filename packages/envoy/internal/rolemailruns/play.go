@@ -151,9 +151,22 @@ func (w *world) step(s Step) {
 			r.lease = nil
 		}
 		w.leasesLost = now.Add(s.For.d())
+	case "own_name":
+		for _, r := range w.of {
+			r.lease = nil
+		}
+		w.ownUntil = now.Add(s.For.d())
+	case "claims_wait":
+		w.claimsWait = now.Add(s.For.d())
+	case "other_ends":
+		w.otherGone = true
+	case "hand_back":
+		if x := w.of[l].lease; x != nil && x.session == otherSession && !x.handedBack {
+			x.handedBack, x.backAt = true, now
+		}
 	case "take":
 		other := &lease{session: otherSession, process: "other", epoch: w.nextEpoch(), at: now}
-		w.of[l].lease = other
+		w.of[l].lease, w.otherGone = other, false
 		w.later(time.Second, func() {
 			w.mu.Lock()
 			defer w.mu.Unlock()

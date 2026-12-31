@@ -139,7 +139,7 @@ func TestTheRelayNamesEachOriginItJudgesACopyBy(t *testing.T) {
 	}
 	named := 0
 	for _, origin := range origins {
-		judged := len(contracts.SubjectProjects(origin)) > 0 || sessionNamedBy(origin) != ""
+		judged := len(contracts.SubjectProjects(origin)) > 0 || contracts.SubjectSession(origin) != ""
 		shown, scope := bus.RelayFrameSubjects(agent, origin)
 		want := ""
 		if judged {
