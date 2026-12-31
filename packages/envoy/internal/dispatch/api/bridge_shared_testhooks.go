@@ -277,6 +277,8 @@ type GoingRunInputForTest = goingRunInput
 
 var GoingStepsForTest = goingSteps
 
+const GoingStoppedByPersonForTest = goingStoppedByPerson
+
 var GoneNodeUnderIssueQueryForTest = goneNodeUnderIssueQuery
 
 func HandlerRefusalCodeForTest(v *handlerRefusal) string { return v.code }
@@ -758,6 +760,8 @@ func ServerCommitPullsForTest(v *server) *delivery.CommitPullReads { return &v.C
 func ServerCrossProjectWaitForTest(v *server) *time.Duration { return &v.CrossProjectWait }
 
 func ServerCutStatementBoundForTest(v *server) *time.Duration { return &v.CutStatementBound }
+
+func ServerDeliveryChangesForTest(v *server) **delivery.ChangeMover { return &v.DeliveryChanges }
 
 func ServerDeliveryHubForTest(v *server) *core.DeliveryHub { return v.DeliveryHub }
 

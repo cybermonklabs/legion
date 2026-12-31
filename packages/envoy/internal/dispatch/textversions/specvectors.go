@@ -678,8 +678,10 @@ type specVectorPass struct {
 //
 // It answers true for a fill pass to run before the next batch: once cfg.Events was signalled
 // during a rest, whose wake it takes, or once a rest ends at or after until, when the fill's
-// read of the horizon again is due (zero for none), so the fill's reach keeps moving while a first
-// sweep runs. It answers false once the pass has no work left, the first sweep ended and no key
+// read of the horizon again is due, so the fill's reach keeps moving while a first sweep runs.
+// until is zero where the horizon held nothing back from the last pass, and where it did, a signal
+// counts only if the horizon has left safe since (horizonMoved). It answers false once the pass has
+// no work left, the first sweep ended and no key
 // kept, which arms no timer and sends no statement; and, for the next fill pass to try again,
 // once a batch wrote nothing for a process of an earlier build in the fleet (said once while it
 // lasts, sweepHeldMessage) or for a reset of the log (which the fill's next batch empties the
@@ -687,7 +689,7 @@ type specVectorPass struct {
 // that keeps failing (on its statement bound, say) takes no more of a backend than one that
 // writes; a batch that found the hold lost (duty.ErrHoldLost) answers at once, since the pass
 // ends with the hold. The caller reads an error that ended the hold with lost.
-func (r *runner) specVectors(held context.Context, pass *specVectorPass, until time.Time) (bool, error) {
+func (r *runner) specVectors(held context.Context, pass *specVectorPass, safe int64, until time.Time) (bool, error) {
 	f := r.fill
 	for {
 		if pass.swept && len(pass.keys) == 0 {
@@ -749,7 +751,9 @@ func (r *runner) specVectors(held context.Context, pass *specVectorPass, until t
 		}
 		select {
 		case <-r.cfg.Events:
-			return true, nil
+			if until.IsZero() || r.horizonMoved(held, safe) {
+				return true, nil
+			}
 		default:
 		}
 		if !until.IsZero() && !f.clock.Now().Before(until) {

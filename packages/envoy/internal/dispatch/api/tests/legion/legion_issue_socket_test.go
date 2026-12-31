@@ -126,7 +126,7 @@ func (world *issueViewWorld) openBoth(t *testing.T) {
 	t.Helper()
 	world.notices.Run(t)
 	world.alice = world.open(t, issueViewAlice)
-	world.hub.SettleConnected(t)
+	world.hub.Settle(t)
 	world.hub.SettlePastQuiet(t)
 	world.bob = world.open(t, issueViewBob)
 }
@@ -302,7 +302,7 @@ func TestABrowserAndATokenOfOnePersonAreEachReadTheirOwnLegionView(t *testing.T)
 			first := map[string]*testserver.SocketClient{}
 			for _, who := range order {
 				first[who] = open(who, []string{})
-				world.hub.SettleConnected(t)
+				world.hub.Settle(t)
 				world.hub.SettlePastQuiet(t)
 			}
 
@@ -432,7 +432,7 @@ func TestOneAccessEventReadsEachCallersProjectsOnce(t *testing.T) {
 		}
 	}
 	hub.WaitFor(t, 0, "the check that the first LISTEN owes", testserver.NoteIs("access checked"))
-	hub.SettleConnected(t)
+	hub.Settle(t)
 	hub.SettlePastQuiet(t)
 
 	before, mark := visibilityReads(statements), hub.Mark()
