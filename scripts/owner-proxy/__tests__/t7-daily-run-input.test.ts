@@ -141,10 +141,10 @@ function exactReads() {
       if (path === `/api/v1/artifacts/${artifact}/versions/2`) return versions[1];
       throw new Error(`Unexpected native version read: ${path}`);
     },
-    async readSnapshot(id: string, asOf: string) {
-      const version = versions.find(({ created_at }) => created_at === asOf);
+    async readSnapshot(id: string, number: number) {
+      const version = versions.find((point) => point.number === number);
       if (id !== artifact || !version)
-        throw new Error(`Unexpected exact snapshot read: ${id} at ${asOf}`);
+        throw new Error(`Unexpected exact snapshot read: ${id} version ${number}`);
       return {
         version: version.number,
         markdown: version.markdown,
@@ -252,12 +252,10 @@ test.each(["different immutable text", "no addressable blocks"])(
       },
       {
         ...reads,
-        async readSnapshot(id, asOf) {
-          const snapshot = await reads.readSnapshot(id, asOf);
+        async readSnapshot(id, number) {
+          const snapshot = await reads.readSnapshot(id, number);
           if (fault === "no addressable blocks") return { ...snapshot, paragraphs: new Map() };
-          return asOf === versions[0].created_at
-            ? { ...snapshot, markdown: "An unrelated snapshot.\n" }
-            : snapshot;
+          return number === 1 ? { ...snapshot, markdown: "An unrelated snapshot.\n" } : snapshot;
         },
       }
     );

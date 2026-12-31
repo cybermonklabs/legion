@@ -253,6 +253,7 @@ _SHARDS = {
             "Spec replay appends exactly one separated paragraph",
         ],
         "t7-public-spec-receipt": [
+            "a fresh reader replays the first immutable version before its creation cut is visible",
             "a fresh reader verifies the selected edit against its proposal base and the approved predecessor",
             "a later direct Keep answer verifies the exact raced version through public history",
             "native version summaries name the ask and choice and recover the independent write key",

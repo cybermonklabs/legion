@@ -48,15 +48,28 @@ export interface DailyEdit {
 export { plainLine } from "./learning-daily-find-check-input.ts";
 
 export function readSpecText(artifact: string): Promise<SpecText>;
-export function readSpecText(artifact: string, asOf: string): Promise<SpecSnapshot>;
-export async function readSpecText(artifact: string, asOf?: string): Promise<SpecSnapshot> {
-  const path = `/api/v1/artifacts/${artifact}/text?blocks=true${asOf ? `&as_of=${encodeURIComponent(asOf)}` : ""}`;
-  const { markdown, blocks, token, delete_count, unsettled, version } =
-    asObject(await getLearning(path)) ?? {};
+export function readSpecText(
+  artifact: string,
+  historicalAt: string | number
+): Promise<SpecSnapshot>;
+export async function readSpecText(
+  artifact: string,
+  historicalAt?: string | number
+): Promise<SpecSnapshot> {
+  const numbered = typeof historicalAt === "number";
+  const historical = historicalAt !== undefined;
+  const root = `/api/v1/artifacts/${artifact}`;
+  const path = numbered
+    ? `${root}/versions/${historicalAt}?blocks=true`
+    : `${root}/text?blocks=true${historicalAt ? `&as_of=${encodeURIComponent(historicalAt)}` : ""}`;
+  const value = asObject(await getLearning(path)) ?? {};
+  const { markdown, blocks, token, delete_count, unsettled } = value;
+  const version = numbered ? value.number : value.version;
   if (
     unsettled === true ||
     typeof markdown !== "string" ||
     !Array.isArray(blocks) ||
+    (numbered && version !== historicalAt) ||
     (version !== null &&
       (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1))
   ) {
@@ -67,7 +80,7 @@ export async function readSpecText(artifact: string, asOf?: string): Promise<Spe
   const addressable = new Map<string, string>();
   for (const value of blocks) {
     const { id, type, from, to, token: blockToken } = asObject(value) ?? {};
-    if (asOf && !id) continue;
+    if (historical && !id) continue;
     const valid =
       typeof id === "string" &&
       blockId.test(id) &&
@@ -81,7 +94,7 @@ export async function readSpecText(artifact: string, asOf?: string): Promise<Spe
       to <= bytes.length;
     if (
       type === "paragraph" &&
-      (!valid || (!asOf && (typeof blockToken !== "string" || !blockToken)))
+      (!valid || (!historical && (typeof blockToken !== "string" || !blockToken)))
     )
       throw new Error(`${path} returned an invalid paragraph range or ID`);
     if (!valid) continue;
@@ -90,7 +103,7 @@ export async function readSpecText(artifact: string, asOf?: string): Promise<Spe
     if (type === "paragraph") paragraphs.set(id, wording);
   }
   const snapshot = { markdown, paragraphs, version, blocks: addressable };
-  if (asOf) return snapshot;
+  if (historical) return snapshot;
   if (
     typeof token !== "string" ||
     !token ||

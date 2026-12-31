@@ -130,11 +130,10 @@ async function matchEdit(
     typeof planned.markdown !== "string"
   )
     return;
-  const timestamp = encodeURIComponent(planned.created_at);
-  const history = asObject(await read(`${root}/text?blocks=true&as_of=${timestamp}`));
+  const history = asObject(await read(`${root}/versions/${baseVersion}?blocks=true`));
   if (
     !history ||
-    history.version !== baseVersion ||
+    history.number !== baseVersion ||
     history.markdown !== planned.markdown ||
     history.unsettled === true
   )

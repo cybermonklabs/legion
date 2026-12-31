@@ -129,6 +129,16 @@ const save = () => Bun.write(path, JSON.stringify(state));
 let stdout = '';
 const respond = (value) => { stdout = JSON.stringify(value); };
 const finish = (code) => ({ code, stdout, stderr: '' });
+const blocksFor = (markdown, historical) => {
+  let offset = 0;
+  return markdown.trimEnd().split('\n\n').map((text, i) => {
+    const from = offset;
+    const to = offset + Buffer.byteLength(text);
+    offset = to + 2;
+    const id = historical && state.wrongHistoricalBlock && i === 0 ? blockId(99) : blockId(i);
+    return { id, type: 'paragraph', ...(historical ? {} : { token: 'token-' + i + '-' + text }), from, to };
+  });
+};
 const defaults = (state.days ?? ['2026-12-30']).map((day) => ({
   id: day === '2026-12-31' ? 13 : 12,
   at: new Date(Date.parse(day) - 3_600_000).toISOString(),
@@ -440,8 +450,6 @@ if (args.includes('--method')) {
     state.versions?.filter(({ created_at }) => Date.parse(created_at) <= Date.parse(cut))
       .sort((left, right) => right.number - left.number)[0]);
   const markdown = historical?.markdown ?? state.paragraphs.join('\n\n') + '\n';
-  const paragraphs = markdown.trimEnd().split('\n\n');
-  let offset = 0;
   if (cut) {
     assert(historical || cut.endsWith('T00:00:00.000Z'), 'Read the start of the day or an exact edit version');
     (state.historyReads ??= []).push(cut);
@@ -449,18 +457,20 @@ if (args.includes('--method')) {
   }
   respond({ markdown, ...(!cut && { token: 'revision-' + state.edits.length, delete_count: 0 }),
     version: historical?.number ?? (cut ? 1 : state.versions?.at(-1)?.number ?? 1),
-    blocks: paragraphs.map((text, i) => {
-      const from = offset;
-      const to = offset + Buffer.byteLength(text);
-      offset = to + 2;
-      const id = cut && state.wrongHistoricalBlock && i === 0 ? blockId(99) : blockId(i);
-      return { id, type: 'paragraph', ...(cut ? {} : { token: 'token-' + i + '-' + text }), from, to };
-    }) });
+    blocks: blocksFor(markdown, Boolean(cut)) });
 } else if (route.startsWith(root + '/versions/')) {
   const number = Number(route.split('/').at(-1));
-  const version = state.versions?.find((version) => version.number === number);
-  respond(version ?? { number: 1, created_at: '2026-12-29T21:00:00Z',
-    markdown: ${JSON.stringify(`${initial.join("\n\n")}\n`)}, blocks: [] });
+  const version = state.versions?.find((version) => version.number === number) ??
+    (number === 1 ? { number: 1, created_at: '2026-12-29T21:00:00Z',
+      markdown: ${JSON.stringify(`${initial.join("\n\n")}\n`)} } : undefined);
+  assert(version, 'An unknown numbered version was requested');
+  if (url.searchParams.get('blocks') === 'true') {
+    (state.historyReads ??= []).push('version:' + number);
+    await save();
+    respond({ ...version, blocks: blocksFor(version.markdown, true) });
+  } else {
+    respond(version);
+  }
 } else if (route === root + '/asks') {
   if (state.unreadableAsks === artifactProject) return finish(75);
   respond(state.asks.filter(({ artifact_id }) => artifact_id === artifact));

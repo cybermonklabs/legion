@@ -27,7 +27,7 @@ interface ImmutableSpecVersion {
 }
 
 interface SpecReaders {
-  readSnapshot: (artifact: string, asOf: string) => Promise<SpecSnapshot>;
+  readSnapshot: (artifact: string, version: number) => Promise<SpecSnapshot>;
   readVersion?: (path: string) => Promise<unknown>;
 }
 
@@ -88,7 +88,7 @@ async function exactBlocks(
   immutable: ImmutableSpecVersion,
   readSnapshot: SpecReaders["readSnapshot"]
 ) {
-  const snapshot = await readSnapshot(spec.artifact, immutable.at);
+  const snapshot = await readSnapshot(spec.artifact, immutable.number);
   if (
     snapshot.version !== immutable.number ||
     snapshot.markdown.trimEnd() !== immutable.markdown.trimEnd()

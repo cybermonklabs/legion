@@ -836,7 +836,7 @@ test("daily learning verifies its immutable approved version after a later owner
       }),
       expect.objectContaining({ number: 3, markdown: expect.stringContaining(later) }),
     ]);
-    expect(state.historyReads ?? []).toContain("2026-12-31T01:01:00Z");
+    expect(state.historyReads ?? []).toContain("version:2");
     expect(await fixture.rows()).toContainEqual(
       expect.objectContaining({
         type: "learning_edit",
@@ -857,7 +857,7 @@ test("daily learning rejects a receipt whose immutable version does not contain 
       laterOwnerText: "Restore from backup before switching traffic.",
     });
     await fixture.run(undefined, "next-session");
-    expect((await fixture.read()).historyReads ?? []).toContain("2026-12-31T01:01:00Z");
+    expect((await fixture.read()).historyReads ?? []).toContain("version:2");
     const rows = await fixture.rows();
     expect(rows.some(({ type, state }) => type === "learning_edit" && state === "applied")).toBe(
       false

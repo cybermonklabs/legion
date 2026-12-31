@@ -71,7 +71,7 @@ export async function readWrittenSpecEdit(
     dispatchCreateKey("learning-markdown", immutable.markdown.trimEnd()) !== revision.expected
   )
     return;
-  const historical = await readSpecText(edit.artifact, immutable.created_at);
+  const historical = await readSpecText(edit.artifact, number);
   if (
     historical.version !== number ||
     dispatchCreateKey("learning-markdown", historical.markdown.trimEnd()) !== revision.expected

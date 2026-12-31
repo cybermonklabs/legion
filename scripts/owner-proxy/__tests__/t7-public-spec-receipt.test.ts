@@ -75,6 +75,7 @@ const answersPath = `${issueRoot}/events?after=5&order=asc&limit=100`;
 const issueEventsPath = `${issueRoot}/events?after=0&order=asc&limit=100`;
 const artifactEventsPath = `${artifactRoot}/events?after=0&order=asc&limit=100`;
 const plannedPath = `${artifactRoot}/versions/1`;
+const versionBlocksPath = `${plannedPath}?blocks=true`;
 const historicalPath = `${artifactRoot}/text?blocks=true&as_of=${encodeURIComponent(plannedAt)}`;
 const proposalRef = `${learningTo}/artifact/learning-proposal@v2`;
 const proposalPath = `${issueRoot}/artifacts/learning-proposal/versions/2`;
@@ -129,8 +130,7 @@ function fixture(description: string, label = "Edit 2", selected = ["Edit 1", la
   };
   const nativeBase = { number: 1, created_at: plannedAt, markdown: v1.markdown };
   const historical = {
-    version: 1,
-    markdown: v1.markdown,
+    ...nativeBase,
     unsettled: false,
     blocks: [
       { id: "first", type: "paragraph", from: 0, to: 12 },
@@ -148,8 +148,7 @@ function fixture(description: string, label = "Edit 2", selected = ["Edit 1", la
       [openingPath]: [opening],
       [answersPath]: [answered],
       [plannedPath]: nativeBase,
-      [`${plannedPath}?blocks=true`]: { ...nativeBase, blocks: [] },
-      [historicalPath]: historical,
+      [versionBlocksPath]: historical,
     },
   };
 }
@@ -227,6 +226,21 @@ async function coldRead(cases: Record<string, ReadCase>) {
   }
 }
 
+test("a fresh reader replays the first immutable version before its creation cut is visible", async () => {
+  const { nativeBase, historical, responses } = fixture(encodePublicLearningOption(edit));
+  expect(
+    await coldRead({
+      firstVersion: {
+        responses: {
+          ...responses,
+          [historicalPath]: undefined,
+          [versionBlocksPath]: { ...nativeBase, blocks: historical.blocks },
+        },
+      },
+    })
+  ).toEqual({ firstVersion: true });
+});
+
 test("a fresh reader verifies the selected edit against its proposal base and the approved predecessor", async () => {
   const inline = encodePublicLearningOption(edit);
   const { ask, opening, answered, nativeBase, historical, responses } = fixture(inline);
@@ -274,7 +288,7 @@ test("a fresh reader verifies the selected edit against its proposal base and th
         responses: {
           ...pinned,
           [plannedPath]: quotedNativeBase,
-          [historicalPath]: quotedHistory,
+          [versionBlocksPath]: quotedHistory,
           [proposalPath]: { ...fixed, markdown: pinnedQuote },
         },
       },
@@ -365,10 +379,10 @@ test("a fresh reader verifies the selected edit against its proposal base and th
         responses: { ...responses, [plannedPath]: { ...nativeBase, number: 2 } },
       },
       wrongHistoricalVersion: {
-        responses: { ...responses, [historicalPath]: { ...historical, version: 2 } },
+        responses: { ...responses, [versionBlocksPath]: { ...historical, number: 2 } },
       },
       wrongHistoricalMarkdown: {
-        responses: { ...responses, [historicalPath]: { ...historical, markdown: v2.markdown } },
+        responses: { ...responses, [versionBlocksPath]: { ...historical, markdown: v2.markdown } },
       },
       baseFromAfterAsk: {
         responses: { ...responses, [plannedPath]: { ...nativeBase, created_at: writtenAt } },
@@ -415,7 +429,7 @@ test("a fresh reader verifies the selected edit against its proposal base and th
       missingPinnedVersion: { responses: pinned },
       missingOpening: { responses: { ...responses, [openingPath]: [] } },
       missingNativeBase: { responses: { ...responses, [plannedPath]: undefined } },
-      missingHistoricalBlocks: { responses: { ...responses, [historicalPath]: undefined } },
+      missingHistoricalBlocks: { responses: { ...responses, [versionBlocksPath]: undefined } },
       missingAnswerEvent: { responses: { ...responses, [answersPath]: [] } },
     })
   ).toEqual({
