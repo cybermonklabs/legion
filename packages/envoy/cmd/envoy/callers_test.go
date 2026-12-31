@@ -1,3 +1,5 @@
+// Package main includes a caller check that reads envoy's command tree in-process.
+// When the check adds dispatch, it will read both command trees through help --json.
 package main
 
 import (
@@ -20,11 +22,11 @@ import (
 const retiredExecutable = "envoy-send"
 
 var (
-	commandPosition = regexp.MustCompile(`(?:^[ \t]*(?:[$>][ \t]+)?|\$\(|[|;&!][ \t]*|\b(?:if|elif|while|until|then|do|else|exec|command|time|nohup|sudo|env)[ \t]+|\btimeout[ \t]+\S+[ \t]+)$`)
-	blockItem       = regexp.MustCompile(`^([ \t]*)-[ \t]+["']?envoy["']?[ \t]*$`)
+	commandPosition = regexp.MustCompile(`(?:^[ \t]*[@-]*(?:[$>][ \t]+)?(?:[A-Za-z_]\w*=\S*[ \t]+)*|\$\(|[|;&!][ \t]*|\b(?:if|elif|while|until|then|do|else)[ \t]+|\b(?:sudo|env|xargs|setsid|nice|stdbuf|exec|command|nohup|time)(?:[ \t]+-\S+)*[ \t]+|\btimeout(?:[ \t]+-\S+)*[ \t]+\d\S*[ \t]+|^[ \t]*(?:-[ \t]+)?run:[ \t]+|^[ \t]*(?:RUN|CMD|ENTRYPOINT)[ \t]+)$`)
+	blockItem       = regexp.MustCompile(`^([ \t]*)-[ \t]+["']?(?:[^\s"']*/)?envoy["']?[ \t]*$`)
 	commentMarker   = regexp.MustCompile(`^[ \t]*(//|#|\*|>)`)
 	binDirectory    = regexp.MustCompile(`(?:^|/)(?:\.{1,2}|~|bin|\$\{?\w+\}?)$`)
-	flagBefore      = regexp.MustCompile(`(?:^|[ \t])-[\w-]+[ \t]+$`)
+	flagBefore      = regexp.MustCompile(`(?:^|[ \t])-[\w-]+(?:=\S+)?[ \t]+$`)
 	redirection     = regexp.MustCompile(`^[0-9]+[<>]`)
 	fence           = regexp.MustCompile("^[ \t]*(`{3,}|~{3,})")
 	shellName       = regexp.MustCompile(`\.(?:sh|bash|zsh|bats)$`)
@@ -37,6 +39,16 @@ var (
 	shellAlias      = regexp.MustCompile(`(?m)(?:^|[;&|({]|\b(?:export|local|readonly|typeset|declare(?:[ \t]+-[A-Za-z]+)*))[ \t]*([A-Za-z_][A-Za-z0-9_]*)=["']?((?:[^\s"';|&()]*/)?envoy|\$\{[A-Za-z_][A-Za-z0-9_]*:?[-=]envoy\}|\$\((?:command[ \t]+-v|which)[ \t]+envoy\))["']?(?:[ \t;)]|$)`)
 	codeAlias       = regexp.MustCompile("(?m)\\b([A-Za-z_][A-Za-z0-9_]*)[ \\t]*(?::[ \\t]*[A-Za-z_][\\w.\\[\\]|<> ]*?[ \\t]*)?(?::=|=)[ \\t]*(?:[^=\\n;][^\\n;]*?)?[\"'`]envoy[\"'`][ \\t]*\\)?[ \\t]*;?[ \\t]*$")
 	defaultEnvoy    = regexp.MustCompile(`\$\{[A-Za-z_][A-Za-z0-9_]*:?[-=]envoy\}`)
+	recipePrefix    = regexp.MustCompile(`^[ \t]*[@-]+$`)
+	runPath         = regexp.MustCompile(`\b(go|bazel)[ \t]+run(?:[ \t]+-\S+(?:[ \t]+[^ \t-]+)?)*[ \t]+$`)
+	shellCommand    = regexp.MustCompile(`(?:\b(?:sh|bash|zsh)["']?\s*,\s*["']-c["']\s*,\s*|\b(?:sh|bash|zsh)\s+-c\s+)$`)
+	shellTrue       = regexp.MustCompile(`^,[ \t]*shell[ \t]*=[ \t]*True\b`)
+	placeholder     = regexp.MustCompile(`^<[A-Za-z][\w.-]*>`)
+	yamlRun         = regexp.MustCompile(`^([ \t]*(?:-[ \t]+)?)run:[ \t]+(.*)$`)
+	yamlBlock       = regexp.MustCompile(`^\|[1-9+-]{0,2}(?:[ \t]+#.*)?$`)
+	commandKey      = regexp.MustCompile(`(?:^|[,{])[ \t]*(?:-[ \t]+)?["']?(command|entrypoint)["']?[ \t]*:[ \t]*(\[?[ \t]*)(["']?)$`)
+	siblingKey      = regexp.MustCompile(`^[ \t]*["']?([A-Za-z_][\w-]*)["']?[ \t]*:[ \t]*`)
+	blockValue      = regexp.MustCompile(`^([ \t]*)-[ \t]+(.*?)[ \t]*\r?$`)
 )
 
 const shellEnd = "`|;&)]}<>"
@@ -67,11 +79,7 @@ var notCommands = []notCommand{
 	{"packages/pi-envoy/extensions/envoy.test.ts", "fix envoy ps titles", "a session title in a test"},
 	{"packages/envoy/internal/codesurvival/testdata/diffs/removed-dashdash.diff", "the `envoy broadcast` script", "the diff of commit 2802db4c929 as it was, the diff parser's test data"},
 	{"packages/envoy/cmd/listener/source_refusal_test.go", `"envoy", "slack", "whatsapp"`, "the listener's message sources in a test"},
-}
-
-var logWords = map[string]string{
-	"nats":   "the listener's NATS log lines, such as envoy nats reconnected",
-	"census": "the kind envoy census record of the listener's registration records",
+	{"packages/claude-envoy/.changes/unreleased/INFRA-3469-Removed-20261231-025838.yaml", "`bin/envoy-send.ts` is gone", "this change's release note, which says that envoy-send is gone"},
 }
 
 type unreadPath struct{ prefix, why string }
@@ -85,7 +93,7 @@ var unreadPaths = []unreadPath{
 func skippedPath(path string) bool {
 	return path == "packages/envoy/cmd/envoy/callers_test.go" ||
 		filepath.Base(path) == "CHANGELOG.md" ||
-		slices.Contains(strings.Split(path, "/"), ".changes")
+		(slices.Contains(strings.Split(path, "/"), ".changes") && !strings.Contains(path, "/unreleased/"))
 }
 
 type formCheck struct {
@@ -107,7 +115,7 @@ func (c formCheck) row(command string) (migrationRow, bool) {
 }
 
 func oldForm(row migrationRow) verdict {
-	return verdict{problem: fmt.Sprintf("envoy %s is %s: use %s", row.Command, row.Class, strings.Join(row.Replacements, " or ")), replacements: row.Replacements}
+	return verdict{problem: fmt.Sprintf("envoy %s is %s: use %s", row.Command, row.Class, strings.Join(row.Replacements, " or ")), replacements: row.Replacements, row: true}
 }
 
 func trimmed(token string) string {
@@ -171,7 +179,7 @@ func isFlag(w word) bool {
 type verdict struct {
 	problem      string
 	replacements []string
-	logWord      string
+	row          bool
 }
 
 func (c formCheck) problem(words []word, strict bool) verdict {
@@ -190,6 +198,11 @@ func (c formCheck) problem(words []word, strict bool) verdict {
 			continue
 		}
 		if w.opaque {
+			if cmd != c.root && cmd.Parent() == c.root {
+				if row, ok := c.row(cmd.Name()); ok {
+					return oldForm(row)
+				}
+			}
 			return verdict{}
 		}
 		next := name(w)
@@ -200,9 +213,6 @@ func (c formCheck) problem(words []word, strict bool) verdict {
 					return oldForm(row)
 				}
 				if strict && commandWord.MatchString(next) {
-					if _, ok := logWords[next]; ok {
-						return verdict{logWord: next}
-					}
 					return verdict{problem: "envoy has no command " + next}
 				}
 				break
@@ -270,6 +280,13 @@ func shellWords(s string, i int) ([]word, int) {
 		for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
 			i++
 		}
+		if i < len(s) && s[i] == '<' {
+			if match := placeholder.FindString(s[i:]); match != "" {
+				words = append(words, word{text: match, opaque: true})
+				i += len(match)
+				continue
+			}
+		}
 		if i >= len(s) || s[i] == '\r' || s[i] == '\n' || s[i] == '#' || strings.IndexByte(shellEnd, s[i]) >= 0 || redirection.MatchString(s[i:min(len(s), i+12)]) {
 			break
 		}
@@ -298,7 +315,7 @@ func shellWords(s string, i int) ([]word, int) {
 		if t != "" && !quoted {
 			if strings.HasSuffix(t, ",") {
 				t, end = strings.TrimSuffix(t, ","), true
-			} else if strings.ContainsAny(t[len(t)-1:], ".:!?") {
+			} else if t != "." && t != ".." && strings.ContainsAny(t[len(t)-1:], ".:!?") {
 				end = true
 			}
 		}
@@ -312,7 +329,7 @@ func shellWords(s string, i int) ([]word, int) {
 	return words, i
 }
 
-func listWords(s string, i int) []word {
+func listWords(s string, i int, plain bool) []word {
 	var words []word
 	opened := false
 	for n := 0; i < len(s) && n < 60; n++ {
@@ -373,7 +390,12 @@ func listWords(s string, i int) []word {
 		if j == i {
 			return words
 		}
-		words = append(words, word{strings.TrimSpace(s[i:j]), false, true})
+		value := strings.TrimSpace(s[i:j])
+		if plain {
+			words = append(words, wordOf(value, false))
+		} else {
+			words = append(words, word{value, false, true})
+		}
 		i = j
 	}
 	return words
@@ -396,21 +418,49 @@ func itemWords(values []string) []word {
 }
 
 type fileText struct {
-	path      string
-	text      string
-	markdown  bool
-	shell     bool
-	fenced    map[int]bool
-	lineStart []int
+	path       string
+	text       string
+	markdown   bool
+	shell      bool
+	shellLines map[int]bool
+	fenced     map[int]bool
+	yaml       bool
+	lineStart  []int
 }
 
 func newFileText(path, text string) fileText {
 	f := fileText{path: path, text: text, markdown: strings.HasSuffix(path, ".md") || strings.HasSuffix(path, ".mdx")}
 	f.shell = shellName.MatchString(path) || shebang.MatchString(text)
+	switch filepath.Base(path) {
+	case "Makefile", "GNUmakefile", "justfile", "Justfile", "Dockerfile":
+		f.shell = true
+	}
+	f.shell = f.shell || filepath.Ext(path) == ".mk"
+	f.yaml = filepath.Ext(path) == ".yaml" || filepath.Ext(path) == ".yml"
 	f.lineStart = []int{0}
 	for i := range len(text) {
 		if text[i] == '\n' {
 			f.lineStart = append(f.lineStart, i+1)
+		}
+	}
+	if f.yaml {
+		f.shellLines = map[int]bool{}
+		indent := -1
+		for n, line := range strings.Split(text, "\n") {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			if indent >= 0 && len(line)-len(strings.TrimLeft(line, " \t")) > indent {
+				f.shellLines[n+1] = true
+				continue
+			}
+			indent = -1
+			if m := yamlRun.FindStringSubmatch(line); m != nil {
+				f.shellLines[n+1] = true
+				if yamlBlock.MatchString(strings.TrimSpace(m[2])) {
+					indent = len(m[1])
+				}
+			}
 		}
 	}
 	if f.markdown {
@@ -443,8 +493,6 @@ func (f fileText) line(offset int) (number, start, end int) {
 
 func isQuote(b byte) bool { return b == '"' || b == '\'' }
 
-// listItemFlag reports whether the list element before the quoted envoy at s is a flag, so envoy is
-// that flag's value, as in "--namespace", "envoy".
 func listItemFlag(text string, s int) bool {
 	k := s - 2
 	for k >= 0 && strings.IndexByte(" \t\r\n", text[k]) >= 0 {
@@ -469,10 +517,121 @@ type extraction struct {
 	strict     bool
 	end        int
 	flagStrict bool
+	rowsOnly   bool
 }
 
-// extract reads the command words that follow the envoy at text[s:e], as a shell, a code span, a
-// string literal, an argument list or a YAML list holds them.
+func blockWords(text string, at, indent int) ([]word, int) {
+	var values []string
+	for at < len(text) {
+		line, _, _ := strings.Cut(text[at:], "\n")
+		m := blockValue.FindStringSubmatch(line)
+		if m == nil || len(m[1]) < indent || (len(values) > 0 && len(m[1]) != indent) {
+			break
+		}
+		indent = len(m[1])
+		values = append(values, m[2])
+		at += len(line) + 1
+	}
+	return itemWords(values), min(at, len(text))
+}
+
+func (f fileText) pairArguments(at, indent int, key string) extraction {
+	tail := f.text[at:min(len(f.text), at+400)]
+	want := "args"
+	if key == "entrypoint" {
+		want = "command"
+	}
+	readValue := func(value string, offset int) extraction {
+		switch {
+		case strings.HasPrefix(value, "["):
+			return extraction{words: listWords(value, 0, f.yaml), end: offset, flagStrict: true}
+		case strings.TrimSpace(strings.SplitN(value, "\n", 2)[0]) == "":
+			first := strings.IndexByte(value, '\n')
+			if first >= 0 && f.yaml {
+				words, stop := blockWords(f.text, offset+first+1, indent)
+				return extraction{words: words, end: stop, flagStrict: true}
+			}
+		default:
+			line, _, _ := strings.Cut(value, "\n")
+			if isQuote(line[0]) {
+				if j := closeQuote(line, 0); j > 0 {
+					line = line[1:j]
+				}
+			}
+			words, stop := shellWords(line, 0)
+			return extraction{words: words, end: offset + stop, flagStrict: true}
+		}
+		return extraction{}
+	}
+	if f.yaml {
+		i := 0
+		for cur := range strings.SplitSeq(tail, "\n") {
+			if i != 0 && strings.TrimSpace(cur) != "" {
+				n := len(cur) - len(strings.TrimLeft(cur, " \t"))
+				if n < indent || (n == indent && strings.HasPrefix(cur[n:], "- ")) {
+					break
+				}
+				if m := siblingKey.FindStringSubmatch(cur); n == indent && m != nil && m[1] == want {
+					k := i + len(m[0])
+					return readValue(tail[k:], at+k)
+				}
+			}
+			i += len(cur) + 1
+		}
+	}
+	depth := 0
+	for i := 0; i < len(tail); i++ {
+		switch tail[i] {
+		case '"', '\'', '`':
+			if j := closeQuote(tail, i); j >= 0 {
+				i = j
+			}
+		case '{', '[', '(':
+			depth++
+		case '}', ']', ')':
+			if depth == 0 {
+				return extraction{}
+			}
+			depth--
+		case ',':
+			if depth == 0 {
+				rest := strings.TrimLeft(tail[i+1:], " \t\r\n")
+				if m := siblingKey.FindStringSubmatch(rest); m != nil && m[1] == want {
+					return readValue(rest[len(m[0]):], at+len(tail)-len(rest)+len(m[0]))
+				}
+			}
+		}
+	}
+	return extraction{}
+}
+
+func (f fileText) keyedArguments(prefix string, e int) extraction {
+	m := commandKey.FindStringSubmatchIndex(prefix)
+	if m == nil {
+		return extraction{}
+	}
+	key := prefix[m[2]:m[3]]
+	quote := prefix[m[6]:m[7]]
+	tail, ok := strings.CutPrefix(f.text[e:], quote)
+	if !ok {
+		return extraction{}
+	}
+	if strings.HasPrefix(prefix[m[4]:m[5]], "[") {
+		tail, ok = strings.CutPrefix(strings.TrimLeft(tail, " \t"), "]")
+		if !ok {
+			return extraction{}
+		}
+	}
+	if suffix := strings.TrimLeft(tail, " \t"); suffix != "" && !strings.ContainsRune(",\r\n#", rune(suffix[0])) {
+		return extraction{}
+	}
+	indent := m[2]
+	if indent > 0 && isQuote(prefix[indent-1]) {
+		indent--
+	}
+	return f.pairArguments(len(f.text)-len(tail), indent, key)
+}
+
 func (f fileText) extract(s, e int) extraction {
 	text := f.text
 	number, start, end := f.line(s)
@@ -486,84 +645,110 @@ func (f fileText) extract(s, e int) extraction {
 	}
 	space := next == ' ' || next == '\t'
 	fenced := f.fenced[number]
-	literal := func(strict bool) extraction {
-		j := -1
-		if prev == '`' {
-			if k := strings.IndexByte(text[e:end], '`'); k >= 0 {
-				j = e + k
-			}
-		} else {
-			j = closeQuote(text, s-1)
-		}
+	sh := f.shell || f.shellLines[number]
+	inSpan := f.markdown && !fenced && strings.Count(prefix, "`")%2 == 1
+	before := prefix
+	if inSpan {
+		before = prefix[strings.LastIndexByte(prefix, '`')+1:]
+	}
+	literal := func(open int, strict bool) extraction {
+		quote := text[open]
+		j := closeQuote(text, open)
+		strict = strict || shellCommand.MatchString(text[start:open]) || (quote == '`' && open > start && text[open-1] == '$')
 		if j >= 0 && j <= end {
 			content := text[e:j]
-			if prev == '"' {
+			if quote == '"' {
 				content = strings.ReplaceAll(content, `\"`, `"`)
 			}
-			words, _ := shellWords(content, 0)
-			return extraction{words: words, strict: strict, end: j, flagStrict: true}
+			words, stop := shellWords(content, 0)
+			return extraction{words: words, strict: strict || shellTrue.MatchString(text[j+1:end]), end: e + stop, flagStrict: true}
 		}
 		words, stop := shellWords(text[:end], e)
-		return extraction{words: words, strict: strict && f.shell && commandPosition.MatchString(prefix[:len(prefix)-1]), end: stop, flagStrict: true}
+		return extraction{words: words, strict: strict && sh && commandPosition.MatchString(text[start:open]), end: stop, flagStrict: true}
 	}
-	switch {
-	case prev == '/' && !binDirectory.MatchString(prefix[strings.LastIndexAny(prefix, " \t\"'=(")+1:len(prefix)-1]):
-		return extraction{}
-	case prev == '`' && space && !f.markdown && !f.shell:
-		return literal(false)
-	case isQuote(prev) && space:
-		return literal(false)
-	}
-	if m := blockItem.FindStringSubmatch(lineText); m != nil {
-		var values []string
-		at := end + 1
-		item := regexp.MustCompile(`^` + regexp.QuoteMeta(m[1]) + `-[ \t]+(.*?)[ \t]*$`)
-		for at < len(text) {
-			stop := strings.IndexByte(text[at:], '\n')
-			if stop < 0 {
-				stop = len(text) - at
-			}
-			v := item.FindStringSubmatch(text[at : at+stop])
-			if v == nil {
-				break
-			}
-			values = append(values, v[1])
-			at += stop + 1
-		}
-		return extraction{words: itemWords(values), end: at}
-	}
-	switch {
-	case prev == '/':
-		token := strings.LastIndexAny(prefix, " \t\"'=(") + 1
-		before := strings.TrimRight(prefix[:token], `"'`)
-		if !commandPosition.MatchString(before) {
-			return extraction{}
-		}
-		if isQuote(next) {
-			words, stop := shellWords(text, e+1)
-			return extraction{words: words, strict: f.shell, end: stop, flagStrict: true}
-		}
-		if space {
-			words, stop := shellWords(text[:end], e)
-			return extraction{words: words, strict: f.shell || fenced, end: stop, flagStrict: true}
-		}
-		return extraction{}
-	case isQuote(prev) && next == prev:
-		if listItemFlag(text, s) {
-			return extraction{}
-		}
+	quoted := func(open int) extraction {
 		k := e + 1
-		for k < len(text) && (text[k] == ' ' || text[k] == '\t') {
+		for k < end && strings.ContainsRune(" \t", rune(text[k])) {
 			k++
 		}
 		if k < len(text) && text[k] == ',' {
-			return extraction{words: listWords(text, k), end: k}
+			return extraction{words: listWords(text, k, false), end: k, flagStrict: true, rowsOnly: listItemFlag(text, open+1)}
 		}
-		if k < len(text) && text[k] != '\r' && text[k] != '\n' && (isQuote(text[k]) || argumentStart.MatchString(text[k:k+1])) {
+		if k < end && text[k] == ')' {
+			k += len(text[k:end]) - len(strings.TrimLeft(text[k:end], ") \t"))
+			if k < end && text[k] == ',' {
+				if words := listWords(text, k, false); len(words) > 0 && words[0].quoted {
+					return extraction{words: words, end: k, flagStrict: true, rowsOnly: true}
+				}
+			}
+		}
+		if k < end && (isQuote(text[k]) || argumentStart.MatchString(text[k:k+1])) {
 			words, stop := shellWords(text, k)
-			return extraction{words: words, strict: f.shell && commandPosition.MatchString(prefix[:len(prefix)-1]), end: stop, flagStrict: true}
+			return extraction{words: words, strict: sh && commandPosition.MatchString(text[start:open]), end: stop, flagStrict: true}
 		}
 		return extraction{}
+	}
+	if m := blockItem.FindStringSubmatch(lineText); m != nil {
+		words, stop := blockWords(text, end+1, len(m[1]))
+		if len(words) == 0 && f.yaml && number > 1 {
+			parent := strings.TrimRight(text[f.lineStart[number-2]:start-1], " \t\r")
+			if key := siblingKey.FindStringSubmatch(parent); key != nil && key[0] == parent && key[1] == "command" {
+				indent := len(parent) - len(strings.TrimLeft(parent, " \t"))
+				if indent <= len(m[1]) {
+					return f.pairArguments(end, indent, key[1])
+				}
+			}
+		}
+		return extraction{words: words, end: stop, flagStrict: true}
+	}
+	if prev == '/' {
+		token := strings.LastIndexAny(prefix, " \t\"'=(`[,") + 1
+		dir, lead := prefix[token:len(prefix)-1], prefix[:token]
+		if token > 0 && isQuote(prefix[token-1]) {
+			q := prefix[token-1]
+			position := commandPosition.MatchString(lead[:len(lead)-1])
+			if position || binDirectory.MatchString(dir) || strings.HasPrefix(prefix[token:], "/") {
+				if next == q {
+					if x := f.keyedArguments(lead, e); len(x.words) > 0 {
+						return x
+					}
+					return quoted(start + token - 1)
+				}
+				if space {
+					return literal(start+token-1, sh && position)
+				}
+			}
+			return extraction{}
+		}
+		runner := runPath.FindStringSubmatch(lead)
+		if !space || !(commandPosition.MatchString(lead) || strings.HasSuffix(lead, "`") || runner != nil) {
+			return extraction{}
+		}
+		k := e
+		if runner != nil && runner[1] == "bazel" {
+			rest := strings.TrimLeft(text[e:end], " \t")
+			if len(rest) > 2 && strings.HasPrefix(rest, "--") && strings.ContainsRune(" \t", rune(rest[2])) {
+				k = end - len(rest) + 2
+			}
+		}
+		words, stop := shellWords(text[:end], k)
+		return extraction{words: words, strict: sh || fenced || inSpan, end: stop, flagStrict: true}
+	}
+	if x := f.keyedArguments(prefix, e); len(x.words) > 0 {
+		return x
+	}
+	switch {
+	case prev == '"' && s >= 2 && text[s-2] == '\\' && strings.HasPrefix(text[e:end], `\"`):
+		rest := strings.TrimLeft(text[e+2:end], " \t")
+		if strings.HasPrefix(rest, ",") {
+			return extraction{words: listWords(strings.ReplaceAll(rest, `\"`, `"`), 0, false), end: e + 2, flagStrict: true}
+		}
+	case isQuote(prev) && next == prev:
+		return quoted(s - 1)
+	case isQuote(prev) && space:
+		return literal(s-1, sh && commandPosition.MatchString(prefix[:len(prefix)-1]))
+	case prev == '`' && space:
+		return literal(s-1, f.markdown || sh)
 	case prev == '`' && next == '`':
 		return extraction{}
 	}
@@ -575,14 +760,8 @@ func (f fileText) extract(s, e int) extraction {
 			if b := strings.IndexByte(rest, ']'); b >= 0 {
 				rest = rest[:b]
 			}
-			return extraction{words: itemWords(strings.Split(rest, ",")[1:]), end: e + len(rest)}
+			return extraction{words: itemWords(strings.Split(rest, ",")[1:]), end: e + len(rest), flagStrict: true}
 		}
-	}
-	if prev == '`' && space {
-		return literal(true)
-	}
-	if flagBefore.MatchString(prefix) {
-		return extraction{}
 	}
 	if !space && next != '\\' && next != '\r' && next != '\n' {
 		return extraction{}
@@ -605,16 +784,13 @@ func (f fileText) extract(s, e int) extraction {
 	}
 	tail = continuedLine.ReplaceAllString(tail, "  ")
 	words, stop := shellWords(tail, 0)
-	inSpan := f.markdown && !fenced && strings.Count(prefix, "`")%2 == 1
-	before := prefix
-	if inSpan {
-		before = prefix[strings.LastIndexByte(prefix, '`')+1:]
-	}
-	strict := commandPosition.MatchString(before) && (f.shell || fenced || inSpan) && !wrapped
+	command := commandPosition.MatchString(before)
+	strict := command && (sh || fenced || inSpan) && !wrapped
+	rowsOnly := !command && flagBefore.MatchString(before)
 	if wrapped {
-		return extraction{words: words, strict: strict, end: e}
+		return extraction{words: words, strict: strict, end: e, rowsOnly: rowsOnly}
 	}
-	return extraction{words: words, strict: strict, end: e + stop + shift, flagStrict: true}
+	return extraction{words: words, strict: strict, end: e + stop + shift, flagStrict: true, rowsOnly: rowsOnly}
 }
 
 type boundUse struct {
@@ -622,10 +798,6 @@ type boundUse struct {
 	x    extraction
 }
 
-// boundUses reads the commands that run envoy through a name: a shell variable set to envoy (or to
-// ${VAR:-envoy}, or a path to envoy in a bin directory) and expanded at a command position, an
-// expansion ${VAR:-envoy} at a command position, and a code name set to the string "envoy" that
-// starts an argument list whose next element is a string.
 func (f fileText) boundUses() []boundUse {
 	text := f.text
 	var uses []boundUse
@@ -703,8 +875,8 @@ func (f fileText) boundUses() []boundUse {
 			if k >= len(text) || text[k] != ',' {
 				continue
 			}
-			if words := listWords(text, k); len(words) > 0 && words[0].quoted {
-				uses = append(uses, boundUse{s, e, extraction{words: words, end: k}})
+			if words := listWords(text, k, false); len(words) > 0 && words[0].quoted {
+				uses = append(uses, boundUse{s, e, extraction{words: words, end: k, flagStrict: true}})
 			}
 		}
 	}
@@ -713,13 +885,45 @@ func (f fileText) boundUses() []boundUse {
 }
 
 type textScan struct {
-	forms    []textForm
-	texts    int
-	logWords map[string]bool
+	forms []textForm
+	texts int
+}
+
+func (f fileText) nameStart(s int) bool {
+	if s == 0 {
+		return true
+	}
+	text := f.text
+	prev := text[s-1]
+	if (prev == 'n' || prev == 't') && s >= 2 && text[s-2] == '\\' && (s == 2 || text[s-3] != '\\') {
+		return true
+	}
+	if prev == '@' || prev == '-' {
+		_, start, _ := f.line(s)
+		return recipePrefix.MatchString(text[start:s])
+	}
+	return !boundaryByte(prev, ".$")
+}
+
+const retiredScript = "scripts/envoy"
+
+func isRetiredScript(text string, s, e int) bool {
+	return s >= 0 && text[s:e] == retiredScript &&
+		(s == 0 || !boundaryByte(text[s-1], ".-")) &&
+		(e == len(text) || !boundaryByte(text[e], "/-")) &&
+		(e+1 >= len(text) || text[e] != '.' || !boundaryByte(text[e+1], ""))
+}
+
+func commandText(head string, words []word) string {
+	parts := []string{head}
+	for _, w := range words {
+		parts = append(parts, w.text)
+	}
+	return strings.Join(parts, " ")
 }
 
 func (c formCheck) text(path string, content []byte) textScan {
-	scan := textScan{logWords: map[string]bool{}}
+	var scan textScan
 	if !bytes.Contains(content, []byte("envoy")) {
 		return scan
 	}
@@ -729,18 +933,11 @@ func (c formCheck) text(path string, content []byte) textScan {
 		scan.texts++
 		strict := x.strict || (x.flagStrict && slices.ContainsFunc(x.words, isFlag))
 		v := c.problem(x.words, strict)
-		if v.logWord != "" {
-			scan.logWords[v.logWord] = true
-		}
-		if v.problem == "" {
+		if v.problem == "" || (x.rowsOnly && !v.row) {
 			return
 		}
 		number, start, _ := f.line(s)
-		parts := []string{head}
-		for _, w := range x.words {
-			parts = append(parts, w.text)
-		}
-		scan.forms = append(scan.forms, textForm{path, number, s - start, strings.Join(parts, " "), v.problem, v.replacements})
+		scan.forms = append(scan.forms, textForm{path, number, s - start, commandText(head, x.words), v.problem, v.replacements})
 	}
 	consumed := 0
 	for at := 0; ; {
@@ -751,66 +948,90 @@ func (c formCheck) text(path string, content []byte) textScan {
 		s := at + k
 		e := s + len("envoy")
 		at = e
-		if s < consumed || (s > 0 && boundaryByte(text[s-1], ".@-$")) || strings.HasSuffix(text[:s], "${") || (e < len(text) && boundaryByte(text[e], "-")) {
+		if s < consumed || !f.nameStart(s) || strings.HasSuffix(text[:s], "${") || (e < len(text) && boundaryByte(text[e], "-")) ||
+			isRetiredScript(text, e-len(retiredScript), e) {
 			continue
 		}
 		x := f.extract(s, e)
 		if len(x.words) == 0 {
 			continue
 		}
-		consumed = max(consumed, x.end)
+		if !x.rowsOnly {
+			consumed = max(consumed, x.end)
+		}
 		record(s, "envoy", x)
 	}
 	for _, use := range f.boundUses() {
 		record(use.s, text[use.s:use.e], use.x)
 	}
-	for _, retired := range []struct{ name, before, after, problem string }{
-		{retiredExecutable, ".@-", "-", retiredExecutable + " is retired: use envoy session send SESSION --message-file -"},
-		{"scripts/envoy", ".-", "/-", "scripts/envoy is retired: run envoy from PATH"},
-	} {
+	for _, retired := range []string{retiredExecutable, retiredScript} {
 		for at := 0; ; {
-			k := strings.Index(text[at:], retired.name)
+			k := strings.Index(text[at:], retired)
 			if k < 0 {
 				break
 			}
 			s := at + k
-			e := s + len(retired.name)
+			e := s + len(retired)
 			at = e
-			if (s > 0 && boundaryByte(text[s-1], retired.before)) || (e < len(text) && boundaryByte(text[e], retired.after)) {
-				continue
-			}
-			if retired.name == "scripts/envoy" && e+1 < len(text) && text[e] == '.' && boundaryByte(text[e+1], "") {
-				continue
+			var problem string
+			var replacements []string
+			if retired == retiredScript {
+				if !isRetiredScript(text, s, e) {
+					continue
+				}
+				words := f.extract(e-len("envoy"), e).words
+				invocation := commandText("envoy", words)
+				problem = retired + " is retired: use " + invocation + " from PATH"
+				if v := c.problem(words, true); v.problem != "" {
+					problem = retired + " is retired: " + v.problem
+					replacements = v.replacements
+				} else if len(words) != 0 {
+					replacements = []string{invocation}
+				}
+			} else {
+				if (s > 0 && boundaryByte(text[s-1], ".@-")) || (e < len(text) && boundaryByte(text[e], "-")) {
+					continue
+				}
+				problem = retired + " is retired"
+				if row, ok := c.row("send"); ok && len(row.Replacements) > 0 {
+					replacements = row.Replacements[:1]
+					problem += ": use " + replacements[0]
+				}
 			}
 			number, start, _ := f.line(s)
 			scan.texts++
-			scan.forms = append(scan.forms, textForm{path, number, s - start, retired.name, retired.problem, nil})
+			scan.forms = append(scan.forms, textForm{path, number, s - start, retired, problem, replacements})
 		}
 	}
 	return scan
 }
 
-// boundaryByte reports whether b continues a name: a letter, a digit, _ or one of extra.
 func boundaryByte(b byte, extra string) bool {
 	return b == '_' || ('a' <= b && b <= 'z') || ('A' <= b && b <= 'Z') || ('0' <= b && b <= '9') || strings.IndexByte(extra, b) >= 0
 }
 
 type treeScan struct {
-	files    int
-	skipped  int
-	texts    int
-	forms    []textForm
-	logWords map[string]bool
+	files        int
+	skipped      int
+	texts        int
+	forms        []textForm
+	unreadCounts []int
 }
 
-// tree reads each tracked path below root. A path it cannot read and no unreadPaths entry names
-// makes the scan UNKNOWN, as does a list or a read that holds no envoy text.
 func (c formCheck) tree(root string, tracked []string) (treeScan, error) {
-	scan := treeScan{logWords: map[string]bool{}}
+	scan := treeScan{unreadCounts: make([]int, len(unreadPaths))}
 	if len(tracked) == 0 {
 		return scan, errors.New("UNKNOWN: the list of tracked files is empty, so the check read no file")
 	}
 	var unread []string
+	recordUnread := func(path string) {
+		i := slices.IndexFunc(unreadPaths, func(u unreadPath) bool { return strings.HasPrefix(path, u.prefix) })
+		if i < 0 {
+			unread = append(unread, path)
+		} else {
+			scan.unreadCounts[i]++
+		}
+	}
 	for _, path := range tracked {
 		if skippedPath(path) {
 			scan.skipped++
@@ -819,9 +1040,7 @@ func (c formCheck) tree(root string, tracked []string) (treeScan, error) {
 		at := filepath.Join(root, filepath.FromSlash(path))
 		info, err := os.Stat(at)
 		if err != nil {
-			if !slices.ContainsFunc(unreadPaths, func(u unreadPath) bool { return strings.HasPrefix(path, u.prefix) }) {
-				unread = append(unread, path)
-			}
+			recordUnread(path)
 			continue
 		}
 		scan.files++
@@ -830,7 +1049,7 @@ func (c formCheck) tree(root string, tracked []string) (treeScan, error) {
 		}
 		content, err := os.ReadFile(at)
 		if err != nil {
-			unread = append(unread, path)
+			recordUnread(path)
 			continue
 		}
 		if bytes.IndexByte(content[:min(len(content), 8000)], 0) >= 0 {
@@ -839,9 +1058,6 @@ func (c formCheck) tree(root string, tracked []string) (treeScan, error) {
 		found := c.text(path, content)
 		scan.texts += found.texts
 		scan.forms = append(scan.forms, found.forms...)
-		for w := range found.logWords {
-			scan.logWords[w] = true
-		}
 	}
 	switch {
 	case len(unread) > 0:
@@ -895,8 +1111,6 @@ func excused(forms []textForm, read func(string) ([]byte, error), exceptions []n
 	return left, unused
 }
 
-// trackedFiles is the repository's list of tracked paths: under Bazel the list the workspace
-// packages repository wrote from git ls-files, and under go test git ls-files itself.
 func trackedFiles(t *testing.T, root string) []string {
 	t.Helper()
 	var listed []byte
@@ -924,7 +1138,15 @@ func TestEveryTextNamesACurrentEnvoyForm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("read %d of %d tracked files under %s and skipped %d, this file and the changelogs; %d envoy texts", scan.files, len(tracked), root, scan.skipped, scan.texts)
+	revision := ""
+	if os.Getenv("ENVOY_TRACKED_FILES") == "" {
+		head, err := exec.Command("git", "-C", root, "rev-parse", "HEAD").Output()
+		if err != nil {
+			t.Fatalf("UNKNOWN: read the commit: %v", err)
+		}
+		revision = " at " + strings.TrimSpace(string(head))
+	}
+	t.Logf("read %d of %d tracked files under %s%s and skipped %d; %d envoy texts", scan.files, len(tracked), root, revision, scan.skipped, scan.texts)
 	left, unused := excused(scan.forms, func(path string) ([]byte, error) {
 		return os.ReadFile(filepath.Join(root, filepath.FromSlash(path)))
 	}, notCommands)
@@ -934,14 +1156,11 @@ func TestEveryTextNamesACurrentEnvoyForm(t *testing.T) {
 	for _, e := range unused {
 		t.Errorf("%s: no text %q runs an envoy form there any more; remove it from notCommands", e.path, e.text)
 	}
-	for w := range logWords {
-		if !scan.logWords[w] {
-			t.Errorf("no code span starts with envoy %s any more; remove it from logWords", w)
-		}
-	}
-	for _, u := range unreadPaths {
-		if !slices.ContainsFunc(tracked, func(path string) bool { return strings.HasPrefix(path, u.prefix) }) {
-			t.Errorf("no tracked path starts with %s any more; remove it from unreadPaths", u.prefix)
+	if os.Getenv("ENVOY_TRACKED_FILES") != "" {
+		for i, u := range unreadPaths {
+			if scan.unreadCounts[i] == 0 {
+				t.Errorf("no unread tracked path was excused by %s; remove it from unreadPaths (%s)", u.prefix, u.why)
+			}
 		}
 	}
 }
@@ -1100,7 +1319,7 @@ func TestTheFormCheckPassesCurrentForms(t *testing.T) {
 		{"cmd/example/main_test.go", "namespaces := []string{\"envoy\", \"dispatch\"}"},
 		{"cmd/example/main_test.go", "bin := cmdtest.Build(t, \"envoy\", \"testhooks\")"},
 		{"scripts/example.sh", "kubectl --namespace envoy config view --minify"},
-		{"docs/example.md", "The listener logs `envoy nats reconnected` after a reconnect."},
+		{"docs/example.md", "The listener logs envoy nats reconnected after a reconnect."},
 		{"scripts/example.sh", "printf '%s\\n' \"envoy merge-state e2e: PASS\""},
 		{"scripts/example.sh", "jq -r 'if .script then \"packages/envoy\" else .dir end'"},
 		{"scripts/example.sh", "./bin/envoy session list --json"},
