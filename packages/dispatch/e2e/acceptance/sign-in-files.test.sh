@@ -42,8 +42,9 @@ lines_run() {
     echo 'lacking() { :; }'
     echo 'pass() { :; }'
     echo 'fail() { echo "$*" >&2; exit 1; }'
-    sed -n "$lines"';/^cleanup() {$/,/^}$/p' "$here/$script"
-    printf 'trap cleanup EXIT\n%s\n' "$calls"
+    sed -n "$lines"';/^cleanup() {$/,/^}$/p;/^trap .* \(EXIT\|TERM\)$/p' "$here/$script"
+    printf '%s\n' "$calls"
+    [ -z "${term:-}" ] || end_by_term
   } >"$watch/lines.sh"
   bash "$watch/lines.sh"
 }
@@ -52,6 +53,24 @@ shared_calls() {
   printf 'set -euo pipefail\nbase=%s token=%s\n. %q\n%s\n' "$DISPATCH_URL" "$(<"$DISPATCH_TOKEN_FILE")" "$here/lib.sh" \
     'work_dir; trap '\''rm -rf "$work"'\'' EXIT; max_time_s=5; request driver GET /api/v1/issues; [[ $status == 200 ]]; largest_priority' |
     bash
+}
+own_bearer='eval "$(sed -n "/^bearer() /p" "$here/lib.sh")"
+  token=$(<"$DISPATCH_TOKEN_FILE") base=$DISPATCH_URL work=$(mktemp -d)'
+block_graph() {
+  lines_run block-graph.sh \
+    '/^request() {$/,/^}$/p; /^send() /p; /^body() /p; /^want_status() {$/,/^}$/p' \
+    "$own_bearer"'
+     ask="" child="" key="" source_path=""
+     send GET /api/v1/issues
+     want_status 200 A1 "the issues"'
+}
+replace_blocks() {
+  echo '{"version": 3}' >"$watch/given/answer"
+  lines_run replace-blocks.sh '/^version_of() {$/,/^}$/p' \
+    "$own_bearer"'
+     issue_key=CORE-1
+     version_of one "the version"
+     [ "$version" = 3 ]'
 }
 graph_sizing() {
   if [ "$1" = 200 ]; then
@@ -94,12 +113,19 @@ outside_agent_public() {
 }
 
 tool() (
-  local name=$1 code=$2 folders=$3 what="${1//_/-}, answered $2" status=0
-  prepare "$name-$code"
+  local name=$1 code=$2 folders=$3 what="${1//_/-}, answered $2" status=0 want=0 term=''
+  case $code in
+    200) ;;
+    TERM) code=200 want=143 term=1 what="${name//_/-}, ended by SIGTERM" ;;
+    *) want=1 ;;
+  esac
+  prepare "$name-$2"
   echo "$code" >"$watch/given/status"
   "$name" "$code" >"$watch/output" 2>&1 || status=$?
   FAIL=0
-  check "$what: it ended as the answer says" "$(is "$((status != 0))" "$((code != 200))")"
+  [ -n "$term" ] || status=$((status != 0))
+  check "$what: it ended as the answer says" "$(is "$status" "$want")"
+  [ -z "$term" ] || want_ended_by_term "$what"
   want_no_sign_in_kept "$what" "$folders"
   [ "$FAIL" -eq 0 ] || sed 's/^/    /' "$watch/output"
   exit "$FAIL"
@@ -107,14 +133,14 @@ tool() (
 
 count() { if "$@"; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi; }
 
-for driver in block-coverage block-graph create-document file-views lens-invocation lens-trigger node-author \
-  node-state-values node-visibility page-reads-replay premortem-conversion premortem-risks replace-blocks verification; do
+for driver in block-coverage create-document file-views lens-invocation lens-trigger node-author \
+  node-state-values node-visibility page-reads-replay premortem-conversion premortem-risks verification; do
   count refused_driver "$driver" bash "$here/$driver.sh"
 done
+for name in graph_sizing outside_agent_tailnet outside_agent_public; do
+  for code in 200 503 TERM; do count tool "$name" "$code" folder; done
+done
 for code in 200 503; do
-  for name in graph_sizing outside_agent_tailnet outside_agent_public; do
-    count tool "$name" "$code" folder
-  done
-  count tool shared_calls "$code" none
+  for name in shared_calls block_graph replace_blocks; do count tool "$name" "$code" none; done
 done
 summary "no acceptance driver keeps a sign-in in a saved folder"
