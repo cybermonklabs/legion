@@ -471,6 +471,14 @@ func judgedRouteTargetDrives(targets hiddenTargetFixtures) map[string]judgedRout
 			tool:    "dispatch_unfollow",
 			refused: otherActor,
 		},
+		"PUT /api/v2/comments/{id}/followers/{session_id}": {
+			tool:    "dispatch_follow",
+			refused: otherActor,
+		},
+		"DELETE /api/v2/comments/{id}/followers/{session_id}": {
+			tool:    "dispatch_unfollow",
+			refused: otherActor,
+		},
 		"POST /api/v2/issues/{key}/comments": {
 			tool:     "dispatch_comment",
 			pathArgs: map[string]any{"body": "A comment."},
