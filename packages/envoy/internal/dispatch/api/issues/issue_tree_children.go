@@ -88,7 +88,7 @@ func (s *Server) issueChildBranch(r *http.Request, who model.Actor, key string, 
 		}
 		after = c.Source
 	}
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return displaymodel.IssueTreeRead{}, err
 	}

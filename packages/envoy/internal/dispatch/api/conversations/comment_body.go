@@ -120,7 +120,7 @@ func (s *Server) getCommentBodyV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var answer commentBodyV2
-	err := pgx.BeginTxFunc(r.Context(), s.Deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err := s.Deps.Store.Pool.InSnapshot(r.Context(), func(tx pgx.Tx) error {
 		var err error
 		answer, err = readCommentBody(r.Context(), tx, id)
 		return err

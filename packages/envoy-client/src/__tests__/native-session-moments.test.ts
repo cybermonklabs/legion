@@ -223,6 +223,57 @@ describe("rule 4: the service has confirmed 7, its records go back to 0, and the
     }
   );
 
+  const behind = () => page([copy(5, { before: 0n })], 5n);
+
+  test.each(forms)(
+    "after a break the read for 6 stays owed where the first page ends at 5%s",
+    (_, hears6) => {
+      const rig = reconnect(hears6(confirmed()));
+      expect(rig.last("mail").request).toMatchObject({ request: { after: new Map(), reach: 6n } });
+      rig.answer("mail", behind());
+      const after = new Map([[session, 5n]]);
+      expect(rig.last("mail").request).toMatchObject({ request: { after, reach: 6n } });
+      rig.answer("mail", page([copy(6), copy(7)]));
+      expect(messages(rig).slice(-2)).toEqual(["m6", "m7"]);
+      const reads = rig.calls("mail").length;
+      rig.advance(rig.now + 60_000);
+      expect(rig.calls("mail")).toHaveLength(reads);
+    }
+  );
+
+  test.each(forms)(
+    "after a second break too, and while each page ends at 5 the reads go with growing pauses%s",
+    (_, hears6) => {
+      const rig = reconnect(hears6(confirmed())).answer("mail", behind());
+      reconnect(rig).answer("mail", behind());
+      const since = rig.now;
+      const at: number[] = [];
+      let answered = 0;
+      while (rig.now < since + 120_000) {
+        const { call } = rig.last("mail");
+        if (call !== answered) at.push((rig.now - since) / 1_000);
+        if (call !== answered) rig.answer("mail", page([], 5n));
+        answered = call;
+        rig.advance(rig.now + 1_000);
+      }
+      expect(at).toEqual([0, 5, 15, 35, 65, 95]);
+    }
+  );
+
+  test("after a break no read names a number that came while another mailbox was the present one", () => {
+    const rig = confirmed();
+    comes(rig, copy(1, { message_id: "way" }), "m2");
+    rig.answer("mail", page([], 1n, { mailbox_id: "m2" }));
+    comes(rig, copy(1, { message_id: "back" }));
+    const read = rig.last("mail");
+    comes(rig, copy(3, { message_id: "early" }));
+    answerTo(rig, read, { result: page([], 5n) });
+    expect(rig.state.mailbox).toMatchObject({ store: "m1", number: { seq: 5n } });
+    expect(rig.state.mailbox.dropped).toMatchObject([{ id: "early", isAway: true }]);
+    reconnect(rig);
+    expect(rig.last("mail").request).toEqual({ verb: "mail", request: { after: new Map() } });
+  });
+
   test("a page that was asked for before such a copy ends no hold of it, and the next one from the start does", () => {
     const rig = reconnect(confirmed());
     rig.event({ kind: "live-unreadable", own: true, mailbox: { id: "m1", seq: 6n } }).run();
