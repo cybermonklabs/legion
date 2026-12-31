@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -24,7 +23,6 @@ import (
 const fixtureIDPrefix = "12e1370e-ac88-43ac-92f4-"
 const fixtureDatabaseUUID = fixtureIDPrefix + "000000000001"
 const fixtureDatabaseKeeperPath = "/clickhouse/databases/events_fixture"
-const backupLocation = "File('backup')"
 
 var createObject = regexp.MustCompile(`(?i)^(?:[[:space:]]|--[^\n]*\n|/\*(?s:.*?)\*/)*CREATE\s+(?:(?:OR\s+REPLACE\s+)?(?:TABLE|VIEW|MATERIALIZED\s+VIEW)\s+(?:IF\s+NOT\s+EXISTS\s+)?events\.[a-z_0-9]+|DATABASE\s+events)\b`)
 var randomDatabasePath = regexp.MustCompile(`/clickhouse/databases/events_[0-9a-f]{32}`)
@@ -105,36 +103,6 @@ var freshSnapshots = []struct{ table, view string }{
 	{"issue_blocked_by_edge_rows", "issue_blocked_by_edge_rows_refresh"},
 }
 
-type startup struct {
-	Roles           []string
-	Grants          []string
-	Versions        string
-	TimelineChanges string `json:",omitempty"`
-	Refresh         []string
-	Rows            []partCount
-}
-
-type partCount struct {
-	Table string `json:"table"`
-	Rows  uint64 `json:"row_count"`
-}
-
-func partRows(ctx context.Context, admin *telemetry.Client, tables []string) ([]partCount, error) {
-	query := "SELECT table, sum(rows) AS row_count FROM system.parts WHERE database = 'events' AND active AND rows > 0"
-	if len(tables) != 0 {
-		names := make([]string, 0, len(tables))
-		for _, table := range tables {
-			names = append(names, literal(table))
-		}
-		query += " AND table IN (" + strings.Join(names, ",") + ")"
-	}
-	text, err := admin.Query(ctx, query+" GROUP BY table ORDER BY table FORMAT JSONEachRow")
-	if err != nil {
-		return nil, err
-	}
-	return decodeRows[partCount](text)
-}
-
 type storedColumnPart struct {
 	Table  string `json:"table"`
 	Part   string `json:"name"`
@@ -143,7 +111,7 @@ type storedColumnPart struct {
 	Rows   uint64 `json:"rows"`
 }
 
-func checkStoredClocks(ctx context.Context, admin *telemetry.Client, expected []partCount, buildStart int64) error {
+func checkStoredClocks(ctx context.Context, admin *telemetry.Client, expected []telemetrytest.PartCount, buildStart int64) error {
 	text, err := admin.Query(ctx, `SELECT table, name, column, type, rows FROM system.parts_columns
 		WHERE database = 'events' AND active AND rows > 0 ORDER BY table, column, type, name FORMAT JSONEachRow`)
 	if err != nil {
@@ -173,7 +141,7 @@ func checkStoredClocks(ctx context.Context, admin *telemetry.Client, expected []
 	return nil
 }
 
-func checkTableClocks(ctx context.Context, admin *telemetry.Client, table partCount, columns []storedColumnPart, fence string) error {
+func checkTableClocks(ctx context.Context, admin *telemetry.Client, table telemetrytest.PartCount, columns []storedColumnPart, fence string) error {
 	parts := make(map[string]uint64)
 	for _, column := range columns {
 		if column.Part == "" || column.Column == "" || column.Type == "" || column.Rows == 0 {
@@ -337,8 +305,8 @@ func identifier(name string) string {
 	return "`" + quoteIdentifier.Replace(name) + "`"
 }
 
-func prepareBackup(ctx context.Context, admin *telemetry.Client) (startup, error) {
-	var boot startup
+func prepareBackup(ctx context.Context, admin *telemetry.Client) (telemetrytest.FixtureStartup, error) {
+	var boot telemetrytest.FixtureStartup
 	roles := []string{telemetry.RoleReader, telemetry.RoleDispatchReader, telemetry.RoleBusWriter}
 	for _, role := range roles {
 		definition, err := queryLines(ctx, admin, "SHOW CREATE ROLE "+role)
@@ -387,7 +355,7 @@ func prepareBackup(ctx context.Context, admin *telemetry.Client) (startup, error
 	return boot, nil
 }
 
-func writeBackup(ctx context.Context, admin *telemetry.Client, out string, boot startup, buildStart int64) error {
+func writeBackup(ctx context.Context, admin *telemetry.Client, out string, boot telemetrytest.FixtureStartup, buildStart int64) error {
 	identity, err := admin.Query(ctx, `SELECT d.engine, toString(d.uuid), r.zookeeper_path
 		FROM system.databases AS d LEFT JOIN system.database_replicas AS r ON d.name = r.database
 		WHERE d.name = 'events' FORMAT TabSeparated`)
@@ -405,12 +373,12 @@ func writeBackup(ctx context.Context, admin *telemetry.Client, out string, boot 
 	if unknown != "" {
 		return fmt.Errorf("tables with unpinned fixture identities: %s", unknown)
 	}
-	rows, err := partRows(ctx, admin, nil)
+	rows, err := telemetrytest.PartRows(ctx, admin, nil)
 	if err != nil {
 		return err
 	}
 	boot.Rows = rows
-	if slices.ContainsFunc(rows, func(row partCount) bool { return row.Table == timelineChanges }) {
+	if slices.ContainsFunc(rows, func(row telemetrytest.PartCount) bool { return row.Table == timelineChanges }) {
 		logicalRows, err := admin.Query(ctx, "SELECT "+timelineChangeColumns+" FROM events."+timelineChanges+
 			" ORDER BY "+timelineChangeColumns+" FORMAT TabSeparated")
 		if err != nil {
@@ -427,7 +395,7 @@ func writeBackup(ctx context.Context, admin *telemetry.Client, out string, boot 
 	if err := checkStoredClocks(ctx, admin, rows, buildStart); err != nil {
 		return err
 	}
-	if err := admin.Exec(ctx, "BACKUP DATABASE events TO "+backupLocation+" SETTINGS id = 'storestate', backup_uuid = '"+fixtureIDPrefix+"000000000000'"); err != nil {
+	if err := admin.Exec(ctx, "BACKUP DATABASE events TO "+telemetrytest.FixtureBackup+" SETTINGS id = 'storestate', backup_uuid = '"+fixtureIDPrefix+"000000000000'"); err != nil {
 		return err
 	}
 	manifest := filepath.Join(out, "backup", ".backup")
@@ -447,70 +415,6 @@ func writeBackup(ctx context.Context, admin *telemetry.Client, out string, boot 
 		return err
 	}
 	return os.WriteFile(filepath.Join(out, "startup.json"), encoded, 0o644)
-}
-
-func restoreBackup(ctx context.Context, endpoint, dir string) (err error) {
-	data, err := os.ReadFile(filepath.Join(dir, "startup.json"))
-	if err != nil {
-		return err
-	}
-	var boot startup
-	if err := json.Unmarshal(data, &boot); err != nil {
-		return err
-	}
-	admin := telemetry.NewClient(endpoint, telemetrytest.Admin)
-	if err := admin.Exec(ctx, "CREATE USER "+telemetrytest.Schema.User+" IDENTIFIED WITH sha256_password BY "+literal(telemetrytest.Schema.Password)); err != nil {
-		return err
-	}
-	for _, statement := range append(boot.Roles, boot.Grants...) {
-		if err := admin.Exec(ctx, statement); err != nil {
-			return err
-		}
-	}
-	if len(boot.Rows) != 0 {
-		if err := admin.Exec(ctx, "SYSTEM STOP MERGES ON VOLUME default.default"); err != nil {
-			return fmt.Errorf("pause merges during fixture restore: %w", err)
-		}
-		defer func() {
-			if resumeErr := admin.Exec(ctx, "SYSTEM START MERGES ON VOLUME default.default"); resumeErr != nil {
-				err = errors.Join(err, fmt.Errorf("resume merges after fixture restore: %w", resumeErr))
-			}
-		}()
-	}
-	if err := admin.Exec(ctx, "RESTORE DATABASE events FROM "+backupLocation); err != nil {
-		return err
-	}
-	if boot.TimelineChanges != "" {
-		if err := admin.Exec(ctx, boot.TimelineChanges); err != nil {
-			return err
-		}
-	}
-	if len(boot.Rows) != 0 {
-		tables := make([]string, 0, len(boot.Rows))
-		for _, table := range boot.Rows {
-			tables = append(tables, table.Table)
-		}
-		rows, err := partRows(ctx, admin, tables)
-		if err != nil {
-			return err
-		}
-		if !slices.Equal(rows, boot.Rows) {
-			return fmt.Errorf("restored ClickHouse fixture rows %v, want %v", rows, boot.Rows)
-		}
-	}
-	statements := []string{boot.Versions, "SYSTEM START VIEWS"}
-	for _, view := range boot.Refresh {
-		statements = append(statements, "SYSTEM REFRESH VIEW "+view)
-	}
-	for _, view := range boot.Refresh {
-		statements = append(statements, "SYSTEM WAIT VIEW "+view)
-	}
-	for _, statement := range statements {
-		if err := admin.Exec(ctx, statement); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func queryLines(ctx context.Context, admin *telemetry.Client, statement string) ([]string, error) {

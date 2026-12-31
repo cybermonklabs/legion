@@ -14,7 +14,7 @@ func requireWalk(t *testing.T, sql, called, unresolved string) {
 		SQLNode: func(kind string, body json.RawMessage, _ string, _ int) error {
 			if kind == "FuncCall" {
 				fields, _ := objectFields(body)
-				name, _ := functionName(fields["funcname"])
+				name := functionName(fields["funcname"])
 				calls = append(calls, name)
 			}
 			return nil
@@ -58,6 +58,7 @@ begin
 end $$`, "", ""},
 		{"a format of a text bound is dynamic", `do $$ declare h text := '1'; begin execute format('alter table public.text_trees attach partition public.text_trees_legacy for values from (minvalue) to (%s)', h); end $$`, "", "execute"},
 		{"a format of integer bounds is still read for a draw", `do $$ declare n bigint := 1; begin execute format('select nextval(''events_id_seq'') + %s', n); end $$`, "nextval", ""},
+		{"a format of a cast template is dynamic", `do $$ declare n integer := 1; begin execute format('select %s'::text, n); end $$`, "", "execute"},
 		{"a format with an identifier specifier is dynamic", `do $$ declare n integer := 1; begin execute format('select %s from %I', n, n); end $$`, "", "execute"},
 		{"a format of the session's role and database names is read", `do $$
 begin
@@ -101,6 +102,8 @@ $$`, "", ""},
 		{"a format of an int bound is read", `do $$ declare n int := 1; begin execute format('select nextval(''events_id_seq'') + %s', n); end $$`, "nextval", ""},
 		{"a format of an integer literal is read", `do $$ begin execute format('select nextval(''events_id_seq'') + %s', 1); end $$`, "nextval", ""},
 		{"a format of an integer bound as a literal is read", `do $$ declare n integer := 1; begin execute format('select nextval(''events_id_seq'') + %L', n); end $$`, "nextval", ""},
+		{"a format of another schema is dynamic", `do $$ declare n integer := 1; begin execute util.format('select %s', n); end $$`, "", "execute"},
+		{"a format of a quoted upper-case PG_CATALOG is dynamic", `do $$ declare n integer := 1; begin execute "PG_CATALOG".format('select %s', n); end $$`, "", "execute"},
 		{"a pg_catalog format of integer bounds is read", `do $$ declare n integer := 1; begin execute pg_catalog.format('select nextval(''events_id_seq'') + %s', n); end $$`, "nextval", ""},
 		{"a format with a variadic argument is dynamic", `do $$ declare n integer := 1; begin execute format('select %s', variadic n); end $$`, "", "execute"},
 		{"a format with fewer arguments than specifiers is dynamic", `do $$ declare n integer := 1; begin execute format('select %s, %s', n); end $$`, "", "execute"},
@@ -114,8 +117,10 @@ $$`, "", ""},
 		{"a format a for loop executes is dynamic", `do $$ declare n integer := 1; r record; begin for r in execute format('select %s', n) loop end loop; end $$`, "", "a PL/pgSQL record variable's default; execute"},
 		{"a format of integer bounds with a where clause is dynamic", `do $$ declare h integer := 1; begin execute format('select %s', h) where nextval('public.planted_seq') is not null; end $$`, "", "execute"},
 		{"a constant execute with a where clause is dynamic", `do $$ begin execute 'select 1' where nextval('public.planted_seq') is not null; end $$`, "", "execute"},
+		{"a PL/pgSQL return is read for a draw", `create function f() returns bigint language plpgsql as $$ begin return nextval('events_id_seq'); end $$`, "nextval", ""},
 		{"ts_stat runs its constant query", `select ts_stat('select nextval(''events_id_seq'')::text::tsvector')`, "nextval", ""},
 		{"ts_stat of a built query is dynamic", `select * from ts_stat(format($2::text, $1::text))`, "", "ts_stat"},
+		{"a dblink call with a schema is dynamic", `select public.dblink_exec('a', 'b')`, "", "dblink_exec"},
 		{"ts_stat of a harmless constant", `select * from ts_stat('select to_tsvector(''a'')')`, "", ""},
 		{"ts_rewrite runs its select", `select ts_rewrite('a'::tsquery, 'select nextval(''events_id_seq'')::text::tsquery, ''b''::tsquery')`, "nextval", ""},
 		{"ts_rewrite of three tsqueries runs nothing", `select ts_rewrite('a'::tsquery, 'a'::tsquery, 'b'::tsquery)`, "", ""},

@@ -421,6 +421,58 @@ func TestAnAlreadyAppliedTodoCannotClearALaterAncestorsStop(t *testing.T) {
 	}
 }
 
+// Dispatch writes its notice of a root's stop into the log of a child that runs again on its own
+// todo, which the root's walk passes over (workflow walkReaches). The issue worker records the
+// notice's own sequence in the child's log as the event that holds the child (daemon
+// applyStopNotice, record HoldStopSeq), not the sequence of the root's event in the root's log. The
+// child's todo that Dispatch wrote before the notice leaves the stop when it is delivered again
+// after the notice (record.Issue.TodoClearsHold); the child's own backlog and todo after the notice
+// end it.
+func TestTheNoticeOfAStopHoldsAChildAgainstItsTodoOlderThanTheNotice(t *testing.T) {
+	t.Parallel()
+	rig := seedStopTree(t, func(issues map[string]*record.Issue) {
+		// The child's own log runs ahead of the root's: its todo comes after the root's stop event by
+		// number, and before Dispatch's notice of that stop in its own log.
+		issues[ownerChild].LastDispatchSeq = 5
+	})
+	rig.mirrored = true
+	child := issue(t, rig.pool, ownerChild)
+	todo := intake.DispatchIssue{Key: ownerChild, Seq: rig.nextSeq(ownerChild), Type: "issue.updated", Status: "todo",
+		Title: child.Title, Rank: child.Rank, Parent: ownerRoot, HandedOver: child.HandedOver, ResolvedRepo: child.Repo,
+		PersonActor: "smoke", StatusChanged: true}
+	rig.applyEvent("the-childs-todo", todo)
+	rig.personMove(ownerRoot, "backlog", true)
+	bySeq := issue(t, rig.pool, ownerRoot).LastDispatchSeq
+	if got := issue(t, rig.pool, ownerChild); got.StoppedBy != "" || got.LastDispatchSeq != todo.Seq || todo.Seq <= bySeq {
+		t.Fatalf("premise: %s after its todo at %d and the backlog of %s at %d is stopped by %q at %d; want it running on its todo, "+
+			"which the walk passes over, at a sequence above the root's", ownerChild, todo.Seq, ownerRoot, bySeq, got.StoppedBy, got.LastDispatchSeq)
+	}
+	notice := rig.deliverNotice(ownerChild, ownerRoot, bySeq)
+	held := issue(t, rig.pool, ownerChild)
+	if held.StoppedBy != ownerRoot || held.StopSeq != notice.Seq || notice.Seq <= todo.Seq {
+		t.Fatalf("%s after Dispatch's notice at %d of the stop of %s at %d is stopped by %q, held by the event at %d; "+
+			"want it stopped by %s and held by the notice's own sequence, after its todo at %d", ownerChild, notice.Seq, ownerRoot, bySeq,
+			held.StoppedBy, held.StopSeq, ownerRoot, todo.Seq)
+	}
+	starts := len(startsOf(t, rig.pool, ownerChild))
+	rig.applyEvent("the-childs-todo-delivered-again", todo)
+	if got := issue(t, rig.pool, ownerChild); got.StoppedBy != ownerRoot || got.StopSeq != notice.Seq || got.Generation != held.Generation ||
+		got.Phase != held.Phase || len(startsOf(t, rig.pool, ownerChild)) != starts {
+		t.Fatalf("its todo at %d, older than the notice at %d, delivered again left %s stopped by %q, held at %d, generation %d at %s, %d starts; "+
+			"want the stop of %s held at the notice as before, generation %d at %s, %d starts", todo.Seq, notice.Seq, ownerChild, got.StoppedBy,
+			got.StopSeq, got.Generation, got.Phase, len(startsOf(t, rig.pool, ownerChild)), ownerRoot, held.Generation, held.Phase, starts)
+	}
+	rig.personMove(ownerChild, "backlog", false)
+	if got := issue(t, rig.pool, ownerChild); got.StoppedBy == "" {
+		t.Fatalf("premise: %s after its own backlog is not stopped", ownerChild)
+	}
+	rig.personMove(ownerChild, "todo", false)
+	if got := issue(t, rig.pool, ownerChild); got.StoppedBy != "" {
+		t.Fatalf("control: %s after its own backlog and todo, later than the notice at %d, is stopped by %q; want its stop ended",
+			ownerChild, notice.Seq, got.StoppedBy)
+	}
+}
+
 func (r *ownerRig) moveBy(key, status string, labelled bool, by string) {
 	r.t.Helper()
 	recorded := issue(r.t, r.pool, key)

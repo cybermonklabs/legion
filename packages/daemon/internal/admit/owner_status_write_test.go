@@ -211,10 +211,12 @@ func (r *ownerRig) logged(notice intake.StopReached) {
 }
 
 // deliverNotice applies Dispatch's notice of by's stop in key's own log (writeNotice), as the issue
-// worker applies it (noticeAsTheIssueWorker).
-func (r *ownerRig) deliverNotice(key, by string, bySeq int64) {
+// worker applies it (noticeAsTheIssueWorker). It answers the notice.
+func (r *ownerRig) deliverNotice(key, by string, bySeq int64) intake.StopReached {
 	r.t.Helper()
-	r.noticeAsTheIssueWorker(key, by, bySeq, r.writeNotice(key, by, bySeq).Seq)
+	notice := r.writeNotice(key, by, bySeq)
+	r.noticeAsTheIssueWorker(key, by, bySeq, notice.Seq)
+	return notice
 }
 
 // noticeAsTheIssueWorker applies Dispatch's issue.stopped notice of by's stop on key, carrying

@@ -17,16 +17,6 @@ import (
 
 const ClosureSettingsForTest = closureSettings
 
-const CodeAskHoldsStateForTest = codeAskHoldsState
-
-const CodeInvalidPointerForTest = codeInvalidPointer
-
-const CodeNotProposedForTest = codeNotProposed
-
-const CodeSettleNotPermittedForTest = codeSettleNotPermitted
-
-const CodeStateNotWritableForTest = codeStateNotWritable
-
 var CommentEndsTheCutForTest = commentEndsTheCut
 
 var DrawExcerptCommentsForTest = drawExcerptComments
@@ -119,7 +109,7 @@ func NewMemberPanicForTest(f MemberPanicFieldsForTest) *memberPanic {
 func NewNodeSnapshotForTest(f NodeSnapshotFieldsForTest) *nodeSnapshot {
 	return &nodeSnapshot{
 		state: f.State, text: f.Text, underKind: f.UnderKind, underID: f.UnderID, place: f.Place, revision: f.Revision,
-		author: f.Author, fields: f.Fields, serves: f.Serves,
+		author: f.Author, fields: f.Fields, serves: f.Serves, informedBy: f.InformedBy,
 	}
 }
 
@@ -137,7 +127,7 @@ type NodeSnapshotFieldsForTest struct {
 	Author                                           model.Actor
 	Fields                                           map[string]string
 	Place, Revision, State, Text, UnderID, UnderKind string
-	Serves                                           []string
+	Serves, InformedBy                               []string
 }
 
 func QueueNodeStateChangedForTest(v *server, ctx context.Context, tx pgx.Tx, writer model.Actor, issue, kind, id, previous string) ([]model.Event, error) {
