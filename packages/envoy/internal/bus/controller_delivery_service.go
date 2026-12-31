@@ -47,8 +47,9 @@ type ControllerDeliveryAnswer struct {
 // CallControllerDelivery sends a request to the Dispatch reservation authority. The authority's
 // members share one queue, and a member that stopped without leaving it still takes its share of
 // requests. So a request for an operation whose repeat answers as the first did is sent again on
-// the same reply inbox after 1, 3 and 7 seconds while no member answers, and the first answer ends
-// it. Every other operation is sent once. Either way the request keeps the one bound.
+// the same reply inbox after 250 and 750 milliseconds and then every second while no member
+// answers, and the first answer ends it. Every other operation is sent once. Either way the request
+// keeps the one bound.
 func (c *Client) CallControllerDelivery(ctx context.Context, operation string, input any) (ControllerDeliveryAnswer, error) {
 	if !ConcreteSubject(operation) || strings.Contains(operation, ".") {
 		return ControllerDeliveryAnswer{}, fmt.Errorf("invalid controller delivery operation %q", operation)
@@ -79,7 +80,7 @@ func (c *Client) requestControllerDelivery(ctx context.Context, subject, replyPr
 }
 
 func (c *Client) requestControllerDeliveryOn(ctx context.Context, watch connWatch, subject, replyPrefix string, data []byte, again time.Duration) (ControllerDeliveryAnswer, error) {
-	reply, err := c.requestConfirmedOnReply(ctx, watch, &nats.Msg{Subject: subject, Data: data}, false, again, replyPrefix+rand.Text())
+	reply, err := c.requestConfirmedOnReply(ctx, watch, &nats.Msg{Subject: subject, Data: data}, false, again, controllerDeliveryMostResend, replyPrefix+rand.Text())
 	if err != nil {
 		return ControllerDeliveryAnswer{}, fmt.Errorf("controller delivery %s: %w", subject, err)
 	}
@@ -93,7 +94,10 @@ func (c *Client) requestControllerDeliveryOn(ctx context.Context, watch connWatc
 	return answer, nil
 }
 
-const controllerDeliveryFirstResend = time.Second
+const (
+	controllerDeliveryFirstResend = 250 * time.Millisecond
+	controllerDeliveryMostResend  = time.Second
+)
 
 var controllerDeliveryRepeatable = map[string]bool{
 	ControllerDeliveryStateOperation:                true,
