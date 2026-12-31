@@ -144,9 +144,10 @@ A plugin pair from before the change keeps every live delivery, because its card
 
 ### Stored privacy answer
 
-`envoy-infra topology apply` also creates `envoy_privacy_answer`, a bucket with no expiry whose one key, `answer`, says `open` while nothing in Dispatch is private and `restricted` otherwise.
-No server of this release reads or writes it.
-A listener that reads it must hold Dispatch's messages while the hub refuses that read, so give every hub the bucket and the grants before you deploy such a listener:
+`envoy-infra topology apply` also creates `envoy_privacy_answer`, a bucket with no expiry.
+It holds `answer` (`open` while nothing in Dispatch is private and `restricted` otherwise) and reserves the key `session_use_floor` (`bus.SessionUseFloorKey`), which the grants let Dispatch's user alone write.
+No server of this release reads or writes either key.
+A listener that reads `answer` must hold Dispatch's messages while the hub refuses that read, so give every hub the bucket and the grants before you deploy such a listener:
 
 1. Update every hub configuration and the NATS auth service to a build with the grants of the [session-access service](../ARCHITECTURE.md#session-access).
    A listener that connects as a static NATS user reads the answer too, and its grant comes from the hub configuration.
@@ -158,6 +159,39 @@ A listener that reads it must hold Dispatch's messages while the hub refuses tha
 Rely on the answer for a private project only once the hub is split into accounts ([The account layout](../infra/docs/nats-hub.md#the-account-layout)).
 Before that split, a listener or a host user can have the server store a value of its choice under the key ([Who can change the stored answer](../ARCHITECTURE.md#session-access)).
 Keep no project private while a listener of the hub runs under a host's user: give each listener a user of its own first.
+
+### Waiting-items store
+
+`envoy-infra topology apply` also creates `envoy_waiting_items`, which keeps the items whose receivers a listener cannot judge while Dispatch's session-access answer is missing ([its invariants](../ARCHITECTURE.md#invariants)).
+No listener of this release uses it, so deploying the store changes no delivery.
+
+At its limit of 4 GiB the store refuses new items and drops none.
+A full store is a delivery incident, since a listener cannot acknowledge the source of an item that the store refused.
+Restore the session-access answers and let the listener drain the store, and never purge or delete it to end an alert ([Waiting-items monitoring](../infra/docs/nats-hub.md#waiting-items-monitoring)).
+
+The logins of hosts, sessions and daemons must stand in another account than the store before the first project of the hub turns private.
+In the store's account such a login can fill the store, or store text of its choice under the key of an item that the listener has not stored yet, and the listener then loses that item.
+
+Before you deploy a listener that uses the store, take these steps in this order:
+
+1. Update every hub configuration and the NATS auth service to a build with the waiting-items grants, since the hub refuses step 2 without them.
+   Give each cluster listener a user of its own: a listener that connects as its host's or Dispatch's user gets none of the grants.
+   On a hub without the auth service, copy `natsgrant.Topology()` into the topology user's `permissions` again, and check that no other static user with `permissions` of its own reaches the store.
+   Reconnect each listener whose grant comes from the auth service, since a connection keeps the grant it opened with.
+   On a VM hub the new grants [replace the VM](../infra/docs/nats-hub.md#updating-a-hub); a clustered hub reloads them without a restart.
+
+2. Make room on three servers, then create the store.
+   `fileStore` in the output of `envoy-infra topology list --json` is what the declared stores need on each server.
+   The `maxFileStoreGb` that a clustered hub derives does not cover them all, so set it, and expect the pods to roll one at a time.
+   To grow the disks, expand the three volume claims first, then bring the StatefulSet to the new size without replacing it, and raise `maxFileStoreGb` last: a changed `diskSizeGb` alone makes Pulumi plan to replace the protected StatefulSet and fail.
+   Run `envoy-infra topology apply` while the topology user stands in the store's account, and again after each error, since it stops at the first stream that the server refuses.
+   Then `envoy-infra topology check` must report no difference.
+
+3. Set the clustered hub's `waitingItemsMetricsImage` to a digest-pinned Envoy image that contains the metadata collector, which also rolls the pods, and install the three waiting-items rules of `packages/envoy/alerts/delivery.rules.yaml` with alert policies and destinations of your own.
+   Check that the metrics are scraped, that `envoy_waiting_items_metadata_present` is `1` on exactly one server, and that this server reports an empty store.
+
+4. Deploy the listener only once the grants, the stream and the alerts are live.
+   Where the hub sets `accountLayout`, first run `envoy-infra step-read` with the hub's `auth.conf` as its `--expected-render`: it must pass.
 
 ### Listener settings
 
