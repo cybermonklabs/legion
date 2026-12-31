@@ -319,6 +319,55 @@ func TestARefusedReadOfPushedWordsHidesAndAFailedOneDoesNot(t *testing.T) {
 	}
 }
 
+// TestAnEventWhoseCommitsAreNotReadKeepsWhatItsBodyLeadsTo sends an event while GitHub gives no commits. A reader without
+// HIDE does not see the pull request whose body names an issue of HIDE, or cites a GitHub issue that one links. The event of
+// a body without either, whose commits are read, shows it again.
+func TestAnEventWhoseCommitsAreNotReadKeepsWhatItsBodyLeadsTo(t *testing.T) {
+	t.Parallel()
+	const cited = "https://github.com/acme/gadgets/issues/60"
+	for _, status := range []int{http.StatusForbidden, http.StatusTooManyRequests, http.StatusBadGateway} {
+		for _, tc := range []struct {
+			name, body   string
+			keys, issues []string
+			edited       bool
+		}{
+			{name: "opened with a key", body: "The work follows " + hiddenIssue + ".", keys: []string{hiddenIssue}},
+			{name: "opened with a citation", body: "Closes " + cited + ".", issues: []string{cited}},
+			{name: "edited to a key", body: "The work follows " + hiddenIssue + ".", keys: []string{hiddenIssue}, edited: true},
+			{name: "edited to a citation", body: "Closes " + cited + ".", issues: []string{cited}, edited: true},
+		} {
+			t.Run(fmt.Sprintf("%s, %d", tc.name, status), func(t *testing.T) {
+				t.Parallel()
+				p := newChangingPull(t, firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: work"}})
+				p.link(t, hiddenIssue, cited)
+				p.drain(t)
+				action := "opened"
+				if tc.edited {
+					p.event(t, action)
+					p.recordRun(t, unreadRemovalNumber)
+					p.requireHidden(t, "before the edit", false)
+					action = "edited"
+				}
+				p.body, p.refusal, p.updated = tc.body, status, firstSourceMerged.Add(time.Hour).Format(time.RFC3339)
+				p.event(t, action)
+				if !tc.edited {
+					p.recordRun(t, unreadRemovalNumber)
+				}
+				p.requireHidden(t, "without its commits", true)
+				var keys, issues []string
+				if err := p.pool.QueryRow(p.ctx, `select own_issue_keys, own_cited_issues from pull_request_items where repo = $1 and number = $2`,
+					p.key.Repo, p.key.Number).Scan(&keys, &issues); err != nil || !slices.Equal(keys, tc.keys) || !slices.Equal(issues, tc.issues) {
+					t.Errorf("the item keeps the keys %q and the citations %q, %v; want %q and %q", keys, issues, err, tc.keys, tc.issues)
+				}
+
+				p.body, p.refusal, p.updated = "", 0, firstSourceMerged.Add(2*time.Hour).Format(time.RFC3339)
+				p.event(t, "edited")
+				p.requireHidden(t, "once every word was read without it", false)
+			})
+		}
+	}
+}
+
 func TestAnEventReadsOnlyACommitListThatProvesItselfWhole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

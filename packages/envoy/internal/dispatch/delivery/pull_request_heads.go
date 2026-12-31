@@ -611,10 +611,12 @@ func writePreparedHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, pr
 	if (completes || prepared.clears) && !sameText(left, prepared.credited) {
 		return headWritten{}, headIssueChanged(head.Repo, head.Number)
 	}
-	if !stored && head.attributionCheck != nil {
+	if !stored {
 		if err := lockNamedKeys(ctx, tx, head); err != nil {
 			return headWritten{}, err
 		}
+	}
+	if !stored && head.attributionCheck != nil {
 		credited, uncredited := head.attributionRules()
 		if _, err := tx.Exec(ctx, insertHeadForAttribution,
 			head.Repo, head.Number, head.HeadSHA, head.HeadRef, head.BaseRef, head.State,
@@ -712,11 +714,16 @@ func writePreparedHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, pr
 // lockNamedKeys takes the lock on each key that a head without a row names. The settlement of its first row can take one
 // on an address that a delivery row cites, and every writer takes those on addresses last.
 func lockNamedKeys(ctx context.Context, tx pgx.Tx, head PullRequestHead) error {
-	words := attributionInputsFrom(head.attributionCheck.facts)
-	keys := slices.Concat(words.TitleOnlyKeys, words.TitleKeys, words.BranchKeys, words.CommitKeys, words.BodyTrailerKeys, words.CommitTrailerKeys)
+	var read []AttributionInputs
+	if head.attributionCheck != nil {
+		read = append(read, attributionInputsFrom(head.attributionCheck.facts))
+	}
 	if head.itemEvidence != nil {
-		words = head.itemEvidence.inputs
-		keys = append(keys, slices.Concat(words.TitleKeys, words.CommitKeys, words.BodyTrailerKeys, words.CommitTrailerKeys)...)
+		read = append(read, head.itemEvidence.inputs)
+	}
+	var keys []string
+	for _, words := range read {
+		keys = slices.Concat(keys, words.TitleKeys, words.BranchKeys, words.CommitKeys, words.BodyTrailerKeys, words.CommitTrailerKeys)
 	}
 	if len(keys) == 0 {
 		return nil
@@ -3484,6 +3491,8 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 	if attributed.complete && attributed.kept == nil {
 		facts.CommitMessages, facts.commits = attributed.messages, attributed.commits
 		check = &headAttributionCheck{attributor: w.attributor, facts: facts, headRepo: headRepo}
+	}
+	if (attributed.complete || read) && attributed.kept == nil {
 		evidence = itemEvidenceOf(facts, facts, headRepo, w.attributor, attributed.whole)
 	}
 	before, reopened := envelopeHeadMove(payload)
