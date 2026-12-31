@@ -125,7 +125,7 @@ def selector_module(commit):
     if not git('ls-tree', commit, '--', SELECTOR):
         return None
     try:
-        return ast.parse(subprocess.check_output(['git', 'show', f'{commit}:{SELECTOR}']))
+        return ast.parse(Path(SELECTOR).read_bytes())
     except SyntaxError:
         sys.exit(f'{SELECTOR} at {commit} does not parse.')
 
