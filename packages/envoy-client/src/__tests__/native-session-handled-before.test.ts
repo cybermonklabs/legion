@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { decodeSessionReceiptRequest } from "@legion/contracts/envoy-native";
 import { REVIEWER, SESSION } from "../../test/native/hub-bench";
 import { Bench } from "../../test/native/mail-bench";
+import type { Ended } from "../native/mail-options";
 
 const id = (n: number) => n.toString(16).padStart(64, "0");
 
@@ -86,6 +87,51 @@ test("the end passes on the ids that no answered receipt covers, also those of t
   const ended = mail.end(5_000);
   await bench.run(5_000);
   expect(await ended).toEqual({ handled: [id(3), gone] });
+});
+
+test("an end waits for the ids that still come, and passes them on", async () => {
+  const bench = await stopped();
+  const ids = Promise.withResolvers<readonly string[]>();
+  bench.saved = { isNew: false, handledBefore: ids.promise };
+  const mail = bench.session();
+  await bench.run(1_000);
+  let ended: Ended | undefined;
+  void mail.end(5_000).then((left) => {
+    ended = left;
+  });
+  await bench.run(3_000);
+  expect(ended).toBeUndefined();
+  ids.resolve([id(2)]);
+  await bench.run(10);
+  expect(ended).toEqual({ handled: [id(2)] });
+  expect(bench.logs).toEqual([]);
+});
+
+test("an end whose ids do not come within its time says so in the log", async () => {
+  const bench = await stopped();
+  bench.saved = { isNew: false, handledBefore: new Promise(() => {}) };
+  const mail = bench.session();
+  await bench.run(1_000);
+  const ended = mail.end(5_000);
+  await bench.run(5_000);
+  expect(await ended).toEqual({ handled: [] });
+  expect(bench.logs).toEqual([
+    "session mail: the session ended before handledBefore had its answer, so those ids are not passed on",
+  ]);
+});
+
+test("a close does not wait for the ids", async () => {
+  const bench = await stopped();
+  bench.saved = { isNew: false, handledBefore: new Promise(() => {}) };
+  const mail = bench.session();
+  await bench.run(1_000);
+  let isClosed = false;
+  void mail.close(5_000).then(() => {
+    isClosed = true;
+  });
+  await bench.run(1_000);
+  expect(isClosed).toBe(true);
+  expect(bench.logs).toEqual([]);
 });
 
 test("ids that never come are mail that stands still after two minutes", async () => {
