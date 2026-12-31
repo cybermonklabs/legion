@@ -124,6 +124,9 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 		untaken:  make(map[string]bool),
 		inserted: make(map[string]bool),
 		messages: make(map[string]*message),
+		writers:  make(map[part]written),
+		claims:   make(map[string][]written),
+		saved:    make(map[string]bool),
 		poked:    make(chan struct{}, 1),
 		lost:     make(chan error, 1),
 	}
@@ -163,6 +166,7 @@ type runner struct {
 	wantsTask    bool
 	closing      bool
 	turn         *turn
+	past         int
 	queue        []*turn
 	work         *turn
 	unread       []*turn
@@ -171,6 +175,8 @@ type runner struct {
 	ended        []journal.End
 	unshown      map[string]*turn
 	writers      map[part]written
+	claims       map[string][]written
+	saved        map[string]bool
 	played       part
 	untaken      map[string]bool
 	items        []*item

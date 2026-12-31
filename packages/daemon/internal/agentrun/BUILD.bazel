@@ -10,6 +10,7 @@ go_library(
         "messages.go",
         "order.go",
         "prompts.go",
+        "proof.go",
         "runner.go",
         "saved.go",
         "silence.go",
@@ -36,7 +37,7 @@ go_library(
 
 go_test(
     name = "agentrun_test",
-    size = "medium",  # keep
+    size = "small",
     srcs = [
         "cancel_test.go",
         "clients_test.go",
@@ -52,6 +53,7 @@ go_test(
         "lost_test.go",
         "messages_test.go",
         "order_test.go",
+        "proof_test.go",
         "restart_test.go",
         "rig_test.go",
         "saved_test.go",

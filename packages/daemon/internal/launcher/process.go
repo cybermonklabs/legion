@@ -332,9 +332,9 @@ func (m *manager) endGeneration(active *child, grace time.Duration) error {
 	case <-time.After(grace):
 	}
 	var swept error
-	if err := m.sweep(active); err != nil {
+	if err := m.endScope(active.generation); err != nil {
 		swept = fmt.Errorf("end role %s: %w", m.role, err)
-		if errors.Is(err, errRoleMayRun) {
+		if m.cfg.ReapOrphans || active.unheld {
 			return swept
 		}
 	}

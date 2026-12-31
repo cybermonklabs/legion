@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -131,8 +132,10 @@ func TestEachJobThatEndsAfterItsTurnGivesItsResultOnce(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			program, _ := prepare(t)
-			check(t, ended(program, rows(t, tc.rows)), tc.want, tc.never...)
+			program, settings := prepare(t)
+			sent := rows(t, tc.rows)
+			keepEnds(t, settings, sent)
+			check(t, ended(program, sent), tc.want, tc.never...)
 		})
 	}
 }
@@ -170,6 +173,32 @@ func output(id, data string) string {
 
 func exit(id, code, signal string) string {
 	return `{"sessionId":"` + root + `","update":{"sessionUpdate":"tool_call_update","toolCallId":"` + id + `","status":"completed","_meta":{"terminal_exit":{"exit_code":` + code + `,"signal":` + signal + `,"terminal_id":"` + id + `"}}}}`
+}
+
+// keepEnds writes the ends of the commands into the conversation, as Codex does before it says that one ended.
+func keepEnds(t *testing.T, settings codex.Settings, sent []acpclient.Update) {
+	t.Helper()
+	var session acp.SessionId
+	var rows []string
+	for _, u := range sent {
+		if strings.Contains(string(u.SessionID), ":subagent:") {
+			continue
+		}
+		var line struct {
+			Update struct {
+				Call   string `json:"toolCallId"`
+				Status string `json:"status"`
+			} `json:"update"`
+		}
+		if err := json.Unmarshal(u.Raw, &line); err != nil {
+			t.Fatal(err)
+		}
+		if line.Update.Status == "completed" || line.Update.Status == "failed" {
+			session = u.SessionID
+			rows = append(rows, `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"`+line.Update.Call+`","process_id":"45447"}}}`)
+		}
+	}
+	keep(t, settings, "rollout-2026-12-30T05-36-53-"+string(session)+".jsonl", rows...)
 }
 
 func updates(t *testing.T, params ...string) []acpclient.Update {
@@ -213,6 +242,98 @@ func TestACommandThatEndsInALaterTurnGivesItsResult(t *testing.T) {
 	}
 }
 
+// Before each request, Codex 0.180.0 writes into the conversation what it tells the model of the commands that
+// run on after their first answer, where that changed, and the end of each command when it comes. It names 16 at the
+// most, also ended ones whose output the model did not collect, and counts those that it leaves out.
+func TestACommandThatEndsInItsOwnTurnGivesItsResultWhenTheModelDidNotHearOfIt(t *testing.T) {
+	t.Parallel()
+	const (
+		// The command began at 22:30:36.
+		end    = `{"timestamp":"2026-12-30T22:30:40.639Z","ordinal":46,"type":"event_msg","payload":{"type":"item_completed","thread_id":"` + root + `","item":{"type":"CommandExecution","id":"call_1","process_id":"45447","source":"unified_exec_startup","status":"completed","aggregated_output":"MARK42e1\n","exit_code":0},"started_at_ms":1798669836000,"completed_at_ms":1798669840639}}`
+		poll   = `{"timestamp":"2026-12-30T22:30:38.000Z","type":"response_item","payload":{"type":"function_call","name":"write_stdin","arguments":"{\"session_id\":45447,\"chars\":\"\"}","call_id":"call_2"}}`
+		script = `{"timestamp":"2026-12-30T22:30:38.000Z","type":"response_item","payload":{"type":"custom_tool_call","name":"exec","input":"const r = await tools.write_stdin({session_id: 45447}); text(r.output);","call_id":"call_2"}}`
+		runsOn = `{"45447":{"session_id":45447,"status":"Running","in_use":false}}`
+		exited = `{"45447":{"status":"Exited"}}`
+	)
+	told := func(full bool, sessions string) string {
+		return `{"timestamp":"2026-12-30T22:30:37.500Z","ordinal":45,"type":"world_state","payload":{"full":` + strconv.FormatBool(full) + `,"state":{"command_sessions":{"sessions":` + sessions + `}}}}`
+	}
+	left := func(count int, sessions string) string {
+		return strings.Replace(told(false, sessions), `"sessions"`, `"omitted":`+strconv.Itoa(count)+`,"sessions"`, 1)
+	}
+	// All tools of a request had their answers at this time.
+	answered := func(at string) string {
+		return `{"timestamp":"2026-12-30T22:30:` + at + `Z","type":"event_msg","payload":{"type":"token_count"}}`
+	}
+	polled := func(kind, at string) string {
+		return `{"timestamp":"2026-12-30T22:30:` + at + `Z","type":"response_item","payload":{"type":"` + kind + `_output","call_id":"call_2","output":""}}`
+	}
+	other := strings.Replace(strings.Replace(poll, "write_stdin", "exec_command", 1), `\"chars\":\"\"`, `\"cmd\":\"ls\"`, 1)
+	runsOnSays := `{"timestamp":"2026-12-30T22:30:41.000Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_1","output":"Wall time: 1.0 seconds\nProcess running with session ID 45447\n"}}`
+	over := []string{status("idle")}
+	for name, tc := range map[string]struct {
+		rows []string
+		over []string
+		said bool
+	}{
+		"left out, and another call names it":                          {[]string{left(3, `{}`), answered("37.000"), other, end, polled("function_call", "40.700")}, over, true},
+		"left out, and it ended beside a longer call":                  {[]string{left(3, `{}`), end, runsOnSays, answered("41.100")}, over, true},
+		"left out, and an answer that says it runs came after its end": {[]string{left(3, `{}`), answered("37.000"), poll, end, strings.Replace(runsOnSays, "call_1", "call_2", 1)}, over, true},
+		"left out":                              {[]string{left(3, `{}`), answered("37.000"), end, answered("41.000")}, over, true},
+		"left out, and the model waited for it": {[]string{left(3, `{}`), end, answered("40.700")}, over, false},
+		"left out, and so short that the model waited for it":              {[]string{left(3, `{}`), answered("36.200"), end}, over, false},
+		"left out, and the model collected the output":                     {[]string{left(3, `{}`), answered("37.000"), poll, end, polled("function_call", "40.700")}, over, false},
+		"left out, and a script of the model collected the output":         {[]string{left(3, `{}`), answered("37.000"), script, end, polled("custom_tool_call", "40.700")}, over, false},
+		"left out, and the model looked for it before its end":             {[]string{left(3, `{}`), answered("37.000"), poll, polled("function_call", "39.000"), end}, over, true},
+		"first named, then left out":                                       {[]string{told(false, runsOn), left(1, `{"45447":null}`), answered("37.000"), end}, over, true},
+		"named as ended, with others left out":                             {[]string{left(3, runsOn), answered("37.000"), end, told(false, exited)}, over, false},
+		"none is left out any more":                                        {[]string{left(3, `{}`), answered("37.000"), end, left(0, `{}`)}, over, false},
+		"others were left out before a compaction":                         {[]string{left(3, `{}`), answered("37.000"), end, told(true, `{}`)}, over, false},
+		"a script of the model that ran on after its answer waited for it": {[]string{answered("37.000"), end}, over, false},
+		"nobody can read the conversation":                                 {[]string{}, over, true},
+		"during the last request":                                          {[]string{told(false, runsOn), end}, over, true},
+		"before a further request":                                         {[]string{told(false, runsOn), end, told(false, exited)}, over, false},
+		"the model heard of it before its row":                             {[]string{told(false, runsOn), told(false, exited), end}, over, false},
+		"the model collected the output":                                   {[]string{told(false, runsOn), end, told(false, `{"45447":null}`)}, over, false},
+		"the model waited for it":                                          {[]string{end}, over, false},
+		"another one ended before a further request":                       {[]string{told(false, runsOn), end, told(false, `{"8032":{"status":"Exited"}}`)}, over, true},
+		"only its use changed before the last request":                     {[]string{told(false, runsOn), told(false, `{"45447":{"in_use":true}}`), end}, over, true},
+		"during the last request, after a compaction":                      {[]string{told(true, runsOn), end}, over, true},
+		"before a compaction":                                              {[]string{told(false, runsOn), end, told(true, `{}`)}, over, false},
+		"during the last request, in which Codex died":                     {[]string{told(false, runsOn), end}, nil, true},
+		"a conversation without a file":                                    {nil, over, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			program, settings := prepare(t)
+			const file = "rollout-2026-12-30T05-36-53-" + root + ".jsonl"
+			switch {
+			case len(tc.rows) > 0:
+				keep(t, settings, file, tc.rows...)
+			case tc.rows != nil:
+				if err := os.MkdirAll(filepath.Join(settings.Home, "sessions", "2026", "12", "30", file), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := ended(program, updates(t, status("active"), command("call_1", "make test"), output("call_1", "MARK42e1\n"), exit("call_1", "0", "null"))); len(got) != 0 {
+				t.Fatalf("in the turn, which can still tell the model: %+v", got)
+			}
+			if tc.over == nil {
+				program.Ending(acp.PromptResponse{}, &acp.RequestError{Code: 1001, Message: "The Codex app-server was killed."})
+				if waits := program.Background(); !slices.Equal(ids(waits), []string{"job:call_1"}) || waits[0].Blocks == nil {
+					t.Errorf("nobody was told of the end yet, and the launcher would keep %+v, want the command with its result", waits)
+				}
+			}
+			got := ended(program, updates(t, append(tc.over, status("active"), status("idle"))...))
+			if !tc.said {
+				check(t, got, nil)
+				return
+			}
+			check(t, got, []want{{"job:call_1", []string{"make test", "exit code 0", "MARK42e1"}}})
+		})
+	}
+}
+
 // codex-acp shows a command that searches, reads or lists files without a terminal and without its command
 // line. The end of a search or a list has the output in the place of the exit code.
 func TestACommandThatSearchesReadsOrListsGivesItsResult(t *testing.T) {
@@ -241,8 +362,10 @@ func TestACommandThatSearchesReadsOrListsGivesItsResult(t *testing.T) {
 				t.Log(when)
 				check(t, got, []want{{"job:call_1", tc.holds}})
 			}
-			program, _ := prepare(t)
-			if got := ended(program, updates(t, slices.Concat([]string{status("active"), tc.start}, tc.ends, []string{status("idle")})...)); len(got) != 0 {
+			program, settings := prepare(t)
+			sent := updates(t, slices.Concat([]string{status("active"), tc.start}, tc.ends, []string{status("idle")})...)
+			keepEnds(t, settings, sent)
+			if got := ended(program, sent); len(got) != 0 {
 				t.Errorf("got %+v from a command that ended in its own turn", got)
 			}
 		})
@@ -497,8 +620,9 @@ func TestTheJobsThatRunOnAreThoseWhoseEndsCome(t *testing.T) {
 	}
 }
 
-// codex-acp ends the turn that runs with an error of its own when Codex dies, and says unknown of each
-// subagent, also of one that ended before. That one alone can also have left Codex's memory.
+// codex-acp ends the turn that runs with an error of its own when Codex dies. Before that it says failed of each
+// command that this turn started, and unknown of each subagent, also of one that ended before. That one alone can
+// also have left Codex's memory.
 func TestTheDeathOfCodexIsSaidOnceAndTakesItsJobs(t *testing.T) {
 	t.Parallel()
 	const unknown = `{"state":"unknown"}`
@@ -515,6 +639,8 @@ func TestTheDeathOfCodexIsSaidOnceAndTakesItsJobs(t *testing.T) {
 		lost   int
 	}{
 		"in a turn": {[]string{status("active"), command("call_2", "sleep 300")}, fails(1001), []string{status("active")}, true, 3},
+		"in a turn, whose command failed first": {[]string{status("active"), command("call_2", "sleep 300"),
+			`{"sessionId":"` + root + `","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_2","status":"failed"}}`}, fails(1001), []string{status("active")}, true, 3},
 		"in a turn, and Codex does not start again": {[]string{status("active"), command("call_2", "sleep 300")}, func(program *codex.Codex) {
 			fails(1001)(program)
 			fails(1001)(program)
@@ -528,8 +654,12 @@ func TestTheDeathOfCodexIsSaidOnceAndTakesItsJobs(t *testing.T) {
 			program, _ := prepare(t)
 			ended(program, updates(t, slices.Concat([]string{status("active"), command("call_1", "make"), subagent(helper, runs), status("idle")}, tc.before)...))
 			tc.fails(program)
-			if len(program.Background()) == 0 {
+			ran := program.Background()
+			if len(ran) == 0 {
 				t.Error("no job runs any more, and nobody was told of the death")
+			}
+			if slices.ContainsFunc(ran, func(job agentrun.Job) bool { return job.Blocks != nil }) {
+				t.Errorf("a job that ran has a result: %+v", ran)
 			}
 			var died []bool
 			var lost []agentrun.Job

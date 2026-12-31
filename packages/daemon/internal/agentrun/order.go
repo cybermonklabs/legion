@@ -287,7 +287,7 @@ func (r *runner) saveNext() (more bool, err error) {
 }
 
 func (r *runner) saveStart(t *turn) error {
-	begun, err := r.journal.BeginTurn(t.kind, t.message)
+	begun, err := r.journal.BeginTurn(t.kind, t.message, r.writer(t.message))
 	if err := r.failure(err); err != nil {
 		return err
 	}
@@ -322,6 +322,7 @@ func (r *runner) saveEnd(t *turn) error {
 	}
 	r.ended = append(r.ended, end)
 	r.turn = nil
+	r.past++
 	if debt, _ := r.journal.Owed(); debt.End.Turn == t.id {
 		r.failed = t
 	}
@@ -329,6 +330,9 @@ func (r *runner) saveEnd(t *turn) error {
 		r.unshown[t.message] = t
 	}
 	close(t.done)
+	if !t.sent {
+		r.forgetMessage(t, t.message, true)
+	}
 	r.announce()
 	r.poke()
 	return nil

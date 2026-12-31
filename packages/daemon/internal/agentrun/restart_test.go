@@ -99,7 +99,7 @@ func diedWithAnOpenTurn(t *testing.T, r *rig, message string) (turn string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	begun, err := kept.BeginTurn(journal.KindWork, message)
+	begun, err := kept.BeginTurn(journal.KindWork, message, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,7 +398,7 @@ type watchesTheProof struct {
 	looks *atomic.Int32
 }
 
-func (p watchesTheProof) Shows(conversation string, sought agentrun.Sought) (bool, error) {
+func (p watchesTheProof) Shows(conversation string, sought agentrun.Sought) ([]agentrun.Place, error) {
 	if sought.ID != "" {
 		p.looks.Add(1)
 	}
@@ -488,7 +488,7 @@ func TestPromptThatLandsAfterItsTurnIsNotWrittenAgain(t *testing.T) {
 	}{
 		"while a request waits":       {late: 300 * time.Millisecond, want: []string{"Do it."}},
 		"before the new try":          {tries: 3, late: 300 * time.Millisecond, want: []string{"Do it.", "API Error: 529 Overloaded"}},
-		"after the new try has begun": {tries: 3, late: 20 * time.Second, want: []string{"Do it.", "API Error: 529 Overloaded"}},
+		"after the new try has begun": {tries: 3, late: 15 * time.Second, want: []string{"Do it.", "API Error: 529 Overloaded"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -719,7 +719,7 @@ func (p meddles) Place(conversation string, sought agentrun.Sought) (agentrun.Pl
 	return place, err
 }
 
-func (p meddles) Shows(conversation string, sought agentrun.Sought) (bool, error) {
+func (p meddles) Shows(conversation string, sought agentrun.Sought) ([]agentrun.Place, error) {
 	shown, err := p.Program.Shows(conversation, sought)
 	if sought.ID == "" {
 		p.looked()
@@ -869,9 +869,9 @@ type unreadable struct {
 	fails *atomic.Bool
 }
 
-func (p unreadable) Shows(conversation string, sought agentrun.Sought) (bool, error) {
+func (p unreadable) Shows(conversation string, sought agentrun.Sought) ([]agentrun.Place, error) {
 	if p.fails.Load() {
-		return false, errors.New("input/output error")
+		return nil, errors.New("input/output error")
 	}
 	return p.Program.Shows(conversation, sought)
 }
