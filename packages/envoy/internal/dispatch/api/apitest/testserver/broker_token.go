@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -84,6 +85,21 @@ func NewBrokerTokenRigOn(t *testing.T, serving TestServerOptions, options ...fun
 	handler, database, deps, served := NewRegisteredTestServer(t, serving)
 	daemon := &DaemonStepHandler{Handler: handler, Broker: broker, Caller: NewBrokerCaller(t)}
 	return &BrokerTokenRig{Handler: handler, Daemon: daemon, Deps: deps, Database: database, Broker: broker, Served: served}
+}
+
+// AgentOf gives the requests of an agent that acts for person, with a token of the secrets broker that
+// lists projects: the form of token an agent's session holds.
+func (r *BrokerTokenRig) AgentOf(t *testing.T, person string, projects ...string) func(method, path string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	caller := NewBrokerCaller(t)
+	token := "an-agent-of-" + person + "-for-" + strings.Join(projects, "-") + "-" + caller.Jkt
+	answer := apitest.PersonScopedTokenAnswer(caller.Jkt)
+	answer.Person, answer.Projects = person, projects
+	r.Broker.Says(token, answer)
+	return func(method, path string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		return r.Serve(caller.Presenting(t, method, path, token, body))
+	}
 }
 
 func (r *BrokerTokenRig) Serve(request *http.Request) *httptest.ResponseRecorder {
