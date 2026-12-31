@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -192,7 +193,9 @@ func seedRelatedRankItems(t *testing.T, database *store.Store, project string, t
 func TestTheKeywordMatchProbesTheWordIndexOnEveryRun(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	started := time.Now()
 	_, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	t.Logf("keyword probe profile: test server %s", time.Since(started))
 	apitest.SeedNearCopyPlanCorpus(t, database, 16)
 	picked := core.RelatedTermsForTest{}
 	quoted := make([]string, 0, 4)
@@ -209,7 +212,9 @@ func TestTheKeywordMatchProbesTheWordIndexOnEveryRun(t *testing.T) {
 		explaining := apitest.ExplainedStore(t, ctx, database, plans.Notice, settings...)
 		ran := make([]json.RawMessage, 0, runs)
 		for run := 1; run <= runs; run++ {
+			started := time.Now()
 			found, err := core.RelatedMatchKeywordsForTest(ctx, explaining.Pool, apitest.NearCopyPlanProject, apitest.EveryProjectViewer, picked)
+			t.Logf("keyword probe profile: match %d with settings %q %s", run, settings, time.Since(started))
 			if err != nil {
 				t.Fatalf("run %d of the match: %v", run, err)
 			}

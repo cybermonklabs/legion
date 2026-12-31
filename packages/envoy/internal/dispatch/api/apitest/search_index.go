@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -263,9 +264,13 @@ func SeedNearCopyPlanCorpus(t *testing.T, database *store.Store, filler int) {
 			       (select string_agg('h' || substr(md5(i.key || ':' || f), 1, 10), ' ') from generate_series(1, ` + strconv.Itoa(filler) + `) f) || chr(10), '[]'
 			  from artifacts a join issues i on i.key = a.issue_key where a.slug like 'spec-%'`},
 	} {
+		started := time.Now()
 		SeedExec(t, database, step.what, step.statement)
+		t.Logf("keyword probe profile: seed %s %s", step.what, time.Since(started))
 	}
+	started := time.Now()
 	DrainThenAnalyze(t, context.Background(), database, "analyze")
+	t.Logf("keyword probe profile: drain and analyze %s", time.Since(started))
 }
 
 type ReportedPlans struct {
