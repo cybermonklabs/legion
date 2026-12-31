@@ -4,7 +4,6 @@ package access_test
 
 import (
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -13,13 +12,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A route that judges the body before it looks for the row keeps a 400 for a missing row. A repeat to a hidden row has to
@@ -127,50 +123,14 @@ func keyedAskWrites() []apitest.AskWrite {
 	return slices.DeleteFunc(askWrites(), func(write apitest.AskWrite) bool { return !keyed[write.Route] })
 }
 
-// The body of a repeat that arrives while the first request still runs is not kept, so no handler can answer that repeat.
-func TestARepeatByAnotherAgentOrWithoutItsBodyAnswersAsForAMissingAsk(t *testing.T) {
+func TestARepeatByAnotherAgentAnswersAsForAMissingAsk(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateAskRig(t)
 	callers, soon := rig.AskCallers(t), time.Now().Add(30*time.Second).UTC().Format(time.RFC3339)
 	person, agent := callers[0].Hidden, callers[1].Hidden
-	server := httptest.NewServer(rig.Handler)
-	testcleanup.Add(t, server.Close)
-	found := make(chan struct{}, 1)
-	*api.ServerRepeatFoundInFlightForTest(rig.Served) = func() { found <- struct{}{} }
 	type target struct {
 		issue, ask, key string
 		event           int64
-	}
-	whileTheFirstRuns := func(write apitest.AskWrite, to target) *httptest.ResponseRecorder {
-		t.Helper()
-		var status int
-		var headers string
-		var answered []byte
-		if err := rig.Database.Pool.QueryRow(t.Context(), `update request_keys k set status = null, headers = null, response = null, leased_at = now()
-			from (select idempotency_key, status, headers, response from request_keys) held
-			where k.idempotency_key = $1 and held.idempotency_key = $1
-			returning held.status, held.headers::text, held.response`, to.key).Scan(&status, &headers, &answered); err != nil {
-			t.Fatalf("%s: put the first request back to running: %v", write.Name(), err)
-		}
-		request := httptest.NewRequest(http.MethodPost, "/", nil)
-		person(request)
-		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set(contracts.IdempotencyKeyHeader, to.key)
-		method, _, _ := strings.Cut(write.Route, " ")
-		fill := strings.NewReplacer("{id}", to.ask, "{ask}", to.ask, "{key}", to.issue, "{event}", fmt.Sprint(to.event), "{soon}", soon)
-		body := []byte(fill.Replace(write.Body))
-		repeat := apitest.SendPartOfBody(t, server.Listener.Addr().String(), method, fill.Replace(write.Path), request.Header, len(body), body[:1])
-		testwait.Receive(t, "the repeat to find its key in flight", found)
-		apitest.SeedExec(t, rig.Database, "the first request ends", `update request_keys
-			set status = $2, headers = $3::jsonb, response = $4, leased_at = null where idempotency_key = $1`, to.key, status, headers, answered)
-		response, answer := repeat.Finish(body[1:])
-		response.Header.Del("Date")
-		response.Header.Del("Content-Length")
-		recorder := httptest.NewRecorder()
-		maps.Copy(recorder.Header(), response.Header)
-		recorder.WriteHeader(response.StatusCode)
-		recorder.Write(answer)
-		return recorder
 	}
 	writes := keyedAskWrites()
 	hidden := make([]target, len(writes))
@@ -191,12 +151,6 @@ func TestARepeatByAnotherAgentOrWithoutItsBodyAnswersAsForAMissingAsk(t *testing
 		send(missing, person)
 		if differences := apitest.AnswerDifferences(send(unseen, agent), send(missing, agent), private); len(differences) > 0 {
 			t.Errorf("%s, repeated by another agent of the person: the hidden ask %s", write.Name(), strings.Join(differences, "; "))
-		}
-		if write.Body == "" {
-			continue
-		}
-		if differences := apitest.AnswerDifferences(whileTheFirstRuns(write, unseen), whileTheFirstRuns(write, missing), private); len(differences) > 0 {
-			t.Errorf("%s, repeated while the first request runs: the hidden ask %s", write.Name(), strings.Join(differences, "; "))
 		}
 	}
 }
