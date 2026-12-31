@@ -139,6 +139,10 @@ func TestAMemberThatGitHubRefusesTwiceLeavesAndTheOthersMerge(t *testing.T) {
 			if len(logLines(w.logs.String(), "level=WARN", "a member leaves its landing", "number="+fmt.Sprint(number), "not mergeable")) != 1 || w.warnings("") != 0 {
 				t.Fatalf("the log does not name the departure once, or says that the landing stands still:\n%s", w.logs.String())
 			}
+			waits, err := w.s.StagingMemberCooldowns(t.Context(), stagingRepo, w.first(t).Members)
+			if err != nil || len(waits) != 1 || !waits[number].Active {
+				t.Fatalf("waits = %+v (%v); want one before #%d is tested again at that head, and none of the others", waits, err, number)
+			}
 		})
 	}
 }
@@ -157,7 +161,7 @@ func TestALandingThatMergedNothingLetsItsMembersBeTestedAgain(t *testing.T) {
 			w.g.refuse[1] = notMergeable
 			w.step(t)
 			w.stepAfter(t, mergebot.MergeCallWait)
-		}, func(_ *testing.T, w *waitingLanding) { delete(w.g.refuse, 1) }, mergebot.StagingStalled, true},
+		}, func(_ *testing.T, w *waitingLanding) { delete(w.g.refuse, 1) }, mergebot.StagingNotReady, true},
 		{"it was not ready", func(t *testing.T, w *waitingLanding) {
 			w.pull(1).Draft = true
 			w.step(t)

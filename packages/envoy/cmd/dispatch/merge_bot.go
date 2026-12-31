@@ -104,6 +104,9 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 	}
 	stagingReads := reads.ForStaging(slog.Default())
 	teller := apiMoveDelivery.NewMergeBotTeller(deps)
+	if gitHub != nil {
+		teller = teller.OnPullRequests(gitHub)
+	}
 	records = records.WithMainFailureWriter(teller.MainFailureWriter(boot.MergeBotMainFailureDocument, reads.LastPackageCommit))
 	bot := &mergebot.Bot{
 		Modes:         boot.MergeBotModes,

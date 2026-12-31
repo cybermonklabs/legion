@@ -181,7 +181,7 @@ func (l *landing) advance(ctx context.Context) error {
 		return err
 	}
 	if lastMerge == "" {
-		return l.endWithNoMerge(ctx, merges)
+		return l.endWithNoMerge(ctx)
 	}
 	justMerged := l.settled != l.clock.settled
 	if compared := l.compareTestedTrees(ctx, merges); !compared && (justMerged || l.b.now().Sub(l.clock.at) < MergeCallWait) {
@@ -1374,13 +1374,8 @@ func notMergedPost(head, externalID, reason string) githubapp.CheckRunPost {
 		Summary: title + ". The pull request waits to be tested again in a later group; the merge bot posts merge-bot success on its head only right before it merges it."}
 }
 
-func (l *landing) endWithNoMerge(ctx context.Context, merges []MergeAction) error {
+func (l *landing) endWithNoMerge(ctx context.Context) error {
 	const reason = "every pull request of the group left the landing, and none merged"
-	if slices.ContainsFunc(merges, func(a MergeAction) bool { return a.refusedByGitHub() }) {
-		if err := l.store.PauseLanding(ctx, l.s.Repo, l.s.ID, reason); err != nil {
-			return err
-		}
-	}
 	_, err := l.store.DiscardStaging(ctx, l.s.Repo, l.s.ID, reason)
 	return err
 }

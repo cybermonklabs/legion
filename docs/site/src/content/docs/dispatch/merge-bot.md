@@ -623,7 +623,7 @@ A member the window holds, or that its tree made a draft again, leaves the same 
 
 For any departure, including an unknown or stalled ending, the bot uses the evaluated issue
 claim only if it is known at the staged head. Otherwise it keeps the claim recorded at staging.
-If that rule selects no issue, the bot records the notice without posting a comment.
+If that rule selects no issue, the bot comments on the pull request itself.
 
 ## Cancelled-group and setup recovery
 
@@ -708,10 +708,9 @@ more.
 
 A layer cannot stay in a staging without the layer below it. When a staging ends with
 departures, each layer above a departed member that has no departure of its own leaves too, as `layer_below_left` with the number
-of the layer directly below it as its test (`#<number>`), and its issue is told. A member that
-leaves a landing in flight, with a `not_ready` departure, takes no layer above it with it: the
-landing stops and the staging is discarded. A `layer_below_left` departure keeps no head out of a later group:
-the layer goes in again once the layer below it does.
+of the layer directly below it as its test (`#<number>`), and its issue is told. The same holds for a member that leaves a landing in flight. A
+`layer_below_left` departure keeps no head out of a later group: the layer goes in again once the
+layer below it does.
 
 An unknown ending holds the exact ordered member numbers and heads while `main` still matches
 its base. After the **third unknown ending** of those heads on any bases, the hold requires a
@@ -726,7 +725,8 @@ that held the member, in any group, use **30 minutes, 1 hour, 2 hours and 4 hour
 **4 hours**. The deadline is measured from the latest such ending's database `ended_at`. A later
 staging that held the member and ended with another verdict resets the member's next level to one,
 and so does a staging that held the member at another head: a head that comes back starts a new
-row. A different head has a different key. Expired cooldowns permit another attempt; changing a
+row. A member whose merge GitHub refused twice waits in the same way at that head, whatever the
+staging's verdict was and whether its other members merged. A different head has a different key. Expired cooldowns permit another attempt; changing a
 staging ID alone does not reset the level.
 
 A waiting member takes no place in the group. The group leaves it out as `cooling_down`, and each
@@ -752,13 +752,17 @@ unchanged head stays excluded.
 [MergeBotTeller.Tell](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/delivery/merge_bot_tell.go)
 queues the issue comment and its deduplication marker in one transaction, keyed by repository,
 pull request, head and staging. A failed transaction can be retried; a committed marker prevents
-a duplicate comment. A pull request without an issue has a marker with a null comment ID. An
-`unknown`, `stalled` or cancellation result reports its real reason, without inventing a failing
+a duplicate comment. A pull request without an issue gets the comment on the pull request, from
+Dispatch's GitHub App with a token of `pull_requests: write`, and a marker with a null comment ID.
+That comment leaves out the log line and the cause details, which stay in Dispatch, since the
+repository can be public. The bot writes it before the marker, so a crash between the two can repeat
+it. Where GitHub refuses it for good, for example on a locked pull request, the bot logs a warning
+and does not send it again. An `unknown`, `stalled` or cancellation result reports its real reason, without inventing a failing
 test. A `not_ready` departure names the fact that held the member in place of a test.
 
 [MergeBotTeller.TellMerge](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/delivery/merge_bot_tell.go)
-tells the issue of a pull request, once, that its merge did not give the change that the staging
-tested, with both trees. The merge journal holds which pull requests are owed such a notice
+tells the issue of a pull request, or the pull request where it has none, once, that its merge did
+not give the change that the staging tested, with both trees. The merge journal holds which pull requests are owed such a notice
 (`merge_bot_merges.untold_layers`).
 
 ## Landing a passed group
@@ -871,9 +875,9 @@ the same pull request. After a member left, the default branch never holds those
 builds the later member's tested head on the same parent as the merge, pushes nothing, and compares
 the two trees. A difference stops nothing: the bot logs the error
 `dispatch: merge bot: a merge gave an untested tree`, tells that pull request's issue, and merges the
-rest of the group. One different tree makes the trees of the later merges different too, so the bot
-reports the first one alone, and each difference that it finds in a member's own change. A
-comparison that the bot cannot make holds no merge, and the next step makes it. After the last merge
+rest of the group. One different tree makes the trees of the later merges different too. So after it
+the bot compares each later merge as after a departure, by its own change, and reports each one that
+differs. A comparison that the bot cannot make holds no merge, and the next step makes it. After the last merge
 the landing stays open for it for at most one minute.
 
 On a failed landing, the bot posts failure on unmerged heads, including units it never attempted.
@@ -931,9 +935,10 @@ test. A merge at another head or on another parent does not count as the bot's.
 
 ### Stops and the `merge-bot` failure
 
-A default branch that moved, a member that merged outside the landing, a staging whose test does not
-prove a member's check, and a stack that GitHub merged only in part can each stop the landing. A
-member that cannot merge does not: it leaves, and the others merge (see "Members that leave" below).
+A default branch that moved, a member that merged outside the landing, a GitHub-tested staging
+without its required checks, and a stack that GitHub merged only in part can each stop the landing.
+A member that cannot merge does not: it leaves, and the others merge (see "Members that leave"
+below).
 The bot records the reason, waits while GitHub still runs a stack merge of the landing, sets
 `merge-bot` back to failure on each head where it posted success and that did not merge,
 and discards the staging. Members that merged stay merged, and the next staging builds on the
@@ -960,8 +965,9 @@ member's issue says that the staging ended without a result that lets it merge, 
 A member that cannot merge leaves the landing, and the others merge from the same staging with no
 new test, those before it and those after it. A layer of a stack takes the layers above it with it.
 The bot logs the warning `dispatch: merge bot: a member leaves its landing` with the reason, and
-tells the member's issue once. A member that left for another reason than a conflict can enter the
-next group once the merge window reads it ready.
+tells the member's issue once, or the pull request where it has no issue. A member that left can
+enter a later group once the merge window reads it ready, but for the three cases below that name a
+new head or a wait.
 
 A member leaves:
 
@@ -970,19 +976,22 @@ A member leaves:
 - before its merge call, where the conflict worker finds a conflict of its tested head with the
   default branch as it stands. It leaves as `conflict`, with the files in conflict as the reason, and
   the bot takes that head into no other group: a new head can enter one;
+- before the first merge, where the reports of the Build Service staging do not prove one of its
+  issue's checks. It leaves as `own_failure`, with the check as the reason, and a new head can enter a
+  later group;
 - at GitHub's second refusal of its merge. A refusal is a 4xx answer that is not a rate limit, a 429
   or the airlock proxy's 407, or a stack merge that GitHub failed. After the first one the bot takes
   its `merge-bot` success back, with GitHub's words on the check, waits one minute
   (`mergebot.MergeCallWait`), reads the member again and calls once more. The refusals stay on their
   journal rows, so a bot that restarts still counts them. If a refused unit's heads merged in another
-  way, the landing goes on;
+  way, the landing goes on. The member then waits at that head before the bot tests it again: 30
+  minutes after the staging ended, then 1, 2 and 4 hours (see "Holds and cooldowns");
 - after 10 minutes without a merge (`mergebot.LandingWaitLimit`), where the landing waits for that
-  member alone and the group that the bot recorded last, in the same mode and on the same base, goes
-  without it.
+  member and the group that the bot recorded last, in the same mode and on the same base, goes
+  without it. Each such member leaves in that one step.
 
-Where every member left and none merged, the bot discards the staging, so the same heads can be tested
-again on the same base. Where GitHub refused one of them, the staging ends `stalled`, and the members
-wait the cooldown of a stalled staging first. Else it ends `not_ready`, and they wait for no cooldown.
+Where every member left and none merged, the bot discards the staging, which ends `not_ready`, so the
+same heads can be tested again on the same base.
 
 ### Waits
 

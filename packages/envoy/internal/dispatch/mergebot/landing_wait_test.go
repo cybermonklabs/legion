@@ -3,6 +3,8 @@ package mergebot_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -265,6 +267,40 @@ func TestAMemberThatLeavesShowsNoErrorOfAFailedRead(t *testing.T) {
 	}
 	if len(logLines(w.logs.String(), "goes on without the member that it waits for", cause)) != 1 {
 		t.Fatalf("the log does not name the error of the read:\n%s", w.logs.String())
+	}
+}
+
+// One limit is enough for each member that the landing waits for: they leave in one step, and the
+// others merge in it. A member that the next group takes stays, and the bot warns of it at that limit.
+func TestALandingLeavesOutEachMemberThatItWaitsForAtOneLimit(t *testing.T) {
+	const reason = "Dispatch holds no GitHub facts of #"
+	for _, row := range []struct {
+		name            string
+		next, left      []int
+		merges, warning int
+	}{
+		{"the next group goes without them", []int{1}, []int{2, 3, 4}, 1, 0},
+		{"the next group takes one of them", []int{1, 3}, []int{2}, 0, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := newWaitingLanding(t, 4)
+			for number := 2; number <= 4; number++ {
+				w.pull(number).GitHubReadiness = nil
+			}
+			w.step(t)
+			w.nextGroup(t, row.next...)
+			w.stepAfter(t, mergebot.LandingWaitLimit)
+			left := departures(t, w.stagingRig, w.staging)
+			if got := slices.Sorted(maps.Keys(left)); !slices.Equal(got, row.left) || len(w.g.merges()) != row.merges || w.warnings(reason+"3") != row.warning {
+				t.Fatalf("at the limit %v left, with %v merged and %d warnings; want %v, %d and %d\n%s", got, w.g.merges(), w.warnings(reason+"3"), row.left, row.merges, row.warning, w.logs.String())
+			}
+			for number, d := range left {
+				if want := fmt.Sprintf("no merge for 10 minutes: %s%d", reason, number); d.reason != mergebot.LeftNotReady || d.test != want {
+					t.Errorf("#%d left as %q for %q, want not ready for %q", number, d.reason, d.test, want)
+				}
+			}
+		})
 	}
 }
 

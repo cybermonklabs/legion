@@ -13,8 +13,8 @@ import (
 
 // LandingWaitLimit is how long a landing goes on without a merge or a departure, from the first
 // step after its staging passed, before the bot warns of what it waits for, and again each time that
-// long passes. The landing then stays open, since its members are tested. A member that it waits
-// for leaves where the bot's next group goes on without that member.
+// long passes. The landing then stays open, since its members are tested. Each member that it waits
+// for leaves where the bot's next group goes on without that member, all in one step.
 const LandingWaitLimit = 10 * time.Minute
 
 // MergeCallWait is how long a landing waits for GitHub's conflict result of the unit it merges next.
@@ -123,7 +123,9 @@ func (l *landing) stepOnce(ctx context.Context) error {
 	}
 	err = l.hold(ctx, clock, err)
 	if errors.Is(err, errMemberLeft) {
+		since := clock.at
 		l.restart(clock)
+		clock.at = since
 	}
 	return err
 }

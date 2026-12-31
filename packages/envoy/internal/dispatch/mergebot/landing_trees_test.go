@@ -41,6 +41,22 @@ func TestALandingGoesOnWhereAMergeGivesATreeThatNoStagingTested(t *testing.T) {
 	}
 }
 
+// After a merge that gave another tree, each later one is compared by its own change on its own parent.
+// So a second change that nobody tested is told too, and a tree that only holds the first one is not.
+func TestALandingReportsEachMergeWhoseOwnChangeNoStagingTested(t *testing.T) {
+	w := newTreeLanding(t, "tested-1", "tested-2", "tree")
+	w.builder.changeTree = "tested-change"
+	w.landSteps(t, w.g, 3)
+	w.step(t)
+	var told []int
+	for _, n := range w.told {
+		told = append(told, n.Number)
+	}
+	if got := logLines(w.logs.String(), "level=ERROR", untestedTreeLine); len(got) != 3 || !slices.Equal(told, []int{1, 2, 3}) || !landed(t, w.stagingRig) {
+		t.Fatalf("landed=%t, %d errors, told %v; want one of each for #1, #2 and #3:\n%s", landed(t, w.stagingRig), len(got), told, w.logs.String())
+	}
+}
+
 func TestALandingWhoseMergesGiveTheTestedTreesSaysNothing(t *testing.T) {
 	w := newTreeLanding(t, "partial-1", "tree")
 	w.landSteps(t, w.g, 2)

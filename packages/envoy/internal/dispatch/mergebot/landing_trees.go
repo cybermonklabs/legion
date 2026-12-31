@@ -10,28 +10,37 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
-func (l *landing) untestedTree(number int, commit, tree, tested string) {
+func (l *landing) untestedTree(layer MergeLayer) {
 	l.b.log().Error("dispatch: merge bot: a merge gave an untested tree",
-		"repo", l.s.Repo, "staging", l.s.ID, "number", number, "commit", commit, "tree", tree, "tested", tested)
+		"repo", l.s.Repo, "staging", l.s.ID, "number", layer.Number, "commit", layer.Commit, "tree", layer.Tree, "tested", layer.TestedTree)
 }
 
 func (l *landing) compareTestedTrees(ctx context.Context, merges []MergeAction) bool {
-	compared := true
-	differs := func(layer MergeLayer) bool { return layer.TestedTree != "" && layer.Tree != layer.TestedTree }
-	known := slices.ContainsFunc(merges, func(a MergeAction) bool { return slices.ContainsFunc(a.Layers, differs) })
+	compared, differs := true, false
 	for _, a := range merges {
-		if a.ConfirmedAt.IsZero() || !slices.ContainsFunc(a.Layers, func(layer MergeLayer) bool { return layer.TestedTree == "" }) {
+		if a.ConfirmedAt.IsZero() {
 			continue
 		}
-		layers, err := l.withTestedTrees(ctx, a.Layers)
-		owed := []int{}
-		for i, layer := range layers {
-			if a.Layers[i].TestedTree == "" && differs(layer) && (!known || l.memberLeftBefore(layer.Number)) {
-				known, owed = true, append(owed, layer.Number)
-				l.untestedTree(layer.Number, layer.Commit, layer.Tree, layer.TestedTree)
+		layers, owed, unread := slices.Clone(a.Layers), []int{}, []error(nil)
+		for i := range layers {
+			layer := &layers[i]
+			if layer.TestedTree == "" {
+				tree, err := l.testedTree(ctx, *layer, differs)
+				if err != nil {
+					unread = append(unread, err)
+					continue
+				}
+				if layer.TestedTree = tree; layer.Tree != tree {
+					owed = append(owed, layer.Number)
+					l.untestedTree(*layer)
+				}
 			}
+			differs = differs || layer.Tree != layer.TestedTree
 		}
-		if err = errors.Join(err, l.store.RecordTestedTrees(ctx, a.ID, layers, owed)); err != nil {
+		if slices.Equal(layers, a.Layers) && len(unread) == 0 {
+			continue
+		}
+		if err := errors.Join(append(unread, l.store.RecordTestedTrees(ctx, a.ID, layers, owed))...); err != nil {
 			compared = false
 			l.b.log().Warn("dispatch: merge bot: a merge is not compared with the tree that its staging tested", "repo", l.s.Repo, "staging", l.s.ID, "merge", a.ID, "error", err)
 		}
@@ -39,40 +48,21 @@ func (l *landing) compareTestedTrees(ctx context.Context, merges []MergeAction) 
 	return compared
 }
 
-func (l *landing) withTestedTrees(ctx context.Context, merged []MergeLayer) ([]MergeLayer, error) {
-	layers := slices.Clone(merged)
-	var unread []error
-	for i := range layers {
-		if layers[i].TestedTree != "" {
-			continue
-		}
-		at := slices.IndexFunc(l.s.Members, func(m Member) bool { return m.Number == layers[i].Number })
-		if at < 0 || at >= len(l.s.Commits) {
-			unread = append(unread, fmt.Errorf("the staging holds no commit of #%d", layers[i].Number))
-			continue
-		}
-		tree, err := l.testedTree(ctx, at, layers[i])
-		if err != nil {
-			unread = append(unread, err)
-		}
-		layers[i].TestedTree = tree
+func (l *landing) testedTree(ctx context.Context, merged MergeLayer, differs bool) (string, error) {
+	at := slices.IndexFunc(l.s.Members, func(m Member) bool { return m.Number == merged.Number })
+	if at < 0 || at >= len(l.s.Commits) {
+		return "", fmt.Errorf("the staging holds no commit of #%d", merged.Number)
 	}
-	return layers, errors.Join(unread...)
-}
-
-func (l *landing) memberLeftBefore(number int) bool {
-	at := slices.IndexFunc(l.s.Members, func(m Member) bool { return m.Number == number })
-	return at > 0 && slices.ContainsFunc(l.s.Members[:at], l.left)
-}
-
-func (l *landing) testedTree(ctx context.Context, at int, merged MergeLayer) (string, error) {
-	if l.memberLeftBefore(merged.Number) {
+	if differs || slices.ContainsFunc(l.s.Members[:at], l.left) {
 		return l.changeOn(ctx, l.s.Members[at], merged.Parent)
 	}
 	if at == len(l.s.Members)-1 && l.s.Tree != "" {
 		return l.s.Tree, nil
 	}
 	tested, err := l.reads.Commit(ctx, l.s.Repo, l.s.Commits[at])
+	if err == nil && tested.Tree == "" {
+		err = fmt.Errorf("the staging's commit of #%d has no tree", merged.Number)
+	}
 	return tested.Tree, err
 }
 

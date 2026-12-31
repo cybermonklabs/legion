@@ -3,17 +3,22 @@ package delivery
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -22,7 +27,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-type MergeBotTeller struct{ s *apiMoveCore.Server }
+type MergeBotTeller struct {
+	s     *apiMoveCore.Server
+	pulls PullRequestComments
+}
+
+// PullRequestComments writes a comment on a pull request on GitHub, as Dispatch's App.
+type PullRequestComments interface {
+	RepositoryPullRequestsToken(ctx context.Context, owner, repo string) (string, time.Time, error)
+	CreateIssueComment(ctx context.Context, token, owner, repo string, number int, body string) (githubapp.IssueComment, error)
+}
 
 var _ mergebot.Teller = (*MergeBotTeller)(nil)
 
@@ -30,7 +44,18 @@ func NewMergeBotTeller(deps core.Deps) *MergeBotTeller {
 	return &MergeBotTeller{s: (&Server{Server: &core.Server{Deps: deps}}).Server}
 }
 
+// OnPullRequests makes the teller write on the pull request itself what a pull request with no
+// Dispatch issue is told. Without it such a pull request is told nothing.
+func (t *MergeBotTeller) OnPullRequests(pulls PullRequestComments) *MergeBotTeller {
+	return &MergeBotTeller{s: t.s, pulls: pulls}
+}
+
 func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (bool, error) {
+	if left.IssueKey == "" {
+		if err := t.tellPullRequest(ctx, left); err != nil {
+			return false, err
+		}
+	}
 	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (bool, error) {
 		return t.tellUnderSchema(ctx, left)
 	})
@@ -77,9 +102,64 @@ func (t *MergeBotTeller) tellUnderSchema(ctx context.Context, left mergebot.Stag
 	})
 }
 
-// TellMerge tells the issue of n's pull request that its merge did not give the default branch the
-// tested change.
+func (t *MergeBotTeller) tellPullRequest(ctx context.Context, left mergebot.StagingLeft) error {
+	tx, err := t.s.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	mode := ""
+	if mergeBotForkNotice(left) {
+		if told, err := mergebotstore.ForkToldTx(ctx, tx, left); err != nil || told {
+			return err
+		}
+	}
+	if left.Reason != mergebot.LeftFromFork {
+		if mode, err = mergebotstore.StagingModeTx(ctx, tx, left); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	left.Log = ""
+	if left.Detail != "" {
+		left.Detail = "Dispatch holds them with this staging"
+	}
+	body, err := mergeBotTellBody(left, mode)
+	if err != nil {
+		return err
+	}
+	return t.commentOnPullRequest(ctx, left.Repo, left.Number, body)
+}
+
+func (t *MergeBotTeller) commentOnPullRequest(ctx context.Context, repo string, number int, body string) error {
+	owner, name, found := strings.Cut(repo, "/")
+	if t.pulls == nil || !found {
+		return nil
+	}
+	ctx = githubrate.WithCaller(ctx, mergebot.GitHubCaller)
+	token, _, err := t.pulls.RepositoryPullRequestsToken(ctx, owner, name)
+	if err == nil {
+		_, err = t.pulls.CreateIssueComment(ctx, token, owner, name, number, body)
+	}
+	var status *githubapp.StatusError
+	refused := errors.As(err, &status) && status.Status >= http.StatusBadRequest && status.Status < http.StatusInternalServerError
+	if _, limited := githubapp.AsRateLimit(err); !limited && (refused || errors.Is(err, githubapp.ErrNoPullRequestsWrite)) {
+		slog.WarnContext(ctx, "dispatch: merge bot: GitHub refused a comment on a pull request with no issue, and the bot does not send it again", "repo", repo, "number", number, "error", err)
+		return nil
+	}
+	return err
+}
+
+// TellMerge tells the issue of n's pull request, or the pull request where it has none, that its
+// merge did not give the default branch the tested change.
 func (t *MergeBotTeller) TellMerge(ctx context.Context, n mergebot.MergeNotice) (bool, error) {
+	if n.IssueKey == "" {
+		if err := t.commentOnPullRequest(ctx, n.Repo, n.Number, mergeNoticeBody(n)); err != nil {
+			return false, err
+		}
+	}
 	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (bool, error) {
 		tx, err := t.s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			if n.IssueKey == "" {

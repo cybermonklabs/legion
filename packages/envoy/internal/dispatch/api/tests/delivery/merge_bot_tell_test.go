@@ -4,6 +4,8 @@ package delivery_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -373,5 +376,106 @@ func TestMergeBotTellPrintsTheBuildFailuresLogLine(t *testing.T) {
 	plain.Log = ""
 	if body, err := delivery.MergeBotTellBodyForTest(plain, mergebot.ModeLand); err != nil || strings.Contains(body, "Log line") {
 		t.Fatalf("a departure with no log line: %q, %v", body, err)
+	}
+}
+
+type pullRequestComments struct {
+	err  error
+	sent []string
+}
+
+func (p *pullRequestComments) RepositoryPullRequestsToken(context.Context, string, string) (string, time.Time, error) {
+	return "token", time.Time{}, nil
+}
+
+func (p *pullRequestComments) CreateIssueComment(_ context.Context, token, owner, repo string, number int, body string) (githubapp.IssueComment, error) {
+	if token != "token" {
+		return githubapp.IssueComment{}, errors.New("a comment with no token")
+	}
+	if p.err == nil {
+		p.sent = append(p.sent, fmt.Sprintf("%s/%s#%d: %s", owner, repo, number, body))
+	}
+	return githubapp.IssueComment{ID: 1}, p.err
+}
+
+// A pull request with no Dispatch issue is told on the pull request itself
+// (dispatch://INFRA-7964/spec#b-r-tell). The repository can be public, so the
+// comment holds no line of a log.
+func TestMergeBotTellerTellsAPullRequestWithNoIssueOnThePullRequest(t *testing.T) {
+	t.Parallel()
+	const line = "a line of the test's log"
+	teller, database, _ := newTellerCaseLeaving(t, mergebot.ModeLand, 0, 0, func(l *mergebot.StagingLeft) {
+		l.IssueKey, l.Reason, l.Run, l.Test, l.Log = "", mergebot.LeftOwnFailure, 402, "//pkg:x_test", line
+	})
+	records := mergebotstore.New(database.Pool)
+	untold := func() []mergebot.StagingLeft {
+		t.Helper()
+		left, err := records.UntoldLeft(t.Context(), "acme/widgets", 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return left
+	}
+	left := untold()
+	if len(left) != 1 || left[0].IssueKey != "" || left[0].Log != line {
+		t.Fatalf("setup: stored departures %+v", left)
+	}
+	pulls := &pullRequestComments{err: &githubapp.StatusError{Status: 502}}
+	teller = teller.OnPullRequests(pulls)
+	if told, err := teller.Tell(t.Context(), left[0]); told || err == nil || len(untold()) != 1 {
+		t.Fatalf("Tell while GitHub does not answer = %t %v; want an error and the notice still owed", told, err)
+	}
+	pulls.err = nil
+	if told, err := teller.Tell(t.Context(), left[0]); !told || err != nil || len(untold()) != 0 {
+		t.Fatalf("Tell = %t %v; want the notice told", told, err)
+	}
+	if len(pulls.sent) != 1 || !strings.HasPrefix(pulls.sent[0], "acme/widgets#2: #2 at bbbbbbbbbbbb left merge bot staging ") ||
+		!strings.HasSuffix(pulls.sent[0], "Run: https://github.com/acme/widgets/actions/runs/402\nFailed test:\n```\n//pkg:x_test\n```") {
+		t.Fatalf("comments on the pull request = %q; want one, with the run and the failed test, and no line of its log", pulls.sent)
+	}
+	notice := mergebot.MergeNotice{Repo: "acme/widgets", Staging: left[0].Staging, Number: 2, Head: left[0].Head, Commit: strings.Repeat("c", 40), Tree: "merged-tree", TestedTree: "tested-tree"}
+	if _, err := teller.TellMerge(t.Context(), notice); err != nil || len(pulls.sent) != 2 || !strings.Contains(pulls.sent[1], "Tree: merged-tree\nExpected tree: tested-tree\n") {
+		t.Fatalf("TellMerge = %v, comments %q; want a second one, with both trees", err, pulls.sent)
+	}
+	var comments int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from comments`).Scan(&comments); err != nil || comments != 0 {
+		t.Fatalf("%d comments on issues (%v), want none", comments, err)
+	}
+}
+
+// GitHub refuses a comment for good where a pull request is locked, or the App may not write there. The
+// notice is then told, since each further try would get the same answer.
+func TestMergeBotTellerSendsNoCommentAgainThatGitHubRefused(t *testing.T) {
+	t.Parallel()
+	teller, database, left := newTellerCaseLeaving(t, mergebot.ModeLand, 0, 0, func(l *mergebot.StagingLeft) { l.IssueKey = "" })
+	pulls := &pullRequestComments{err: &githubapp.StatusError{Status: 403, Body: "Unable to create comment because issue is locked."}}
+	if told, err := teller.OnPullRequests(pulls).Tell(t.Context(), left); !told || err != nil {
+		t.Fatalf("Tell on a locked pull request = %t %v; want the notice told", told, err)
+	}
+	if owed, err := mergebotstore.New(database.Pool).UntoldLeft(t.Context(), left.Repo, 10); err != nil || len(owed) != 0 {
+		t.Fatalf("still owed %+v (%v)", owed, err)
+	}
+}
+
+// The group and the staging can each leave out the same head from a fork. The pull request gets one
+// comment.
+func TestMergeBotTellerTellsAForkWithNoIssueOnce(t *testing.T) {
+	t.Parallel()
+	teller, database, left := newTellerCaseLeaving(t, mergebot.ModeLand, 0, 0, func(l *mergebot.StagingLeft) {
+		l.IssueKey, l.Reason, l.Test = "", mergebot.LeftFromFork, ""
+	})
+	pulls := &pullRequestComments{}
+	teller = teller.OnPullRequests(pulls)
+	if told, err := teller.Tell(t.Context(), left); !told || err != nil || len(pulls.sent) != 1 {
+		t.Fatalf("Tell = %t %v, comments %q; want one", told, err, pulls.sent)
+	}
+	again := left
+	again.Staging, again.Reason, again.Test = uuid.Must(uuid.NewV7()), mergebot.LeftNotReady, string(mergebot.LeftOutFromFork)
+	if _, err := database.Pool.Exec(t.Context(), `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test) values($1,$2,$3,$4,'',$5,0,$6)`,
+		again.Repo, again.Staging, again.Number, again.Head, again.Reason, again.Test); err != nil {
+		t.Fatal(err)
+	}
+	if told, err := teller.Tell(t.Context(), again); !told || err != nil || len(pulls.sent) != 1 {
+		t.Fatalf("Tell of the staging's departure = %t %v, comments %q; want it told with no second comment", told, err, pulls.sent)
 	}
 }
