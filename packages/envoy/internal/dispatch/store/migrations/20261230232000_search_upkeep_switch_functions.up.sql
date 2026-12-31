@@ -51,9 +51,7 @@ end $$;
 create or replace function public.embeddings_enqueue_issue() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
-  if public.search_upkeep_has_switched() then
-    return new;
-  end if;
+  return new;
   perform public.embeddings_enqueue('issue', new.key, public.issue_embedding_text(new.title, public.issue_embedding_spec(new.key)));
   return new;
 end;
