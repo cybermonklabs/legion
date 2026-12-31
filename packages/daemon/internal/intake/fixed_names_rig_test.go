@@ -38,8 +38,13 @@ func keptNoticeFilter(project string) string {
 	return keptNoticePrefix + project + ".>"
 }
 
+func ownWakeNames(project string) []string {
+	return []string{consumernames.DaemonConsumerName(project, consumernames.DaemonPrivateWake),
+		consumernames.DaemonConsumerName(project, consumernames.DaemonProjectWake)}
+}
+
 func fixedNames(project string) []string {
-	return []string{dispatchConsumerName(project), wakeConsumerName(project), keptConsumerName(project)}
+	return append([]string{dispatchConsumerName(project), wakeConsumerName(project), keptConsumerName(project)}, ownWakeNames(project)...)
 }
 
 func consumerNames(t testing.TB, stream jetstream.Stream) []string {

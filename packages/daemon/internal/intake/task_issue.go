@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -1050,107 +1049,11 @@ func (c *Consumers) returnDispatchMessage(message jetstream.Msg, metadata *jetst
 	eventline.NewDurableAck(metadata.Consumer, message.Subject(), metadata, eventline.AckNak).Write()
 }
 
-type taskStreamGaps struct {
-	mu          sync.Mutex
-	first, last uint64
-	wake        chan struct{}
-}
-
-func (g *taskStreamGaps) enqueue(first, last uint64) {
-	g.mu.Lock()
-	if g.first == 0 {
-		g.first = first
-	}
-	g.last = last
-	g.mu.Unlock()
-	select {
-	case g.wake <- struct{}{}:
-	default:
-	}
-}
-
-func (c *Consumers) watchTaskStreamGaps(ctx context.Context, closed <-chan struct{}, gaps *taskStreamGaps) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-closed:
-			return
-		case <-gaps.wake:
-		}
-		gaps.mu.Lock()
-		first, last := gaps.first, gaps.last
-		gaps.first, gaps.last = 0, 0
-		gaps.mu.Unlock()
-		if first == 0 {
-			continue
-		}
-		missing, err := c.taskStreamSequenceMissing(ctx, first, last)
-		if ctx.Err() != nil {
-			return
-		}
-		if err != nil {
-			c.spec.Logger.Warn("intake: could not check for missing Dispatch stream sequences", "first", first, "last", last, "error", err)
-		}
-		if missing || err != nil {
-			c.spec.DispatchGap()
-		}
-	}
-}
-
-func (c *Consumers) taskStreamSequenceMissing(ctx context.Context, first, last uint64) (bool, error) {
-	stream, err := readNotificationStream(ctx, c.js)
-	if err != nil {
-		return false, err
-	}
-	state := stream.CachedInfo().State
-	if state.FirstSeq > first {
-		return true, nil
-	}
-	if state.NumDeleted == 0 {
-		return false, nil
-	}
-	state, err = readDeletedSequences(ctx, stream)
-	if err != nil {
-		return false, err
-	}
-	return state.FirstSeq > first || state.NumDeleted > len(state.Deleted) ||
-		slices.ContainsFunc(state.Deleted, func(sequence uint64) bool { return first <= sequence && sequence <= last }), nil
-}
-
-func (c *Consumers) checkTaskDispatchPosition(ctx context.Context) {
-	if c.spec.HandoffIssue == nil || c.spec.DispatchGap == nil {
-		return
-	}
-	stream, err := readNotificationStream(ctx, c.js)
-	if err != nil {
-		if ctx.Err() == nil {
-			c.spec.Logger.Warn("intake: could not read the stream for the Dispatch consumers", "error", err)
-		}
-	} else {
-		tail := stream.CachedInfo().State.LastSeq
-		for i := range c.lanes {
-			lane := &c.lanes[i]
-			if !lane.dispatch {
-				continue
-			}
-			name := lane.progress.name
-			info, err := c.consumerInfo(ctx, name)
-			if err != nil && ctx.Err() == nil {
-				c.spec.Logger.Warn("intake: could not compare the Dispatch consumer with the stream", "consumer", name, "error", err)
-			} else if err == nil && info.Delivered.Stream > tail {
-				c.spec.Logger.Warn("intake: the Dispatch consumer position is beyond the stream", "consumer", name, "delivered", info.Delivered.Stream, "last", tail)
-			}
-		}
-	}
-	c.spec.DispatchGap()
-}
-
 func (c *Consumers) WatchTaskDispatchConnection(ctx context.Context) {
 	conn := c.js.Conn()
 	states := conn.StatusChanged(nats.CONNECTED, nats.CLOSED)
 	defer conn.RemoveStatusListener(states)
-	c.checkTaskDispatchPosition(ctx)
+	c.spec.DispatchGap()
 	for {
 		select {
 		case <-ctx.Done():
@@ -1159,7 +1062,7 @@ func (c *Consumers) WatchTaskDispatchConnection(ctx context.Context) {
 			if !open || state == nats.CLOSED {
 				return
 			}
-			c.checkTaskDispatchPosition(ctx)
+			c.spec.DispatchGap()
 		}
 	}
 }

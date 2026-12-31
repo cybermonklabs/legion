@@ -54,16 +54,11 @@ func (s *server) goingReplayReader(w http.ResponseWriter, r *http.Request) (stri
 		return "", nil, false
 	}
 	ctx, pool := r.Context(), s.Deps.Store.Pool
-	if _, err := goingrun.Read(ctx, pool, id, model.CanonicalLogin(person.ID)); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeGoingRunNotFound(w, r)
-		} else {
-			s.WriteHandlerError(w, r, err)
-		}
+	if !s.requireOwnGoingRun(w, r, id, model.CanonicalLogin(person.ID)) {
 		return "", nil, false
 	}
 	if signIn.Kind == core.GoingGrantSignIn {
-		if err := s.GoingSignInStands(ctx, pool, signIn, true, core.CurrentGoingMembership); err != nil {
+		if err := s.OwnGoingSignInStands(ctx, pool, signIn); err != nil {
 			var ended core.GoingGrantEnded
 			if errors.As(err, &ended) {
 				core.WriteError(w, r, apicode.OAuthScopeRequired, "sign in yourself to review or undo a command run")
@@ -272,6 +267,9 @@ func (s *server) keepGoingReviewOn(ctx context.Context, limit time.Duration, id 
 		return nil, err
 	}
 	if err := reader.ReleaseForAPI(ctx, &next); err != nil {
+		return nil, err
+	}
+	if err := reader.TellForAPI(ctx, &next); err != nil {
 		return nil, err
 	}
 	if err := core.CommitMarkingUnknown(ctx, tx); err != nil {
