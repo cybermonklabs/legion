@@ -1989,7 +1989,7 @@ func (b *liveDispatch) runLaunchesOf(key, run string) []liveRunLaunch {
 }
 
 // answerWorkflow answers GET /api/v2/issues/{key}/workflow of an issue no test showed a workflow for, as Dispatch's
-// getIssueWorkflow answers a project daemon (envoy api/workflow_tasks.go), from what the board holds:
+// getIssueWorkflow answers a project daemon (envoy api/legion/workflow_tasks.go), from what the board holds:
 //
 //   - 404 ISSUE_NOT_FOUND for an issue the board does not hold.
 //   - issue, project, repository, open and revision from the issue: open is a status other than done; the revision,
