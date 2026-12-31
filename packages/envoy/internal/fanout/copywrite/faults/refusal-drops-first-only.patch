@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -192,7 +192,7 @@
+@@ -193,7 +193,7 @@
  func (w *Writer) run(s *session, quiet bool, req request, pos position) {
  	pos.read = pos.read.upTo(req)
  	result, pos := w.write(req, pos)
