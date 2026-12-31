@@ -40,8 +40,10 @@ func (r *runner) untold() (savedRequest, bool) {
 		telling = r.turn.message
 	}
 	gotAt := maps.Clone(r.gotAt)
+	// dropSaved holds the lock while it removes the files of a refused report and of the corrected one that counts.
+	refusals := r.refusals()
 	r.mu.Unlock()
-	for _, request := range r.refusals() {
+	for _, request := range refusals {
 		if at, own := gotAt[request.key]; own && !at.Equal(request.answer.At) {
 			continue
 		}
