@@ -34,7 +34,7 @@ Only agents/runtime, the external listener and GitHub's external API have substi
 The reader case uses `githubtest.GitRepository` and real Git.
 The reader case uses public admission and seeds no issue, claim or progress rows.
 
-The available cases are `readers`, `child-wait-defaults`, `needs`, `unplanned-takeover`, `handover`, `subset`, `outside-verified-close`, `launch-identity`, `review-pass-first`, `review-pass-merge-only`, `review-pass-ci-ok`, `review-pass-ci-ok-after-merge` and `upgrade`.
+The available cases are `readers`, `child-wait-defaults`, `needs`, `unplanned-takeover`, `handover`, `subset`, `outside-verified-close`, `outside-backlog`, `launch-identity`, `review-pass-first`, `review-pass-merge-only`, `review-pass-ci-ok`, `review-pass-ci-ok-after-merge` and `upgrade`.
 The outside-work driver exercises child waits, qualified dependencies, takeovers, handovers and limited grants.
 It uses project-scoped credentials from the real test broker and distinct PostgreSQL databases for Dispatch and both project daemons.
 The controlled worker runs as a separate process and confirms the actual delivery through the daemon’s worker stream and task route before reporting to Dispatch as its own session.
@@ -48,6 +48,10 @@ The document-only arm records a pass at the observed default-branch revision and
 Without a readable typed writer or the attributed finalization, the case reports `UNKNOWN` and writes no completion record.
 The separate open-child probe checks the earlier transitions and records verified close as `UNKNOWN`.
 `outside-verified-close` requires one outside grant and one refused take, a report from the winning worker and verified close by the source daemon after the protected merge check.
+`outside-backlog` has an outside team run a source task, then a person moves only the team's issue to Backlog.
+The fixture holds the worker's scope stop after Dispatch closes the grant, and the still-live worker sends a fresh report in that window.
+Dispatch must keep that report only as history and leave the current result unchanged.
+The case requires a durable end of the launch, the earlier accepted prerequisite report, and no replacement launch when the move is replayed.
 `launch-identity` makes GitHub's answers for the repository and for the pull request name different repositories while the first launch is confirmed.
 The launch must wait with its event settled and no process, then start once at the pull request's head when the answers agree, with no event of the issue in between.
 `review-pass-first` checks that an authored failure returns work to the implementer even after a GitHub approval.
@@ -96,6 +100,8 @@ The control requires a case failure and the named behavioral observation.
 | `management-fence` | `handover` | Dispatch accepts plan selection from the former manager after custody changes. |
 | `parent-approval` | `subset` | Dispatch grants the foreign implementation while the source’s approval is pending. |
 | `access-bypass` | `subset` | Dispatch grants the take when the daemon can only attest to another repository. |
+| `omit-shutdown` | `outside-backlog` | The daemon records no end of the held launch, so the original process stays alive. |
+| `accept-late-report` | `outside-backlog` | Dispatch takes the report sent after the move as the task's current result. |
 
 For a candidate run, omit `LEGION_E2E_COMPOSED_JOB_CONTROL` and give `LEGION_E2E_COMPOSED_JOB` the comma-separated selectors.
 Keep the Job configuration, patch, verdict, and `artifacts/composed-workflows-*` together.
