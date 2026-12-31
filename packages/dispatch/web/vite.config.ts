@@ -208,6 +208,12 @@ export default defineConfig({
       "panel-parts",
       "importPanelParts"
     ),
+    nativeImport(
+      "./src/features/shell/dialog-parts-loader.ts",
+      "./src/features/shell/dialog-parts.ts",
+      "dialog-parts",
+      "importDialogParts"
+    ),
   ],
   worker: {
     format: "es",
