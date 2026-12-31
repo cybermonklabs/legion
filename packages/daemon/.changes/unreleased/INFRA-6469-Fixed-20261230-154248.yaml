@@ -1,8 +1,0 @@
-kind: Fixed
-body: >-
-  A child's claims now get one issue close at each generation. Previously, when a restart left
-  the claims of a child that had closed as done queued, its root's done close sent the same issue
-  close again, and the daemon ended those claims a second time.
-time: 2026-12-30T15:42:48Z
-custom:
-  Issue: INFRA-6469
