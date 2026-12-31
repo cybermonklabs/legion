@@ -127,7 +127,7 @@ func (r *outbox) deliverTaskWait(ctx context.Context, row record.OutboxRow, task
 		if taskWait.EndedAt != nil {
 			return nil
 		}
-		return r.forgetTaskWaitDeadline(ctx, row.Issue, taskWait.ID)
+		return nil
 	}
 	if taskWait.WakeAt.After(r.now()) {
 		return wait.Until(taskWait.WakeAt, "the task wait deadline has not arrived")
