@@ -86,8 +86,8 @@ func TestTheTestModelHeaderIsRefusedWithoutTheTestHooks(t *testing.T) {
 		target string
 		body   any
 	}{
-		{"/api/v1/definitions", define},
-		{"/api/v1/asks/" + rig.ask + "/rewrites", nil},
+		{"/api/v2/definitions", define},
+		{"/api/v2/asks/" + rig.ask + "/rewrites", nil},
 	} {
 		refused := wantModels(t, rig, 0, func() *httptest.ResponseRecorder {
 			return testModelRequest(t, rig.handler, http.MethodPost, route.target, route.body, "alice", testModelName)
@@ -95,7 +95,7 @@ func TestTheTestModelHeaderIsRefusedWithoutTheTestHooks(t *testing.T) {
 		apitest.WantCode(t, refused.response, "TEST_MODEL_REFUSED")
 	}
 	wantModels(t, rig, 0, func() *httptest.ResponseRecorder {
-		return apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/definitions", define, "alice")
+		return apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/definitions", define, "alice")
 	}, http.StatusCreated, "chat reviewer")
 }
 

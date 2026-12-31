@@ -17,7 +17,9 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -198,7 +200,7 @@ func TestSearchReadsTheLatestFileVersionOnly(t *testing.T) {
 	}
 	done := make(chan batch, 1)
 	go func() {
-		result, err := database.ExtractFileTexts(testwait.Context(t), api.FileObjectOpenerForTest(gated), store.FileTextLane{})
+		result, err := database.ExtractFileTexts(testwait.Context(t), documents.FileObjectOpenerForTest(gated), store.FileTextLane{})
 		done <- batch{result.Claimed, err}
 	}()
 	testwait.Receive(t, "the extractor's read of version 2 from the file store", gated.reached)
@@ -214,7 +216,7 @@ func TestSearchReadsTheLatestFileVersionOnly(t *testing.T) {
 
 // A file is replaced by a text that PostgreSQL's parser refuses, 150 KB of 1a@. The worker cannot write
 // its item, so the search finds the file by neither version, and the file stays queued. A third version
-// that the parser reads is found.
+// that the parser reads is found once the worker's wait before the retry of the file is over.
 //
 // Negative control: a worker that moves the queue row alone leaves the first version's item, and the
 // search finds the file by a word that it no longer holds.
@@ -223,7 +225,8 @@ func TestSearchDropsTheOldVersionOfAFileItCannotRead(t *testing.T) {
 	ctx := testwait.Context(t)
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory(), SearchItemsWorkerRuns: true})
 	issue := testserver.FileIssue(t, handler)
-	worker := api.SearchItemsWorkerForTest(database, nil, clock.Real())
+	fake := clocktest.New(fileTextClockStart)
+	worker := search.SearchItemsWorkerForTest(database, nil, fake)
 	for _, version := range []struct {
 		text    string
 		written bool
@@ -235,7 +238,8 @@ func TestSearchDropsTheOldVersionOfAFileItCannotRead(t *testing.T) {
 	} {
 		file, number := testserver.UploadFileVersion(t, handler, issue, "data.txt", "text/plain", []byte(version.text))
 		requireFileTextState(t, database, fmt.Sprintf("data.txt at version %d", number), file, number, "text", version.text)
-		if next := worker.Pass(ctx); next.IsZero() != version.written {
+		next := worker.Pass(ctx)
+		if next.IsZero() != version.written {
 			t.Errorf("after its pass over version %d the worker asks to run again at %v, want a rest: %v", number, next, version.written)
 		}
 		if queued := apitest.CountRows(t, database, `select count(*) from search_items_queue`); (queued == 0) != version.written {
@@ -246,7 +250,93 @@ func TestSearchDropsTheOldVersionOfAFileItCannotRead(t *testing.T) {
 				t.Errorf("at version %d a search for %s finds the file: %v, want %v", number, word, found, want)
 			}
 		}
+		if !next.IsZero() {
+			fake.Set(next)
+		}
 	}
+}
+
+// TestAFileWhoseItemAMoveHoldsDelaysNoOtherRow: a file is replaced by the text that PostgreSQL's parser
+// refuses, and another file and a comment are queued behind it. An open transaction holds the first
+// file's search item, as the write that moves a document to another project does until it commits. The
+// worker's pass cannot write the new item and passes over the old one: its queue rows go to the end,
+// and the other file and the comment are written in the same pass. Until the retry the search finds
+// the file by its old text. The transaction ends, and the retry, which the parser ends again, takes the
+// old item out. A third version that the parser reads is found.
+//
+// Negative control: a worker that waits for the held item fails its pass, and the other file is not
+// written.
+func TestAFileWhoseItemAMoveHoldsDelaysNoOtherRow(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory(), SearchItemsWorkerRuns: true})
+	issue := testserver.FileIssue(t, handler)
+	fake := clocktest.New(fileTextClockStart)
+	worker := search.SearchItemsWorkerForTest(database, nil, fake)
+	upload := func(name, text string) string {
+		t.Helper()
+		file, number := testserver.UploadFileVersion(t, handler, issue, name, "text/plain", []byte(text))
+		requireFileTextState(t, database, fmt.Sprintf("%s at version %d", name, number), file, number, "text", text)
+		return file
+	}
+	requireFound := func(when, word, file string, want bool) {
+		t.Helper()
+		if _, found := searchFileHit(t, handler, word, file); found != want {
+			t.Errorf("%s a search for %s finds its file: %v, want %v", when, word, found, want)
+		}
+	}
+	held := upload("held.txt", "the oldquokka of version one\n")
+	if next := worker.Pass(ctx); !next.IsZero() {
+		t.Fatalf("after its pass over the first version the worker asks to run again at %v, want a rest", next)
+	}
+
+	upload("held.txt", "the unreadquokka of version two "+strings.Repeat("1a@", 50_000))
+	other := upload("other.txt", "the numbat of another file\n")
+	execFileText(t, database, "write a comment behind the files", `insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'About the wombat.')`, issue)
+	last := apitest.CountRows(t, database, `select max(id) from search_items_queue`)
+	move, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the move of held.txt: %v", err)
+	}
+	defer move.Rollback(ctx)
+	if _, err := move.Exec(ctx, `set local idle_in_transaction_session_timeout = 0`); err != nil {
+		t.Fatalf("let the move of held.txt stay open: %v", err)
+	}
+	if moved, err := move.Exec(ctx, `update search_items set subject_project = subject_project where kind = 'document' and id = $1`, held); err != nil || moved.RowsAffected() != 1 {
+		t.Fatalf("hold the search item of held.txt: %d rows, %v, want 1", moved.RowsAffected(), err)
+	}
+
+	retry := worker.Pass(ctx)
+	requireNextIn(t, "after its pass beside the held item the worker", fake, retry, time.Second, time.Second)
+	if kept := apitest.CountRows(t, database, `select count(*) from search_items_queue where id <= $1`, last); kept != 0 {
+		t.Errorf("after the pass %d rows stand where they stood in the queue, want none", kept)
+	}
+	if waiting := apitest.CountRows(t, database, `select count(*) from search_items_queue where kind = 'document' and item_id = $1`, held); waiting == 0 {
+		t.Error("after the pass no row of held.txt waits in the queue")
+	}
+	if beside := apitest.CountRows(t, database, `select count(*) from search_items_queue where item_id <> $1`, held); beside != 0 {
+		t.Errorf("after the pass %d rows of other items wait in the queue, want none", beside)
+	}
+	if comments := apitest.CountRows(t, database, `select count(*) from search_items where kind = 'comment'`); comments != 1 {
+		t.Errorf("after the pass the search table holds %d comments, want the one behind the files", comments)
+	}
+	requireFound("while the move is open", "numbat", other, true)
+	requireFound("while the move is open", "oldquokka", held, true)
+
+	if err := move.Commit(ctx); err != nil {
+		t.Fatalf("end the move of held.txt: %v", err)
+	}
+	fake.Set(retry)
+	retry = worker.Pass(ctx)
+	requireNextIn(t, "after the retry that the parser ended the worker", fake, retry, 2*time.Second, 2*time.Second)
+	requireFound("after the retry", "oldquokka", held, false)
+
+	upload("held.txt", "the newquokka of version three\n")
+	fake.Set(retry)
+	if next := worker.Pass(ctx); !next.IsZero() {
+		t.Errorf("after its pass over the third version the worker asks to run again at %v, want a rest", next)
+	}
+	requireFound("after the third version", "newquokka", held, true)
 }
 
 func oweFileVersion(t *testing.T, handler http.Handler, database *store.Store, issue, name string, body []byte, owedAgo time.Duration) string {
@@ -287,8 +377,8 @@ func TestTheBacklogLaneWaitsForItsOwnItemAndPausesByItsText(t *testing.T) {
 	issue := testserver.FileIssue(t, handler)
 	text := []byte(strings.Repeat("a line of a log stored before\n", 1<<15)[:1<<19])
 	fake := clocktest.New(fileTextClockStart)
-	lane := api.FileTextExtractorBacklogForTest(api.NewFileTextExtractorForTest(database, "", fake), ctx, nil, nil).Pass
-	other := api.FileTextExtractorBacklogForTest(api.NewFileTextExtractorForTest(database, "", fake), ctx, nil, nil).Pass
+	lane := documents.FileTextExtractorBacklogForTest(documents.NewFileTextExtractorForTest(database, "", fake), ctx, nil, nil).Pass
+	other := documents.FileTextExtractorBacklogForTest(documents.NewFileTextExtractorForTest(database, "", fake), ctx, nil, nil).Pass
 	for name, pass := range map[string]func(context.Context) time.Time{"the lane": lane, "another process's lane": other} {
 		if next := pass(ctx); !next.IsZero() {
 			t.Fatalf("with nothing owed %s asks to run again at %v, want never", name, next)
@@ -361,7 +451,7 @@ func TestTheBacklogLaneGoesOnPastAnItemThatStaysQueued(t *testing.T) {
 	next := oweFileVersion(t, handler, database, issue, "next.log", []byte("the quokka\n"), 2*time.Hour)
 	stuck := oweFileVersion(t, handler, database, issue, "stuck.log", []byte("the wombat\n"), time.Hour)
 	fake := clocktest.New(fileTextClockStart)
-	lane := api.FileTextExtractorBacklogForTest(api.NewFileTextExtractorForTest(database, "", fake), ctx, nil, nil).Pass
+	lane := documents.FileTextExtractorBacklogForTest(documents.NewFileTextExtractorForTest(database, "", fake), ctx, nil, nil).Pass
 	pass := func() {
 		t.Helper()
 		execFileText(t, database, "end the pause", `update file_text_backlog_turn set next_at = now()`)
@@ -370,7 +460,7 @@ func TestTheBacklogLaneGoesOnPastAnItemThatStaysQueued(t *testing.T) {
 
 	pass()
 	requireFileTextState(t, database, "the latest owed file", stuck, 2, "text", "the wombat\n")
-	fake.Advance(api.FileTextBacklogItemWaitForTest - time.Second)
+	fake.Advance(documents.FileTextBacklogItemWaitForTest - time.Second)
 	pass()
 	requireFileTextState(t, database, "the next file while the lane waits for its last item", next, 2, "pending", "")
 	fake.Advance(time.Second)
@@ -394,7 +484,7 @@ func TestTheBacklogLaneNeitherWaitsNorPausesAfterABinaryFile(t *testing.T) {
 	newer := oweFileVersion(t, handler, database, issue, "blob.bin", []byte("PK\x03\x04\x00\x00 an archive"), time.Hour)
 	execFileText(t, database, "empty the queue", `delete from search_items_queue`)
 
-	api.FileTextExtractorBacklogForTest(api.NewFileTextExtractorForTest(database, "", clocktest.New(fileTextClockStart)), ctx, nil, nil).Pass(ctx)
+	documents.FileTextExtractorBacklogForTest(documents.NewFileTextExtractorForTest(database, "", clocktest.New(fileTextClockStart)), ctx, nil, nil).Pass(ctx)
 	for _, binary := range []string{newer, older} {
 		requireFileTextState(t, database, "the binary file", binary, 2, "not_text", "")
 		if waiting, err := database.DocumentItemsQueued(ctx, []string{binary}); err != nil || !waiting {
@@ -414,7 +504,7 @@ func TestTheFreshLaneAsksToRunWhenAClaimEnds(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.FileIssue(t, handler)
 	fake := clocktest.New(fileTextClockStart)
-	lane := api.FileTextExtractorFreshForTest(api.NewFileTextExtractorForTest(database, "", fake), nil).Pass
+	lane := documents.FileTextExtractorFreshForTest(documents.NewFileTextExtractorForTest(database, "", fake), nil).Pass
 	if next := lane(ctx); !next.IsZero() {
 		t.Fatalf("with nothing owed the fresh lane asks to run again at %v, want never", next)
 	}
@@ -449,11 +539,11 @@ func TestAnIdleFileTextExtractorSendsNoStatement(t *testing.T) {
 			fake := clocktest.New(fileTextClockStart)
 			wake := make(chan struct{}, 1)
 			run := apitest.RunWokenLoop(t, func(ctx context.Context) duty.WokenLoop {
-				extractor := api.NewFileTextExtractorForTest(counted, "", fake)
+				extractor := documents.NewFileTextExtractorForTest(counted, "", fake)
 				if name == "fresh" {
-					return api.FileTextExtractorFreshForTest(extractor, wake)
+					return documents.FileTextExtractorFreshForTest(extractor, wake)
 				}
-				return api.FileTextExtractorBacklogForTest(extractor, ctx, wake, nil)
+				return documents.FileTextExtractorBacklogForTest(extractor, ctx, wake, nil)
 			})
 			apitest.RestAfter(t, run, 1, "the lane's wait after its first pass")
 			atRest := counter.Count()
@@ -536,16 +626,16 @@ func TestTheBacklogLaneRepairsSearchAfterEachRoll(t *testing.T) {
 		return waiting
 	}
 	fake := clocktest.New(fileTextClockStart)
-	extractor := api.NewFileTextExtractorForTest(database, "this-release", fake)
+	extractor := documents.NewFileTextExtractorForTest(database, "this-release", fake)
 	membership := make(chan struct{}, 1)
 	run := apitest.RunWokenLoop(t, func(ctx context.Context) duty.WokenLoop {
-		return api.FileTextExtractorBacklogForTest(extractor, ctx, nil, membership)
+		return documents.FileTextExtractorBacklogForTest(extractor, ctx, nil, membership)
 	})
 	joins()
 	run.Next(t, "the lane's wait before its first pass")
 	held := run.Next(t, "the lane's wait during the roll")
-	if !held.OK || held.At.Sub(fake.Now()) != api.FileTextRollRetryForTest {
-		t.Fatalf("during the roll the lane waits %+v, want a timer in %v", held, api.FileTextRollRetryForTest)
+	if !held.OK || held.At.Sub(fake.Now()) != documents.FileTextRollRetryForTest {
+		t.Fatalf("during the roll the lane waits %+v, want a timer in %v", held, documents.FileTextRollRetryForTest)
 	}
 	requireFileTextState(t, database, "the backlog during the roll", owed, 2, "pending", "")
 	if n := apitest.CountRows(t, database, `select count(*) from file_text_search_owed`); n != 0 || queued(taken) {
@@ -558,14 +648,14 @@ func TestTheBacklogLaneRepairsSearchAfterEachRoll(t *testing.T) {
 	leaves()
 	execFileText(t, database, "break the owing", `alter table file_text_search_owed rename to file_text_search_owed_gone`)
 	run.Release(t)
-	fake.Advance(api.FileTextRollRetryForTest)
+	fake.Advance(documents.FileTextRollRetryForTest)
 	failed := run.Next(t, "the lane's wait after a failed owing")
-	if !failed.OK || failed.At.Sub(fake.Now()) != api.SearchItemsWorkerRetryForTest {
-		t.Fatalf("after a failed owing the lane waits %+v, want a retry in %v", failed, api.SearchItemsWorkerRetryForTest)
+	if !failed.OK || failed.At.Sub(fake.Now()) != core.SearchItemsWorkerRetryForTest {
+		t.Fatalf("after a failed owing the lane waits %+v, want a retry in %v", failed, core.SearchItemsWorkerRetryForTest)
 	}
 	execFileText(t, database, "mend the owing", `alter table file_text_search_owed_gone rename to file_text_search_owed`)
 	run.Release(t)
-	fake.Advance(api.SearchItemsWorkerRetryForTest)
+	fake.Advance(core.SearchItemsWorkerRetryForTest)
 	run.Next(t, "the lane's wait after the owing was tried again")
 	if !queued(taken) {
 		t.Fatal("once the roll ended and the owing was tried again, the taken upload's item is not queued")
@@ -582,6 +672,69 @@ func TestTheBacklogLaneRepairsSearchAfterEachRoll(t *testing.T) {
 		execFileText(t, database, "end the pause", `update file_text_backlog_turn set next_at = now()`)
 		run.Release(t)
 		fake.Advance(time.Minute)
+	}
+}
+
+// TestSearchFindsAFileOnceAllFilesAreSearched: at off a search finds no uploaded file, and the
+// backlog lane rests with a file left in file_text_search_owed. A process of the value all then
+// queues the file's item. A process of the value off that takes the queue row before it stops leaves
+// the file out again, and the change of the live processes that its stop makes brings the file back.
+func TestSearchFindsAFileOnceAllFilesAreSearched(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	database.FileSearch = store.FileSearchOff
+	off, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database})
+	issue := testserver.FileIssue(t, off)
+	id, _ := testserver.UploadFileVersion(t, off, issue, "audit.log", "text/plain", []byte("the quokkaline ledger balances\n"))
+	found := func(handler http.Handler) bool {
+		t.Helper()
+		_, ok := searchFileHit(t, handler, "quokkaline", id)
+		return ok
+	}
+	if found(off) {
+		t.Fatal("at off a search finds the uploaded file")
+	}
+	requireFileTextState(t, database, "the upload at off", id, 1, "text", "the quokkaline ledger balances\n")
+	execFileText(t, database, "leave the file owed its item", `insert into file_text_search_owed (artifact_id) values ($1)`, id)
+	resting := apitest.RunWokenLoop(t, func(ctx context.Context) duty.WokenLoop {
+		return documents.FileTextExtractorBacklogForTest(documents.NewFileTextExtractorForTest(database, "", clocktest.New(fileTextClockStart)), ctx, nil, nil)
+	})
+	apitest.RestAfter(t, resting, 1, "the lane's wait at off with a file owed its item")
+
+	later := storetest.SecondProcess(t, database)
+	later.FileSearch = store.FileSearchAll
+	all, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: later})
+	fake := clocktest.New(fileTextClockStart)
+	membership := make(chan struct{}, 1)
+	run := apitest.RunWokenLoop(t, func(ctx context.Context) duty.WokenLoop {
+		return documents.FileTextExtractorBacklogForTest(documents.NewFileTextExtractorForTest(later, "", fake), ctx, nil, membership)
+	})
+	awaitQueued := func(when string) {
+		t.Helper()
+		for {
+			run.Next(t, when)
+			if queued, err := later.DocumentItemsQueued(ctx, []string{id}); err != nil {
+				t.Fatal(err)
+			} else if queued {
+				return
+			}
+			execFileText(t, database, "end the pause", `update file_text_backlog_turn set next_at = now()`)
+			run.Release(t)
+			fake.Advance(time.Minute)
+		}
+	}
+	awaitQueued("the lane's wait after it queued the file at all")
+	if found(off) {
+		t.Fatal("a process at off that took the file's queue row wrote its item")
+	}
+	if found(all) {
+		t.Fatal("a search finds the file though a process at off took its queue row")
+	}
+	membership <- struct{}{}
+	awaitQueued("the lane's wait after the process at off left")
+	if !found(all) {
+		t.Fatal("at all a search does not find the file that was uploaded at off")
 	}
 }
 
