@@ -1044,11 +1044,16 @@ func (r *idleWakeRig) reportTask(t *testing.T, issue idleRigIssue) {
 // awaiting_children phase: its plan is no positional plan, so admission reads no legacy child wait for it and drops
 // the implicit one (admit/admit.go:223-229, 3013-3015; record/children_first.go:265-270), and Dispatch holds no task
 // of the parent ready until each child closes (envoy dispatch/workflowstore task_dependency_graph.go:237-238 and
-// task_dependency_results.go:239-243, 255-258). Each custody change of a child's task (its take, close or open) sends
-// the parent a task dependency wake (envoy dispatch/outbox/publisher.go:1436-1451), and the daemon reloads the parent
-// on it (intake/task_issue.go:987-999). So the check waits for a read of the parent's workflow after the latest custody
-// change of each child, then finds that the daemon asked to take no task of the parent, granted or refused, and that
-// no role of it registered and no pod or Sandbox of it exists.
+// task_dependency_results.go:239-243, 255-258). The daemon takes only a task a workflow read showed ready, or one
+// whose take it already reserved, before it launches any work of the task (task_launch.go:35-79 launchSelectedTask).
+// So the board fails the test on any take of a task of the parent while a child is open, whenever it comes
+// (failTakesWhileChildOpen), and this check first finds that the daemon asked to take none so far, granted or refused.
+// Each custody change of a child's task (its take, close or open) sends the parent a task dependency wake (envoy
+// dispatch/outbox/publisher.go:1436-1451), and the daemon reloads the parent on it (intake/task_issue.go:987-999). So
+// the check also waits for a read of the parent's workflow after the latest custody change of each child, then finds
+// that no role of the parent registered and no pod or Sandbox of it exists. That read can come from another path of
+// the daemon that reads the workflow, so it only marks a time by which a reload could have started work; a take
+// such work makes later still fails the test on the board.
 func (r *idleWakeRig) awaitChildrenWait(parent idleRigIssue, children []idleRigIssue) {
 	r.t.Helper()
 	defer func() {
@@ -1060,8 +1065,12 @@ func (r *idleWakeRig) awaitChildrenWait(parent idleRigIssue, children []idleRigI
 	for _, child := range children {
 		keys = append(keys, child.key)
 	}
-	if _, planned := r.board.taskWorkReads(parent.key); !planned {
+	if !r.board.failTakesWhileChildOpen(parent.key) {
 		r.t.Fatalf("the board holds no task plan of the parent %s, so no plan of it delegates to its children %v", parent.key, keys)
+	}
+	if takes := r.board.taskTakes(parent.key); takes != 0 {
+		r.t.Fatalf("the daemon asked %d times to take a task of the parent %s while its children %v are open: a parent with an open child starts no phase and no role of it works (dispatch://INFRA-3320 R9)",
+			takes, parent.key, keys)
 	}
 	idleRigEventually(r.t, fmt.Sprintf("a read of the workflow of the parent %s after the latest custody change of each of its open children %s, whose tasks need them, or a role of it registering",
 		parent.key, strings.Join(keys, ", ")), func() bool {
@@ -1070,10 +1079,6 @@ func (r *idleWakeRig) awaitChildrenWait(parent idleRigIssue, children []idleRigI
 	if seen := r.agents.role(parent.key, string(parent.role)); seen.Registered > 0 {
 		r.t.Fatalf("the parent %s ran its %s (%d registrations, session %q) while its children %v are open: a parent with an open child starts no phase and no role of it works (dispatch://INFRA-3320 R9)",
 			parent.key, parent.role, seen.Registered, seen.Session, keys)
-	}
-	if takes := r.board.taskTakes(parent.key); takes != 0 {
-		r.t.Fatalf("the daemon asked %d times to take a task of the parent %s while its children %v are open: a parent with an open child starts no phase and no role of it works (dispatch://INFRA-3320 R9)",
-			takes, parent.key, keys)
 	}
 	if r.kube.pod(parent.pod) || r.kube.sandbox(parent.pod) != nil {
 		r.t.Fatalf("the parent %s has a pod (%t) or a Sandbox (%t) while its children %v are open: no role of a waiting parent works (dispatch://INFRA-3320 R9)",

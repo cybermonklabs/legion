@@ -35,6 +35,9 @@ type liveTaskWork struct {
 	takes    int
 	// childChanges holds, for each child of the issue, the issue's read count at the child's latest custody change.
 	childChanges map[string]int
+	// waitsOnChildren makes the board fail the test on a take of a task of the issue while a child its plan
+	// delegates to is open (failTakesWhileChildOpen).
+	waitsOnChildren bool
 }
 
 // liveTaskSlot is one workflow_task_slots row: its readiness revision, the attempt that holds it, its release and the
@@ -106,15 +109,18 @@ func (b *liveDispatch) selectTaskPlan(key string, tasks []dispatch.WorkflowTask)
 	b.taskWork[key] = work
 }
 
-// taskWorkReads counts the workflow snapshots of key the board answered from its task custody, and says whether the
-// board holds a task plan of key at all.
-func (b *liveDispatch) taskWorkReads(key string) (int, bool) {
+// failTakesWhileChildOpen makes the board fail the test on each take of a task of key it receives while a child that
+// key's plan delegates to is open, whenever the take comes (serveTaskWork), and says whether the board holds a task
+// plan of key at all.
+func (b *liveDispatch) failTakesWhileChildOpen(key string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if work := b.taskWork[key]; work != nil {
-		return work.reads, true
+	work := b.taskWork[key]
+	if work == nil {
+		return false
 	}
-	return 0, false
+	work.waitsOnChildren = true
+	return true
 }
 
 // taskTakes counts every take request the board received for a task of key, granted or refused.
@@ -189,6 +195,16 @@ func (w *liveTaskWork) lastAttempt(task string) *liveTaskAttempt {
 func (b *liveDispatch) childOpenLocked(child string) bool {
 	issue, held := b.issues[child]
 	return !held || issue.status != record.DoneStatus
+}
+
+// openChildLocked names the first child that work's plan delegates to and that is still open, or "".
+func (b *liveDispatch) openChildLocked(work *liveTaskWork) string {
+	for _, task := range work.plan.Tasks {
+		if task.ChildIssue != "" && b.childOpenLocked(task.ChildIssue) {
+			return task.ChildIssue
+		}
+	}
+	return ""
 }
 
 // needsMetLocked says whether each task a slot needs stands: a delegation once its child closed. No seeded task needs
@@ -443,6 +459,10 @@ func (b *liveDispatch) serveTaskWork(key string, w http.ResponseWriter, req *htt
 		// A task key may hold a slash, as "default/<id>" does, so the operation is read from the end of the path.
 		if task, take := strings.CutSuffix(rest, "/take"); take {
 			work.takes++
+			if child := b.openChildLocked(work); work.waitsOnChildren && child != "" {
+				b.t.Errorf("Dispatch request = take of %s task %s while its child %s is open: a parent with an open child starts no phase and no role of it works (dispatch://INFRA-3320 R9)",
+					key, task, child)
+			}
 			b.takeTaskLocked(key, work, task, w, req)
 		} else if task, closing := strings.CutSuffix(rest, "/release/close"); closing {
 			b.closeTaskLocked(key, work, task, w, req)
