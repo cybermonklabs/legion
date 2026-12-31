@@ -228,6 +228,8 @@ pub struct Store {
     /// The stores whose results serve here too ([`Store::also_from`]).
     others: Vec<PathBuf>,
     records: HashMap<String, Vec<Rc<Record>>>,
+    /// [`Record::first`] of each of these, and maybe of some that went since: a record of another name states none anew.
+    firsts: HashSet<Box<str>>,
     takes: Takes,
     waiting: Vec<Waiting>,
     /// The time of the last record in all files that this has read, or read the time of.
@@ -310,6 +312,7 @@ impl Store {
             dir,
             others: Vec::new(),
             records: HashMap::new(),
+            firsts: HashSet::new(),
             takes,
             waiting: Vec::new(),
             newest: 0,
@@ -613,7 +616,10 @@ impl Store {
     fn add(&mut self, record: Record) {
         self.newest = self.newest.max(record.at_ms);
         let of_unit = self.records.entry(record.unit.clone()).or_default();
-        if let Some(place) = of_unit.iter().position(|other| other.first() == record.first()) {
+        // A unit can have a great many, so they are searched only where one of them has this name.
+        let is_there = !self.firsts.insert(record.first().into());
+        let find = || of_unit.iter().position(|other| other.first() == record.first());
+        if let Some(place) = is_there.then(find).flatten() {
             let other = &of_unit[place];
             let is_older = order(other) < order(&record);
             let older = if is_older { &**other } else { &record };
@@ -625,7 +631,12 @@ impl Store {
             }
             of_unit.remove(place);
         }
-        let place = of_unit.partition_point(|other| order(other) > order(&record));
+        // The names decide only between two of one moment.
+        let is_later = |other: &Rc<Record>| {
+            let by_time = other.at_ms.cmp(&record.at_ms);
+            by_time.then_with(|| order(other).cmp(&order(&record))).is_gt()
+        };
+        let place = of_unit.partition_point(is_later);
         of_unit.insert(place, Rc::new(record));
     }
 
