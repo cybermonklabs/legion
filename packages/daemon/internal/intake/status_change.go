@@ -171,13 +171,14 @@ func StopNoticeBetween(events []json.RawMessage, after, upTo int64) (bool, error
 }
 
 // StatusReachedBetween is the sequence of the first issue event after after and up to upTo that shows
-// the issue at status, or 0 where none does.
+// the issue at status, or 0 where none does. It decodes the payload of no issue event outside those
+// bounds, so a malformed event past upTo fails no scan.
 func StatusReachedBetween(events []json.RawMessage, after, upTo int64, status string) (int64, error) {
-	for event, err := range walkIssueEvents(events) {
+	for event, err := range walkIssueEventsWhere(events, func(seq int64) bool { return seq > after && seq <= upTo }) {
 		if err != nil {
 			return 0, err
 		}
-		if event.Seq > after && event.Seq <= upTo && event.Status == status {
+		if event.Status == status {
 			return event.Seq, nil
 		}
 	}

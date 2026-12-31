@@ -1543,20 +1543,44 @@ func (r *outbox) earlierReadings(ctx context.Context, row record.OutboxRow, stat
 }
 
 func (r *outbox) earlierAttemptReached(ctx context.Context, row record.OutboxRow, status string, read dispatch.Issue) (int64, error) {
-	earlier, err := r.earlierReadings(ctx, row, status, read.LastSeq)
-	if err != nil || len(earlier) == 0 {
+	from, err := r.firstReading(ctx, row, read.LastSeq)
+	if err != nil {
 		return 0, err
 	}
-	from := earlier[0].ReadingSeq
+	earlier, err := r.earlierReadings(ctx, row, status, read.LastSeq)
+	if err != nil {
+		return 0, err
+	}
+	if len(earlier) > 0 && earlier[0].ReadingSeq < from {
+		from = earlier[0].ReadingSeq
+	}
+	if from < 1 || from >= read.LastSeq {
+		return 0, nil
+	}
 	events, err := r.dispatch.EventsAfter(ctx, row.Issue, from)
 	if err != nil {
-		return 0, fmt.Errorf("read the events of %s after sequence %d, the reading of this row's first attempt: %w", row.Issue, from, err)
+		return 0, fmt.Errorf("read the events of %s after sequence %d, the reading of this row's first attempt: %v", row.Issue, from, err)
 	}
 	reached, err := intake.StatusReachedBetween(events, from, read.LastSeq, status)
 	if err != nil || reached == 0 {
 		return 0, err
 	}
 	return reached, r.landEarlierReadings(ctx, row, status, reached)
+}
+
+func (r *outbox) firstReading(ctx context.Context, row record.OutboxRow, reading int64) (int64, error) {
+	if r.pool == nil || reading < 1 {
+		return reading, nil
+	}
+	var first int64
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		first, err = r.records.KeepFirstReading(ctx, tx, row.ID, row.LeaseToken, reading)
+		return err
+	}); err != nil {
+		return 0, fmt.Errorf("keep the reading of the first attempt of outbox row %d: %w", row.ID, err)
+	}
+	return first, nil
 }
 
 func (r *outbox) landEarlierReadings(ctx context.Context, row record.OutboxRow, status string, shown int64) error {
@@ -1719,7 +1743,8 @@ type personHandoverRule struct{}
 
 func (personHandoverRule) firstAttempt(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (bool, error) {
 	if statusMoved(payload, issue) {
-		return true, nil
+		_, err := r.earlierAttemptReached(ctx, row, payload.Status, issue)
+		return err == nil, err
 	}
 	return r.personHandoverStands(ctx, row, payload.Status, issue)
 }
