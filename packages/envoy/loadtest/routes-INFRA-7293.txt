@@ -81,12 +81,16 @@
 16.98 cli token GET /api/v2/me
 0.34 browser person GET /api/v2/me
 
-# GET /api/v2/agents: 152.2, the roster of 22,890 sessions that the front answers: 151.2 over its
-# first, its middle and its last page, and 1 for the line that the table counted at /api/v2
-50.4 browser person GET /api/v2/agents?limit=200&offset=0
-50.4 browser person GET /api/v2/agents?limit=200&offset=11400
-50.4 browser person GET /api/v2/agents?limit=200&offset=22800
-1 browser person GET /api/v2/agents?limit=200
+# GET /api/v2/agents: 152.2, the roster of 22,890 sessions that the front answers: 151.2 over the
+# first, the middle and the last page of a whole read, and 1 for the line that the table counted at
+# /api/v2, over the same three pages of the default order. A whole read goes by session_id, and each
+# next page names the last id it was answered: ses-list-<n> is the padded roster's session n
+50.4 browser person GET /api/v2/agents?limit=200&sort=session_id
+50.4 browser person GET /api/v2/agents?limit=200&sort=session_id&after=ses-list-11399
+50.4 browser person GET /api/v2/agents?limit=200&sort=session_id&after=ses-list-22799
+0.34 browser person GET /api/v2/agents?limit=200
+0.33 browser person GET /api/v2/agents?limit=200&offset=11400
+0.33 browser person GET /api/v2/agents?limit=200&offset=22800
 
 # GET /auth/whoami: 10.4, a signed-in person
 10.4 browser person GET /auth/whoami

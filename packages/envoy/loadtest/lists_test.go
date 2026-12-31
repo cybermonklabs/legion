@@ -102,31 +102,40 @@ func TestTheListsMixNamesEveryRouteOfThisIssueAtItsRate(t *testing.T) {
 	const productionRosterPages = 12
 	pagesOf := func(rows int) int { return (rows + listPageRows - 1) / listPageRows }
 	bigDocument := "/api/v2/artifacts/" + listseed.ID("document", 1) + "/comments?limit=200"
+	byOffset := func(row int) string { return "&offset=" + strconv.Itoa(row) }
+	bySession := func(row int) string {
+		if row == 0 {
+			return ""
+		}
+		return "&after=" + listseed.SessionID(row-1)
+	}
 	for list, want := range map[string]struct {
 		rows int
 		rate float64
+		page func(row int) string
 	}{
-		"/api/v2/issues/" + listseed.BigIssue + "/comments?limit=200":                                                    {sizes.IssueComments, 0.4 * float64(pagesOf(sizes.IssueComments))},
-		"/api/v2/issues/" + listseed.BigIssue + "/comments?artifact=" + listseed.ID("anchor-document", 1) + "&limit=200": {anchored, 0.3 * float64(pagesOf(anchored))},
-		bigDocument:                             {sizes.DocumentComments, 0.5 * float64(pagesOf(sizes.DocumentComments))},
-		"/api/v2/agents?limit=200":              {sizes.Sessions, 12.6 * productionRosterPages},
-		"/api/v2/me/marks?kind=agent&limit=200": {sizes.People[1].ThreadSessions, 1.6 / routePeople * float64(pagesOf(sizes.People[1].ThreadSessions)-1)},
-		"/api/v2/me/marks?kind=issue&limit=200": {sizes.People[0].IssueMarks, 1.0 / routePeople * float64(pagesOf(sizes.People[0].IssueMarks)-1)},
+		"/api/v2/issues/" + listseed.BigIssue + "/comments?limit=200":                                                    {sizes.IssueComments, 0.4 * float64(pagesOf(sizes.IssueComments)), byOffset},
+		"/api/v2/issues/" + listseed.BigIssue + "/comments?artifact=" + listseed.ID("anchor-document", 1) + "&limit=200": {anchored, 0.3 * float64(pagesOf(anchored)), byOffset},
+		bigDocument: {sizes.DocumentComments, 0.5 * float64(pagesOf(sizes.DocumentComments)), byOffset},
+		"/api/v2/agents?limit=200&sort=session_id": {sizes.Sessions, 12.6 * productionRosterPages, bySession},
+		"/api/v2/me/marks?kind=agent&limit=200":    {sizes.People[1].ThreadSessions, 1.6 / routePeople * float64(pagesOf(sizes.People[1].ThreadSessions)-1), byOffset},
+		"/api/v2/me/marks?kind=issue&limit=200":    {sizes.People[0].IssueMarks, 1.0 / routePeople * float64(pagesOf(sizes.People[0].IssueMarks)-1), byOffset},
 	} {
 		pages := pagesOf(want.rows)
+		position, _, _ := strings.Cut(want.page(1), "=")
 		read := map[string]float64{}
 		for _, rt := range mix.Routes {
-			if offset, ok := strings.CutPrefix(rt.Template, list+"&offset="); ok {
-				read[offset] += rt.Weight
+			if at, ok := strings.CutPrefix(rt.Template, list); ok && (at == want.page(0) || strings.HasPrefix(at, position+"=")) {
+				read[at] += rt.Weight
 			}
 		}
 		sum := 0.0
 		for _, page := range []int{0, (pages - 1) / 2, pages - 1} {
-			offset := strconv.Itoa(page * listPageRows)
-			if math.Abs(read[offset]-want.rate/3) > 0.16 {
-				t.Errorf("page %d of the %d of %s is read %g times a second, want a third of %g", page+1, pages, list, read[offset], want.rate)
+			at := want.page(page * listPageRows)
+			if math.Abs(read[at]-want.rate/3) > 0.16 {
+				t.Errorf("page %d of the %d of %s is read %g times a second, want a third of %g", page+1, pages, list, read[at], want.rate)
 			}
-			sum += read[offset]
+			sum += read[at]
 		}
 		if len(read) != 3 || math.Abs(sum-want.rate) > 1e-9 {
 			t.Errorf("the pages of %s are read as %v, want its first, middle and last at %g a second together", list, read, want.rate)
