@@ -494,6 +494,74 @@ test("the header links the issue's pull request @phone", async ({ browser }) => 
   });
 });
 
+interface TitleEdge {
+  readonly gap: number;
+  readonly names: readonly string[];
+  readonly lost: readonly string[];
+  readonly taken: readonly string[];
+}
+
+function titleEdgeByTouch(page: Page): Promise<TitleEdge> {
+  return issueHeader(page)
+    .getByRole("button", { exact: true, name: "Edit title" })
+    .evaluate((title) => {
+      const top = title.getBoundingClientRect().top;
+      const above = [...document.querySelectorAll("[data-issue-header] button")]
+        .map((button) => {
+          const box = button.getBoundingClientRect();
+          const reach = Number.parseFloat(getComputedStyle(button, "::before").height);
+          return {
+            bottom: box.bottom,
+            button,
+            foot: Math.min(top, box.top + (box.height + reach) / 2),
+            name: button.getAttribute("aria-label") ?? button.textContent ?? "",
+            x: box.left + box.width / 2,
+          };
+        })
+        .filter(({ bottom, foot }) => foot > 0 && bottom <= top + 1);
+      const at = (x: number, y: number) => document.elementFromPoint(x, y);
+      return {
+        gap: top - Math.max(...above.map(({ bottom }) => bottom)),
+        lost: above
+          .filter(({ button, foot, x }) => !button.contains(at(x, foot - 1)))
+          .map(({ name }) => name),
+        names: above.map(({ name }) => name),
+        taken: above.filter(({ x }) => at(x, top + 1) !== title).map(({ name }) => name),
+      };
+    });
+}
+
+// SLOW(>=2s): the header's seed, then six loads of the issue: three widths, two titles.
+test("by touch the title's top edge opens the title and each button above it works down to that edge @phone", async ({
+  browser,
+}) => {
+  test.skip(test.info().project.name !== "iphone", "the phone profile has the touch screen");
+  test.setTimeout(180_000);
+  await phase(browser, seedHeader, async (page, seeded) => {
+    const readAt = async (width: number, title: string) => {
+      await page.setViewportSize(viewportAt(width));
+      await gotoIssue(page, `/issues/${seeded.key}`);
+      await expectHeaderDrawn(page);
+      const where = `${title} at ${width} px`;
+      const edge = await settledValue(`the title's top edge, ${where}`, () =>
+        titleEdgeByTouch(page)
+      );
+      expect(edge.names, `the buttons above the title, ${where}`).toEqual(
+        expect.arrayContaining([expect.stringMatching(/^Copy /), "Details"])
+      );
+      expect.soft(edge.taken, `above the title a button takes its press, ${where}`).toEqual([]);
+      expect.soft(edge.lost, `a button's lowest pixel misses it, ${where}`).toEqual([]);
+      expect
+        .soft(edge.gap, `the room over the title, ${where}`)
+        .toBeCloseTo(width > 760 ? 12 : 1, 0);
+    };
+    for (const width of [IPHONE_13.width, 760, 761]) await readAt(width, "a short title");
+    await patchIssue(seeded.key, { labels: [...HEADER_LABELS], title: MEASURED_TITLE });
+    await requestApproval(seeded.specArtifactId, { summary: "Read it back." });
+    for (const width of [IPHONE_13.width, 760, 761]) await readAt(width, "a long title");
+  });
+});
+
 function titleBlockEdge(shadow: string, lineColour: string): string[] {
   if (shadow === "none") return [];
   return shadow
