@@ -18,14 +18,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-func witnessedTour(t *testing.T) *testserver.RouteTour {
+func witnessedTour(t *testing.T, inventory routeInventory) *testserver.RouteTour {
 	t.Helper()
-	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
+	tour := inventory.routeTour(t)
 	apitest.InstallDependencyWitness(t, tour.Database, apitest.WitnessTrees)
 	return tour
 }
@@ -56,13 +55,13 @@ func witnessedTour(t *testing.T) *testserver.RouteTour {
 //     naming each read's ETag in If-None-Match (requireConditionalReads): a JSON answer carries a
 //     strong ETag and Cache-Control: private, no-cache, or its route's own, and answers 304 with no
 //     body to its own tag, and a row that names NoETag carries no ETag.
-func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
+func v2RouteTour(t *testing.T, inventory routeInventory) {
 	t.Run("contract", func(t *testing.T) {
 		t.Parallel()
-		tour := witnessedTour(t).Walking(table)
-		steps := testserver.TourSteps()
-		contract := testserver.NewTourContract(t)
-		visits := apptest.VisitsOf(t, true, core.ApiRouteV2BoundForTest)
+		tour := witnessedTour(t, inventory)
+		steps := inventory.tour
+		contract := testserver.NewTourContractOver(t, inventory.document)
+		visits := inventory.visits(t, true, core.ApiRouteV2BoundForTest)
 		for _, step := range steps {
 			t.Run(step.NameMethod(), func(t *testing.T) {
 				route := tour.StepRoute(t, step)
@@ -79,9 +78,9 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("unknown-keys", func(t *testing.T) {
 		t.Parallel()
-		tour := witnessedTour(t).Walking(table)
+		tour := witnessedTour(t, inventory)
 		testserver.EnsureRelayBeside(t, tour.Database)
-		steps := testserver.TourSteps()
+		steps := inventory.tour
 		for _, step := range steps {
 			t.Run(step.NameMethod(), func(t *testing.T) {
 				route := tour.StepRoute(t, step)
@@ -126,8 +125,8 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("undeclared-members", func(t *testing.T) {
 		t.Parallel()
-		tour := witnessedTour(t).Walking(table)
-		steps := testserver.TourSteps()
+		tour := witnessedTour(t, inventory)
+		steps := inventory.tour
 		for _, step := range steps {
 			if step.Method == http.MethodGet {
 				continue
@@ -167,8 +166,8 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("missing-objects", func(t *testing.T) {
 		t.Parallel()
-		tour := witnessedTour(t).Walking(table)
-		steps := testserver.TourSteps()
+		tour := witnessedTour(t, inventory)
+		steps := inventory.tour
 		for _, step := range steps {
 			for _, missing := range step.Missing {
 				t.Run(step.NameMethod()+" "+missing.Param, func(t *testing.T) {
@@ -207,9 +206,9 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("refused-writer-on-a-key-of-no-issue", func(t *testing.T) {
 		t.Parallel()
-		tour := witnessedTour(t)
+		tour := witnessedTour(t, inventory)
 		sent := map[string]bool{}
-		for _, step := range testserver.TourSteps() {
+		for _, step := range inventory.tour {
 			for _, missing := range step.Missing {
 				route := tour.StepRoute(t, step)
 				if !testserver.JudgesItsWriterByBody(route.Caller.Kind) || missing.Param != "key" {
@@ -230,7 +229,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 			}
 		}
 		var daemonWrites []string
-		for _, route := range apptest.ReadOnlyTable() {
+		for _, route := range inventory.routes {
 			if strings.HasPrefix(route.Pattern, "/api/v2/") && testserver.JudgesItsWriterByBody(route.Caller.Kind) && routing.PatternNames(route.Pattern, "key") {
 				daemonWrites = append(daemonWrites, route.Method+" "+route.Pattern)
 			}
@@ -244,8 +243,8 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("unauthenticated", func(t *testing.T) {
 		t.Parallel()
-		tour := witnessedTour(t).Walking(table)
-		steps := testserver.TourSteps()
+		tour := witnessedTour(t, inventory)
+		steps := inventory.tour
 		for _, step := range steps {
 			if tour.StepRoute(t, step).Caller.Kind == routing.CallerNone {
 				continue
@@ -265,8 +264,8 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("replays", func(t *testing.T) {
 		t.Parallel()
-		tour := witnessedTour(t).Walking(table)
-		steps := testserver.TourSteps()
+		tour := witnessedTour(t, inventory)
+		steps := inventory.tour
 		for _, step := range steps {
 			route := tour.StepRoute(t, step)
 			if !core.KeyedMethodForTest(route) {
@@ -308,8 +307,8 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 	})
 	t.Run("conditional-reads", func(t *testing.T) {
 		t.Parallel()
-		tour := witnessedTour(t).Walking(table)
-		steps := testserver.TourSteps()
+		tour := witnessedTour(t, inventory)
+		steps := inventory.tour
 		held := 0
 		for _, step := range steps {
 			if step.Method != http.MethodGet || step.Status != http.StatusOK {
