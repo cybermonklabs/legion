@@ -29,6 +29,7 @@ var (
 )
 
 type subjectsPage struct {
+	Type    string                 `json:"type"`
 	Error   *jetstream.APIError    `json:"error,omitempty"`
 	Total   int                    `json:"total"`
 	State   *jetstream.StreamState `json:"state,omitempty"`
