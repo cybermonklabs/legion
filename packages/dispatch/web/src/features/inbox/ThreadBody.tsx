@@ -560,7 +560,7 @@ function ThreadTurns({
           drawn={opening === undefined}
           reads={stale.reads}
           ref={readNoteLeft}
-          retryName={`Retry loading ${stale.what}`}
+          retryWhat={stale.what}
           what={stale.what}
         />
       )}

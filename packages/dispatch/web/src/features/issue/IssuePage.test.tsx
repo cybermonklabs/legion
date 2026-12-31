@@ -2242,6 +2242,26 @@ for (const [end, refuses] of [
   });
 }
 
+test("with the tree's Spec view above the written spec, a document that Dispatch refuses says so in its own place, and the tree's view stays", async () => {
+  window.localStorage.removeItem("dispatch.conversation.page:alice");
+  const words = "Each requirement stands under the answer that caused it.";
+  answerTree([treeNode({ id: IDS.r1, kind: "requirement", text: words })]);
+  const readText = spyOn(api, "getArtifactText").mockRejectedValue(refusal());
+  const restore = stubIssuePage({ ...writtenIssue, conversation_nodes: true });
+  const view = renderIssuePage("/issues/CORE-1/spec", undefined, "The written specification");
+  try {
+    await findView("Spec");
+    const panel = within(specPanel(view.container));
+    await panel.findByText(words);
+    expect(await panel.findByRole("alert")).toHaveTextContent("You cannot read this");
+    expect(panel.getByText(words)).toBeVisible();
+  } finally {
+    view.unmount();
+    readText.mockRestore();
+    restore();
+  }
+});
+
 test("a refused read of the tree leaves the Decisions view the answered question that only the tree had drawn", async () => {
   window.localStorage.removeItem("dispatch.conversation.page:alice");
   const question = "Which index should the table carry?";

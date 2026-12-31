@@ -16,7 +16,7 @@ export interface QueryErrorProps {
   onRetry?: () => void;
   reads?: readonly ButtonRead[];
   retryLabel?: string;
-  retryName?: string;
+  retryWhat?: string;
   retrying?: boolean;
   refusal?: string | null;
   retryRef?: Ref<HTMLButtonElement>;
@@ -43,7 +43,7 @@ export function QueryError({
   refusal = null,
   retryLabel = "Retry",
   retryRef,
-  retryName,
+  retryWhat,
   retrying = false,
 }: QueryErrorProps): ReactNode {
   const refilling = isAgentListRefilling(useLastError(error));
@@ -78,7 +78,9 @@ export function QueryError({
           {onRetry === undefined ? null : (
             // biome-ignore lint/plugin/native-control: main's Retry, moved into a row with the caller's Discard; the shared Button is a 44 px link or a bordered control, which would change every write note
             <button
-              aria-label={retryName}
+              aria-label={
+                retryWhat === undefined ? undefined : `${retry.label} loading ${retryWhat}`
+              }
               className="font-medium underline refused:cursor-not-allowed refused:opacity-50"
               {...retry.props}
               {...reason}

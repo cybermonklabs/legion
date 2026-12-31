@@ -36,6 +36,7 @@ import {
   type IntersectionControl,
   installIntersectionObserver,
 } from "../../__tests__/intersection-observer";
+import { noAnswer } from "../../__tests__/kept-page";
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { installFakeLiveSockets, RESTART_RECONNECT_MS } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
@@ -47,7 +48,7 @@ import { type EventPages, useEventFeed } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { liveSocketFor } from "../../api/live-socket";
 import { oneTaskNotifications } from "../../api/notify-scheduler";
-import { handoffsQuery, issueStepsQuery } from "../../api/queries";
+import { handoffsQuery, issueQuery, issueStepsQuery } from "../../api/queries";
 import { DispatchQueryClient, queryRetry, queryRetryDelay } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import type {
@@ -627,6 +628,7 @@ function failLogRefetchThenFirstRead(
   return failRefreshOverHeld({
     client: queryClient,
     held: "the log",
+    says: ANSWER_LINES.history_not_refreshed,
     queryKey: key,
     refresh: () => queryClient.refetchQueries({ queryKey: key }),
     stillDrawn: () =>
@@ -683,42 +685,45 @@ test("the address of an agents' turn older than the log's first page marks that 
   }
 });
 
-test("a failed read of the log once the history holds it keeps every entry it holds, and says no failure", async () => {
-  const { restore: restoreReads } = stubHistoryReads([claim(3), claim(2), claim(1)]);
-  let unmount: (() => void) | undefined;
-
+test("a later read of the activity that gets no answer keeps its entries and says so with Retry, and leaves that to the issue's own line when the issue's read failed too", async () => {
+  const user = userEvent.setup();
+  let readLog = async (): Promise<DispatchEvent[]> => [claim(2), claim(1)];
+  const { restore } = stubHistoryReads(() => readLog());
+  const { queryClient, unmount } = drawHistory(undefined);
+  const words = ANSWER_LINES.history_not_refreshed;
+  const readIssue = (read: () => Promise<IssueDetails>) =>
+    act(async () => {
+      const { queryKey } = issueQuery(KEY);
+      await queryClient
+        .fetchQuery({ queryFn: read, queryKey, staleTime: 0 })
+        .catch(() => undefined);
+    });
   try {
-    const drawn = drawHistory(undefined);
-    unmount = drawn.unmount;
-    await waitFor(() => expect(document.querySelectorAll("[data-event-seq]")).toHaveLength(3));
+    const history = within(await screen.findByTestId("issue-history"));
+    await waitFor(() => expect(drawnIds()).toEqual(["event:2", "event:1"]));
+    readLog = async () => {
+      throw noAnswer();
+    };
+    await act(() => queryClient.refetchQueries({ queryKey: HISTORY_LOG }));
+    expect((await history.findByText(words)).getAttribute("role")).toBe("alert");
+    expect(drawnIds()).toEqual(["event:2", "event:1"]);
 
-    const failing = spyOn(api, "getIssueEvents").mockRejectedValue(new Error("the log is down"));
-    try {
-      await act(async () => {
-        await drawn.queryClient.refetchQueries({ queryKey: HISTORY_LOG });
-      });
-      expect(failing).toHaveBeenCalled();
-      expect(
-        document.querySelectorAll("[data-event-seq]"),
-        "a failed read of the log erased the history it held"
-      ).toHaveLength(3);
-      expect(drawn.queryClient.getQueryState(HISTORY_LOG)?.status, "the refetch did not fail").toBe(
-        "error"
-      );
-      expect(
-        screen.queryByRole("alert"),
-        "a failed refetch said a failure over the entries it held"
-      ).toBeNull();
-      expect(
-        screen.queryByRole("button", { name: CONTROL_LABELS.retry }),
-        "a failed refetch offered a Retry over the entries it held"
-      ).toBeNull();
-    } finally {
-      failing.mockRestore();
-    }
+    await readIssue(async () => {
+      throw noAnswer();
+    });
+    await waitFor(() => expect(history.queryByText(words)).toBeNull());
+    expect(history.queryByRole("button", { name: CONTROL_LABELS.retry })).toBeNull();
+    expect(drawnIds()).toEqual(["event:2", "event:1"]);
+    await readIssue(async () => ({ key: KEY }) as IssueDetails);
+    await history.findByText(words);
+
+    readLog = async () => [claim(3), claim(2), claim(1)];
+    await user.click(history.getByRole("button", { name: CONTROL_LABELS.retry }));
+    await waitFor(() => expect(history.queryByText(words)).toBeNull());
+    expect(drawnIds()).toEqual(["event:3", "event:2", "event:1"]);
   } finally {
-    unmount?.();
-    restoreReads();
+    unmount();
+    restore();
   }
 });
 

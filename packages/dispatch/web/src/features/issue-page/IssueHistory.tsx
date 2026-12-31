@@ -22,6 +22,7 @@ import { useReadState } from "../../api/page-error";
 import {
   handoffsQuery,
   issueAsksQuery,
+  issueQuery,
   issueResultsQuery,
   issueStepsQuery,
 } from "../../api/queries";
@@ -141,6 +142,8 @@ export function IssueHistory({
         mergeEventPages(current as EventPages | undefined, incoming as EventPages)
       ),
   });
+  const logFailure = useReadState(historyLogKey(issueKey)).error;
+  const issueFailure = useReadState(issueQuery(issueKey).queryKey).error;
   const unreadBoundary = useQuery({
     ...issueUnreadBoundaryQuery(issueKey, visitMark),
     enabled: visitMark > 0 && issue.last_seq > visitMark,
@@ -500,39 +503,43 @@ export function IssueHistory({
       unread: STATE_LINES.asks_unreadable,
     },
   ];
-  const saysFailure = logFailed || nextPageFailed;
-  const failed = saysFailure ? (
-    <div ref={failure}>
-      <DetailsErrorLine
-        error={log.error}
-        failure={pageFailure?.failure ?? log.errorUpdateCount}
-        message={ANSWER_LINES.history_unreadable}
-        onRetry={() => {
-          const active = document.activeElement;
-          if (
-            active !== null &&
-            failure.current?.contains(active) === true &&
-            pressed.held()?.control !== active
-          ) {
-            pressed.start(
-              nextPageFailed
-                ? { before: heldParts(), control: active, kind: "more", reads: true }
-                : { control: active, kind: "retry" },
-              (node) => active.contains(node)
-            );
+  const notRefreshed =
+    !logFailed && !nextPageFailed && logFailure !== undefined && issueFailure === undefined;
+  const failed =
+    logFailed || nextPageFailed || notRefreshed ? (
+      <div ref={failure}>
+        <DetailsErrorLine
+          error={log.error}
+          failure={pageFailure?.failure ?? log.errorUpdateCount}
+          message={
+            notRefreshed ? ANSWER_LINES.history_not_refreshed : ANSWER_LINES.history_unreadable
           }
-          keepEntryBeside(nextPageFailed ? "under" : "above");
-          if (nextPageFailed) {
-            setAsked(true);
-            readOlderPage();
-          } else void retryRead(log)();
-        }}
-        retrying={
-          nextPageFailed ? log.isFetchingNextPage || log.isPaused : log.fetchStatus !== "idle"
-        }
-      />
-    </div>
-  ) : null;
+          onRetry={() => {
+            const active = document.activeElement;
+            if (
+              active !== null &&
+              failure.current?.contains(active) === true &&
+              pressed.held()?.control !== active
+            ) {
+              pressed.start(
+                nextPageFailed
+                  ? { before: heldParts(), control: active, kind: "more", reads: true }
+                  : { control: active, kind: "retry" },
+                (node) => active.contains(node)
+              );
+            }
+            keepEntryBeside(nextPageFailed ? "under" : "above");
+            if (nextPageFailed) {
+              setAsked(true);
+              readOlderPage();
+            } else void retryRead(log)();
+          }}
+          retrying={
+            nextPageFailed ? log.isFetchingNextPage || log.isPaused : log.fetchStatus !== "idle"
+          }
+        />
+      </div>
+    ) : null;
   const readsPage = short && !stopped;
 
   return (

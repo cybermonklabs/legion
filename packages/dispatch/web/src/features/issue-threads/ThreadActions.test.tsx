@@ -859,6 +859,31 @@ test("Enter on a Resolve that is saved offers no action but Pin while the read a
   }
 });
 
+test("a saved Resolve is not offered again when a read begun before its press lands after it and the next read fails", async () => {
+  const user = userEvent.setup();
+  const client = seeded(ROOT, { closed_at: null });
+  const early = Promise.withResolvers<CommentRead>();
+  const read = spyOn(api, "getComment").mockRejectedValue(new ApiError(503, { error: "down" }));
+  const resolve = spyOn(api, "resolveComment").mockResolvedValue({ ...ROOT, resolved: true });
+  drawPane(client);
+  const pressed = await screen.findByRole("button", { name: "Resolve" });
+  read.mockReturnValueOnce(early.promise);
+  act(() => void client.invalidateQueries({ queryKey: commentQuery(ROOT.id).queryKey }));
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+  await user.click(pressed);
+  await waitFor(() => expect(resolve).toHaveBeenCalledTimes(1));
+  await act(afterFrameAndTasks);
+
+  await act(async () => early.resolve({ ...READ, comment: ROOT }));
+  await screen.findByText(NOT_REFRESHED);
+  await act(afterFrameAndTasks);
+  expect(actionsOffered()).toEqual(["Pin"]);
+
+  read.mockResolvedValue({ ...READ, comment: { ...ROOT, resolved: true } });
+  await readAgain(client);
+  await waitFor(() => expect(actionsOffered()).toEqual(["Pin", "Reopen"]));
+});
+
 test("a focus on a Resolve that nobody pressed stays when a read of the thread fails, and goes to the turn when another person resolves it", async () => {
   const client = seeded(ROOT, { closed_at: null });
   const read = spyOn(api, "getComment").mockRejectedValue(new ApiError(503, { error: "down" }));

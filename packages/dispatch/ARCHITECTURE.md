@@ -199,7 +199,7 @@ Each concern goes through one module (paths under `web/src/`):
   A read that only adds to a page, such as an issue's subscribers or a pull request's checks, keeps its data when a later read gets no answer.
   Its error takes its place where nothing was loaded or Dispatch refused it (`replaced` of `usePageRead`).
   `standsFailed` in `features/refs/reference-target.ts` tells only that nothing was ever loaded, so a part that uses it keeps its data at a refusal too.
-  The Legion block, Referenced by, the Conversation, the Reviews dialog and the check of a lost token's projects say a failed read in a line beside what they keep.
+  The Legion block, Referenced by, an issue's activity, the Conversation, the Reviews dialog and the check of a lost token's projects say a failed read in a line beside what they keep.
   So does an opened, paged list of an issue's references in Artifacts; the counts above it keep what they have without a line.
   The default assignees in Settings keep what they have without a line, unless Dispatch refuses the read or a listed project has none in it.
   The lists of the old issue page's Threads tab keep what they have loaded at any failed read, a refusal too, under one line with Retry: a reader who loses the issue loses the page at the issue's own read.

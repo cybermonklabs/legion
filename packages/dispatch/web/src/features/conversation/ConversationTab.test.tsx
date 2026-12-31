@@ -2600,6 +2600,7 @@ test.each(CONVERSATION_READS)(
       await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"));
       await user.keyboard("{Enter}");
       expect(retry).toHaveFocus();
+      expect(retry).toHaveAccessibleName(`Retrying… loading the ${what}`);
       expect(readCounts()).toEqual({ ...before, [what]: (before[what] ?? 0) + 1 });
       await act(async () => again.resolve(answer("late")));
       await screen.findByText(words.late);
@@ -2702,6 +2703,37 @@ test("a refresh of the comments that failed is still told once a later page of t
     third.resolve(commentThreadPage([]));
     view.unmount();
     notifyManager.setScheduler((tell) => tell());
+    client.clear();
+    stub.restore();
+  }
+});
+
+test("a page of older comments that Dispatch refuses takes the comments away, and Retry brings them back", async () => {
+  const user = userEvent.setup();
+  const stub = stubLists();
+  const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
+  let refuses = true;
+  list.mockImplementation(async (_issue, asked) => {
+    if (asked?.before === undefined) {
+      return { ...commentThreadPage([comment("kept")]), before: "older-1", remaining: 1 };
+    }
+    if (refuses) throw refusal();
+    return commentThreadPage([comment("late")]);
+  });
+  const client = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, client));
+  try {
+    await screen.findByText(failedLoad("comments"));
+    expect(screen.queryByText(BODY_WORDS.kept)).toBeNull();
+    expect(screen.queryByText(/^Could not load \d+ older comment/u)).toBeNull();
+
+    refuses = false;
+    await user.click(screen.getByRole("button", { name: "Retry loading the comments" }));
+    await screen.findByText(BODY_WORDS.kept);
+    await screen.findByText(BODY_WORDS.late);
+    expect(screen.queryByText(failedLoad("comments"))).toBeNull();
+  } finally {
+    view.unmount();
     client.clear();
     stub.restore();
   }

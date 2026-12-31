@@ -288,13 +288,13 @@ test("a project's finished issues and an issue's history stay drawn while the re
   const moved = page.getByTestId("issue-history").locator("[data-history-entry]");
   await expect(moved.first()).toBeVisible();
   const drawn = await moved.count();
-  const refused = page.waitForResponse(
-    (response) =>
-      new URL(response.url()).pathname === `/api/v1/issues/${issue.key}/events` &&
-      response.status() === 503
-  );
   await reads.begin();
-  await refused;
+  const old = lineOf(page, "the activity");
+  await expect(old).toBeVisible();
+  await expect(moved).toHaveCount(drawn);
+  reads.end();
+  await old.getByRole("button", { exact: true, name: "Retry" }).click();
+  await expect(old).toHaveCount(0);
   await expect(moved).toHaveCount(drawn);
 });
 

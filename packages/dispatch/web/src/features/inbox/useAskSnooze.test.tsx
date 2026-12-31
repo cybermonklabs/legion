@@ -1511,7 +1511,59 @@ function SnoozedQuestion(): ReactNode {
   return <SnoozeControl askId="ask-1" label="CORE-1" snoozedUntil={until} />;
 }
 
-for (const { act: pressed, keys, name, after, before, taken } of [
+function drawSnoozed(before: string | null) {
+  const served = { rows: [issueAsk({ id: "ask-1", snoozed_until: before })] };
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served.rows);
+  let saved = Promise.withResolvers<AskSnoozeMark>();
+  answerAskSnoozes().mockImplementation(() => saved.promise);
+  answerAskUnsnoozes().mockImplementation(() => saved.promise);
+  const client = signedInClient();
+  client.setQueryData(inboxQuery().queryKey, served.rows);
+  const stopFixup = emulateChromiumFocusFixup();
+  const user = userEvent.setup();
+  const page = render(
+    <main tabIndex={-1}>
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <SnoozeWrites>
+            <SnoozedQuestion />
+          </SnoozeWrites>
+        </QueryClientProvider>
+      </MemoryRouter>
+      <button type="button">Elsewhere</button>
+    </main>
+  );
+  const answer = (end: () => void) =>
+    act(async () => {
+      end();
+      saved = Promise.withResolvers<AskSnoozeMark>();
+      await afterFrameAndTasks();
+    });
+  return {
+    end: () => {
+      page.unmount();
+      stopFixup();
+      getInbox.mockRestore();
+    },
+    press: async (control: HTMLElement, keys: readonly string[]) => {
+      act(() => control.focus());
+      for (const key of keys) {
+        await user.keyboard(key);
+        await act(afterFrameAndTasks);
+      }
+    },
+    refuse: () =>
+      answer(() =>
+        saved.reject(new ApiError(422, { code: "SNOOZE_INVALID", error: "this ask is held" }))
+      ),
+    save: (until: string | null) => {
+      served.rows = [issueAsk({ id: "ask-1", snoozed_until: until })];
+      return answer(() => saved.resolve({ snoozed_until: until ?? undefined }));
+    },
+  };
+}
+
+const SNOOZE_PRESSES = [
   {
     act: "snooze",
     after: UNTIL,
@@ -1528,62 +1580,48 @@ for (const { act: pressed, keys, name, after, before, taken } of [
     name: "Un-snooze CORE-1",
     taken: "Snooze CORE-1",
   },
-]) {
-  test(`after a saved ${pressed}, the control that takes the pressed one's place has its focus, and a focus elsewhere stays`, async () => {
-    const served = { rows: [issueAsk({ id: "ask-1", snoozed_until: before })] };
-    const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served.rows);
-    let saved = Promise.withResolvers<AskSnoozeMark>();
-    answerAskSnoozes().mockImplementation(() => saved.promise);
-    answerAskUnsnoozes().mockImplementation(() => saved.promise);
-    const client = signedInClient();
-    client.setQueryData(inboxQuery().queryKey, served.rows);
-    const stopFixup = emulateChromiumFocusFixup();
-    const user = userEvent.setup();
-    const page = render(
-      <main tabIndex={-1}>
-        <MemoryRouter>
-          <QueryClientProvider client={client}>
-            <SnoozeWrites>
-              <SnoozedQuestion />
-            </SnoozeWrites>
-          </QueryClientProvider>
-        </MemoryRouter>
-        <button type="button">Elsewhere</button>
-      </main>
-    );
-    const press = async () => {
-      act(() => screen.getByLabelText(name).focus());
-      for (const key of keys) {
-        await user.keyboard(key);
-        await act(afterFrameAndTasks);
-      }
-    };
-    const save = async (until: string | null) => {
-      served.rows = [issueAsk({ id: "ask-1", snoozed_until: until })];
-      await act(async () => {
-        saved.resolve({ snoozed_until: until ?? undefined });
-        await afterFrameAndTasks();
-      });
-    };
-    try {
-      await press();
-      await save(after);
-      expect(await screen.findByLabelText(taken)).toHaveFocus();
+];
 
-      served.rows = [issueAsk({ id: "ask-1", snoozed_until: before })];
-      await act(() => client.invalidateQueries({ queryKey: inboxQuery().queryKey }));
-      saved = Promise.withResolvers<AskSnoozeMark>();
-      await screen.findByLabelText(name);
-      await press();
+for (const { act: pressed, keys, name, after, before, taken } of SNOOZE_PRESSES) {
+  test(`after a saved ${pressed}, the control that takes the pressed one's place has its focus, and a focus elsewhere stays`, async () => {
+    const drawn = drawSnoozed(before);
+    try {
+      await drawn.press(screen.getByLabelText(name), keys);
+      await drawn.save(after);
+      expect(await screen.findByLabelText(taken)).toHaveFocus();
+    } finally {
+      drawn.end();
+    }
+    const again = drawSnoozed(before);
+    try {
+      await again.press(screen.getByLabelText(name), keys);
       const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
       act(() => elsewhere.focus());
-      await save(after);
+      await again.save(after);
       await screen.findByLabelText(taken);
       expect(elsewhere).toHaveFocus();
     } finally {
-      page.unmount();
-      stopFixup();
-      getInbox.mockRestore();
+      again.end();
     }
   });
+
+  test.each(["Discard", "Retry"])(
+    `%s of a refused ${pressed} takes its notice away and leaves the focus on a control that stays`,
+    async (button) => {
+      const { end, press, refuse, save } = drawSnoozed(before);
+      try {
+        await press(screen.getByLabelText(name), keys);
+        await refuse();
+        await press(screen.getByRole("button", { name: button }), ["{Enter}"]);
+        expect(screen.queryByRole("alert")).toBeNull();
+        expect(screen.getByRole("button", { name: "Elsewhere" })).toHaveFocus();
+        if (button === "Discard") return;
+        await save(after);
+        await screen.findByLabelText(taken);
+        expect(screen.getByRole("button", { name: "Elsewhere" })).toHaveFocus();
+      } finally {
+        end();
+      }
+    }
+  );
 }

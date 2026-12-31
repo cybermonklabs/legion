@@ -22,14 +22,14 @@ export function RefreshFailed({
   drawn = true,
   reads,
   ref,
-  retryName,
+  retryWhat,
   what,
 }: {
   readonly className?: string;
   readonly drawn?: boolean;
   readonly reads: readonly PageRead[];
   readonly ref?: Ref<HTMLDivElement>;
-  readonly retryName?: string;
+  readonly retryWhat?: string;
   readonly what: string;
 }): ReactNode {
   useReadAgainOnceBack(reads);
@@ -45,7 +45,7 @@ export function RefreshFailed({
           for (const read of failed) void read.refetch();
         }}
         reads={failed}
-        {...(retryName === undefined ? {} : { retryName })}
+        {...(retryWhat === undefined ? {} : { retryWhat })}
       />
     </div>
   );

@@ -13,7 +13,8 @@ export interface ListRead {
 export function useListRead(what: string, queryKey: QueryKey, query: PageQuery): ListRead {
   const client = useQueryClient();
   const read = usePageRead(queryKey, query);
-  if (read.error === undefined || failedRead(client, queryKey)?.nextPage === true) {
+  const refused = read.kind === "refused";
+  if (read.error === undefined || (!refused && failedRead(client, queryKey)?.nextPage === true)) {
     return { line: null, refused: false };
   }
   return {
@@ -27,9 +28,9 @@ export function useListRead(what: string, queryKey: QueryKey, query: PageQuery):
         }
         onRetry={() => void query.refetch({ cancelRefetch: false })}
         reads={[read]}
-        retryName={`Retry loading the ${what}`}
+        retryWhat={`the ${what}`}
       />
     ),
-    refused: read.kind === "refused",
+    refused,
   };
 }

@@ -12,6 +12,7 @@ export default {
     ANSWER_LINES: {
       loading_history: "Loading activity…",
       history_unreadable: "Could not load the activity.",
+      history_not_refreshed: "Could not refresh the activity. Showing what was last loaded.",
       loading_older: "Loading older",
       steps_unreadable: "Could not load the steps.",
       loading_collaborators: "Loading collaborators…",
