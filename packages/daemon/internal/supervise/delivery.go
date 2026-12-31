@@ -845,15 +845,6 @@ func (m *Machine) DeliveryHolds(ctx context.Context, d Delivery) (Delivery, stri
 	case drop != keepsTask:
 		return Delivery{}, dropWhy[drop], nil
 	}
-	task, news, read, err := m.newsNow(ctx, d)
-	switch {
-	case err != nil:
-		return Delivery{}, "", err
-	case read && task == "":
-		return Delivery{}, newsGone, nil
-	case read:
-		d.Task, d.News = task, news
-	}
 	return d, "", nil
 }
 
