@@ -876,3 +876,14 @@ func TestLeaseK22EleventhTheLookGoesBesideAHandBackWithoutAnAnswer(t *testing.T)
 	h.superseeds(10.5)
 	h.goesAt(10.5, "read")
 }
+
+var leaseRestoreCases = []leaseScript{
+	{"R11 the same epoch comes back while its release is on its way", "held", 90, "release@716 answers 721.3", "10 save, 716 host release, 717 restored", 3000, "held@1", "", "", ""},
+	{"R11 control, the release is answered at once", "held", 90, "", "10 save, 716 host release, 717 restored", 3000, "held@1", "", "", ""},
+	{"R11 control, nothing comes back", "held", 90, "release@716 answers 721.3", "716 host release", 3000, "held@1", "", "", ""},
+	{"E6 a holder comes back with a lower epoch than ours", "none", 90, "claim@5 waits 30", "0 B takes, 0.3 save, 1 free, 2 host claim, 3 host release, 4 restored, 5 host claim, 6 host force, 10 free", 400, "held@2.2, held@43", "me", "1", ""},
+	{"E6 control, no claim waits", "none", 90, "", "0 B takes, 0.3 save, 1 free, 2 host claim, 3 host release, 4 restored, 6 host force", 400, "held@2.2, held@6.4", "me", "1", ""},
+	{"E6 control, nothing comes back", "none", 90, "claim@5 waits 30", "2 host claim, 3 host release, 4 B takes, 5 host claim, 6 host force, 10 free", 400, "held@2.2, held@43", "me", "2", ""},
+}
+
+func TestLeaseARestoreBeforeTheLastLook(t *testing.T) { playLeaseScripts(t, leaseRestoreCases) }

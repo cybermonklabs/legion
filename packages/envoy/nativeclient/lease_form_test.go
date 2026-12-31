@@ -366,12 +366,12 @@ func TestLeaseK5EighthALookBesideAnOpenReleaseEndsNoWish(t *testing.T) {
 			t.Fatalf("by force %t: the host has heard %+v", byForce, h.lease.heard)
 		}
 		h.answered(first, leaseAnswer{result: "done"}, scriptTime(35))
-		if at := 35.0; byForce {
-			h.answered(h.goesAt(at, "read"), leaseOf(leaseHolder{}, 1), scriptTime(35.25))
-			h.answered(h.goesAt(35.25, "claim"), heldAnswer(2), scriptTime(35.5))
-		} else {
-			h.answered(h.goesAt(at, "claim"), heldAnswer(2), scriptTime(35.5))
+		look := h.goesAt(35, "read")
+		if due := h.dueAt(35); due.call.verb != "" || !byForce && !due.at.Equal(scriptTime(40)) {
+			t.Fatalf("by force %t: beside the look %+v", byForce, due)
 		}
+		h.answered(look, leaseOf(leaseHolder{}, 1), scriptTime(35.25))
+		h.answered(h.goesAt(35.25, "claim"), heldAnswer(2), scriptTime(35.5))
 		h.heardLast(heardHeld, leaseHolder{})
 		h.knows(leaseOurs, 2)
 	}

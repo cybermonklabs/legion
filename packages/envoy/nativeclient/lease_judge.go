@@ -162,12 +162,13 @@ func (l *lease) judgesRelease(t *leaseTry, now time.Time) {
 		if live == epoch {
 			asked = l.known.call
 		}
+		isNamedSince := l.looked.order > t.order && (l.looked.order == l.lowered.went || l.looked.order == l.known.asked)
 		l.learns(t, l.known.epoch, leaseNobody, leaseHolder{}, now)
 		l.known.isFreed, l.known.call = true, asked
 		switch {
 		case live != epoch:
 			l.news = news
-		case l.lowered.went > t.order && l.lowered.went == l.looked.order:
+		case isNamedSince:
 			l.ousted = leaseOusted{moment: l.now(now), epoch: epoch}
 		}
 	}
@@ -349,14 +350,14 @@ func (l *lease) givesWay() bool {
 }
 
 func (l *lease) isBeaten(now time.Time) bool {
-	named := uint64(0)
+	epoch, named := l.known.epoch, uint64(0)
 	if l.isForcing() {
-		if named = l.found().epoch; named == 0 {
+		if epoch, named = l.known.named, l.found().epoch; named == 0 {
 			return false
 		}
 	}
 	return l.waitUntil(native.RoleCallVerbClaim).After(now) &&
-		l.known.who.isTaken() && l.known.asked > l.since() && l.known.epoch > named
+		l.known.who.isTaken() && l.known.asked > l.since() && epoch > named
 }
 
 func (l *lease) countsForWish() bool {
