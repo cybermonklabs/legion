@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -226,6 +227,12 @@ func (w *journalWrite) describe(payload, answer []byte) {
 			w.Marker = markerPattern.FindString(text)
 		}
 	}
+	if w.Marker == "" && rule.Unmarked != "" {
+		w.Route, rule = rule.Unmarked, failoverRules[w.Method+" "+rule.Unmarked]
+	}
+	if rule.Asks != "" {
+		w.Named[rule.Asks] = askedFields(request)
+	}
 	nameFields(w.Named, rule.Request, request)
 	nameFields(w.Named, rule.Optional, request)
 	if w.acknowledged() {
@@ -273,6 +280,13 @@ func formFields(form *multipart.Reader) map[string]any {
 		}
 		fields[part.FormName()] = string(text)
 	}
+}
+
+func askedFields(request any) string {
+	body, _ := request.(map[string]any)
+	asked := slices.DeleteFunc(sortedKeys(body), func(field string) bool { return field == "actor" })
+	text, _ := json.Marshal(append([]string{}, asked...))
+	return string(text)
 }
 
 func nameFields(named, fields map[string]string, document any) {

@@ -77,6 +77,18 @@ func fillSearchSeed(ctx context.Context, database *store.Store) error {
 	return err
 }
 
+func TestAScopedSearchNamesAProjectWhateverItRead(t *testing.T) {
+	t.Parallel()
+	d := &mixDrawer{s: &mixSetup{pools: mixPools{words: []string{"queue"}}, projects: []string{"FIXT"}, spanCum: []int{1}}}
+	r := rand.New(rand.NewPCG(1, 1))
+	for shape, want := range map[string]string{"meaning-scoped": "FIXT", "meaning-joined" + searchVectorsMark: "FIXT", "meaning-scoped" + searchVectorsMark: "FIXT", "meaning-every" + searchVectorsMark: ""} {
+		q, err := url.ParseQuery(d.searchQuery(r, &mixEntry{source: &mixRoute{SearchShapes: map[string]float64{shape: 1}}, searchKeys: []string{shape}}))
+		if err != nil || q.Get("project") != want {
+			t.Errorf("a search of the shape %s names the project %q (%v), want %q", shape, q.Get("project"), err, want)
+		}
+	}
+}
+
 func TestSearchTextFormsFollowTheProfile(t *testing.T) {
 	c, input, pools := searchSeed(t)
 	s := &mixSetup{opt: mixReplayOptions{searchProfile: input}, pools: mixPools{search: pools, words: []string{"queue", "pool", "lane"}}}

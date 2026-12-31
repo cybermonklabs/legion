@@ -182,13 +182,14 @@ func renderStandInsMarkdown(b *strings.Builder, s *stepStandIns, measures []meas
 }
 
 type reportBackground struct {
-	Start           *backgroundFile         `json:"start"`
-	End             *backgroundFile         `json:"end"`
-	Prewindow       *reportPrewindow        `json:"prewindow,omitempty"`
-	Webhooks        *webhooksSummary        `json:"webhooks,omitempty"`
-	CompactionSweep *compactionSweepReading `json:"compaction_sweep,omitempty"`
-	UpkeepRecount   *upkeepRecountReading   `json:"upkeep_recount,omitempty"`
-	OneSourceSeed   *copyOneSourceSeed      `json:"one_source_seed,omitempty"`
+	Start            *backgroundFile         `json:"start"`
+	End              *backgroundFile         `json:"end"`
+	Prewindow        *reportPrewindow        `json:"prewindow,omitempty"`
+	PrewindowNotPart string                  `json:"prewindow_not_part,omitempty"`
+	Webhooks         *webhooksSummary        `json:"webhooks,omitempty"`
+	CompactionSweep  *compactionSweepReading `json:"compaction_sweep,omitempty"`
+	UpkeepRecount    *upkeepRecountReading   `json:"upkeep_recount,omitempty"`
+	OneSourceSeed    *copyOneSourceSeed      `json:"one_source_seed,omitempty"`
 }
 
 func renderLayoutMarkdown(b *strings.Builder, l *stepLayout) {
@@ -364,7 +365,22 @@ func renderScheduleMarkdown(b *strings.Builder, s *mixScheduleRecord) {
 	}
 	fmt.Fprint(b, "\n## Schedule\n\n")
 	fmt.Fprintf(b, "File `%s`, SHA-256 `%s`.\n\n", s.Name, s.SHA256)
-	fmt.Fprintf(b, "Source hour %s; start minute %d. Busiest minute %d: %d requests, factor %.9g.\n\n", s.Hour.UTC().Format(time.RFC3339), s.StartMinute, s.BusiestMinute, s.BusiestCount, s.BusiestFactor)
+	at := func(minute int) string {
+		return s.Hour.UTC().Add(time.Duration(minute) * time.Minute).Format(time.RFC3339)
+	}
+	fmt.Fprintf(b, "Source hour %s; start minute %d. Busiest minute %d, %s: %d requests, factor %.9g.\n\n", at(0), s.StartMinute, s.BusiestMinute, at(s.BusiestMinute), s.BusiestCount, s.BusiestFactor)
+	switch {
+	case !s.MinutesChecked:
+		fmt.Fprint(b, "No minute was checked for downtime or lost log lines, so none was filled.\n\n")
+	case len(s.Filled) == 0:
+		fmt.Fprint(b, "Each minute was checked for downtime and lost log lines, and none was filled.\n\n")
+	default:
+		fmt.Fprint(b, "Filled minutes, missing or down in production, each sent at factor 1, the mean of the other minutes:\n\n| minute | at | requests counted | why |\n| ---: | --- | ---: | --- |\n")
+		for _, f := range s.Filled {
+			fmt.Fprintf(b, "| %d | %s | %d | %s |\n", f.Minute, at(f.Minute), f.Count, f.Why)
+		}
+		fmt.Fprintln(b)
+	}
 	fmt.Fprintln(b, "Arrivals are attributed to their scheduled source minute, excluding warm-up. Sent counts transport-confirmed requests; offered minus dropped also includes requests that failed before transmission.")
 	fmt.Fprint(b, "\n| minute | at | factor | seconds | offered | dropped | sent |\n| ---: | --- | ---: | ---: | ---: | ---: | ---: |\n")
 	for _, m := range s.Minutes {

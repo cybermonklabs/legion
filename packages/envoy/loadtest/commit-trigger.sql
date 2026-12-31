@@ -6,7 +6,9 @@
 -- inserting transaction, so pg_xact_commit_timestamp(xmin) of that row is the event's commit time
 -- (track_commit_timestamp = on). It runs inside the transaction, and the commit-order lock, that
 -- it measures: one small insert, no round trip. Events without a marker (the seed's, Dispatch's
--- own) insert nothing.
+-- own) insert nothing, and so does an issue.updated or issue.closed whose changed names no title: its
+-- payload holds the issue's title, and with it the marker of the write that set that title. A board
+-- move to the place that the issue already has names no field at all.
 --
 -- A handoff.recorded carries the handoff's id, not its body, so its marker is the first in the body
 -- of the handoffs row that id names, which the server inserts in the same transaction before it
@@ -40,6 +42,9 @@ language plpgsql as $$
 declare
   found_marker text;
 begin
+  if new.type in ('issue.updated', 'issue.closed') and not new.payload->'changed' ? 'title' then
+    return null;
+  end if;
   found_marker := substring(new.payload::text from 'lgm[0-9]+x');
   if found_marker is null and new.type = 'handoff.recorded' then
     select substring(h.body from 'lgm[0-9]+x') into found_marker

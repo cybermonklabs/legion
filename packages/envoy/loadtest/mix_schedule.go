@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,13 +11,17 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 )
 
-const mixScheduleSchema = 1
+const (
+	mixScheduleSchema    = 1
+	mixScheduleFilledMax = 60*(100-mixWeekCoveredPercent)/100 + mixWeekHourDownMax
+)
 
 type mixScheduleSource struct {
 	View      string `json:"view"`
@@ -27,15 +32,25 @@ type mixScheduleSource struct {
 }
 
 type mixScheduleDocument struct {
-	Schema        int               `json:"schema"`
-	Hour          time.Time         `json:"hour"`
-	Source        mixScheduleSource `json:"source"`
-	Counts        []int64           `json:"counts"`
-	Total         int64             `json:"total"`
-	Mean          float64           `json:"mean"`
-	Factors       []float64         `json:"factors"`
-	BusiestMinute int               `json:"busiest_minute"`
+	Schema         int                 `json:"schema"`
+	Hour           time.Time           `json:"hour"`
+	Source         mixScheduleSource   `json:"source"`
+	MinutesChecked bool                `json:"minutes_checked"`
+	Filled         []mixScheduleFilled `json:"filled,omitempty"`
+	Counts         []int64             `json:"counts"`
+	Total          int64               `json:"total"`
+	Mean           float64             `json:"mean"`
+	Factors        []float64           `json:"factors"`
+	BusiestMinute  int                 `json:"busiest_minute"`
 }
+
+type mixScheduleFilled struct {
+	Minute int    `json:"minute"`
+	Count  int64  `json:"count"`
+	Why    string `json:"why"`
+}
+
+type mixShortMinutes func(ctx context.Context, from time.Time, lines []int64) ([]mixWeekMinute, error)
 
 type mixScheduleInput struct {
 	name, sha256 string
@@ -43,21 +58,100 @@ type mixScheduleInput struct {
 }
 
 func (d *mixScheduleDocument) derive() {
-	d.Total, d.BusiestMinute = 0, 0
-	for i, n := range d.Counts {
+	d.Total = 0
+	for _, n := range d.Counts {
 		d.Total += n
-		if n > d.Counts[d.BusiestMinute] {
-			d.BusiestMinute = i
-		}
 	}
-	d.Mean = float64(d.Total) / 60
+	d.Mean, d.BusiestMinute = d.unfilled()
 	d.Factors = make([]float64, len(d.Counts))
-	if d.Total == 0 {
+	if d.Mean == 0 {
 		return
 	}
-	for i, n := range d.Counts {
-		d.Factors[i] = float64(n) / d.Mean
+	for i := range d.Counts {
+		d.Factors[i] = d.factor(i, d.Mean)
 	}
+}
+
+func (d *mixScheduleDocument) isFilled(minute int) bool {
+	return slices.ContainsFunc(d.Filled, func(f mixScheduleFilled) bool { return f.Minute == minute })
+}
+
+func (d *mixScheduleDocument) unfilled() (mean float64, busiest int) {
+	var sum int64
+	busiest = -1
+	for i, n := range d.Counts {
+		if d.isFilled(i) {
+			continue
+		}
+		sum += n
+		if busiest < 0 || n > d.Counts[busiest] {
+			busiest = i
+		}
+	}
+	return float64(sum) / float64(len(d.Counts)-len(d.Filled)), busiest
+}
+
+func (d *mixScheduleDocument) factor(minute int, mean float64) float64 {
+	if d.isFilled(minute) {
+		return 1
+	}
+	return float64(d.Counts[minute]) / mean
+}
+
+func (d *mixScheduleDocument) checkMinutes(ctx context.Context, down []mixWeekMinute, short mixShortMinutes) error {
+	lost, err := short(ctx, d.Hour, d.Counts)
+	if err != nil {
+		return fmt.Errorf("the comparison of its lines with the request counter: %w", err)
+	}
+	out := slices.Clone(down)
+	for _, m := range lost {
+		if i := slices.IndexFunc(out, func(o mixWeekMinute) bool { return o.Minute == m.Minute }); i >= 0 {
+			out[i].Why += "; " + m.Why
+		} else {
+			out = append(out, m)
+		}
+	}
+	slices.SortFunc(out, func(a, b mixWeekMinute) int { return cmp.Compare(a.Minute, b.Minute) })
+	if len(out) > mixScheduleFilledMax {
+		names := make([]string, len(out))
+		for i, m := range out {
+			names[i] = fmt.Sprintf("minute %d (%s)", m.Minute, m.Why)
+		}
+		return fmt.Errorf("%d of its minutes are missing or down, more than %d: %s", len(out), mixScheduleFilledMax, strings.Join(names, ", "))
+	}
+	d.fill(out)
+	return nil
+}
+
+func (d *mixScheduleDocument) fill(out []mixWeekMinute) {
+	d.MinutesChecked = true
+	for _, m := range out {
+		d.Filled = append(d.Filled, mixScheduleFilled{Minute: m.Minute, Count: d.Counts[m.Minute], Why: m.Why})
+	}
+}
+
+func (d *mixScheduleDocument) checkFilled() (field, reason string) {
+	switch {
+	case len(d.Filled) == 0:
+		return "", ""
+	case !d.MinutesChecked:
+		return "filled", "names a minute, and minutes_checked is false"
+	case len(d.Filled) > mixScheduleFilledMax:
+		return "filled", fmt.Sprintf("names %d minutes; an hour with more than %d minutes missing or down shapes no run", len(d.Filled), mixScheduleFilledMax)
+	}
+	last := -1
+	for i, f := range d.Filled {
+		switch at := fmt.Sprintf("filled[%d]", i); {
+		case f.Minute <= last || f.Minute > 59:
+			return at, fmt.Sprintf("names minute %d; its minutes are 0 to 59, each once and in order", f.Minute)
+		case f.Why == "":
+			return at, "gives no reason"
+		case f.Count != d.Counts[f.Minute]:
+			return at, fmt.Sprintf("gives the count %d, and counts[%d] is %d", f.Count, f.Minute, d.Counts[f.Minute])
+		}
+		last = f.Minute
+	}
+	return "", ""
 }
 
 func readMixSchedule(path string) (*mixScheduleInput, error) {
@@ -85,7 +179,6 @@ func readMixSchedule(path string) (*mixScheduleInput, error) {
 		return refuse("source.complete", "is false: a page of the hour was not read")
 	}
 	var sum int64
-	busiest := 0
 	for i, n := range d.Counts {
 		if n < 0 {
 			return refuse(fmt.Sprintf("counts[%d]", i), fmt.Sprintf("is %d, below 0", n))
@@ -94,25 +187,25 @@ func readMixSchedule(path string) (*mixScheduleInput, error) {
 			return refuse("counts", "sum past the largest integer")
 		}
 		sum += n
-		if n > d.Counts[busiest] {
-			busiest = i
-		}
 	}
-	switch {
-	case d.Total != sum:
+	if d.Total != sum {
 		return refuse("total", fmt.Sprintf("is %d, not the counts' sum %d", d.Total, sum))
-	case sum == 0:
-		return refuse("total", "is 0: an hour with no requests has no schedule")
 	}
-	mean := float64(sum) / 60
+	if field, reason := d.checkFilled(); field != "" {
+		return refuse(field, reason)
+	}
+	mean, busiest := d.unfilled()
+	if mean == 0 {
+		return refuse("total", fmt.Sprintf("is %d, with no request in a minute that is not filled: such an hour has no schedule", sum))
+	}
 	for i, f := range d.Factors {
-		want := float64(d.Counts[i]) / mean
+		want := d.factor(i, mean)
 		if !finite(f) || f < 0 || math.Abs(f-want) > 1e-9*want {
-			return refuse(fmt.Sprintf("factors[%d]", i), fmt.Sprintf("is %g, not counts[%d] / (total / 60) = %g", f, i, want))
+			return refuse(fmt.Sprintf("factors[%d]", i), fmt.Sprintf("is %g, not %g: a filled minute has the factor 1, and another its count divided by the mean of the minutes that are not filled", f, want))
 		}
 	}
 	if d.BusiestMinute != busiest {
-		return refuse("busiest_minute", fmt.Sprintf("is %d, not %d, the first minute of the largest count", d.BusiestMinute, busiest))
+		return refuse("busiest_minute", fmt.Sprintf("is %d, not %d, the first minute of the largest count among those that are not filled", d.BusiestMinute, busiest))
 	}
 	d.Hour = d.Hour.UTC()
 	return &mixScheduleInput{name: filepath.Base(path), sha256: sha256Hex(b), doc: d}, nil
@@ -146,7 +239,7 @@ func parseMixScheduleHours(list string, from time.Time) ([]time.Time, error) {
 	return hours, nil
 }
 
-func captureMixSchedule(ctx context.Context, lr *loggingReader, view string, hour time.Time) (mixScheduleDocument, error) {
+func captureMixSchedule(ctx context.Context, lr *loggingReader, view string, hour time.Time, week *mixWeek, short mixShortMinutes) (mixScheduleDocument, error) {
 	d := mixScheduleDocument{Schema: mixScheduleSchema, Hour: hour, Counts: make([]int64, 60),
 		Source: mixScheduleSource{View: view, Filter: requestFilter + " " + timeFilter(hour, hour.Add(time.Hour))}}
 	pages, lines := lr.pages, lr.lines
@@ -157,6 +250,11 @@ func captureMixSchedule(ctx context.Context, lr *loggingReader, view string, hou
 		return true
 	})
 	d.Source.PagesRead, d.Source.Lines, d.Source.Complete = lr.pages-pages, lr.lines-lines, err == nil
+	if err == nil && week != nil {
+		if choice, other := week.choiceOf(hour); other == nil {
+			err = d.checkMinutes(ctx, choice.out, short)
+		}
+	}
 	d.derive()
 	return d, err
 }
@@ -206,6 +304,17 @@ func (in *mixScheduleInput) checkDay(doc mixDocument) error {
 	if in.doc.Hour.Before(doc.Source.From) || !in.doc.Hour.Before(doc.Source.To) {
 		return fmt.Errorf("-schedule %s: its hour %s is outside the mix's day, %s to %s", in.name, in.doc.Hour.Format(time.RFC3339), doc.Source.From.Format(time.RFC3339), doc.Source.To.Format(time.RFC3339))
 	}
+	if doc.Agents == nil {
+		return nil
+	}
+	switch hour := doc.Agents.Hour.UTC(); {
+	case !in.doc.Hour.Equal(hour):
+		return fmt.Errorf("-schedule %s: its hour is %s, and -mix holds a load by agents of the hour %s", in.name, in.doc.Hour.Format(time.RFC3339), hour.Format(time.RFC3339))
+	case doc.Agents.ScheduleSHA256 == "":
+		return fmt.Errorf("-schedule %s: -mix holds a load by agents that names no schedule", in.name)
+	case in.sha256 != doc.Agents.ScheduleSHA256:
+		return fmt.Errorf("-schedule %s has SHA-256 %s, and -mix holds a load by agents that the schedule of SHA-256 %s shapes", in.name, in.sha256, doc.Agents.ScheduleSHA256)
+	}
 	return nil
 }
 
@@ -220,12 +329,13 @@ func runScheduleCheck(args []string, w io.Writer) error {
 	fs := newCommandFlagSet("schedule-check", "-schedule <file> -mix <file> [flags]",
 		"Checks a schedule against a saved-mix run's flags as loadgen run and replay-plan -source mix do, with no copy record and no stack:\n"+
 			"the file's own fields, the window from -schedule-start-minute inside the schedule's hour, that hour inside the mix's day,\n"+
-			"and -mix-hour day or an HH other than that hour. -mix-hour peak is taken unchecked: the mix's busiest hour counts only\n"+
-			"the routes the copy can send, so replay-plan -source mix with the copy's -copy checks it.")
-	schedulePath := fs.String("schedule", "", "the schedule, schedule-<day>T<HH>.json of loadgen mix-fetch -schedule-hours (required)")
+			"and -mix-hour day or an HH other than that hour. A load by agents takes only the schedule whose SHA-256 it names, of its own hour.\n"+
+			"-mix-hour peak is taken unchecked: the mix's busiest hour counts only the routes the copy can send, so replay-plan -source mix\n"+
+			"with the copy's -copy checks it.")
+	schedulePath := fs.String("schedule", "", "the schedule, schedule-<day>T<HH>.json of loadgen mix-fetch -schedule-hours or -whole-hour (required)")
 	start := fs.Int("schedule-start-minute", 0, "the source minute, 0 to 59, the measured window starts at")
 	duration := fs.Duration("duration", 180*time.Second, "the measured window; it must end inside the schedule's hour")
-	mixPath := fs.String("mix", "", "the saved mix, mix-<day>.json of loadgen mix-fetch (required)")
+	mixPath := fs.String("mix", "", "the saved mix, mix-<day>.json of loadgen mix-fetch, or the load by agents, mix-agents-<day>T<HH>.json of loadgen mix-agents (required)")
 	hour := fs.String("mix-hour", "", "the run's -mix-hour: HH must be the schedule's hour, day is refused, peak is not checked (default: the schedule's hour)")
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
@@ -287,14 +397,16 @@ type mixScheduleMinute struct {
 }
 
 type mixScheduleRecord struct {
-	Name          string              `json:"name"`
-	SHA256        string              `json:"sha256"`
-	Hour          time.Time           `json:"hour"`
-	StartMinute   int                 `json:"start_minute"`
-	BusiestMinute int                 `json:"busiest_minute"`
-	BusiestCount  int64               `json:"busiest_count"`
-	BusiestFactor float64             `json:"busiest_factor"`
-	Minutes       []mixScheduleMinute `json:"minutes"`
+	Name           string              `json:"name"`
+	SHA256         string              `json:"sha256"`
+	Hour           time.Time           `json:"hour"`
+	StartMinute    int                 `json:"start_minute"`
+	BusiestMinute  int                 `json:"busiest_minute"`
+	BusiestCount   int64               `json:"busiest_count"`
+	BusiestFactor  float64             `json:"busiest_factor"`
+	MinutesChecked bool                `json:"minutes_checked"`
+	Filled         []mixScheduleFilled `json:"filled,omitempty"`
+	Minutes        []mixScheduleMinute `json:"minutes"`
 }
 
 type mixPlanScheduleMinute struct {
@@ -321,7 +433,8 @@ func (s *mixSetup) scheduleRecord(duration time.Duration) *mixScheduleRecord {
 	}
 	d := &in.doc
 	out := &mixScheduleRecord{Name: in.name, SHA256: in.sha256, Hour: d.Hour, StartMinute: s.opt.scheduleStart,
-		BusiestMinute: d.BusiestMinute, BusiestCount: d.Counts[d.BusiestMinute], BusiestFactor: d.Factors[d.BusiestMinute]}
+		BusiestMinute: d.BusiestMinute, BusiestCount: d.Counts[d.BusiestMinute], BusiestFactor: d.Factors[d.BusiestMinute],
+		MinutesChecked: d.MinutesChecked, Filled: d.Filled}
 	for m := s.opt.scheduleStart; duration > 0 && m < len(d.Factors); m++ {
 		span := min(duration, time.Minute)
 		out.Minutes = append(out.Minutes, mixScheduleMinute{Minute: m, At: d.Hour.Add(time.Duration(m) * time.Minute), Factor: d.Factors[m], Seconds: span.Seconds()})

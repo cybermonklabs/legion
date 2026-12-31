@@ -248,18 +248,18 @@ func TestTheJudgesExitStatusTellsAVerdictFromAJudgeThatJudgedNothing(t *testing.
 func TestTheLiveSessionsAreTheListenersAtTheWindowsEnd(t *testing.T) {
 	t.Parallel()
 	sum := summary{Mix: &mixRecord{Sessions: 23_000}, Sessions: sessionsSummary{Registered: 30_000, ActiveAtWindowEnd: new(int64(22_000))}}
-	f := loadFactsOf(metaFile{}, sum, mixDocument{}, winStart, winStart.Add(time.Hour))
+	f := loadFactsOf(metaFile{}, sum, winStart, winStart.Add(time.Hour))
 	if f.SessionsHeld == nil || *f.SessionsHeld != 22_000 {
 		t.Errorf("sessions held %v, want the listener's 22,000, not the 30,000 registrations", shown(f.SessionsHeld))
 	}
 	sum.Sessions.ActiveAtWindowEnd, sum.Sessions.ActiveError = nil, "GET listener/metrics: connection refused"
-	ms := runJudgeMeasures(judgeInput{Window: windowSeries{Delta: map[string]float64{}}, Load: loadFactsOf(metaFile{}, sum, mixDocument{}, winStart, winStart.Add(time.Hour)), Floors: floorsTenfold})
+	ms := runJudgeMeasures(judgeInput{Window: windowSeries{Delta: map[string]float64{}}, Load: loadFactsOf(metaFile{}, sum, winStart, winStart.Add(time.Hour)), Floors: floorsTenfold})
 	for _, id := range []string{measureLoadLiveSessions, measureLoadSessionsScheduled} {
 		if m := measureByID(t, ms, id); m.State != measureUnmeasured || m.Value != nil || !strings.Contains(m.Reason, "connection refused") {
 			t.Errorf("%s with no reading is %+v, want unmeasured with the reason", id, m)
 		}
 	}
-	unread := loadFactsOf(metaFile{}, sum, mixDocument{}, winStart, winStart.Add(time.Hour))
+	unread := loadFactsOf(metaFile{}, sum, winStart, winStart.Add(time.Hour))
 	unread.Subscribers, unread.SubscribersReason = prSubscribersHeld(prSubscribersRecord{Sessions: make([]prSubscriberRecord, 740)}, winStart.Add(time.Hour))
 	ms = runJudgeMeasures(judgeInput{Window: windowSeries{Delta: map[string]float64{}}, Load: unread, Floors: floorsTenfold})
 	for _, id := range []string{measureLoadLiveSessions, measureLoadSessionsScheduled} {
