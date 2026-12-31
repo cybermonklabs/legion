@@ -47,7 +47,7 @@ func TestEachPlacementOfASessionInBothRules(t *testing.T) {
 		{
 			session: "credential-of-an-outsider", person: alice,
 			placed: []string{`insert into agent_sessions (id, target_project_keys) values ('credential-of-an-outsider', '{PRIV}')`},
-			hidden: answers{alice: true}, content: answers{alice: true, carol: true},
+			hidden: answers{alice: true}, content: answers{carol: true},
 		},
 		{
 			session: "public", person: alice,

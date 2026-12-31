@@ -66,7 +66,7 @@ func newPublicRig(t *testing.T, tracer pgx.QueryTracer, noticeLost bool) *privac
 	for _, login := range []string{bob, carol, dave} {
 		testserver.SeedMember(t, rig.Database, *api.ServerDepsForTest(rig.Served), login, "full", "OPEN")
 	}
-	for agent, placed := range map[string][2]string{vaultAgent: {"VAULT", bob}, openAgent: {"OPEN", carol}} {
+	for agent, placed := range map[string][2]string{vaultAgent: {"VAULT", bob}, openAgent: {"OPEN", bob}} {
 		apitest.SeedSession(t, rig.Database, agent, placed[0])
 		apitest.SeedExec(t, rig.Database, "tie the agent to "+placed[1], `insert into session_owners (session_id, login) values ($1, $2)`, agent, placed[1])
 		rig.source.SetReplay(agent, agentstream.Frame(vaultFrame))
@@ -371,6 +371,78 @@ func TestTheFeedKeepsBackWhatTheRowRuleKeepsForReadersOfEveryProject(t *testing.
 	}
 }
 
+func TestAnEventThatDoesNotDecodeReachesOnlyTheReadersOfWhatItNames(t *testing.T) {
+	t.Parallel()
+	rig := newPrivacyRig(t, nil, false)
+	child := func(key string) model.Event {
+		return model.Event{IssueKey: &rig.public, Type: contracts.DispatchChildStatus, Payload: model.ChildStatusEventPayload{ChildKey: key}}
+	}
+	result := func(key string) model.Event {
+		return model.Event{IssueKey: &rig.public, Type: "result.recorded", Payload: model.CheckResultEventPayload{Issue: key, CheckIssue: rig.public}}
+	}
+	agentMark := func(login string) model.Event {
+		return model.Event{Type: model.UserAgentStateUpdatedEventType, Payload: model.UserAgentStateEventPayload{Login: login, SessionID: vaultAgent}}
+	}
+	const agentMarkPayload = `{"login":%q,"session_id":%q,"SESSION_ID":7}`
+	readers := map[string][]*feedPage{}
+	for _, login := range []string{bob, carol, dave} {
+		readers[login] = []*feedPage{rig.open(t, login), rig.open(t, login)}
+	}
+	rig.changeAccess(t, func(t *testing.T, rig *privacyRig) { rig.setMemberKind(t, dave, model.MemberRestricted) })
+	since := apitest.EventHead(t, rig.Database)
+	for _, pages := range readers {
+		pages[0].subscribe(t, nil)
+	}
+	stored := map[int64]writtenEvent{}
+	for _, broken := range []struct {
+		writtenEvent
+		payload string
+	}{
+		{writtenEvent{"a hidden child", child(rig.vault), false, false}, fmt.Sprintf(`{"child_key":%q,"to":[%q]}`, rig.vault, vaultWords)},
+		{writtenEvent{"a result on a hidden issue", result(rig.vault), false, false}, fmt.Sprintf(`{"issue":%q,"role":[%q]}`, rig.vault, vaultWords)},
+		{writtenEvent{"a child whose key is no text", child(rig.vault), false, false}, fmt.Sprintf(`{"child_key":[%q],"to":%q}`, rig.vault, vaultWords)},
+		{writtenEvent{"a result that names no issue", result(rig.vault), false, false}, fmt.Sprintf(`{"role":[%q]}`, vaultWords)},
+		{writtenEvent{"a public child", child(rig.public), true, true}, fmt.Sprintf(`{"child_key":%q,"to":[]}`, rig.public)},
+		{writtenEvent{"a result on a public issue", result(rig.public), true, true}, fmt.Sprintf(`{"issue":%q,"role":[]}`, rig.public)},
+		{writtenEvent{"a limited member's own mark", issueMark(dave), true, true}, fmt.Sprintf(`{"login":%q,"changed":7}`, dave)},
+		{writtenEvent{"another person's mark", issueMark(carol), true, false}, fmt.Sprintf(`{"login":%q,"changed":7}`, carol)},
+		{writtenEvent{"a limited member's own read of a thread", threadMark(dave), true, true}, fmt.Sprintf(`{"login":%q,"thread_id":7}`, dave)},
+		{writtenEvent{"another person's read of a thread", threadMark(carol), true, false}, fmt.Sprintf(`{"login":%q,"thread_id":7}`, carol)},
+		{writtenEvent{"a limited member's own mark on a hidden agent", agentMark(dave), false, true}, fmt.Sprintf(agentMarkPayload, dave, vaultAgent)},
+		{writtenEvent{"a full member's own mark on a hidden agent", agentMark(carol), true, false}, fmt.Sprintf(agentMarkPayload, carol, vaultAgent)},
+	} {
+		if _, err := model.DecodeEventPayload(broken.event.Type, []byte(broken.payload)); err == nil {
+			t.Fatalf("%s decodes: %s", broken.name, broken.payload)
+		}
+		rig.write(t, "store "+broken.name, func(tx pgx.Tx, broker *events.Broker, by model.Actor) error {
+			broken.event.Actor = by
+			event, err := broker.Append(t.Context(), tx, broken.event)
+			if err != nil {
+				return err
+			}
+			stored[event.ID] = broken.writtenEvent
+			_, err = tx.Exec(t.Context(), `update events set payload = $2 where id = $1`, event.ID, broken.payload)
+			return err
+		})
+	}
+	last := apitest.SeedEvents(t, rig.Database, rig.public, 1, 0)
+	for login, pages := range readers {
+		pages[1].subscribe(t, &since)
+		for at, page := range pages {
+			got := page.through(t, last)
+			for id, broken := range stored {
+				may := map[string]bool{bob: true, carol: broken.full, dave: broken.limited}[login]
+				if gets := slices.Contains(got, id); gets != may {
+					t.Errorf("%s, replayed %t, got %s that does not decode: %t, want %t", login, at == 1, broken.name, gets, may)
+				}
+			}
+			if page.names(vaultWords) != (login == bob) {
+				t.Errorf("%s, replayed %t, got VAULT's words: %t, want them for bob alone", login, at == 1, page.names(vaultWords))
+			}
+		}
+	}
+}
+
 func TestQueuedEventsAreReadAgainAsTheReaderNowSeesThem(t *testing.T) {
 	t.Parallel()
 	comment := func(rig *privacyRig) model.Event {
@@ -478,12 +550,13 @@ func TestAPersonalTokenReadsItsPersonsAgentOnlyWhereItListsTheProject(t *testing
 		opens    bool
 	}{
 		{"lists VAULT", []string{"VAULT"}, true},
+		{"lists OPEN", []string{"OPEN"}, false},
 		{"lists no project", []string{}, false},
 	} {
 		token := apitest.MintListingToken(t, rig.Handler, bob, tc.name, tc.projects)
-		client := rig.DialBuild(t, "dev", apitest.WithBearer(token))
 		answers := map[string][]string{}
-		for _, agent := range []string{absentAgent, vaultAgent} {
+		for _, agent := range []string{absentAgent, vaultAgent, openAgent} {
+			client := rig.DialBuild(t, "dev", apitest.WithBearer(token))
 			client.SubscribeAgent(t, agent, agent)
 			got := []string{client.AgentFrame(t, agent, apiMoveAccess.AgentEventResponderForTest)}
 			for _, version := range []string{"/api/v1", "/api/v2"} {
@@ -495,8 +568,11 @@ func TestAPersonalTokenReadsItsPersonsAgentOnlyWhereItListsTheProject(t *testing
 			answers[agent] = got
 		}
 		seen, absent := answers[vaultAgent], answers[absentAgent]
-		if opens := seen[0] == responding && strings.Count(strings.Join(seen, "\n"), vaultWords) == 2; opens != tc.opens {
-			t.Errorf("bob's agent opened for his token that %s: %t, want %t:\n%s", tc.name, opens, tc.opens, strings.Join(seen, "\n"))
+		for agent, want := range map[string]bool{vaultAgent: tc.opens, openAgent: true} {
+			got := answers[agent]
+			if opens := got[0] == responding && strings.Count(strings.Join(got, "\n"), vaultWords) == 2; opens != want {
+				t.Errorf("bob's agent %s opened for his token that %s: %t, want %t:\n%s", agent, tc.name, opens, want, strings.Join(got, "\n"))
+			}
 		}
 		if !tc.opens && !slices.Equal(seen, absent) {
 			t.Errorf("bob's token that %s got\n%s\nwant what an absent agent answers\n%s", tc.name, strings.Join(seen, "\n"), strings.Join(absent, "\n"))

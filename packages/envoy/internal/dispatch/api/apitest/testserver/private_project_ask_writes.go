@@ -78,7 +78,7 @@ func (rig *PrivateProjectRig) FileTwins(t *testing.T) string {
 func (rig *PrivateProjectRig) FileSessionToken() string {
 	token := "the conversation's own session's token"
 	answer := apitest.LiveNamedToken(rig.Caller.Jkt)
-	answer.Session, answer.Person = apitest.ConversationSession, apitest.ListedPerson
+	answer.Session, answer.Person, answer.Projects = apitest.ConversationSession, apitest.ListedPerson, []string{apitest.PrivateTestProject}
 	rig.Broker.Says(token, answer)
 	return token
 }
