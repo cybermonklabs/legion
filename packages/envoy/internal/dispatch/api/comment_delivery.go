@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -136,7 +137,7 @@ func (s *server) prepareDeliveryAudience(ctx context.Context, d resolvedDelivery
 	}
 	frame, err := s.sessionAudienceFrame(ctx, d.frame, session)
 	if err != nil {
-		slog.Error("dispatch: filter session delivery audience", "error", err)
+		slog.Error("dispatch: filter session delivery audience", apirefusal.LogFields(err)...)
 		return preparedDelivery{}, sendOutcome{failure: "could not read the receiving session's audience"}
 	}
 	d.frame = frame
@@ -307,7 +308,9 @@ func (s *server) keptRoleHolder(ctx context.Context, target string) (keptRoleRep
 		return keptRoleReplier{}, nil
 	}
 	if err != nil {
-		return keptRoleReplier{}, core.Errorf(apicode.EnvoyUnavailable, "%s", err.Error())
+		slog.Warn("dispatch: the Envoy listener did not say who holds a role",
+			append([]any{"code", apicode.EnvoyUnavailable.Name(), "operation", core.RouteName(ctx), "role", role}, apirefusal.LogFields(err)...)...)
+		return keptRoleReplier{}, core.Errorf(apicode.EnvoyUnavailable, "the Envoy listener did not say who holds %s", role)
 	}
 	if holder.State != dispatchenvoy.StateLive {
 		return keptRoleReplier{}, nil
@@ -1068,12 +1071,17 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if input.Error != nil {
+		errorAuthor, err := json.Marshal(actor)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 		updated, err := core.ScanCommentDelivery(tx.QueryRow(r.Context(), `
 			update comment_deliveries
-			set state = 'failed', error = $4
+			set state = 'failed', error = $4, error_author = $5
 			where comment_id = $1 and target = $2 and attempt = $3
 			returning `+inboxsql.CommentDeliveryColumns,
-			comment.ID, attempt.Target, input.Attempt, *input.Error,
+			comment.ID, attempt.Target, input.Attempt, *input.Error, errorAuthor,
 		))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)

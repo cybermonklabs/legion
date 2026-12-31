@@ -17,14 +17,16 @@ import (
 )
 
 // SearchNameWords is the one normalization of the name field: the words of text in lower case,
-// with each `-`, `_` and `.` read as a space, each run of white space read as one space, and no
-// space at either end. Every stored name goes through it (SearchNameOfIssue,
+// with each `-`, `_`, `.` and `/` read as a space, each run of white space read as one space, and
+// no space at either end. Every stored name goes through it (SearchNameOfIssue,
 // SearchNameOfDocument), and so must a query's typed name, so that `Infra_Controller` and
-// `infra-controller` are the one name `infra controller`.
+// `infra-controller` are the one name `infra controller`. PostgreSQL's parser reads
+// "dispatch/legion" or "main.go" as one token, so a name left whole there would match none of its
+// words.
 func SearchNameWords(text string) string {
 	words := strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
 		switch r {
-		case '-', '_', '.':
+		case '-', '_', '.', '/':
 			return true
 		}
 		return unicode.IsSpace(r)
@@ -349,9 +351,9 @@ type bm25CountsFillBatchResult struct {
 // migration 20261218160046. The batch's scan and write also call search_items_bm25_min_bytes and
 // search_items_bm25_terms_of, and the fingerprint again, and their errors do not pass through it: a
 // missing search_items_bm25_min_bytes or search_items_bm25_terms_of, or a function dropped after
-// the reopen, fails the batch, which the fill logs and tries again after its retry, five minutes
-// (api's bm25CountsFillRetry). A fingerprint already missing at the reopen fails the reopen, which
-// stops the fill.
+// the reopen, fails the batch, which the fill logs and tries again at its next look, about a
+// minute later (api.RunSearchCounts). A fingerprint already missing at the reopen fails the reopen,
+// which stops the fill.
 var ErrBM25CountsFillGone = errors.New("the BM25 counts fill cannot read its progress row, or a table or function it uses is missing")
 
 const (
@@ -381,9 +383,10 @@ const reopenStaleBM25CountsFillQuery = `
 
 // ReopenStaleBM25CountsFill reopens a finished fill when the stored counts were computed under
 // another fingerprint: a server major version, a pg_textsearch version, a collation version or a
-// text-search configuration that changed since they were written. The boot calls it before it
-// reads whether the fill is done (api.RunBM25CountsFill), so a fingerprint change repairs itself
-// on the next boot rather than waiting for an operator to reset the record. The ordinary fill
+// text-search configuration that changed since they were written. The boot of a process that runs the
+// BM25 counts fill calls it before it reads whether the fill is done (api.RunSearchCounts), so a
+// fingerprint change repairs itself on the next such boot rather than waiting for an operator to reset
+// the record. The ordinary fill
 // then rewrites each long row whose stamp differs (fillBM25CountsBatch); force stays as it was. A
 // fill still running is left as it is: rows before its cursor that a fingerprint change made stale
 // keep the old stamp until the first boot after the fill finishes, and the read scores them from
@@ -404,9 +407,8 @@ func (s *Store) ReopenStaleBM25CountsFill(ctx context.Context) (bool, error) {
 // FillBM25CountsWhen writes the counts of every long search item that has none or whose stamp
 // differs from the current fingerprint (every long one when the record says force), and deletes
 // those of every item at or below the threshold, in keyset batches that share the worker's lock
-// and commit the cursor with their writes. It calls pause before each batch, which waits while the
-// serving process is busy; an error from pause ends the pass. A pass already finished costs one
-// read of the record and writes no line.
+// and commit the cursor with their writes. It calls pause before each batch; an error from pause
+// ends the pass. A pass already finished costs one read of the record and writes no line.
 func (s *Store) FillBM25CountsWhen(ctx context.Context, pause func(context.Context) error) (int64, error) {
 	done, err := s.BM25CountsFillDone(ctx)
 	if err != nil {

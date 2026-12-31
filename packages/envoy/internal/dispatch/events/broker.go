@@ -213,8 +213,8 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 	storedOpenedEventID := `null::bigint`
 	if takesOpenedEventID {
 		args = append(args, refreshed.ID)
-		storedPayload = `jsonb_set(` + storedPayload + `, '{opened_event_id}', to_jsonb((select min(o.id) from events o
-			where o.type in ` + openedEventTypes + ` and o.payload->>'id' = $` + strconv.Itoa(len(args)) + `)))`
+		storedPayload = `jsonb_set_lax(` + storedPayload + `, '{opened_event_id}', to_jsonb((select min(o.id) from events o
+			where o.type in ` + openedEventTypes + ` and o.payload->>'id' = $` + strconv.Itoa(len(args)) + `)), true, 'return_target')`
 		storedOpenedEventID = `(payload->>'opened_event_id')::bigint`
 	}
 	storedRankRevision := `null::bigint`
@@ -529,7 +529,7 @@ func eventOwnerKey(e model.Event) (string, error) {
 	if owners == 0 {
 		switch payload := e.Payload.(type) {
 		case model.PriorityEventPayload:
-			if e.Type != "priority.updated" || payload.ID == "" {
+			if e.Type != model.PriorityUpdatedEventType || payload.ID == "" {
 				return "", fmt.Errorf("ownerless priority event requires type priority.updated and a priority id")
 			}
 			return "priority:" + payload.ID, nil
@@ -688,8 +688,8 @@ func Quiet(e model.Event) bool {
 		return true
 	case "project.created", "settings.repo_project.updated", "settings.architecture_source.updated",
 		"settings.project_default_assignee.updated", "settings.spec_source.updated",
-		"architecture.synced", "architecture.sync_failed", "user_state.updated", "user_agent_state.updated",
-		"user_thread_state.updated", "decision.kept", "priority.updated",
+		"architecture.synced", "architecture.sync_failed", model.UserStateUpdatedEventType, model.UserAgentStateUpdatedEventType,
+		model.UserThreadStateUpdatedEventType, "decision.kept", model.PriorityUpdatedEventType,
 		"project.access_changed", "access_group.changed", "issue.role_holders_changed", "project.controller_changed",
 		"deploy.written", "merge_bot.group_recorded", "merge_window.stack_lending_changed", wireevents.GitHubRepositoryInvalidatedEvent,
 		model.StepRecordedEventType, model.PlanRecordedEventType, model.IssueEligibilityChangedEventType:
@@ -774,8 +774,6 @@ func resolvedPriorityField(field string) bool {
 
 func (b *Broker) Subscribe() (<-chan model.Event, func()) { return b.stream.Subscribe(brokerBuffer) }
 
-func (b *Broker) SubscriberCount() int { return b.stream.SubscriberCount() }
-
 // CommittedMetric is the counter of the events this process committed, by type.
 const CommittedMetric = "envoy_dispatch_events_committed_total"
 
@@ -817,5 +815,3 @@ func (b *Broker) Publish(e model.Event) {
 	b.Committed(e)
 	b.stream.Publish(e)
 }
-
-func (b *Broker) CloseAll() { b.stream.CloseAll() }
