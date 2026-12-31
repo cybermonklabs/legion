@@ -330,5 +330,8 @@ func markCISupersession(ctx context.Context, pool *store.Pool, check *displaymod
 	if err != nil {
 		return fmt.Errorf("keep the CI authority of check %s at %s in %s: %w", check.BlockID, sha, repo, err)
 	}
+	if err := docs.CheckTransactionSchema(ctx); err != nil {
+		return err
+	}
 	return tx.Commit(ctx)
 }
