@@ -680,6 +680,9 @@ module wayA {
         Map("publish" -> 4, "pause" -> 2, "takeover" -> 2, "lost" -> 1, "cut" -> 1, "ageLog" -> 3, "logRestore" -> 1,
           "rewrite" -> 2)
 
+      else if (p == "cutTwice")
+        Map("publish" -> 4, "rewrite" -> 2, "pause" -> 2, "takeover" -> 2, "cut" -> 2, "ageLog" -> 1)
+
       else if (p == "closeCases") Map("publish" -> 4, "pause" -> 2, "takeover" -> 2, "close" -> 1)
       else if (p == "gapCases")
         Map("publish" -> 4, "rewrite" -> 2, "pause" -> 2, "takeover" -> 2, "lost" -> 1, "ageLog" -> 4, "startLoss" -> 1)
@@ -1115,11 +1118,12 @@ module wayA {
         repeats: Set(), leaks: Set(),
         lateStores: Set(), gaps: Set(), cut: Set(), lookFrom: -1, cutLogs: Set(), signLog: 0, unread: Set(), young: Set(),
         pwt: -1, lost: Set(), unanswered: Set(), told: Set(), asked: Set(), timeTold: Set(), noted: Set(), pageMiss: Set(),
+        atBucketLoss: Set(), looked: Set(), beganNew: false, noGapDue: Set(),
+        placeShown: false, signPlace: -1, readAgain: Set(),
         lostUnread: Set(), rowsHeld: SESSIONS.mapBy(s => if (s == "s1" and began) Set(k4)
           else if (s == "s1" and p == "rowRestored") Set(k1) else Set()), rowBackAt: -1,
         silent: Set(), refused: tuples(REPLICAS, SESSIONS).mapBy(k => 0), alerts: 0, takeoverAt: -1,
-        taken: Set(), runGaps: Set(), atBucketLoss: Set(), looked: Set(), beganNew: false, noGapDue: Set(),
-        placeShown: false, signPlace: -1, readAgain: Set(),
+        taken: Set(), runGaps: Set(),
       },
     }
 
@@ -2733,7 +2737,7 @@ module wayA {
       markAt(k0, s, n) else k0
     val a = mbox.last + 1
     val g = { ...NOCOPY, at: a, sess: s, gen: ses.get(s).gen, prev: if (FAULT == "gap-names-none") 0 else n,
-      st: env.now, gapTo: 1, alone: not(copiesOf(s).exists(x => x.at >= mbox.first)) }
+      st: env.now, gapTo: 1, reason: "row_lost", alone: not(copiesOf(s).exists(x => x.at >= mbox.first)) }
     all {
       active(me), me.role == "owner", me.owe.contains(s), me.pend.get(s).st == "idle",
       not(mbox.full), mbox.lead == mbox.last, not(indexLost(s)),
@@ -3471,7 +3475,7 @@ module wayA {
 
   def rsDuty: bool = RSLISTPROFILES.contains(env.profile)
 
-  def rsLooks: bool = rsDuty or (LEAD_LOOK != "off" and Set("cutCases", "closeCases").contains(env.profile))
+  def rsLooks: bool = rsDuty or (LEAD_LOOK != "off" and Set("cutCases", "cutTwice", "closeCases").contains(env.profile))
   pure def rsCount(c: RSListCopy): int = if (c.newest.seq > 0) c.newest.entry.count else c.lastCount
   pure def rsNamed(l: int, x: RSListed): RSListId =
     val e = x.entry
@@ -7595,6 +7599,7 @@ module wayARuns {
 
 
 
+
   run cutAgedListRestoreCaseTest =
     initProfile("cutCases").then(publish("B")).then(handle("r1", "s1", false)).then(readList("r2", false))
       .then(tick(MAXAGE)).then(reconnectAt("r2", 0)).then(pause("r1")).then(publish("B")).then(pause("r2")).then(resume("r2"))
@@ -7604,6 +7609,7 @@ module wayARuns {
       .then(readIds("r1")).then(readIds("r2")).then(tick(1)).then(tick(LIFE)).then(tick(MIN)).then(tick(MAXAGE))
       .then(tick(MIN)).then(tick(MAXAGE)).then(tick(STALL)).then(tick(LIFE)).then(tick(STALL)).then(reconnectAt("r1", CLOCK))
       .then(reconnectAt("r2", CLOCK)).then(readIds("r2")).then(tick(STALL)).then(tick(MIN)).then(readIds("r1"))
+      .then(handle("r1", "s1", false)).then(pushAny).then(storeAny)
       .then(handle("r1", "s1", false)).then(writeRow("r1", "s1")).then(readList("r2", false)).then(writePlace("r1"))
       .then(readList("r1", true)).then(tick(1)).then(handle("r1", "s1", false))
       .expect(AtLeastOnce and nodes.get("r1").lst.get("s1") != NOLIST and nodes.get("r1").pend.get("s1").st == "out")
@@ -15360,10 +15366,11 @@ module wayAReadService {
       .then(bucketLoss).then(reconnect("r1")).then(readIds("r1")).then(readList("r1", false)).then(takeover("r1"))
 
 
+
   run rsListMissingAfterBucketLossCaseTest =
-    rsStartAfterBucketLoss.then(rsCopy("s1")).then(rsPass("s2")).then(rsCopy("s2"))
+    rsStartAfterBucketLoss.then(missingRowGap("r1", "s1")).then(rsCopy("s1")).then(rsPass("s2")).then(rsCopy("s2"))
       .expect(GapEntryCaused and bkt.bid == 2 and bkt.began == (1, 1)
-        and copiesOf("s1").map(c => (c.reason, c.gapTo)) == Set(("list_missing", 3))
+        and copiesOf("s1").map(c => (c.reason, c.gapTo)) == Set(("row_lost", 1), ("list_missing", 3))
         and copiesOf("s2").map(c => (c.seq, c.gapTo)) == Set((3, 0)))
 
   run rsNoTimeOfEndedEntryCaseTest = rsStartAfterBucketLoss.expect(bkt.pseq == 1 and bkt.logAt == -1)
@@ -15375,7 +15382,7 @@ module wayAReadService {
   run rsSkippedMessageStaysToldCaseTest =
     initProfile("readBucket").then(publish("B")).then(follow("s1", Set("A"))).then(tick(MAXAGE)).then(ageLog)
       .then(bucketLoss).then(reconnect("r1")).then(readIds("r1")).then(readList("r1", false)).then(takeover("r1"))
-      .then(rsCopy("s1")).then(rsPass("s1"))
+      .then(missingRowGap("r1", "s1")).then(rsCopy("s1")).then(rsPass("s1"))
       .then(rsPass("s2")).then(rsCopy("s2")).then(rsPass("s2")).then(wk("r1")).then(rsConnectAt("r1", true, 0))
       .then(rsHeartbeat("r1", rs.replicas.get("r1").connection, "s1", true, true))
       .then(all { rs.beats.size() == 1, nondet x = rs.beats.oneOf() rsBeatAnswer(x) })
@@ -16524,12 +16531,18 @@ module wayAReadService {
   run rsTakeoverOnTheWayOwnCopySwitch = rsTakenOverOnTheWay.expect(rsLossSigned)
 
 
+
+  action rsStoreSession(r: str, s: str): bool = all {
+    wire.exists(w => w.rep == r and w.sess == s and w.stage == "hub"),
+    nondet w = wire.filter(x => x.rep == r and x.sess == s and x.stage == "hub").oneOf()
+      storeApply(w, true, false, false),
+  }
   action rsRefusedFor(s: str): bool =
-    handle("r2", s, false).then(pushAny).then(storeFrom("r2")).then(check("r2", s))
-      .then(if (nodes.get("r2").sc.get(s) == 3) rsHandled("r2", s) else unchangedAll)
+    handle("r2", s, false).then(pushFrom("r2")).then(rsStoreSession("r1", s)).then(rsStoreSession("r2", s))
+      .then(check("r2", s)).then(if (nodes.get("r2").sc.get(s) == 3) rsHandled("r2", s) else unchangedAll)
   action rsTakenOverRefused: bool =
     rsListsPassed("cutCases").then(publish("B")).then(rsPass("s1")).then(rsPass("s2")).then(pushAny).then(pushAny)
-      .then(logCut(2)).then(publish("A")).then(publish("B")).then(r2Takes).then(storeFrom("r1")).then(storeFrom("r1"))
+      .then(logCut(2)).then(publish("A")).then(publish("B")).then(r2Takes)
       .then(rsRefusedFor("s1")).then(rsRefusedFor("s2")).then(rsHandled("r2", "s1")).then(rsHandled("r2", "s2"))
       .then(wk("r2"))
   run rsTakeoverRefusedUnseenSwitch = rsTakenOverRefused.expect(rsLossUnseen)
@@ -16554,9 +16567,10 @@ module wayAReadService {
 
 
 
-  action rsNoLostReady: bool =
-    rsListsPassed("cutCases").then(rewrite("s1")).then(rsPass("s1")).then(rsPass("s2")).then(logCut(2))
+  action rsNoLostReadyIn(profile: str): bool =
+    rsListsPassed(profile).then(rewrite("s1")).then(rsPass("s1")).then(rsPass("s2")).then(logCut(2))
       .then(publish("A")).then(rsNextForBoth("B")).then(r2Takes)
+  action rsNoLostReady: bool = rsNoLostReadyIn("cutCases")
   action rsTakenOverNoLostCopy: bool = rsNoLostReady.then(rsNewOwnerRound)
   run rsTakeoverNoLostCopyUnseenSwitch = rsTakenOverNoLostCopy.expect(rsLossUnseen)
   run rsTakeoverNoLostCopySignedSwitch = rsTakenOverNoLostCopy.expect(rsLossSigned)
@@ -16567,12 +16581,14 @@ module wayAReadService {
   val rsNeedlessStop: bool = not(SignOnlyAfterLoss) and bkt.sign
 
 
+
   action rsRestoredWhole: bool =
     rsListsPassed("cutCases").then(publish("B")).then(rsCopy("s1")).then(logRestore(3)).then(r1Again).then(wk("r1"))
   action rsRestoredLook: bool = rsRestoredWhole.then(rsLookAgain("r1"))
   run rsRestoredLookStopSwitch = rsRestoredLook.expect(rsNeedlessStop)
   run rsRestoredLookNoStopSwitch =
-    rsRestoredLook.then(rsCopy("s2")).then(wk("r1")).expect(rsNoStop and rsNoGaps and bkt.plog == 2 and bkt.pseq == 3)
+    rsRestoredLook.then(rsCopy("s1")).then(rsCopy("s2")).then(wk("r1"))
+      .expect(rsNoStop and rsNoGaps and bkt.plog == 2 and bkt.pseq == 3)
 
   action rsRestoredTaken: bool =
     rsRestoredWhole.then(reconnect("r2")).then(readIds("r2")).then(r2Takes).then(rsCopiesOf("r2", "s1"))
@@ -16612,10 +16628,11 @@ module wayAReadService {
   run rsRecordBoundUnseenGapOrder = rsRecordBound.expect(rsLossUnseen)
 
 
+
   action rsNoLostCopyOnTheWay: bool = rsListsPassed("cutCases").then(rewrite("s1"))
     .then(rsPass("s1")).then(rsPass("s2")).then(logCut(2)).then(publish("A")).then(publish("B"))
     .then(rsPass("s1")).then(rsPass("s2")).then(pushAny).then(pushAny).then(r2Takes)
-    .then(storeFrom("r1")).then(storeFrom("r1")).then(rsRefusedFor("s1")).then(rsRefusedFor("s2"))
+    .then(rsRefusedFor("s1")).then(rsRefusedFor("s2"))
     .then(rsHandled("r2", "s1")).then(rsHandled("r2", "s2")).then(wk("r2"))
   run rsNoLostCopyOnTheWayToldGapOrder = rsNoLostCopyOnTheWay.expect(rsGapTold and bkt.pseq == 4)
   run rsNoLostCopyOnTheWaySignedGapOrder = rsNoLostCopyOnTheWay.expect(rsLossSigned)
@@ -16661,11 +16678,6 @@ module wayAReadService {
   action rsGapAndLateCopy: bool = rsNoLostReady.then(resume("r1")).then(publish("B"))
     .then(handle("r1", "s1", false)).then(pushFrom("r1"))
     .then(handle("r1", "s2", false)).then(pushFrom("r1"))
-  action rsStoreSession(r: str, s: str): bool = all {
-    wire.exists(w => w.rep == r and w.sess == s and w.stage == "hub"),
-    nondet w = wire.filter(x => x.rep == r and x.sess == s and x.stage == "hub").oneOf()
-      storeApply(w, true, false, false),
-  }
   action rsCopyAfterGapFor(s: str): bool = rsHandled("r2", s).then(rsStoreSession("r1", s))
     .then(rsHandled("r2", s)).then(rsHandled("r2", s))
   action rsCopyAfterGap: bool = rsGapAndLateCopy.then(rsCopyAfterGapFor("s1"))

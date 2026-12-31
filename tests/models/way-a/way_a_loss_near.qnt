@@ -108,6 +108,12 @@ module wayALossNearOrders {
   import wayARuns.* from "./way_a"
   import wayAReadService.* from "./way_a"
 
+  def rsUnseenAt(place: int): bool = not(AtLeastOnce) and not(bkt.sign) and bkt.pseq == place
+  val rsGapsGood: bool = rsNoStop and GapEntryCaused and GapOnce and NoRepeat
+
+
+
+
 
   action rsTakenAfterRestore: bool = reconnect("r2").then(readIds("r2")).then(r2Takes).then(rsNewOwnerRound)
 
@@ -115,22 +121,82 @@ module wayALossNearOrders {
 
 
   action rsRestoredLostList: bool =
-    rsRestoredWhole.then(rsCopy("s2")).then(wk("r1")).then(rewrite("s1")).then(rsPass("s1")).then(rsPass("s2"))
-      .then(logCut(3)).then(publish("B")).then(rsNextForBoth("B")).then(rsTakenAfterRestore)
+    rsRestoredWhole.then(rsHandledIfAny("r1", "s1")).then(rsCopy("s2")).then(wk("r1")).then(rewrite("s1"))
+      .then(rsPass("s1")).then(rsPass("s2")).then(logCut(3)).then(publish("B")).then(rsNextForBoth("B"))
+      .then(rsTakenAfterRestore)
   run rsRestoredLostListToldOrder =
-    rsRestoredLostList.expect(rsNoStop and GapEntryCaused and GapOnce and NoRepeat and log.id == 2 and bkt.pseq == 5
-      and SESSIONS.forall(s => rsOneGapAt(s, 4)))
-  run rsRestoredLostListUnseenOrder =
-    rsRestoredLostList.expect(not(AtLeastOnce) and not(bkt.sign) and log.id == 2 and bkt.pseq == 5)
+    rsRestoredLostList.expect(rsGapsGood and log.id == 2 and bkt.pseq == 5 and SESSIONS.forall(s => rsOneGapAt(s, 4)))
+  run rsRestoredLostListUnseenOrder = rsRestoredLostList.expect(rsUnseenAt(5) and log.id == 2)
 
 
 
 
-  action rsRestoredHeld: bool = rsRestoredWhole.then(publish("B")).then(rsCopy("s1")).then(rsTakenAfterRestore)
+
+
+  action rsRestoredHeld: bool =
+    rsRestoredWhole.then(publish("B")).then(rsCopy("s1")).then(rsHandledIfAny("r1", "s1")).then(rsTakenAfterRestore)
   val rsNothingLost: bool = ghost.cutLogs == Set() and held("s1", ent(3).uid)
-  run rsRestoredHeldNeedlessOrder =
-    rsRestoredHeld.expect(rsNoStop and rsNothingLost and GapEntryCaused and GapOnce and rsOneGapAt("s1", 3)
-      and rsGapsOf("s2") == Set() and log.id == 2 and bkt.pseq == 4)
   run rsRestoredHeldNoGapOrder =
-    rsRestoredHeld.expect(rsNoStop and rsNothingLost and rsNoGaps and log.id == 2 and bkt.pseq == 4)
+    rsRestoredHeld.expect(rsGapsGood and rsNothingLost and rsNoGaps and log.id == 2 and bkt.pseq == 4)
+  run rsRestoredHeldNeedlessOrder =
+    rsRestoredHeld.expect(rsNoStop and rsNothingLost and GapEntryCaused and not(GapOnce) and rsOneGapAt("s1", 3)
+      and rsGapsOf("s2") == Set() and log.id == 2 and bkt.pseq == 4)
+
+
+
+
+
+
+
+  action rsReusedNumber: bool =
+    rsNoLostReadyIn("cutTwice").then(rsHandled("r2", "s1")).then(rsHandled("r2", "s1"))
+      .then(rsHandled("r2", "s2")).then(rsHandled("r2", "s2"))
+      .then(logCut(2)).then(publish("B")).then(rewrite("s1")).then(publish("B"))
+      .then(rsHandled("r2", "s1")).then(rsHandled("r2", "s2"))
+      .then(pause("r2")).then(resume("r1")).then(rsFormerLearns("r1")).then(takeover("r1"))
+      .then(rsHandled("r1", "s1")).then(rsHandled("r1", "s1")).then(rsHandled("r1", "s1"))
+      .then(rsHandled("r1", "s2")).then(rsHandled("r1", "s2")).then(rsHandled("r1", "s2")).then(wk("r1"))
+  val rsNumberReused: bool =
+    ent(3).kind == "msg" and ent(4).kind == "list" and SESSIONS.forall(s => not(held(s, ent(3).uid)))
+  run rsReusedNumberSignedOrder =
+    rsReusedNumber.expect(rsLossSigned and rsNumberReused and GapEntryCaused and GapOnce and NoRepeat
+      and SESSIONS.forall(s => rsGapsOf(s).map(c => c.gapTo) == Set(3) and not(toldBefore(s, 3, mbox.last + 1))))
+  run rsReusedNumberUnseenOrder = rsReusedNumber.expect(rsUnseenAt(5) and rsNumberReused)
+
+
+
+
+
+  def rsRowAlone(s: str): bool =
+    val n = bkt.keys.get(s).mseq
+    bkt.keys.get(s).mlog == log.id and n > bkt.pseq and n > rsListTop
+      and SESSIONS.exclude(Set(s)).forall(x => bkt.keys.get(x).mseq < n)
+      and log.first.to(log.last).forall(q => ent(q).kind != "list" or q < n)
+
+  action rsGapThenRow: bool =
+    rsListsPassed("cutCases").then(rewrite("s1")).then(rsPass("s1")).then(rsPass("s2")).then(logCut(2))
+      .then(publish("B")).then(publish("B")).then(rsCopy("s1")).then(r2Takes)
+      .then(rsHandled("r2", "s1")).then(writeRow("r2", "s1"))
+      .then(all { rsRowAlone("s1"), unchangedAll }).then(secondTakeover)
+  action rsGapBelowRow: bool = rsGapThenRow.then(rsRoundOf("r1"))
+  run rsGapBelowRowToldOrder =
+    rsGapBelowRow.expect(rsGapsGood and rsOneGapAt("s1", 3) and rsGapsOf("s2") == Set() and bkt.pseq == 4)
+  run rsGapBelowRowStopOrder =
+    rsGapThenRow.expect(bkt.sign and bkt.pseq == 2 and utime(ent(4).uid) == stime(copyAt(1)))
+  run rsGapBelowRowUnseenOrder = rsGapBelowRow.expect(rsUnseenAt(4) and rsNoGaps)
+
+
+
+
+  action rsTwoAbsent: bool =
+    rsListsPassed("cutCases").then(rewrite("s1")).then(rewrite("s2")).then(rsPass("s1")).then(rsPass("s1"))
+      .then(rsPass("s2")).then(rsPass("s2")).then(logCut(2)).then(publish("B")).then(publish("B"))
+      .then(rsNextForBoth("B")).then(r2Takes)
+      .then(rsHandled("r2", "s1")).then(rsHandled("r2", "s1")).then(rsHandled("r2", "s1"))
+      .then(rsHandled("r2", "s2")).then(rsHandled("r2", "s2")).then(rsHandled("r2", "s2")).then(wk("r2"))
+  run rsTwoAbsentToldOrder =
+    rsTwoAbsent.expect(rsGapsGood and bkt.pseq == 5 and SESSIONS.forall(s =>
+      rsGapsOf(s).map(c => (c.forLog, c.gapTo, c.forUid)) == Set((1, 3, ent(3).uid), (1, 4, ent(4).uid))))
+  run rsTwoAbsentOneIdOrder = rsTwoAbsent.expect(rsUnseenAt(5) and SESSIONS.forall(s => rsOneGapAt(s, 3)))
+  run rsTwoAbsentUnseenOrder = rsTwoAbsent.expect(rsUnseenAt(5) and rsNoGaps)
 }
