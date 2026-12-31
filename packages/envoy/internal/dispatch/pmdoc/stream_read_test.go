@@ -466,7 +466,7 @@ func TestStrictReaderAllocatesNoWalkPerText(t *testing.T) {
 		}
 		fragment := updatedDoc(t, tree).GetXmlFragment("prosemirror")
 		return testing.AllocsPerRun(5, func() {
-			if _, err := readDocumentTree(fragment, reader(), true); err != nil {
+			if _, err := readDocumentTree(fragment, reader(), true, nil); err != nil {
 				t.Fatal(err)
 			}
 		})

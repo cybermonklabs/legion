@@ -422,8 +422,8 @@ func (d ValidSparseDocument) DeleteTableColumn(blockID string, index int) (*Spar
 
 // MoveBlock is ValidDocument.MoveBlock over a sparse document: the moved block's slot is marked
 // moved (markMoved), so the runs of the batch re-create that block rather than one it passed.
-func (d ValidSparseDocument) MoveBlock(blockID string, target Range, after bool) (*SparseDocument, error) {
-	out, err := d.valid.MoveBlock(blockID, target, after)
+func (d ValidSparseDocument) MoveBlock(blockID string, target Range, after bool, kept *WrittenReadBack) (*SparseDocument, error) {
+	out, err := d.valid.MoveBlock(blockID, target, after, kept)
 	if err != nil {
 		return nil, err
 	}

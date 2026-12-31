@@ -241,7 +241,7 @@ func TestAnOperationSharesEveryTopLevelBlockItLeavesAndChangesNoneOfItsInput(t *
 		{
 			name: "a top-level block moved to the front",
 			run: func(t *testing.T, doc *Node, valid ValidDocument) (*Node, error) {
-				return valid.MoveBlock(doc.Children[6].ID(), idRange(t, doc, doc.Children[0].ID()), false)
+				return valid.MoveBlock(doc.Children[6].ID(), idRange(t, doc, doc.Children[0].ID()), false, nil)
 			},
 			kept: all, blocks: 7,
 			check: func(t *testing.T, doc, out *Node) {
@@ -254,7 +254,7 @@ func TestAnOperationSharesEveryTopLevelBlockItLeavesAndChangesNoneOfItsInput(t *
 			name: "a move onto the block's own place",
 			run: func(t *testing.T, doc *Node, valid ValidDocument) (*Node, error) {
 				inside := quoteRange(t, doc, "Intro").From + 1
-				return valid.MoveBlock(doc.Children[1].ID(), Range{From: inside, To: inside}, false)
+				return valid.MoveBlock(doc.Children[1].ID(), Range{From: inside, To: inside}, false, nil)
 			},
 			kept: all, blocks: 7,
 			check: func(t *testing.T, doc, out *Node) {
@@ -267,7 +267,7 @@ func TestAnOperationSharesEveryTopLevelBlockItLeavesAndChangesNoneOfItsInput(t *
 			name: "a list item moved inside its list",
 			run: func(t *testing.T, doc *Node, valid ValidDocument) (*Node, error) {
 				one := listItemOfText(t, doc, "one")
-				return valid.MoveBlock(listItemOfText(t, doc, "two").ID(), idRange(t, doc, one.ID()), false)
+				return valid.MoveBlock(listItemOfText(t, doc, "two").ID(), idRange(t, doc, one.ID()), false, nil)
 			},
 			kept: without(2), blocks: 7,
 			check: func(t *testing.T, doc, out *Node) {
@@ -279,7 +279,7 @@ func TestAnOperationSharesEveryTopLevelBlockItLeavesAndChangesNoneOfItsInput(t *
 		{
 			name: "a paragraph moved into a list item",
 			run: func(t *testing.T, doc *Node, valid ValidDocument) (*Node, error) {
-				return valid.MoveBlock(doc.Children[1].ID(), quoteRange(t, doc, "two"), true)
+				return valid.MoveBlock(doc.Children[1].ID(), quoteRange(t, doc, "two"), true, nil)
 			},
 			kept: without(1, 2), blocks: 6,
 		},
@@ -388,7 +388,7 @@ func TestARefusedOperationChangesNoneOfItsInput(t *testing.T) {
 			name:    "a move whose block its new parent cannot hold",
 			fixture: ":::requirement{#r1}\nThe read succeeds.\n:::\n\n## Latency\n",
 			run: func(t *testing.T, doc *Node, valid ValidDocument) error {
-				_, err := valid.MoveBlock(doc.Children[1].ID(), quoteRange(t, doc, "The read succeeds."), true)
+				_, err := valid.MoveBlock(doc.Children[1].ID(), quoteRange(t, doc, "The read succeeds."), true, nil)
 				return err
 			},
 			refusal: ErrSchema,
@@ -397,7 +397,7 @@ func TestARefusedOperationChangesNoneOfItsInput(t *testing.T) {
 			name:    "a move that empties its anchor list",
 			fixture: "- only\n\nAfter.\n",
 			run: func(t *testing.T, doc *Node, valid ValidDocument) error {
-				_, err := valid.MoveBlock(doc.Children[0].Children[0].ID(), idRange(t, doc, doc.Children[0].ID()), true)
+				_, err := valid.MoveBlock(doc.Children[0].Children[0].ID(), idRange(t, doc, doc.Children[0].ID()), true, nil)
 				return err
 			},
 			refusal: ErrSchema,
