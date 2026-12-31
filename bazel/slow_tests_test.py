@@ -1058,6 +1058,13 @@ class Limits(unittest.TestCase):
                                      "takes")])
         self.assertEqual(self.check([sharded(22), *takers], [sharded(24)], rows), [])
 
+    def test_a_taker_whose_budget_is_refused_leaves_the_shard_to_the_next(self):
+        rows = {ROWS_FILE: LISTED + takes() + takes(SECOND_TAKER)}
+        problems = self.check([sharded(23), taker(size="large"), taker(SECOND_TAKER)], [sharded(24)], rows)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(f"{ROWS_FILE}: {TAKER} (large, 310 s) is above {SHARDED} (medium, 310 s), the target it moves "
+                      "from", problems[0])
+
     def test_a_test_that_takes_a_shard_keeps_its_sources_size_timeout_and_deadline(self):
         kept = f"{ROWS_FILE}: {TAKER}"
         for name, head, expected in (

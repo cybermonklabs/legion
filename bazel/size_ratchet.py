@@ -385,13 +385,7 @@ def compare(head, budgets, shards, before, caps, problems, earlier):
                     f"{label}: exception added after the change base; make the test small/short/60 s"
                 )
                 continue
-            if source in head:
-                if problem := take_shard(taken, source, label, shards, earlier.shards):
-                    problems.append(
-                        f"{label}: from {source}: source still has a head exception, and {problem}"
-                    )
-                    continue
-                shard = True
+            shard = source in head
             old = before.get(source)
             if old is None:
                 problems.append(
@@ -425,6 +419,8 @@ def compare(head, budgets, shards, before, caps, problems, earlier):
                 f"{label}: from {source}: a test that takes a shard keeps the size and timeout of its source "
                 f"({origin.size}, {origin.timeout}), not ({budget.size}, {budget.timeout})"
             )
+        if shard and not rises and (problem := take_shard(taken, source, label, shards, earlier.shards)):
+            rises.append(f"{label}: from {source}: source still has a head exception, and {problem}")
         problems.extend(dict.fromkeys(rises))
         if source != label and label not in earlier.budgets and not rises and not shard:
             moved_from[label] = source

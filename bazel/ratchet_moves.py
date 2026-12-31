@@ -15,8 +15,9 @@ def take_shard(taken, source, destination, shards, earlier_shards):
     """Why destination may not take one shard that source gives up, or None.
 
     shards and earlier_shards give the shard_count of each runnable test in the tree and at the change
-    base, 0 where it sets none. Source runs at both and its count drops; destination is new, and takes
-    one shard while the drop is above the number of earlier destinations that taken holds for source.
+    base, where 0 and 1 both mean one shard. Source runs at both and its count drops; destination is
+    new, and takes one shard while the drop is above the number of earlier destinations that taken
+    holds for source.
     """
     if source not in shards or source not in earlier_shards:
         return 'it is no runnable test both at the change base and in this tree'

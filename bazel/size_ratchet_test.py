@@ -365,6 +365,21 @@ class SizeRatchetTest(unittest.TestCase):
         )
         self.check([rule(SHARDED, deadline=120, shards=22), *takers], rows, base=base)
 
+    def test_a_taker_whose_budget_is_refused_leaves_the_shard_to_the_next(self):
+        self.use_sharded_base()
+        self.check(
+            [
+                rule(SHARDED, deadline=120, shards=23),
+                rule(TAKER, size="large", timeout="moderate", deadline=120),
+                rule(SECOND_TAKER, deadline=120),
+            ],
+            row(SHARDED, deadline=120)
+            + row(TAKER, size="large", deadline=120, moved_from=SHARDED)
+            + row(SECOND_TAKER, deadline=120, moved_from=SHARDED),
+            base=[rule(SHARDED, deadline=120, shards=24)],
+            errors=(f"{TAKER}: size rose from medium to large",),
+        )
+
     def test_a_test_that_takes_a_shard_keeps_its_sources_size_timeout_and_deadline(self):
         self.use_sharded_base()
         for name, taker, listed, error in (

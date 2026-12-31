@@ -32,10 +32,10 @@ so its time is the longest <testcase time> in its suite. A top-level test that c
 is so timed by its longest subtest, not by the wall time its parallel subtests take together.
 
 check(), which bazel/test-inventory.sh runs, compares the tree with the change base and refuses: a
-raise of a test target's size, timeout or shard_count (a deadline: tag counts for nothing); a raise
-of a --test_timeout value as written in .bazelrc or a workflow; a new or changed rc import or
---bazelrc; a new test target above 60 s; a row added to the exceptions file; and a raise of a row's
-seconds. A new row must name the row or target it replaces, which the same change removes or cuts.
+raise of a test target's size, timeout, shard_count or limit by a deadline: tag; a raise of a
+--test_timeout value as written in .bazelrc or a workflow; a new or changed rc import or --bazelrc;
+a new test target above 60 s; a row added to the exceptions file; and a raise of a row's seconds.
+A new row must name the row or target it replaces, which the same change removes or cuts.
 Each source has one destination, with no more seconds than the source. A new target of one shard may
 instead take one shard of a target above 60 s that the change keeps, whose shard_count drops by at
 least the number of new targets that take one; the new target has its size and timeout, and no higher
@@ -615,8 +615,9 @@ def budgets(graph, caps, problems):
 
 
 def deadline_limits(graph, labels, problems):
-    """{label: its CI limit, or its lowest deadline: tag where that is lower} of the tests. Only an
-    existing target's tag is compared, so a change cannot raise it; a move counts the timeout alone."""
+    """{label: its CI limit, or its lowest deadline: tag where that is lower} of the tests. check()
+    compares an existing target's limit with its limit at the change base, and the limit of a new
+    target that takes a shard with its source's; any other move counts the timeout alone."""
     found = {}
     for label in labels:
         size, timeout, limit = labels[label]
@@ -843,9 +844,6 @@ def check(graph, base_graph, head=None, base=None):
             if old is None or not above(old):
                 problems.append(f"{EXCEPTIONS}: {label} moves from {source[0]}, which is no test above {LIMIT} s "
                                 "at the change base that this change removes or cuts")
-            elif shard and (problem := take_shard(taken, source[0], label, shards, old_shards)):
-                problems.append(f"{EXCEPTIONS}: {label} moves from {source[0]}, which this change keeps above "
-                                f"{LIMIT} s rather than removes or cuts, and {problem}")
             elif label in now and (SIZES.index(now[label][0]) > SIZES.index(old[0]) or now[label][2] > old[2]):
                 problems.append(f"{EXCEPTIONS}: {label} ({now[label][0]}, {now[label][2]} s) is above "
                                 f"{source[0]} ({old[0]}, {old[2]} s), the target it moves from")
@@ -857,6 +855,9 @@ def check(graph, base_graph, head=None, base=None):
                 problems.append(f"{EXCEPTIONS}: {label}: its limit of {deadlines[label]} s is above the "
                                 f"{old_deadlines.get(source[0], old[2])} s of {source[0]}, the target it takes a "
                                 "shard of")
+            elif shard and (problem := take_shard(taken, source[0], label, shards, old_shards)):
+                problems.append(f"{EXCEPTIONS}: {label} moves from {source[0]}, which this change keeps above "
+                                f"{LIMIT} s rather than removes or cuts, and {problem}")
             elif not shard and label in shards and label not in before and (
                 source[0] not in now or shards.get(source[0]) == 1
             ):
