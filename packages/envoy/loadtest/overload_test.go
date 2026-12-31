@@ -47,7 +47,7 @@ func TestEachClientRepeatsByItsOwnRule(t *testing.T) {
 		{"command unkeyed write, busy", command, http.MethodPost, []callResult{busy}, nil, true},
 		{"command keyed write, busy", commandKeyed, http.MethodPost, []callResult{busy, busy, busy, busy, busy}, []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second}, true},
 		{"command keyed write, asked to wait past its time", commandKeyed, http.MethodPost, []callResult{refusedAt(http.StatusTooManyRequests, codeOverloaded, 31*time.Second)}, nil, true},
-		{"command keyed write, the queue is full", commandKeyed, http.MethodPost, slices.Repeat([]callResult{queueFull}, 8), []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 8 * time.Second, 8 * time.Second, 8 * time.Second}, true},
+		{"command keyed write, the queue is full", commandKeyed, http.MethodPost, slices.Repeat([]callResult{queueFull}, 9), []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 8 * time.Second, 8 * time.Second, 8 * time.Second, 8 * time.Second}, true},
 		{"command keyed write, still running", commandKeyed, http.MethodPost, slices.Repeat([]callResult{inFlight}, 7), []time.Duration{time.Second, 2 * time.Second, 3 * time.Second, 3 * time.Second, 3 * time.Second, 3 * time.Second, 3 * time.Second}, false},
 		{"command keyed write, not found", commandKeyed, http.MethodPost, []callResult{gone}, nil, true},
 		{"page read, busy", page, http.MethodGet, []callResult{busy, busy, busy}, []time.Duration{time.Second, time.Second}, true},

@@ -44,12 +44,14 @@ func TestAnOutageCountsEachDeliveryThatNobodyTook(t *testing.T) {
 		}
 		within := func(what string, v *float64, least, most float64) {
 			t.Helper()
-			if v == nil || *v < least || *v > most {
-				t.Errorf("%s after %v s, want %g to %g", what, v, least, most)
+			if v == nil {
+				t.Errorf("%s is missing, want %g to %g s", what, least, most)
+			} else if *v < least || *v > most {
+				t.Errorf("%s after %g s, want %g to %g", what, *v, least, most)
 			}
 		}
-		within("the first 2xx", got.FirstAnswerS, 9, 16)
-		within("the last refusal", got.LastRefusalS, 13, 25)
+		within("the first 2xx", got.FirstAnswerS, 19, 22)
+		within("the last refusal", got.LastRefusalS, 18, 22)
 		if want := float64(got.Refused) / 150 / 60; got.HoursToReplay != want {
 			t.Errorf("%g hours to make them good, want %g", got.HoursToReplay, want)
 		}
