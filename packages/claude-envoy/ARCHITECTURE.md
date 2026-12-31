@@ -16,6 +16,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   It then moves to the socket of the new session, and closes the older one once the mod polls at the new one, or after 10 s without such a poll.
   A second terminal that still has the older session open gets that socket: its server asks every 5 s, and its mod keeps looking.
   Where two terminals have used one socket, a server hands out requests only while its mod is in the server's own session, and after 10 s in two sessions it takes another mod (`src/mod-holder.ts`).
+  While a message waits for that, the server reads its own session every 250 ms.
   A mod that is gone for two looks in a row is given up, and each message that it took and did not answer goes back; a command or a side question ends without an answer.
   Claude Code gives the plugin no process number, so a mod and its server find each other through session ids alone.
   Three rules make them meet again once both name the same session, whichever way they got there:

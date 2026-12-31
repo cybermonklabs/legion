@@ -48,6 +48,8 @@ const MOD_REQUEST_TIMEOUT_MS = 30_000
 
 const MOD_LEAVE_TIMEOUT_MS = 1_000
 
+export const MOD_APART_READ_MS = 250
+
 const TURN_END_MS = 1_000
 const TURN_END_HOLD_MS = 50
 
@@ -299,6 +301,7 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
   let movedAt = 0
   let said: string | undefined
   let looking: Promise<void> = Promise.resolve()
+  let nextRead: ReturnType<typeof setTimeout> | undefined
 
   const stream = createEventStream(MOD_EVENT_BUFFER)
   const queued: ModRequest[] = []
@@ -430,6 +433,31 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
     if (seat.holder.name === undefined) leaveOthers()
   }
 
+  const inTurn = (step: () => Promise<void>): Promise<void> => {
+    looking = looking.then(step).catch((error: unknown) => {
+      say(
+        `the link to Claude Code could not look for its session, and tries again every ${holdMs / 1_000} s — ${messageFor(error)}`,
+      )
+    })
+    return looking
+  }
+
+  const isHeldBack = (): boolean => queued.length > 0 && seat.holder.apartSince !== undefined
+
+  const readsSoon = (): void => {
+    if (nextRead !== undefined || !isHeldBack()) return
+    nextRead = setTimeout(() => {
+      void inTurn(async () => {
+        nextRead = undefined
+        if (!isHeldBack()) return
+        seat.serves(await namedSession())
+        wake()
+        readsSoon()
+      })
+    }, MOD_APART_READ_MS)
+    nextRead.unref()
+  }
+
   const follow = async (wanted?: string): Promise<void> => {
     const session = await namedSession()
     seat.serves(session)
@@ -439,18 +467,10 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
     if (present === undefined) await take(session ?? options.sessionId)
     else if (mayMove && session !== undefined) await take(session)
     wake()
+    readsSoon()
   }
 
-  const look = (wanted?: string): Promise<void> => {
-    looking = looking
-      .then(() => follow(wanted))
-      .catch((error: unknown) => {
-        say(
-          `the link to Claude Code could not look for its session, and tries again every ${holdMs / 1_000} s — ${messageFor(error)}`,
-        )
-      })
-    return looking
-  }
+  const look = (wanted?: string): Promise<void> => inTurn(() => follow(wanted))
 
   const refuses = (mod: string, post: ModPost, path: string): number | undefined => {
     const admission = seat.admits(mod, post)
@@ -646,6 +666,7 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
     if (closed) return
     closed = true
     clearInterval(timer)
+    clearTimeout(nextRead)
     for (const request of queued) {
       const waiting = pending.get(request.id)
       if (waiting === undefined) continue

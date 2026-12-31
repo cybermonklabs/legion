@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import type { EngineInterface } from "claude-code"
 import { MOD_POLL_HOLD_MS, MOD_ROUTE_LEAVE } from "../hooks/mod-protocol"
-import type { StartedModLink } from "../src/mod-link"
+import { MOD_APART_READ_MS, type StartedModLink } from "../src/mod-link"
 import { readSessionHandoff, writeSessionHandoff } from "../src/session-identity"
 import { sessionModSocket } from "./mod-socket-scratch"
 import { STARTED_SESSION, startMod } from "./started-mod"
@@ -107,9 +107,10 @@ function steppedClock() {
       return timer
     }) as unknown as typeof setInterval),
     spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void, ms = 0) => {
-      if (ms < STEP_MS) return setTimeout(run, ms)
+      const isRead = ms === MOD_APART_READ_MS
+      if (ms < STEP_MS && !isRead) return setTimeout(run, ms)
       const timer = setTimeout(() => undefined, ms)
-      waitsFor(timer, { due: now + ms, isPoll: ms <= MOD_POLL_HOLD_MS, run })
+      waitsFor(timer, { due: now + ms, isPoll: !isRead && ms <= MOD_POLL_HOLD_MS, run })
       return timer
     }) as unknown as typeof setTimeout),
     spyOn(globalThis, "clearInterval").mockImplementation((timer) => {

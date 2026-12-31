@@ -38,6 +38,7 @@ import {
   modSocketPath,
 } from "../hooks/mod-protocol"
 import {
+  MOD_APART_READ_MS,
   MOD_POLL_HOLD_VARIABLE,
   type ModLink,
   ModRequestGoneError,
@@ -605,6 +606,90 @@ test("a link that can read no session hands a request to its mod, whatever sessi
   void link.request("session.model", undefined).catch(() => undefined)
   const requests = polled(await call(link.socketPath, "POST", MOD_ROUTE_REQUESTS, {}))
   expect(requests.map((request) => request.call)).toEqual(["session.model"])
+})
+
+async function linkApartFromItsMod() {
+  const { passes } = heldClock({ holdsLooks: true })
+  const dir = await directory()
+  const file = join(dir, "session-id")
+  await writeSessionHandoff(file, "s41")
+  let reads = 0
+  const link = await startModLink({
+    sessionId: "s41",
+    env: { XDG_RUNTIME_DIR: dir },
+    get handoffFile() {
+      reads += 1
+      return file
+    },
+  })
+  links.push(link)
+  const { socketPath } = link
+  const posts = (route: string, body: unknown) => call(socketPath, "POST", route, body, "mod-one")
+  const readsInAHold = async (): Promise<number> => {
+    const before = reads
+    for (let at = 0; at < MOD_POLL_HOLD_MS; at += MOD_APART_READ_MS) {
+      passes(MOD_APART_READ_MS)
+      await call(socketPath, "GET", "/elsewhere")
+    }
+    await roundTrips(socketPath)
+    return reads - before
+  }
+  const usual = await readsInAHold()
+  await asksToLeave(socketPath, "another session")
+  await posts(MOD_ROUTE_EVENTS, naming("s42"))
+  await roundTrips(socketPath)
+  return {
+    readsInAHold,
+    usual,
+    async asks(): Promise<void> {
+      void outcome(link.request("session.model", undefined))
+      await roundTrips(socketPath)
+    },
+    async polls(): Promise<readonly string[]> {
+      const requests = polled(await posts(MOD_ROUTE_REQUESTS, {}))
+      return requests.map((request) => request.call)
+    },
+    async fileNamesThatSession(): Promise<void> {
+      await writeSessionHandoff(file, "s42")
+      passes(MOD_APART_READ_MS)
+      await roundTrips(socketPath)
+    },
+  }
+}
+
+test("a request that waits until the file names the session of the mod goes out at the next short look at that file", async () => {
+  const { asks, fileNamesThatSession, polls } = await linkApartFromItsMod()
+  let taken: readonly string[] = []
+  void polls().then(
+    (calls) => {
+      taken = calls
+    },
+    () => undefined,
+  )
+  await asks()
+  await fileNamesThatSession()
+  expect(taken).toEqual(["session.model"])
+})
+
+test("a link whose mod is in another session reads its file more often only while a request waits", async () => {
+  const { asks, readsInAHold, usual } = await linkApartFromItsMod()
+  const quiet = await readsInAHold()
+  await asks()
+  const waiting = await readsInAHold()
+  expect({ quiet, isMore: waiting > usual }).toEqual({ quiet: usual, isMore: true })
+})
+
+test.each([
+  ["the request goes out to a poll that waits", true],
+  ["the sessions are the same and no poll waits", false],
+] as const)("the short looks at the file end once %s", async (_, isHeld) => {
+  const { asks, fileNamesThatSession, polls, readsInAHold, usual } = await linkApartFromItsMod()
+  const held = isHeld ? polls() : undefined
+  await asks()
+  await fileNamesThatSession()
+  const reads = await readsInAHold()
+  const taken = await (held ?? polls())
+  expect({ reads, taken }).toEqual({ reads: usual, taken: ["session.model"] })
 })
 
 test("a save that runs at the socket that a link leaves gets its answer, and the next link's socket there stays", async () => {

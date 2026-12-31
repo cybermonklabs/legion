@@ -27,6 +27,7 @@ import {
   type ModEvent,
 } from "../hooks/mod-protocol"
 import {
+  MOD_APART_READ_MS,
   MOD_POLL_HOLD_VARIABLE,
   type ModLinkOptions,
   type StartedModLink,
@@ -116,22 +117,43 @@ interface HeldWait extends Wait {
   readonly stop: (error: Error) => void
 }
 
+interface HeldLook {
+  readonly look: () => void
+  readonly every?: number
+  due: number
+}
+
 export function heldClock({ holdsLooks = false }: { readonly holdsLooks?: boolean } = {}) {
   let now = Date.now()
   let waits: readonly HeldWait[] = []
-  const looks = new Map<unknown, { readonly look: () => void; due: number }>()
-  const { clearInterval: stops, setInterval: starts } = globalThis
+  const looks = new Map<unknown, HeldLook>()
+  const {
+    clearInterval: stops,
+    clearTimeout: drops,
+    setInterval: starts,
+    setTimeout: waitsFor,
+  } = globalThis
   const mocks = [
     spyOn(Date, "now").mockImplementation(() => now),
     spyOn(globalThis, "setInterval").mockImplementation(((look: () => void, ms?: number) => {
       if (!holdsLooks || ms !== MOD_POLL_HOLD_MS) return starts(look, ms)
       const timer = starts(() => undefined, ms)
-      looks.set(timer, { look, due: now + ms })
+      looks.set(timer, { look, every: ms, due: now + ms })
       return timer
     }) as unknown as typeof setInterval),
     spyOn(globalThis, "clearInterval").mockImplementation((timer) => {
       looks.delete(timer)
       if (typeof timer !== "string") stops(timer)
+    }),
+    spyOn(globalThis, "setTimeout").mockImplementation(((look: () => void, ms?: number) => {
+      if (!holdsLooks || ms !== MOD_APART_READ_MS) return waitsFor(look, ms)
+      const timer = waitsFor(() => undefined, ms)
+      looks.set(timer, { look, due: now + ms })
+      return timer
+    }) as unknown as typeof setTimeout),
+    spyOn(globalThis, "clearTimeout").mockImplementation((timer) => {
+      looks.delete(timer)
+      if (typeof timer !== "string") drops(timer)
     }),
   ]
   onTestFinished(() => {
@@ -165,9 +187,10 @@ export function heldClock({ holdsLooks = false }: { readonly holdsLooks?: boolea
       const over = waits.filter(({ due }) => due <= now)
       waits = waits.filter(({ due }) => due > now)
       for (const { wake } of over) wake()
-      for (const each of looks.values()) {
+      for (const [timer, each] of looks) {
         if (each.due > now) continue
-        each.due = now + MOD_POLL_HOLD_MS
+        if (each.every === undefined) looks.delete(timer)
+        else each.due = now + each.every
         each.look()
       }
     },
