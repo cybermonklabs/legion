@@ -534,19 +534,24 @@ func TestRecordGroupKeepsFirstReadinessEvidenceAfterPruningItsProposals(t *testi
 		!unknownAt.Equal(unread.PassAt) || unknownID != unread.ID || reason != "fact_not_read" {
 		t.Fatalf("retained first readiness = %s %s %q, unknown %s %s %q, err %v", readyAt, readyID, boardRank, unknownAt, unknownID, reason, err)
 	}
-	if _, err := pool.Exec(ctx, `update pull_request_heads set closed_at=$2 where repo=$1 and number=7`,
+	// The pull request is open again: its one row keeps a closed_at over 30 days old, so only its
+	// state keeps its first readiness from expiring.
+	if _, err := pool.Exec(ctx, `update pull_request_heads set state='open',closed_at=$2 where repo=$1 and number=7`,
 		storedRepo, now.Add(-31*24*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `insert into pull_request_heads (repo,number,head_sha,state) values ($1,7,'head-7','open')`, repo); err != nil {
 		t.Fatal(err)
 	}
 	record(t, s, group(t, pool, repo, now.Add(time.Second)))
 	_, held, err := s.FirstReadiness(ctx, repo, []int{7})
 	if err != nil || len(held) != 1 || held[0].ReadyAt == nil || held[0].HistoryIncomplete {
-		t.Fatalf("readiness with an open case-variant head = %+v, err %v; want complete readiness", held, err)
+		t.Fatalf("readiness while the pull request is open again = %+v, err %v; want complete readiness", held, err)
 	}
-	if _, err := pool.Exec(ctx, `delete from pull_request_heads where repo=$1 and number=7`, repo); err != nil {
+	// A close stamps closed_at with the time of the write (pull_request_heads_closed_at), so the
+	// close and its time over 30 days ago are two writes.
+	if _, err := pool.Exec(ctx, `update pull_request_heads set state='closed' where repo=$1 and number=7`, storedRepo); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `update pull_request_heads set closed_at=$2 where repo=$1 and number=7`,
+		storedRepo, now.Add(-31*24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	record(t, s, group(t, pool, repo, now.Add(2*time.Second)))
