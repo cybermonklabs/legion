@@ -460,7 +460,7 @@ func TestAFoldRunAgainAfterADeadlockTakesATargetCreatedSinceItsFirstRun(t *testi
 	token := "token." + caller.Jkt
 	rig.Broker.Says(token, testserver.LiveDaemonToken(caller.Jkt))
 	deps := *api.ServerDepsForTest(rig.Served)
-	_, handler, pid := testserver.OneConnectionServerOn(t, deps, deps.System.Pool.Config())
+	_, handler, pid := testserver.OneConnectionServerOn(t, deps, deps.Store.Pool.Config())
 	for round := 1; round <= 3; round++ {
 		unborn := apitest.NextIssueKey(t, rig.Database, apitest.BrokerTestProject)
 		gate, err := rig.Database.Pool.Begin(ctx)

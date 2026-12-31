@@ -163,6 +163,29 @@ func (s *server) runWriteAttempt(w http.ResponseWriter, r *http.Request, number 
 	handler(w, r)
 }
 
+func (s *server) repeatAfterConflict(ctx context.Context, write func(context.Context) error) error {
+	route := [2]string{"route"}
+	if mounted, ok := core.MountedRoute(ctx); ok {
+		route[1] = mounted.Method + " " + mounted.Pattern
+	}
+	until := s.Clock().Now().Add(s.keyedRunLimit())
+	for number := 1; ; number++ {
+		attemptCtx, attempt := store.WithAttempt(ctx)
+		err := write(attemptCtx)
+		if !attempt.RefusedWith(err) || len(attempt.Durable()) != 0 {
+			return err
+		}
+		s.Log().Warn("dispatch: a write met another in the database", "route", route[1], "attempt", number, "error", docs.LoggedFault(err))
+		if s.WriteConflicted != nil {
+			s.WriteConflicted(route[1], err)
+		}
+		if number == maxWriteAttempts || !s.awaitNextWriteAttempt(ctx, ctx, until, attempt) {
+			return err
+		}
+		s.WriteAttemptsRetried.Inc(route)
+	}
+}
+
 func (s *server) awaitNextWriteAttempt(ctx, client context.Context, until time.Time, attempt *store.Attempt) bool {
 	ctx, cancel := s.Clock().WithDeadline(ctx, until)
 	defer cancel()

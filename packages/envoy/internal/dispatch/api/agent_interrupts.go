@@ -306,8 +306,20 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 	if err != nil {
 		return nil, withdrawalCounts{}, err
 	}
+	var recorded int
+	if err := s.repeatAfterConflict(ctx, func(ctx context.Context) (err error) {
+		withdrawn, recorded, err = s.writeWithdrawals(ctx, actor, sessionID, turnID, valid, pressedAt)
+		return err
+	}); err != nil {
+		return nil, withdrawalCounts{}, err
+	}
+	return withdrawn, withdrawalCounts{recorded: recorded, skipped: len(ids) - recorded}, nil
+}
+
+func (s *server) writeWithdrawals(ctx context.Context, actor model.Actor, sessionID, turnID string, ids []string, pressedAt time.Time) ([]string, int, error) {
+	withdrawn := make([]string, 0, len(ids))
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		ownerRows, err := tx.Query(ctx, `select distinct issue_key from messages where id = any($1::uuid[]) and issue_key is not null`, valid)
+		ownerRows, err := tx.Query(ctx, `select distinct issue_key from messages where id = any($1::uuid[]) and issue_key is not null`, ids)
 		if err != nil {
 			return fmt.Errorf("read withdrawal owners: %w", err)
 		}
@@ -325,11 +337,11 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		return nil
 	})
 	if err != nil {
-		return nil, withdrawalCounts{}, err
+		return nil, 0, err
 	}
 	defer tx.Rollback(ctx)
-	if err := lockWithdrawnMessages(ctx, tx, valid); err != nil {
-		return nil, withdrawalCounts{}, fmt.Errorf("lock withdrawn messages: %w", err)
+	if err := lockWithdrawnMessages(ctx, tx, ids); err != nil {
+		return nil, 0, fmt.Errorf("lock withdrawn messages: %w", err)
 	}
 	rows, err := tx.Query(ctx, `
 		select m.id::text, m.issue_key, coalesce(m.target, ''), d.attempt, d.withdrawn_at is not null
@@ -342,9 +354,9 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 			order by attempt desc limit 1
 		) d
 		order by wanted.position
-	`, valid, sessionID, pressedAt)
+	`, ids, sessionID, pressedAt)
 	if err != nil {
-		return nil, withdrawalCounts{}, fmt.Errorf("read attempts to stop session: %w", err)
+		return nil, 0, fmt.Errorf("read attempts to stop session: %w", err)
 	}
 	var changes []model.Event
 	var changeIDs []string
@@ -356,7 +368,7 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		var alreadyWithdrawn bool
 		if err := rows.Scan(&message.ID, &message.IssueKey, &target, &attempt, &alreadyWithdrawn); err != nil {
 			rows.Close()
-			return nil, withdrawalCounts{}, fmt.Errorf("read attempt to stop session: %w", err)
+			return nil, 0, fmt.Errorf("read attempt to stop session: %w", err)
 		}
 		withdrawn = append(withdrawn, message.ID)
 		if !alreadyWithdrawn {
@@ -368,10 +380,10 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, withdrawalCounts{}, fmt.Errorf("read attempts to stop session: %w", err)
+		return nil, 0, fmt.Errorf("read attempts to stop session: %w", err)
 	}
 	if len(changes) == 0 {
-		return withdrawn, counts, nil
+		return withdrawn, 0, nil
 	}
 	updated, err := tx.Exec(ctx, `
 		update message_deliveries d set withdrawn_at = now()
@@ -379,10 +391,10 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		where d.message_id = wanted.id and d.attempt = wanted.attempt and d.withdrawn_at is null
 	`, changeIDs, attempts)
 	if err != nil {
-		return nil, withdrawalCounts{}, fmt.Errorf("record message withdrawals: %w", err)
+		return nil, 0, fmt.Errorf("record message withdrawals: %w", err)
 	}
 	if updated.RowsAffected() != int64(len(changes)) {
-		return nil, withdrawalCounts{}, fmt.Errorf("recorded %d withdrawals of %d locked attempts", updated.RowsAffected(), len(changes))
+		return nil, 0, fmt.Errorf("recorded %d withdrawals of %d locked attempts", updated.RowsAffected(), len(changes))
 	}
 	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
 		for i, event := range changes {
@@ -392,11 +404,11 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		}
 		return nil
 	}); err != nil {
-		return nil, withdrawalCounts{}, fmt.Errorf("append message withdrawals: %w", err)
+		return nil, 0, fmt.Errorf("append message withdrawals: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return nil, withdrawalCounts{}, fmt.Errorf("commit message withdrawals: %w", err)
+		return nil, 0, fmt.Errorf("commit message withdrawals: %w", err)
 	}
 	s.Publish(ctx, changes...)
-	return withdrawn, withdrawalCounts{recorded: len(changes), skipped: len(ids) - len(changes)}, nil
+	return withdrawn, len(changes), nil
 }

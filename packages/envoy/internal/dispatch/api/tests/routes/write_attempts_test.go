@@ -64,7 +64,7 @@ func TestAConflictingWriteRunsAgainAndOnlyItsLastAnswerIsKept(t *testing.T) {
 		}
 		deadline, _ := r.Context().Deadline()
 		deadlines = append(deadlines, deadline)
-		core.SuccessorValueForTest(r, "id", fmt.Sprint(run))
+		core.SuccessorValue(r, "id", fmt.Sprint(run))
 		w.Header().Set("Location", fmt.Sprintf("/item/%d", run))
 		if run == 1 {
 			w.Header().Set("X-First-Attempt", "lost")

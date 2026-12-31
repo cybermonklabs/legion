@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"maps"
@@ -1496,19 +1497,50 @@ func TestShutdownStillHandsAnInTimeStopAnswerToTheCaller(t *testing.T) {
 
 func TestAStopThatWasSentIsNotSentAgain(t *testing.T) {
 	t.Parallel()
-	stream := agentstream.NewMemory()
-	handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		TestHooks: true, AgentStream: stream, EnvoyURL: withdrawalListenerURL(t),
-	})
-	apitest.SetStopped(t, stream, apitest.InterruptTestSession, testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession).ID)
-	path := "/api/v1" + apitest.InterruptTestPath
-	apitest.ArmConflict(t, handler, http.MethodPost, path, 1, store.CommitConflict, "")
-	response := postInterrupt(t, handler, "turn")
-	attempts := testserver.AttemptsOf(t, handler, http.MethodPost, path)
-	if response.Code != http.StatusInternalServerError || len(attempts) != 1 || len(attempts[0].Refusals) != 1 {
-		t.Fatalf("the stop answered %d %s after %+v, want its record's failure from one attempt", response.Code, response.Body.String(), attempts)
-	}
-	if sent := stream.Interrupts(apitest.InterruptTestSession); !slices.Equal(sent, []string{"turn"}) {
-		t.Fatalf("the session was asked to stop %v, want once", sent)
+	for _, record := range []struct {
+		name              string
+		conflicts, status int
+		runs, withdrawals int64
+	}{
+		{"whose record meets one conflict", 1, http.StatusOK, 2, 1},
+		{"whose record meets a conflict in each run", 9, http.StatusInternalServerError, 3, 0},
+	} {
+		t.Run(record.name, func(t *testing.T) {
+			t.Parallel()
+			apitest.ExpectConflict(t)
+			stream := agentstream.NewMemory()
+			handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+				TestHooks: true, AgentStream: stream, EnvoyURL: withdrawalListenerURL(t),
+			})
+			apitest.SetStopped(t, stream, apitest.InterruptTestSession, testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession).ID)
+			apitest.SeedExec(t, database, "end the first records of a withdrawal in a conflict", fmt.Sprintf(`
+				create sequence withdrawal_runs;
+				create function meet_another_write() returns trigger language plpgsql security definer as $$
+				begin
+					if nextval('withdrawal_runs') <= %d then
+						raise exception 'planted conflict' using errcode = '40001';
+					end if;
+					return new;
+				end $$;
+				create trigger meet_another_write before update of withdrawn_at on message_deliveries
+				for each row execute function meet_another_write()`, record.conflicts))
+			response := postInterrupt(t, handler, "turn")
+			if response.Code != record.status {
+				t.Fatalf("the stop answered %d %s, want %d", response.Code, response.Body.String(), record.status)
+			}
+			if runs := apitest.CountRows(t, database, `select last_value from withdrawal_runs`); runs != record.runs {
+				t.Errorf("the withdrawal was written in %d runs, want %d", runs, record.runs)
+			}
+			if attempts := testserver.AttemptsOf(t, handler, http.MethodPost, "/api/v1"+apitest.InterruptTestPath); len(attempts) != 1 {
+				t.Errorf("the stop ran %+v, want one attempt", attempts)
+			}
+			if sent := stream.Interrupts(apitest.InterruptTestSession); !slices.Equal(sent, []string{"turn"}) {
+				t.Errorf("the session was asked to stop %v, want once", sent)
+			}
+			marked := apitest.CountRows(t, database, `select count(*) from message_deliveries where withdrawn_at is not null`)
+			if events := withdrawalEvents(t, database); marked != record.withdrawals || int64(len(events)) != record.withdrawals {
+				t.Errorf("the stop recorded %d withdrawals and the events %+v, want %d of each", marked, events, record.withdrawals)
+			}
+		})
 	}
 }
