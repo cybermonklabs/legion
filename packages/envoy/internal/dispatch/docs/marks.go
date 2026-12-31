@@ -224,7 +224,7 @@ func (s *Service) VerifyMark(ctx context.Context, artifactID string, kind MarkKi
 }
 
 // JoinMark joins the transaction to the document's write and answers what the anchor of a mark that VerifyMark found
-// stores. That is VerifyMark's own answer where it read the store or the room that the write copies: the write's refresh
+// stores. That is VerifyMark's own answer where it read the store or the room that the write copies: a later refresh
 // then records each move of the mark since. A room can fail to save and close between the two calls, and then nothing
 // stores what VerifyMark read there, so JoinMark reads the mark again from the write's copy. A mark that the copy lacks is
 // refused at once, since a wait would hold the document's writer.
