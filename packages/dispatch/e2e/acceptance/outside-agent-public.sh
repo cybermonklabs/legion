@@ -543,7 +543,7 @@ else
   fi
 fi
 
-want7="POST /api/v1/me/agent-tokens and POST /api/v1/credential-requests/<id>/approve with the agent's token: 403 OAUTH_SCOPE_REQUIRED each"
+want7="POST /api/v2/me/agent-tokens and POST /api/v1/credential-requests/<id>/approve with the agent's token: 403 OAUTH_SCOPE_REQUIRED each"
 problem=$(lacking OUTSIDE_DISPATCH_URL)
 [ -n "$problem" ] || problem=$(probe_problem)
 if [ -n "$problem" ]; then

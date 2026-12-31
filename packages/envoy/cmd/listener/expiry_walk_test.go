@@ -1822,6 +1822,55 @@ func TestALossIsToldWhereTheSessionsRecordIsStoredInChunks(t *testing.T) {
 	rig.requireGaps(t, "after the loss", expiryReturn{topics: wide}, true, false)
 }
 
+type unreadChunksKey struct{}
+
+type unreadChunksKV struct {
+	natsgo.KeyValue
+	leader bus.KeyValue
+}
+
+func (kv unreadChunksKV) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	if ctx.Value(unreadChunksKey{}) != nil && kvchunk.IsChunkKey(key) {
+		return nil, &natsgo.APIError{Code: 500, ErrorCode: 10051, Description: "the message block does not open"}
+	}
+	return kv.leader.NewestFromLeader(ctx, key)
+}
+
+func TestTheWalkGoesPastASessionWhoseStoredChunkTheServerCannotRead(t *testing.T) {
+	t.Parallel()
+	const other = "ses_expiry_other"
+	_, url := recordSizeBus(t, 0)
+	rig := expiryRigOn(t, expiryRelayOn(t, timedURL(t, url)),
+		session.WithKnownSessionBucketWrap(func(kv bus.KeyValue) bus.KeyValue {
+			return bus.NewKeyValue(unreadChunksKV{KeyValue: kv.Legacy(), leader: kv}, kv.WatchHandle(), kv.Streams())
+		}))
+	rig.join(t, other)
+	wide := wideTopics(recordTestTopicCount, recordTestLongToken, "legion-controller")
+	rig.join(t, expirySession, wide[:len(wide)-1]...)
+	kv, err := rig.harness.client.JS().KeyValue(bus.KnownSessionBucket)
+	if err != nil {
+		t.Fatalf("open the known-session bucket: %v", err)
+	}
+	if head, err := kv.Get(expirySession); err != nil || !kvchunk.IsManifest(head.Value()) {
+		t.Fatalf("UNKNOWN: the session's record is not stored in chunks (%v)", err)
+	}
+	skipped := rig.store(t, rig.inbox())
+	owed := rig.store(t, contracts.LegacyAgentSubject(other))
+	if err := rig.walkAt(context.WithValue(testwait.Context(t), unreadChunksKey{}, true), time.Now().Add(walkedAge)); err != nil {
+		t.Fatalf("the walk ended at the message at %d, whose session has a chunk that the server cannot read: %v", skipped, err)
+	}
+	if place := rig.readPlace(t); place.Through != owed {
+		t.Fatalf("the walk stands at %+v, want it through the other session's message at %d", place, owed)
+	}
+	if recorded := expirySequences(rig.readExpiry(t, other).Owed); !slices.Equal(recorded, []uint64{owed}) {
+		t.Fatalf("the walk recorded that the other session is owed %v, want %d", recorded, owed)
+	}
+	where := map[string]any{"level": "WARN", "session_id": expirySession}
+	if lines := linesIn(rig.harness.logs.String(), "the expiry walk skipped a known-session record it cannot read", where); len(lines) != 1 {
+		t.Fatalf("the walk logged %d lines for the session that it skipped, want 1: %v", len(lines), lines)
+	}
+}
+
 func TestALostCIMessageIsToldOnlyToASessionItWasFor(t *testing.T) {
 	t.Parallel()
 	const repository, ci = "notifications.github.acme.widgets.>", "notifications.github.acme.widgets.ci.>"
