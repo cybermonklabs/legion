@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -21,9 +22,10 @@ import (
 
 type retryWaitAuthority struct {
 	*taskWaitAuthority
-	st    *store.Store
-	wait  report.TaskWait
-	ended []retryWaitEnd
+	st      *store.Store
+	wait    report.TaskWait
+	ended   []retryWaitEnd
+	refuses error
 }
 
 type retryWaitEnd struct {
@@ -49,6 +51,9 @@ func (a *retryWaitAuthority) EndTaskWait(ctx context.Context, issue, id string, 
 	ended := slices.ContainsFunc(launches, func(l store.SavedTaskLaunch) bool { return l.Launch == proof.Launch && l.EndedAt != nil })
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.refuses != nil {
+		return report.TaskWait{}, a.refuses
+	}
 	a.ended = append(a.ended, retryWaitEnd{id: id, proof: proof, launchEnded: ended})
 	a.wait.Current = false
 	now := time.Now()
@@ -122,6 +127,24 @@ func TestARetryOfAStoppedTaskWorkerEndsTheWaitItsLaunchDeclaredBeforeItEndsTheLa
 		TaskRetryIssues:      h.store.TaskRetryIssues,
 		EndStoppedTaskLaunch: h.store.EndStoppedTaskLaunch,
 	})
+	authority.mu.Lock()
+	authority.refuses = errors.New("dispatch: the end of the wait timed out")
+	authority.mu.Unlock()
+	refused := h.operator(http.MethodPost, claims+"/retry", nil)
+	launches, err := h.store.TaskLaunches(ctx, issue, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	standing := slices.ContainsFunc(launches, func(l store.SavedTaskLaunch) bool { return l.Launch == 1 && l.EndedAt == nil })
+	if after := machineOf(t, worker).Claim(); refused.Code != http.StatusServiceUnavailable || !after.StopHolds() || !standing ||
+		after.Session != worker.session || len(woken) != 0 {
+		t.Fatalf("the retry of %s while Dispatch does not end the wait %s = %d %s; after it %s stands %s, holding its stop: %t, in the session %q, "+
+			"launch 1 stands: %t, and the tasks of %v were read again; want 503, the stop held, launch 1 standing, the session %q and nothing read again",
+			worker.token, waitID, refused.Code, refused.Body, worker.token, after.State, after.StopHolds(), after.Session, standing, woken, worker.session)
+	}
+	authority.mu.Lock()
+	authority.refuses = nil
+	authority.mu.Unlock()
 	recorder := h.operator(http.MethodPost, claims+"/retry", nil)
 	proof := saved.TaskWaitProof()
 	proof.Session = worker.session
