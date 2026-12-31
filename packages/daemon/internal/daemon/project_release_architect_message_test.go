@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -116,5 +117,27 @@ func TestAMessageToAReleasedRootArchitectWaitsOnlyForAStartThatComes(t *testing.
 				t.Errorf("awaitsBootStart = %v; want no wait for an architect whose start does not come", waited)
 			}
 		})
+	}
+}
+
+// An outbox that holds no Dispatch client cannot read whether a released root architect's issue still runs in the
+// workflow, so a message to that architect fails with that reason, as each other Dispatch read of the outbox does.
+func TestAMessageToAReleasedRootArchitectFailsWhereTheOutboxHasNoDispatchClient(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	owner := stoppedByRelease(t, claim.RoleArchitect)
+	rig := newReleaseDeliveryRig(t)
+	root := record.Issue{Key: owner.Issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+		Tree: owner.Tree, Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true}
+	putOutboxIssue(t, rig.pool, rig.records, root)
+	openTree(t, rig.pool, root.Project, root.Tree)
+	rig.runner.taskStore = rig.st
+	if _, err := rig.st.PutClaim(ctx, owner); err != nil {
+		t.Fatalf("store %s as the release left it: %v", owner.Token, err)
+	}
+	machine := rig.supervise(t, owner)
+	waited := rig.runner.awaitsBootStart(ctx, machine.View(), "the role message")
+	if waited == nil || errors.As(waited, new(releaseBootStartWait)) || !strings.Contains(waited.Error(), "no Dispatch client") {
+		t.Fatalf("awaitsBootStart = %v; want the refusal of a Dispatch read that the outbox holds no client for", waited)
 	}
 }
