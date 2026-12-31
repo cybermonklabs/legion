@@ -1125,21 +1125,23 @@ What each part is for:
   the one composed name. Set the OpenTelemetry resource attributes your deployment's spend is
   billed under (`acme.project=widgets`), and each launch carries them with its own
   `legion.issue` and `legion.role` after them, so each launch's attributes name the issue it
-  serves. A launch in an arm of one of the project's experiments carries `legion.arms` after
+  serves. A launch of an issue's role carries `legion.repository` after its role: the repository
+  the issue works in, as `owner/name` (`legion.repository=acme/widgets` once decoded). A launch
+  in an arm of one of the project's experiments carries `legion.arms` after
   those: one `<experiment>:<variant>` for each arm it runs with all the overlays of
   (`legion.arms=memory:memory` once decoded), and none for an arm the pod it keeps holds only
   some or none of the overlays of, so each model call says which arm's files it ran with. The agent
   takes the last value a key is given, which is why Legion's pairs come last. A spend row names an
-  issue, a role or an arm only where your spend collector keeps that key. A deployment's collector
-  may keep a fixed list of attributes; include all three in that list to group spend by them.
+  issue, a role, a repository or an arm only where your spend collector keeps that key. A deployment's collector
+  may keep a fixed list of attributes; include all four in that list to group spend by them.
   The project controller serves no issue and carries the role alone. The image probe's container
   runs no role and keeps your value exactly as you wrote it; the tmux boot gate's probe runs no
   role either and keeps it with its trailing commas and whitespace dropped and nothing added.
   Legion reads that value for its content as well as its name, and refuses a member the agent's
   OpenTelemetry detector would throw on: one that does not split on `=` into one key and one
   value, one with an empty key, one whose key or value does not percent-decode or runs past 255
-  characters once decoded, and one naming `legion.issue`, `legion.role` or `legion.arms`, which
-  Legion writes itself. The refusal names that one member and what is wrong with it, never the
+  characters once decoded, and one naming `legion.issue`, `legion.role`, `legion.repository` or
+  `legion.arms`, which Legion writes itself. The refusal names that one member and what is wrong with it, never the
   rest of your value, and `legion config check` gives boot's verdict before a restart.
   One such member would cost a launch every attribute of the variable, your own
   `acme.project` among them, because the detector's caller catches the throw with an empty
