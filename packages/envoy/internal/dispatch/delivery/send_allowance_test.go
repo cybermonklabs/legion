@@ -64,22 +64,30 @@ func permitsAcrossPools(t *testing.T, ctx context.Context, pools []*store.Pool, 
 // Each results share admits its own hour across two pools, and counts none of another's sends:
 // installation 7's fact share, then its comparison share, then the lookup share of the sends that
 // name no installation; and with installation 7's fact share spent, installation 8's still admits.
+// Each share starts with all but its last few sends of the hour taken a minute ago, in one insert,
+// so that the two pools race for the last ones without thousands of permits.
 func TestEachResultsShareAdmitsItsOwnHourAcrossPools(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	other := storetest.Reopened(t, database, func(*pgxpool.Config) {})
 	ctx := t.Context()
 	pools := []*store.Pool{database.Pool, other.Pool}
-	const past, installation = 10, 7
+	const past, fresh, installation = 10, 20, 7
 	shares := []struct {
 		share   string
 		perHour int
 	}{{ResultsFactShare, ResultsFactSendsPerHour}, {ResultsComparisonShare, ResultsComparisonSendsPerHour}, {ResultsLookupShare, ResultsLookupSendsPerHour}}
 	for _, share := range shares {
 		allowance := func(pool *store.Pool) *SendAllowance { return ResultsAllowance(pool, share.share, installation) }
-		if admitted := permitsAcrossPools(t, ctx, pools, allowance, share.perHour+past); admitted != share.perHour {
-			t.Fatalf("with the shares before it spent, the two pools admitted %d of %d permits of %s, want %d: the shares count none of each other's sends",
-				admitted, share.perHour+past, allowance(database.Pool).Name, share.perHour)
+		if _, err := database.Pool.Exec(ctx, `
+			insert into github_send_allowances (name, sends)
+			select $1, array(select clock_timestamp() - interval '1 minute' from generate_series(1, $2::int))`,
+			allowance(database.Pool).Name, share.perHour-fresh); err != nil {
+			t.Fatalf("take all but %d sends of %s: %v", fresh, allowance(database.Pool).Name, err)
+		}
+		if admitted := permitsAcrossPools(t, ctx, pools, allowance, fresh+past); admitted != fresh {
+			t.Fatalf("with the shares before it spent, the two pools admitted %d of %d permits of %s, want its last %d: the shares count none of each other's sends",
+				admitted, fresh+past, allowance(database.Pool).Name, fresh)
 		}
 	}
 	for _, share := range shares {

@@ -25,12 +25,14 @@ import (
 // installation, ResultsLookupShare, of ResultsLookupSendsPerHour sends an hour.
 //
 // The sizes come from production's results sends in the 48 hours to 31 Dec 06:00Z. The busiest
-// installation's busiest hour sent 5,193, all kinds together; in the 30 Dec 22Z overrun two
+// installation's busiest normal hour sent 5,193, all kinds together; in the 30 Dec 22Z overrun two
 // installations sent 11,412 and 13,138. ResultsFactSendsPerHour is above 5,193 with margin. Logs
-// do not tell comparisons from other facts, so ResultsComparisonSendsPerHour comes from the
-// per-commit fan-out: a commit read from scratch sends at least three other facts (its pull
-// requests, the pull request, its commits) for each comparison. The two together, 9,600, stay
-// below 11,412. The busiest hour's lookups were 186.
+// do not tell comparisons from other facts, so ResultsComparisonSendsPerHour is an estimate from
+// the tests' per-commit fan-out: a missing commit costs 3 to 7 or more sends, and a comparison is
+// one of them, so comparisons are taken as at most a third of the sends, 1,731 of 5,193, with the
+// same margin. A commit whose pull requests are stored already can send its comparison alone. The
+// two shares together, 9,600, stay below 11,412. The busiest normal hour's lookups were 186, and
+// the overrun hour's 209.
 //
 // A send counts against exactly one share, and every send counts: every REST attempt, retry,
 // redirect and token request, and each page past the first.
