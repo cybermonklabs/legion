@@ -239,6 +239,10 @@ func documentsTourSteps() []TourStep {
 			Missing: documentMissing,
 		},
 		{
+			Method: http.MethodGet, Pattern: "/artifacts/{id}/spec-form", Status: http.StatusOK,
+			Setup: onSpec(url.Values{"version": {"1"}}, nil), Missing: documentMissing,
+		},
+		{
 			Method: http.MethodGet, Pattern: "/artifacts/{id}/subscribers", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				document := tour.Document(t)
@@ -250,7 +254,7 @@ func documentsTourSteps() []TourStep {
 		{
 			Method: http.MethodDelete, Pattern: "/artifacts/{id}/subscribers/{session_id}", Status: http.StatusAccepted,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				document := tour.Document(t)
+				document := tour.stepDocument(t)
 				return TourRequest{Path: map[string]string{"id": document, "session_id": tour.SubscribeToDocument(t, document)}, As: alice}
 			},
 			Missing: documentMissing,
@@ -466,7 +470,7 @@ func (tour *RouteTour) SubscribeToDocument(t *testing.T, document string) string
 	if err := tour.Database.Pool.QueryRow(t.Context(), `select project_key, slug from artifacts where id = $1`, document).Scan(&project, &slug); err != nil {
 		t.Fatalf("read the document %s: %v", document, err)
 	}
-	session := "session-tour-subscriber-" + uuid.NewString()[:8]
+	session := tour.subscriberSession()
 	tour.Listener.Mu.Lock()
 	tour.Listener.Interests[session] = []string{contracts.DispatchDocumentSubject(project, slug, ">")}
 	tour.Listener.Mu.Unlock()

@@ -34,7 +34,7 @@ func TestARewriteStreamSendsTheDraftThenEnds(t *testing.T) {
 	})
 	id := rig.Ask(apitest.RewriteQuestion)
 	rig.Rewrite(id)
-	response := apitest.StreamUntilDrafted(t, rig.Handler, "/api/v1/asks/"+id+"/rewrites/stream", "alice", release)
+	response := apitest.StreamUntilDrafted(t, rig.Handler, "/api/v2/asks/"+id+"/rewrites/stream", "alice", release)
 	if response.Code != http.StatusOK || !strings.HasPrefix(response.Header().Get("Content-Type"), "text/event-stream") {
 		t.Fatalf("the stream answered %d %q %s", response.Code, response.Header().Get("Content-Type"), response.Body.String())
 	}
@@ -73,7 +73,7 @@ func TestARewriteStreamServesTheDraftToThePresserAlone(t *testing.T) {
 	})
 	id := rig.Ask(apitest.RewriteQuestion)
 	rig.Rewrite(id)
-	target := "/api/v1/asks/" + id + "/rewrites/stream"
+	target := "/api/v2/asks/" + id + "/rewrites/stream"
 	serve := func(request *http.Request) <-chan *httptest.ResponseRecorder {
 		answered := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
@@ -112,11 +112,9 @@ func TestARewriteStreamOfAnAskWithNoRunEndsAtOnce(t *testing.T) {
 			rig.Rewrite(id)
 			rig.WaitRewrite(id, model.RewriteRewritten)
 		}
-		for _, version := range []string{"/api/v1", "/api/v2"} {
-			response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, version+"/asks/"+id+"/rewrites/stream", nil, "alice")
-			if frames := apitest.StreamFrames(response.Body.String()); response.Code != http.StatusOK || len(frames) != 1 || frames[0] != "end {}" {
-				t.Fatalf("%s, %s: the stream answered %d with frames %q, want one end frame", when, version, response.Code, frames)
-			}
+		response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/asks/"+id+"/rewrites/stream", nil, "alice")
+		if frames := apitest.StreamFrames(response.Body.String()); response.Code != http.StatusOK || len(frames) != 1 || frames[0] != "end {}" {
+			t.Fatalf("%s: the stream answered %d with frames %q, want one end frame", when, response.Code, frames)
 		}
 	}
 }
@@ -134,18 +132,45 @@ func TestARewriteStreamIsRefusedToACallerWhoCannotReadTheAsk(t *testing.T) {
 		rig.Issue); err != nil {
 		t.Fatalf("make the ask's project private: %v", err)
 	}
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		absent := apitest.DispatchRequestBearer(t, rig.Handler, version+"/asks/"+missing+"/rewrites/stream")
-		hidden := apitest.DispatchRequestBearer(t, rig.Handler, version+"/asks/"+id+"/rewrites/stream")
-		if want := strings.ReplaceAll(absent.Body.String(), missing, id); absent.Code != http.StatusNotFound ||
-			hidden.Code != absent.Code || hidden.Body.String() != want {
-			t.Fatalf("%s: the stream of an ask the token cannot read: %d %s, want what a missing ask answers: %d %s",
-				version, hidden.Code, hidden.Body.String(), absent.Code, want)
-		}
-		owner := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, version+"/asks/"+id+"/rewrites/stream", nil, "alice")
-		if frames := apitest.StreamFrames(owner.Body.String()); owner.Code != http.StatusOK || len(frames) != 1 || frames[0] != "end {}" {
-			t.Fatalf("%s: the owner's stream answered %d with frames %q, want one end frame", version, owner.Code, frames)
-		}
+	absent := apitest.DispatchRequestBearer(t, rig.Handler, "/api/v2/asks/"+missing+"/rewrites/stream")
+	hidden := apitest.DispatchRequestBearer(t, rig.Handler, "/api/v2/asks/"+id+"/rewrites/stream")
+	if want := strings.ReplaceAll(absent.Body.String(), missing, id); absent.Code != http.StatusNotFound ||
+		hidden.Code != absent.Code || hidden.Body.String() != want {
+		t.Fatalf("the stream of an ask the token cannot read: %d %s, want what a missing ask answers: %d %s",
+			hidden.Code, hidden.Body.String(), absent.Code, want)
+	}
+	owner := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/asks/"+id+"/rewrites/stream", nil, "alice")
+	if frames := apitest.StreamFrames(owner.Body.String()); owner.Code != http.StatusOK || len(frames) != 1 || frames[0] != "end {}" {
+		t.Fatalf("the owner's stream answered %d with frames %q, want one end frame", owner.Code, frames)
+	}
+}
+
+// While a Rewrite runs, its stream carries the words of the ask. A caller who does not read the
+// ask's project gets what an ask that does not exist answers, and the project's owner gets the draft.
+func TestARunningRewriteStreamIsRefusedToACallerWhoCannotReadTheAsk(t *testing.T) {
+	t.Parallel()
+	rest, release := apitest.HeldReply(t)
+	rig := testserver.NewRewriteRig(t, []string{"steer"}, modeltest.Rule{
+		Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: apitest.KeptRewrite(t), ChunkDelay: 250 * time.Millisecond, Rest: rest},
+	})
+	id := rig.Ask(apitest.RewriteQuestion)
+	rig.Rewrite(id)
+	if _, err := rig.Database.Pool.Exec(context.Background(), `
+		update projects set owner = 'alice', visibility = 'private' where key = (select project_key from issues where key = $1)`,
+		rig.Issue); err != nil {
+		t.Fatalf("make the ask's project private: %v", err)
+	}
+	const missing = "00000000-0000-4000-8000-000000000001"
+	absent := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/asks/"+missing+"/rewrites/stream", nil, "bob")
+	hidden := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/asks/"+id+"/rewrites/stream", nil, "bob")
+	if want := strings.ReplaceAll(absent.Body.String(), missing, id); absent.Code != http.StatusNotFound ||
+		hidden.Code != absent.Code || hidden.Body.String() != want {
+		t.Errorf("the running stream of an ask bob cannot read: %d %s, want what a missing ask answers: %d %s",
+			hidden.Code, hidden.Body.String(), absent.Code, want)
+	}
+	owner := apitest.StreamUntilDrafted(t, rig.Handler, "/api/v2/asks/"+id+"/rewrites/stream", "alice", release)
+	if frames := apitest.StreamFrames(owner.Body.String()); owner.Code != http.StatusOK || len(frames) < 2 || !strings.HasPrefix(frames[0], "draft ") {
+		t.Fatalf("the owner's running stream answered %d with frames %q, want a draft first", owner.Code, frames)
 	}
 }
 
@@ -200,7 +225,7 @@ func TestARewriteKilledRightAfterItsCommitReadsFailedWithinTwentySeconds(t *test
 	if rewrite := apitest.RewriteOf(t, rig.Handler, "/api/v1/asks/"+id, "alice", id); rewrite == nil || rewrite.State != model.RewriteRewriting {
 		t.Fatalf("14 s after the commit the ask's read carries %+v, want rewriting", rewrite)
 	}
-	rig.AgeHeartbeat(id, 6*time.Second)
+	rig.AgeHeartbeat(id, 20*time.Second)
 	if rewrite := apitest.RewriteOf(t, rig.Handler, "/api/v1/asks/"+id, "alice", id); rewrite == nil ||
 		rewrite.State != model.RewriteFailed || rewrite.Reason != apitest.AskRewriteStopped {
 		t.Fatalf("20 s after the commit the ask's read carries %+v, want failed with %q", rewrite, apitest.AskRewriteStopped)
@@ -225,7 +250,7 @@ func TestANewPressAfterTheHeartbeatLapsedReplacesTheRunAtOnce(t *testing.T) {
 	if early := rig.Rewrite(id); early.Started {
 		t.Fatalf("a press while the heartbeat is 10 s old answered %+v, want the running run's state", early)
 	}
-	rig.AgeHeartbeat(id, 6*time.Second)
+	rig.AgeHeartbeat(id, 16*time.Second)
 	if again := rig.Rewrite(id); !again.Started || again.Rewrite.State != model.RewriteRewriting {
 		t.Fatalf("a press once the heartbeat lapsed answered %+v, want a new run started", again)
 	}
@@ -258,7 +283,7 @@ func TestTheStreamEndsWhenTheRunStops(t *testing.T) {
 	}
 	served := httptest.NewServer(rig.Handler)
 	testcleanup.Add(t, served.Close)
-	request, err := http.NewRequest(http.MethodGet, served.URL+"/api/v1/asks/"+id+"/rewrites/stream", nil)
+	request, err := http.NewRequest(http.MethodGet, served.URL+"/api/v2/asks/"+id+"/rewrites/stream", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

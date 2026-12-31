@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-const lastOfOpenRole = 20261229080525
+const lastOfOpenRole = 20261229080524
 
 const catalogSQL = `select md5(string_agg(held, ' ' order by held)) from (
 	select format('policy %s %s', oid, xmin) from pg_catalog.pg_policy

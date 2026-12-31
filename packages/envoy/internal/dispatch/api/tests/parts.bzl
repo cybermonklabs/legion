@@ -7,7 +7,8 @@ none, needs no edit of a BUILD file.
 
 A part runs the binary of its package's go_test, which the race detector instruments. The parts that
 hold a test to a plan, a count or a time that the race detector changes run one plain build of the
-package, which they share.
+package, which they share. So does each part that _PARTS lists after the package's first plain part: a
+part whose tests need the race detector comes before it.
 """
 
 load("//bazel/go:defs.bzl", "anchored", "go_test_part")
@@ -110,6 +111,7 @@ def _part(
         env = {},
         env_inherit = [],
         files = None,
+        parallel = None,
         pattern = None,
         plain = False,
         services = ["postgres_dispatch"],
@@ -123,6 +125,7 @@ def _part(
         env = dict(_ENV, **env),
         env_inherit = env_inherit,
         files = files,
+        parallel = parallel,
         pattern = pattern,
         plain = plain,
         services = services,
@@ -145,11 +148,16 @@ _NO_DATABASE = {
 # Each part by its target's name. `limit` is for a package that names the part in long_parts; in every
 # other package the part ends at 60 s.
 _PARTS = {
-    "access_cases_test": _part(
-        ["access_cases"],
-        limit = _limit("medium", "long", 900),
+    group + "_test": _part(
+        [group],
         check = _SKIPS_CHECK,
-    ),
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
+    )
+    for group in ["caller_reads_%d" % part for part in range(1, 13)] + ["route_inventory_%d" % part for part in range(1, 4)]
+} | {
     "architecture_notes_test": _part(
         ["architecture_notes"],
         check = _SKIPS_CHECK,
@@ -186,6 +194,14 @@ _PARTS = {
         check = _SKIPS_CHECK,
         tags = ["resources:memory:9600"],
     ),
+    "ci_failures_test": _part(
+        ["ci_failures"],
+        check = _SKIPS_CHECK,
+    ),
+    "child_views_test": _part(
+        ["child_views"],
+        check = _SKIPS_CHECK,
+    ),
     "contracts_test": _part(
         ["contracts"],
         check = _SKIPS_CHECK,
@@ -204,16 +220,44 @@ _PARTS = {
         check = _SKIPS_CHECK,
         tags = ["resources:memory:1400"],
     ),
+    "dependency_deadlocks_test": _part(
+        ["dependency_deadlocks"],
+        check = _SKIPS_CHECK,
+    ),
     "dependency_kinds_test": _part(
         ["dependency_kinds"],
         check = _SKIPS_CHECK,
     ),
-    "dependency_lock_test": _part(
-        ["dependency_lock"],
+    "dependency_private_issue_test": _part(
+        ["dependency_private_issue"],
+        check = _SKIPS_CHECK,
+    ),
+    "dependency_private_links_and_imports_test": _part(
+        ["dependency_private_links_and_imports"],
+        check = _SKIPS_CHECK,
+    ),
+    "dependency_races_test": _part(
+        ["dependency_races"],
+        check = _SKIPS_CHECK,
+    ),
+    "dependency_random_writes_test": _part(
+        ["dependency_random_writes"],
+        check = _SKIPS_CHECK,
+    ),
+    "dependency_repeats_test": _part(
+        ["dependency_repeats"],
+        check = _SKIPS_CHECK,
+    ),
+    "dependency_status_races_test": _part(
+        ["dependency_status_races"],
         check = _SKIPS_CHECK,
     ),
     "dependency_tree_limit_test": _part(
         ["dependency_tree_limit"],
+        check = _SKIPS_CHECK,
+    ),
+    "dependency_unrelated_trees_test": _part(
+        ["dependency_unrelated_trees"],
         check = _SKIPS_CHECK,
     ),
     "dispatch_cli_test": _part(
@@ -226,6 +270,14 @@ _PARTS = {
             "bun",
             "git",
         ],
+    ),
+    "issue_create_scope_test": _part(
+        ["issue_create_scope"],
+        check = _SKIPS_CHECK,
+    ),
+    "independent_attestation_test": _part(
+        ["independent_attestation"],
+        check = _SKIPS_CHECK,
     ),
     # A change of cmd/listener runs this part and no shard.
     "listener_sends_test": _part(
@@ -246,6 +298,10 @@ _PARTS = {
         limit = _SHORT,
         check = _SKIPS_CHECK,
     ),
+    "managing_close_test": _part(
+        ["managing_close"],
+        check = _SKIPS_CHECK,
+    ),
     "no_database_test": _part(["no_database"], **_NO_DATABASE),
     # Package routes' tests that render the OpenAPI documents themselves, in two parts: most of the time
     # of its tests that use no database, which cannot all run inside 60 s beside the other tests of a CI
@@ -254,6 +310,14 @@ _PARTS = {
     "openapi_invocations_test": _part(["openapi_invocations"], **_NO_DATABASE),
     "personal_tokens_test": _part(
         ["personal_tokens"],
+        check = _SKIPS_CHECK,
+    ),
+    "plan_deliveries_test": _part(
+        ["plan_deliveries"],
+        check = _SKIPS_CHECK,
+    ),
+    "private_projects_lists_test": _part(
+        ["private_projects_lists"],
         check = _SKIPS_CHECK,
     ),
     "reads_rest_on_test": _part(
@@ -289,6 +353,11 @@ _PARTS = {
         ],
         env = {"ENVOY_TEST_BINARIES": json.encode([_DISPATCH_BINARY, _LISTENER_BINARY])},
     ),
+    "report_authority_test": _part(
+        ["report_authority"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
     "round_trips_test": _part(
         ["round_trips"],
         check = _SKIPS_CHECK,
@@ -297,21 +366,38 @@ _PARTS = {
         ["round_trips_threads"],
         check = _SKIPS_CHECK,
     ),
-    # Package routes' route tour, its other route inventory tests and its read routes' caller tests run
-    # in a part of their own, beside the go_test's shards. The tests need the go_test's tools and memory.
     "route_tour_test": _part(
         ["route_tour"],
         check = _SKIPS_CHECK,
-        tags = ["resources:memory:9600"],
+        tags = [
+            "cpu:6",
+            "resources:memory:9600",
+        ],
         tools = [
             "git",
             "postgresql",
             "source_tree",
         ],
     ),
+    "task_take_races_test": _part(
+        ["task_take_races"],
+        check = _SKIPS_CHECK,
+    ),
+    "task_custody_test": _part(
+        ["task_custody"],
+        check = _SKIPS_CHECK,
+    ),
     "unreadable_rows_test": _part(
         ["unreadable_rows"],
         check = _SKIPS_CHECK,
+    ),
+    "access_cases_test": _part(
+        ["access_cases", "sight_walk"],
+        limit = _limit("medium", "long", 900),
+        check = _SKIPS_CHECK,
+        parallel = 4,
+        plain = True,
+        tags = ["cpu:6", "resources:memory:4000"],
     ),
     "alone_test": _part(
         ["alone"],
@@ -323,6 +409,15 @@ _PARTS = {
         [
             "either_ranker",
             "bm25_ranker",
+        ],
+        check = _SKIPS_CHECK,
+        plain = True,
+        tags = _MEMORY + ["cpu:4"],
+    ),
+    "bm25_project_access_test": _part(
+        [
+            "project_access",
+            "bm25_project_access",
         ],
         check = _SKIPS_CHECK,
         plain = True,
@@ -351,6 +446,13 @@ _PARTS = {
         services = ["postgres17"],
         tags = _MEMORY + ["cpu:4"],
     ),
+    "builtin_project_access_test": _part(
+        ["project_access"],
+        check = _SKIPS_CHECK,
+        plain = True,
+        services = ["postgres17"],
+        tags = _MEMORY + ["cpu:4"],
+    ),
     "builtin_snapshot_grants_test": _part(
         ["snapshot_grants"],
         check = _SKIPS_CHECK,
@@ -362,6 +464,7 @@ _PARTS = {
         groups = ["continued_walk"],
         limit = _SHORT,
         check = _SKIPS_CHECK,
+        plain = True,
         services = ["postgres17"],
         tags = _MEMORY + ["cpu:4"],
     ),
@@ -391,6 +494,7 @@ _PARTS = {
         ["issue_list_filters"],
         check = _SKIPS_CHECK,
         plain = True,
+        tags = _MEMORY + ["cpu:4"],
     ),
     "issue_list_in_one_project_test": _part(
         ["issue_list_gathering_in_one_project"],
@@ -439,16 +543,18 @@ _PARTS = {
         env = {"DISPATCH_API_ISSUE_LIST_CORPORA": "access-tree"},
         plain = True,
     ),
-    "norace_test": _part(
-        [
-            "norace",
-            "issue_list_scale",
-        ],
+    "issue_list_scale_test": _part(
+        ["issue_list_scale"],
         check = _SKIPS_CHECK,
         env = {
             "DISPATCH_API_ISSUE_LIST_CORPORA": "production",
             "DISPATCH_ISSUE_LIST_SCALE_TESTS": "1",
         },
+        plain = True,
+    ),
+    "norace_test": _part(
+        ["norace"],
+        check = _SKIPS_CHECK,
         plain = True,
     ),
     "on_request_test": _part(
@@ -469,6 +575,8 @@ _PARTS = {
             "DISPATCH_RECORD_GOLDENS",
             "DISPATCH_SEARCH_BACKLOG_MEASURE",
             "DISPATCH_SEARCH_WORKERS_MEASURE",
+            "LEGION_TEST_FAILED_HISTORY_ARTIFACTS",
+            "LEGION_TEST_FAILED_HISTORY_PRODUCER",
             "V1_ANSWERS_CHANGE_REPLY",
             "V1_ANSWERS_DATABASE_URL",
             "V1_ANSWERS_OUT",
@@ -514,12 +622,14 @@ _PARTS = {
 # out, so the package's go_test keeps the test. A test of every other group leaves it.
 _KEPT_BY_THE_GO_TEST = [
     "alone",
+    "bm25_project_access",
     "bm25_ranker",
     "continued_walk",
     "edit_time_rig",
     "edit_time_rows",
     "either_ranker",
     "norace",
+    "project_access",
     "snapshot_grants",
     "source_guards",
     "term_list_walks",
@@ -551,7 +661,7 @@ def skipped_tests():
     left = [test for group, tests in _groups().items() if group not in _KEPT_BY_THE_GO_TEST for test in tests]
     return ["-test.skip", anchored(left)] if left else []
 
-def _declare(name, part, pattern, plain, long, capped, groups):
+def _declare(name, part, pattern, plain, long, capped, groups, extra_tools):
     """Declares one part. `plain` names the plain part that the package already has, if any."""
     limit = part.limit if long else _SHORT
     own_build = part.plain and not plain
@@ -567,27 +677,28 @@ def _declare(name, part, pattern, plain, long, capped, groups):
         args = [
             "-test.run",
             pattern,
-        ],
+        ] + (["-test.parallel", str(part.parallel)] if part.parallel else []),
         case_caps = "//bazel/casecap/fragments:%s/%s.tsv" % (native.package_name(), name) if capped else None,
         check = part.check,
         data = data or None,
         deadline = limit.deadline,
-        env = _ENV if name == "norace_test" and "issue_list_scale" not in groups else part.env,
+        env = part.env,
         env_inherit = part.env_inherit,
         services = part.services,
         shared = not own_build,
         shared_inner = own_build,
         tags = part.tags,
-        tools = part.tools,
+        tools = part.tools + extra_tools,
     )
 
-def test_parts(long_parts = [], capped_parts = []):
+def test_parts(long_parts = [], capped_parts = [], part_tools = {}):
     """Declares the package's parts, after its go_test.
 
     Args:
       long_parts: the parts that keep the longer limit of _PARTS; bazel/test-size-exceptions.tsv
         has a row for each.
       capped_parts: the parts that have rows in bazel/test-case-exceptions.tsv.
+      part_tools: additional tools by part target name.
     """
     groups = _groups()
     plain = None
@@ -598,10 +709,19 @@ def test_parts(long_parts = [], capped_parts = []):
             tests = [part.pattern]
         if not tests:
             continue
-        _declare(name, part, part.pattern or anchored(tests), plain, name in long_parts, name in capped_parts, groups)
+        _declare(
+            name,
+            part,
+            part.pattern or anchored(tests),
+            plain,
+            name in long_parts,
+            name in capped_parts,
+            groups,
+            part_tools.get(name, []),
+        )
         declared.append(name)
         if part.plain and not plain:
             plain = name
-    unknown = [name for name in long_parts + capped_parts if name not in declared]
+    unknown = [name for name in long_parts + capped_parts + part_tools.keys() if name not in declared]
     if unknown:
         fail("//%s: test_parts names %s, which has no test in this package" % (native.package_name(), ", ".join(unknown)))

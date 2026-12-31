@@ -30,9 +30,15 @@ func threadsTourSteps() []TourStep {
 		}
 	}
 	comment := func(t *testing.T, tour *RouteTour) string { return tour.Comment(t, tour.Issue(t)) }
-	mentioned := func(t *testing.T, tour *RouteTour) string { return tour.MentionedComment(t, tour.Issue(t)) }
+	mentioned := func(t *testing.T, tour *RouteTour) string { return tour.MentionedComment(t, tour.stepIssue(t)) }
 	targeted := func(t *testing.T, tour *RouteTour) string { return tour.TargetedMessage(t, tour.Issue(t)) }
+	targetedForStep := func(t *testing.T, tour *RouteTour) string { return tour.TargetedMessage(t, tour.stepIssue(t)) }
 	issueKey := func(t *testing.T, tour *RouteTour) string { return tour.Issue(t).Key }
+	threadFollower := func(session func() string) func(*testing.T, *RouteTour) TourRequest {
+		return func(t *testing.T, tour *RouteTour) TourRequest {
+			return TourRequest{Path: map[string]string{"id": comment(t, tour), "session_id": session()}, As: alice}
+		}
+	}
 	commentState := func(name string, object func(*testing.T, *RouteTour) string, body map[string]any) TourStep {
 		return TourStep{
 			Method: http.MethodPut, Pattern: "/comments/{id}/state", Name: name, Status: http.StatusOK,
@@ -80,6 +86,16 @@ func threadsTourSteps() []TourStep {
 		{
 			Method: http.MethodGet, Pattern: "/comments/{id}/followers", Status: http.StatusOK,
 			Setup: on("id", comment, nil, nil, alice), Missing: commentMissing,
+		},
+		{
+			Method: http.MethodPut, Pattern: "/comments/{id}/followers/{session_id}", Status: http.StatusOK,
+			Setup:   threadFollower(func() string { return "session-tour-follower-" + uuid.NewString()[:8] }),
+			Missing: commentMissing,
+		},
+		{
+			Method: http.MethodDelete, Pattern: "/comments/{id}/followers/{session_id}", Status: http.StatusNoContent,
+			Setup:   threadFollower(func() string { return apitest.TourSession }),
+			Missing: commentMissing,
 		},
 		{
 			Method: http.MethodPut, Pattern: "/comments/{id}/body", Status: http.StatusOK,
@@ -132,6 +148,27 @@ func threadsTourSteps() []TourStep {
 			Missing: issueMissing,
 		},
 		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/comment-threads", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				issue := tour.Issue(t)
+				tour.Comment(t, issue)
+				return TourRequest{Path: map[string]string{"key": issue.Key}, As: alice}
+			},
+			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/comment-threads", Name: "one document's that a person is in, in a window", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				issue := tour.Issue(t)
+				tour.Suggestion(t, issue, true)
+				return TourRequest{Path: map[string]string{"key": issue.Key}, Query: url.Values{
+					"artifact": {issue.Document}, "person": {"in"}, "author": {"alice"},
+					"after": {"2025-01-01T00:00:00.000000Z," + uuid.NewString()}, "before": {"2999-01-01T00:00:00.000000Z," + uuid.NewString()},
+				}, As: alice}
+			},
+			Missing: issueMissing,
+		},
+		{
 			Method: http.MethodPost, Pattern: "/issues/{key}/comments", Status: http.StatusCreated,
 			Setup: on("key", issueKey, nil, map[string]any{"body": "A comment the tour leaves on an issue."}, alice), Missing: issueMissing,
 		},
@@ -161,7 +198,7 @@ func threadsTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodPost, Pattern: "/messages/{id}/deliveries", Status: http.StatusCreated,
-			Setup: on("id", targeted, nil, map[string]any{"delivery": "btw"}, alice), Missing: messageMissing,
+			Setup: on("id", targetedForStep, nil, map[string]any{"delivery": "btw"}, alice), Missing: messageMissing,
 		},
 		{
 			Method: http.MethodPut, Pattern: "/messages/{id}/deliveries/{attempt}/state", Status: http.StatusOK,
@@ -178,7 +215,7 @@ func threadsTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodPost, Pattern: "/messages/{id}/replies", Status: http.StatusCreated,
-			Setup:   on("id", targeted, nil, map[string]any{"actor": asRecipient, "attempt": 1, "body": "Green."}, recipient),
+			Setup:   on("id", targetedForStep, nil, map[string]any{"actor": asRecipient, "attempt": 1, "body": "Green."}, recipient),
 			Missing: messageMissing,
 		},
 		{
@@ -193,6 +230,27 @@ func threadsTourSteps() []TourStep {
 				issue := tour.Issue(t)
 				tour.TargetedMessage(t, issue)
 				return TourRequest{Path: map[string]string{"key": issue.Key}, As: alice}
+			},
+			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/message-threads", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				issue := tour.Issue(t)
+				tour.TargetedMessage(t, issue)
+				return TourRequest{Path: map[string]string{"key": issue.Key}, As: alice}
+			},
+			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/message-threads", Name: "one author's that a person is in, in a window", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				issue := tour.Issue(t)
+				tour.TargetedMessage(t, issue)
+				return TourRequest{Path: map[string]string{"key": issue.Key}, Query: url.Values{
+					"person": {"in"}, "author": {"alice"},
+					"after": {"2025-01-01T00:00:00.000000Z," + uuid.NewString()}, "before": {"2999-01-01T00:00:00.000000Z," + uuid.NewString()},
+				}, As: alice}
 			},
 			Missing: issueMissing,
 		},

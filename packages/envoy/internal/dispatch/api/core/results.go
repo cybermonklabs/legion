@@ -80,6 +80,7 @@ type ResultsView struct {
 	Check         string `json:"-" dispatch:"private"`
 	NoComparisons bool   `json:"-" dispatch:"private"`
 	QueueWriters  bool   `json:"-" dispatch:"private"`
+	EveryResult   bool   `json:"-" dispatch:"private"`
 }
 
 func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {
@@ -128,7 +129,11 @@ func (s *Server) discoverIssueChecks(
 	if err != nil {
 		return IssueCheckResults{}, nil, err
 	}
-	recorded, err := LoadCheckResults(ctx, s.Deps.Store.Pool, artifact.ID)
+	narrowed, selected := view.Standing || view.Check != "", CheckResultSelect
+	if narrowed {
+		selected = checkResultSelectWithoutObserved
+	}
+	recorded, err := loadCheckResults(ctx, s.Deps.Store.Pool, artifact.ID, selected)
 	if err != nil {
 		return IssueCheckResults{}, nil, err
 	}
@@ -149,6 +154,7 @@ func (s *Server) discoverIssueChecks(
 		checks[index].Results = results
 	}
 	var reader *ComparisonReader
+	compared := make([]comparison, len(checks))
 	if !atCut {
 		var finishLearning func()
 		if s.Deps.ResultsGitHubForAPI() != nil {
@@ -165,6 +171,7 @@ func (s *Server) discoverIssueChecks(
 			defer func() { <-s.ResultsReads }()
 		}
 		reader = NewComparisonReader(s, at, readOnly, map[string]RepositoryAnswer{issueKey: repo})
+		reader.shareGitHubFacts(ctx)
 		if err := seedPreparedCheckWords(reader, projection, checks); err != nil {
 			return IssueCheckResults{}, reader, err
 		}
@@ -181,9 +188,14 @@ func (s *Server) discoverIssueChecks(
 		}
 		reader.headCI = headCI
 		for index := range checks {
-			if err := reader.answer(ctx, &checks[index]); err != nil {
+			if compared[index], err = reader.answer(ctx, &checks[index]); err != nil {
 				return IssueCheckResults{}, reader, err
 			}
+		}
+	}
+	if !view.EveryResult {
+		for index := range checks {
+			withholdUnseenResults(ctx, &checks[index], compared[index])
 		}
 	}
 	if view.Check != "" {
@@ -209,6 +221,14 @@ func (s *Server) discoverIssueChecks(
 			check.ComparedWith = check.ComparedWith[:0]
 			check.PassStands.Subjects = nil
 		}
+	}
+	if narrowed {
+		if err := loadObserved(ctx, s.Deps.Store.Pool, checks); err != nil {
+			return IssueCheckResults{}, reader, err
+		}
+	}
+	for index := range checks {
+		check := &checks[index]
 		for i := range check.Results {
 			trees.Text(&check.Results[i].ObservedTree, check.Results[i].Observed)
 		}
@@ -581,7 +601,7 @@ func SessionOf(actor model.Actor) string {
 }
 
 func (s *Server) ReadIssueChecks(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader) (IssueCheckResults, *ComparisonReader, error) {
-	return s.ReadIssueChecksView(ctx, issueKey, at, readOnly, gate, trees, ResultsView{})
+	return s.ReadIssueChecksView(ctx, issueKey, at, readOnly, gate, trees, ResultsView{EveryResult: true})
 }
 
 func (s *Server) RequireIssueExists(ctx context.Context, key string) error {

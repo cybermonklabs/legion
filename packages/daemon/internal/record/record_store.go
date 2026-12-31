@@ -32,7 +32,7 @@ type Store interface {
 	PutGoalCheck(ctx context.Context, tx pgx.Tx, goal GoalCheck) error
 	EndGoalCheck(ctx context.Context, tx pgx.Tx, issue string) ([]DroppedGoalNotice, error)
 	EndGoalChecksOfProject(ctx context.Context, tx pgx.Tx, project string) ([]DroppedGoalNotice, error)
-	GoalCheckNoticePending(ctx context.Context, tx pgx.Tx, issue, opening string, except int64) (bool, error)
+	GoalCheckNoticePending(ctx context.Context, tx pgx.Tx, issue, opening string) (bool, error)
 	Issues(ctx context.Context, tx pgx.Tx) ([]Issue, error)
 	ProjectIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)
 	LiveIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)
@@ -241,6 +241,7 @@ type Store interface {
 	OpenRetrosOfIssue(ctx context.Context, tx pgx.Tx, issue string) ([]RunRetro, error)
 
 	NewestRunRetro(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error)
+	RunBeganAfter(ctx context.Context, tx pgx.Tx, issue string, at time.Time) (bool, error)
 	NewestRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error)
 
 	OpenRetroOfIssue(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error)
@@ -274,8 +275,6 @@ type Store interface {
 	UnclaimedKept(ctx context.Context, tx pgx.Tx, tree string) ([]ParkedDecision, KeptApproval, error)
 
 	ClaimKeptDecisions(ctx context.Context, tx pgx.Tx, tree string, kept KeptDecisions, row int64) error
-
-	MoveKeptClaims(ctx context.Context, tx pgx.Tx, from, to int64) error
 
 	ReleaseKeptClaims(ctx context.Context, tx pgx.Tx, row int64) ([]string, error)
 
@@ -432,6 +431,9 @@ type Store interface {
 	OwnerStepPending(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (bool, error)
 
 	KeepStartTotals(ctx context.Context, tx pgx.Tx, ref StepRef, totals StartTotals) error
+	KeepPendingStartTotals(ctx context.Context, tx pgx.Tx, ref StepRef, totals StartTotals, boundary time.Time) error
+	KeepModelEndBoundary(ctx context.Context, tx pgx.Tx, ref StepRef, boundary time.Time) error
+	LatestModelEndBoundary(ctx context.Context, tx pgx.Tx, issue string, agent claim.Token) (time.Time, error)
 	KeepLaunch(ctx context.Context, tx pgx.Tx, key LaunchKey, profile string) error
 
 	AgentLaunches(ctx context.Context, tx pgx.Tx, agent claim.Token, since uint64) (AgentLaunches, error)
@@ -443,8 +445,9 @@ type Store interface {
 	KeepFinal(ctx context.Context, tx pgx.Tx, key LaunchKey, final LaunchRead, profile string) error
 
 	KeepLateCount(ctx context.Context, tx pgx.Tx, count LateCount) error
+	LateCountOfRun(ctx context.Context, tx pgx.Tx, project string, ref StepRef, id string, agent claim.Token) (LateCount, bool, error)
 
-	DropStaleLateCounts(ctx context.Context, tx pgx.Tx, project string) ([]LateCount, error)
+	DropStaleLateCounts(ctx context.Context, tx pgx.Tx, project string, keepLegacy bool) ([]LateCount, error)
 
 	PendingLateCounts(ctx context.Context, tx pgx.Tx, project string) ([]LateCount, error)
 	DropLateCount(ctx context.Context, tx pgx.Tx, id string) error
@@ -633,8 +636,6 @@ type Store interface {
 
 	ControllerSession(ctx context.Context, tx pgx.Tx, project string) (string, error)
 
-	ControllerNoticePending(ctx context.Context, tx pgx.Tx, project string, kind NoticeKind) (bool, error)
-
 	PersonHandoverPending(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
 
 	EnqueueGatedSteps(ctx context.Context, tx pgx.Tx, publish GatedStepsPublish, nextAt time.Time) error
@@ -714,10 +715,12 @@ type Store interface {
 	NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, paragraph string, now time.Time, window time.Duration) (posts time.Time, opened bool, err error)
 	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error
 
-	NoteOutboxRefusal(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) error
+	NoteOutboxRefusal(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, undecidedBefore bool) error
+	DeliveryRecorded(ctx context.Context, tx pgx.Tx, id int64) (bool, error)
+	UndecidedBefore(ctx context.Context, tx pgx.Tx, id int64) (bool, error)
 	SettleSendFault(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, met *SendFault) error
 	SendFaults(ctx context.Context, tx pgx.Tx, project string) ([]WaitingFault, error)
-	DropSendFaults(ctx context.Context, tx pgx.Tx, project string) error
+	DropSendFaults(ctx context.Context, tx pgx.Tx, project string, faults []string) error
 	HoldOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string) error
 	ExpediteReleaseHeldStarts(ctx context.Context, tx pgx.Tx, project, held string, now time.Time) (int64, error)
 	RecordLiveStartFailure(ctx context.Context, tx pgx.Tx, token claim.Token, identity supervise.StartObligation, launchGeneration uint64, lastErr string) (bool, error)

@@ -47,8 +47,8 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		down func() (string, error)
 	}{
 		{"20261229080223_retained_document_revisions", RowSecurityDocumentRevisionsSQL, RowSecurityDocumentRevisionsDownSQL},
-		{"20261229080225_issue_sessions_parent", func() (string, error) { return RowSecurityIssueSessionsSQL(RowSecurityClasses) }, RowSecurityIssueSessionsDownSQL},
-		{"20261229080234_session_tuple_marks", func() (string, error) { return RowSecuritySessionTuplesSQL(RowSecurityClasses) }, func() (string, error) {
+		{"20261229080225_issue_sessions_parent", func() (string, error) { return RowSecurityIssueSessionsSQL(beforeOnePlan(RowSecurityClasses)) }, RowSecurityIssueSessionsDownSQL},
+		{"20261229080234_session_tuple_marks", func() (string, error) { return RowSecuritySessionTuplesSQL(beforeOnePlan(RowSecurityClasses)) }, func() (string, error) {
 			if *updateContentRowSecurity {
 				return rowSecuritySessionTuplesDownSQL(os.DirFS("."))
 			}
@@ -56,14 +56,15 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		}},
 		{"20261229080305_error_author_unmarked", RowSecurityErrorAuthorMarkSQL, RowSecurityErrorAuthorMarkDownSQL},
 		{"20261229080307_check_result_supersession_keys", RowSecuritySupersessionsSQL, RowSecuritySupersessionsDownSQL},
-		{"20261229080525_missing_issue_names", func() (string, error) { return RowSecurityIssueNamesSQL(RowSecurityClasses) }, func() (string, error) {
-			return RowSecurityIssueNamesDownSQL(RowSecurityClasses)
-		}},
 		{"20261229080519_content_key_lookups", func() (string, error) { return RowSecurityKeyLookupSQL(RowSecurityClasses) }, func() (string, error) {
 			return RowSecurityKeyLookupDownSQL(), nil
 		}},
 		{"20261230165500_node_changed_event_keys", RowSecurityNodeChangedSQL, RowSecurityNodeChangedDownSQL},
 		{"20261231001709_document_blocks_left_to_fill", RowSecurityLeftToFillSQL, RowSecurityLeftToFillDownSQL},
+		{"20261231060000_one_plan", RowSecurityOnePlanSQL, RowSecurityOnePlanDownSQL},
+		{"20261231190002_missing_issue_names", func() (string, error) { return RowSecurityIssueNamesSQL(RowSecurityClasses) }, func() (string, error) {
+			return RowSecurityIssueNamesDownSQL(RowSecurityClasses)
+		}},
 	} {
 		for _, direction := range []string{"up", "down"} {
 			render := stage.up
@@ -156,7 +157,7 @@ func matchCoverageStamps(t *testing.T) {
 	if !found {
 		t.Fatalf("%s has no coverage stamper", path)
 	}
-	stamp, err := RowSecurityClasses.stampSQL("search_coverage_issues")
+	stamp, err := beforeOnePlan(RowSecurityClasses).stampSQL("search_coverage_issues")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +173,7 @@ func matchIssueListStamps(t *testing.T) {
 	}
 	written, _, _ = strings.Cut(written, "lock table ")
 	for _, table := range []string{"issues_never_appended", "workflow_run_launch_seals", "workflow_run_launches", "workflow_run_reports"} {
-		stamp, err := RowSecurityClasses.stampSQL(table)
+		stamp, err := beforeOnePlan(RowSecurityClasses).stampSQL(table)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -200,6 +201,7 @@ func matchOtherPolicies(t *testing.T) {
 	for path, tables := range map[string][]string{
 		"migrations/20261229080524_other_policies.up.sql":               otherPoliciesTables,
 		"migrations/20261230225800_file_text_search_owed_closed.up.sql": {"file_text_search_owed"},
+		"migrations/20261231190000_worker_tables_closed.up.sql":         {"embedding_window_membership_owed", "embedding_window_membership_repair", "meaning_vectors_stale_sweep", "task_run_starts_fill_unreadable"},
 	} {
 		var policies strings.Builder
 		for _, table := range tables {

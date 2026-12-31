@@ -410,7 +410,9 @@ func askClone(ctx context.Context, template string, statements []requestStatemen
 		return askedStatements{}, fmt.Errorf("clone Open's template: %w", err)
 	}
 	defer dropDatabase(name)
-	if err := productionSettings(end, bounded, name, "the request index check's database"); err != nil {
+	if err := productionSettings(name, "the request index check's database", func(statement string) error {
+		return adminExecUntil(end, bounded, statement)
+	}); err != nil {
 		return askedStatements{}, err
 	}
 	connect, err := testdb.WithConnectEnd(databaseURL(shared.server, name), end, bounded)

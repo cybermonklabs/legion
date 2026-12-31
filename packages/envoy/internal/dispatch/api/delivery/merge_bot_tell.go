@@ -8,9 +8,12 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -28,64 +31,83 @@ func NewMergeBotTeller(deps core.Deps) *MergeBotTeller {
 }
 
 func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (bool, error) {
+	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (bool, error) {
+		return t.tellUnderSchema(ctx, left)
+	})
+}
+
+func (t *MergeBotTeller) tellUnderSchema(ctx context.Context, left mergebot.StagingLeft) (told bool, err error) {
 	s := t.s
-	tx, err := s.Begin(ctx)
+	pool, err := s.ReadyPool()
 	if err != nil {
 		return false, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if left.IssueKey != "" {
-		if err := core.LockPatchOwners(ctx, tx, left.IssueKey); err != nil {
-			return false, err
-		}
-	}
-	quiet := left.IssueKey == ""
-	if !quiet && mergeBotForkNotice(left) {
-		if quiet, err = mergebotstore.ForkToldTx(ctx, tx, left); err != nil {
-			return false, err
-		}
-	}
-	inserted, err := mergebotstore.InsertTellTx(ctx, tx, left, "")
-	if err != nil || !inserted {
-		return false, err
-	}
-	if quiet {
-		err := tx.Commit(ctx)
-		return err == nil, err
-	}
-	var mode string
-	if left.Reason != mergebot.LeftFromFork {
-		if mode, err = mergebotstore.StagingModeTx(ctx, tx, left); err != nil {
-			return false, err
-		}
-	}
-	body, err := mergeBotTellBody(left, mode)
+	var created *model.Event
+	var commentID, stored string
+	err = pool.InBackground(ctx, store.BackgroundStep{
+		Name: "merge-bot-tell", Subject: left.IssueKey,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			if left.IssueKey == "" {
+				return nil
+			}
+			return core.LockPatchOwners(ctx, tx, left.IssueKey)
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			tx = docs.FenceTransactionSchema(ctx, tx)
+			quiet := left.IssueKey == ""
+			if !quiet && mergeBotForkNotice(left) {
+				if quiet, err = mergebotstore.ForkToldTx(ctx, tx, left); err != nil {
+					return err
+				}
+			}
+			inserted, err := mergebotstore.InsertTellTx(ctx, tx, left, "")
+			if err != nil {
+				return err
+			}
+			if !inserted {
+				return tx.Rollback(ctx)
+			}
+			told = true
+			if quiet {
+				return tx.Commit(ctx)
+			}
+			var mode string
+			if left.Reason != mergebot.LeftFromFork {
+				if mode, err = mergebotstore.StagingModeTx(ctx, tx, left); err != nil {
+					return err
+				}
+			}
+			body, err := mergeBotTellBody(left, mode)
+			if err != nil {
+				return err
+			}
+			writes := writequeue.New(tx, writequeue.Hooks{})
+			created, stored, err = s.QueueIssueComment(ctx, tx, writes, core.IssueOwner(left.IssueKey), model.Actor{Kind: "system", ID: "merge-bot"}, body)
+			if err != nil {
+				return err
+			}
+			if err := writes.AfterWrites(func(b *store.WriteBatch) error {
+				payload, ok := created.Payload.(model.CommentEventPayload)
+				if !ok {
+					return fmt.Errorf("queued issue comment carries a %T payload, not a comment", created.Payload)
+				}
+				commentID = payload.ID
+				b.Queue("", `update merge_bot_tells set comment_id=$5 where repo=$1 and number=$2 and head=$3 and staging=$4`, left.Repo, left.Number, left.Head, left.Staging, commentID)
+				return nil
+			}); err != nil {
+				return err
+			}
+			return writes.Commit(ctx)
+		},
+	})
 	if err != nil {
 		return false, err
 	}
-	writes := writequeue.New(tx, writequeue.Hooks{})
-	created, stored, err := s.QueueIssueComment(ctx, tx, writes, core.IssueOwner(left.IssueKey), model.Actor{Kind: "system", ID: "merge-bot"}, body)
-	if err != nil {
-		return false, err
+	if created != nil {
+		s.Publish(ctx, core.AppendedEvents(created)...)
+		s.StoreBodyDisplayTrees(ctx, commentID, stored)
 	}
-	var commentID string
-	if err := writes.AfterWrites(func(b *store.WriteBatch) error {
-		payload, ok := created.Payload.(model.CommentEventPayload)
-		if !ok {
-			return fmt.Errorf("queued issue comment carries a %T payload, not a comment", created.Payload)
-		}
-		commentID = payload.ID
-		b.Queue("", `update merge_bot_tells set comment_id=$5 where repo=$1 and number=$2 and head=$3 and staging=$4`, left.Repo, left.Number, left.Head, left.Staging, commentID)
-		return nil
-	}); err != nil {
-		return false, err
-	}
-	if err := writes.Commit(ctx); err != nil {
-		return false, err
-	}
-	s.Publish(ctx, core.AppendedEvents(created)...)
-	s.StoreBodyDisplayTrees(ctx, commentID, stored)
-	return true, nil
+	return told, nil
 }
 
 func mergeBotForkNotice(left mergebot.StagingLeft) bool {

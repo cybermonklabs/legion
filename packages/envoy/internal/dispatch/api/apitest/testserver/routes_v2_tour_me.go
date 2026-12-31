@@ -130,12 +130,23 @@ func meTourSteps() []TourStep {
 			Setup: onToken(nil), Missing: tokenMissing,
 		},
 		{
+			Method: http.MethodDelete, Pattern: "/agent-tokens/{id}", Status: http.StatusNoContent,
+			Setup: onToken(nil), Missing: tokenMissing,
+		},
+		{
 			Method: http.MethodPatch, Pattern: "/me/agent-tokens/{id}", Status: http.StatusOK,
 			Setup: onToken(map[string]any{"scopes": []string{model.ScopePerson}}), Missing: tokenMissing,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/me/answers", Status: http.StatusOK,
 			Setup: func(*testing.T, *RouteTour) TourRequest { return TourRequest{As: alice} },
+		},
+		{
+			Method: http.MethodGet, Pattern: "/me/reviews", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				apitest.ReviewDocument(t, tour.Handler, tour.Document(t), "alice", "approved", "")
+				return TourRequest{As: alice}
+			},
 		},
 		{
 			Method: http.MethodPost, Pattern: "/me/capability-checks", Status: http.StatusOK,

@@ -5,7 +5,8 @@
 -- because a restored database, or a write by plain SQL, can hold a limited person while the switch is off.
 --
 -- A private project does not count. It can be there before the switch is on, and the server's own access checks alone
--- hide it then. They ask dispatch_privacy_active(), so that function must not follow the switch.
+-- hide it then. They ask dispatch_privacy_active(), so that function must not follow the switch. A dump asks it too, as a
+-- login that inherits dispatch_dump_reader.
 --
 -- The server's own work has no step to send, and a later release may give an old step an error. It asks
 -- dispatch_may_hide(), which holds the condition of dispatch_role_for_build() once more: each transaction of a request
@@ -48,6 +49,14 @@ as $$
         order by project_key, revision desc
       ) newest
       where newest.state is distinct from 'cancelled')
+$$;
+
+do $$
+begin
+  if to_regrole('dispatch_dump_reader') is not null then
+    grant execute on function public.dispatch_privacy_active() to dispatch_dump_reader;
+  end if;
+end
 $$;
 
 create function public.dispatch_may_hide() returns boolean

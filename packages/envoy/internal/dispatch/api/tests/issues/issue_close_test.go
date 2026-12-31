@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"slices"
 	"strconv"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -25,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -402,6 +405,115 @@ func TestAVerifiedCloseRefusesEachChildNotDoneInIceboxParkedOrOfAnotherProject(t
 				t.Fatalf("%s after the refused close stands %s, want it open while %s is %s", rig.Issue, status, child.Key, tc.status)
 			}
 		})
+	}
+}
+
+// TestAReopenedTreeClosesFromTheBottomUpByVerifiedClose: in a project the parent-status rule
+// lists, a person's reopen of the closed C under the closed B and A moves B and A to in_progress.
+// While C is open, the daemon's verified close of B is refused for C, and that of A for B, though
+// A's own check already passes. C closes once its next change has merged and its check passes.
+// B's close then waits for B's own check, and A's close waits for B's close. Each status write of
+// B and A after the reopen is the rule's move to in_progress and then the daemon's verified close,
+// and the closes come C, then B, then A.
+func TestAReopenedTreeClosesFromTheBottomUpByVerifiedClose(t *testing.T) {
+	t.Parallel()
+	leaf := testserver.NewRuledCloseRig(t, "VCLTU")
+	middle, root := leaf, leaf
+	file := func(title, parent string) string {
+		t.Helper()
+		body := map[string]any{"project": leaf.Project, "title": title, "spec": "A spec\n", "force": true}
+		if parent != "" {
+			body["parent"] = parent
+		}
+		created := apitest.DispatchRequest(t, leaf.Handler, http.MethodPost, "/api/v1/issues", body, "alice")
+		return apitest.DecodeBody[model.Issue](t, apitest.WantStatus(t, "create "+title, created, http.StatusCreated)).Key
+	}
+	root.Issue = file("A: the root", "")
+	middle.Issue = file("B: the middle", root.Issue)
+	apitest.WantStatus(t, "put C under B", apitest.DispatchRequest(t, leaf.Handler, http.MethodPatch, "/api/v1/issues/"+leaf.Issue,
+		map[string]any{"parent": middle.Issue}, "alice"), http.StatusOK)
+	for _, key := range []string{leaf.Issue, middle.Issue, root.Issue} {
+		leaf.PatchDone(t, key)
+	}
+	var reopenedAfter int64
+	if err := leaf.Database.Pool.QueryRow(t.Context(), `select coalesce(max(id), 0) from events`).Scan(&reopenedAfter); err != nil {
+		t.Fatalf("read the last event: %v", err)
+	}
+	apitest.WantStatus(t, "reopen C", apitest.DispatchRequest(t, leaf.Handler, http.MethodPatch, "/api/v1/issues/"+leaf.Issue,
+		map[string]any{"status": "todo"}, "alice"), http.StatusOK)
+	for _, rig := range []testserver.CloseRig{middle, root} {
+		if status := rig.Status(t); status != "in_progress" {
+			t.Fatalf("premise: %s after the reopen of %s stands %s, want in_progress", rig.Issue, leaf.Issue, status)
+		}
+	}
+
+	apitest.PublishGatedSteps(t, leaf.Handler, leaf.Project, []string{model.GatedStepCriteria})
+	leaf.ApproveVerification(t, apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The command exits successfully."))
+	middle.ApproveVerification(t, ":::check{#b1 when=\"default_branch\"}\nThe trunk carries the middle's document.\n:::\n")
+	root.ApproveVerification(t, ":::check{#a1 when=\"default_branch\"}\nThe trunk carries the root's document.\n:::\n")
+	root.Record(t, "a1", "pass", apitest.MergeCommit)
+	root.PassStands(t, "a1", model.PassStandsYes)
+	closeOf := func(rig testserver.CloseRig) *httptest.ResponseRecorder {
+		t.Helper()
+		return rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t))
+	}
+	testserver.WantCloseRefused(t, closeOf(root), apicode.CloseChildOpen, middle.Issue)
+	testserver.WantCloseRefused(t, closeOf(middle), apicode.CloseChildOpen, leaf.Issue)
+
+	leaf.ProtectedMerge(t, 70)
+	leaf.Record(t, "k1", "pass", apitest.HeadCommit)
+	leaf.PassStands(t, "k1", model.PassStandsYes)
+	testserver.WantClosed(t, closeOf(leaf), core.CloseOutcomeClosedForTest)
+	testserver.WantCloseRefused(t, closeOf(middle), apicode.CloseCheckPending, "b1")
+	testserver.WantCloseRefused(t, closeOf(root), apicode.CloseChildOpen, middle.Issue)
+
+	middle.Record(t, "b1", "pass", apitest.MergeCommit)
+	middle.PassStands(t, "b1", model.PassStandsYes)
+	testserver.WantClosed(t, closeOf(middle), core.CloseOutcomeClosedForTest)
+	testserver.WantClosed(t, closeOf(root), core.CloseOutcomeClosedForTest)
+
+	rows, err := leaf.Database.Pool.Query(t.Context(), `
+		select issue_key, type, coalesce(payload ->> 'status', ''), actor ->> 'id', coalesce(payload -> 'close' ->> 'disposition', '')
+		from events
+		where id > $1 and issue_key = any($2) and (type = 'issue.closed' or (type = 'issue.updated' and payload -> 'changed' ? 'status'))
+		order by id
+	`, reopenedAfter, []string{leaf.Issue, middle.Issue, root.Issue})
+	if err != nil {
+		t.Fatalf("read the status writes: %v", err)
+	}
+	type statusWrite struct{ issue, kind, status, writer, disposition string }
+	writes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (statusWrite, error) {
+		var write statusWrite
+		err := row.Scan(&write.issue, &write.kind, &write.status, &write.writer, &write.disposition)
+		return write, err
+	})
+	if err != nil {
+		t.Fatalf("read the status writes: %v", err)
+	}
+	daemon := core.LegionDaemonSessionPrefixForTest + leaf.Project
+	var closes []string
+	for _, rig := range []testserver.CloseRig{middle, root} {
+		var got []string
+		for _, write := range writes {
+			if write.issue == rig.Issue {
+				got = append(got, strings.Join([]string{write.kind, write.status, write.writer, write.disposition}, " "))
+			}
+		}
+		want := []string{
+			strings.Join([]string{"issue.updated", "in_progress", core.ParentStatusRuleActorForTest.ID, ""}, " "),
+			strings.Join([]string{"issue.closed", "done", daemon, string(model.IssueCloseVerified)}, " "),
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("the status writes of %s since the reopen are %q, want %q", rig.Issue, got, want)
+		}
+	}
+	for _, write := range writes {
+		if write.kind == "issue.closed" {
+			closes = append(closes, write.issue)
+		}
+	}
+	if want := []string{leaf.Issue, middle.Issue, root.Issue}; !slices.Equal(closes, want) {
+		t.Errorf("the closes since the reopen came in the order %v, want %v", closes, want)
 	}
 }
 
@@ -908,6 +1020,11 @@ func TestAVerifiedCloseJudgesTheProductionCheckAtTheJoinersMerge(t *testing.T) {
 	key := workflowstore.GeneratedProductionTaskKey(workflow.Plan.Generation, "default/input")
 	apitest.SeedExec(t, rig.Database, "the input's production check slot",
 		`insert into workflow_task_slots (issue_key, task_key, task_id) values ($1, $2, $2)`, rig.Issue, key)
+	// The Verification configures work after the merge, so the production check of the input's
+	// delivered merge holds the close. d1's own pass stands throughout.
+	rig.ApproveVerification(t, apitest.CloseDocumentCheck)
+	rig.Record(t, "d1", "pass", apitest.MergeCommit)
+	rig.PassStands(t, "d1", model.PassStandsYes)
 
 	rig.SeedProductionCheck(t, key, input, "pass", apitest.IntegrationCommit)
 	t.Run("pass at the input's recorded merge", func(t *testing.T) {
@@ -1062,6 +1179,56 @@ func TestAVerifiedCloseRequiresThePlannedTasksOwnProtectedMerge(t *testing.T) {
 				t.Fatalf("the refused close closed %s", rig.Issue)
 			}
 		})
+	}
+}
+
+// TestAVerifiedCloseUsesAMergeRecordedWhileItsIssueWasStopped has the planned task report its pull
+// request, a person stop the issue (a move to backlog, which stops its work), the pull request merge
+// into protected main while the issue is stopped, and a person resume it (a move to todo). The
+// merge is written as the webhook path writes it (delivery.UpsertPullRequestHead). The daemon's
+// verified close after the resume takes that saved merge as the task's delivery.
+func TestAVerifiedCloseUsesAMergeRecordedWhileItsIssueWasStopped(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewCloseRig(t, "VCLSR")
+	plan := map[string]any{"tasks": []any{apitest.CloseTask("work", map[string]any{"merges": true})}}
+	apitest.WantStatus(t, "register the task plan", rig.PutPlan(t, uuid.NewString(), plan), http.StatusOK)
+	rig.SeedAttempt(t, "work", uuid.NewString(), uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":70}`, apitest.CloseRepo))
+	apitest.WriteHead(t, rig.Database, apitest.CloseRepo, 70, apitest.HeadCommit, "open", rig.Issue)
+	stopsWork := func(t *testing.T) bool {
+		t.Helper()
+		var stops bool
+		if err := rig.Database.Pool.QueryRow(t.Context(), `select stops_work from workflow_task_issue_lifecycle
+			where issue_key = $1 order by seq desc limit 1`, rig.Issue).Scan(&stops); err != nil {
+			t.Fatalf("read the newest stop or resume of %s: %v", rig.Issue, err)
+		}
+		return stops
+	}
+	move := func(t *testing.T, status string, stops bool) {
+		t.Helper()
+		apitest.WantStatus(t, "a person's move of the issue to "+status, apitest.DispatchRequest(t, rig.Handler, http.MethodPatch,
+			"/api/v1/issues/"+rig.Issue, map[string]any{"status": status}, "alice"), http.StatusOK)
+		if got := stopsWork(t); got != stops {
+			t.Fatalf("after the move to %s the issue stops its work: %t, want %t", status, got, stops)
+		}
+	}
+
+	move(t, "backlog", true)
+	mergedAt := time.Now().UTC()
+	if err := delivery.UpsertPullRequestHead(t.Context(), rig.Database.Pool, nil, apitest.WithTestPullIDs(delivery.PullRequestHead{
+		Repo: apitest.CloseRepo, Number: 70, HeadSHA: apitest.HeadCommit, HeadRef: "legion/work", VerifiedHeadRepository: apitest.CloseRepo,
+		BaseRef: "main", State: "merged", IssueKey: &rig.Issue, AttributionSource: "title", AttributionComplete: true,
+		EventAt: &mergedAt, CheckedAt: &mergedAt, MergeCommitSHA: apitest.MergeCommit, MergedAt: &mergedAt,
+	})); err != nil {
+		t.Fatalf("record the merge of %s#70 while %s is stopped: %v", apitest.CloseRepo, rig.Issue, err)
+	}
+	if status := rig.Status(t); status != "backlog" || !stopsWork(t) {
+		t.Fatalf("after the merge %s stands %s, stopping its work %t; want it still stopped", rig.Issue, status, stopsWork(t))
+	}
+	move(t, "todo", false)
+
+	testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
+	if mark := rig.ClosedMark(t); mark == nil || mark.Disposition != model.IssueCloseVerified {
+		t.Fatalf("issue.closed marks %+v, want a verified close on the merge recorded during the stop", mark)
 	}
 }
 
@@ -1295,6 +1462,30 @@ func TestACheckThatNamesNoBranchIsReadAtItsOwnPullRequestAtClose(t *testing.T) {
 	testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
 }
 
+// Check c names the issue's own branch, where task a works. a does not merge separately: b needs
+// and attests it, and only b merges, from its own branch. No pull request is ever on c's branch, so
+// after b merges with the other check passing, the close still waits for c.
+func TestABranchCheckWhoseBranchDoesNotMergeHoldsTheClose(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewCloseRig(t, "VCLBE")
+	rig.ApproveVerification(t, apitest.CiCheckBlock("c", `branches="legion/`+rig.Issue+`"`)+"\n"+apitest.CiCheckBlock("whole", apitest.CiCheckOrdinary))
+	plan := map[string]any{"tasks": []any{
+		apitest.CloseTask("a", nil),
+		apitest.CloseTask("b", map[string]any{"needs": []string{"a"}, "attests": []string{"a"}, "merges": true}),
+	}}
+	apitest.WantStatus(t, "select b as a's only merge", rig.PutPlan(t, uuid.NewString(), plan), http.StatusOK)
+	rig.SeedAttempt(t, "b", uuid.NewString(), uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":70}`, apitest.CloseRepo))
+	apitest.WriteKnownMergeOnBase(t, rig.Database, apitest.CloseRepo, 70, apitest.HeadCommit, rig.Issue, "main", apitest.MergeCommit)
+	apitest.SeedExec(t, rig.Database, "name b's branch", `update pull_request_heads set head_ref = $3 where repo = $1 and number = $2`,
+		apitest.CloseRepo, 70, "legion/"+rig.Issue+".b")
+	apitest.VerifyFixturePullRepository(t, rig.Database, apitest.CloseRepo, 70)
+	rig.Record(t, "whole", "pass", apitest.HeadCommit)
+	testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseCheckPending, "c")
+	if state := rig.CloseState(t, rig.Daemon); len(state.Blockers) != 1 || !slices.Equal(state.Blockers[0].Keys, []string{"c"}) {
+		t.Fatalf("verified close blockers = %+v; want only c, whose branch no pull request is on", state.Blockers)
+	}
+}
+
 func TestAVerifiedCloseRefusesACheckWithNoStandingPass(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCloseRig(t, "VCLN")
@@ -1302,6 +1493,82 @@ func TestAVerifiedCloseRefusesACheckWithNoStandingPass(t *testing.T) {
 	rig.ApproveVerification(t, apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The command exits successfully."))
 	rig.ProtectedMerge(t, 70)
 	testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseCheckPending, "k1")
+}
+
+// TestAVerifiedCloseHoldsTheLintJobAndTheManualCheckEachForItself closes an issue whose
+// Verification holds a check that the CI job lint decides and a check a tester runs by hand. Each
+// head is a protected merge with every other close condition met. At the first head lint failed
+// beside a manual pass, while the suite job ci passed there and lint passed at a commit no pull
+// request of the issue heads yet: the close stands refused for lint alone. At the next merged head
+// lint passed and no manual result is recorded: the close stands refused for the manual check
+// alone. A manual pass at that head closes the issue.
+func TestAVerifiedCloseHoldsTheLintJobAndTheManualCheckEachForItself(t *testing.T) {
+	t.Parallel()
+	const lint, manual = "lint", "manual"
+	rig := testserver.NewCloseRig(t, "VCLLM")
+	ci := apitest.NewCIRecordRig(t)
+	ci.Attach(rig.Database.Pool)
+	apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{model.GatedStepCriteria})
+	rig.ApproveVerification(t, apitest.CiCheckBlock(lint, `negative_control="Break the linter." ci_check="`+lint+`"`)+"\n"+
+		apitest.CheckStatesBlock(manual, apitest.CiCheckOrdinary, "The tester opens the page at the head and reads its title."))
+	jobs := func(first int64, suite, linted string) []map[string]any {
+		return []map[string]any{apitest.CompletedRun(first, "ci", suite), apitest.CompletedRun(first+1, lint, linted)}
+	}
+	// stands is a check's one subject: the head it is read at, its answer and reason there, and the
+	// state of the CI job it names, read at that head.
+	type stands struct{ head, answer, reason, ci string }
+	step := func(t *testing.T, head string, want map[string]stands, code apicode.Code, held string) {
+		t.Helper()
+		read := apitest.ReadResults(t, rig.Handler, rig.Issue)
+		for id, want := range want {
+			check := apitest.CheckOf(t, read, id)
+			if len(check.PassStands.Subjects) != 1 {
+				t.Fatalf("%s stands %+v, want one subject, the head %s", id, check.PassStands, head)
+			}
+			subject := check.PassStands.Subjects[0]
+			got := stands{head: subject.Basis.Commit, answer: subject.Answer, reason: subject.Reason}
+			if subject.CI != nil {
+				got.ci = subject.CI.State
+			}
+			if want.head = head; got != want || check.PassStands.Answer != want.answer {
+				t.Fatalf("%s stands %+v at %+v (ci %+v), want %+v", id, check.PassStands, subject.Basis, subject.CI, want)
+			}
+		}
+		if state := rig.CloseState(t, rig.Daemon); len(state.Blockers) != 1 || state.Blockers[0].Rule != code.Name() ||
+			!slices.Equal(state.Blockers[0].Keys, []string{held}) {
+			t.Fatalf("the close blockers are %+v, want %s for %s alone", state.Blockers, code.Name(), held)
+		}
+		refusal := testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), code, held)
+		if other := map[string]string{lint: manual, manual: lint}[held]; strings.Contains(refusal.Reason, other+" (") {
+			t.Fatalf("the refusal %q names %s too", refusal.Reason, other)
+		}
+	}
+
+	apitest.DeliverCIRuns(t, ci, apitest.CloseRepo, apitest.NewHeadCommit, jobs(21, "success", "success"))
+	rig.ProtectedMerge(t, 70)
+	apitest.DeliverCIRuns(t, ci, apitest.CloseRepo, apitest.HeadCommit, jobs(11, "success", "failure"))
+	rig.Record(t, manual, "pass", apitest.HeadCommit)
+	step(t, apitest.HeadCommit, map[string]stands{
+		lint:   {answer: model.PassStandsNo, reason: model.PassSubjectReasonFail, ci: model.CIStateFail},
+		manual: {answer: model.PassStandsYes},
+	}, apicode.CloseCheckFailed, lint)
+
+	const nextMerge = "7777777777777777777777777777777777777777"
+	apitest.WriteKnownMergeOnBase(t, rig.Database, apitest.CloseRepo, 71, apitest.NewHeadCommit, rig.Issue, "main", nextMerge)
+	apitest.VerifyFixturePullRepository(t, rig.Database, apitest.CloseRepo, 71)
+	apitest.SeedExec(t, rig.Database, "merge the next head after the first", `update pull_request_heads set merged_at = merged_at + interval '1 hour'
+		where repo = $1 and number = 71`, apitest.CloseRepo)
+	step(t, apitest.NewHeadCommit, map[string]stands{
+		lint:   {answer: model.PassStandsYes, ci: model.CIStatePass},
+		manual: {answer: model.PassStandsNo, reason: model.PassSubjectReasonNoResult},
+	}, apicode.CloseCheckPending, manual)
+
+	rig.Record(t, manual, "pass", apitest.NewHeadCommit)
+	rig.PassStands(t, manual, model.PassStandsYes)
+	testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
+	if mark := rig.ClosedMark(t); mark == nil || mark.Disposition != model.IssueCloseVerified {
+		t.Fatalf("issue.closed marks %+v, want a verified close", mark)
+	}
 }
 
 func TestAVerifiedCloseDeliversDocumentOnlyWorkByItsChecks(t *testing.T) {
@@ -1376,6 +1643,93 @@ func TestAVerifiedCloseDeliversDocumentOnlyWorkByItsChecks(t *testing.T) {
 			t.Fatalf("issue.closed mark = %+v, want verified delivery from the protected merge", mark)
 		}
 	})
+}
+
+const gatedAfterMergeCheck = ":::check{#k1 when=\"after_merge\"}\nProduction answers at the merged commit.\n:::\n"
+
+// TestAVerifiedCloseCountsAGatedStepsWriteThatLandsBeforeItsWrite clears the project's gated steps
+// while a verified close waits for the project's owner lock: after the close compared its check
+// inputs and before it writes. With the criteria gate on and no approved Verification the close
+// counted no check. With the gate off the live after_merge check counts and has no result, so the
+// close is refused and the issue stays open.
+func TestAVerifiedCloseCountsAGatedStepsWriteThatLandsBeforeItsWrite(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewCloseRig(t, "VCLGW")
+	apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{model.GatedStepCriteria})
+	rig.Verification(t, gatedAfterMergeCheck)
+	rig.ProtectedMerge(t, 70)
+	if state := rig.CloseState(t, rig.Daemon); len(state.Blockers) != 0 {
+		t.Fatalf("with the gate on and no approved Verification the close has blockers %+v, want none", state.Blockers)
+	}
+	response := rig.CloseAcrossGatedStepsWrite(t, rig.Daemon, uuid.NewString(), rig.Revision(t), []string{})
+	testserver.WantCloseRefused(t, response, apicode.CloseCheckPending, "k1")
+	if closed, status := rig.Events(t, "issue.closed"), rig.Status(t); closed != 0 || status == "done" {
+		t.Fatalf("the close across the gated steps write left %d issue.closed events and status %s, want none and the issue open", closed, status)
+	}
+}
+
+// TestARepeatOfACheckRefusalClosesOnceAGatedStepsWriteLiftsIt refuses a daemon's verified close for
+// a live after_merge check with no result, then turns the criteria gate on with no approved
+// Verification, so no check counts. The project write leaves the issue's revision as it was, so the
+// daemon's next pass sends the same request again. The repeat is judged again and closes the issue
+// once. While the check still counts, the repeat returns the first refusal; after the close, it
+// returns the close.
+func TestARepeatOfACheckRefusalClosesOnceAGatedStepsWriteLiftsIt(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewCloseRig(t, "VCLGL")
+	apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{})
+	rig.Verification(t, gatedAfterMergeCheck)
+	rig.ProtectedMerge(t, 70)
+	request, revision := uuid.NewString(), rig.Revision(t)
+	refused := rig.Close(t, rig.Daemon, request, revision)
+	testserver.WantCloseRefused(t, refused, apicode.CloseCheckPending, "k1")
+	if again := rig.Close(t, rig.Daemon, request, revision); !sameCloseRecord(again, refused) {
+		t.Fatalf("the repeat while the check counts answered %d %s, want the first refusal %s", again.Code, again.Body, refused.Body)
+	}
+	apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{model.GatedStepCriteria})
+	if moved := rig.Revision(t); moved != revision {
+		t.Fatalf("the gated steps write moved %s from revision %d to %d", rig.Issue, revision, moved)
+	}
+	closed := rig.Close(t, rig.Daemon, request, revision)
+	testserver.WantClosed(t, closed, core.CloseOutcomeClosedForTest)
+	if again := rig.Close(t, rig.Daemon, request, revision); !sameCloseRecord(again, closed) {
+		t.Fatalf("the repeat after the close answered %d %s, want the close %s", again.Code, again.Body, closed.Body)
+	}
+	if events, records := rig.Events(t, "issue.closed"), rig.CloseRecords(t); events != 1 || records != 1 {
+		t.Fatalf("the repeats left %d issue.closed events and %d close records, want one of each", events, records)
+	}
+}
+
+// TestARepeatOfACheckRefusalThatCannotBeJudgedAgainReturnsItsFirstAnswer refuses a person's verified
+// close for a live after_merge check with no result, then sends the same request to a server whose
+// document store cannot load the Verification. The repeat cannot be judged again, so it returns the
+// first refusal, as a repeat of any other answer does, and not the read's 503. A new request to that
+// server gets the 503, so the read the repeat needs does fail there.
+func TestARepeatOfACheckRefusalThatCannotBeJudgedAgainReturnsItsFirstAnswer(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewCloseRig(t, "VCLGU")
+	apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{})
+	rig.Verification(t, gatedAfterMergeCheck)
+	rig.ProtectedMerge(t, 70)
+	person, request, revision := testserver.TourPerson("alice"), uuid.NewString(), rig.Revision(t)
+	refused := rig.Close(t, person, request, revision)
+	testserver.WantCloseRefused(t, refused, apicode.CloseCheckPending, "k1")
+	unreadable := testserver.ReadingServer(t, rig.Database, apitest.FailingLoadStore{VersionedStore: docs.NewPgVersioned(rig.Database)}, nil)
+	route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v2/issues/" + rig.Issue + "/close"}})
+	send := func(id string) *httptest.ResponseRecorder {
+		t.Helper()
+		answer := httptest.NewRecorder()
+		unreadable.ServeHTTP(answer, rig.Request(t, route, testserver.TourRequest{As: person,
+			Body: map[string]any{"request_id": id, "expected_revision": revision}}, ""))
+		return answer
+	}
+	testserver.WantCloseError(t, send(uuid.NewString()), apicode.DocServiceUnavailable)
+	if again := send(request); !sameCloseRecord(again, refused) {
+		t.Fatalf("the repeat that could not read the Verification answered %d %s, want the first refusal %s", again.Code, again.Body, refused.Body)
+	}
+	if records, status := rig.CloseRecords(t), rig.Status(t); records != 1 || status == "done" {
+		t.Fatalf("the requests left %d close records and status %s, want the one refusal and the issue open", records, status)
+	}
 }
 
 func TestAVerifiedCloseRefusesAnOpenAsk(t *testing.T) {
@@ -1528,7 +1882,9 @@ func TestAVerifiedCloseWaitsForTheProductionCheckOfEachMerge(t *testing.T) {
 	setup := func(t *testing.T, project string) productionRig {
 		t.Helper()
 		rig := productionRig{CloseRig: testserver.NewCloseRig(t, project), merge: uuid.NewString(), extraMerge: uuid.NewString(), other: uuid.NewString()}
-		rig.ApproveVerification(t, apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The command exits successfully."))
+		// d1, a default_branch check, configures work after the merge, so the production check of each
+		// delivered merge holds the close. k1 and d1 each have a standing pass.
+		rig.ApproveVerification(t, apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The command exits successfully.")+"\n"+apitest.CloseDocumentCheck)
 		plan := map[string]any{"tasks": []any{apitest.CloseTask("work", map[string]any{"merges": true}),
 			apitest.CloseTask("extra", map[string]any{"merges": true}), apitest.CloseTask("notes", map[string]any{"merges": false})}}
 		apitest.WantStatus(t, "register the task plan", rig.PutPlan(t, uuid.NewString(), plan), http.StatusOK)
@@ -1538,6 +1894,8 @@ func TestAVerifiedCloseWaitsForTheProductionCheckOfEachMerge(t *testing.T) {
 		rig.ProtectedMerge(t, 70)
 		rig.Record(t, "k1", "pass", apitest.HeadCommit)
 		rig.PassStands(t, "k1", model.PassStandsYes)
+		rig.Record(t, "d1", "pass", apitest.MergeCommit)
+		rig.PassStands(t, "d1", model.PassStandsYes)
 		workflow, err := workflowstore.ReadTaskWorkflow(t.Context(), rig.Database.Pool, rig.Issue)
 		if err != nil || workflow.Plan == nil {
 			t.Fatalf("read the workflow of %s: %v", rig.Issue, err)
@@ -1584,6 +1942,164 @@ func TestAVerifiedCloseWaitsForTheProductionCheckOfEachMerge(t *testing.T) {
 		rig.SeedProductionCheck(t, rig.extra, rig.extraMerge, "pass", apitest.MergeCommit)
 		testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
 	})
+	t.Run("the assigned production check holds close after the authored check passes", func(t *testing.T) {
+		t.Parallel()
+		const (
+			repo      = apitest.SettlementRepo
+			pull      = apitest.SettlementPull
+			head      = apitest.TaskWorkflowHead
+			merge     = apitest.MergeCommit
+			sourceKey = "default/work"
+			check     = "check-main"
+		)
+		workflowRig := testserver.NewTaskWorkflowRig(t)
+		workflowRig.HoldSettlementRepository(t)
+		f := testserver.TaskSettlementFixture{TaskWorkflowRig: workflowRig, Team: uuid.NewString()}
+		rig := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
+		plan := apitest.DecodeBody[model.PlanRecord](t, apitest.WantStatus(t, "register the merging task with production verification",
+			rig.PutPlan(t, uuid.NewString(), map[string]any{
+				"production_check_role": "tester",
+				"tasks":                 []any{apitest.CloseTask("work", map[string]any{"merges": true})},
+			}), http.StatusOK))
+		repoID, pullID := apitest.TestPullIDs(repo, pull)
+		openAt := testserver.DatabaseNow(t, f.Database.Pool)
+		pullHead := delivery.PullRequestHead{
+			Repo: repo, Number: pull, HeadSHA: head, HeadRef: "legion/work", BaseRef: "main",
+			PullRepositoryID: repoID, PullRequestID: pullID, VerifiedHeadRepository: repo,
+			State: "open", IssueKey: &rig.Issue, AttributionSource: "title", AttributionComplete: true,
+			Title: rig.Issue + ": deliver the work", URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, pull),
+			EventAt: &openAt, CheckedAt: &openAt,
+		}
+		observe := func() {
+			t.Helper()
+			if err := delivery.UpsertPullRequestHead(t.Context(), f.Database.Pool, api.ServerDepsForTest(f.Served).Events, pullHead); err != nil {
+				t.Fatalf("observe %s#%d as %s: %v", repo, pull, pullHead.State, err)
+			}
+		}
+		observe()
+		source := f.Take(t, "work", f.Team)
+		implementer := f.Worker(t, "session-production-source")
+		work := f.ReportFor(t, source, f.ConfirmAt(t, source, implementer, head), implementer, report.Facts{
+			Summary: "Work published", Commit: head, Body: "{}",
+		})
+		mergedAt := testserver.DatabaseNow(t, f.Database.Pool)
+		pullHead.State, pullHead.MergeCommitSHA = "merged", merge
+		pullHead.MergedAt, pullHead.EventAt, pullHead.CheckedAt = &mergedAt, &mergedAt, &mergedAt
+		observe()
+		requireExternalCloseMerge(t, f, pullHead, source, work.ID)
+		t.Logf("protected delivery: issue=%s work_attempt=%s work_receipt=%s pull=%s#%d repository_id=%d pull_id=%d base=main head=%s merge=%s",
+			rig.Issue, source, work.ID, repo, pull, repoID, pullID, head, merge)
+
+		repository := "/repos/" + repo
+		for path, body := range map[string]any{
+			fmt.Sprintf("/pulls/%d", pull): apitest.AfterMergePull(rig.Issue, pull, head, pullHead.HeadRef, "main", merge, mergedAt.Format(time.RFC3339Nano)),
+			"/commits/" + merge:            map[string]string{"sha": merge},
+			"/commits/" + merge + "/pulls": []any{},
+			"/compare/main..." + merge:     map[string]string{"status": "identical"},
+			"/git/ref/heads/main":          map[string]any{"ref": "refs/heads/main", "object": map[string]string{"sha": merge}},
+		} {
+			f.Github.Answer(http.MethodGet, repository+path, func(w http.ResponseWriter, _ *http.Request) {
+				core.WriteJSON(w, http.StatusOK, body)
+			})
+		}
+		apitest.PublishGatedSteps(t, f.Handler, rig.Project, []string{model.GatedStepCriteria})
+		verification := rig.Verification(t, ":::check{#"+check+" when=\"default_branch\"}\nThe protected branch passes its authored check.\n:::\n")
+		apitest.ApproveVersion(t, f.Handler, verification, "alice", 1)
+		key := workflowstore.GeneratedProductionTaskKey(plan.Generation, sourceKey)
+		offered := apitest.TaskSlotIn(t, f.Workflow(t), key)
+		if plan.ProductionCheckRole != "tester" || offered.Role != "tester" || !offered.Ready || offered.Attempt != "" ||
+			offered.Serves == nil || *offered.Serves != sourceKey || offered.MergeOccurrence == nil || *offered.MergeOccurrence == "" {
+			t.Fatalf("the protected delivery did not offer its configured production check: %+v", offered)
+		}
+		occurrence := *offered.MergeOccurrence
+		attempt := testserver.TakeGeneratedRolesTask(t, f, offered)
+		tester := f.Worker(t, "session-assigned-production-tester")
+		launchPath := "/runs/" + attempt + "/launches/1"
+		launchReadiness := f.LaunchRevision(t, attempt)
+		confirmed, binding := f.LaunchAt(t, attempt, tester, merge)
+		apitest.WantStatus(t, "confirm the generated production launch at the protected merge", confirmed, http.StatusOK)
+		requireOutstandingProduction := func(stage string) {
+			t.Helper()
+			current := f.Workflow(t)
+			slot := apitest.TaskSlotIn(t, current, key)
+			row := apitest.TaskAttemptIn(t, current, attempt)
+			if slot.Attempt != attempt || slot.TeamRun != f.Team || slot.MergeOccurrence == nil || *slot.MergeOccurrence != occurrence ||
+				!row.Current || row.TaskKey != key || row.Report != nil || len(row.Launches) != 1 ||
+				!slices.Equal(row.Inputs, []workflowstore.AttemptInput{{Attempt: source}}) {
+				t.Fatalf("%s: production custody changed or acquired a report: slot=%+v attempt=%+v", stage, slot, row)
+			}
+			launch, err := workflowstore.ReadRunLaunch(t.Context(), f.Database.Pool, rig.Issue, attempt, 1)
+			if err != nil || launch.Run != attempt || launch.Number != 1 || launch.BindingID != binding || launch.Session != tester.Token ||
+				launch.Retired || !launch.DurableReports || launch.ReadinessRevision != launchReadiness || launchReadiness <= 0 ||
+				launch.Placement == nil || launch.Placement.Repository != repo || launch.Placement.PullRequest != pull || launch.Placement.Revision != merge {
+				t.Fatalf("%s: exact production launch for %s changed or was not at %s: %+v (%v)", stage, attempt, merge, launch, err)
+			}
+			eligible := apitest.DecodeBody[report.TaskLaunchEligibility](t, apitest.WantStatus(t, "reread the signed production worker's launch",
+				f.Call(t, http.MethodGet, launchPath+"?task="+url.QueryEscape(key), tester, nil), http.StatusOK))
+			if !eligible.Eligible {
+				t.Fatalf("%s: bound production launch is not eligible: %+v", stage, eligible)
+			}
+			t.Logf("%s: task=%s occurrence=%s attempt=%s team=%s launch=%d session=%s binding=%s readiness_revision=%d placement_revision=%s accepted_report=absent",
+				stage, key, occurrence, attempt, slot.TeamRun, launch.Number, launch.Session, launch.BindingID, launch.ReadinessRevision, launch.Placement.Revision)
+		}
+		requireOutstandingProduction("after signed take and launch confirmation")
+		if before := apitest.CheckOf(t, apitest.ReadResults(t, f.Handler, rig.Issue), check); len(before.Results) != 0 || before.PassStands.Answer == model.PassStandsYes {
+			t.Fatalf("authored check had a result at assignment: %+v", before)
+		}
+
+		author := f.Worker(t, "session-authored-check-main")
+		result := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "record the signed authored check at the protected merge",
+			f.Call(t, http.MethodPost, "/results", author, apitest.ResultBody(check, "pass", merge, map[string]any{"role": ""})), http.StatusCreated)).Result
+		standing := apitest.CheckOf(t, apitest.ReadResults(t, f.Handler, rig.Issue), check).PassStands
+		if result.ID == "" || result.CheckArtifactID != verification || result.CheckBlockID != check || result.CommitSHA != merge ||
+			result.Session != author.Token || standing.Answer != model.PassStandsYes || standing.Commit != merge ||
+			!slices.Equal(standing.Results, []string{result.ID}) {
+			t.Fatalf("the authored check did not stand at %s: result=%+v standing=%+v", merge, result, standing)
+		}
+		t.Logf("signed authored result: check=%s verification=%s result=%s session=%s commit=%s pass_stands=%s",
+			check, verification, result.ID, result.Session, result.CommitSHA, standing.Answer)
+		requireOutstandingProduction("after the authored pass stands")
+
+		refused := rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t))
+		testserver.WantCloseRefused(t, refused, apicode.CloseCheckPending, key)
+		state := rig.CloseState(t, rig.Daemon)
+		if state.State != "open" || rig.Events(t, "issue.closed") != 0 || len(state.Blockers) != 1 ||
+			state.Blockers[0].Rule != apicode.CloseCheckPending.Name() || !slices.Equal(state.Blockers[0].Keys, []string{key}) {
+			t.Fatalf("the reportless production occurrence was not the only Close blocker: %+v", state)
+		}
+		t.Logf("signed Close held with zero issue.closed events: HTTP %d %s", refused.Code, refused.Body.String())
+		requireOutstandingProduction("after refused Close")
+
+		facts := report.Facts{Summary: "Production checked the protected delivery", Commit: head, Verdict: "pass", Body: "{}"}
+		wrong := f.Submit(t, attempt, binding, tester, facts)
+		apitest.RequireRefused(t, wrong, http.StatusBadRequest, apicode.RunReportInput.Name())
+		if !strings.Contains(wrong.Body.String(), "must name its recorded merge commit "+merge) {
+			t.Fatalf("wrong-revision report did not name the required protected commit: %s", wrong.Body.String())
+		}
+		t.Logf("wrong-revision signed report: HTTP %d %s", wrong.Code, wrong.Body.String())
+		requireOutstandingProduction("after the wrong-revision report was refused")
+		facts.Commit = merge
+		receipt := f.ReportFor(t, attempt, binding, tester, facts)
+		row := apitest.TaskAttemptIn(t, f.Workflow(t), attempt)
+		if !receipt.ForLaunch(rig.Issue, attempt, 1, tester.Token) || row.Report == nil || row.Report.ID != receipt.ID ||
+			row.Report.Commit != merge || !row.PassStands || row.Decision != report.TaskPass {
+			t.Fatalf("the exact production report did not stand for the assigned attempt: %+v", row)
+		}
+		t.Logf("signed production report accepted: attempt=%s launch=%d receipt=%s commit=%s", attempt, row.Report.Launch, receipt.ID, row.Report.Commit)
+
+		request, revision := uuid.NewString(), rig.Revision(t)
+		closed := rig.Close(t, rig.Daemon, request, revision)
+		answer := testserver.WantClosed(t, closed, core.CloseOutcomeClosedForTest)
+		records := rig.CloseRecords(t)
+		replayed := rig.Close(t, rig.Daemon, request, revision)
+		mark := rig.ClosedMark(t)
+		if !sameCloseRecord(replayed, closed) || rig.CloseRecords(t) != records || rig.Events(t, "issue.closed") != 1 ||
+			mark == nil || mark.Disposition != model.IssueCloseVerified || mark.RequestID == nil || *mark.RequestID != request {
+			t.Fatalf("Close or replay lost its single verified transition: request=%s event=%+v replay=%d %s", request, mark, replayed.Code, replayed.Body.String())
+		}
+		t.Logf("signed Close verified exactly once and replay returned identical status and body: request=%s revision=%d HTTP %d",
+			request, answer.Revision, replayed.Code)
+	})
 	t.Run("a cancelled production check holds nothing", func(t *testing.T) {
 		t.Parallel()
 		rig := setup(t, "VCLPD")
@@ -1594,9 +2110,15 @@ func TestAVerifiedCloseWaitsForTheProductionCheckOfEachMerge(t *testing.T) {
 	})
 }
 
-func TestAVerifiedChildCloseUsesTheTerminalPullOfItsParentsJoinedMerge(t *testing.T) {
-	t.Parallel()
-	child := testserver.NewCloseRig(t, "VCLCJ")
+type childJoinedMerge struct {
+	child         testserver.CloseRig
+	terminalIssue string
+	childCommit   string
+	terminalPull  int
+}
+
+func newChildJoinedMerge(t *testing.T, child testserver.CloseRig) childJoinedMerge {
+	t.Helper()
 	parent := child
 	parent.Issue = apitest.IssueOfProject(t, child.Handler, child.Project, "The parent delivering the child's work", apitest.CloseDocumentCheck)
 	terminalIssue := apitest.IssueOfProject(t, child.Handler, child.Project, "The issue owning the protected pull", apitest.CloseDocumentCheck)
@@ -1620,36 +2142,44 @@ func TestAVerifiedChildCloseUsesTheTerminalPullOfItsParentsJoinedMerge(t *testin
 	apitest.SeedExec(t, child.Database, "record the child's exact repository placement", `update workflow_run_launches
 		set placement = $3 where issue_key = $1 and run_id = $2 and launch = 1`, child.Issue, childAttempt,
 		report.Placement{Repository: apitest.CloseRepo, Revision: childCommit})
-	const intermediatePull, terminalPull = 70, 72
+	const intermediatePull = 70
+	j := childJoinedMerge{child: child, terminalIssue: terminalIssue, childCommit: childCommit, terminalPull: 72}
 	deliveryAttempt := uuid.NewString()
 	parent.SeedAttempt(t, "deliver", deliveryAttempt, uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":%d}`, apitest.CloseRepo, intermediatePull))
 	input := report.TaskDependencyResult{Issue: child.Issue, TaskKey: "default/work", Attempt: childAttempt, Repository: apitest.CloseRepo, Revision: childCommit}
 	apitest.SeedExec(t, child.Database, "bind the parent's delivery to the accepted child revision", `update workflow_task_attempts
 		set task = jsonb_set(task, '{dependency_inputs}', $3::jsonb) where issue_key = $1 and id = $2`,
 		parent.Issue, deliveryAttempt, []report.TaskDependencyResult{input})
+	j.observe(t, terminalIssue, j.terminalPull, apitest.IntegrationCommit, "")
+	j.observe(t, parent.Issue, intermediatePull, apitest.HeadCommit, apitest.IntegrationCommit)
+	return j
+}
 
-	observe := func(issue string, number int, head, merge string) {
-		t.Helper()
-		at := time.Now().UTC()
-		pull := delivery.PullRequestHead{Repo: apitest.CloseRepo, Number: number, HeadSHA: head, HeadRef: "legion/" + issue,
-			BaseRef: "main", State: "open", IssueKey: &issue, AttributionSource: "title", AttributionComplete: true,
-			VerifiedHeadRepository: apitest.CloseRepo, EventAt: &at, CheckedAt: &at}
-		if merge != "" {
-			pull.State, pull.MergeCommitSHA, pull.MergedAt = "merged", merge, &at
-		}
-		if err := delivery.UpsertPullRequestHead(t.Context(), child.Database.Pool, api.ServerDepsForTest(child.Served).Events, apitest.WithTestPullIDs(pull)); err != nil {
-			t.Fatalf("record %s#%d for %s: %v", apitest.CloseRepo, number, issue, err)
-		}
+func (j childJoinedMerge) observe(t *testing.T, issue string, number int, head, merge string) {
+	t.Helper()
+	at := time.Now().UTC()
+	pull := delivery.PullRequestHead{Repo: apitest.CloseRepo, Number: number, HeadSHA: head, HeadRef: "legion/" + issue,
+		BaseRef: "main", State: "open", IssueKey: &issue, AttributionSource: "title", AttributionComplete: true,
+		VerifiedHeadRepository: apitest.CloseRepo, EventAt: &at, CheckedAt: &at}
+	if merge != "" {
+		pull.State, pull.MergeCommitSHA, pull.MergedAt = "merged", merge, &at
 	}
-	observe(terminalIssue, terminalPull, apitest.IntegrationCommit, "")
-	observe(parent.Issue, intermediatePull, apitest.HeadCommit, apitest.IntegrationCommit)
+	if err := delivery.UpsertPullRequestHead(t.Context(), j.child.Database.Pool, api.ServerDepsForTest(j.child.Served).Events, apitest.WithTestPullIDs(pull)); err != nil {
+		t.Fatalf("record %s#%d for %s: %v", apitest.CloseRepo, number, issue, err)
+	}
+}
+
+func TestAVerifiedChildCloseUsesTheTerminalPullOfItsParentsJoinedMerge(t *testing.T) {
+	t.Parallel()
+	j := newChildJoinedMerge(t, testserver.NewCloseRig(t, "VCLCJ"))
+	child := j.child
 	check := "dispatch://" + child.Issue + "/artifact/verification-md#b-d1"
 	testserver.RecordAfterMerge(t, child.Handler, child.Issue, check, "tester", "pass", apitest.IntegrationCommit)
 	testserver.WantCloseRefused(t, child.Close(t, child.Daemon, uuid.NewString(), child.Revision(t)), apicode.CloseCheckPending, "d1")
 
-	observe(terminalIssue, terminalPull, apitest.IntegrationCommit, apitest.MergeCommit)
+	j.observe(t, j.terminalIssue, j.terminalPull, apitest.IntegrationCommit, apitest.MergeCommit)
 	apitest.SeedExec(t, child.Database, "the protected merge contains the child's exact accepted commit", `insert into commit_holds
-		(repo, commit_sha, merge_sha, holds, checked_at) values ($1, $2, $3, true, now())`, apitest.CloseRepo, apitest.MergeCommit, childCommit)
+		(repo, commit_sha, merge_sha, holds, checked_at) values ($1, $2, $3, true, now())`, apitest.CloseRepo, apitest.MergeCommit, j.childCommit)
 	apitest.WantBases(t, "the child's check uses the terminal pull's protected merge", apitest.ReadAfterMerge(t, child.Handler, child.Issue)["d1"],
 		apitest.BranchBasis("main", apitest.MergeCommit))
 	testserver.WantCloseRefused(t, child.Close(t, child.Daemon, uuid.NewString(), child.Revision(t)), apicode.CloseCheckPending, "d1")
@@ -1658,6 +2188,39 @@ func TestAVerifiedChildCloseUsesTheTerminalPullOfItsParentsJoinedMerge(t *testin
 	testserver.WantClosed(t, child.Close(t, child.Daemon, request, child.Revision(t)), core.CloseOutcomeClosedForTest)
 	if mark := child.ClosedMark(t); mark == nil || mark.Disposition != model.IssueCloseVerified || mark.RequestID == nil || *mark.RequestID != request {
 		t.Fatalf("the child's close mark = %+v, want verified for request %s", mark, request)
+	}
+}
+
+// With no GitHub reader, Dispatch cannot ask whether the parent's protected merge holds the child's
+// accepted commit, so the child's after_merge check compares with nothing because Dispatch holds
+// no reader, and not for a failed read, on the v1 results read and the v2 checks read alike. The
+// child's pass is unknown for that reason, and the check's pass_stands unknown for read_failed, as
+// a failed read leaves it.
+func TestAChildCheckOfAParentsJoinedMergeComparesNothingWithNoGitHubReader(t *testing.T) {
+	t.Parallel()
+	j := newChildJoinedMerge(t, testserver.NewCloseRigWithNoGitHubReader(t, "VCLCN"))
+	child := j.child
+	if api.ServerDepsForTest(child.Served).ResultsGitHubForAPI() != nil {
+		t.Fatalf("the fixture holds a GitHub reader, want the deployment that holds none")
+	}
+	j.observe(t, j.terminalIssue, j.terminalPull, apitest.IntegrationCommit, apitest.MergeCommit)
+	check := "dispatch://" + child.Issue + "/artifact/verification-md#b-d1"
+	pass := testserver.RecordAfterMerge(t, child.Handler, child.Issue, check, "tester", "pass", apitest.MergeCommit)
+	for _, read := range []struct {
+		route   string
+		results apitest.IssueResults
+	}{
+		{"GET /api/v1/issues/{key}/results", apitest.ReadResults(t, child.Handler, child.Issue)},
+		{"GET /api/v2/issues/{key}/checks", testserver.ReadChecksV2(t, child.Handler, child.Issue)},
+	} {
+		apitest.ComparedNothing(t, read.results, "d1", model.ReasonNoGitHubReader, model.PassStandsUnknown)
+		if stood := apitest.CheckOf(t, read.results, "d1").PassStands; stood.Reason != model.PassStandsReasonReadFailed {
+			t.Errorf("%s: the check answers pass_stands %+v, want unknown for %s", read.route, stood, model.PassStandsReasonReadFailed)
+		}
+		stands := apitest.StandsAt(t, read.results, "d1", pass, read.route+": the child's pass", model.CommitUnknown, false)
+		if stands.Reason != model.ReasonNoGitHubReader || stands.Repo != "" {
+			t.Errorf("%s: the child's pass stands %+v, want unknown for %s in the issue's own repository", read.route, stands, model.ReasonNoGitHubReader)
+		}
 	}
 }
 
@@ -1675,7 +2238,7 @@ func TestARequiredProductionCheckHoldsVerifiedChildClose(t *testing.T) {
 			apitest.WantStatus(t, "record the production check's parent",
 				apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v1/issues/"+rig.Issue,
 					map[string]any{"parent": parent.Key}, "alice"), http.StatusOK)
-			rig.ApproveVerification(t, apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The command exits successfully."))
+			rig.ApproveVerification(t, apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The command exits successfully.")+"\n"+apitest.CloseDocumentCheck)
 			apitest.WantStatus(t, "register the merging task",
 				rig.PutPlan(t, uuid.NewString(), map[string]any{"tasks": []any{apitest.CloseTask("work", map[string]any{"merges": true})}}), http.StatusOK)
 			mergeAttempt := uuid.NewString()
@@ -1683,6 +2246,8 @@ func TestARequiredProductionCheckHoldsVerifiedChildClose(t *testing.T) {
 			rig.ProtectedMerge(t, 70)
 			rig.Record(t, "k1", "pass", apitest.HeadCommit)
 			rig.PassStands(t, "k1", model.PassStandsYes)
+			rig.Record(t, "d1", "pass", apitest.MergeCommit)
+			rig.PassStands(t, "d1", model.PassStandsYes)
 			workflow, err := workflowstore.ReadTaskWorkflow(t.Context(), rig.Database.Pool, rig.Issue)
 			if err != nil || workflow.Plan == nil {
 				t.Fatalf("read the child's selected plan: %v", err)

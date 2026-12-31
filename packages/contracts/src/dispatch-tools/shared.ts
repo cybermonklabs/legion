@@ -228,6 +228,7 @@ function deleteCountArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
     .number({ int: true, min: 0 })
     .describe(
       "The delete count your read printed (`Delete count: <n>`, beside the document token), the count of the read your content was made at. " +
+        "It counts deletes of the whole document, not the deletes this change makes: a document never deleted has count 0. " +
         "Without it Dispatch reads the write as made at count 0, which it refuses for a document deleted at least once; the command line reads the document's text for the count just before it writes, which a write made from an older read should not rely on."
     )
     .optional();
@@ -1335,6 +1336,7 @@ export const DOC_EDIT_OPS = [
 
 const RELATED_CHECK_RESULT =
   "After creating the item, Dispatch waits up to five seconds for the related-item check. " +
+  "If its search by meaning runs out of time, the dispatch command runs the check once more, for up to five seconds and writing nothing, and shows that list if it was searched by meaning. " +
   "The result lists matches, says none were found, or explains why the check could not run and suggests a dispatch search. Use dispatch related to check without writing.";
 
 const BLOCK_INDEX_OWED_RULE =
@@ -1355,7 +1357,7 @@ const NODE_UNDER_ISSUE =
 
 const LENS_KIND_RULE =
   "kind is the id of a lens_kind of the catalogue, such as pre-mortem, trade-off, inversion or " +
-  "botec (GET /api/v1/schema/blocks lists every kind under lens_kinds); an id the catalogue " +
+  "botec (GET /api/v2/lens-kinds lists every kind); an id the catalogue " +
   "does not hold is refused with 400 INVALID_POINTER";
 
 const REASONING_WRITE_RULE =

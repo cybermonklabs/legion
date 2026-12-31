@@ -9,9 +9,13 @@ body: |-
   everybody while row security is on and a project is private, until its next write after that issue exists. The
   migrations wait up to 10 minutes for transactions that began before `dispatch_role_for_build` was replaced, and a
   warning in the log names each when the wait begins. If one is still open then, the release fails and names its process,
-  and the release before serves on: start it again once that transaction has ended. A login that dumps the database and
-  inherits `dispatch_reader` or `dispatch_row_limited` needs the role `dispatch_dump_reader` before these migrations run,
-  or its dump lacks rows without an error: `packages/envoy/infra/docs/gcp-dispatch-inputs.md` has the statements.
+  and the release before serves on: start it again once that transaction has ended. A login that dumps the database
+  and does not own the tables has to pass `--enable-row-security` to `pg_dump` from this release on: every table of
+  content has row security now, and without the option the dump fails at the first of them. While every project is
+  public, such a dump holds every row. While a project is private, a login that inherits `dispatch_reader` or
+  `dispatch_row_limited` reads no row of `going_request_sources` and `going_request_posts` and no `item` row of
+  `going_events`, without an error, unless it also inherits `dispatch_dump_reader`: give that role to the login that
+  dumps before a project turns private. `packages/envoy/infra/docs/gcp-dispatch-inputs.md` has the statements.
 time: 2026-12-29T09:30:00Z
 custom:
   Issue: content-row-policies

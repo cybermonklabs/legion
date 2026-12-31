@@ -187,6 +187,8 @@ rate reading below. It reads no merge state, no merge queue, no conflict of a pu
 blocker's pull request.
 Each launch uses its repository role file, `.legion/roles/<role>.md`, at the default-branch commit the daemon knows.
 Where the webhook listener runs with `ENVOY_GITHUB_REPOSITORY_CACHE=on`, a push to that branch of that repository clears the head the daemon holds, so the next launch reads it again; without such a push, the daemon reads the head again once its last read is 30 minutes old.
+When GitHub's rate limit refuses that head read, the daemon reads the head again only once the limit ends or a push clears it, as above.
+The daemon takes the limit to end after the wait GitHub's `Retry-After` names (at most a day); with no requests left, at the `X-RateLimit-Reset` time (at most an hour away); otherwise after a minute.
 It rechecks a repository's default branch on demand after a rename, transfer or default branch edit notification, or after 24 hours without a check.
 The daemon logs a warning if its broker grant cannot subscribe to the cache notifications and continues to recheck on demand.
 A 404 for a role file whose message is GitHub's `Not Found` means the repository holds none for that role; a 404 saying GitHub knows no such commit, as it can answer just after a push, is read once more a few seconds later.
@@ -619,8 +621,9 @@ Dispatch read them, delete the files, then install every App from
   under `controller: daemon`, the controller's pod are counted; `admission_cap` counts the issues
   the daemon has started rather than the pods. An issue can keep its pod with no slot through
   `accepting`, `retro` and `merging` if the effective review approval of its head does not bind
-  a slot, in `verifying` from its merge on to its own close, or while it has given back its slot
-  to wait on another issue
+  a slot, in `verifying` from its merge on to its own close, or on the two paths that do not yet
+  keep a slot through a wait: outside the task path, a declared wait once no other step of the
+  issue has work, or a wait on another issue; and a parent in `awaiting_children`
   ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
   An issue pod the pool cannot place stays `Pending` until
   the daemon reads it dead and, once its launch failures run out, fails the claim.
@@ -740,7 +743,11 @@ What each part is for:
   and exits 0. Remove the key.
 - **`projects.<KEY>.review_on_github`** (optional) controls the review the project's reviewer submits
   on GitHub. With `approve`, the default, the reviewer submits `APPROVE` or `REQUEST_CHANGES`, and the
-  merger asks for a fresh approval after merging the base where the repository requires it. With
+  merger asks for a fresh approval after merging the base where the repository requires it. Where
+  GitHub still counts the earlier approval and it covers the pull request's changes, nobody asks for
+  a new one, and a clean merge needs no separate review. The reviewer checks a conflict resolved by
+  hand: it posts `COMMENT` when the resolution is correct and `REQUEST_CHANGES` when it has a
+  defect. With
   `comment`, the reviewer submits a `COMMENT` review and the merger asks the reviewer for no approval.
   In both modes the reviewer's Dispatch task report supplies the `pass` or `fail` verdict for the
   reviewed revision. GitHub's review continues to serve the repository's merge rules.
@@ -915,8 +922,7 @@ What each part is for:
   The owner of a `default` or `owner-alone` issue can change only the text of its work task:
   `implementer`, or `default` in a plan moved into Dispatch from an earlier daemon's record.
   `register_plan` answers a version that changes more with `409 PLAN_REFUSED`; where Dispatch
-  refuses it for the experiment group, the reason is "the recorded plan experiment allows only the
-  default work task's text to change".
+  refuses it, the answer gives Dispatch's reason.
   The first step passes over an earlier plan without implementation work. If that would drop
   unmerged work, it keeps the plan instead. In either case the `plan-not-taken` notice explains the choice.
   The draw records the arm's `plan` beside the arm, and the issue keeps it for its whole life,
@@ -1192,22 +1198,25 @@ What each part is for:
   reads the state. A file that cannot be read refuses the start.
 - **`nats_nkey_seed_file`** and **`nats_daemon_nkey_seed_file`** (optional) are the NATS nkey user
   seeds for the agents and for the daemon's own connection, each in a file only its owner can read.
-- **`consumer_names`** (optional) is how the daemon names its durable consumers,
-  `legion-go-<project>-dispatch`, `-wake`, `-kept`, the four more that `scoped_nats_intake` opens
-  (`-project`, `-project-access`, `-private-dispatch` and `-private-project`)
-  and the hand-off consumer `legion-go-<token>-answers`, where `<token>` is the project's letters
-  and digits in lower case.
-  The two readers of the project's own wakes, `-wake-project` and `-private-wake`, keep their names
-  whatever this key says.
-  `fixed` (the default) keeps those names.
-  `fresh` makes a new name at each creation, `<logical>~<id>`, which the daemon's `intake_consumers` table selects.
-  An absent key or one with no value (null) uses the default. The loader refuses an empty string or any other value.
-  Set `fresh` once the operator's
-  consumer-names cutover is done: a daemon on `fixed` stops at its start, and at its next NATS
-  reconnect, once the cutover has marked its project's store done, and one on `fresh` refuses to
-  open its consumers until then. On `fresh`, each consumer's calls go on a NATS connection of its
-  own, `<logical>/<id>`, which presents the daemon's own credential. The boot logs the mode before
-  any NATS connect, and `legion state` reports it as `settings.consumer_names`.
+- **`role_service`** (optional) is which side serves the roles of the daemon's stack: `true` for the
+  Envoy role service, `false` (the default) for the Envoy listener. That side takes each message of
+  the daemon to a role and answers who holds a role. The daemon never tries the other side after a
+  failed call. `true` needs `dispatch_url`, `nats_daemon_service_token_file` or
+  `NATS_DAEMON_SERVICE_TOKEN_FILE`, `scoped_nats_intake: true`, a `daemon/-/-` entry of the broker,
+  and the daemon's row in the role service's `ENVOY_ROLE_TRUSTED_SCOPES`. Set it only on a daemon
+  image whose label `org.cybermonklabs.envoy.role-rules` says 2 or more: the label says that the
+  image's daemon was tested against the role service itself. The daemon asks one question at its start:
+  a missing row ends the start with an error that names that setting, and no answer keeps the daemon
+  waiting and not ready.
+- **`consumer_names`** (optional) accepts only `fixed`, the default.
+  The daemon uses `legion-go-<project>-dispatch`, `-wake` and `-kept`, and the two readers of the project's own wakes, `-wake-project` and `-private-wake`.
+  With `scoped_nats_intake`, it also opens `-project`, `-project-access`, `-private-dispatch` and `-private-project`.
+  The hand-off consumer uses `legion-go-<token>-answers`, where `<token>` is the project's letters and digits in lower case.
+  An absent key or one with no value (null) uses the default.
+  The loader refuses `fresh`: the daemon's database pool refuses the statements outside a transaction that fresh names need.
+  Write `consumer_names: fixed`, or remove the key.
+  An empty string or any other value is refused.
+  `legion state` reports `fixed` as `settings.consumer_names`.
 - **`nats_daemon_service_token_file`** (optional) names the file of the daemon's own projected
   ServiceAccount token, which its NATS connection presents in place of a seed, as user `service`,
   to a hub whose connections the [Secrets Broker](/legion/broker/)'s NATS auth service admits.
@@ -1277,7 +1286,7 @@ What each part is for:
   decimals allowed. The merge puts the issue in `verifying`, and the issue closes when its checks
   pass, as [the close](/legion/legion/concepts/#the-close) says),
   `goal_check_interval_minutes` (60: how many minutes apart the daemon wakes a root's architect for a goal check while the root's goal is open; positive decimals allowed),
-  `stalled_tree_notice_hours` (a positive number of hours without movement before the daemon tells the registered controller, default 6. An invalid value uses the default and logs a warning),
+  `stalled_tree_notice_hours` (a positive number of hours without movement before the daemon tells the root's architect, default 6. An invalid value uses the default and logs a warning),
   `pod_update_max_open_rounds` (how many issues may hold an open pod-update round at once) and
   `pod_update_rounds_per_minute` (how many rounds one sweep opens), each a positive integer whose
   absent key is no limit at all, `controller_wake_interval_seconds` (3600), and the supervision
@@ -2227,12 +2236,12 @@ Closing the terminal leaves the project without one, and the daemon logs
 
   The plain line does not say how much of a stale-plugin wave is still to come, and the JSON body
   does: `legion state --json | jq .claimsToRefresh` is how many sessions the lane still has to
-  relaunch onto this daemon's plugin.
+  relaunch onto this daemon's plugin: those on an earlier plugin that owe a task their process has
+  not taken. A new release alone restarts no agent.
   The lane holds at most one minute of the pacing at a time, so its `plugin-refresh` wakes are the
   share of that count the pacing holds now, not a second number beside it: a claim keeps its place
   in the count until the wake it is reserved for has run.
-  It is 0 whenever no session is on an earlier plugin, which is every moment but the minutes
-  after a boot onto a new plugin contract.
+  It is 0 whenever no session on an earlier plugin owes such a task.
 
   The `consumer` lines are the lag of the daemon's durable consumers on the
   `ENVOY_NOTIFICATIONS` stream: `legion-go-<project>-dispatch` (Dispatch's issue events),
@@ -2298,7 +2307,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   that place came from and what it means for the slot the issue waits for:
   `part`, `returned` for an issue whose work came back or `starting` for one that has not
   started; `kind`, `returning`, `answered`, `queued_root`, `first_phase` or `waiting_on_issue` (a started
-  issue that gave its slot back to wait on another issue,
+  issue that gave its slot back outside the task path for a declared wait, which `waitingOn` names, or for a wait on another issue;
+  or an issue that holds no slot, is owed a start and has a standing wait,
   [Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
   `priority` gives the band of a decision of a Dispatch release before the one board order: 0 for P0 through 3 for P3, or null for none.
   A decision of one band, `board_rank_alone`, as Dispatch decides now, gives no `priority`.
@@ -2517,8 +2527,10 @@ If a pod that no reader can read may hold work that you need, stop and ask the L
 
 ## Replay or discard a message the intake gave up
 
-The daemon gives up on a message whose handling keeps failing, keeps it whole and tells the
-controller; [A message the intake gave up](/legion/legion/troubleshooting/#a-message-the-intake-gave-up)
+The daemon gives up on a message whose handling keeps failing. Of an event of an issue that no
+Legion tree records it keeps only the log line. It keeps any other message whole, and when the
+message is an event of an issue in a Legion tree, it tells that issue's architect.
+[A message the intake gave up](/legion/legion/troubleshooting/#a-message-the-intake-gave-up)
 says when, how to find the cause, and when to replay and when to discard. From an operator's
 shell, two commands act on those records, as the controller does through its `legion` tool's
 `replay_give_up` and `discard_give_up`:

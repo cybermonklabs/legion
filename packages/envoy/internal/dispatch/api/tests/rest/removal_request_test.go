@@ -25,7 +25,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
@@ -829,21 +828,7 @@ func (rig *removalRig) serveBuilt(t *testing.T, database *store.Store) (apitest.
 			t.Logf("Dispatch's output:\n%s", process.Output.String())
 		}
 	})
-	testwait.UntilChanged(t, "Dispatch to log that it listens on "+held.Addr, func() (string, bool, <-chan struct{}) {
-		output, changed := process.Output.Snapshot()
-		if slices.ContainsFunc(dispatchlog.ServerLines(output), func(line dispatchlog.Line) bool {
-			addr, _ := line.Field("addr")
-			return line.Message == "dispatch: listening" && addr == held.Addr
-		}) {
-			return "", true, nil
-		}
-		select {
-		case <-process.Exited:
-			t.Fatalf("Dispatch exited before it logged that it listens on %s", held.Addr)
-		default:
-		}
-		return output, false, changed
-	})
+	process.WaitForOutput(t, `"message":"dispatch: listening","addr":"`+held.Addr+`"`)
 	server := apitest.UnsubscribeIssue{Dispatch: "http://" + held.Addr, Database: database, NATS: rig.conn, Login: "alice"}
 	testwait.Until(t, "Dispatch to serve", func() (string, bool) {
 		status := server.Health(t)
@@ -902,11 +887,17 @@ func moveEventIDs(t *testing.T, database *store.Store, fromTheClock time.Duratio
 func copyTables(t *testing.T, database *store.Store) (restore func()) {
 	t.Helper()
 	const plainTables = `select relname from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r'`
+	script := func(what, statements string) {
+		t.Helper()
+		if err := storetest.RunScript(context.Background(), database.Pool, "begin; set local statement_timeout = 0; "+statements+"; commit"); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
 	var newest int64
 	if err := database.Pool.QueryRow(t.Context(), `select last_value from public.events_id_seq`).Scan(&newest); err != nil {
 		t.Fatalf("copy the event ids: %v", err)
 	}
-	apitest.SeedExec(t, database, "a copy of every table", `
+	script("a copy of every table", `
 		create schema backup;
 		do $$ declare name text; begin
 			for name in `+plainTables+` loop
@@ -915,7 +906,7 @@ func copyTables(t *testing.T, database *store.Store) (restore func()) {
 		end $$`)
 	return func() {
 		t.Helper()
-		apitest.SeedExec(t, database, "every table as the copy has it", `
+		script("every table as the copy has it", `
 			do $$ declare name text; columns text; switch text; switches text[]; begin
 				perform set_config('session_replication_role', 'replica', true);
 				switches := array(select format('alter table %s %%s trigger %I', tgrelid::regclass, tgname)

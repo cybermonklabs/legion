@@ -176,10 +176,15 @@ function contentTargets(
 
 function cachedIssueDocumentIds(issue: string, client: QueryClient | undefined): string[] {
   return [
-    ...(client?.getQueryData<IssueReferenceSummary>(["issue-summary", issue])?.documents ?? []),
-    ...(client?.getQueryData<IssueDetails>(["issue", issue])?.artifacts ?? []),
-    ...(client?.getQueryData<Artifact[]>(["artifacts", issue]) ?? []),
-  ].map((document) => document.id);
+    ...new Set(
+      [
+        ...(client?.getQueryData<IssueReferenceSummary>(["issue-summary", issue])?.documents ?? []),
+        ...(client?.getQueryData<IssueDetails>(["issue", issue])?.artifacts ?? []),
+        ...(client?.getQueryData<IssueDetails>(["issue", issue, "full"])?.artifacts ?? []),
+        ...(client?.getQueryData<Artifact[]>(["artifacts", issue]) ?? []),
+      ].map((document) => document.id)
+    ),
+  ];
 }
 
 function payloadValue(event: DispatchEvent, key: string): unknown {
@@ -480,6 +485,12 @@ function appendCommentReads(targets: RefreshTarget[], event: DispatchEvent): voi
     targets.push({ queryKey: ["comment", id] });
     if (event.type === "comment.edited" || event.type === "comment.deleted") {
       targets.push(...itemBlockReads("comment", id));
+    }
+    if (event.type === "comment.delivery") {
+      targets.push({
+        queryKey: ["comment"],
+        when: (data) => rowsOf(field(data, "replies")).some((reply) => field(reply, "id") === id),
+      });
     }
   }
   const found =
@@ -1924,7 +1935,7 @@ function prioritiesCiting(names: (address: unknown) => boolean): RefreshTarget {
   return {
     queryKey: ["priorities"],
     when: (data) =>
-      rowsOf<unknown>(field(data, "priorities")).some((row) =>
+      rowsOf<unknown>(field(data, "items")).some((row) =>
         rowsOf<unknown>(field(row, "description_references")).some((member) =>
           names(field(member, "ref"))
         )
@@ -1959,6 +1970,32 @@ function referenceNameTargets(event: DispatchEvent): RefreshTarget[] {
     default:
       return [];
   }
+}
+
+/** What a new version of `document` refreshes, for a page that learns of it without its event. */
+export function newVersionTargets(document: Artifact, signedInLogin?: string): RefreshTarget[] {
+  const version = {
+    authors: [],
+    created_at: document.created_at,
+    named: false,
+    number: 0,
+    summary: null,
+  };
+  return eventRefreshTargets(
+    {
+      actor: document.created_by,
+      artifact_id: document.id,
+      created_at: document.created_at,
+      id: 0,
+      issue_key: document.issue_key,
+      notify: false,
+      payload: { artifact_id: document.id, name: document.name, version },
+      project: document.project,
+      seq: 0,
+      type: "artifact.version",
+    },
+    signedInLogin
+  );
 }
 
 export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string): RefreshTarget[] {

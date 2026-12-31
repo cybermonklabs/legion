@@ -44,23 +44,24 @@ export function IssueRow<TItem extends IssueRowItem>({
       tabIndex={-1}
     >
       <DataTableCells
-        cellClass={(cell) => (row.depth > 0 && cell.column.id === "select" ? "pl-6" : "")}
+        cellClass={(cell) =>
+          row.depth > 0 && cell.column.id === "select" ? "pl-6 any-pointer-coarse:pl-2" : ""
+        }
         highlight={changed ? selectedCardBg : undefined}
         row={row}
-        trailing={
-          onStartNext === undefined ? undefined : allIn && queue !== undefined && queue > 1 ? (
-            // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged
-            <button
-              // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
-              className={`rounded-md border px-2 py-0.5 text-xs whitespace-nowrap opacity-0 group-hover:opacity-100 focus:opacity-100 ${borderDefault} ${surfaceBg}`}
-              {...heldPress(busy, () => onStartNext(issue.key))}
-              type="button"
-            >
-              Start next
-            </button>
-          ) : null
-        }
-      />
+      >
+        {onStartNext === undefined ? undefined : allIn && queue !== undefined && queue > 1 ? (
+          // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged
+          <button
+            // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
+            className={`rounded-md border px-2 py-0.5 text-xs whitespace-nowrap opacity-0 group-hover:opacity-100 focus:opacity-100 ${borderDefault} ${surfaceBg}`}
+            {...heldPress(busy, () => onStartNext(issue.key))}
+            type="button"
+          >
+            Start next
+          </button>
+        ) : null}
+      </DataTableCells>
     </tr>
   );
 }

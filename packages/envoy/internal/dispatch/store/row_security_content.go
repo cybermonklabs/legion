@@ -309,6 +309,7 @@ func init() {
 		RowSecurityClasses[name] = table
 	}
 	contentInstalledRegistry = beforeLeftToFill(beforeNodeChanged(beforeJoinedStage(RowSecurityClasses)))
+	markOnePlan(RowSecurityClasses, true)
 }
 
 func beforeJoinedStage(source RowSecurityList) RowSecurityList {

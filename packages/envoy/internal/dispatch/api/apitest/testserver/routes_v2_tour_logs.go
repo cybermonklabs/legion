@@ -41,7 +41,7 @@ func logsTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/events", Name: "the newest page below a seq", Status: http.StatusOK,
-			Setup:   issueEvents(url.Values{"before": {"1000"}, "limit": {"2"}, "offset": {"1"}}),
+			Setup:   issueEvents(url.Values{"before": {"1000"}, "limit": {"2"}, "offset": {"1"}, "exclude_types": {"comment.created"}}),
 			Missing: []TourMissing{{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound}},
 		},
 		{
@@ -102,7 +102,12 @@ func logsTourSteps() []TourStep {
 
 func (tour *RouteTour) Document(t *testing.T) string {
 	t.Helper()
-	id := CreateProjectDocument(t, tour.Handler, tour.Project(t), "tour-notes.md", "# Notes\n\nA passage the tour reads.").ID
+	return tour.documentIn(t, tour.Project(t))
+}
+
+func (tour *RouteTour) documentIn(t *testing.T, project string) string {
+	t.Helper()
+	id := CreateProjectDocument(t, tour.Handler, project, "tour-notes.md", "# Notes\n\nA passage the tour reads.").ID
 	AwaitSettled(t, tour.Database, id)
 	return id
 }

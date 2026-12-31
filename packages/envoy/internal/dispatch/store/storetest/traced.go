@@ -2,7 +2,6 @@ package storetest
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -93,44 +92,6 @@ func (c *StatementCounter) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBa
 
 func (c *StatementCounter) Count() int64 {
 	return c.count.Load()
-}
-
-func AwaitQuiet(t testing.TB, counter *StatementCounter, quiet, within time.Duration) {
-	t.Helper()
-	deadline := time.Now().Add(within)
-	last, since := counter.Count(), time.Now()
-	for time.Since(since) < quiet {
-		if time.Now().After(deadline) {
-			t.Fatalf("statements did not stop for %v within %v", quiet, within)
-		}
-		time.Sleep(20 * time.Millisecond)
-		if n := counter.Count(); n != last {
-			last, since = n, time.Now()
-		}
-	}
-}
-
-func AwaitQuietBecause(t testing.TB, counter *StatementCounter, quiet time.Duration, why string) {
-	t.Helper()
-	if strings.TrimSpace(why) == "" {
-		t.Fatal("storetest.AwaitQuietBecause needs a why: say which of the state, synctest.Wait and a later action's effect does not reach the code")
-	}
-	last, since := counter.Count(), time.Now()
-	testwait.Until(t, fmt.Sprintf("the statements counted to stop for %v (%s)", quiet, why), func() (int64, bool) {
-		if n := counter.Count(); n != last {
-			last, since = n, time.Now()
-		}
-		return last, time.Since(since) >= quiet
-	})
-}
-
-func RequireNoStatements(t testing.TB, counter *StatementCounter, window time.Duration, what string) {
-	t.Helper()
-	before := counter.Count()
-	time.Sleep(window)
-	if made := counter.Count() - before; made != 0 {
-		t.Errorf("%s: %d statements over %v, want none", what, made, window)
-	}
 }
 
 func RequireNoStatementsBecause(t testing.TB, counter *StatementCounter, window time.Duration, what, why string) {
@@ -300,6 +261,28 @@ func (c *CommitBetweenReads) Fired() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.fired
+}
+
+// AfterCommit is a query tracer that runs a step once, right after PostgreSQL answers the first COMMIT
+// that stores something after Arm.
+type AfterCommit struct{ step atomic.Pointer[func()] }
+
+// Arm sets the step that the next stored COMMIT runs.
+func (c *AfterCommit) Arm(step func()) { c.step.Store(&step) }
+
+// TraceQueryStart leaves ctx as it is.
+func (c *AfterCommit) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+// TraceQueryEnd runs the step at the end of a COMMIT that stored something.
+func (c *AfterCommit) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if !store.AnsweredCommit(data.CommandTag) {
+		return
+	}
+	if step := c.step.Swap(nil); step != nil {
+		(*step)()
+	}
 }
 
 type StatementGate struct {

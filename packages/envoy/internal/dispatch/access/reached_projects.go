@@ -29,7 +29,10 @@ func lostProjectSQL(join, who, projectAlias string) string {
 	return `from session_owners tied` + join + `
 		left join people tied_person on tied_person.email = tied.login
 		where ` + who + `
-			and not coalesce(` + accessrule.PersonSeesProjectSQLIn("", "tied.login", "coalesce(tied_person.member_kind, 'full')", projectAlias) + `, false)`
+			and not coalesce(` + accessrule.PersonSeesProjectSQLIn("", "tied.login", "coalesce(tied_person.member_kind, 'full')", projectAlias) + `, false)
+			and (coalesce(tied_person.member_kind, 'full') <> 'full' or exists (
+				select 1 from agent_sessions used
+				where used.id = tied.session_id and ` + projectAlias + `.key = any(used.target_project_keys || used.project_key)))`
 }
 
 func insertReachedSQL(key, lost string) string {

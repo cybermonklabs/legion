@@ -1543,7 +1543,7 @@ func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *api
 		t.Fatalf("commit the windows' write: %v", err)
 	}
 	stop()
-	fillMeaningVectors(t, ctx, database)
+	apitest.FillMeaningVectors(t, ctx, database)
 	var copies int64
 	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors`).Scan(&copies); err != nil {
 		t.Fatalf("count the windows' copies: %v", err)
@@ -1601,17 +1601,6 @@ func searchKindFilters(index int) []searchFilter {
 
 const searchGenericPlanSetting = `set local plan_cache_mode = force_generic_plan`
 
-const searchWithoutApproximateIndexes = `do $$
-	declare approximate record;
-	begin
-		for approximate in
-			select c.oid::regclass as index from pg_class c join pg_am a on a.oid = c.relam
-			where c.relkind = 'i' and a.amname in ('hnsw', 'ivfflat')
-		loop
-			execute 'drop index ' || approximate.index;
-		end loop;
-	end $$`
-
 func searchWithoutUnkeptWindows(keep []string) string {
 	owners := []string{}
 	for _, item := range keep {
@@ -1666,22 +1655,21 @@ func readMeaningReferences(t *testing.T, ctx context.Context, database *store.St
 		t.Fatalf("begin the references' transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	for _, statement := range []string{"set local statement_timeout = 0", searchWithoutApproximateIndexes, searchWithoutUnkeptWindows(keep)} {
-		if _, err := tx.Exec(ctx, statement); err != nil {
+	for _, statement := range []string{"set local statement_timeout = 0", apitest.SearchWithoutApproximateIndexes, searchWithoutUnkeptWindows(keep)} {
+		if _, err := store.ConnForTest(tx).Exec(ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
 	answers := make([]apitest.StatementAnswer, len(reads))
 	for index, read := range reads {
-		if _, err := tx.Exec(ctx, "savepoint reference"); err != nil {
+		savepoint, err := tx.Begin(ctx)
+		if err != nil {
 			t.Fatalf("open the savepoint of reference %d: %v", index, err)
 		}
 		answer := apitest.StatementAnswer{Rows: []string{}}
-		apitest.RunSearchStatementIn(t, ctx, tx, read.statement, read.arguments, read.settings, answer.Read)
-		for _, statement := range []string{"rollback to savepoint reference", "release savepoint reference"} {
-			if _, err := tx.Exec(ctx, statement); err != nil {
-				t.Fatalf("%s %d: %v", statement, index, err)
-			}
+		apitest.RunSearchStatementIn(t, ctx, savepoint, read.statement, read.arguments, read.settings, answer.Read)
+		if err := store.RollbackAndRelease(ctx, savepoint); err != nil {
+			t.Fatalf("end the savepoint of reference %d: %v", index, err)
 		}
 		answers[index] = answer
 	}
@@ -2165,6 +2153,8 @@ func searchAtACutAnswersMains(t *testing.T) {
 		settings           []string
 		mainRead, bothRead int
 		main               apitest.StatementAnswer
+		parameters         core.SearchParametersForTest
+		words              bool
 	}
 	var cases []cutCase
 	var oracle []searchAtACutRead
@@ -2201,6 +2191,7 @@ func searchAtACutAnswersMains(t *testing.T) {
 			name: shape.name, statement: statement.name, unfiltered: shape.unfiltered, meaning: statement.meaning,
 			held: held, live: live, arguments: arguments, settings: settings,
 			mainRead: len(oracle), bothRead: -1,
+			parameters: parameters, words: statement.meaning && statement.ranksFirst,
 		}
 		oracle = append(oracle, searchAtACutRead{statement: mainAt8853AsOfStatement(base, statement.meaning, cut.Time(), set),
 			arguments: arguments, settings: settings, prepared: true})
@@ -2260,6 +2251,9 @@ func searchAtACutAnswersMains(t *testing.T) {
 	var checked []cutCase
 	for _, c := range cases {
 		if c.held {
+			if c.words {
+				c.arguments = append(slices.Clone(c.arguments), searchMeaningArgumentsAtACut(t, w.database, cut, c.parameters, true, w.embedder.Identity())[core.SearchWordsParamForTest-1])
+			}
 			lives = append(lives, searchAtACutRead{statement: c.live, arguments: c.arguments, settings: c.settings})
 			checked = append(checked, c)
 		}

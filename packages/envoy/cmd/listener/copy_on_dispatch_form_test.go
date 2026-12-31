@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -312,8 +313,12 @@ func TestACopyIsReadBackFromItsSessionsOwnSubjectsAlone(t *testing.T) {
 				t.Fatalf("the copy on %s was read back as %+v (%v), want it whole", row.on, held, err)
 			case !row.taken && (!errors.Is(err, errStoredCopyUnread) || held.EventID != ""):
 				t.Fatalf("the copy on %s was read back as %+v (%v), want no copy", row.on, held, err)
-			case !row.taken && strings.Contains(err.Error(), row.on):
-				t.Fatalf("the refusal %q tells the caller that the message lies on %s", err, row.on)
+			case !row.taken:
+				recorder := httptest.NewRecorder()
+				writeBusUnavailable(recorder, err)
+				if body := recorder.Body.String(); recorder.Code != http.StatusServiceUnavailable || strings.Contains(body, row.on) || strings.Contains(body, errStoredCopyUnread.Error()) {
+					t.Fatalf("the caller is answered %d %s, want 503 and nothing about where the message lies, which is %s", recorder.Code, body, row.on)
+				}
 			}
 		})
 	}

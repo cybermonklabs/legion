@@ -14,7 +14,7 @@ func TestAColdEditOfTheHeaviestDocumentsStaysWithinTheMemoryBound(t *testing.T) 
 	for _, shape := range heaviestAdmittedShapes(t) {
 		t.Run(shape.name, func(t *testing.T) {
 			t.Parallel()
-			memory, artifactID := storedCopyForConsumer(t, shape).open(t)
+			memory, artifactID := storedCopy(t, shape, nil).open(t)
 			server := memory.start(t)
 			peak := server.peakAboveIdle(t, func() {
 				answer := server.edit(t, artifactID, map[string]any{"op": "replace", "find": sentinelWord, "with": "wird"})

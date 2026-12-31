@@ -18,6 +18,43 @@ DISPATCH_DB = [
 # keep
 LISTSEED_DB = ["TestTheListSeedWritesTheSizesItIsAsked"]
 
+# keep
+LOADTEST_ENV = {
+    "LOADTEST_PG_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
+    "ENVOY_TEST_BINARIES": json.encode([
+        {
+            "command": "envoy-listener",
+            "binaries": [
+                {
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+                },
+                {
+                    "flags": [
+                        "-ldflags",
+                        "-X main.identityGiveUpBuild=none",
+                    ],
+                    "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_identity_armed)",
+                },
+            ],
+        },
+        {
+            "command": "envoy-dispatch",
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
+            }],
+        },
+        {
+            "command": "dispatch-seed",
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/dispatch-seed)",
+            }],
+        },
+    ]),
+}
+
 # gazelle:exclude accept_test.go
 # gazelle:exclude recovery_test.go
 # keep
@@ -39,6 +76,9 @@ go_library(
         "accesslog_issuelist.go",
         "accesslog_v1forms.go",
         "api.go",
+        "ask_comparison.go",
+        "ask_comparison_db.go",
+        "ask_comparison_report.go",
         "backlog.go",
         "cgroup.go",
         "cgrouptables.go",
@@ -154,6 +194,7 @@ go_library(
         "sse.go",
         "stepcheck.go",
         "stubembed.go",
+        "stubmodel.go",
         "tables.go",
         "tables_help.go",
         "tokens.go",
@@ -191,8 +232,10 @@ go_library(
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/processor",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/roles",
+        "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
         "//packages/envoy/internal/dispatch/store/storetest/listseed",
         "//packages/envoy/internal/dispatch/text",
@@ -208,6 +251,7 @@ go_library(
         "//packages/envoy/testnatsstream",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_google_pprof//profile",
+        "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -366,13 +410,29 @@ TENTH_CORPUS = [
     "TestTheV1TenfoldCountsCountWhatTheFormsList",
 ]
 
+ASK_COMPARISON = [
+    "TestAskComparisonAllowsAFewLateQuestionsAndMissingRows",
+    "TestAskComparisonCountsAReadThatTheServerNeverAnswers",
+    "TestAskComparisonFailsADriverHeldToTwoThirdsOfItsRate",
+    "TestAskComparisonFailsOnAFailedRequest",
+    "TestAskComparisonMeasuresABlockOfEachSide",
+    "TestAskComparisonModelGivesEachVerdictAfterItsOwnTime",
+    "TestAskComparisonModelRefusesAWrongKeyAndABadFile",
+    "TestAskComparisonRefusesADatabaseThatIsNotReady",
+    "TestAskComparisonRefusesWrongArguments",
+    "TestAskComparisonReportJudgesTheSides",
+    "TestAskComparisonSaysWhatAReadyDatabaseHolds",
+]
+
 go_test(
     name = "loadtest_test",
     size = "small",
     srcs = [
         "accesslog_issuelist_test.go",
+        "accesslog_streams_cost_hooks_test.go",
         "accesslog_test.go",
         "accesslog_v1forms_test.go",
+        "ask_comparison_test.go",
         "cloudsqlcpu_test.go",
         "conditionalreads_test.go",
         "continuation_cleanup_test.go",
@@ -425,11 +485,12 @@ go_test(
         "seed_tree_test.go",
         "seedfinish_test.go",
         "stubembed_test.go",
+        "stubmodel_test.go",
         "wholeread_test.go",
     ],
     args = [
         "-test.skip",
-        anchored(DISPATCH_DB + LISTSEED_DB + ["TestTheDurableProbeReadsTheRowsCommitFromPostgres"] + V2_FORMS_JUDGE + TENTH_CORPUS + CONTINUATION_COST + CONTINUATION_PAGES + CONTINUATION_WRONG_LISTS + CONTINUATION_REST + SEED_PROFILE),
+        anchored(DISPATCH_DB + LISTSEED_DB + ["TestTheDurableProbeReadsTheRowsCommitFromPostgres"] + V2_FORMS_JUDGE + TENTH_CORPUS + CONTINUATION_COST + CONTINUATION_PAGES + CONTINUATION_WRONG_LISTS + CONTINUATION_REST + SEED_PROFILE + ASK_COMPARISON),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "asks-census-2026-12-03.json",  # keep
@@ -461,44 +522,15 @@ go_test(
         "//packages/envoy/cmd/listener",  # keep
         "//packages/envoy/cmd/listener:listener_test_identity_armed",  # keep
     ],
+    deadline = 60,
     embed = [":loadtest_lib"],
-    env = {
-        "LOADTEST_PG_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
-        "ENVOY_TEST_BINARIES": json.encode([
-            {
-                "command": "envoy-listener",
-                "binaries": [
-                    {
-                        "flags": [],
-                        "path": "$(rlocationpath //packages/envoy/cmd/listener)",
-                    },
-                    {
-                        "flags": [
-                            "-ldflags",
-                            "-X main.identityGiveUpBuild=none",
-                        ],
-                        "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_identity_armed)",
-                    },
-                ],
-            },
-            {
-                "command": "envoy-dispatch",
-                "binaries": [{
-                    "flags": [],
-                    "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
-                }],
-            },
-            {
-                "command": "dispatch-seed",
-                "binaries": [{
-                    "flags": [],
-                    "path": "$(rlocationpath //packages/envoy/cmd/dispatch-seed)",
-                }],
-            },
-        ]),
-    },  # keep
+    env = LOADTEST_ENV,  # keep
     services = ["postgres_dispatch"],
+    shared_inner = True,
     deps = [
+        "//packages/envoy/agentloop",
+        "//packages/envoy/agentloop/protocols",
+        "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/internal/cmdtest",
@@ -544,6 +576,7 @@ go_test(
         "//packages/envoy/listenerwire",
         "//packages/envoy/testexec",
         "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -573,7 +606,7 @@ go_test_part(
         "-test.run",
         anchored(LISTSEED_DB),
     ],
-    env = {},
+    shared = True,
 )
 
 # keep
@@ -585,8 +618,9 @@ go_test_part(
         "-test.run",
         anchored(["TestTheDurableProbeReadsTheRowsCommitFromPostgres"]),
     ],
-    env = {"LOADTEST_PG_TESTS": "required"},
+    env = LOADTEST_ENV | {"LOADTEST_PG_TESTS": "required"},
     services = ["postgres_commit_ts"],
+    shared = True,
 )
 
 # keep
@@ -598,6 +632,7 @@ go_test_part(
         "-test.run",
         anchored([V2_FORMS_JUDGE[0]]),
     ],
+    shared = True,
 )
 
 # keep
@@ -609,6 +644,7 @@ go_test_part(
         "-test.run",
         anchored([V2_FORMS_JUDGE[1]]),
     ],
+    shared = True,
 )
 
 # keep
@@ -620,6 +656,7 @@ go_test_part(
         "-test.run",
         anchored(CONTINUATION_COST),
     ],
+    shared = True,
 )
 
 # keep
@@ -631,6 +668,7 @@ go_test_part(
         "-test.run",
         anchored(CONTINUATION_PAGES),
     ],
+    shared = True,
 )
 
 # keep
@@ -642,6 +680,7 @@ go_test_part(
         "-test.run",
         anchored(CONTINUATION_WRONG_LISTS),
     ],
+    shared = True,
 )
 
 # keep
@@ -653,6 +692,19 @@ go_test_part(
         "-test.run",
         anchored(CONTINUATION_REST),
     ],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "loadtest_ask_comparison_test",
+    size = "small",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored(ASK_COMPARISON),
+    ],
+    services = ["postgres_dispatch"],
 )
 
 # keep
@@ -664,6 +716,7 @@ go_test_part(
         "-test.run",
         anchored(SEED_PROFILE),
     ],
+    shared = True,
 )
 
 # keep
@@ -675,6 +728,7 @@ go_test_part(
         "-test.run",
         anchored([TENTH_CORPUS[0]]),
     ],
+    shared = True,
 )
 
 # keep
@@ -686,6 +740,7 @@ go_test_part(
         "-test.run",
         anchored([TENTH_CORPUS[1]]),
     ],
+    shared = True,
 )
 
 # keep
@@ -697,6 +752,7 @@ go_test_part(
         "-test.run",
         anchored([TENTH_CORPUS[2]]),
     ],
+    shared = True,
 )
 
 # keep
@@ -760,6 +816,7 @@ go_test_part(
         anchored(DISPATCH_DB),
     ],
     services = ["postgres_dispatch"],
+    shared = True,
 )
 
 # gazelle:exclude ref_seed_cases_test.go
@@ -867,6 +924,7 @@ tool_harness_test(
     size = "small",
     src = "stack.test.sh",
     data = [
+        "job/ask-comparison-run.sh",
         "job/continuation-run.sh",
         "job/issue-list-run.sh",
         "job/lists-run.sh",
@@ -1026,6 +1084,24 @@ tool_harness_test(
     deadline = 60,
     parts = "--parts",
     tools = [
+        "jq",
+        "tar",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "ask_comparison_run_test",
+    size = "small",
+    src = "job/ask-comparison-run.test.sh",
+    data = [
+        "common.sh",
+        "job/ask-comparison-run.sh",
+    ],
+    deadline = 60,
+    parts = "--parts",
+    tools = [
+        "git",
         "jq",
         "tar",
     ],

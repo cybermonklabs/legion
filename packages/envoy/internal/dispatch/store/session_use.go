@@ -55,8 +55,8 @@ type SessionUse struct {
 // and after the first use only where dispatch_session_reader_person says so: the row can miss a use
 // from before it was made.
 // The row also keeps each person whose credential without a list used the session, and an empty text for a credential of
-// no person (used_without_list_by), since such a use sees whatever that person sees. A row that the key fill or an older
-// build made keeps null, for no recorded use, until such a use.
+// no person (used_without_list_by). Such a use sees the public projects, and a limited member's only those that the member
+// sees. A row that the key fill or an older build made keeps null, for no recorded use, until such a use.
 // The row names the only person whose credentials used the session, and nobody once another person's
 // credential, or one of no person, has, or where Dispatch held writes or an owner of the session
 // before the row.
