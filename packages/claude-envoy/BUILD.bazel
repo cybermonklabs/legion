@@ -901,3 +901,224 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "control_present_any",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'that names no session'"],
+    env = {"LEGION_CONTROL": "present-any", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_refused_waits",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'a headless session whose server has another mod'"],
+    env = {"LEGION_CONTROL": "refused-waits", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_away_line",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'nothing of a line that waits to enter'"],
+    env = {"LEGION_CONTROL": "away-line", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_away_answer",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'nothing of the answer to a message'"],
+    env = {"LEGION_CONTROL": "away-answer", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_handoff_given",
+    size = "small",
+    srcs = ["tests/envoy-channel-live-view-clear.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'though ENVOY_SESSION_ID names another'"],
+    env = {"LEGION_CONTROL": "handoff-given", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_handoff_unread",
+    size = "small",
+    srcs = ["tests/mod-link.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'names the session of the handoff file at each probe'"],
+    env = {"LEGION_CONTROL": "handoff-unread", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_early_lines",
+    size = "small",
+    srcs = ["tests/agent-stream-control.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'shows no line of the session before it'"],
+    env = {"LEGION_CONTROL": "early-lines", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_first_only_0",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'a server that comes back after'"],
+    env = {"LEGION_CONTROL": "first-only", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_first_only_1",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'that was started again after another'"],
+    env = {"LEGION_CONTROL": "first-only", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_own_only_2",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'a mod that loses one post after a'"],
+    env = {"LEGION_CONTROL": "own-only", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_own_only_3",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'that was started before the'"],
+    env = {"LEGION_CONTROL": "own-only", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_any_passed_4",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'leaves a server of another terminal there'"],
+    env = {"LEGION_CONTROL": "any-passed", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_any_passed_5",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'though the other one answers first'"],
+    env = {"LEGION_CONTROL": "any-passed", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_unnamed_passed_6",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'which names no session'"],
+    env = {"LEGION_CONTROL": "unnamed-passed", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_refused_asks_7",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'in the session that it opened asks there once'"],
+    env = {"LEGION_CONTROL": "refused-asks", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_refused_ends_8",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'in the session that it resumed asks there once'"],
+    env = {"LEGION_CONTROL": "refused-ends", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_refused_ends_9",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'in the session that it opened asks there once'"],
+    env = {"LEGION_CONTROL": "refused-ends", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)

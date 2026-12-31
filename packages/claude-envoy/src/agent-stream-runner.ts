@@ -738,7 +738,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       options.observe?.(named, paneCard !== undefined)
       if (control.stopped) continue
       if (event.kind === "hello" || event.kind === "session-id") {
-        awaitsSessionEvent = event.sessionId !== runtimeSession
+        awaitsSessionEvent = !(process.env["LEGION_CONTROL"] === "early-lines") && event.sessionId !== runtimeSession
         continue
       }
       if (awaitsSessionEvent) continue

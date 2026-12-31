@@ -341,7 +341,8 @@ function createLink(): SessionLink {
   const enterSession = (sessionId: string): void => {
     currentSessionId = sessionId
     ownSocket = modSocketPath(sessionId, environment)
-    if (ownSocket !== undefined) sockets.add(ownSocket)
+    if (process.env["LEGION_CONTROL"] === "own-only") sockets.clear()
+    if (ownSocket !== undefined && (!(process.env["LEGION_CONTROL"] === "first-only") || sockets.size === 0)) sockets.add(ownSocket)
   }
 
   const announce = (): void => {
@@ -392,7 +393,8 @@ function createLink(): SessionLink {
             },
       )
       if (response.status === MOD_STATUS_TAKEN) {
-        sockets.delete(path)
+        if (!(process.env["LEGION_CONTROL"] === "refused-asks")) sockets.delete(path)
+        if (process.env["LEGION_CONTROL"] === "refused-ends") finished = true
         connected = false
         return undefined
       }
@@ -421,8 +423,8 @@ function createLink(): SessionLink {
     for (const path of sockets) {
       const server = await probe(path)
       if (server === undefined) continue
-      if (server.sessionId === currentSessionId) return path
-      if (path === ownSocket) found = path
+      if (process.env["LEGION_CONTROL"] === "any-passed" || (process.env["LEGION_CONTROL"] === "unnamed-passed" && server.sessionId === undefined) || server.sessionId === currentSessionId) return path
+      if (!(process.env["LEGION_CONTROL"] === "present-any") && path === ownSocket) found = path
     }
     return found
   }
@@ -438,7 +440,7 @@ function createLink(): SessionLink {
     if (connecting !== undefined) return connecting
     const { signal } = sessionOver
     const isSearching = (): boolean => !finished && !signal.aborted
-    const isLooking = (): boolean => isSearching() && sockets.size > 0
+    const isLooking = (): boolean => isSearching() && (process.env["LEGION_CONTROL"] === "refused-waits" || sockets.size > 0)
     const take = async (path: string | undefined): Promise<boolean> => {
       if (path === undefined || !(await tellsSession(path))) return false
       socketPath = path
@@ -508,7 +510,7 @@ function createLink(): SessionLink {
 
   const attribute = async (row: ModRowAttribution): Promise<ModRowAttributionAnswer> => {
     while (!finished && !isAway) {
-      const text = connected
+      const text = process.env["LEGION_CONTROL"] === "away-line" || connected
         ? await fetch(MOD_ROUTE_ROW_ATTRIBUTION, JSON.stringify(row))
         : undefined
       if (text !== undefined) return readAttributionAnswer(text)
@@ -842,7 +844,7 @@ function createLink(): SessionLink {
       result = { id: request.id, ok: false, error: errorText(error) }
     }
     const body = { results: [result] } satisfies ModResultsBody
-    if (!connected && !(await connect())) return
+    if (!(process.env["LEGION_CONTROL"] === "away-answer") && !connected && !(await connect())) return
     await fetch(MOD_ROUTE_RESULTS, JSON.stringify(body))
   }
 

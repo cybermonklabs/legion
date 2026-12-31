@@ -362,7 +362,10 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
       const sessionId =
         options.handoffFile === undefined
           ? undefined
-          : await readSessionHandoff(options.handoffFile).catch(() => undefined)
+          : await readSessionHandoff(options.handoffFile).catch((error: unknown) => {
+              if (process.env["LEGION_CONTROL"] === "handoff-unread") throw error
+              return undefined
+            })
       answerJson(response, 200, { link: MOD_HEALTH_MARKER, sessionId } satisfies ModHealthBody)
       return
     }

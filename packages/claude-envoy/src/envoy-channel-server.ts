@@ -5472,7 +5472,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
   const linking = startModLink({
     sessionId: claudeRuntimeId,
     env: process.env,
-    handoffFile: sessionHandoffFile(stateDirectory, process.ppid),
+    ...(process.env["LEGION_CONTROL"] === "handoff-given" ? {} : { handoffFile: sessionHandoffFile(stateDirectory, process.ppid) }),
     warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
     attribute: (row) => claude.attributeRow(row),
   }).then(
