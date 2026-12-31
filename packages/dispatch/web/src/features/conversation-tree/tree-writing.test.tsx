@@ -12,7 +12,7 @@ import { readTextReferences } from "../refs/text-references";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { SendStoppedError } from "../writes/keyed-write";
 import ConversationTreeTab from "./ConversationTreeTab";
-import type { ConversationNode } from "./conversation-wire";
+import { type ConversationNode, conversationTreeKey } from "./conversation-wire";
 import {
   askReadOf,
   conversationPage,
@@ -61,6 +61,7 @@ interface Store {
   refuseDelete?: ApiError;
   refuseWrite?: ApiError;
   refuseReword?: Error;
+  refuseRead?: Error;
   asks?: IssueAskRow[];
   comments?: Record<string, Comment>;
 }
@@ -107,12 +108,13 @@ function write(store: Store, body: Sent["body"]): { readonly id: string } {
 async function withTree(
   store: Store,
   body: (tree: {
+    readonly client: QueryClient;
     readonly row: (id: string) => HTMLElement;
     readonly user: ReturnType<typeof userEvent.setup>;
   }) => Promise<void>
 ): Promise<void> {
   const client = new QueryClient({
-    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false, retryDelay: 0 } },
   });
   answerRequests(
     http.get("/api/v1/issues/:key/asks", () =>
@@ -139,6 +141,7 @@ async function withTree(
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: READER.id });
   const get = spyOn(api, "get").mockImplementation((async (path: string) => {
     if (path !== "/api/v2/issues/{key}/tree") throw new ApiError(404, { code: "NOT_FOUND" });
+    if (store.refuseRead !== undefined) throw store.refuseRead;
     return conversationPage(store.nodes);
   }) as never);
   const send = spyOn(api, "send").mockImplementation((async (request: {
@@ -227,7 +230,7 @@ async function withTree(
   };
   try {
     await waitFor(() => expect(view.container.querySelector("[role=tree]")).not.toBeNull());
-    await body({ row, user });
+    await body({ client, row, user });
   } finally {
     view.unmount();
     get.mockRestore();
@@ -1248,5 +1251,34 @@ test("the menu of a post offers Write beside it with Enter, and Write under it w
       return found;
     });
     expect(levelOf(line)).toBe(levelOf(row(POST)));
+  });
+});
+
+test("a read of the tree that fails while the person types the first line of an empty issue keeps the field, its words and the focus", async () => {
+  const store: Store = { held: undefined, nodes: [], sent: [] };
+  await withTree(store, async ({ client, user }) => {
+    const tree = screen.getByRole("tree", { name: TREE_WORDS.treeLabel });
+    const field = await waitFor(() => {
+      const found = within(tree).getByRole<HTMLTextAreaElement>("textbox", {
+        name: TREE_WORDS.fieldLabel,
+      });
+      expect(document.activeElement).toBe(found);
+      return found;
+    });
+    await user.keyboard("The first words of the issue");
+    store.refuseRead = new Error("the tree read failed");
+    await act(async () => {
+      await client.refetchQueries({ queryKey: conversationTreeKey(KEY) });
+    });
+    expect(client.getQueryState(conversationTreeKey(KEY))?.status, "the read did not fail").toBe(
+      "error"
+    );
+    expect(
+      screen.queryByText(TREE_WORDS.failed),
+      "the tree gave its place to the error"
+    ).toBeNull();
+    expect(field.isConnected, "the field left the page").toBe(true);
+    expect(field.value).toBe("The first words of the issue");
+    expect(document.activeElement, "the field lost the focus").toBe(field);
   });
 });
