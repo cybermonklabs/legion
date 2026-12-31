@@ -372,6 +372,7 @@ func TestTheSandboxOfAWaitingChildEndsWithItsWait(t *testing.T) {
 		}
 		g.requireTheChildsPod(s, p, testTree)
 		g.store.rootWaits(testTree, false)
+		g.homeOf(labelledChild, "")
 		if err := g.sweepChild(); err != nil {
 			t.Fatal(err)
 		}
