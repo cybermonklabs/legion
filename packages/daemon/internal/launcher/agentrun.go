@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -644,7 +645,7 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 	}
 	kept := []string{settings.Journal, settings.Saved}
 	if clients != "" {
-		kept = append(kept, filepath.Dir(clients))
+		kept = append(kept, filepath.Dir(clients), besideStateOf(settings))
 	}
 	for _, each := range kept {
 		if err := rolefile.MakeDirectories(each, 0o700); err != nil {
@@ -667,7 +668,7 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 			Claude:      order.Executable,
 			Environment: env,
 			Directory:   order.Directory,
-			ConfigDir:   filepath.Join(state, agentConfigDir),
+			ConfigDir:   agentConfig(command, env),
 			Temporary:   roleDir,
 			Socket:      roleSocket,
 			RoleText:    onRealRoot(root, roleText),
@@ -691,6 +692,12 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 		err = fmt.Errorf("this launcher runs no agent program %q; it runs %q", order.Program, agentPrograms)
 	}
 	return settings, program, err
+}
+
+// agentConfig is where the agent program keeps its conversations.
+func agentConfig(command shimwire.LauncherStart, env []string) string {
+	return cmp.Or(shimwire.EnvValue(command.Env, runtime.ClaudeConfigDirVariable),
+		filepath.Join(shimwire.EnvValue(env, "XDG_STATE_HOME"), agentConfigDir))
 }
 
 func (m *manager) agentLog() *slog.Logger {
@@ -783,7 +790,7 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 	daemon := &agentDaemon{m: m, generation: command.Generation, active: active}
 	started := make(chan error, 1)
 	running = true
-	m.startBeside(life, command, own, settings)
+	leave := m.startBeside(life, command, own, settings)
 	go func() {
 		m.takeReports(active)
 		err := m.agentRunner()(life, settings, program, host, daemon)
@@ -796,6 +803,12 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 		}
 		m.mu.Unlock()
 		m.leaveReports(ctx, active)
+		select {
+		case <-active.agentSpawned:
+			leave(besideLeaves)
+		default:
+			leave(0)
+		}
 		close(active.runEnded)
 		started <- err
 	}()

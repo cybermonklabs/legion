@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/fanouttest/cache.go b/packages/envoy/internal/fanout/fanouttest/cache.go
+--- a/packages/envoy/internal/fanout/fanouttest/cache.go
++++ b/packages/envoy/internal/fanout/fanouttest/cache.go
+@@ -153,7 +153,7 @@
+ 			if b.Old == 0 {
+ 				return nil
+ 			}
+-			return dropCached(file, b.Old)
++			return nil
+ 		}); err != nil {
+ 			return fmt.Errorf("the store of %s: %w", stream, err)
+ 		}

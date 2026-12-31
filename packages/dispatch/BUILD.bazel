@@ -319,6 +319,26 @@ bun_test(
 )
 
 bun_test(
+    name = "stub_replay_test",
+    size = "small",
+    srcs = ["e2e/stub/replay.test.ts"],
+    bun_args = ["e2e/stub/replay.test.ts"],
+    data = _LANE_DATA,
+    overlay = API_GENERATED,
+    script = None,
+)
+
+bun_test(
+    name = "api_path_test",
+    size = "small",
+    srcs = ["e2e/api-path.test.ts"],
+    bun_args = ["e2e/api-path.test.ts"],
+    data = _LANE_DATA,
+    overlay = API_GENERATED,
+    script = None,
+)
+
+bun_test(
     name = "stub_known_misses_test",
     size = "small",
     srcs = ["e2e/stub/known-misses.test.ts"],
@@ -867,7 +887,6 @@ filegroup(
         "e2e/verified-identity.ts",
         "e2e/workspace.ts",
         "scripts/dispatch-log-line.ts",
-        "web/src/api/every-row.ts",
         "web/src/api/paths.ts",
         "web/src/components/control-names.ts",
         "web/src/lib/issue-key.ts",
@@ -2347,7 +2366,6 @@ e2e_import_closure(
         "e2e/verified-identity.ts",
         "package.json",
         "tsconfig.json",
-        "web/src/api/every-row.ts",
         "web/src/api/paths.ts",
     ],
     reads = {
