@@ -275,7 +275,7 @@ func (m *mover) requireHandedOver(t *testing.T, stood *nats.ConsumerInfo) {
 	if stood == nil {
 		return
 	}
-	writes := m.writes()
+	writes := m.awaitClosed(t)
 	permitted := slices.IndexFunc(writes, func(w written) bool { return w.Change != nil && w.Change.Start != nil })
 	m.mu.Lock()
 	defer m.mu.Unlock()

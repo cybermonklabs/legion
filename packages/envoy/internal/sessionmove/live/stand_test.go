@@ -421,6 +421,14 @@ func (m *mover) writes() []written {
 	return slices.Clone(m.records[m.ID])
 }
 
+func (m *mover) awaitClosed(t testing.TB) []written {
+	t.Helper()
+	return testwait.Until(t, "the write that closes the move to be heard", func() ([]written, bool) {
+		writes := m.writes()
+		return writes, len(writes) > 0 && writes[len(writes)-1].State == native.TransferClosed
+	})
+}
+
 func (m *mover) awaitPermission(t testing.TB) {
 	t.Helper()
 	testwait.Until(t, "the command to permit the delete", func() (int, bool) {
@@ -431,15 +439,15 @@ func (m *mover) awaitPermission(t testing.TB) {
 
 func (m *mover) record(t testing.TB) (native.Transfer, uint64) {
 	t.Helper()
-	stored, err := m.Bucket(t, native.TransfersBucket).Get(m.ID)
+	atItsLeader, err := m.JS.GetLastMsg("KV_"+native.TransfersBucket, recordSubject+m.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	record, err := native.DecodeTransfer(stored.Value())
+	record, err := native.DecodeTransfer(atItsLeader.Data)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return record, stored.Revision()
+	return record, atItsLeader.Sequence
 }
 
 type moveRun struct {
