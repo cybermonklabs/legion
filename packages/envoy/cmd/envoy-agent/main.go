@@ -57,7 +57,6 @@ func run(log *slog.Logger, role string) error {
 
 func address(name string) string { return strings.TrimRight(strings.TrimSpace(os.Getenv(name)), "/") }
 
-// login is the login of the agent's own session, from the secrets broker.
 func login(session string) (http.RoundTripper, []bus.DialOption, error) {
 	subject, err := cipherclient.MachineIdentity(os.Getenv)
 	if err != nil {

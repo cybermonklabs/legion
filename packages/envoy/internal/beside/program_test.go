@@ -58,7 +58,6 @@ func TestMain(m *testing.M) {
 	os.Exit(listenerservertest.Main(m))
 }
 
-// bearer is a login at the test's listener.
 type bearer struct{}
 
 func (bearer) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -67,7 +66,6 @@ func (bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r)
 }
 
-// pod is an agent's launcher and its program, on a real listener. Dispatch is a stand-in.
 type pod struct {
 	*hub
 	server      *listenerservertest.Server
@@ -75,7 +73,7 @@ type pod struct {
 	dispatch    *httptest.Server
 	socket      string
 	state       string
-	role        string // from Legion
+	role        string
 	agentSocket string
 	program     *cmdtest.Process
 	sent        []string
@@ -93,13 +91,11 @@ func startPodWith(t *testing.T, dispatch http.Handler, change func(*hub)) *pod {
 	return p
 }
 
-// newPod does not wait for the agent to be registered.
 func newPod(t *testing.T, dispatch http.Handler, change func(*hub)) *pod {
 	t.Helper()
 	return newPodAs(t, "", dispatch, change)
 }
 
-// newPodAs starts an agent with a role from Legion.
 func newPodAs(t *testing.T, role string, dispatch http.Handler, change func(*hub)) *pod {
 	t.Helper()
 	p := &pod{hub: startHub(t), role: role, server: listenerservertest.Start(t), dispatch: httptest.NewServer(dispatch)}
@@ -143,7 +139,6 @@ func TestTheProgramGoesToAServerOnAnotherMachine(t *testing.T) {
 	}
 }
 
-// another starts one more agent at the same Envoy.
 func (p *pod) another(t *testing.T, session string) *pod {
 	t.Helper()
 	q := &pod{hub: startHub(t), server: p.server, dispatch: p.dispatch, wire: p.wire, state: t.TempDir()}
@@ -198,7 +193,6 @@ func (p *pod) registered(t *testing.T) listenerwire.SessionInfo {
 	return info
 }
 
-// send sends n messages of another agent through the listener.
 func (p *pod) send(t *testing.T, n int) {
 	t.Helper()
 	for range n {
@@ -211,7 +205,6 @@ func (p *pod) send(t *testing.T, n int) {
 	}
 }
 
-// texts are the bodies of what the launcher holds: saved, and not yet saved.
 func (p *pod) texts() (saved, waiting []string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -233,7 +226,6 @@ func (p *pod) awaitWaiting(t *testing.T, n int) {
 	})
 }
 
-// awaitConfirmed returns once Envoy holds no message for the agent any more.
 func (p *pod) awaitConfirmed(t *testing.T) {
 	t.Helper()
 	js, err := testnats.Connect(t, p.server.NATSURL()).JetStream()
@@ -417,7 +409,6 @@ func TestMessagesDuringALostConnectionComeAtTheNextOne(t *testing.T) {
 	p.awaitConfirmed(t)
 }
 
-// follow gives a session an inbox at the listener that holds its messages, and these topics.
 func (p *pod) follow(t *testing.T, session string, topics ...string) {
 	t.Helper()
 	status, answer := p.call(t, http.MethodPost, "/v1/interests/subscribe", listenerwire.SubscribeRequest{
@@ -430,7 +421,7 @@ func TestTheSenderOfARefusedMessageHearsWhy(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		reason, says string
-		began        bool // the launcher had taken it
+		began        bool
 	}{
 		{"plan_mode", "it begins with /plan", false},
 		{"program_died", "the agent's program ended three times", true},
@@ -511,14 +502,11 @@ func TestEachAgentThatGivesUpAMessageTellsItsSender(t *testing.T) {
 	require.Error(t, err, "each tells it once")
 }
 
-// forHub is an envelope for this session as one for the launcher's.
 func forHub(e listenerwire.Envelope) listenerwire.Envelope {
 	e.Payload = strings.ReplaceAll(e.Payload, "session:"+ownSession, "session:"+hubSession)
 	return e
 }
 
-// sendEvent sends one of Dispatch's events to the agent, with change made to it, as Dispatch does: with
-// Dispatch's own login at the listener.
 func (p *pod) sendEvent(t *testing.T, e listenerwire.Envelope, change func(event, message, delivery map[string]any)) {
 	t.Helper()
 	var key string
