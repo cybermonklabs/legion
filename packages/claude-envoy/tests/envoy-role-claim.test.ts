@@ -666,6 +666,7 @@ async function movedWhileAskedAgain(isLostBefore = false) {
   await waitFor(async () => (await holder()) === "ses_new", "the move of the role")
   await listener.heartbeats()
   return {
+    stateDirectory,
     listener,
     session,
     notices,
@@ -778,6 +779,7 @@ test("the agent is told at the next heartbeat of a role that another terminal to
     listener.resume()
     await expect(again).rejects.toThrow("the listener did not answer")
     listener.answerAgain()
+    listener.register("ses_old", "other-process")
     listener.give("architect", { session: "ses_old", instance: "other-process" })
     await listener.heartbeats()
     expect(ofArchitect(notices)).toEqual([
@@ -788,6 +790,94 @@ test("the agent is told at the next heartbeat of a role that another terminal to
     expect(listener.registered()).toContain("ses_old")
   } finally {
     await end()
+  }
+})
+
+async function expectLostToOlderID(
+  stateDirectory: string,
+  listener: ReturnType<typeof roleListener>,
+  { session, notices }: { readonly session: ChannelSession; readonly notices: readonly string[] },
+): Promise<void> {
+  await listener.heartbeats()
+  await listener.heartbeats()
+  expect(session.role()).toBe("none")
+  expect(ofArchitect(notices)).toEqual([
+    expect.stringContaining(lostRoleText("architect", "ses_old")),
+  ])
+  expect(listener.holders()).toEqual({ architect: INSTANCE })
+  expect(await listener.client.getRole("architect")).toMatchObject({
+    holder: "ses_old",
+    client_instance_id: INSTANCE,
+  })
+  expect(listener.registered()).toContain("ses_old")
+  expect(await readPersistedRole(roleStateFile(stateDirectory, "ses_new"))).toBeUndefined()
+}
+
+test("a role stays under the session id before a clear where another terminal has that session, and the agent is told once", async () => {
+  useRowGuard(30_000)
+  const stateDirectory = scratchState()
+  const handoff = sessionHandoffFile(stateDirectory, 794)
+  await writeSessionHandoff(handoff, "ses_old")
+  const listener = roleListener("ses_old")
+  const started = await listener.start(stateDirectory, INSTANCE, {
+    heartbeatMs: 25,
+    handoffPid: 794,
+    client: {
+      ...listener.client,
+      unregisterSession: async (input) => {
+        if (input.sessionID === "ses_old") listener.register("ses_old", "other-process")
+        await listener.client.unregisterSession(input)
+      },
+    },
+  })
+  try {
+    await started.take("architect")
+    await writeSessionHandoff(handoff, "ses_new")
+    await waitFor(
+      async () => listener.registered().includes("ses_new"),
+      "the registration of the next session id",
+    )
+    await expectLostToOlderID(stateDirectory, listener, started)
+    const older = roleStateFile(stateDirectory, "ses_old")
+    expect(await readPersistedRole(older)).toMatchObject({ role: "architect" })
+  } finally {
+    await started.session.shutdown()
+  }
+})
+
+test("a role that a late request took back stays under the session id before where another terminal has that session", async () => {
+  useRowGuard(30_000)
+  const moved = await movedWhileAskedAgain()
+  const { stateDirectory, listener, again, landLate, end } = moved
+  try {
+    listener.silence("architect")
+    listener.resume()
+    await expect(again).rejects.toThrow("the listener did not answer")
+    listener.answerAgain()
+    listener.register("ses_old", "other-process")
+    landLate()
+    await expectLostToOlderID(stateDirectory, listener, moved)
+  } finally {
+    await end()
+  }
+})
+
+test("a role that a late request of a killed process took back stays under the session id before where another terminal has that session", async () => {
+  useRowGuard(30_000)
+  const stateDirectory = scratchState()
+  await writePersistedRole(roleStateFile(stateDirectory, "ses_new"), {
+    session_id: "ses_new",
+    role: "architect",
+    client_instance_id: INSTANCE,
+  })
+  const listener = roleListener("ses_new")
+  listener.register("ses_old", "other-process")
+  listener.give("architect", { session: "ses_old", instance: INSTANCE })
+  const started = await listener.start(stateDirectory, SUCCESSOR, { heartbeatMs: 25 })
+  try {
+    await expectLostToOlderID(stateDirectory, listener, started)
+  } finally {
+    await started.session.shutdown()
   }
 })
 
@@ -839,6 +929,7 @@ test.each([
       await listener.heartbeats()
       expect(session.role()).toBe("held")
       expect(listener.holders()).toEqual({ architect: SUCCESSOR })
+      expect(listener.registered()).toEqual(["ses_new"])
       expect(ofArchitect(notices)).toEqual([])
     } finally {
       await session.shutdown()

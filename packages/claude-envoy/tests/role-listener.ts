@@ -5,6 +5,7 @@ import {
   type EnvoyClient,
   EnvoyUnansweredError,
   listenerRoleKey,
+  type SetRoleInput,
 } from "@legion/envoy-client/transport"
 import { executeEnvoyTool, startChannelSession } from "../src/envoy-channel-server"
 import { SessionIdentity } from "../src/session-identity"
@@ -37,6 +38,25 @@ export function roleListener(sessionID: string) {
     await cut.promise
   }
 
+  const otherProcessOf = (session: string, instance: string | undefined): string | undefined => {
+    const holding = registered.get(session)
+    return holding && instance && holding !== instance ? holding : undefined
+  }
+
+  const registerByClaim = (session: string): void => {
+    registered.set(session, registered.get(session) ?? "")
+  }
+
+  const isRefused = (held: RoleClaim, input: SetRoleInput): boolean => {
+    const { sessionID: session, soft, previousSessionID, clientInstanceID: instance = "" } = input
+    const isOfOtherSession = soft === true && held.session !== session
+    if (isOfOtherSession && held.session === previousSessionID) {
+      const running = otherProcessOf(held.session, instance)
+      return running !== undefined && !lapsed.has(running)
+    }
+    return !lapsed.has(held.instance) && (held.instance !== instance || isOfOtherSession)
+  }
+
   const client: EnvoyClient = {
     ...createEnvoyClient({
       baseUrl: "http://envoy.test",
@@ -49,25 +69,20 @@ export function roleListener(sessionID: string) {
         return noInterest(input.sessionID)
       },
       unregisterSession: async ({ sessionID: session, clientInstanceID: instance }) => {
-        const holding = registered.get(session)
-        if (!holding || !instance || holding === instance) registered.delete(session)
+        if (otherProcessOf(session, instance) === undefined) registered.delete(session)
       },
       setRole: async (input) => {
-        const { sessionID: session, role, soft, previousSessionID } = input
-        const { clientInstanceID: instance = "" } = input
+        const { sessionID: session, role, clientInstanceID: instance = "" } = input
         calls.push(`ask ${role}`)
         await passes("ask", role)
         if (silent.get(role) === "unasked") {
           throw new EnvoyUnansweredError("the listener did not answer")
         }
-        registered.set(session, registered.get(session) ?? "")
+        registerByClaim(session)
         const key = listenerRoleKey(role)
         const held = claims.get(key)
-        if (held !== undefined && !lapsed.has(held.instance)) {
-          const isKnown = held.session === session || held.session === previousSessionID
-          if (held.instance !== instance || (soft === true && !isKnown)) {
-            return { claimed: false, holder: held.session }
-          }
+        if (held !== undefined && isRefused(held, input)) {
+          return { claimed: false, holder: held.session }
         }
         claims.set(key, { session, instance })
         if (silent.has(role)) throw new EnvoyUnansweredError("the listener did not answer")
@@ -118,8 +133,11 @@ export function roleListener(sessionID: string) {
     holders: (): Record<string, string> =>
       Object.fromEntries(Array.from(claims, ([role, { instance }]) => [role, instance])),
     registered: (): readonly string[] => [...registered.keys()],
+    register: (session: string, instance: string): void => {
+      registered.set(session, instance)
+    },
     give: (role: string, claim: RoleClaim): void => {
-      registered.set(claim.session, claim.instance)
+      registerByClaim(claim.session)
       claims.set(listenerRoleKey(role), claim)
     },
     free: (role: string): void => {

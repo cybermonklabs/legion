@@ -61,21 +61,24 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Where another process may hold it, as with two terminals on one session, this process first claims it softly and gives it back once that is granted: the listener grants it only when no process has renewed the claim in its live window.
 
 - A role whose request got no answer goes on the same list with a time, `until`, since the listener may have granted it, or may still get the request (`roleClaimMayLand`).
-  Each heartbeat and the next process give it back until that time, whatever the listener answered before, and it leaves the list earlier only where the session gets the role by another request.
+  Each heartbeat and the next process give it back until that time, whatever the listener answered before, and it leaves the list earlier only where the session gets the role by another request, or where the listener leaves the role under the older session id to the process that has that id now.
   It is no role that the session had, so no answer and no notice names it as the older one, and no process returns to it.
 
 - A role is lost only where another session holds it: a heartbeat or a start then drops the role with its record and tells the agent once which session that is (`loseRole`).
   A refusal that names the session itself is no loss.
-  On any other refusal the process asks the listener who holds the role (`giveBackOwnClaim`).
-  The claim is the process's own where that holder is the one of the refusal and the claim carries the client instance id of this process, or at a start that of the process that wrote the record.
+  On any other refusal the process asks the listener who holds the role (`claimHeldRole`).
+  This session made the claim, under an id from before a `/clear`, where that holder is the one of the refusal and the claim carries the client instance id of this process, or at a start that of the process that wrote the record.
   A claim that carries no client instance id is another session's.
-  An own claim stands under a session id from before a `/clear`: the process gives it back at once, the role stays, and the next heartbeat takes it for the present id.
-  Where the listener does not say who holds the role, nothing is decided, and the next heartbeat asks again.
+  The claim does not say which process has the older id now, since another terminal can have resumed that session.
+  So the process asks for the role once more with the older id as its predecessor, and the listener decides by the registration of that id (`roleSupersessionVerdict` in `packages/envoy/cmd/listener/role_holder.go`).
+  Where the listener grants that, the role moves to the present id and is free at no moment.
+  Where another process has the older id registered, the listener refuses: the role is lost like any other, and the claim, that registration and the role record of the older id stay as they are.
+  Where the listener leaves one of these requests without an answer, nothing is decided, and the next heartbeat asks again.
   A heartbeat first moves a role that is still to move from the older session id, and only then checks the role that it holds.
 
 - A claim that the listener took up before the `/clear` can register the older id again after it.
-  A process that gives back its own claim under an older id ends that registration too.
-  It ends no registration for a claim of a killed process, so that one stays until it lapses.
+  That registration carries no client instance id, so the listener also grants the role to the process that starts after a kill.
+  A process that takes the role from an older id, or gives back its own claim under one, ends that registration too.
   The listener keeps a registration that carries another process's client instance id, so a terminal that has resumed the older session loses nothing.
 
 - A role that Legion gave stays: `claimLegionRole` notes the role for its `ChannelSession`, and `envoy_role_set` refuses another role there and sends nothing.

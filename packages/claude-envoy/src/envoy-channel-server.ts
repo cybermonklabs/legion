@@ -138,6 +138,7 @@ import {
   newClientInstanceID,
   roleClaimMayLand,
   roleHeldBy,
+  type SetRoleResult,
   type SubscribeResult,
   withoutCredentialOncePerSession,
 } from "@legion/envoy-client/transport"
@@ -4338,17 +4339,44 @@ function installRoleRecord(
   let roleMoves: Promise<unknown> = Promise.resolve()
   let running: RoleMove | undefined
 
-  const giveBackOwnClaim = async (
-    role: string,
-    holder: string,
-    writer?: string,
-  ): Promise<boolean> => {
-    const holding = await options.client.getRole(role)
+  const endOlderRegistration = async (older: string): Promise<void> => {
+    await deregister(older).catch((error: unknown) => {
+      sessionStderr(
+        `envoy-channel: could not end the registration of the older session ${older} (${messageFor(error)}); it stays until it lapses\n`,
+      )
+    })
+  }
+
+  const leaveClaimStanding = async (role: string, older: string): Promise<void> => {
+    const left = await readLeft()
+    const others = left.filter((each) => !sameRole(each.role, role) || each.session_id !== older)
+    if (others.length < left.length) await writeLeft(others)
+  }
+
+  const claimHeldRole = async (role: string, record?: RoleRecord): Promise<SetRoleResult> => {
+    const { client, clientInstanceID } = options
+    const sessionID = identity.id
+    const ask = (previousSessionID?: string): Promise<SetRoleResult> =>
+      client.setRole({
+        sessionID,
+        role,
+        soft: true,
+        ...(previousSessionID === undefined ? {} : { previousSessionID }),
+        clientInstanceID,
+      })
+    const answer = await ask(record?.session_id)
+    if (answer.claimed || vars.shuttingDown) return answer
+    const { holder } = answer
+    if (holder === sessionID || holder === record?.session_id) return answer
+    const holding = await client.getRole(role)
     const heldBy = holding.client_instance_id
-    if (holding.holder !== holder || !heldBy) return false
-    if (heldBy !== options.clientInstanceID && heldBy !== writer) return false
-    await giveBack({ role, session_id: holder, left_by: heldBy }, true)
-    return true
+    if (vars.shuttingDown || holding.holder !== holder || !heldBy) return answer
+    if (heldBy !== clientInstanceID && heldBy !== record?.client_instance_id) return answer
+    const moved = await ask(holder)
+    if (vars.shuttingDown) return moved
+    if (moved.claimed) await endOlderRegistration(holder)
+    else if (moved.holder === holder) await leaveClaimStanding(role, holder)
+    return moved
   }
 
   const rememberRole = async (role: string, isWanted?: () => boolean): Promise<void> => {
@@ -4528,21 +4556,12 @@ function installRoleRecord(
       return "settled"
     }
     const sessionID = identity.id
-    const claim = await options.client.setRole({
-      sessionID,
-      role: persisted.role,
-      soft: true,
-      previousSessionID: persisted.session_id,
-      clientInstanceID: options.clientInstanceID,
-    })
+    const claim = await claimHeldRole(persisted.role, persisted)
     if (vars.shuttingDown) return "pending"
     if (!claim.claimed) {
       const { holder } = claim
       if (holder === sessionID) return "pending"
-      if (holder === persisted.session_id) return "settled"
-      const isOwn = await giveBackOwnClaim(persisted.role, holder, persisted.client_instance_id)
-      if (isOwn || vars.shuttingDown) return "pending"
-      await loseRole(persisted.role, holder, previousFile)
+      if (holder !== persisted.session_id) await loseRole(persisted.role, holder, previousFile)
       return "settled"
     }
     logRoleClaimWarnings(warnOnStderr, persisted.role, sessionID, claim.warnings)
@@ -4593,18 +4612,11 @@ function installRoleRecord(
       return
     }
     const sessionID = identity.id
-    const result = await options.client.setRole({
-      sessionID,
-      role,
-      soft: true,
-      clientInstanceID: options.clientInstanceID,
-    })
+    const result = await claimHeldRole(role)
     if (vars.shuttingDown) return
     if (!result.claimed) {
       const { holder } = result
-      const isOwn = holder === sessionID || (await giveBackOwnClaim(role, holder))
-      if (vars.shuttingDown) return
-      if (isOwn) await refreshRoleRecord()
+      if (holder === sessionID) await refreshRoleRecord()
       else await loseRole(role, holder, roleStateFile(options.stateDirectory, sessionID))
       return
     }
