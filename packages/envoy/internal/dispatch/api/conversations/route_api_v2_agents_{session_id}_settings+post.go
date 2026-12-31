@@ -12,11 +12,11 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/agents/{session_id}/settings", Caller: core.CallerRule{Kind: core.CallerPersonForAPI},
-		Versions: core.OnlyV2ForAPI, Sight: core.SightUntilPrivateForAPI,
+		Versions: core.OnlyV2ForAPI, Sight: core.SightOpenOnlyForAPI,
 		Description: "Ask an agent to change its model or its thinking level, under the same caller rules as sending the " +
 			"session a message. The route serves the sessions whose settings in the live view carry settable; a person " +
 			"changes those of any other session with a message, and here it answers 409 AGENT_NO_ANSWER with cause " +
-			"no_responder. setting is model or thinking, and value is one of the values that the live view lists. " +
+			"no_responder, as for a session that the caller may not see. setting is model or thinking, and value is one of the values that the live view lists. " +
 			"Dispatch sends the change to the agent in the caller's name and waits up to " +
 			core.CountInWords(core.WholeDurationUnits(time.Duration(contracts.AgentStreamInterruptAnswerMS)*time.Millisecond, time.Second), "second") +
 			" for the answer, even if the client disconnects. Outcome set means that the agent took the change, and the " +

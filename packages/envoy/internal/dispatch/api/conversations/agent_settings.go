@@ -23,6 +23,20 @@ type agentSettingResponse struct {
 	Reason  string `json:"reason,omitempty"`
 }
 
+const noSettingResponder = "no session is listening for the change"
+
+func (s *Server) showsAgent(w http.ResponseWriter, r *http.Request, sessionID, unseen string) bool {
+	seen, err := s.seesAgent(r.Context(), sessionID)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return false
+	}
+	if !seen {
+		writeAgentInterruptNoAnswer(w, r, unseen, "no_responder")
+	}
+	return seen
+}
+
 func (s *Server) createAgentSetting(w http.ResponseWriter, r *http.Request) {
 	clock := s.Clock()
 	started := clock.Now()
@@ -41,6 +55,9 @@ func (s *Server) createAgentSetting(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.Deps.AgentStream == nil {
 		core.WriteError(w, r, apicode.StreamUnavailable, "no agent stream relay is configured")
+		return
+	}
+	if !s.showsAgent(w, r, sessionID, noSettingResponder) {
 		return
 	}
 
@@ -63,7 +80,7 @@ func (s *Server) createAgentSetting(w http.ResponseWriter, r *http.Request) {
 		core.WriteJSON(w, http.StatusOK, answer)
 	case errors.Is(err, agentstream.ErrNoResponder):
 		cause = "no_responder"
-		writeAgentInterruptNoAnswer(w, r, "no session is listening for the change", cause)
+		writeAgentInterruptNoAnswer(w, r, noSettingResponder, cause)
 	case errors.Is(err, agentstream.ErrNoAnswer), errors.Is(err, context.DeadlineExceeded):
 		cause = "timeout"
 		writeAgentInterruptNoAnswer(w, r, "the session did not answer the change in time. The setting may still change.", cause)
