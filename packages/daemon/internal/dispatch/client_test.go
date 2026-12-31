@@ -705,7 +705,7 @@ func TestTheClientNamesItself(t *testing.T) {
 			if err := client.PostComment(context.Background(), "LEGION-5", "Pull request checks are blocked.", ""); err != nil {
 				t.Fatalf("post comment: %v", err)
 			}
-			want := []string{"GET /api/v2/issues " + tc.want, "POST /api/v1/issues/LEGION-5/comments " + tc.want}
+			want := []string{"GET /api/v2/issues " + tc.want, "POST /api/v2/issues/LEGION-5/comments " + tc.want}
 			if !slices.Equal(sent, want) {
 				t.Fatalf("requests = %q, want %q", sent, want)
 			}
@@ -1021,8 +1021,8 @@ func TestGatedStepsPublishSendsTheListUnderTheDaemonSession(t *testing.T) {
 
 func TestPostCommentWithoutAKeySendsTheBody(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/issues/LEGION-5/comments" {
-			t.Fatalf("request = %s %s, want POST /api/v1/issues/LEGION-5/comments", r.Method, r.URL.Path)
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v2/issues/LEGION-5/comments" {
+			t.Fatalf("request = %s %s, want POST /api/v2/issues/LEGION-5/comments", r.Method, r.URL.Path)
 		}
 		if got := r.Header.Get(IdempotencyKeyHeader); got != "" {
 			t.Fatalf("idempotency key = %q, want no header for an unkeyed post", got)
@@ -2028,7 +2028,7 @@ func clientWrites() []clientWrite {
 			body: `{"status":"todo","labels_add":["legion"],"expected_sequence":7,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
-			method: "PostComment", route: "POST /api/v1/issues/OTHER-7/comments",
+			method: "PostComment", route: "POST /api/v2/issues/OTHER-7/comments",
 			call: func(ctx context.Context, client *HTTPClient) error {
 				return client.PostComment(ctx, "OTHER-7", "Pull request checks are blocked.", "")
 			},
