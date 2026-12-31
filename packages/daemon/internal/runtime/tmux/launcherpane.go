@@ -43,7 +43,12 @@ func launcherShellCommand(c shimCommand, loc runtime.Locator, role claim.Role, s
 
 // agentRun is the order that starts the agent program in the launcher of a pane.
 func (l claudeLauncher) agentRun(spec runtime.SpawnSpec, host Host, promptFile, workDir, providerEnvDir string) (shimwire.LauncherStart, error) {
-	state, err := makeClaudeConfigDir(host.StateDir, spec.Claim, host.Modes)
+	// The launcher makes the agent's files through no symlink, and state_dir may lie behind one.
+	root, err := filepath.EvalSymlinks(host.StateDir)
+	if err != nil {
+		return shimwire.LauncherStart{}, fmt.Errorf("locate the state of the agent: %w", err)
+	}
+	state, err := makeClaudeConfigDir(root, spec.Claim, host.Modes)
 	if err != nil {
 		return shimwire.LauncherStart{}, err
 	}
