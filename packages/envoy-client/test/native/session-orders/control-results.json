@@ -2026,6 +2026,46 @@
       "status": "found",
       "statement": "end: the end goes out before a receipt or a refusal that can still go",
       "order": "the program stops → refuse is answered late → a new connection takes the place of the old one → the host refuses the oldest → mail is answered from behind → the rights grow"
+    },
+    {
+      "id": "268",
+      "depth": 4,
+      "start": "idle",
+      "status": "found",
+      "statement": "follows: a heartbeat-confirmed list was lost, and the host saved no gap",
+      "order": "heartbeat is answered → the newest list in both are restored → heartbeat is answered → the session moves on its path"
+    },
+    {
+      "id": "269",
+      "depth": 2,
+      "start": "idle",
+      "status": "found",
+      "statement": "follows: a heartbeat-confirmed list was lost, and the host saved no gap",
+      "order": "heartbeat is answered → the newest list in both are restored"
+    },
+    {
+      "id": "270",
+      "depth": 5,
+      "start": "a marked wish without a saved list",
+      "status": "found",
+      "statement": "follows: a topic is told as taken on that the list lacks, and nothing adds it back",
+      "order": "list is answered late → another program has stored a list → list gets its late answer → the host no longer knows its list → list is answered, and its topics have to wait"
+    },
+    {
+      "id": "271",
+      "depth": 4,
+      "start": "a refused read whose mail has all come",
+      "status": "found",
+      "statement": "silence: the host hears that its receipts stand still, and none has for two minutes",
+      "order": "a message gets a second number → receipt is answered with a lower place → mail is answered by another copy of the service → time passes"
+    },
+    {
+      "id": "272",
+      "depth": 5,
+      "start": "a change that has found no list twice",
+      "status": "found",
+      "statement": "silence: the host hears that its receipts stand still, and none has for two minutes",
+      "order": "another program ends a topic → a message gets a second number → receipt is answered with a lower place → the rights shrink → time passes"
     }
   ]
 }

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { SESSION } from "../../test/native/session-judge/context";
+import { faultsOfOrder } from "../../test/native/session-orders/control-orders";
 import { play } from "../../test/native/session-orders/events";
 import { changes } from "../../test/native/session-orders/host-side";
 import { startAt } from "../../test/native/session-orders/starts";
@@ -100,5 +101,27 @@ test("a list that one store still holds is not lost", () => {
   expect(play(world, "heartbeat is answered")).toBe(true);
   restores(world, "the log");
   expect(play(world, "heartbeat is answered")).toBe(true);
+  expect(world.judge.mailMissing(world, 0)).not.toContain(LOST);
+});
+
+for (const order of [
+  "heartbeat is answered → the newest list in both are restored → the session moves on its path",
+  "heartbeat is answered by another copy of the service → the newest list in both are restored → the session moves on its path",
+  "heartbeat is answered by another copy of the service → the session moves on its path → the newest list in both are restored",
+])
+  test(`a list lost beside a move brings no gap that the service does not hold: ${order}`, () => {
+    expect(faultsOfOrder("a marked whole-list retry", `${order} → all is healed`)).toEqual([]);
+  });
+
+test("a gap that the service notes before a move is still owed after it", () => {
+  const world = confirmedThenLost();
+  expect(play(world, "heartbeat is answered")).toBe(true);
+  expect(play(world, "the session moves on its path")).toBe(true);
+  expect(world.judge.mailMissing(world, 0)).toContain(LOST);
+});
+
+test("a gap that the service has not noted before a move is owed no more", () => {
+  const world = confirmedThenLost();
+  expect(play(world, "the session moves on its path")).toBe(true);
   expect(world.judge.mailMissing(world, 0)).not.toContain(LOST);
 });

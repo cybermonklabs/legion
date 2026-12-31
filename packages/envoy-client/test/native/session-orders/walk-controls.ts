@@ -30,4 +30,33 @@ export const WALK_CONTROLS: readonly Control[] = [
     edits: [["session-calls.ts", 'mailbox.reading === "none" || shown.has(id)', "shown.has(id)"]],
     expects: /^end: the end goes out before a receipt or a refusal that can still go/,
   },
+  {
+    name: "270 a list of the same stay lacks a topic, and the host hears that it is added back",
+    edits: [
+      [
+        "list-answer.ts",
+        "if (!isLower && !((whole || isByMark) && isUnproved)) return afterList(state, taken, false);",
+        "if (!isLower && !((whole || isByMark) && isUnproved)) return afterList(state, taken, true);",
+      ],
+    ],
+    expects: /^follows: a topic is told as taken on that the list lacks, and nothing adds it back/,
+  },
+  {
+    name: "271 a receipt that was answered with a lower place stands still where no repeat can go",
+    edits: [
+      [
+        "session.ts",
+        '...(lanes.receipt.hold === "repair" ? [] : [lanes.receipt])',
+        "...[lanes.receipt]",
+      ],
+    ],
+    expects: /^silence: the host hears that its receipts stand still, and none has for two minutes/,
+  },
+  {
+    name: "272 the silence of a repeat begins with the lower place before it",
+    edits: [
+      ["session-waits.ts", 'before.hold === "repair" ? heard(before, now) : before', "before"],
+    ],
+    expects: /^silence: the host hears that its receipts stand still, and none has for two minutes/,
+  },
 ];
