@@ -67,9 +67,9 @@ func (g *rig) adoptionOf(issue string, uid types.UID) bool {
 }
 
 // A warm pod an issue adopted, whose launch neither labelled it with a tree nor settled it, is the orphan
-// sweep's to settle once no launch holds its turn: the sweep labels it for the tree the issue is in, or deletes
-// it where the issue is in no tree. It holds no data of the issue: no role ran in it. A launch that holds the
-// warm pod's turn settles it itself, so the sweep leaves it to that launch.
+// sweep's to delete once no launch holds its turn, whether or not the issue is in a tree: it holds no data of the
+// issue, as no role ran in it. A launch that holds the warm pod's turn settles it itself, so the sweep leaves it to
+// that launch.
 func TestTheOrphanSweepSettlesAWarmPodAnIssueAdoptedThatNoLaunchSettled(t *testing.T) {
 	t.Parallel()
 	for name, row := range map[string]struct {
@@ -78,7 +78,7 @@ func TestTheOrphanSweepSettlesAWarmPodAnIssueAdoptedThatNoLaunchSettled(t *testi
 		labelled string
 		deleted  bool
 	}{
-		"the issue is in a live tree":            {home: "LEGION-300", labelled: "LEGION-300"},
+		"the issue is in a live tree":            {home: "LEGION-300", deleted: true},
 		"the issue is in no tree":                {deleted: true},
 		"a launch of the issue holds its turn":   {home: "LEGION-300", held: true},
 		"the issue is in no tree, a launch held": {held: true},
@@ -101,7 +101,7 @@ func TestTheOrphanSweepSettlesAWarmPodAnIssueAdoptedThatNoLaunchSettled(t *testi
 			s := g.sandbox(guest.Name)
 			switch {
 			case row.deleted && (s != nil && s.UID == guest.UID || g.adoptionOf(testTree, guest.UID)):
-				t.Fatalf("with its issue in no tree the warm pod after the sweep = %+v, adopted %t; want it deleted and no adoption recorded",
+				t.Fatalf("the warm pod after the sweep = %+v, adopted %t; want it deleted and no adoption recorded",
 					s, g.adoptionOf(testTree, guest.UID))
 			case row.deleted:
 			case s == nil || s.UID != guest.UID || s.Labels[labelIssue] != labelValue(testTree) || s.Labels[labelTree] != labelValue(row.labelled):

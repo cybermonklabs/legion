@@ -630,12 +630,12 @@ func (r *Runtime) forgetAdoption(issueLabel string, uid types.UID) {
 	r.pool.mu.Unlock()
 }
 
-// settleStrandedGuest settles warm pod u, which an issue adopted and whose launch neither labelled it with a tree
+// settleStrandedGuest deletes warm pod u, which an issue adopted and whose launch neither labelled it with a tree
 // (ensureSandbox) nor settled it (settleRefusedAdoption): that launch's read or delete of it failed, or the daemon
-// ended first. A launch that holds the warm pod's turn settles it itself, so it is left to that launch. Otherwise it
-// is labelled for the tree the issue is in, by the rule that keeps an issue's Sandbox (sandboxHome), or deleted where
-// the issue is in no tree or the label is refused. It holds no data of the issue: no role ran in it before a launch
-// labels it with a tree.
+// ended first. A launch that holds the warm pod's turn settles it itself, so it is left to that launch. It holds no
+// data of the issue: no role ran in it before a launch labels it with a tree. It is deleted, not labelled for the
+// tree the issue is in: a warm pod whose adoption patch landed while its answer was lost carries the issue's label
+// beside the Sandbox the launch went on to, and a label would keep an empty Sandbox there for a later launch.
 func (r *Runtime) settleStrandedGuest(ctx context.Context, u *unstructured.Unstructured) error {
 	name, issue := u.GetName(), u.GetLabels()[labelIssue]
 	if !claim.IsIssueKey(issue) {
@@ -653,41 +653,12 @@ func (r *Runtime) settleStrandedGuest(ctx context.Context, u *unstructured.Unstr
 		}
 		return nil
 	}
-	guest, err := decodeSandbox(current)
-	if err != nil {
-		return fmt.Errorf("reconcile orphans: decode the warm pod %s: %w", name, err)
-	}
-	home, _, _, err := r.sandboxHome(ctx, issue, "")
-	if err != nil {
-		return fmt.Errorf("reconcile orphans: %w", err)
-	}
-	why := "its issue is in no tree"
-	if home != "" {
-		patching, cancel := call(ctx)
-		_, err := r.patch(patching, guest, treeLabelOps(guest, home)...)
-		cancel()
-		switch {
-		case err == nil:
-			r.log.Info("sandbox runtime: labelled a warm pod its issue adopted, which no launch labelled, for the tree its issue is in",
-				"sandbox", name, "uid", guest.UID, "issue", issue, "tree", home)
-			return nil
-		case fault.Kubernetes(fault.KubeSandboxPatch, err).RecognizedTransient():
-			return fmt.Errorf("reconcile orphans: label the warm pod %s for tree %s: %w", name, home, err)
-		}
-		why = fmt.Sprintf("its label for tree %s was refused: %v", home, err)
-		if current, err = r.strandedGuest(ctx, name, issue, guest.UID); err != nil || current == nil {
-			if err != nil {
-				return fmt.Errorf("reconcile orphans: read again the warm pod %s whose tree label was refused: %w", name, err)
-			}
-			return nil
-		}
-	}
 	if err := r.deleteSandbox(ctx, current); err != nil {
-		return fmt.Errorf("reconcile orphans: delete the warm pod %s that issue %s adopted (%s): %w", name, issue, why, err)
+		return fmt.Errorf("reconcile orphans: delete the warm pod %s that issue %s adopted and no launch labelled: %w", name, issue, err)
 	}
-	r.forgetAdoption(issue, guest.UID)
-	r.log.Info("sandbox runtime: deleted a warm pod its issue adopted, which no launch labelled", "sandbox", name, "uid", guest.UID,
-		"issue", issue, "why", why)
+	r.forgetAdoption(issue, current.GetUID())
+	r.log.Info("sandbox runtime: deleted a warm pod its issue adopted, which no launch labelled", "sandbox", name, "uid", current.GetUID(),
+		"issue", issue)
 	return nil
 }
 
