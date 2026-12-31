@@ -90,7 +90,6 @@ func mainFailureEvidence(ctx context.Context, tester *BuildTester, events []Buil
 	return links, nil
 }
 
-// acceptedParts is the evidence of each part Job of the run that the accepted result decided.
 func acceptedParts(events []BuildEvent) map[string]BuildEvent {
 	parts := map[string]BuildEvent{}
 	for _, event := range events {
@@ -107,9 +106,6 @@ func acceptedParts(events []BuildEvent) map[string]BuildEvent {
 	return parts
 }
 
-// flakyTestEvidence links each flaky test of a second run to the accepted evidence of the first
-// run, where that run failed it: each of named that the second run's accepted result does not
-// fail. It is empty where a failed part of the second run does not show its failed targets.
 func flakyTestEvidence(ctx context.Context, tester *BuildTester, named []string, first, second []BuildEvent) (map[string]string, error) {
 	again, ok := replayResult(second)
 	if !ok || again.State != BuildPassed && again.State != BuildFailed {
@@ -147,7 +143,6 @@ func flakyTestEvidence(ctx context.Context, tester *BuildTester, named []string,
 	return links, nil
 }
 
-// flakyTestLink is the accepted failed-target object of a part, or its BEP where it stored none.
 func flakyTestLink(ctx context.Context, tester *BuildTester, event BuildEvent) (string, error) {
 	if event.FailedTargetsURL != "" || slices.ContainsFunc(event.Objects, func(o BuildObjectRef) bool { return o.Name == BuildFailedObject }) {
 		return acceptedFailureLink(ctx, tester, event)

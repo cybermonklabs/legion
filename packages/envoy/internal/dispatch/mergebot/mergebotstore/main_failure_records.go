@@ -76,8 +76,6 @@ const groupMainFailureScope = `j.kind='evidence' and j.job='' and j.payload->'Ca
 
 const acceptedMainFailure = `r.payload->>'Result'='failed' and r.payload->'Cause'->'Targets'->0->>'Label'<>''`
 
-// flakyTestFrom reads each named-test run of the build service, R5's second run of a group's
-// failed tests, with its accepted result.
 const flakyTestFrom = `from merge_bot_staging_pushes p
 	join merge_bot_stagings s on (s.repo,s.id)=(p.repo,p.staging)
 	join lateral (
@@ -137,8 +135,6 @@ func (s *Store) AcknowledgeFlakyTestRecord(ctx context.Context, repo string, run
 		where (p.repo,p.staging,p.n)=($1,$2,$3) and `+flakyTestScope, mergebot.BuildEvent{FlakyWritten: true}, "FlakyWritten")
 }
 
-// acknowledgeRecord appends e, an evidence event of run that sets the field written, once, where
-// the query pending finds run still owed.
 func (s *Store) acknowledgeRecord(ctx context.Context, repo string, run mergebot.BuildRunRef, pending string, e mergebot.BuildEvent, written string) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {

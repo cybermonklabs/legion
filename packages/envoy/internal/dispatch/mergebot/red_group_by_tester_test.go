@@ -782,8 +782,6 @@ func finishFailureRecords(t *testing.T, r *stagingRig) error {
 	return r.b.RecordMainFailureStep(t.Context(), stagingRepo)
 }
 
-// finishSecondRun moves the bot until it has sent the second run of first's failed tests, and
-// publishes that run's result: it fails again with failed, or passes where failed is nil.
 func finishSecondRun(t *testing.T, r *stagingRig, finish func(mergebot.Staging, *mergebot.FailedTargetsFile), first mergebot.Staging, failed *mergebot.FailedTargetsFile) mergebot.Staging {
 	t.Helper()
 	for range 3 {
@@ -801,8 +799,6 @@ func finishSecondRun(t *testing.T, r *stagingRig, finish func(mergebot.Staging, 
 	return mergebot.Staging{}
 }
 
-// testerSecondRunEvidence is the accepted failed-target object of the part of s's last run that
-// failed label.
 func testerSecondRunEvidence(t *testing.T, r *stagingRig, s mergebot.Staging, label string) string {
 	t.Helper()
 	push := s.Pushes[len(s.Pushes)-1].N
@@ -884,7 +880,6 @@ func requireTesterSplit(t *testing.T, r *stagingRig, tester, mode string) {
 	requireTesterSplitAfter(t, r, tester, mode, 1)
 }
 
-// requireTesterSplitAfter requires the first staging to split after pushes runs.
 func requireTesterSplitAfter(t *testing.T, r *stagingRig, tester, mode string, pushes int) {
 	t.Helper()
 	requireDepartures(t, r, mergebot.StagingSplits)
@@ -924,8 +919,6 @@ type testerMainFailureWrite struct {
 	failures map[string]string
 }
 
-// testerMainFailureStore captures the writes to main's failure document. With realWriter it also
-// hands each one to the writers of its store.
 type testerMainFailureStore struct {
 	*mergebotstore.Store
 	writes        []testerMainFailureWrite

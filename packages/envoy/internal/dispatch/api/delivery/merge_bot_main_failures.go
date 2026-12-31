@@ -49,8 +49,6 @@ func (t *MergeBotTeller) FlakyTestWriter(document string, lastPackageCommit func
 	}
 }
 
-// mainFailureEntry is how the rows of one write read: the commit whose package history names each
-// fix owner, the label of the evidence link and the header of the commit column.
 type mainFailureEntry struct {
 	ownerAt, label, commitColumn string
 }

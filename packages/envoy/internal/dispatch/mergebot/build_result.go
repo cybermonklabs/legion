@@ -285,9 +285,6 @@ func targetsSHA256(labels []string) string {
 	return sha256Hex([]byte(b.String()))
 }
 
-// checkPlan answers why plan p of s's run cannot stand, or "". The plan of a run of the full list
-// lists or drops each target of the inventory all. The plan of a named-test run lists exactly the
-// named targets, and the full run's coverage rules do not apply to it.
 func checkPlan(s Staging, settings BuildSettings, p buildPlan, all []buildTarget, parts int, named []string) string {
 	labels := make([]string, len(p.Targets))
 	for i, target := range p.Targets {

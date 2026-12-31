@@ -544,7 +544,6 @@ func deliverPostRuleReports(t *testing.T, r *stagingRig, staging mergebot.Stagin
 	storePostRuleReports(t, r, staging, result.Push, result.TargetReportsDigest, records.targetReports[run])
 }
 
-// deliverPostRuleRun stores the accepted target reports of push of staging.
 func deliverPostRuleRun(t *testing.T, r *stagingRig, staging mergebot.Staging, push int, records *testerMainFailureStore) {
 	t.Helper()
 	events, err := r.s.BuildEvents(t.Context(), staging.Repo, staging.ID, push)

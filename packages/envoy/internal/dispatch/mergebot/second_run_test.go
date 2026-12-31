@@ -20,11 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// R5 on the build service (plan task t-second-run-build): when a group fails, the bot runs the
-// failed tests once more at the same staging commit before it judges a cause, except a failure
-// that the group's base already has. A test that then passes is flaky: the group goes on, and the
-// test goes on main's failure document with an owner. A test that fails again is judged, and no
-// test runs a third time.
+// R5 on the build service: when a group fails, the bot runs the failed tests once more at the same
+// staging commit before it judges a cause, except a failure that the group's base already has. A
+// test that then passes is flaky: the group goes on, and the test goes on main's failure document
+// with an owner. A test that fails again is judged, and no test runs a third time.
 func TestMergeBotRunsFailedTestsOnceMore(t *testing.T) {
 	requireDatabaseInCI(t)
 
@@ -191,8 +190,6 @@ func TestMergeBotRunsFailedTestsOnceMore(t *testing.T) {
 	})
 }
 
-// requireSecondRun moves the bot until it has sent the second run of first's failed tests, and
-// requires that run to be a named-test run of exactly named, at first's staging commit.
 func requireSecondRun(t *testing.T, r *stagingRig, first mergebot.Staging, named ...string) mergebot.Staging {
 	t.Helper()
 	for range 3 {
@@ -216,9 +213,6 @@ func requireSecondRun(t *testing.T, r *stagingRig, first mergebot.Staging, named
 	return s
 }
 
-// requireNamedPlanJournaledFirst moves the bot until the second run's plan Job exists, and requires
-// its intent, written before the Job's create, to name the tests and the staging commit. It
-// returns the manager's name of the plan Job.
 func requireNamedPlanJournaledFirst(t *testing.T, r *stagingRig, s mergebot.Staging, named ...string) string {
 	t.Helper()
 	push := s.Pushes[len(s.Pushes)-1].N
@@ -294,8 +288,6 @@ func (d flakyTestDocument) text(t *testing.T) string {
 	return text
 }
 
-// wireFlakyTestDocument gives r's store Dispatch's own writers of main's failure document, on an
-// issue document whose holder owner is the fix owner of a failure with no package owner.
 func wireFlakyTestDocument(t *testing.T, r *stagingRig, owner string) flakyTestDocument {
 	t.Helper()
 	ctx := t.Context()

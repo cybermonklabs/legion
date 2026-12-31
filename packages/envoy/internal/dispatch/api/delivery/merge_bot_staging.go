@@ -40,8 +40,6 @@ type mergeBotStagingV2 struct {
 	MainRuns  []mergeBotMainRunV2       `json:"main_runs,omitzero" nullable:"false"`
 }
 
-// mergeBotStagingPushV2 is one push of a staging. Named and NamedOf are those of a named-test run,
-// the second run of a failed group's failed tests: its targets and the push whose run failed them.
 type mergeBotStagingPushV2 struct {
 	N          int                   `json:"n"`
 	Ref        string                `json:"ref"`

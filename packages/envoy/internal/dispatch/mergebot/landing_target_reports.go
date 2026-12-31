@@ -81,9 +81,6 @@ func (l *landing) proveGroupTargets(ctx context.Context, members []memberGroupTa
 	return false, l.fail(ctx, "the staging run did not prove "+strings.Join(failures, ", "))
 }
 
-// groupTargetEvidence is the accepted evidence of the staging's push. A named-test run (R5's second
-// run of the failed tests) proves the targets that it ran; the run whose failed tests it ran once
-// more proves the others.
 func (l *landing) groupTargetEvidence(ctx context.Context, push int) (GroupTargetEvidence, error) {
 	evidence, err := l.b.GroupTargets(ctx, l.s, push)
 	if err != nil || evidence == nil {

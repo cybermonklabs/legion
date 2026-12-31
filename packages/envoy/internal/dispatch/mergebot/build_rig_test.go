@@ -832,8 +832,6 @@ func newBuildLandingRig(t *testing.T, journal BuildJournal, options []string, mi
 	return r.tester, finish
 }
 
-// partFailedFile is failed less each target that another part of parts holds: a part's writer
-// reports only the targets of its own part. A target that no part holds stays.
 func partFailedFile(failed *FailedTargetsFile, parts []buildPlanPart, i int) *FailedTargetsFile {
 	file := *failed
 	file.Targets = slices.DeleteFunc(slices.Clone(failed.Targets), func(target FailedTarget) bool {
@@ -978,8 +976,6 @@ func (r *buildRig) jobEvent(run, kind string) BuildEvent {
 	return BuildEvent{}
 }
 
-// plan is the plan of the rig's targets, or of the named ones where the rig's push is a named-test
-// run.
 func (r *buildRig) plan() buildPlan {
 	targets := r.targets
 	if len(r.push.Named) > 0 {
@@ -1212,8 +1208,6 @@ func (r *buildRig) completeServiceJob(run string, objects map[string][]byte) {
 	r.run(run, jobRun{objects: objects})
 }
 
-// planObjects is the plan Job's plan and its inventory, which holds every target of the rig, also
-// where a named-test run plans only some.
 func (r *buildRig) planObjects() map[string][]byte {
 	p := r.plan()
 	inventory := slices.Clone(r.targets)

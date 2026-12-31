@@ -162,8 +162,6 @@ func (r *buildRig) stepBot(b *Bot) {
 	}
 }
 
-// finishSecondRun requires the one push that stagings took to be the second run of named after
-// r's push, with no end yet, moves r to it, ends its parts with end, and steps b again.
 func (r *buildRig) finishSecondRun(b *Bot, stagings *buildStagings, end func(), named ...string) {
 	r.t.Helper()
 	if len(stagings.ended)+len(stagings.unknown) != 0 || len(stagings.pushes) != 1 || stagings.pushes[0].Reason != PushSecondRun ||
@@ -1099,7 +1097,6 @@ func TestBuildServiceDoesNotRetryNonSetupFailures(t *testing.T) {
 			if tc.writerClass == ownBuildFailureClass {
 				log = rigCompileLog
 			}
-			// fail ends each part of r.push's run as the case does, and gives the parts.
 			fail := func() []string {
 				parts := r.toParts(jobRun{})
 				objects := r.partObjects(1, 1, map[string]string{target: "missing"})
@@ -1134,7 +1131,6 @@ func TestBuildServiceDoesNotRetryNonSetupFailures(t *testing.T) {
 			if len(stagings.cancels) != 0 {
 				t.Fatalf("cancels %v after the first run; want no retry", stagings.cancels)
 			}
-			// The second run fails as the first did, and the bot judges it.
 			r.finishSecondRun(b, stagings, func() { runs = append(runs, fail()) }, named...)
 			if !slices.Equal(stagings.ended, []StagingVerdict{tc.verdict}) || len(stagings.pushes) != 1 || len(stagings.cancels) != 0 {
 				t.Fatalf("ends %v, pushes %v, cancels %v; want %s after the second run, without retry", stagings.ended, stagings.pushes, stagings.cancels, tc.verdict)

@@ -201,7 +201,6 @@ func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 			prefix := "automation/merge-bot-build/" + r.s.ID.String() + "/"
 			r.push = StagingPush{N: 1, Run: 750, Ref: prefix + "1"}
 			members := slices.Clone(r.s.Members)
-			// A red run runs its failed test once more (R5), and the bot judges the second run.
 			tries := 2
 			if tc.phase != "" {
 				tries = 3

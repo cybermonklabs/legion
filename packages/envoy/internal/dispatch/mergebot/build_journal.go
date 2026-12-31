@@ -71,8 +71,6 @@ type BuildFailedPart struct {
 	Failed      []string           `json:"failed,omitempty"`
 }
 
-// failedTargets is p.Failed, or for a result recorded before results kept it, each target of the
-// part's failed-target file with a failed status.
 func (p BuildFailedPart) failedTargets() []string {
 	if len(p.Failed) > 0 || p.File == nil {
 		return p.Failed

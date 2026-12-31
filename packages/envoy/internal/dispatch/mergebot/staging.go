@@ -685,7 +685,6 @@ func (b *Bot) intendStagingPush(ctx context.Context, s Staging, after int, run i
 	return b.intendPush(ctx, s, after, run, StagingPush{Reason: reason})
 }
 
-// intendPush intends next as the push after push number after of s, at its own staging ref.
 func (b *Bot) intendPush(ctx context.Context, s Staging, after int, run int64, next StagingPush) (bool, error) {
 	next.N, next.Ref = after+1, conflicts.StagingRef(StagingRefPrefix(s.Tester), s.ID.String(), after+1)
 	return stagingCAS(b.Stagings.IntendPush(ctx, s.Repo, s.ID, after, run, next))

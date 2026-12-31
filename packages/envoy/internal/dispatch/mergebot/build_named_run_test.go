@@ -6,10 +6,9 @@ import (
 	"testing"
 )
 
-// A named-test run (t-named-test-run) tests only its named targets at its staging's commit. The
-// plan Job's intent names the targets and the commit before the Job starts, every Job's command
-// carries the list, and the run's result follows the end of its Jobs. A plan that tests another
-// list is refused.
+// A named-test run tests only its named targets at its staging's commit. The plan Job's intent
+// names the targets and the commit before the Job starts, every Job's command carries the list,
+// and the run's result follows the end of its Jobs. A plan that tests another list is refused.
 func TestBuildNamedRunTestsOnlyTheNamedTargets(t *testing.T) {
 	t.Parallel()
 	named := []string{"//a:a_test", "//r:arm_only_test"}
