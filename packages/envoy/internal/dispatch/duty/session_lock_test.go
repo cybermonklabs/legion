@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -138,4 +139,32 @@ func TestFreeSessionUnlockAnswersErrSessionClosedForAConnectionAlreadyClosed(t *
 	}
 	requireConnections(t, leases, 0, 0, "a closed connection is destroyed, not returned")
 	requireLockFree(t, database.Pool, "session-lock-7004")
+}
+
+// CloseSession ends the holds that the registry recorded on the session it closes before its
+// caller releases the connection, as a grant recorded before a later statement of the take's batch
+// failed is otherwise never seen to end (advisorystore.ReportClosed).
+//
+//nolint:paralleltest // the lock timers are the process's own, so a parallel lease would count too.
+func TestCloseSessionEndsTheHoldsOfTheSessionItCloses(t *testing.T) {
+	met := metrics.New()
+	advisorystore.Instrument(met)
+	database := storetest.Open(t)
+	leases := leasesOf(t, database)
+	conn, _ := heldSessionLock(t, leases, "session-lock-7005")
+	before := leaseHolds(t, met)
+
+	failed := errors.New("a later statement of the take's batch failed")
+	if err := duty.CloseSession(conn.Conn(), failed); !errors.Is(err, failed) {
+		t.Errorf("CloseSession answered %v, want the take's failure", err)
+	}
+	if got := leaseHolds(t, met) - before; got != 1 {
+		t.Errorf("duty-lease holds ended once CloseSession returned: %d, want 1", got)
+	}
+	conn.Release()
+	requireConnections(t, leases, 0, 0, "a closed session is destroyed, not returned")
+	if got := leaseHolds(t, met) - before; got != 1 {
+		t.Errorf("duty-lease holds ended after the release: %d, want 1", got)
+	}
+	requireLockFree(t, database.Pool, "session-lock-7005")
 }
