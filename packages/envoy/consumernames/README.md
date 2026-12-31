@@ -86,13 +86,15 @@ missing marker cannot tell a store before its cutover from one whose state was l
 | a key whose last message is a KV delete or purge marker | `ErrRecordDeleted` |
 | a key holding something other than its own record | `ErrMalformedRecord` |
 | a missing current with no safe start | `ErrNoSafeStart` |
-| an open create's candidate that another principal made first, with the key's own metadata and a setting the family's create never gives and no update changes | `ErrUnexpectedConsumer`, naming the candidate and the setting. A session's registrations are refused for that session alone. The remedy is the operator's replay of the key (`envoy-infra consumer-names replay`). |
+| an open create's candidate that another principal made first, with the key's own metadata and a setting the family's create never gives and no update changes | `ErrUnexpectedConsumer`, naming the candidate and the setting. A session's registrations are refused for that session alone. The remedy is an operator's replay of the key ([Recovery](#recovery)), for which no release has a command yet. |
 | in the fixed mode, a cutover marker read answered "stream not found" (10059) by a cluster member that has not yet applied the bucket's create | read as no bucket, so no marker. A stated limit: the session bucket is created, recreated and restored only inside a writer hold, while every creator is held, and the hold's restart round waits for the stream before it releases them, so no fixed-mode reader meets that answer outside a hold |
 
 ## Recovery
 
 Recovery is an operator's step inside a writer hold, never a rebuild from the stream's consumers:
 no call of this package reads another consumer to guess a start.
+No release has a command for the cutover or for these steps yet, so a Legion daemon stays on
+`consumer_names: fixed`.
 
 - **A lost or malformed key:** the operator writes the key's record with a start and no current
   (a replay). The next call creates a fresh name at that start.
