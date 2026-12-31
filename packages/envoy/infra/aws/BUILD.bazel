@@ -125,6 +125,7 @@ go_test(
         "webhooklistener_defaults_test.go",
         "webhooklistener_test.go",
     ],
+    check = "//packages/envoy/infra/scripts:component_inputs_check",  # keep
     data = glob(["testdata/**"]) + [
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
         "//packages/envoy/cmd/dispatch",  # keep
