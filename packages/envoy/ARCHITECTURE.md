@@ -1417,6 +1417,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A panic of the code that cuts an event costs that event and not the listener: the session does not get it, and the listener logs its id and type at ERROR.
   The event routes of Dispatch hide less (`contracts.DispatchEventRelationships`): the issues of other projects that the event of an issue, a check result or a comment names.
 
+- Each answer whose declared shape can hold a delivery passes one route layer (`hideFailureReasons`, `internal/dispatch/api/failure_reasons.go`), also a replay of a request key and a read of an earlier time.
+  The reason of a failed delivery is stored as the listener or the agent gave it and can hold the agent's title, so the layer writes `the delivery failed` over each `error` and `resolve_error` of an agent that the list of agents does not show the reader (`ProjectVisibleSessions`).
+  A delivery that notes no session goes by its target: a role hides its reason when the role's name gives a private project that the reader does not see (`HiddenRoles`).
+  A read of who may see the agent that fails, fails the answer, so the reason is never shown unjudged.
+  While nothing is private, the layer sends no statement and holds no answer back.
+
+- The sentence that refuses a claim gives the title of the session that holds the issue only to a caller whom the list of agents shows that session (`ClaimHolderFor`, `internal/dispatch/api/core/issue_claim.go`).
+  It is judged after the claim's transaction has ended, or on that transaction's own connection, because a second connection taken while the first is held can use up the pool.
+
 - An edge relay builds the notice that replaces a Dispatch event too large to relay from the event as it has cut it for the session's registration, and names the registration's projects in `Envoy-Projects` on the notice's frame (`publishTooLargeNotice`, `cmd/listener/relay_too_large.go`), because the socket's token can name other projects, and the session may get neither what its registration hides nor what the token hides.
   The relay names the projects also where it cut nothing, so the header does not tell whether something was taken out.
   The socket cuts the stored event for the projects that the header names, builds the notice of the result and compares the two byte for byte (`relaySocket.noticeVerdict`, `cmd/listener/relay_socket_notice.go`).

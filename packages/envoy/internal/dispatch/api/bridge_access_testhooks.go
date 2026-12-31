@@ -15,6 +15,8 @@ import (
 
 const AnswerEndedQueryForTest = answerEndedQuery
 
+var AnswersDeliveriesForTest = answersDeliveries
+
 var BrokerCallsForTest = brokerCalls
 
 func CheckStatesSettlerRunFuncForTest(v *checkStatesSettler) func(ctx context.Context, wake <-chan struct{}) {

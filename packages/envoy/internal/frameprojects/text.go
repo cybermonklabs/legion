@@ -197,3 +197,7 @@ func (t Text) Projects() ([]string, error) {
 	}
 	return append(named, event...), nil
 }
+
+// HiddenDeliveryErrorJSON is the JSON string that a reader gets in place of the reason of a failed
+// delivery to an agent that the reader may not see.
+const HiddenDeliveryErrorJSON = hiddenDeliveryErrorJSON

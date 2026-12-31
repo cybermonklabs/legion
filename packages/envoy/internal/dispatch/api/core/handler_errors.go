@@ -287,8 +287,13 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	var claimed *claimConflict
 	if errors.As(err, &claimed) {
+		holder, err := s.ClaimHolderInAnswer(r, claimed.claim.Actor, claimed.liveTitle)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 		WriteBody(w, r, apicode.IssueClaimed, 0, func(name string) any {
-			return IssueClaimedError{Claim: &claimed.claim, Code: name, Error: claimed.Error()}
+			return IssueClaimedError{Claim: &claimed.claim, Code: name, Error: claimed.saidOf(holder)}
 		})
 		return
 	}

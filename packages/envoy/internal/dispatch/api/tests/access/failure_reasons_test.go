@@ -1,0 +1,694 @@
+//go:build testhooks
+
+package access_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+)
+
+const (
+	reasonOpenAgent  = "session-of-SEEN-0001"
+	reasonOtherAgent = "session-of-HIDDEN-0002"
+	reasonTitle      = "the sealed rewrite"
+	reasonOpenTitle  = "the open rewrite"
+	reasonText       = "session " + apitest.SightHiddenSession + " (" + reasonTitle + ") does not advertise steer"
+	reasonOpenText   = "session " + reasonOpenAgent + " (" + reasonOpenTitle + ") does not advertise steer"
+	reasonHidden     = "the delivery failed"
+	reasonRole       = "role:legion-hidden-tester"
+)
+
+type reasonListener struct {
+	mu       sync.Mutex
+	titles   map[string]string
+	down     bool
+	onLookup func()
+}
+
+func (l *reasonListener) set(change func(*reasonListener)) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	change(l)
+}
+
+func (l *reasonListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	l.mu.Lock()
+	titles, down, onLookup := maps.Clone(l.titles), l.down, l.onLookup
+	l.mu.Unlock()
+	answer := func(status int, body any) {
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(body)
+	}
+	record := func(session string) map[string]any {
+		return map[string]any{"session_id": session, "title": titles[session], "dir": "/srv", "machine_id": "a-machine",
+			"roles": []string{}, "capabilities": []string{"btw"}, "state": "live", "last_seen": time.Now().UnixMilli()}
+	}
+	session, lookup := strings.CutPrefix(r.URL.Path, "/v1/registry/")
+	if lookup && onLookup != nil {
+		onLookup()
+	}
+	switch {
+	case down:
+		answer(http.StatusServiceUnavailable, map[string]any{"error": "the listener cannot read its registry"})
+	case lookup && titles[session] != "":
+		answer(http.StatusOK, record(session))
+	case lookup:
+		answer(http.StatusNotFound, map[string]any{"error": "no live session " + session})
+	case r.URL.Path == "/v1/sessions":
+		sessions := []map[string]any{}
+		for _, session := range slices.Sorted(maps.Keys(titles)) {
+			sessions = append(sessions, record(session))
+		}
+		answer(http.StatusOK, sessions)
+	case r.URL.Path == "/v1/interests/":
+		answer(http.StatusOK, []any{})
+	default:
+		answer(http.StatusNotFound, map[string]any{"error": "not found"})
+	}
+}
+
+type reasonReader struct {
+	name, login, session, token string
+	caller                      *testserver.BrokerCaller
+	told                        bool
+}
+
+type reasonWorld struct {
+	*testserver.SightFixture
+	listener                             *reasonListener
+	member, outsider, agent, inside, own reasonReader
+}
+
+func newReasonWorld(t *testing.T, tracer pgx.QueryTracer, whilePublic func(*reasonWorld)) *reasonWorld {
+	t.Helper()
+	own := uuid.NewString()
+	w := &reasonWorld{listener: &reasonListener{titles: map[string]string{
+		apitest.SightHiddenSession: reasonTitle, reasonOtherAgent: reasonTitle, own: reasonTitle, reasonOpenAgent: reasonOpenTitle,
+	}}}
+	server := httptest.NewServer(w.listener)
+	testcleanup.Add(t, server.Close)
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, EnvoyURL: server.URL, NoAgentPublisher: true, Tracer: tracer})
+	w.member = reasonReader{name: "a member of the agent's project", login: apitest.SightControl, told: true}
+	w.outsider = reasonReader{name: "an outsider", login: apitest.SightOutsider}
+	w.agent = newReasonAgent(t, rig, "a member's agent for another project", uuid.NewString(), apitest.SightSeen)
+	w.inside = newReasonAgent(t, rig, "a member's agent for the agent's project", uuid.NewString(), apitest.SightSeen, apitest.SightHidden)
+	w.inside.told = true
+	w.own = newReasonAgent(t, rig, "the agent itself", own, apitest.SightSeen)
+	testserver.SightFixtureOn(t, rig, func(f *testserver.SightFixture) {
+		w.SightFixture = f
+		apitest.SeedExec(t, rig.Database, "place the agents", `insert into session_projects (session_id, project_key) values ($1, $4), ($2, $5), ($3, $5)`,
+			reasonOpenAgent, reasonOtherAgent, own, apitest.SightSeen, apitest.SightHidden)
+		for _, person := range []string{apitest.SightControl, apitest.SightOutsider} {
+			testserver.SeedMember(t, rig.Database, rig.Deps, person, "full", "")
+		}
+		whilePublic(w)
+	})
+	return w
+}
+
+func newReasonAgent(t *testing.T, rig *testserver.BrokerTokenRig, name, session string, projects ...string) reasonReader {
+	t.Helper()
+	caller := testserver.NewBrokerCaller(t)
+	answer := apitest.LiveNamedToken(caller.Jkt)
+	answer.Session, answer.Person, answer.Projects = session, apitest.SightControl, projects
+	token := "token-of-" + session
+	rig.Broker.Says(token, answer)
+	return reasonReader{name: name, session: session, token: token, caller: caller}
+}
+
+func (w *reasonWorld) request(t *testing.T, reader reasonReader, method, path string, body any, key string) *http.Request {
+	t.Helper()
+	var request *http.Request
+	if reader.caller != nil {
+		request = reader.caller.Presenting(t, method, path, reader.token, body)
+	} else {
+		request = apitest.NewDispatchRequest(t, method, path, body, reader.login)
+	}
+	if method != http.MethodGet {
+		if key == "" {
+			key = uuid.NewString()
+		}
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+	}
+	return request
+}
+
+func (w *reasonWorld) send(t *testing.T, reader reasonReader, method, path string, body any, key string) *httptest.ResponseRecorder {
+	t.Helper()
+	return w.Rig.Serve(w.request(t, reader, method, path, body, key))
+}
+
+func (w *reasonWorld) posted(t *testing.T, reader reasonReader, path string, body any, key string) string {
+	t.Helper()
+	response := w.send(t, reader, http.MethodPost, path, body, key)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("POST %s of %s: %d %s", path, reader.name, response.Code, response.Body)
+	}
+	return apitest.DecodeBody[struct {
+		ID string `json:"id"`
+	}](t, response).ID
+}
+
+func (w *reasonWorld) plantOnComment(t *testing.T, comment string) {
+	t.Helper()
+	apitest.SeedExec(t, w.Rig.Database, "fail a comment's deliveries", `
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, error, resolve_error) values
+			($1::uuid, 'session:' || $2::text, 100, 'steer', $2::text, 'failed', $4::text, $4::text),
+			($1::uuid, $6::text, 100, 'steer', null, 'failed', null, $4::text),
+			($1::uuid, 'session:' || $3::text, 100, 'steer', $3::text, 'failed', $5::text, null),
+			($1::uuid, 'role:reviewer', 100, 'steer', null, 'failed', '', null)`,
+		comment, apitest.SightHiddenSession, reasonOpenAgent, reasonText, reasonOpenText, reasonRole)
+}
+
+func (w *reasonWorld) plantOnMessage(t *testing.T, message string) {
+	t.Helper()
+	apitest.SeedExec(t, w.Rig.Database, "fail a message's deliveries", `
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state, error) values
+			($1::uuid, 100, 'steer', $2::text, 'failed', $4::text),
+			($1::uuid, 101, 'steer', $3::text, 'failed', $5::text)`,
+		message, apitest.SightHiddenSession, reasonOpenAgent, reasonText, reasonOpenText)
+}
+
+func (w *reasonWorld) plantOnRoleMessage(t *testing.T, message string) {
+	t.Helper()
+	w.plantOnMessage(t, message)
+	apitest.SeedExec(t, w.Rig.Database, "address a message to a role", `update messages set target = $2 where id = $1::uuid`, message, reasonRole)
+	apitest.SeedExec(t, w.Rig.Database, "fail a message's delivery to no session", `
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state, error) values ($1::uuid, 102, 'steer', '', 'failed', $2)`,
+		message, reasonText)
+}
+
+func (w *reasonWorld) plantOnBroadcast(t *testing.T, broadcast string) {
+	t.Helper()
+	apitest.SeedExec(t, w.Rig.Database, "fail a broadcast's deliveries", `
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state, error)
+		select id, planted.attempt, 'steer', planted.session, 'failed', planted.error
+		from messages, (values (100, $2::text, $4::text), (101, $3::text, $5::text)) as planted (attempt, session, error)
+		where broadcast_id = $1::uuid`,
+		broadcast, apitest.SightHiddenSession, reasonOpenAgent, reasonText, reasonOpenText)
+}
+
+func (w *reasonWorld) mentioned(t *testing.T, session string) string {
+	t.Helper()
+	return testserver.SeededID(t, w.Rig, "comment", "/api/v1/issues/"+w.SeenWaiting+"/comments", map[string]any{
+		"body": "Can this ship?", "mentions": []map[string]any{{"target": "session:" + session}}, "delivery": "btw",
+	})
+}
+
+func (w *reasonWorld) addressed(t *testing.T, session string) string {
+	t.Helper()
+	return testserver.SeededID(t, w.Rig, "message", "/api/v1/issues/"+w.SeenWaiting+"/messages", map[string]any{
+		"body": "Can this ship?", "target": "session:" + session, "delivery": "btw",
+	})
+}
+
+type reasonsOf func(told bool) []string
+
+func reasonLine(target, session, state, reason, resolve any) string {
+	return fmt.Sprintf("target=%v session=%v state=%v error=%v resolve_error=%v", target, session, state, reason, resolve)
+}
+
+func reasonShown(told bool) string {
+	if told {
+		return reasonText
+	}
+	return reasonHidden
+}
+
+func reasonsOnComment(told bool) []string {
+	return []string{
+		reasonLine("session:"+apitest.SightHiddenSession, apitest.SightHiddenSession, "failed", reasonShown(told), reasonShown(told)),
+		reasonLine(reasonRole, nil, "failed", nil, reasonShown(told)),
+		reasonLine("session:"+reasonOpenAgent, reasonOpenAgent, "failed", reasonOpenText, nil),
+		reasonLine("role:reviewer", nil, "failed", "", nil),
+	}
+}
+
+func reasonsOnRetriedMessage(told bool) []string {
+	return []string{reasonLine(nil, apitest.SightHiddenSession, "failed", reasonShown(told), nil)}
+}
+
+func reasonsOnMessage(told bool) []string {
+	return append(reasonsOnRetriedMessage(told), reasonLine(nil, reasonOpenAgent, "failed", reasonOpenText, nil))
+}
+
+func reasonsOnRoleMessage(told bool) []string {
+	return append(reasonsOnMessage(told), reasonLine(nil, "", "failed", reasonShown(told), nil))
+}
+
+func reasonsOnRetriedComment(told bool) []string {
+	return []string{reasonLine("session:"+apitest.SightHiddenSession, apitest.SightHiddenSession, "failed", reasonShown(told), nil)}
+}
+
+func reasonsIn(t *testing.T, body []byte) []string {
+	t.Helper()
+	var answer any
+	if err := json.Unmarshal(body, &answer); err != nil {
+		t.Fatalf("decode %s: %v", body, err)
+	}
+	var lines []string
+	var walk func(any)
+	walk = func(value any) {
+		switch value := value.(type) {
+		case []any:
+			for _, item := range value {
+				walk(item)
+			}
+		case map[string]any:
+			_, attempt := value["attempt"]
+			_, envelope := value["envelope_id"]
+			if attempt && envelope && (value["state"] != "pending" || value["error"] != nil) {
+				lines = append(lines, reasonLine(value["target"], value["session_id"], value["state"], value["error"], value["resolve_error"]))
+			}
+			for _, item := range value {
+				walk(item)
+			}
+		}
+	}
+	walk(answer)
+	slices.Sort(lines)
+	return slices.Compact(lines)
+}
+
+func requireReasons(t *testing.T, what string, response *httptest.ResponseRecorder, want []string) {
+	t.Helper()
+	if response.Code/100 != 2 {
+		t.Errorf("%s: %d %s, want an answer", what, response.Code, response.Body)
+		return
+	}
+	want = slices.Sorted(slices.Values(want))
+	if got := reasonsIn(t, response.Body.Bytes()); !slices.Equal(got, want) {
+		t.Errorf("%s shows the deliveries\n%s\nwant\n%s", what, strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+type reasonRow struct {
+	route   string
+	readers []reasonReader
+	answer  func(t *testing.T, reader reasonReader) *httptest.ResponseRecorder
+	reasons reasonsOf
+}
+
+type reasonRows struct {
+	*reasonWorld
+	rows []reasonRow
+}
+
+func (r *reasonRows) read(route string, readers []reasonReader, path string, reasons reasonsOf) {
+	r.rows = append(r.rows, reasonRow{"GET " + route, readers, func(t *testing.T, reader reasonReader) *httptest.ResponseRecorder {
+		return r.send(t, reader, http.MethodGet, path, nil, "")
+	}, reasons})
+}
+
+func (r *reasonRows) write(route string, readers []reasonReader, post func(*testing.T, reasonReader) string, body any, reasons reasonsOf) {
+	method, pattern, _ := strings.Cut(route, " ")
+	r.rows = append(r.rows, reasonRow{route, readers, func(t *testing.T, reader reasonReader) *httptest.ResponseRecorder {
+		return r.send(t, reader, method, strings.NewReplacer("{id}", post(t, reader), "{attempt}", "1").Replace(pattern), body, "")
+	}, reasons})
+}
+
+func (r *reasonRows) create(
+	route string, readers []reasonReader, path func(*testing.T) string, body any, plant func(*testing.T, string), reasons reasonsOf,
+) {
+	r.rows = append(r.rows, reasonRow{route, readers, func(t *testing.T, reader reasonReader) *httptest.ResponseRecorder {
+		to, key := path(t), uuid.NewString()
+		plant(t, r.posted(t, reader, to, body, key))
+		repeat := r.send(t, reader, http.MethodPost, to, body, key)
+		if !apitest.Replayed(repeat) {
+			t.Errorf("the repeat of %s by %s: %d %v, want a replay", route, reader.name, repeat.Code, repeat.Header())
+		}
+		return repeat
+	}, reasons})
+}
+
+func (r *reasonRows) retry(route string, post string, reasons reasonsOf, readers ...reasonReader) {
+	pattern := strings.TrimPrefix(route, "POST ")
+	r.rows = append(r.rows, reasonRow{route, readers, func(t *testing.T, reader reasonReader) *httptest.ResponseRecorder {
+		committed := api.ServerAfterDeliveryCommitForTest(r.Rig.Served)
+		*committed = func(_ context.Context, write core.DeliveryWriteForTest) {
+			statement := `update message_deliveries set state = 'failed', session_id = $2, error = $3 where message_id = $1::uuid and state = 'pending'`
+			if write.PostKind == model.IntentPostComment {
+				statement = `update comment_deliveries set state = 'failed', session_id = $2, error = $3 where comment_id = $1::uuid and state = 'pending'`
+			}
+			apitest.SeedExec(t, r.Rig.Database, "fail the retry", statement, write.PostID, apitest.SightHiddenSession, reasonText)
+		}
+		r.Rig.Served.SettleNotices = &core.SettleNotices{Waiting: map[string]map[uint64]chan struct{}{}}
+		defer func() { *committed, r.Rig.Served.SettleNotices = nil, nil }()
+		return r.send(t, reader, http.MethodPost, strings.Replace(pattern, "{id}", post, 1), map[string]any{"delivery": "steer"}, "")
+	}, reasons})
+}
+
+func (r *reasonRows) check(t *testing.T, version2 bool) {
+	t.Helper()
+	for _, route := range api.ServerRoutesForTest(r.Rig.Served) {
+		name := route.Method + " " + route.Pattern
+		if strings.HasPrefix(route.Pattern, "/api/v2/") == version2 && api.AnswersDeliveriesForTest(route) &&
+			!slices.ContainsFunc(r.rows, func(row reasonRow) bool { return row.route == name }) {
+			t.Errorf("no row reads the deliveries that %s answers", name)
+		}
+	}
+	for _, row := range r.rows {
+		for _, reader := range row.readers {
+			requireReasons(t, row.route+" by "+reader.name, row.answer(t, reader), row.reasons(reader.told))
+		}
+	}
+}
+
+func reasonAnswers(t *testing.T, version string, more func(*testing.T, *reasonRows, []reasonReader, []reasonReader)) {
+	t.Helper()
+	at := "/api/" + version
+	var retriedComment, retriedMessage string
+	w := newReasonWorld(t, nil, func(w *reasonWorld) {
+		issue, document := "/api/v1/issues/"+w.Seen.Issue, "/api/v1/artifacts/"+w.Seen.Document
+		w.plantOnComment(t, w.Seen.Comment)
+		w.plantOnRoleMessage(t, w.Seen.Message)
+		w.plantOnComment(t, testserver.SeededID(t, w.Rig, "comment", document+"/comments", map[string]any{"body": "On the document."}))
+		documentAsk := testserver.SeededID(t, w.Rig, "ask", document+"/asks", map[string]any{"question": "Which way for the document?"})
+		w.plantOnComment(t, testserver.SeededID(t, w.Rig, "comment", document+"/comments", map[string]any{"body": "The left.", "ask_id": documentAsk}))
+		asks := []string{w.Seen.Ask}
+		for _, person := range []string{apitest.SightControl, apitest.SightOutsider} {
+			asks = append(asks, testserver.SeededID(t, w.Rig, "ask", issue+"/asks", map[string]any{"question": "Is this yours?", "asked_of": person}))
+		}
+		for _, ask := range asks {
+			w.plantOnComment(t, testserver.SeededID(t, w.Rig, "comment", issue+"/comments", map[string]any{"body": "The right.", "ask_id": ask}))
+		}
+		w.plantOnMessage(t, testserver.SeededID(t, w.Rig, "message", "/api/v1/agents/"+reasonOpenAgent+"/messages", map[string]any{
+			"body": "Where do you go next?", "delivery": "btw",
+		}))
+		retriedComment, retriedMessage = w.mentioned(t, apitest.SightHiddenSession), w.addressed(t, apitest.SightHiddenSession)
+		apitest.SeedExec(t, w.Rig.Database, "fail the mention to retry", `update comment_deliveries set state = 'failed' where comment_id = $1::uuid`, retriedComment)
+		apitest.SeedExec(t, w.Rig.Database, "fail the message to retry", `update message_deliveries set state = 'failed' where message_id = $1::uuid`, retriedMessage)
+	})
+	r := &reasonRows{reasonWorld: w}
+	people, everyone := []reasonReader{w.member, w.outsider}, []reasonReader{w.member, w.outsider, w.agent}
+	to := func(path string) func(*testing.T) string { return func(*testing.T) string { return at + path } }
+	note := map[string]any{"body": "A note."}
+	message := func(t *testing.T, reader reasonReader) string {
+		id := w.posted(t, reader, "/api/v1/issues/"+w.SeenWaiting+"/messages", note, "")
+		w.plantOnRoleMessage(t, id)
+		return id
+	}
+
+	r.read(at+"/agents/{session_id}/messages", people, at+"/agents/"+reasonOpenAgent+"/messages", reasonsOnMessage)
+	r.read(at+"/artifacts/{id}/comments", everyone, at+"/artifacts/"+w.Seen.Document+"/comments", reasonsOnComment)
+	r.read(at+"/comments/{id}", everyone, at+"/comments/"+w.Seen.Comment, reasonsOnComment)
+	r.read(at+"/issues/{key}/comments", everyone, at+"/issues/"+w.Seen.Issue+"/comments", reasonsOnComment)
+	r.read(at+"/issues/{key}/decisions", everyone, at+"/issues/"+w.Seen.Issue+"/decisions", func(bool) []string { return nil })
+	r.read(at+"/issues/{key}/messages", everyone, at+"/issues/"+w.Seen.Issue+"/messages", reasonsOnRoleMessage)
+	r.read(at+"/messages/{id}", everyone, at+"/messages/"+w.Seen.Message, reasonsOnRoleMessage)
+	r.write("GET "+at+"/broadcasts/{id}", people, func(t *testing.T, reader reasonReader) string {
+		id := w.posted(t, reader, at+"/broadcasts", reasonBroadcast, "")
+		w.plantOnBroadcast(t, id)
+		return id
+	}, nil, reasonsOnMessage)
+
+	r.create("POST "+at+"/agents/{session_id}/messages", people, to("/agents/"+reasonOpenAgent+"/messages"),
+		map[string]any{"body": "And after that?", "delivery": "btw"}, w.plantOnMessage, reasonsOnMessage)
+	r.create("POST "+at+"/artifacts/{id}/comments", everyone, to("/artifacts/"+w.Seen.Document+"/comments"), note, w.plantOnComment, reasonsOnComment)
+	r.create("POST "+at+"/broadcasts", people, to("/broadcasts"), reasonBroadcast, w.plantOnBroadcast, reasonsOnMessage)
+	r.create("POST "+at+"/issues/{key}/comments", everyone, to("/issues/"+w.SeenWaiting+"/comments"), note, w.plantOnComment, reasonsOnComment)
+	r.create("POST "+at+"/issues/{key}/messages", everyone, to("/issues/"+w.SeenWaiting+"/messages"), note, w.plantOnRoleMessage, reasonsOnRoleMessage)
+
+	r.write("PATCH "+at+"/comments/{id}", everyone, w.failedComment, map[string]any{"body": "A note, edited."}, reasonsOnComment)
+	r.write("DELETE "+at+"/comments/{id}", everyone, w.failedComment, map[string]any{}, reasonsOnComment)
+	r.write("PATCH "+at+"/messages/{id}", everyone, message, map[string]any{"body": "A note, edited."}, reasonsOnRoleMessage)
+	r.write("DELETE "+at+"/messages/{id}", everyone, message, map[string]any{}, reasonsOnRoleMessage)
+	r.retry("POST "+at+"/comments/{id}/deliveries", retriedComment, reasonsOnRetriedComment, everyone...)
+	r.retry("POST "+at+"/messages/{id}/deliveries", retriedMessage, reasonsOnRetriedMessage, everyone...)
+
+	replies, own := map[string]string{"v1": "/reply", "v2": "/replies"}[version], []reasonReader{w.own}
+	itself := func(target any) reasonsOf {
+		return func(bool) []string { return []string{reasonLine(target, w.own.session, "failed", reasonText, nil)} }
+	}
+	for _, reply := range []struct {
+		pattern string
+		post    func(*testing.T, string) string
+		plant   func(*testing.T, string)
+		itself  reasonsOf
+		reasons reasonsOf
+	}{
+		{at + "/comments/{id}" + replies, w.mentioned, w.plantOnComment, itself("session:" + w.own.session), reasonsOnComment},
+		{at + "/messages/{id}" + replies, w.addressed, w.plantOnRoleMessage, itself(nil), reasonsOnRoleMessage},
+	} {
+		r.write("POST "+reply.pattern, own, func(t *testing.T, _ reasonReader) string { return reply.post(t, w.own.session) },
+			map[string]any{"attempt": 1, "error": reasonText}, reply.itself)
+		r.create("POST "+reply.pattern, own, func(t *testing.T) string {
+			return strings.Replace(reply.pattern, "{id}", reply.post(t, w.own.session), 1)
+		}, map[string]any{"attempt": 1, "body": "It can."}, reply.plant, reply.reasons)
+	}
+	accept, accepted := "POST /api/v1/messages/{id}/deliveries/{attempt}/accept", map[string]any{}
+	if version == "v2" {
+		accept, accepted = "PUT /api/v2/messages/{id}/deliveries/{attempt}/state", map[string]any{"state": "accepted"}
+	}
+	r.write(accept, own, func(t *testing.T, _ reasonReader) string {
+		id := w.posted(t, w.member, "/api/v1/agents/"+w.own.session+"/messages", map[string]any{"body": "Take this.", "delivery": "steer"}, "")
+		apitest.SeedExec(t, w.Rig.Database, "note a reason on a pending delivery", `update message_deliveries set error = $2 where message_id = $1::uuid`, id, reasonText)
+		return id
+	}, accepted, func(bool) []string { return []string{reasonLine(nil, w.own.session, "pending", reasonText, nil)} })
+
+	more(t, r, people, everyone)
+	r.check(t, version == "v2")
+}
+
+var reasonBroadcast = map[string]any{"body": "To each of you.", "delivery": "btw", "session_ids": []string{reasonOpenAgent}}
+
+func (w *reasonWorld) failedComment(t *testing.T, reader reasonReader) string {
+	t.Helper()
+	id := w.posted(t, reader, "/api/v1/issues/"+w.SeenWaiting+"/comments", map[string]any{"body": "A note."}, "")
+	w.plantOnComment(t, id)
+	return id
+}
+
+func (w *reasonWorld) resolvedComment(t *testing.T, reader reasonReader) string {
+	t.Helper()
+	id := w.failedComment(t, reader)
+	if resolved := w.send(t, reader, http.MethodPost, "/api/v1/comments/"+id+"/resolve", map[string]any{}, ""); resolved.Code != http.StatusOK {
+		t.Fatalf("resolve a comment as %s: %d %s", reader.name, resolved.Code, resolved.Body)
+	}
+	return id
+}
+
+func (w *reasonWorld) unanchoredSuggestion(t *testing.T, reader reasonReader) string {
+	t.Helper()
+	id := w.posted(t, reader, "/api/v1/issues/"+w.SeenWaiting+"/comments", map[string]any{
+		"body": "Say it plainer.", "suggestion": map[string]any{"replace_with": "A paragraph"},
+	}, "")
+	w.plantOnComment(t, id)
+	return id
+}
+
+func (w *reasonWorld) anchoredSuggestions(t *testing.T) func(*testing.T, reasonReader) string {
+	t.Helper()
+	issue := apitest.CreatedIssue(t, "file an issue to suggest on", w.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": apitest.SightSeen, "title": "Suggested on", "spec": "Passage 1 stands.\n\nPassage 2 stands.\n\nPassage 3 stands.", "force": true,
+	}))
+	document := w.Lookup(`select id::text from artifacts where issue_key = $1 order by created_at limit 1`, issue.Key)
+	passage := 0
+	return func(t *testing.T, reader reasonReader) string {
+		passage++
+		id := w.posted(t, reader, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+			"body": "Say it plainer.", "suggestion": map[string]any{"replace_with": "A paragraph"},
+			"anchor": map[string]any{"artifact": "spec", "quote": fmt.Sprintf("Passage %d", passage)},
+		}, "")
+		testserver.AwaitSettled(t, w.Rig.Database, document)
+		w.plantOnComment(t, id)
+		return id
+	}
+}
+
+func TestAV1AnswerGivesAFailedDeliverysReasonOnlyToWhoMaySeeItsAgent(t *testing.T) {
+	t.Parallel()
+	reasonAnswers(t, "v1", func(t *testing.T, r *reasonRows, people, everyone []reasonReader) {
+		issue := "/api/v1/issues/" + r.Seen.Issue
+		r.read("/api/v1/asks/{id}", everyone, "/api/v1/asks/"+r.Seen.Ask, reasonsOnComment)
+		r.read("/api/v1/inbox", people, "/api/v1/inbox", reasonsOnComment)
+		r.read("/api/v1/issues/{key}/asks", everyone, issue+"/asks?thread=1", reasonsOnComment)
+		r.read("/api/v1/issues/{key}/asks", everyone, issue+"/asks?thread=1&order=activity&limit=20", reasonsOnComment)
+		r.read("/api/v1/issues/{key}/comments", everyone, issue+"/comments?order=activity&limit=20", reasonsOnComment)
+		r.read("/api/v1/issues/{key}/messages", everyone, issue+"/messages?order=activity&limit=20", reasonsOnRoleMessage)
+		r.read("/api/v1/issues/{key}/messages/{id}", everyone, issue+"/messages/"+r.Seen.Message, reasonsOnRoleMessage)
+		r.write("POST /api/v1/comments/{id}/resolve", everyone, r.failedComment, map[string]any{}, reasonsOnComment)
+		r.write("POST /api/v1/comments/{id}/reopen", everyone, r.resolvedComment, map[string]any{}, reasonsOnComment)
+		r.write("POST /api/v1/comments/{id}/reject", everyone, r.unanchoredSuggestion, map[string]any{}, reasonsOnComment)
+		r.write("POST /api/v1/comments/{id}/accept", everyone, r.anchoredSuggestions(t), map[string]any{}, reasonsOnComment)
+
+		reported := r.mentioned(t, r.own.session)
+		if report := r.send(t, r.own, http.MethodPost, "/api/v1/comments/"+reported+"/reply",
+			map[string]any{"attempt": 1, "error": reasonText}, ""); report.Code != http.StatusOK {
+			t.Fatalf("an agent reports its failure: %d %s", report.Code, report.Body)
+		}
+		cut := url.QueryEscape(apitest.DatabaseClock(t, r.Rig.Database).UTC().Format(time.RFC3339Nano))
+		r.read("/api/v1/comments/{id}", everyone, "/api/v1/comments/"+reported+"?as_of="+cut, func(told bool) []string {
+			return []string{reasonLine("session:"+r.own.session, r.own.session, "failed", reasonShown(told), nil)}
+		})
+	})
+}
+
+func TestAV2AnswerGivesAFailedDeliverysReasonOnlyToWhoMaySeeItsAgent(t *testing.T) {
+	t.Parallel()
+	reasonAnswers(t, "v2", func(t *testing.T, r *reasonRows, people, everyone []reasonReader) {
+		issue := "/api/v2/issues/" + r.Seen.Issue
+		r.read("/api/v2/artifacts/{id}/asks", everyone, "/api/v2/artifacts/"+r.Seen.Document+"/asks?include=thread", reasonsOnComment)
+		r.read("/api/v2/asks", everyone, "/api/v2/asks?include=thread", reasonsOnComment)
+		r.read("/api/v2/asks/{id}", everyone, "/api/v2/asks/"+r.Seen.Ask+"?include=thread", reasonsOnComment)
+		r.read("/api/v2/issues/{key}", everyone, issue, func(bool) []string { return nil })
+		r.read("/api/v2/issues/{key}/asks", everyone, issue+"/asks?include=thread", reasonsOnComment)
+		r.read("/api/v2/me/inbox", people, "/api/v2/me/inbox", reasonsOnComment)
+		r.read("/api/v2/reference-reads", everyone,
+			"/api/v2/reference-reads?"+url.Values{"read": {"/api/v1/comments/" + r.Seen.Comment}}.Encode(), reasonsOnComment)
+		state := "PUT /api/v2/comments/{id}/state"
+		r.write(state, everyone, r.failedComment, map[string]any{"state": "resolved"}, reasonsOnComment)
+		r.write(state, everyone, r.resolvedComment, map[string]any{"state": "open"}, reasonsOnComment)
+		r.write(state, everyone, r.unanchoredSuggestion, map[string]any{"state": "rejected"}, reasonsOnComment)
+		r.write(state, everyone, r.anchoredSuggestions(t), map[string]any{"state": "accepted"}, reasonsOnComment)
+
+		caller := testserver.NewBrokerCaller(t)
+		daemon := testserver.LiveDaemonTokenOf(caller.Jkt, apitest.SightSeen)
+		r.Rig.Broker.Says("token-of-the-daemon", daemon)
+		r.create("POST /api/v2/issues/{key}/notice-comments",
+			[]reasonReader{{name: "the project's daemon", session: daemon.Session, token: "token-of-the-daemon", caller: caller}},
+			func(*testing.T) string { return "/api/v2/issues/" + r.SeenWaiting + "/notice-comments" }, map[string]any{
+				"body": "A notice.\n\n<!-- legion-outbox:7 -->", "actor": map[string]any{"kind": "session", "id": daemon.Session},
+			}, r.plantOnComment, reasonsOnComment)
+	})
+}
+
+func TestAFailedDeliverysReasonIsJudgedByNoStatementWhileNothingIsPrivate(t *testing.T) {
+	t.Parallel()
+	trace := &apitest.ListReadStatements{}
+	var w *reasonWorld
+	reads := map[string]string{}
+	sent := func(path string) []string {
+		t.Helper()
+		request := w.request(t, w.outsider, http.MethodGet, path, nil, "")
+		trace.Take()
+		response := w.Rig.Serve(request.WithContext(context.WithValue(request.Context(), apitest.CountedRead{}, true)))
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d %s", path, response.Code, response.Body)
+		}
+		reads[path] = response.Body.String()
+		var statements []string
+		for _, statement := range trace.Take() {
+			statements = append(statements, statement.Sql)
+		}
+		slices.Sort(statements)
+		return statements
+	}
+	reasoned := func(reason string) {
+		t.Helper()
+		apitest.SeedExec(t, w.Rig.Database, "give a comment's failures a reason", `
+			update comment_deliveries set error = null, resolve_error = case when target in ('session:' || $2::text, $3::text) then nullif($4::text, '') end
+			where comment_id = $1::uuid`, w.Seen.Comment, apitest.SightHiddenSession, reasonRole, reason)
+		apitest.SeedExec(t, w.Rig.Database, "give a message's failures a reason", `
+			update message_deliveries set error = case when session_id <> $2 then nullif($3::text, '') end where message_id = $1::uuid`,
+			w.Seen.Message, reasonOpenAgent, reason)
+	}
+	added := func(path string) []string {
+		t.Helper()
+		reasoned("")
+		sent(path)
+		without := sent(path)
+		reasoned(reasonText)
+		with := sent(path)
+		for _, statement := range without {
+			if at := slices.Index(with, statement); at >= 0 {
+				with = slices.Delete(with, at, at+1)
+			} else {
+				t.Errorf("GET %s sends %s only for an answer that holds no reason", path, statement)
+			}
+		}
+		return with
+	}
+	var paths []string
+	newReasonWorld(t, trace, func(public *reasonWorld) {
+		w = public
+		w.plantOnComment(t, w.Seen.Comment)
+		w.plantOnRoleMessage(t, w.Seen.Message)
+		paths = []string{"/api/v2/comments/" + w.Seen.Comment, "/api/v2/messages/" + w.Seen.Message}
+		for _, path := range paths {
+			if more := added(path); len(more) != 0 || !strings.Contains(reads[path], reasonTitle) {
+				t.Errorf("GET %s while nothing is private answers %s after the statements %q more, want the reason and none", path, reads[path], more)
+			}
+		}
+	})
+	for _, path := range paths {
+		more := added(path)
+		if len(more) != 2 || !slices.Contains(more, access.RosterSessionsSQL) ||
+			!slices.ContainsFunc(more, func(statement string) bool { return strings.HasPrefix(statement, "select named.key from unnest") }) {
+			t.Errorf("GET %s while a project is private sends %q more, want the read of the agents and the read of the roles", path, more)
+		}
+		if strings.Contains(reads[path], reasonTitle) {
+			t.Errorf("GET %s by an outsider: %s, want no title", path, reads[path])
+		}
+	}
+}
+
+func TestATagOfAnAnswerWithAReasonEndsWhenItsAgentIsHidden(t *testing.T) {
+	t.Parallel()
+	read := func(w *reasonWorld, reader reasonReader, tag string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := w.request(t, reader, http.MethodGet, "/api/v2/issues/"+w.Seen.Issue+"/comments", nil, "")
+		if tag != "" {
+			request.Header.Set("If-None-Match", tag)
+		}
+		return w.Rig.Serve(request)
+	}
+	var open *httptest.ResponseRecorder
+	w := newReasonWorld(t, nil, func(w *reasonWorld) {
+		w.plantOnComment(t, w.Seen.Comment)
+		open = read(w, w.outsider, "")
+		requireReasons(t, "the list while its agent is public", open, reasonsOnComment(true))
+	})
+	hidden := read(w, w.outsider, open.Header().Get("ETag"))
+	if open.Header().Get("ETag") == "" || hidden.Code != http.StatusOK {
+		t.Fatalf("the list by the tag %q of the reason it showed: %d %s, want 200", open.Header().Get("ETag"), hidden.Code, hidden.Body)
+	}
+	requireReasons(t, "the list once its agent is hidden", hidden, reasonsOnComment(false))
+	if again := read(w, w.outsider, hidden.Header().Get("ETag")); again.Code != http.StatusNotModified {
+		t.Errorf("the list by its own tag %q: %d %s, want 304", hidden.Header().Get("ETag"), again.Code, again.Body)
+	}
+	if told := read(w, w.member, hidden.Header().Get("ETag")); told.Code != http.StatusOK {
+		t.Errorf("a member's list by the outsider's tag: %d %s, want 200", told.Code, told.Body)
+	}
+}
+
+func TestAReasonThatCannotBeJudgedIsNotAnswered(t *testing.T) {
+	t.Parallel()
+	var plain string
+	w := newReasonWorld(t, nil, func(w *reasonWorld) {
+		w.plantOnComment(t, w.Seen.Comment)
+		plain = testserver.SeededID(t, w.Rig, "comment", "/api/v1/issues/"+w.Seen.Issue+"/comments", map[string]any{"body": "No delivery."})
+	})
+	apitest.SeedExec(t, w.Rig.Database, "take the agents' projects away", `alter table session_projects rename to session_projects_away`)
+	if read := w.send(t, w.outsider, http.MethodGet, "/api/v2/comments/"+plain, nil, ""); read.Code != http.StatusOK {
+		t.Fatalf("a comment with no delivery: %d %s, want 200", read.Code, read.Body)
+	}
+	for _, reader := range []reasonReader{w.member, w.outsider} {
+		read := w.send(t, reader, http.MethodGet, "/api/v2/comments/"+w.Seen.Comment, nil, "")
+		if read.Code < http.StatusInternalServerError || strings.Contains(read.Body.String(), reasonTitle) {
+			t.Errorf("a failed delivery that cannot be judged, by %s: %d %s, want a failure without the reason", reader.name, read.Code, read.Body)
+		}
+	}
+}

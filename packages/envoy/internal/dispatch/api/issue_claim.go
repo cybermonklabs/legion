@@ -45,7 +45,11 @@ func (s *server) judgeHolder(
 	if !errors.Is(core.ClaimBlockedBy(holder, actor, rule, judged, time.Now()), core.ErrHolderUnjudged) {
 		return judged, nil
 	}
-	judged.Live, err = s.FetchHolderLiveness(ctx, *holder)
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil {
+		return core.Judgement{}, err
+	}
+	judged.Live, err = s.FetchHolderLiveness(ctx, s.Database(), *holder, viewer)
 	if err != nil {
 		return core.Judgement{}, err
 	}
@@ -283,7 +287,12 @@ func (s *server) answerContendedClaim(w http.ResponseWriter, r *http.Request, ke
 	}
 	message := "the claim on " + key + " changed twice while this request ran, so nothing was applied; read the issue and try again"
 	if current != nil {
-		message = core.ClaimHolder(current.Actor, "") + " holds the claim on " + key +
+		holder, err := s.ClaimHolderInAnswer(r, current.Actor, "")
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		message = holder + " holds the claim on " + key +
 			" as of this read; it changed twice while this request ran, so nothing was applied — read the issue and try again"
 	}
 	core.WriteBody(w, r, apicode.ClaimContended, 0, func(name string) any {

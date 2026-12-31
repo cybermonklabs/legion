@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 
 	"strings"
 	"time"
@@ -31,6 +32,32 @@ func ClaimHolder(actor model.Actor, liveTitle string) string {
 	return "session " + actor.ID + " (" + title + ")"
 }
 
+// ClaimHolderFor is ClaimHolder in an answer to viewer, without the title of a session that the list of agents does not show them.
+func (s *Server) ClaimHolderFor(ctx context.Context, q Queryer, viewer model.Viewer, holder model.Actor, liveTitle string) (string, error) {
+	if holder.Kind == "session" && !viewer.All && viewer.AnyPrivate {
+		seen, err := s.ProjectVisibleSessions(ctx, q, []string{holder.ID}, viewer)
+		if err != nil {
+			return "", err
+		}
+		if !seen[holder.ID] {
+			holder.Origin, liveTitle = nil, ""
+		}
+	}
+	return ClaimHolder(holder, liveTitle), nil
+}
+
+// ClaimHolderInAnswer is ClaimHolderFor the caller of r, whose handler holds no transaction open.
+func (s *Server) ClaimHolderInAnswer(r *http.Request, holder model.Actor, liveTitle string) (string, error) {
+	if holder.Kind != "session" {
+		return ClaimHolder(holder, liveTitle), nil
+	}
+	r, viewer, resolved, err := s.RequestViewerOf(r)
+	if err != nil || !resolved {
+		return ClaimHolder(holder, liveTitle), err
+	}
+	return s.ClaimHolderFor(r.Context(), s.Database(), viewer, holder, liveTitle)
+}
+
 type claimConflict struct {
 	claim      model.IssueClaim
 	liveTitle  string
@@ -41,6 +68,10 @@ type claimConflict struct {
 }
 
 func (c *claimConflict) Error() string {
+	return c.saidOf(ClaimHolder(c.claim.Actor, c.liveTitle))
+}
+
+func (c *claimConflict) saidOf(holder string) string {
 	at := c.claim.At.UTC().Format(time.RFC3339)
 	alternative := "or any human can"
 	if c.forcible {
@@ -48,25 +79,25 @@ func (c *claimConflict) Error() string {
 	}
 	if c.claim.Actor.Kind != "session" {
 		return fmt.Sprintf("%s claimed this issue at %s; ask %s to release it, %s",
-			ClaimHolder(c.claim.Actor, ""), at, c.claim.Actor.ID, alternative)
+			holder, at, c.claim.Actor.ID, alternative)
 	}
 	switch {
 	case c.state == envoy.StateUnresponsive && c.lastSeen.IsZero():
 		return fmt.Sprintf(
 			"%s claimed this issue at %s and is unresponsive, not gone; ask that session to release it, %s",
-			ClaimHolder(c.claim.Actor, c.liveTitle), at, alternative,
+			holder, at, alternative,
 		)
 	case c.state == envoy.StateUnresponsive:
 		return fmt.Sprintf(
 			"%s claimed this issue at %s and is unresponsive since %s, not gone: it keeps the claim until %s; "+
 				"ask that session to release it, %s",
-			ClaimHolder(c.claim.Actor, c.liveTitle), at,
+			holder, at,
 			c.lastSeen.UTC().Format(time.RFC3339), c.takeableAt.UTC().Format(time.RFC3339), alternative,
 		)
 	}
 	return fmt.Sprintf(
 		"%s claimed this issue at %s and is still running; ask that session to release it, %s",
-		ClaimHolder(c.claim.Actor, c.liveTitle), at, alternative,
+		holder, at, alternative,
 	)
 }
 
@@ -83,10 +114,14 @@ type holderLiveness struct {
 
 var ErrHolderUnjudged = errors.New("claim holder was not covered by the liveness snapshot")
 
-func (s *Server) FetchHolderLiveness(ctx context.Context, holder model.IssueClaim) (holderLiveness, error) {
+func (s *Server) FetchHolderLiveness(ctx context.Context, q Queryer, holder model.IssueClaim, viewer model.Viewer) (holderLiveness, error) {
 	if s.Deps.Envoy == nil {
+		shown, err := s.ClaimHolderFor(ctx, q, viewer, holder.Actor, "")
+		if err != nil {
+			return holderLiveness{}, err
+		}
 		return holderLiveness{}, Errorf(apicode.EnvoyUnavailable,
-			"ENVOY_URL is not configured, so Dispatch cannot tell whether %s is still working", ClaimHolder(holder.Actor, ""))
+			"ENVOY_URL is not configured, so Dispatch cannot tell whether %s is still working", shown)
 	}
 	session, err := s.Deps.Envoy.Session(ctx, holder.Actor.ID)
 	if errors.Is(err, envoy.ErrNotFound) {
@@ -96,8 +131,12 @@ func (s *Server) FetchHolderLiveness(ctx context.Context, holder model.IssueClai
 		if errors.Is(err, envoy.ErrUnavailable) {
 			s.Log().Warn("dispatch: the Envoy listener did not say whether a claim's holder is still working",
 				append([]any{"code", apicode.EnvoyUnavailable.Name(), "operation", RouteName(ctx)}, apirefusal.LogFields(err)...)...)
+			shown, err := s.ClaimHolderFor(ctx, q, viewer, holder.Actor, "")
+			if err != nil {
+				return holderLiveness{}, err
+			}
 			return holderLiveness{}, Errorf(apicode.EnvoyUnavailable,
-				"the Envoy listener did not say whether %s is still working", ClaimHolder(holder.Actor, ""))
+				"the Envoy listener did not say whether %s is still working", shown)
 		}
 		return holderLiveness{}, err
 	}
