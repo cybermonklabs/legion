@@ -13,7 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -83,7 +83,7 @@ func TestNATSAccessIsMissingOnlyUntilItWasGivenOnce(t *testing.T) {
 
 func TestReadyzNamesWhatEachNATSConnectionMisses(t *testing.T) {
 	t.Parallel()
-	outboxAt := func(state bus.ReplyPathState) outboxStatus { return replyPathAt{Up: true, State: state} }
+	outboxAt := func(state envoybustest.ReplyPathState) outboxStatus { return replyPathAt{Up: true, State: state} }
 	repliesAt := func(state envoybus.ReplyState) natsAccesses {
 		return natsAccesses{{name: roleServiceReplies, right: newScriptedAccess(toldAccess{state: state})}}
 	}
@@ -94,9 +94,9 @@ func TestReadyzNamesWhatEachNATSConnectionMisses(t *testing.T) {
 		missing []string
 	}{
 		{"no connection of either kind", nil, nil, []string{"database"}},
-		{"the outbox's", outboxAt(bus.ReplyPending), repliesAt(envoybus.RepliesConfirmed), []string{"database", "outbox_inbox"}},
-		{"the role service's", outboxAt(bus.ReplyNotSubscribed), repliesAt(envoybus.RepliesRefused), []string{"database", roleServiceReplies}},
-		{"both", outboxAt(bus.ReplyPending), repliesAt(envoybus.RepliesPending), []string{"database", "outbox_inbox", roleServiceReplies}},
+		{"the outbox's", outboxAt(envoybustest.ReplyPending), repliesAt(envoybus.RepliesConfirmed), []string{"database", "outbox_inbox"}},
+		{"the role service's", outboxAt(envoybustest.ReplyNotSubscribed), repliesAt(envoybus.RepliesRefused), []string{"database", roleServiceReplies}},
+		{"both", outboxAt(envoybustest.ReplyPending), repliesAt(envoybus.RepliesPending), []string{"database", "outbox_inbox", roleServiceReplies}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

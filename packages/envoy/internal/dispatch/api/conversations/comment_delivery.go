@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	"github.com/sjawhar/envoy/dispatchwire/posts"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -792,14 +793,8 @@ func (s *Server) commitMentionRetryIntent(
 }
 
 type commentReplyInput struct {
-	Actor        *model.Actor `json:"actor"`
-	Target       *string      `json:"target"`
-	Attempt      int          `json:"attempt" required:"true"`
-	Body         *string      `json:"body"`
-	Error        *string      `json:"error"`
-	ReplyToBlock *string      `json:"reply_to_block"`
-	Quote        *string      `json:"quote"`
-	Occurrence   *int         `json:"occurrence"`
+	posts.CommentReply
+	Actor *model.Actor `json:"actor"`
 }
 
 type commentReplyPlan struct {

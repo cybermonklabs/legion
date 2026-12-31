@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -141,7 +139,7 @@ func startDispatch(t *testing.T, d *onceDatabase, service bool) *onceDispatch {
 	told := d.deployment
 	client, err := envoybustest.Connect([]string{told.Hub}, envoybustest.WithEnvironment(serviceEnvironment(told.HubToken)), envoybustest.WithName("dispatch"))
 	noError(t, "connect Dispatch to NATS", err)
-	t.Cleanup(func() { bustest.Close(t, client) })
+	t.Cleanup(func() { envoybustest.Close(t, client) })
 	dispatch := &onceDispatch{onceDatabase: d, broker: events.NewBroker(), losing: &atomic.Bool{}}
 	dispatch.listener = startCutListener(t, told.Listener, dispatch.losing)
 	logger := slog.New(slog.NewTextHandler(t.Output(), nil))
@@ -362,7 +360,7 @@ func (s cutSender) heard(answer <-chan error) <-chan error {
 	lost := make(chan error, 1)
 	go func() {
 		<-answer
-		lost <- fmt.Errorf("%w: %w", bus.ErrUnacknowledged, errAnswerLost)
+		lost <- fmt.Errorf("%w: %w", envoybustest.ErrUnacknowledged, errAnswerLost)
 	}()
 	return lost
 }

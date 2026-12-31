@@ -10,7 +10,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
@@ -118,7 +118,7 @@ func TestARoleSendGetsItsAnswerUnderItsReplyPrefix(t *testing.T) {
 			serviceSeed, servicePublic := testnats.User(t)
 			hub := testnats.StartGranted(t, grantedBy(public, natsgrant.Dispatch(id, natslayout.StoreAccountWords()), sends), grantedBy(servicePublic, natsgrant.RoleService()))
 
-			serving, err := bus.Dial("envoy-role-service", []string{hub.URL()}, testnats.SeedOnly(serviceSeed), bus.WithInboxPrefix(natsgrant.RoleServiceInbox))
+			serving, err := envoybustest.Dial("envoy-role-service", []string{hub.URL()}, testnats.SeedOnly(serviceSeed), envoybustest.WithInboxPrefix(natsgrant.RoleServiceInbox))
 			if err != nil {
 				t.Fatalf("connect the role service: %v", err)
 			}

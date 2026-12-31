@@ -13,7 +13,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -48,7 +48,7 @@ func startRightHub(t *testing.T) *rightHub {
 			}
 			return decision, err
 		})
-	testnats.CreateStreamOn(t, h.Admin(t), natsgo.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}})
+	testnats.CreateStreamOn(t, h.Admin(t), natsgo.StreamConfig{Name: envoybustest.Stream, Subjects: []string{"notifications.>"}})
 	return h
 }
 

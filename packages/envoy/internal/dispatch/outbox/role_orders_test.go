@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
@@ -356,17 +355,17 @@ func (s orderStream) PublishAsync(item contracts.Envelope) <-chan error {
 	if !ofSession {
 		return s.lanePublisher.PublishAsync(item)
 	}
-	return answered(s.world.publish(session, bus.StoredMsgID(item), item))
+	return answered(s.world.publish(session, envoybustest.StoredMsgID(item), item))
 }
 
 // Request forwards a role's copy to the role's holder, as the outbox does it at listener.
-func (s orderStream) Request(subject string, item contracts.Envelope, options bus.RequestOptions) <-chan error {
+func (s orderStream) Request(subject string, item contracts.Envelope, options envoybustest.RequestOptions) <-chan error {
 	session, _ := subjectnames.AgentSession(subject)
 	return answered(s.world.publish(session, options.MsgID, item))
 }
 
 // PublishStoredAsync keeps a copy for the next holder of a role that nobody holds.
-func (s orderStream) PublishStoredAsync(subject string, item contracts.Envelope, _ string, identity *bus.KeptCopyIdentity) <-chan error {
+func (s orderStream) PublishStoredAsync(subject string, item contracts.Envelope, _ string, identity *envoybustest.KeptCopyIdentity) <-chan error {
 	if identity == nil {
 		return s.PublishAsync(item)
 	}

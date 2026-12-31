@@ -65,13 +65,10 @@ type bootConfig struct {
 	SearchFillLockTimeout         time.Duration
 	BootRepairRetry               time.Duration
 	SearchFillStandbyRetry        time.Duration
-	SearchFillShortHold           bool
-	SearchIndexBackground         bool
 	SearchIndexRetry              time.Duration
 	LargeTableBytes               int64
 	SmallIndexBuildBudget         time.Duration
 	ExtraMigrations               string
-	IndexBuildJobOff              bool
 	RetiredIndexes                []string
 	IndexBuildRetry               time.Duration
 	IndexBuildOverdue             time.Duration
@@ -83,10 +80,6 @@ type bootConfig struct {
 	RateReadingBeforeReset        time.Duration
 	GitHubRatePublishPeriod       time.Duration
 	OIDCDiscoveryRetry            time.Duration
-	ListenerRosterUncached        bool
-	PoolBudget                    int
-	PoolIdle                      time.Duration
-	MigrateWaitOnce               bool
 	// kept for one release: decisions-step
 	DecisionsStepInterval    time.Duration
 	VersionPassInterval      time.Duration
@@ -121,7 +114,6 @@ type bootConfig struct {
 	textversionsBootConfig
 	embedqueueBootConfig
 	searchBootConfig
-	architectureBootConfig
 	legionBootConfig
 	goingBootConfig
 	telemetryBootConfig

@@ -22,9 +22,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -84,14 +83,14 @@ func startOncePrograms(t *testing.T) *oncePrograms {
 	conn, err := testnats.ConnectSeed(t, p.hub, seed)
 	noError(t, "connect the stream's administrator", err)
 	defer conn.Close()
-	noError(t, "make the stream", bustest.Provision(conn, 1))
+	noError(t, "make the stream", envoybustest.Provision(conn, 1))
 	jetStream, err := conn.JetStream(testnats.MaxWait(t))
 	noError(t, "open JetStream", err)
-	noError(t, "make the private projects' bucket", bustest.ProvisionPrivateProjects(jetStream, 1))
+	noError(t, "make the private projects' bucket", envoybustest.ProvisionPrivateProjects(jetStream, 1))
 	noError(t, "make the role service's stores", rolestoretest.ProvisionOn(jetStream))
 	p.stream, err = envoybustest.Connect([]string{p.hub}, envoybustest.WithEnvironment(onlySetting(natscred.NkeySeedEnvVar, seed)))
 	noError(t, "connect the stream's administrator as a client of it", err)
-	t.Cleanup(func() { bustest.Close(t, p.stream) })
+	t.Cleanup(func() { envoybustest.Close(t, p.stream) })
 	p.startAuthService(t, keys)
 	p.listPrivateProjects(t)
 	p.startRoleService(t)
@@ -228,11 +227,12 @@ func (p *oncePrograms) awaitReady(t *testing.T, name, base string) {
 
 func (p *oncePrograms) listPrivateProjects(t *testing.T) {
 	t.Helper()
-	writer, err := bus.ConnectPrivateProjects([]string{p.hub}, bus.WithEnvironment(serviceEnvironment(p.tokenFile(t, dispatchAccount, hubAudience, ""))))
+	environment := serviceEnvironment(p.tokenFile(t, dispatchAccount, hubAudience, ""))
+	writer, err := envoybus.ConnectPrivateProjects("dispatch-private-projects", []string{p.hub}, environment, natscred.EnvironmentCredential(environment))
 	noError(t, "connect the private projects' writer", err)
 	defer writer.Close()
-	_, err = writer.Sync(testwait.Context(t), func(context.Context, map[string]int64) (map[string]bus.ProjectPrivacy, error) {
-		return map[string]bus.ProjectPrivacy{"PRIV": {Explained: true, Newest: 1, NewestState: "committed"}}, nil
+	_, err = writer.Sync(testwait.Context(t), func(context.Context, map[string]int64) (map[string]envoybus.ProjectPrivacy, error) {
+		return map[string]envoybus.ProjectPrivacy{"PRIV": {Explained: true, Newest: 1, NewestState: "committed"}}, nil
 	})
 	noError(t, "write the private projects", err)
 }
@@ -315,15 +315,15 @@ func (p *oncePrograms) newSession(t *testing.T, capabilities ...string) *onceSes
 	conn, err := natsgo.Connect(p.hub, credential, natsgo.NoReconnect(), natsgo.ErrorHandler(func(*natsgo.Conn, *natsgo.Subscription, error) {}))
 	noError(t, "connect "+sessionID, err)
 	t.Cleanup(conn.Close)
-	_, err = conn.Subscribe(bus.DeliverSubject(sessionID), func(message *natsgo.Msg) {
-		if message.Header.Get(bus.ConnectionProbeHeader) == "" {
+	_, err = conn.Subscribe(envoybustest.DeliverSubject(sessionID), func(message *natsgo.Msg) {
+		if message.Header.Get(envoybustest.ConnectionProbeHeader) == "" {
 			var item contracts.Envelope
 			if err := json.Unmarshal(message.Data, &item); err != nil {
 				t.Errorf("%s was relayed %s: %v", sessionID, message.Data, err)
 			}
 			s.frames <- item
 		}
-		_ = message.Respond([]byte(bus.RelayReplyDone))
+		_ = message.Respond([]byte(envoybustest.RelayReplyDone))
 	})
 	noError(t, "subscribe "+sessionID, err)
 	noError(t, "flush the subscription of "+sessionID, conn.FlushWithContext(testwait.Context(t)))
