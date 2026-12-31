@@ -63,6 +63,10 @@ func (s *Server) withholdUnseenRows(ctx context.Context, reader model.Actor, pat
 	if err != nil {
 		return agentwire.CallAnswer{}, err
 	}
+	// A read open to all answers each reader the rows of public projects: only a private project's are withheld.
+	if lost, err = s.privateNames(ctx, lost); err != nil {
+		return agentwire.CallAnswer{}, err
+	}
 	if len(lost) == 0 {
 		return answer, nil
 	}
@@ -205,4 +209,23 @@ func (s *Server) projectsBySession(ctx context.Context, sessions []string) (map[
 		return nil, fmt.Errorf("read the projects of the sessions a read names: %w", err)
 	}
 	return projects, nil
+}
+
+func (s *Server) privateNames(ctx context.Context, names []string) ([]string, error) {
+	if len(names) == 0 {
+		return nil, nil
+	}
+	projects := make([]string, len(names))
+	for at, name := range names {
+		projects[at], _, _ = strings.Cut(name, "-")
+	}
+	var private []string
+	if err := s.Deps.Store.Pool.QueryRow(ctx, `select coalesce(array_agg(key::text), '{}') from projects where key = any($1::text[]) and visibility = $2`,
+		projects, model.ProjectPrivate).Scan(&private); err != nil {
+		return nil, fmt.Errorf("read which projects that a read names are private: %w", err)
+	}
+	return slices.DeleteFunc(slices.Clone(names), func(name string) bool {
+		project, _, _ := strings.Cut(name, "-")
+		return !slices.Contains(private, project)
+	}), nil
 }

@@ -5,6 +5,7 @@ package going_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,10 +13,12 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -25,7 +28,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-const privateRowID = "44444444-4444-4444-8444-444444444444"
+const (
+	privateRowID     = "44444444-4444-4444-8444-444444444444"
+	privateAddressID = "66666666-6666-4666-8666-666666666666"
+)
 
 var (
 	privateRow = rowValues{"VAULT", "VAULT-1", "ses-vault", privateRowID, "Harbour code " + apitest.HarbourCode + " opens the east gate"}
@@ -62,6 +68,12 @@ func TestNoRowOfAPrivateProjectThatAnOpenReadAnswersReachesAnOutsider(t *testing
 	}
 	mounts := catalogue.Mounts()
 	judged, named := 0, make(map[string]bool)
+	var reached atomic.Int32
+	t.Cleanup(func() {
+		if judged != 0 && reached.Load() == 0 {
+			t.Error("no read reached the decision model and the chat model, so the checks of their requests proved nothing")
+		}
+	})
 	for _, route := range served {
 		if route.Method != http.MethodGet || !mounts[[2]string{route.Method, route.Pattern}] ||
 			route.Sight != core.SightUntilPrivateForTest && route.Sight != core.SightOpenOnlyForTest {
@@ -78,7 +90,10 @@ func TestNoRowOfAPrivateProjectThatAnOpenReadAnswersReachesAnOutsider(t *testing
 		}
 		reason, excused := openReadsOfNoProject[route.Pattern]
 		named[route.Pattern] = true
-		privatePath, publicPath := rowPath(route.Pattern, privateRow)+"&row=private", rowPath(route.Pattern, publicRow)+"&row=public"
+		// The agent asks for a record by an id of its own words, which is no word of the row it is answered.
+		privateAddress := privateRow
+		privateAddress.id = privateAddressID
+		privatePath, publicPath := rowPath(route.Pattern, privateAddress)+"&row=private", rowPath(route.Pattern, publicRow)+"&row=public"
 		frame, err := json.Marshal(privateFrame(builtAnswer(answer, "", 0, privateRow.text), true))
 		if err != nil {
 			t.Fatal(err)
@@ -95,10 +110,13 @@ func TestNoRowOfAPrivateProjectThatAnOpenReadAnswersReachesAnOutsider(t *testing
 		case excused:
 			t.Errorf("%s answers rows that name a project (%s), so openReadsOfNoProject need not say %q", route.Pattern, private, reason)
 		}
+		for _, member := range rowsByIDAlone(builtAnswer(answer, "", 0, privateRow.text)) {
+			t.Errorf("%s answers rows in %s that name a record by its id alone and no project, issue or session, so the bar cannot judge them row by row", route.Pattern, member)
+		}
 		judged++
 		t.Run(route.Pattern, func(t *testing.T) {
 			t.Parallel()
-			requireNoPrivateRowReaches(t, privatePath, string(private), publicPath, string(public), wholeOfVault)
+			requireNoPrivateRowReaches(t, privatePath, string(private), publicPath, string(public), wholeOfVault, &reached)
 		})
 	}
 	for pattern := range openReadsOfNoProject {
@@ -111,12 +129,13 @@ func TestNoRowOfAPrivateProjectThatAnOpenReadAnswersReachesAnOutsider(t *testing
 	}
 }
 
-func requireNoPrivateRowReaches(t *testing.T, privatePath, private, publicPath, public string, wholeOfVault bool) {
+func requireNoPrivateRowReaches(t *testing.T, privatePath, private, publicPath, public string, wholeOfVault bool, reached *atomic.Int32) {
 	t.Helper()
 	w := testserver.NewCommandWitness(t)
 	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, publicRow.words)
 	testserver.CreateTestIssue(t, w.Alice, "VAULT", privateRow.words)
 	w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
+	apitest.SeedExec(t, w.Db, "mark the session pairs filled", `insert into session_projects_filled default values on conflict do nothing`)
 	apitest.SeedExec(t, w.Db, "list a session of each project", `insert into route_roster (answered, sessions, sent_at, expires_at)
 		values (true, jsonb_build_array(jsonb_build_object('session_id', $1::text, 'projects', jsonb_build_array('VAULT')),
 			jsonb_build_object('session_id', $2::text, 'projects', jsonb_build_array($3::text))), now(), now() + interval '1 minute')
@@ -168,16 +187,30 @@ func requireNoPrivateRowReaches(t *testing.T, privatePath, private, publicPath, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := run.Decide(t.Context(), state, question.AsksQuestions()); err != nil {
+	answered := ""
+	var refusal *agentwire.Error
+	switch _, err := run.Decide(t.Context(), state, question.AsksQuestions()); {
+	case errors.As(err, &refusal) && refusal.Reason == core.GoingGrantSourceLostForTest:
+		t.Logf("the run ends before a model is asked: the public row names a record that this test does not make, which bob may not read")
+	case err != nil:
 		t.Fatalf("the decision model on what bob read: %v", err)
+	default:
+		if answered, err = run.Write(t.Context(), "rules", given, nil); err != nil {
+			t.Fatalf("the chat model on what bob read: %v", err)
+		}
+		reached.Add(1)
 	}
-	answered, err := run.Write(t.Context(), "rules", given, nil)
-	if err != nil {
-		t.Fatalf("the chat model on what bob read: %v", err)
-	}
-	var steps string
-	if err := w.Db.Pool.QueryRow(t.Context(), `select coalesce(string_agg(body::text, ' '), '') from going_run_steps where run_id = $1::uuid`, run.RunField.ID).Scan(&steps); err != nil {
+	var steps, sources string
+	if err := w.Db.Pool.QueryRow(t.Context(), `select coalesce(string_agg(body::text, ' '), ''),
+		coalesce(string_agg((body->'made_from')::text, ' ') filter (where body ? 'made_from'), '')
+		from going_run_steps where run_id = $1::uuid`, run.RunField.ID).Scan(&steps, &sources); err != nil {
 		t.Fatal(err)
+	}
+	asked := strings.Join(paths, " and ")
+	for _, name := range []string{privateRow.project, privateRow.session} {
+		if strings.Contains(sources, name) {
+			t.Errorf("the run's sources name %s of private VAULT, which bob, on no list, read at %s: %s", name, asked, sources)
+		}
 	}
 	mu.Lock()
 	defer mu.Unlock()
@@ -185,7 +218,7 @@ func requireNoPrivateRowReaches(t *testing.T, privatePath, private, publicPath, 
 		"the chat model's request": writer.Since(0), "the saved steps and their sources": steps, "the answer": answered} {
 		for _, secret := range []string{apitest.HarbourCode, privateRowID} {
 			if strings.Contains(words, secret) {
-				t.Errorf("%s is given %s of a row of private VAULT, which bob, on no list, read at %s: %s", name, secret, privatePath, words)
+				t.Errorf("%s is given %s of a row of private VAULT, which bob, on no list, read at %s: %s", name, secret, asked, words)
 			}
 		}
 	}
@@ -219,7 +252,7 @@ func mixedRows(private, public any) any { return mixedAt(private, public, true) 
 func mixedAt(private, public any, top bool) any {
 	switch public := public.(type) {
 	case []any:
-		if rows, listed := private.([]any); top && listed && len(rows) != 0 {
+		if rows, listed := private.([]any); top && listed && len(rows) != 0 && namesThePrivateRow(rows[0]) {
 			return append([]any{rows[0]}, public...)
 		}
 	case map[string]any:
@@ -227,7 +260,7 @@ func mixedAt(private, public any, top bool) any {
 		frame := make(map[string]any, len(public)+1)
 		for member, each := range public {
 			rows, listed := hidden[member].([]any)
-			if shown, isList := each.([]any); top && isList && listed && len(rows) != 0 {
+			if shown, isList := each.([]any); top && isList && listed && len(rows) != 0 && namesThePrivateRow(rows[0]) {
 				frame[member] = append([]any{rows[0]}, shown...)
 			} else {
 				frame[member] = mixedAt(hidden[member], each, false)
@@ -265,4 +298,29 @@ func privateFrame(private any, top bool) any {
 		return kept
 	}
 	return private
+}
+
+// A row that names no project, issue or session is no record of a project: it is not mixed.
+func namesThePrivateRow(row any) bool {
+	encoded, _ := json.Marshal(row)
+	return strings.Contains(string(encoded), privateRow.project) || strings.Contains(string(encoded), privateRow.session)
+}
+
+func rowsByIDAlone(private any) []string {
+	lists := map[string]any{"the answer": private}
+	if frame, isFrame := private.(map[string]any); isFrame {
+		lists = frame
+	}
+	var members []string
+	for member, each := range lists {
+		rows, listed := each.([]any)
+		if !listed || len(rows) == 0 {
+			continue
+		}
+		if row, isRow := rows[0].(map[string]any); isRow && row["id"] == privateRowID && !namesThePrivateRow(row) {
+			members = append(members, member)
+		}
+	}
+	slices.Sort(members)
+	return members
 }
