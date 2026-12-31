@@ -2768,12 +2768,20 @@ A person can end the repeated line with an edit or move that writes the issue's 
   Both listing passes contribute their committed duration and end to the timer's rest, just as a fact's pass does.
   `began` is when the pass began, under the fact lock, and `duration` runs from then to its commit (integer nanoseconds in the JSON log).
   `paid` is the count of passes owed since the daemon started, as the pass read it when it began: the pass pays every owe up to that count, whatever its `fact`, so no owed pass follows it until a fact owes again.
+  The exception is a parent whose child wait no pass has judged: it has open children, does not wait on them yet, and either no reading of its Dispatch plan has succeeded at its current revision, or it already started and its step-based plan keeps the wait.
+  While such a parent is not resting, a pass other than the owed pass pays nothing (its `paid` is the count already paid when it began) and, when nothing is owed, owes one pass, so the owed pass reads the parent's plan and judges or settles the wait.
+  The owed pass always pays. A parent it leaves unjudged, because Dispatch failed the read or the wait could not be settled, rests: 2 s after the first such owed pass, doubling each time up to 5 min, and a pass is owed again when the rest ends. One parent's rest holds up no other parent.
+  A parent leaves only after a reading of it succeeds, or once it no longer matches: its last child closed, it waits on its children, or it left the workflow. A task-form plan is judged once for each revision of the parent.
+  The daemon keeps these parents in memory: after a restart, the first pass that reads the line finds them again, at the cost of one more Dispatch read for each.
   `reads` counts the reads of the project's live records the pass's fact or listing made, never a read outside the applied operation such as the state route's, `paused` is true where the project's pause stopped the pass before its promotion (such a pass reads the project only to judge the admission block, where it pays the owe of a fact that wrote records), and `admitted` and `released` count the issues it admitted and the slots it released.
   A pass whose transaction rolled back writes no line.
 - **`admission: the owed pass failed; the pass stays owed`** (a warning with `error` and `failures`).
   The daemon could not apply its owed admission pass: `error` says why, and `failures` counts the owed pass's failures in a row.
   The pass stays owed, and the daemon applies it again once the rest after the failure has passed, which counts the time the failed apply took as it counts a committed pass's `duration`.
-  While `failures` grows no owed pass commits, and an issue that a fact made ready waits for the pass of a fact that keeps its own, such as the controller tick's, which pays what is owed.
+  While `failures` grows no owed pass commits, and an issue that a fact made ready waits for the pass of a fact that keeps its own, such as the controller tick's, which pays what is owed unless a parent's child wait is still unjudged.
+- **`admission: the owed pass still leaves the child wait of a parent unjudged; it gives up waiting longer and tries it again every rest`** (a warning with `issue`, `tries` and `rest`).
+  The owed pass left the parent `issue` unjudged `tries` times in a row, so its rest reached its cap of 5 min (`rest`): Dispatch keeps failing the read of its plan, or its wait cannot be settled, for example because the parent is held or its tree is not running.
+  The daemon logs the line once for each parent, and the owed pass tries the parent again each time its rest ends.
 - **The Envoy listener published no settlement event for a head.** Check the head's CI state in Dispatch.
   The Envoy listener's logs show whether it published a settlement for that head.
   Look in the logs of every listener pod of the machine: only the pod that held the delivery lease then

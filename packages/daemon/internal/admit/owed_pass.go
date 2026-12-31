@@ -57,30 +57,6 @@ func startFact(fact intake.Fact, now time.Time) factRun {
 
 type factReadsKey struct{}
 
-// factReads is what one fact read. lists counts its reads of the live issues. leavesChildWait says
-// that the fact's latest line reading still leaves a parent's child wait for a later pass: the parent
-// has open children and does not wait on them yet, and either the fact holds no current Dispatch
-// reading of the parent (only that reading says whether the parent's plan keeps the wait), or the
-// parent already started and its step-based reading keeps the wait, which only settleRetainedTrees
-// moves. A pass inside the admission transaction does not run settleRetainedTrees; a pass outside it
-// that moves the parent reads the line again, and that later reading clears the mark. A marked pass
-// leaves the debt it saw to the owed pass, which reads every live issue first and settles the
-// retained trees.
-type factReads struct {
-	lists           int
-	leavesChildWait bool
-}
-
-func withFactReads(ctx context.Context) context.Context {
-	return context.WithValue(ctx, factReadsKey{}, new(factReads))
-}
-
-func setLeavesChildWait(ctx context.Context, leaves bool) {
-	if reads, ok := ctx.Value(factReadsKey{}).(*factReads); ok {
-		reads.leavesChildWait = leaves
-	}
-}
-
 type passRun struct {
 	report      PassReport
 	paidAtBegin uint64
@@ -93,8 +69,8 @@ type passRun struct {
 }
 
 func (a *Admission) liveIssues(ctx context.Context, tx pgx.Tx) ([]record.Issue, error) {
-	if reads, ok := ctx.Value(factReadsKey{}).(*factReads); ok {
-		reads.lists++
+	if reads, ok := ctx.Value(factReadsKey{}).(*int); ok {
+		*reads++
 	}
 	return a.store.LiveIssues(ctx, tx, a.project)
 }
@@ -195,13 +171,8 @@ func (a *operation) endFact(ctx context.Context) {
 		a.oweOnce(ctx, a.fact.wrote, a.fact.repairs)
 	}
 	if run := a.fact.pass; run != nil {
-		if reads, ok := ctx.Value(factReadsKey{}).(*factReads); ok {
-			run.reads = reads.lists
-			// The owed pass pays even so: it read every live issue it could and settled what it
-			// could, and one more owed pass would do the same, so keeping its debt would only repeat it.
-			if reads.leavesChildWait && !a.fact.owedPass {
-				run.report.Paid = run.paidAtBegin
-			}
+		if reads, ok := ctx.Value(factReadsKey{}).(*int); ok {
+			run.reads = *reads
 		}
 		afterCommitBeforeNextFact(ctx, func() { a.passed(run) })
 		afterCommit(ctx, func() { a.logPass(run) })
@@ -314,8 +285,16 @@ func (a *Admission) oweDebt(wrote, repairs bool) {
 
 func (a *Admission) passed(run *passRun) {
 	run.report.Ended = a.now()
-	report := run.report
 	a.mu.Lock()
+	var rests []parentRest
+	if run.report.Owed {
+		rests = a.restUnjudged()
+	}
+	due := a.unjudgedDue()
+	if due && !run.report.Owed {
+		run.report.Paid = run.paidAtBegin
+	}
+	report := run.report
 	a.paid = max(a.paid, report.Paid)
 	if !report.Began.Before(a.lastPass.Began) {
 		a.lastPass = report
@@ -323,10 +302,15 @@ func (a *Admission) passed(run *passRun) {
 	if !report.Began.Before(a.unsettled.Began) {
 		a.unsettled = PassReport{}
 	}
-	timer := a.owedTimer
+	owe := due && a.owed <= a.paid
+	timer, after := a.owedTimer, a.unjudgedRestAfter
 	a.mu.Unlock()
 	if timer != nil {
 		timer.Passed(report)
+	}
+	a.startRests(rests, after)
+	if owe {
+		a.owe(false)
 	}
 }
 

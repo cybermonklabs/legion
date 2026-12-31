@@ -72,6 +72,10 @@ type Admission struct {
 	answeredReadArmed    bool
 	answeredReadAfter    func(time.Duration, func())
 
+	unjudged          map[string]*unjudgedParent
+	childWaitsJudged  map[string]childWaitJudgement
+	unjudgedRestAfter func(time.Duration, func())
+
 	waitsLogged map[string][]string
 	waitsPass   uint64
 
@@ -307,12 +311,12 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 	return &Admission{store: store, engine: engine, cap: cap, project: project, log: log, now: time.Now, barrier: intake.NoBarrier(),
 		stalledTreeNotice: config.DefaultStalledTreeNotice,
 		pending:           make(map[string]heldSummary), unclassifiedLogged: make(map[string]uint64),
-		waitsLogged: make(map[string][]string), answeredReadAfter: afterFunc}
+		waitsLogged: make(map[string][]string), answeredReadAfter: afterFunc, unjudgedRestAfter: afterFunc}
 }
 
 func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	op := &operation{Admission: a, fact: startFact(fact, a.now())}
-	ctx = withFactReads(ctx)
+	ctx = context.WithValue(ctx, factReadsKey{}, new(int))
 	switch read := fact.(type) {
 	case intake.RankOrder:
 		if read.Project != a.project {
@@ -919,7 +923,7 @@ func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake
 		name = "admit.Reconcile"
 	}
 	op.fact = factRun{name: name, repairs: true, began: a.now()}
-	ctx = withFactReads(ctx)
+	ctx = context.WithValue(ctx, factReadsKey{}, new(int))
 	var rankInputs []rankInput
 	if boot {
 		rankInputs = []rankInput{bootRankInput}
@@ -3052,21 +3056,25 @@ func (a *Admission) lineFacts(ctx context.Context, tx pgx.Tx, issues []record.Is
 	if a.taskAdmission == nil {
 		return facts, nil
 	}
-	leaves := false
+	a.mu.Lock()
+	remembered := a.childWaitsJudged
+	a.mu.Unlock()
+	judged := make(map[string]childWaitJudgement)
+	facts.UnjudgedParents = make(map[string]struct{})
 	for _, issue := range issues {
-		_, first := record.ChildWaitsOf(facts)[issue.Key]
-		_, started := facts.StartedParentWaits[issue.Key]
-		unwaited := !issue.WaitsOnChildren() && (first || started)
-		if a.usesLegacyChildWaits(ctx, issue) {
-			leaves = leaves || started && unwaited
-			continue
+		judgement, known := judgedChildWait(ctx, issue, remembered)
+		if known {
+			judged[issue.Key] = judgement
 		}
-		if _, known := knownTaskAdmission(ctx, issue); !known && unwaited {
-			leaves = true
+		if leavesChildWaitUnjudged(issue, facts, judgement, known) {
+			facts.UnjudgedParents[issue.Key] = struct{}{}
 		}
-		facts.SuppressImplicitChildWaits(issue)
+		if !a.usesLegacyChildWaits(ctx, issue) {
+			facts.SuppressImplicitChildWaits(issue)
+		}
 	}
-	setLeavesChildWait(ctx, leaves)
+	unjudged := facts.UnjudgedParents
+	afterCommitBeforeNextFact(ctx, func() { a.rebuildUnjudged(unjudged, judged) })
 	return facts, nil
 }
 
