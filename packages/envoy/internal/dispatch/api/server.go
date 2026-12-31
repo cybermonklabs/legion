@@ -17,7 +17,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/semaphore"
 
 	"github.com/sjawhar/envoy/clock"
@@ -428,7 +427,7 @@ func (s *server) background() Background {
 		RunRankOrders:             s.runRankOrders,
 		RunCheckStates:            s.runCheckStates,
 		PostSystemMessage:         s.postSystemMessage,
-		QueueUndelivered:          s.queueUndelivered,
+		Undelivered:               undeliveredWriter{server: s},
 		RelayIntent:               s.relayIntent,
 		TimeAuth:                  s.timeAuth,
 		AskAtCommit:               s.askAtLinkCommit,
@@ -489,7 +488,7 @@ type Background struct {
 	// the events that an older build noted as undelivered to a role with it
 	// (internal/dispatch/outbox, postUndeliveredNotes).
 	PostSystemMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
-	// QueueUndelivered queues the comment about end, a send to a role that ended undelivered in tx, a
+	// Undelivered queues the comment about end, a send to a role that ended undelivered in tx, a
 	// transaction that the caller opened (queueUndelivered). It locks the issue or the document that
 	// the comment goes to, and the caller commits tx through the model.CommitComment it answers, so
 	// the end and its comment are stored together or not at all. It answers nil where no comment
@@ -497,8 +496,8 @@ type Background struct {
 	// document is gone, or another attempt of it for the role is on its way or arrived, and, with one
 	// Error line, where the event's row or its document is gone or the event is of neither an issue
 	// nor a document. The relay calls it for the posts it ends, and Dispatch's outbox for the ends it
-	// writes (outbox.Deps.QueueUndelivered).
-	QueueUndelivered func(ctx context.Context, tx pgx.Tx, end rolesend.End) (model.CommitComment, error)
+	// writes (outbox.Deps.Undelivered).
+	Undelivered rolesend.UndeliveredWriter
 	// RelayIntent relays one delivery intent (model.DeliveryIntent) that a write of this API
 	// committed: it sends the intent's post to its addressee through the Envoy listener, and
 	// settles the intent and its attempt on the answer in a transaction whose last statement before

@@ -54,8 +54,24 @@ func normalizeTaskPullRequests(ctx context.Context, q store.Queryer, issue strin
 	return inherited, len(tasks), nil
 }
 
+type originalTaskPulls map[report.ResultPullRequest]originalTaskPull
+
+type originalTaskPull struct {
+	head delivery.PullRequestHead
+	err  error
+}
+
+func (pulls originalTaskPulls) read(ctx context.Context, s *server, ref report.ResultPullRequest) (delivery.PullRequestHead, error) {
+	pull, held := pulls[ref]
+	if !held {
+		pull.head, pull.err = s.Deps.Attributor.ReadOriginalTaskPull(ctx, s.Deps.Store.Pool, s.Deps.GitHub, ref.Repository, ref.Number, s.Clock().Now())
+		pulls[ref] = pull
+	}
+	return pull.head, pull.err
+}
+
 func (s *server) prepareTaskPullRequests(ctx context.Context, issue, callerProject string, tasks []workflowstore.PlanTask,
-	prepareSlots func([]workflowstore.PlanTask),
+	pulls originalTaskPulls, prepareSlots func([]workflowstore.PlanTask),
 ) (taskPullReads, error) {
 	pool := s.Deps.Store.Pool
 	inherited, until, normalizeErr := normalizeTaskPullRequests(ctx, pool, issue, tasks)
@@ -97,7 +113,7 @@ func (s *server) prepareTaskPullRequests(ctx context.Context, issue, callerProje
 		if headKnown && current.Identified() {
 			continue
 		}
-		pull, err := s.Deps.Attributor.ReadOriginalTaskPull(ctx, pool, s.Deps.GitHub, ref.Repository, ref.Number, s.Clock().Now())
+		pull, err := pulls.read(ctx, s, ref)
 		if err != nil || pull.VerifiedHeadRepository == "" {
 			if headKnown {
 				return reads, unidentifiedTaskPull(task, ref.Repository)
