@@ -10,9 +10,13 @@ import "slices"
 // narrows every project it reaches or only the private ones (CredentialCovers): a restricted
 // member's list narrows every one, and so does a results token's one project, the project of the CI
 // run it was minted for (api's withinProjectScope).
+//
+// Unseen is whether the person the credential acts for does not see the project it lists, so its
+// list lets it reach no private project.
 type Credential struct {
 	Listed     []string
 	Restricted bool
+	Unseen     bool
 }
 
 // CredentialCovers is the one statement of what a credential's list decides (R3): whether cred's
@@ -46,7 +50,7 @@ type Credential struct {
 // seesAnswerProject calls it, through listedCredential, for the checks a result's check value
 // matches (resolveCheck) and for a result's check when the server retries or writes it.
 func CredentialCovers(cred Credential, project string, private bool) bool {
-	listed := slices.Contains(cred.Listed, project)
+	listed := slices.Contains(cred.Listed, project) && !(private && cred.Unseen)
 	if cred.Restricted && len(cred.Listed) > 0 {
 		return listed
 	}

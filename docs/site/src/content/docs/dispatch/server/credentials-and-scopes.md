@@ -112,6 +112,8 @@ The parent-status rule also covers child status and root backlog moves in listed
 ## Project scope
 
 A write to a project's object by a broker token of project scope `named`, or of results alone, that names one project is refused where its target resolves to no project, or to nothing.
+A token that acts for a person is refused the same way where its target is in a private project that the person does not see, although the token names that project.
+A results token and a Legion daemon's own token write for the project, so the person that their entry names does not matter there.
 A personal token that lists one project, or a person's own broker token of project scope `person`, is not refused there.
 The project check gives a missing target and an out-of-list private target one refusal, so the refusal itself does not disclose that private object.
 Check the body's project, parent and dependency targets before resolving an imported issue or running a near-copy check, so a rejected private target neither exposes an existing issue nor leaves a check record.
