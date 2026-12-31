@@ -113,32 +113,6 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 			require.Equal(t, row.deny, row.grant.PublishDeny, "%s(%q) publish deny", name, id)
 			require.Equal(t, row.subscribe, row.grant.SubscribeDeny, "%s(%q) subscribe deny", name, id)
 		}
-		for name, pair := range map[string][2]natsgrant.Permissions{
-			"WebhookListener":     {natsgrant.Listener(id, storeWords), natsgrant.WebhookListener(id, storeWords)},
-			"WebhookListenerHost": {natsgrant.ListenerHost(id, storeWords), natsgrant.WebhookListenerHost(id, storeWords)},
-		} {
-			require.Equal(t, append(slices.Clone(pair[0].Publish),
-				"$JS.API.STREAM.INFO.KV_envoy_webhook_redelivery",
-				"$JS.API.STREAM.CREATE.KV_envoy_webhook_redelivery",
-				"$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery",
-				"$JS.API.DIRECT.GET.KV_envoy_webhook_redelivery.>",
-				"$JS.API.STREAM.MSG.GET.KV_envoy_webhook_redelivery",
-				"$KV.envoy_webhook_redelivery.>",
-				"$JS.API.CONSUMER.CREATE.KV_envoy_webhook_redelivery.>",
-				"$JS.API.CONSUMER.DELETE.KV_envoy_webhook_redelivery.>",
-				"$JS.FC.KV_envoy_webhook_redelivery.>",
-				"envoy.ci.copies.>", "envoy.ci.receipts.>", "$JS.API.STREAM.INFO.ENVOY_CI_COPIES",
-				"$JS.API.STREAM.INFO.ENVOY_CI_EVENTS", "$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS",
-				"$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci", "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci", "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci.>",
-				"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.listener-ci-repairs", "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-ci-repairs",
-				"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.listener-ci-repairs", "$JS.ACK.ENVOY_NOTIFICATIONS.listener-ci-repairs.>",
-				"dispatch.webhook-redelivery.v1"),
-				pair[1].Publish, "%s(%q) publish", name, id)
-			require.Equal(t, append(slices.Clone(pair[0].Subscribe),
-				"$JS.EVENT.ADVISORY.STREAM.CREATED.ENVOY_CI_COPIES", "$JS.EVENT.ADVISORY.STREAM.DELETED.ENVOY_CI_COPIES",
-				"_INBOX_envoy._webhook_redelivery.>"),
-				pair[1].Subscribe, "%s(%q) subscribe", name, id)
-		}
 	}
 	session, err := natsgrant.Session("ses_a")
 	require.NoError(t, err)

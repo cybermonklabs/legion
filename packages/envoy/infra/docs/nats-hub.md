@@ -1506,6 +1506,14 @@ rendered user of every hub with a `dispatchMachineId` user and replaces such a h
 the outage below, and a hub without one keeps its VM. A clustered hub reloads its users instead
 ([A reload, not a replacement](#a-reload-not-a-replacement)).
 
+The release that adds the ACP relay adds the publishes `envoy.acp.*.open` and `envoy.acp.*.down.*`
+and the subscribe `envoy.acp.*.up.*` to `DispatchPermissions` alone, and to the grant that the auth
+service gives a session (`natsgrant.Session`) the other end for that session; it changes the
+rendered user of every hub with a `dispatchMachineId` user and replaces such a hub's VM once, with
+the outage below, and a hub without one keeps its VM. A clustered hub reloads its users instead
+([A reload, not a replacement](#a-reload-not-a-replacement)). A session gets its new grant from the
+auth service of that release when it next connects.
+
 The release that grants the listeners their account replies adds the subscribe
 `_INBOX_envoy.listener.<machine id>.<word>.>` (`natsgrant.ListenerAccountReplyPrefix`) for each
 store account's word to `ListenerPermissions`, and so to `ListenerHostPermissions` and

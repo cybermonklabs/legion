@@ -45,7 +45,7 @@ func TestEachJobStartsOnlyInTheRolesOfItsRow(t *testing.T) {
 	api = append(api, "change planner")
 	worker := []string{
 		"keyword fill", "outbox publisher", "embedding queue", "key fill", "session tuples", "meaning vectors fill",
-		"meaning vector index build", "search items worker", "file text extractor", "search counts", "search index build", "index retirement", "search index compaction",
+		"meaning vector index build", "search items worker", "file text extractor", "search counts", "anchor artifact spelling fill", "search index build", "index retirement", "search index compaction",
 		"owed index build", "merge window journal prune",
 		"search upkeep", "search upkeep recount",
 		"settlement resumption", "term statistics refresh", "task progress reconciliation", "reference excerpt reconciliation",

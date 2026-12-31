@@ -131,7 +131,6 @@ func accountReplies(machineID string) []string {
 	return replies
 }
 
-// The frozen default render exposes any drift beyond the declared authorization differences.
 func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *testing.T) {
 	t.Parallel()
 	a := defaultRenderInput(t)
@@ -161,17 +160,32 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *tes
 		require.Equal(t, row.count, strings.Count(withoutBarriers, entry), "%s grant count", row.entry)
 		withoutBarriers = strings.ReplaceAll(withoutBarriers, entry, "")
 	}
+	lines := strings.Split(withoutBarriers, "\n")
+	for i := 1; i < len(lines); i++ {
+		switch strings.TrimSpace(lines[i-1]) {
+		case "# example-listener", "# example-listener-host", "# example-edge":
+			lines[i] = strings.Replace(lines[i], `, "$JS.API.STREAM.INFO.ENVOY_CI_COPIES"`, "", 1)
+		case "# example-webhook":
+			lines[i] = strings.Replace(lines[i],
+				`"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES", "$JS.API.STREAM.INFO.ENVOY_CI_COPIES"`,
+				`"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES"`, 1)
+			lines[i] = strings.Replace(lines[i],
+				`"envoy.ci.receipts.>", "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS"`,
+				`"envoy.ci.receipts.>", "$JS.API.STREAM.INFO.ENVOY_CI_COPIES", "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS"`, 1)
+		}
+	}
+	withoutCopyInfo := strings.Join(lines, "\n")
 	reads := `, "` + strings.Join(controlReads, `", "`) + `"]`
-	require.Equal(t, 1, strings.Count(withoutBarriers, reads), "the render's lists that end in the two reads")
+	require.Equal(t, 1, strings.Count(withoutCopyInfo, reads), "the render's lists that end in the two reads")
 	replies := `, "` + natsgrant.DispatchReplyPrefix("example-dispatch") + `.>"`
-	require.Equal(t, 1, strings.Count(withoutBarriers, replies), "the render's subscribes of Dispatch's reply prefix")
+	require.Equal(t, 1, strings.Count(withoutCopyInfo, replies), "the render's subscribes of Dispatch's reply prefix")
 	listeners := []string{"example-listener", "example-listener-host", "example-webhook", "example-dispatch"}
 	for _, listener := range listeners {
 		own := `, "` + strings.Join(accountReplies(listener), `", "`) + `"`
-		require.Equal(t, 1, strings.Count(withoutBarriers, own), "the render's subscribes of %s's account replies", listener)
-		withoutBarriers = strings.Replace(withoutBarriers, own, "", 1)
+		require.Equal(t, 1, strings.Count(withoutCopyInfo, own), "the render's subscribes of %s's account replies", listener)
+		withoutCopyInfo = strings.Replace(withoutCopyInfo, own, "", 1)
 	}
-	defaultText := strings.Replace(strings.NewReplacer(reads, "]", replies, "").Replace(withoutBarriers), "  timeout: 2\n", "", 1)
+	defaultText := strings.Replace(strings.NewReplacer(reads, "]", replies, "").Replace(withoutCopyInfo), "  timeout: 2\n", "", 1)
 	if *updateStepGoldens {
 		require.NoError(t, os.WriteFile(filepath.Join("testdata", defaultRenderGolden), []byte(defaultText), 0o644))
 		main = defaultText

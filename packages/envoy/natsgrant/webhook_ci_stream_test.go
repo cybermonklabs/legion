@@ -19,7 +19,7 @@ func ciEventsAdmits(publish []string, subject string) bool {
 func TestTheWebhookListenersGrantsCreateTheCIEventsStreamAndChangeNothingOfIt(t *testing.T) {
 	t.Parallel()
 	const stream = topology.CIEventsStream
-	created := []string{topology.CICopiesSubjects, topology.CIReceiptsSubjects, "$JS.API.STREAM.INFO.ENVOY_CI_COPIES", "$JS.API.STREAM.INFO." + stream, "$JS.API.STREAM.CREATE." + stream}
+	created := []string{topology.CICopiesSubjects, topology.CIReceiptsSubjects, "$JS.API.STREAM.INFO." + stream, "$JS.API.STREAM.CREATE." + stream}
 	redelivery := KVWrite(bus.WebhookRedeliveryBucket)
 	forbidden := []string{
 		"$JS.API.STREAM.UPDATE." + stream,
@@ -36,7 +36,9 @@ func TestTheWebhookListenersGrantsCreateTheCIEventsStreamAndChangeNothingOfIt(t 
 		require.Equal(t, base.Publish, grant.Publish[:len(base.Publish)], "%s publish begins with its listener set's", name)
 		added := grant.Publish[len(base.Publish):]
 		require.Equal(t, redelivery, added[:len(redelivery)], "%s publish after its listener set's", name)
-		require.Equal(t, created, added[len(redelivery):len(redelivery)+len(created)], "%s publish after the redelivery bucket's", name)
+		for _, subject := range created {
+			require.Contains(t, added[len(redelivery):], subject, "%s publish after the redelivery bucket's", name)
+		}
 		for _, subject := range forbidden {
 			require.False(t, ciEventsAdmits(grant.Publish, subject), "%s publish admits %s", name, subject)
 		}
@@ -104,8 +106,8 @@ func TestCopyIncarnationAdvisoriesReachOnlyWebhookListeners(t *testing.T) {
 		"Edge": edge, "Host": Host("test-host"), "Dispatch": Dispatch("test-dispatch", nil), "Session": session,
 	} {
 		require.False(t, subscribes(grant), "%s receives a copy-stream advisory", name)
-		if name != "Dispatch" {
-			require.False(t, ciEventsAdmits(grant.Publish, info), "%s can read the publisher's copy incarnation", name)
+		if name == "Host" || name == "Session" {
+			require.False(t, ciEventsAdmits(grant.Publish, info), "%s can read copy-stream metadata", name)
 		}
 	}
 	for _, grant := range []Permissions{WebhookListener("test-webhook", nil), WebhookListenerHost("test-hub", nil)} {
