@@ -121,12 +121,12 @@ func listingQueryAtCut(filters, projectFilter, order string, paged bool) string 
 	)`, order, param(), param())
 	}
 	reads := listingReadsAtCut
-	return `with recursive ` + reads.filterTerms + `, ` + issuePriorityFilterTermsAtCut(rows, cut, projectFilter) + `, matched as (
+	return `with recursive ` + reads.filterTerms + `, ` + core.IssuePriorityFilterTermsAtCut(rows, cut, projectFilter) + `, matched as (
 		select i.key, i.status, i.rank, i.created_at
 		from ` + rows + ` i
 		` + filters + `
 	)` + pageTerms + `, built as (
-		select ` + issueListRowColumns + inPage + `
+		select ` + core.IssueListRowColumns + inPage + `
 		from ` + listed + ` cross join lateral (select one.* from issues one where one.key = ` + listed + `.key offset 0) i
 	), subjects as (
 		select key from built
@@ -159,20 +159,16 @@ var listingReadsAtCut = listingReads{
 	filterTerms:   core.PrioritiesLiveAtCutTerm + `, ` + issueAdvancesFilterTermsAtCut,
 	advancesTerms: issueAdvancesTermsOn(listingChainAtCut, core.IssueAdvancesLiveAtCut),
 	walk:          refs.IssueChainTermByKey(listingChainAtCut, "built i", nil) + `, `,
-	valueTerms: issueComponentsTermsAtCutOn(listingChainAtCut) + `, ` + refs.IssueRepoTermsOn(listingChainAtCut) + `, ` +
+	valueTerms: core.IssueComponentsTermsAtCutOn(listingChainAtCut) + `, ` + refs.IssueRepoTermsOn(listingChainAtCut) + `, ` +
 		refs.IssuePriorityTermsOn(listingChainAtCut),
 	values: listingValuesWalked,
 }
-
-const issueListRowColumns = `i.key, i.project_key, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
-		       i.repo, i.due_date, i.assignee, i.route, i.updated_at, i.last_seq, i.created_by, i.created_at,
-		       i.claimed_by, i.claimed_at, i.tasks_done, i.tasks_total, i.closed_at`
 
 const issueListFilters = `where ` + issueListProjectFilter + issueListFilterTerms
 
 var issueListStoredFilters = strings.Replace(issueListFilters, core.IssueListPriorityFilter, issueListPriorityFilterStored, 1)
 
-var issueListFiltersAtCut = strings.Replace(issueListFilters, core.IssueListOpenFilter, issueListOpenFilterAtCut, 1)
+var issueListFiltersAtCut = strings.Replace(issueListFilters, core.IssueListOpenFilter, core.IssueListOpenFilterAtCut, 1)
 
 const issueListFiltersParameters = 17
 
@@ -187,8 +183,6 @@ const (
 
 const (
 	issueListProjectFilter = `($1 = '' or i.project_key = $1)`
-
-	issueListOpenFilterAtCut = `(not $6::boolean or i.open)`
 )
 
 const (
@@ -224,19 +218,6 @@ var issueAdvancesFilterTermsStored = `advances_originating as (
 		` + core.PriorityMembersLive + `
 		where not $15::boolean and ($12::boolean or $13::boolean) and m.priority_id <> all($11::text[])
 	)`
-
-func issuePriorityFilterTermsAtCut(rows, cut, projectFilter string) string {
-	return `priority_candidates as (
-		select i.key, i.parent_key, i.priority from ` + rows + ` i
-		where (cardinality($7::smallint[]) > 0 or $8::boolean) and i.priority is null
-		  and ` + projectFilter + ` and ` + issueListOpenFilterAtCut + `
-	), ` + refs.IssuePriorityTermsOverRows("priority_candidates", "priority_inherited",
-		`join public.issues present_parent on present_parent.key = c.parent_key`+
-			asof.IssueThen("present_parent", cut, "p", "key", "parent_key", "priority")) + `, priority_none as (
-		select s.key from priority_candidates s
-		where $8::boolean and not exists (select 1 from priority_inherited p where p.key = s.key)
-	)`
-}
 
 const issueSummaryPrimaryArtifactJoin = `left join (
 		select a.issue_key, a.id::text as id
@@ -435,7 +416,11 @@ func (s *Server) FinishIssueListing(w http.ResponseWriter, r *http.Request, issu
 		if paged {
 			prefix = "/issues"
 		}
-		if err := s.issueSummariesAtTheCut(r.Context(), issues, prefix); err != nil {
+		listed := make([]*displaymodel.IssueSummary, len(issues))
+		for index := range issues {
+			listed[index] = &issues[index]
+		}
+		if err := s.IssueSummariesAtTheCut(r.Context(), listed, asof.ElementsOf(prefix)); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return false
 		}
@@ -750,14 +735,6 @@ func writeIssueSummaryJSON(w *entryJSON, issue *displaymodel.IssueSummary) {
 		w.out = append(w.out, tree...)
 	}
 	w.out = append(w.out, '}')
-}
-
-func (s *Server) QueryListingAtCut(ctx context.Context, listQuery string, arguments []any, scan func(pgx.Rows) error) error {
-	batch := &pgx.Batch{}
-	store.QueueLocalSetting(batch, "plan_cache_mode", "force_custom_plan")
-	store.QueueLocalSetting(batch, "enable_material", "off")
-	batch.Queue(listQuery, arguments...).Query(scan)
-	return s.Deps.Store.Pool.SendBatch(ctx, batch).Close()
 }
 
 func (s *Server) ScanIssueSummaries(ctx context.Context, listQuery string, arguments []any) ([]displaymodel.IssueSummary, error) {

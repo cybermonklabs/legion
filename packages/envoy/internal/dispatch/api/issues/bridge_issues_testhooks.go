@@ -71,7 +71,7 @@ type IssueListReadFieldsForTest struct {
 	Tx pgx.Tx
 }
 
-const IssueListRowColumnsForTest = issueListRowColumns
+const IssueListRowColumnsForTest = core.IssueListRowColumns
 
 type IssueMapArrowForTest = issueMapArrow
 

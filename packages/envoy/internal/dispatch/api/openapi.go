@@ -124,7 +124,13 @@ func openAPIDocumentPathOf(version core.ApiVersion) string {
 }
 
 var openAPIRequiresAtACut = map[string]string{
+	"GET /api/v2/issues": "its rows have the type of the web app's Board rows, where route_status, route_holder and " +
+		"route_status_reason are always there",
+	"GET /api/v2/issues/{key}": "it shares types with the web app's Board rows, where components.ids is always there, and " +
+		"with the dispatch command's Inbox rows, where anchor.block_id is always there",
 	"GET /api/v2/me/inbox": "the web app reads each of the counts as a number that is always there",
+	"GET /api/v2/projects/{key}/issues": "the web app's Board hands its rows on as a type where route_status, route_holder " +
+		"and route_status_reason are always there",
 }
 
 type openAPIEmitter struct {
