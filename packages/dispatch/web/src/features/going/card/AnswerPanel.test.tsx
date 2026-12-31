@@ -346,6 +346,24 @@ test("an answer that says it answers from general knowledge keeps that one line 
   }
 });
 
+test("an ended short answer says in its foot how many items it read and how long it took", () => {
+  draw(
+    { ...answerOf([text("Two are open."), end(6)]), tookMs: 4_200 },
+    {
+      onOpenInPanel: () => undefined,
+    }
+  );
+  expect(screen.getByTestId("going-answer-foot").textContent).toBe(
+    "Short answer · read 6 items · in 4 s"
+  );
+  cleanup();
+  draw(answerOf([text("One is open."), end(1)]));
+  expect(screen.getByTestId("going-answer-foot").textContent).toBe("Short answer · read 1 item");
+  cleanup();
+  draw(answerOf([text("Two are open.")]), { onStop: () => undefined });
+  expect(screen.queryByTestId("going-answer-foot")).toBeNull();
+});
+
 test("an answer waiting on the model service says until when, and its next text ends the wait", () => {
   const until = new Date(Date.now() + 60 * 60 * 1000).toISOString();
   const waiting = answerOf([{ data: { until }, event: GOING_EVENT_WAIT }]);
