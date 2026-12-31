@@ -49,7 +49,7 @@ import { MountedLiveViews } from "./features/agent-view/MountedLiveViews";
 import { clampColumnWidth, DEFAULT_COLUMN_WIDTH } from "./features/agent-view/workspace-width";
 import { legacyPinnedIds, useAgentPinWrite } from "./features/agents/pins";
 import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversation/unsent-drafts";
-import { lineSavesAnswered, unsentLines } from "./features/conversation-tree/kept-lines";
+import { unsentLines } from "./features/conversation-tree/kept-lines";
 import { useConversationHere } from "./features/conversation-tree/tree-here";
 import { TextAskBlockCard } from "./features/doc/AskBlockCard";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
@@ -964,8 +964,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
       onSignOut={() => {
         if (askingTabs) return;
         setAskingTabs(true);
-        const elsewhere = lineSavesAnswered(login).then(() => signIns.unsentElsewhere(login));
-        void elsewhere.then((elsewhere) => {
+        void signIns.unsentElsewhere(login).then((elsewhere) => {
           setAskingTabs(false);
           const unsent = new Map<string, string>();
           for (const { key, label } of [
