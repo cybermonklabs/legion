@@ -10,17 +10,55 @@ import (
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cicase"
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // TestedHead uses the reported commit or the confirmed launch revision when the report omits it.
+// A historical or imported report keeps this rule, since its completion is not now.
 func TestedHead(placement *report.Placement, commit string) string {
 	if commit != "" {
 		return commit
 	}
 	return placement.Revision
+}
+
+// CompletionHead is the commit whose checks decide a testing report that arrives now: the commit
+// it names, or else the current head of the launch's own pull request. A pull request that a
+// repository rename or reuse put under the launch's name is not the launch's own.
+func (w *TaskWorkflow) CompletionHead(placement *report.Placement, commit string) string {
+	if commit == "" && placement.PullRequest > 0 {
+		if pull := w.Pull(placement.Repository, placement.PullRequest); pull != nil && commitid.Valid(pull.Head) && !commitid.Zero(pull.Head) {
+			facts := w.pullFacts(pull)
+			if (report.ResultPullRequest{RepositoryID: placement.RepositoryID, PullID: placement.PullID}).MatchesIdentity(facts.repositoryID, facts.pullRequestID) {
+				return pull.Head
+			}
+		}
+	}
+	return TestedHead(placement, commit)
+}
+
+// testedHead is the commit whose checks decide a's stored report. A report stored before Dispatch
+// recorded that commit falls back to TestedHead.
+func testedHead(a *TaskAttempt, placement *report.Placement) string {
+	if a.TestedCommit != "" {
+		return a.TestedCommit
+	}
+	return TestedHead(placement, a.Report.Commit)
+}
+
+// checkedCommit is the commit a checking task's current report stands on: the commit it names, or
+// for a testing report that names none, the commit Dispatch tested.
+func checkedCommit(a *TaskAttempt) string {
+	switch {
+	case a.Report == nil:
+		return ""
+	case a.Report.Commit != "":
+		return a.Report.Commit
+	}
+	return a.TestedCommit
 }
 
 func (w *TaskWorkflow) testingDecisionFinal(a *TaskAttempt) bool {
@@ -98,8 +136,8 @@ func (w *TaskWorkflow) protectedTestBasis(a *TaskAttempt) (protectedTestEvidence
 		return protectedTestEvidence{}, nil
 	}
 	placement := launch.Placement
-	head := TestedHead(placement, a.Report.Commit)
-	if head == "" || placement.Revision != "" && placement.Revision != head {
+	head := testedHead(a, placement)
+	if head == "" {
 		return protectedTestEvidence{}, nil
 	}
 	basis := protectedTestEvidence{Serial: a.CheckSerial, Agent: launch.Agent, Session: launch.Session}
@@ -174,7 +212,7 @@ func (w *TaskWorkflow) protectedTestChecksStand(basis protectedTestEvidence, del
 	if !known {
 		return false
 	}
-	waiting, failed := testingCheckVerdicts(set, ids)
+	waiting, failed, _ := testingCheckVerdicts(set, ids)
 	return !waiting && !failed
 }
 
@@ -234,7 +272,7 @@ func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedH
 		}
 		placement := latest.Placement
 		repository := placement.Repository
-		head := TestedHead(placement, a.Report.Commit)
+		head := testedHead(a, placement)
 		if pull := w.Pull(repository, placement.PullRequest); pull != nil {
 			repository = w.pullCheckRepository(pull)
 		}
@@ -260,15 +298,15 @@ func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedH
 		if !w.Open || !a.Current || latest.Retired || !PlanTask(a.Definition).Testing() || w.testingDecisionFinal(a) {
 			continue
 		}
-		decision, serial := w.TestingDecision(a, placement, a.Report.Commit, false)
+		decision, serial, tested := w.TestingDecision(a, placement, head, false)
 		if decision == report.TaskWaiting || serial < a.CheckSerial || !w.testingInputsMatchPlan(a) {
 			continue
 		}
-		outcome, err := w.taskOutcome(a, a.Report.Facts, decision, serial)
+		outcome, err := w.taskOutcome(a, a.Report.Facts, decision, serial, tested)
 		if err != nil || saved == outcome.decision && serial == a.CheckSerial {
 			continue
 		}
-		if err := w.RecordTaskDecision(ctx, tx, a, *a.Report, outcome.decision, outcome.serial, outcome.failed); err != nil {
+		if err := w.RecordTaskDecision(ctx, tx, a, *a.Report, outcome.decision, outcome.serial, outcome.failed, tested); err != nil {
 			return nil, err
 		}
 	}
@@ -547,7 +585,7 @@ func (w *TaskWorkflow) SettleReviewChecks(ctx context.Context, tx pgx.Tx, eviden
 		if pending {
 			continue
 		}
-		if err := w.RecordTaskDecision(ctx, tx, a, *a.Report, report.TaskPass, 0, nil); err != nil {
+		if err := w.RecordTaskDecision(ctx, tx, a, *a.Report, report.TaskPass, 0, nil, TestingResult{}); err != nil {
 			return nil, err
 		}
 		changed = unionTaskIDs(changed, []string{w.Slot(a.TaskKey).ID})

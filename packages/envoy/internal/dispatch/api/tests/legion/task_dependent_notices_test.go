@@ -150,6 +150,38 @@ func TestTaskInputFailureFromCheckSettlementOwesOneNotice(t *testing.T) {
 		source, apitest.TaskWorkflowHead, "failed", receipt.ID)
 }
 
+// A tester's failure that its checks trace to an input, with no failed_tasks named, tells the
+// running dependents of that input. Control: take the failed inputs only from failed_tasks, and no
+// notice is sent.
+func TestTaskTracedTesterFailureOwesNoticeToTheFailedInputsDependents(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": "left", "role": "implementer", "merges": false},
+		map[string]any{"id": "right", "role": "implementer", "merges": false},
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"left", "right"}},
+		map[string]any{"id": "dependent", "role": "reviewer", "needs": []string{"left"}})
+	producer := f.Worker(t, "session-implementer")
+	inputs := map[string]string{}
+	for _, task := range []string{"left", "right"} {
+		input := f.Take(t, task, f.Team)
+		f.ReportFor(t, input, f.ConfirmAt(t, input, producer, apitest.TaskWorkflowHead), producer,
+			report.Facts{Summary: "Input " + task, Commit: apitest.TaskWorkflowHead, Body: "{}"})
+		inputs[task] = input
+	}
+	dependent := f.Take(t, "dependent", f.Team)
+	worker := f.Worker(t, "session-dependent")
+	f.ConfirmAt(t, dependent, worker, apitest.TaskWorkflowHead)
+	attempt := f.Take(t, "test", f.Team)
+	tester := f.Worker(t, "session-tester")
+	binding := f.ConfirmAt(t, attempt, tester, apitest.TaskWorkflowHead)
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{
+		Check: "proof", State: "no", Reason: "fail", Version: 1}))
+	receipt := f.ReportFor(t, attempt, binding, tester, report.Facts{Summary: "Ran the shared pull request", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	f.RequireStoredDecision(t, receipt.ID, "fail")
+	assertTaskNoticeDeliveries(t, taskNoticeDeliveries(t, f), map[string]string{worker.Token: dependent},
+		inputs["left"], apitest.TaskWorkflowHead, "failed", receipt.ID)
+}
+
 func TestTaskAcceptanceDoesNotAnnounceAnAttestation(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(),
