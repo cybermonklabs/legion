@@ -4035,3 +4035,33 @@ def rights(root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch) -
     (root / "shut").chmod(0o555)
     yield stage
     (root / "shut").chmod(0o755)
+
+
+ENDS = """
+import _imp, gc, importlib._bootstrap, threading, time, incremental_watch as watch
+watch.install(own=[])
+class Garbage: pass
+gc.disable()
+left = Garbage(); left.itself = left
+left.lock = importlib._bootstrap._ModuleLockManager("some")
+left.lock.__enter__(); left.lock.__exit__(None, None, None)
+del left
+taken = threading.Event()
+def takes():
+    _imp.acquire_lock(); taken.set()
+    while True: time.sleep(1)
+threading.Thread(target=takes, daemon=True).start(); taken.wait()
+print("ends")
+"""
+
+
+def test_python_ends_though_a_stopped_thread_took_the_import_lock_with_it(
+    root: pathlib.Path,
+) -> None:
+    """Python stops each daemon thread where it stands, also within an import. What the watch asks
+    about the callers there leaves garbage with locks of modules, and to throw one of these away
+    takes the import lock."""
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
+    asked = [sys.executable, "-c", ENDS]
+    done = subprocess.run(asked, cwd=root, env=env, capture_output=True, text=True, timeout=30)
+    assert (done.returncode, done.stdout, done.stderr) == (0, "ends\n", "")

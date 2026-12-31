@@ -7,6 +7,7 @@ get a function of ours before their own, and `os.scandir` gives entries of ours.
 
 from __future__ import annotations
 
+import atexit
 import collections
 import _collections_abc
 import builtins
@@ -243,6 +244,13 @@ def install(host: tuple[str, ...]) -> None:
     _put_before_modules()
     _put_before_ends_of_imports()
     _put_before_variables()
+    # With all it needs, since the names of this module can be gone by then
+    atexit.register(
+        _imports_take_no_lock_as_python_ends,
+        importlib._bootstrap,
+        sys.is_finalizing,
+        types.SimpleNamespace,
+    )
 
 
 def put_back() -> None:
@@ -1152,6 +1160,21 @@ def _put_before_modules() -> None:
                     told.failed(error)
 
     _import_system._path_stat = _path_time = _path_stat
+
+
+def _imports_take_no_lock_as_python_ends(
+    bootstrap: Any, is_ending: Callable[[], bool], space: type[types.SimpleNamespace]
+) -> None:
+    """Python stops each daemon thread where it stands, also where that has the import lock, which
+    nobody can give back then. By what is asked here about the callers, the garbage collection
+    knows the frames of an import and can throw away the module locks in them as Python ends, and
+    Python takes the import lock for each one. The main thread is alone by then and needs none."""
+    real = bootstrap._imp
+    acquire, release = real.acquire_lock, real.release_lock
+    at_the_end = space(**vars(real))
+    at_the_end.acquire_lock = lambda: None if is_ending() else acquire()
+    at_the_end.release_lock = lambda: None if is_ending() else release()
+    bootstrap._imp = at_the_end
 
 
 def _put_before_ends_of_imports() -> None:
