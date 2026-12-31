@@ -42,7 +42,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		WritesContent: true,
 		IDs:           core.V2DocumentIDs(),
 		Refusals: core.DocumentWriteRefusals(core.PlanDocumentWriteRefusals(
-			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal, core.ArtifactNotDocumentRefusal,
+			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal, core.ArtifactNotDocumentRefusal, core.OwnerBusyRefusal,
 			core.DocumentPreconditionRefusal, core.QuoteAmbiguousRefusal, core.EditLostRefusal, core.TargetMissingRefusal, core.EarlierPageRefusedRefusal,
 			core.DeletedSinceReadRefusal, core.AskBlockRefusedRefusal, core.CiCheckRuleBrokenRefusal, core.CheckBranchesInvalidRefusal, core.DocumentPastSizeBoundRefusal,
 			core.AnsweredAskKeptRefusal,
@@ -54,7 +54,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.FindCrossesMarkedSpan, Code: apicode.FindCrossesSpan},
 			apicode.Refusal{Condition: apicode.InsertParentCannotHold, Code: apicode.InsertDoesNotFit},
 			apicode.Refusal{Condition: apicode.EditPreconditionMalformed, Code: apicode.InvalidPrecondition},
-			apicode.Refusal{Condition: apicode.ConditionalEditsQueued, Code: apicode.EditQueueFull},
 		)...),
 		RefusalForm: core.RefusalProblem,
 	}
