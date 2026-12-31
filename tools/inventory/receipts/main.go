@@ -651,6 +651,40 @@ func (r *packageRun) passedTree(pkg, name string) bool {
 		r.invocation.coversTree(name)
 }
 
+func missingSelectedReplacementTests(runs []*packageRun, pkg string, approval replacement) []string {
+	scopes := slices.Clone(approval.requiredTests)
+	for _, replacement := range approval.replacesSubtests {
+		scopes = append(scopes, replacement)
+	}
+	known := make(map[string]bool)
+	for _, run := range runs {
+		for _, scope := range scopes {
+			if !run.passedTree(pkg, scope) {
+				continue
+			}
+			known[scope] = true
+			parent := run.tests[scope]
+			for name, child := range run.tests {
+				if strings.HasPrefix(name, scope+"/") && child.start > parent.start && child.end < parent.end &&
+					child.problem() == "" && run.selected[testID{pkg, name}] {
+					known[name] = true
+				}
+			}
+		}
+	}
+	var missing []string
+	for name := range known {
+		for _, run := range runs {
+			if run.invocation.selectsTest(name) && run.tests[name] == nil {
+				missing = append(missing, name)
+				break
+			}
+		}
+	}
+	slices.Sort(missing)
+	return missing
+}
+
 func currentOutcome(packages map[string][]*packageRun, target testID, historical []string, approval replacement, renamed bool, result *row) {
 	var files []string
 	prefix := target.name + "/"
@@ -713,9 +747,12 @@ func currentOutcome(packages map[string][]*packageRun, target testID, historical
 				}
 			}
 			if complete != nil && consistent {
-				result.Verdict, result.CurrentStatus = complete.Verdict, complete.CurrentStatus
-				result.Equivalence = complete.Equivalence
-				return
+				result.MissingCurrentTests = missingSelectedReplacementTests(found, target.pkg, approval)
+				if len(result.MissingCurrentTests) == 0 {
+					result.Verdict, result.CurrentStatus = complete.Verdict, complete.CurrentStatus
+					result.Equivalence = complete.Equivalence
+					return
+				}
 			}
 		}
 		result.CurrentStatus = "ambiguous-observation"

@@ -22,5 +22,6 @@ go_test(
     name = "receipts_test",
     size = "small",  # keep
     srcs = ["main_test.go"],
+    data = glob(["testdata/**"]),
     embed = [":receipts_lib"],
 )

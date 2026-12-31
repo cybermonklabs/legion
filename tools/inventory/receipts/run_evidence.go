@@ -195,21 +195,25 @@ func validateInvocation(record runEvidence) recordedRun {
 		}
 		packages[pkg] = true
 	}
-	selected := make(map[testID]bool, len(record.Selection))
+	invocation := recordedRun{
+		selected: make(map[testID]bool, len(record.Selection)),
+		packages: packages, run: run, skip: skip, exit: *record.Exit,
+	}
 	for _, test := range record.Selection {
 		id := testID{test.Package, test.Test}
-		if !packages[id.pkg] || !validName(id.name) || selected[id] {
+		if !packages[id.pkg] || !validName(id.name) || invocation.selected[id] || !invocation.selectsTest(id.name) {
 			return recordedRun{}
 		}
-		names := strings.Split(id.name, "/")
-		ok, _ := run.matches(names)
-		excluded, partial := skip.matches(names)
-		if !ok || excluded && !partial {
-			return recordedRun{}
-		}
-		selected[id] = true
+		invocation.selected[id] = true
 	}
-	return recordedRun{selected: selected, packages: packages, run: run, skip: skip, exit: *record.Exit}
+	return invocation
+}
+
+func (r recordedRun) selectsTest(test string) bool {
+	parts := strings.Split(test, "/")
+	selected, _ := r.run.matches(parts)
+	excluded, partial := r.skip.matches(parts)
+	return selected && (!excluded || partial)
 }
 
 func (r recordedRun) coversTree(test string) bool {

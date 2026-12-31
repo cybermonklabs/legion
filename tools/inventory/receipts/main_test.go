@@ -1065,9 +1065,63 @@ func TestReceiptUsesOneCompleteRenamedRunAlongsideAConsistentPartialRun(t *testi
 		"equivalence":"https://example.org/reviews/both-lists",
 		"required_current_tests":["TestReadsBothLists/one","TestReadsBothLists/two"]
 	}]`)
-	rows, _ := invoke(t, 2, append(args, "--replacement-evidence", approval,
-		"--baseline-revision", testBaselineRevision, "--current-revision", testCurrentRevision)...)
+	args = append(args, "--replacement-evidence", approval,
+		"--baseline-revision", testBaselineRevision, "--current-revision", testCurrentRevision)
+	args, records := fixtureRunEvidence(t, args, []string{"go", "test", "-json", "-count=1", "./..."})
+	rows, _ := invokeRaw(t, 2, withRunEvidence(t, args, records)...)
+	wantOutcomes(t, rows, "UNKNOWN", "missing-observation", "UNKNOWN", "ambiguous-observation")
+	if !reflect.DeepEqual(rows[1]["missing_current_tests"], []any{successor + "/two"}) {
+		t.Fatalf("did not identify the omitted selected replacement %s/two: %v", successor, rows[1])
+	}
+	records[0].Args = []string{"go", "test", "-json", "-count=1", "-run", "^TestReadsBothLists$/^one$", "./..."}
+	rows, _ = invokeRaw(t, 2, withRunEvidence(t, args, records)...)
 	wantOutcomes(t, rows, "UNKNOWN", "missing-observation", "PASS", "passed")
+}
+
+func TestReceiptDistinguishesSelectedMissingFromExcludedNativeChild(t *testing.T) {
+	const (
+		pkg     = "example.test/actualframes"
+		missing = "TestSuccessor/group/one"
+	)
+	full, err := os.ReadFile("testdata/renamed-full.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, selector, verdict, status string
+	}{
+		{"excluded", "^TestSuccessor$/^group$/^two$", "PASS", "passed"},
+		{"selected-missing", "^TestSuccessor$/^group$/^(one|two)$", "UNKNOWN", "ambiguous-observation"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			other, err := os.ReadFile("testdata/renamed-" + tc.name + ".jsonl")
+			if err != nil {
+				t.Fatal(err)
+			}
+			args, files := comparisonArgs(t, []map[string]string{mappingRow(failedCase, pkg, "TestSuccessor")},
+				string(full), string(other))
+			approval := writeFixture(t, filepath.Dir(files[0]), "approval.json", `[{
+				"baseline_package":"example.org/project/internal/api",
+				"baseline_test":"TestRecordsResult",
+				"current_package":"example.test/actualframes",
+				"current_test":"TestSuccessor",
+				"baseline_revision":"`+testBaselineRevision+`",
+				"current_revision":"`+testCurrentRevision+`",
+				"equivalence":"https://example.org/reviews/successor",
+				"required_current_tests":["TestSuccessor/group"]
+			}]`)
+			args = append(args, "--replacement-evidence", approval, "--baseline-revision", testBaselineRevision)
+			nativeGo := []string{"go", "test", "-mod=readonly", "-p=1", "-parallel=1", "-tags=testhooks",
+				"-count=1", "-json", "-timeout=20m", "-run"}
+			args, records := fixtureRunEvidence(t, args, append(slices.Clone(nativeGo), "^TestSuccessor$", "."))
+			records[1].Args = append(slices.Clone(nativeGo), tc.selector, ".")
+			rows, _ := invokeRaw(t, 2, withRunEvidence(t, args, records)...)
+			wantOutcomes(t, rows, tc.verdict, tc.status, "UNKNOWN", "absent-mapping")
+			if tc.verdict == "UNKNOWN" && !reflect.DeepEqual(rows[0]["missing_current_tests"], []any{missing}) {
+				t.Fatalf("receipt does not identify the absent selected test %s: %v", missing, rows[0])
+			}
+		})
+	}
 }
 
 func TestReceiptUsesCompleteRunBesideAFilteredUnchangedRoot(t *testing.T) {
