@@ -75,6 +75,14 @@ func (r *buildRig) stepBot(b *Bot) {
 	if b.testerOf(r.s) == nil {
 		r.t.Fatalf("a staging of tester %q has no tester to step it", r.s.Tester)
 	}
+	// The store gives the bot every push of the staging: the first, then each push the fake took.
+	if stagings, ok := b.Stagings.(*buildStagings); ok {
+		first := r.push
+		if len(r.s.Pushes) > 0 {
+			first = r.s.Pushes[0]
+		}
+		r.s.Pushes = append([]StagingPush{first}, stagings.pushes...)
+	}
 	if _, err := b.stepTester(context.Background(), r.s, r.push, r.now, &causeCache{}); err != nil {
 		r.t.Fatalf("step: %v", err)
 	}
