@@ -1181,7 +1181,7 @@ func (w *TaskWorkflow) taskPullChecks(set *TaskCheckSet, facts taskCheckState, p
 	return w.scopedPullChecks(set, facts, pull)
 }
 
-// A revision-only launch uses its saved join or the common revision of its attested producers.
+// A revision-only launch uses its saved join or the common revision of its attested producers in that repository.
 func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *report.Placement, head string, visit func(string, *TaskPull, int)) bool {
 	if head == "" {
 		return false
@@ -1208,6 +1208,7 @@ func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *repor
 		return true
 	}
 	var pulls []*TaskPull
+	produced, matched := false, false
 	for _, edge := range a.Inputs {
 		if !edge.Attests {
 			continue
@@ -1219,9 +1220,18 @@ func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *repor
 		if !PlanTask(input.Definition).ProducesWork() {
 			continue
 		}
-		if input.Report == nil || input.Report.Commit != head {
+		produced = true
+		if input.Report == nil {
 			return false
 		}
+		if input.Report.Commit != head {
+			if launch := launchOfReport(input); launch != nil && launch.Placement.Repository != "" &&
+				!strings.EqualFold(launch.Placement.Repository, repo) {
+				continue
+			}
+			return false
+		}
+		matched = true
 		if named := ResultPullRequest(input); named != nil {
 			pull := w.Pull(named.Repository, named.Number)
 			if pull == nil || !strings.EqualFold(repo, pull.Repository) && !strings.EqualFold(repo, w.pullCheckRepository(pull)) {
@@ -1231,6 +1241,9 @@ func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *repor
 		} else if reportLaunch(input, repo) == nil {
 			return false
 		}
+	}
+	if produced && !matched {
+		return false
 	}
 	if len(pulls) == 0 {
 		visit(repo, nil, 0)

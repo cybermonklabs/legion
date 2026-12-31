@@ -367,6 +367,83 @@ func TestPullFreeTesterCannotSettleOnAnUnattestedPrerequisite(t *testing.T) {
 	}
 }
 
+func preparePullFreeTesterAcrossRepositories(t *testing.T, attests []string) (testserver.TaskSettlementFixture, report.Receipt) {
+	t.Helper()
+	const otherRepository = "acme/other"
+	f := testserver.NewTaskSettlementFixture(t)
+	f.ServeRepositoryRead(otherRepository)
+	f.SetPlan(t,
+		map[string]any{"id": "local", "role": "implementer", "merges": false},
+		map[string]any{"id": "remote", "role": "implementer", "repository": otherRepository, "merges": false},
+		map[string]any{"id": "test", "role": "tester", "attests": attests})
+	for _, input := range []struct{ task, repository, head string }{
+		{"local", apitest.SettlementRepo, apitest.TaskWorkflowHead},
+		{"remote", otherRepository, apitest.LifecycleNextHead},
+	} {
+		attempt := f.Take(t, input.task, f.Team)
+		worker := f.Worker(t, "session-producer-"+input.task)
+		binding := report.Binding{
+			TeamRun: f.Team, Session: worker.Token, AgentKey: worker.Token, BindingID: uuid.NewString(),
+			Repository: input.repository, Revision: input.head, ReadinessRevision: f.LaunchRevision(t, attempt),
+		}
+		apitest.WantStatus(t, "confirm "+input.task+" in its own repository",
+			f.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, f.Daemon, binding), http.StatusOK)
+		f.ReportFor(t, attempt, binding.BindingID, worker, report.Facts{Summary: "Produced " + input.task, Commit: input.head, Body: "{}"})
+	}
+	attempt := f.Take(t, "test", f.Team)
+	worker := f.Worker(t, "session-scoped-tester")
+	binding := f.ConfirmRevision(t, attempt, worker, apitest.TaskWorkflowHead)
+	bound := apitest.TaskAttemptIn(t, f.Workflow(t), attempt)
+	if launch := bound.LatestLaunch(); launch == nil || launch.Placement == nil ||
+		launch.Placement.Repository != apitest.SettlementRepo || launch.Placement.Revision != apitest.TaskWorkflowHead ||
+		launch.Placement.PullRequest != 0 || bound.JoinedInputAttempt != "" || len(bound.Inputs) != len(attests) {
+		t.Fatalf("the tester did not bind to a single repository revision without a join: %+v", bound)
+	}
+	for _, input := range bound.Inputs {
+		if !input.Attests {
+			t.Fatalf("the fixture captured a prerequisite instead of an attested input: %+v", input)
+		}
+	}
+	receipt := f.ReportFor(t, attempt, binding, worker,
+		report.Facts{Summary: "Tested the local revision", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, *delivery.NewCheckStateAtForTest(
+		delivery.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 1}))
+	return f, receipt
+}
+
+func TestPullFreeTesterSettlesWithinTheBoundRepository(t *testing.T) {
+	for _, priorPass := range []bool{false, true} {
+		name := "pending receipt"
+		if priorPass {
+			name = "previously saved pass"
+		}
+		t.Run(name, func(t *testing.T) {
+			f, receipt := preparePullFreeTesterAcrossRepositories(t, []string{"local", "remote"})
+			if priorPass {
+				apitest.SeedExec(t, f.Database, "restore the original tester receipt already passed before deployment", `
+					update workflow_run_reports set task_decision = 'pass',
+						check_serial = (select serial from check_state_serials where issue_key = $1)
+					where issue_key = $1 and id = $2`, f.Issue.Key, receipt.ID)
+			}
+			got := apitest.TaskAttemptIn(t, f.Workflow(t), receipt.Run)
+			if got.Report == nil || got.Report.ID != receipt.ID || got.Decision != report.TaskPass || !got.PassStands {
+				t.Fatalf("receipt %s has decision %q and pass standing %t, want its local repository's passing checks",
+					receipt.ID, got.Decision, got.PassStands)
+			}
+			f.RequireStoredDecision(t, receipt.ID, "pass")
+		})
+	}
+}
+
+func TestPullFreeTesterNeedsAnAttestedProducerInTheBoundRepository(t *testing.T) {
+	f, receipt := preparePullFreeTesterAcrossRepositories(t, []string{"remote"})
+	got := apitest.TaskAttemptIn(t, f.Workflow(t), receipt.Run)
+	if got.Report == nil || got.Report.ID != receipt.ID || got.Decision != report.TaskWaiting || got.PassStands {
+		t.Fatalf("receipt %s has decision %q and pass standing %t, want waiting for an attested producer here",
+			receipt.ID, got.Decision, got.PassStands)
+	}
+}
+
 func TestLegacyTesterWithoutARecordedJoinCannotPassBothProducers(t *testing.T) {
 	f, _ := pullFreeJoin(t, false)
 	const head = apitest.LifecycleNextHead
