@@ -2,25 +2,24 @@ import { DISPATCH_AS_OF_TOKEN_NOT_SERVED } from "@legion/contracts/dispatch-api-
 import {
   DISPATCH_AS_OF_HEADER,
   DISPATCH_AS_OF_NOT_SERVED,
-  DISPATCH_ASKS_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
 import { outage } from "@legion/contracts/http-status";
 import { z } from "zod";
 import { withoutQueryMember } from "./dispatch-replay";
+import { type CaptureRead, capturingDocuments, type UncapturedRead } from "./document-capture";
 import { parsedJson } from "./json-text";
 import { CapturedRead } from "./owner-cases-contracts";
 import { DispatchRefusal, PLANS_ROUTE } from "./planning-capture";
 import {
   type DispatchCredentials,
   dispatchGet,
+  fetchWithAsks,
   parseInstant,
   resolveDispatch,
 } from "./production-dispatch";
 import type { Environment } from "./rebuild";
 
 export type FollowReads = (answers: readonly CapturedRead[]) => readonly string[];
-
-type UncapturedRead = { path: string; code: string };
 
 export type DispatchCapture = { answers: CapturedRead[]; uncaptured: UncapturedRead[] };
 
@@ -36,13 +35,7 @@ function recordedBody(bytes: Uint8Array): { body: string } | { bodyBase64: strin
   }
 }
 
-const LIVE_TEXT_ROUTE = /^\/api\/v1\/artifacts\/[^/?]+\/text(?:\?|$)/;
-
-function fetchWithAsks(url: string, init: RequestInit): Promise<Response> {
-  const headers = new Headers(init.headers);
-  headers.set(DISPATCH_ASKS_HEADER, "1");
-  return fetch(url, { ...init, headers });
-}
+const LIVE_TEXT_ROUTE = /^\/api\/v2\/artifacts\/[^/?]+\?include=text(?:%2C|$)/;
 
 export function captureMode(env: Environment): "broker" | "query" {
   const mode = env.SKILL_REBUILD_AS_OF;
@@ -115,7 +108,7 @@ export async function captureDispatch(
   const query = captureMode(env) === "query";
   const atCut = await stageCredentials(env, at);
   let present: DispatchCredentials | undefined;
-  const capture = async (route: string): Promise<CapturedRead | UncapturedRead> => {
+  const send: CaptureRead = async (route) => {
     const plans = PLANS_ROUTE.test(route);
     if (plans && !query) present ??= await stageCredentials(env, undefined);
     const { url, credential } = plans && present !== undefined ? present : atCut;
@@ -157,6 +150,7 @@ export async function captureDispatch(
       ...recordedBody(new Uint8Array(await response.arrayBuffer())),
     });
   };
+  const capture = capturingDocuments(send);
   const answers: CapturedRead[] = [];
   const uncaptured: UncapturedRead[] = [];
   const take = async (route: string) => {
