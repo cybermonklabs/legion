@@ -1740,13 +1740,32 @@ func (s *Server) beginWith(ctx context.Context, options pgx.TxOptions) (pgx.Tx, 
 	return tx, nil
 }
 
-// BeginInTurn opens a write's transaction once the write has its turn (store.Pool.BeginInTurn).
+// BeginInTurn opens a write's transaction once the write has its turn (store.Pool.BeginInTurn). Under
+// WithTransactionBound each transaction that it opens has Postgres's limits from before its first lock.
 func (s *Server) BeginInTurn(ctx context.Context, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return nil, err
 	}
-	return pool.BeginInTurn(ctx, opening)
+	bound, bounded := ctx.Value(turnBoundKey{}).(*TransactionBound)
+	if !bounded {
+		return pool.BeginInTurn(ctx, opening)
+	}
+	tx, err := pool.BeginInTurnWithin(ctx, bound.start, opening)
+	if err != nil && bound.passed {
+		return nil, fmt.Errorf("%w: %w", ErrTransactionPastBound, err)
+	}
+	return tx, err
+}
+
+// BeginInTurnLoading is BeginInTurn for a write that loads something first
+// (store.Pool.BeginInTurnLoading). It sets no bound of WithTransactionBound.
+func (s *Server) BeginInTurnLoading(ctx context.Context, load store.TurnLoad, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return nil, err
+	}
+	return pool.BeginInTurnLoading(ctx, load, opening)
 }
 
 // Database is what a rule reads through: the pool, or, where this server has none, a Queryer whose

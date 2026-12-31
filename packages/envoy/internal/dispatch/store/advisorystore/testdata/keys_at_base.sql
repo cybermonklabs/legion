@@ -214,12 +214,6 @@ select pg_advisory_xact_lock(hashtext('delivery-session-groups')) \g /dev/null
 select 'delivery-session-groups', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
 rollback;
 
--- internal/dispatch/docs/conditional_edit_queue.go:32,47,176
-begin;
-select pg_advisory_xact_lock(0x51554555, hashtext(:'artifact')) \g /dev/null
-select 'conditional-edit-queue', 'exclusive', 'transaction', 'artifact=' || :'artifact', * from fixture_advisory_locks;
-rollback;
-
 -- internal/dispatch/docs/copied_asks.go:238,250,300
 begin;
 select pg_advisory_xact_lock(0x434F5059, hashtext(:'project')) \g /dev/null
@@ -693,6 +687,61 @@ begin;
 select pg_try_advisory_xact_lock(hashtext('dispatch-event-ids')) \g /dev/null
 \echo '# captured at 288e6a65 (internal/dispatch/events/raise_ids.go:30)'
 select 'event-ids-raise', 'tried', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+
+-- 300595b2 internal/dispatch/docs/persistence.go:826,861, the document room's lock that a room
+-- writer that does not wait tries for its transaction alone
+begin;
+select pg_try_advisory_xact_lock(hashtext(:'artifact')) \g /dev/null
+\echo '# captured at 300595b2 (internal/dispatch/docs/persistence.go:826,861)'
+select 'document-room', 'tried', 'transaction', 'room=' || :'artifact', * from fixture_advisory_locks;
+rollback;
+
+-- 993265ea internal/dispatch/delivery/deploys.go:75,78,89, the lock of a repository's set of deploy
+-- programs, which a deploy write takes shared before its program's lock and a close whose check of
+-- the live deploy names no program takes exclusive
+begin;
+select pg_advisory_xact_lock_shared(hashtextextended('deploy-program-set:' || :'repo', 0)) \g /dev/null
+\echo '# captured at 993265ea (internal/dispatch/delivery/deploys.go:78)'
+select 'deploy-program-set', 'shared', 'transaction', 'repo=' || :'repo', * from fixture_advisory_locks;
+rollback;
+begin;
+select pg_advisory_xact_lock(hashtextextended('deploy-program-set:' || :'repo', 0)) \g /dev/null
+\echo '# captured at 993265ea (internal/dispatch/delivery/deploys.go:89)'
+select 'deploy-program-set', 'exclusive', 'transaction', 'repo=' || :'repo', * from fixture_advisory_locks;
+rollback;
+
+-- 993265ea internal/dispatch/delivery/deploys.go:74,92, the deploy lock of one program, which a close
+-- that checks the program's live deploy takes shared
+begin;
+select pg_advisory_xact_lock_shared(hashtextextended('deploy:' || :'repo' || ':' || :'program', 0)) \g /dev/null
+\echo '# captured at 993265ea (internal/dispatch/delivery/deploys.go:92)'
+select 'deploy-program', 'shared', 'transaction', 'repo=' || :'repo' || ';program=' || :'program', * from fixture_advisory_locks;
+rollback;
+
+-- 993265ea internal/dispatch/delivery/repository_branches.go:141,143-146,190-191, the lock of a
+-- repository's default branch, which the writes of its pull requests' heads take shared over their
+-- repositories in one statement (and pull_request_heads.go:956-962, one repository's) and a write
+-- of the branch takes exclusive
+begin;
+select pg_advisory_xact_lock_shared(hashtextextended('dispatch.repository-default-branch:' || lower(repo), 0))
+from (select distinct lower(repo) as repo from unnest(array[:'repo']::text[]) named(repo) order by 1) locked \g /dev/null
+\echo '# captured at 993265ea (internal/dispatch/delivery/repository_branches.go:145)'
+select 'repository-default-branch', 'shared', 'transaction', 'repo=' || :'repo', * from fixture_advisory_locks;
+rollback;
+begin;
+select pg_advisory_xact_lock(hashtextextended('dispatch.repository-default-branch:' || lower(repo), 0))
+from (values (:'repo'::text)) named(repo) \g /dev/null
+\echo '# captured at 993265ea (internal/dispatch/delivery/repository_branches.go:190)'
+select 'repository-default-branch', 'exclusive', 'transaction', 'repo=' || :'repo', * from fixture_advisory_locks;
+rollback;
+
+-- eca6403d internal/dispatch/access/store.go:735-740, the lock of one session that a proof of it
+-- takes after its person's session-owner lock
+begin;
+select pg_advisory_xact_lock(hashtext('dispatch-session-tie'), hashtext(:'session')) \g /dev/null
+\echo '# captured at eca6403d (internal/dispatch/access/store.go:739)'
+select 'session-tie', 'exclusive', 'transaction', 'session=' || :'session', * from fixture_advisory_locks;
 rollback;
 select pg_try_advisory_lock(0x44414E4E4F554E43) \g /dev/null
 \echo '# captured at 1baa9b820e920b4a1055433da5def41c98ac07cb (internal/dispatch/startup/started.go:430)'

@@ -142,19 +142,6 @@ func readFixture(t *testing.T) map[fixtureKey]fixture {
 	return fixtureRows
 }
 
-const tieSessionFixtureSQL = `
-		with locked as (
-			` + sessionOwnerSharedFragment + `
-		), written as (
-			insert into session_owners (session_id, login)
-			select $1, $2 from locked
-			where not exists (
-				select 1 from session_owners recorded where recorded.session_id = $1 and recorded.login = $2)
-			returning 1
-		)
-		select count(*), (select pg_notify('dispatch_session_access_changed', '') from written limit 1) from written
-	`
-
 func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in map[string]string) Take {
 	t.Helper()
 	mode, scope := statement.Mode, statement.Scope
@@ -168,11 +155,11 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return OwnerLocks(mode, []string{key})
 	case &SessionOwner:
 		if mode == Shared {
-			take := TieSession(in["session"], in["login"])
-			_, args := take.Fragment()
-			return take.Embed(tieSessionFixtureSQL, args...)
+			return LockSessionOwnerShared(in["login"])
 		}
 		return LockSessionOwners([]string{in["login"]})
+	case &SessionTie:
+		return LockSessionTie(in["session"])
 	case &MachineLoginApprovals:
 		return LockMachineLoginApprovals(in["email"], mode)
 	case &AccessGroupName:
@@ -213,11 +200,11 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &DashboardAssets:
 		return LockDashboardAssets(mode)
 	case &DeployProgram:
-		return LockDeployProgram(in["repo"], in["program"])
+		return LockDeployProgram(in["repo"], in["program"], mode)
+	case &DeployProgramSet:
+		return LockDeployProgramSet(in["repo"], mode)
 	case &DeliverySessionGroups:
 		return LockDeliverySessionGroups()
-	case &ConditionalEditQueue:
-		return LockConditionalEditQueue(in["artifact"])
 	case &ProjectCopies:
 		if mode == Tried {
 			return TryProjectCopies(in["project"])
@@ -273,6 +260,11 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 			return LockPullRequestLinkReadPairs([]string{in["repo"]}, []int{number})
 		}
 		return LockPullRequestLinkRead(in["repo"], number)
+	case &RepositoryDefaultBranch:
+		if mode == Shared {
+			return LockRepositoryHeadWrites([]string{in["repo"]})
+		}
+		return LockRepositoryDefaultBranch(in["repo"])
 	case &MergeWindowPostBudget:
 		return LockMergeWindowPostBudget(in["installation"])
 	case &GitHubGraphQLSlot:
@@ -511,12 +503,6 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 			must(t, err)
 			if !granted {
 				t.Fatal("uncontended try did not grant")
-			}
-		case row == &SessionOwner && statement.Mode == Shared:
-			var written int
-			must(t, take.Scan(ctx, q, &written, nil))
-			if written != 1 {
-				t.Fatalf("session write returned %d, want 1", written)
 			}
 		case row == &SpecTerms:
 			must(t, take.Scan(ctx, q, nil))

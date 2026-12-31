@@ -158,7 +158,10 @@ func (p *Pool) under(decorators []Decorator) *Pool {
 	}
 	p.decorators, p.conn = decorators, baseConn{p}
 	if p.turns == nil {
-		p.turns = newTurnQueue()
+		p.turns = newTurnQueue(defaultTurnLimits)
+		if p.pool != nil {
+			p.turns.limits = turnLimitsOf(p.pool.Config().MaxConns)
+		}
 	}
 	for _, decorate := range decorators {
 		p.conn = decorate(p.conn)
@@ -1203,17 +1206,17 @@ const HealthRetirementConnections = healthRetirementAllowance
 // DISPATCH_CONNECTION_PROCESSES and refuses to start when the product passes
 // DISPATCH_CONNECTION_BUDGET (cmd/dispatch, collectConnectionBudget). Four kinds of connection are
 // not in it. One whose statement still runs 15 s after its connection closes leaves its pool then,
-// so the pool can open another. A connection whose session-level advisory lock could not be taken
-// or released (duty.FreeSessionLock), or whose room append could not be rolled back, leaves its
-// pool and is closed within 15 s, and until then the pool can open another. While a migration
-// runs, the migration runner's lock watch (pgmigrate's Locking.watchExec) dials a connection of
-// its own beside the migration's, to read what the migration's backend waits for, and closes it
-// when the migration's statement returns. And a concurrent index build that a stopping worker
-// process leaves running keeps its backend past the process (buildOutlivingContext): one for each
-// of the search, meaning-vector and owed index builds, each kept to one at a time by the key the
-// backend holds. So a deployment declares the last two to the infra component's connection budget
-// as process kinds of their own (otherProcesses): the lock watch once, since one migration runs at
-// a time, and the outlived builds three times.
+// so the pool can open another. A connection whose session-level advisory lock could not be
+// released (duty.FreeSessionLock, duty.FreeSessionUnlock), or whose room append could not be rolled
+// back, leaves its pool and is closed within 15 s, and until then the pool can open another. While
+// a migration runs, the migration runner's lock watch (pgmigrate's Locking.watchExec) dials a
+// connection of its own beside the migration's, to read what the migration's backend waits for, and
+// closes it when the migration's statement returns. And a concurrent index build that a stopping
+// worker process leaves running keeps its backend past the process (buildOutlivingContext): one for
+// each of the search, meaning-vector and owed index builds, each kept to one at a time by the key
+// the backend holds. So a deployment declares the last two to the infra component's connection
+// budget as process kinds of their own (otherProcesses): the lock watch once, since one migration
+// runs at a time, and the outlived builds three times.
 const ConnectionsPerProcess = workerSharedPoolSize + RoomsPoolSize + DocumentChecksPoolSize + roomAppendsPoolSize + healthPoolSize + healthRetirementAllowance + LeasePoolSize + outboxPoolSize + relayPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + ListenerConnections + HNSWFreezeConnections + IndexBuildConnections + 2*githubGraphQLLanePoolSize
 
 // PoolLimits is how many connections each of a Dispatch process's own pools may hold: the shared
@@ -2502,19 +2505,17 @@ func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 
 // WithoutBeforeCommit returns ctx with both request-write and ordinary steps taken off, for a
 // transaction that writes none of the request's own work, and whose commit leaves the limit on the
-// request's waits for its turn in force (WithTurnRequest): the document rooms' conditional-edit queue takes its
-// bookkeeping transaction this way (docs.Service.admitConditionalEdit), since it commits before
-// the request's write and a crash between the two must leave the key for the repeat to run rather
+// request's waits for its turn in force (WithTurnRequest). Where such a transaction commits before
+// the request's write, a crash between the two must leave the key for the repeat to run rather
 // than answer it KEY_COMMITTED for a write nobody made. The writing check's events log opens the
 // transaction of each row with it (Store.InsertWritingCheckEvent): the row is the check's record
 // of the request's write and no part of that write, so its transaction must not take the step
 // that marks the request's key committed.
 // The records of a write's related checks and suggestions (api's insertRelatedChecks and
 // persistSuggestions), of a going run's posts and of each search (api's ExecRecord) take it too.
-// It leaves the fence's step (WithFenceStep): the conditional-edit queue's and the records'
-// transactions still commit for the request, so a daemon write's transaction of each kind checks
-// the Legion fence before it commits. The writing-check log uses a detached context without the
-// request's fence.
+// It leaves the fence's step (WithFenceStep): the records' transactions still commit for the
+// request, so a daemon write's transaction of each kind checks the Legion fence before it commits.
+// The writing-check log uses a detached context without the request's fence.
 func WithoutBeforeCommit(ctx context.Context) context.Context {
 	return context.WithValue(WithoutRequestWriteCommit(WithoutTurnRequest(ctx)), beforeCommitKey{}, BeforeCommit(nil))
 }
@@ -2557,6 +2558,8 @@ func (t *trackedTx) Commit(ctx context.Context) error {
 func storedNothing(err error) bool {
 	return CommitStoredNothing(err) || errors.Is(err, pgx.ErrTxCommitRollback)
 }
+
+func (t *trackedTx) Unwrapped() pgx.Tx { return t.Tx }
 
 func (t *trackedTx) Rollback(ctx context.Context) error {
 	defer t.end()
