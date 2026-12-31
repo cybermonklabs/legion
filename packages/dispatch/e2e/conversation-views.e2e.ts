@@ -1,0 +1,317 @@
+/** @stack real Spec, Verification, Plan and Decisions are views inside the Conversation tab of
+ *  every issue: with a parent or none, open or done, with a written spec or none. Each view keeps
+ *  its address, Back returns to the view before, and a written document stays readable beside the
+ *  requirements of the tree. The bare address of an issue with nothing written opens the whole
+ *  conversation. */
+
+import {
+  baseUrl,
+  createAsk,
+  createIssue,
+  createIssueArtifact,
+  createProject,
+  e2eAgentToken,
+  patchIssue,
+  userHeaders,
+} from "./api";
+import { expectView, type IssueView, openView, viewButton, viewPanel } from "./issue-views";
+import { sessionIds } from "./session-ids";
+import { expect, type Locator, type Page, test } from "./test";
+
+const PROJECT = "VIEW";
+const SPEC = "The log keeps each write in the place it was written.";
+const VIEWS = [
+  ["Spec", "spec"],
+  ["Verification", "verification"],
+  ["Plan", "plan"],
+  ["Decisions", "decisions"],
+] as const satisfies readonly (readonly [IssueView, string])[];
+
+test.use({ conversation: "rule" });
+
+test.beforeEach(async () => {
+  await createProject({ key: PROJECT, name: "Views of a conversation" });
+});
+
+async function postIn(key: string, body: string): Promise<string> {
+  const posted = await fetch(new URL(`/api/v2/issues/${key}/comments`, baseUrl), {
+    body: JSON.stringify({ body, under: `dispatch://${key}` }),
+    headers: { ...(await userHeaders("alice")), "Content-Type": "application/json" },
+    method: "POST",
+  });
+  expect(posted.ok, `a post in ${key}: ${await posted.clone().text()}`).toBe(true);
+  const { id }: { readonly id: string } = await posted.json();
+  return id;
+}
+
+async function requirementIn(key: string, text: string): Promise<void> {
+  const id = await postIn(key, "Keep the photos too.");
+  const written = await fetch(new URL(`/api/v2/issues/${key}/node-operations`, baseUrl), {
+    body: JSON.stringify({
+      actor: { id: sessionIds.planner, kind: "session" },
+      ops: [{ kind: "requirement", op: "create", text, under: `dispatch://${key}/comment/${id}` }],
+    }),
+    headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
+    method: "POST",
+  });
+  expect(written.status, `a requirement in ${key}: ${await written.clone().text()}`).toBe(200);
+}
+
+async function expectNoOldTab(page: Page): Promise<void> {
+  const tabs = page.getByRole("tablist", { name: "Issue detail" });
+  await expect(tabs.getByRole("tab", { name: "Activity" })).toBeVisible();
+  for (const [view] of VIEWS) {
+    await expect(tabs.getByRole("tab", { exact: true, name: view })).toHaveCount(0);
+  }
+}
+
+function rowWords(page: Page, words: string, exact?: boolean): Locator {
+  return viewPanel(page, "All").locator("[data-tree-row]").getByText(words, { exact });
+}
+
+// SLOW(>=2s): four issues, and the four views of each.
+test("views-everywhere: an issue with or without a parent, open or done, has no Spec, Verification, Plan or Decisions tab, and each address opens its view in Conversation", async ({
+  page,
+}) => {
+  const top = await createIssue({ project: PROJECT, title: "Keep the log" });
+  const child = await createIssue({ parent: top.key, project: PROJECT, title: "Read it back" });
+  const written = await createIssue({ project: PROJECT, spec: SPEC, title: "Write the log" });
+  const done = await createIssue({
+    project: PROJECT,
+    spec: "Rain fell more often this spring than last year.",
+    title: "Weather of the year",
+  });
+  await patchIssue(done.key, { status: "done" });
+  for (const { key } of [top, child, written, done]) {
+    for (const [view, address] of VIEWS) {
+      await page.goto(`/issues/${key}/${address}`);
+      await expectView(page, view);
+      await expect(viewPanel(page, view)).toBeVisible();
+      await expect(page).toHaveURL(new RegExp(`/issues/${key}/${address}$`));
+    }
+    await expectNoOldTab(page);
+  }
+});
+
+// SLOW(>=2s): one issue, one page load, five presses and Back.
+test("views-back: a press on a view changes the address, and Back returns to the view before", async ({
+  page,
+}) => {
+  const { key } = await createIssue({ project: PROJECT, spec: SPEC, title: "Keep the log" });
+  await page.goto(`/issues/${key}/activity`);
+  await openView(page, "Spec");
+  await expect(page).toHaveURL(new RegExp(`/issues/${key}/spec$`));
+  await expect(viewPanel(page, "Spec")).toContainText(SPEC);
+  await openView(page, "Decisions");
+  await expect(page).toHaveURL(new RegExp(`/issues/${key}/decisions$`));
+  await expect(viewPanel(page, "Spec")).toBeHidden();
+  await page.goBack();
+  await expect(page).toHaveURL(new RegExp(`/issues/${key}/spec$`));
+  await expectView(page, "Spec");
+  await expect(viewPanel(page, "Spec")).toContainText(SPEC);
+  await page.goBack();
+  await expectView(page, "All");
+  await page.goBack();
+  await expect(page.getByRole("tab", { name: "Activity" })).toHaveAttribute(
+    "aria-selected",
+    "true"
+  );
+});
+
+// SLOW(>=2s): one issue with 40 posts, and each view pressed twice with the mouse and the keyboard.
+test("views-off: a second press on a view returns to the whole conversation at the place it was read, and Back opens the view again", async ({
+  page,
+}) => {
+  const { key } = await createIssue({ project: PROJECT, title: "Keep the log" });
+  await requirementIn(key, "The log keeps every photo.");
+  for (let at = 1; at <= 40; at += 1) await postIn(key, `Thought ${at} about the log.`);
+  await page.goto(`/issues/${key}/conversation`);
+  await expectView(page, "All");
+  const post = rowWords(page, "Thought 25 about the log.", true);
+  await post.evaluate((row) => row.scrollIntoView({ block: "center" }));
+  await page.evaluate(() => new Promise((drawn) => requestAnimationFrame(drawn)));
+  const placeOf = async () => Math.round((await post.boundingBox())?.y ?? Number.NaN);
+  const read = await placeOf();
+  for (const [view, address] of VIEWS) {
+    for (const press of ["mouse", "keyboard"] as const) {
+      const button = viewButton(page, view);
+      const pressIt = async () => {
+        if (press === "mouse") return button.dispatchEvent("click");
+        await button.evaluate((chip) => (chip as HTMLElement).focus({ preventScroll: true }));
+        await page.keyboard.press("Enter");
+      };
+      await pressIt();
+      await expectView(page, view);
+      await expect(page).toHaveURL(new RegExp(`/issues/${key}/${address}$`));
+      await pressIt();
+      await expectView(page, "All");
+      await expect(page).toHaveURL(new RegExp(`/issues/${key}/conversation$`));
+      await expect.poll(placeOf, `the place after ${view} by ${press}`).toBe(read);
+      await page.goBack();
+      await expectView(page, view);
+      await page.goBack();
+      await expectView(page, "All");
+      await expect.poll(placeOf, `the place after Back from ${view}`).toBe(read);
+    }
+  }
+  await viewButton(page, "Decisions").dispatchEvent("click");
+  await expectView(page, "Decisions");
+  await page.getByRole("tab", { exact: true, name: "Conversation" }).dispatchEvent("click");
+  await expectView(page, "All");
+  await expect.poll(placeOf, "the place after a press on Conversation").toBe(read);
+});
+
+// SLOW(>=2s): each view opened and left twice with a real click, at two widths.
+test("views-press: at 1440 and 390 px a click opens each view, and a click on the open view or on the Conversation tab returns to the whole conversation, where the page stands as before", async ({
+  page,
+}) => {
+  const { key } = await createIssue({ project: PROJECT, title: "Press each view" });
+  await requirementIn(key, "The log keeps every photo.");
+  for (let at = 1; at <= 40; at += 1) await postIn(key, `Thought ${at} about the log.`);
+  const conversation = page.getByRole("tab", { exact: true, name: "Conversation" });
+  const scrolled = () => page.evaluate(() => Math.round(window.scrollY));
+  const drawn = () =>
+    page.evaluate(
+      () =>
+        new Promise<void>((done) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => done()))
+        )
+    );
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ height: 800, width });
+    await page.goto(`/issues/${key}/conversation`);
+    await expect(rowWords(page, "Thought 40 about the log.")).toBeAttached();
+    for (const [view, address] of VIEWS) {
+      for (const back of [viewButton(page, view), conversation]) {
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await viewButton(page, view).click();
+        await expectView(page, view);
+        await expect(page).toHaveURL(new RegExp(`/issues/${key}/${address}$`));
+        await back.click();
+        await expectView(page, "All");
+        await expect(page).toHaveURL(new RegExp(`/issues/${key}/conversation$`));
+        await expect(rowWords(page, "Thought 1 about the log.")).toBeVisible();
+        await drawn();
+        expect(await scrolled(), `${width} px, back from ${view}`).toBe(0);
+        await page.goBack();
+        await expectView(page, view);
+        await page.goBack();
+        await expectView(page, "All");
+      }
+    }
+  }
+});
+
+// SLOW(>=2s): three issues and three page loads.
+test("views-landing: the bare address opens the whole conversation where nothing is written, and the written spec where there is one", async ({
+  page,
+}) => {
+  const top = await createIssue({ project: PROJECT, title: "Keep the log" });
+  const written = await createIssue({ project: PROJECT, spec: SPEC, title: "Write the log" });
+  const child = await createIssue({ parent: top.key, project: PROJECT, title: "Read it back" });
+  await page.goto(`/issues/${top.key}`);
+  await expect(page).toHaveURL(new RegExp(`/issues/${top.key}/conversation$`));
+  await expectView(page, "All");
+  await page.goto(`/issues/${written.key}`);
+  await expectView(page, "Spec");
+  await expect(viewPanel(page, "Spec")).toContainText(SPEC);
+  await page.goto(`/issues/${child.key}`);
+  await expectView(page, "Spec");
+});
+
+// SLOW(>=2s): one issue with a requirement in its tree and a page load.
+test("views-both: a requirement of the tree and the written spec stand in the Spec view together, the requirement first", async ({
+  page,
+}) => {
+  const { key } = await createIssue({ project: PROJECT, spec: SPEC, title: "Keep the log" });
+  await requirementIn(key, "The log keeps every photo.");
+  await page.goto(`/issues/${key}/spec`);
+  const tree = page.locator('[data-tree-view="spec"]');
+  const words = viewPanel(page, "Spec").getByText(SPEC);
+  await expect(tree).toContainText("The log keeps every photo.");
+  await expect(words).toBeVisible();
+  const [above, below] = await Promise.all([tree.boundingBox(), words.boundingBox()]);
+  if (above === null || below === null) throw new Error("the view draws no box");
+  expect(above.y + above.height).toBeLessThanOrEqual(below.y);
+});
+
+// SLOW(>=2s): an issue with a question, a requirement in its tree, and two page loads.
+test("views-open-questions: the Decisions view of an issue with nothing written holds its open question, with a requirement in its tree or none", async ({
+  page,
+}) => {
+  const { key } = await createIssue({ project: PROJECT, title: "Keep the log" });
+  const question = "Which disk keeps the log?";
+  const ask = await createAsk(key, { question });
+  const open = viewPanel(page, "Decisions").getByRole("region", { name: "Open questions" });
+  const expectQuestion = async () => {
+    await page.goto(`/issues/${key}/decisions`);
+    await expectView(page, "Decisions");
+    await expect(open.getByRole("link", { exact: true, name: question })).toHaveAttribute(
+      "href",
+      `/issues/${key}/asks/${ask.id}`
+    );
+  };
+  await expectQuestion();
+  await requirementIn(key, "The log keeps every photo.");
+  await expectQuestion();
+});
+
+// SLOW(>=2s): one issue, a requirement in its tree, and three page loads.
+test("views-unwritten-verification: the Verification view of an issue with nothing written shows the command for its document until the tree holds a requirement", async ({
+  page,
+}) => {
+  const { key } = await createIssue({ project: PROJECT, title: "Keep the log" });
+  const panel = viewPanel(page, "Verification");
+  const command = panel.getByText(`dispatch artifact --issue ${key} --name verification.md`);
+  for (const search of ["", "?conversation=tree"]) {
+    await page.goto(`/issues/${key}/verification${search}`);
+    await expectView(page, "Verification");
+    await expect(command).toBeVisible();
+  }
+  await requirementIn(key, "The log keeps every photo.");
+  await page.goto(`/issues/${key}/verification`);
+  await expect(panel).toContainText("The log keeps every photo.");
+  await expect(command).toHaveCount(0);
+});
+
+// SLOW(>=2s): one issue with a plan of 142 table rows and a typed step, and a page load.
+test("views-plan: the Plan view holds the whole written plan, its tables and its typed step with what the step serves", async ({
+  page,
+}) => {
+  const { key } = await createIssue({
+    project: PROJECT,
+    spec: `:::requirement{#r1}\n${SPEC}\n:::\n`,
+    title: "Keep the log",
+  });
+  const rows = Array.from({ length: 142 }, (_, at) => `| ${at + 1} | Row ${at + 1} of the plan |`);
+  await createIssueArtifact(key, {
+    content: `| Row | Work |\n| --- | --- |\n${rows.join("\n")}\n\n:::plan_task{#t0 serves="dispatch://${key}/spec#b-r1"}\nWrite the log.\n:::\n`,
+    name: "plan.md",
+  });
+  await page.goto(`/issues/${key}/plan`);
+  await expectView(page, "Plan");
+  const plan = viewPanel(page, "Plan");
+  await expect(plan.getByRole("cell", { exact: true, name: "Row 1 of the plan" })).toBeVisible();
+  const last = plan.getByRole("cell", { exact: true, name: "Row 142 of the plan" });
+  await last.scrollIntoViewIfNeeded();
+  await expect(last).toBeVisible();
+  await expect(
+    plan.getByTestId("plan-task-serves").getByRole("link", { exact: true, name: SPEC })
+  ).toHaveAttribute("href", `/issues/${key}/spec#b-r1`);
+});
+
+for (const width of [390, 800, 1280]) {
+  // SLOW(>=2s): one issue and a page load.
+  test(`views-one-row: the five views stand in one row at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ height: 800, width });
+    const { key } = await createIssue({ project: PROJECT, title: "Keep the log" });
+    await page.goto(`/issues/${key}/conversation`);
+    await expectView(page, "All");
+    const tops = await Promise.all(
+      (["All", "Spec", "Verification", "Plan", "Decisions"] as const).map((view) =>
+        viewButton(page, view).evaluate((each) => Math.round(each.getBoundingClientRect().top))
+      )
+    );
+    expect(new Set(tops).size, `the buttons stand at ${tops.join(", ")}`).toBe(1);
+  });
+}
