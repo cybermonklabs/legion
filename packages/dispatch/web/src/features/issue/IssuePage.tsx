@@ -496,10 +496,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         elementTiming={PAGE_ERROR}
         error={issue.error}
         issueKey={route.key}
-        onRetry={() => {
-          void issue.refetch();
-          void state.refetch();
-        }}
+        onRetry={() => Promise.all([issue.refetch(), state.refetch()])}
         retrying={issue.isFetching || state.isFetching}
       />
     );
@@ -728,6 +725,11 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
           <React.Suspense fallback={null}>
             <ThreadsTab
               issueKey={issueKey}
+              priorities={{
+                priority: issue.data.priority,
+                priority_from: issue.data.priority_from ?? null,
+                resolved_priority: issue.data.resolved_priority ?? null,
+              }}
               record={route.kind === "threads" ? route.record : undefined}
               title={issue.data.title}
             />
