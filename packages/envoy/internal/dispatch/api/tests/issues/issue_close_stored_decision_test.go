@@ -532,7 +532,7 @@ func writeDuringTheConfirmation(t *testing.T, rig testserver.CloseRig, write fun
 	(*api.ServerCloseConfirmingForTest(rig.Served)) = func(context.Context, string) func() {
 		if !started.Swap(true) {
 			var waits bool
-			written, waits = writeBesideAClose(t, rig, write, "%dispatch-issue-dependencies%", "%owner_lock(%")
+			written, waits = writeBesideAClose(t, rig, write, "%pg_advisory_xact_lock($1, pg_catalog.hashtext($2))%", "%owner_lock(%")
 			waited.Store(waits)
 		}
 		return nil
