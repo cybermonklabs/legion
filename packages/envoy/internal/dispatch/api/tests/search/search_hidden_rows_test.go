@@ -448,8 +448,11 @@ func (w *hiddenTwinWorld) settle(t *testing.T) {
 	started := time.Now()
 	defer func() { t.Logf("HIDDEN PHASE %s settle wall=%s", w.side, time.Since(started)) }()
 	testserver.AwaitBackgroundWrites(t, w.served)
+	detached := time.Since(started)
 	testserver.WindowOwedOwners(t, w.deps)
+	windowed := time.Since(started)
 	apitest.ProcessAllPending(t, w.database, hiddenRowsEmbedder{})
+	t.Logf("HIDDEN SETTLE %s detached=%s windows=%s pending=%s", w.side, detached, windowed-detached, time.Since(started)-windowed)
 }
 
 func hiddenRowsMeaningBounds(t *testing.T, worlds ...*hiddenTwinWorld) {

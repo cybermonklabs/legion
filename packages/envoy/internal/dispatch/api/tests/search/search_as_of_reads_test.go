@@ -296,19 +296,63 @@ func TestASearchAtACutTestsNoAskOrMessageItsTextsDoNotReach(t *testing.T) {
 	w.Fill(t, cut)
 	apitest.AwaitDatabasePast(t, w.database, cut.Time().Add(time.Millisecond))
 	const added = 1000
+	ctx := context.Background()
+	conn, err := pgx.ConnectConfig(ctx, w.database.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatalf("connect to profile the seed transaction: %v", err)
+	}
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, `set track_functions = 'pl'`); err != nil {
+		t.Fatalf("count calls through the seed transaction's commit: %v", err)
+	}
+	seed := func(what, query string, args ...any) {
+		t.Helper()
+		started := time.Now()
+		var write time.Duration
+		if err := storetest.WithoutStatementTimeout(ctx, conn, func(tx pgx.Tx) error {
+			before := time.Now()
+			_, err := tx.Exec(ctx, query, args...)
+			write = time.Since(before)
+			return err
+		}); err != nil {
+			t.Fatalf("seed %s while tracking functions: %v", what, err)
+		}
+		t.Logf("HISTORY SEED %s statement=%s transaction=%s", what, write, time.Since(started))
+	}
 	search := "/api/v1/search/results?" + meaning(searchAtCutQuery).Encode()
 	apitest.RequireNoMoreWork(t, []string{search, search + "&project=ASWK", search + "&kind=ask&kind=message"}, added/2, func(target string) apitest.RowsRead {
 		return searchRowsAtTheCut(t, w, statements, cut, target, "meaning_message_candidates", *core.SearchMeaningScanForTest, []string{"ask " + ask, "message " + message})
 	}, func() {
 		t.Helper()
 		for _, from := range []time.Time{cut.Time().Add(-10 * time.Minute), cut.Time().Add(time.Millisecond)} {
-			apitest.SeedExec(t, w.database, "asks", apitest.AskedQuestions, other, added, from, "another-agent", false)
-			apitest.SeedExec(t, w.database, "messages", apitest.DeliveredPosts, other, added, from, "another-agent", true)
+			seed("asks", apitest.AskedQuestions, other, added, from, "another-agent", false)
+			seed("messages", apitest.DeliveredPosts, other, added, from, "another-agent", true)
 		}
 		if err := testdb.ExecSetupMaintenance(t.Context(), w.database.Pool, `vacuum (analyze)`); err != nil {
 			t.Fatal(err)
 		}
 	})
+	if _, err := conn.Exec(ctx, `select pg_stat_force_next_flush()`); err != nil {
+		t.Fatalf("flush the seed connection's statistics: %v", err)
+	}
+	rows, err := conn.Query(ctx, `select funcname, calls, total_time, self_time from pg_stat_user_functions
+		where schemaname = 'public' and calls > 0 order by total_time desc, funcid`)
+	if err != nil {
+		t.Fatalf("read deferred and immediate function statistics: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		var calls int64
+		var total, self float64
+		if err := rows.Scan(&name, &calls, &total, &self); err != nil {
+			t.Fatalf("read one seed function's statistics: %v", err)
+		}
+		t.Logf("HISTORY SEED function %s calls=%d total_ms=%.3f self_ms=%.3f", name, calls, total, self)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("finish reading the seed's statistics: %v", err)
+	}
 }
 
 const changedDocuments = `
