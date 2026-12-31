@@ -1,5 +1,6 @@
 set local lock_timeout = '500ms';
-lock table "public"."duty_lease_generations",
+lock table "public"."anchor_artifact_spelling_fill",
+  "public"."duty_lease_generations",
   "public"."issue_folds",
   "public"."issue_last_event",
   "public"."issues_never_appended",
@@ -9,6 +10,10 @@ lock table "public"."duty_lease_generations",
   "public"."workflow_run_launches",
   "public"."workflow_run_reports"
   in access exclusive mode nowait;
+alter table only "public"."anchor_artifact_spelling_fill" enable row level security;
+create policy dispatch_row_security on "public"."anchor_artifact_spelling_fill" to dispatch_app using (false) with check (false);
+create policy dispatch_other_roles on "public"."anchor_artifact_spelling_fill" using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
+revoke select, insert, update, delete on "public"."anchor_artifact_spelling_fill" from dispatch_app;
 alter table only "public"."duty_lease_generations" enable row level security;
 create policy dispatch_row_security on "public"."duty_lease_generations" to dispatch_app using (false) with check (false);
 create policy dispatch_other_roles on "public"."duty_lease_generations" using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));

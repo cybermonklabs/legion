@@ -15,3 +15,9 @@ func CastableUUID(text string) string {
 func BoundUUID(parameter string) string {
 	return `(select ` + CastableUUID("bound.id") + ` from (select ` + parameter + `::text as id offset 0) bound)`
 }
+
+func LegacyAnchorSpelling(anchor string) string {
+	id := anchor + `->>'artifact_id'`
+	return `(` + anchor + ` is not null and jsonb_typeof(` + anchor + `->'artifact_id') = 'string'
+		  and ` + id + ` !~ '` + canonicalUUIDForm + `' and pg_input_is_valid(` + id + `, 'uuid'))`
+}

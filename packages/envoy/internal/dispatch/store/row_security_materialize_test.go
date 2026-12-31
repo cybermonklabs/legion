@@ -183,6 +183,7 @@ func matchIssueListStamps(t *testing.T) {
 
 // otherPoliciesTables are the tables whose policies came after the busy ones and those of content_policy_other.
 var otherPoliciesTables = []string{
+	"anchor_artifact_spelling_fill",
 	"duty_lease_generations",
 	"issue_folds",
 	"issue_last_event",
