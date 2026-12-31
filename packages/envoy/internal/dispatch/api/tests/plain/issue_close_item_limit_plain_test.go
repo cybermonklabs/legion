@@ -290,7 +290,7 @@ func fillToItemLimit(t *testing.T, database *store.Store, document string) int {
 	if err := crdt.ApplyUpdateV1(writer, loaded.Update, nil); err != nil {
 		t.Fatalf("decode the document before filling it: %v", err)
 	}
-	update, reused, err := sharedCloseFiller.updateFor(writer, fill)
+	update, reused, err := sharedCloseFiller.updateFor(writer, loaded.Update, fill)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,6 +332,8 @@ type closeFillerReference struct {
 
 var sharedCloseFiller closeFillerReference
 
+const closeFillerRoot = "item-limit-filler"
+
 func checkCloseFiller(update, deletes []byte, first, count int, client crdt.ClientID) (checkedCloseFiller, error) {
 	encoded := encoding.NewEncoder()
 	writeFillerHeader(encoded, count, client)
@@ -346,7 +348,7 @@ func checkCloseFiller(update, deletes []byte, first, count int, client crdt.Clie
 		encoded.Reset()
 		encoded.WriteUint8(namedParentWithKeyAndAny)
 		encoded.WriteUint8(namedRoot)
-		encoded.WriteVarString("item-limit-filler")
+		encoded.WriteVarString(closeFillerRoot)
 		encoded.WriteVarBytes(strconv.AppendInt(key, int64(first+item), 10))
 		encoded.WriteVarUint(1)
 		encoded.WriteAny(true)
@@ -369,29 +371,30 @@ func writeFillerHeader(enc *encoding.Encoder, items int, client crdt.ClientID) {
 	enc.WriteVarUint(0)
 }
 
-func (r *closeFillerReference) updateFor(doc *crdt.Doc, items int) ([]byte, int, error) {
+func (r *closeFillerReference) updateFor(doc *crdt.Doc, stored []byte, items int) ([]byte, int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	before := doc.StateVector()
 	client := doc.ClientID()
-	if items <= 0 || before.Clock(client) != 0 || len(doc.GetMap("item-limit-filler").Keys()) != 0 {
+	if items <= 0 {
 		return nil, 0, fmt.Errorf("the document cannot take the checked %d-item filler", items)
 	}
 	delta := crdt.EncodeStateAsUpdateV1(doc, before)
-	if len(delta) == 0 || delta[0] != 0 {
-		return nil, 0, fmt.Errorf("the document's existing state has an unsettled update")
-	}
-	deletes := delta[1:]
-	if r.prove == nil {
+	canReuse := before.Clock(client) == 0 && !bytes.Contains(stored, []byte(closeFillerRoot)) &&
+		len(delta) != 0 && delta[0] == 0
+	if !canReuse || r.prove == nil {
 		doc.Transact(func(tx *crdt.Transaction) { docs.FillItemsForTest(tx, "stored", items) })
 		update := crdt.EncodeStateAsUpdateV1(doc, before)
-		r.count = items
-		r.prove = sync.OnceValues(func() (checkedCloseFiller, error) {
-			return checkCloseFiller(update, deletes, 0, items, client)
-		})
+		if canReuse {
+			r.count = items
+			r.prove = sync.OnceValues(func() (checkedCloseFiller, error) {
+				return checkCloseFiller(update, delta[1:], 0, items, client)
+			})
+		}
 		return update, 0, nil
 	}
+	deletes := delta[1:]
 	filler, err := r.prove()
 	if err != nil {
 		return nil, 0, err
@@ -401,7 +404,7 @@ func (r *closeFillerReference) updateFor(doc *crdt.Doc, items int) ([]byte, int,
 	var tail []byte
 	if reused < items {
 		doc.Transact(func(tx *crdt.Transaction) {
-			filler := tx.GetMap("item-limit-filler")
+			filler := tx.GetMap(closeFillerRoot)
 			for item := reused; item < items; item++ {
 				filler.Set(tx, "stored"+strconv.Itoa(item), true)
 			}
