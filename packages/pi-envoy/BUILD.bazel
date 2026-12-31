@@ -54,6 +54,8 @@ _HOST_RECORDS = [
     "attempts",
     "conformance",
     "follows",
+    "native",
+    "native-stops",
     "repeats",
     "saves",
     "shell",
@@ -502,3 +504,39 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "bun_test_control_tells_no_warning_of_an_unlisted_follow",
+    size = "small",
+    srcs = ["src/host-records-native.test.ts"],
+    before = "cp -f packages/pi-envoy/c/tells-no-warning-of-an-unlisted-follow/extensions/envoy.ts packages/pi-envoy/extensions/envoy.ts",
+    bun_args = _TIMEOUT + ["-t", "'(is told once on the relay where no stream carries it)'"],
+    data = _TEST_DATA + glob(["c/tells-no-warning-of-an-unlisted-follow/**"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_tells_each_warning_at_each_registration",
+    size = "small",
+    srcs = ["src/host-records-native.test.ts"],
+    before = "cp -f packages/pi-envoy/c/tells-each-warning-at-each-registration/extensions/envoy.ts packages/pi-envoy/extensions/envoy.ts",
+    bun_args = _TIMEOUT + ["-t", "'(is told once on the relay where no stream carries it)'"],
+    data = _TEST_DATA + glob(["c/tells-each-warning-at-each-registration/**"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_unchanged_1",
+    size = "small",
+    srcs = ["src/host-records-native.test.ts"],
+    before = "cp -f packages/pi-envoy/c/unchanged-1/extensions/envoy.ts packages/pi-envoy/extensions/envoy.ts",
+    bun_args = _TIMEOUT + ["-t", "'(is told once on the relay where no stream carries it)'"],
+    data = _TEST_DATA + glob(["c/unchanged-1/**"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
