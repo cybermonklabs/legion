@@ -1,6 +1,7 @@
 kind: Added
 body: |-
-  `dispatch_issue_update` takes `ended`, the ended close of work that ended without delivery, with its validation, and the fold's authority now names an ancestor that manages the child.
+  `dispatch_issue_update` takes `ended`, the ended close of work that ended without delivery, with its validation.
+  Its description names who may close a child as ended: the architect of its current parent, or of the nearest issue above it in its Legion tree that has a proven architect when the child has no other proven architect. A fold still takes the current parent's architect.
 time: 2026-12-31T01:23:18Z
 custom:
     Issue: SAMI-1

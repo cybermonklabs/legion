@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -204,10 +206,12 @@ func TestTheCurrentParentCanCancelAVerifyingChildByFoldingIt(t *testing.T) {
 // TestTheArchitectOfAManagingAncestorClosesEndedWorkAsCancelled: the proven architect of a
 // grandparent that manages a child closes the child's ended work in one write, status done with
 // fold_reason and no folded_into, although the child has a merged pull request and Verification
-// checks with no standing pass. Dispatch records the close as cancelled with the reason and no
-// carrier, keeps the check results, and does not record a pass. A person's ordinary close of the
-// same child is refused for its checks, a session with no architect role in the chain and the
-// child's own architect are refused, and the same ancestor architect can fold a sibling.
+// checks with no standing pass and a recorded failure. Dispatch records the close as cancelled with
+// the reason and no carrier, keeps the check results and the failure's record, and does not record a
+// pass. A person's ordinary close of the same child is refused for its checks, a session with no
+// architect role in the chain and the child's own architect are refused, and the grandparent's
+// architect is refused while the child has an architect of its own. A fold still needs the current
+// parent's architect.
 func TestTheArchitectOfAManagingAncestorClosesEndedWorkAsCancelled(t *testing.T) {
 	t.Parallel()
 	rig := childStatusRigOn(t, testserver.ResultsGitHubOptions(t, map[string]bool{apitest.CloseRepo: true}, nil, "main", func(base, head string) (int, string) {
@@ -229,6 +233,17 @@ func TestTheArchitectOfAManagingAncestorClosesEndedWorkAsCancelled(t *testing.T)
 	proof.ApproveVerification(t, apitest.CheckStatesBlock(checks[0], apitest.CiCheckOrdinary, "The first command exits successfully.")+
 		"\n"+apitest.CheckStatesBlock(checks[1], apitest.CiCheckOrdinary, "The second command exits successfully."))
 	proof.ProtectedMerge(t, 71)
+	recorded := rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+child+"/results", apitest.ResultBody(checks[0], "fail", apitest.HeadCommit, nil))
+	apitest.RequireTaken(t, "a person records a failure of the first check", recorded, http.StatusCreated)
+	failure := apitest.DecodeBody[struct {
+		Result struct {
+			ID      string `json:"id"`
+			Verdict string `json:"verdict"`
+		} `json:"result"`
+	}](t, recorded).Result
+	if failure.ID == "" || failure.Verdict != "fail" {
+		t.Fatalf("the recorded failure answered %s, want a fail result with its id", recorded.Body)
+	}
 	for _, check := range checks {
 		proof.PassStands(t, check, model.PassStandsNo)
 	}
@@ -243,14 +258,17 @@ func TestTheArchitectOfAManagingAncestorClosesEndedWorkAsCancelled(t *testing.T)
 	ended := map[string]any{"status": "done", "fold_reason": reason, "expected_sequence": apitest.IssueLastSeq(t, rig.Database, child)}
 	keys := []string{grandparent, parent, child}
 	before := childStatusSnapshotOf(t, rig, keys...)
+	ancestor := rig.ProvenSession(t, apitest.ChildStatusArchitect)
 	requireChildStatusRefusal(t, rig.ProvenSession(t, "ses-no-architect-in-the-chain").Send(t, http.MethodPatch, path, ended),
 		"STATUS_WRITE_NOT_PERMITTED", "")
 	requireChildStatusRefusal(t, rig.ProvenSession(t, childArchitect).Send(t, http.MethodPatch, path, ended),
 		"STATUS_WRITE_NOT_PERMITTED", "")
+	requireChildStatusRefusal(t, ancestor.Send(t, http.MethodPatch, path, ended), "STATUS_WRITE_NOT_PERMITTED", "no other proven architect")
 	requireChildStatusUnchanged(t, rig, before, keys...)
 
-	ancestor := rig.ProvenSession(t, apitest.ChildStatusArchitect)
-	apitest.RequireTaken(t, "the grandparent's proven architect closes the ended child",
+	rig.PublishRoles(t, child)
+	ended["expected_sequence"] = apitest.IssueLastSeq(t, rig.Database, child)
+	apitest.RequireTaken(t, "the grandparent's proven architect closes the ended child once it has no architect of its own",
 		ancestor.Send(t, http.MethodPatch, path, ended), http.StatusOK)
 	read := testserver.RuleRig{Database: rig.Database}
 	read.RequireIssue(t, child, "done", parent)
@@ -262,14 +280,32 @@ func TestTheArchitectOfAManagingAncestorClosesEndedWorkAsCancelled(t *testing.T)
 		!proven || actor["id"] != apitest.ChildStatusArchitect || actor["proven"] != true {
 		t.Fatalf("the ended close has mark %v, want cancelled with %q, no folded_into, a null request_id and the ancestor's proven session", mark, reason)
 	}
+	var closedSeq int64
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select seq from events where issue_key = $1 and type = 'issue.closed' order by seq desc limit 1`,
+		child).Scan(&closedSeq); err != nil {
+		t.Fatalf("read the issue.closed of %s: %v", child, err)
+	}
 	state := rig.AsPerson(t, http.MethodGet, path+"/close", nil)
 	apitest.RequireTaken(t, "read the ended close", state, http.StatusOK)
 	answer := apitest.DecodeBody[map[string]any](t, state)
-	if _, carried := answer["folded_into"]; answer["disposition"] != "cancelled" || answer["reason"] != reason || answer["close_request_id"] != nil || carried {
-		t.Fatalf("the close read is %+v, want a cancellation with reason %q and no carrier", answer, reason)
+	closeRequest, named := answer["close_request_id"]
+	if _, carried := answer["folded_into"]; answer["disposition"] != "cancelled" || answer["reason"] != reason || !named || closeRequest != nil ||
+		answer["close_sequence"] != float64(closedSeq) || carried {
+		t.Fatalf("the close read is %+v, want a cancellation with reason %q, close_request_id null, close_sequence %d and no carrier", answer, reason, closedSeq)
 	}
 	for _, check := range checks {
 		proof.PassStands(t, check, model.PassStandsNo)
+	}
+	kept := false
+	for _, result := range apitest.CheckOf(t, apitest.ReadResults(t, rig.Handler, child), checks[0]).Results {
+		kept = kept || result.ID == failure.ID && result.Verdict == "fail" && result.Retracted == nil
+	}
+	var rows int
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from check_results where id::text = $1`, failure.ID).Scan(&rows); err != nil {
+		t.Fatalf("read the record of result %s: %v", failure.ID, err)
+	}
+	if !kept || rows != 1 {
+		t.Fatalf("after the ended close the failure %s is in the results read: %v, and its record has %d rows, want it unretracted and one row", failure.ID, kept, rows)
 	}
 	if records := proof.CloseRecords(t); records != 0 {
 		t.Fatalf("the ended close made %d verified close requests, want none", records)
@@ -277,9 +313,107 @@ func TestTheArchitectOfAManagingAncestorClosesEndedWorkAsCancelled(t *testing.T)
 
 	fold := map[string]any{"status": "done", "folded_into": carrier, "fold_reason": "The carrier takes over the sibling's work.",
 		"expected_sequence": apitest.IssueLastSeq(t, rig.Database, sibling)}
-	apitest.RequireTaken(t, "the grandparent's proven architect folds the sibling",
-		ancestor.Send(t, http.MethodPatch, "/api/v2/issues/"+sibling, fold), http.StatusOK)
+	requireChildStatusRefusal(t, ancestor.Send(t, http.MethodPatch, "/api/v2/issues/"+sibling, fold), "STATUS_WRITE_NOT_PERMITTED", "current parent's proven architect")
+	const parentArchitect = "ses-architect-of-the-parent"
+	rig.PublishRoles(t, parent, testserver.ArchitectOf(parentArchitect))
+	fold["expected_sequence"] = apitest.IssueLastSeq(t, rig.Database, sibling)
+	apitest.RequireTaken(t, "the parent's proven architect folds the sibling",
+		rig.ProvenSession(t, parentArchitect).Send(t, http.MethodPatch, "/api/v2/issues/"+sibling, fold), http.StatusOK)
 	read.RequireIssue(t, sibling, "done", parent)
+}
+
+// TestAnEndedCloseWaitsForEachDirectChild: an ended close of an issue with a direct child that is
+// not done is refused 409 CLOSE_CHILD_OPEN, naming the child, on /api/v1 and /api/v2, in a project
+// the parent-status rule lists and in one it does not; once the child is done, the same close is
+// taken. The verified close's reasoned cancellation is the control that the child holds a close.
+func TestAnEndedCloseWaitsForEachDirectChild(t *testing.T) {
+	t.Parallel()
+	for _, project := range []struct {
+		name string
+		rig  func(t *testing.T) *testserver.LegionStatusRig
+	}{
+		{"a project the parent-status rule does not list", func(t *testing.T) *testserver.LegionStatusRig {
+			return testserver.ProvenSessionsRigOn(t, testserver.TestServerOptions{})
+		}},
+		{"a project the parent-status rule lists", childStatusRig},
+	} {
+		t.Run(project.name, func(t *testing.T) {
+			t.Parallel()
+			rig := project.rig(t)
+			root := newFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
+			issue := rig.Issue(t, nil, root, "testing")
+			open := rig.Issue(t, nil, issue, "testing")
+			architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
+			const reason = "The parent work was dropped."
+			control := architect.Send(t, http.MethodPost, "/api/v2/issues/"+issue+"/close", map[string]any{
+				"request_id": uuid.NewString(), "expected_revision": apitest.IssueLastSeq(t, rig.Database, issue), "reason": reason,
+			})
+			if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, control); control.Code != http.StatusConflict || refusal.Code != "CLOSE_CHILD_OPEN" {
+				t.Fatalf("the reasoned verified close with an open child answered %d %s, want 409 CLOSE_CHILD_OPEN", control.Code, control.Body)
+			}
+			read := testserver.RuleRig{Database: rig.Database}
+			for _, version := range []string{"v1", "v2"} {
+				ended := architect.Send(t, http.MethodPatch, "/api/"+version+"/issues/"+issue, map[string]any{
+					"status": "done", "fold_reason": reason, "expected_sequence": apitest.IssueLastSeq(t, rig.Database, issue),
+				})
+				refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, ended)
+				if ended.Code != http.StatusConflict || refusal.Code != "CLOSE_CHILD_OPEN" || !strings.Contains(refusal.Error, open) {
+					t.Fatalf("the %s ended close of %s with its open child %s answered %d %s, want 409 CLOSE_CHILD_OPEN naming the child",
+						version, issue, open, ended.Code, ended.Body)
+				}
+				read.RequireIssue(t, issue, "testing", root)
+				read.RequireIssue(t, open, "testing", issue)
+			}
+			apitest.RequireTaken(t, "the root's architect closes the open child as ended", architect.Send(t, http.MethodPatch, "/api/v2/issues/"+open,
+				map[string]any{"status": "done", "fold_reason": reason, "expected_sequence": apitest.IssueLastSeq(t, rig.Database, open)}), http.StatusOK)
+			apitest.RequireTaken(t, "the root's architect closes the issue as ended once its child is done", architect.Send(t, http.MethodPatch, "/api/v2/issues/"+issue,
+				map[string]any{"status": "done", "fold_reason": reason, "expected_sequence": apitest.IssueLastSeq(t, rig.Database, issue)}), http.StatusOK)
+			read.RequireIssue(t, issue, "done", root)
+		})
+	}
+}
+
+// TestAnEndedCloseTakesTheNearestArchitectOfItsOwnTree: an ended close takes the proven architect
+// of the nearest issue above, within the issue's Legion tree, that has one. A grandparent's
+// architect ends a child whose parent has no architect, and a session with no architect role is
+// refused. An outer root's architect cannot end a reparented root that the daemon reports as its own
+// tree root, nor a child of that root: not while the root has its own architect, and not once that
+// architect left, since the walk stops at the reported root. The reparented root's architect ends
+// its child.
+func TestAnEndedCloseTakesTheNearestArchitectOfItsOwnTree(t *testing.T) {
+	t.Parallel()
+	rig := testserver.ProvenSessionsRigOn(t, testserver.TestServerOptions{})
+	outer := rig.ProvenSession(t, apitest.ChildStatusArchitect)
+	endedBody := func(key string) map[string]any {
+		return map[string]any{"status": "done", "fold_reason": "The work ended without delivery.", "expected_sequence": apitest.IssueLastSeq(t, rig.Database, key)}
+	}
+	read := testserver.RuleRig{Database: rig.Database}
+
+	root := newFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
+	middle := rig.Issue(t, nil, root, "testing")
+	leaf := rig.Issue(t, nil, middle, "testing")
+	requireChildStatusRefusal(t, rig.ProvenSession(t, "ses-no-architect-in-the-chain").Send(t, http.MethodPatch, "/api/v2/issues/"+leaf, endedBody(leaf)),
+		"STATUS_WRITE_NOT_PERMITTED", "")
+	apitest.RequireTaken(t, "the grandparent's architect ends a child whose parent has no architect",
+		outer.Send(t, http.MethodPatch, "/api/v2/issues/"+leaf, endedBody(leaf)), http.StatusOK)
+	read.RequireIssue(t, leaf, "done", middle)
+
+	unclaimed := rig.Issue(t, nil, root, "testing")
+	reparented := rig.Issue(t, []string{"legion"}, unclaimed, "testing")
+	const ownArchitect = "ses-architect-of-the-reparented-root"
+	rig.PublishRoles(t, reparented, testserver.ArchitectOf(ownArchitect))
+	apitest.SeedLegionObservation(t, rig.Database, apitest.BrokerTestProject, reparented, legion.FieldTree, fmt.Sprintf("%q", reparented), time.Now())
+	below := rig.Issue(t, nil, reparented, "testing")
+	requireChildStatusRefusal(t, outer.Send(t, http.MethodPatch, "/api/v2/issues/"+reparented, endedBody(reparented)), "STATUS_WRITE_NOT_PERMITTED", "")
+	requireChildStatusRefusal(t, outer.Send(t, http.MethodPatch, "/api/v2/issues/"+below, endedBody(below)), "STATUS_WRITE_NOT_PERMITTED", "")
+	rig.PublishRoles(t, reparented)
+	requireChildStatusRefusal(t, outer.Send(t, http.MethodPatch, "/api/v2/issues/"+below, endedBody(below)), "STATUS_WRITE_NOT_PERMITTED", "")
+	read.RequireIssue(t, reparented, "testing", unclaimed)
+	read.RequireIssue(t, below, "testing", reparented)
+	rig.PublishRoles(t, reparented, testserver.ArchitectOf(ownArchitect))
+	apitest.RequireTaken(t, "the reparented root's architect ends its child",
+		rig.ProvenSession(t, ownArchitect).Send(t, http.MethodPatch, "/api/v2/issues/"+below, endedBody(below)), http.StatusOK)
+	read.RequireIssue(t, below, "done", reparented)
 }
 
 func TestAFoldLetsTheDaemonCloseTheVerifyingChildsGrant(t *testing.T) {
