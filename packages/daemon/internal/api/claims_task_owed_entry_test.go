@@ -266,7 +266,7 @@ func TestClaimTaskOfARootArchitectAndAPassOfAdmissionDoNotWaitForEachOther(t *te
 		}()
 		testwait.Eventually(t, "the request to wait for the pass, or to end", func() bool {
 			var waiting int
-			err := h.store.Pool().QueryRow(t.Context(), "select count(*) from pg_stat_activity where datname = current_database() and "+lockwaittest.Waiting).Scan(&waiting)
+			err := h.store.Pool().QueryRow(t.Context(), lockwaittest.CountWaiting).Scan(&waiting)
 			return len(answered) == 1 || err == nil && waiting == 1
 		})
 		if len(answered) == 1 {
@@ -277,13 +277,8 @@ func TestClaimTaskOfARootArchitectAndAPassOfAdmissionDoNotWaitForEachOther(t *te
 	}); err != nil {
 		t.Errorf("the pass that asks for what the root is owed ended with %v", err)
 	}
-	select {
-	case got := <-answered:
-		if got.Code != http.StatusOK {
-			t.Errorf("the request was answered %d %s, want 200", got.Code, strings.TrimSpace(got.Body.String()))
-		}
-	case <-time.After(testwait.Bounded(t, time.Minute, time.Second)):
-		t.Fatal("the request did not end after the pass")
+	if got := testwait.Receive(t, "the request to end after the pass", answered); got.Code != http.StatusOK {
+		t.Errorf("the request was answered %d %s, want 200", got.Code, strings.TrimSpace(got.Body.String()))
 	}
 	if starts := owedEntryStarts(t, h, claim.RoleArchitect); starts != 1 {
 		t.Errorf("the request queued %d starts of the architect, want one", starts)

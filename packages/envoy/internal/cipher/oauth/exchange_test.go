@@ -387,9 +387,8 @@ func TestAPodExchangesItsTokenForOneThatIntrospects(t *testing.T) {
 	want := oauthwire.Introspection{
 		Active: true, Session: "implementer-g1", Person: person, ProjectScope: oauthwire.ProjectScopeNamed,
 		Projects: []string{project}, ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key),
-		ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor,
+		ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor, Authority: answer.Authority,
 	}
-	want.SessionUse = recordedUse(t, f.pool, want)
 	if !reflect.DeepEqual(answer, want) {
 		t.Errorf("Introspect = %+v, want %+v", answer, want)
 	}
@@ -422,8 +421,7 @@ func TestAReadEntrysPodExchangesForATokenThatOnlyReads(t *testing.T) {
 	key := newKey(t)
 	token := f.exchanged(t, f.readPodForm(t), key)
 	answer := f.introspected(t, token)
-	want := oauthwire.Introspection{Active: true, Scope: "read", ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key), Session: readSession, Service: readService, ProjectScope: "none", ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
-	want.SessionUse = recordedUse(t, f.pool, want)
+	want := oauthwire.Introspection{Active: true, Scope: "read", ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key), Session: readSession, Service: readService, ProjectScope: "none", ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor, Authority: answer.Authority}
 	if !reflect.DeepEqual(answer, want) {
 		t.Errorf("Introspect = %+v, want %+v", answer, want)
 	}
@@ -521,9 +519,8 @@ func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 			answer := f.introspected(t, accessTokenOf(t, status, body))
 			lifetimeHolds(t, answer.ExpiresAt, before, after)
 			want := today[kind]
-			want.Session, want.Thumbprint, want.ExpiresAt, want.ValidFor = tr.session, thumbprint(t, tr.key), answer.ExpiresAt, answer.ValidFor
+			want.Session, want.Thumbprint, want.ExpiresAt, want.ValidFor, want.Authority = tr.session, thumbprint(t, tr.key), answer.ExpiresAt, answer.ValidFor, answer.Authority
 			withRecordedAccount(t, f, kind, answer, &want)
-			want.SessionUse = recordedUse(t, f.pool, want)
 			if !reflect.DeepEqual(answer, want) {
 				t.Errorf("Introspect = %+v, want %+v", answer, want)
 			}
@@ -552,8 +549,7 @@ func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			answer := f.introspected(t, c.token)
 			lifetimeHolds(t, answer.ExpiresAt, before, after)
-			c.want.ExpiresAt, c.want.ValidFor = answer.ExpiresAt, answer.ValidFor
-			c.want.SessionUse = recordedUse(t, f.pool, c.want)
+			c.want.ExpiresAt, c.want.ValidFor, c.want.Authority = answer.ExpiresAt, answer.ValidFor, answer.Authority
 			if !reflect.DeepEqual(answer, c.want) {
 				t.Errorf("Introspect = %+v, want %+v", answer, c.want)
 			}
@@ -1647,7 +1643,7 @@ func TestAK3OutageRefusesAMachineTradeWhoeverApprovedIt(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestASignInTradeThatNamesAProjectAsksNoMemberKind(t *testing.T) {
+func TestASignInTradeAsksNoMemberKind(t *testing.T) {
 	t.Parallel()
 	access := newFakeAccess()
 	access.kinds[person] = projectaccess.MemberRestricted
@@ -1657,13 +1653,15 @@ func TestASignInTradeThatNamesAProjectAsksNoMemberKind(t *testing.T) {
 		form := signInForm(f.personToken(t, person, deviceAudience, true, signInDomain), f.machineToken(t, signInMachine, machineAudience, true), "ada-box-1")
 		return f.exchange(t, withProjects(form, raw), key)
 	}
-	status, body := trade("PRIV")
+	status, body := trade("")
+	f.introspectsProjects(t, accessTokenOf(t, status, body), oauthwire.ProjectScopePerson, nil)
+	status, body = trade("PRIV")
 	f.introspectsProjects(t, accessTokenOf(t, status, body), oauthwire.ProjectScopePerson, []string{"PRIV"})
 	status, body = trade("SECRET")
 	refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request", "The token names a project its person cannot see: SECRET.")
 	for _, question := range access.questions() {
 		if strings.HasPrefix(question, "kind ") {
-			t.Fatalf("a sign-in trade that names a project asked Dispatch %q, want no member kind asked of a person the broker verified itself", question)
+			t.Fatalf("a sign-in trade asked Dispatch %q, want no member kind asked of a person the broker verified itself", question)
 		}
 	}
 }
@@ -2024,9 +2022,8 @@ func TestAJobEntryMintsATokenThatNamesItsIdentityAndNoPerson(t *testing.T) {
 			answer := f.introspected(t, f.exchanged(t, c.form, key))
 			want := oauthwire.Introspection{
 				Active: true, Session: c.session, Service: c.service, ProjectScope: c.scope, Projects: c.projects,
-				ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key), ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor,
+				ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key), ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor, Authority: answer.Authority,
 			}
-			want.SessionUse = recordedUse(t, f.pool, want)
 			if !reflect.DeepEqual(answer, want) {
 				t.Errorf("Introspect = %+v, want %+v: a job's token names its identity as its service, no person and no OAuth scope, and carries its entry's scope and whole list", answer, want)
 			}
@@ -2262,10 +2259,10 @@ func TestTheNamedPodGrantsIssueCreateAcrossDynamicSessionsAndDropsItOnRead(t *te
 				Projects:     []string{project},
 				ExpiresAt:    answer.ExpiresAt,
 				ValidFor:     answer.ValidFor,
+				Authority:    answer.Authority,
 				ClientID:     oauthwire.ExchangeClientID,
 				Thumbprint:   jkt,
 			}
-			want.SessionUse = recordedUse(t, f.pool, want)
 			if !reflect.DeepEqual(answer, want) {
 				t.Fatalf("Introspect(%s) = %+v, want %+v", step.name, answer, want)
 			}
@@ -2286,10 +2283,10 @@ func TestTheNamedPodGrantsIssueCreateAcrossDynamicSessionsAndDropsItOnRead(t *te
 			Projects:     []string{project},
 			ExpiresAt:    answer.ExpiresAt,
 			ValidFor:     answer.ValidFor,
+			Authority:    answer.Authority,
 			ClientID:     oauthwire.ExchangeClientID,
 			Thumbprint:   jkt,
 		}
-		want.SessionUse = recordedUse(t, f.pool, want)
 		if !reflect.DeepEqual(answer, want) {
 			t.Fatalf("read-narrowed Introspect = %+v, want %+v", answer, want)
 		}

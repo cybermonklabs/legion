@@ -159,8 +159,8 @@ func TestAProgramWithAnotherListComesInByItselfOnceTheFirstOneIsFree(t *testing.
 	}
 	end()
 	free := time.Now()
-	awaitBackOn(t, program, p.name, "native")
-	awaitBackOn(t, fileProgram, p.name, "native")
+	p.awaitBackOn(t, program, "native")
+	p.awaitBackOn(t, fileProgram, "native")
 	if took := time.Since(free); took > time.Minute {
 		t.Errorf("the programs were in %s after the first list was free, want one minute at most", took)
 	}
@@ -207,7 +207,7 @@ func TestAProgramWhoseListWasChangedKeepsItsRunningConnection(t *testing.T) {
 		return changed{p, client, conn}, true
 	})
 	requireToldAnotherList(t, program.client, "the program whose list was changed", "projects")
-	awaitBackOn(t, program.conn, program.session.name, "native")
+	program.session.awaitBackOn(t, program.conn, "native")
 	db := connectTo(t, s.databaseURL)
 	testwait.Until(t, "the program to hold its new list, with the project "+otherProject, func() (*storedList, bool) {
 		stored := storedListOf(t, db, program.session.name)

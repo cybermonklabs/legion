@@ -1,0 +1,15 @@
+# nats-native-grant-under-another-context: a session on native gets its rights under another context than its token's authority gives it.
+# package: ./internal/cipher/natscallout/
+# must fail: TestNoAdmittedKindPublishesACatchupSession
+# must fail: TestASessionOnNativeHasTheNativeGrantAlone
+--- a/packages/envoy/internal/cipher/natscallout/stored_path.go
++++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
+@@ -73,7 +73,7 @@
+ 	case account == natslayout.ClientsAccount:
+ 		return unknown(errors.New("natscallout: the hub's layout step places a session on the path native in " + account))
+ 	}
+-	contextID, err := authorityContext(answer.Session, answer.Authority)
++	contextID, err := authorityContext("ses_b", answer.Authority)
+ 	if err != nil {
+ 		return unknown(fmt.Errorf("natscallout: no context for a session on the path native: %w", err))
+ 	}

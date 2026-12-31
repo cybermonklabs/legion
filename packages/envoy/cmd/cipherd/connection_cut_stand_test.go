@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/relaywire"
 	"github.com/sjawhar/envoy/testpool"
@@ -42,7 +43,6 @@ const (
 	cutBound         = 10 * time.Second
 	soon             = 30 * time.Second
 	hubClockAhead    = 6 * time.Second
-	listsLate        = 5 * time.Second
 	serverThatIsLate = "n3"
 )
 
@@ -54,7 +54,7 @@ type heldSignIn struct{ judged, goOn chan struct{} }
 
 // hubDoor is the one address of the hub's servers, as a Kubernetes Service is. It gives each connection a
 // server by chance, shows the auth processes the clock of one server ahead of the others, and can hold the
-// auth service's next answer to a sign-in and have each list of one server come late.
+// auth service's next answer to a sign-in.
 type hubDoor struct {
 	url   string
 	hubs  []*testnats.HubProcess
@@ -64,7 +64,6 @@ type hubDoor struct {
 	next      *heldSignIn
 	listOf    string
 	firstList chan time.Time
-	late      string
 	conns     map[net.Conn]struct{}
 }
 
@@ -186,60 +185,24 @@ func (d *hubDoor) holdNextAnswer() *heldSignIn {
 	return held
 }
 
-func (d *hubDoor) delayListsOf(server string) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.late = server
-}
-
-func (d *hubDoor) isLate(list []byte) bool {
-	var from struct {
-		Server struct {
-			Name string `json:"name"`
-		} `json:"server"`
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return d.late != "" && json.Unmarshal(list, &from) == nil && from.Server.Name == d.late
-}
-
 func (d *hubDoor) passAnswers(name string, server, client net.Conn) {
-	var writing sync.Mutex
-	write := func(message []byte) error {
-		writing.Lock()
-		defer writing.Unlock()
-		_, err := client.Write(message)
-		return err
-	}
-	var held sync.WaitGroup
-	defer held.Wait()
 	lines := bufio.NewReader(server)
 	for {
 		line, payload, fields, err := testnats.ReadMessage(lines, "MSG", "HMSG")
 		if err != nil {
 			return
 		}
-		comesLate := false
 		if fields[0] == "MSG" {
 			late, isList := withClockAhead(payload)
 			if isList {
 				d.noteList(name)
-				comesLate = d.isLate(payload)
 			}
 			if isList && name == serverThatIsLate {
 				fields[len(fields)-1] = strconv.Itoa(len(late))
 				line, payload = []byte(strings.Join(fields, " ")+"\r\n"), append(late, "\r\n"...)
 			}
 		}
-		message := append(line, payload...)
-		if comesLate {
-			held.Go(func() {
-				testwait.Within(d.ended, listsLate)
-				_ = write(message)
-			})
-			continue
-		}
-		if write(message) != nil {
+		if _, err := client.Write(append(line, payload...)); err != nil {
 			return
 		}
 	}
@@ -296,7 +259,6 @@ type cutStand struct {
 	mailSeed  string
 	db        *pgxpool.Pool
 	moves     atomic.Int64
-	login     time.Duration
 }
 
 // newCutStand has the hub keep a session for its ten minutes, so nothing but a cut ends a connection.
@@ -311,17 +273,10 @@ func frozenBuild() cmdtest.Command {
 
 func newCutStand(t *testing.T, machines ...string) *cutStand {
 	t.Helper()
-	return newCutStandOn(t, nativeBuild(""), machines...)
+	return newCutStandOn(t, deployedTimesBuild(), machines...)
 }
 
 func newCutStandOn(t *testing.T, build cmdtest.Command, machines ...string) *cutStand {
-	t.Helper()
-	s := newStoppedCutStand(t, build, machines...)
-	s.startCutting(t, []string{offersNative}, []string{offersNative})
-	return s
-}
-
-func newStoppedCutStand(t *testing.T, build cmdtest.Command, machines ...string) *cutStand {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	mailSeed, mailKey := testnats.User(t)
@@ -338,10 +293,7 @@ func newStoppedCutStand(t *testing.T, build cmdtest.Command, machines ...string)
 	google, github := oidctest.New(t), oidctest.New(t)
 	googleKey := google.PublishKey(t, "google-key")
 	github.PublishKey(t, "github-key")
-	s := &cutStand{hubs: hubs, door: startHubDoor(t, hubs), routes: routes, google: google, googleKey: googleKey, login: 10 * time.Minute}
-	if slices.Equal(build.Flags, frozenBuild().Flags) {
-		s.login = frozenLogin
-	}
+	s := &cutStand{hubs: hubs, door: startHubDoor(t, hubs), routes: routes, google: google, googleKey: googleKey}
 	s.pathStand = newPathStandAt(t, databaseURL, build, keys, s.door.url)
 	db, err := testpool.NewPool(t.Context(), databaseURL)
 	if err != nil {
@@ -359,6 +311,7 @@ func newStoppedCutStand(t *testing.T, build cmdtest.Command, machines ...string)
 	s.env = append(append(s.env, googleExchangeEnv(t, databaseURL, s.cluster, github, google, longAccessSeconds)...), services,
 		"BROKER_NATS_GOOGLE_AUDIENCE="+cutGoogle, "BROKER_NATS_SERVER_NAMES=n1,n2,n3",
 		natscred.ServiceTokenFileEnvVar+"="+writeTempFile(t, "nats-token", []byte(s.platformToken(t, cutBroker)+"\n")))
+	s.startCutting(t, []string{offersNative}, []string{offersNative})
 	t.Logf("each client is nats.go %s", nats.Version)
 	return s
 }
@@ -400,10 +353,21 @@ type nativeMail struct{ to, from *mail }
 
 func (s *cutStand) nativeMail(t *testing.T, p pathSession, conn *nats.Conn) nativeMail {
 	t.Helper()
-	subject := "test.native." + p.name
+	contextID, err := p.contextAt(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	heartbeat, err := native.SessionServiceSubject(native.HeartbeatVerb, p.name, contextID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answers, err := native.SessionServiceReplyPrefix(p.name, contextID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return nativeMail{
-		to:   startMail(t, "the first mail to "+p.name+" on its native path", subject+".to", s.outsider, conn),
-		from: startMail(t, "the first mail from "+p.name+" on its native path", subject+".from", conn, s.outsider),
+		to:   startMail(t, "the first mail to "+p.name+" on its native path", answers+".mail", s.outsider, conn),
+		from: startMail(t, "the first mail from "+p.name+" on its native path", heartbeat, conn, s.outsider),
 	}
 }
 
@@ -421,10 +385,10 @@ func (s *cutStand) requireStays(t *testing.T, conn *nats.Conn, signedIn time.Tim
 	if err == nil {
 		return
 	}
-	if took := time.Since(signedIn); took >= s.login {
-		t.Fatalf("UNKNOWN: the connection of %s was looked at %s after it signed in, when its own login is over", whose, took)
+	if took := time.Since(signedIn); took >= frozenLogin {
+		t.Fatalf("UNKNOWN: the new connection of %s was looked at %s after it signed in, when its own login is over", whose, took)
 	}
-	t.Errorf("the connection of %s ended with another one: %v (%v)", whose, err, conn.LastError())
+	t.Errorf("the new connection of %s ended with the old one: %v (%v)", whose, err, conn.LastError())
 }
 
 func onEachTransport(t *testing.T, hub *testnats.HubProcess, run func(t *testing.T, transport, url string)) {
@@ -483,7 +447,7 @@ func (s *cutStand) changePath(t *testing.T, session string, asked pathAsked) int
 	if status != http.StatusOK || answer["from_path_ended"] != false {
 		t.Fatalf("the change of %s = %d %v, want 200 with the old path not ended yet", session, status, answer)
 	}
-	return valueOf[int64](t, s, `select coalesce(cut_number, 0) from session_path_changes where session = $1`, session)
+	return valueOf[int64](t, s, `select coalesce(cut_number, 0) from session_path_changes where session = $1 order by place desc limit 1`, session)
 }
 
 // Sent counts also the messages that the sender had no connection for any more.
@@ -636,19 +600,37 @@ func (s *cutStand) requireServiceOut(t *testing.T, token, whose string) {
 	t.Helper()
 	for _, hub := range s.hubs {
 		for _, url := range []string{hub.URL(), hub.WebSocketURL()} {
-			testwait.WithinPolling(t, soon, pathAskEvery, fmt.Sprintf("the refusal of %s at %s", whose, hub.Name()), func() bool {
-				conn, err := serviceAt(url, token)
-				closedBeforeTheClientRead := errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
-				if err == nil {
-					conn.Close()
-					t.Errorf("the hub's server %s let %s in", hub.Name(), whose)
-				} else if !closedBeforeTheClientRead && !errors.Is(err, nats.ErrAuthorization) {
-					t.Errorf("the sign-in of %s at %s ended with %v, want the hub's refusal", whose, hub.Name(), err)
-				}
-				return !closedBeforeTheClientRead
-			})
+			if conn, err := serviceAt(url, token); err == nil {
+				conn.Close()
+				t.Errorf("the hub's server %s let %s in", hub.Name(), whose)
+			} else if !s.wasRefused(err) {
+				t.Errorf("the sign-in of %s at %s ended with %v, want the hub's refusal", whose, hub.Name(), err)
+			}
 		}
 	}
+}
+
+// wasRefused reports whether a sign-in at one of the hub's servers ended with err because that server refused
+// it. The server closes the connection right after its refusal. A WebSocket client that is still writing its
+// sign-in then ends with the failed write and never reads the refusal. It ends the same way when the server
+// closes for another reason, so the server's log decides.
+func (s *cutStand) wasRefused(err error) bool {
+	if errors.Is(err, nats.ErrAuthorization) {
+		return true
+	}
+	var closed *net.OpError
+	brokenOff := errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET)
+	if !brokenOff || !errors.As(err, &closed) {
+		return false
+	}
+	client := fmt.Sprintf(" %v - wid:", closed.Source)
+	return slices.ContainsFunc(s.hubs, func(hub *testnats.HubProcess) bool {
+		return hub.WebSocketURL() == "ws://"+closed.Addr.String() && testwait.Holds(5*time.Second, 10*time.Millisecond, func() bool {
+			return slices.ContainsFunc(strings.Split(hub.Log(), "\n"), func(line string) bool {
+				return strings.Contains(line, client) && strings.Contains(line, " - authentication error")
+			})
+		})
+	})
 }
 
 func (s *cutStand) overdue(t *testing.T) []map[string]float64 {
