@@ -682,7 +682,7 @@ func TestAPushMarkerMovesTheBaseByItsForceFlag(t *testing.T) {
 		{name: "an ordinary push", ref: "refs/heads/main", before: "base", after: "base-2", forced: "false", reads: []int{1, 1}},
 		{name: "a force push", ref: "refs/heads/main", before: "base", after: "base-2", forced: "true", reads: []int{2, 2}, records: 1},
 		{name: "a marker that names no force flag", ref: "refs/heads/main", before: "base", after: "base-2", reads: []int{2, 2}, records: 1, uncertain: true},
-		{name: "a branch deletion", ref: "refs/heads/release", before: "release-1", after: zero, forced: "false", reads: []int{1, 1}, records: 1},
+		{name: "a branch deletion", ref: "refs/heads/release", before: strings.Repeat("1", 40), after: zero, forced: "false", reads: []int{1, 1}, records: 1},
 		{name: "a tag push", ref: "refs/tags/v1", before: "tag-1", after: "tag-2", forced: "true", reads: []int{1, 1}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
