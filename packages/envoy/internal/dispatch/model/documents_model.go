@@ -186,8 +186,8 @@ type TextAsk struct {
 
 // BlockTable is a table block's rows in child order, the header row first, as GET
 // /api/v1/artifacts/{id}/blocks, and /api/v2's document reads under include=blocks, list them
-// under the table: each row and cell placed as GET /api/v1/artifacts/{id}/blocks/{block_id} and
-// GET /api/v2/artifacts/{id}/blocks/{block_id} place it, from the same live tree.
+// under the table: each row and cell placed as GET /api/v2/artifacts/{id}/blocks/{block_id} places
+// it, from the same live tree.
 type BlockTable struct {
 	Rows []BlockTableRow `json:"rows"`
 }
@@ -220,10 +220,9 @@ type BlockReferences struct {
 	Asks     int `json:"asks"`
 }
 
-// BlockPath is where a block stands in its document: GET /api/v1/artifacts/{id}/blocks/{block_id}'s
-// and GET /api/v2/artifacts/{id}/blocks/{block_id}'s answer, and the anchor_block a comment's or
-// ask's single read carries for its anchor's block. Derived from the live document at read time;
-// nothing stores it.
+// BlockPath is where a block stands in its document: GET /api/v2/artifacts/{id}/blocks/{block_id}'s
+// answer, and the anchor_block a comment's or ask's single read carries for its anchor's block.
+// Derived from the live document at read time; nothing stores it.
 type BlockPath struct {
 	ID    string           `json:"id"`
 	Type  string           `json:"type"`

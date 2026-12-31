@@ -643,7 +643,6 @@ describe("DispatchClient", () => {
     });
     await client.getArtifactEvents("artifact-1");
     await client.getIssueReferences("CORE-1");
-    await client.getArtifactReferences("artifact-1");
     await client.getReferences({ to: "dispatch://CORE-1/ask/ask-1" });
     await client.getReferences({
       from: "dispatch://CORE/artifact/runbook-md",
@@ -665,7 +664,6 @@ describe("DispatchClient", () => {
       "/api/v1/artifacts/artifact-1/comments",
       "/api/v1/artifacts/artifact-1/events?after=0&limit=200",
       "/api/v1/issues/CORE-1/references?versions=latest",
-      "/api/v1/artifacts/artifact-1/references",
       "/api/v1/references?to=dispatch%3A%2F%2FCORE-1%2Fask%2Fask-1",
       "/api/v1/references?from=dispatch%3A%2F%2FCORE%2Fartifact%2Frunbook-md&kind=mentions%2Cattached_to&since=918",
       "/api/v1/references?to=dispatch%3A%2F%2FCORE-1",

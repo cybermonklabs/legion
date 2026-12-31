@@ -205,7 +205,6 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   renameArtifact: (client) => client.renameArtifact("artifact-1", { name: "Notes.md", actor }),
   getArtifactEvents: (client) => client.getArtifactEvents("artifact-1", 0, 200, AT),
   getArtifactReviews: (client) => client.getArtifactReviews("artifact-1"),
-  getArtifactReferences: (client) => client.getArtifactReferences("artifact-1"),
   getAsk: (client) => client.getAsk("ask-1", AT),
   followAsk: (client) => client.followAsk("ask-1", "session-1", actor),
   unfollowAsk: (client) => client.unfollowAsk("ask-1", "session-1", actor),
