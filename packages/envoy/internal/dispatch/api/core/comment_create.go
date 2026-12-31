@@ -884,17 +884,9 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner Owne
 			events = append(events, refreshEvent)
 		}
 	}
-	if s.BeforeDeliveryCommit != nil {
-		if err := ledger.AfterWrites(func(*store.WriteBatch) error {
-			return s.BeforeDeliveryCommit(r.Context(), tx, DeliveryWrite{
-				PostKind:  model.IntentPostComment,
-				PostID:    comment.ID,
-				IntentIDs: intentIDs,
-			})
-		}); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
+	if err := s.Hooks.RunBeforeCommentCommit(r.Context(), ledger, tx, comment.ID, &intentIDs); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	var keep func(context.Context, pgx.Tx) error
 	if mutation := GoingMutation(r.Context()); mutation != nil {
