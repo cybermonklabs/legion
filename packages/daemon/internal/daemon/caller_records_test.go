@@ -6,15 +6,21 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 	kubefake "k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/callerrecord"
@@ -430,5 +436,72 @@ func TestTheConfigCheckRefusesTheCallerRecordsBlockUnderTmux(t *testing.T) {
 	const want = "caller_records is set, but the runtime tmux tells the daemon no caller"
 	if _, _, err := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), thisHost(), ""); err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("legion config check of the tmux file with a caller_records block answered %v, want the refusal %q", err, want)
+	}
+}
+
+// testAuthProvider is an auth-provider that the test registers with client-go, so that client-go
+// itself makes a client of a kubeconfig whose user names it: only callerRecordsClient's own
+// refusal can refuse that user.
+const testAuthProvider = "legion-caller-records-test"
+
+var registerTestAuthProvider = sync.OnceValue(func() error {
+	return rest.RegisterAuthProviderPlugin(testAuthProvider, func(string, map[string]string, rest.AuthProviderConfigPersister) (rest.AuthProvider, error) {
+		return testAuthProviderPlugin{}, nil
+	})
+})
+
+type testAuthProviderPlugin struct{}
+
+func (testAuthProviderPlugin) WrapTransport(rt http.RoundTripper) http.RoundTripper { return rt }
+func (testAuthProviderPlugin) Login() error                                         { return nil }
+
+// callerRecordsKubeconfig writes a kubeconfig whose one user has the lines user, indented under
+// `user:`, and returns its path.
+func callerRecordsKubeconfig(t *testing.T, user string) string {
+	t.Helper()
+	body := "apiVersion: v1\nkind: Config\n" +
+		"clusters:\n- name: test\n  cluster:\n    server: https://127.0.0.1:1\n" +
+		"users:\n- name: test\n  user:\n" + user +
+		"contexts:\n- name: test\n  context:\n    cluster: test\n    user: test\n" +
+		"current-context: test\n"
+	path := filepath.Join(t.TempDir(), "kubeconfig")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatalf("write the kubeconfig: %v", err)
+	}
+	return path
+}
+
+func TestCallerRecordsClientRefusesAKubeconfigUserThatRunsACredentialCommand(t *testing.T) {
+	t.Parallel()
+	if err := registerTestAuthProvider(); err != nil {
+		t.Fatalf("register the auth-provider %s: %v", testAuthProvider, err)
+	}
+	clientOf := func(kubeconfig string) (kubernetes.Interface, error) {
+		return callerRecordsClient(config.Config{
+			Project:       "LEGION",
+			Runtime:       config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{}},
+			CallerRecords: &config.CallerRecordsConfig{Issuer: callerIssuer, Kubeconfig: kubeconfig},
+		})
+	}
+	command := filepath.Join(t.TempDir(), "credential")
+	for _, refused := range []struct{ name, user string }{
+		{"exec", "    exec:\n" +
+			"      apiVersion: client.authentication.k8s.io/v1\n" +
+			"      command: " + strconv.Quote(command) + "\n" +
+			"      interactiveMode: Never\n"},
+		{"auth-provider", "    auth-provider:\n      name: " + testAuthProvider + "\n"},
+	} {
+		kubeconfig := callerRecordsKubeconfig(t, refused.user)
+		kube, err := clientOf(kubeconfig)
+		want := "caller_records.kubeconfig " + kubeconfig + ": its user runs a credential command (" + refused.name + ")"
+		if kube != nil || err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("callerRecordsClient of a kubeconfig whose user has an %s block = a client %t, error %v; want no client and a refusal that starts %q",
+				refused.name, kube != nil, err, want)
+		}
+	}
+
+	kube, err := clientOf(callerRecordsKubeconfig(t, "    token: kube-test-token\n"))
+	if kube == nil || err != nil {
+		t.Errorf("callerRecordsClient of the same kubeconfig whose user has a token = a client %t, error %v; want a client and no error", kube != nil, err)
 	}
 }
