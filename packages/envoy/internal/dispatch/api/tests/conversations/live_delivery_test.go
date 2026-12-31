@@ -203,10 +203,18 @@ func TestTheFramesOfASlowSocketAreTimedHoweverTheyReachIt(t *testing.T) {
 			rig := newTimedSocketRig(t)
 			writer := newIdleWriterHold(t)
 			(*api.ServerLiveWriterBeforePickForTest(rig.Served)) = writer.beforePick
-			client := rig.OpenBuild(t, gws.DefaultDialer, "dev", apitest.AsUser("alice")).Read()
-			testserver.SubscribeEvents(t, client, "feed", nil)
-			socket := rig.Sockets(t, 1)[0]
 			writer.holdNext()
+			client := rig.OpenBuild(t, gws.DefaultDialer, "dev", apitest.AsUser("alice")).Read()
+			socket := rig.Sockets(t, 1)[0]
+			writer.WaitHeld(t)
+
+			writer.holdNext()
+			writer.Release()
+			testserver.SubscribeEvents(t, client, "feed", nil)
+			writer.WaitHeld(t)
+
+			writer.holdNext()
+			writer.Release()
 			fast := rig.write(t)
 			rig.receive(t, client, fast.ID)
 			writer.WaitHeld(t)
