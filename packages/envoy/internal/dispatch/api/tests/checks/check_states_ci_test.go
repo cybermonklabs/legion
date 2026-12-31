@@ -1082,6 +1082,34 @@ func TestOneJobsResultIsPublishedWhileAnotherJobRuns(t *testing.T) {
 	})
 }
 
+// TestARecordedCIFailureStandsAfterAnotherJobPasses: k3 names job A and k4 job B, and #70 is open
+// at H1, attributed to ACME-1. Job A fails while job B runs, and the settle publishes k3 at H1 no
+// for failure. Job B then passes at H1: the settle publishes k4 yes, no event of k3, and k3's
+// published state is as it was. Mutant: another job's success decides k3 (k3 reads yes).
+func TestARecordedCIFailureStandsAfterAnotherJobPasses(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewCheckStatesRig(t, checkStatesWithTwoJobs)
+	pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
+	rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, checkStatesJobB, 902, "in_progress", "", "")
+	rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "failure", apitest.CiRunCompletedAt)
+	testserver.SettleOwed(t, rig)
+	failed, held := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, apitest.EachHeadH1, "k3")
+	if !held || failed.State != "no" || failed.CiCase != api.CiCaseFailureForTest {
+		t.Fatalf("k3 at H1 is published %+v (held %v) after job A failed, want no for failure", failed, held)
+	}
+	rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, checkStatesJobB, 902, "completed", "success", apitest.CiRunCompletedAt)
+	events := testserver.SettleOwed(t, rig)
+	apitest.WantEvents(t, "job B's success at H1 beside job A's failure", apitest.EventsOfCheck(events, "k4", apitest.EachHeadH1),
+		apitest.StateWant{Check: "k4", Head: apitest.EachHeadH1, State: "yes"})
+	if k3 := apitest.EventsOfCheck(events, "k3", apitest.EachHeadH1); len(k3) != 0 {
+		t.Errorf("job B's success published k3 at H1: %v, want k3 unchanged", apitest.EventLines(k3))
+	}
+	if after, held := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, apitest.EachHeadH1, "k3"); !held ||
+		after.State != failed.State || after.Reason != failed.Reason || after.CiCase != failed.CiCase || !slices.Equal(after.Roles, failed.Roles) {
+		t.Errorf("k3 at H1 is published %+v (held %v) after job B passed, want it as before: %+v", after, held, failed)
+	}
+}
+
 // TestTheSettlerTakesCIResultsFromDispatchsRecordAlone: the settler reads each CI job's result
 // from Dispatch's CI record of the head (cievents.Read), with the server's GitHub client a
 // stand-in that logs every request, answers 500 and fails the test on any.
