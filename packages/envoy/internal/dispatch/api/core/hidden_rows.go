@@ -57,7 +57,8 @@ func ReadCallerRow(ctx context.Context, q Queryer, of ProjectPathForAPI, path Pa
 	if access.SeesEveryRow(viewer) {
 		viewer = *model.ServerViewer
 	}
-	return ReadSightRow(ctx, q, of, path, viewer)
+	found, sees, err = ReadSightRow(ctx, q, of, path, viewer)
+	return found, sees || found && of == ProjectPathIssueForAPI, err
 }
 
 func (s *Server) hiddenRowRefusal(r *http.Request, missing error) error {
