@@ -34,8 +34,8 @@ var deleteCloses = []struct {
 	{name: "the delete's announcement", close: func(_ *testing.T, service *Service, artifactID string) {
 		service.documentRemoved(poolguard.WithTransactionTracking(context.Background()), artifactID)
 	}},
-	{name: "the pass after a LISTEN", close: func(_ *testing.T, service *Service, _ string) {
-		service.recheckRemovedRooms(poolguard.WithTransactionTracking(context.Background()))
+	{name: "the pass after a LISTEN", close: func(t *testing.T, service *Service, _ string) {
+		rereadRooms(t, service)
 	}},
 }
 
@@ -244,7 +244,7 @@ func TestARestoreWaitsForTheCloseOfItsDeletedDocumentsRoom(t *testing.T) {
 			where locktype = 'advisory' and not granted and objsubid = 2
 				and database = (select oid from pg_database where datname = current_database())
 				and classid = ($2::bigint & 4294967295)::oid
-				and objid = (hashtext($1)::bigint & 4294967295)::oid
+				and objid = (pg_catalog.hashtext($1::pg_catalog.text)::bigint & 4294967295)::oid
 		`, owner.LockKey(), int64(store.OwnerLockNamespace)).Scan(&waiting); err != nil {
 			t.Fatalf("read the waiters on DOC-1's owner lock: %v", err)
 		}

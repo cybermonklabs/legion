@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
 func TestTheRuleHoldsOnlyInTheProjectsItLists(t *testing.T) {
@@ -40,7 +41,7 @@ func TestAListedParentCannotCloseOverAnOpenUnlistedChild(t *testing.T) {
 	rig := newListedRuleRig(t)
 	parent := rig.FileIn(t, apitest.RuleProject, "Listed parent over an unlisted open child", "in_progress", "")
 	child := rig.FileIn(t, ruleUnlistedProject, "Unlisted open child", "todo", parent)
-	closing := patchOf(parent, map[string]any{"status": "done"})
+	closing := apitest.PatchOf(parent, map[string]any{"status": "done"})
 	requireRefusedByTheRule(t, closing, rig.Send(t, closing))
 	rig.RequireIssue(t, parent, "in_progress", "")
 	rig.RequireIssue(t, child, "todo", parent)
@@ -52,7 +53,7 @@ func TestAnUnlistedChildsReopenMovesItsClosedListedParent(t *testing.T) {
 	parent := rig.FileIn(t, apitest.RuleProject, "Closed listed parent", "in_progress", "")
 	child := rig.FileIn(t, ruleUnlistedProject, "Closed unlisted child", "done", parent)
 	apitest.SetIssueStatus(t, rig.Handler, parent, "done")
-	reopen := patchOf(child, map[string]any{"status": "todo"})
+	reopen := apitest.PatchOf(child, map[string]any{"status": "todo"})
 	requireTakenByTheRule(t, reopen, rig.Send(t, reopen))
 	rig.RequireIssue(t, child, "todo", parent)
 	rig.RequireIssue(t, parent, "in_progress", "")
@@ -72,7 +73,7 @@ func TestAMoveUnderAClosedListedParentRefusesAnOpenUnlistedChild(t *testing.T) {
 	rig := newListedRuleRig(t)
 	parent := rig.FileIn(t, apitest.RuleProject, "Closed listed parent of no moved child", "done", "")
 	moved := rig.FileIn(t, ruleUnlistedProject, "Unlisted open issue kept off it", "todo", "")
-	write := patchOf(moved, map[string]any{"parent": parent})
+	write := apitest.PatchOf(moved, map[string]any{"parent": parent})
 	requireRefusedByTheRule(t, write, rig.Send(t, write))
 	rig.RequireIssue(t, moved, "todo", "")
 	rig.RequireIssue(t, parent, "done", "")
@@ -83,7 +84,7 @@ func TestAnUnlistedParentCanCloseOverAnOpenListedChild(t *testing.T) {
 	rig := newListedRuleRig(t)
 	parent := rig.FileIn(t, ruleUnlistedProject, "Unlisted parent over a listed open child", "in_progress", "")
 	child := rig.FileIn(t, apitest.RuleProject, "Listed open child", "todo", parent)
-	closing := patchOf(parent, map[string]any{"status": "done"})
+	closing := apitest.PatchOf(parent, map[string]any{"status": "done"})
 	requireTakenByTheRule(t, closing, rig.Send(t, closing))
 	rig.RequireIssue(t, parent, "done", "")
 	rig.RequireIssue(t, child, "todo", parent)
@@ -95,7 +96,7 @@ func TestAListedChildsReopenLeavesItsUnlistedParentClosed(t *testing.T) {
 	parent := rig.FileIn(t, ruleUnlistedProject, "Closed unlisted parent", "in_progress", "")
 	child := rig.FileIn(t, apitest.RuleProject, "Closed listed child", "done", parent)
 	apitest.SetIssueStatus(t, rig.Handler, parent, "done")
-	reopen := patchOf(child, map[string]any{"status": "todo"})
+	reopen := apitest.PatchOf(child, map[string]any{"status": "todo"})
 	requireTakenByTheRule(t, reopen, rig.Send(t, reopen))
 	rig.RequireIssue(t, child, "todo", parent)
 	rig.RequireIssue(t, parent, "done", "")
@@ -115,7 +116,7 @@ func TestAMoveUnderAClosedUnlistedParentTakesAnOpenListedChild(t *testing.T) {
 	rig := newListedRuleRig(t)
 	parent := rig.FileIn(t, ruleUnlistedProject, "Closed unlisted parent of a moved child", "done", "")
 	moved := rig.FileIn(t, apitest.RuleProject, "Listed open issue moved under it", "todo", "")
-	write := patchOf(moved, map[string]any{"parent": parent})
+	write := apitest.PatchOf(moved, map[string]any{"parent": parent})
 	requireTakenByTheRule(t, write, rig.Send(t, write))
 	rig.RequireIssue(t, moved, "todo", parent)
 	rig.RequireIssue(t, parent, "done", "")
@@ -138,7 +139,7 @@ func TestACreateOrMoveUnderAClosedParentIsRefusedWhileAListedClosedIssueAboveWou
 			apitest.SetIssueStatus(t, rig.Handler, grandparent, "done")
 			if row.move {
 				moved := rig.FileIn(t, row.project, "Listed open issue kept off the closed parent", "todo", "")
-				write := patchOf(moved, map[string]any{"parent": parent})
+				write := apitest.PatchOf(moved, map[string]any{"parent": parent})
 				requireRefusedByTheRule(t, write, rig.Send(t, write))
 				rig.RequireIssue(t, moved, "todo", "")
 			} else {
@@ -157,7 +158,7 @@ func TestACreateOrMoveUnderAClosedParentIsRefusedWhileAListedClosedIssueAboveWou
 
 func TestAStatusChangeThatReopensNamesTheClosedIssuesItMoves(t *testing.T) {
 	t.Parallel()
-	rig := newRuleRig(t, true)
+	rig := testserver.NewRuleRig(t, true)
 	top := rig.File(t, "Closed top", "in_progress", "")
 	upper := rig.File(t, "Closed upper issue", "in_progress", top)
 	leaf := rig.File(t, "Closed leaf", "done", upper)

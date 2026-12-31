@@ -78,8 +78,11 @@ Choose the way by what you have:
 
 - **A file that you keep:** save the whole file under the document's name, with the token of the version that the file came from:
   `dispatch artifact --issue KEY --name plan.md --path FILE --precondition-json '{"document":"sha256:…"}'`.
-  `dispatch doc-read`, `dispatch doc-edit` and each upload print that token as `Document token:`.
+  The `dispatch doc-read` or the upload of that version printed that token as `Document token:`.
   Keep the token that the upload prints for the next save.
+  If you ran `dispatch doc-edit` since then, or the upload printed no token, read the document, put its text in your file, and save the file with the token of that read.
+  The token that `dispatch doc-edit` prints is for the next `dispatch doc-edit`.
+  With it, a save of your older file removes what others wrote, and Dispatch does not refuse the save.
   On `PRECONDITION_FAILED`, somebody changed the document after that token and nothing was written.
   Read the document, put its changes in your file, and save the file with the token of that read.
 

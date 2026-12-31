@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -74,13 +73,12 @@ func (c callerFacts) chargeKey(address string) (chargeKind, string) {
 // other keep their own. A nil *Shares charges nothing and runs no loop, for a server a test
 // builds that reads no charge.
 type Shares struct {
-	clock    clock.Clock
-	seconds  [chargeKinds]*metrics.SecondsSeries
-	observed atomic.Bool
+	clock   clock.Clock
+	seconds [chargeKinds]*metrics.SecondsSeries
+	hooks   sharesHooks
 
 	mu      sync.Mutex
 	minutes []*heldMinute
-	observe func(kind, key string, spent time.Duration)
 }
 
 type chargedCaller struct {
@@ -106,30 +104,17 @@ func NewShares(registry *metrics.Registry, clk clock.Clock) *Shares {
 	return s
 }
 
-// OnChargeForTest hands observe each charge the ledger makes from now on, a charge of 0 included,
-// with its kind, key and time, for a test that holds every line a server writes to its charge
-// where the line's db_ms, cut to the millisecond and often 0, cannot show it. observe runs under
-// the ledger's lock, so it must not call the ledger.
-func (s *Shares) OnChargeForTest(observe func(kind, key string, spent time.Duration)) {
-	s.mu.Lock()
-	s.observe = observe
-	s.observed.Store(observe != nil)
-	s.mu.Unlock()
-}
-
 func (s *Shares) charge(kind chargeKind, key string, spent time.Duration) {
 	if s == nil {
 		return
 	}
 	s.seconds[kind].Add(spent)
-	if spent <= 0 && !s.observed.Load() {
+	if spent <= 0 && !s.hooks.observed() {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.observe != nil {
-		s.observe(kind.String(), key, spent)
-	}
+	s.hooks.chargedLocked(kind, key, spent)
 	if spent <= 0 {
 		return
 	}

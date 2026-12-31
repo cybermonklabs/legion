@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -12,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"os/exec"
 	"regexp"
 	"slices"
 	"strconv"
@@ -36,6 +38,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -72,7 +75,7 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 	o.controllerFirstWake = stopTickInterval
 	o.outboxSweep = time.Second
 	cfg := workflowConfigOn(t, workflowNATS(t), func(t *testing.T, project string) string {
-		return startedAgainDispatch(t, project, nil)
+		return newJoinedUpgradeBoard().serve(t, pool, project, project+"-1424", joinedCase{})
 	})
 	cfg.PostgresDSN = dsn
 	cfg.ControllerWakeInterval = stopTickInterval
@@ -94,10 +97,11 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 		return token
 	}
 
+	const planArtifact = "c5b57534-4897-455e-a5a9-df5d1024ea12"
 	inputs := []string{"a", "b", "c", "d", "e"}
 	given := &pgx.Batch{}
 	given.Queue(`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
-		values ($1, 1, 3, 'owner', 'plan-doc', $2, now())`, key, string(agent("architect")))
+		values ($1, 1, 3, 'owner', $2, $3, now())`, key, planArtifact, agent("architect"))
 	for i, input := range inputs {
 		suffix, state := "", "done"
 		if i > 0 {
@@ -117,15 +121,41 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 	given.Queue(`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
 		values ($1, 1, 'cutover', 1, 'tester', 'testing', '', 'tester'), ($1, 1, 'cutover', 2, 'reviewer', 'review', '', 'reviewer-6'),
 			($1, 1, 'cutover', 3, 'acceptance', 'review', 'owner', '')`, key)
+	reviewBranch := claim.TaskBranch(key, "e")
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := tx.SendBatch(ctx, given).Close(); err != nil {
 			return err
 		}
-		return seedV34TaskBranch(ctx, tx, key, "e", claim.TaskBranch(key, "e"))
+		return seedV34TaskBranch(ctx, tx, key, "e", reviewBranch)
 	}); err != nil {
 		t.Fatalf("seed the plan of %s as legion-v34.1.0 left it: %v", key, err)
 	}
 	seedV34Tree(t, pool, cfg, key)
+	const head = "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5"
+	const reviewPull = 45
+	reviewClaim := agent("reviewer-5")
+	reviewRun := workflow.StepID(key, 1, record.StepPlace{Task: "e", Kind: "step", Place: 2}, 1)
+	review := &pgx.Batch{}
+	review.Queue(`insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at,
+		failing, fix_attempts, blocked_attempts, check_runs, generation, snapshot, head_counted, state, mergeability, merge_sha, base, merge_state)
+		values ($1, $2, $3, $4, $5, now(), '[]', 0, 0, '[]', 1, '', '', 'open', 'MERGEABLE', '', 'main', 'clean')`,
+		key, startedAgainRepo, reviewPull, reviewBranch, head)
+	review.Queue(`insert into phases (issue, role, claim, handoff_commit, verdict, step_task, step_place)
+		values ($1, 'reviewer', '', '', '', 'e', 2)`, key)
+	review.Queue(`insert into step_starts (issue, generation, task, kind, place, starts, claim, role, started_at, run,
+		record, entry, entry_task, given_task, entry_from, given_pull_known, given_pull_repo, given_pull_number,
+		plan_artifact, plan_version, branch, pr_repo, pr_number, start_commit, start_totals)
+		values ($1, 1, 'e', 'step', 2, 1, $2, 'reviewer', now(), 'open',
+			jsonb_build_object('id', $3::text, 'task', 'e', 'step', 2, 'kind', 'step', 'role', 'reviewer',
+				'type', 'review', 'agent', $2::text, 'generation', 1, 'started_at', now(), 'startCommit', $7::text),
+			1, 'Review task e. Last reviewed commit: none.', 'Review task e.', 'implementing', true, $5, $6,
+			$8, 3, $4, $5, $6, $7, '{"generation":0,"live":false,"fromZero":0}')`,
+		key, reviewClaim, reviewRun, reviewBranch, startedAgainRepo, reviewPull, head, planArtifact)
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.SendBatch(ctx, review).Close()
+	}); err != nil {
+		t.Fatalf("seed the v34 pull request, reviewer phase and open run of task e of %s: %v", key, err)
+	}
 	recordOutboxWrites(t, pool)
 
 	rolesTable, tasksTable := "plan_steps", "plan_tasks"
@@ -151,6 +181,9 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 		testwait.Eventually(t, "boot "+strconv.Itoa(boot)+" to apply its fact", func() bool {
 			return len(textRows(t, pool, `select event_id from processed_events where source = 'daemon' and event_id like $1`, "boot:"+cfg.Project+":%")) == boot
 		})
+		testwait.Eventually(t, "boot "+strconv.Itoa(boot)+" to finish its first task roster pass", func() bool {
+			return len(textRows(t, pool, `select event_id from processed_events where source = 'daemon' and event_id like $1`, "boot-pass:"+cfg.Project+":%")) == boot
+		})
 		d.stop()
 		rebindHeldPorts(t, &cfg)
 		rolesTable, tasksTable = "retained_roles", "retained_tasks"
@@ -169,7 +202,6 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 		t.Fatalf("the boots applied the migrations %q, want every one newer than legion-v34.1.0, %q", got, newer)
 	}
 
-	const head = "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5"
 	records := record.NewStore()
 	var reviewer claim.Token
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -178,7 +210,8 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 			return err
 		}
 		for _, run := range open {
-			if run.Ref.Task().String() == "e" && run.Role == claim.RoleReviewer {
+			if run.Ref.Task().String() == "e" && run.Role == claim.RoleReviewer &&
+				run.Kept.ID == reviewRun && run.Claim == reviewClaim {
 				reviewer = run.Claim
 			}
 		}
@@ -192,14 +225,25 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 			return err
 		}
 		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Task: "e", Generation: 1,
-			Repo: startedAgainRepo, Number: 45, Branch: branch, Base: "main", HeadSHA: head, Failing: []string{}, Cancelled: []string{},
+			Repo: startedAgainRepo, Number: reviewPull, Branch: branch, Base: "main", HeadSHA: head, Failing: []string{}, Cancelled: []string{},
 			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
 	}); err != nil {
 		t.Fatalf("record the pull request of task e of %s: %v", key, err)
 	}
 	if reviewer == "" {
 		t.Fatalf("after the boots %s holds no open run of e's reviewer; its runs are %q", key,
-			textRows(t, pool, `select row(task, kind, place, run, claim)::text from retained_runs where issue = $1 order by task, kind, place, starts`, key))
+			textRows(t, pool, `select row(task, kind, place, run, claim, record->>'id')::text
+				from retained_runs where issue = $1 order by task, kind, place, starts`, key))
+	}
+	if got := textRows(t, pool, `select import_id::text from task_workflow_imports
+		where issue = $1 and imported_at is not null
+		and receipt->>'import_id' = import_id::text and receipt->>'plan_id' = payload->'plan'->>'id'`, key); len(got) != 1 {
+		t.Fatalf("after the boots %s holds no receipt for the accepted task workflow import", key)
+	}
+	if got := textRows(t, pool, `select a->>'id' from task_workflow_imports i, jsonb_array_elements(i.payload->'attempts') a
+		where i.issue = $1 and i.imported_at is not null and (a->>'current')::boolean and a->>'role' = 'reviewer'
+		and a->>'legacy_task' = 'e' and a->>'legacy_place' = '2' and a->'report' is null`, key); !slices.Equal(got, []string{reviewRun}) {
+		t.Fatalf("after the boots %s holds no open run of e's reviewer in its accepted import: got %q, want %s", key, got, reviewRun)
 	}
 	passLegacyV34Review(t, ctx, pool, records, cfg, key, "e", reviewer, head)
 	if got := textRows(t, pool, `select state from plan_tasks where issue = $1 and generation = 1 and task = 'e'`, key); !slices.Equal(got, []string{"done"}) {
@@ -537,13 +581,21 @@ func (c joinedCase) snapshot() map[string]string {
 	if c.noPassedHead {
 		return map[string]string{}
 	}
+	passed, joined := c.rHeads()
 	if c.multiStepInput {
-		return map[string]string{"r": inputRHead, "work:r": inputRWorkHead}
+		return map[string]string{"r": passed, "work:r": joined}
 	}
 	if c.chain {
-		return map[string]string{"r": inputRHead, "work:r": inputRWorkHead, "i": inputIHead}
+		return map[string]string{"r": passed, "work:r": joined, "i": inputIHead}
 	}
 	return map[string]string{"a": inputAHead}
+}
+
+func (c joinedCase) rHeads() (passed, joined string) {
+	if c.multiStepInput {
+		return inputRWorkHead, inputRHead
+	}
+	return inputRHead, inputRWorkHead
 }
 
 const joinedNativeAttempt = "981cf62e-8e14-433d-bfc1-b8ca38564ac3"
@@ -668,6 +720,21 @@ func (b *joinedUpgradeBoard) workflow(project, issue string, imported joinedImpo
 			ID: saved.ID, Task: saved.Task, PlanID: view.Plan.ID, TeamRun: saved.TeamRun, Current: saved.Current,
 			LegacyReviewID: saved.LegacyReviewID,
 		}
+		if saved.Current && saved.LegacyTask == "e" {
+			i := slices.IndexFunc(view.Plan.Tasks, func(task dispatch.WorkflowTask) bool { return task.ID == saved.Task })
+			if i >= 0 {
+				definition := view.Plan.Tasks[i]
+				key := definition.BlockID
+				if key == "" {
+					key = "default/" + definition.ID
+				}
+				read.Definition, read.TaskKey, read.TeamProject = definition, key, project
+				view.Tasks = append(view.Tasks, dispatch.WorkflowTaskSlot{
+					ID: saved.Task, Key: key, Role: definition.Role, ReadinessRevision: view.Revision,
+					Attempt: saved.ID, TeamRun: saved.TeamRun,
+				})
+			}
+		}
 		for _, launch := range saved.Launches {
 			read.Launches = append(read.Launches, launch.WorkflowLaunch)
 		}
@@ -676,22 +743,30 @@ func (b *joinedUpgradeBoard) workflow(project, issue string, imported joinedImpo
 	return view
 }
 
-func (b *joinedUpgradeBoard) serve(t *testing.T, pool *store.Pool, project string, c joinedCase) string {
+func (b *joinedUpgradeBoard) serve(t *testing.T, pool *store.Pool, project, issue string, c joinedCase) string {
 	t.Helper()
 	origin, err := url.Parse(startedAgainDispatch(t, project, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
 	board := httputil.NewSingleHostReverseProxy(origin)
+	openAPI, err := exec.CommandContext(t.Context(), testbuild.EnvoyBinary(t, "./cmd/dispatch"),
+		"openapi", "--version", "2", "--out", "-").Output()
+	if err != nil {
+		t.Fatalf("render Dispatch's OpenAPI document: %v", err)
+	}
 	var mu sync.Mutex
 	var accepted *joinedImportRequest
 	var team string
 	var editOnce sync.Once
 	var editErr error
-	issue := project + "-1425"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := "/api/v2/issues/" + issue
 		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/openapi":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(openAPI)
+			return
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/projects/"+project+"/outside-task-grants":
 			writeOutsideTaskTestJSON(t, w, map[string][]dispatch.OutsideTaskGrant{"grants": {}})
 			return
@@ -760,7 +835,7 @@ func (b *joinedUpgradeBoard) serve(t *testing.T, pool *store.Pool, project strin
 			writeOutsideTaskTestJSON(t, w, map[string]string{"task": joinedNativeTaskKey, "attempt": joinedNativeAttempt, "team_run": input.TeamRun})
 			return
 		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, path+"/runs/"):
-			attempt, number, launch := strings.Cut(strings.TrimPrefix(r.URL.Path, path+"/runs/"), "/launches/")
+			attempt, number, launch := runLaunchOf(r.URL.Path, issue)
 			if !launch {
 				break
 			}
@@ -792,7 +867,11 @@ func (b *joinedUpgradeBoard) serve(t *testing.T, pool *store.Pool, project strin
 					http.Error(w, "the launch does not name its prepared placement", http.StatusConflict)
 					return
 				}
-				writeOutsideTaskTestJSON(t, w, report.Confirmation{Placement: placement})
+				confirmation := report.Confirmation{Placement: placement}
+				if r.URL.Query().Get("report_write_route") == report.DurableWriteRoute {
+					confirmation.ReportWriteRoute = report.DurableWriteRoute
+				}
+				writeOutsideTaskTestJSON(t, w, confirmation)
 				return
 			}
 			http.Error(w, "fixture records the launch request", http.StatusConflict)
@@ -988,6 +1067,10 @@ func (c joinedCase) assertPreparedImport(t *testing.T, observed joinedImportRequ
 		}
 		if c.multiStepInput {
 			wantInputs = []dispatch.WorkflowInput{{Attempt: joinedInputRReview}, {Attempt: joinedInputRWork, Attests: true}}
+			worked := findImportAttempt(observed.input.Attempts, joinedInputRWork)
+			if worked == nil || worked.Report == nil || worked.Report.Commit != inputRWorkHead {
+				t.Fatalf("r's imported work = %+v, want the saved result at %s", worked, inputRWorkHead)
+			}
 		}
 		if len(attempt.Inputs) != len(wantInputs) || slices.ContainsFunc(wantInputs, func(want dispatch.WorkflowInput) bool {
 			return !slices.Contains(attempt.Inputs, want)
@@ -1346,7 +1429,7 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 	}
 	natsURL := workflowNATS(t)
 	cfg := workflowConfigOn(t, natsURL, func(t *testing.T, project string) string {
-		return board.serve(t, pool, project, c)
+		return board.serve(t, pool, project, project+"-1425", c)
 	})
 	cfg.PostgresDSN = dsn
 	cfg.ControllerWakeInterval = stopTickInterval
@@ -1406,7 +1489,8 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 				{Issue: key, Generation: 1, Task: "r", Position: 1, Role: "reviewer", Type: "review", Agent: "reviewer"},
 				{Issue: key, Generation: 1, Task: "d", Position: 1, Role: "reviewer", Type: "review", Agent: "reviewer-2"},
 			}
-			passed = map[string]string{"i": inputIHead, "r": inputRHead}
+			rPassed, _ := c.rHeads()
+			passed = map[string]string{"i": inputIHead, "r": rPassed}
 		}
 		if c.multiStepInput {
 			tasks[1].Place.Position = 2
@@ -1437,7 +1521,8 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 			}
 		}
 		if c.chain {
-			if err := records.SetJoinedHeads(ctx, tx, key, 1, "r", inputRWorkHead, map[string]string{"i": inputIHead}); err != nil {
+			_, rJoined := c.rHeads()
+			if err := records.SetJoinedHeads(ctx, tx, key, 1, "r", rJoined, map[string]string{"i": inputIHead}); err != nil {
 				return err
 			}
 		}
@@ -1568,6 +1653,17 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 		}
 		return n
 	}
+	const positionalStarts = `select count(*)::text from step_starts where issue = $1 and task = 'd'`
+	assertPositionalStarts := func(got []string) {
+		t.Helper()
+		want := "0"
+		if c.original || c.olderCompleted {
+			want = "1"
+		}
+		if !slices.Equal(got, []string{want}) {
+			t.Fatalf("d has %q positional starts after the upgrade, want %s from the earlier release", got, want)
+		}
+	}
 	assertPreserved := func() {
 		t.Helper()
 		if github != nil {
@@ -1576,13 +1672,7 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 				t.Fatalf("the daemon consulted GitHub directly for legacy preparation: listings %q, comparisons %q, faults %q", looked, compared, faults)
 			}
 		}
-		wantStarts := "0"
-		if c.original || c.olderCompleted {
-			wantStarts = "1"
-		}
-		if got := textRows(t, pool, `select count(*)::text from step_starts where issue = $1 and task = 'd'`, key); !slices.Equal(got, []string{wantStarts}) {
-			t.Fatalf("d has %q positional starts after the upgrade, want %s from the earlier release", got, wantStarts)
-		}
+		assertPositionalStarts(textRows(t, pool, positionalStarts, key))
 		if got := textRows(t, pool, `select id::text from outbox_written where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'`, key); len(got) != 0 {
 			t.Fatalf("boot queued positional starts %v for %s", got, key)
 		}
@@ -1664,8 +1754,25 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 		}
 		return n
 	}
+	deadline := time.Now().Add(wait)
+	bootCtx, cancelBoot := context.WithDeadline(t.Context(), deadline)
+	defer cancelBoot()
+	bootSource, bootEvent := (&workflowRuntime{dispatchProject: cfg.Project}).bootFact(1)
+	testwait.WithinPolling(t, wait, testwait.Poll, "the daemon's boot receipt "+bootEvent, func() bool {
+		var got string
+		err := pool.QueryRow(bootCtx, `select (`+positionalStarts+`)
+			from processed_events where source = $2 and event_id = $3`, key, bootSource, bootEvent).Scan(&got)
+		if bootCtx.Err() != nil || errors.Is(err, pgx.ErrNoRows) {
+			return false
+		}
+		if err != nil {
+			t.Fatalf("read the boot receipt and positional starts: %v", err)
+		}
+		assertPositionalStarts([]string{got})
+		return true
+	})
 	if c.oldProof {
-		testwait.WithinPolling(t, wait, testwait.Poll, "the queue to refuse the old proof capability", func() bool {
+		testwait.WithinPolling(t, time.Until(deadline), testwait.Poll, "the queue to refuse the old proof capability", func() bool {
 			select {
 			case sent := <-board.imports:
 				t.Fatalf("a prepared proof without capability reached the import route: %s", sent.raw)
@@ -1690,7 +1797,7 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 		t.Fatal("a refusal case needs an exact expected reason")
 	}
 	var observed joinedImportRequest
-	testwait.WithinPolling(t, wait, testwait.Poll, "the queued workflow import or refusal "+reason, func() bool {
+	testwait.WithinPolling(t, time.Until(deadline), testwait.Poll, "the queued workflow import or refusal "+reason, func() bool {
 		select {
 		case observed = <-board.imports:
 			return true

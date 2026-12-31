@@ -1,7 +1,6 @@
 package core_test
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -55,8 +55,8 @@ func TestTheContainmentRenderKeepsDispatchsInboxSubscribe(t *testing.T) {
 // At the containment cut Dispatch's user is in CLIENTS and every stream it uses is in another
 // account, so each answer to the outbox's own connection comes back as the response of a service
 // import. Each arrives under the outbox's inbox, where a watcher in CLIENTS sees it: a fast batch's
-// flow acknowledgements and its commit, a role forward's acknowledgement, and the five reads that
-// decide what the outbox sends.
+// flow acknowledgements and its commit, a role forward's acknowledgement, and the reads that decide
+// what the outbox sends, with the stream state that tells a removed kept copy from a damaged one.
 func TestTheContainmentRenderAnswersDispatchsOutboxOnItsInbox(t *testing.T) {
 	t.Parallel()
 	r := startOutboxInboxRig(t, nil)
@@ -87,10 +87,6 @@ func TestTheContainmentRenderAnswersDispatchsOutboxOnItsInbox(t *testing.T) {
 	t.Cleanup(outbox.Close)
 	require.True(t, outbox.Connected(), "the outbox's connection is not confirmed: %+v", outbox.Status())
 	window := outbox.WindowUntil(nil)
-	batches, sendsBatches := window.(interface {
-		PublishBatchAsync(context.Context, []contracts.Envelope) bus.BatchSends
-	})
-	require.True(t, sendsBatches, "the outbox's window sends no fast batch")
 
 	items := make([]contracts.Envelope, events)
 	for i := range items {
@@ -99,7 +95,7 @@ func TestTheContainmentRenderAnswersDispatchsOutboxOnItsInbox(t *testing.T) {
 			EventID: id, DedupeKey: id, Source: "dispatch", SourceEventID: id, Topic: topic, Payload: `{}`,
 		}
 	}
-	outcome := testwait.Receive(t, "the batch's outcome", batches.PublishBatchAsync(rigContext(t), items).Outcome)
+	outcome := testwait.Receive(t, "the batch's outcome", window.PublishBatchAsync(rigContext(t), items).Outcome)
 	require.NoError(t, outcome.Err)
 	require.Equal(t, events, outcome.Stored)
 	flow := 0
@@ -139,6 +135,37 @@ func TestTheContainmentRenderAnswersDispatchsOutboxOnItsInbox(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, written, read.Sequence)
 	arrives("the kept-lane cursor read's answer", names(cursor))
+	side := r.sides[bus.Stream]
+	lane, otherLane := bus.KeptRoleSubject("reviewer"), bus.KeptRoleSubject("merger")
+	kept := storeOn(t, side.Conn, lane, `{"event_id":"kept"}`)
+	storeOn(t, side.Conn, otherLane, `{"event_id":"other"}`)
+	removed := storeOn(t, side.Conn, lane, `{"event_id":"removed"}`)
+	storeOn(t, side.Conn, otherLane, `{"event_id":"other"}`)
+	stream, err := rigJetStream(t, side.Conn).Stream(ctx, bus.Stream)
+	require.NoError(t, err)
+	require.NoError(t, stream.DeleteMsg(ctx, removed))
+	held, err := outbox.StoredMessageAt(ctx, bus.KeptTopicPrefix+">", kept)
+	require.NoError(t, err)
+	require.Equal(t, kept, held.Sequence)
+	require.Equal(t, lane, held.Subject)
+	require.JSONEq(t, `{"event_id":"kept"}`, string(held.Data))
+	arrives("the kept copy's read by its sequence's answer", names(lane))
+	_, err = outbox.StoredMessageAt(ctx, bus.KeptTopicPrefix+">", removed)
+	require.ErrorIs(t, err, natsgo.ErrMsgNotFound)
+	arrives("the removed copy's read's answer", func(msg *natsgo.Msg) bool {
+		var answer struct {
+			Error *natsgo.APIError `json:"error"`
+		}
+		return json.Unmarshal(msg.Data, &answer) == nil && answer.Error != nil && answer.Error.ErrorCode == natsgo.JSErrCodeMessageNotFound
+	})
+	arrives("the stream state that lists the removed copy", func(msg *natsgo.Msg) bool {
+		var info struct {
+			State struct {
+				Deleted []uint64 `json:"deleted"`
+			} `json:"state"`
+		}
+		return json.Unmarshal(msg.Data, &info) == nil && slices.Contains(info.State.Deleted, removed)
+	})
 	for _, bucket := range outboxBuckets {
 		key := subjectIn(kvStream(bucket), "reviewer")
 		storeOn(t, r.sides[kvStream(bucket)].Conn, key, "s1")
@@ -285,11 +312,12 @@ type rigCluster struct {
 func startRigCluster(t *testing.T, text string) *rigCluster {
 	t.Helper()
 	c := &rigCluster{}
-	host := testport.LoopbackIP().String()
+	ip := testport.LoopbackIP()
+	host := ip.String()
 	var ports []int
 	var routes []string
 	for range 3 {
-		port := freePort(t, host)
+		port := reservedPort(t, ip)
 		ports = append(ports, port)
 		routes = append(routes, "nats-route://"+net.JoinHostPort(host, strconv.Itoa(port)))
 	}
@@ -319,12 +347,12 @@ func startRigCluster(t *testing.T, text string) *rigCluster {
 	return c
 }
 
-func freePort(t *testing.T, host string) int {
+func reservedPort(t *testing.T, ip net.IP) int {
 	t.Helper()
-	l, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
+	fd, port, err := testport.Reserve(&syscall.SockaddrInet4{Addr: [4]byte(ip.To4())})
 	require.NoError(t, err)
-	defer func() { _ = l.Close() }()
-	return l.Addr().(*net.TCPAddr).Port
+	t.Cleanup(func() { require.NoError(t, syscall.Close(fd)) })
+	return port
 }
 
 func (c *rigCluster) urls() []string {

@@ -7,15 +7,32 @@ set +x
 usage() {
   cat >&2 <<'USAGE'
 Usage: DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE \
-         DEV_SIGNIN_LOGIN=alice write-guards.sh
-       (DISPATCH_TOKEN_FILE=<file holding the bearer> in place of DISPATCH_TOKEN;
-       DEV_SIGNIN_LOGIN is required: the answer this driver needs is a person's write, and only a
-       server with dev sign-in mints that person's cookie)
+         DEV_SIGNIN_LOGIN=alice write-guards.sh [kept-file]
+       (no argument runs every section, `kept-file` only the save of a file that the agent keeps;
+       DISPATCH_TOKEN_FILE=<file holding the bearer> in place of DISPATCH_TOKEN;
+       DEV_SIGNIN_LOGIN is required: this driver needs a person's writes, and only a server with
+       dev sign-in mints that person's cookie;
+       WRITE_GUARDS_CLI_ENTRY names another `dispatch` entry, such as a base build's)
 USAGE
 }
 
 # shellcheck source-path=SCRIPTDIR source=lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+[[ $# -le 1 ]] || {
+  usage
+  exit 2
+}
+case "${1-}" in
+  "") readonly driven=all ;;
+  kept-file) readonly driven=kept-file ;;
+  *)
+    printf 'unknown section %s; want none or kept-file\n' "$1" >&2
+    usage
+    exit 2
+    ;;
+esac
+
 require_env DISPATCH_URL PROJECT DEV_SIGNIN_LOGIN
 require_commands bun curl jq
 read_bearer
@@ -29,7 +46,13 @@ readonly project="$PROJECT"
 readonly dev_login="$DEV_SIGNIN_LOGIN"
 script_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
 readonly script_dir
-readonly cli_entry="$script_dir/../../../envoy-client/bin/dispatch.ts"
+cli_entry="${WRITE_GUARDS_CLI_ENTRY:-$script_dir/../../../envoy-client/bin/dispatch.ts}"
+[[ "$cli_entry" == /* ]] || cli_entry="$PWD/$cli_entry"
+[[ -f "$cli_entry" ]] || {
+  printf 'WRITE_GUARDS_CLI_ENTRY names %s, which is no file\n' "$cli_entry" >&2
+  exit 2
+}
+readonly cli_entry
 bun_bin="$(command -v bun)"
 readonly bun_bin
 readonly saved_path="$PATH"
@@ -45,6 +68,14 @@ printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 written=()
 closed=()
+relay=""
+
+stop_relay() {
+  [[ -n "$relay" ]] || return 0
+  kill "$relay" 2>/dev/null || true
+  wait "$relay" 2>/dev/null || true
+  relay=""
+}
 
 close_written() {
   cli issue-update --issue "$1" --status "done" \
@@ -55,6 +86,7 @@ close_written() {
 cleanup() {
   local code=$? issue index
   server="$base"
+  stop_relay
   for index in "${!written[@]}"; do
     issue="${written[$index]}"
     [[ "${closed[$index]}" == 1 ]] || close_written "$issue"
@@ -205,6 +237,272 @@ curl -sS -o /dev/null -c "$work/jar" "$base/auth/_dev/signin?login=$(q "$dev_log
   2>"$work/curl" || fail setup "sign $dev_login in" "$(<"$work/curl")"
 [[ -s "$work/jar" ]] || fail setup "sign $dev_login in" "the dev sign-in set no cookie"
 pass setup "signed $dev_login in at the dev sign-in route"
+
+cat >"$work/kept-spec.md" <<'SPEC'
+The agent keeps plan.md on its own disk and saves it whole.
+SPEC
+issue kept-file "Write guards: a save of a kept file names the token of its version" \
+  "$work/kept-spec.md"
+kept="$key"
+readonly kept
+
+readonly first='The first step reads the list of open invoices.'
+readonly second='The second step sorts the invoices by due date.'
+readonly third='The third step drops each invoice that is paid.'
+readonly fourth='The fourth step groups the rest by customer.'
+readonly fifth='The fifth step writes one reminder for each customer.'
+readonly sixth='The sixth step shows the reminders to a person.'
+readonly seventh='The seventh step sends the approved reminders.'
+readonly eighth='The eighth step records the day of each reminder.'
+readonly added='A reminder that nobody approves stays a draft.'
+readonly persons='A customer who asked for silence gets no reminder.'
+
+cat >"$work/plan-0.md" <<PLAN
+# Send the invoice reminders
+
+$first
+
+$second
+
+$third
+
+$fourth
+
+- Reminders go out on weekdays.
+- Reminders stop at the third one.
+
+$fifth
+
+$sixth
+
+| Overdue | Tone |
+| --- | --- |
+| One week | Polite |
+| One month | Firm |
+
+$seventh
+
+$eighth
+PLAN
+
+rewrite_plan() {
+  local text
+  text="$(<"$work/plan-$1.md")"
+  [[ "$text" == *"$3"* ]] || fail kept-file "write plan-$2.md" "plan-$1.md holds no \"$3\""
+  printf '%s\n' "${text/"$3"/"$4"}" >"$work/plan-$2.md"
+}
+
+rewrite_plan 0 added "$sixth" "$sixth"$'\n\n'"$added"
+rewrite_plan added 1 "$fifth" "${fifth/one reminder/one short reminder}"
+rewrite_plan 1 2 "$eighth" "${eighth/the day/the day and the hour}"
+rewrite_plan 2 3 "$first" "${first/reads/downloads}"
+rewrite_plan 3 4 "$third" "${third/drops/removes}"
+rewrite_plan 4 5 "$sixth" "${sixth/a person/the account owner}"
+
+readonly plan_versions='[([.[].name] | sort), (.[] | select(.name == "plan.md") | [.versions[].number] | max)]'
+readonly plan_blocks='(.markdown as $text | [.blocks[] | {key: (.type + ": " + $text[.from:.to]), value: [.id, (.table.rows[]? | .id, .cells[].id)]}] | from_entries)'
+readonly plan_comments='([.[] | [.anchor.quote, .id, .anchor.block_id, .anchor.orphaned]] | sort)'
+
+read_plan() {
+  get "/api/v1/issues/$kept/artifacts/plan-md/text?blocks=true"
+  want_status 200 kept-file "plan.md and its blocks"
+}
+
+plan_settled() {
+  get "/api/v1/issues/$kept/artifacts/plan-md/text"
+  [[ "$status" == 200 ]] || return 1
+  jq -e '.unsettled == false' "$work/body" >/dev/null
+}
+
+want_version() {
+  get "/api/v1/issues/$kept/artifacts"
+  want_status 200 kept-file "the issue's documents"
+  expect kept-file "$1" "[[\"plan.md\",\"spec.md\"],$kept_version]" "$plan_versions"
+}
+
+want_changed_blocks() {
+  local what="$1" before="$2" changed
+  shift 2
+  changed="$(jq -cn '$ARGS.positional | map("paragraph: " + .) | sort' --args "$@")"
+  read_plan
+  expect kept-file "$what" "$changed" --slurpfile before "$before" \
+    "$plan_blocks as \$now | [\$before[0] | to_entries[] | select(\$now[.key] != .value) | .key] | sort"
+}
+
+want_comments() {
+  get "/api/v1/artifacts/$plan_id/comments"
+  want_status 200 kept-file "the comments of plan.md"
+  expect kept-file "$1" "$kept_comments" "$plan_comments"
+}
+
+want_unwritten() {
+  want_version "$1 wrote no version and made no document"
+  read_plan
+  expect kept-file "$1 left the text of plan.md as it was" "\"$live_plan_token\"" '.token'
+}
+
+save_plan() {
+  upload kept-file "$kept" plan.md "$work/plan-$1.md" "$2"
+  ((kept_version += 1))
+  grep -qF "Uploaded plan.md as version $kept_version," "$work/out" ||
+    fail kept-file "the save of plan-$1.md is version $kept_version" "$(<"$work/out")"
+  pass kept-file "the save of plan-$1.md is version $kept_version"
+  live_plan_token="$(sed -n 's/^Document token: //p' "$work/out")"
+  [[ -n "$live_plan_token" ]] ||
+    fail kept-file "the save of plan-$1.md prints the token of its version" "$(<"$work/out")"
+  pass kept-file "the save of plan-$1.md prints the token of its version"
+}
+
+want_refused() {
+  local what="$1" want="$2" words="$3" code=0
+  shift 3
+  cli artifact --issue "$kept" "$@" >"$work/out" 2>&1 || code=$?
+  [[ "$code" == "$want" ]] ||
+    fail kept-file "$what is refused" "the command exited $code, want $want: $(<"$work/out")"
+  grep -qF -- "$words" "$work/out" ||
+    fail kept-file "the refusal of $what holds \"$words\"" "$(<"$work/out")"
+  pass kept-file "$what is refused: $words"
+}
+
+base_token() { jq -cn --arg t "$1" '{document: $t}'; }
+
+upload kept-file "$kept" plan.md "$work/plan-0.md"
+for quote in "$second" "$fourth" "$seventh"; do
+  run kept-file "comment on \"$quote\"" comment --issue "$kept" --artifact plan-md \
+    --quote "$quote" --body "Who does this step?"
+done
+wait_until kept-file "plan.md is stored with its comments" plan_settled
+
+read_plan
+kept_version="$(jq -er '.version' "$work/body")" ||
+  fail kept-file "read the version of plan.md" "$(body)"
+jq -e "(.blocks | length) as \$count | $plan_blocks | select(length == \$count)" "$work/body" \
+  >"$work/blocks-0" || fail kept-file "each block of plan.md has text of its own" "$(body)"
+
+get "/api/v1/issues/$kept/artifacts"
+want_status 200 kept-file "the issue's documents"
+plan_id="$(jq -er '.[] | select(.name == "plan.md") | .id' "$work/body")" ||
+  fail kept-file "read the id of plan.md" "$(body)"
+readonly plan_id
+
+get "/api/v1/artifacts/$plan_id/comments"
+want_status 200 kept-file "the comments of plan.md"
+expect kept-file "each of the three comments stands on its paragraph" true \
+  --slurpfile blocks "$work/blocks-0" \
+  'length == 3 and all(.[]; .anchor.orphaned == false and .anchor.block_id == $blocks[0]["paragraph: " + .anchor.quote][0])'
+kept_comments="$(jq -cS "$plan_comments" "$work/body")"
+readonly kept_comments
+
+read_token kept-file "$kept" plan.md
+first_plan_token="$doc_token"
+readonly first_plan_token
+save_plan 1 "$first_plan_token"
+want_version "the save with the token alone wrote the next version"
+want_changed_blocks "the save kept the id of each block that it did not change" \
+  "$work/blocks-0" "$fifth"
+expect kept-file "the save wrote the new paragraph" true --arg words "$added" \
+  '.markdown | contains($words)'
+jq "$plan_blocks" "$work/body" >"$work/blocks-1"
+want_comments "the three comments stand on their paragraphs after the save"
+
+save_plan 2 "$live_plan_token"
+save_plan 3 "$live_plan_token"
+want_version "each save with the token that the save before it printed wrote the next version"
+want_changed_blocks "those saves kept the id of each block that they did not change" \
+  "$work/blocks-1" "$first" "$eighth"
+want_comments "the three comments stand on their paragraphs after those saves"
+
+want_refused "a save with the first token" 1 PRECONDITION_FAILED --name plan.md \
+  --path "$work/plan-4.md" --precondition-json "$(base_token "$first_plan_token")"
+want_unwritten "the save with the first token"
+
+want_refused "a save under a name that the issue does not hold" 2 '"plna.md"' --name plna.md \
+  --path "$work/plan-4.md" --precondition-json "$(base_token "$live_plan_token")"
+want_unwritten "the save under a name that the issue does not hold"
+
+env -i PATH="$saved_path" UPSTREAM="$origin" PORT_FILE="$work/relay-port" HELD_FILE="$work/held" \
+  RELEASE_FILE="$work/release" "$bun_bin" -e '
+const { forwardedHeaders, relayHttp, requestBody, upstreamUrl } = await import(process.argv.at(-1));
+const { HELD_FILE, PORT_FILE, RELEASE_FILE, UPSTREAM } = process.env;
+const server = Bun.serve({
+  hostname: "127.0.0.1",
+  idleTimeout: 0,
+  port: 0,
+  async fetch(request) {
+    const answer = await relayHttp(
+      request,
+      upstreamUrl(request, UPSTREAM, false),
+      forwardedHeaders(request.headers, false),
+      await requestBody(request)
+    );
+    if (request.method === "POST" && new URL(request.url).pathname.endsWith("/artifacts")) {
+      await Bun.write(HELD_FILE, String(answer.status));
+      while (!(await Bun.file(RELEASE_FILE).exists())) await Bun.sleep(20);
+    }
+    return answer;
+  },
+});
+await Bun.write(PORT_FILE, String(server.port));
+' "$script_dir/../http-relay.ts" >"$work/relay-log" 2>&1 &
+relay=$!
+
+relay_answers() { [[ -s "$work/relay-port" ]] || ! kill -0 "$relay" 2>/dev/null; }
+wait_until kept-file "the relay listens" relay_answers
+[[ -s "$work/relay-port" ]] || fail kept-file "the relay listens" "$(<"$work/relay-log")"
+
+server="http://127.0.0.1:$(<"$work/relay-port")${base#"$origin"}"
+cli artifact --issue "$kept" --name plan.md --path "$work/plan-4.md" \
+  --precondition-json "$(base_token "$live_plan_token")" >"$work/held-out" 2>&1 &
+save=$!
+server="$base"
+save_held() { [[ -s "$work/held" ]] || ! kill -0 "$save" 2>/dev/null; }
+wait_until kept-file "Dispatch answers the save" save_held
+[[ -s "$work/held" && "$(<"$work/held")" == 201 ]] ||
+  fail kept-file "Dispatch takes the save" "$(<"$work/held-out") $(<"$work/relay-log")"
+((kept_version += 1))
+person_send POST "/api/v1/artifacts/$plan_id/edits" \
+  "$(jq -cn --arg text "$persons" '{ops: [{op: "insert", after: "end", markdown: $text}]}')"
+want_status 200 kept-file "$dev_login writes in plan.md before the save gets its answer"
+: >"$work/release"
+wait "$save" || fail kept-file "the save exits 0" "$(<"$work/held-out") $(<"$work/relay-log")"
+stop_relay
+grep -qF "Uploaded plan.md as version $kept_version," "$work/held-out" ||
+  fail kept-file "the save says which version it wrote" "$(<"$work/held-out")"
+! grep -q '^Document token:' "$work/held-out" ||
+  fail kept-file "the save that $dev_login wrote after prints no token" "$(<"$work/held-out")"
+pass kept-file "the save that $dev_login wrote after prints its version and no token"
+
+older_token="$live_plan_token"
+readonly older_token
+wait_until kept-file "$dev_login's words are stored" plan_settled
+live_plan_token="$(jq -er '.token' "$work/body")" ||
+  fail kept-file "read the token of plan.md" "$(body)"
+kept_version="$(jq -er '.version' "$work/body")" ||
+  fail kept-file "read the version of plan.md" "$(body)"
+want_refused "the next save, with the older token," 1 PRECONDITION_FAILED --name plan.md \
+  --path "$work/plan-5.md" --precondition-json "$(base_token "$older_token")"
+want_unwritten "the save with the older token"
+expect kept-file "$dev_login's words stay" true --arg words "$persons" '.markdown | contains($words)'
+
+want_refused "a save with neither a token nor --force" 2 --precondition-json --name plan.md \
+  --path "$work/plan-5.md"
+refused_words="$(<"$work/out")"
+before_token="${refused_words%%--precondition-json*}"
+[[ "$before_token" != *"dispatch doc-edit"* && "$before_token" != *--force* ]] ||
+  fail kept-file "the refusal names the token first" "$refused_words"
+[[ "${refused_words#*--precondition-json}" == *"dispatch doc-edit"* ]] ||
+  fail kept-file "the refusal names dispatch doc-edit after the token" "$refused_words"
+pass kept-file "the refusal names the token first, then dispatch doc-edit"
+want_unwritten "the save with neither a token nor --force"
+
+run kept-file "save with --force alone" artifact --issue "$kept" --name plan.md \
+  --path "$work/plan-5.md" --force
+((kept_version += 1))
+want_version "the save with --force alone wrote the next version"
+want_comments "the three comments stand on their paragraphs after the save with --force"
+
+close_issue kept-file "$kept"
+[[ "$driven" == all ]] || exit 0
 
 
 ask_settled() {

@@ -348,9 +348,12 @@ There are two ways to change a document:
 
 Never delete and insert text that did not change: it gets new block ids, and its comments lose their place.
 
-`dispatch doc-read`, `dispatch doc-edit` and `dispatch artifact` print the token as `Document token: sha256:…`, so the next save of the same file needs no read before it.
+The token for a save comes only from the `dispatch doc-read` or the upload that your file came from.
+Both print it as `Document token: sha256:…`, so after an upload the next save of the same file needs no read before it.
+The token that `dispatch doc-edit` prints is for the next `dispatch doc-edit`, not for a save: an edit without a token applies over what others wrote since your last read, so its token can stand for text that your file does not hold, and a save with it would remove that text with no refusal.
+After a `dispatch doc-edit`, read the document with `dispatch doc-read` and put its text in your file before the next save.
 Dispatch checks the token against the live document under the write's own lock.
-An upload prints no token where somebody wrote to the document after it or where the token could not be read: read the document with `dispatch doc-read` before the next save.
+An upload prints no token where somebody wrote to the document after it or where the token could not be read: read the document with `dispatch doc-read` and put its text in your file before the next save.
 A token under a name the owner does not hold is refused before the upload is sent, so a mistyped name makes no second document.
 The read also prints `Delete count: <n>` under the token, the document's count of deletes; send it with the token as `--delete-count <n>`, so the upload is judged at the read its content was made at, and Dispatch refuses it `409 DOCUMENT_DELETED_SINCE_READ` if the document was deleted since that read.
 The count goes in that flag alone: `--precondition-json` holds no count, and a `delete_count` inside it is refused before anything is sent.
@@ -420,6 +423,11 @@ Every open ask is waiting on a person or on an agent, and a person can group the
   `dispatch edit-ask`. Either puts the ask back in front of them. Do not open a second ask.
 - A progress note on an ask, such as "checking the release branch, back shortly", goes with
   `--turn agent`. The ask then waits on you, and the person is not asked to act.
+- A question a person writes in the issue's conversation tree and asks of nobody waits on agents:
+  its `waiting_on` is `agent`, no person's Inbox counts it, and its `ask.opened` reaches the
+  session that holds the issue's claim, or the sessions the issue's spec credits where no session
+  claims it. Answer it in its thread with `dispatch comment --reply-to-ask`, which puts it in front
+  of the person it waits on, and close it with `dispatch resolve-ask` once your answer settles it.
 
 Close what you opened. When an ask's answer arrives some other way, or the question no longer
 matters, resolve it with `dispatch resolve-ask`, giving the reason.
@@ -605,6 +613,27 @@ To answer one block rather than the whole item, pass its reference to
 `dispatch comment --reply-to-ask`. Dispatch records the reply as
 answering that block, and `dispatch read` of the reply prints `Re: block <id>:` and the block's
 text before its body, or `Re: block <id> (removed)` once an edit removed it.
+
+An issue's conversation tree puts each ask and comment under the item it answers. To write one
+there, pass that item's reference to `dispatch ask --under` or `dispatch comment --under`; the
+command writes on the issue the reference names, so it needs no `--issue`. The
+issue itself, `dispatch://KEY`, puts the ask or comment at the top of the tree. An ask, a comment, a
+message, a requirement or a check of the issue puts it under that item; a requirement or a check
+address names no issue, so give `--issue` with it. `--after REF` puts the new ask or comment right
+below REF, a node that stands right under the same item, and `--after` with the `--under` address
+itself puts it first. `--responds-to REF` names the earlier ask or comment that the new one responds
+to, one that stands right under the same item: without `--under` the new ask or comment goes under
+that item too, and without `--after` right after REF and the rows that respond to it. `dispatch read
+--view conversation` prints the link as `responds to REF`. A comment under an ask or a comment is the reply to
+it, and a comment under a message is sent as that message's reply, so you need not know which kind
+of item you answer. A reply names its item where a reply always does, in `ask_id`, `reply_to` or
+`in_reply_to`; any other ask or comment, its result and its `ask.opened` or `comment.created`
+event name the item in `under`. A reply to a message takes no mentions, and its body links notify
+people alone, as any message's do. A reference that names no item of the issue you can read is
+refused with `400 UNDER_INPUT`, and the words are the same whatever the cause; a message reference
+goes to the message route, which refuses a deleted message, or one of another issue, in its own
+words. Against a Dispatch server older than `under`, the command reports that the item was written
+at the top of the issue instead.
 
 ## The HTTP API
 
