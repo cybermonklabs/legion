@@ -1,14 +1,16 @@
 import { CONTROL_FACE, CONTROL_SQUARE, CONTROL_TARGET } from "./control-size";
 
-export type StandardButtonVariant =
+export type SquareButtonVariant =
   | "primary"
   | "secondary"
   | "ghost"
-  | "compact"
-  | "compact-success"
-  | "compact-danger"
   | "success-outline"
   | "danger-outline";
+export type StandardButtonVariant =
+  | SquareButtonVariant
+  | "compact"
+  | "compact-success"
+  | "compact-danger";
 
 const COMPACT = "px-2! text-xs! bg-surface not-aria-disabled:hover:bg-surface-hover";
 

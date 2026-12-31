@@ -1,4 +1,8 @@
-import { buttonLook, type StandardButtonVariant } from "../ui/button-look";
+import {
+  buttonLook,
+  type SquareButtonVariant,
+  type StandardButtonVariant,
+} from "../ui/button-look";
 import { DOT_STROKE, ICONS, type IconName, SOLID_ICONS } from "../ui/icons";
 
 const SVG = "http://www.w3.org/2000/svg";
@@ -29,7 +33,7 @@ export type DomButtonOptions = DomButtonType &
         readonly name?: never;
       }
     | {
-        readonly look?: StandardButtonVariant;
+        readonly look?: SquareButtonVariant;
         readonly label?: never;
         readonly icon: IconName;
         readonly name: string;

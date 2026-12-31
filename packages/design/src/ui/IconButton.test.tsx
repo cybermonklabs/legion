@@ -75,6 +75,12 @@ test("an icon button's type requires its label", () => {
   expect(unnamed.props).toEqual({ icon: "more" });
 });
 
+test("an icon button's type leaves out the compact looks, which are for words", () => {
+  // @ts-expect-error: an icon button has no words to draw small.
+  const compact = <IconButton icon="more" label="More" variant="compact" />;
+  expect(compact.props).toEqual({ icon: "more", label: "More", variant: "compact" });
+});
+
 test("a refused icon button keeps its name, says why, and shows why on hover", () => {
   render(<IconButton icon="assign" label="Assign" refused="Only the owner assigns" />);
   const button = screen.getByRole("button", { name: "Assign" });
