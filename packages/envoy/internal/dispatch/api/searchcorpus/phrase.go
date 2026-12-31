@@ -189,6 +189,10 @@ func PhraseFilled(server Server, clock Clock) storetest.Filled {
 		if err != nil {
 			return err
 		}
+		// PLANT: a row changes after the digest is taken.
+		if _, err := database.Pool.Exec(ctx, `update public.issues set title = title || ' (planted)'`); err != nil {
+			return err
+		}
 		return keepCensus(ctx, database, PhraseKey, corpus)
 	}}
 }
