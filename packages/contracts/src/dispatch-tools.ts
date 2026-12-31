@@ -4013,4 +4013,4 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
     }),
     strict: true,
   },
-] as const satisfies readonly DispatchToolSpec[]);
+]);

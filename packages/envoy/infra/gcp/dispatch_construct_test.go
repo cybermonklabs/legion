@@ -644,6 +644,25 @@ func TestConstructRendersTheOwnerProxyLedgerSetting(t *testing.T) {
 	}
 }
 
+func TestDispatchPreviewRefusesMalformedOwnerProxyLedgers(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, value string
+	}{
+		{"non-Dispatch address", "alice=https://example.com/invalid-ledger"},
+		{"duplicate owner", "Alice=dispatch://ACME alice=dispatch://OTHER"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			inputs := dispatchConstructBaseInputs()
+			inputs["ownerProxyLedgers"] = property.New(row.value)
+			m, _, err := constructDispatch(t, inputs, true)
+			require.ErrorContains(t, err, "ownerProxyLedgers")
+			require.NotContains(t, err.Error(), row.value)
+			require.Empty(t, m.Registrations())
+		})
+	}
+}
+
 func TestConstructOutputsTheServiceAccountIssuerAndSubject(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

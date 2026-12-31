@@ -1558,6 +1558,55 @@ test("Done distinguishes a proved session from a shared personal token", async (
   }
 });
 
+test("Opening the Done filters reads receipts before selecting Your proxy", async () => {
+  const user = userEvent.setup();
+  const restoreViewport = besideTheColumn();
+  const readLedgers = spyOn(api, "listProjectArtifacts").mockResolvedValue({
+    items: [{ id: "receipt-doc", kind: "doc", name: "owner-proxy-record-2026-10-08.md" }],
+    limit: 200,
+    offset: 0,
+    total: 1,
+  } as Result<"/api/v2/projects/{key}/artifacts", "get">);
+  restores.push(
+    spyOn(api, "whoAmI").mockResolvedValue({
+      event_head: "0",
+      kind: "user",
+      login: "alice",
+      owner_proxy_ledger: "dispatch://CORE",
+    }),
+    readLedgers,
+    spyOn(api, "getArtifactText").mockResolvedValue({
+      markdown: proxyLedgerMarkdown([401]),
+      token: "ledger-at-read",
+    } as ArtifactText)
+  );
+  const answer = {
+    ...SHIP_ANSWER,
+    act: { session: "proxy-session", token_id: "shared-token" },
+  };
+  doneReads({
+    answers: () =>
+      answersPage([
+        answerEntry({ answer, ask_id: "ask-confirmed", event_id: 401 }),
+        answerEntry({ answer, ask_id: "ask-unconfirmed", event_id: 402 }),
+      ]),
+  });
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    const rows = ["ask-confirmed", "ask-unconfirmed"];
+    await waitFor(() => expect(rowIds().sort()).toEqual(rows));
+    expect(readLedgers).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Filter" }));
+    await user.click(screen.getByRole("button", { name: "Filter by answered by" }));
+    expect(await screen.findByRole("option", { name: "Your proxy, 1 rows" })).toBeTruthy();
+    expect(readLedgers).toHaveBeenCalledWith("CORE", { issue: "none", limit: 200, offset: 0 });
+    expect(rowIds().sort()).toEqual(rows);
+  } finally {
+    unmount();
+    restoreViewport();
+  }
+});
+
 test("Done can filter using an owner-selected local ledger file", async () => {
   const user = userEvent.setup();
   const restoreViewport = besideTheColumn();
