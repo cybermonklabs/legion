@@ -223,7 +223,7 @@ func (r *subjectReads) listed(ctx context.Context) (bool, error) {
 	for r.left > 0 {
 		r.left--
 		info, err := subjectsInfo(ctx, r.api, r.stream, r.subject, 0)
-		if errors.Is(err, errNotLeader) {
+		if errors.Is(err, ErrNotFromLeader) || errors.Is(err, ErrOtherAnswer) {
 			continue
 		}
 		if err != nil {
