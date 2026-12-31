@@ -38,6 +38,7 @@ type Store struct {
 	searchItemsQueueRows       atomic.Int64
 	searchItemsQueueFiles      atomic.Int64
 	searchItemsQueueFilesFirst atomic.Bool
+	searchIndexesMissing       atomic.Pointer[searchIndexesMissingSince]
 	recipientsCatchUp          recipientsCatchUp
 	processNamed               sync.Once
 	processName                string
@@ -303,10 +304,13 @@ func applySessionSettings(config *pgx.ConnConfig) {
 }
 
 // PoolConfig is the configuration the store opens its pools from, on databaseURL. Each session
-// starts with jit off. Where the client of a request ends it while one of the request's statements
-// runs (accesslog.ClientEnded), each connection cancels that statement and keeps the connection by
-// the rule of AbortedStatementBound; any other ended context closes the connection, as pgx does.
-// The health, room-appends, listen and lease pools keep pgx's close.
+// starts with jit off. Each connection carries the lock registry's tracer and write clock
+// (advisorystore.TracePool), which time each take through the registry on it, and records its
+// session's default statement_timeout as it connects (recordDefaultStatementTimeout). Where the
+// client of a request ends it while one of the request's statements runs (accesslog.ClientEnded),
+// each connection cancels that statement and keeps the connection by the rule of
+// AbortedStatementBound; any other ended context closes the connection, as pgx does. The health,
+// room-appends, listen and lease pools keep pgx's close.
 func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 	config, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
@@ -321,6 +325,10 @@ func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 	return config, nil
 }
 
+// ConnConfig is the configuration of one connection to Dispatch's database at databaseURL. The
+// connection carries the lock registry's tracer and write clock (advisorystore.TraceConn), which
+// time each take through the registry on it, and records its session's default
+// statement_timeout as it connects (recordDefaultStatementTimeout).
 func ConnConfig(databaseURL string) (*pgx.ConnConfig, error) {
 	config, err := pgx.ParseConfig(databaseURL)
 	if err != nil {
@@ -376,6 +384,7 @@ func (s *Store) MigrateSetOn(ctx context.Context, set fs.FS, c clock.Clock, lock
 func (s *Store) onBounds(c clock.Clock, lockTimeout, statementTimeout time.Duration) *Store {
 	on := &Store{Pool: s.Pool, storeSettings: s.storeSettings, system: s.system}
 	on.ranking.Store(s.ranking.Load())
+	on.searchIndexesMissing.Store(s.missingSince())
 	on.locking.Clock = c
 	on.locking.Timeout = lockTimeout
 	on.locking.IndexBuildTimeout = lockTimeout

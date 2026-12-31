@@ -48,6 +48,7 @@ go_library(
         "lease_expiry_pass.go",
         "lookups.go",
         "nohooks.go",
+        "notice_origins.go",
         "oldest_unsent.go",
         "plan_chains.go",
         "prior_sends.go",
@@ -75,6 +76,7 @@ go_library(
         "//packages/envoy/eventline",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
@@ -161,6 +163,7 @@ go_test(
         "mention_order_model_sql_test.go",
         "mention_order_model_test.go",
         "no_intent_comment_test.go",
+        "notice_origins_test.go",
         "oldest_unsent_test.go",
         "order_test.go",
         "origin_room_test.go",
@@ -202,6 +205,7 @@ go_test(
         "role_keep_test.go",
         "role_kept_again_test.go",
         "role_retry_copy_test.go",
+        "role_schema_transaction_test.go",
         "role_send_lines_test.go",
         "role_service_ends_test.go",
         "role_test.go",
@@ -281,6 +285,8 @@ go_test(
         "//packages/envoy/internal/dispatch/model/answercases",
         "//packages/envoy/internal/dispatch/outbox/copyrule",
         "//packages/envoy/internal/dispatch/platform/writequeue",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/rolesend",
@@ -301,6 +307,7 @@ go_test(
         "//packages/envoy/internal/roles",  # keep
         "//packages/envoy/internal/session",  # keep
         "//packages/envoy/internal/store",  # keep
+        "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
