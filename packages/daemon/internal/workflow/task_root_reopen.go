@@ -141,7 +141,7 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
 	started.ReadmittedGeneration, started.ReadmittedSeq = next, issue.TodoMoveSeq
 	started.SetChildrenWait(nil)
 	started.OwnState, started.Awaiting = record.IssueAdmitted, nil
-	started.Status = "todo"
+	started.Status = "in_progress" // PLANT: the next change starts in a wrong status
 	started.CloseWait, started.CloseWaitSince = nil, nil
 	started.MergerCompletionOwed, started.StandingToldAt = false, nil
 	if place.Tree != "" {
