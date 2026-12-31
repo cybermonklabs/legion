@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -57,6 +59,98 @@ func TestAMigrationCancelsTheGraphInItsWayAndNoOther(t *testing.T) {
 	}
 	if built, err := pass(); err != nil || !slices.Equal(built, []string{inTheWay.Index.Index, waiting.Index.Index}) {
 		t.Fatalf("the next pass built %v and answered %v, want %s and %s", built, err, inTheWay.Index.Index, waiting.Index.Index)
+	}
+}
+
+// TestNoGraphStartsAfterAGraphOfItsPassGaveWay: the pass is held in the launch of its second graph
+// while a migration cancels its first, so it has not yet read that give-way when the launch goes on:
+// once where the second graph stands built, so the pass goes on to launch the third, and once as the
+// launch writes the second graph's row, before its build. Neither starts another build, the third
+// graph gets no row, and the pass answers the give-way.
+func TestNoGraphStartsAfterAGraphOfItsPassGaveWay(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		built bool
+		at    func(second MeaningGraphBuild) func(pgx.TraceQueryStartData) bool
+	}{
+		{"between two launches", true, func(second MeaningGraphBuild) func(pgx.TraceQueryStartData) bool {
+			return func(query pgx.TraceQueryStartData) bool {
+				return strings.Contains(query.SQL, "from public.meaning_vectors_fill where singleton") && slices.Contains(query.Args, any(second.Partition))
+			}
+		}},
+		{"between a launch and its build", false, func(second MeaningGraphBuild) func(pgx.TraceQueryStartData) bool {
+			return func(query pgx.TraceQueryStartData) bool {
+				return strings.Contains(query.SQL, "insert into public.index_build_declarations") && slices.Contains(query.Args, any(second.Index.Index))
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			database := openTestStore(t)
+			readyMeaningFill(t, ctx, database)
+			first := graphTestBuild(t, ctx, database, "gw_first", 20, 450, "")
+			second := graphTestBuild(t, ctx, database, "gw_second", 20, 300, "")
+			third := graphTestBuild(t, ctx, database, "gw_third", 20, 200, "")
+			budget := GraphBuildBudget{MemoryBytes: 1000 << 20, CPUs: 3, lockTimeout: time.Minute}
+			if row.built {
+				if built, err := database.runMeaningGraphBuilds(ctx, budget, awaiting(second)); err != nil || len(built) != 1 {
+					t.Fatalf("build %s before the pass: %v, %v", second.Index.Index, built, err)
+				}
+			}
+			before, _ := graphIndex(t, ctx, database, second)
+			gate := newOwedBoundaryGate(row.at(second))
+			defer gate.open()
+			held := storeWithPool(t, database.Pool.Config().ConnString(), func(config *pgxpool.Config) {
+				config.MaxConns, config.ConnConfig.Tracer = 12, gate
+			})
+			release, _ := holdSnapshot(t, database)
+			type answer struct {
+				built []string
+				err   error
+			}
+			answered := make(chan answer, 1)
+			go func() {
+				built, err := held.runMeaningGraphBuilds(ctx, budget, awaiting(first, second, third))
+				answered <- answer{built, err}
+			}()
+			testwait.Receive(t, "the second graph's launch to reach its hold", gate.arrived)
+			pid := awaitIndexBuildPhase(t, database, first.Index.Index, "waiting for old snapshots")
+			migrateBesideOtherTask(t, database, "alter table gw_first add column give_way_test integer")
+			testwait.Until(t, "the first graph's session to end", func() (bool, bool) {
+				var stands bool
+				if err := database.Pool.QueryRow(ctx, "select exists (select from pg_stat_activity where pid = $1)", pid).Scan(&stands); err != nil {
+					t.Fatal(err)
+				}
+				return stands, !stands
+			})
+			if err := release(); err != nil {
+				t.Fatal(err)
+			}
+			gate.open()
+			got := testwait.Receive(t, "the pass to end after the give-way", answered)
+			if !errors.Is(got.err, ErrIndexBuildGaveWay) || !ReadSQLState(got.err).Is(pgerrcode.QueryCanceled) || len(got.built) != 0 {
+				t.Errorf("the pass built %v and answered %v, want nothing built and the give-way with SQLSTATE 57014", got.built, got.err)
+			}
+			if after, _ := graphIndex(t, ctx, database, second); after != before {
+				t.Errorf("%s is index %d after the give-way, want it as it was, %d", second.Index.Index, after, before)
+			}
+			if oid, _ := graphIndex(t, ctx, database, third); oid != 0 {
+				t.Errorf("%s was built after a graph of its pass gave way", third.Index.Index)
+			}
+			firstTryRow(t, database, second.Index.Index)
+			requireNoFirstTry(t, database, third.Index.Index)
+			want := []string{first.Index.Index, second.Index.Index, third.Index.Index}
+			if row.built {
+				want = []string{first.Index.Index, third.Index.Index}
+			}
+			built, err := database.runMeaningGraphBuilds(ctx, budget, awaiting(first, second, third))
+			slices.Sort(built)
+			if err != nil || !slices.Equal(built, want) {
+				t.Errorf("the next pass built %v and answered %v, want %v", built, err, want)
+			}
+		})
 	}
 }
 
