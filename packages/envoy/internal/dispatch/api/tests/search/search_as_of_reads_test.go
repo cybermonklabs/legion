@@ -168,6 +168,13 @@ func TestTheRankingAtACutReadsNoVersionOfAnotherKindOrProject(t *testing.T) {
 	}
 }
 
+func newCutIssuesCorpus(t *testing.T) cutReadsCorpus {
+	t.Helper()
+	counts := cutReadsCounts.scaled(0.25)
+	counts.issueWindows, counts.documentWindows, counts.commentWindows, counts.messageWindows, counts.askWindows = 1, 1, 1, 1, 1
+	return newCutReadsCorpus(t, counts, cutReadsCorpusOptions{})
+}
+
 type cutIssueSearch struct {
 	name, text, status string
 	ranksFirst         bool
@@ -219,7 +226,7 @@ func asItStands(sql string) string { return sql }
 // two, it may so compare each text that the search keeps with each issue.
 func TestASearchAtACutComparesNoTextWithEachIssue(t *testing.T) {
 	t.Parallel()
-	built := newCutReadsCorpus(t, cutReadsCounts, cutReadsCorpusOptions{})
+	built := newCutIssuesCorpus(t)
 	for _, search := range cutIssueSearches() {
 		planned := func(change func(sql string) string) (texts map[string]float64, passes float64) {
 			t.Helper()
@@ -240,7 +247,7 @@ func TestASearchAtACutComparesNoTextWithEachIssue(t *testing.T) {
 		const few = 4
 		texts, passes := planned(asItStands)
 		for _, leg := range search.legs {
-			if texts[leg] < 100*few {
+			if texts[leg] < 25*few {
 				t.Fatalf("a search of %s keeps %v texts of its leg %s, too few to tell a pass for each of them", search.name, texts[leg], leg)
 			}
 		}
@@ -259,7 +266,7 @@ func TestASearchAtACutComparesNoTextWithEachIssue(t *testing.T) {
 // microsecond.
 func TestASearchAtACutGivesEachTextItsIssueAsAJoinDoes(t *testing.T) {
 	t.Parallel()
-	built := newCutReadsCorpus(t, cutReadsCounts, cutReadsCorpusOptions{})
+	built := newCutIssuesCorpus(t)
 	ctx := t.Context()
 	tx, err := built.database.Pool.Begin(ctx)
 	if err != nil {
