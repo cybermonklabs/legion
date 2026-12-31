@@ -351,16 +351,16 @@ func TestTheWriterOfEqualMessagesIsRightOrAbsentWheneverTheLauncherDies(t *testi
 }
 
 func TestAMessageKeepsItsWriterUntilItIsSaved(t *testing.T) {
-	for name, play := range map[string]func(t *testing.T, r *rig){
-		"over a new try": func(t *testing.T, r *rig) {
+	for name, play := range map[string]func(t *testing.T, r *rig, first string){
+		"over a new try": func(t *testing.T, r *rig, first string) {
 			r.agent.Refuse = refusesOnce()
-			v := r.viewAs(ana, "write")
+			v := r.viewAs(first, "write")
 			v.ended(v.prompt("m-81", "Do it."), `{"stopReason":"_failed"}`)
 			pass(time.Hour)
 			wantPrompts(t, r, "Do it.", "Do it.")
 			v.wantStates("m-81", "saved")
 		},
-		"over a turn that did not read it": func(t *testing.T, r *rig) {
+		"over a turn that did not read it": func(t *testing.T, r *rig, first string) {
 			r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 				if turn.Text() == "Go on." {
 					turn.Show()
@@ -370,11 +370,11 @@ func TestAMessageKeepsItsWriterUntilItIsSaved(t *testing.T) {
 				return turn.Reply("Done.")
 			}
 			r.turn("m-1", "Go on.").next()
-			r.viewAs(ana, "write").steer("m-81", "Do it.", legionacp.OutcomeInjected)
+			r.viewAs(first, "write").steer("m-81", "Do it.", legionacp.OutcomeInjected)
 			pass(time.Hour)
 			wantPrompts(t, r, "Go on.", "Do it.")
 		},
-		"when another client repeats it and nothing has it": func(t *testing.T, r *rig) {
+		"when another client repeats it and nothing has it": func(t *testing.T, r *rig, first string) {
 			r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 				if turn.Text() == "Go on." {
 					turn.Show()
@@ -385,7 +385,7 @@ func TestAMessageKeepsItsWriterUntilItIsSaved(t *testing.T) {
 			}
 			r.turn("m-1", "Go on.").next()
 			pass(time.Second)
-			r.viewAs(ana, "write").steer("m-81", "Do it.", legionacp.OutcomeInjected)
+			r.viewAs(first, "write").steer("m-81", "Do it.", legionacp.OutcomeInjected)
 			r.dies()
 			pass(time.Minute)
 			v := r.viewAs(ben, "write")
@@ -393,7 +393,7 @@ func TestAMessageKeepsItsWriterUntilItIsSaved(t *testing.T) {
 			v.ended(v.prompt("m-81", "Do it."), `{"stopReason":"end_turn"}`)
 			pass(time.Minute)
 		},
-		"when another client repeats it": func(t *testing.T, r *rig) {
+		"when another client repeats it": func(t *testing.T, r *rig, first string) {
 			r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 				if turn.Text() != "Go on." {
 					return turn.Reply("Fine.")
@@ -406,7 +406,7 @@ func TestAMessageKeepsItsWriterUntilItIsSaved(t *testing.T) {
 			}
 			r.turn("m-1", "Go on.").next()
 			pass(time.Second)
-			r.viewAs(ana, "write").steer("m-81", "Do it.", legionacp.OutcomeInjected)
+			r.viewAs(first, "write").steer("m-81", "Do it.", legionacp.OutcomeInjected)
 			pass(20 * time.Millisecond)
 			r.dies()
 			pass(time.Minute)
@@ -414,18 +414,20 @@ func TestAMessageKeepsItsWriterUntilItIsSaved(t *testing.T) {
 			pass(time.Minute)
 		},
 	} {
-		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				r := steered(t)
-				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Reply("Done.") }
-				play(t, r)
-				wantShown(t, r, "Do it.", 1)
-				r.dies()
-				if got := strings.Join(r.view("watch").messages(), "\n"); !strings.Contains(got, fmt.Sprintf("%q: Do it. by %q", "m-81", ana)) {
-					t.Fatalf("after a restart the messages are\n%s\nwant m-81 by %s", got, ana)
-				}
+		for _, first := range []string{ana, ""} {
+			t.Run(fmt.Sprintf("%s, first %q", name, first), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					r := steered(t)
+					r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Reply("Done.") }
+					play(t, r, first)
+					wantShown(t, r, "Do it.", 1)
+					r.dies()
+					if got := strings.Join(r.view("watch").messages(), "\n"); !strings.Contains(got, fmt.Sprintf("%q: Do it. by %q", "m-81", first)) {
+						t.Fatalf("after a restart the messages are\n%s\nwant m-81 by %q", got, first)
+					}
+				})
 			})
-		})
+		}
 	}
 }
 

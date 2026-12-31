@@ -34,11 +34,18 @@ type message struct {
 	unsure  bool
 }
 
+func (a asked) firstWriter(m acphub.Message) string {
+	if known := a.journal.Message(m.ID); known.State != "" {
+		return known.Actor
+	}
+	return m.Actor
+}
+
 func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.SteeringResult, refusal *acp.RequestError) {
 	if refusal := a.refuses(m); refusal != nil {
 		return answer, refusal
 	}
-	m.Actor, m.Blocks = cmp.Or(a.journal.Message(m.ID).Actor, m.Actor), a.taken(m.Blocks)
+	m.Actor, m.Blocks = a.firstWriter(m), a.taken(m.Blocks)
 	for {
 		in, refusal := a.wentIn(ctx, m)
 		switch {
@@ -104,7 +111,7 @@ func (a asked) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *a
 	if refusal := a.refuses(m); refusal != nil {
 		return "", refusal
 	}
-	m.Actor, m.Blocks = cmp.Or(a.journal.Message(m.ID).Actor, m.Actor), a.taken(m.Blocks)
+	m.Actor, m.Blocks = a.firstWriter(m), a.taken(m.Blocks)
 	for {
 		in, refusal := a.wentIn(ctx, m)
 		if refusal != nil {

@@ -93,6 +93,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   When no message can go in, the answer says why: no turn runs, a person's stop holds the message, or the message is a command of the program.
   A message is saved when the program's own conversation on the disk shows it, and from then on its name never goes in again, however old it is.
   The good end of a turn that a client's message started proves it too, in the same save as the end, whatever the conversation shows.
+  The launcher remembers a name for seven days when it did not find the row in the conversation; a later repeat can go in again.
   For an order of the daemon and for the result of a job, only the conversation counts.
   A picture counts by its place and not by its data, because a program can make it smaller, and Codex writes a text in the place of one that it cannot use.
   A message that went into a turn and left no trace there goes in again only as a prompt, unless a person stopped that turn.
