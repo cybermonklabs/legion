@@ -57,6 +57,7 @@ func serveLattice(ctx context.Context, cfg Config, server string, run workspace.
 		return off()
 	}
 	saves := newLatticeSaveQueue(ws.Dir)
+	saves.log, saves.trace = log, cfg.latticeTrace
 	socketDir := cfg.WatchmanDir
 	if socketDir == "" {
 		socketDir = WatchmanDir
@@ -114,18 +115,41 @@ type latticeSaveQueue struct {
 	mu      sync.Mutex
 	wake    chan struct{}
 	pending map[string]*latticeSaveBatch
+	log     func(string, ...any)
+	trace   func(latticeStep, string)
 }
+
+// latticeStep names a point in the save queue that the launcher's tests observe.
+type latticeStep int
+
+const (
+	// latticeHeard: the watcher read an event for the path and has not handled it yet.
+	latticeHeard latticeStep = iota
+	// latticeQueued: the path's change or ask has been added to a pending save.
+	latticeQueued
+	// latticeIdle: the save loop waits with no save pending.
+	latticeIdle
+)
 
 func newLatticeSaveQueue(issue string) *latticeSaveQueue {
 	return &latticeSaveQueue{issue: issue, wake: make(chan struct{}, 1), pending: make(map[string]*latticeSaveBatch)}
 }
 
-func (q *latticeSaveQueue) enqueue(dir string, immediate bool) *latticeSaveBatch {
+func (q *latticeSaveQueue) observe(step latticeStep, path string) {
+	if q.trace != nil {
+		q.trace(step, path)
+	}
+}
+
+// enqueue adds a change or a tool's ask to dir's pending save. source says which, and path is the
+// changed path or the asking tool's directory. The launcher logs each new pending save and each
+// ask, so a trace of the queue names what started every save.
+func (q *latticeSaveQueue) enqueue(dir string, immediate bool, source, path string) *latticeSaveBatch {
 	q.mu.Lock()
-	defer q.mu.Unlock()
 	now := time.Now()
 	batch := q.pending[dir]
-	if batch == nil {
+	created := batch == nil
+	if created {
 		batch = &latticeSaveBatch{done: make(chan struct{}), first: now}
 		q.pending[dir] = batch
 	}
@@ -135,6 +159,11 @@ func (q *latticeSaveQueue) enqueue(dir string, immediate bool) *latticeSaveBatch
 	case q.wake <- struct{}{}:
 	default:
 	}
+	q.mu.Unlock()
+	if (created || immediate) && q.log != nil {
+		q.log("launcher: Lattice save of %s queued at %s by %s %q", dir, now.UTC().Format(time.RFC3339Nano), source, path)
+	}
+	q.observe(latticeQueued, path)
 	return batch
 }
 
@@ -178,6 +207,8 @@ func (q *latticeSaveQueue) serve(ctx context.Context, save func(string) latticeS
 		if !next.IsZero() {
 			timer = time.NewTimer(time.Until(next))
 			due = timer.C
+		} else {
+			q.observe(latticeIdle, "")
 		}
 		select {
 		case <-ctx.Done():
@@ -296,7 +327,7 @@ func startLatticeWatch(ctx context.Context, queue *latticeSaveQueue, issue works
 		for _, copy := range append(copies, issue) {
 			watch(copy.Dir, true)
 			if dirty {
-				queue.enqueue(copy.Dir, false)
+				queue.enqueue(copy.Dir, false, "a rescan after a watcher overflow of", copy.Dir)
 			}
 		}
 	}
@@ -324,6 +355,7 @@ func startLatticeWatch(ctx context.Context, queue *latticeSaveQueue, issue works
 				if !ok {
 					return
 				}
+				queue.observe(latticeHeard, event.Name)
 				scratchChanged := event.Name == scratch || strings.HasPrefix(event.Name, scratch+string(os.PathSeparator))
 				dir := issue.Dir
 				if !scratchChanged {
@@ -344,11 +376,11 @@ func startLatticeWatch(ctx context.Context, queue *latticeSaveQueue, issue works
 					}
 				}
 				if scratchChanged {
-					queue.enqueue(issue.Dir, false)
+					queue.enqueue(issue.Dir, false, "a change to", event.Name)
 				} else if _, err := os.Lstat(filepath.Join(dir, ".jj")); err == nil {
-					queue.enqueue(dir, false)
+					queue.enqueue(dir, false, "a change to", event.Name)
 				} else if dir != issue.Dir && (event.Has(fsnotify.Rename) || event.Has(fsnotify.Remove)) && event.Name == dir {
-					queue.enqueue(issue.Dir, false)
+					queue.enqueue(issue.Dir, false, "the removal of", event.Name)
 				}
 			}
 		}
@@ -409,7 +441,7 @@ func (q *latticeSaveQueue) serveRequest(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "working directory is outside this issue's Lattice working copies", http.StatusBadRequest)
 		return
 	}
-	batch := q.enqueue(dir, true)
+	batch := q.enqueue(dir, true, "a tool's ask from", request.Cwd)
 	timer := time.NewTimer(latticeToolWait)
 	defer timer.Stop()
 	var report latticeSaveReport

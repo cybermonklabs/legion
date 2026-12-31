@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -69,20 +70,20 @@ func TestLatticeSaveScheduleDebouncesAndCapsContinuousWrites(t *testing.T) {
 				t.Fatalf("save start times = %v, want %v", saves, want)
 			}
 		}
-		queue.enqueue(dir, false)
+		queue.enqueue(dir, false, "a change to", dir)
 		time.Sleep(300 * time.Millisecond)
-		queue.enqueue(dir, false)
+		queue.enqueue(dir, false, "a change to", dir)
 		time.Sleep(499 * time.Millisecond)
 		check()
 		time.Sleep(time.Millisecond)
 		check(800 * time.Millisecond)
 		for range 20 {
-			queue.enqueue(dir, false)
+			queue.enqueue(dir, false, "a change to", dir)
 			time.Sleep(250 * time.Millisecond)
 		}
 		check(800*time.Millisecond, 5800*time.Millisecond)
 		for range 20 {
-			queue.enqueue(dir, false)
+			queue.enqueue(dir, false, "a change to", dir)
 			time.Sleep(250 * time.Millisecond)
 		}
 		check(800*time.Millisecond, 5800*time.Millisecond, 10800*time.Millisecond)
@@ -373,6 +374,293 @@ func TestLatticeSocketReportsDurability(t *testing.T) {
 	want = []string{"/opt/lattice/bin/vwsd", "save", "--repo", "acme/widgets", "--workspace", "demo-1", "--workspace-path", dir, "--lattice-server", "https://lattice.example.test", "--lattice-ca-file", "/etc/lattice/ca.crt", "--lattice-token-file", "/var/run/secrets/lattice/token", "--scratch-dir", filepath.Join(root, "scratch"), "--state-dir", filepath.Join(root, "lattice-saves/acme/widgets/demo-1"), "--wait", "30s"}
 	if !slices.Equal(calls[1].Argv, want) {
 		t.Errorf("issue save command = %q, want %q", calls[1].Argv, want)
+	}
+}
+
+// latticeRigSave is one save the rig's command started. Its snapshot reads the workspace when the
+// test closes capture, and the command returns when the test closes finish.
+type latticeRigSave struct{ capture, finish chan struct{} }
+
+// latticeCapture is what a save's snapshot read: the test file's bytes and the workspace's entries.
+type latticeCapture struct {
+	body    string
+	entries []string
+}
+
+// latticeRig runs the launcher's Lattice maintenance over a test workspace. The save command's
+// snapshot boundary is the test's to set, and the save queue's steps are visible to the test: the
+// watcher holds the first event it reads for the test file until release closes.
+type latticeRig struct {
+	t             *testing.T
+	ctx           context.Context
+	dir, file     string
+	socketRoot    string
+	socket        string
+	starts        chan latticeRigSave
+	captures      chan latticeCapture
+	queued        chan string
+	idle          chan struct{}
+	held, release chan struct{}
+}
+
+func newLatticeRig(t *testing.T) *latticeRig {
+	t.Helper()
+	dir, _ := latticeTestWorkspaces(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	rig := &latticeRig{
+		t: t, ctx: ctx, dir: dir, file: filepath.Join(dir, "one-write.txt"),
+		socketRoot: testtmp.Dir(t, "lattice-save-0123456789/sock"),
+		starts:     make(chan latticeRigSave, 8), captures: make(chan latticeCapture, 8),
+		queued: make(chan string, 256), idle: make(chan struct{}, 1),
+		held: make(chan struct{}), release: make(chan struct{}),
+	}
+	run := latticeLoopRunner(func(workspace.Command) workspace.Result {
+		save := latticeRigSave{capture: make(chan struct{}), finish: make(chan struct{})}
+		rig.starts <- save
+		select {
+		case <-save.capture:
+		case <-ctx.Done():
+			return workspace.Result{ExitCode: 1}
+		}
+		body, _ := os.ReadFile(rig.file)
+		var names []string
+		entries, _ := os.ReadDir(dir)
+		for _, entry := range entries {
+			names = append(names, entry.Name())
+		}
+		rig.captures <- latticeCapture{body: string(body), entries: names}
+		select {
+		case <-save.finish:
+		case <-ctx.Done():
+		}
+		return workspace.Result{Stdout: `{"state":"RECORDED"}`}
+	})
+	var holding atomic.Bool
+	trace := func(step latticeStep, path string) {
+		switch step {
+		case latticeHeard:
+			if path == rig.file && holding.CompareAndSwap(false, true) {
+				close(rig.held)
+				select {
+				case <-rig.release:
+				case <-ctx.Done():
+				}
+			}
+		case latticeQueued:
+			select {
+			case rig.queued <- path:
+			default:
+			}
+		case latticeIdle:
+			select {
+			case rig.idle <- struct{}{}:
+			default:
+			}
+		}
+	}
+	socket, done := serveLattice(ctx, Config{Workspace: dir, WatchmanDir: rig.socketRoot, containerInit: func() bool { return true }, latticeTrace: trace},
+		"https://lattice.example.test", run, t.Logf)
+	t.Cleanup(func() { cancel(); <-done })
+	if socket == "" {
+		t.Fatal("the launcher served no save socket")
+	}
+	rig.socket = socket
+	return rig
+}
+
+// write replaces the test file's bytes. A later queuedFile waits for this write's change, not an
+// earlier one.
+func (r *latticeRig) write(body string) {
+	r.t.Helper()
+	for len(r.queued) > 0 {
+		<-r.queued
+	}
+	if err := os.WriteFile(r.file, []byte(body), 0o600); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// ask sends the tool hook's save request and delivers its answer, or the error, on the channel.
+func (r *latticeRig) ask() <-chan map[string]any {
+	answer := make(chan map[string]any, 1)
+	go func() {
+		transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", r.socket)
+		}}
+		defer transport.CloseIdleConnections()
+		payload, _ := json.Marshal(map[string]string{"cwd": r.dir})
+		req, err := http.NewRequestWithContext(r.ctx, http.MethodPost, "http://localhost/save", strings.NewReader(string(payload)))
+		if err != nil {
+			answer <- map[string]any{"error": err.Error()}
+			return
+		}
+		began := time.Now()
+		resp, err := (&http.Client{Transport: transport}).Do(req)
+		if err != nil {
+			answer <- map[string]any{"error": err.Error()}
+			return
+		}
+		defer resp.Body.Close()
+		got := map[string]any{}
+		if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+			got["error"] = err.Error()
+		}
+		got["http"], got["seconds"] = resp.StatusCode, time.Since(began).Seconds()
+		answer <- got
+	}()
+	return answer
+}
+
+func (r *latticeRig) answer(asked <-chan map[string]any, what string) map[string]any {
+	r.t.Helper()
+	select {
+	case got := <-asked:
+		return got
+	case <-r.ctx.Done():
+		r.t.Fatalf("%s: no answer", what)
+		return nil
+	}
+}
+
+func (r *latticeRig) nextSave(what string) latticeRigSave {
+	r.t.Helper()
+	select {
+	case save := <-r.starts:
+		return save
+	case <-r.ctx.Done():
+		r.t.Fatalf("%s: no save started", what)
+		return latticeRigSave{}
+	}
+}
+
+func (r *latticeRig) capture(save latticeRigSave, what string) latticeCapture {
+	r.t.Helper()
+	close(save.capture)
+	select {
+	case got := <-r.captures:
+		return got
+	case <-r.ctx.Done():
+		r.t.Fatalf("%s: the snapshot read nothing", what)
+		return latticeCapture{}
+	}
+}
+
+// queuedFile waits until a change to the test file has been added to a pending save.
+func (r *latticeRig) queuedFile(what string) {
+	r.t.Helper()
+	for {
+		select {
+		case path := <-r.queued:
+			if path == r.file {
+				return
+			}
+		case <-r.ctx.Done():
+			r.t.Fatalf("%s: no save was queued for %s", what, r.file)
+		}
+	}
+}
+
+// finish lets save return, then reports whether the save loop next went idle (true) or started
+// another save (false, with that save).
+func (r *latticeRig) finish(save latticeRigSave, what string) (bool, latticeRigSave) {
+	r.t.Helper()
+	select {
+	case <-r.idle:
+	default:
+	}
+	close(save.finish)
+	select {
+	case <-r.idle:
+		return true, latticeRigSave{}
+	case next := <-r.starts:
+		return false, next
+	case <-r.ctx.Done():
+		r.t.Fatalf("%s: the save loop neither went idle nor started a save", what)
+		return false, latticeRigSave{}
+	}
+}
+
+// cookieFiles lists what the ask's watcher sync left under the launcher's socket directory.
+func (r *latticeRig) cookieFiles() []string {
+	names, _ := filepath.Glob(filepath.Join(r.socketRoot, "lattice-watch-*", "*"))
+	return names
+}
+
+// TestALatticeAskAfterAWriteSavesOnceAndALaterWriteSavesAgain is the duplicate start seen on central
+// gVisor (rate-3: a write, an immediate ask, and a second save after the first had covered the
+// write). The watcher's event for the write is held until the ask has had its chance to start a
+// save, then released while that save can still capture the file.
+func TestALatticeAskAfterAWriteSavesOnceAndALaterWriteSavesAgain(t *testing.T) {
+	t.Parallel()
+	rig := newLatticeRig(t)
+	rig.write("first")
+	select {
+	case <-rig.held:
+	case <-rig.ctx.Done():
+		t.Fatal("the watcher read no event for the write")
+	}
+	asked := rig.ask()
+	cookie := make(chan struct{})
+	go func() {
+		for rig.ctx.Err() == nil {
+			if len(rig.cookieFiles()) > 0 {
+				close(cookie)
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	var first latticeRigSave
+	select {
+	case first = <-rig.starts:
+		t.Log("a save started while the write's event waited in the watcher")
+	case <-cookie:
+		t.Log("the ask waits until the watcher has handled the changes made before it")
+	case <-rig.ctx.Done():
+		t.Fatal("the ask neither started a save nor waited for the watcher")
+	}
+	close(rig.release)
+	rig.queuedFile("the write's released event")
+	if first.capture == nil {
+		first = rig.nextSave("the ask")
+	}
+	if got := rig.capture(first, "the first save"); got.body != "first" || !slices.Equal(got.entries, []string{".jj", "one-write.txt"}) {
+		t.Fatalf("the first save's snapshot read %q among %q, want the write and only the workspace's own entries", got.body, got.entries)
+	}
+	idle, extra := rig.finish(first, "the first save")
+	if got := rig.answer(asked, "the ask"); got["state"] != "recorded" {
+		t.Fatalf("the ask's answer = %v, want recorded", got)
+	}
+	if !idle {
+		got := rig.capture(extra, "the extra save")
+		close(extra.finish)
+		t.Fatalf("one write and one ask started a second save (its snapshot read %q) after the first save had captured the write", got.body)
+	}
+
+	asked = rig.ask()
+	second := rig.nextSave("the second ask")
+	if got := rig.capture(second, "the second save"); got.body != "first" {
+		t.Fatalf("the second save's snapshot read %q, want %q", got.body, "first")
+	}
+	rig.write("second")
+	rig.queuedFile("the write after the second save's snapshot")
+	idle, third := rig.finish(second, "the second save")
+	if got := rig.answer(asked, "the second ask"); got["state"] != "recorded" {
+		t.Fatalf("the second ask's answer = %v, want recorded", got)
+	}
+	if idle {
+		t.Fatal("bytes written after the second save's snapshot started no save")
+	}
+	if got := rig.capture(third, "the third save"); got.body != "second" {
+		t.Fatalf("the save after the late write read %q, want %q", got.body, "second")
+	}
+	if idle, extra := rig.finish(third, "the third save"); !idle {
+		close(extra.capture)
+		close(extra.finish)
+		t.Fatal("the late write started a fourth save")
+	}
+	if left := rig.cookieFiles(); len(left) != 0 {
+		t.Errorf("the asks left %q", left)
 	}
 }
 
