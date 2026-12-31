@@ -137,6 +137,7 @@ describe("F rules catch the plugin's own maintenance advice", () => {
     ["CodeGraph found a stale index lock. Run its unlock action, then retry.", 6],
     ["CodeGraph found a stale index lock. Run its unlock action, then retry.", 7],
     ["CodeGraph did not start the index: another build holds the lock. Retry once that build ends.", 7],
+    ["Retry (once the lock is free).", 7],
     ['Use the "unlock" action.', 6],
     [
       "Waiting for the pod's CodeGraph build lock /l: PID 42 has run codegraph index of /w for 5 s.",

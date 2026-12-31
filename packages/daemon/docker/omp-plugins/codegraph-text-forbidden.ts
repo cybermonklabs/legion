@@ -35,7 +35,7 @@ const FORBIDDEN_PATTERNS = [
   {
     id: 7,
     name: "retry",
-    pattern: /\bre-?try\b(?!\s*\()/gi,
+    pattern: /\bre-?try\b(?!\()/gi,
   },
 ] as const;
 
