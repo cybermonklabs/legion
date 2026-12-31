@@ -591,10 +591,15 @@ func TestAnIdleReaderGivesUpTheHoldWhenItLosesNATS(t *testing.T) {
 	testwait.Receive(t, "the merge-state watch to attach", attached)
 
 	bucket := &countingBucket{Bucket: &Bound{Client: client, Log: log}, counts: pullKeys}
+	var failuresAtCut atomic.Pointer[int64]
 	reader := &Reader{
 		Bucket: func() (Bucket, error) { return bucket, nil },
 		Now: func() time.Time {
-			return time.Now().Add(time.Duration(bucket.failures.Load()) * PassInterval)
+			now := time.Now()
+			if before := failuresAtCut.Load(); before != nil {
+				now = now.Add(time.Duration(bucket.failures.Load()-*before) * PassInterval)
+			}
+			return now
 		},
 		Log:  log,
 		Wake: writes.Changed,
@@ -615,6 +620,8 @@ func TestAnIdleReaderGivesUpTheHoldWhenItLosesNATS(t *testing.T) {
 
 	changed := client.ConnectionChanged()
 	cutAt := time.Now()
+	beforeCut := bucket.failures.Load()
+	failuresAtCut.Store(&beforeCut)
 	proxy.Cut()
 	t.Cleanup(proxy.Restore)
 	testwait.Receive(t, "the holder's bus client to report the cut connection", changed)
@@ -632,7 +639,7 @@ func TestAnIdleReaderGivesUpTheHoldWhenItLosesNATS(t *testing.T) {
 		t.Fatal("the healthy worker could not take the released hold")
 	}
 	defer func() { _ = other.Release(ctx) }()
-	if failed := bucket.failures.Load(); failed != 10 {
+	if failed := bucket.failures.Load() - beforeCut; failed != 10 {
 		t.Fatalf("the cut-off holder attempted %d failed pull-request listings before it released the hold, want 10", failed)
 	}
 	t.Logf("the healthy worker took the hold %s after the connection was cut", time.Since(cutAt))
