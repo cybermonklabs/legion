@@ -1,0 +1,18 @@
+# nats-visible-unread-rights-refuse: rights that could not be read count as rights without the project, so the copy is dropped and does not wait.
+# package: ./internal/visible/
+# must fail: TestJudge/private-project-rights-unread
+# must fail: TestJudge/ambiguous-text-rights-unread
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -354,10 +354,8 @@
+ 		return unread
+ 	case !slices.Contains(private.Projects, project):
+ 		return public
+-	case r.RightsKnown:
+-		return hidden
+ 	}
+-	return unread
++	return hidden
+ }
+ 
+ func (r Reader) names(project string) bool {

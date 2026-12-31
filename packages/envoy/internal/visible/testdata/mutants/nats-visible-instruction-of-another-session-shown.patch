@@ -1,0 +1,16 @@
+# nats-visible-instruction-of-another-session-shown: the instructions of the daemon to a replaced session reach the session that replaced it.
+# package: ./internal/visible/
+# must fail: TestJudge/instruction-to-the-replaced-session
+# must fail: TestJudge/instruction-to-the-replaced-session-handed-on
+# must fail: TestJudge/instruction-to-the-replaced-session-on-its-agent-subject
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -150,7 +150,7 @@
+ // caller that hands it out has no step left.
+ func Judge(reader Reader, private PrivateList, copied Copy) Verdict {
+ 	if copied.isInputTo(reader.Replaced) {
+-		return Verdict{Answer: AnotherSession}
++		return Verdict{Answer: Whole, Data: copied.Text.Data}
+ 	}
+ 	if copied.TopicClosed {
+ 		return Verdict{Answer: Withheld}

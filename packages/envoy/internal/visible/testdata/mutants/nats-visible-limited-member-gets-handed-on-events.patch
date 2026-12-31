@@ -1,0 +1,17 @@
+# nats-visible-limited-member-gets-handed-on-events: GitHub, team, Slack and meeting events do not count by the subject that they were first published on.
+# package: ./internal/visible/
+# must fail: TestJudge/limited-github-event-handed-on
+# must fail: TestJudge/limited-slack-origin-on-own-subject
+# must fail: TestJudge/limited-meeting-origin-on-own-subject
+# must fail: TestJudge/limited-team-origin-on-own-subject
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -403,7 +403,7 @@
+ 	source := kind == contracts.GithubEvents && c.Text.Source == "github" ||
+ 		kind == contracts.ChannelEvents && (c.Text.Source == "slack" || c.Text.Source == "ghostwispr")
+ 	return source || contracts.VisibilityEventFamily(c.Subject) == kind ||
+-		contracts.VisibilityEventFamily(c.Origin) == kind || contracts.VisibilityEventFamily(c.Text.Topic) == kind
++		contracts.VisibilityEventFamily(c.Text.Topic) == kind
+ }
+ 
+ func (c Copy) isInputTo(sessions []string) bool {

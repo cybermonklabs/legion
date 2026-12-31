@@ -1,0 +1,15 @@
+# nats-visible-unread-list-is-empty: a list of private projects that could not be read counts as one without a project.
+# package: ./internal/visible/
+# must fail: TestJudge/public-project-list-unread
+# must fail: TestJudge/mention-list-unread
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -350,8 +350,6 @@
+ 		return unread
+ 	case named:
+ 		return seen
+-	case private.State != ListWhole:
+-		return unread
+ 	case !slices.Contains(private.Projects, project):
+ 		return public
+ 	case r.RightsKnown:

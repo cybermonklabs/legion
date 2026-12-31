@@ -134,7 +134,7 @@ func followedWakeShown(cfg listenerDeliveryHandlerConfig, sessionID string, publ
 		if last.noToken || !last.known {
 			access = mailAccess{known: true, noToken: last.noToken}
 		}
-		switch privateFrameVerdict(access, cfg.private.current, published()).action {
+		switch privateFrameVerdict(access, cfg.private.visibilityList(), published()).action {
 		case framePass:
 		case frameGiveBack:
 			return false, errPrivateProjectsUnknown

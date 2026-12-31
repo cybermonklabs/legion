@@ -1,0 +1,15 @@
+# nats-visible-limited-member-waits-for-another-sessions-id: a limited member's event waits for the list of private projects, although no list shows them another session.
+# package: ./internal/visible/
+# must fail: TestASessionLearnsNoOtherSessionsID/step/another-limited-list-unread
+# must fail: TestJudgeShowsOfAnEventWhatItsReaderMaySee/item-of-no-readable-project-limited
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -335,7 +335,7 @@
+ }
+ 
+ func (r Reader) seesUnplaced(private PrivateList) sight {
+-	if r.Member == FullMember && private.State != ListWhole {
++	if private.State != ListWhole {
+ 		return unread
+ 	}
+ 	return hidden
