@@ -148,6 +148,7 @@ Each concern goes through one module (paths under `web/src/`):
   A second tap counts as the same press wherever the finger lands, since a phone takes two taps far apart for one double tap.
   In the first second after an item came a tap sends nothing on it, whatever opened it: the second of two taps on a list row would land on its Approve.
   Cancel starts the same second for its own item, since Reply takes its place.
+  In Pending changes each row is an item, since after its Retry or Discard the focus goes to the next row's Retry or Discard: a press like the first on another row waits out the second, and a Discard starts it as Cancel does (`features/writes/PendingWritesIndicator.tsx`).
   The second starts again when an answer, approval, decline or question back lands, when the sent item leaves and when the next one comes, however late, since each of the three can bring a button under the reader's hand that they have not read yet.
 
 - Focus where a control goes away without a press of the reader: a thread card that stays in its place takes the focus when a read or another person removes its reply box or its failed action's line (`features/margin/ThreadCard.tsx`); where the reader's own press removes them, that press places the focus (`causedByReader`).

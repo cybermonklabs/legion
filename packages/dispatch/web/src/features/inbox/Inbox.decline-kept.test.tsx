@@ -179,6 +179,11 @@ function pendingDecline(): HTMLElement {
   return line;
 }
 
+async function pressInPending(user: UserEvent, name: "Discard" | "Retry"): Promise<void> {
+  const target = within(pendingDecline()).getByRole("button", { name });
+  await user.pointer([{ coords: { clientX: 300, clientY: 200 }, keys: "[MouseLeft]", target }]);
+}
+
 test("a decline refused after its row left keeps its refusal and note for the ask's card in a new Inbox", async () => {
   const user = userEvent.setup();
   const width = widenToReadingPane();
@@ -240,10 +245,9 @@ test.each([
   });
   try {
     await refusedAfterRowLeft(user, list, queryClient);
-    const line = pendingDecline();
     if (ending === "Retry in Pending changes" || ending === "Discard in Pending changes") {
       const retry = ending === "Retry in Pending changes";
-      await user.click(within(line).getByRole("button", { name: retry ? "Retry" : "Discard" }));
+      await pressInPending(user, retry ? "Retry" : "Discard");
       if (retry) {
         await waitFor(() => expect(list.declineAsk).toHaveBeenCalledTimes(2));
         expect(list.declineAsk.mock.calls[1]?.[1]).toEqual({ note: NOTE });
@@ -298,7 +302,7 @@ test("Retry in Pending changes holds the dialog left open at the refusal, which 
     await list.refuse(0);
     await settle(queryClient);
     expect(within(dialog).getByRole("alert").textContent).toBe(REFUSAL);
-    await user.click(within(pendingDecline()).getByRole("button", { name: "Retry" }));
+    await pressInPending(user, "Retry");
     await waitFor(() => expect(list.declineAsk).toHaveBeenCalledTimes(2));
     const pressed = await pressDialogDecline(user, dialog, list);
     expect(pressed.calls).toBe(2);
@@ -323,7 +327,7 @@ test("while Retry in Pending changes is out, the ask's row says Declining… and
   });
   try {
     await refusedAfterRowLeft(user, list, queryClient);
-    await user.click(within(pendingDecline()).getByRole("button", { name: "Retry" }));
+    await pressInPending(user, "Retry");
     await waitFor(() => expect(list.declineAsk).toHaveBeenCalledTimes(2));
     list.back();
     await settle(queryClient);
@@ -372,7 +376,7 @@ test("on a card outside any Inbox, as the issue page draws it, Retry in Pending 
     });
     const card = await screen.findByTestId("issue-page-card");
     await waitFor(() => expect(within(card).queryByText(REFUSAL)).not.toBeNull());
-    await user.click(within(pendingDecline()).getByRole("button", { name: "Retry" }));
+    await pressInPending(user, "Retry");
     await waitFor(() => expect(list.declineAsk).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(within(card).queryByText(REFUSAL)).toBeNull());
     const dialog = await openDecline(user, card);

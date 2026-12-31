@@ -1293,7 +1293,9 @@ test("discarding a kept question back from Pending changes releases the hold on 
     second.rerender(keyedPage(client, open));
     const answer = screen.getByRole("button", { name: "Answer" });
     expect(answer).not.toHaveAttribute("aria-disabled");
-    await userEvent.setup().click(answer);
+    await userEvent
+      .setup()
+      .pointer([{ coords: { clientX: 300, clientY: 200 }, keys: "[MouseLeft]", target: answer }]);
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     expect(answerAsk.mock.calls[0]?.[1]).toEqual(
       expect.objectContaining({ selected: ["Ship"], text: "Which region?" })

@@ -1,5 +1,5 @@
 kind: Fixed
-body: On a phone, the second of two quick taps in the Inbox no longer approves or answers anything, wherever the finger lands, also when the first tap only opened the item. A double click on Cancel no longer posts the reason typed for a request for changes as a reply.
+body: On a phone, the second of two quick taps in the Inbox no longer approves or answers anything, wherever the finger lands, also when the first tap only opened the item. A double click on Cancel no longer posts the reason typed for a request for changes as a reply. In Pending changes, a second Enter right after Retry or Discard of one change no longer sends or discards the next change.
 time: 2026-12-31T12:34:05Z
 custom:
   Issue: INFRA-6758

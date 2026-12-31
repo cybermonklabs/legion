@@ -2120,7 +2120,10 @@ test.each([
     expect(send.mock.calls[attempts]?.[1].key).toBe(first[1].key);
     if (exit === "Done") {
       expect(recovery.getByText(secondWord, { exact: false })).toBeVisible();
-      await user.click(recovery.getByRole("button", { name: "Discard" }));
+      const discard = recovery.getByRole("button", { name: "Discard" });
+      await user.pointer([
+        { coords: { clientX: 300, clientY: 200 }, keys: "[MouseLeft]", target: discard },
+      ]);
     }
     expect(pending()).not.toBeInTheDocument();
   } finally {
