@@ -130,7 +130,7 @@ func (tick BlockIndexTick) OldestOwedDocumentAge(now time.Time) time.Duration {
 // already made. With a zero interval, a tick that could not run waits BlockIndexReconcileInterval.
 // With a nonzero interval, it waits that interval instead.
 func (s *Service) RunBlockIndexReconciliation(ctx context.Context, leases duty.Leases, interval time.Duration) {
-	runReconcileAfterEachPass(ctx, s.logger, leases, BlockIndexLease, BlockIndexReconcileInterval, interval, s.blockIndexPass())
+	runReconcileAfterEachPass(ctx, s.logger, leases, BlockIndexLease+"-plant", BlockIndexReconcileInterval, interval, s.blockIndexPass())
 }
 
 func (s *Service) blockIndexPass() func(context.Context) time.Duration {
