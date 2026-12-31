@@ -131,6 +131,8 @@ func (s *service) loses(t *testing.T, calls *nats.Conn) {
 	testwait.Until(t, "the hub to drop the closed connection", takers)
 }
 
+const askAgain = 5 * time.Second
+
 func (s *service) ask(t *testing.T, subject, replies string, scope *native.CanonicalScope, request []byte) []byte {
 	t.Helper()
 	message := &nats.Msg{Subject: subject, Data: request, Header: nats.Header{}}
@@ -141,9 +143,17 @@ func (s *service) ask(t *testing.T, subject, replies string, scope *native.Canon
 	}
 	conn := testnats.Connect(t, s.url, nats.CustomInboxPrefix(replies))
 	defer conn.Close()
-	answer, err := conn.RequestMsgWithContext(testwait.Context(t), message)
-	require.NoError(t, err, s.logs.String())
-	return answer.Data
+	whole := testwait.Context(t)
+	for {
+		try, done := context.WithTimeout(whole, askAgain)
+		answer, err := conn.RequestMsgWithContext(try, message)
+		done()
+		if err == nil {
+			return answer.Data
+		}
+		require.ErrorIs(t, err, context.DeadlineExceeded, s.logs.String())
+		require.NoError(t, whole.Err(), s.logs.String())
+	}
 }
 
 func (s *service) call(t *testing.T, verb, session string, inSubject native.CanonicalScope, stated *native.CanonicalScope, request []byte) []byte {
@@ -374,19 +384,25 @@ func fill(t *testing.T, s *service, role string, messages int) {
 	defer end()
 	engine := roleservice.New(stores, roleservice.Options{Now: time.Now, Logger: logger, Signals: signals})
 	by := rolelease.Caller{Kind: rolelease.CallerSession, Session: sender, Projects: []string{"ACME"}}
+	ctx := testwait.Context(t)
 	var sends errgroup.Group
 	sends.SetLimit(32)
 	for i := range messages {
 		id, topic := fmt.Sprintf("waits.%d", i), "notifications.role.ACME."+role
 		body := envelope(t, id, map[string]any{"topic": topic})
 		sends.Go(func() error {
-			answer, err := engine.Send(testwait.Context(t), by, roleservice.SendRequest{
-				Role: role, Project: "ACME", ID: id, Origin: topic, Mode: native.RoleDeliveryOrdinary, Envelope: body,
+			var heard roleservice.SendAnswer
+			var err error
+			gaveUp := testwait.InHelper("fill", "the send of "+id+" to be taken", func() bool {
+				heard, err = engine.Send(ctx, by, roleservice.SendRequest{
+					Role: role, Project: "ACME", ID: id, Origin: topic, Mode: native.RoleDeliveryOrdinary, Envelope: body,
+				})
+				return err != nil || heard.Result != rolelease.SendUnavailable
 			})
-			if err == nil && answer.Result != native.RoleSendOutcomeStored {
-				err = fmt.Errorf("the send of %s hears %+v", id, answer)
+			if err == nil && heard.Result != native.RoleSendOutcomeStored {
+				err = fmt.Errorf("the send of %s hears %+v", id, heard)
 			}
-			return err
+			return errors.Join(gaveUp, err)
 		})
 	}
 	require.NoError(t, sends.Wait())
