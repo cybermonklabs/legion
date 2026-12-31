@@ -941,7 +941,6 @@ go_test_part(
     args = [
         "-test.run",
         anchored(LEVEL_MOVES),
-        # Start all six rolls together so they share the target deadline in one wave.
         "-test.parallel=6",
     ],
     data = LEVEL_GOLDENS,
