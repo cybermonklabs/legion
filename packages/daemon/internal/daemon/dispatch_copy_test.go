@@ -108,8 +108,6 @@ func TestEachReadingKindWritesItsBlockers(t *testing.T) {
 	t.Run("the first boot's listing", func(t *testing.T) {
 		const typed = "CAPTURE-5"
 		pool := isolatedOutboxPool(t)
-		// The waiter reads Dispatch from before typed admission, so admission keeps its blockers.
-		// Dispatch gives typed admission for the typed root, which clears the copy's blockers.
 		w := copyRuntime(t, pool, &copyBoard{noWorkflowRoute: true, listing: []map[string]any{
 			boardSummary(waiter, "todo", 4, []string{"legion"}, "A", blocker),
 			boardSummary(typed, "todo", 3, []string{"legion"}, "D", blocker),

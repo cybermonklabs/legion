@@ -273,18 +273,13 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 				mirrored = listed
 			}
 		}
-		// UsesTypedAdmission reads an issue this pass did not ask Dispatch about as native, which is
-		// right for admission. A refill also writes such issues, a closed one for example: each keeps
-		// the blockers its listing shows.
-		asked := blockers.WithNativeAdmission(ctx, func(ctx context.Context, key string) bool {
+		typedOnlyIfAsked := blockers.WithNativeAdmission(ctx, func(ctx context.Context, key string) bool {
 			_, read := keys[key]
 			return read && w.admission.UsesTypedAdmission(ctx, key)
 		})
-		if err := blockers.Reconcile(asked, tx, w.records, w.dispatchProject, mirrored); err != nil {
+		if err := blockers.Reconcile(typedOnlyIfAsked, tx, w.records, w.dispatchProject, mirrored); err != nil {
 			return err
 		}
-		// The catch-up hold comes after the priorities: their WriteIssue derives the phase that
-		// record.CatchesUp reads (workflow.derivedStanding).
 		reconcile := w.admission.Recover
 		if boot {
 			if err := w.holdForCatchUp(ctx, tx); err != nil {
