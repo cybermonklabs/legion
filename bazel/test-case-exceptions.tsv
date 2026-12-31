@@ -3735,13 +3735,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestPlanDocumentReadsTheOwnerOfATaskBlock"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestPlanDocumentReadsTheParentOfATaskBlock"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestProjectDefaultRepoReadsDispatchsProjectList"]	300	-
-//packages/daemon/internal/dispatch:dispatch_test	go	["TestPutPlanWritesThePlanUnderTheDaemonSession"]	300	-
-//packages/daemon/internal/dispatch:dispatch_test	go	["TestPutStepCommitsWritesTheCommitsOnTheCommitsRoute"]	300	-
-//packages/daemon/internal/dispatch:dispatch_test	go	["TestPutStepExperimentWritesTheVariantOnItsOwnRoute"]	300	-
-//packages/daemon/internal/dispatch:dispatch_test	go	["TestPutStepRatingWritesTheRatingOnTheRatingRoute"]	300	-
-//packages/daemon/internal/dispatch:dispatch_test	go	["TestPutStepSendsAnswersOnlyWhereKnown"]	300	-
-//packages/daemon/internal/dispatch:dispatch_test	go	["TestPutStepWritesAnEndUnderTheNamesTheRouteReads"]	300	-
-//packages/daemon/internal/dispatch:dispatch_test	go	["TestPutStepWritesTheRecordUnderTheDaemonSession"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestReadsCarryTheClaimHolder"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestReleaseClaimDeletesTheClaimUnderTheDaemonSession"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestReviewsReadsEveryReviewOfADocumentNewestFirst"]	300	-
@@ -9690,7 +9683,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_memory_test	go	["TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_memory_test	go	["TestTheMarginStaysWithinTheMemoryBound"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_memory_test	go	["TestTwoUploadsAtOnceStayWithinTheMemoryBound"]	300	-
-//packages/envoy/cmd/dispatch:dispatch_merge_bot_runtime_test	go	["TestMergeBotResultsReadsRuntime"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_merge_bot_runtime_test	go	["TestMergeBotStagingRuntime"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestABrowserEditIsAnsweredOnlyOnceItIsStored"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestACalloutInsideAnAskAppliesOnBothProcesses"]	300	-
@@ -13847,7 +13839,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestDispatchAgentSubscriptionsStopWaitingAtExitDeadline"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestDispatchAgentSubscriptionsStopWaitingAtExitDeadline"]]
 //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestDispatchHealthyAgentSubscriptionsFinishBeforeShutdownContinues"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestDispatchHealthyAgentSubscriptionsFinishBeforeShutdownContinues"]]
 //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply"]]
-//packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestDispatchQueuedPublishWrappedCutoffLeavesAttemptPending"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestDispatchQueuedPublishWrappedCutoffLeavesAttemptPending"]]
 //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestDocumentEditExtendsTableAfterCellAnchor"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestDocumentEditExtendsTableAfterCellAnchor"]]
 //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestDocumentEditInsertsParagraphAfterTableContainingCellAnchor"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestDocumentEditInsertsParagraphAfterTableContainingCellAnchor"]]
 //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestDocumentEditMapsMissingAndAmbiguousTargets"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestDocumentEditMapsMissingAndAmbiguousTargets"]]
