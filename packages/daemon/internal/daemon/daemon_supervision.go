@@ -3,7 +3,6 @@ package daemon
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -27,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -134,20 +134,7 @@ func prepareAgentRuns(ctx context.Context, cfg config.Config, p *plan, st *store
 	return nil
 }
 
-// checkAgentLauncher refuses the start of a deployment whose runtime runs no agent program of its
-// own while its setting names roles that need one. Such a deployment gets no silent old way: it is
-// told what to change.
-func checkAgentLauncher(cfg config.Config, rt runtime.Runtime) error {
-	if len(cfg.ACPRoles) == 0 {
-		return nil
-	}
-	if _, ok := rt.(taskway.Launcher); !ok {
-		return fmt.Errorf("acp_roles names %s, and the %s runtime runs no agent program of its own: "+
-			"run this project under runtime.kubernetes, or take those roles out of acp_roles",
-			runtime.JoinRoles(cfg.ACPRoles), cfg.Runtime.Name)
-	}
-	return nil
-}
+var _ = []taskway.Launcher{(*sandbox.Runtime)(nil), (*tmux.Runtime)(nil)}
 
 func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, p plan, st *store.Store, claims []supervise.Claim, apps appauth.Source, claimApps appauth.RoleApps, planRole planRoleReader,
 	pacer *wakepace.Pacer, interval time.Duration, refreshGate supervise.RefreshAdmitter, pauses *projectPause) (*supervision, error) {
@@ -179,8 +166,9 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	sup := newSupervisor(supervising, st, p.project, cfg.Project, cfg.StateDir, log)
 	sup.beforeDecision = p.beforeDecision
 	sup.claimCall = p.claimCall
+	hello := sup.helloResolver(tokens, cfg.WorkerRPCTimeout)
 	listener, err := stream.Listen(draining, p.stream,
-		sup.helloResolver(tokens, cfg.WorkerRPCTimeout), stream.Options{
+		hello, stream.Options{
 			RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen, Modes: p.paneModes,
 			RecordTaskScopeEnd: sup.recordTaskScopeEnd,
 		})
@@ -213,23 +201,15 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		endDrain()
 		return nil, fmt.Errorf("build the %s runtime: %w", cfg.Runtime.Name, err)
 	}
+	if panes, ok := rt.(*tmux.Runtime); ok {
+		listener.SetLauncherResolver(panes.LauncherResolver(hello))
+	}
 	var sessionStops sessionStopsInFlight
 	conns, specs := stagedSupervision(listener,
 		launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
 		sup, log)
-	if err := checkAgentLauncher(cfg, rt); err != nil {
-		cancel()
-		endDrain()
-		return nil, err
-	}
-	if agentRuns != nil {
-		if launcher, ok := rt.(taskway.Launcher); ok {
-			conns = taskway.Conns(conns, agentRuns, launcher)
-		} else if len(agentRuns.Runs()) != 0 {
-			cancel()
-			endDrain()
-			return nil, errors.New("the runtime cannot serve a recorded living agent run")
-		}
+	if launcher, ok := rt.(taskway.Launcher); ok && agentRuns != nil {
+		conns = taskway.Conns(conns, agentRuns, launcher)
 	}
 	gated := gateLaunch(tokens.Recording(recordingOwnerTold(st, record.NewStore())), p.release, p.checkLaunch)
 	gated.codexIssues = p.codexIssues

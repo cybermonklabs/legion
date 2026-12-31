@@ -72,6 +72,11 @@ func (s *Server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 		s.WriteHandlerError(w, r, core.DeletedPostError(refs.ItemMessage))
 		return
 	}
+	withheld, err := core.AttemptsWithheld(r.Context(), s.Deps.Store.Pool, message.ID)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	var attempt model.MessageDelivery
 	var committed retriedIntent
 	if err := s.recordPendingMessageDelivery(r.Context(), message, actor, delivery,
@@ -84,7 +89,12 @@ func (s *Server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.AwaitRelayOutcome(r.Context(), committed.write, intentsOfRetry(committed), func(ctx context.Context) (bool, error) {
+	awaited := intentsOfRetry(committed)
+	if withheld {
+		core.WithholdWriteRecipients(r.Context())
+		attempt, awaited = core.AttemptsAsCommitted([]model.MessageDelivery{attempt})[0], nil
+	}
+	s.AwaitRelayOutcome(r.Context(), committed.write, awaited, func(ctx context.Context) (bool, error) {
 		settled, err := core.LoadMessageDeliveryAttempt(ctx, s.Deps.Store.Pool, message.ID, attempt.Attempt)
 		if err != nil {
 			return false, err
@@ -215,7 +225,7 @@ func (s *Server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	storedAt, elapsedMs := acceptTimingOf(input.EnvoyStoredAt, input.PluginReceiptToAcceptMS)
-	s.acceptDeliveryAs(w, r, actor, storedAt, elapsedMs, input.FirstHandling)
+	s.acceptDeliveryAs(w, r, actor, storedAt, elapsedMs, input.FirstHandling, nil)
 }
 
 func messageIntentNamesSession(ctx context.Context, q core.Queryer, message model.Message, attempt int, session string) (bool, error) {
@@ -260,7 +270,9 @@ type acceptReceipt struct {
 	eventID    string
 }
 
-func (s *Server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor model.Actor, storedAt time.Time, elapsedMs float64, token string) {
+type repeatedAcceptAnswer func(w http.ResponseWriter, r *http.Request, tx pgx.Tx, message model.Message, number int)
+
+func (s *Server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor model.Actor, storedAt time.Time, elapsedMs float64, token string, repeated repeatedAcceptAnswer) {
 	number, err := strconv.Atoi(r.PathValue("attempt"))
 	if err != nil || number < 1 || !core.FitsIntegerColumn(number) {
 		core.WriteError(w, r, apicode.MessageNotFound, "message delivery not found")
@@ -280,10 +292,10 @@ func (s *Server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.acceptDeliveryLocked(w, r, actor, message, number, storedAt, elapsedMs, acceptReceipt{token: token})
+	s.acceptDeliveryLocked(w, r, actor, message, number, storedAt, elapsedMs, acceptReceipt{token: token}, repeated)
 }
 
-func (s *Server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, actor model.Actor, message model.Message, number int, storedAt time.Time, elapsedMs float64, receipt acceptReceipt) {
+func (s *Server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, actor model.Actor, message model.Message, number int, storedAt time.Time, elapsedMs float64, receipt acceptReceipt, repeated repeatedAcceptAnswer) {
 	ctx := r.Context()
 	tx, err := s.Begin(ctx)
 	if err != nil {
@@ -337,6 +349,9 @@ func (s *Server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 	switch {
 	case !ownsAttempt:
 		core.WriteError(w, r, apicode.AcceptForbidden, "session may accept only its own delivery")
+		return
+	case repeated != nil && taken != nil && *taken == number:
+		repeated(w, r, tx, message, number)
 		return
 	case !direct:
 		core.WriteError(w, r, apicode.AcceptNotDirect,
@@ -401,7 +416,7 @@ func (s *Server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 				stale()
 				return
 			}
-			s.acceptDeliveryLocked(w, r, actor, message, number, storedAt, elapsedMs, acceptReceipt{receivedAt: at, eventID: eventID})
+			s.acceptDeliveryLocked(w, r, actor, message, number, storedAt, elapsedMs, acceptReceipt{receivedAt: at, eventID: eventID}, repeated)
 			return
 		}
 		if envelopeID != nil && *envelopeID != receipt.eventID {
@@ -591,7 +606,7 @@ func finishPendingMessageDelivery(
 	message model.Message,
 	pending *PendingMessageDelivery,
 ) error {
-	if err := core.HydrateMessageReplyBlocks(ctx, tx, core.EveryReader, &message); err != nil {
+	if err := core.HydrateMessageReplyBlocksForServer(ctx, tx, &message); err != nil {
 		return err
 	}
 	thread, err := loadMessageReplyThread(ctx, tx, message)
@@ -870,6 +885,12 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
+		}
+		if answer.IssueKey == nil {
+			if err := core.RefuseUnreadDirectMessage(r.Context(), tx, answer.ID, core.ErrMessageMissing); err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
 		}
 		if err := CommandOutcomeFollowUpRefusal(input.CommandOutcome != nil && followUp && input.Body != nil, answer, actor); err != nil {
 			s.WriteHandlerError(w, r, err)

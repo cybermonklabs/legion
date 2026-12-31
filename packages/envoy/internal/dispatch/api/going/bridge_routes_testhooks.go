@@ -6,3 +6,5 @@ package going
 // names has a package of its own.
 
 var BuildGoingCatalogueWithForTest = BuildGoingCatalogueWith
+
+var RequireAbsentReversalBodyForTest = requireAbsentReversalBody

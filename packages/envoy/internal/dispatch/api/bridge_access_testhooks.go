@@ -28,13 +28,9 @@ var DeploysOnlyRefusalForTest = deploysOnlyRefusal
 
 const KeyedClaimTriesForTest = keyedClaimTries
 
-var MountedPolicyForTest = mountedPolicy
-
 var RegisterAuthSecondsForTest = registerAuthSeconds
 
 var ReplayedBrokerBodyForTest = replayedBrokerBody
-
-var RouteFactsOfForTest = routeFactsOf
 
 func ServerBetweenPersonPageReadsForTest(v *server) *func() { return &v.BetweenPersonPageReads }
 
