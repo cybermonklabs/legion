@@ -1,4 +1,4 @@
-//go:build eventwakes
+//go:build eventwakes && testhooks
 
 package main
 
@@ -19,8 +19,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/githubrateevents"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -324,7 +324,7 @@ func (r *wakesRig) requireActedWithinASecond(t *testing.T, live *liveFrames, wri
 // stalls. This run, from packages/envoy, measures that for Postgres, where DISPATCH_TEST_DATABASE_URL
 // names a server whose data is on a disk; NATS's store stays in memory there too:
 //
-//	DISPATCH_TEST_EVENT_WAKES_SETUP=testdata/event-wakes/setup.sql go test -tags eventwakes -count=25 -timeout 30m \
+//	DISPATCH_TEST_EVENT_WAKES_SETUP=testdata/event-wakes/setup.sql go test -tags eventwakes,testhooks -count=25 -timeout 30m \
 //		-run '^TestAHundredEventsReachEachActingReaderWithinASecond$' -v ./cmd/dispatch
 func TestAHundredEventsReachEachActingReaderWithinASecond(t *testing.T) {
 	t.Parallel()
@@ -416,7 +416,7 @@ func TestARolledBackWriteGivesNoReaderWork(t *testing.T) {
 	live.await(t, "the start of the feed", func(frame liveFrame) bool { return frame.sub == "events" })
 	subscribeViews(t, live, []map[string]any{timelineOf(day, day.Add(4*time.Hour))})
 	waitForEveryEventPublished(t, rig.database)
-	published, err := bustest.Connect(t, rig.nats).SubscribeSync("notifications.>")
+	published, err := envoybustest.ConnectFixture(t, rig.nats).SubscribeSync("notifications.>")
 	if err != nil {
 		t.Fatalf("subscribe to the notification stream: %v", err)
 	}

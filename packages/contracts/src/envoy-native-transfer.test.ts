@@ -146,6 +146,11 @@ test("the size of listed topics is their JSON text's, and a record takes exactly
   expect(() => encodeEnvoyTransfer(withTopics(over))).toThrow("topics of more than 64000 bytes");
 });
 
+test("a list is bounded by its bytes and not by its topics", () => {
+  const topics = Array.from({ length: 257 }, (_, i) => `notifications.t${i}`);
+  expect(decodeEnvoyTransfer(encodeEnvoyTransfer(withTopics(topics)))).toEqual(withTopics(topics));
+});
+
 test("a record of the most bytes decodes, and one byte more is refused", () => {
   const text = encodeEnvoyTransfer(withTopics([]));
   const padded = text + " ".repeat(ENVOY_TRANSFER_MAX_BYTES - utf8Bytes(text));

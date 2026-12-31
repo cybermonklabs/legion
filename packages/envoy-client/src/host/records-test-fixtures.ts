@@ -173,10 +173,7 @@ export function deterministicStore(seed = true) {
     },
     confirmedAt: T0,
   });
-  const append = async (
-    requested: Binding,
-    records: readonly HostRecord[]
-  ): Promise<HostWrite> => {
+  const append = async (requested: Binding, records: readonly HostRecord[]): Promise<HostWrite> => {
     calls.push("append");
     if (!addressed(requested) || outage === "append")
       return { kind: "unavailable", reason: "record append not confirmed" };
