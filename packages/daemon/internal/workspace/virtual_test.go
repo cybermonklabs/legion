@@ -915,7 +915,7 @@ func TestNoGitDirInVirtualWorkspace(t *testing.T) {
 	}
 }
 
-func TestAVirtualWorkspaceStartsOnOriginAndItsClonesGitHoldsItsChange(t *testing.T) {
+func TestAVirtualWorkspaceStartsOnOriginPlantedRename(t *testing.T) {
 	t.Parallel()
 	moved := func(r *virtualRig) string {
 		behind := r.history.write(map[string]*string{"m1.txt": new("m1\n")}, "m1")
