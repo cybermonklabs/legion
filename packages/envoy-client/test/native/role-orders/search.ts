@@ -10,6 +10,54 @@ export type Order = readonly OrderEvent[];
 
 const HELD: Order = ["want", "claim served"];
 const HANDLED: Order = [...HELD, "handled"];
+const PASSED_ON: Order = [...HELD, "other takes", "push", "read served"];
+const ASKED: Order = ["ask", "time", "read served"];
+
+const OTHER_KNOWN: Order = ["other takes", "ask", "read served"];
+
+const TWO_WISHES: Order = ["want", "claim arrives", "want", "time"];
+
+const LATE_ANSWERS: readonly Order[] = [
+  ["other takes", "want", "claim arrives", "time"],
+  [...HELD, "want", "time", "claim newest arrives", "other takes"],
+  [...PASSED_ON, "beat", "read arrives", "other takes", "want", "time"],
+  [...PASSED_ON, "want", "ask", "time", "read arrives", "other takes"],
+  ["other takes", "ask", "read arrives", "other hands back", "want", "time"],
+  [...OTHER_KNOWN, "want", "time", "ask", "time", "read arrives", "other hands back"],
+  [...TWO_WISHES, "pages are slow", "other takes", "other hands back", "claim served"],
+];
+const FORCE_THAT_WAITS: readonly Order[] = [
+  ["want", "claim told to wait", "take blind", "read served"],
+  ["take blind", "read served", "claim told to wait"],
+];
+const AFTER_ANOTHER: Order = ["other takes", "other releases", ...HELD];
+const OLDER_LEASES: readonly Order[] = [
+  [...AFTER_ANOTHER, "the lease before comes back"],
+  [...AFTER_ANOTHER, "the lease before comes back", "other releases"],
+  [...AFTER_ANOTHER, "other takes", "push", "read served", "other releases"],
+  [...PASSED_ON, "other takes", "beat", "read served", "the lease before comes back"],
+];
+const RESTORED: readonly Order[] = [
+  [...PASSED_ON, "an old lease comes back"],
+  [...HELD, "leases are lost", "beat", "read served", "an old lease comes back"],
+];
+const WANTED_AGAIN: Order = [...PASSED_ON, "an old lease comes back", "want"];
+const OLD_RELEASES: readonly Order[] = [
+  [...WANTED_AGAIN, "claim served", "release told to wait long"],
+  [
+    ...WANTED_AGAIN,
+    "claim arrives",
+    "time",
+    "claim newest served",
+    "release served",
+    "claim newest served",
+    "claim served",
+  ],
+];
+const TWO_CLAIMS: readonly Order[] = [
+  ["want", "time", "release", "ends"],
+  ["want", ...ASKED, "claim answer lost", ...ASKED, "release"],
+];
 
 const STARTS: readonly Order[] = [
   [],
@@ -31,7 +79,7 @@ const STARTS: readonly Order[] = [
   [...HANDLED, "take blind", "release"],
   [...HANDLED, "receipt served", "release", "release served", "beat"],
   [...HELD, "other takes"],
-  [...HELD, "other takes", "push", "read served"],
+  PASSED_ON,
   [...HANDLED, "other takes", "take blind", "receipt served", "release"],
   [...HELD, "connection", "leases are lost", "claim arrives", "push"],
   ["earlier process holds", ...HELD],
@@ -42,8 +90,9 @@ const STARTS: readonly Order[] = [
   [...HELD, "rights go", "claim served"],
 ];
 
-export const EARLY_STARTS = STARTS.slice(0, 14);
+export const EARLY_STARTS = [...STARTS.slice(0, 14), ...TWO_CLAIMS, ...FORCE_THAT_WAITS];
 export const LATER_STARTS = STARTS.slice(14);
+export const LATE_STARTS = [...LATE_ANSWERS, ...RESTORED, ...OLDER_LEASES, ...OLD_RELEASES];
 
 export interface OrderSearch {
   readonly orders: number;

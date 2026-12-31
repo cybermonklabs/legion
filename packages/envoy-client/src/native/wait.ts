@@ -34,6 +34,10 @@ export function hurried(wait: Wait, now: number): Wait {
   return wait.tries > 1 ? recall(wait, now) : wait;
 }
 
+export function saidNothing(wait: Wait, now: number): Wait {
+  return { ...wait, missingSince: now };
+}
+
 export function startAgain(wait: Wait, now: number): Wait {
   return { ...wait, since: now, missingSince: Math.max(wait.missingSince, now) };
 }
