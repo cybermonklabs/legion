@@ -1494,8 +1494,13 @@ test("a list whose rows come after it opens in a low window shows the first one 
   const side = 65;
   const height = Math.ceil(drawn.height + 2 * side);
   await resizeTo(page, { height, width: 390 });
-  await button.evaluate((node: HTMLElement, above) => {
+  await button.evaluate(async (node: HTMLElement, above) => {
+    const from = window.scrollY;
+    const scrolled = new Promise((settled) =>
+      window.addEventListener("scroll", settled, { once: true })
+    );
     window.scrollBy(0, node.getBoundingClientRect().top - above);
+    if (window.scrollY !== from) await scrolled;
     node.focus({ preventScroll: true });
   }, side);
   await expect.poll(async () => Math.round((await button.boundingBox())?.y ?? 0)).toBe(side);
