@@ -726,7 +726,7 @@ func sameLocator(a, b runtime.Locator) bool {
 		(a.Sandbox == nil) == (b.Sandbox == nil) && (a.Sandbox == nil || *a.Sandbox == *b.Sandbox)
 }
 
-func (r *liveRig) runtimeOptions(address string, ln *stream.Listener) Options {
+func (r *liveRig) runtimeOptions(address string) Options {
 	providerKeys := map[string]string{liveProviderKey: liveProvidersSecretKey}
 	if r.env.modelRoute == "key-file" {
 		providerKeys[liveAnthropicKeyVariable] = liveAnthropicKeyVariable
@@ -749,13 +749,11 @@ func (r *liveRig) runtimeOptions(address string, ln *stream.Listener) Options {
 		BusyBackoff:           250 * time.Millisecond,
 		TerminationGrace:      liveGrace,
 		ProbeInterval:         liveProbeInterval,
-		SlowCommandTimeout:    liveSlowCommandTimeout,
 		Tokens:                r.tokens,
 		GitHubBundles:         appauth.BundlesOf(r.tokens.Credential),
 		ControllerCredential:  r.tokens.ControllerCredential,
 		GitHubDirs:            r.tokens.ProjectDirs,
 		Contracts:             Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor},
-		Conns:                 ln,
 		Log:                   r.log,
 		SessionStore:          r.sessionStore,
 		RepositoryCache:       liveRepositoryCache(),
@@ -792,7 +790,7 @@ func (r *liveRig) startRuntime() error {
 		holder, _ := exec.Command("ss", "-Hltnp", "sport = :"+r.env.streamPort).CombinedOutput()
 		return fmt.Errorf("the worker stream cannot bind %s: %v; the port's holder: %s", bind, err, strings.TrimSpace(string(holder)))
 	}
-	opts := r.runtimeOptions(r.streamAddress(), ln)
+	opts := r.runtimeOptions(r.streamAddress())
 	rt, err := New(ctx, r.rc, opts)
 	if err != nil {
 		stop()
