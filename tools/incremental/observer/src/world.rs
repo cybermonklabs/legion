@@ -666,6 +666,9 @@ impl Answers {
     }
 }
 
+/// How often a call looks again where its path leads, if somebody turns a link on the way each time.
+const WAYS: usize = 8;
+
 /// What is asked about a path, where this version of it has no answer yet. It gives back what it could not see.
 type Look<'a> = &'a dyn Fn(&World, &mut Answers) -> Option<(&'static str, String)>;
 
@@ -679,38 +682,39 @@ impl World {
             let what = "a process that took rights from itself asked for a path, and the client has these rights";
             state.spans.gap(target, "identity", b"", what.to_owned());
         }
-        let mut known = state.places.get(&*key(path, kind)).copied();
-        // Somebody can have turned a link since another span asked. Then the path leads elsewhere, also where the same is there, such as
-        // nothing. A turn while this span runs is a gap at the link itself.
-        if let Some(place) = known
-            && state.answers[place].by != target
-            && state.leads_elsewhere(place, path, kind)
-        {
-            self.close_one(&mut state, place);
-            known = None;
-        }
-        let to = state.leads(known, path, kind);
-        if let Some(place) = known
-            && state.spans.has_with(target, &Item::Path(place, kind), who.program)
-            // What was shared until now is in records already, and nobody looks at it again at the end of a unit.
-            && !(state.spans.is_given(target) && self.is_another_now(&mut state, place))
-        {
-            return false;
-        }
         let mut waited_for = None;
-        while let Some((turn, call)) = state.missed(&to.name, target) {
+        let (known, to) = loop {
+            let mut known = state.places.get(&*key(path, kind)).copied();
+            // Somebody can have turned a link since another span asked. Then the path leads elsewhere, also where the same is there, such
+            // as nothing. A turn while this span runs is a gap at the link itself.
+            if let Some(place) = known
+                && state.answers[place].by != target
+                && state.leads_elsewhere(place, path, kind)
+            {
+                self.close_one(&mut state, place);
+                known = None;
+            }
+            let to = state.leads(known, path, kind);
+            if let Some(place) = known
+                && state.spans.has_with(target, &Item::Path(place, kind), who.program)
+                // What was shared until now is in records already, and nobody looks at it again at the end of a unit.
+                && !(state.spans.is_given(target) && self.is_another_now(&mut state, place))
+            {
+                return false;
+            }
+            let Some((turn, call)) = state.missed(&to.name, target) else { break (known, to) };
             // Another thread of the unit can be at making it: the recorder hears of a call before the kernel makes it.
             let Some(call) = call.filter(|call| call.tid != tid && waited_for != Some(turn)) else {
                 let what = "the unit made it, and somebody else took it away while the work ran";
                 state.spans.gap(target, "moved", path, what.to_owned());
-                break;
+                break (known, to);
             };
             drop(state);
             mem::until_made(&call);
             waited_for = Some(turn);
+            // The path can lead elsewhere by now.
             state = self.state();
-            known = state.places.get(&*key(path, kind)).copied();
-        }
+        };
         match state.owner(&to, kind, target) {
             // The recorder's own `/proc/self` led to it, and that of the unit leads elsewhere.
             Owner::Own | Owner::Via if to.goes_by_proc() => {
@@ -810,8 +814,10 @@ impl World {
     /// The same for whoever goes on with the state.
     fn way_with(&self, tid: i32, path: &[u8], follow: bool) -> (MutexGuard<'_, State>, Place) {
         let mut state = self.state();
-        let to = state.owned.place(path, follow);
-        if !to.by.is_empty() {
+        let mut to = state.owned.place(path, follow);
+        // Somebody can turn a link while the way is noted. What the call does then, it does where the link leads now.
+        let mut turns = 0;
+        while !to.by.is_empty() {
             drop(state);
             self.by_way_of(tid, &to);
             if to.goes_by_proc()
@@ -820,6 +826,17 @@ impl World {
                 self.gap_at(tid, kind, path, &what);
             }
             state = self.state();
+            let now = state.owned.place(path, follow);
+            if now == to {
+                break;
+            }
+            (to, turns) = (now, turns + 1);
+            if turns == WAYS {
+                let target = state.spans.target(tid);
+                let what = "somebody turned a link on its way each time the recorder looked where it leads";
+                state.spans.gap(target, "moved", path, what.to_owned());
+                break;
+            }
         }
         (state, to)
     }

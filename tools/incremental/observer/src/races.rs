@@ -151,8 +151,13 @@ impl Races {
             _ => ENTRY,
         };
         at(&place.name, of_it);
+        // Each of these is a look of its own too, but a later one. By then somebody can have turned a link and ended.
+        place.by.iter().for_each(|way| at(way, ENTRY));
         if !self.below.is_empty() {
-            ups(&place.name).filter(|up| self.below.contains(*up)).for_each(|up| at(up, BELOW));
+            let names = std::iter::once(&place.name).chain(&place.by);
+            let above: BTreeSet<&[u8]> =
+                names.flat_map(|name| ups(name)).filter(|up| self.below.contains(*up)).collect();
+            above.into_iter().for_each(|up| at(up, BELOW));
         }
         if let Some(number) = number {
             at(number, CONTENT | RIGHTS);
@@ -181,5 +186,33 @@ impl Races {
             }
         }
         found
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hits(races: &Races, place: &Place) -> Vec<(Vec<u8>, String)> {
+        let who = Who { beside: &|_| Beside::Units(vec!["other".to_owned()]), is_over: &|_, _| false };
+        races.hits(&Look { place, kind: FILE, number: None }, &who)
+    }
+
+    /// The recorder looks at the end of a path first and at the links on the way after that. Whoever turns one in between and ends has
+    /// changed what the first look said, and the look at the link comes too late to say it.
+    #[test]
+    fn a_change_on_the_way_counts_for_the_look_at_the_end() {
+        let place = Place { name: b"/w/one/f".to_vec(), by: vec![b"/w/l".to_vec(), b"/w/dir/l".to_vec()] };
+        for (at, how) in [("/w/l", ENTRY), ("/w/dir/l", ENTRY), ("/w/dir", ENTRY | BELOW)] {
+            let mut races = Races::default();
+            races.note(at.as_bytes(), 7, how);
+            assert_eq!(hits(&races, &place), [(at.as_bytes().to_vec(), "other".to_owned())], "{at}");
+        }
+        // A name beside the way, what is in the directory of a link, and a call that went by the link and changed nothing there.
+        for (at, how) in [("/w/other", ENTRY), ("/w/dir/x", ENTRY), ("/w/dir", ENTRY), ("/w/l", WAY), ("/w/l", TRIED)] {
+            let mut races = Races::default();
+            races.note(at.as_bytes(), 7, how);
+            assert_eq!(hits(&races, &place), [], "{at}");
+        }
     }
 }
