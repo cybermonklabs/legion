@@ -71,6 +71,7 @@ func TestEveryChildThatStartsRunsUnderItsOwnArchitectLive(t *testing.T) {
 	r.step("todo", r.todoStep)
 	r.step("blocker", r.blockerStep)
 	r.step("failure", r.failureStep)
+	r.clock.pass(subArchitectClockLag)
 	r.step("rerun", r.rerunStep)
 }
 
