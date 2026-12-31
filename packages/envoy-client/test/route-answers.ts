@@ -18,21 +18,29 @@ interface OpenApiDocument {
   >;
 }
 
-const checkoutDocument = JSON.parse(
+const document = JSON.parse(
   readFileSync(new URL("../../contracts/schemas/dispatch-openapi.json", import.meta.url), "utf8")
 ) as OpenApiDocument;
 
-const answeredAsACommentReply = checkoutDocument.paths["/api/v1/comments/{id}/reply"];
-if (answeredAsACommentReply === undefined) {
-  throw new Error("the document holds no path /api/v1/comments/{id}/reply");
+function documentV2(): OpenApiDocument {
+  const checkout = JSON.parse(
+    readFileSync(
+      new URL("../../contracts/schemas/dispatch-openapi-v2.json", import.meta.url),
+      "utf8"
+    )
+  ) as OpenApiDocument;
+  const answeredAsACommentReply = checkout.paths["/api/v2/comments/{id}/replies"];
+  if (answeredAsACommentReply === undefined) {
+    throw new Error("the document holds no path /api/v2/comments/{id}/replies");
+  }
+  return {
+    ...checkout,
+    paths: {
+      "/api/v2/comments/{id}/direct-replies": answeredAsACommentReply,
+      ...checkout.paths,
+    },
+  };
 }
-const document: OpenApiDocument = {
-  ...checkoutDocument,
-  paths: {
-    "/api/v1/comments/{id}/direct-replies": answeredAsACommentReply,
-    ...checkoutDocument.paths,
-  },
-};
 
 interface Version {
   readonly id: string;
@@ -53,15 +61,7 @@ let v2: Version | undefined;
 function versionOf(route: string): Version {
   const [, path = ""] = route.split(" ");
   if (!path.startsWith("/api/v2/")) return V1;
-  v2 ??= holding(
-    "dispatch-v2",
-    JSON.parse(
-      readFileSync(
-        new URL("../../contracts/schemas/dispatch-openapi-v2.json", import.meta.url),
-        "utf8"
-      )
-    ) as OpenApiDocument
-  );
+  v2 ??= holding("dispatch-v2", documentV2());
   return v2;
 }
 
