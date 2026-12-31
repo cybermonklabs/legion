@@ -160,14 +160,7 @@ function refuseClosedUpdate(issue: Json, input: Json, status: string | undefined
 function withoutVersions(answer: Answer): Answer {
   const { artifact, ...body } = answer.body as { readonly artifact: Json };
   const { versions: _versions, ...document } = artifact;
-  return new Answer(
-    answer.status,
-    { ...body, artifact: document },
-    answer.brokenPointers,
-    answer.uncheckedCheckBlocks,
-    answer.storedText,
-    answer.dispatchRefusal
-  );
+  return answer.withBody({ ...body, artifact: document });
 }
 
 export class ReplayWrites {
@@ -243,7 +236,12 @@ export class ReplayWrites {
     const route = `${method} ${url.pathname}`;
     const uploads =
       kind === "issues" && id !== undefined && sub === "artifacts" && method === "POST";
-    if (api !== "api" || !(version === "v1" || (version === "v2" && uploads)) || rest.length > 0)
+    const movedToV2 =
+      uploads ||
+      (kind === "artifacts" &&
+        method === "POST" &&
+        (sub === "edits" || sub === "approval-requests"));
+    if (api !== "api" || !(version === "v1" || (version === "v2" && movedToV2)) || rest.length > 0)
       throw new NotAnswered(`${route} is not a write the stand-in answers`);
     if (uploads) {
       const answer = await this.#upload(id, request, met);

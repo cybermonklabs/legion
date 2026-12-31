@@ -37,6 +37,9 @@ function heldArtifact(
   };
 }
 
+const problemOver = (held: Artifact, upload: Artifact["kind"]) =>
+  artifactNameExistsProblem(held, held.versions?.at(-1), OWNER, upload);
+
 const TOKEN = `sha256:${"a".repeat(64)}`;
 
 const ROLE_DOCUMENTS = [
@@ -57,11 +60,7 @@ describe("artifactNameExistsProblem for a Markdown upload over an issue's role d
       HELD_AS.map(([label, kind, token]) => [slug, label, name, kind, token] as const)
     )
   )("%s held as %s advises --force alone and no other name", (slug, _label, name, kind, token) => {
-    const text = artifactNameExistsProblem(
-      heldArtifact(slug, name, kind, "DSP-1", token),
-      OWNER,
-      "doc"
-    );
+    const text = problemOver(heldArtifact(slug, name, kind, "DSP-1", token), "doc");
     expect(text).toStartWith(
       `${OWNER} already holds ${name} (slug ${slug}, kind ${kind}) at version 1, which session ses-0 wrote.`
     );
@@ -99,7 +98,7 @@ describe("artifactNameExistsProblem for every other upload of another kind than 
       "image",
     ],
   ] as const)("%s is told to take another name", (_label, held, upload) => {
-    const text = artifactNameExistsProblem(held, OWNER, upload);
+    const text = problemOver(held, upload);
     expect(text).toEndWith(` ${artifactKindConflictRule(held.kind, upload)}`);
     expect(text).toContain("Choose another name.");
     expect(text).not.toContain("--force");

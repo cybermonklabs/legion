@@ -13,6 +13,7 @@ import type {
 import { SESSION_WRITES_SINCE_HUMAN_MAX } from "@legion/contracts";
 import { holdDeadlines } from "@legion/test-fixtures/held-deadlines";
 import { until } from "@legion/test-fixtures/wait";
+import { slugReadOf, textReadOf } from "../../test/document-reads";
 import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import type { ExecFn } from "../dispatch-cwd";
@@ -61,10 +62,23 @@ interface ChainIssue {
 }
 
 function textRead(target: URL, method: string): Response | undefined {
-  return method === "GET" && /^\/api\/v1\/artifacts\/[^/]+\/text$/.test(target.pathname)
+  return method === "GET" && textReadOf(target) !== undefined
     ? response({ markdown: "", version: 1, token: "sha256:live" })
     : undefined;
 }
+
+const projectSpec = {
+  id: "artifact-42",
+  issue_key: null,
+  project: "DSP",
+  ref_key: "DSP/spec",
+  slug: "spec",
+  name: "spec.md",
+  kind: "doc",
+  primary: true,
+  created_by: { kind: "session", id: "session-1" },
+  created_at: "2026-09-20T00:00:00Z",
+};
 
 const earlierAnswers: Record<
   string,
@@ -154,8 +168,8 @@ async function executeWrite(
     if (target.pathname === "/api/v2/projects/DSP/architecture-sources" && method === "GET") {
       return response({ items: [], total: 0, limit: 200, offset: 0 });
     }
-    if (target.pathname === "/api/v1/issues/DSP-42/artifacts" && method === "GET") {
-      return response([]);
+    if (target.pathname === "/api/v2/issues/DSP-42/artifacts" && method === "GET") {
+      return response({ items: [], limit: 200, offset: 0, total: 0 });
     }
     if (target.pathname === "/api/v2/markdown-round-trips" && method === "POST") {
       return response({ markdown: body.markdown });
@@ -215,22 +229,9 @@ async function executeWrite(
         )
       );
     }
-    if (target.pathname === "/api/v2/projects/DSP/artifacts" && method === "GET")
-      return response({ items: [], limit: 200, offset: 0, total: 0 });
-    if (target.pathname === "/api/v1/projects/DSP/artifacts/spec" && method === "GET") {
-      return response({
-        id: "artifact-42",
-        issue_key: null,
-        project: "DSP",
-        ref_key: "DSP/spec",
-        slug: "spec",
-        name: "spec.md",
-        kind: "doc",
-        primary: true,
-        created_by: { kind: "session", id: "session-1" },
-        created_at: "2026-09-20T00:00:00Z",
-        versions: [],
-      });
+    if (target.pathname === "/api/v2/projects/DSP/artifacts" && method === "GET") {
+      const items = slugReadOf(target) === "projects/DSP/spec" ? [projectSpec] : [];
+      return response({ items, limit: 200, offset: 0, total: items.length });
     }
     if (target.pathname === "/api/v2/artifacts/artifact-42/comments" && method === "POST") {
       return response(
@@ -295,7 +296,7 @@ async function executeWrite(
         ],
       });
     }
-    if (target.pathname === "/api/v1/artifacts/artifact-42/edits" && method === "POST") {
+    if (target.pathname === "/api/v2/artifacts/artifact-42/edits" && method === "POST") {
       return response(withAdvice({ applied: 1, version: null, token: "sha256:edited" }, advice));
     }
     if (target.pathname === "/api/v1/issues/DSP-42" && method === "PATCH") {
@@ -1561,8 +1562,8 @@ describe("a document write that superseded a person's approval", () => {
             ],
           });
         }
-        if (target.pathname === "/api/v1/issues/DSP-42/artifacts" && method === "GET") {
-          return response([plan]);
+        if (target.pathname === "/api/v2/issues/DSP-42/artifacts" && method === "GET") {
+          return response({ items: [plan], limit: 200, offset: 0, total: 1 });
         }
         if (target.pathname === "/api/v2/markdown-round-trips" && method === "POST") {
           return response({ markdown: body.markdown });
@@ -1570,7 +1571,7 @@ describe("a document write that superseded a person's approval", () => {
         if (target.pathname === "/api/v2/issues/DSP-42/artifacts" && method === "POST") {
           return response(withAdvice({ artifact: plan, version: { number: 2 } }, staled));
         }
-        if (target.pathname === "/api/v1/artifacts/artifact-43/edits" && method === "POST") {
+        if (target.pathname === "/api/v2/artifacts/artifact-43/edits" && method === "POST") {
           return response(
             withAdvice({ applied: 1, version: { number: 2 }, token: "sha256:edited" }, staled)
           );
@@ -1681,8 +1682,8 @@ describe("a document write that superseded a person's approval", () => {
             ],
           });
         }
-        if (target.pathname === "/api/v1/issues/DSP-42/artifacts" && method === "GET") {
-          return response([roleLessPlan]);
+        if (target.pathname === "/api/v2/issues/DSP-42/artifacts" && method === "GET") {
+          return response({ items: [roleLessPlan], limit: 200, offset: 0, total: 1 });
         }
         if (target.pathname === "/api/v2/projects/DSP/artifacts" && method === "GET") {
           return response({
@@ -1706,13 +1707,6 @@ describe("a document write that superseded a person's approval", () => {
             total: 1,
           });
         }
-        if (
-          (target.pathname === "/api/v1/projects/DSP/artifacts/plan-md" ||
-            target.pathname === "/api/v1/projects/DSP/artifacts/plan.md") &&
-          method === "GET"
-        ) {
-          return response(projectPlan);
-        }
         if (target.pathname === "/api/v2/markdown-round-trips" && method === "POST") {
           return response({ markdown: body.markdown });
         }
@@ -1723,7 +1717,7 @@ describe("a document write that superseded a person's approval", () => {
         ) {
           return response(withAdvice({ artifact: document, version: { number: 2 } }, staled));
         }
-        if (target.pathname === `/api/v1/artifacts/${document.id}/edits` && method === "POST") {
+        if (target.pathname === `/api/v2/artifacts/${document.id}/edits` && method === "POST") {
           return response(
             withAdvice({ applied: 1, version: { number: 2 }, token: "sha256:edited" }, staled)
           );

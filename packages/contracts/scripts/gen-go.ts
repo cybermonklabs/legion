@@ -68,6 +68,7 @@ import {
   DOCUMENT_REBUILT_CLOSE_REASON,
   DOCUMENT_SCHEMA_CLOSE_CODE,
   DOCUMENT_SCHEMA_CLOSE_REASON,
+  DOCUMENT_TOO_LARGE,
   DOCUMENT_TOO_LARGE_CLOSE_CODE,
   DOCUMENT_TOO_LARGE_CLOSE_REASON,
   DOCUMENT_TOO_TANGLED_CLOSE_REASON,
@@ -126,6 +127,7 @@ import {
   MAX_ISSUE_LABELS,
   MAX_ISSUE_PAGE_LIMIT,
   MAX_THREAD_PAGE_LIMIT,
+  NO_ISSUE,
   NO_LIVE_SESSION,
   NO_ROUTE_RETRY_DELAYS_MS,
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
@@ -996,6 +998,13 @@ const JSONRequestMaxBytes = ${JSON_REQUEST_MAX_BYTES}
 // server's refusal and the one \`dispatch artifact\` makes before it sends cannot drift apart.
 const MarkdownDocumentMaxBytes = ${MARKDOWN_DOCUMENT_MAX_BYTES}
 const MarkdownDocumentTooLarge = ${JSON.stringify(MARKDOWN_DOCUMENT_TOO_LARGE)}
+
+// DocumentTooLarge starts the refusal of a write that makes a document too large to store, and
+// NoIssue, with the key after it, is the refusal of an issue key that no issue has. Generated from
+// DOCUMENT_TOO_LARGE and NO_ISSUE in packages/contracts so the server's refusals and the
+// \`dispatch\` command, which knows them by these words, cannot drift apart.
+const DocumentTooLarge = ${JSON.stringify(DOCUMENT_TOO_LARGE)}
+const NoIssue = ${JSON.stringify(NO_ISSUE)}
 
 // TextRefusalHeader is the response header the markdown round trips put on their refusal of a
 // text for the text alone, whatever the refusal's status: a mark, with one value, that says the
