@@ -28,6 +28,7 @@ func TestAnAskWithALongOriginRecordsItsMention(t *testing.T) {
 	}
 	cwd := "/tmp/" + base64.RawURLEncoding.EncodeToString(raw[:])
 	actor := model.Actor{Kind: "session", ID: "session-long-origin", Origin: &model.ActorOrigin{Cwd: cwd}}
+	apitest.SeedSession(t, f.Database, actor.ID, apitest.NamedPersonProject)
 	for _, probe := range []struct {
 		name, question string
 		mentioned      bool
