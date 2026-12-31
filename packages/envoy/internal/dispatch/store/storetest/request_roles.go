@@ -12,8 +12,8 @@ import (
 )
 
 // RequestRoles records the database role of each transaction that the watched requests run, so that a test of a state
-// can prove which role it tested. The database decides the role anew for each transaction: a private project or one
-// limited person in a test's world is enough to turn store.OpenRole into store.RequestRole, and no answer says so.
+// can prove which role it tested. The database decides the role anew for each transaction: the switch, or one limited
+// person in a test's world, is enough to turn store.OpenRole into store.RequestRole, and no answer says so.
 type RequestRoles struct {
 	mu   sync.Mutex
 	runs map[requestRun]string

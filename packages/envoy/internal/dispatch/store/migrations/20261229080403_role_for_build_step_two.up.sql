@@ -8,8 +8,9 @@
 -- hide it then. They ask dispatch_privacy_active(), so that function must not follow the switch.
 --
 -- The server's own work has no step to send, and a later release may give an old step an error. It asks
--- dispatch_may_hide(), which holds the condition of dispatch_role_for_build() once more. The test that enters each state
--- asks both.
+-- dispatch_may_hide(), which holds the condition of dispatch_role_for_build() once more: each transaction of a request
+-- asks for its role, and a function called from there would cost every one of them. The test that enters each state asks
+-- both.
 --
 -- All three functions compare with the one value that hides nothing, so a value that a later migration allows counts as
 -- something to hide.

@@ -126,11 +126,11 @@ Envoy's Go tests run the same way: each package's tests are the targets of its `
 The `go_test` targets of `internal/dispatch/delivery` and `internal/dispatch/store` set `race = "on"`; a part such as `delivery_alone_test` runs the rows the race build cannot judge in a plain build.
 `bazel/test-inventory.sh` checks that every test file has a target and that each declared deadline fits its Bazel timeout and runner.
 
-To check the store race tests as CI does, use the remote runner for all 30 shards plus `store_down_files_1_test` to `store_down_files_10_test`, `store_drop_index_wait_test`, `store_bm25_ranker_test` and `store_builtin_ranker_test`, which run separately.
+To check the store race tests as CI does, use the remote runner for all 30 shards plus each part of `store_down_files_<part>_test`, `store_drop_index_wait_test`, `store_bm25_ranker_test` and `store_builtin_ranker_test`, which run separately.
 `store_test` runs shard 1; `store_test_shard_2` through `store_test_shard_30` each run one of the other shards.
-Set `shard_count` to the `shards` value in `packages/envoy/internal/dispatch/store/BUILD.bazel`.
+Set `shard_count` to the `shards` value in `packages/envoy/internal/dispatch/store/BUILD.bazel`, and `part_count` to `_DOWN_FILE_PARTS` there.
 Each target starts its own PostgreSQL server.
-`store_builtin_ranker_test` runs a plain build on PostgreSQL 17, and `store_down_files_1_test` to `store_down_files_10_test` run the same build on PostgreSQL 18.
+`store_builtin_ranker_test` runs a plain build on PostgreSQL 17, and each `store_down_files_<part>_test` runs the same build on PostgreSQL 18.
 The other targets run under the race detector on PostgreSQL 18.
 The whole-package `--go packages/envoy ./internal/dispatch/store --race` command instead runs the store tests in one process under Go's package deadline.
 Keep `--go` with `--run` for a named test.
@@ -143,6 +143,7 @@ Set `owner` to the login or team responsible for the run.
 (
   set -e
   shard_count=30
+  part_count=10
   set -- store_test
   shard=2
   while [ "$shard" -le "$shard_count" ]; do
@@ -150,7 +151,7 @@ Set `owner` to the login or team responsible for the run.
     shard=$((shard + 1))
   done
   part=1
-  while [ "$part" -le 10 ]; do
+  while [ "$part" -le "$part_count" ]; do
     set -- "$@" "store_down_files_${part}_test"
     part=$((part + 1))
   done

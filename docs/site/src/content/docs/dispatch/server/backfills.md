@@ -56,8 +56,8 @@ Such a row is no beginning: a step has begun once its row has a `started_at`.
 A further step also sets the `started_at` of its table's row, because the triggers of the table ask for that one.
 A server of an earlier release leaves the row of a step that it does not know as it is, and does not call the fill done while that row has no `done_at`; a server of the later release fills the step.
 A row can name a row that was deleted or is not saved yet, and the fill then marks it.
-While nothing is hidden, everybody reads a marked row as before.
-Once something is, only a person who sees every project reads it if it is a link, and nobody reads it if it holds words.
+While row security is off, everybody reads a marked row as before.
+Under the row policies, once a project is private, only a person who sees every project reads it if it is a link, and nobody reads it if it holds words.
 If the missing row comes later, its insert takes the mark away and gives the row its keys, where the class list says that a row can be stored before that source (`Late`).
 Every other marked row keeps the mark until its next write, as a row that names an issue does.
 A row whose source is there but has no key yet never gets a mark.

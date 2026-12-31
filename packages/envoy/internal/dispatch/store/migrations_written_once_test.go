@@ -143,6 +143,8 @@ var writtenAgain = map[string]string{
 	"function dispatch_privacy_active":                                 "the release that made it keeps its file, and the later form differs only for a value that no check allows yet",
 	"function dispatch_role_for_build":                                 "the release that made it answers its own servers by the first form",
 	"function workflow_truncate_step_order":                            "the first one also empties two tables that a later release turns into views",
+	"trigger zz_row_security_stamp_unfilled on document_blocks":        "the later one only leaves a row without keys to the fill until that begins, and both call one function, so the keys that the first one gave are right",
+	"trigger zz_row_security_stamp_unfilled on document_block_texts":   "the later one only leaves a row without keys to the fill until that begins, and both call one function, so the keys that the first one gave are right",
 }
 
 var (
