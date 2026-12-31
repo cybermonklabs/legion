@@ -59,6 +59,7 @@ import {
 import { codexLoadedRoleResume } from "./host-records-codex-role-resume";
 import { CodexModel } from "./host-records-codex-model";
 import { backUpStream, restoreStream } from "./host-records-codex-nats";
+import { runClosed } from "./host-records-codex-closed";
 import { podRun } from "./host-records-codex-pod";
 import { freeze, signal } from "./host-records-codex-process";
 import type { ShownRow } from "./host-records-codex-rollout";
@@ -1063,6 +1064,12 @@ export class CodexScenarios {
           break;
         case "handled/outage-line":
           await this.outageLine(await this.started(dir));
+          break;
+        case "handled/closed-in-a-side-question":
+        case "handled/closed-in-a-side-question-shared":
+        case "handled/closed-while-dispatch-is-silent":
+        case "handled/closed-while-dispatch-is-silent-shared":
+          await runClosed(this, schedule.name, dir);
           break;
         case "handled/side-question":
           await this.sideQuestion(await this.started(dir));
