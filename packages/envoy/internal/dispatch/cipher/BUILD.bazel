@@ -9,6 +9,7 @@ go_library(
         "//packages/envoy/cipheroauth",
         "//packages/envoy/ciphertoken",
         "//packages/envoy/cipherwire",
+        "//packages/envoy/internal/dispatch/api/apicode",
         "@org_golang_x_sync//singleflight",
     ],
 )
@@ -17,6 +18,7 @@ go_test(
     name = "cipher_test",
     srcs = [
         "client_test.go",
+        "refusal_log_fields_test.go",
         "relayed_bound_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/cipher/cipher_test.tsv",
