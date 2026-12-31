@@ -445,7 +445,6 @@ test_parts(
     part_inputs = {
         "norace_test": {
             "data": [":flat_cost_fingerprint.json"],
-            "env": {"DISPATCH_FLAT_COST_FINGERPRINT": "$(rlocationpath :flat_cost_fingerprint.json)"},
             "services": ["postgres_dispatch_flat_cost"],
         },
     },
