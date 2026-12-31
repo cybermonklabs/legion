@@ -51,6 +51,7 @@ func shouldNAKFanoutDelivery(sessionLive bool, err error) bool {
 
 type listenerDeliveryHandlerConfig struct {
 	client                     *bus.Client
+	controllerDeliveryGate     bool
 	storedReader               storedReader
 	laneRefused                *metrics.Counter
 	originCopiesTooLarge       *metrics.FixedCounter
