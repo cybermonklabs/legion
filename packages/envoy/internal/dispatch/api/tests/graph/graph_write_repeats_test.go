@@ -26,11 +26,11 @@ import (
 // ANSWER_NOT_KEPT at the first answer's status, naming nothing of the node, where a fresh read
 // refuses its caller a node the kept answer names: one the other session reserved for its author,
 // whichever part of the answer names it, or one taken to gone, dropped from its document or removed
-// after the write. A refused write keeps no answer, so its repeat runs again for its own caller
-// and answers what a fresh request answers. A repeat gets the kept answer where a fresh read gives
-// every node it names: the writer's own, a lens on a recorded result among them, the other
-// session's of a node the project sees, a person's of the lens her own write took to gone, and a
-// sign-in's of what her session wrote.
+// after the write. A refused write keeps no answer, so its repeat runs again for its own caller,
+// answers what a fresh request answers and names its key, and writes once when it passes. A repeat
+// gets the kept answer where a fresh read gives every node it names: the writer's own, a lens on a
+// recorded result among them, the other session's of a node the project sees, a person's of the
+// lens her own write took to gone, and a sign-in's of what her session wrote.
 func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
@@ -132,6 +132,12 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 		if code, _ := testserver.RefusalOf(t, repeat); repeat.Code != fresh.Code || apitest.Replayed(repeat) || code != wantCode {
 			t.Fatalf("%s: status=%d replayed=%t body=%s, want what a fresh request answers, not replayed: %d %s",
 				what, repeat.Code, apitest.Replayed(repeat), repeat.Body.String(), fresh.Code, fresh.Body.String())
+		}
+	}
+	requireNamesKey := func(t *testing.T, what string, response *httptest.ResponseRecorder, key string) {
+		t.Helper()
+		if named := response.Header().Get(contracts.IdempotencyKeyHeader); named != key {
+			t.Fatalf("%s names %s %q, want %q", what, contracts.IdempotencyKeyHeader, named, key)
 		}
 	}
 	lensAddress := func(t *testing.T, response *httptest.ResponseRecorder) string {
@@ -260,10 +266,12 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 		body := map[string]any{"text": "Every reader of the project would see this.", "visibility": graphstore.VisibilityProject}
 		first := writer(t, http.MethodPost, path, key, body)
 		refusedWider(t, "the writing session's project finding under its own lens", first)
+		requireNamesKey(t, "the writing session's refused finding", first, key)
 		fresh := other(t, http.MethodPost, path, "", body)
 		apitest.RequireTaken(t, "the other session's fresh request", fresh, http.StatusNotFound)
 		repeat := other(t, http.MethodPost, path, key, body)
 		requireRunAgain(t, "the other session's repeat", fresh, repeat)
+		requireNamesKey(t, "the other session's repeat", repeat, key)
 		_, freshText := testserver.RefusalOf(t, fresh)
 		if _, text := testserver.RefusalOf(t, repeat); text != freshText {
 			t.Fatalf("the other session's repeat answers %s, want its fresh request's %s", repeat.Body.String(), fresh.Body.String())
@@ -271,7 +279,9 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 		if strings.Contains(repeat.Body.String(), reserved.Address+"#") || strings.Contains(repeat.Body.String(), apicode.VisibilityWiderThanParent.V1Name()) {
 			t.Fatalf("the other session's repeat names the refused finding under %s: %s", reserved.Address, repeat.Body.String())
 		}
-		requireRunAgain(t, "the writer's repeat", first, writer(t, http.MethodPost, path, key, body))
+		again := writer(t, http.MethodPost, path, key, body)
+		requireRunAgain(t, "the writer's repeat", first, again)
+		requireNamesKey(t, "the writer's repeat", again, key)
 	})
 
 	t.Run("a refused settle repeated once its lens is proposed", func(t *testing.T) {
@@ -284,6 +294,7 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 		}
 		apitest.RequireTaken(t, "the writing session proposes its lens",
 			writer(t, http.MethodPost, under+apitest.NodePath(proposed, "state"), "", map[string]any{"state": graphstore.StateProposed}), http.StatusOK)
+		before := reasoningRows(t)
 		again := writer(t, http.MethodPost, path, key, map[string]any{})
 		if again.Code != http.StatusOK || apitest.Replayed(again) {
 			t.Fatalf("the writing session's repeat of the settle once its lens is proposed: status=%d replayed=%t body=%s, want 200, not replayed",
@@ -291,6 +302,15 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 		}
 		if state := apitest.DecodeBody[issues.NodeStateWrittenForTest](t, again).Node.State; state != graphstore.StateSettled {
 			t.Fatalf("the repeat of the settle leaves the lens %s, want %s", state, graphstore.StateSettled)
+		}
+		settled := reasoningRows(t)
+		if settled == before {
+			t.Fatalf("the repeat of the settle left the %d rows of reasoning nodes and tuples as they were, want its write", settled)
+		}
+		kept := writer(t, http.MethodPost, path, key, map[string]any{})
+		requireKept(t, "the writing session's next repeat of the settle", again, kept, stateAddress)
+		if after := reasoningRows(t); after != settled {
+			t.Fatalf("the next repeat of the settle left %d rows of reasoning nodes and tuples, want the %d of the one write", after, settled)
 		}
 	})
 
