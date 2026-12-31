@@ -58,6 +58,8 @@ def is_told[**P, T](look: Callable[P, T]) -> Callable[P, T]:
 
     @functools.wraps(look)
     def own_look(*args: P.args, **named: P.kwargs) -> T:
+        if not told.is_listening:
+            return look(*args, **named)
         return told.look(look, *args, **named)
 
     return own_look

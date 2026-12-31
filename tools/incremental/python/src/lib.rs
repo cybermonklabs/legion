@@ -5,6 +5,7 @@
 //! is another: [`Inside`] stands where `plugin::Program` stands, and the recorder starts with the first unit that runs.
 
 mod contents;
+mod hear;
 mod unchanged;
 
 use incremental::ability::Ability;
@@ -1771,6 +1772,7 @@ fn incremental_python(module: &Bound<PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(file_digest, module)?)?;
     module.add_function(wrap_pyfunction!(given_by_hand, module)?)?;
     module.add_function(wrap_pyfunction!(outputs_in_place, module)?)?;
+    module.add_function(wrap_pyfunction!(hear::hear_events, module)?)?;
     module.add_function(wrap_pyfunction!(never_open, module)?)?;
     module.add_function(wrap_pyfunction!(files_read, module)?)?;
     module.add_function(wrap_pyfunction!(note_unchanged, module)?)?;

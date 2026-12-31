@@ -243,7 +243,7 @@ def install(host: tuple[str, ...]) -> None:
     if _is_installed:
         return
     _is_installed = True
-    sys.addaudithook(_hear)
+    _hear_events()
     for name in _LOOKS:
         _put_before(name)
     _put_before_open()
@@ -260,6 +260,17 @@ def install(host: tuple[str, ...]) -> None:
         sys.is_finalizing,
         types.SimpleNamespace,
     )
+
+
+def _hear_events() -> None:
+    """A hook of `sys.addaudithook` is called for each event of Python, also for each `id()`. The
+    module of the engine calls it for these alone, in a process that has it, as the host that loads
+    a project does. A process of stages gets it from nobody: each stage would use its file."""
+    module = sys.modules.get("incremental_python")
+    if hear_events := getattr(module, "hear_events", None):
+        hear_events(_hear, _HEARD)
+    else:
+        sys.addaudithook(_hear)
 
 
 def put_back() -> None:
@@ -841,6 +852,9 @@ def _put_before(name: str) -> None:
 
     @functools.wraps(pythons)
     def look(path: Any, *args: Any, **named: Any) -> Any:
+        # Most looks of a host come after the load, when nobody is told of them.
+        if listener is None and of_others is None and not _told.is_listening:
+            return pythons(path, *args, **named)
         is_path = isinstance(path, str | bytes | os.PathLike)
         if is_path:
             path = os.fspath(path)
