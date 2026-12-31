@@ -9,7 +9,7 @@ export function useNarrowBar(
   ref: RefObject<HTMLElement | null>
 ): readonly [boolean, RefObject<boolean>, RefObject<() => boolean>] {
   const [narrow, setNarrow] = useState(false);
-  const narrowedByReader = useRef(false);
+  const changedByReader = useRef(false);
   const byReader = useRef<() => boolean>(() => false);
   useLayoutEffect(() => {
     const bar = ref.current;
@@ -28,7 +28,7 @@ export function useNarrowBar(
       const next = drawn > 0 && drawn < NARROW_BELOW;
       if (next === wasNarrow) return;
       wasNarrow = next;
-      if (next) narrowedByReader.current = byReader.current();
+      changedByReader.current = byReader.current();
       setNarrow(next);
     };
     const measured = () => {
@@ -63,7 +63,7 @@ export function useNarrowBar(
       sizes?.disconnect();
     };
   }, [ref]);
-  return [narrow, narrowedByReader, byReader];
+  return [narrow, changedByReader, byReader];
 }
 
 export function armBarFor(focused: Element | null): void {

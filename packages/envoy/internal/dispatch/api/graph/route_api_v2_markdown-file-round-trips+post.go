@@ -24,7 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"carries no such header.",
 			contracts.TextRefusalHeader, core.FileRoundTripLimit),
 		Handler:  (&Server{Server: s}).postFileRoundTripV2,
-		Resource: "markdown-file-round-trips", Kind: core.KindComputationForAPI,
+		Resource: "markdown-file-round-trips", Kind: core.KindComputationForAPI, DelegationRead: true,
 		Body:      core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.FileRoundTripInput{}, TextChecked: true},
 		Shape:     core.RouteShape{Status: http.StatusOK, Response: core.MarkdownRoundTripResponse{}},
 		Scope:     core.ScopeNoWriteForAPI,
@@ -32,6 +32,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: core.MarkdownWriteRefusals(core.UndeclaredKeyRefusal,
 			apicode.Refusal{Condition: apicode.RoundTripTextHoldsNUL, Code: apicode.NULCharacter},
 			apicode.Refusal{Condition: apicode.RoundTripFileNotUTF8, Code: apicode.InvalidUTF8}),
-		RefusalForm: core.RefusalProblem,
 	}
 })
