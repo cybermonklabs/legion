@@ -511,6 +511,38 @@ func TestAStepOfOneIssueAndItsDocumentKeepsItsPlacePastARound(t *testing.T) {
 	process.requireNobodyLeft()
 }
 
+func TestAStepThatKnowsNoIssueYetGivesUpItsFreeLocksAfterARound(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	limits := quickTurns
+	limits.GiveWay, limits.Round = -1, 50*time.Millisecond
+	process := newTurnProcess(t, database, "step-no-issue", limits)
+	free, busy := PullRequestHeadLockOf("acme/widgets", 7004), PullRequestHeadLockOf("acme/widgets", 7005)
+	release := holdAdvisoryOutside(t, database, busy)
+	var beganAgain atomic.Bool
+	done := process.startStep(turnBackground(t), BackgroundStep{
+		Name: "stored-attribution",
+		Opening: func(ctx context.Context, tx pgx.Tx, most int) error {
+			heads := []string{busy.Arg, free.Arg}
+			if most == 1 {
+				beganAgain.Store(true)
+				heads = heads[:1]
+			}
+			return LockAdvisories(ctx, tx, PullRequestHeadAdvisoryKey, heads)
+		},
+		Work: noWork,
+	})
+	testwait.Eventually(t, "the step to have waited a round, or to have begun again", func() bool {
+		process.pool.turns.mu.Lock()
+		defer process.pool.turns.mu.Unlock()
+		return beganAgain.Load() || slices.ContainsFunc(process.pool.turns.turns, func(turn *turn) bool { return turn.step && turn.waitedRound })
+	})
+	requireTurnCommit(t, process.granted(process.startLocking(t, free), "a write of the free head while the step waits for the busy one"))
+	release()
+	requireStep(t, "the step of two heads", done)
+	process.requireNobodyLeft()
+}
+
 func TestAStepWaitsForASharedLockOnlyWhileAWriteHoldsItAlone(t *testing.T) {
 	t.Parallel()
 	database, issues := openTestStore(t), turnIssues(1)

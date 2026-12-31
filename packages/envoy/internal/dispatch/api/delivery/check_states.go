@@ -395,7 +395,9 @@ func (c *checkStatesSettler) settle(ctx context.Context, issue string) (ran, fai
 func (c *checkStatesSettler) settleRound(ctx context.Context, issue string, giveWay time.Duration) (more bool, err error) {
 	ctx = githubrate.WithCaller(ctx, CheckStatesGitHubCaller)
 	return docs.UnderTransactionSchema(ctx, func(round context.Context) (bool, error) {
-		return c.settleRoundUnderSchema(round, ctx, issue, giveWay)
+		first := giveWay
+		giveWay = -1
+		return c.settleRoundUnderSchema(round, ctx, issue, first)
 	})
 }
 

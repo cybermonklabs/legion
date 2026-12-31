@@ -1416,7 +1416,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Their work waits for nothing outside the database, and as for each step, Dispatch logs and counts it when they have kept their locks for more than 5 s.
   The settle of an issue's check states gives way once, before its first part, and takes its place at once for each later part and round, since the issues behind it wait for its end.
   A sweep of deliveries still ends at its cutoff after one minute, a pass of tester notices after one minute, and a pass of the repair of asks after five.
-  It holds back in the same way for a lock that another process holds: until its time to give way is over it stands in no line for that lock, and tries again every 10 to 30 ms.
+  A step holds back in the same way for a lock that another process holds: until its time to give way is over it stands in no line for that lock, and tries again every 10 to 30 ms.
   That is the usual case in production, where these steps run in the `worker` process and people's writes in the `api` process.
   When the step gives its locks back, each other turn that waits for one of them, and that only this step holds up, goes before it takes them again.
   A write that finds a row busy lets those turns go first too, since it cannot stand in line for a row and tries again from time to time.

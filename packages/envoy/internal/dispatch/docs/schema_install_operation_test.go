@@ -795,9 +795,7 @@ func TestAnEditNoticeThatAnInstallMeetsWhileItsStepWaitsIsSent(t *testing.T) {
 	useCalloutKindUncreatable(t)
 	ctx := context.Background()
 	service, artifactID := newServiceWithEditNoticeInAnHour(t)
-	if tag, err := service.store.Pool.Exec(ctx, `update document_edit_notices set due_at = now() where artifact_id = $1`, artifactID); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("let the notice fall due: %v (rows %d)", err, tag.RowsAffected())
-	}
+	makeEditNoticeDue(t, service.store, artifactID)
 	release := storetest.HoldInTurn(t, service.store, store.IssueOwner("DOC-1"))
 	type sweep struct {
 		sent int

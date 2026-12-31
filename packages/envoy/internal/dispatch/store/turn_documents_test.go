@@ -14,7 +14,7 @@ type documentPlay struct {
 	now   int
 	long  *documentTurn
 
-	passed, longWaited, commentWaited int
+	passed, longWaited, commentWaited, unwoken int
 }
 
 type documentTurn struct {
@@ -25,6 +25,7 @@ type documentTurn struct {
 	checks    int
 	round     int
 	numbered  int
+	asleep    bool
 }
 
 func documentLock(issue turnLock, name string) turnLock {
@@ -52,10 +53,22 @@ func (p *documentPlay) try(turn *documentTurn) bool {
 	return true
 }
 
+func (p *documentPlay) wake(turn *documentTurn) {
+	select {
+	case <-turn.wake:
+	default:
+		if turn.asleep && p.queue.order().mayGo(turn.turn) {
+			p.unwoken++
+		}
+	}
+}
+
 func (p *documentPlay) goOn(turn *documentTurn) (moved bool) {
 	switch {
 	case turn.state == turnWaiting || turn.state == turnTrying:
+		p.wake(turn)
 		if !p.try(turn) {
+			turn.asleep = !p.queue.order().mayGo(turn.turn)
 			return false
 		}
 		switch {
@@ -87,9 +100,10 @@ func (p *documentPlay) keepRounds(step *documentTurn) {
 	switch {
 	case step.state != turnWaiting:
 	case p.now == step.numbered:
+		step.asleep = false
 		p.queue.takeNumber(step.turn)
 	case p.now-step.round >= playStepRound && p.now > step.numbered:
-		step.round = p.now
+		step.round, step.asleep = p.now, false
 		p.queue.endRound(step.turn)
 	}
 }
@@ -151,10 +165,14 @@ func TestLaterEditsDoNotKeepPassingAWriteOfTwoDocuments(t *testing.T) {
 	} {
 		t.Run(test.long, func(t *testing.T) {
 			t.Parallel()
-			waited, passed, comment := 0, 0, 0
+			waited, passed, comment, unwoken := 0, 0, 0, 0
 			for seed := range uint64(seeds) {
 				p := playTwoDocuments(seed, test.long)
 				waited, passed, comment = max(waited, p.longWaited), max(passed, p.passed), max(comment, p.commentWaited)
+				unwoken += p.unwoken
+			}
+			if unwoken > 0 {
+				t.Errorf("a turn that may go slept on %d times, want each woken", unwoken)
 			}
 			if waited > test.waits || passed > test.passed {
 				t.Errorf("a %s of two documents that are edited all the time waited %d ticks and was passed by %d later edits, want %d and %d at most", test.long, waited, passed, test.waits, test.passed)

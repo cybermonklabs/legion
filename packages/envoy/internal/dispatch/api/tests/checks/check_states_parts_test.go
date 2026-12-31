@@ -23,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -608,8 +610,21 @@ func TestEachPartOfASettleWaitsForItsTurnWithoutAConnection(t *testing.T) {
 func TestOnlyTheFirstRoundOfASettleLetsWritesGoFirst(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCheckStatesRig(t, partsBlocks("a01"))
+	requireWritesGoFirstOnce(t, rig, rig.FileIssue(t, "Another issue"), 3, 3)
+}
+
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestASettleThatAnInstallRepeatsLetsWritesGoFirstOnce(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+	rig := testserver.NewCheckStatesRig(t, partsBlocks("a01"))
+	another := rig.FileIssue(t, "Another issue")
+	apitest.InstallAtDirectCommit(t, pmdoctest.CalloutKindCreatableSince(t, 1))
+	requireWritesGoFirstOnce(t, rig, another, 1, 2)
+}
+
+func requireWritesGoFirstOnce(t *testing.T, rig *testserver.CheckStatesRig, another string, rounds, runs int) {
+	t.Helper()
 	settler := startedSettler(t, rig, "a settler whose issue is never free")
-	const rounds = 3
 	(*core.CheckStatesScheduleRoundsForTest(delivery.CheckStatesSettlerScheduleForTest(settler))) = rounds
 	ctx := poolguard.WithTransactionTracking(t.Context())
 	computed, publish := make(chan struct{}), make(chan struct{})
@@ -626,7 +641,6 @@ func TestOnlyTheFirstRoundOfASettleLetsWritesGoFirst(t *testing.T) {
 		case <-ctx.Done():
 		}
 	}
-	another := rig.FileIssue(t, "Another issue")
 	rig.Owe(t, rig.Issue)
 	rig.Owe(t, another)
 	awaitInMemory := func(what string, want int) {
@@ -639,12 +653,12 @@ func TestOnlyTheFirstRoundOfASettleLetsWritesGoFirst(t *testing.T) {
 	passed := make(chan time.Time, 1)
 	go func() { passed <- delivery.CheckStatesSettlerPassForTest(settler, ctx) }()
 	var letGoFirst []int
-	for round := 1; round <= rounds; round++ {
-		testwait.Receive(t, fmt.Sprintf("round %d to compute", round), computed)
+	for run := 1; run <= runs; run++ {
+		testwait.Receive(t, fmt.Sprintf("run %d to compute", run), computed)
 		release := storetest.HoldInTurn(t, rig.Database, store.IssueOwner(rig.Issue))
 		rig.Owe(t, rig.Issue)
 		publish <- struct{}{}
-		awaitInMemory(fmt.Sprintf("round %d to wait for its issue", round), 1)
+		awaitInMemory(fmt.Sprintf("run %d to wait for its issue", run), 1)
 		found := make(chan int, 1)
 		go func() {
 			var marks int
@@ -656,22 +670,22 @@ func TestOnlyTheFirstRoundOfASettleLetsWritesGoFirst(t *testing.T) {
 				err = tx.Rollback(write)
 			}
 			if err != nil {
-				t.Errorf("the later write of round %d: %v", round, err)
+				t.Errorf("the later write of run %d: %v", run, err)
 			}
 			found <- marks
 		}()
-		awaitInMemory(fmt.Sprintf("the later write of round %d", round), 2)
+		awaitInMemory(fmt.Sprintf("the later write of run %d", run), 2)
 		release()
-		if marks := testwait.Receive(t, fmt.Sprintf("the later write of round %d", round), found); marks > 1 {
-			letGoFirst = append(letGoFirst, round)
+		if marks := testwait.Receive(t, fmt.Sprintf("the later write of run %d", run), found); marks > 1 {
+			letGoFirst = append(letGoFirst, run)
 		}
 	}
 	testwait.Receive(t, "the pass to end", passed)
 	if !slices.Equal(letGoFirst, []int{1}) {
-		t.Errorf("the settle let a later write go first in the rounds %v, want in the first alone", letGoFirst)
+		t.Errorf("the settle let a later write go first in the runs %v, want in the first alone", letGoFirst)
 	}
 	if left := apitest.MarksHeld(t, rig.Database, rig.Issue); len(left) != 1 {
-		t.Errorf("%d marks of the busy issue are left after its %d rounds, want the last one alone", len(left), rounds)
+		t.Errorf("%d marks of the busy issue are left after its %d runs, want the last one alone", len(left), runs)
 	}
 	if left := apitest.MarksHeld(t, rig.Database, another); len(left) != 0 {
 		t.Errorf("%d marks of the other issue are left after the pass, want none", len(left))

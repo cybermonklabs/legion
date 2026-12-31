@@ -8,8 +8,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -44,13 +42,7 @@ var watchTurns = sync.OnceFunc(func() {
 func RequireWaitWithoutConnection(t testing.TB, database *store.Store, owner store.Owner, what string, run func(ctx context.Context) error) {
 	t.Helper()
 	ctx := context.Background()
-	holder, err := database.Pool.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return store.LockOwner(ctx, tx, owner)
-	})
-	if err != nil {
-		t.Fatalf("hold the turn of %s: %v", owner.LockKey(), err)
-	}
-	defer holder.Rollback(ctx)
+	release := HoldInTurn(t, database, owner)
 	ended := make(chan error, 1)
 	go func() { ended <- run(ctx) }()
 	testwait.Until(t, what+" to wait for "+owner.LockKey()+" in memory with no connection", func() (string, bool) {
@@ -63,9 +55,7 @@ func RequireWaitWithoutConnection(t testing.TB, database *store.Store, owner sto
 		return fmt.Sprintf("%d writers wait in memory, and the holder and others use %d connections", waiting, connections),
 			waiting == 1 && connections == 1
 	})
-	if err := holder.Rollback(ctx); err != nil {
-		t.Fatalf("end the write that holds %s: %v", owner.LockKey(), err)
-	}
+	release()
 	if err := testwait.Receive(t, what+" to end once "+owner.LockKey()+" is free", ended); err != nil {
 		t.Errorf("%s: %v", what, err)
 	}

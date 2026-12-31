@@ -321,7 +321,7 @@ func (w *turnWriter) pauseStep(ctx context.Context, elsewhere turnLock, left tim
 }
 
 func (w *turnWriter) hasOneOwner() bool {
-	return w.step.most == 1 || w.queue.knownOwners(w.turn) <= 1
+	return w.step.most == 1 || w.queue.knownOwners(w.turn) == 1
 }
 
 func (w *turnWriter) nextRound(ctx context.Context) {
