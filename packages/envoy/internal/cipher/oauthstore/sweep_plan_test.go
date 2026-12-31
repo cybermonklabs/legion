@@ -4,7 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"net"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -52,6 +56,15 @@ func sweptTables() []sweptTable {
 		{refreshTokens, "oauth_refresh_tokens", `insert into oauth_refresh_tokens (signature, request_id, request, expires_at)
 			select '%[1]s'||i, '%[1]s'||i, '{}', %[2]s from generate_series(1, %[3]d) i`},
 	}
+}
+
+func sweptTableOf(what string) sweptTable {
+	for _, table := range sweptTables() {
+		if table.what == what {
+			return table
+		}
+	}
+	panic("no swept table is named " + what)
 }
 
 const (
@@ -121,7 +134,15 @@ func rowsHandled(t *testing.T, tx pgx.Tx, statement string, args ...any) float64
 func TestASweepIsPlannedForTheRowsThatAreThereNow(t *testing.T) {
 	t.Parallel()
 	statements := oauthstore.SweepStatements()
-	statements[refreshTokens] = oauthstore.SweepRefreshDelete
+	statements[refreshTokens] = oauthstore.SweepRefreshPage
+	var filled []string
+	for _, x := range sweptTables() {
+		filled = append(filled, x.what)
+	}
+	slices.Sort(filled)
+	if swept := slices.Sorted(maps.Keys(statements)); !slices.Equal(filled, swept) {
+		t.Errorf("this test fills %q; want each table that a sweep cleans: %q", filled, swept)
+	}
 	for _, x := range sweptTables() {
 		live, backlog := []int{1}, 5000
 		if x.what == "DPoP proofs" {
@@ -141,6 +162,10 @@ func TestASweepIsPlannedForTheRowsThatAreThereNow(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
+				var mode string
+				if err := pool.QueryRow(t.Context(), `show plan_cache_mode`).Scan(&mode); err != nil || mode != "auto" {
+					t.Errorf("plan_cache_mode after the sweeps is %q (%v); want auto, for the other statements of the connection", mode, err)
+				}
 				x.add(t, pool, "spent-", spent, backlog)
 
 				var statement string
@@ -154,7 +179,7 @@ func TestASweepIsPlannedForTheRowsThatAreThereNow(t *testing.T) {
 				}
 				argument := "1000"
 				if x.what == refreshTokens {
-					argument = `'{` + strings.Join(oldestRefreshTokens(t, pool), ",") + `}'`
+					argument = `1000, null, '', null`
 				}
 				tx, err := pool.Begin(t.Context())
 				if err != nil {
@@ -174,7 +199,7 @@ func TestAFailedDeleteOfASweepIsReportedAndLeavesItsConnectionAsItWas(t *testing
 	t.Parallel()
 	pool := poolWith(t, storetest.URL(t), oneConnection)
 	s := oauthstore.New(pool)
-	nonces := sweptTables()[2]
+	nonces := sweptTableOf("DPoP nonces")
 	nonces.add(t, pool, "spent-", spent, 3)
 	planCacheMode := func() (mode string) {
 		t.Helper()
@@ -204,17 +229,56 @@ func TestAFailedDeleteOfASweepIsReportedAndLeavesItsConnectionAsItWas(t *testing
 	}
 }
 
-func oldestRefreshTokens(t *testing.T, pool *pgxpool.Pool) []string {
-	t.Helper()
-	rows, err := pool.Query(t.Context(), `select signature from oauth_refresh_tokens order by expires_at limit 1000`)
-	if err != nil {
-		t.Fatal(err)
+type countedConn struct {
+	net.Conn
+	bytes *atomic.Int64
+}
+
+func (c countedConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	c.bytes.Add(int64(n))
+	return n, err
+}
+
+func (c countedConn) Write(b []byte) (int, error) {
+	n, err := c.Conn.Write(b)
+	c.bytes.Add(int64(n))
+	return n, err
+}
+
+func TestASweepLeavesTheSignaturesOfRefreshTokensInTheDatabase(t *testing.T) {
+	t.Parallel()
+	const stored = 2500
+	var bytes atomic.Int64
+	url := storetest.URL(t)
+	pool := poolWith(t, url, func(config *pgxpool.Config) {
+		oneConnection(config)
+		dial := config.ConnConfig.DialFunc
+		config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+			conn, err := dial(ctx, network, address)
+			if err != nil {
+				return nil, err
+			}
+			return countedConn{conn, &bytes}, nil
+		}
+	})
+	s := oauthstore.New(pool)
+	signature := strings.Repeat("s", 60)
+	tokens := sweptTableOf(refreshTokens)
+	tokens.add(t, pool, signature, stillLive, stored)
+	for sweep := range 3 {
+		before := bytes.Load()
+		if err := s.Sweep(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if sent, most := bytes.Load()-before, int64(stored*len(signature)/10); sweep > 0 && sent > most {
+			t.Errorf("a sweep past %d refresh tokens that all stay moved %d bytes; want at most %d, a tenth of their signatures", stored, sent, most)
+		}
 	}
-	signatures, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatal(err)
+	var left int
+	if err := pool.QueryRow(t.Context(), `select count(*) from `+tokens.name).Scan(&left); err != nil || left != stored {
+		t.Errorf("%d refresh tokens are left (%v); want all %d", left, err, stored)
 	}
-	return signatures
 }
 
 func TestASweepFindsTheRowsThatGoWithAnAccessTokenByTheirKey(t *testing.T) {
@@ -225,7 +289,7 @@ func TestASweepFindsTheRowsThatGoWithAnAccessTokenByTheirKey(t *testing.T) {
 	s := oauthstore.New(pool)
 	execute(t, seed, `insert into oauth_actor_bindings (id, session, actor_uid, generation, registrar, owner, thumbprint, person, project_scope, projects)
 		values (gen_random_uuid(), 'pilot', 'uid', 1, 'r', 'o', '', '', '', '{}')`)
-	tokens := sweptTables()[3]
+	tokens := sweptTableOf("access tokens")
 	add := func(prefix, ends string, rows int) {
 		t.Helper()
 		tokens.add(t, seed, prefix, ends, rows)
@@ -329,5 +393,41 @@ func TestASweepLeavesRowsThatAreHeldToALaterOne(t *testing.T) {
 			}
 			wantLeft("after the next sweep", 0)
 		})
+	}
+}
+
+func TestASweepComesBackToAHeldRefreshTokenWhileNewOnesComeIn(t *testing.T) {
+	oauthstore.SetSweepBatch(t, 10)
+	oauthstore.SetSweepMaxBatches(t, 1)
+	url := storetest.URL(t)
+	pool, other := poolWith(t, url, oneConnection), poolWith(t, url, oneConnection)
+	s, tokens := oauthstore.New(pool), sweptTableOf(refreshTokens)
+	sweep := func() {
+		t.Helper()
+		if err := s.Sweep(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tokens.add(t, other, "held-", spent, 1)
+	tokens.add(t, other, "live-", stillLive, 9)
+	holder, err := other.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	execute(t, holder, `select 1 from oauth_refresh_tokens where signature = 'held-1' for update`)
+	sweep()
+	if err := holder.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 5 {
+		tokens.add(t, other, fmt.Sprintf("new-%d-", i), stillLive, 10)
+		sweep()
+	}
+	var left int
+	if err := pool.QueryRow(t.Context(), `select count(*) from oauth_refresh_tokens where signature = 'held-1'`).Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	if left != 0 {
+		t.Error("a spent refresh token that was held at the first sweep is still there after five more; want each pass to end at the tokens that were there when it began")
 	}
 }

@@ -15,10 +15,15 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The hold gate's readReserve keeps both times free after its question to Dispatch.
+// pathLimit and listLimit bound each question to the login's database, and the hold gate's readReserve keeps
+// both free after its question to Dispatch. Only a write that shares its commit waits longer, for as long as
+// the decision has left but for listLimit, where the list is still to come, and answerReserve: a disk that
+// stands still for a moment is no reason to refuse anybody. The answer itself takes far less than
+// answerReserve, but the answers of a whole batch are due at the same moment.
 const (
-	pathLimit = 200 * time.Millisecond
-	listLimit = 200 * time.Millisecond
+	pathLimit     = 200 * time.Millisecond
+	listLimit     = 200 * time.Millisecond
+	answerReserve = 100 * time.Millisecond
 )
 
 func onStoredPath(ctx context.Context, deps Deps, valid answerDeadline, decision Decision) (Decision, error) {
@@ -58,7 +63,7 @@ func onStoredPath(ctx context.Context, deps Deps, valid answerDeadline, decision
 }
 
 func admitPath(ctx context.Context, deps Deps, answer oauthwire.Introspection) (sessionpath.Admission, error) {
-	ctx, cancel := deps.clock().WithTimeout(ctx, pathLimit)
+	ctx, cancel := askTheLoginsDatabase(ctx, deps.clock(), pathLimit, listLimit+answerReserve)
 	defer cancel()
 	admission, refused, err := deps.Paths(ctx, sessionpath.LoginOf(answer))
 	switch {
@@ -74,7 +79,7 @@ func holdList(ctx context.Context, deps Deps, answer oauthwire.Introspection, en
 	if deps.Lists == nil {
 		return "", pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(errors.New("natscallout: no store of the sessions' lists of projects"))
 	}
-	ctx, cancel := deps.clock().WithTimeout(ctx, listLimit)
+	ctx, cancel := askTheLoginsDatabase(ctx, deps.clock(), listLimit, answerReserve)
 	defer cancel()
 	id, differs, err := deps.Lists(ctx, answer.Session, sessionlist.Of(answer), ends.Sub(deps.now()))
 	switch {

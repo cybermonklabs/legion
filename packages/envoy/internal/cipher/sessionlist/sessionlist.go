@@ -19,11 +19,13 @@ import (
 )
 
 // Store holds the lists and the looks in the login's database, in the tables of Schema. Looks is whether
-// something looks for the connections of a Look: only then a login that Hold refuses asks for one.
+// something looks for the connections of a Look: only then a login that Hold refuses asks for one. Hold
+// stores a list with the writes that wait in Writes, and alone where it is nil.
 type Store struct {
 	Pool   *pgxpool.Pool
 	Schema string
 	Looks  bool
+	Writes *logindb.Writes
 }
 
 // List is what a session's token may see: the token's project_scope claim as it stands, never its
@@ -121,11 +123,18 @@ func (s Store) Hold(ctx context.Context, session string, l List, lasts time.Dura
 
 func (s Store) store(ctx context.Context, session string, l List, lasts time.Duration) (string, error) {
 	var id string
-	err := s.Pool.QueryRow(ctx, s.holdStatement(), session, logindb.NewID(), l.Access, l.projects(), l.Identity, lasts+reserve).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
+	write := logindb.Write{
+		Table: "session_lists", Session: session, SQL: s.holdStatement(),
+		Args: []any{session, logindb.NewID(), l.Access, l.projects(), l.Identity, lasts + reserve},
+		Read: func(results pgx.BatchResults) error {
+			id = ""
+			if err := results.QueryRow().Scan(&id); !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			return nil
+		},
 	}
-	if err != nil {
+	if err := write.Send(ctx, s.Pool, s.Writes); err != nil {
 		return "", fmt.Errorf("sessionlist: hold the session's list: %w", err)
 	}
 	return id, nil
@@ -138,6 +147,11 @@ func (s Store) Differs(ctx context.Context, session string, l List) ([]string, e
 }
 
 func (s Store) refuse(ctx context.Context, session string, l List) ([]string, error) {
+	ctx, end, err := logindb.Ask(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("sessionlist: read the session's list: %w", err)
+	}
+	defer end()
 	if !s.Looks {
 		return s.Differs(ctx, session, l)
 	}
@@ -169,9 +183,9 @@ func (s Store) differs(ctx context.Context, statement, session string, l List) (
 // has locked to a later sweep: that login can be renewing its list, and a sweep that waits for one row
 // while it has others locked could hold up a batch of logins.
 func (s Store) Sweep(ctx context.Context) error {
-	err := logindb.DeleteInBatches(ctx, s.Pool, `with over as materialized (select session from `+s.table()+`
-		where ends_at <= clock_timestamp() order by ends_at limit $1 for update skip locked)
-		delete from `+s.table()+` held using over where held.session = over.session`)
+	err := logindb.DeleteInBatches(ctx, s.Pool, logindb.Rows{
+		Table: s.table(), Key: "session", Condition: "p.ends_at <= clock_timestamp()", Order: "ends_at",
+	})
 	if err != nil {
 		return fmt.Errorf("sessionlist: delete the lists that are over: %w", err)
 	}
