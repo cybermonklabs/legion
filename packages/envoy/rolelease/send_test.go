@@ -170,8 +170,6 @@ func TestWhatElseDecidesASend(t *testing.T) {
 	}
 }
 
-// The holder's own word on what it takes turns no other answer around: whoever hears today that nobody runs
-// still hears that.
 func TestAHolderGetsOnlyADeliveryModeThatItTakes(t *testing.T) {
 	const minutes = 30 * time.Minute
 	for _, row := range []struct {

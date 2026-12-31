@@ -351,7 +351,6 @@ func (a *agent) beat() {
 	}
 }
 
-// beatsUnreadably writes the presence of the agent in a form that nobody can decode, as a later release could.
 func (a *agent) beatsUnreadably() {
 	a.r.t.Helper()
 	subject, err := native.PresenceKeySubject(a.by.identity, a.process)
