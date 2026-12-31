@@ -1,5 +1,4 @@
 import { Button, Icon } from "@legion/design/ui";
-import { useQueryClient } from "@tanstack/react-query";
 import {
   createContext,
   type ReactNode,
@@ -13,7 +12,6 @@ import {
 
 import { agreementRequest } from "../../api/client";
 import type { Result } from "../../api/paths";
-import { myAgreementsKey } from "../../api/queries";
 import type { MyAnswerRow, MyAnswerToken } from "../../api/types";
 import { controlPadding } from "../../components/control-names";
 import { heldPress } from "../../components/held-press";
@@ -30,7 +28,7 @@ import { ASK_CHANGE_ANSWER_SELECTOR } from "../ask-body/AskCompletionCard";
 import { AgentName } from "../refs/AgentName";
 import { refusedNote, useDrawn, useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
 import { useWrites } from "../writes/write-store";
-import { agreeTarget, agreeWrite } from "./agree-write";
+import { type AgreePress, agreeWrite } from "./agree-write";
 import {
   answeredThroughApproveToken,
   handledWord,
@@ -107,12 +105,6 @@ export function DoneControl({ done, onPress }: { done: boolean; onPress: () => v
   );
 }
 
-interface AgreePress {
-  readonly agreed: boolean;
-  readonly askId: string;
-  readonly eventId: number;
-}
-
 function useClaimedRefusal(
   owns: (key: string) => boolean,
   standing: "here" | "left" | "saved"
@@ -136,16 +128,19 @@ function useClaimedRefusal(
 
 function AgreeControl({ answer }: { answer: MyAnswerRow & { event_id: number } }): ReactNode {
   const view = useContext(DoneViewContext);
-  const queryClient = useQueryClient();
   const drawn = useDrawn(true);
-  const write = useKeyedWrite<Result<"/api/v1/asks/{id}/agreement", "put">, AgreePress>({
+  const write = useKeyedWrite<
+    Result<"/api/v1/asks/{id}/agreement", "put">,
+    AgreePress,
+    unknown,
+    AgreePress,
+    AgreePress
+  >({
     ...agreeWrite,
     inline: () => drawn.current === true && "claim",
     label: (press) => (press.agreed ? "Answer agreed" : "Agree taken off"),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: myAgreementsKey }),
     request: (press) =>
       agreementRequest(press.askId, { agreed: press.agreed, answer_event_id: press.eventId }),
-    target: (press) => agreeTarget(press.askId),
   });
   const stood = view?.marks.byEvent.get(answer.event_id)?.current === true;
   const pressedHere = (sent: AgreePress) => sent.eventId === answer.event_id;

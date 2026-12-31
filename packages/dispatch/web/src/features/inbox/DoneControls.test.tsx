@@ -530,6 +530,49 @@ const markOn = (current: boolean): MyAgreementRow => ({
   current,
 });
 
+test.each<{ left: string[]; retried: string }>([
+  { left: ["Agree taken off"], retried: "Answer agreed" },
+  { left: [], retried: "Agree taken off" },
+])(
+  "with a refused Agree and a later refused take-off in Pending changes, a Retry that saves $retried leaves $left",
+  async ({ left, retried }) => {
+    const user = userEvent.setup();
+    const both = savedFromTheRow();
+    const refusal = new ApiError(403, { code: "FORBIDDEN", error: "not your question" });
+    both.agreements.mockRejectedValueOnce(refusal);
+    const retries = () =>
+      within(screen.getByRole("region", { name: "Pending changes" })).getAllByRole("button", {
+        name: /Retry/,
+      });
+    const labels = () =>
+      writesOf(both.queryClient)
+        .rows()
+        .map((row) => row.label);
+    try {
+      await waitFor(() => expect(both.agreeIn("Row")).not.toHaveAttribute("aria-disabled"));
+      await user.click(both.agreeIn("Row"));
+      await screen.findByRole("alert");
+      both.leaveDone();
+      expect(retries()).toHaveLength(1);
+
+      both.reads.mockResolvedValue({ limit: 200, offset: 0, rows: [markOn(true)], total: 1 });
+      both.returnToDone();
+      await waitFor(() => expect(both.agreeIn("Row")).toHaveAttribute("aria-pressed", "true"));
+      await user.click(both.agreeIn("Row"));
+      await within(screen.getByRole("region", { name: "Row" })).findByRole("alert");
+      both.leaveDone();
+      expect(labels()).toEqual(["Answer agreed", "Agree taken off"]);
+
+      await user.click(retries()[labels().indexOf(retried)] as HTMLElement);
+      await waitFor(() => expect(both.agreements).toHaveBeenCalledTimes(3));
+      await waitFor(() => expect(labels()).toEqual(left));
+      expect(screen.queryAllByRole("button", { name: /Retry/ })).toHaveLength(left.length);
+    } finally {
+      both.unmount();
+    }
+  }
+);
+
 const READ_MARKS = {
   "the mark is there": { byEvent: new Map([[101, markOn(true)]]), known: true },
   "the mark is there, on an answer replaced since": {
