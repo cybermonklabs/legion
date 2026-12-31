@@ -181,9 +181,7 @@ func omittedVerdicts(in Input, g Group, trunks map[int]mergewindow.Trunk) []Wind
 		}
 		v := WindowVerdict{Number: p.Number, Head: p.Head, Fact: WindowFactUnjudged}
 		t := trunks[p.Number]
-		if p.Draft && !p.Queued {
-			v.Fact = WindowFactDraft
-		} else if t.Known && in.Snapshot.DefaultBranch != "" && t.Branch != in.Snapshot.DefaultBranch {
+		if t.Known && in.Snapshot.DefaultBranch != "" && t.Branch != in.Snapshot.DefaultBranch {
 			v.Fact, v.Trunk, v.DefaultBranch = WindowFactOtherTrunk, t.Branch, in.Snapshot.DefaultBranch
 		}
 		out = append(out, v)
