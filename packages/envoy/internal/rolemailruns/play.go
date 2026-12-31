@@ -41,7 +41,7 @@ func Play(t *testing.T, runs Runs, run Run, bound time.Duration, start Start) (o
 			record: map[string]Answer{}, asked: map[string]int{},
 		}
 		for l := range runs.World.Roles {
-			w.of[l] = &role{}
+			w.of[l] = &role{lossesAt: map[uint64]uint64{}}
 		}
 		w.forget()
 		var over atomic.Bool
@@ -146,6 +146,9 @@ func (w *world) step(s Step) {
 		}
 	case "gap":
 		w.of[l].gapAt = uint64(now.UnixMilli())
+		w.of[l].lossesAt[w.of[l].gapAt] = w.of[l].losses
+	case "lose_mail":
+		w.losesMail(l, uint64(s.Count))
 	case "lose_leases":
 		for _, r := range w.of {
 			r.lease = nil
@@ -166,7 +169,8 @@ func (w *world) step(s Step) {
 		}
 	case "take":
 		other := &lease{session: otherSession, process: "other", epoch: w.nextEpoch(), at: now}
-		w.of[l].lease, w.otherGone = other, false
+		w.writes(l, other)
+		w.otherGone = false
 		w.later(time.Second, func() {
 			w.mu.Lock()
 			defer w.mu.Unlock()
@@ -179,6 +183,10 @@ func (w *world) step(s Step) {
 				}
 			}
 		})
+	case "own_lease_back":
+		w.comesBack(l, true)
+	case "other_lease_back":
+		w.comesBack(l, false)
 	case "take_own":
 		w.beat[w.session()+"other process"] = now
 		w.of[l].lease = &lease{session: w.session(), process: "other process", epoch: w.nextEpoch(), at: now}

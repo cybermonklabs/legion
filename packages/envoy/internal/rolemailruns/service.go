@@ -24,15 +24,34 @@ type stored struct {
 	copy       native.RoleMailCopy
 	ended      bool
 	missed     bool
+	// losses counts how often the role's mail had been lost when the message was stored: its number says nothing about those from before.
+	losses uint64
+	isLost bool
+}
+
+const lossBits = 40
+
+func placeAfter(losses, seq uint64) uint64 { return losses<<lossBits | seq }
+
+func (m *stored) at() uint64 { return placeAfter(m.losses, m.copy.Seq) }
+
+// losesMail takes away what waits for the role. The next message gets the number next.
+func (w *world) losesMail(l string, next uint64) {
+	r := w.of[l]
+	for _, m := range r.mail {
+		m.isLost = m.isLost || !m.ended
+	}
+	r.losses, r.next, r.gapAt = r.losses+1, next, uint64(time.Now().UnixMilli())
+	r.lossesAt[r.gapAt] = r.losses
 }
 
 func (w *world) push(l string) {
 	x := w.of[l].lease
-	if x == nil || x.released || x.session == otherSession {
+	if x == nil || x.released || x.session == otherSession || !w.live(x) {
 		return
 	}
 	gap := time.Since(time.UnixMilli(int64(w.of[l].gapAt))) < gapPushes
-	if !gap && !slices.ContainsFunc(w.of[l].mail, func(m *stored) bool { return !m.ended && w.sees(x.rights, l, m) }) {
+	if !gap && !slices.ContainsFunc(w.of[l].mail, func(m *stored) bool { return !m.ended && !m.isLost && w.sees(x.rights, l, m) }) {
 		return
 	}
 	f := w.fault("push", l)
@@ -76,6 +95,30 @@ func (w *world) keeps(x *lease, previous, process string) bool {
 	return !w.noneHolds(x) && w.live(x) && !(x.session == previous && x.process == process)
 }
 
+func (w *world) writes(l string, x *lease) {
+	w.of[l].lease = x
+	w.of[l].written = append(w.of[l].written, *x)
+}
+
+// comesBack gives the role the last older value of its lease that named this process, or one of another session: a damaged server can lose the newest one.
+func (w *world) comesBack(l string, isOwn bool) {
+	r := w.of[l]
+	for _, x := range slices.Backward(r.written) {
+		if own := x.session == w.session() && x.process == w.out.env.Process; own != isOwn || x.handedBack || r.lease != nil && x.epoch == r.lease.epoch && !r.lease.released && !r.lease.handedBack {
+			continue
+		}
+		if r.lease = &x; isOwn {
+			r.goes, r.gone = 0, 0
+		}
+		delete(w.dead, fmt.Sprint(l, x.epoch))
+		w.moves(l)
+		if isOwn && len(w.run.Faults) == 0 && w.run.Stuck == "" {
+			w.judgeSlowLook(l, r.lease)
+		}
+		return
+	}
+}
+
 func (w *world) nextEpoch() uint64 {
 	w.lastEpoch = max(w.lastEpoch+1, uint64(time.Now().UnixMicro()))
 	return w.lastEpoch
@@ -113,7 +156,7 @@ func (w *world) serve(c call, env Env, rights string, sentAt time.Time, misses f
 		default:
 			w.judgeForce(c, x, sentAt)
 			x = &lease{session: env.Session, process: c.process, epoch: w.nextEpoch(), rights: rights, at: now}
-			w.of[l].lease = x
+			w.writes(l, x)
 			a = native.RoleClaimAnswer{Result: native.RoleClaimResultHeld, HolderEpoch: x.epoch}
 			if now.Before(w.leasesLost) {
 				w.of[l].lease = nil
@@ -144,7 +187,7 @@ func (w *world) serve(c call, env Env, rights string, sentAt time.Time, misses f
 		default:
 			looked, asked := 0, false
 			for _, m := range w.of[l].mail {
-				if m.ended || m.copy.Seq <= c.after {
+				if m.ended || m.isLost || m.copy.Seq <= c.after {
 					continue
 				}
 				if looked == w.data.World.PageLooksAt {
@@ -156,7 +199,7 @@ func (w *world) serve(c call, env Env, rights string, sentAt time.Time, misses f
 				if !w.sees(rights, l, m) {
 					continue
 				}
-				if !asked && len(w.brought[m.copy.Copy]) == 0 && !w.isOpen(l, m.name) && !w.owes(m.name) && w.record[m.name] == "" {
+				if !asked && !w.isNewGap(l, a.GapAt, c.after) && len(w.brought[m.copy.Copy]) == 0 && !w.isOpen(l, m.name) && !w.owes(m.name) && w.record[m.name] == "" {
 					asked = true
 					if misses(m) {
 						continue
@@ -201,7 +244,10 @@ func (w *world) serve(c call, env Env, rights string, sentAt time.Time, misses f
 
 func (w *world) store(l, kind string) {
 	w.seq++
-	n := len(w.of[l].mail) + 1
+	n, seq := len(w.of[l].mail)+1, w.seq
+	if r := w.of[l]; r.losses > 0 {
+		seq, r.next = r.next, r.next+1
+	}
 	name := fmt.Sprintf("%s%d", l, n)
 	body := fmt.Sprintf(`{"event_id":%q,"source":"agent","source_event_id":%q,"topic":"notifications.role.reviewer","dedupe_key":%q,"issued_at":1,"payload_summary":%q,"trace_id":"trace","sender":{"session_id":"ses_a"}}`, name, name, name, name)
 	switch kind {
@@ -210,8 +256,8 @@ func (w *world) store(l, kind string) {
 	case "newer":
 		body = `{"format":2,` + body[1:]
 	}
-	m := &stored{name: name, number: n, kind: kind, copy: native.RoleMailCopy{
-		Copy: fmt.Sprintf("%064x", w.seq), Seq: w.seq, FirstAt: uint64(time.Now().UnixMilli()),
+	m := &stored{name: name, number: n, kind: kind, losses: w.of[l].losses, copy: native.RoleMailCopy{
+		Copy: fmt.Sprintf("%064x", w.seq), Seq: seq, FirstAt: uint64(time.Now().UnixMilli()),
 		PublicationDigest: fmt.Sprintf("%064x", w.seq), OriginSubject: "envoy.roles.v1.send.session.ses_a.c", OriginProject: w.Named(l).Project, Body: body}}
 	w.of[l].mail = append(w.of[l].mail, m)
 	w.say("%s is stored (%s)", name, kind)

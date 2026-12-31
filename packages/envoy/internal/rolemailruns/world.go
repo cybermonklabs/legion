@@ -140,6 +140,7 @@ type world struct {
 	stopping  bool
 	ended     bool
 	beat      map[string]time.Time
+	stoodAt   time.Time
 	up        bool
 	conn      int
 	rights    string
@@ -161,8 +162,13 @@ type world struct {
 
 type role struct {
 	lease *lease
-	mail  []*stored
-	gapAt uint64
+	// written are the values that the lease has had, each as it was first written.
+	written []lease
+	mail    []*stored
+	gapAt   uint64
+
+	losses, next uint64
+	lossesAt     map[uint64]uint64
 
 	wanted bool
 	forced time.Time
@@ -183,12 +189,18 @@ type role struct {
 type reading struct {
 	reached uint64
 	over    bool
+	losses  uint64
 }
 
 type namedGap struct {
 	after, bound uint64
 	came         bool
+	// isPassed says that the page which showed it, or a later one, was dropped: what that read brings comes behind it.
+	isPassed bool
 }
+
+// openClaim is a claim without a definite answer. told is when it was answered unavailable: the service can have stored it all the same.
+type openClaim struct{ at, told time.Time }
 
 type present struct {
 	told Told
@@ -200,6 +212,7 @@ type present struct {
 	worksUntil time.Time
 
 	gapsGiven []uint64
+	gapsShown []uint64
 	gapsKnown map[uint64]namedGap
 	gapsDue   []uint64
 	reading   reading
@@ -226,6 +239,7 @@ type present struct {
 	toldToClaim   bool
 	claimDueAt    time.Time
 	claimedAsTold time.Time
+	claimedOn     int
 	lost          bool
 	askMode       string
 	askAt         time.Time
@@ -233,8 +247,14 @@ type present struct {
 	twiceAt       time.Time
 	isUp          bool
 	claimMode     string
+	claimsOut     []time.Time
+	// unsettled are the claims that can still win, whatever word, connection or rights they went out for. keptOpen says that one of them
+	// has kept the host's wish open.
+	unsettled     []openClaim
+	keptOpen      bool
 	askSent       bool
 	heldSinceAsk  bool
+	isGranted     bool
 	askUnclear    bool
 	mayLose       bool
 	mayPend       bool
@@ -267,6 +287,13 @@ type present struct {
 	toldAt             time.Time
 	newerTold          int
 	pushedAt           time.Time
+	beatCauses         int
+	readCauses         int
+	droppedAt          time.Time
+	dropOpen           bool
+	startFrom          time.Time
+	idleAt             time.Time
+	movedAt            time.Time
 }
 
 type known struct {
@@ -652,6 +679,9 @@ func (o *Outside) Heartbeat(end bool, answer func(Beat, time.Duration)) {
 				return
 			}
 			w.say("     %s: %s", kind, b)
+			if b == Stands {
+				w.stoodAt = time.Now()
+			}
 			if (b == Stands || b == Ended || b == Refused) && under == w.reconnects {
 				w.beatOwed = false
 			}
@@ -730,6 +760,7 @@ func (w *world) start(previous string) {
 		}
 	}
 	w.up, w.stopping, w.ended, w.beaten, w.upAt = true, false, false, false, time.Now()
+	w.stoodAt = w.upAt
 	w.say("== %s starts in session %d", env.Process, w.sessions+1)
 	o := &Outside{world: w, env: env}
 	w.out = o

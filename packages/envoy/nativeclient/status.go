@@ -66,6 +66,7 @@ type stillness struct {
 type silence struct {
 	since, unheard time.Time
 	isNamed        bool
+	isIdle         bool
 }
 
 func (h *holder) noteTry(key string, now time.Time) {
@@ -138,6 +139,20 @@ func (h *holder) endSilences(isLost bool, now time.Time) {
 	if !h.isBusy(now, native.RoleCallVerbRelease) {
 		h.endSilence(native.RoleCallVerbRelease, now)
 	}
+	h.beginAnew(native.RoleCallVerbRead, now)
+}
+
+func (h *holder) beginAnew(key string, now time.Time) {
+	s, is := h.silences[key]
+	if !is {
+		return
+	}
+	isIdle := s.isNamed && !h.isBusy(now, key)
+	if s.isIdle && !isIdle {
+		s.since = now
+	}
+	s.isIdle = isIdle
+	h.silences[key] = s
 }
 
 type wait struct {

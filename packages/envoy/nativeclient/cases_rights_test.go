@@ -17,14 +17,24 @@ import (
 	"github.com/sjawhar/envoy/nativeclient"
 )
 
-const rightsLate = 12 * time.Minute
+const rightsLate, rightsBeat = 12 * time.Minute, 90 * time.Second
 
 func rightsLooks(t *testing.T, r *rig, role nativeclient.Role, claimed time.Time) {
 	t.Helper()
 	tenureLooks(t, r, native.RoleCallVerbRead, role, claimed, rightsLate)
-	for _, q := range r.svc.sent(native.RoleCallVerbRead, role) {
-		if since := q.At.Sub(claimed); since > rightsLate {
-			t.Errorf("a read of the holder went %v after the last claim, want none after %v", since, rightsLate)
+	slowLooks(t, r, role, claimed.Add(rightsLate))
+}
+
+func slowLooks(t *testing.T, r *rig, role nativeclient.Role, from time.Time) {
+	t.Helper()
+	const least, most = 5 * time.Minute, 5*time.Minute + rightsBeat
+	looks := r.svc.sent(native.RoleCallVerbRead, role)
+	for i, q := range looks {
+		if i == 0 || !q.At.After(from) {
+			continue
+		}
+		if since := q.At.Sub(looks[i-1].At); since < least || since > most {
+			t.Errorf("%v after %v a look goes %v after the one before, want %v to %v", q.At.Sub(from), from, since, least, most)
 		}
 	}
 }
@@ -1023,9 +1033,11 @@ func TestCase_A8_TheReadDoesNotNameTheOwnLease(t *testing.T) {
 		after(time.Hour)
 		tenureCount(t, r, native.RoleCallVerbClaim, planner, 2)
 		tenureReleased(t, r, planner)
-		if n := len(r.svc.sent(native.RoleCallVerbRead, planner)); n > 10 {
-			t.Errorf("%d reads went out in an hour, want one at once and one with each heartbeat of twelve minutes", n)
+		quick := r.svc.last(native.RoleCallVerbClaim, planner).At.Add(rightsLate + rightsBeat)
+		if n := len(slices.DeleteFunc(r.svc.sent(native.RoleCallVerbRead, planner), func(q request) bool { return q.At.After(quick) })); n > 11 {
+			t.Errorf("%d reads went out in twelve minutes, want one at once and one with each heartbeat", n)
 		}
+		slowLooks(t, r, planner, quick)
 		wantHeard(t, r, planner, nativeclient.WordNotAllowed)
 
 		r.SetRights(rights("other"))

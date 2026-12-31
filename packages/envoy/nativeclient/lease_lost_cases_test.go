@@ -9,7 +9,7 @@ import (
 )
 
 func TestLostCheckNamesAWishThatEndsTooEarly(t *testing.T) {
-	const later, atOnce = lostLater, lostAtOnce
+	const later, atOnce, untold = lostLater, lostAtOnce, lostUntold
 	for _, c := range []struct{ name, steps, want string }{
 		{"nobody has the role with a higher epoch, and no wish is open", "0 host claim; 0 claim 1; 0.1 1: held 1; 90 read 2; 90.1 2: nobody 2; 90.1 hears lost; 400 passes", ""},
 		{"nobody has the role with a higher epoch, and a newer wish is open", "0 host claim; 0 claim 1; 1 host claim; 5 claim 2; 8 1: held 1; 8 hears held; 8.2 2: refused twin; 90 read 3; 90.1 3: nobody 2; 90.1 hears lost; 400 passes", later},
@@ -59,6 +59,14 @@ func TestLostCheckNamesAWishThatEndsTooEarly(t *testing.T) {
 		{"the role is pending, each heartbeat's read names that process, and no claim goes", "0 host claim; 0 claim 1; 0.1 1: held 1; 0.1 hears held; 1 host claim; 1 claim 2; 1 page 3 1; 1.1 3: superseded; 1.1 2: wait 30; 1.1 read 4; 6.1 hears lost; 40 claim 9; 40.1 9: refused twin; 40.1 hears pending; 90 read 5; 90.1 5: twin 2; 180 read 6; 180.1 6: twin 2; 260 passes", later},
 		{"nobody can say who has the role, the last claim is answered, and an earlier one is out", "0 host claim; 0 claim 1; 0.5 host claim; 0.5 claim 2; 5.5 claim 3; 5.7 3: refused twin; 5.7 hears pending; 6 1: held 1; 6 hears held; 6.2 page 4 1; 6.3 4: superseded; 6.3 read 5; 11.3 hears lost; 400 passes", later},
 		{"a late held has answered the wish, the last claim shows the holder as handed back, and an older read does not", "0 host claim; 0 claim 1; 1 read 2; 5 claim 3; 5.1 read 4; 5.2 4: C 2; 5.3 1: held 1; 6 host claim; 6 claim 5; 6.1 read 6; 6.2 6: B 3; 11 claim 7; 11.1 5: held 1; 11.2 read 8; 16 claim 9; 16.1 9: refused B back; 16.1 hears pending; 16.2 8: B 3; 16.2 hears lost", atOnce},
+		{"a claim is held for an epoch that is over, and this session holds the role with a newer one", "0 host claim; 0 claim 1; 5 claim 2; 10 host claim; 10 claim 3; 11 2: held 6; 11 hears held; 11 3: held 5; 90 read 4; 90.1 4: nobody 7; 90.1 hears lost; 400 passes", ""},
+		{"a claim by force has to wait, then the rights are refused and come back, and a read names the session that keeps the role", "0 host force; 0 read 1; 0.1 1: B 2; 0.1 claim 2 force 2; 0.2 2: wait 80000; 100 read 3; 100.1 3: not_allowed; 100.1 hears not_allowed; 200 rights; 200 read 4; 200.1 4: B 2; 200.1 hears lost; 99000 passes", ""},
+		{"the hold is superseded after an old page was refused for rights that are gone, and nobody can say who has the role", "0 host claim; 0 claim 1; 0.1 1: held 1; 0.1 hears held; 19 host force; 19 read 2; 20 page 3 1; 20.1 rights; 20.1 page 4 1; 20.2 3: not_allowed; 20.3 4: superseded; 25.3 hears lost; 400 passes", ""},
+		{"the wish is open after a loss, a read names another process of the session, and the host does not hear that the role is pending", "0 host claim; 0 claim 1; 1 host claim; 5 claim 2; 8 1: held 1; 8 hears held; 8.2 2: refused twin; 8.2 claim 3; 9 page 4 1; 9.1 4: superseded; 14.1 hears lost; 30 read 5; 30.1 5: twin 2; 31 passes", untold},
+		{"the same after refusals in this session's own name, which answer no wish", "0 host claim; 0 claim 1; 1 host claim; 5 claim 2; 8 1: held 1; 8 hears held; 8.2 2: refused twin; 8.2 claim 3; 8.3 3: refused me; 9 page 4 1; 9.1 4: superseded; 14.1 hears lost; 15 claim 5; 15.1 5: refused me; 30 read 6; 30.1 6: twin 2; 40 claim 7; 41 passes", untold},
+		{"the same with a claim by force against that process", "0 host claim; 0 claim 1; 0.1 1: held 1; 0.1 hears held; 1 host force; 1 read 2; 1.1 2: twin 2; 1.1 claim 3 force 2; 1.2 page 4 1; 1.3 4: superseded; 6.3 hears lost; 7 read 5; 7.1 5: twin 2; 20 passes", ""},
+		{"the same, and the host hears it", "0 host claim; 0 claim 1; 1 host claim; 5 claim 2; 8 1: held 1; 8 hears held; 8.2 2: refused twin; 8.2 claim 3; 9 page 4 1; 9.1 4: superseded; 14.1 hears lost; 30 read 5; 30.1 5: twin 2; 30.1 hears pending; 31 passes", ""},
+		{"a read for a claim by force says that nobody has the role, a release goes first, and the next read names a session", "0 host claim; 0 claim 1; 0.1 1: held 1; 0.1 hears held; 1 read 2; 31 host force; 31 read 3; 32 2: me 1; 32 3: no_lease; 32 release 4 1; 32.1 4: superseded; 32.1 read 5; 32.2 5: B 8; 32.2 hears lost; 400 passes", ""},
 		{"nobody has the role, and the claim has to wait", "0 host claim; 0 claim 1; 0.1 1: refused twin; 0.1 hears pending; 5 claim 2; 5.1 2: wait 1800; 90 read 3; 90.1 3: nobody 3; 90.1 hears lost", atOnce},
 		{"the hold is superseded, nobody can say who has the role, and the last claim is answered", "0 host claim; 0 claim 1; 1 host claim; 5 claim 2; 8 1: held 1; 8 hears held; 8.2 2: held 1; 9 host claim; 9 claim 5; 9.1 page 3 1; 9.2 3: superseded; 9.2 read 4; 9.3 5: held 1; 14.2 hears lost; 400 passes", ""},
 		{"the same, and the last claim's refusal is overtaken", "0 host claim; 0 claim 1; 1 host claim; 5 claim 2; 8 1: held 1; 8 hears held; 8.2 2: refused twin; 9 page 3 1; 9.1 3: superseded; 9.1 read 4; 14.1 hears lost; 400 passes", later},
@@ -89,6 +97,8 @@ func TestLostCheckNamesAWishThatEndsTooEarly(t *testing.T) {
 					l.says(at, words[2] != "release", words[2] == "force")
 				case "hears":
 					l.hears(at, words[2])
+				case "rights":
+					l.changesRights(at)
 				case "passes":
 					l.passes(at)
 				case "claim", "read", "page", "release":
@@ -106,7 +116,7 @@ func TestLostCheckNamesAWishThatEndsTooEarly(t *testing.T) {
 						a.holder = names[words[3]]
 					case "wait":
 						a.wait = time.Duration(number(3)) * time.Second
-					case "superseded", "done", "no_lease":
+					case "superseded", "done", "no_lease", "not_allowed":
 					default:
 						a.result, a.holder, a.epoch = "lease", names[words[2]], number(3)
 					}
