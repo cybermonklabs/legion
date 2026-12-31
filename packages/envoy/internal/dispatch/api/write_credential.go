@@ -61,6 +61,9 @@ func (s *server) withWriteCredentialCheck(next http.HandlerFunc) http.HandlerFun
 
 func (s *server) askAtCommit(ctx context.Context, held *core.WriteCredential, r *http.Request) context.Context {
 	return store.WithBeforeWriteCommit(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if held != nil {
+			return nil
+		}
 		held.Mu.Lock()
 		admitted := held.Ended || held.Stored || s.Clock().Now().Sub(held.Resolved) <= s.commitCredentialAge(r)
 		held.Mu.Unlock()
