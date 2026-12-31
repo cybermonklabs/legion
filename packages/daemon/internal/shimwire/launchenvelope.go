@@ -68,9 +68,11 @@ const (
 	SelectorResume    = "--resume"
 )
 
-// ReservedLaunchNames are the environment names that only the trusted launch chain sets. The
-// launcher, role-init and the worker shim remove each of them from caller, role and provider
-// input before they build any environment.
+// ReservedLaunchNames are the environment names that only the trusted launch chain sets. A
+// reporting start removes each of them from caller, role and provider input before it builds any
+// environment, and then sets RecordedIDVariable from the launcher's verdict alone. An ordinary
+// start removes only the LEGION_LAUNCH* names: the agent reads RecordedIDVariable and the Pod names
+// today, so an ordinary start keeps them as the caller gave them.
 var ReservedLaunchNames = []string{
 	LaunchReportVariable, LaunchDataVariable, LaunchedAgentVariable,
 	LaunchSelectorVariable, LaunchSessionVariable, LaunchGenerationVariable, LaunchHelperVariable,
@@ -84,6 +86,13 @@ var ReservedLaunchNames = []string{
 // and interpreter hooks (LD_*, ENV, BASH_ENV, PYTHON*, NODE_OPTIONS, BUN_OPTIONS) are never among
 // them; the reaper's child restores the whole ordinary environment from the launch data.
 var LaunchStartupNames = []string{"HOME", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ", "USER", "LOGNAME"}
+
+// LaunchWrapperNames are the ordinary names that the installed outer wrapper reads before the
+// reaper's child restores the launch data. A reporting start copies each one that the application
+// environment sets into the wrapper's startup environment, beside LaunchStartupNames.
+var LaunchWrapperNames = []string{
+	"AGENT_SESSION_ROUTE_DIR", "LEGION_HARNESS_OMP_VERSION", "LEGION_HARNESS_OMP_SHA256", "LEGION_BOOT_TOKEN_FILE",
+}
 
 // WithoutReserved returns env without any ReservedLaunchNames entry.
 func WithoutReserved(env []string) []string { return WithoutEnv(env, ReservedLaunchNames...) }
