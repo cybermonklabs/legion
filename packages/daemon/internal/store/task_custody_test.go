@@ -740,6 +740,91 @@ func TestAnImportedLaunchBindsTheResumedSessionOfALaterGeneration(t *testing.T) 
 	}
 }
 
+// The task workflow import gives the run of a claim the release before failed at its held step the
+// claim's session as its launch. That launch is the claim's to go on in only while nothing moved
+// since the import: the claim is still failed at the generation the import recorded, failed before
+// the import completed and holds no process, and the launch is the import's, in the claim's
+// session, not ended and holding no process of its own.
+func TestTheImportsLaunchOfAClaimTheReleaseBeforeFailedIsKnownOnlyUntilItMoves(t *testing.T) {
+	t.Parallel()
+	process, err := json.Marshal(tmuxClaim("legion-LEGION-209-implementer").Locator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, change string
+		withProcess  bool
+		imported     bool
+	}{
+		{name: "the claim the release before failed, in its session", imported: true},
+		{name: "a claim failed before the claims kept the time of a failure",
+			change: `update claims set failed_at = null where token = $1`, imported: true},
+		{name: "a claim that failed after the import", change: `update claims set failed_at = now() + interval '1 hour' where token = $1`},
+		{name: "a claim that ran again since the import", change: `update claims set generation = generation + 1 where token = $1`},
+		{name: "a claim that is not failed", change: `update claims set state = 'queued' where token = $1`},
+		{name: "a claim that holds a process", change: `update claims set locator = $2::jsonb where token = $1`, withProcess: true},
+		{name: "a launch in another session", change: `update task_agent_launches set session = 'ses_other' where claim_token = $1`},
+		{name: "a launch the import did not write",
+			change: `update task_workflow_imports set payload = jsonb_build_object('attempts', '[]'::jsonb) where issue = 'LEGION-209' and $1 <> ''`},
+		{name: "an import not yet completed", change: `update task_workflow_imports set imported_at = null where issue = 'LEGION-209' and $1 <> ''`},
+		{name: "an ended launch", change: `update task_agent_launches set ended_at = now() where claim_token = $1`},
+		{name: "a launch that holds a process", change: `update task_agent_launches set process_locator = $2::jsonb where claim_token = $1`, withProcess: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			ctx := t.Context()
+			exec := func(sql string, args ...any) {
+				t.Helper()
+				if tag, err := st.Pool().Exec(ctx, sql, args...); err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("%s: %v, %d rows", sql, err, tag.RowsAffected())
+				}
+			}
+			seedTaskCustodyIssue(t, st)
+			worker := tmuxClaim("legion-LEGION-209-implementer")
+			// The release before failed the claim: its launch failed at each try, and no process is left.
+			worker.State, worker.Locator = supervise.StateFailed, nil
+			worker.Failure, worker.FailureCause = "launch failures ran out", supervise.CauseLaunchRefused
+			if _, err := st.PutClaim(ctx, worker); err != nil {
+				t.Fatal(err)
+			}
+			exec(`update claims set failed_at = now() - interval '1 hour' where token = $1`, string(worker.Token))
+			take, err := st.ReserveTaskTake(ctx, worker.Issue, "work", 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			attempt := uuid.NewString()
+			if err := st.RecordTaskTake(ctx, take, attempt); err != nil {
+				t.Fatal(err)
+			}
+			saved, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: worker.Issue, Task: "work", Attempt: attempt, Launch: 1}, take.TeamRun, worker.Token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.RecordTaskSession(ctx, saved, worker.Session); err != nil {
+				t.Fatal(err)
+			}
+			// The import wrote the launch at the generation of the claim the release before failed.
+			exec(`update task_agent_launches set process_generation = $2 where binding_id = $1::uuid`, saved.BindingID, worker.Generation)
+			exec(`insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy, payload, receipt, imported_at)
+				values ('LEGION-209', 'LEGION', $1::uuid, 1, '[]', '{}', jsonb_build_object('attempts', jsonb_build_array(jsonb_build_object(
+					'id', $2::text, 'current', true, 'launches', jsonb_build_array(jsonb_build_object('number', 1, 'session', $3::text))))), '{}', now())`,
+				uuid.NewString(), attempt, worker.Session)
+			if tc.change != "" {
+				args := []any{string(worker.Token)}
+				if tc.withProcess {
+					args = append(args, string(process))
+				}
+				exec(tc.change, args...)
+			}
+			imported, err := st.ImportedLaunchOfAFailedClaim(ctx, saved)
+			if err != nil || imported != tc.imported {
+				t.Fatalf("the launch %+v is the import's launch of a claim the release before failed = %t, %v; want %t", saved.TaskLaunch, imported, err, tc.imported)
+			}
+		})
+	}
+}
+
 func seedTaskCustodyIssue(t *testing.T, st *Store) {
 	t.Helper()
 	if _, err := st.Pool().Exec(t.Context(), `insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)

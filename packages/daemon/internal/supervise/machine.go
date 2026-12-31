@@ -1131,6 +1131,36 @@ func prepareTaskProcess(ctx context.Context, spec runtime.SpawnSpec) error {
 	return nil
 }
 
+// ResumeImportedFailedTaskClaim queues again a task claim that the release before failed at its
+// launch, and to whose kept session the upgrade's import gave the claim's run (the caller proves
+// that through the store). The release before sent such a claim its run's entry once its hold was
+// released, and the claim went on in that session; the upgrade released the hold
+// (20261223231252_obsolete_holds). It is one transition under the machine's lock: it refuses a claim
+// that is not failed at generation, that holds a process, or that a stop holds (spec R36), and
+// otherwise clears the failure, gives the claim fresh budgets as a retry does (the window of failed
+// launches stays, as it does for any retry nobody asked), and writes the claim queued. It starts
+// nothing: a crash after the write leaves a queued claim, which the next pass starts.
+func (m *Machine) ResumeImportedFailedTaskClaim(ctx context.Context, generation uint64) (bool, error) {
+	m.mu.Lock()
+	defer m.unlock()
+	if err := m.rereadWait(); err != nil {
+		return false, err
+	}
+	if err := m.withheld(); err != nil {
+		return false, err
+	}
+	if m.claim.State != StateFailed || m.claim.Locator != nil || m.claim.Generation != generation || m.claim.StopHolds() {
+		return false, nil
+	}
+	m.claim.Budgets, m.claim.PendingCause = Budgets{}, ""
+	m.claim.Failure, m.claim.FailureCause, m.claim.FailedAt = "", "", time.Time{}
+	m.claim.LeakCheckCause = ""
+	m.markTaskProcessQueued()
+	m.log.Info("supervise: a task claim the release before failed at its launch is queued again in its kept session",
+		"generation", generation, "session", m.claim.Session)
+	return true, m.durableWrite(ctx, StateQueued, m.persist)
+}
+
 func (m *Machine) StartTaskProcess(ctx context.Context, startBinding string, prepare func(context.Context, uint64, string) error) error {
 	return m.startTaskProcess(ctx, startBinding, nil, nil, prepare)
 }
