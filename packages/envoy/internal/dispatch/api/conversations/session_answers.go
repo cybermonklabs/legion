@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -85,6 +86,23 @@ func (s *Server) answersCursorViewer(r *http.Request, caller model.Actor) (*http
 	return r.WithContext(ctx), viewer, nil
 }
 
+// cursorMayPass says whether an answers read as viewer, whose projects were read after horizon, may
+// answer a cursor at horizon. It may not where the read leaves out what a later after read takes for
+// seen there. A project made private after horizon was public at horizon, which is all a later read
+// asks (access.GainedBetween), though this one hides what the project holds. And hidden, which
+// empties the read, was judged at the request's admission: the caller can have gained the session's
+// project since.
+func (s *Server) cursorMayPass(ctx context.Context, viewer model.Viewer, session string, hidden bool, horizon int64) (bool, error) {
+	losses, err := access.LossesSince(ctx, s.Deps.Store.Pool, viewer, horizon)
+	if err != nil || viewer.Open && len(losses.Hidings) > 0 {
+		return false, err
+	}
+	if !hidden {
+		return true, nil
+	}
+	return sessionanswers.OutOfSight(ctx, s.Deps.Store.Pool, viewer, session)
+}
+
 // recordAnswersRead records a read of session's answers as a use of it. Its callers have checked the
 // query and have not read the list: a refused query is no use, and a list read before the record is
 // judged without it, while its cursor passes over what it left out.
@@ -160,10 +178,8 @@ func (s *Server) ListSessionAnswers(w http.ResponseWriter, r *http.Request) {
 	case listed:
 		viewer, err = s.ViewerAt(r.Context(), caller)
 	}
-	// hidden was judged at the request's admission. A caller who gained the session's project since
-	// gets no cursor for the list that hidden empties: every later after read would pass over it.
-	if err == nil && hidden && proven {
-		proven, err = sessionanswers.OutOfSight(r.Context(), s.Deps.Store.Pool, viewer, session)
+	if err == nil && proven {
+		proven, err = s.cursorMayPass(r.Context(), viewer, session, hidden, horizon)
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -261,7 +277,13 @@ func (s *Server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 		return
 	}
 	since := s.Clock().Now().UTC().Add(-sessionAnswersOldest)
+	// A process that proved no observation yet has the horizon 0.
+	horizon = max(horizon, after.ID)
 	r, viewer, err := s.answersCursorViewer(r, caller)
+	passes := false
+	if err == nil {
+		passes, err = s.cursorMayPass(r.Context(), viewer, session, hidden, horizon)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -278,7 +300,10 @@ func (s *Server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 	if hidden {
 		change.Changed, change.Removed = []model.SessionAnswer{}, []model.SessionAnswerRef{}
 	}
-	answer.Cursor, answer.Changed, answer.Removed = change.Next.Cursor(), displaymodel.SessionAnswersWithTrees(change.Changed), change.Removed
+	if passes {
+		answer.Cursor = change.Next.Cursor()
+	}
+	answer.Changed, answer.Removed = displaymodel.SessionAnswersWithTrees(change.Changed), change.Removed
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	shapeSessionAnswers(reader, answer.Changed)
 	reader.Resolve()

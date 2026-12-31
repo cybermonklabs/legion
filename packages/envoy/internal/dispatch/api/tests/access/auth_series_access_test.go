@@ -53,11 +53,11 @@ func (r refusedGrants) Scan(...any) error {
 	return errGrantsRefused
 }
 
-// A read of a caller's grants (access.Resolve), or of what a viewer gained since an event
-// (access.GainedBetween), is timed by the context it is given, and a read that fails is timed as one
-// that answers. Two reads of 2 s each run in one request whose timer is open: one under a context that
-// dropped the timer, as a socket's checks and an agent's run do (withoutAuthTime), and one under the
-// request's own. The request spends 2 s.
+// A read of a caller's grants (access.Resolve), or of what a viewer gained or lost since an event
+// (access.GainedBetween, access.LossesSince), is timed by the context it is given, and a read that
+// fails is timed as one that answers. Two reads of 2 s each run in one request whose timer is open:
+// one under a context that dropped the timer, as a socket's checks and an agent's run do
+// (withoutAuthTime), and one under the request's own. The request spends 2 s.
 //
 // Controls: a hook that holds the timer it was installed with spends 4 s; a read that calls no hook
 // spends none.
@@ -73,6 +73,10 @@ func TestAReadOfACallersGrantsIsTimedByTheContextItIsGiven(t *testing.T) {
 		}},
 		{"what the viewer gained", func(ctx context.Context, q store.Queryer) error {
 			_, err := access.GainedBetween(ctx, q, model.Viewer{Person: "alice", Open: true}, 1, 2)
+			return err
+		}},
+		{"what the viewer lost", func(ctx context.Context, q store.Queryer) error {
+			_, err := access.LossesSince(ctx, q, model.Viewer{Person: "alice", Open: true, AnyPrivate: true}, 1)
 			return err
 		}},
 	} {

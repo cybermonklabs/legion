@@ -377,6 +377,68 @@ func TestAProjectThatAReaderGainsEndsItsAnswersCursor(t *testing.T) {
 	}
 }
 
+// A project that was public at the cursor gave its reader nothing after it, whatever hid it in
+// between: the list at the cursor held what the project held, and an event names each change since.
+func TestAProjectPublicAtTheAnswersCursorIsNoGain(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(*testing.T, *testserver.AnswersFixture){
+		"the reader is named": func(t *testing.T, f *testserver.AnswersFixture) {
+			testserver.SeedMember(t, f.Database, f.Deps, "bob@example.com", "full", "ANS")
+		},
+		"the project is made public again": func(t *testing.T, f *testserver.AnswersFixture) {
+			apitest.AccessWrite(t, f.Database, "make ANS public again", func(tx pgx.Tx) error {
+				_, _, err := access.SetVisibility(t.Context(), tx, f.Deps.Events, "ANS", model.ProjectPublic, model.BrowserActor("alice"))
+				return err
+			})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := testserver.NewAnswersFixture(t)
+			read := func(query string) *httptest.ResponseRecorder {
+				t.Helper()
+				return answersReadBy(t, f, "bob@example.com", query)
+			}
+			public, comment := commentAfterBobsCursor(t, f, read)
+			makeAnswersProjectPrivate(t, f)
+			private := requireAnswersChanged(t, "bob's after read while ANS is private", read("?after="+url.QueryEscape(public)))
+			change(t, f)
+			requireAnswersChanged(t, "bob's after read from the cursor of the public project", read("?after="+url.QueryEscape(public)), comment)
+			requireAnswersRefusal(t, "bob's after read from the cursor of the private project", read("?after="+url.QueryEscape(private)),
+				http.StatusConflict, "ANSWERS_CURSOR_STALE")
+		})
+	}
+}
+
+func commentAfterBobsCursor(t *testing.T, f *testserver.AnswersFixture, bobs func(query string) *httptest.ResponseRecorder) (cursor, comment string) {
+	t.Helper()
+	for _, person := range []string{"alice", "bob@example.com", "carol@example.com"} {
+		testserver.SeedMember(t, f.Database, f.Deps, person, "full", "")
+	}
+	f.Route(t, "session:"+apitest.AnswersSession)
+	first := apitest.WantStatus(t, "bob's first full read", bobs(""), http.StatusOK)
+	if cursor = apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, first).Cursor; cursor == "" {
+		t.Fatal("bob's first full read carries no cursor")
+	}
+	comment = f.Comment(t, map[string]any{"body": "The queue needs an index."}, "alice")
+	f.PublishOutbox(t)
+	f.CatchUpAnswers(t)
+	return cursor, comment
+}
+
+func requireAnswersChanged(t *testing.T, what string, response *httptest.ResponseRecorder, want ...string) (cursor string) {
+	t.Helper()
+	change := apitest.DecodeBody[displaymodel.SessionAnswersChanges](t, apitest.WantStatus(t, what, response, http.StatusOK))
+	var got []string
+	for _, item := range change.Changed {
+		got = append(got, item.ID)
+	}
+	if !slices.Equal(got, want) || len(change.Removed) != 0 {
+		t.Fatalf("%s names %v changed and %+v removed, want %v changed alone", what, got, change.Removed, want)
+	}
+	return change.Cursor
+}
+
 func commentOfAPrivateProject(t *testing.T, f *testserver.AnswersFixture) string {
 	t.Helper()
 	for _, person := range []string{"alice", "bob@example.com", "carol@example.com"} {

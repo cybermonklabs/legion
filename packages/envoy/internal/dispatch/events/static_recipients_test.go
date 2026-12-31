@@ -130,7 +130,7 @@ func TestARunWritesEachEventsDeliveryStateAndRecipientsAsQueueDoes(t *testing.T)
 		inserts  int
 	}{
 		{name: "one at a time, recipients recorded", broker: NewBroker().RecordRecipients(), queue: queueEach, recorded: true, inserts: 10},
-		{name: "in runs, recipients recorded", broker: NewBroker().RecordRecipients(), queue: (*OwnerAppender).QueueRun, recorded: true, inserts: 8},
+		{name: "in runs, recipients recorded", broker: NewBroker().RecordRecipients(), queue: (*OwnerAppender).QueueRun, recorded: true, inserts: 7},
 		{name: "in runs, recipients not recorded", broker: NewBroker(), queue: (*OwnerAppender).QueueRun, inserts: 3},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -158,8 +158,8 @@ func TestARunWritesEachEventsDeliveryStateAndRecipientsAsQueueDoes(t *testing.T)
 				comment(issue, "comment.created"), comment(issue, "comment.created"),
 				withdrawn, comment(issue, "comment.anchor_refreshed"),
 				comment(document, "comment.created"), comment(document, "comment.created"),
-				model.ProjectUpdated.New(project, alice, model.ProjectUpdatedEventPayload{}),
-				{ProjectKey: new("PP"), Type: "settings.spec_source.updated", Actor: alice, Payload: model.SpecSourceEventPayload{}},
+				model.SpecSourceUpdated.New(project, alice, model.SpecSourceEventPayload{}),
+				model.ProjectDefaultAssigneeUpdated.New(project, alice, model.ProjectDefaultAssigneeEventPayload{}),
 			}
 
 			log := &statementLog{}

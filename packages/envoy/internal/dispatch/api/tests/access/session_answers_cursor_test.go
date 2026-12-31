@@ -291,13 +291,11 @@ func TestAProjectGainedWhileAnAnswersReadWaitsForItsHorizonIsNotMissed(t *testin
 			t.Parallel()
 			fake := clocktest.New(time.Now())
 			f := newAnswersFixtureOn(t, fake)
-			comment := commentOfAPrivateProject(t, f)
 			token := ""
 			if kind == "full of a hidden session" {
-				apitest.SeedExec(t, f.Database, "place the session in ANS",
-					`insert into session_projects (session_id, project_key) values ($1, 'ANS')`, apitest.AnswersSession)
-				token = apitest.MintPersonalToken(t, f.Handler, "bob@example.com", "answers-reader", nil).Token
+				token = placeSessionInANSAndMintBobsToken(t, f)
 			}
+			comment := commentOfAPrivateProject(t, f)
 			before := apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, answersReadBy(t, f, "bob@example.com", ""))
 			if before.Cursor == "" || before.Total != 0 {
 				t.Fatalf("bob's read before he is named lists %d items with cursor %q, want none and a cursor", before.Total, before.Cursor)
@@ -311,33 +309,11 @@ func TestAProjectGainedWhileAnAnswersReadWaitsForItsHorizonIsNotMissed(t *testin
 			testserver.SeedMember(t, f.Database, f.Deps, "carol@example.com", "full", "ANS")
 			fake.Advance(time.Millisecond)
 			due := fake.Now().Add(core.ReferencesSinceWaitForTest)
-			read := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, "bob@example.com")
-			if token != "" {
-				read = apitest.BrokerRequest(t, http.MethodGet, target, nil, "Bearer "+token, "")
-			}
-			answered := apitest.StartResultRequest(f.Handler, read.WithContext(testwait.Context(t)))
+			answered := apitest.StartResultRequest(f.Handler, bobsRead(t, target, token).WithContext(testwait.Context(t)))
 			fake.AwaitArmedAt(t, "bob's read to wait for the event log's horizon", due)
 			testserver.SeedMember(t, f.Database, f.Deps, "bob@example.com", "full", "ANS")
 			release()
-
-			var response *httptest.ResponseRecorder
-			testwait.Until(t, "bob's read to answer once the held event write ended", func() (time.Time, bool) {
-				select {
-				case response = <-answered:
-					return fake.Now(), true
-				default:
-				}
-				fake.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
-					next := due
-					for _, at := range armed {
-						if at.After(now) && at.Before(next) {
-							next = at
-						}
-					}
-					return next, next.Before(due)
-				})
-				return fake.Now(), false
-			})
+			response := answerBefore(t, fake, due, answered)
 			if kind == "after" {
 				requireAnswersRefusal(t, "the after read that bob was named during", response, http.StatusConflict, "ANSWERS_CURSOR_STALE")
 				return
@@ -350,13 +326,125 @@ func TestAProjectGainedWhileAnAnswersReadWaitsForItsHorizonIsNotMissed(t *testin
 				if full.Cursor != "" || len(full.Items) != 0 {
 					t.Fatalf("the full read of the session that was hidden from bob's token at its admission lists %+v with cursor %q, want no item and no cursor", full.Items, full.Cursor)
 				}
-				return
+				again := httptest.NewRecorder()
+				f.Handler.ServeHTTP(again, bobsRead(t, target, token))
+				full = apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, apitest.WantStatus(t, "the token's next full read", again, http.StatusOK))
 			}
 			if full.Cursor == "" || len(full.Items) != 1 || full.Items[0].ID != comment {
 				t.Fatalf("the full read that bob was named during lists %+v with cursor %q, want comment %s and a cursor", full.Items, full.Cursor, comment)
 			}
 		})
 	}
+}
+
+// An after read that leaves out what a project holds, though the project was public at the read's
+// horizon, answers the cursor it was given: a cursor at the horizon would pass over what it left out,
+// since a later read takes a project that was public at its cursor for one its reader saw there. The
+// project is made private above a horizon that an open event write holds back, or bob's token, which
+// the session was hidden from at the read's admission, gains the project while the read waits.
+func TestAnAfterReadThatLeavesOutAProjectPublicAtItsHorizonKeepsItsCursor(t *testing.T) {
+	t.Parallel()
+	for _, gainedMeanwhile := range []bool{false, true} {
+		name := "the project is made private above the horizon"
+		if gainedMeanwhile {
+			name = "the hidden session's project is gained during the read"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(time.Now())
+			f := newAnswersFixtureOn(t, fake)
+			token := ""
+			if gainedMeanwhile {
+				token = placeSessionInANSAndMintBobsToken(t, f)
+			}
+			target := "/api/v1/agents/" + apitest.AnswersSession + "/answers"
+			read := func(query string) *httptest.ResponseRecorder {
+				t.Helper()
+				response := httptest.NewRecorder()
+				f.Handler.ServeHTTP(response, bobsRead(t, target+query, token))
+				return response
+			}
+			cursor, comment := commentAfterBobsCursor(t, f, read)
+			if passed := f.List(t, apitest.AnswersSession, "").Cursor; passed == "" || passed == cursor {
+				t.Fatalf("alice's read after the comment carries cursor %q, want one past bob's %q", passed, cursor)
+			}
+
+			if gainedMeanwhile {
+				makeAnswersProjectPrivate(t, f)
+			}
+			release := apitest.HoldEventWrite(t, f.Database)
+			if gainedMeanwhile {
+				testserver.SeedMember(t, f.Database, f.Deps, "carol@example.com", "full", "ANS")
+			} else {
+				makeAnswersProjectPrivate(t, f)
+			}
+			fake.Advance(time.Millisecond)
+			due := fake.Now().Add(core.ReferencesSinceWaitForTest)
+			after := "?after=" + url.QueryEscape(cursor)
+			answered := apitest.StartResultRequest(f.Handler, bobsRead(t, target+after, token).WithContext(testwait.Context(t)))
+			fake.AwaitArmedAt(t, "bob's after read to wait for the event log's horizon", due)
+			var response *httptest.ResponseRecorder
+			if gainedMeanwhile {
+				testserver.SeedMember(t, f.Database, f.Deps, "bob@example.com", "full", "ANS")
+				release()
+				response = answerBefore(t, fake, due, answered)
+			} else {
+				fake.Set(due)
+				response = testwait.Receive(t, "bob's after read, once its wait for the horizon ended", answered)
+				release()
+				testserver.SeedMember(t, f.Database, f.Deps, "bob@example.com", "full", "ANS")
+			}
+			if kept := requireAnswersChanged(t, "bob's after read that leaves the project out", response); kept != cursor {
+				t.Fatalf("bob's after read that leaves the project out answers cursor %q, want %q, the one it was given", kept, cursor)
+			}
+			requireAnswersChanged(t, "bob's next after read", read(after), comment)
+		})
+	}
+}
+
+func bobsRead(t *testing.T, target, token string) *http.Request {
+	t.Helper()
+	if token == "" {
+		return apitest.NewDispatchRequest(t, http.MethodGet, target, nil, "bob@example.com")
+	}
+	return apitest.BrokerRequest(t, http.MethodGet, target, nil, "Bearer "+token, "")
+}
+
+// placeSessionInANSAndMintBobsToken is called while ANS is public. A personal token reads a private
+// project only where its list names it, and a mint lists only what its maker sees.
+func placeSessionInANSAndMintBobsToken(t *testing.T, f *testserver.AnswersFixture) string {
+	t.Helper()
+	testserver.SeedMember(t, f.Database, f.Deps, "bob@example.com", "full", "")
+	apitest.SeedExec(t, f.Database, "place the session in ANS",
+		`insert into session_projects (session_id, project_key) values ($1, 'ANS')`, apitest.AnswersSession)
+	minted := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/me/agent-tokens",
+		map[string]any{"name": "answers-reader", "projects": []string{"ANS"}}, "bob@example.com")
+	return apitest.DecodeBody[apitest.AgentTokenResponse](t, apitest.WantStatus(t, "mint bob a token that lists ANS", minted, http.StatusCreated)).Token
+}
+
+// answerBefore moves the clock through the timers armed before due, where the read's wait for the
+// horizon ends, so an answer means that the horizon was proven.
+func answerBefore(t *testing.T, fake *clocktest.Fake, due time.Time, answered <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+	t.Helper()
+	var response *httptest.ResponseRecorder
+	testwait.Until(t, "bob's read to answer once the held event write ended", func() (time.Time, bool) {
+		select {
+		case response = <-answered:
+			return fake.Now(), true
+		default:
+		}
+		fake.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+			next := due
+			for _, at := range armed {
+				if at.After(now) && at.Before(next) {
+					next = at
+				}
+			}
+			return next, next.Before(due)
+		})
+		return fake.Now(), false
+	})
+	return response
 }
 
 // A cursor names its event by id and by created_at. Once the log was reset - its events above an

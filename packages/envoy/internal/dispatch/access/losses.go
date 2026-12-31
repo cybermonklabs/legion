@@ -28,7 +28,10 @@ func HiddenByVisibility(viewer model.Viewer, project string) bool {
 // now. It answers for each kind of change that a write of this package records
 // (recordProjectChanges, groupChangeEvent), so a new kind that takes a project from someone is
 // added here too.
+//
+// Under a context that carries a span (WithSpan), the call is inside it.
 func LossesSince(ctx context.Context, q store.Queryer, viewer model.Viewer, since int64) (Losses, error) {
+	defer Span(ctx)()
 	if SeesEveryRow(viewer) {
 		return Losses{}, nil
 	}
@@ -63,6 +66,10 @@ func LossesSince(ctx context.Context, q store.Queryer, viewer model.Viewer, sinc
 // group's change does not record whom it added, so each one of a group that holds the person counts. No
 // event records when a restricted member became a full one, so that gain is not told.
 //
+// An open viewer saw each project that was public at since, so no change of such a project gives it
+// one, whatever hid the project in between. The first change of the project's visibility after since
+// tells: only a public project is made private.
+//
 // Under a context that carries a span (WithSpan), the call is inside it.
 func GainedBetween(ctx context.Context, q store.Queryer, viewer model.Viewer, since, through int64) (bool, error) {
 	defer Span(ctx)()
@@ -70,6 +77,13 @@ func GainedBetween(ctx context.Context, q store.Queryer, viewer model.Viewer, si
 		return false, nil
 	}
 	person := ViewerPerson("$3")
+	publicAtSince := `coalesce((
+		select turned.payload->>'visibility' = '` + model.ProjectPrivate + `'
+		from events turned
+		where turned.id > $1 and turned.id <= e.id and turned.type = '` + model.ProjectAccessChangedEventType + `'
+			and turned.payload->>'change' = '` + model.AccessVisibilityChanged + `'
+			and turned.payload->>'project' = e.payload->>'project'
+		order by turned.id limit 1), false)`
 	var gained bool
 	if err := q.QueryRow(ctx, `
 		select exists (
@@ -82,6 +96,7 @@ func GainedBetween(ctx context.Context, q store.Queryer, viewer model.Viewer, si
 						or e.payload->>'change' = '`+model.AccessPersonAdded+`' and c.principal = `+person+`
 						or e.payload->>'change' = '`+model.AccessGroupAdded+`'
 							and `+person+` = any(`+admittedGroupMembersSQL("c.principal")+`)))
+					and not (`+ViewerFlag("$3", "open")+` and `+publicAtSince+`)
 				or e.type = '`+model.AccessGroupChangedEventType+`' and e.payload->>'change' in ('`+model.AccessGroupCreated+`', '`+model.AccessGroupUpdated+`')
 					and `+person+` = any(`+admittedGroupMembersSQL("e.payload->>'name'")+`)))
 	`, since, through, VisibilityArgument(viewer)).Scan(&gained); err != nil {
