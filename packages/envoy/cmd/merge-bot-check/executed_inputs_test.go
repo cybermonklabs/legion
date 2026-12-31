@@ -308,11 +308,6 @@ type executedLookups struct {
 	calls []string
 }
 
-func (l *executedLookups) Stat(name string) (fs.FileInfo, error) {
-	l.calls = append(l.calls, "Stat "+name)
-	return l.root.Stat(name)
-}
-
 func (l *executedLookups) Lstat(name string) (fs.FileInfo, error) {
 	l.calls = append(l.calls, "Lstat "+name)
 	return l.root.Lstat(name)

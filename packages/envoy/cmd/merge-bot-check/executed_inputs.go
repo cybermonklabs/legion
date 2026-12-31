@@ -36,16 +36,18 @@ f"{ROOT}/scripts/a.sh"; it does not join a path that the program builds from par
 os.path.join(ROOT, "scripts", "a.sh") gives only a.sh. Files lists each entry and each script it
 reached. A script reached through relative links inside the checkout is listed with the file
 that the links name, resolved one path step at a time as the system does, and that file's
-relative paths are followed too. A script reached through a link that leaves the checkout, on
-the file or on a directory of its path, is listed and not read, as is an absolute link inside
-the checkout. Data lists the other files under .github/ that a reached file names, leaving out
-.github/workflows/ and test files. Tools lists each label, with its repository, that a reached
-file passes to bazel run, read from one shell command (a Python list's strings are read
-together); failed-targets then needs --tools, the query of their inputs. Comments and message
-lines are not read. A named file that is missing is left out; a missing entry, or one that
-leaves the checkout, is an error. The scan reads text, not a run, so it can list a script that
-a run skips; failed-targets reads the Bazel files of the checkout's root (MODULE.bazel, .bazelrc
-and the like) on its own.
+relative paths are followed too. The command looks up no path past a link it has not resolved,
+so a runtime that follows a link out of a rooted lookup reads nothing outside the checkout. A
+script reached through a link that leaves the checkout, on the file or on a directory of its
+path, is listed and not read, as is an absolute link inside the checkout and a chain of links
+that does not end. Data lists the other files under .github/ that a reached file names, leaving
+out .github/workflows/ and test files, and also such a name whose link leaves the checkout.
+Tools lists each label, with its repository, that a reached file passes to bazel run, read from
+one shell command (a Python list's strings are read together); failed-targets then needs
+--tools, the query of their inputs. Comments and message lines are not read. A named file that
+is missing is left out; a missing entry, or one that leaves the checkout, is an error. The scan
+reads text, not a run, so it can list a script that a run skips; failed-targets reads the Bazel
+files of the checkout's root (MODULE.bazel, .bazelrc and the like) on its own.
 Exit status: 0 the file is written, 1 a file could not be read or written, 2 invalid arguments.`
 
 type executedInventory struct {
@@ -110,11 +112,12 @@ func runExecutedInputs(args []string, stdout, stderr io.Writer) int {
 }
 
 type executedTree interface {
-	Stat(name string) (fs.FileInfo, error)
 	Lstat(name string) (fs.FileInfo, error)
 	Readlink(name string) (string, error)
 	ReadFile(name string) ([]byte, error)
 }
+
+var errExecutedLinkOut = errors.New("a link on its path leads out of the workspace or never ends")
 
 func executedByCommand(workspace string, entries []string) (executedInventory, error) {
 	root, err := os.OpenRoot(workspace)
@@ -127,15 +130,12 @@ func executedByCommand(workspace string, entries []string) (executedInventory, e
 
 func executedInventoryOf(root executedTree, entries []string) (executedInventory, error) {
 	for _, entry := range entries {
-		info, err := root.Stat(entry)
+		_, info, err := executedResolve(root, entry)
 		if err != nil {
 			return executedInventory{}, fmt.Errorf("entry %s: %w", entry, err)
 		}
 		if !info.Mode().IsRegular() {
 			return executedInventory{}, fmt.Errorf("entry %s is not a regular file", entry)
-		}
-		if _, inside := executedRealPath(root, entry); !inside {
-			return executedInventory{}, fmt.Errorf("entry %s resolves outside the workspace", entry)
 		}
 	}
 	files, data, tools := map[string]bool{}, map[string]bool{}, map[string]bool{}
@@ -146,25 +146,19 @@ func executedInventoryOf(root executedTree, entries []string) (executedInventory
 		if files[file] || !filepath.IsLocal(file) {
 			continue
 		}
-		info, err := root.Stat(file)
-		if errors.Is(err, fs.ErrNotExist) {
+		real, info, err := executedResolve(root, file)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
 			continue
-		}
-		real, inside := executedRealPath(root, file)
-		if err != nil || !inside {
-			if executedLinkOut(root, file) {
-				files[file] = true
-				continue
-			}
-			if err == nil {
-				err = errors.New("it does not resolve inside the workspace")
-			}
+		case errors.Is(err, errExecutedLinkOut):
+			files[file] = true
+			continue
+		case err != nil:
 			return executedInventory{}, fmt.Errorf("stat %s: %w", file, err)
-		}
-		if !info.Mode().IsRegular() {
+		case !info.Mode().IsRegular():
 			continue
 		}
-		text, err := root.ReadFile(file)
+		text, err := root.ReadFile(real)
 		if err != nil {
 			return executedInventory{}, fmt.Errorf("read %s: %w", file, err)
 		}
@@ -187,8 +181,8 @@ func executedInventoryOf(root executedTree, entries []string) (executedInventory
 					queue = append(queue, candidate)
 				}
 				if strings.HasPrefix(candidate, ".github/") && !strings.HasPrefix(candidate, ".github/workflows/") && !executedScript(candidate) && !executedTest(candidate) {
-					info, err := root.Stat(candidate)
-					if err == nil && info.Mode().IsRegular() || err != nil && !errors.Is(err, fs.ErrNotExist) && executedLinkOut(root, candidate) {
+					_, info, err := executedResolve(root, candidate)
+					if err == nil && info.Mode().IsRegular() || errors.Is(err, errExecutedLinkOut) {
 						data[candidate] = true
 					} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
 						return executedInventory{}, fmt.Errorf("stat %s: %w", candidate, err)
@@ -294,7 +288,7 @@ func executedBoundary(c byte) bool {
 	return !executedWord(c) && !strings.ContainsRune("/.$-", rune(c))
 }
 
-func executedRealPath(root executedTree, name string) (string, bool) {
+func executedResolve(root executedTree, name string) (string, fs.FileInfo, error) {
 	var resolved []string
 	pending := strings.Split(name, "/")
 	for hops := 0; len(pending) > 0; {
@@ -305,7 +299,7 @@ func executedRealPath(root executedTree, name string) (string, bool) {
 			continue
 		case "..":
 			if len(resolved) == 0 {
-				return "", false
+				return "", nil, errExecutedLinkOut
 			}
 			resolved = resolved[:len(resolved)-1]
 			continue
@@ -313,31 +307,27 @@ func executedRealPath(root executedTree, name string) (string, bool) {
 		current := strings.Join(slices.Concat(resolved, []string{part}), "/")
 		info, err := root.Lstat(current)
 		if err != nil {
-			return "", false
+			return "", nil, err
 		}
 		if info.Mode()&fs.ModeSymlink == 0 {
 			resolved = append(resolved, part)
 			continue
 		}
 		if hops++; hops > 40 {
-			return "", false
+			return "", nil, errExecutedLinkOut
 		}
 		link, err := root.Readlink(current)
-		if err != nil || path.IsAbs(link) {
-			return "", false
+		if err != nil {
+			return "", nil, err
+		}
+		if path.IsAbs(link) {
+			return "", nil, errExecutedLinkOut
 		}
 		pending = slices.Concat(strings.Split(link, "/"), pending)
 	}
-	return strings.Join(resolved, "/"), true
-}
-
-func executedLinkOut(root executedTree, name string) bool {
-	for p := name; p != "." && p != "/"; p = path.Dir(p) {
-		if info, err := root.Lstat(p); err == nil && info.Mode()&fs.ModeSymlink != 0 {
-			return true
-		}
-	}
-	return false
+	real := path.Join(append([]string{"."}, resolved...)...)
+	info, err := root.Lstat(real)
+	return real, info, err
 }
 
 func executedShellCode(text string) []string {
