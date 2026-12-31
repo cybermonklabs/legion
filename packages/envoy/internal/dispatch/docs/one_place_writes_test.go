@@ -226,26 +226,31 @@ func TestAnAcceptCutsNoWordInTwo(t *testing.T) {
 func TestAnAcceptAndAnUploadTakeNothingOutOfTheFrontMatter(t *testing.T) {
 	t.Parallel()
 	service := newOnePlaceService(t)
-	for _, uploaded := range []bool{false, true} {
-		t.Run(fmt.Sprintf("an upload before the accept %t", uploaded), func(t *testing.T) {
-			d := newOnePlaceDocument(t, service, "---\ntitle: Demo\n---\n\nSee --- beta remains.\n\nTail.\n", "--- beta", onePlaceDelete)
-			before := liveTree(t, d.service, d.artifactID).Children[0]
-			d.peerEdits(t, deleteWords(0, "See --- "))
-			stands, left := "[beta] remains. | Tail.", " remains. | Tail."
-			if uploaded {
-				d.upload(t, "beta remains.", "Please wait\n\nbeta remains.")
-				stands, left = "Please wait | "+stands, "Please wait | "+left
-				d.requireDrawn(t, "after the upload", stands)
+	for _, front := range []struct{ name, text string }{{"a title", "---\ntitle: Demo\n---"}, {"nothing", "---\n---"}} {
+		for _, kind := range []onePlaceKind{onePlaceReplace, onePlaceDelete} {
+			for _, first := range []string{"nothing", "a settlement", "an upload"} {
+				t.Run(fmt.Sprintf("front matter with %s, %s, %s before the accept", front.name, kind.name, first), func(t *testing.T) {
+					d := newOnePlaceDocument(t, service, front.text+"\n\nSee --- beta remains.\n\nTail.\n", "--- beta", kind)
+					d.peerEdits(t, deleteWords(0, "See --- "))
+					above := ""
+					switch first {
+					case "a settlement":
+						d.settle(t)
+					case "an upload":
+						d.upload(t, "beta remains.", "Please wait\n\nbeta remains.")
+						above = "Please wait | "
+						d.requireDrawn(t, "after the upload", above+"[beta] remains. | Tail.")
+					}
+					if err := d.accept(model.Actor{Kind: "user", ID: "bob"}); err != nil {
+						t.Fatalf("accept %s: %v", kind.name, err)
+					}
+					d.requireDrawnUntilSettled(t, "after the accept", above+kind.with+" remains. | Tail.")
+					if after := liveTree(t, d.service, d.artifactID).Children[0]; after.Type != "frontmatter" || pmdoc.TextContent(after) != front.text {
+						t.Errorf("the document begins with the %s %q, want the front matter %q", after.Type, pmdoc.TextContent(after), front.text)
+					}
+				})
 			}
-			if err := d.accept(model.Actor{Kind: "user", ID: "bob"}); err != nil {
-				t.Fatalf("accept the delete: %v", err)
-			}
-			d.requireDrawnUntilSettled(t, "after the accept", left)
-			after := liveTree(t, d.service, d.artifactID).Children[0]
-			if after.Type != "frontmatter" || pmdoc.TextContent(after) != pmdoc.TextContent(before) {
-				t.Errorf("the front matter reads %q as %s, want %q", pmdoc.TextContent(after), after.Type, pmdoc.TextContent(before))
-			}
-		})
+		}
 	}
 }
 

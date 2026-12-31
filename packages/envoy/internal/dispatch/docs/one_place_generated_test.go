@@ -45,6 +45,9 @@ func TestOnePersonsEditsLeaveTheCommentOnItsOwnWords(t *testing.T) {
 		{"words of the quote in the paragraphs beside it, seed", func(t *testing.T) *onePlaceDocument {
 			return newOnePlaceDocument(t, service, "Intro.\n\nrisky blue\n\nblue sky\n\nskyline report.\n\nTail.\n", "blue sky", onePlaceOpenComment)
 		}, onePersonFault},
+		{"a rule under front matter, seed", func(t *testing.T) *onePlaceDocument {
+			return newOnePlaceDocument(t, service, "---\ntitle: Demo\n---\n\n--- up we go.\n\nTail.\n", "--- up", onePlaceOpenComment)
+		}, onePersonFault},
 		{"a column, seed", func(t *testing.T) *onePlaceDocument {
 			d := newOnePlaceText(t, service, "Intro.\n\n| h1 | h2 |\n| :--- | :--- |\n| a1 | blue sky |\n| a2 | red sea |\n\nOther.\n\nTail.\n")
 			d.anchorOnBlocks(t, onePlaceOpenComment, 4, 6)
@@ -142,7 +145,11 @@ func onePersonStep(chosen *rand.Rand, tree *pmdoc.Node, comment onePlaceAnchor) 
 		taken := take()
 		added := &pmdoc.Node{Type: "paragraph", Children: taken}
 		added.SetID(pmdoc.MintBlockID())
-		index := chosen.IntN(len(tree.Children) + 1)
+		first := 0
+		if tree.Children[0].Type == "frontmatter" {
+			first = 1
+		}
+		index := first + chosen.IntN(len(tree.Children)+1-first)
 		tree.Children = slices.Insert(tree.Children, index, added)
 		return fmt.Sprintf("cut %q and pasted it as block %d", taken[0].Text, index)
 	case 5:
