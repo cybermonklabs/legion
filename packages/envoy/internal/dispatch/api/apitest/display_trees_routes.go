@@ -367,7 +367,7 @@ func (place StoredTextPlace) Check(t *testing.T, read string, path StoredTextPat
 	if place.Piece {
 		markdown, as = pmdoc.PieceMarkdown(place.Text), "a piece"
 	}
-	want := SameShape(t, pmdoc.DisplayJSON(markdown, place.Mode))
+	want := SameShape(t, pmdoc.DisplayJSONWithout(markdown, place.Mode, nil))
 	if snippetFields[reflect.TypeOf(path.Entry.Row)] == path.Entry.Field {
 		want = SameShape(t, pmdoc.DisplaySnippetJSON(snippetMarkdown(place.Text), MarkStart, MarkEnd, place.Mode))
 	}
@@ -420,7 +420,7 @@ func ExpectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawM
 	payload, _ := event["payload"].(map[string]any)
 	add := func(object map[string]any, prefix, field string, mode pmdoc.DisplayMode) {
 		if text, ok := object[field].(string); ok && text != "" {
-			want[prefix+"."+field] = SameShape(t, pmdoc.DisplayJSON(text, mode))
+			want[prefix+"."+field] = SameShape(t, pmdoc.DisplayJSONWithout(text, mode, nil))
 		}
 	}
 	child := func(object map[string]any, name string) map[string]any {
@@ -458,7 +458,7 @@ func ExpectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawM
 		for index, raw := range selected {
 			if text, ok := raw.(string); ok && text != "" {
 				at := "payload.previous_answer.selected." + strconv.Itoa(index)
-				want[at] = SameShape(t, pmdoc.DisplayJSON(text, pmdoc.DisplayLatest))
+				want[at] = SameShape(t, pmdoc.DisplayJSONWithout(text, pmdoc.DisplayLatest, nil))
 			}
 		}
 	case "comment.created", "comment.edited":

@@ -29,10 +29,6 @@ func MessageStateTypes() []string { return slices.Clone(messageStateTypes) }
 
 var commentReceiptTypes = []string{"comment.delivery"}
 
-// CommentReceiptTypes are the event types the comment_deliveries shadow reads an attempt's
-// receipts from, in the order of the predicate of events_comment_receipts.
-func CommentReceiptTypes() []string { return slices.Clone(commentReceiptTypes) }
-
 // commentRewriteTypes and messageRewriteTypes are the events of a post's edit and of its delete.
 // From the time post_body_history began (postHistoryBegan), the transaction of each one writes one
 // post_body_history row, which keeps the body that the edit or the delete replaced.
@@ -42,8 +38,8 @@ var (
 )
 
 var (
-	commentStateList   = sqlList(commentStateTypes)
-	messageStateList   = sqlList(messageStateTypes)
+	commentStateList   = sqlList(CommentStateTypes())
+	messageStateList   = sqlList(MessageStateTypes())
 	commentRewriteList = sqlList(commentRewriteTypes)
 	movedRewriteList   = sqlList(slices.Concat(commentRewriteTypes, messageRewriteTypes))
 	commentReceiptList = sqlList(commentReceiptTypes)

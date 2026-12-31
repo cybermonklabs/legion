@@ -106,7 +106,6 @@ go_library(
         "//packages/envoy/cipherclient",
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
-        "//packages/envoy/consumernames",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/githubrate",
@@ -198,7 +197,6 @@ go_test(
         "nats_jetstream_pool",
         "postgres",
     ],
-    shard_check = False,  # keep
     shards = 112,  # keep
     shared_inner = True,  # keep
     tags = [
@@ -335,7 +333,6 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
-        "//packages/envoy/consumernames/pgstore",
         "//packages/envoy/contractshape",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/dispatchlog",

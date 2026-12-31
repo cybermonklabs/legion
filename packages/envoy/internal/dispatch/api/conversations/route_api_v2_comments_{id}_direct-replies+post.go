@@ -31,7 +31,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"follow_up. A process of a build that has no such route answers it as no route. " + definitionAnswerDescription,
 		Handler:     (&Server{Server: s}).answerDirectReply,
 		GoingExempt: core.GoingWriteNoToolYet,
-		Delegates:   core.DelegationDirectReplyForAPI,
+		Delegation:  core.DelegationDirectReplyForAPI,
 		Resource:    "direct-replies", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: DirectReplyInput{}},
 		Query: commentRepliesV2Query{},

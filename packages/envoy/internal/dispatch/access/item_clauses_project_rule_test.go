@@ -159,7 +159,7 @@ func reserveProjectRowNodes(ctx context.Context, t *testing.T, database *store.S
 		case graphstore.KindArtifact:
 			node = graphstore.ArtifactNode(id, project, "", who, at)
 		}
-		node.Parties = []string{graphstore.PartyPerson(author)}
+		node.Parties = []string{"person:" + author}
 		nodes = append(nodes, node)
 	}
 	if err := rows.Err(); err != nil {

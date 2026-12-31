@@ -437,6 +437,7 @@ go_test(
         "block_attribute_forms_test.go",
         "block_id_bound_test.go",
         "block_id_corpus_test.go",
+        "block_ids_hooks_test.go",
         "block_index_backlog_test.go",
         "block_index_event_log_reset_test.go",
         "block_index_fence_test.go",
@@ -940,10 +941,6 @@ go_test(
     race = "on",  # keep
     race_memory_limit_kb = 8388608,  # keep
     services = ["postgres_dispatch"],  # keep
-    shard_check_tags = [
-        "cpu:6",
-        "resources:memory:384",
-    ],  # keep
     shards = 63,  # keep
     tags = [
         "resources:memory:3900",
@@ -974,6 +971,7 @@ go_test(
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/writequeue",
