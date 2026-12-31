@@ -805,6 +805,15 @@ func TestWithdrawDefectAnswersEachCase(t *testing.T) {
 			statuses.credited = map[string][]dispatch.IssuePullRequest{statusRoot: {
 				{Repo: "acme/widgets", Number: 51, State: "closed"}, {Repo: "acme/widgets", Number: 52, State: "open"}}}
 		}, "Pull request acme/widgets#52 of " + statusRoot + " is open, and Dispatch shows no commit for it"},
+		{"whose closed pull request has beside it a merged one of the issue that no task names, whose commit Dispatch does not show", func(t *testing.T, _ *harness, statuses *statusRecorder) {
+			showDispatchPulls(statuses, nil, dispatchPull(51, "closed", unmergedHead))
+			statuses.credited = map[string][]dispatch.IssuePullRequest{statusRoot: {
+				{Repo: "acme/widgets", Number: 51, State: "closed"}, {Repo: "acme/widgets", Number: 52, State: "merged"}}}
+		}, "Pull request acme/widgets#52 of " + statusRoot + " merged, and Dispatch shows no commit for it"},
+		{"whose pull request Dispatch shows open under the old name a run named at the commit and closed under its new name, which Dispatch gives no order", func(t *testing.T, h *harness, statuses *statusRecorder) {
+			seedRunEndedAt(t, h, 51, unmergedHead)
+			showDispatchPulls(statuses, nil, renamedPull("acme/widgets", 51, "open", unmergedHead), renamedPull("acme/gadgets", 51, "closed", unmergedHead))
+		}, "Pull request acme/widgets#51 holds it and is open."},
 		{"whose commit no recorded pull request holds, a closed one of another commit beside it", func(t *testing.T, h *harness, _ *statusRecorder) {
 			seedHeadPullRequest(t, h, 51, record.PullRequestClosed, movedHead)
 		}, noPullRequest},
@@ -865,6 +874,19 @@ func TestWithdrawDefectAnswersEachCase(t *testing.T) {
 			says := refused(t, withdrawDefectAs(h, architect.grant(t), statusRoot, named, "not wanted"), http.StatusNotFound, "DEFECT_NOT_FOUND")
 			if want := id + " (unmerged_head, task default, commit " + unmergedHead + ")"; !strings.Contains(says, want) {
 				t.Errorf("the refusal says %q, want it to name %q", says, want)
+			}
+			stillLive(t, h)
+		})
+	}
+
+	for _, named := range []string{"999999", "list"} {
+		t.Run("the child's architect is refused DEFECT_WITHDRAW_NOT_OWNER the id "+named+" of no defect, and is told no defect of the issue", func(t *testing.T) {
+			t.Parallel()
+			h, _, _ := verifyingWithReason(t, nil)
+			architect := newLiveClaimIn(t, h, statusRoot, statusChild, claim.RoleArchitect)
+			says := refused(t, withdrawDefectAs(h, architect.grant(t), statusRoot, named, "not wanted"), http.StatusForbidden, "DEFECT_WITHDRAW_NOT_OWNER")
+			if strings.Contains(says, unmergedHead) || strings.Contains(says, string(record.DefectKindUnmergedHead)) {
+				t.Errorf("the refusal says %q, want it to name no defect of %s to an architect that does not own it", says, statusRoot)
 			}
 			stillLive(t, h)
 		})
