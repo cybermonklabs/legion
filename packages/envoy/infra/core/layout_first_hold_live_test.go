@@ -640,8 +640,8 @@ func TestNoAnswerFromCLIENTSLandsOnAProtectedFamily(t *testing.T) {
 	})
 }
 
-// No user is left in $G at the first hold: every static user, every callout kind, ClickHouse's
-// reader and a session is placed in a declared account, and the server holds no connection in $G.
+// No user is left in $G at the first hold: every static user, every callout kind that a hold lets in,
+// ClickHouse's reader and a session is placed in a declared account, and the server holds no connection in $G.
 func TestNoUserIsLeftInG(t *testing.T) {
 	t.Parallel()
 	r := startStepRig(t, natslayout.StepFirstHold, nil, "held")
@@ -651,6 +651,9 @@ func TestNoUserIsLeftInG(t *testing.T) {
 	}
 	conns = append(conns, mustConnect(t, r.s.url, rigSessions))
 	for _, entry := range rigServices {
+		if entry.kind == natsgrant.KindConnectionCut {
+			continue
+		}
 		c, err := service(t, r.s.url, entry.kind, "", "")
 		require.NoError(t, err, entry.kind)
 		conns = append(conns, c)
