@@ -1,0 +1,5 @@
+["TestCreatesGoOnBesideTheBoardMovesOfTheirProject"]	600
+["TestCreatesGoOnBesideTheBoardMovesOfTheirProject","both_in_the_previous_build"]	150
+["TestCreatesGoOnBesideTheBoardMovesOfTheirProject","both_in_this_build"]	150
+["TestCreatesGoOnBesideTheBoardMovesOfTheirProject","creates_in_the_previous_build_and_moves_in_this_one"]	150
+["TestCreatesGoOnBesideTheBoardMovesOfTheirProject","creates_in_this_build_and_moves_in_the_previous_one"]	150
