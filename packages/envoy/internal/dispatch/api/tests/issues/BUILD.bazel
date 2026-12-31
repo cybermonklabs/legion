@@ -1,6 +1,7 @@
 load("//bazel/go:defs.bzl", "go_test")
 load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skipped_tests", "test_parts")
 
+# gazelle:build_tags projection_native_parser
 # gazelle:build_tags testhooks
 
 go_test(
@@ -37,6 +38,7 @@ go_test(
     ],
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
     glob_test_srcs = True,
+    local_test_tags = ["projection_native_parser"],  # keep
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
     shards = 7,  # keep
@@ -98,6 +100,7 @@ go_test(
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/files/filestest",
         "//packages/envoy/internal/dispatch/goingplan",
+        "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphcensus/censustest",
         "//packages/envoy/internal/dispatch/graphstore",
@@ -126,6 +129,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/facts",
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
         "//packages/envoy/internal/dispatch/text",
@@ -151,7 +155,15 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_reearth_ygo//crdt",
-    ],
+    ] + select({
+        "@rules_go//go/platform:linux": [
+            "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
+            "@com_github_pganalyze_pg_query_go_v6//parser",
+            "@com_github_wasilibs_go_pgquery//parser",
+            "@org_golang_google_protobuf//proto",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 test_parts(
