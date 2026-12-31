@@ -17,7 +17,6 @@
 package sessionanswers
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -290,8 +289,11 @@ func queryAtCut(reader readerFlags) string {
 	), ` + itemSources(cutAnswerEvents, reader.commandOutcomes, cutSources) + itemRows("$5", true, reader) + itemOrder
 }
 
-var cutSources = sourceFilter{attempts: `(` + asof.PostsAttemptedTo("$1", deliveredSince) + `) picked
-		cross join lateral (select one.* from comment_deliveries one where one.comment_id = picked.comment_id offset 0)`}
+var cutSources = sourceFilter{mentions: onAttemptedPosts("cd"), failedReceipts: onAttemptedPosts("failed")}
+
+func onAttemptedPosts(attempt string) string {
+	return ` and ` + attempt + `.comment_id = any(array(` + asof.PostsAttemptedTo("$1", deliveredSince, "$4::timestamptz") + `))`
+}
 
 const deliveredSince = `$2 - interval '1 hour'`
 
@@ -309,16 +311,15 @@ var cutAnswerEvents = asof.AskEventsAtCut(`array(select id from answer_ids)`, `$
 // each delivery arm narrowed by filter (sourceFilter).
 // Only readers that can mark commands include failed receipts.
 func itemSources(answerEvents string, commandOutcomes bool, filter sourceFilter) string {
-	attempts := cmp.Or(filter.attempts, "comment_deliveries")
 	failedReceipts := `select null::text as id where false`
 	if commandOutcomes {
 		failedReceipts = `select distinct failed.comment_id::text as id
-		from ` + attempts + ` failed
+		from comment_deliveries failed
 		where failed.session_id = $1 and failed.state = 'failed' and failed.created_at >= ` + deliveredSince + filter.failedReceipts
 	}
 	return `mentioned as (
 		select cd.comment_id::text as id
-		from ` + attempts + ` cd
+		from comment_deliveries cd
 		where cd.session_id = $1 and cd.state in ` + model.DeliveryTakenStatesSQL + ` and cd.created_at >= ` + deliveredSince + filter.mentions + `
 	), answer_ids as (
 		select distinct id from reached_by_destination where type = 'ask.answered'
@@ -353,13 +354,12 @@ func itemSources(answerEvents string, commandOutcomes bool, filter sourceFilter)
 
 // sourceFilter narrows the delivery arms of itemSources, each to a condition appended to its where
 // clause: mentions to the mention arm's comment_deliveries cd, and failedReceipts to the failed
-// receipts' comment_deliveries failed. attempts is the from item both arms read where it is not the
-// whole table. The zero value narrows nothing, which the present statements of List take;
-// cutQueries read the attempts on the posts with an attempt to the session (cutSources), so a read
-// at a cut builds no attempt on another post; an after read narrows each to the items it touched
+// receipts' comment_deliveries failed. The zero value narrows nothing, which the present statements
+// of List take; cutQueries narrow both to the posts with an attempt to the session (cutSources), so a
+// read at a cut builds no attempt on another post; an after read narrows each to the items it touched
 // (touchedFilter).
 type sourceFilter struct {
-	mentions, failedReceipts, attempts string
+	mentions, failedReceipts string
 }
 
 const directCommandThread = `exists (

@@ -165,7 +165,12 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *tes
 		require.Equal(t, 1, strings.Count(withoutBarriers, own), "the render's subscribes of %s's account replies", listener)
 		withoutBarriers = strings.Replace(withoutBarriers, own, "", 1)
 	}
-	requireSameText(t, main, strings.Replace(strings.NewReplacer(reads, "]", replies, "").Replace(withoutBarriers), "  timeout: 2\n", "", 1))
+	defaultText := strings.Replace(strings.NewReplacer(reads, "]", replies, "").Replace(withoutBarriers), "  timeout: 2\n", "", 1)
+	if *updateStepGoldens {
+		require.NoError(t, os.WriteFile(filepath.Join("testdata", defaultRenderGolden), []byte(defaultText), 0o644))
+		main = defaultText
+	}
+	requireSameText(t, main, defaultText)
 	users, err := core.ConfUsers([]byte(text))
 	require.NoError(t, err)
 	for _, u := range users {

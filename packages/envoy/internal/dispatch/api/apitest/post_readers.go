@@ -81,6 +81,14 @@ func (s *KeptLaneStandIn) NextStoredMessage(_ context.Context, subject string, s
 	return bus.StoredMessage{}, natsgo.ErrMsgNotFound
 }
 
+func (s *KeptLaneStandIn) StoredMessageAt(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error) {
+	stored, err := s.NextStoredMessage(ctx, subject, seq)
+	if err == nil && stored.Sequence != seq {
+		return bus.StoredMessage{}, natsgo.ErrMsgNotFound
+	}
+	return stored, err
+}
+
 func (s *KeptLaneStandIn) NextKeptMessage(ctx context.Context, subject string, after uint64, searched bus.KeptSearch) (bus.StoredMessage, bus.KeptSearch, error) {
 	stored, err := s.NextStoredMessage(ctx, subject, after+1)
 	return stored, searched, err

@@ -373,11 +373,12 @@ func commentDeliveriesShadow(cut string) string {
 }
 
 // PostsAttemptedTo selects from comment_deliveries, the rows as they are now, the comment_id of
-// each post with an attempt to session created at or after since, once each. A read at a cut of one
-// session's posts looks up the attempts on each of them, and tests the session of what it built. It
-// misses none: an attempt whose receipt or reply names a session has that session on its
-// row ever after.
-func PostsAttemptedTo(session, since string) string {
+// each post with an attempt to session created from since to an hour after the cut (rowClockMargin),
+// once each. A read at a cut of one session's posts looks up the attempts on each of them, and tests
+// the session of what it built. It misses none: an attempt whose receipt or reply names a session
+// has that session on its row ever after.
+func PostsAttemptedTo(session, since, cut string) string {
 	return `select distinct sent.comment_id from public.comment_deliveries sent
-		where sent.session_id = ` + session + ` and sent.created_at >= ` + since
+		where sent.session_id = ` + session + ` and sent.created_at >= ` + since + `
+			and sent.created_at <= ` + cut + ` + ` + rowClockMargin
 }
