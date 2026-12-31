@@ -277,9 +277,12 @@ class ItemReads:
         return self._gone[key]
 
     def prefetch(self, keys, workers=PREFETCH_WORKERS):
-        """Read the items several at a time, so that the reads that follow come from memory or
-        the cache. A read that fails here is made again, in order, by the caller that needs it."""
+        """Read the items several at a time, or one at a time when the client has a pace, so that
+        the reads that follow come from memory or the cache. A read that fails here is made again,
+        in order, by the caller that needs it."""
         pending = [key for key in dict.fromkeys(keys) if key not in self._gone]
+        if getattr(self.client, "pace", 0) > 0:
+            workers = 1
         with ThreadPoolExecutor(max_workers=workers) as pool:
             list(pool.map(self._prefetch_one, pending))
 
