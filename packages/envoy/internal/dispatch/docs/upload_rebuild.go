@@ -53,6 +53,9 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 	if err := storeRetiredClients(ctx, op.tx, artifactID, retired); err != nil {
 		return nil, 0, err
 	}
+	if err := markSettlementPending(ctx, op.tx, []string{artifactID}, nil, false, true, nil, false); err != nil {
+		return nil, 0, err
+	}
 	fork, err := op.write.reseatRebuilt(seed, stored.generation+1)
 	if err != nil {
 		return nil, 0, err
@@ -80,15 +83,15 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 }
 
 type capRebuildWords struct {
-	noun                                          string
-	closeThen, afterAnswer, afterDeploy, readThen string
+	noun                             string
+	closeThen, afterAnswer, readThen string
 }
 
 func (kind capRebuildKind) words() capRebuildWords {
 	if kind == capRebuildEdit {
-		return capRebuildWords{"edit", closeThenEdit, editAfterAnswer, editAfterDeploy, readThenEdit}
+		return capRebuildWords{"edit", closeThenEdit, editAfterAnswer, readThenEdit}
 	}
-	return capRebuildWords{"upload", closeThenUpload, uploadAfterAnswer, uploadAfterDeploy, readThenUpload}
+	return capRebuildWords{"upload", closeThenUpload, uploadAfterAnswer, readThenUpload}
 }
 
 func capRebuildRefused(kind capRebuildKind, cause string) error {
@@ -99,8 +102,6 @@ func capRebuildRefused(kind capRebuildKind, cause string) error {
 		next = words.closeThen
 	case roomOwnerUnanswered, roomOwnerCutOff:
 		next, refusal = words.afterAnswer, fmt.Errorf("%w: %w", ErrDocumentLive, ErrDocumentTooLarge)
-	case roomOtherBuild:
-		next = words.afterDeploy
 	}
 	return fmt.Errorf("%w: this %s would leave the document's live state past the %d items ygo decodes in one update, because that state keeps every item the document's earlier versions deleted. An %s removes those items only while no Dispatch process may hold a room of the document, and the document %s. %s",
 		refusal, words.noun, maxUpdateItems, words.noun, cause, next)

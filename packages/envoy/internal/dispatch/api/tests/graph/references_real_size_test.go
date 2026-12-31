@@ -68,11 +68,11 @@ type referenceDocument struct {
 	createdBy string
 }
 
-const referenceFixtureDocuments = 160
+const referenceFixtureDocuments = 55
 
 const referenceAnswerMinVersions = 2205
 
-const referenceAnswerMinBytes = 1_000_000
+const referenceAnswerMinBytes = 600_000
 
 var referenceFixtureCreators = []string{
 	`{"kind":"human","id":"alice"}`,

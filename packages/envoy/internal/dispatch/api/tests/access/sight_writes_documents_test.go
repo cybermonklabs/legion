@@ -193,6 +193,7 @@ func (w *sightWalk) documents(writer sightCaller) {
 				ask("a decision kept", post, v+"/artifacts/{id}/blocks/{block_id}/keep", v+"/artifacts/"+choices+"/blocks/keep-"+short+"/keep", map[string]any{"text_sha256": sum})
 			} else {
 				ask("a decision kept", put, v+"/issues/{key}/decisions/{block_id}/state", on+"/decisions/keep-"+short+"/state", map[string]any{"state": "kept", "text_sha256": sum})
+				ask("a document's decision kept", put, v+"/artifacts/{id}/decisions/{block_id}/state", v+"/artifacts/"+choices+"/decisions/keep-"+short+"/state", map[string]any{"state": "kept", "text_sha256": sum})
 			}
 		} else {
 			w.t.Errorf("seed a decision of the visible issue: %d %.400s", chosen.Code, chosen.Body.String())
@@ -201,12 +202,17 @@ func (w *sightWalk) documents(writer sightCaller) {
 		lens := ask("a lens whose verdict cites a hidden issue", post, v+"/issues/{key}/lenses", on+"/lenses", map[string]any{"on": "dispatch://" + visible + "/spec", "kind": graphstore.LensKindPreMortem,
 			"verdict": "It holds." + cite, "findings": []string{"It takes an hour." + cite}})
 		address := sightMadeAt(lens, "address")
-		if first && address != "" {
+		if address != "" {
 			nodes := v + "/issues/{key}/nodes/{id}"
 			ask("a finding of that lens", post, nodes+"/findings", on+apitest.NodePath(address, "findings"), map[string]any{"text": "It takes two hours." + cite})
 			ask("a risk of that lens", post, v+"/issues/{key}/risks", on+"/risks", map[string]any{"lens": address, "heading": "It locks." + cite, "early_warning": "Writes queue." + cite, "prevention": "Build it first." + cite})
-			ask("that lens proposed", post, nodes+"/state", on+apitest.NodePath(address, "state"), map[string]any{"state": graphstore.StateProposed})
-			ask("that lens settled", post, nodes+"/settle", on+apitest.NodePath(address, "settle"), map[string]any{})
+			if first {
+				ask("that lens proposed", post, nodes+"/state", on+apitest.NodePath(address, "state"), map[string]any{"state": graphstore.StateProposed})
+				ask("that lens settled", post, nodes+"/settle", on+apitest.NodePath(address, "settle"), map[string]any{})
+			} else {
+				ask("that lens proposed", put, nodes+"/state", on+apitest.NodePath(address, "state"), map[string]any{"state": graphstore.StateProposed})
+				ask("that lens settled", put, nodes+"/state", on+apitest.NodePath(address, "state"), map[string]any{"state": graphstore.StateSettled})
+			}
 			if hiddenLens != "" {
 				pair("that lens laid to a hidden lens", post, nodes+"/pointers", on+apitest.NodePath(address, "pointers"), map[string]any{"kind": "triggered_by", "action": "append", "to": "dispatch://lens/" + hiddenLens})
 			}

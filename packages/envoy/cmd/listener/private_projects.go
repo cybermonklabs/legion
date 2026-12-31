@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -64,7 +65,7 @@ import (
 // route writes in place of the 403, counted under its cause (registrationRefusals), and which the
 // client retries: the retryable 503 of a release that failed (writeEdgeReleaseRefusal,
 // edge_release_failed or edge_bus_unavailable), private_projects_unknown where the rule could not
-// judge the stored topics for want of a list it may act on (refusedTopics' one error), and, for a
+// judge the session's role claims or its stored topics for want of a list it may act on, and, for a
 // read, a removal, a filter repair or a known-session record write that failed, whatever its cause
 // - a consumer update the listener's grant denied included, which the store's answer would make a
 // 403 the client never retries - registration_repair_failed, 503 with Retry-After: 1
@@ -473,6 +474,20 @@ func (p *privateProjects) current() ([]string, bool) {
 	return view.projects, true
 }
 
+func (p *privateProjects) visibilityList() visible.PrivateList {
+	if p == nil {
+		return visible.PrivateList{State: visible.ListWhole}
+	}
+	view := p.fresh()
+	switch {
+	case view == nil:
+		return visible.PrivateList{State: visible.ListUnread}
+	case view.absent:
+		return visible.PrivateList{State: visible.ListAbsent}
+	}
+	return visible.PrivateList{State: visible.ListWhole, Projects: view.projects}
+}
+
 func (p *privateProjects) unknown() int64 {
 	if _, ok := p.current(); ok {
 		return 0
@@ -485,11 +500,6 @@ func (p *privateProjects) absent() int64 {
 		return 1
 	}
 	return 0
-}
-
-func (p *privateProjects) present() bool {
-	view := p.fresh()
-	return view != nil && !view.absent
 }
 
 func (p *privateProjects) run(ctx context.Context, ticks <-chan time.Time) {
@@ -703,6 +713,13 @@ func (h *privateHold) over(sessionID string) *privateHold {
 		return h
 	}
 	return h.asIssued()
+}
+
+func (p *privateProjects) holdNaming(projects []string) *privateHold {
+	if p == nil {
+		return nil
+	}
+	return &privateHold{allowed: projects, issued: projects, source: p}
 }
 
 func (h *privateHold) refuses(project string) (bool, error) {

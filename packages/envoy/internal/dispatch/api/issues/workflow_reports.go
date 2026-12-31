@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
@@ -701,7 +702,7 @@ func readRunReportAccess(ctx context.Context, q core.Queryer, writer core.IssueW
 	if err != nil {
 		return "", err
 	}
-	if teamIssue != "" && writer.CallerProject != teamProject {
+	if teamIssue != "" && !writer.CallerProject.Is(teamProject) {
 		return "", core.ErrReportSession
 	}
 	if teamProject != "" {
@@ -891,7 +892,7 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if write.teamIssue != "" && write.writer.CallerProject != write.teamProject {
+	if write.teamIssue != "" && !write.writer.CallerProject.Is(write.teamProject) {
 		return nil, core.ErrReportSession
 	}
 	author, err := reportSubmitter(r, write.writer, write.executingProject(), input, launch.Session)
@@ -1245,9 +1246,14 @@ func (s *Server) readRunReport(w http.ResponseWriter, r *http.Request, point cor
 			s.WriteHandlerError(w, r, errors.New("the request key has no original report answer"))
 			return
 		}
-		receipt = *point.Answer
+		core.WriteJSON(w, http.StatusOK, *point.Answer)
+		return
 	}
-	core.WriteJSON(w, http.StatusOK, receipt)
+	read := core.RunReportRead{Receipt: receipt}
+	reader := s.ReadDisplayTrees(ctx, texttrees.Wanted(r))
+	core.ShapeHandoffBody(reader, read.Body, &read.FieldTrees)
+	reader.Resolve()
+	core.WriteJSON(w, http.StatusOK, read)
 }
 
 func checkReportReplayBinding(ctx context.Context, pool *store.Pool, input report.Submission, receipt report.Receipt) error {

@@ -48,7 +48,7 @@ var sightDecisions = map[string]sightDecision{
 		"dispatch://INFRA-7181/comment/d4a2cffa-2334-4070-89b4-b82988372000"},
 	sightItemKind: {"the id of something hidden other than an agent, where it is the whole value",
 		"dispatch://INFRA-7181/comment/c15e2cec-628d-4c75-8cf3-a94a9aac2d16"},
-	sightOpenKind: {"that something hidden is there, where the answer holds no word and no id of it, until the repair is on main: #18327 for a mark (/me/marks/{kind}/{id}), #19002 for the state of a run (/going-runs/{id}/state)",
+	sightOpenKind: {"that something hidden is there, where the answer holds no word and no id of it, until the repair is on main",
 		"dispatch://INFRA-7181/comment/7f7848dd-93d7-447e-99a8-cf6ca96e329d, and for a mark dispatch://INFRA-7181/comment/ccb48454-1910-43d1-b1bf-7f404560179b"},
 	sightCountedKind: {"that something hidden from the reader still counts in what a write may do",
 		"dispatch://INFRA-10018/spec@v8"},

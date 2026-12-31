@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -157,6 +158,7 @@ func TestEveryCurrentStoreReadRunsThroughTheTupleIndexes(t *testing.T) {
 	requireIndexSetOfTheFirstMigration(t)
 	database := storetest.Open(t)
 	pool := database.Pool
+	facts.LetRowsDiffer(t, pool)
 	requireIndexSetInTheCatalog(t, ctx, pool)
 	seedTupleLog(t, ctx, pool)
 	writeProbeTuples(t, ctx, pool)
@@ -1290,6 +1292,14 @@ var laterGraphTuplesIndexes = []laterGraphTuplesIndex{
 		},
 		migration:        "20261228224100_graph_tuples_requirement_check_in.up.sql",
 		aheadOfItsReader: "graph_edges' arm of requirements and checks, which the next change of INFRA-1253 adds",
+	},
+	{
+		requiredGraphIndex: requiredGraphIndex{
+			name: "graph_tuples_person_nodes_in", table: "graph_tuples",
+			keys:      "to_kind, to_id, kind, from_kind, from_id, seq desc) include (asserted",
+			predicate: "(to_kind = 'session' and kind = 'delivered_to') or (to_kind = 'person' and kind in ('alias_of', 'authored_by'))",
+		},
+		migration: "20261231110458_graph_tuples_person_nodes_in.up.sql",
 	},
 }
 
