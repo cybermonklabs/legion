@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  With `DISPATCH_SEARCH_KEYWORD_LIST=one`, the rows that a search scores one by one no longer gather
+  while segments of a keyword index are joined. Those are the rows that `pg_textsearch` still holds in
+  memory, and a `worker` process writes them into the index. Until now that write-out waited for the
+  join that ran, up to 4 minutes. It is now a job of its own, `search index write-out`, with
+  the lease `search-index-write-out`, and runs beside the join. A save, a write-out or a `VACUUM` no
+  longer joins segments itself: the job `search index compaction` sets the option `compaction` of each
+  keyword index to `manual` and makes all the joins. It needs no setting, no more connections and no
+  more lease callers. **Run `legion-envoy-v74.1.0` or later on every server first**: an
+  earlier release takes an index with that option for a changed one and builds all nine again at each
+  start. Before a rollback to an earlier release, stop the `worker` processes and run
+  `alter index <name> reset (compaction)` for each `bm25` index of `search_items`.
+time: 2026-12-31T17:00:00Z
+custom:
+  Issue: INFRA-7302

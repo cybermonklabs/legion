@@ -336,6 +336,7 @@ func TestAStepOnProcessIsReadyOverAMissingPartitionAndItsFirstStoreMakesIt(t *te
 	env := stepEnvironment(t, database)
 	env["DISPATCH_TEXT_TREE_FILL"] = "off"
 	version := migrateWithoutThisVersionsPartition(t, database, env)
+	leaveSearchIndexJoinsToSteps(t, database)
 	assertNoDDL := installDDLWitness(t, database)
 	catalog := publicCatalog(t, database)
 	process := stepProcess(t, database, env)

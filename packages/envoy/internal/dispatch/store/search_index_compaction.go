@@ -34,10 +34,11 @@ const SearchIndexStepTimeout = 4 * time.Minute
 
 // SearchIndexStepLockTimeout bounds each lock wait of a step, of which two matter.
 //
-// The first is for the lock under which pg_textsearch joins an index's segments. A write that
-// spills can join under it too, until the role's default ends that write (RoleStatementTimeout),
-// so a step waits longer than the longest write: PostgreSQL gives the lock to a step that already
-// waits before any later write can try for it. A step that waits in vain gives up
+// The first is for the lock under which pg_textsearch joins an index's segments. Until an index
+// leaves its joins to the steps (LeaveSearchIndexJoinsToSteps), a write that spills can join under it
+// too, until the role's default ends that write (RoleStatementTimeout), so a step waits longer than
+// the longest write: PostgreSQL gives the lock to a step that already waits before any later write
+// can try for it. A step that waits in vain gives up
 // (ErrSearchIndexStepBusy), and a later one tries again. It leaves the index to a VACUUM or an
 // ANALYZE that has the lock or waits for it (searchIndexVacuumed).
 //
@@ -55,9 +56,17 @@ const SearchIndexStepApplicationName = "dispatch-search-index-compaction"
 
 const searchIndexCompactionLease = "search-index-compaction"
 
-// ErrSearchIndexStepHeld is CompactSearchIndex's answer where another session holds the lease of
-// the steps, as another process's step does. It joined nothing.
-var ErrSearchIndexStepHeld = errors.New("another session holds the lease " + searchIndexCompactionLease + ", so this step joins nothing")
+// SearchIndexWriteOutApplicationName is to the write-out of an index (WriteOutSearchIndexes) what
+// SearchIndexStepApplicationName is to a step, and goes with a lease of its own. So a write-out and a
+// step run beside each other.
+const SearchIndexWriteOutApplicationName = "dispatch-search-index-write-out"
+
+const searchIndexWriteOutLease = "search-index-write-out"
+
+// ErrSearchIndexStepHeld is the answer of CompactSearchIndex and WriteOutSearchIndexes where another
+// session holds the lease of that work, as another process's does. A step joined nothing, and a
+// write-out cleared no note.
+var ErrSearchIndexStepHeld = errors.New("another session holds the lease of this work on the search indexes")
 
 // ErrSearchIndexStepBusy is CompactSearchIndex's answer where the step waited
 // SearchIndexStepLockTimeout for a lock before it began a join.
@@ -74,10 +83,12 @@ var ErrSearchIndexStepBesideVacuum = errors.New("a VACUUM of search_items works 
 // than a quarter past its lock timeout had worked before it waited.
 var ErrSearchIndexStepCut = errors.New("a search index compaction step was cut off and lost its join")
 
-// SearchIndexLevels is one bm25 index of search_items: its name, and its segments at each level.
+// SearchIndexLevels is one bm25 index of search_items: its name, its segments at each level, and
+// whether a write that spills joins some of them itself (LeaveSearchIndexJoinsToSteps).
 type SearchIndexLevels struct {
-	Index  string
-	Levels []int32
+	Index         string
+	Levels        []int32
+	JoinsInWrites bool
 }
 
 const searchIndexNamesQuery = `
@@ -102,15 +113,56 @@ func (s *Store) SearchIndexNames(ctx context.Context) ([]string, error) {
 	return names, nil
 }
 
-// SearchIndexLevels counts the segments of the bm25 index of search_items named index. It reads one
-// page of the index. Each index has a statement of its own, so one that cannot be counted hides the
-// counts of no other.
+// searchIndexJoinsInWrites is the SQL condition that a write that spills into the bm25 index c, a row of
+// pg_class, joins segments: by its option compaction, or by pg_textsearch's default without one.
+const searchIndexJoinsInWrites = `coalesce((
+	       select lower(o.option_value) from pg_options_to_table(c.reloptions) o where o.option_name = 'compaction'), 'inline') = 'inline'`
+
+const searchIndexLevelsQuery = `
+	select bm25_level_counts($1::text::regclass), ` + searchIndexJoinsInWrites + `
+	  from pg_class c
+	 where c.oid = $1::text::regclass`
+
+// SearchIndexLevels counts the segments of the bm25 index of search_items named index, and reads
+// whether it joins them in its writes. It reads one page of the index. Each index has a statement of
+// its own, so one that cannot be counted hides the counts of no other.
 func (s *Store) SearchIndexLevels(ctx context.Context, index string) (SearchIndexLevels, error) {
 	read := SearchIndexLevels{Index: index}
-	if err := s.Pool.QueryRow(ctx, searchIndexLevelCountsQuery, index).Scan(&read.Levels); err != nil {
+	if err := s.Pool.QueryRow(ctx, searchIndexLevelsQuery, index).Scan(&read.Levels, &read.JoinsInWrites); err != nil {
 		return read, fmt.Errorf("count the segments of %s: %w", index, err)
 	}
 	return read, nil
+}
+
+const beginSearchIndexOptionQuery = "begin; set local lock_timeout = '500ms'"
+
+// LeaveSearchIndexJoinsToSteps sets the option compaction of the bm25 index of search_items named index
+// to manual, so that no save, write-out or VACUUM joins its segments any more and only a step does
+// (CompactSearchIndex). A write-out that joins can take minutes, and the notes gather meanwhile.
+//
+// The change takes SHARE UPDATE EXCLUSIVE on the index alone, which no save, search or step conflicts
+// with. Another change of the index's options does, and a REINDEX CONCURRENTLY: behind one of them it
+// gives up after half a second and answers no error, since the caller asks again (JoinsInWrites).
+//
+// The index builder passes over the option (searchIndexCompactionOptionSQL), so it does not build the
+// index again. A release before legion-envoy-v74.1.0 would, at each start.
+func (s *Store) LeaveSearchIndexJoinsToSteps(ctx context.Context, index string) error {
+	ctx = poolguard.WithTransactionTracking(ctx)
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: beginSearchIndexOptionQuery})
+	if err != nil {
+		return fmt.Errorf("begin the change of an option of %s: %w", index, err)
+	}
+	defer tx.Rollback(ctx)
+	switch _, err := tx.Exec(ctx, "alter index "+pgx.Identifier{index}.Sanitize()+" set (compaction = 'manual')"); {
+	case ReadSQLState(err).Is(pgerrcode.LockNotAvailable):
+		return nil
+	case err != nil:
+		return fmt.Errorf("leave the joins of %s to the steps: %w", index, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit the change of an option of %s: %w", index, err)
+	}
+	return nil
 }
 
 // SearchIndexOwesJoin is whether a step would join segments of the bm25 index of search_items named
@@ -177,7 +229,7 @@ const searchIndexStepQuery = `
 // off answers the levels it left as well (ErrSearchIndexStepCut).
 func (s *Store) CompactSearchIndex(ctx context.Context, index string) (step SearchIndexStep, err error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
-	tx, lockTimeout, err := s.beginSearchIndexStep(ctx, index)
+	tx, lockTimeout, err := s.beginSearchIndexStep(ctx, index, SearchIndexStepApplicationName, searchIndexCompactionLease)
 	if err != nil {
 		return step, err
 	}
@@ -214,15 +266,15 @@ func (s *Store) CompactSearchIndex(ctx context.Context, index string) (step Sear
 	return step, nil
 }
 
-func (s *Store) beginSearchIndexStep(ctx context.Context, index string) (tx pgx.Tx, lockTimeout time.Duration, err error) {
+func (s *Store) beginSearchIndexStep(ctx context.Context, index, application, lease string) (tx pgx.Tx, lockTimeout time.Duration, err error) {
 	lockTimeout = cmp.Or(s.searchIndexStepLockTimeout, SearchIndexStepLockTimeout)
-	tx, err = s.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: "begin; set local application_name = " + QuoteLiteral(SearchIndexStepApplicationName) +
+	tx, err = s.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: "begin; set local application_name = " + QuoteLiteral(application) +
 		"; " + StatementTimeoutSetting(cmp.Or(s.searchIndexStepTimeout, SearchIndexStepTimeout)) +
 		"; set local lock_timeout = " + strconv.FormatInt(AtLeastMilliseconds(lockTimeout), 10)})
 	if err != nil {
 		return nil, lockTimeout, fmt.Errorf("begin a step of %s: %w", index, err)
 	}
-	held, err := duty.TryTransactionLease(ctx, tx, searchIndexCompactionLease)
+	held, err := duty.TryTransactionLease(ctx, tx, lease)
 	if err == nil && !held {
 		err = ErrSearchIndexStepHeld
 	}
@@ -272,7 +324,7 @@ func (s *Store) SearchItemsUnwritten(ctx context.Context) (unwritten SearchItems
 }
 
 const searchIndexesSavedIntoQuery = `
-	select c.relname
+	select c.relname, ` + searchIndexJoinsInWrites + `
 	  from pg_index i
 	  join pg_class c on c.oid = i.indexrelid
 	  join pg_am a on a.oid = c.relam
@@ -300,9 +352,13 @@ const clearSearchItemsUnwrittenQuery = `
 // written out, and its error is returned. The indexes of the names hold no text that a note stands
 // for, so one of them that fails is logged and keeps no note.
 //
-// Each index is written out in a transaction of its own, under the lease and the limits of
-// CompactSearchIndex, and that transaction writes no row. The notes go in a transaction of their own.
-// Where another session holds the lease it returns ErrSearchIndexStepHeld and clears nothing.
+// Before it writes an index out it leaves that index's joins to the steps (LeaveSearchIndexJoinsToSteps),
+// since a write-out that joins can take minutes.
+//
+// Each index is written out in a transaction of its own, with the limits of CompactSearchIndex and the
+// lease search-index-write-out, and that transaction writes no row. So a write-out does not wait for a
+// step. The notes go in a transaction of their own. Where another session holds the lease it returns
+// ErrSearchIndexStepHeld and clears nothing.
 //
 // The clearing passes over a note that a save holds. To wait for it could end in a deadlock, since
 // that save can wait for a note that the clearing holds.
@@ -311,19 +367,30 @@ func (s *Store) WriteOutSearchIndexes(ctx context.Context, unwritten SearchItems
 	if err != nil {
 		return fmt.Errorf("read the bm25 indexes that take writes: %w", err)
 	}
-	indexes, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	type savedInto struct {
+		Name          string
+		JoinsInWrites bool
+	}
+	indexes, err := pgx.CollectRows(rows, pgx.RowToStructByPos[savedInto])
 	if err != nil {
 		return fmt.Errorf("read the bm25 indexes that take writes: %w", err)
 	}
 	var failed, busy error
 	for _, index := range indexes {
-		named := strings.HasPrefix(index, searchNameIndexPrefix)
-		switch err := s.writeOutSearchIndex(ctx, index); {
+		var err error
+		if index.JoinsInWrites {
+			err = s.LeaveSearchIndexJoinsToSteps(ctx, index.Name)
+		}
+		if err == nil {
+			err = s.writeOutSearchIndex(ctx, index.Name)
+		}
+		named := strings.HasPrefix(index.Name, searchNameIndexPrefix)
+		switch {
 		case err == nil, named && errors.Is(err, ErrSearchIndexStepBusy):
 		case ctx.Err() != nil, errors.Is(err, ErrSearchIndexStepHeld):
 			return err
 		case named:
-			slog.Error(searchNameIndexNotWrittenLine, "index", index, "error", err)
+			slog.Error(searchNameIndexNotWrittenLine, "index", index.Name, "error", err)
 		case errors.Is(err, ErrSearchIndexStepBusy):
 			busy = err
 		default:
@@ -341,7 +408,7 @@ func (s *Store) WriteOutSearchIndexes(ctx context.Context, unwritten SearchItems
 
 func (s *Store) writeOutSearchIndex(ctx context.Context, index string) error {
 	ctx = poolguard.WithTransactionTracking(ctx)
-	tx, lockTimeout, err := s.beginSearchIndexStep(ctx, index)
+	tx, lockTimeout, err := s.beginSearchIndexStep(ctx, index, SearchIndexWriteOutApplicationName, searchIndexWriteOutLease)
 	if err != nil {
 		return err
 	}
@@ -349,6 +416,11 @@ func (s *Store) writeOutSearchIndex(ctx context.Context, index string) error {
 	started := time.Now()
 	if _, err := tx.Exec(ctx, writeOutSearchIndexQuery, index); err != nil {
 		return errors.Join(searchIndexStepEnd(ctx, err, time.Since(started), lockTimeout), fmt.Errorf("write %s out: %w", index, err))
+	}
+	if s.beforeSearchIndexStepCommit != nil {
+		if err := s.beforeSearchIndexStepCommit(ctx, tx); err != nil {
+			return err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the write-out of %s: %w", index, err)
