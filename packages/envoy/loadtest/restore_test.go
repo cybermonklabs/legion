@@ -64,7 +64,7 @@ var restoreDumpParts struct {
 	parts map[string][]byte
 }
 
-func writeRestoreTestDump(t *testing.T, snapshot time.Time) restoreTestDump {
+func openRestoreTestSource(t *testing.T) (*store.Store, string) {
 	t.Helper()
 	source := storetest.OpenFilled(t, storetest.Filled{Key: "loadtest-restore-source", Fill: func(_ context.Context, source *store.Store) error {
 		seedRestoreTestSource(t, source)
@@ -73,6 +73,13 @@ func writeRestoreTestDump(t *testing.T, snapshot time.Time) restoreTestDump {
 		}
 		return nil
 	}})
+	_, server := restoreTestServer(t)
+	return source, testdb.DatabaseURL(server, source.Pool.Config().ConnConfig.Database)
+}
+
+func writeRestoreTestDump(t *testing.T, snapshot time.Time) restoreTestDump {
+	t.Helper()
+	source, srcDSN := openRestoreTestSource(t)
 	dir := t.TempDir()
 	for name, raw := range restoreTestDumpParts(t, source) {
 		path := filepath.Join(dir, name)
@@ -88,8 +95,7 @@ func writeRestoreTestDump(t *testing.T, snapshot time.Time) restoreTestDump {
 	manifest["started_at"] = snapshot.Add(-time.Minute).UTC().Format(time.RFC3339)
 	manifest["finished_at"] = snapshot.Add(time.Minute).UTC().Format(time.RFC3339)
 	writeRestoreTestManifest(t, dir, manifest)
-	_, server := restoreTestServer(t)
-	return restoreTestDump{dir: dir, source: source, srcDSN: testdb.DatabaseURL(server, source.Pool.Config().ConnConfig.Database)}
+	return restoreTestDump{dir: dir, source: source, srcDSN: srcDSN}
 }
 
 func restoreTestDumpParts(t *testing.T, source *store.Store) map[string][]byte {

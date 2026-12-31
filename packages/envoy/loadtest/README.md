@@ -329,6 +329,9 @@ A fenced CronJob in the deployment repository dumps production's `dispatch` data
 `loadgen restore` refuses manifest/part mismatches, snapshots over 24 h old, or missing Postgres extensions before loading, creating extensions before tables.
 With `--dump-key-secret projects/<project>/secrets/<name>/versions/<number> --dump-manifest-sha256 <hex>` the prefix is a sealed dump's, `sealed/<snapshot>/`, whose objects are encrypted with a customer-supplied key.
 The restore then mounts no bucket: `loadgen restore -dump-bucket` reads the key and the objects as that ServiceAccount, gives `pg_restore` each table's rows on standard input and writes no row to a file.
+`loadgen dump -dsn-file <file> -out <dir>` writes a dump of the same form from a database that `dispatch-seed` seeded, and `--dump-claim <claim>` has `cluster.sh restore` read a dump from a PersistentVolumeClaim of the namespace in place of the bucket.
+With `-of-copy` it dumps a copy that `loadgen copy -scrub-only` scrubbed and whose title check is recorded; a database restored from that dump is only multiplied, and its source record keeps production's snapshot, with the new restore's start as the start of the build.
+With `-manifest-sha256 <hex>`, `loadgen restore` takes only the dump whose `manifest.json` has that SHA-256.
 Before the first paid preparation, and again when either commit is another, `restore-proof.sh <release> <head>` proves that the head's migrations run on a restored dump of the release that production runs:
 it restores that release's empty schema with `loadgen restore` on a new local server, as a login that is no superuser, and prints the last migration, the owners and the views read, or the migration that stopped.
 On a machine for heavy runs the manual target `loadtest_restore_proof_run` runs it with the two commits of `restore-proof.request` at the repository root.
