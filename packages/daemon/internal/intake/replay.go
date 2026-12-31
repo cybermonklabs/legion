@@ -34,14 +34,14 @@ type Records struct {
 }
 
 type GiveUps struct {
-	pool         store.TxPool
-	spec         ConsumerSpec
-	held         func(issue string) bool
-	handlers     []Handler
-	handoff      HandoffHandler
-	issueHandoff func(context.Context, IssueHint, func(error)) bool
-	token        string
-	handoffs     string
+	pool        store.TxPool
+	spec        ConsumerSpec
+	held        func(issue string) bool
+	handlers    []Handler
+	handoff     HandoffHandler
+	offerReplay func(context.Context, IssueHint, func() error, func(error)) bool
+	token       string
+	handoffs    string
 }
 
 func NewGiveUps(records Records, handlers ...Handler) (*GiveUps, error) {
@@ -57,7 +57,7 @@ func NewGiveUps(records Records, handlers ...Handler) (*GiveUps, error) {
 		return nil, err
 	}
 	return &GiveUps{pool: records.Pool, spec: spec, held: records.Held, handlers: handlers,
-		handoff: records.Handoff, issueHandoff: spec.HandoffIssue, token: token, handoffs: handoffConsumerName(token)}, nil
+		handoff: records.Handoff, offerReplay: spec.ReplayIssue, token: token, handoffs: handoffConsumerName(token)}, nil
 }
 
 type ReplayHeldError struct{ Issue string }
@@ -124,7 +124,7 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 	}
 	dispatchIssueConsumer := given.Consumer == dispatchConsumerName(g.spec.Project) ||
 		given.Consumer == consumernames.DaemonConsumerName(g.spec.Project, consumernames.DaemonPrivateDispatch)
-	if g.issueHandoff != nil && dispatchIssueConsumer {
+	if g.offerReplay != nil && dispatchIssueConsumer {
 		hint, ours, err := taskIssueHint(g.spec.Project, given.Subject, given.Payload, g.spec.OutsideIssue)
 		if err != nil {
 			return g.failed(ctx, replayed, err)
@@ -194,7 +194,7 @@ func (g *GiveUps) replayIssue(ctx context.Context, replayed ReplayedGiveUp, subj
 	}
 
 	done := make(chan error, 1)
-	if !g.issueHandoff(work, hint, func(err error) { done <- err }) {
+	if !g.offerReplay(work, hint, check, func(err error) { done <- err }) {
 		return g.failed(ctx, replayed, fmt.Errorf("the issue worker could not queue the replay of %s", hint.Issue))
 	}
 	select {
@@ -253,14 +253,8 @@ func (g *GiveUps) checkStoredReplayIssue(ctx context.Context, subject string, hi
 
 type dispatchIssueReplayKey struct{}
 
-// DispatchIssueReplayGuard reports the hold check a queued operator replay must keep while it runs.
-func DispatchIssueReplayGuard(ctx context.Context) func() error {
-	check, _ := ctx.Value(dispatchIssueReplayKey{}).(func() error)
-	return check
-}
-
 func checkDispatchIssueReplayHold(ctx context.Context, tx pgx.Tx) error {
-	check := DispatchIssueReplayGuard(ctx)
+	check, _ := ctx.Value(dispatchIssueReplayKey{}).(func() error)
 	if check == nil {
 		return nil
 	}

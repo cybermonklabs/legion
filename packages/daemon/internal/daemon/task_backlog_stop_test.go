@@ -620,6 +620,90 @@ func TestANativeOperatorReplayKeepsAnUnsettledGiveUp(t *testing.T) {
 	})
 }
 
+type backlogReplayChildBoard struct {
+	*backlogStopDispatch
+	child dispatch.IssueSummary
+}
+
+func (d backlogReplayChildBoard) ListChildren(_ context.Context, parent string) ([]dispatch.IssueSummary, error) {
+	if parent == backlogStopRoot {
+		return []dispatch.IssueSummary{d.child}, nil
+	}
+	return nil, nil
+}
+
+func TestANativeOperatorReplayWakesTheChildItsBacklogStopped(t *testing.T) {
+	t.Parallel()
+	rig := newBacklogStopRig(t, true)
+	const child = "CAPTURE-972"
+	parent := backlogStopRoot
+	putOutboxIssue(t, rig.w.pool, rig.w.records, record.Issue{Key: child, Parent: &parent, Tree: parent,
+		Project: "CAPTURE", Title: child, Phase: phase.Implementing, Generation: 1, Status: "in_progress",
+		DispatchStatus: "in_progress", Rank: "C", HandedOver: true, LastDispatchSeq: 1,
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
+	shown := dispatch.IssueSummary{Key: child, Parent: &parent, ResolvedRepo: "acme/widgets", Title: child,
+		Status: "in_progress", Rank: "C", HandedOver: true, LastSeq: 1}
+	rig.client.mu.Lock()
+	rig.client.listed = append(rig.client.listed, shown)
+	rig.client.logs = map[string][]json.RawMessage{
+		child: {issueEvent(child, 1, "issue.created", backlogStopPerson, map[string]any{"key": child, "parent": parent})},
+	}
+	rig.client.mu.Unlock()
+	rig.w.dispatch = backlogReplayChildBoard{backlogStopDispatch: rig.client, child: shown}
+	worker := rig.w.taskIssues
+	apply := worker.apply
+	parentReplayed := make(chan struct{})
+	var failOnce sync.Once
+	childRead := make(chan error, 1)
+	worker.apply = func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+		if snapshot.Issue != child {
+			return apply(ctx, snapshot)
+		}
+		first := false
+		failOnce.Do(func() { first = true })
+		if first {
+			select {
+			case <-parentReplayed:
+				return errors.New("the child's first workflow read failed")
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		err := apply(ctx, snapshot)
+		select {
+		case childRead <- err:
+		default:
+		}
+		return err
+	}
+
+	event := rig.client.move(t, parent, "status", backlogStopPerson, backlogStopTo("backlog"))
+	given := rig.storeGiveUp(t, event, 11)
+	answer, err := rig.operatorGiveUps(t, true).Replay(t.Context(), record.IntakeSelector{ID: given.ID}, "operator")
+	if err != nil || len(answer.Replayed) != 1 || answer.Replayed[0].Outcome != intake.ReplayApplied || answer.Remaining != 0 {
+		t.Fatalf("replay the parent's Backlog: %+v (%v), want it applied", answer, err)
+	}
+	if got := backlogStopViewOf(t, rig.w.pool, child); got.StoppedBy != parent {
+		t.Fatalf("the parent's replay left child %s at %+v, want the parent's stop", child, got)
+	}
+	worker.mu.Lock()
+	_, deferred := worker.retryReads[child]
+	worker.mu.Unlock()
+	if deferred {
+		t.Fatalf("the replay deferred the stopped child's workflow read, want its ordinary worker wake accepted")
+	}
+	close(parentReplayed)
+	testwait.WithinPolling(t, 3*time.Second, testwait.Poll, "the failed child read to be owed after the parent replay returned", func() bool {
+		worker.mu.Lock()
+		defer worker.mu.Unlock()
+		return maps.Equal(worker.retryReads, map[string]int64{child: 0})
+	})
+	worker.retry(t.Context())
+	if err := testwait.ReceiveWithin(t, 3*time.Second, "the stopped child's workflow read", "its wake uses the daemon context", childRead); err != nil {
+		t.Fatalf("read the stopped child's workflow: %v", err)
+	}
+}
+
 func (r *backlogStopRig) leaveUnread(t *testing.T) {
 	t.Helper()
 	if _, err := r.stream.Publish(t.Context(), "notifications.dispatch.issue.CAPTURE-999.issue.updated",
