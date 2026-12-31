@@ -1225,7 +1225,15 @@ impl Store {
     /// A directory that stands at the path is removed only with `dir_goes`, which the caller gives where it is the
     /// unit's own ([`crate::engine::Engine::dir_is_its_own`]); else it stays, with all that is in it, and the refusal
     /// says `EISDIR`, as an open of a directory does.
-    pub fn restore(&self, content: &str, path: &Path, dir_goes: bool) -> Result<std::result::Result<bool, Refused>> {
+    /// With `by_link`, each file of it is put there as another name of the store's file where it can be
+    /// ([`crate::message::PutAnswer::Link`]), and else as a copy.
+    pub fn restore(
+        &self,
+        content: &str,
+        path: &Path,
+        dir_goes: bool,
+        by_link: bool,
+    ) -> Result<std::result::Result<bool, Refused>> {
         self.object_damaged.borrow_mut().take();
         let Some(parent) = path.parent() else {
             let error = io::Error::new(ErrorKind::InvalidInput, "it has no directory");
@@ -1241,7 +1249,7 @@ impl Store {
         }
         // An engine that is killed here leaves a half beside the output. The next one in this project finds it by this note.
         let _held = note_half(&self.halves(), &beside)?;
-        let restored = self.restore_beside(content, path, &beside, dir_goes);
+        let restored = self.restore_beside(content, path, &beside, dir_goes, by_link);
         // What was built beside goes where the output could not take it: the note stays only where it could not go.
         if !matches!(restored, Ok(true)) && remove_refused(&beside).is_err() {
             return Ok(restored);
@@ -1443,13 +1451,14 @@ impl Store {
         path: &Path,
         beside: &Path,
         dir_goes: bool,
+        by_link: bool,
     ) -> std::result::Result<bool, Refused> {
         // The system names the half beside the output, which nobody knows of: the output is what it is about.
         let named = |refused: Refused| match refused.path == beside {
             true => Refused { path: path.to_owned(), ..refused },
             false => refused,
         };
-        if !self.build(content, beside).map_err(named)? {
+        if !self.build(content, beside, by_link).map_err(named)? {
             return Ok(false);
         }
         // Not through a link: a link that is put back replaces what is at the path, and nothing where it leads.
@@ -1468,7 +1477,40 @@ impl Store {
         Ok(true)
     }
 
-    fn build(&self, content: &str, path: &Path) -> std::result::Result<bool, Refused> {
+    /// Puts the object of a file or a program at a path as another name of it ([`crate::message::PutAnswer::Link`]):
+    /// `Some(true)` where it is there so, `Some(false)` where the object has other bytes than its digest says, which
+    /// [`Store::damaged_object`] names then, and nothing is made; `None` where it is to be copied: nobody may write the
+    /// object only where it has no right to write, it may be run where a program is put and only then, and the system lets
+    /// the name be made only on the object's file system and up to as many names as it allows.
+    /// The object is read whole before each name: one that the project got before is a way to write it, and who writes
+    /// through it and puts its times and its rights back leaves a stamp that differs only in its time of a change, which
+    /// each name made moves too, and within a tick of the clock not even in that. Where the file at the path is then other
+    /// than the one read, or it changed in more than that time, the name goes again and the object is copied.
+    fn link_object(&self, object: &Path, digest: &str, kind: Kind, path: &Path) -> io::Result<Option<bool>> {
+        let there = fs::metadata(object)?;
+        let runs = there.mode() & 0o100 != 0;
+        if there.mode() & 0o222 != 0 || runs != (kind == Kind::Program) {
+            return Ok(None);
+        }
+        let Some((read, links)) = world::check(object, digest)? else {
+            *self.object_damaged.borrow_mut() = Some(object.to_owned());
+            return Ok(Some(false));
+        };
+        if let Err(error) = fs::hard_link(object, path) {
+            return match error.raw_os_error() {
+                Some(libc::EXDEV | libc::EMLINK | libc::EPERM) => Ok(None),
+                _ => Err(error),
+            };
+        }
+        let now = fs::symlink_metadata(path)?;
+        if read.holds(&world::Stamp::of(&now), links.max(now.nlink())) {
+            return Ok(Some(true));
+        }
+        fs::remove_file(path)?;
+        Ok(None)
+    }
+
+    fn build(&self, content: &str, path: &Path, by_link: bool) -> std::result::Result<bool, Refused> {
         if let Some(to) = world::link_target(content) {
             std::os::unix::fs::symlink(OsStr::from_bytes(&to), path).map_err(|error| Refused::of(path, error))?;
             return Ok(true);
@@ -1480,6 +1522,9 @@ impl Store {
         }
         let at = |error| Refused::of(path, error);
         if kind != Kind::Tree {
+            if by_link && let Some(linked) = self.link_object(&object, digest, kind, path).map_err(at)? {
+                return Ok(linked);
+            }
             let same = world::copy(&object, Some(path)).map_err(at)? == digest;
             let mode = if kind == Kind::Program { 0o755 } else { 0o644 };
             fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(at)?;
@@ -1499,7 +1544,7 @@ impl Store {
             if let Some(to) = content.strip_prefix(world::LINK) {
                 std::os::unix::fs::symlink(OsStr::from_bytes(to), &below)
                     .map_err(|error| Refused::of(&below, error))?;
-            } else if !self.build(&String::from_utf8_lossy(&content), &below)? {
+            } else if !self.build(&String::from_utf8_lossy(&content), &below, by_link)? {
                 return Ok(false);
             }
         }

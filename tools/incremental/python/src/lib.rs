@@ -813,7 +813,8 @@ fn whole(
 /// before anything of the unit is written, in a call that runs and in one that runs nothing alike: `host.before_put(unit,
 /// outputs)`, with each output as `(name, path, file)`, where `file` is the store's file of what would be put there where
 /// it is one file, which the host may read and not change, and else `None`, gives for each in order `"put"`, which says that
-/// what stands there may go, a symbolic link too, `{"refuse": words}`, where nothing of the unit is put back and it fails
+/// what stands there may go, a symbolic link too, `"link"`, which says so too and that each file of it is put there as one
+/// more name of the store's file where it can be ([`PutAnswer::Link`]), `{"refuse": words}`, where nothing of the unit is put back and it fails
 /// with these words ([`Unplaced`], step `"refused"`), or `{"leave": note}`, where what stands there stays as it is and the
 /// unit is kept, and the note is said once as a warning of the logger `incremental`. It is asked only where an output is
 /// not in its place. For a host without the method each is put back, but nothing is put over a symbolic link that stands

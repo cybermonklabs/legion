@@ -17,6 +17,7 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -163,6 +164,65 @@ fn a_copy_that_is_the_object_already_is_named_anew() {
     assert!(matches!(scratch.drive(&mut plugin)["u"], End::Ran(..)));
     assert_eq!(number(&object), number(&copy));
     assert_ne!(changed(), before);
+}
+
+/// `u` makes `out.txt` as a host that checks its outputs out by hard links does: its copy first, which nobody may write,
+/// and the output as another name of it, so that the run ends with the output and its copy as one file.
+fn checked_out_by_link(scratch: &Scratch) -> Closures<'_> {
+    let run = move |name: &str| {
+        let copy = copy_of(scratch);
+        fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        let _ = fs::remove_file(&copy);
+        let _ = fs::remove_file(scratch.path("out.txt"));
+        fs::write(&copy, b"made").unwrap();
+        set_mode(&copy, 0o444);
+        fs::hard_link(&copy, scratch.path("out.txt")).unwrap();
+        let mut ran = with_path(done(name, Vec::new()), "out", "out.txt");
+        ran.copies.insert(scratch.path("out.txt"), copy);
+        ran
+    };
+    Closures::new(vec![unit("u")], |_, asked| yes(asked), run)
+}
+
+/// The store keeps the copy as its object after the line, by a name of its own, which moves the output's time of a change:
+/// that is no change of the output, and the next run keeps the result.
+#[test]
+fn an_output_that_is_the_copy_of_the_host_is_kept() {
+    let scratch = Scratch::new();
+    let mut plugin = checked_out_by_link(&scratch);
+    runs_then_keeps(&scratch, &mut plugin);
+    assert_eq!(number(&object(&scratch, b"made")), number(&scratch.path("out.txt")));
+}
+
+/// Another project shares the host's cache and makes and removes names of its files all the time, also between the line of
+/// `u` and the store's look at its output, which is one of them: that too moves the output's time of a change alone. The
+/// result is kept, and the next run reads the output once at most.
+#[test]
+fn an_output_that_another_project_names_meanwhile_is_kept() {
+    let scratch = Scratch::new();
+    let mut plugin = checked_out_by_link(&scratch);
+    let (copy, other) = (copy_of(&scratch), copy_of(&scratch).with_file_name("other"));
+    let (stop, names) = (AtomicBool::new(false), AtomicUsize::new(0));
+    let (first, second, read) = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !stop.load(Ordering::Relaxed) {
+                if fs::hard_link(&copy, &other).is_ok() {
+                    names.fetch_add(1, Ordering::Relaxed);
+                    let _ = fs::remove_file(&other);
+                }
+            }
+        });
+        let first = scratch.drive(&mut plugin);
+        files_read();
+        let second = scratch.drive(&mut plugin);
+        let read = files_read().into_iter().filter(|path| path.starts_with(scratch.path(""))).count();
+        stop.store(true, Ordering::Relaxed);
+        (first, second, read)
+    });
+    assert!(names.load(Ordering::Relaxed) > 0, "the other project made no name");
+    assert_eq!(first["u"], End::Ran(Why::NoRecord, None));
+    assert_eq!(second["u"], KEPT);
+    assert!(read <= 1, "the output was read {read} times");
 }
 
 /// `u` makes `a.txt`, and its copy may be written; `v` makes `b.txt` with the same bytes after it, and its copy can be the

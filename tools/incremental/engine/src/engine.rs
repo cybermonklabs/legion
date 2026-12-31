@@ -68,6 +68,8 @@ struct Put {
     chmod: Option<PathBuf>,
     /// Whether a directory that stands at its place may be removed for it ([`Engine::dir_is_its_own`]).
     dir_goes: bool,
+    /// Whether each file of it is put there as another name of the store's file where it can be ([`PutAnswer::Link`]).
+    by_link: bool,
 }
 
 /// What a status foresees of a unit whose result holds and is not all in place ([`Engine::foresee`]).
@@ -3971,7 +3973,8 @@ impl<'a> Engine<'a> {
             match if left.takes(&at) { Ok(None) } else { foreseen::can_put(&at, is_tree, dir_goes, writable) } {
                 Ok(chmod) => {
                     writable.extend(chmod.clone());
-                    puts.push(Put { name: name.clone(), at, content: content.clone(), chmod, dir_goes });
+                    let by_link = answer == PutAnswer::Link;
+                    puts.push(Put { name: name.clone(), at, content: content.clone(), chmod, dir_goes, by_link });
                 }
                 Err((path, error)) => {
                     let mut unplaced = Unplaced::put(name, &path, &error);
@@ -4324,7 +4327,7 @@ impl<'a> Engine<'a> {
             plugin.outputs_come_back(unit)?;
         }
         let (mut names, mut back) = (Vec::with_capacity(puts.len()), Vec::with_capacity(puts.len()));
-        for Put { name, at, content, chmod, dir_goes } in puts {
+        for Put { name, at, content, chmod, dir_goes, by_link } in puts {
             let write = self.writes_at(&at);
             self.note_put(unit, &at);
             if let Some(dir) = chmod {
@@ -4336,7 +4339,7 @@ impl<'a> Engine<'a> {
                     return Ok(Err(Err(Unplaced::put(&name, &dir, &error))));
                 }
             }
-            match self.store.restore(&content, &at, dir_goes)? {
+            match self.store.restore(&content, &at, dir_goes, by_link)? {
                 Ok(true) => {
                     self.world.wrote(write);
                     back.push((name.clone(), at));
@@ -5307,7 +5310,7 @@ impl<'a> Engine<'a> {
                     && let Some(at) = self.world.places().at(path)
                     && let Ok(there) = fs::symlink_metadata(&at)
                     && there.is_file()
-                    && said.is_before(&there)
+                    && said.is_kept(&at, &there)
                 {
                     self.world.kept(&at, &there, content);
                 }
