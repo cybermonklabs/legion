@@ -312,7 +312,10 @@ func TestAnOrphanRootKeepsTheSandboxItsOldTreeLeft(t *testing.T) {
 	})
 	t.Run("left running by its old tree, none of whose roles runs", func(t *testing.T) {
 		g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, "uid-sandbox-old-tree", modeRunning, oldTree)})
+		g.store.mu.Lock()
+		g.store.homes["LEGION-209"] = "LEGION-209"
 		g.store.running["LEGION-209"] = runningClaim{tree: "LEGION-209", claim: "legion-legion-legion-209-planner:launching"}
+		g.store.mu.Unlock()
 		g.eventually("the old tree's pod", func() bool { return g.pod(name) != nil })
 		old := g.pod(name).UID
 		loc := g.spawn(orphanSpec(t))
@@ -322,21 +325,24 @@ func TestAnOrphanRootKeepsTheSandboxItsOldTreeLeft(t *testing.T) {
 		}
 		relabels := 0
 		for _, w := range g.writes() {
-			if w.resource == "sandboxes" && w.verb == "patch" && modePatched(t, w.patch, modeSuspended) && strings.Contains(w.patch, labelValue("LEGION-209")) {
-				relabels++
-				if !strings.Contains(w.patch, `{"op":"test","path":"/metadata/resourceVersion"`) {
-					t.Errorf("the relabel patch %s tests no resourceVersion, want it fenced to the Sandbox it read", w.patch)
-				}
+			if w.resource != "sandboxes" || w.verb != "patch" || !strings.Contains(w.patch, labelValue("LEGION-209")) {
+				continue
+			}
+			if modePatched(t, w.patch, modeSuspended) {
+				t.Fatalf("the relabel patch %s suspends the Sandbox, want the pod of the tree the issue is in kept", w.patch)
+			}
+			relabels++
+			if !strings.Contains(w.patch, `{"op":"test","path":"/metadata/resourceVersion"`) {
+				t.Errorf("the relabel patch %s tests no resourceVersion, want it fenced to the Sandbox it read", w.patch)
 			}
 		}
-		if relabels != 1 {
-			t.Fatalf("writes %v; want one patch that relabels the Sandbox for LEGION-209 and suspends it", g.writes())
+		if relabels == 0 {
+			t.Fatalf("writes %v; want a patch that relabels the Sandbox for LEGION-209", g.writes())
 		}
 		pod := g.pod(name)
-		if pod == nil || pod.UID == old || string(pod.UID) != loc.Sandbox.PodUID || pod.Labels[labelTree] != labelValue("LEGION-209") {
-			t.Fatalf("pod %+v, locator %+v; want a new pod of tree LEGION-209 in place of the old tree's %s", pod, loc, old)
+		if pod == nil || pod.UID != old || string(pod.UID) != loc.Sandbox.PodUID {
+			t.Fatalf("pod %+v, locator %+v; want the old tree's pod %s kept for the launch in LEGION-209, the tree the issue is in", pod, loc, old)
 		}
-		podDisk(t, pod.Spec)
 	})
 	t.Run("still running its old tree's roles", func(t *testing.T) {
 		g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, "uid-sandbox-old-tree", modeRunning, oldTree)})
