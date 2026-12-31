@@ -19,6 +19,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/codegraphbases/jobspec"
+	"k8s.io/apimachinery/pkg/api/resource"
 )
 
 const (
@@ -212,50 +215,79 @@ func TestPrepareEngineRefusesOtherSettingsBeforeDownload(t *testing.T) {
 	}
 }
 
-// Ruling 191 item 7: `codegraph base build` ran out of Node's default heap. Build and update
-// run with the heap limit that the builder derives from the Job's cgroup memory limit;
-// engine-id runs with none, and the builder's own NODE_OPTIONS never reaches the engine.
-func TestCodegraphBuildSetsTheNodeHeapLimit(t *testing.T) {
+// Ruling 191 item 7 and the s4 lead's decision on INFRA-6812: `--max-old-space-size` caps every
+// V8 isolate of the engine, and base build and update run several of them at once. The builder
+// pins the engine's parse pool to one worker, and gives each isolate an equal share of three
+// quarters of the Job's memory limit: the main thread, the parse worker, the store writer and the
+// liveness watchdog, four in all. The memory limit is the cgroup v2 memory.max or the cgroup v1
+// memory.limit_in_bytes of the Job's group, or the memory limit that jobspec renders for the Job
+// when that file is unreadable or sets no limit. engine-id runs with neither setting, and the
+// builder's own NODE_OPTIONS and CODEGRAPH_PARSE_WORKERS never reach the engine.
+func TestCodegraphBuildBoundsTheHeapOfEveryIsolate(t *testing.T) {
 	t.Setenv("NODE_OPTIONS", "--wrong-option")
-	const limit = 8<<30 + 3
-	root := t.TempDir()
-	limitFile := filepath.Join(root, "kube", "builder", "memory.max")
-	writeCgroupFile(t, limitFile, strconv.Itoa(limit)+"\n")
-	membership := filepath.Join(t.TempDir(), "cgroup")
-	writeCgroupFile(t, membership, "0::/kube/builder\n")
-	want := threeQuartersMiB(limit)
-	wantOption := "--max-old-space-size=" + strconv.FormatInt(want/(1<<20), 10)
-
+	t.Setenv("CODEGRAPH_PARSE_WORKERS", "7")
+	const isolates = 4 // the main thread, one parse worker, the store writer and the liveness watchdog
+	rendered := resource.MustParse(jobspec.JobMemory)
+	jobMemory := rendered.Value()
+	const v2, v1 = "0::/kube/builder\n", "0::/\n4:cpu,cpuacct:/other\n2:memory:/kube/builder\n"
 	cg := prepareEngineFixture(t)
-	for _, update := range []bool{false, true} {
-		in := buildFixtureInputs(t)
-		in.cgroupRoot, in.cgroupMembership = root, membership
-		if update {
-			in.Parent, in.TracePath = fixtureParent, filepath.Join(t.TempDir(), "parse.trace")
-		}
-		out, err := cg.Build(t.Context(), in)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if out.NodeHeapLimitBytes != want || out.NodeHeapLimitSource != limitFile {
-			t.Errorf("update=%t: build reported a heap limit of %d bytes from %q, want %d bytes from %q",
-				update, out.NodeHeapLimitBytes, out.NodeHeapLimitSource, want, limitFile)
-		}
-	}
-	var verbs []string
-	for _, invocation := range fixtureInvocations(t, filepath.Join(cg.workDir, "invocations")) {
-		verbs = append(verbs, invocation.verb)
-		got := invocation.values("NODE_OPTIONS")
-		if invocation.verb == "engine-id" {
-			if len(got) != 0 {
-				t.Errorf("codegraph base engine-id ran with NODE_OPTIONS %q, want none", got)
+	invocationsPath := filepath.Join(cg.workDir, "invocations")
+	for _, tc := range []struct {
+		name, membership, file, body string
+		limit                        int64 // the memory limit the bound derives from
+	}{
+		{"v2 group", v2, "kube/builder/memory.max", "17179869184\n", 16 << 30},
+		{"v2 group, not MiB aligned", v2, "kube/builder/memory.max", "5000000007\n", 5000000007},
+		{"v1 memory controller", v1, "memory/kube/builder/memory.limit_in_bytes", "6442450944\n", 6 << 30},
+		{"v2 max", v2, "kube/builder/memory.max", "max\n", jobMemory},
+		{"v2 unreadable", v2, "", "", jobMemory},
+		{"v2 zero", v2, "kube/builder/memory.max", "0\n", jobMemory},
+		{"v2 not a byte count", v2, "kube/builder/memory.max", "8 GiB\n", jobMemory},
+		{"v1 without a limit", v1, "memory/kube/builder/memory.limit_in_bytes", "9223372036854771712\n", jobMemory},
+		{"no membership", "", "kube/builder/memory.max", "8589934595\n", jobMemory},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			// The hierarchy roots hold other limits, which the Job's group must not take.
+			writeCgroupFile(t, filepath.Join(root, "memory.max"), "1073741824\n")
+			writeCgroupFile(t, filepath.Join(root, "memory", "memory.limit_in_bytes"), "2147483648\n")
+			if tc.file != "" {
+				writeCgroupFile(t, filepath.Join(root, tc.file), tc.body)
 			}
-		} else if !slices.Equal(got, []string{wantOption}) {
-			t.Errorf("codegraph base %s ran with NODE_OPTIONS %q, want exactly [%q]", invocation.verb, got, wantOption)
-		}
+			membership := filepath.Join(t.TempDir(), "cgroup")
+			writeCgroupFile(t, membership, tc.membership)
+			wantOption := "--max-old-space-size=" + strconv.FormatInt(heapShareMiB(tc.limit, isolates), 10)
+			for _, verb := range []string{"build", "update"} {
+				in := buildFixtureInputs(t)
+				in.cgroupRoot, in.cgroupMembership = root, membership
+				if verb == "update" {
+					in.Parent, in.TracePath = fixtureParent, filepath.Join(t.TempDir(), "parse.trace")
+				}
+				if _, err := cg.Build(t.Context(), in); err != nil {
+					t.Fatal(err)
+				}
+				invocations := fixtureInvocations(t, invocationsPath)
+				last := invocations[len(invocations)-1]
+				if last.verb != verb {
+					t.Fatalf("last engine command = %q, want %q", last.verb, verb)
+				}
+				if got := last.values("NODE_OPTIONS"); !slices.Equal(got, []string{wantOption}) {
+					t.Errorf("codegraph base %s ran with NODE_OPTIONS %q, want exactly [%q]", verb, got, wantOption)
+				}
+				if got := last.values("CODEGRAPH_PARSE_WORKERS"); !slices.Equal(got, []string{"1"}) {
+					t.Errorf("codegraph base %s ran with CODEGRAPH_PARSE_WORKERS %q, want exactly [\"1\"]", verb, got)
+				}
+			}
+		})
 	}
-	if want := []string{"engine-id", "build", "update"}; !slices.Equal(verbs, want) {
-		t.Fatalf("engine commands = %q, want %q", verbs, want)
+	first := fixtureInvocations(t, invocationsPath)[0]
+	if first.verb != "engine-id" {
+		t.Fatalf("first engine command = %q, want engine-id", first.verb)
+	}
+	for _, name := range []string{"NODE_OPTIONS", "CODEGRAPH_PARSE_WORKERS"} {
+		if got := first.values(name); len(got) != 0 {
+			t.Errorf("codegraph base engine-id ran with %s %q, want none", name, got)
+		}
 	}
 }
 
