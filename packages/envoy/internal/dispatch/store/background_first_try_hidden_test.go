@@ -267,7 +267,8 @@ func TestAFirstTryBesideAnOpenDetachGoesWithTheNextPass(t *testing.T) {
 // TestAGraphIsNotBuiltBeforeItsFirstTryIsRecorded: a pass builds no graph whose first try it could
 // not record, and goes on to the others: to another project's while a write holds the project's owner
 // lock, and to the other kinds of one partition where the row of one kind alone is refused. The next
-// pass builds what the first left out.
+// pass builds what the first left out. A project that becomes hidden while its row waits for that lock
+// gets no row and no graph.
 func TestAGraphIsNotBuiltBeforeItsFirstTryIsRecorded(t *testing.T) {
 	t.Parallel()
 	graphsOf := func(partition string) []string {
@@ -278,13 +279,17 @@ func TestAGraphIsNotBuiltBeforeItsFirstTryIsRecorded(t *testing.T) {
 		slices.Sort(names)
 		return names
 	}
-	requireBuilt := func(t *testing.T, db *Store, pass string, want []string) {
+	requireGraphs := func(t *testing.T, pass string, built []string, err error, want []string) {
 		t.Helper()
-		built, err := db.BuildMeaningVectorIndexes(t.Context(), GraphBuildBudget{})
 		slices.Sort(built)
 		if err != nil || !slices.Equal(built, want) {
 			t.Fatalf("%s built %q, %v; want %q", pass, built, err, want)
 		}
+	}
+	requireBuilt := func(t *testing.T, db *Store, pass string, want []string) {
+		t.Helper()
+		built, err := db.BuildMeaningVectorIndexes(t.Context(), GraphBuildBudget{})
+		requireGraphs(t, pass, built, err, want)
 	}
 	t.Run("a write holds the project", func(t *testing.T) {
 		t.Parallel()
@@ -305,6 +310,41 @@ func TestAGraphIsNotBuiltBeforeItsFirstTryIsRecorded(t *testing.T) {
 			t.Fatal(err)
 		}
 		requireBuilt(t, p.db, "the pass after the write", graphsOf(p.partition))
+	})
+	t.Run("the project is hidden while its row waits", func(t *testing.T) {
+		t.Parallel()
+		p, free := partitionAwaitingItsGraph(t)
+		free()
+		tx, err := p.db.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+		if err := LockOwner(t.Context(), tx, ProjectOwner(p.key)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(t.Context(), recordSwitchSQL, p.key, "private", 1, "preparing"); err != nil {
+			t.Fatal(err)
+		}
+		endStatementSnapshot(t, tx)
+		type pass struct {
+			built []string
+			err   error
+		}
+		passed := make(chan pass, 1)
+		go func() {
+			built, err := p.db.BuildMeaningVectorIndexes(t.Context(), GraphBuildBudget{})
+			passed <- pass{built, err}
+		}()
+		testwait.Until(t, "the pass to wait for the project's owner", func() (int, bool) {
+			return p.waitingFor(t, int(tx.Conn().PgConn().PID()))
+		})
+		if err := tx.Commit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		got := testwait.Receive(t, "the pass beside the switch", passed)
+		requireGraphs(t, "the pass beside the switch", got.built, got.err, graphsOf("meaning_vectors_p_labl"))
+		p.requireNoFirstTries(t)
 	})
 	t.Run("one kind's row is refused", func(t *testing.T) {
 		t.Parallel()
