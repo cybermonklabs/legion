@@ -7263,6 +7263,12 @@ run_cluster copy --namespace "$ns" --private-projects none --recovery-point "$co
 run_cluster copy --namespace "$ns" --multiple 0 --private-projects none --recovery-point "$copy_recovery" --build-start "$copy_build_start"
 { ((RC != 0)) && grep -qF -- "--multiple '0' is not a whole number >= 1" "$tmp/out"; } ||
   fail "copy took --multiple 0: $(cat "$tmp/out")"
+local accept
+for accept in '*' 'comments.*' comments 'comments.body,' 'comments.body; true' a.b.c.d; do
+  run_cluster copy --namespace "$ns" "${copy_args[@]}" --title-check-accept "$accept"
+  { ((RC != 0)) && grep -qF -- "--title-check-accept '$accept' is not a comma-separated list of table.column or schema.table.column" "$tmp/out"; } ||
+    fail "copy took --title-check-accept '$accept': $(cat "$tmp/out")"
+done
 identity_refused "copy with no list of the public projects" 'copy: --public-projects FILE is required' copy --namespace "$ns" --multiple 10 --private-projects none \
   --recovery-point "$copy_recovery" --build-start "$copy_build_start"
 [ ! -s "$fake/guard-runs" ] || fail "a refused copy ran a target guard"
@@ -7274,7 +7280,7 @@ FAKE_COPY_PROJECTS=ACME,ZULU run_cluster copy --namespace "$ns" "${copy_args[@]}
 { [ -z "$(doc_of Deployment dispatch-rank)" ] && ! grep -qE 'scale deployment dispatch(-rank)? --replicas [1-9]' "$fake/kubectl.log"; } ||
   fail "copy started a server on a database with a project that turned private: $(grep 'scale deployment' "$fake/kubectl.log")"
 rm -f "$fake/applied.yaml" "$fake/guard-runs" "$fake/runner-starts" "$fake/kubectl.log"
-FAKE_COPY_PROJECTS=ACME,BETA run_cluster copy --namespace "$ns" "${copy_args[@]}"
+FAKE_COPY_PROJECTS=ACME,BETA run_cluster copy --namespace "$ns" "${copy_args[@]}" --title-check-accept comments.body,loadtest_restore.source.record
 ((RC == 0)) || fail "copy exited $RC: $(cat "$tmp/out")"
 
 [ "$(grep -c -- 'copy -check-target -target cloudsql' "$fake/guard-runs")" = 2 ] ||
@@ -7302,6 +7308,9 @@ grep -qE 'delete deployment/dispatch-rank service/dispatch-rank service/dispatch
   fail "copy's runner jobs did not run in order: $(grep -oE '^copy-[a-z-]+ sh -c' "$fake/runner-starts" | awk '{print $1}' | paste -sd, -)"
 grep -qE "/work/loadgen copy -target cloudsql .* -multiple 10 -private-projects none -out /work/copy -copy-id $run -recovery-point $copy_recovery -build-start $copy_build_start( |$)" "$fake/runner-starts" ||
   fail "the multiply call lacks -multiple 10 -private-projects none -out /work/copy -copy-id $run -recovery-point and -build-start: $(grep -- /work/loadgen "$fake/runner-starts")"
+{ [ "$(grep -c -- '-title-check-accept' "$fake/runner-starts")" = 1 ] &&
+  grep -- '-title-check-accept' "$fake/runner-starts" | grep -qE -- '-multiple 10 .* -title-check-accept comments\.body,loadtest_restore\.source\.record( |$)'; } ||
+  fail "the multiply, and it alone, does not carry -title-check-accept with the columns given: $(grep -- -title-check-accept "$fake/runner-starts")"
 ! grep -q -- '-max-multiple' "$fake/runner-starts" || fail "a run whose claim up sized for no multiple passed -max-multiple"
 grep -qE '/work/loadgen copy -probe-projects .* -server http://dispatch.loadtest-test.svc:8766 -out /work/copy' "$fake/runner-starts" ||
   fail "the probe call is not loadgen copy -probe-projects through the copy's Dispatch: $(grep -- /work/loadgen "$fake/runner-starts")"
@@ -10155,6 +10164,7 @@ for bad in "--seed --dump-bucket $restore_bucket --dump-prefix $restore_prefix|a
   "--seed --multiple 2|it takes no --multiple" \
   "--seed --private-projects ACME|it takes no --multiple" \
   "--seed --build-start $copy_build_start|it takes no --multiple" \
+  "--seed --title-check-accept comments.body|it takes no --multiple" \
   "--seed --seed-image ghcr.io/cybermonklabs/legion/envoy:old|is not registry/repository@sha256:<digest>" \
   "--seed --seed-multiple 0|--seed-multiple '0' is not a whole number >= 1" \
   "--seed --background-multiple 2 --phase-duration 5m --embed-pending 1500|give a --seed-multiple of at least 2" \
@@ -11263,7 +11273,7 @@ prepare_setup() {
   printf -- '-- the mark: copy_scratch.marker for :copy_instance\n' >"$mark"
   printf -- '-- the guard: the marked copy alone\n' >"$guard"
   prep_core=(--instance-part "$part" --delete-after "$da" --tier db-custom-32-212992 --edition ENTERPRISE --zonal --storage-type PD_SSD --storage-gb 7000
-    --flag max_connections=1000 --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --private-projects none --public-projects "$public_projects" --multiple 10
+    --flag max_connections=1000 --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --private-projects none --public-projects "$public_projects" --multiple 10 --title-check-accept comments.body
     --before-multiply-sql "$before" --before-multiply-sql "$fill" --before-multiply-sql "$index" "${tool_args[@]}"
     --mark-sql "$mark" --guard-sql "$guard" --neighbour-prefix loadtest_neighbour_ --production-flags "$prod_flags")
   prep_base=("${prep_core[@]}" --neighbour-profile "$nprofile" --neighbour-schema "$nschema")
@@ -11369,6 +11379,8 @@ in_order "create=$(head -n1 "$fake/scratch-sql-calls" | cut -d' ' -f1)" "up=$(kl
 ! grep -qi 'maintenance_work_mem' "$fake/kubectl.log" "$fake/pod-calls" || fail "prepare set maintenance_work_mem: $(grep -i maintenance_work_mem "$fake/pod-calls")"
 grep -A12 -- '^copy-multiply ' "$fake/runner-starts" | grep -qE -- ' -max-multiple 490( |$)' ||
   fail "the multiply does not take the largest multiple the instance's disk holds as -max-multiple: $(grep -A12 -- '^copy-multiply ' "$fake/runner-starts")"
+grep -A12 -- '^copy-multiply ' "$fake/runner-starts" | grep -qE -- ' -title-check-accept comments\.body( |$)' ||
+  fail "the multiply does not take prepare's --title-check-accept: $(grep -A12 -- '^copy-multiply ' "$fake/runner-starts")"
 [ "$(awk -v end="$(kline 'scale deployment dispatch-fill --replicas 0')" 'NR < end && index($0, "select case when done then") { n++ } END { print n }' "$fake/kubectl.log")" = 2 ] ||
   fail "prepare did not read the fill's row before dispatch-fill and again until it was done: $(grep meaning_vectors_fill "$fake/pod-calls")"
 in_order "multiply=$(kline '# copy-multiply')" \
