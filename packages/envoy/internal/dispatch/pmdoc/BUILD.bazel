@@ -130,6 +130,8 @@ go_library(
         "schema_generated.go",
         "schema_minutes.go",
         "search_origins.go",
+        "search_text.go",
+        "served_schema.go",
         "settle_derived.go",
         "source_lines.go",
         "splice.go",
@@ -138,6 +140,7 @@ go_library(
         "tasks.go",
         "testhooks.go",
         "token.go",
+        "typed_addresses.go",
         "update.go",
         "valid_document.go",
         "version_source.go",
@@ -176,6 +179,7 @@ go_test(
     name = "pmdoc_test",
     size = "medium",  # keep
     srcs = [
+        "agree_with_readback_test.go",
         "attribute_encodings_test.go",
         "attrs_heap_test.go",
         "autolink_backslash_test.go",
@@ -288,6 +292,7 @@ go_test(
         "read_in_view_test.go",
         "read_test.go",
         "read_unshared_test.go",
+        "readback_hooks_test.go",
         "readback_test.go",
         "reanchor_test.go",
         "refusals_test.go",
@@ -304,6 +309,8 @@ go_test(
         "schema_order_test.go",
         "schema_test.go",
         "search_origins_test.go",
+        "search_text_test.go",
+        "served_schema_test.go",
         "span_escape_test.go",
         "staged_manifest_bytes_hooks_test.go",
         "staged_test.go",
@@ -799,6 +806,7 @@ filegroup(
 filegroup(
     name = "reads_contracts",
     srcs = [
+        "block_views_generated.go",
         "schema/blocks.json",
         "schema_generated.go",
         "testdata/ask-block-scanner.json",
