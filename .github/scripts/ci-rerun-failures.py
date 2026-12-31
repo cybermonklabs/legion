@@ -420,7 +420,7 @@ def judge(repository, run, attempt, history, current, out, *, head, compare):
                     continue
                 reported.add((name, record.head))
                 if record.head != head:
-                    result = changed[record.head, record.base].get(name)
+                    result = False
                     if result == 'gone':
                         print(f'{name} failed in attempt {earlier} ({status}). It is gone from the tested merge {head}.', file=out)
                         continue
