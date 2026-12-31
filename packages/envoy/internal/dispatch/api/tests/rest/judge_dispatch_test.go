@@ -411,6 +411,11 @@ func assertJudgeUsesPublicContentOnly(t *testing.T, broker *apitest.ContractRig,
 func TestTheJudgeCredentialServesOnlyJudgeReads(t *testing.T) {
 	t.Parallel()
 	f := newJudgeDispatchFixture(t)
+	started := time.Now()
+	if err := api.ServerBackgroundForTest(f.rig.Served).PrepareOpenAPI(); err != nil {
+		t.Fatalf("render the /api/v2 OpenAPI document before serving, as the dispatch command does: %v", err)
+	}
+	t.Logf("the server rendered its /api/v2 OpenAPI document in %s, before the first request for it", time.Since(started))
 	issue := f.rig.Issue(t, apitest.BrokerTestProject, "Judge route scope", map[string]any{"spec": "# Scope"})
 	ask := f.answeredAsk(t, issue, "Does this route require a separate credential?")
 	account := f.issuer.MintMethod(t, apitest.ServiceTokenAudience)

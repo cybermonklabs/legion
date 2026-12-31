@@ -88,7 +88,7 @@ func (c *ProjectAppCoverage) Check(ctx context.Context, now time.Time, pool *sto
 			"repositories_without_app", strings.Join(missing, ","), "count", len(missing))
 		causes = append(causes, fmt.Errorf("the App is installed on no repository of %s, which a project defaults to", strings.Join(missing, ", ")))
 	}
-	githubreads.NoteFailure(ctx, errors.Join(causes...))
+	githubreads.NoteFailure(ctx, githubreads.OfKind(githubreads.Refused, errors.Join(causes...)))
 }
 
 func onAccount(defaults []string, account string) []string {

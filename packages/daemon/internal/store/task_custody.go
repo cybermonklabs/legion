@@ -594,9 +594,46 @@ func (s *Store) ClearUnstartedTaskProcess(ctx context.Context, saved SavedTaskLa
 			and c.issue = l.issue and c.locator is null and c.state = any($9)
 			and l.issue = $1 and l.task_key = $2 and l.attempt = $3::uuid and l.launch = $4
 			and l.binding_id = $5::uuid and l.team_run = $6::uuid and l.claim_token = $7
-			and l.process_generation in (0, $8) and l.session = '' and l.process_locator is null and l.ended_at is null`,
+			and l.process_generation in (0, $8) and l.process_locator is null and l.ended_at is null`,
 			saved.Issue, saved.Task, saved.Attempt, saved.Launch, saved.BindingID, saved.TeamRun, saved.Claim, generation,
 			claimStateNames(append(supervise.LiveStates(), supervise.RunsNothingStates()...)))
+		if err == nil && tag.RowsAffected() != 1 {
+			return ErrTaskCustodyChanged
+		}
+		return err
+	})
+}
+
+// FollowTaskSession moves a launch that has no recorded process to the generation and process its
+// claim now holds the launch's session at, and returns the launch as stored. An import leaves a
+// launch at generation 0 where the previous daemon recorded no process for it, and the process that
+// resumes its session has a generation of its own.
+func (s *Store) FollowTaskSession(ctx context.Context, saved SavedTaskLaunch) (SavedTaskLaunch, error) {
+	var followed SavedTaskLaunch
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `update task_agent_launches l set process_generation = c.generation, process_locator = c.locator
+			from claims c where c.token = l.claim_token and c.issue = l.issue and c.session = l.session and l.session <> ''
+			and l.process_generation < c.generation and l.process_locator is null and l.ended_at is null
+			and l.issue = $1 and l.attempt = $2::uuid and l.launch = $3 and l.binding_id = $4::uuid`,
+			saved.Issue, saved.Attempt, saved.Launch, saved.BindingID); err != nil {
+			return err
+		}
+		var err error
+		followed, err = readSavedTaskLaunch(ctx, tx, saved.TaskLaunch, saved.TeamRun)
+		return err
+	})
+	return followed, err
+}
+
+// EndLostTaskSession ends a launch whose session its claim gave up, at the time the claim gave it up.
+// It ends although its claim runs, since Dispatch refuses a second session on a launch.
+func (s *Store) EndLostTaskSession(ctx context.Context, saved SavedTaskLaunch, at time.Time) error {
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `update task_agent_launches l set ended_at = $5
+			from claims c where c.token = l.claim_token and c.issue = l.issue and l.session <> '' and l.session <> c.session
+			and l.session = c.abandoned_session->>'session' and l.ended_at is null
+			and l.issue = $1 and l.attempt = $2::uuid and l.launch = $3 and l.binding_id = $4::uuid`,
+			saved.Issue, saved.Attempt, saved.Launch, saved.BindingID, at)
 		if err == nil && tag.RowsAffected() != 1 {
 			return ErrTaskCustodyChanged
 		}
@@ -660,8 +697,28 @@ func (s *Store) RecordTaskCheckoutMismatch(ctx context.Context, saved SavedTaskL
 }
 
 func (s *Store) ReserveTaskLaunch(ctx context.Context, launch claim.TaskLaunch, team string, worker claim.Token) (SavedTaskLaunch, error) {
+	return s.reserveTaskLaunch(ctx, launch, team, worker, 0)
+}
+
+// ReserveRunningTaskLaunch reserves launch for the process that its claim runs at generation. It binds the
+// two in one transaction, since a process that runs bound to no launch can be stopped as one in another place.
+// The launch keeps the branch of the one before it: a bound launch without a branch reads as one whose agent
+// chose its own (TaskLaunchBranches), and its brief comes only after the bind.
+func (s *Store) ReserveRunningTaskLaunch(ctx context.Context, launch claim.TaskLaunch, team string, worker claim.Token, generation uint64) (SavedTaskLaunch, error) {
+	if generation == 0 {
+		return SavedTaskLaunch{}, ErrTaskCustodyChanged
+	}
+	return s.reserveTaskLaunch(ctx, launch, team, worker, generation)
+}
+
+func (s *Store) reserveTaskLaunch(ctx context.Context, launch claim.TaskLaunch, team string, worker claim.Token, generation uint64) (SavedTaskLaunch, error) {
 	saved := SavedTaskLaunch{TaskLaunch: launch, TaskLaunchProof: claim.TaskLaunchProof{TeamRun: team}}
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if generation != 0 {
+			if err := lockTaskClaim(ctx, tx, worker); err != nil {
+				return err
+			}
+		}
 		var known bool
 		if err := tx.QueryRow(ctx, `select exists (select 1 from task_issue_custody where team_run = $1::uuid)`, team).Scan(&known); err != nil {
 			return err
@@ -696,6 +753,20 @@ func (s *Store) ReserveTaskLaunch(ctx context.Context, launch claim.TaskLaunch, 
 		}
 		if worker != current.Claim || current.EndedAt != nil {
 			return ErrTaskCustodyChanged
+		}
+		if generation != 0 {
+			if _, err := tx.Exec(ctx, `update task_agent_launches l set branch = before.branch from task_agent_launches before
+				where l.issue = $1 and l.attempt = $2::uuid and l.launch = $3 and l.branch is null
+				  and before.issue = l.issue and before.attempt = l.attempt and before.launch = l.launch - 1`,
+				launch.Issue, launch.Attempt, launch.Launch); err != nil {
+				return err
+			}
+			if err := bindTaskProcess(ctx, tx, current, generation, nil); err != nil {
+				return err
+			}
+			if current, err = readSavedTaskLaunch(ctx, tx, launch, team); err != nil {
+				return err
+			}
 		}
 		saved = current
 		return nil
@@ -748,33 +819,42 @@ func (s *Store) BindTaskProcessAt(ctx context.Context, saved SavedTaskLaunch, lo
 
 func (s *Store) bindTaskProcess(ctx context.Context, saved SavedTaskLaunch, generation uint64, loc *runtime.Locator) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var locked claim.Token
-		if err := tx.QueryRow(ctx, `select token from claims where token = $1 for update`, saved.Claim).Scan(&locked); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return ErrTaskCustodyChanged
-			}
+		if err := lockTaskClaim(ctx, tx, saved.Claim); err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx, `update task_agent_launches l set process_generation = $5, process_locator = coalesce(l.process_locator, $9::jsonb, c.locator)
-			from claims c, task_issue_custody team join issues i on i.key = team.issue
-			where c.token = l.claim_token and c.issue = team.issue and c.generation = $5 and $5 > 0
-			  and team.team_run = l.team_run
-			  and (l.issue = team.issue or (c.project = lower(i.project) and c.tree = i.tree
-			    and i.stopped_by = '' and i.status in ('in_progress', 'testing', 'needs_review', 'retro')
-			    and exists (select 1 from slots where issue = i.key)))
-			  and l.issue = $1 and l.attempt = $2::uuid and l.launch = $3 and l.binding_id = $4::uuid
-			  and l.task_key = $6 and l.team_run = $7::uuid and l.claim_token = $8
-			  and l.ended_at is null and l.process_generation in (0, $5)
-			  and ($9::jsonb is null or l.process_locator is null or l.process_locator = $9::jsonb)
-			  and not exists (select 1 from task_agent_launches held where held.claim_token = l.claim_token
-			    and held.binding_id <> l.binding_id and held.ended_at is null and held.process_generation > 0
-			    and (held.issue <> c.issue or l.issue <> c.issue))`,
-			saved.Issue, saved.Attempt, saved.Launch, saved.BindingID, generation, saved.Task, saved.TeamRun, saved.Claim, loc)
-		if err == nil && tag.RowsAffected() != 1 {
-			return ErrTaskCustodyChanged
-		}
-		return err
+		return bindTaskProcess(ctx, tx, saved, generation, loc)
 	})
+}
+
+func lockTaskClaim(ctx context.Context, tx pgx.Tx, worker claim.Token) error {
+	var locked claim.Token
+	err := tx.QueryRow(ctx, `select token from claims where token = $1 for update`, worker).Scan(&locked)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrTaskCustodyChanged
+	}
+	return err
+}
+
+func bindTaskProcess(ctx context.Context, tx pgx.Tx, saved SavedTaskLaunch, generation uint64, loc *runtime.Locator) error {
+	tag, err := tx.Exec(ctx, `update task_agent_launches l set process_generation = $5, process_locator = coalesce(l.process_locator, $9::jsonb, c.locator)
+		from claims c, task_issue_custody team join issues i on i.key = team.issue
+		where c.token = l.claim_token and c.issue = team.issue and c.generation = $5 and $5 > 0
+		  and team.team_run = l.team_run
+		  and (l.issue = team.issue or (c.project = lower(i.project) and c.tree = i.tree
+		    and i.stopped_by = '' and i.status in ('in_progress', 'testing', 'needs_review', 'retro')
+		    and exists (select 1 from slots where issue = i.key)))
+		  and l.issue = $1 and l.attempt = $2::uuid and l.launch = $3 and l.binding_id = $4::uuid
+		  and l.task_key = $6 and l.team_run = $7::uuid and l.claim_token = $8
+		  and l.ended_at is null and l.process_generation in (0, $5)
+		  and ($9::jsonb is null or l.process_locator is null or l.process_locator = $9::jsonb)
+		  and not exists (select 1 from task_agent_launches held where held.claim_token = l.claim_token
+		    and held.binding_id <> l.binding_id and held.ended_at is null and held.process_generation > 0
+		    and (held.issue <> c.issue or l.issue <> c.issue))`,
+		saved.Issue, saved.Attempt, saved.Launch, saved.BindingID, generation, saved.Task, saved.TeamRun, saved.Claim, loc)
+	if err == nil && tag.RowsAffected() != 1 {
+		return ErrTaskCustodyChanged
+	}
+	return err
 }
 
 // MarkTaskRecoveryNotice binds a reservation to the claim's pending standalone notice.

@@ -18,7 +18,7 @@ func mountRow(row core.RouteRow) []core.ApiRoute {
 	}
 	routes := make([]core.ApiRoute, 0, len(versions))
 	for _, version := range versions {
-		mounted := core.ApiRoute{RouteRow: row, Version: version, Columns: true, ResultsScope: row.ResultsScope}
+		mounted := core.ApiRoute{RouteRow: row, Version: version, Columns: true}
 		mounted.Pattern = core.VersionPrefix(version) + row.Pattern
 		mounted.BodyLimit = row.BodyLimitForAPI()
 		if version == core.ApiV1 {

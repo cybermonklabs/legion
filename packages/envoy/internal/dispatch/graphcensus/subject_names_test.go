@@ -19,7 +19,8 @@ import (
 // a published fallback copy and a comment event's destination on each: its old-form agent subject,
 // its form under project TEST and Dispatch's form. The census's session row side (recordedSessions)
 // holds the session once, never TEST.<session>, and the sizing's bus_delivery and fallback_delivery
-// terms count every copy, as the delivered graph writes a delivered_to tuple for each. A role's topic
+// terms count the copy of each event. One event that records two forms of one session or role counts
+// that destination once, as the delivered graph writes one delivered_to tuple for it. A role's topic
 // is counted where the graph writes a tuple for it: by the claim it names, and by the length of that
 // claim, not of the name under its project.
 func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
@@ -29,16 +30,21 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 	const session = "session-named"
 	at := time.Now().Add(-time.Hour)
 	forms := []string{contracts.LegacyAgentSubject(session), contracts.AgentSubject("TEST", session), native.DispatchAgentPrefix + "TEST." + session}
-	for index, form := range forms {
-		comment := fmt.Sprintf("00000000-0000-4000-8000-%012d", index)
+	plantEvent := func(comment string, destinations []string) int64 {
+		t.Helper()
 		var eventID int64
 		if err := database.Pool.QueryRow(ctx, `
 			insert into events (type, actor, payload, notify, created_at, published_at, published_destinations, seq)
-			values ('comment.created', '{"kind":"user","id":"alice"}', jsonb_build_object('id', $1::text), true, $2, $2, array[$3::text], 0)
+			values ('comment.created', '{"kind":"user","id":"alice"}', jsonb_build_object('id', $1::text), true, $2, $2, $3::text[], 0)
 			returning id
-		`, comment, at, form).Scan(&eventID); err != nil {
-			t.Fatalf("plant the comment event delivered to %s: %v", form, err)
+		`, comment, at, destinations).Scan(&eventID); err != nil {
+			t.Fatalf("plant the comment event delivered to %q: %v", destinations, err)
 		}
+		return eventID
+	}
+	for index, form := range forms {
+		comment := fmt.Sprintf("00000000-0000-4000-8000-%012d", index)
+		eventID := plantEvent(comment, []string{form})
 		if _, err := database.Pool.Exec(ctx, `
 			insert into comment_fallback_copies (comment_id, destination, event_id, session_id, created_at, settled_at, published)
 			values ($1, $2, $3, $4, $5, $5, true)
@@ -71,12 +77,46 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 		if kind.Name != "bus_delivery" && kind.Name != "fallback_delivery" {
 			continue
 		}
-		var counted int
-		if err := database.Pool.QueryRow(ctx, `select `+kind.count).Scan(&counted); err != nil {
-			t.Fatalf("count the %s term: %v", kind.Name, err)
+		countCopies := func() int {
+			t.Helper()
+			var counted int
+			if err := database.Pool.QueryRow(ctx, `select `+kind.count).Scan(&counted); err != nil {
+				t.Fatalf("count the %s term: %v", kind.Name, err)
+			}
+			return counted
 		}
-		if counted != len(forms) {
-			t.Errorf("the %s term counts %d copies, want %d, one on each form", kind.Name, counted, len(forms))
+		if counted := countCopies(); counted != len(forms) {
+			t.Errorf("the %s term counts %d copies, want %d, one event on each form", kind.Name, counted, len(forms))
+		}
+		if kind.Name != "bus_delivery" {
+			continue
+		}
+
+		const comment = "00000000-0000-4000-8000-000000000003"
+		destinations := []string{
+			contracts.RoleTopicPrefix + "legion-test-x-planner",
+			forms[0],
+			contracts.LegacyAgentSubject("session-other"),
+			contracts.RoleSubject("TEST", "lead-reviewer"),
+			contracts.RoleSubject("PRIV", "lead-reviewer"),
+		}
+		eventID := plantEvent(comment, destinations)
+		singleFormCount := countCopies()
+		if singleFormCount != 8 {
+			t.Errorf("the bus_delivery term counts %d deliveries with one form per destination, want 8", singleFormCount)
+		}
+		destinations = append(destinations, contracts.RoleSubject("TEST", "legion-test-x-planner"), forms[2])
+		if _, err := database.Pool.Exec(ctx, `update events set published_destinations = $2::text[] where id = $1`,
+			eventID, destinations); err != nil {
+			t.Fatalf("record both forms of the event's role and session destinations: %v", err)
+		}
+		if counted := countCopies(); counted != singleFormCount {
+			t.Errorf("the bus_delivery term counts %d deliveries with both forms in one event, want %d as with one form each",
+				counted, singleFormCount)
+		}
+		plantEvent(comment, destinations)
+		if counted := countCopies(); counted != 13 {
+			t.Errorf("the bus_delivery term counts %d deliveries across separate events, want 13", counted)
 		}
 	}
 
