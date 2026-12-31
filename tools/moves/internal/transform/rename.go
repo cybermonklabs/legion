@@ -663,7 +663,29 @@ func nameByte(b byte) bool {
 	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_' || b == '-'
 }
 
+type preparedNeedle struct {
+	textNeedle
+	oldBytes, newBytes []byte
+	oldInNew           int
+}
+
+func needlesByFirstByte(needles []textNeedle) *[256][]preparedNeedle {
+	byFirst := new([256][]preparedNeedle)
+	for _, n := range needles {
+		p := preparedNeedle{textNeedle: n, oldBytes: []byte(n.old), newBytes: []byte(n.new), oldInNew: strings.Index(n.new, n.old)}
+		if n.old == "" {
+			for b := range byFirst {
+				byFirst[b] = append(byFirst[b], p)
+			}
+			continue
+		}
+		byFirst[n.old[0]] = append(byFirst[n.old[0]], p)
+	}
+	return byFirst
+}
+
 func rewriteText(content []byte, needles []textNeedle, treeHas func(string) bool, keep []span, inScope func(int) bool) []byte {
+	byFirst := needlesByFirstByte(needles)
 	var out bytes.Buffer
 	for i := 0; i < len(content); {
 		if len(keep) > 0 && i == keep[0].start {
@@ -681,8 +703,8 @@ func rewriteText(content []byte, needles []textNeedle, treeHas func(string) bool
 			continue
 		}
 		matched := false
-		for _, n := range needles {
-			if !bytes.HasPrefix(content[i:limit], []byte(n.old)) {
+		for _, n := range byFirst[content[i]] {
+			if !bytes.HasPrefix(content[i:limit], n.oldBytes) {
 				continue
 			}
 			end := i + len(n.old)
@@ -701,13 +723,13 @@ func rewriteText(content []byte, needles []textNeedle, treeHas func(string) bool
 					continue
 				}
 			}
-			if k := strings.Index(n.new, n.old); k >= 0 && i >= k && bytes.HasPrefix(content[i-k:], []byte(n.new)) {
+			if k := n.oldInNew; k >= 0 && i >= k && bytes.HasPrefix(content[i-k:], n.newBytes) {
 				continue
 			}
 			if n.symbol && inScope != nil && !inScope(i) {
 				continue
 			}
-			out.WriteString(n.new)
+			out.Write(n.newBytes)
 			i = end
 			matched = true
 			break
