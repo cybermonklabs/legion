@@ -112,6 +112,7 @@ func (t walkTurn) rest() {
 
 type measuring struct {
 	target walkTarget
+	list   func(walkTurn)
 	share  context.Context
 	next   func() (struct{}, bool)
 	stop   func()
@@ -175,7 +176,14 @@ func (w sizeWalk) run(ctx context.Context) walkResult {
 	freeable := measuringEach(w.freeableThere(handle, &result))
 	defer endEach(freeable)
 	resting := w.round(ctx, handle, freeable, nil, 1, &result)
-	late, others := w.lateFirst(w.targets(ctx, handle, &result))
+	var found []walkTarget
+	listing := &measuring{list: func(turn walkTurn) { found = w.targets(turn, handle, &result) }}
+	defer listing.end()
+	for !w.turn(ctx, handle, listing, 1+len(resting), result.At) && ctx.Err() == nil {
+		resting = w.round(ctx, handle, resting, nil, 1, &result)
+	}
+	listing.end()
+	late, others := w.lateFirst(found)
 	listed := measuringEach(slices.Concat(late, others))
 	defer endEach(listed)
 	resting = w.round(ctx, handle, listed, resting, 0, &result)
@@ -307,7 +315,12 @@ func (w sizeWalk) turn(ctx context.Context, root *dirHandle, m *measuring, share
 func (w sizeWalk) begin(ctx context.Context, root *dirHandle, m *measuring, at time.Time) {
 	ctx, cancel := context.WithCancel(ctx)
 	next, stop := iter.Pull(func(yield func(struct{}) bool) {
-		m.out, m.err = w.measureTarget(walkTurn{Context: ctx, of: m, yield: yield}, root, m.target, at)
+		turn := walkTurn{Context: ctx, of: m, yield: yield}
+		if m.list != nil {
+			m.list(turn)
+			return
+		}
+		m.out, m.err = w.measureTarget(turn, root, m.target, at)
 	})
 	m.next = next
 	m.stop = func() {
@@ -397,7 +410,7 @@ func unreadReason(err error) string {
 	return op + ": " + errno.Error()
 }
 
-func (w sizeWalk) targets(ctx context.Context, handle *dirHandle, result *walkResult) []walkTarget {
+func (w sizeWalk) targets(ctx walkTurn, handle *dirHandle, result *walkResult) []walkTarget {
 	children, cut, err := readBatched(ctx, handle)
 	switch {
 	case cut:
@@ -417,6 +430,7 @@ func (w sizeWalk) targets(ctx context.Context, handle *dirHandle, result *walkRe
 		return nil
 	}
 	for at, child := range children {
+		ctx.rest()
 		if ctx.Err() != nil {
 			return cutFrom(at)
 		}
@@ -447,7 +461,7 @@ func (w sizeWalk) targets(ctx context.Context, handle *dirHandle, result *walkRe
 	return targets
 }
 
-func (w sizeWalk) readChild(ctx context.Context, handle *dirHandle, name string) (entries []os.DirEntry, cut bool, err error) {
+func (w sizeWalk) readChild(ctx walkTurn, handle *dirHandle, name string) (entries []os.DirEntry, cut bool, err error) {
 	child, err := handle.open(name)
 	if err != nil {
 		return nil, false, err
@@ -456,15 +470,18 @@ func (w sizeWalk) readChild(ctx context.Context, handle *dirHandle, name string)
 	return readBatched(ctx, child)
 }
 
-func readBatched(ctx context.Context, dir *dirHandle) (entries []os.DirEntry, cut bool, err error) {
+func readBatched(ctx walkTurn, dir *dirHandle) (entries []os.DirEntry, cut bool, err error) {
 	listing, err := dir.root.Open(".")
 	if err != nil {
 		return nil, false, dir.named(err, "")
 	}
 	defer func() { _ = listing.Close() }()
 	for batch := 0; ; batch++ {
-		if batch > 0 && ctx.Err() != nil {
-			return nil, true, nil
+		if batch > 0 {
+			ctx.rest()
+			if ctx.Err() != nil {
+				return nil, true, nil
+			}
 		}
 		names, read := listing.ReadDir(walkEntriesBatch)
 		entries = append(entries, names...)

@@ -294,6 +294,99 @@ func TestAPathThatRestsGoesOnBesideALastPathThatNeverEnds(t *testing.T) {
 	}
 }
 
+func TestAPathThatRestsGoesOnBesideAListingThatIsNotOver(t *testing.T) {
+	t.Parallel()
+	const children = 2000
+	clock := newFakeClock()
+	root := walkTree(t, clock.at.Add(-2*time.Hour))
+	for at := range children {
+		mkdirFixture(t, filepath.Join(root, fmt.Sprintf("many-%04d", at), "inner"))
+	}
+	ticks := &fakeTicks{}
+	var order []string
+	walk := walkOf(root, clock, ticks, func(ctx walkTurn, dir *dirHandle, name string, at time.Time) measured {
+		order = append(order, name)
+		out := measureTree(ctx, dir, name, at)
+		if name == "tmp" {
+			endShare(t, clock, ticks, ctx)
+			order = append(order, "tmp goes on")
+		}
+		return out
+	})
+	const budgetAndFreeable = 5
+	walk.after = func(period time.Duration) (<-chan time.Time, func()) {
+		tick, stop := ticks.make(period)
+		if ticks.count() != budgetAndFreeable+1 {
+			return tick, stop
+		}
+		over := make(chan time.Time)
+		close(over)
+		return over, stop
+	}
+
+	result := walk.run(context.Background())
+
+	if want := []string{"tmp", "build", "cache", "bun", "tmp goes on"}; len(order) < len(want) || !slices.Equal(order[:len(want)], want) {
+		t.Errorf("the walk began with %q, want the path that rests to go on when the share of the listing is over", order[:min(len(order), 6)])
+	}
+	if whole := len(wholeSizes(root)) + children; len(order) != whole+1 || result.Partial || len(result.Missing) != 0 {
+		t.Errorf("the walk measured %d times, is partial (%t) and names %+v as unmeasured, want each of the %d paths once and the rest of one", len(order), result.Partial, result.Missing, whole)
+	}
+}
+
+func TestAListingGoesOnWithTheNameAfterTheLastOneItRead(t *testing.T) {
+	t.Parallel()
+	root := walkTree(t, time.Now())
+	held, err := openVolumeDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = held.Close() })
+	walk := sizeWalk{root: root}
+	var once, again walkResult
+	want := walk.targets(walkTurn{Context: context.Background()}, held, &once)
+	over, end := context.WithCancel(context.Background())
+	end()
+	var got []walkTarget
+	listing := &measuring{share: over, list: func(turn walkTurn) { got = walk.targets(turn, held, &again) }}
+	walk.begin(context.Background(), held, listing, time.Now())
+	t.Cleanup(listing.end)
+
+	rests := 0
+	for _, more := listing.next(); more; _, more = listing.next() {
+		rests++
+	}
+
+	if rests == 0 || len(want) == 0 || !slices.Equal(got, want) || again.Partial || len(again.Missing) != 0 {
+		t.Errorf("a listing that rested %d times found\n%v\nand names %+v as unmeasured, want what one without a rest finds:\n%v", rests, got, again.Missing, want)
+	}
+}
+
+func TestAListingThatRestsWhenTheMinuteIsOverNamesWhatItDidNotReach(t *testing.T) {
+	t.Parallel()
+	root := walkTree(t, time.Now())
+	held, err := openVolumeDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = held.Close() })
+	walk := sizeWalk{root: root}
+	over, end := context.WithCancel(context.Background())
+	end()
+	var result walkResult
+	found := []walkTarget{{child: "not set"}}
+	listing := &measuring{share: over, list: func(turn walkTurn) { found = walk.targets(turn, held, &result) }}
+	walk.begin(context.Background(), held, listing, time.Now())
+	if _, more := listing.next(); !more {
+		t.Fatal("the listing did not rest when its share was over")
+	}
+	listing.end()
+
+	if len(found) != 0 || !result.Partial || len(result.Missing) == 0 {
+		t.Errorf("the listing that was ended at rest found %v, is partial (%t) and names %+v, want nothing to measure and each child named", found, result.Partial, result.Missing)
+	}
+}
+
 func TestNoMorePathsRestAtOnceThanAReportHasSizes(t *testing.T) {
 	t.Parallel()
 	clock := newFakeClock()
@@ -855,7 +948,7 @@ func TestTheWalksBudgetCutsTheListingOfOneChildBetweenItsBatches(t *testing.T) {
 	ctx := &liveFor{Context: context.Background(), asks: 4}
 
 	var result walkResult
-	targets := sizeWalk{root: root}.targets(ctx, held, &result)
+	targets := sizeWalk{root: root}.targets(walkTurn{Context: ctx}, held, &result)
 
 	if !result.Partial || len(targets) != 0 {
 		t.Errorf("the listing cut inside scratch is partial %t with %d targets to measure, want partial and none", result.Partial, len(targets))
@@ -888,7 +981,7 @@ func TestTheWalksBudgetCutsTheListingOfTheVolumeRootBetweenItsBatches(t *testing
 	ctx := &liveFor{Context: context.Background(), asks: 1}
 
 	var result walkResult
-	targets := sizeWalk{root: root}.targets(ctx, held, &result)
+	targets := sizeWalk{root: root}.targets(walkTurn{Context: ctx}, held, &result)
 
 	if !result.Partial || len(targets) != 0 {
 		t.Errorf("the listing cut inside the root's own names is partial %t with %d targets to measure, want partial and none", result.Partial, len(targets))

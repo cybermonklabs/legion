@@ -10,6 +10,7 @@ The run puts a file in each of the four paths that hold what a sweep can free, e
 It then fills the disk to `DISK_SIZES_PERCENT` percent (92 by default), which must be above the project's `high_percent`, and waits for the first report whose sizes were measured after that.
 Each of the four paths must show at least the bytes that the run put there and must not be cut short.
 The large path must be cut short, with the bytes counted until then, and each of the other eight must have its size or be cut short.
+The run does not measure how long the large path takes alone: it shows that the walk did not end it beside the other paths.
 
 `DISK_SIZES_POD` is an absolute executable of the staging environment.
 It runs a script in the issue's pod as a user that may write in `/legion`, and it reads the issue's notices; the head of the script has its calls.
