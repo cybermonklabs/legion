@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/copywrite/copywrite.go
++++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
+@@ -324,7 +324,7 @@
+ 			return covered, pos
+ 		}
+ 		later := slices.ContainsFunc(pos.read, func(e Result) bool { return e.laterStay(req) })
+-		if req.copy.Kind == native.SessionMailCopyKindProjectRemoved && pos.unread != 0 && (later || !pos.looked) {
++		if req.copy.Kind == native.SessionMailCopyKindProjectRemoved && pos.unread != 0 && later {
+ 			read, err := answered(w, &wait, req.copy.Session, func() (entries, error) { return w.standing(req, pos.unread, later) })
+ 			if err != nil {
+ 				r.Err = err
