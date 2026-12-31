@@ -541,7 +541,7 @@ func TestTheQuestionBeforeACommitIsInItsRequestsObservedAuthTime(t *testing.T) {
 	registry := metrics.New()
 	fake := clocktest.New(time.Now())
 	transport := &slowIntrospectTransport{}
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Clock: fake, Metrics: registry}, func(options *ciphertoken.Options) {
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Clock: fake, Metrics: registry, Tracer: apitest.RequestTracer{}}, func(options *ciphertoken.Options) {
 		options.Now, options.HTTP = fake.Now, &http.Client{Transport: transport}
 	})
 	caller := testserver.NewBrokerCaller(t)
@@ -552,8 +552,7 @@ func TestTheQuestionBeforeACommitIsInItsRequestsObservedAuthTime(t *testing.T) {
 
 	lock := apitest.HoldIssueElsewhere(t, rig.Database, issue)
 	began := time.Now()
-	answered := apitest.StartResultRequest(rig.Handler, caller.Presenting(t, http.MethodPost, "/api/v2/issues/"+issue+"/comments", token, map[string]any{"body": "Behind a lock."}))
-	apitest.AwaitLockWaiters(t, rig.Database, 1)
+	answered := apitest.StartBehind(t, rig.Handler, caller.Presenting(t, http.MethodPost, "/api/v2/issues/"+issue+"/comments", token, map[string]any{"body": "Behind a lock."}), lock)
 	waiting := time.Now()
 	testwait.Span(t, 3*apitest.AccessHeld, "authTime reads the real clock, which no fake clock moves, so the write waits for its issue that long on it for the observation to show whether it holds the wait")
 	fake.Advance(apitest.RevokedWithin)
