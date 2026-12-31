@@ -70,8 +70,6 @@ const twoProcessWitnessSpecs = /\/concurrent-witness\.multiprocess\.e2e\.ts$/;
 const namesTwoProcessWitness = process.env.DISPATCH_E2E_TWO_PROCESS_WITNESS === "1";
 // The c-doc-links driver runs only as one side of a comparison of two builds, which names its mode
 // (e2e/README.md, "The c-doc-links driver"), so `chromium` leaves it out of a run that names none.
-const docLinksSpecs = /\/doc-links\.e2e\.ts$/;
-const namesDocLinksMode = Boolean(process.env.DOC_LINKS_MODE);
 if (harnessProcessCount === 2 && process.env.PLAYWRIGHT_BASE_URL) {
   throw new Error(
     "DISPATCH_E2E_PROCESSES=2 runs against two Dispatch servers of this run's own behind the " +
@@ -153,7 +151,6 @@ const parallelProjects = [
       visualSpecs,
       stubSpecs,
       nestingLayoutSpecs,
-      ...(namesDocLinksMode ? [] : [docLinksSpecs]),
     ],
     grepInvert: phoneOnlyTagged,
     use: { ...devices["Desktop Chrome"] },
