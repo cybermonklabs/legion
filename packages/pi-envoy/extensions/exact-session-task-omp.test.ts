@@ -518,7 +518,7 @@ test.skipIf(fixture.skip || listener === undefined || nats === undefined)(
       await Bun.sleep(1_500);
       const early = routineDeliveries.slice(1).flatMap((next, index) => {
         const refusedAt = refusals.get(routineDeliveries[index]?.reply ?? "");
-        const rung = 1_000 * 2 ** index;
+        const rung = 10_000 * 2 ** index;
         if (refusedAt !== undefined && next.at - refusedAt >= rung - 250) return [];
         return [{ delivery: index + 2, rung, waited: refusedAt === undefined ? "before any refusal" : Math.round(next.at - refusedAt) }];
       });
