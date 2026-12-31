@@ -7,8 +7,9 @@ It is a target of its own, not the [`--run_under` program](running-tests-with-ba
 The Go `go_test`, `go_test_part` and `go_tagged_test` macros accept `tools = [...]`, and so do the Bun `bun_test` and `bun_script_test` (`bazel/bun/defs.bzl`), which then run `bazel/bun/runner.sh` under `with-tools.sh` with the target's deadline around both.
 Tools, a deadline, a database-skip check and a build tag compose around one inner Go test.
 With tools and a check, the runner invokes `deadline.sh` → `with-tools.sh` → `wrapper.sh` → the inner binary, then the check; the deadline bounds tool setup, the binary and the check together.
-Without a deadline or tools, their runner is omitted.
-A memory cap composes too: `race_memory_limit_kb`, in kB, of `go_test` and `go_test_part` has `with-tools.sh` run what it would exec under `bazel/tools/race_memory.py` (`deadline.sh` → `with-tools.sh` → `race_memory.py` → `wrapper.sh` → the inner binary), which fails the test when the largest process of its tree passes the cap, also when every test passed, and names that peak.
+The deadline runner is used when the target has a deadline.
+The tools runner is used when the target declares tools, images or a memory cap.
+With `race_memory_limit_kb` (in kB) on `go_test`, `with-tools.sh` runs what it would exec under `bazel/tools/race_memory.py` (`deadline.sh` → `with-tools.sh` → `race_memory.py` → `wrapper.sh` → the inner binary), which fails the test when the largest process of its tree passes the cap, also when every test passed, and names that peak.
 `with-tools.sh` starts the sampler as `python3 -I -S -B`, so the sampler imports only the standard library, not from the checkout directory that its runfile resolves to, a site directory or a directory that a `PYTHON*` variable names, while the test it runs still gets the whole environment.
 The cap is in the test's environment, so in its key; with `services`, the servers are svcinit's children, outside the tree the sampler reads, and the cap reaches the test through rules_itest's `<name>.env.json` (`<name>_service.env.json` under a deadline), as the rest of a service test's `env` does.
 A part takes no cap from its base.
