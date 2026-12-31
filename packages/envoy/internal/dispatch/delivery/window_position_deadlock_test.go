@@ -19,8 +19,10 @@ const windowDeadlockPullRequest = `{"kind":"pr","repo":"acme/widgets","action":"
 
 // TestAChecksEventWhoseShaMissesItsRowDoesNotDeadlockWithARulesetWake holds a checks event
 // at h1, whose sha misses #7's facts row at h2, at its commit, after it took the repository's
-// event position. A ruleset delivery's wake-up (windowRulesetSource) then waits for that
-// position: it locks no facts row, so it waits and records its position after the checks event.
+// event position. A ruleset delivery's wake-up (writeRulesetWake) then locks the repository's
+// facts rows for update, #7's among them, which the checks event's insert holds (an insert's
+// conflict locks the row it meets, whatever its sha: lockChecksFacts), so the wake waits for the
+// checks event before it reaches the position, and records its position after the checks event.
 func TestAChecksEventWhoseShaMissesItsRowDoesNotDeadlockWithARulesetWake(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
