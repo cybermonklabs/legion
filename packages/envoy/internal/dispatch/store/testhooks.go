@@ -121,6 +121,10 @@ func (p *Pool) SetTurnLimitsForTest(limits TurnLimits) {
 	p.turns.limits = limits
 }
 
+// OwnerTryStatement is the statement by which a write in its turn (Pool.BeginInTurn) tries the locks
+// of owners. It answers one row for each lock that it took.
+const OwnerTryStatement = ownersTryLock
+
 // WritersInMemoryForTest is how many writers of p wait for their turn with no connection.
 func (p *Pool) WritersInMemoryForTest() int {
 	_, inMemory := p.WritersWaitingForTest()
