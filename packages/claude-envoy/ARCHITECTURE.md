@@ -151,6 +151,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A Stop waits for none of these saves, so the mod counts a written note as unread before the host has saved its UUID.
   Where a withdrawal is saved too late for the Stop's answer, the records keep what the person was told: that the outcome is not known.
   A message that comes again is judged by its row first, and only one without a row by what Dispatch shows of a Stop.
+  Where Dispatch does not answer that read, or in Codex the accept, or refuses the session's sign-in, the message goes back, and the log gets one line for each session and cause (`returnsLog` in pi-shared's `src/stop-told.ts`).
   If Dispatch accepted a command before a crash but no start was saved, the session recovers its authoritative words into the command path, at the terminal and bridge alike.
   It starts once within the minute, and is answered as not sent after it; a saved start never runs again.
   Authoritative words recovered from Dispatch can turn an ordinary message into a command, so they pass the same command decision before any queued record is written.

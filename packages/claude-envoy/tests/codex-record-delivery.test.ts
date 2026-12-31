@@ -704,6 +704,7 @@ test("a managed worker's message comes back uncounted while Dispatch refuses its
     expect(sent.answers()).toContain("refused:other")
   }
   expect(run.waiting()).toBe(0)
+  expect(run.timesLogged("went back to the listener")).toBe(1)
 
   run.dispatch.refusesTakes = undefined
   const sent = run.send({ ...asked, delivered: 5 })

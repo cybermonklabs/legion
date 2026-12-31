@@ -145,7 +145,7 @@ import {
 import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record"
 import { replayPendingTaskReports } from "@legion/pi-shared/legion-phase-ops"
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping"
-import { StopUnreadError, untoldWithdrawals } from "@legion/pi-shared/stop-told"
+import { returnsLog, StopUnreadError, untoldWithdrawals } from "@legion/pi-shared/stop-told"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js"
@@ -3125,6 +3125,7 @@ function installRelay(
     return handoff.closing
   }
 
+  const wentBack = returnsLog((line) => sessionStderr(`envoy-channel: ${line}\n`))
   const deliverRelayed = async (owner: Relay, frame: ConsumerFrame): Promise<void> => {
     if (!relayOpen(owner)) {
       frame.nak(closedRelayRefusal())
@@ -3177,6 +3178,7 @@ function installRelay(
           error instanceof TakeUnansweredError ||
           (error instanceof StopUnreadError && !error.refused)
         ) {
+          wentBack(owner.sessionID, error)
           frame.nak("other")
           return
         }

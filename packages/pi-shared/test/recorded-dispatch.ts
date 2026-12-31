@@ -22,7 +22,7 @@ export class RecordedDispatch {
   readonly accepts: string[] = [];
   readonly reads: string[] = [];
   silent = false;
-  refusesReads: { readonly status: 403 | 404; readonly code: string } | undefined;
+  refusesReads: { readonly status: 401 | 403 | 404; readonly code: string } | undefined;
   refusesReplies: { readonly status: 403 | 503; readonly code: string } | undefined;
   keepsRefusals = false;
   refusesTakes: { readonly status: 401 | 503; readonly code: string } | undefined;
