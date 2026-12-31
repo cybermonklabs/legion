@@ -274,8 +274,9 @@ func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T
 	}
 	apitest.WriteHeadOf(t, database, repo, 70, issue.Key, apitest.PushOf(apitest.HeadCommit, apitest.NewHeadCommit, 1))
 	f.Set(record(nil, true), true, nil)
-	if response := post(); response.Code != http.StatusConflict {
-		t.Errorf("a verified absent former head revived a superseded fallback: %d", response.Code)
+	if response := post(); response.Code != http.StatusCreated {
+		t.Errorf("an agent's result at an absent former head, beside the run that superseded the earlier fallback, is kept: %d %s",
+			response.Code, response.Body.String())
 	}
 	named, _, err := api.ServerReadIssueChecksForTest(served, t.Context(), issue.Key, apitest.HeadCommit, false, nil, nil)
 	if err != nil || len(named.Checks) != 2 || named.Checks[0].CI == nil || named.Checks[0].CI.State != model.CIStateUnread || named.Checks[0].PassStands.Answer == model.PassStandsYes {
@@ -495,8 +496,13 @@ func TestASettledCIRunSupersedesTheFallbackPastListenerEviction(t *testing.T) {
 			}
 			if row.conclusion != "" && row.source != "dry_run" {
 				f.Set(absent, true, nil)
-				if response := post(); response.Code != http.StatusConflict {
-					t.Errorf("a new sparse settlement cannot replace the earlier CI failure: %d %s", response.Code, response.Body.String())
+				named, settled := namedAt(), settlerAt()
+				if response := post(); response.Code != http.StatusCreated {
+					t.Errorf("an agent's result beside the earlier CI run is kept: %d %s", response.Code, response.Body.String())
+				}
+				if keptNamed, keptSettled := namedAt(), settlerAt(); keptNamed != named || keptSettled != settled {
+					t.Errorf("a new sparse settlement let the kept result replace the earlier CI run: named %q then %q, settled %q then %q",
+						named, keptNamed, settled, keptSettled)
 				}
 			}
 		})
@@ -641,12 +647,15 @@ func TestAFreshFallbackReadFindsUnloadedHistoricalCIMarkers(t *testing.T) {
 			}
 			f.BeforeRead = func(context.Context) {}
 			response = testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("fixture", "pass", apitest.HeadCommit, map[string]any{"role": "tester"}))
+			if response.Code != http.StatusCreated {
+				t.Errorf("a fresh agent result beside the historical CI marker is kept: %d %s", response.Code, response.Body.String())
+			}
 			if row.changed {
-				if response.Code != http.StatusCreated {
-					t.Errorf("different historical words refused a fresh fallback: %d %s", response.Code, response.Body.String())
-				}
-			} else if response.Code != http.StatusConflict {
-				t.Errorf("equivalent historical marker allowed a fresh fallback: %d %s", response.Code, response.Body.String())
+				return
+			}
+			if kept := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), "fixture"); kept.CI == nil ||
+				kept.CI.State != model.CIStateUnread || kept.PassStands.Answer != model.PassStandsUnknown {
+				t.Errorf("the kept result replaced the run of the equivalent historical marker: CI=%+v standing=%+v", kept.CI, kept.PassStands)
 			}
 		})
 	}
