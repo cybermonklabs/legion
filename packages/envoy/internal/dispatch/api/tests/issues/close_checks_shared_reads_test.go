@@ -15,11 +15,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -340,6 +342,161 @@ func TestAStateWriteAsksGitHubForEachReadOfAnIssueItCloses(t *testing.T) {
 			t.Errorf("the write listed the head's runs %d times, want again for its second read of the issue", reads)
 		}
 	})
+}
+
+type putsOffADocument struct {
+	docs.API
+	document atomic.Pointer[string]
+}
+
+func (p *putsOffADocument) PrepareIssueClose(ctx context.Context, issueKey string, deferred []docs.CloseSnapshot) error {
+	document := p.document.Load()
+	switch {
+	case document == nil:
+		return p.API.PrepareIssueClose(ctx, issueKey, deferred)
+	case len(deferred) == 0:
+		return &docs.ClosePreparationError{Snapshot: docs.CloseSnapshotForTest(*document), Err: docs.ErrDocumentTooLarge}
+	}
+	return nil
+}
+
+type stateWriteUnderRead struct {
+	handler   http.Handler
+	database  *store.Store
+	served    *api.ServerForTest
+	documents *docs.Service
+	putsOff   *putsOffADocument
+	issue     string
+	document  string
+}
+
+const checksOfTheStateWrite = "\nA note beside the checks.\n"
+
+func (s *stateWriteUnderRead) upload(t *testing.T) {
+	text := apitest.CiCheckBlock("k1", apitest.CiCheckKept) + "\n" + apitest.CiCheckBlock("k2", apitest.CiCheckOrdinary)
+	response := apitest.UploadVerification(t, s.handler, s.issue, text+checksOfTheStateWrite+"\nAnother note.\n")
+	apitest.RequireTaken(t, "change the document", response, http.StatusCreated)
+	s.requireOwed(t, true)
+}
+
+func (s *stateWriteUnderRead) typeWords(t *testing.T) {
+	stored := apitest.StoredUpdateCount(t, s.database, s.document)
+	typeBlocks(t, s.documents, s.document, "Typed beside the checks.", true)
+	apitest.AwaitStoredUpdates(t, s.database, s.document, stored+1)
+	s.requireOwed(t, true)
+}
+
+func (s *stateWriteUnderRead) typeWordsNotStoredYet(t *testing.T) {
+	if err := s.documents.HoldRoomPersistence(s.document, time.Hour); err != nil {
+		t.Errorf("hold what the document stores: %v", err)
+	}
+	typeUnstored(t, s.documents, s.document, "Typed and never stored.", "Typed and never stored.")
+	s.requireOwed(t, false)
+}
+
+func (s *stateWriteUnderRead) loseTheWords(t *testing.T) {
+	if _, err := s.database.Pool.Exec(context.Background(), `
+		create function refuse_document_update() returns trigger language plpgsql as $$
+		begin raise exception 'the document stores nothing' using errcode = 'check_violation'; end $$;
+		create trigger refuse_document_update before insert on doc_updates for each row execute function refuse_document_update()`); err != nil {
+		t.Errorf("refuse what the document stores: %v", err)
+	}
+	if err := s.documents.ReleaseRoomPersistenceHold(s.document); err != nil {
+		t.Errorf("release what the document stores: %v", err)
+	}
+	testserver.AwaitSettledDocuments(t, s.database)
+}
+
+func (s *stateWriteUnderRead) settle(t *testing.T) { testserver.AwaitSettledDocuments(t, s.database) }
+
+func (s *stateWriteUnderRead) settleAndRecord(t *testing.T) {
+	s.settle(t)
+	testserver.CloseCheckResult(t, s.handler, s.issue, "k2", "fail", strings.Repeat("c", 40))
+}
+
+func (s *stateWriteUnderRead) putOff(*testing.T) { s.putsOff.document.Store(&s.document) }
+
+func nothingChanges(*stateWriteUnderRead, *testing.T) {}
+
+func (s *stateWriteUnderRead) requireOwed(t *testing.T, want bool) {
+	if owed := apitest.DocumentOwesSettlement(t, s.database, s.document); owed != want {
+		t.Errorf("the Verification document owes its settlement: %t, want %t", owed, want)
+	}
+}
+
+func (s *stateWriteUnderRead) versions(t *testing.T) int64 {
+	return apitest.CountRows(t, s.database, `select count(*) from artifact_versions where artifact_id = $1`, s.document)
+}
+
+func TestAStateWriteKeepsAReadingOnlyWhileItsDocumentHoldsWhatWasRead(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name                  string
+		before, first, second func(*stateWriteUnderRead, *testing.T)
+		versions              int64
+		reads                 int
+		refusedBy             string
+	}{
+		{"it changed before the write and its settlement stores nothing", (*stateWriteUnderRead).upload, (*stateWriteUnderRead).settle, nothingChanges, 2, 1, "k2"},
+		{"its settlement stores nothing", nothingChanges, (*stateWriteUnderRead).upload, (*stateWriteUnderRead).settle, 2, 2, "k1"},
+		{"its settlement stores a version", nothingChanges, (*stateWriteUnderRead).typeWords, (*stateWriteUnderRead).settle, 2, 3, "k1"},
+		{"its settlement stores nothing and a result arrives", nothingChanges, (*stateWriteUnderRead).upload, (*stateWriteUnderRead).settleAndRecord, 2, 3, "k1"},
+		{"the close puts it off", nothingChanges, (*stateWriteUnderRead).upload, (*stateWriteUnderRead).putOff, 2, 3, "k1"},
+		{"the words that were read are never stored", nothingChanges, (*stateWriteUnderRead).typeWordsNotStoredYet, (*stateWriteUnderRead).loseTheWords, 1, 3, "k1"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			github := apitest.NewCheckRunsFake()
+			head := strings.Repeat("c", 40)
+			state := &stateWriteUnderRead{}
+			var writing atomic.Bool
+			var reads atomic.Int32
+			options := closeCheckRunsOptions(t, func(w http.ResponseWriter, r *http.Request) {
+				github.Serve(w, r)
+				if !writing.Load() {
+					return
+				}
+				switch reads.Add(1) {
+				case 1:
+					github.Set(head, apitest.CompletedRun(13, apitest.CiCheckRun, "failure"))
+					row.first(state, t)
+				case 2:
+					row.second(state, t)
+				}
+			})
+			options.DocumentTestHooks, options.BrowserPeers, options.DocumentClock = true, true, clocktest.Held()
+			var deps core.Deps
+			state.handler, state.database, deps, state.served = testserver.NewRegisteredTestServer(t, options)
+			state.documents = deps.Docs.(*docs.Service)
+			state.putsOff = &putsOffADocument{API: state.documents}
+			api.ServerDepsForTest(state.served).Docs = state.putsOff
+			state.issue = testserver.IssueInRepository(t, state.handler, "CLOSE", apitest.CloseCheckRepo, "Read under a changing document").Key
+			apitest.CloseCheckDocument(t, state.handler, state.issue,
+				apitest.CiCheckBlock("k1", apitest.CiCheckKept)+"\n"+apitest.CiCheckBlock("k2", apitest.CiCheckOrdinary)+checksOfTheStateWrite)
+			if err := state.database.Pool.QueryRow(t.Context(), `select id::text from artifacts where issue_key = $1 and slug = 'verification-md'`, state.issue).Scan(&state.document); err != nil {
+				t.Fatalf("read the Verification document: %v", err)
+			}
+			apitest.WriteHeadOnBase(t, state.database, apitest.CloseCheckRepo, 12, head, "merged", state.issue, "main")
+			github.Set(head, apitest.CompletedRun(12, apitest.CiCheckRun, "success"))
+			testserver.AwaitBackgroundWrites(t, state.served)
+			state.settle(t)
+			row.before(state, t)
+
+			writing.Store(true)
+			response := apitest.DispatchRequest(t, state.handler, http.MethodPut, apitest.IssueStatePath(state.issue),
+				map[string]any{"state": "done", "reason": "Delivered."}, "alice")
+			writing.Store(false)
+			apitest.CloseCheckRefusal(t, response, http.StatusConflict, apitest.CloseCheckNotPassing, row.refusedBy)
+			apitest.CloseCheckStatus(t, state.database, state.issue, "triage", false)
+
+			if got := int(reads.Load()); got != row.reads {
+				t.Errorf("the write listed the head's runs %d times, want %d", got, row.reads)
+			}
+			if got := state.versions(t); got != row.versions {
+				t.Errorf("the document holds %d versions after the write, want %d", got, row.versions)
+			}
+		})
+	}
 }
 
 func mergedAtOneHead(t *testing.T, handler http.Handler, database *store.Store, head string) []string {
