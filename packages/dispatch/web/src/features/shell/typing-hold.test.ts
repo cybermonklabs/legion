@@ -704,6 +704,48 @@ test("a press on a button or a link in a read-only text ends the hold, and one o
   }
 });
 
+test("a browser's own modal dialog over a read-only text has its keys, which no listener of the page hears, and the hold goes on after it", () => {
+  for (const close of ["Escape", "a click"]) {
+    const root = editor('<p>Some text. <img alt="Plan"></p>');
+    root.focus();
+    turnReadOnly(root);
+    pointAt(root.querySelector("img") ?? root);
+    const dialog = document.body.appendChild(document.createElement("dialog"));
+    dialog.showModal();
+    for (const key of ["Escape", "Tab", "Enter", "2"]) {
+      expect(press(key), key).toEqual({ prevented: false, reached: false });
+      expect(press(key, {}, "keyup"), key).toEqual({ prevented: false, reached: false });
+    }
+    expect(heldKeysNow(), "a key of the dialog's shows no line").toBeUndefined();
+    if (close === "a click") pointAt(dialog);
+    dialog.close();
+    dialog.remove();
+    expect(press("2"), `after ${close}`).toEqual(held);
+    expect(heldKeysNow()).toBeDefined();
+    root.remove();
+    press("m", { ctrlKey: true });
+    press("Tab");
+  }
+});
+
+test("a layer of the page's own that is modal has its keys and its text, and the hold goes on after it", () => {
+  const root = editor();
+  root.focus();
+  turnReadOnly(root);
+  const layer = document.body.appendChild(document.createElement("aside"));
+  layer.setAttribute("aria-modal", "true");
+  const box = field("textarea", layer);
+  box.focus();
+  for (const key of ["Escape", "Tab", "a"]) expect(press(key), key).toEqual(free);
+  const input = new InputEvent("beforeinput", { bubbles: true, cancelable: true });
+  box.dispatchEvent(input);
+  expect(input.defaultPrevented, "text goes into the layer's box").toBe(false);
+  expect(document.activeElement).toBe(box);
+  expect(heldKeysNow()).toBeUndefined();
+  layer.remove();
+  expect(press("a")).toEqual(held);
+});
+
 test("a press on a control outside the text that leaves the cursor in it does not excuse a later loss", async () => {
   const root = editor();
   root.focus();

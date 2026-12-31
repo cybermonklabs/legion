@@ -89,6 +89,8 @@ Each concern goes through one module (paths under `web/src/`):
   The hold lasts until the cursor stands in a document's text that takes keys, or the person presses Control+M and then Tab, opens another page or presses the pointer outside the document.
   A press into the document ends it only once its text takes keys, also where the text is gone and the press lands where it stood, or on a button or a link, which takes the focus.
   A focus set by script on a control or in another field ends nothing.
+  A modal dialog over the document has its own keys, and the hold goes on when it has closed, since the press that opened it, as on a picture or a comment's highlight, went into a text that takes none.
+  The browser's own dialog (`features/refs/picture-lightbox.ts`) has no scope in the keymap, so there the keys reach the browser alone and no listener of the page.
   Tab alone is typing, as it is in the editor (`packages/proof-editor/ARCHITECTURE.md`), so it is held too.
   A held key reaches no listener and no focused control, going down or coming up, and a field that a script has focused takes no text, paste or composition either.
   The browser keeps its own shortcuts with Ctrl or Cmd and the F keys, but for those that move or delete in a text and those that the page or the editor binds.

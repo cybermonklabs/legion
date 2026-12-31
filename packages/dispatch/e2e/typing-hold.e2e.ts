@@ -9,6 +9,7 @@ import type { Y } from "@legion/proof-editor/sync-wire";
 
 import {
   answerAsk,
+  createComment,
   createIssue,
   createNamedVersion,
   createPriority,
@@ -20,6 +21,7 @@ import {
   listPriorities,
   patchIssue,
   requestApproval,
+  uploadIssueFile,
 } from "./api";
 import { expectHosted } from "./ask-blocks-rows";
 import {
@@ -51,6 +53,7 @@ import { gotoIssue, phase } from "./issue-page";
 import { blockNode, focusRow, nodeRow } from "./issue-page-g";
 import { composerField } from "./issue-page-l";
 import { issueHeader } from "./issue-page-p";
+import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sql } from "./psql";
 import { expect, type Locator, type Page, type Request, test } from "./test";
 import { asUser } from "./users";
@@ -855,6 +858,63 @@ test("the page's keys act while a document in which nobody has the cursor is gon
   await loseTheEditor(page, transport);
   await page.keyboard.press("2");
   await expect.poll(() => issueValues(key)).toMatchObject({ priority: 2 });
+});
+
+// SLOW(>=2s): a picture is uploaded, and the document's connection ends while the person types.
+test("a picture that a person opens from a document that turned read-only closes with Escape, and the hold goes on after it", async ({
+  page,
+}) => {
+  await createProject({ key: "PICS", name: "Pictures" });
+  const { key: holder } = await createIssue({ project: "PICS", title: "The picture's issue" });
+  await uploadIssueFile(holder, {
+    bytes: new Uint8Array(Buffer.from(ONE_PIXEL_PNG, "base64")),
+    contentType: "image/png",
+    name: "plan.png",
+  });
+  const { artifactId, key, transport } = await openWithCaret(
+    page,
+    `Last line.\n\n![Plan](dispatch://${holder}/artifact/plan-png@v1)\n`
+  );
+  await admitReadOnly(page, transport);
+  const before = await issueValues(key);
+  await documentEditor(page).getByRole("img", { name: "Plan" }).click();
+  const large = page.getByRole("dialog", { name: "Plan" });
+  await expect(large).toBeVisible();
+  await page.keyboard.press("2");
+  await page.keyboard.press("Escape");
+  await expect(large).toHaveCount(0);
+  await changesNothing(page, key, async () => {
+    await page.keyboard.press("2");
+    await typesAWordThatStandsNowhere(page, artifactId);
+  });
+  expect(await issueValues(key), "a digit over the open picture").toEqual(before);
+  await expectLine(page, lineWords.closed);
+});
+
+// SLOW(>=2s): a comment stands beside the text, and the document's connection ends.
+test("the comments sheet that a highlight opens on a narrow screen closes with Escape, and the hold goes on after it", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 800, width: 900 });
+  const { key, transport } = await openWithCaret(page);
+  await createComment(key, {
+    anchor: { artifact: "spec", quote: "First line." },
+    body: "Is this the first?",
+  });
+  await admitReadOnly(page, transport);
+  const highlight = documentEditor(page)
+    .locator("span[data-id]", { hasText: "First line." })
+    .first();
+  await expect(highlight).toBeVisible();
+  await highlight.click();
+  const sheet = page.getByRole("dialog", { name: "Review panel" });
+  await expect
+    .poll(() => sheet.evaluate((panel) => panel.contains(document.activeElement)))
+    .toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+  await changesNothing(page, key, () => page.keyboard.press("2"));
+  await expectLine(page, lineWords.closed);
 });
 
 async function expectKeysAct(page: Page, key: string): Promise<void> {

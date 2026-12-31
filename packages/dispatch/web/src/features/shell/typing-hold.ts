@@ -10,6 +10,8 @@ const EDITOR = ".ProseMirror";
 const LINK_BOX = ".proof-link-box";
 const CONTROL = "a, button, input, label, select, summary, textarea";
 const TAKES_FOCUS = `${CONTROL}, [contenteditable], [tabindex]`;
+const NATIVE_MODAL = "dialog[open]";
+const OWN_MODAL = '[aria-modal="true"]';
 
 const MOVES_OR_DELETES = /^(?:Arrow\w+|Backspace|Delete|Enter| )$/;
 const THE_EDITORS_KEYS = /^(?:[abeikxyz/[\]]|Shift\+[bz])$/;
@@ -164,6 +166,11 @@ function readTheKey(event: KeyboardEvent, modified: boolean): void {
   }
 }
 
+function modalOver(target: EventTarget | null): "native" | "own" | undefined {
+  if (document.querySelector(NATIVE_MODAL) !== null) return "native";
+  return target instanceof Element && target.closest(OWN_MODAL) !== null ? "own" : undefined;
+}
+
 function onKey(event: KeyboardEvent): void {
   const { altKey, ctrlKey, key, metaKey, type } = event;
   if (MODIFIER_KEYS[key]) return;
@@ -171,6 +178,11 @@ function onKey(event: KeyboardEvent): void {
   const modified = altKey || ctrlKey || metaKey;
   if (!held() || typing === undefined) {
     if (down) readTheKey(event, modified);
+    return;
+  }
+  const modal = modalOver(event.target);
+  if (modal !== undefined) {
+    if (modal === "native") event.stopImmediatePropagation();
     return;
   }
   if (down && key === "Tab" && !modified && typing.phase === "lost, Tab leaves") {
@@ -189,7 +201,7 @@ function onWritten({ target }: Event): void {
 }
 
 function onInput(event: Event): void {
-  if (!held() || typing === undefined) return;
+  if (!held() || typing === undefined || modalOver(event.target) !== undefined) return;
   showHeldKeys(typing);
   event.stopImmediatePropagation();
   event.preventDefault();
@@ -228,7 +240,7 @@ function onPress(event: MouseEvent): void {
   if (!(event.target instanceof Element)) return;
   const text = event.target.closest(EDITOR);
   if (text !== null) pages.set(text, pageNow());
-  if (typing === undefined) return;
+  if (typing === undefined || (lost && modalOver(event.target) === "native")) return;
   const { field, place } = typing;
   const stays = lost
     ? place !== undefined && pressesTheLostText(place, event, event.target)
