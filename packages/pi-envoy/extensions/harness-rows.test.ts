@@ -15,6 +15,7 @@ import {
   type ListenerModel,
 } from "@legion/envoy-client/test/listener-model";
 import { claimEnvoyRole, subscribeLegionNotice } from "@legion/pi-shared/role-claim-bridge";
+import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { EnvoyModule } from "../test/envoy-module";
 import { useExtensionHarness } from "../test/extension-harness";
@@ -40,6 +41,7 @@ mockScheduledTimers();
 const entry: EnvoyModule = await import("./envoy.ts?harness-rows");
 
 useExtensionHarness();
+restoreEnvironment(["ENVOY_ROLE_TOPICS"]);
 
 const scratch = temporaryDirectories("harness-rows");
 
