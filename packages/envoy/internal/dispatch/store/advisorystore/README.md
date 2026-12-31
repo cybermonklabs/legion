@@ -30,7 +30,7 @@ The graph counts that take as its row's at either end of an edge (`NewGraph`), s
 A key that its transaction made is no proof that no other transaction waits for the same lock: an issue's key can be guessed, and two keys can hash to one value.
 
 A try never waits, so it adds no edge into what it took.
-So a move between equal neighbours, which tries the `issue-rank` key of each of its projects after its owner locks (`boardrank.TryRankKeys`), adds no edge from an owner lock into `issue-rank`, and `issue-rank` keeps its place in the order.
+So a create, which tries its project's `issue-rank` key after the project's `owner-lock/project`, and a move between equal neighbours, which tries the `issue-rank` key of each of its projects after its owner locks (both `boardrank.TryRankKeys`), add no edge from an owner lock into `issue-rank`, and `issue-rank` keeps its place in the order.
 A class that a try took orders the takes after it, as any held class does.
 
 The recorder sees the holds of one connection.
@@ -38,13 +38,16 @@ So a wait between two connections, through a row lock or a pool, is not in the g
 
 One cycle is known and listed in `KnownCycles`:
 
-- a create takes `owner-lock/project`, then `issue-rank`;
+- a create of release 59.7.2 or earlier takes `owner-lock/project`, then waits for `issue-rank`;
 
 - a board PATCH that moves an issue takes `issue-rank`, then `owner-lock/issue`;
 
 - an `/api/v1` read mark takes `owner-lock/issue`, then `owner-lock/project`.
 
-One project and one issue of it meet all three writes, so the cycle can deadlock.
+One project and one issue of it meet all three writes, so the cycle can deadlock while such a release serves the database beside a later one.
+A later create takes `owner-lock/project` and then only tries `issue-rank` (`boardrank.TryRankKeys`); if the key is held, it lets go of everything and waits for the key alone (`boardrank.WaitKey`).
+A board PATCH that holds `issue-rank` likewise only tries the `owner-lock/project` locks of the projects whose order it publishes, and waits for them alone when one is held.
+So only a create of such a release closes the cycle, and a later create or board PATCH and that create do not wait on each other in a cycle of two.
 The change that `KnownCycles` names in `RemovedBy` removes the cycle at the board PATCH.
 `Order` and the checks take out that write's edge, `issue-rank` to `owner-lock/issue`.
 
