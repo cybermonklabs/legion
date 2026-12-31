@@ -129,8 +129,17 @@ done
 (
   exec {held}<&-
   trap '' HUP INT QUIT TERM
-  while sleep 1 2>/dev/null >&2 && kill -0 "$server" 2>/dev/null; do
+  peak=0 step=0
+  while sleep 0.2 2>/dev/null >&2 && kill -0 "$server" 2>/dev/null; do
     used=$(du -sm -- "$memory" 2>/dev/null | cut -f 1) || true
+    if ((used > peak)); then
+      peak=$used
+      printf '%s\n' "$peak" >"$TEST_TMPDIR/shm-peak-$PORT"
+      if ((peak / 64 > step)); then
+        step=$((peak / 64))
+        say "measure: its files take $peak MiB of $shm (new peak)"
+      fi
+    fi
     if ((used > 2 * PG_SHM_MIB)); then
       say "stopped: its files take $used MiB of $shm, over twice the $PG_SHM_MIB MiB that it reserved ($knob in bazel/postgres/defs.bzl)"
       kill -KILL "$server"
@@ -150,6 +159,7 @@ if ((${#copies[@]} > 0)); then
 fi
 kill -KILL "$watch" 2>/dev/null || true
 wait "$watch" 2>/dev/null || true
+say "measure: peak $(cat -- "$TEST_TMPDIR/shm-peak-$PORT" 2>/dev/null || echo UNKNOWN) MiB of $shm for a reservation of $PG_SHM_MIB MiB, sampled every 0.2 s"
 
 rm -rf -- "$memory" || true
 trap - EXIT HUP INT QUIT TERM
