@@ -81,7 +81,7 @@ func TestAKeptMessagePassesACopyThatCannotBeItsOwn(t *testing.T) {
 			keep := func() string {
 				return rig.route(t, rig.token, item, nil).require(t, "the message for a silent holder", http.StatusAccepted).taken.EventID
 			}
-			forwardID := bus.KeyedMsgID
+			forwardID, origin := bus.KeyedMsgID, item.Topic
 			switch row.key {
 			case daemon:
 				rig.broker.Says("daemon", daemonAnswer("INFRA", "ada@example.com", rig.caller.JKT()))
@@ -100,7 +100,7 @@ func TestAKeptMessagePassesACopyThatCannotBeItsOwn(t *testing.T) {
 					return item.EventID
 				}
 			case post:
-				item = passPost(passRole)
+				item, origin = passPost(passRole), passDispatchSends
 				keep = func() string {
 					return rig.send(t, passOf(t, passDispatch(), item)).require(t, "Dispatch's post for a silent holder", http.StatusAccepted).taken.EventID
 				}
@@ -130,8 +130,8 @@ func TestAKeptMessagePassesACopyThatCannotBeItsOwn(t *testing.T) {
 				rig.requireDeadLetters(t, item, 1)
 				return
 			}
-			if len(sent) != 1 || sent[0].MsgID != msgID || sent[0].Keep.Origin != item.Topic {
-				t.Fatalf("the holder was sent %+v past the planted copy, want one message under %s with the origin %s", sent, msgID, item.Topic)
+			if len(sent) != 1 || sent[0].MsgID != msgID || sent[0].Keep.Origin != origin {
+				t.Fatalf("the holder was sent %+v past the planted copy, want one message under %s with the origin %s", sent, msgID, origin)
 			}
 			var got contracts.Envelope
 			if err := json.Unmarshal(sent[0].Data, &got); err != nil {
