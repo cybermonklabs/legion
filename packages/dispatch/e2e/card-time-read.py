@@ -3,6 +3,7 @@ import os
 import re
 import statistics
 import sys
+READ_PAGES = tuple(filter(None, __import__("os").environ.get("CARD_TIME_READ_PAGES", "inbox,issue").split(",")))
 
 rows = []
 traces = []
@@ -24,7 +25,7 @@ DISTS = []
 for r in rows:
     if r["dist"] not in DISTS:
         DISTS.append(r["dist"])
-BASE = "main" if "main" in DISTS else "before"
+BASE = os.environ.get("CARD_TIME_BASE") or ("main" if "main" in DISTS else "before")
 DISTS.sort(key=lambda d: (d != BASE, d))
 print(f"rows {len(rows)}; with the inbox error words {sum(1 for r in rows if r['errors'])}; no card time {sum(1 for r in rows if r['card'] < 0)}")
 
@@ -38,7 +39,7 @@ def spread(values):
 
 
 for profile in ("normal", "slow"):
-    for page in ("inbox", "issue"):
+    for page in READ_PAGES:
         parts = []
         base = None
         for dist in DISTS:
@@ -54,7 +55,7 @@ for profile in ("normal", "slow"):
 
 print(f"paired by run against {BASE}: median of (build - {BASE}) for the question, [quartiles], wins = runs where the build was sooner")
 for profile in ("normal", "slow"):
-    for page in ("inbox", "issue"):
+    for page in READ_PAGES:
         base_by_run = {r["run"]: r["card"] for r in rows if r["dist"] == BASE and r["page"] == page and r["profile"] == profile}
         parts = []
         for dist in DISTS:
@@ -85,7 +86,7 @@ for profile in ("normal", "slow"):
 if rows and "code" in rows[0]:
     print("medians: first draw, block, last script end, last read end, card, scripts, script bytes")
     for profile in ("normal", "slow"):
-        for page in ("inbox", "issue"):
+        for page in READ_PAGES:
             for dist in DISTS:
                 mine = [r for r in rows if r["dist"] == dist and r["page"] == page and r["profile"] == profile]
                 if not mine:

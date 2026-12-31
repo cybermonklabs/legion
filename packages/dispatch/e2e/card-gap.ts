@@ -300,7 +300,15 @@ export function explainGap(
     .map((row) => [row.path.slice(0, 70), row.start, row.end]);
   const timers = spans.filter((span) => span.name === "TimerFire").length;
   const frames2 = spans.filter((span) => span.name === "FireAnimationFrame").length;
+  const running = spans.filter((span) => span.name === "RunTask");
+  const coverage = { busy: 0, idleNothing: 0, idleRead: 0 };
+  for (let t = lo; t < hi; t += 1) {
+    if (running.some((span) => span.start <= t && t < span.end)) coverage.busy += 1;
+    else if (reads.some((row) => row.start <= t && (row.end < 0 || row.end > t))) coverage.idleRead += 1;
+    else coverage.idleNothing += 1;
+  }
   return {
+    coverage,
     animationFrames: frames2,
     callers: { other: top(callers.other ?? new Map(), 10), render: top(callers.render ?? new Map(), 12) },
     frames: {
