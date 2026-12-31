@@ -303,6 +303,12 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
   without a recorder nobody can say which of the two files it reads. To see it, each `close` would have to stop, and so each file that is
   opened. For the directory of the process itself that is not so: who changes it is held too, and a call that is on its way then counts
   for both directories.
+- **A link that one thread turns while another thread of the same unit reads through it** (`rename`, `symlink`). The recorder looks where
+  the path leads before the kernel makes the call. If the link is turned in between, the work reads the file of the new place, and the
+  record can name the one of the old. So its result can be kept wrongly once the new file changes. This matters for a program that
+  switches a link such as `current` while its other threads read through it. None is known that does so with files that it did not make
+  itself. The tests of viper come close (`TestWatchFile`): a thread reads a configuration through a link that the test switches. The
+  test made these files, so its record asks for none of them.
 - **Files on another machine's clock.** The times of a file say whether it changed while the work ran, and a file that changed
   just now is waited for until the clock of the files has moved on. ext4, XFS, Btrfs, F2FS and tmpfs take their times from the
   kernel that the recorder runs on. Of any other file system the recorder does not know that. There a file that is younger than
