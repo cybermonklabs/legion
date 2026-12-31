@@ -2,7 +2,17 @@
  *  keeps the server's first */
 import { readFileSync } from "node:fs";
 
-import { createIssue, createIssueArtifact, createProject, putStep } from "./api";
+import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
+import {
+  createIssue,
+  createIssueArtifact,
+  createProject,
+  patchIssue,
+  putStep,
+  recordCheckResult,
+} from "./api";
+import { nodeRow, openIssue, recorderActor } from "./issue-page-g";
+import { childRow } from "./issue-page-i";
 import { putPlan } from "./issue-page-m";
 import { navigateInApp } from "./sends";
 import { expect, type Page, test } from "./test";
@@ -160,6 +170,94 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
   await page.goto(`/issues/${never.key}/steps`);
   await expect(otherEmpty).toBeVisible();
   await expect(other.getByRole("table")).toHaveCount(0);
+});
+
+// SLOW(>=2s): five writes of a finished task's runs, a recorded pass, and three pages of two issues.
+test("a child whose work finished and whose production check has no pass reads unverified on its parent and its own pages", async ({
+  page,
+}) => {
+  await createProject({ key: "VER", name: "Verified close" });
+  const parent = await createIssue({ project: "VER", title: "Delegates the asks" });
+  const child = await createIssue({ parent: parent.key, project: "VER", title: "Sorts the asks" });
+  await patchIssue(child.key, { status: "in_progress" });
+  const content = planCorpus.replaceAll("CORE-1", child.key);
+  const { artifact } = await createIssueArtifact(child.key, { content, name: "plan.md" });
+  const verification = await createIssueArtifact(child.key, { content, name: "verification.md" });
+  await putPlan(
+    child.key,
+    [
+      { id: "t1", needs: [], steps: ["implementer"] },
+      { id: "t2", needs: ["t1"], steps: ["implementer", "reviewer"] },
+    ],
+    artifact.id
+  );
+  const agent = `legion-ver-${child.key.toLowerCase()}`;
+  const implementer = {
+    agent: `${agent}-implementer`,
+    generation: 1,
+    kind: "step" as const,
+    model: "anthropic/claude-opus-5",
+    role: "implementer",
+    step: 1,
+    task: "t2",
+    type: "implementation",
+  };
+  const reviewer = { ...implementer, agent: `${agent}-reviewer`, role: "reviewer", step: 2 };
+  for (const [record, started, ended, result] of [
+    [{ ...implementer, task: "t1" }, "08:00", "08:40", "passed"],
+    [implementer, "09:00", "09:40", "passed"],
+    [{ ...reviewer, type: "review" }, "10:00", "10:30", "failed"],
+    [implementer, "10:31", "11:00", "passed"],
+    [{ ...reviewer, type: "review" }, "11:01", "11:20", "passed"],
+  ] as const) {
+    await putStep(child.key, crypto.randomUUID(), {
+      ...record,
+      ended_at: at(ended),
+      result,
+      ...(result === "failed" ? { returned_to: 1 } : {}),
+      started_at: at(started),
+    });
+  }
+  await recordCheckResult(
+    child.key,
+    {
+      check: "k1",
+      commit: "a".repeat(40),
+      negative_control: "Drew the asks unsorted and the run failed.",
+      observed: "The open asks are drawn most urgent first.",
+      role: "tester",
+      verdict: "pass",
+    },
+    { actor: recorderActor, as: "agent" }
+  );
+
+  await openIssue(page, parent.key);
+  const facts = childRow(page, child.key).first().locator("[data-child-facts]");
+  await expect(facts).toHaveAttribute("data-child-status", "in_progress");
+  await expect(facts).toContainText("In progress");
+  await childRow(page, child.key).first().locator("[data-child-key]").click();
+  await expect(page).toHaveURL(new RegExp(`/issues/${child.key}(?:/|$)`));
+
+  await page.goto(`/issues/${child.key}/steps?task=t2#runs`);
+  const task = page.getByRole("tabpanel", { name: "Plan" }).locator('[data-plan-task="t2"]');
+  const rows = task.getByRole("table", { name: "Steps of task t2" }).locator("tbody tr");
+  await expect(rows).toHaveCount(4);
+  await expect(rows.nth(1).getByRole("cell").nth(8)).toHaveText("failed, returned to step 1");
+  for (const index of [2, 3]) {
+    await expect(rows.nth(index).getByRole("cell").nth(5)).toHaveText("2");
+    await expect(rows.nth(index).getByRole("cell").nth(8)).toHaveText("passed");
+  }
+  await expect(task.getByRole("list", { name: "Planned steps of task t2" })).toContainText(
+    "2 reviewer passed"
+  );
+
+  await openIssue(page, child.key);
+  const slug = verification.artifact.slug;
+  await expect(nodeRow(page, blockNodeId(slug, "k1"))).toHaveAttribute("data-node-state", "passed");
+  await expect(nodeRow(page, blockNodeId(slug, "k2"))).toHaveAttribute(
+    "data-node-state",
+    "no-result"
+  );
 });
 
 async function historicalTask(steps = ["reviewer"]) {
