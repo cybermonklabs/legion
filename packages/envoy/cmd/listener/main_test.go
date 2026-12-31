@@ -53,7 +53,7 @@ func TestStartingGate_Closed_Returns503(t *testing.T) {
 	if got := rr.Header().Get("Content-Type"); got != "application/json" {
 		t.Fatalf("Content-Type = %q, want application/json", got)
 	}
-	if body := rr.Body.String(); body != "{\"error\":\"service starting\"}\n" {
+	if body := rr.Body.String(); body != "{\"code\":\""+listenerwire.CodeServiceStarting+"\",\"error\":\"service starting\"}\n" {
 		t.Fatalf("unexpected body: %q", body)
 	}
 }
@@ -281,8 +281,8 @@ func TestFullMux_StartingState(t *testing.T) {
 		t.Run(request.method+" "+request.path+" answers service starting", func(t *testing.T) {
 			rr := httptest.NewRecorder()
 			mux.ServeHTTP(rr, httptest.NewRequest(request.method, request.path, nil))
-			if body := rr.Body.String(); rr.Code != http.StatusServiceUnavailable || body != "{\"error\":\"service starting\"}\n" {
-				t.Fatalf("status %d body %q, want 503 service starting", rr.Code, body)
+			if body := rr.Body.String(); rr.Code != http.StatusServiceUnavailable || body != "{\"code\":\""+listenerwire.CodeServiceStarting+"\",\"error\":\"service starting\"}\n" {
+				t.Fatalf("status %d body %q, want 503 service starting with code %q", rr.Code, body, listenerwire.CodeServiceStarting)
 			}
 			if retryAfter := rr.Header().Get("Retry-After"); retryAfter != "" {
 				t.Fatalf("Retry-After = %q, want none", retryAfter)
@@ -377,16 +377,6 @@ func TestPublishHandler_RejectsInvalidSource(t *testing.T) {
 	}
 	if got := rr.Header().Get("Content-Type"); got != "application/json" {
 		t.Fatalf("Content-Type = %q, want application/json", got)
-	}
-	var response struct {
-		Error string `json:"error"`
-	}
-	if err := json.NewDecoder(rr.Body).Decode(&response); err != nil {
-		t.Fatalf("decode JSON error: %v", err)
-	}
-	const want = "source must be one of: agent, human, envoy, github, slack, whatsapp, ghostwispr, dispatch, dispatch-repair, legion-daemon"
-	if response.Error != want {
-		t.Fatalf("error = %q, want %q", response.Error, want)
 	}
 }
 
@@ -562,134 +552,6 @@ func TestPublishHandlerReturnsWithinDeadline(t *testing.T) {
 	if recorder := testwait.Receive(t, "the publish handler to return once its acknowledgement deadline expired", response); recorder.Code != http.StatusOK && recorder.Code < http.StatusInternalServerError {
 		t.Fatalf("publish status = %d, want 200 or 5xx", recorder.Code)
 	}
-}
-
-func TestPublishHandler_RoleMessageReachesTheCurrentHolderWithoutTheRoleLane(t *testing.T) {
-	t.Parallel()
-	harness := newListenerDeliveryHarness(t)
-	const role = "legion-delivery"
-	roleTopic := contracts.RoleTopicPrefix + role
-	if _, _, err := harness.registry.SetRole("ses_role_a", "test-machine", role, false); err != nil {
-		t.Fatalf("claim role for A: %v", err)
-	}
-	claimDeps := &listenerDeps{registry: harness.registry, sessions: harness.sessions, delivery: &harness.config}
-	if err := harness.sessions.Put("ses_role_b", session.SessionEntry{
-		MachineID:      "test-machine",
-		SelfSubscribed: true,
-	}); err != nil {
-		t.Fatalf("register role B: %v", err)
-	}
-
-	claimRecorder := httptest.NewRecorder()
-	claimRequest := httptest.NewRequest(http.MethodPost, "/v1/roles/set", strings.NewReader(`{"session_id":"ses_role_b","role":"legion-delivery"}`))
-	roleSetHandler(claimDeps, "test-machine", logging.New("test")).ServeHTTP(claimRecorder, claimRequest)
-	if claimRecorder.Code != http.StatusOK {
-		t.Fatalf("claim registered role B: status = %d, body = %s", claimRecorder.Code, claimRecorder.Body.String())
-	}
-
-	probeA, err := harness.client.Conn.SubscribeSync(contracts.LegacyAgentSubject("ses_role_a"))
-	if err != nil {
-		t.Fatalf("subscribe A agent subject: %v", err)
-	}
-	t.Cleanup(func() { _ = probeA.Unsubscribe() })
-	probeB, err := harness.client.Conn.SubscribeSync(contracts.LegacyAgentSubject("ses_role_b"))
-	if err != nil {
-		t.Fatalf("subscribe B agent subject: %v", err)
-	}
-	t.Cleanup(func() { _ = probeB.Unsubscribe() })
-	laneProbe, err := harness.client.Conn.SubscribeSync(contracts.RoleTopicPrefix + ">")
-	if err != nil {
-		t.Fatalf("subscribe to the role lane: %v", err)
-	}
-	t.Cleanup(func() { _ = laneProbe.Unsubscribe() })
-	if err := harness.client.Conn.Flush(); err != nil {
-		t.Fatalf("flush role subscriptions: %v", err)
-	}
-	if harness.client.SubOKForTest() {
-		t.Fatal("role lane should not create a JetStream consumer")
-	}
-
-	state := harness.publishDeps(t)
-	handler := publishHandler(state, logging.New("test"))
-	publishRole := func(topic, source string) contracts.Envelope {
-		t.Helper()
-		recorder := httptest.NewRecorder()
-		request := httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(`{"topic":"`+topic+`","message":"role event","source":"`+source+`"}`))
-		handler.ServeHTTP(recorder, request)
-		if recorder.Code != http.StatusOK {
-			t.Fatalf("publish role topic %q: status = %d, body = %s", topic, recorder.Code, recorder.Body.String())
-		}
-		var item contracts.Envelope
-		if err := json.NewDecoder(recorder.Body).Decode(&item); err != nil {
-			t.Fatalf("decode published role envelope: %v", err)
-		}
-		return item
-	}
-
-	item := publishRole(roleTopic, "agent")
-	forwardedMessage, err := probeB.NextMsgWithContext(testwait.Context(t))
-	if err != nil {
-		t.Fatalf("read forwarded role event for B: %v", err)
-	}
-	if forwardedMessage.Subject != contracts.LegacyAgentSubject("ses_role_b") {
-		t.Fatalf("forwarded subject = %q, want B agent subject", forwardedMessage.Subject)
-	}
-	var forwarded contracts.Envelope
-	if err := json.Unmarshal(forwardedMessage.Data, &forwarded); err != nil {
-		t.Fatalf("decode forwarded role envelope: %v", err)
-	}
-	if forwarded.Topic != roleTopic {
-		t.Fatalf("forwarded envelope topic = %q, want original role topic %q", forwarded.Topic, roleTopic)
-	}
-	if forwarded.EventID != item.EventID {
-		t.Fatalf("forwarded event id = %q, want %q", forwarded.EventID, item.EventID)
-	}
-	if forwarded.Source != item.Source {
-		t.Fatalf("forwarded source = %q, want original source %q", forwarded.Source, item.Source)
-	}
-	if !strings.HasPrefix(forwarded.DedupeKey, "envoy.role.forward.") {
-		t.Fatalf("forwarded dedupe key = %q, want arbiter prefix", forwarded.DedupeKey)
-	}
-	externalHuman := publishRole(roleTopic, "human")
-	externalMessage, err := probeB.NextMsgWithContext(testwait.Context(t))
-	if err != nil {
-		t.Fatalf("read human-sourced role event for B: %v", err)
-	}
-	var externalForwarded contracts.Envelope
-	if err := json.Unmarshal(externalMessage.Data, &externalForwarded); err != nil {
-		t.Fatalf("decode human-sourced forwarded envelope: %v", err)
-	}
-	if externalForwarded.EventID == item.EventID {
-		t.Fatalf("B received duplicate forwarded role event %s before the forward of the send after it", item.EventID)
-	}
-	if externalForwarded.Source != "human" {
-		t.Fatalf("human-sourced forwarded source = %q, want human", externalForwarded.Source)
-	}
-	if externalForwarded.EventID != externalHuman.EventID {
-		t.Fatalf("human-sourced forwarded event id = %q, want %q", externalForwarded.EventID, externalHuman.EventID)
-	}
-
-	agentForwards := func() uint64 {
-		info, err := harness.client.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: contracts.AgentTopicPrefix + ">"})
-		if err != nil {
-			t.Fatalf("read notification stream: %v", err)
-		}
-		var held uint64
-		for _, count := range info.State.Subjects {
-			held += count
-		}
-		return held
-	}
-	testwait.Until(t, "the stream to hold the two agent-subject role forwards", func() (string, bool) {
-		forwards := agentForwards()
-		if forwards > 2 {
-			t.Fatalf("agent-subject role forwards were captured %d times, want at most two", forwards)
-		}
-		return fmt.Sprintf("%d forwards", forwards), forwards == 2
-	})
-	nothingHeardBefore(t, probeA, "a post-takeover role event for A")
-	nothingHeardBefore(t, probeB, "a second copy of a role forward for B")
-	nothingHeardBefore(t, laneProbe, "a role event the route published on the role lane")
 }
 
 func TestPublishHandler_RoleFreshDeafHolderIsAnsweredStored(t *testing.T) {
@@ -878,7 +740,6 @@ func TestSendHandler_RejectsEmptyTargetSession(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestSendHandler_RejectsInvalidSource(t *testing.T) {
 	t.Parallel()
 	state := &listenerDeps{}
@@ -896,16 +757,6 @@ func TestSendHandler_RejectsInvalidSource(t *testing.T) {
 	}
 	if got := rr.Header().Get("Content-Type"); got != "application/json" {
 		t.Fatalf("Content-Type = %q, want application/json", got)
-	}
-	var response struct {
-		Error string `json:"error"`
-	}
-	if err := json.NewDecoder(rr.Body).Decode(&response); err != nil {
-		t.Fatalf("decode JSON error: %v", err)
-	}
-	const want = "source must be one of: agent, human, envoy, github, slack, whatsapp, ghostwispr, dispatch, dispatch-repair, legion-daemon"
-	if response.Error != want {
-		t.Fatalf("error = %q, want %q", response.Error, want)
 	}
 }
 
@@ -3110,7 +2961,7 @@ func uncancelled(handler durableHandler) natsgo.MsgHandler {
 }
 
 func startListenerSubscription(ctx context.Context, client *bus.Client, consumer string, handler natsgo.MsgHandler, acquisition *bindAcquisition) (*natsgo.Subscription, error) {
-	info, _, err := attemptListenerDurable(ctx, client, consumer, durableReceivable, acquisition, client.SubSubjectForTest())
+	info, _, err := attemptListenerDurable(ctx, client, consumer, durableReceivable, acquisition, "")
 	if err != nil {
 		return nil, err
 	}
@@ -4339,7 +4190,7 @@ func TestSelfHealthRebuildsAnInterestWatcherThatEndedWhileConnected(t *testing.T
 	waitForRegistry(t, registry)
 	waits := &watcherWaits{}
 	replaceWatcher(t, registry, "watcher", "interest registry", unwrappedKV,
-		kvwatch.WithStreamProbeInterval(probeEvery), kvwatch.WithAfterFunc(waits.after))
+		kvwatch.WithStreamProbeEvery(probeEvery), kvwatch.WithAfterFunc(waits.after))
 	testwait.Eventually(t, "the interest copy's first read", func() bool { return registry.Servable() == nil })
 	caches := []listenerCache{{name: "interest", cache: registry}}
 

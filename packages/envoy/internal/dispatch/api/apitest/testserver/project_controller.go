@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -19,9 +20,9 @@ type ControllerAPIRig struct {
 	Caller *BrokerCaller
 }
 
-func NewControllerAPIRig(t *testing.T, options TestServerOptions) *ControllerAPIRig {
+func NewControllerAPIRig(t *testing.T, options TestServerOptions, tokens ...func(*ciphertoken.Options)) *ControllerAPIRig {
 	t.Helper()
-	rig := &ControllerAPIRig{BrokerTokenRig: NewBrokerTokenRigOn(t, options), Caller: NewBrokerCaller(t)}
+	rig := &ControllerAPIRig{BrokerTokenRig: NewBrokerTokenRigOn(t, options, tokens...), Caller: NewBrokerCaller(t)}
 	for _, project := range []string{apitest.BrokerTestProject, apitest.OtherControllerProject} {
 		made := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project})
 		apitest.RequireTaken(t, "create project "+project, made, http.StatusCreated)

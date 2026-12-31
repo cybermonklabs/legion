@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
@@ -41,7 +40,7 @@ func (s *server) drainBeforeAnswer(route core.ApiRoute, handler http.HandlerFunc
 			handler(w, r)
 			return
 		}
-		body := &drainedBody{ReadCloser: r.Body, ask: s.lateBodyAsk(r)}
+		body := &drainedBody{ReadCloser: fixedTextFor(form, r.Body), ask: s.lateBodyAsk(r)}
 		r.Body = body
 		handler(&drainingWriter{
 			ResponseWriter: w,
@@ -53,8 +52,7 @@ func (s *server) drainBeforeAnswer(route core.ApiRoute, handler http.HandlerFunc
 			askedContinue:  expectsContinue(r),
 			readFor:        s.readFor,
 			refuse: func(refusal error) {
-				core.ForgetCaller(r.Context())
-				w.Header().Del(core.TokenExpiresHeader)
+				core.ForgetEndedCaller(r.Context(), w.Header(), refusal)
 				s.WriteAuthenticationError(w, r, refusal)
 			},
 		}, r)
@@ -117,14 +115,42 @@ func (s *server) lateBodyAsk(r *http.Request) func() error {
 			return nil
 		}
 		asked = now
-		session := accesslog.ActingSession(r.Context())
-		err := s.callerResolvesAgain(r)
-		if session != "" {
-			accesslog.NoteActingSession(r.Context(), session)
-		}
-		return err
+		return s.callerResolvesAgain(r)
 	}
 }
+
+type fixedTextBody struct{ io.ReadCloser }
+
+func (b fixedTextBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	return n, withFixedText(err)
+}
+
+func fixedTextFor(form apirefusal.Form, body io.ReadCloser) io.ReadCloser {
+	if form != apirefusal.V2Problem {
+		return body
+	}
+	return fixedTextBody{body}
+}
+
+func withFixedText(err error) error {
+	if err == nil || err == io.EOF {
+		return err
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		return io.ErrUnexpectedEOF
+	}
+	if tooLarge, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		return tooLarge
+	}
+	return bodyReadFailure{cause: err}
+}
+
+type bodyReadFailure struct{ cause error }
+
+func (bodyReadFailure) Error() string { return "could not read the request body" }
+
+func (f bodyReadFailure) Unwrap() error { return f.cause }
 
 type drainingWriter struct {
 	http.ResponseWriter

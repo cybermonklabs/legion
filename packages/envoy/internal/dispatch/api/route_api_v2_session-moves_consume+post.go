@@ -28,5 +28,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			sessionMoveOwnerRefusal, sessionMoveStaleRefusal,
 			{Condition: apicode.SessionMoveSessionMismatch, Code: apicode.NotAuthor},
 		},
+		RefusalForm: core.RefusalProblem,
 	}
 })

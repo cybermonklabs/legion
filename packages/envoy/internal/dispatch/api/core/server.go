@@ -164,15 +164,19 @@ type Deps struct {
 	// registered before the hub runs. Nil is a server that hears none.
 	Notices *pglisten.Hub
 	// CredentialCheck is how often a document socket and a live socket resolve their caller again
-	// (whileCallerResolves), each closing at the first check that refuses the caller, and how long
-	// after its caller last resolved a write's body asks again as more of it comes (lateBodyAsk),
-	// the write refused where the caller no longer resolves. The check
-	// reads the identity cache (IdentityCache) and a broker token's kept answer
+	// (whileCallerResolves). Each closes at the first check that refuses the caller.
+	//
+	// It is also how old a write's last credential resolution may be when more of its body comes
+	// (lateBodyAsk), before its first storing write takes a connection after a GitHub read or
+	// archive check, or, on a broker token, before that write commits (withWriteCredentialCheck). A
+	// credential that no longer resolves refuses the write.
+	//
+	// The check reads the identity cache (IdentityCache) and a broker token's kept answer
 	// (ciphertoken.Verifier.LiveKeptUntil), so a check inside an entry's life costs no statement
-	// and no introspection, but for the read of its session's move (session_moves) that a late
-	// body on a person's pod's token makes each time (callerResolvesAgain). How soon a revoked credential's sockets close at
-	// defaultCredentialCheck is said there for a broker token, and at defaultSocketCheckBound for a
-	// sign-in and a personal token.
+	// and no introspection. A late body on a person's pod's token still reads its session's move
+	// (session_moves) each time (callerResolvesAgain). How soon a revoked credential's sockets
+	// close is said at defaultCredentialCheck for a broker token, and at defaultSocketCheckBound
+	// for a sign-in and a personal token.
 	CredentialCheck time.Duration
 	// RouteRosterTTL replaces how long a stored listener answer serves issue reads and agents
 	// lists (routeRosterTTL, issue_route_status.go). Zero keeps five seconds; only a test process
@@ -222,9 +226,10 @@ type Deps struct {
 	// neither Clock nor LiveSocketClock, so a test that holds a socket's reads or moves the
 	// server's clock still has its sockets pinged on the wall clock.
 	LiveSocketPingClock clock.Clock
-	// SocketAccessClock is what the check of what open sockets may see runs on. Nil is
-	// clock.Real(), as a deployment leaves it; only a test sets another. It is not Clock, so a test
-	// that moves the server's clock from one timer to the next meets none of this check's.
+	// SocketAccessClock is what the check of what open sockets may see runs on, and the limit of
+	// an agent view's question whether its reader may see the agent. Nil is clock.Real(), as a
+	// deployment leaves it; only a test sets another. It is not Clock, so a test that moves the
+	// server's clock from one timer to the next meets none of the check's and cuts no question.
 	SocketAccessClock clock.Clock
 	// GoingStreamPollClock is what an open going stream's poll runs on: the wait of goingStreamPoll
 	// between two reads of the record for the frames its run stored since the last
@@ -245,7 +250,7 @@ type Deps struct {
 	// event feed head's waits and the bound they run to (eventFeedHead), and the delivery hub's
 	// waits before it reads its change cursor or takes its feed again (intake, seedEvents). The
 	// event stream relay's waits run on the relay's own clock
-	// (eventStreamRelay.clock). Nil is clock.Real(), as a deployment leaves it; only a test sets
+	// (events.EventStreamRelay). Nil is clock.Real(), as a deployment leaves it; only a test sets
 	// another, a clocktest fake it moves to each wait armed on it. It is not Clock, so a test that
 	// holds the server's clock still, as many of this package's do, still has these waits end on
 	// the wall clock.
@@ -295,7 +300,7 @@ type Deps struct {
 	// test-hook call's timeout and its poll (testHookFanout.call), the moment each agent-state
 	// cutoff is judged against (parseAgentStateCutoff refuses a cutoff that stands more than
 	// agentStateCutoffSkew ahead of this clock's reading) and the time each access-log line records
-	// (accesslog.HandlerOn), which a test hands AnswersLatency's clock too. A test that hands the
+	// (accesslog.HandlerOn). A test that hands the
 	// server a fake standing at another moment than the wall clock therefore sends its marks from
 	// that fake. This clock also runs the keyed run bound (IdempotencyRunLimit), the claim,
 	// settlement and release bookkeeping bounds (claimRequestKey, settleRequestKey,
@@ -432,7 +437,7 @@ type Queryer interface {
 // nothing else from it. It is without the request's auth timer too (withoutAuthTime), so its access
 // reads add nothing to that request's time.
 func DetachedFrom(ctx context.Context) context.Context {
-	return WithoutAuthTime(accesslog.Detached(context.WithoutCancel(ctx)))
+	return store.WithBeforeWrite(WithoutAuthTime(accesslog.Detached(context.WithoutCancel(ctx))), nil)
 }
 
 // goReadWorker counts a read worker for a test that joins it. Production leaves readWorkers nil
@@ -639,6 +644,7 @@ func (s *Server) OptionalActor(r *http.Request) (actor model.Actor, human bool, 
 	defer func() {
 		if err == nil {
 			HoldCaller(r.Context(), actor, human)
+			s.CredentialResolved(r)
 		}
 	}()
 	timed := AuthTimeOf(r.Context())
@@ -684,7 +690,7 @@ func (s *Server) OptionalActor(r *http.Request) (actor model.Actor, human bool, 
 	return signedInPerson(login), true, nil
 }
 
-// credentialKind is the credential a request presents, as presentedCredential names it.
+// credentialKind is the credential a request presents, as PresentedCredential names it.
 type credentialKind int
 
 const (
@@ -706,7 +712,7 @@ const (
 	credentialPersonalToken
 )
 
-// presentedCredential names the credential r presents to a server of deps, with the bearer token it
+// PresentedCredential names the credential r presents to a server of deps, with the bearer token it
 // carries where optionalActor reads one, in the order optionalActor resolves them, on r's timer. It
 // is the one place that order is written: optionalActor resolves a request by it, the read-only gate
 // resolves a personal token before the route does by it (resolvePersonalToken), and a refusal of a
@@ -820,7 +826,7 @@ func (s *Server) serviceTokenActor(r *http.Request, token string) (model.Actor, 
 }
 
 func MountedServiceList(ctx context.Context) ServiceList {
-	route, mounted := mountedRoute(ctx)
+	route, mounted := MountedRoute(ctx)
 	if !mounted {
 		return serviceListNone
 	}
@@ -838,14 +844,17 @@ func serviceCaller(issuer, subject string) string {
 }
 
 func (s *Server) RecordedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, error) {
-	actor, noted, err := s.resolveRecordedActor(r, caller, present, supplied)
-	if err == nil {
-		noteActorSession(r, noted, supplied)
+	actor, noted, err := s.ResolveRecordedActor(r, caller, present, supplied)
+	if err != nil {
+		return model.Actor{}, err
 	}
-	return actor, err
+	if err := s.writeAsSession(r, caller, noted, supplied); err != nil {
+		return model.Actor{}, err
+	}
+	return actor, nil
 }
 
-func noteActorSession(r *http.Request, noted string, supplied *model.Actor) {
+func NoteActorSession(r *http.Request, noted string, supplied *model.Actor) {
 	if noted == "" {
 		return
 	}
@@ -855,7 +864,7 @@ func noteActorSession(r *http.Request, noted string, supplied *model.Actor) {
 	}
 }
 
-func (s *Server) resolveRecordedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, string, error) {
+func (s *Server) ResolveRecordedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, string, error) {
 	if present {
 		return caller.Recorded(), "", nil
 	}
@@ -897,16 +906,19 @@ func actScopes(credential *model.Credential) []string {
 	return credential.Scopes
 }
 
-// BearerSessionActor resolves the session a bearer caller acts as, and charges the request's
-// database time to it or, for a delegated token, to the session that acts for its subject. A caller
-// that may discard the answer takes ResolveBearerSession, which charges nothing, and calls noteActorSession
-// on the branch that proceeds as that session. A check that makes no request takes SessionActorOf.
+// BearerSessionActor resolves the session a bearer caller acts as, records that it is in use, and charges
+// the request's database time to it or, for a delegated token, to the session that acts for its subject. A
+// caller that may discard the answer takes ResolveBearerSession, which records and charges nothing. A
+// check that makes no request takes SessionActorOf.
 func (s *Server) BearerSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
 	actor, noted, err := s.ResolveBearerSession(r, authenticated, supplied)
-	if err == nil {
-		noteActorSession(r, noted, supplied)
+	if err != nil {
+		return model.Actor{}, err
 	}
-	return actor, err
+	if err := s.writeAsSession(r, authenticated, noted, supplied); err != nil {
+		return model.Actor{}, err
+	}
+	return actor, nil
 }
 
 func (s *Server) ResolveBearerSession(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, string, error) {
@@ -1254,7 +1266,7 @@ func CutText(cut time.Time) string {
 // resolvePersonalToken is r with its personal token resolved through optionalActor and carried on
 // its context (resolvedCallerKey), its refusal included, where nothing has decided r's caller yet,
 // the server has a store, and r presents a personal token as optionalActor reads it
-// (presentedCredential); any other r is answered as it is. optionalActor answers a later call with what
+// (PresentedCredential); any other r is answered as it is. optionalActor answers a later call with what
 // this carried, so the token is looked up once a request, as a DPoP proof is presented once. A
 // server with no store holds no personal token, so it resolves none here, and a row that takes no
 // credential answers as it did before the gate rather than reach for a store it lacks.
@@ -1310,7 +1322,9 @@ func (s *Server) actingPersonFrom(r *http.Request, actor model.Actor) (model.Act
 		return model.Actor{}, err
 	}
 	if named := strings.TrimSpace(sent); person.Act != nil && named != "" {
-		accesslog.NoteActingSession(r.Context(), named)
+		if err := s.actThroughSession(r, actor, named); err != nil {
+			return model.Actor{}, err
+		}
 	}
 	if GoingMutation(r.Context()) != nil && actor.Act != nil && actor.Act.Agent == model.ActAgentCommandBar {
 		person.Act = actor.Act
@@ -1391,7 +1405,14 @@ func (s *Server) ActSessionFromBody(w http.ResponseWriter, r *http.Request, acto
 		return model.Actor{}, false
 	}
 	if session != "" {
-		accesslog.NoteActingSession(r.Context(), session)
+		caller, _, ok := s.AdmittedCaller(w, r)
+		if !ok {
+			return model.Actor{}, false
+		}
+		if err := s.actThroughSession(r, caller, session); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return model.Actor{}, false
+		}
 	}
 	return acting, true
 }
@@ -1701,7 +1722,7 @@ func (s *Server) PollClock() clock.Clock {
 	return clock.Real()
 }
 
-// begin opens a transaction of the shared pool. Under a boundedTransaction context it sets
+// begin opens a transaction of the shared pool. Under a BoundedTransaction context it sets
 // Postgres's limits before it answers (limitToTransactionBound), so they hold from before the
 // caller's first lock.
 func (s *Server) Begin(ctx context.Context) (pgx.Tx, error) {
