@@ -2,6 +2,7 @@ package agentrun
 
 import (
 	"cmp"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -216,7 +217,9 @@ func (r *runner) untilRead(id, turn, conversation string, place Place) {
 	if end, _ := r.journal.LastEnd(); end.Turn != turn || end.Reason != launcherwire.EndReasonCompleted || !r.free() || r.owes() {
 		return
 	}
-	if err := r.begin(journal.KindWork, "", unreadPrompt()); err != nil {
+	if err := r.begin(journal.KindWork, "", unreadPrompt()); errors.Is(err, ErrAdmissionClosed) {
+		r.watchers.Go(func() { r.untilOpen(); r.untilRead(id, turn, conversation, place) })
+	} else if err != nil {
 		r.log.Error("the turn for a message that the model did not read did not start", "message", id, "turn", turn, "error", err)
 	}
 }

@@ -34,9 +34,9 @@ type Admission struct {
 // While it is closed no turn starts, no new message of a client goes in, and nothing is steered into the
 // turn that runs. A turn that runs at the close runs on, and a stop still ends it. A message that went in
 // before the close gets the answer it would get while the gate is open. Nothing that waits is lost: the
-// items, the new try and the interrupted work that waited go on at the open, and a request on the
-// agent's socket, a client's message and a message that the last turn did not read go in when they are
-// asked for again, each after its own wait. CloseAdmission, OpenAdmission and AdmissionStatus return
+// items, the new try, the interrupted work and the turn for a message that the last turn did not read go
+// on at the open, and a request on the agent's socket and a client's message go in when they are asked
+// for again, each after its own wait. CloseAdmission, OpenAdmission and AdmissionStatus return
 // the Admission after their change.
 //
 // CheckAdmission is for the handler of input that would go into the conversation or run something in the
@@ -117,4 +117,20 @@ func (r *runner) holds(it *item) bool {
 	}
 	it.held = true
 	return true
+}
+
+func (r *runner) untilOpen() {
+	for {
+		r.mu.Lock()
+		open, changed := !r.gate.closed, r.changed
+		r.mu.Unlock()
+		if open {
+			return
+		}
+		select {
+		case <-changed:
+		case <-r.life.Done():
+			return
+		}
+	}
 }

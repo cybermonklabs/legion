@@ -369,7 +369,9 @@ func (r *runner) pointTo(it *item, past int) bool {
 	}
 	blocks := unreadPrompt()
 	if err := r.begin(journal.KindWork, it.id, blocks); err != nil {
-		r.log.Error("the turn for the end of a job did not start", "job", it.id, "error", err)
+		if !errors.Is(err, ErrAdmissionClosed) {
+			r.log.Error("the turn for the end of a job did not start", "job", it.id, "error", err)
+		}
 		return false
 	}
 	it.blocks = blocks

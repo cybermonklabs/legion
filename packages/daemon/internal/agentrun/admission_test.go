@@ -165,6 +165,76 @@ func TestATurnWaitsForTheGateToOpen(t *testing.T) {
 	})
 }
 
+// TestATurnForWhatTheModelDidNotReadWaitsForTheGateToOpen ends a turn while turn admission is closed, after the
+// conversation showed a client's message or the end of a job at its very end and the model did not read it. The turn
+// that the runner starts for it waits, and starts after the open.
+func TestATurnForWhatTheModelDidNotReadWaitsForTheGateToOpen(t *testing.T) {
+	t.Parallel()
+	const reads = "What came in before this message, at the very end of your turn"
+	t.Run("a client's message", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			r, s := scripted(t)
+			s.unseen.Store(true)
+			r.agent.Steering, r.agent.Unshown = true, true
+			r.launch()
+			finish := make(chan struct{})
+			r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+				turn.Show()
+				if turn.Text() != "Do it." {
+					return agentruntest.Outcome{}
+				}
+				turn.ShowSteered(<-turn.Steers())
+				turn.Until(finish)
+				return agentruntest.Outcome{}
+			}
+			v := r.viewAs(ana, "write")
+			r.turn("m-1", "Do it.").next()
+			v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+			pass(time.Minute)
+			closeAdmission(t, r)
+			close(finish)
+			pass(time.Hour)
+			wantPrompts(t, r, "Do it.")
+			inputCame(t, r)
+			openAdmission(t, r)
+			pass(time.Hour)
+			wantPrompts(t, r, "Do it.", reads)
+		})
+	})
+	t.Run("the end of a job", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			r, s := scripted(t)
+			s.unseen.Store(true)
+			r.agent.Steering = true
+			r.launch()
+			finish := make(chan struct{})
+			r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+				if turn.Text() != "Do it." {
+					s.unseen.Store(false)
+					return turn.Reply("BGW7A3F")
+				}
+				turn.Show()
+				<-turn.Steers()
+				turn.Until(finish)
+				return agentruntest.Outcome{}
+			}
+			r.turn("m-1", "Do it.").next()
+			r.jobEnds("job:call_1", result)
+			pass(time.Minute)
+			closeAdmission(t, r)
+			close(finish)
+			pass(time.Hour)
+			wantPrompts(t, r, "Do it.")
+			inputCame(t, r)
+			openAdmission(t, r)
+			pass(time.Hour)
+			wantPrompts(t, r, "Do it.", reads)
+		})
+	})
+}
+
 func wantAdmissionClosed(t *testing.T, v *viewer, asked string) {
 	t.Helper()
 	synctest.Wait()
