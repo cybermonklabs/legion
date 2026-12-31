@@ -1049,6 +1049,32 @@ func TestAnErrorAfterTheTagCommitLeavesTheTransactionStored(t *testing.T) {
 	}
 }
 
+func TestAConnectionTheAbortKeepsLosesTheAbortsDeadline(t *testing.T) {
+	t.Parallel()
+	database := openEmptyTestStore(t)
+	pool := abortPool(t, database, func(config *pgxpool.Config) { config.MaxConns = 1 })
+	warmConnections(t, pool.pool, 1)
+	const marker = "abort before a statement longer than its bound"
+	request := aborttest.Serve(t, func(ctx context.Context) error {
+		_, err := pool.Exec(ctx, "select pg_sleep(30) /* "+marker+" */")
+		return err
+	})
+	backend := awaitRunning(t, database.Pool, marker, false, 1, request)[0]
+	request.End()
+	if err := request.Answer(t, "the aborted sleep"); !cancelRequested(err) {
+		t.Fatalf("the aborted sleep answered %v, want the 57014 of a cancel request", err)
+	}
+	var next uint32
+	longer := AbortedStatementBound + 500*time.Millisecond
+	if err := pool.pool.QueryRow(context.Background(), `select pg_backend_pid() from pg_sleep($1)`, longer.Seconds()).Scan(&next); err != nil {
+		t.Fatalf("the next statement on the kept connection, %s long, answered %v, want its result", longer, err)
+	}
+	if next != backend {
+		t.Fatalf("the next statement ran on backend %d, want %d, the one the abort kept", next, backend)
+	}
+	requireDropped(t, pool, "requests", droppedKept)
+}
+
 func keepsItsOnlyConnection(t *testing.T, database *Store, serverTLS *tls.Config, route func(*aborttest.CancelProxy) func(*pgxpool.Config), marker string) {
 	t.Helper()
 	watch := database.Pool
@@ -2076,17 +2102,10 @@ func requirePlaceHeld(t *testing.T, pool *pgxpool.Pool, handler uint64, in, whil
 	t.Helper()
 	began := fmt.Sprintf("pgconn.(*PgConn).asyncClose in goroutine %d\n", handler)
 	testwait.Until(t, "pgx's close of the connection, at whose end the pool frees the place, to wait on the server "+while, func() (string, bool) {
-		var closing string
-		for _, trace := range goroutinetest.Traces() {
-			if strings.Contains(trace, began) {
-				closing = trace
-			}
-		}
 		if taken := pool.Stat().TotalConns(); taken != 1 {
 			t.Fatalf("the pool counts %d connections %s, want 1", taken, while)
 		}
-		header, frames, _ := strings.Cut(closing, "\n")
-		return closing, strings.Contains(header, " [IO wait") && strings.Contains(frames, in)
+		return goroutinetest.AnyWaitsAt(began, "IO wait", in)
 	})
 }
 

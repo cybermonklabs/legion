@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -66,6 +67,23 @@ func requireRaised(t *testing.T, registry *store.Registry, before map[string]sto
 		after := epochLeaderClaim(t, registry, role)
 		if after.HolderSessionID != claim.HolderSessionID || after.ClientInstanceID != claim.ClientInstanceID || after.HolderEpoch() <= claim.HolderEpoch() {
 			t.Fatalf("after the raise the leader holds %+v for %s, want %s's claim at an epoch above %d", after, role, claim.HolderSessionID, claim.HolderEpoch())
+		}
+	}
+}
+
+func TestTheRaiseNamesEachFailedRoleThroughTheListenersLog(t *testing.T) {
+	t.Parallel()
+	const failed = 400
+	raise := store.HolderEpochRaise{}
+	for i := range failed {
+		raise.Failures = append(raise.Failures, fmt.Errorf("raise role raise-failed-%03d's holder epoch: %w", i, context.DeadlineExceeded))
+	}
+	var out, errOut bytes.Buffer
+	code := writeEpochRaise(raise, &out, logging.MaskText(&errOut))
+	requireRaiseAnswer(t, &out, code, raiseLine(0, 0, 0, failed), 1)
+	for i := range failed {
+		if role := fmt.Sprintf("raise-failed-%03d", i); !strings.Contains(errOut.String(), role) {
+			t.Fatalf("standard error names no %s, one of the %d roles whose raise failed, in its %d bytes", role, failed, errOut.Len())
 		}
 	}
 }

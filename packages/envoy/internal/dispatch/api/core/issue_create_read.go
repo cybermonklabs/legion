@@ -146,7 +146,7 @@ func requireCreateProject(ctx context.Context, q Queryer, caller model.Actor, ti
 		if err != nil {
 			return err
 		}
-		if !found || !access.CredentialCovers(tie.Credential(viewer.Restricted), project, private) {
+		if !found || !access.CredentialCovers(tie.Credential(viewer, caller.Credential), project, private) {
 			return pgx.ErrNoRows
 		}
 	}
