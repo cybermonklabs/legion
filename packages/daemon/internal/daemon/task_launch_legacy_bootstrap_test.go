@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -432,6 +433,22 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				}
 				return forecast.starts(owner.Token)
 			}
+			// PROBE: what a message to the architect waits for, beside the forecast.
+			startComes := func(t *testing.T) string {
+				t.Helper()
+				messenger := &outbox{pool: st.Pool(), records: record.NewStore(), dispatchProject: "LEGION", taskStore: st, now: time.Now,
+					log: quietLogger(), dispatch: releasedImportForecastClient{releasedImportRosterClient: client, snapshot: snapshot}}
+				_, comes, err := messenger.bootStartComing(ctx, machine.View())
+				var native bool
+				if txErr := store.TransactWith(ctx, st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+					var err error
+					native, err = store.TaskClaimHeldTx(ctx, tx, owner.Token)
+					return err
+				}); txErr != nil {
+					return fmt.Sprintf("native read error %v", txErr)
+				}
+				return fmt.Sprintf("messageWaits=%t err=%v native=%t", comes, err, native)
+			}
 			if tc.over != "" {
 				// A queued claim of an issue that left the workflow is over (claims_over_in).
 				if _, err := st.Pool().Exec(ctx, `update issues set status = 'done' where key = $1`, owner.Issue); err != nil {
@@ -479,7 +496,7 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 					}
 				}
 				if boots, unknown := forecastStarts(t); true {
-					t.Logf("PROBE live forecast after the import and two roster passes: boots=%t unknown=%q starts=%d", boots, unknown, starts())
+					t.Logf("PROBE live forecast after the import and two roster passes: boots=%t unknown=%q starts=%d %s", boots, unknown, starts(), startComes(t))
 				}
 				old, oldErr := st.ReadTaskLaunch(ctx, claim.TaskLaunch{Issue: owner.Issue, Task: "build", Attempt: custodyTestAttempt,
 					Launch: owner.Generation}, team)
@@ -553,7 +570,7 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 			}
 			if tc.unproved != "" {
 				if boots, unknown := forecastStarts(t); true {
-					t.Logf("PROBE unproved forecast before the import: boots=%t unknown=%q starts=%d", boots, unknown, starts())
+					t.Logf("PROBE unproved forecast before the import: boots=%t unknown=%q starts=%d %s", boots, unknown, starts(), startComes(t))
 				}
 				r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
 				err := w.prepareTaskWorkflow(ctx, owner.Issue)
@@ -570,7 +587,7 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				return
 			}
 			if boots, unknown := forecastStarts(t); true {
-				t.Logf("PROBE released forecast before the import: boots=%t unknown=%q starts=%d", boots, unknown, starts())
+				t.Logf("PROBE released forecast before the import: boots=%t unknown=%q starts=%d %s", boots, unknown, starts(), startComes(t))
 			}
 			for range 2 {
 				if err := w.prepareTaskWorkflow(ctx, owner.Issue); err != nil {
@@ -598,6 +615,7 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				}
 			}
 			boots, unknown := forecastStarts(t)
+			t.Logf("PROBE released forecast after the import: admission=%q boots=%t unknown=%q starts=%d %s", tc.admission, boots, unknown, starts(), startComes(t))
 			switch tc.admission {
 			case "":
 				if !boots || unknown != "" {
