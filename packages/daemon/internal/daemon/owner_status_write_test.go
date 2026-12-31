@@ -199,7 +199,7 @@ func newOwnerMoveRig(t *testing.T) *ownerMoveRig {
 		actor: dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(ownerMoveChild)}, status: "in_progress", changed: []string{"status"}}}}
 	logs := &testlog.Buffer{}
 	return &ownerMoveRig{t: t, pool: pool, records: records, engine: engine, admission: admission, dispatch: fake, logs: logs, applied: 1,
-		runner: &outbox{pool: pool, records: records, dispatch: fake, requestClose: fake.requestClose, handlers: []intake.Handler{engine, admission},
+		runner: &outbox{pool: pool, records: records, dispatch: fake, requestClose: fake.requestClose, closeState: neverAskedToClose, handlers: []intake.Handler{engine, admission},
 			dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(logs, nil)), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}}
 }
 

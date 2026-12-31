@@ -210,6 +210,27 @@ export interface AgentStreamMessage {
   readonly images?: readonly AgentStreamImage[];
   readonly imagesOmitted?: number;
   readonly eventKind?: AgentStreamEventKind;
+  readonly failure?: AgentStreamFailure;
+}
+
+export interface AgentStreamFailure {
+  readonly title: string;
+  readonly words?: string;
+}
+
+function isFailureText(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.trim() !== "" &&
+    value.length <= AGENT_STREAM_LIMITS.partChars + AGENT_STREAM_TRUNCATION_SUFFIX.length
+  );
+}
+
+export function readAgentStreamFailure(value: unknown): AgentStreamFailure | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { title, words } = value as Record<string, unknown>;
+  if (!isFailureText(title)) return undefined;
+  return isFailureText(words) ? { title, words } : { title };
 }
 
 export const AGENT_STREAM_EVENT_KINDS = ["notice", "compaction"] as const;
@@ -295,8 +316,8 @@ export type AgentStreamTurnFrame = {
   readonly seq: number;
   readonly transcriptSources?: TranscriptSources;
 } & (
-  | { readonly running: true; readonly turnId: string }
-  | { readonly running: false; readonly turnId?: never }
+  | { readonly running: true; readonly turnId: string; readonly idle?: never }
+  | { readonly running: false; readonly turnId?: never; readonly idle?: true }
 ) &
   (
     | { readonly stoppable: true; readonly reason?: never }
@@ -331,6 +352,7 @@ export interface AgentStreamPlanFrame {
   readonly seq: number;
   readonly entries: readonly AgentStreamPlanEntry[];
   readonly omitted?: number;
+  readonly kept?: true;
   readonly transcriptSources?: TranscriptSources;
 }
 
@@ -353,6 +375,7 @@ export interface AgentStreamSubagent {
   readonly endedAt?: number;
   readonly toolCount?: number;
   readonly transcriptCursor?: string;
+  readonly toolCallId?: string;
 }
 
 export interface AgentStreamSubagentsFrame {
@@ -361,6 +384,7 @@ export interface AgentStreamSubagentsFrame {
   readonly seq: number;
   readonly subagents: readonly AgentStreamSubagent[];
   readonly omitted?: number;
+  readonly kept?: true;
   readonly transcriptSources?: TranscriptSources;
 }
 
@@ -501,6 +525,7 @@ export function isAgentStreamTurnFrame(value: unknown): value is AgentStreamTurn
     (value["running"]
       ? isBoundedStopText(value["turnId"], AGENT_STREAM_LIMITS.turnIdChars)
       : !("turnId" in value)) &&
+    (!("idle" in value) || (!value["running"] && value["idle"] === true)) &&
     (value["stoppable"]
       ? !("reason" in value)
       : isBoundedStopText(value["reason"], AGENT_STREAM_LIMITS.stopReasonChars))
@@ -560,6 +585,7 @@ export interface AgentStreamReplay {
   readonly conversation?: AgentStreamConversationFrame;
   readonly earlier?: string | null;
   readonly unwatchedThrough?: number;
+  readonly seq?: number;
   readonly transcriptSources?: TranscriptSources;
 }
 
@@ -671,7 +697,8 @@ function isWorkFrame(value: unknown, kind: "plan" | "subagents"): value is Recor
     value["v"] === AGENT_STREAM_PROTOCOL &&
     value["kind"] === kind &&
     Number.isSafeInteger(value["seq"]) &&
-    (value["omitted"] === undefined || isWorkCount(value["omitted"]))
+    (value["omitted"] === undefined || isWorkCount(value["omitted"])) &&
+    (value["kept"] === undefined || value["kept"] === true)
   );
 }
 
@@ -698,8 +725,18 @@ export function isAgentStreamPlanFrame(value: unknown): value is AgentStreamPlan
 
 function isSubagent(value: unknown): value is AgentStreamSubagent {
   if (!isWireObject(value)) return false;
-  const { id, title, state, agent, activity, startedAt, endedAt, toolCount, transcriptCursor } =
-    value;
+  const {
+    id,
+    title,
+    state,
+    agent,
+    activity,
+    startedAt,
+    endedAt,
+    toolCount,
+    transcriptCursor,
+    toolCallId,
+  } = value;
   return (
     isWorkText(id) &&
     isWorkText(title) &&
@@ -709,7 +746,8 @@ function isSubagent(value: unknown): value is AgentStreamSubagent {
     (startedAt === undefined || Number.isFinite(startedAt)) &&
     (endedAt === undefined || Number.isFinite(endedAt)) &&
     (toolCount === undefined || isWorkCount(toolCount)) &&
-    (transcriptCursor === undefined || isAgentStreamHistoryCursor(transcriptCursor))
+    (transcriptCursor === undefined || isAgentStreamHistoryCursor(transcriptCursor)) &&
+    (toolCallId === undefined || (toolCallId !== "" && isWorkText(toolCallId)))
   );
 }
 

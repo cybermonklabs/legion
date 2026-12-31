@@ -104,15 +104,9 @@ type pair struct {
 	w          *writes
 }
 
-// qNotJudgedOnP is the failure Q gets while P's queue place is unread and their changes conflict.
+// qNotJudgedOnP is the check Q gets while P's queue place is unread and their changes conflict.
 func (x *pair) qNotJudgedOnP() write {
-	return create(x.q, "failure", "Not judged: #2 waits for whether #1 holds it; the queue of #1")
-}
-
-// qPatchedNotJudged is the patch that gives Q's failing run the title of qNotJudgedOnP: a run that
-// already fails keeps its conclusion, so a new title alone is no new run.
-func (x *pair) qPatchedNotJudged() write {
-	return retitle(x.q, "Not judged: #2 waits for whether #1 holds it; the queue of #1")
+	return create(x.q, "action_required", "Not judged: #2 waits for whether #1 holds it; the queue of #1")
 }
 
 func newPair(t *testing.T) *pair { return newPairWith(t, "s.txt", true) }
@@ -424,7 +418,7 @@ func TestEvaluatorPostOrderWithinTheHourlyCap(t *testing.T) {
 	rest := w.since()
 	holds := make([]string, 0, len(rest))
 	for _, p := range rest {
-		if p.Conclusion == "failure" {
+		if p.Conclusion != "success" {
 			holds = append(holds, p.Head)
 		}
 	}
@@ -476,7 +470,7 @@ func TestEvaluatorPostOrderWithinTheHourlyCap(t *testing.T) {
 				got = append(got, label[post.Head])
 				conclusion := "success"
 				if post.Head == failure {
-					conclusion = "failure"
+					conclusion = "action_required"
 				}
 				if post.Method != http.MethodPost || post.Conclusion != conclusion {
 					t.Fatalf("posted %+v, want a create concluding %s", post, conclusion)
@@ -577,7 +571,7 @@ func TestEvaluatorPostOrderAcrossRepositoriesOfOneInstallation(t *testing.T) {
 	}
 	h.Clock.Advance(time.Hour)
 	h.Pass()
-	if got, want := posts(), []string{"POST success o/q #4 (place 40)", "POST failure o/q #1", "POST failure o/q #2"}; !slices.Equal(got, want) {
+	if got, want := posts(), []string{"POST success o/q #4 (place 40)", "POST action_required o/q #1", "POST action_required o/q #2"}; !slices.Equal(got, want) {
 		t.Fatalf("the pass an hour later posted\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 	}
 }
@@ -685,7 +679,7 @@ func TestEvaluatorPostOrderHoldsNothingBackForARepositoryInItsBackoff(t *testing
 	t.Parallel()
 	requireDatabaseInCI(t)
 	const (
-		first, second = "POST failure o/r #1", "POST success o/q #1"
+		first, second = "POST action_required o/r #1", "POST success o/q #1"
 	)
 	for _, row := range []struct {
 		name string
@@ -709,7 +703,7 @@ func TestEvaluatorPostOrderHoldsNothingBackForARepositoryInItsBackoff(t *testing
 		{name: "the held repository", refused: true, later: []string{second}, after: []string{first}},
 		{name: "the held repository's read fails", refused: true, fault: "load", later: []string{second}, after: []string{first}},
 		{name: "a repository's posted verdicts cannot be read", fault: "verdicts",
-			later: []string{second, "POST failure o/q #2"}, after: []string{"POST failure o/r #2"}},
+			later: []string{second, "POST action_required o/q #2"}, after: []string{"POST action_required o/r #2"}},
 		{name: "a repository whose mint fails on its known installation", mintRefused: true, placesLeft: 1, later: []string{second}, after: []string{}},
 		{name: "a repository whose mint fails in the pass that plans its sibling's success", mintRefused: true, siblingFirst: true,
 			unminted: []string{second}, after: []string{first}},
@@ -1039,9 +1033,9 @@ func TestEvaluatorPostOrderHoldsNothingBackForARepositoryWithoutAToken(t *testin
 			h.Clock.Set(retryAt)
 			second.Pass(t.Context())
 			posted := w.since()
-			want := []string{held + " failure"}
+			want := []string{held + " action_required"}
 			if row.changedInput {
-				want = []string{held + " failure", changed + " failure"}
+				want = []string{held + " action_required", changed + " action_required"}
 			}
 			var got []string
 			for _, post := range posted {
@@ -1319,7 +1313,7 @@ func newGapWindow(t *testing.T, readAge time.Duration) *gapWindow {
 	h.Evaluator.FactWait = -1
 	g := &gapWindow{h: h, w: &writes{h: h}, start: time.Now().UTC().Truncate(time.Second), held: strings.Repeat("a", 40)}
 	g.read = g.start.Add(-readAge)
-	g.bound = g.read.Add(mergewindow.GitHubReadBound + time.Nanosecond)
+	g.bound = g.read.Add(15*time.Minute + time.Nanosecond)
 	h.Clock = clocktest.New(g.start)
 	h.Evaluator.Clock = h.Clock
 	base := h.Origin.SHA("main")
@@ -1329,6 +1323,22 @@ func newGapWindow(t *testing.T, readAge time.Duration) *gapWindow {
 			RequiredChecks: []string{"ci-ok"}, PullRequests: g.prs}, now), nil
 	}
 	return g
+}
+
+func (g *gapWindow) recordEarlierSuccess(t *testing.T) {
+	t.Helper()
+	run, ok := g.h.GitHub.LatestCheckRun(g.held)
+	if !ok || run.Conclusion != "action_required" {
+		t.Fatalf("the setup's run = %+v (present %t), want a completed unread settlement", run, ok)
+	}
+	run.Method, run.Conclusion, run.Title = http.MethodPatch, "success", freeTitle(1)
+	run.Summary = "Dispatch cleared this head during the previous read."
+	g.h.GitHub.LandLatePatch(run)
+	if tag := g.h.Exec(`update merge_window_verdicts set conclusion = 'success', title = $3, summary_sha256 = ''
+		where repo = $1 and head_sha = $2`, mergewindowtest.Repo, g.held, run.Title); tag.RowsAffected() != 1 {
+		t.Fatalf("recorded %d earlier successes, want one on the subject", tag.RowsAffected())
+	}
+	g.w.since()
 }
 
 func failedChecks(p *mergewindow.PullRequest) { p.FailedChecks = []string{"ci-ok"} }
@@ -1354,7 +1364,7 @@ func TestEvaluatorPostOrderPostsChangedInputOnAFreshReplicaAfterARefusedPost(t *
 	g.prs = append(g.prs, mergewindow.SnapshotPullRequest{PullRequest: pull(2, mergewindow.DeliveryRank{}, atHead(changed), failedChecks)})
 	h.Clock.Advance(time.Second)
 	replica(h.Evaluator).Pass(t.Context())
-	requireHeads(t, "the fresh replica's first pass over changed input", g.w, g.held+" failure", changed+" failure")
+	requireHeads(t, "the fresh replica's first pass over changed input", g.w, g.held+" action_required", changed+" action_required")
 	if got := h.GitHub.CheckMints(mergewindowtest.Repo); got != 2 {
 		t.Fatalf("the two replicas made %d Checks write mints, want one each", got)
 	}
@@ -1378,7 +1388,7 @@ func TestEvaluatorPostOrderGivesWayOnAFreshReplicaAfterARefusedPost(t *testing.T
 	}
 	h.Clock.Set(g.bound)
 	replica(h.Evaluator).Pass(t.Context())
-	requireHeads(t, "the fresh replica's pass at the bound", g.w, g.held+" success")
+	requireHeads(t, "the fresh replica's pass at the bound", g.w, g.held+" action_required")
 }
 
 // A refused mint holds the next fresh mint on every replica, and the bound lets one more through
@@ -1397,7 +1407,7 @@ func TestEvaluatorPostOrderGivesWayThroughAMintBackoff(t *testing.T) {
 	requireTime(t, "the refused mint's retry time", mintRetryAt, g.start.Add(5*time.Second))
 	h.Clock.Set(g.bound)
 	replica(h.Evaluator).Pass(t.Context())
-	requireHeads(t, "the fresh replica's pass at the bound", g.w, g.held+" success")
+	requireHeads(t, "the fresh replica's pass at the bound", g.w, g.held+" action_required")
 	_, mintRetryAt, giveWaySince := mintState(t, h)
 	requireTime(t, "the gap whose give-way mint was tried", giveWaySince, g.read)
 	if mintRetryAt != nil {
@@ -1454,7 +1464,7 @@ func TestEvaluatorPostOrderKeepsAMintBackoffThroughAnotherReplicasPublication(t 
 	g := newGapWindow(t, 0)
 	h := g.h
 	h.Pass()
-	requireHeads(t, "the first pass", g.w, g.held+" failure")
+	requireHeads(t, "the first pass", g.w, g.held+" action_required")
 	// A fresh replica's mint is refused, and a third replica holds no token either.
 	h.GitHub.RefuseCheckMints(mergewindowtest.Repo, http.StatusBadGateway, 1)
 	g.prs = append(g.prs, mergewindow.SnapshotPullRequest{PullRequest: pull(2, mergewindow.DeliveryRank{}, atHead(strings.Repeat("c", 40)), failedChecks)})
@@ -1468,7 +1478,7 @@ func TestEvaluatorPostOrderKeepsAMintBackoffThroughAnotherReplicasPublication(t 
 	g.prs = append(g.prs, mergewindow.SnapshotPullRequest{PullRequest: pull(3, mergewindow.DeliveryRank{}, atHead(strings.Repeat("d", 40)), failedChecks)})
 	h.Clock.Advance(time.Second)
 	h.Pass()
-	requireHeads(t, "the pass with a cached token", g.w, strings.Repeat("c", 40)+" failure", strings.Repeat("d", 40)+" failure")
+	requireHeads(t, "the pass with a cached token", g.w, strings.Repeat("c", 40)+" action_required", strings.Repeat("d", 40)+" action_required")
 	_, mintRetryAt, _ = mintState(t, h)
 	requireTime(t, "the mint retry time after another replica's publication", mintRetryAt, want)
 	before := h.GitHub.CheckMints(mergewindowtest.Repo)
@@ -1812,9 +1822,9 @@ func TestWorkerDeadlineStillPostsNotJudged(t *testing.T) {
 	h.Clock.Advance(5 * time.Minute)
 	testwait.Receive(t, "the pass to end at the worker deadline", done)
 	if !slices.ContainsFunc(h.Posted(), func(p mergewindowtest.PostedCheckRun) bool {
-		return p.Conclusion == "failure" && strings.HasPrefix(p.Title, "Not judged:")
+		return p.Conclusion == "action_required" && strings.HasPrefix(p.Title, "Not judged:")
 	}) {
-		t.Fatalf("worker deadline published no failure: %+v", h.Posted())
+		t.Fatalf("worker deadline published no action_required: %+v", h.Posted())
 	}
 }
 

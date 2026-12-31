@@ -80,7 +80,7 @@ func ciRunOfRecord(run cievidence.CheckRun) *CiRun {
 	}
 }
 
-func CiRecordUnreadDetail(subject, sha string, err error) string {
+func ciRecordUnreadDetail(subject, sha string, err error) string {
 	return fmt.Sprintf("Dispatch could not read its CI record of %s at %s: %v.", subject, sha, err)
 }
 

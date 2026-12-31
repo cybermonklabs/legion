@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
@@ -44,7 +45,7 @@ func (e *adviceQueryError) Unwrap() error {
 var sessionWriteTypes = []string{"message.created", "comment.created", "ask.opened"}
 
 var cadenceRecordLineForms = []string{
-	`^Accepted for the merge train: [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+ at [0-9a-fA-F]{40}$`,
+	`^Accepted for the merge train: [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+ at ` + commitid.EitherCasePattern() + `$`,
 }
 
 var cadenceRecordLinePattern = regexp.MustCompile(strings.Join(cadenceRecordLineForms, "|"))
@@ -400,7 +401,18 @@ func supersededApprovalGates(ctx context.Context, q store.Queryer, artifactID st
 		}
 		gates = append(gates, gate)
 	}
-	return gates, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	issues := make([]string, len(gates))
+	for at, gate := range gates {
+		issues[at] = gate.Issue
+	}
+	seen, err := SeenIssueKeys(ctx, q, issues)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(gates, func(gate displaymodel.SupersededApprovalGate) bool { return !slices.Contains(seen, gate.Issue) }), nil
 }
 
 func newestReviewAsApproval(ctx context.Context, q store.Queryer, artifactID string, version int) (*displaymodel.SupersededApproval, error) {

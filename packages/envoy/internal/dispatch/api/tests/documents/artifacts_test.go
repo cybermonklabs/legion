@@ -1227,36 +1227,54 @@ func (b *lapsingKeyBody) Read(p []byte) (int, error) {
 	return b.Reader.Read(p)
 }
 
-func TestAKeyedUploadWhoseKeyLapsesBeforeItsClaimAnswersAMissingIssueAtOnce(t *testing.T) {
+func TestAKeyedUploadWhoseKeyLapsesBeforeItsClaimIsRefusedAtOnceAndLeavesNoFile(t *testing.T) {
 	t.Parallel()
-	memory := filestest.NewMemory()
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Files: memory})
-	issue := apitest.CreateArtifactIssue(t, handler)
-	const key = "lapsing-upload"
-	if landed := sendUpload(t, handler, issue.Key, key, []byte("landed")); landed.Code != http.StatusCreated {
-		t.Fatalf("the upload that answers the key: status=%d body=%s", landed.Code, landed.Body.String())
-	}
-	unborn := apitest.NextIssueKey(t, database, "TEST")
-	body, bodyType, err := apitest.MultipartUpload(map[string]string{"name": "lapsing.bin"}, "lapsing.bin", "application/octet-stream", []byte("lapsing"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	lapsing := &lapsingKeyBody{Reader: body, lapse: func() {
-		if tag, err := database.Pool.Exec(context.Background(), `delete from request_keys where idempotency_key = $1`, key); err != nil || tag.RowsAffected() != 1 {
-			t.Errorf("lapse the key %s: rows=%d err=%v", key, tag.RowsAffected(), err)
-		}
-	}}
-	request := httptest.NewRequest(http.MethodPost, "/api/v2/issues/"+unborn+"/artifacts", lapsing)
-	request.Header.Set("Content-Type", bodyType)
-	request.Header.Set("X-Dispatch-User", "alice")
-	request.Header.Set(contracts.IdempotencyKeyHeader, key)
-	stored := memory.Len()
-	response := testserver.AnsweredWhileHeld(t, deps, unborn, request, "an upload to "+unborn+" whose key lapsed before its claim")
-	if response.Code != http.StatusNotFound {
-		t.Fatalf("the upload to %s: status=%d body=%s, want 404", unborn, response.Code, response.Body.String())
-	}
-	if left := memory.Len() - stored; left != 0 {
-		t.Errorf("the refused upload to %s left %d stored files, want none", unborn, left)
+	for _, refused := range []struct {
+		name   string
+		issue  func(t *testing.T, handler http.Handler, database *store.Store, landed string) string
+		status int
+		code   string
+	}{
+		{name: "a missing issue", issue: func(t *testing.T, _ http.Handler, database *store.Store, _ string) string {
+			return apitest.NextIssueKey(t, database, "TEST")
+		}, status: http.StatusNotFound, code: "NOT_FOUND"},
+		{name: "a closed issue", issue: func(t *testing.T, handler http.Handler, _ *store.Store, landed string) string {
+			apitest.CloseArtifactIssue(t, handler, landed)
+			return landed
+		}, status: http.StatusConflict, code: "ISSUE_CLOSED"},
+	} {
+		t.Run(refused.name, func(t *testing.T) {
+			t.Parallel()
+			memory := filestest.NewMemory()
+			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Files: memory})
+			issue := apitest.CreateArtifactIssue(t, handler)
+			const key = "lapsing-upload"
+			if landed := sendUpload(t, handler, issue.Key, key, []byte("landed")); landed.Code != http.StatusCreated {
+				t.Fatalf("the upload that answers the key: status=%d body=%s", landed.Code, landed.Body.String())
+			}
+			target := refused.issue(t, handler, database, issue.Key)
+			body, bodyType, err := apitest.MultipartUpload(map[string]string{"name": "lapsing.bin"}, "lapsing.bin", "application/octet-stream", []byte("lapsing"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			lapsing := &lapsingKeyBody{Reader: body, lapse: func() {
+				if tag, err := database.Pool.Exec(context.Background(), `delete from request_keys where idempotency_key = $1`, key); err != nil || tag.RowsAffected() != 1 {
+					t.Errorf("lapse the key %s: rows=%d err=%v", key, tag.RowsAffected(), err)
+				}
+			}}
+			request := httptest.NewRequest(http.MethodPost, "/api/v2/issues/"+target+"/artifacts", lapsing)
+			request.Header.Set("Content-Type", bodyType)
+			request.Header.Set("X-Dispatch-User", "alice")
+			request.Header.Set(contracts.IdempotencyKeyHeader, key)
+			stored := memory.Len()
+			response := testserver.AnsweredWhileHeld(t, deps, target, request, "an upload to "+target+" whose key lapsed before its claim")
+			if code, _ := testserver.RefusalOf(t, response); response.Code != refused.status || code != refused.code {
+				t.Errorf("the upload to %s: status=%d body=%s, want %d %s", target, response.Code, response.Body.String(), refused.status, refused.code)
+			}
+			if left := memory.Len() - stored; left != 0 {
+				t.Errorf("the refused upload to %s left %d stored files, want none", target, left)
+			}
+		})
 	}
 }
 

@@ -169,6 +169,13 @@ func TestGoalCheckEndDropsOnlyUnleasedRowsOfItsOpening(t *testing.T) {
 		if len(goals) != 1 || goals[b.Key].Opening != opening {
 			t.Fatalf("goals after ending %s = %+v, want %s alone", a.Key, goals, b.Key)
 		}
+		for project, want := range map[string]int{b.Project: 1, other.Project: 0} {
+			goals, err := records.GoalChecksOfIssue(ctx, tx, project, b.Key)
+			must(t, err)
+			if len(goals) != want || want == 1 && goals[b.Key].Opening != opening {
+				t.Fatalf("the goal of %s in project %s = %+v, want %d", b.Key, project, goals, want)
+			}
+		}
 
 		dropped, err = records.EndGoalChecksOfProject(ctx, tx, a.Project)
 		ended([]DroppedGoalNotice{{Row: secondNotice, Issue: b.Key, Opening: opening}}, dropped, err)

@@ -144,11 +144,14 @@ func newBrokerTokens(config listenerBrokerConfig) *brokerTokens {
 
 const spentProofRequestWait = 10 * time.Second
 
+var brokerTokenGiveUpBuild string
+
 type spentProofOption func(*spentProofOpts)
 
 type spentProofOpts struct {
 	requestWait time.Duration
 	givesBack   bool
+	http        *http.Client
 }
 
 func withSpentProofRequestWait(d time.Duration) spentProofOption {
@@ -157,6 +160,10 @@ func withSpentProofRequestWait(d time.Duration) spentProofOption {
 			o.requestWait = d
 		}
 	}
+}
+
+func withBrokerTokenHTTP(client *http.Client) spentProofOption {
+	return func(o *spentProofOpts) { o.http = client }
 }
 
 func withProofsGivenBack(givesBack bool) spentProofOption {
@@ -175,15 +182,28 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, 
 	if err != nil || b == nil {
 		return err
 	}
+	var opts spentProofOpts
+	for _, o := range options {
+		o(&opts)
+	}
+	arm := listenerDeadlineWaitArm("brokerTokenGiveUpBuild", brokerTokenGiveUpBuild)
+	httpClient := opts.http
+	if httpClient == nil && arm != nil {
+		httpClient = &http.Client{Transport: &http.Transport{}}
+	}
 	proofs := newSpentProofs(kv)
 	verifier, err := ciphertoken.New(ciphertoken.Options{
-		BrokerURL:        b.config.BrokerURL,
-		Account:          b.config.account(),
-		Origins:          b.config.origins(),
-		Replay:           proofs,
-		ServesDelegation: true,
-		Address:          listenerSourceAddress,
-		Logger:           b.logger,
+		BrokerURL:           b.config.BrokerURL,
+		Account:             b.config.account(),
+		Origins:             b.config.origins(),
+		Replay:              proofs,
+		ServesDelegation:    true,
+		AsksCurrentProjects: true,
+		Address:             listenerSourceAddress,
+		HTTP:                httpClient,
+		WaitArm:             arm,
+		Now:                 relayTokenNow(),
+		Logger:              b.logger,
 	})
 	if err != nil {
 		return fmt.Errorf("%s: %w", EnvBrokerURL, err)
@@ -456,10 +476,15 @@ func sessionNotBound(r *http.Request, logger *logging.Logger, session string) st
 	return fmt.Sprintf("this access token acts as session %s, so it may not act as %s", caller.Session, session)
 }
 
-func registryWriteRule(r *http.Request, logger *logging.Logger) (refusal, project string) {
+func registryWriteRule(r *http.Request, policy legionKeyPolicy, logger *logging.Logger) (refusal, project string) {
 	caller, ok := brokerCaller(r)
 	if !ok {
-		return "", ""
+		if !decideLegionKey(policy, false).refuses() {
+			return "", ""
+		}
+		logger.Warn("listener: a caller without a broker token writes the Legion agent registry",
+			slog.String("path", r.URL.Path))
+		return legionRegistryRefusal, ""
 	}
 	if daemonCaller(r) {
 		if project := legionclaim.ProjectToken(caller.Projects[0]); project != "" {

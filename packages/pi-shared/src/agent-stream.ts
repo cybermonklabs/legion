@@ -40,13 +40,20 @@ import { actorName } from "@legion/contracts/actor-label";
 import {
   type AgentStreamBackgroundJob,
   type AgentStreamEventKind,
+  type AgentStreamFailure,
   readAgentStreamEventKind,
+  readAgentStreamFailure,
 } from "@legion/contracts/agent-stream";
+import {
+  AGENT_STREAM_TOOL_LIMITS,
+  type AgentStreamToolChild,
+} from "@legion/contracts/agent-stream-tools";
 import { readInboundCard } from "@legion/envoy-client/inbound-card";
 import type { ContextUsage } from "@legion/pi-shared/pi-types";
 import {
   type AgentStreamHistoryRead,
   type AgentStreamHistorySource,
+  agentStreamFrameWithFailure,
   agentStreamFrameWithoutTools,
   buildHistoryPage,
   ConversationOrder,
@@ -62,6 +69,7 @@ import {
   readHistoryCursor,
   selectHistoryPage,
   selectRestoreTail,
+  splitAgentStreamFailure,
   type TranscriptEntry,
   TranscriptRows,
   type UncountedRows,
@@ -92,6 +100,7 @@ import {
   callsTool,
   describedCall,
   describedResult,
+  resultChildren,
   TOOL_STARTS_KEPT,
 } from "./agent-stream-tools";
 import { contentText } from "./card-content";
@@ -172,6 +181,8 @@ interface RingEntry extends OrderedHistoryEntry {
   readonly supersedes?: readonly string[];
 }
 
+export type AgentStreamFailureDescriber = (reply: unknown) => AgentStreamFailure | undefined;
+
 export interface AgentStreamPublisherDeps {
   readonly publish: (subject: string, payload: string) => void;
   readonly now: () => number;
@@ -179,6 +190,7 @@ export interface AgentStreamPublisherDeps {
   readonly journalOrder?: boolean;
   readonly failed?: (error: unknown, work: "ordering" | "starts") => void;
   readonly describeTools?: AgentStreamToolDescriber;
+  readonly describeFailure?: AgentStreamFailureDescriber;
   readonly schedule?: (run: () => void, ms: number) => void;
 }
 
@@ -659,9 +671,26 @@ function fitBackgroundJobs(
   return { backgroundJobs: kept };
 }
 
+function describedFailure(
+  describe: AgentStreamFailureDescriber | undefined,
+  reply: unknown
+): AgentStreamFailure | undefined {
+  if (describe === undefined) return undefined;
+  try {
+    return readAgentStreamFailure(describe(reply));
+  } catch {
+    return undefined;
+  }
+}
+
+function fitsHistory(frame: AgentStreamFrame): boolean {
+  return jsonBytes(frame) + JSON_ARRAY_BYTES <= AGENT_STREAM_LIMITS.historyBytes;
+}
+
 interface FramePresentation {
   readonly byteLimit?: number;
   readonly tools?: AgentStreamToolFrames | undefined;
+  readonly describeFailure?: AgentStreamFailureDescriber | undefined;
   readonly remainingBytes?: number | undefined;
   readonly hasHistory?: boolean;
   readonly after?: number;
@@ -676,6 +705,7 @@ function frameFor(
   {
     byteLimit,
     tools,
+    describeFailure,
     remainingBytes,
     hasHistory = false,
     after = 0,
@@ -690,6 +720,7 @@ function frameFor(
   if (message.role === "toolResult" && message.toolCallId !== undefined) {
     const content = message.host.content;
     const { toolCallId } = message;
+    const children = resultChildren(tools, toolCallId);
     return {
       kind: "tool-result",
       result: {
@@ -702,6 +733,7 @@ function frameFor(
           toolCallId,
           toolName: message.toolName ?? "tool",
         })),
+        ...(children !== undefined && { view: children }),
         isError: message.isError,
         output: capAgentStreamText(contentText(content), AGENT_STREAM_LIMITS.toolChars),
         toolCallId: message.toolCallId,
@@ -857,6 +889,8 @@ function frameFor(
     return shownFrame;
   }
   const content = message.host.content;
+  const failure =
+    message.role === "assistant" ? describedFailure(describeFailure, message.host) : undefined;
   return {
     kind: "message",
     message: {
@@ -871,6 +905,7 @@ function frameFor(
         ? { model: message.model }
         : {}),
       ...listImages(content, historyTie(entry), images),
+      ...(failure !== undefined && { failure }),
     },
     ...(conversationSeq !== undefined && { conversationSeq }),
     ...superseding,
@@ -898,7 +933,7 @@ function workEntry({
 }
 
 function workSubagent(subagent: AgentStreamSubagent): AgentStreamSubagent {
-  const { activity, agent, endedAt, startedAt, toolCount, transcriptCursor } = subagent;
+  const { activity, agent, endedAt, startedAt, toolCallId, toolCount, transcriptCursor } = subagent;
   return {
     id: workText(subagent.id),
     title: workText(subagent.title),
@@ -909,6 +944,19 @@ function workSubagent(subagent: AgentStreamSubagent): AgentStreamSubagent {
     ...(endedAt !== undefined && { endedAt }),
     ...(toolCount !== undefined && { toolCount }),
     ...(isAgentStreamHistoryCursor(transcriptCursor) && { transcriptCursor }),
+    ...(toolCallId !== undefined && toolCallId !== "" && { toolCallId: workText(toolCallId) }),
+  };
+}
+
+function toolChild(subagent: AgentStreamSubagent, seq: number): AgentStreamToolChild {
+  const { agent, id, state, title, transcriptCursor } = workSubagent(subagent);
+  return {
+    id,
+    seq,
+    title,
+    state,
+    ...(agent !== undefined && { agent }),
+    ...(transcriptCursor !== undefined && { transcriptCursor }),
   };
 }
 
@@ -956,6 +1004,11 @@ export class AgentStreamPublisher {
   #subagentsJson: string | undefined;
   readonly #toolStarts = new Map<string, number>();
   readonly #toolEnds = new Set<string>();
+  readonly #children = new Map<
+    string,
+    { readonly listed: Map<string, AgentStreamToolChild>; omitted: number }
+  >();
+  readonly #childrenDue = new Set<string>();
   readonly #tools: AgentStreamToolFrames;
   readonly #startsDue = new Map<string, string>();
 
@@ -964,6 +1017,7 @@ export class AgentStreamPublisher {
     this.#seq = Math.trunc(deps.now()) * SEQ_PER_MS;
     this.#tools = {
       calls: new WeakMap(),
+      children: this.#children,
       describer: deps.describeTools,
       ended: this.#toolEnds,
       results: new WeakMap(),
@@ -1135,6 +1189,8 @@ export class AgentStreamPublisher {
     this.#planJson = undefined;
     this.#subagents = undefined;
     this.#subagentsJson = undefined;
+    this.#children.clear();
+    this.#childrenDue.clear();
   }
 
   replaceConversation(
@@ -1294,38 +1350,91 @@ export class AgentStreamPublisher {
     this.#fitCommands(subject);
   }
 
-  setPlan(subject: string, entries: readonly AgentStreamPlanEntry[]): void {
-    const kept = entries.slice(0, AGENT_STREAM_WORK_LIMITS.planEntries).map(workEntry);
-    const omitted = entries.length - kept.length;
-    const json = JSON.stringify([kept, omitted]);
+  setPlan(subject: string, entries: readonly AgentStreamPlanEntry[], kept = false): void {
+    const listed = entries.slice(0, AGENT_STREAM_WORK_LIMITS.planEntries).map(workEntry);
+    const omitted = entries.length - listed.length;
+    const json = JSON.stringify([listed, omitted]);
     if (json === this.#planJson) return;
     this.#planJson = json;
     this.#seq += 1;
     this.#plan = {
-      entries: kept,
+      entries: listed,
       kind: "plan",
       ...(omitted > 0 && { omitted }),
+      ...(kept && { kept }),
       seq: this.#seq,
       v: AGENT_STREAM_PROTOCOL,
     };
     if (this.watched) this.#publishState(subject, this.#plan);
   }
 
-  setSubagents(subject: string, subagents: readonly AgentStreamSubagent[]): void {
-    const kept = keptSubagents(subagents).map(workSubagent);
-    const omitted = subagents.length - kept.length;
-    const json = JSON.stringify([kept, omitted]);
-    if (json === this.#subagentsJson) return;
-    this.#subagentsJson = json;
-    this.#seq += 1;
-    this.#subagents = {
-      kind: "subagents",
-      ...(omitted > 0 && { omitted }),
-      seq: this.#seq,
-      subagents: kept,
-      v: AGENT_STREAM_PROTOCOL,
-    };
-    if (this.watched) this.#publishState(subject, this.#subagents);
+  noteSubagents(subagents: readonly AgentStreamSubagent[]): void {
+    const extra = new Map<string, number>();
+    for (const subagent of subagents) {
+      const { toolCallId } = subagent;
+      if (toolCallId === undefined || toolCallId === "") continue;
+      const child = toolChild(subagent, this.#seq + 1);
+      let children = this.#children.get(toolCallId);
+      const known = children?.listed.get(child.id);
+      if (
+        known !== undefined &&
+        JSON.stringify(known) === JSON.stringify({ ...child, seq: known.seq })
+      ) {
+        continue;
+      }
+      if (children === undefined) {
+        children = { listed: new Map(), omitted: 0 };
+        this.#children.set(toolCallId, children);
+        if (this.#children.size > TOOL_STARTS_KEPT) {
+          const oldest = this.#children.keys().next().value ?? toolCallId;
+          this.#children.delete(oldest);
+          this.#childrenDue.delete(oldest);
+        }
+      }
+      if (known === undefined && children.listed.size >= AGENT_STREAM_TOOL_LIMITS.tasks) {
+        extra.set(toolCallId, (extra.get(toolCallId) ?? 0) + 1);
+        continue;
+      }
+      this.#seq += 1;
+      children.listed.set(child.id, child);
+      this.#childrenDue.add(toolCallId);
+    }
+    for (const [toolCallId, count] of extra) {
+      const children = this.#children.get(toolCallId);
+      if (children === undefined || count <= children.omitted) continue;
+      children.omitted = count;
+      this.#childrenDue.add(toolCallId);
+    }
+  }
+
+  setSubagents(subject: string, subagents: readonly AgentStreamSubagent[], kept = false): void {
+    this.noteSubagents(subagents);
+    const listed = keptSubagents(subagents).map(workSubagent);
+    const omitted = subagents.length - listed.length;
+    const json = JSON.stringify([listed, omitted]);
+    if (json !== this.#subagentsJson) {
+      this.#subagentsJson = json;
+      this.#seq += 1;
+      this.#subagents = {
+        kind: "subagents",
+        ...(omitted > 0 && { omitted }),
+        ...(kept && { kept }),
+        seq: this.#seq,
+        subagents: listed,
+        v: AGENT_STREAM_PROTOCOL,
+      };
+      if (this.watched) this.#publishState(subject, this.#subagents);
+    }
+    const due = [...this.#childrenDue];
+    this.#childrenDue.clear();
+    for (const toolCallId of due) {
+      const key = `t:${toolCallId}`;
+      const previous = this.#history.get(key);
+      if (previous === undefined || previous.streaming) continue;
+      const entry = { ...previous, seq: ++this.#seq };
+      this.#history.set(key, entry);
+      this.#show(subject, entry);
+    }
   }
 
   #fitCommands(subject: string): void {
@@ -1506,19 +1615,23 @@ export class AgentStreamPublisher {
         ? this.#deps.now()
         : undefined;
     const history = this.#attachedHistory(subject);
-    const described = frameFor(entry, this.#cleared, {
+    const shown = frameFor(entry, this.#cleared, {
+      describeFailure: this.#deps.describeFailure,
       hasHistory: history !== undefined,
       images: this.#images(history),
       tools: this.#tools,
       publishedAt,
     });
-    if (described === undefined || described === null) return;
-    const frame =
-      this.#tools.describer !== undefined &&
-      jsonBytes(described) + JSON_ARRAY_BYTES > AGENT_STREAM_LIMITS.historyBytes
+    if (shown === undefined || shown === null) return;
+    const { failure, frame: described } = splitAgentStreamFailure(shown);
+    const fitted =
+      this.#tools.describer !== undefined && !fitsHistory(described)
         ? agentStreamFrameWithoutTools(described)
         : described;
-    const timed = JSON.stringify({ ...frame, publishedAt: publishedAt ?? this.#deps.now() });
+    const stamp = { publishedAt: publishedAt ?? this.#deps.now() };
+    const failed = failure === undefined ? undefined : agentStreamFrameWithFailure(fitted, failure);
+    const frame = failed !== undefined && fitsHistory({ ...failed, ...stamp }) ? failed : fitted;
+    const timed = JSON.stringify({ ...frame, ...stamp });
     const omitStamp =
       publishedAt !== undefined &&
       encoder.encode(timed).length + JSON_ARRAY_BYTES > AGENT_STREAM_LIMITS.historyBytes;
@@ -1913,7 +2026,7 @@ export class AgentStreamPublisher {
       return { frames: [], session_id: sessionID, transcriptSources, v: AGENT_STREAM_PROTOCOL };
     }
     const history = this.#attachedHistory(agentStreamFramesSubject(sessionID));
-    return { ...this.#replay(sessionID, history), transcriptSources };
+    return { ...this.#replay(sessionID, history), seq: this.#seq, transcriptSources };
   }
 
   #replay(
@@ -1937,15 +2050,17 @@ export class AgentStreamPublisher {
     const replayFrameBytes = AGENT_STREAM_LIMITS.historyBytes - used - (tail.length > 0 ? 1 : 0);
     const frames: AgentStreamFrame[] = [];
     const described: { at: number; frame: AgentStreamFrame; grow: number }[] = [];
+    const failed: { at: number; failure: AgentStreamFailure }[] = [];
     let cut = false;
     let first: RingEntry | undefined;
     for (let index = ordered.length - 1; index >= 0; index -= 1) {
       const entry = ordered[index];
       if (entry === undefined) continue;
       const separator = frames.length > 0 || tail.length > 0 ? 1 : 0;
-      const frame = frameFor(entry, this.#cleared, {
+      const shown = frameFor(entry, this.#cleared, {
         after: after ?? 0,
         byteLimit: replayFrameBytes,
+        describeFailure: this.#deps.describeFailure,
         hasHistory: history !== undefined,
         images: this.#images(history),
         tools: this.#tools,
@@ -1953,11 +2068,12 @@ export class AgentStreamPublisher {
         remainingBytes:
           first === undefined ? undefined : AGENT_STREAM_LIMITS.historyBytes - used - separator,
       });
-      if (frame === undefined) continue;
-      if (frame === null) {
+      if (shown === undefined) continue;
+      if (shown === null) {
         cut = true;
         break;
       }
+      const { failure, frame } = splitAgentStreamFailure(shown);
       const plain = agentStreamFrameWithoutTools(frame);
       const cost = jsonBytes(plain) + separator;
       if (used + cost > AGENT_STREAM_LIMITS.historyBytes) {
@@ -1969,12 +2085,22 @@ export class AgentStreamPublisher {
       if (plain !== frame) {
         described.push({ at: frames.length, frame, grow: jsonBytes(frame) + separator - cost });
       }
+      if (failure !== undefined) failed.push({ at: frames.length, failure });
       frames.push(plain);
     }
     for (const { at, frame, grow } of described) {
       if (used + grow > AGENT_STREAM_LIMITS.historyBytes) continue;
       used += grow;
       frames[at] = frame;
+    }
+    for (const { at, failure } of failed) {
+      const held = frames[at];
+      if (held === undefined) continue;
+      const withFailure = agentStreamFrameWithFailure(held, failure);
+      const grow = jsonBytes(withFailure) - jsonBytes(held);
+      if (used + grow > AGENT_STREAM_LIMITS.historyBytes) continue;
+      used += grow;
+      frames[at] = withFailure;
     }
     frames.reverse();
     if (this.#cleared !== undefined) frames.unshift(this.#cleared);
@@ -2033,6 +2159,7 @@ export class AgentStreamPublisher {
     if (selection === undefined) return undefined;
     return buildHistoryPage(history.sessionID, history.secret, selection, (entry, remainingBytes) =>
       frameFor(entry, this.#cleared, {
+        describeFailure: this.#deps.describeFailure,
         hasHistory: true,
         images: this.#images(history),
         page: "earlier",
@@ -2093,6 +2220,7 @@ export class AgentStreamPublisher {
     return transcript.withMessageBodies((materialize) =>
       buildHistoryPage(history.sessionID, history.secret, selection, (entry, remainingBytes) => {
         const presentation = {
+          describeFailure: this.#deps.describeFailure,
           hasHistory: true,
           images: this.#images(history),
           page: "earlier" as const,

@@ -1,4 +1,4 @@
-import { Button } from "@legion/design/ui";
+import { Button, Icon } from "@legion/design/ui";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -16,6 +16,7 @@ import {
   useState,
 } from "react";
 import {
+  createPath,
   createRoutesFromElements,
   Link,
   matchRoutes,
@@ -32,7 +33,7 @@ import { useEventFeed } from "./api/event-feed";
 import { githubAccountQuery, useGitHubAccountSharing } from "./api/github-account";
 import { useLiveSocketPill } from "./api/live-socket";
 import { type SignedInUser, userAgentStateQuery, whoAmIQuery } from "./api/queries";
-import { askSignInAgain } from "./api/query-client";
+import { askSignInAgain, removeReaderReads } from "./api/query-client";
 import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
 import { armHandOff, endPressOnLeaving, useFocusPlace } from "./components/focus-place";
 import { heldPress } from "./components/held-press";
@@ -59,16 +60,17 @@ import {
   useInboxCount,
   useInboxCountReads,
 } from "./features/inbox/useInboxCount";
-import { CreateIssueDialog } from "./features/issue/CreateIssueDialog";
 import { ISSUE_TAB_LABELS } from "./features/issue/issue-tab-list";
 import { ChoiceSwapRange } from "./features/issue-page/ChoiceSwapRange";
 import { useIssuePageChoice } from "./features/issue-page/choice";
+import { PageDrawings } from "./features/issue-page/drawing";
 import { IconRail } from "./features/issue-page/IconRail";
 import {
   type MarginDrawer,
   MarginSlotProvider,
   useMarginDrawerState,
 } from "./features/issue-page/margin-slot";
+import { useOpenedDocumentAsks } from "./features/issue-page/opened-document-asks";
 import { ShortcutHelpOpener } from "./features/issue-page/shortcut-help-opener";
 import { continuesExpiredFollowing } from "./features/issue-page/slots/following";
 import { MarginColumn } from "./features/margin/MarginColumn";
@@ -90,6 +92,7 @@ import {
   routeProjectOf,
   threadsTabRoute,
 } from "./features/refs/page-routes";
+import { isPlainClick } from "./features/refs/picture-lightbox";
 import { RefPreviewHost } from "./features/refs/RefPreview";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./features/refs/ref-preview-card";
 import { ReferenceNamesProvider } from "./features/refs/reference-names";
@@ -97,6 +100,7 @@ import { PageReadTogether, usePageReadsPending } from "./features/refs/reference
 import { AgentWorkspaceNavigation, useWorkspaceDocumentLinks } from "./features/refs/WorkspaceLink";
 import { useRecordRecents } from "./features/search/recents";
 import { SearchPalette } from "./features/search/SearchPalette";
+import { loadDialogParts } from "./features/shell/dialog-parts-store";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
 import { KeymapProvider } from "./features/shell/KeymapProvider";
 import {
@@ -107,7 +111,7 @@ import {
 } from "./features/shell/keymap";
 import { RailButton } from "./features/shell/RailButton";
 import { focusPageMain } from "./features/shell/roving";
-import { ShortcutHelp } from "./features/shell/ShortcutHelp";
+import { ShellDialogs } from "./features/shell/ShellDialogs";
 import { UNSAVED_HOLD_WORDS, usePersonReload } from "./features/shell/save-before-reload";
 import { type ShellNavigation, ShellNavigationContext } from "./features/shell/shell-navigation";
 import {
@@ -140,7 +144,8 @@ import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./li
 import { addressPath, copyAddress } from "./lib/page-address";
 import { rumTracking } from "./lib/rum";
 import { ROUTES } from "./route-data";
-import { ROUTE_COMPONENTS, routeAt } from "./route-table";
+import { routeAt } from "./route-loaders";
+import { ROUTE_COMPONENTS } from "./route-table";
 import { pagePaperBg } from "./theme/classes";
 import {
   backdrop50,
@@ -611,6 +616,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
   useCloseOnNavigation(inboxDrawer === "open", closeInboxDrawer);
   const [barOpen, setBarOpen] = useState(false);
   useRecordRecents();
+  useOpenedDocumentAsks();
   const [sidebarHidden, setSidebarHidden] = useUserPreference(
     "shell.sidebar",
     (stored) => stored === "hidden",
@@ -679,9 +685,18 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
     (routeIsInbox(location.pathname) && inboxFillsViewport);
   const inboxOnPhone = phoneViewport && routeIsInbox(location.pathname);
   const [pageNavigation, setPageNavigation] = useState(0);
-  const holdNavigation = useCallback(() => {
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const pageMenuButton = useRef<HTMLButtonElement>(null);
+  const drawerDeparture = useRef<HTMLButtonElement>(null);
+  const openedByMenu = useRef<HTMLButtonElement>(null);
+  const holdNavigation = useCallback((button: HTMLButtonElement) => {
+    pageMenuButton.current = button;
+    if (document.activeElement === menuButton.current) button.focus({ preventScroll: true });
     setPageNavigation((count) => count + 1);
-    return () => setPageNavigation((count) => count - 1);
+    return () => {
+      pageMenuButton.current = null;
+      setPageNavigation((count) => count - 1);
+    };
   }, []);
   const inboxBarOnPhone = inboxOnPhone && pageNavigation > 0;
   const inboxTightHead = useMediaQuery(INBOX_TIGHT_HEAD_QUERY) && routeIsInbox(location.pathname);
@@ -715,7 +730,10 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
     setTimeout(() => void markdownEngine.warmMarkdownRenderer().catch(() => undefined), 0);
   }, [pathname]);
   useEffect(() => {
-    setTimeout(() => void loadPanelParts().catch(() => undefined), 0);
+    setTimeout(() => {
+      void loadPanelParts().catch(() => undefined);
+      void loadDialogParts().catch(() => undefined);
+    }, 0);
   }, []);
   const writePin = useAgentPinWrite({ unasked: true });
   const migrated = useRef<string | null>(null);
@@ -748,6 +766,12 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
     initialFocusRef: closeButtonRef,
     onClose: () => setNavigationOpen(false),
     open: navigationOpen && (isCompactViewport || issueFrame),
+    restoreFocusTo: () => {
+      const opener = openedByMenu.current;
+      openedByMenu.current = null;
+      if (opener === null || opener.isConnected) return undefined;
+      return menuButton.current ?? pageMenuButton.current ?? undefined;
+    },
   });
   const shellNavigation = useMemo<ShellNavigation | undefined>(
     () =>
@@ -895,7 +919,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
     onSuccess: (_answer, signingOut) => {
       identifyBrowserUser(undefined, signingOut);
       void queryClient.resetQueries({ queryKey: ["whoami"] });
-      queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
+      removeReaderReads(queryClient);
       writesOf(queryClient).signedOut(signingOut);
       signIns.signedOut(signingOut);
     },
@@ -920,6 +944,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
     const navigated = previousLocation.current !== location.key;
     previousPage.current = pageIdentity;
     previousLocation.current = location.key;
+    if (navigated) drawerDeparture.current = null;
     if (!pageChanged || !navigated) return;
     if (workspace.shown && hasPaneFocus()) return;
     if (continuesExpired) return;
@@ -1043,7 +1068,9 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
                   ref={agentSheetTrigger}
                   type="button"
                 >
-                  <span aria-hidden="true">▤</span>
+                  <span className="flex h-5 items-center">
+                    <Icon name="rows" />
+                  </span>
                 </button>
               ) : null}
               {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
@@ -1051,7 +1078,12 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
                 aria-expanded={navigationOpen}
                 aria-label="Open navigation"
                 className={`rounded-lg px-3 py-2 text-sm font-medium ${railHoverBg}`}
-                onClick={() => setNavigationOpen(true)}
+                onClick={({ currentTarget }) => {
+                  currentTarget.focus({ preventScroll: true });
+                  openedByMenu.current = currentTarget;
+                  setNavigationOpen(true);
+                }}
+                ref={menuButton}
                 type="button"
               >
                 Menu
@@ -1069,11 +1101,23 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
               onClick={() => setNavigationOpen(false)}
             />
             {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
+            {/* biome-ignore lint/a11y/useKeyWithClickEvents: observes activation of links by pointer or keyboard */}
             <aside
               aria-label="Navigation"
               aria-modal="true"
               // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
               className={`fixed inset-y-0 left-0 z-50 flex w-80 max-w-[calc(100vw-2rem)] flex-col overflow-y-auto border-b p-5 shadow-2xl ${railBorder} ${railBg} ${railText}`}
+              onClick={(event) => {
+                if (!event.defaultPrevented || !isPlainClick(event.nativeEvent)) return;
+                const link = event.target instanceof Element && event.target.closest("a[href]");
+                if (
+                  link instanceof HTMLAnchorElement &&
+                  link.href === window.location.href &&
+                  createPath(location) !== createPath(window.location)
+                ) {
+                  drawerDeparture.current = pageMenuButton.current;
+                }
+              }}
               ref={drawer.containerRef}
               role="dialog"
             >
@@ -1144,7 +1188,13 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
             <ChoiceSwapRange entry={location.key} frame={issueFrame} main={mainRef} />
             <ErrorBoundary region="this page" resetKey={location.pathname}>
               <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}>
-                <ShellRoutes />
+                <PageDrawings
+                  drawerDeparture={drawerDeparture}
+                  navigationTrigger={pageMenuButton}
+                  page={mainRef}
+                >
+                  <ShellRoutes />
+                </PageDrawings>
               </Suspense>
             </ErrorBoundary>
             {}
@@ -1177,8 +1227,12 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
             </Suspense>
           </ErrorBoundary>
         ) : null}
-        <ShortcutHelp onClose={() => setHelpSnapshot(null)} snapshot={helpSnapshot} />
-        {createOpen ? <CreateIssueDialog onClose={() => setCreateOpen(false)} /> : null}
+        <ShellDialogs
+          creating={createOpen}
+          onCreateClose={() => setCreateOpen(false)}
+          onHelpClose={() => setHelpSnapshot(null)}
+          shortcuts={helpSnapshot}
+        />
         <LinkClickHost />
         <RefPreviewHost surface="reference-hover-card" />
         <SelectedWordsBar />
@@ -1266,7 +1320,7 @@ export function AuthGate(): ReactNode {
   useEffect(() => {
     if (!signedOut) return;
     setGitHubSnippetReader("");
-    queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
+    removeReaderReads(queryClient);
   }, [queryClient, signedOut]);
   useEffect(
     () =>
@@ -1284,8 +1338,13 @@ export function AuthGate(): ReactNode {
   }, [known, login]);
   const [shellFor, setShellFor] = useState<string>();
   if (shellFor !== undefined && login !== shellFor) setShellFor(undefined);
+  const readsFor = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!known) return;
+    if (login !== undefined && readsFor.current !== undefined && login !== readsFor.current) {
+      removeReaderReads(queryClient);
+    }
+    readsFor.current = login;
     writesOf(queryClient).signedIn(login);
     liveViewsSignedIn(queryClient, login);
     draftStoresSignedIn(queryClient, login);

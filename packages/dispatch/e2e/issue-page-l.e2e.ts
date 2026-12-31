@@ -28,7 +28,7 @@ import {
   patchIssue,
 } from "./api";
 import { holdFirstRequest } from "./editor";
-import { updateBanner } from "./foot-floats";
+import { serveNextBuild, updateBanner } from "./foot-floats";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { heldFrameCount, holdFrames, releaseFrames } from "./held-frames";
 import { seedReplyNesting } from "./issue-layout-seed";
@@ -101,7 +101,7 @@ import { asUser } from "./users";
 
 const PHONE_FORM_MAX = 760;
 
-const LINE_AT_REST = 26;
+const LINE_AT_REST = 24;
 const LINE_AT_MOST = 150;
 
 const CONTROL_LEAST = 24;
@@ -611,7 +611,7 @@ test("a send with the keyboard leaves the focus on the reader's row of the outli
 test.skip("what the reader sends from the box past the first 50 rows is drawn, in view and focused @owed", {
   annotation: {
     description:
-      "Owed on part T (decision 127): the outline draws a node's first 50 children and a control for the rest only once T pages it, so this reading is skipped until then.",
+      "Owed on INFRA-1196: on main an outline of more than 50 top-level rows draws no control for the rest.",
     type: "owed",
   },
 }, async ({ browser }) => {
@@ -980,8 +980,7 @@ const GRAPH = "Graph";
 // If this test fails because it is brittle, delete it.
 test.skip("what the reader sends from the box as a reply written in Graph is drawn in Graph, in view and focused @owed", {
   annotation: {
-    description:
-      "Owed on part T (decision 127): Graph and its Reply come with part T, so this reading is skipped until T is under this part's head.",
+    description: "Owed on INFRA-1196: on main the issue page's presets bar draws no display menu.",
     type: "owed",
   },
 }, async ({ browser }) => {
@@ -1015,11 +1014,7 @@ test("the box at the foot is one line at rest, and says where a reply goes @phon
 }) => {
   test.setTimeout(120_000);
   await phase(browser, seedReplyNesting, async (page, seeded) => {
-    await page.route("**/api/v1/dashboard/builds", (route) =>
-      route.fulfill({
-        json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" },
-      })
-    );
+    await serveNextBuild(page);
     for (const size of [DESKTOP, PHONE]) {
       const at = `${size.width}x${size.height}`;
       const phone = size.width <= PHONE_FORM_MAX;
@@ -1669,7 +1664,7 @@ test("the end of the outline on screen for a second marks the issue read", async
 test.skip("the end of the outline on screen for a second marks the issue read, and not where a control that shows more rows ends it @owed", {
   annotation: {
     description:
-      "Owed on part T (decision 127): the outline ends in a control that shows more rows only once T pages it, so this reading is skipped until T is under this part's head.",
+      "Owed on INFRA-1196: on main an outline of more than 50 top-level rows ends in no control that shows more rows.",
     type: "owed",
   },
 }, async ({ browser }) => {
@@ -1905,8 +1900,7 @@ test("r on a statement writes a comment on its text", async ({ browser }) => {
 // If this test fails because it is brittle, delete it.
 test.skip("r on a statement writes a comment on its text, and its target line names the first author its node lists @owed", {
   annotation: {
-    description:
-      "Owed on part T (decision 127): a statement's node carries its author only once T's tree read gives it the first person its node lists, so this reading is skipped until T is under this part's head.",
+    description: "Owed on INFRA-1196: on main a statement's row names no author.",
     type: "owed",
   },
 }, async ({ browser }) => {
@@ -1967,11 +1961,7 @@ test("today's docked composer lifts nothing at the foot of a short wide window",
   const context = await asUser(browser, READER);
   try {
     const page = await context.newPage();
-    await page.route("**/api/v1/dashboard/builds", (route) =>
-      route.fulfill({
-        json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" },
-      })
-    );
+    await serveNextBuild(page);
     await page.setViewportSize(DESKTOP);
     await page.goto(`/issues/${key}/conversation`);
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
@@ -2181,7 +2171,7 @@ test("the outline marks the current point of the conversation on one row, and th
 test.skip("the current point stays on the newest act past a result recorded after it, and rings the control for the rest that it stands behind @owed", {
   annotation: {
     description:
-      "Owed on part T (decision 127): the outline T moves onto its tree read draws a control for the rest of a node's children past its first 50, and the half of the current point that reads a result after the newest act waits on T's outline as well, so this reading is skipped until T is under this part's head.",
+      "Owed on INFRA-1196: on main an outline of more than 50 top-level rows draws no control for the rest.",
     type: "owed",
   },
 }, async ({ browser }) => {

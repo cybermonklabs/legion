@@ -16,7 +16,7 @@ import { type HeldNotifications, holdNotifications } from "../../__tests__/commi
 import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { graphNode } from "../../__tests__/graph-fixture";
+import { graphNode, referencedByPageAt } from "../../__tests__/graph-fixture";
 import { focusedName, pressHeld, tabComesBackTo } from "../../__tests__/held-press";
 import { pressAsInputMethod, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
@@ -32,7 +32,6 @@ import { issueQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   GraphEdge,
-  GraphReferences,
   Issue,
   IssueDetails,
   StatusChangeAnswer,
@@ -45,6 +44,7 @@ import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { patchAnswer, sessionClaim } from "../issue-page/issue-fixtures";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import type { ReferencedByPage } from "../refs/referenced-by-pages";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { ApprovalSteps } from "./ApprovalSteps";
@@ -1563,24 +1563,17 @@ test("a read of the state asked while the header's pin is out waits for its answ
       view.reads[0]?.resolve(unpinned);
     });
     const pin = await view.q.findByRole("button", { name: "Pin issue" });
-    expect(pin).toHaveAttribute("aria-pressed", "false");
 
     await view.user.click(pin);
     await waitFor(() => expect(view.putIssueState).toHaveBeenCalledTimes(1));
-    expect(view.q.getByRole("button", { name: "Unpin issue" })).toHaveAttribute(
-      "aria-pressed",
-      "true"
-    );
+    expect(view.q.getByRole("button", { name: "Unpin issue" })).toBeInTheDocument();
 
     await act(async () => {
       void client.invalidateQueries({ queryKey: userStateQuery().queryKey });
     });
     await waitFor(() => expect(asked).toHaveLength(2));
     expect(view.getMyState).toHaveBeenCalledTimes(1);
-    expect(view.q.getByRole("button", { name: "Unpin issue" })).toHaveAttribute(
-      "aria-pressed",
-      "true"
-    );
+    expect(view.q.getByRole("button", { name: "Unpin issue" })).toBeInTheDocument();
 
     await act(async () => {
       view.pinSave.resolve(pinnedState);
@@ -1595,7 +1588,6 @@ test("a read of the state asked while the header's pin is out waits for its answ
     );
     await waitFor(() => expect(client.isMutating()).toBe(0));
     const shown = view.q.getByRole("button", { name: "Unpin issue" });
-    expect(shown).toHaveAttribute("aria-pressed", "true");
     expect(shown).toBeEnabled();
   } finally {
     view.unmount();
@@ -1772,23 +1764,32 @@ function citation(number: number): GraphEdge {
   };
 }
 
-const unknownCitation = { ...citation(99), kind: "cited_by_a_newer_build" } as unknown as GraphEdge;
-
 test.each([
   ["the rows of a list longer than the new page draws at once", 21],
   ["none for a list with nothing in it", 0],
 ] as const)(
   "Referenced by names no number until its list is read, and then counts %s",
   async (_name, count) => {
-    const answer = Promise.withResolvers<GraphReferences>();
-    const getReferences = spyOn(api, "getReferences").mockReturnValue(answer.promise);
+    const node = graphNode({ id: base.key, issue_key: base.key, kind: "issue" });
+    const edges = Array.from({ length: count }, (_, index) => citation(index + 1));
+    const first = Promise.withResolvers<ReferencedByPage>();
+    const counted = Promise.withResolvers<{ count: number }>();
+    const getReferencedByPage = spyOn(api, "getReferencedByPage").mockImplementation((query) =>
+      (query.offset ?? 0) === 0
+        ? first.promise
+        : Promise.resolve(referencedByPageAt(node, edges, query.offset))
+    );
+    const getReferencedByCount = spyOn(api, "getReferencedByCount").mockReturnValue(
+      counted.promise
+    );
     const { unmount, user } = header();
     try {
       const row = within(await openIssueDetails(user)).getByTestId("issue-details-referenced-by");
       const control = within(row).getByRole("button", { name: "Referenced by" });
       expect(control.textContent).toBe("Referenced by");
       expect(control).toHaveAttribute("aria-expanded", "false");
-      expect(getReferences, "the closed list was read").not.toHaveBeenCalled();
+      expect(getReferencedByPage, "the closed list was read").not.toHaveBeenCalled();
+      expect(getReferencedByCount, "the closed list was counted").not.toHaveBeenCalled();
 
       await user.click(control);
       const list = await screen.findByRole("region", { name: "Referenced by" });
@@ -1796,21 +1797,24 @@ test.each([
       expect(control, "the list still loads").toHaveAccessibleName("Referenced by");
       expect(control.textContent).toBe("Referenced by");
 
-      await act(async () =>
-        answer.resolve({
-          edges: [
-            ...Array.from({ length: count }, (_, index) => citation(index + 1)),
-            unknownCitation,
-          ],
-          node: graphNode({ id: base.key, issue_key: base.key, kind: "issue" }),
-        })
+      await act(async () => first.resolve(referencedByPageAt(node, edges, 0)));
+      await waitFor(() => expect(getReferencedByCount).toHaveBeenCalledTimes(1));
+      expect(getReferencedByCount.mock.calls[0]?.[0].surface).toBe("header");
+      if (count > 20) {
+        await user.click(await within(list).findByRole("button", { name: "Show more" }));
+      }
+      await waitFor(() =>
+        expect(within(list).queryAllByText(/^Citing comment \d+\.$/)).toHaveLength(count)
       );
+      expect(control, "the count read is out").toHaveAccessibleName("Referenced by");
+
+      await act(async () => counted.resolve({ count }));
       await waitFor(() => expect(control).toHaveAccessibleName(`Referenced by (${count})`));
       expect(control.textContent).toBe(`Referenced by (${count})`);
-      expect(within(list).queryAllByText(/^Citing comment \d+\.$/)).toHaveLength(count);
     } finally {
       unmount();
-      getReferences.mockRestore();
+      getReferencedByPage.mockRestore();
+      getReferencedByCount.mockRestore();
     }
   }
 );

@@ -123,24 +123,48 @@ func (p *Pool) SetTurnLimitsForTest(limits TurnLimits) {
 
 // WritersInMemoryForTest is how many writers of p wait for their turn with no connection.
 func (p *Pool) WritersInMemoryForTest() int {
+	_, inMemory := p.WritersWaitingForTest()
+	return inMemory
+}
+
+// WritersWaitingForTest is, at one moment, how many writers of p wait for their turn in Postgres's
+// line and how many wait with no connection.
+func (p *Pool) WritersWaitingForTest() (inLine, inMemory int) {
 	p.turns.mu.Lock()
 	defer p.turns.mu.Unlock()
-	waiting := map[*turn]bool{}
+	seen := map[*turn]bool{}
 	for _, turns := range p.turns.byLock {
 		for _, writer := range turns {
-			if writer.state == turnWaiting {
-				waiting[writer] = true
+			if seen[writer] {
+				continue
+			}
+			seen[writer] = true
+			switch writer.state {
+			case turnWaiting:
+				if len(writer.waits) == len(writer.order) {
+					inMemory++
+				}
+			case turnInLine:
+				inLine++
+			case turnTrying, turnLoading, turnWorking:
 			}
 		}
 	}
-	return len(waiting)
+	return inLine, inMemory
 }
 
-// WatchOwnerLocksForTest reports each transaction of this process that waits for an owner's lock
-// without the owner's turn (Pool.BeginInTurn), each that waits for an advisory lock while its
-// opening runs, and each that BeginInTurn opens. The last call's report is the one in force.
-func WatchOwnerLocksForTest(report func(TurnSighting)) {
-	watchedTurns.Store(&turnWatch{report: report})
+// WritersWaitingForOwnerForTest is how many writers of p that need owner's lock wait for their turn
+// with no connection.
+func (p *Pool) WritersWaitingForOwnerForTest(owner Owner) int {
+	p.turns.mu.Lock()
+	defer p.turns.mu.Unlock()
+	waiting := 0
+	for _, writer := range p.turns.byLock[turnLock{owner: owner}] {
+		if writer.state == turnWaiting {
+			waiting++
+		}
+	}
+	return waiting
 }
 
 // RequestViewerStateForTest is what the database held for one request operation: the role it ran
@@ -214,4 +238,10 @@ func (p *Pool) AcquireAllIdleForTest(ctx context.Context) []*pgxpool.Conn {
 		return nil
 	}
 	return p.pool.AcquireAllIdle(ctx)
+}
+
+// SessionUseStatementsForTest returns what RecordSessionUse sends of a session that it knows: the limits of its
+// transaction, the look for the session and the record. The session is the first argument of the last two.
+func SessionUseStatementsForTest() (limit, known, record string) {
+	return limitSessionUse, sessionKnown, recordSessionUse
 }

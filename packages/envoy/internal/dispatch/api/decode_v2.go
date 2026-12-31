@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
@@ -70,9 +71,7 @@ func cachedV2Decoder(key v2DecoderKey, body core.RequestBodyForAPI) (*v2Decoder,
 	v2DecodersMu.Lock()
 	defer v2DecodersMu.Unlock()
 	for _, decoder := range v2Decoders[key] {
-		if maps.EqualFunc(decoder.arms, body.Arms, func(typ reflect.Type, arm any) bool {
-			return typ == reflect.TypeOf(arm)
-		}) {
+		if maps.Equal(decoder.arms, body.Arms) {
 			return decoder, nil
 		}
 	}
@@ -106,14 +105,7 @@ func buildV2Decoder(key v2DecoderKey, body core.RequestBodyForAPI) (*v2Decoder, 
 	if err := checkV2Body(body); err != nil {
 		return nil, fmt.Errorf("its Body: %w", err)
 	}
-	var arms map[string]reflect.Type
-	if len(body.Arms) > 0 {
-		arms = make(map[string]reflect.Type, len(body.Arms))
-		for name, arm := range body.Arms {
-			arms[name] = reflect.TypeOf(arm)
-		}
-	}
-	return &v2Decoder{v2DecoderKey: key, arms: arms, query: query, tooLarge: core.BodyLimitRefusal(key.bodyLimit)}, nil
+	return &v2Decoder{v2DecoderKey: key, arms: maps.Clone(body.Arms), query: query, tooLarge: core.BodyLimitRefusal(key.bodyLimit)}, nil
 }
 
 func mustV2Decoder(route core.ApiRoute) *v2Decoder {
@@ -256,8 +248,8 @@ func checkV2Body(body core.RequestBodyForAPI) error {
 			return errors.New("a union names its arms")
 		}
 		for name, arm := range body.Arms {
-			if name == "" || arm == nil || reflect.TypeOf(arm).Kind() == reflect.Pointer {
-				return fmt.Errorf("its arm %q names no value of a type, or a pointer", name)
+			if name == "" || arm == nil || arm.Kind() == reflect.Pointer {
+				return fmt.Errorf("its arm %q names no type, or a pointer", name)
 			}
 		}
 		if body.Optional {
@@ -429,6 +421,7 @@ func (d *v2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		var spool *fs.PathError
+		var unread bodyReadFailure
 		switch {
 		case errors.As(err, &tooLarge):
 			return core.BodyLimitRefusal(limit)
@@ -436,12 +429,14 @@ func (d *v2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 			return core.Errorf(apicode.CapExceededTooLarge, "the upload's form fields are too large to read")
 		case errors.As(err, &spool):
 			return fmt.Errorf("spool a multipart upload: %w", err)
+		case errors.As(err, &unread):
+			return core.UnreadableBody(r, err)
 		}
 		return core.Errorf(apicode.InvalidBody, "invalid multipart body: %v", err)
 	}
 	defer func() {
 		if err := form.RemoveAll(); err != nil {
-			slog.Error("dispatch: remove a multipart upload's spooled files", "error", err)
+			slog.Error("dispatch: remove a multipart upload's spooled files", apirefusal.LogFields(err)...)
 		}
 	}()
 	body, err := decodeUploadForm(d.bodyType, form.Value)

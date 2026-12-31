@@ -165,6 +165,7 @@ func (s *Server) discoverIssueChecks(
 			defer func() { <-s.ResultsReads }()
 		}
 		reader = NewComparisonReader(s, at, readOnly, map[string]RepositoryAnswer{issueKey: repo})
+		reader.shareGitHubFacts(ctx)
 		if err := seedPreparedCheckWords(reader, projection, checks); err != nil {
 			return IssueCheckResults{}, reader, err
 		}
@@ -180,8 +181,6 @@ func (s *Server) discoverIssueChecks(
 			return IssueCheckResults{}, nil, err
 		}
 		reader.headCI = headCI
-	}
-	if !atCut {
 		for index := range checks {
 			if err := reader.answer(ctx, &checks[index]); err != nil {
 				return IssueCheckResults{}, reader, err
@@ -198,14 +197,14 @@ func (s *Server) discoverIssueChecks(
 	}
 	for index := range checks {
 		check := &checks[index]
-		ciAtCut := atCut && ValidCICheck(*check, HasOrdinaryResult(check.Results))
-		if view.Standing && atCut {
-			keepResultsThatMayStand(check)
+		if atCut {
+			ci := ValidCICheck(*check, HasOrdinaryResult(check.Results))
+			if view.Standing {
+				keepResultsThatMayStand(check)
+			}
+			checkAtTheCut(ctx, check, index, ci)
 		} else if view.Standing {
 			keepStandingResults(check)
-		}
-		if atCut {
-			checkAtTheCut(ctx, check, index, ciAtCut)
 		}
 		if view.NoComparisons {
 			check.ComparedWith = check.ComparedWith[:0]
@@ -580,4 +579,23 @@ func SessionOf(actor model.Actor) string {
 		return actor.ID
 	}
 	return ""
+}
+
+func (s *Server) ReadIssueChecks(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader) (IssueCheckResults, *ComparisonReader, error) {
+	return s.ReadIssueChecksView(ctx, issueKey, at, readOnly, gate, trees, ResultsView{})
+}
+
+func (s *Server) RequireIssueExists(ctx context.Context, key string) error {
+	err := s.RefuseMissingIssueOnPool(ctx, key)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Errorf(apicode.NotFound, "issue not found")
+	}
+	return err
+}
+
+func NonNilStrings(values []string) []string {
+	if values == nil {
+		return []string{}
+	}
+	return values
 }

@@ -47,7 +47,7 @@ const (
 	// names no listener and does not route delivery.
 	InterestBucket = "envoy_interests"
 	// RoleClaimBucket holds each role lane's claim, its holder session, keyed by role
-	// (internal/store). The two records under RoleGroupKeys belong beside the claims.
+	// (internal/store).
 	RoleClaimBucket = "envoy_roles"
 	// SessionBucket holds each live session's registration, keyed by session id
 	// (internal/session).
@@ -118,16 +118,22 @@ const (
 	// Dispatch's database, which only Dispatch reads: a listener reads the keys alone, to hold each
 	// session to the projects its token names. A key leaves only when a person makes its project
 	// public or cancels its switch, never because the database does not call the project private.
+	// An entry that Dispatch did not write (ForeignEntry) counts as private at a listener until
+	// Dispatch's next pass, which puts what the database says in its place.
 	// The topology provisioner creates the bucket and Dispatch alone writes its keys. It is not a
 	// copied bucket (CopiedBuckets) and no static listener grant reaches it (ListenerBuckets). The
 	// auth service grants its calls to Dispatch and the listeners. Before a listener first sees a
 	// synced listing, a missing or unsynced bucket is absent; thereafter either is a failed read.
 	PrivateProjectsBucket = topology.PrivateProjectsBucket
-	// RoleLeasesBucket holds the role service's leases, each role's holder and epoch, and
-	// RoleSuccessionBucket its succession records. No program of this module opens either; the
-	// account layout places each in an account of its own (natslayout).
+	// RoleLeasesBucket holds the role service's leases, each role's holder and epoch,
+	// RoleSuccessionBucket its succession records, and RoleGroupsBucket the two records under
+	// RoleGroupKeys. Only the role service opens them; the account layout places the first two each in
+	// an account of its own (natslayout).
 	RoleLeasesBucket     = "envoy_role_leases"
 	RoleSuccessionBucket = "envoy_role_succession"
+	RoleGroupsBucket     = "envoy_role_groups"
+	// RoleOutcomesBucket holds what became of each message to a role, under the id of its copy.
+	RoleOutcomesBucket = "envoy_role_outcomes"
 )
 
 // The three keys of RoleLeasesBucket that only the held operator writes, each under a hold: the
@@ -141,11 +147,10 @@ const (
 	RoleLeaseAccountsMovedKey   = "$KV." + RoleLeasesBucket + ".accounts.moved"
 )
 
-// The keys in RoleClaimBucket of the two records that say who serves a role, the listener or the role
-// service (internal/roles, Group). Nothing in this build writes or reads them. RoleGroupKeys is the
-// subject filter of both and matches no claim: once a record exists, a scan of the claims has to pass
-// over what it matches. A missing record counts as one that says moving. Without RoleGroupSmall no role
-// at all is served, since only its list says which group a role is in.
+// The keys in RoleGroupsBucket of the two records that say who serves a role, the listener or the role
+// service (internal/roles, Group). RoleGroupKeys is the subject filter of both. A missing record counts
+// as one that says moving. Without RoleGroupSmall no role at all is served, since only its list says
+// which group a role is in.
 const (
 	RoleGroupSmall = "group.small"
 	RoleGroupRest  = "group.rest"
@@ -303,23 +308,29 @@ const ExceptionTopicPrefix = NotificationTopicPrefix + "envoy.exceptions."
 // that adds a subject transform, until the host's sessions connect through the auth service.
 const DispatchTopicPrefix = NotificationTopicPrefix + "dispatch."
 
-// The writer hold's two stream barriers: the message the held operator stores in the notification
-// stream, and the one it stores in the mailbox stream, each to mark where the hold began. Only the
-// held operator publishes either (natsgrant's operatorHeldRows). Every grant built on the listener
-// grant denies both: Dispatch's through natsgrant.FamilyDeny, each other one from listenerGrant.
+// The writer hold's stream barriers: the message the held operator stores in the notification
+// stream, the one it stores in the mailbox stream and the one it stores in the role mailboxes'
+// stream, each to mark where the hold began. Only the held operator publishes them (natsgrant's
+// operatorHeldRows). Every grant built on the listener grant denies the first two: Dispatch's
+// through natsgrant.FamilyDeny, each other one from listenerGrant. FamilyDeny denies the third with
+// all role mail. It lies under the prefix of the role mailboxes and is no copy: a copy has three
+// tokens after the prefix, the barrier two.
 const (
 	NotificationsHoldBarrier = NotificationTopicPrefix + "envoy.hold.barrier"
 	MailboxHoldBarrier       = NotificationTopicPrefix + "envoy.mailbox.hold.barrier"
+	RoleMailboxHoldBarrier   = native.RoleMailboxPrefix + "hold.barrier"
 )
 
-// The protected families of fan-out and of the role service's storage identity in the notification
-// stream, each written by that identity alone: fan-out's own lane and its authority records, and
-// the role service's dead letters, whose r token sets them apart from catch-up's.
+// The protected families of fan-out in the notification stream, each written by fan-out alone: its
+// own lane and its authority records.
 const (
-	FanoutTopicPrefix      = NotificationTopicPrefix + "envoy.fanout."
-	AuthorityTopicPrefix   = NotificationTopicPrefix + "envoy.authority."
-	RoleDeadLetterSubjects = NotificationTopicPrefix + "envoy.deadletter.r.*.*"
+	FanoutTopicPrefix    = NotificationTopicPrefix + "envoy.fanout."
+	AuthorityTopicPrefix = NotificationTopicPrefix + "envoy.authority."
 )
+
+// RoleNoticeSubjects are the notices with which the role service tells a session that its message to
+// a role ended unread: one token for the role's project and one for the session.
+const RoleNoticeSubjects = NotificationTopicPrefix + "envoy.notice.*.*"
 
 // CatchupSessionSubjects are catch-up's subjects of every session, envoy.catchup.v1.<session
 // id>.session.>, which no client but a session's own native user publishes on, and that one only
@@ -399,13 +410,12 @@ func IsLegionReportSubject(topic string) bool {
 }
 
 // DispatchDeliveryDurable is the stream's durable consumer Dispatch's delivery intake binds, over
-// every GitHub notification (internal/dispatch/delivery): the family table's
-// (consumernames.DispatchDeliveryDurable), one of the two keys of Dispatch's selection store.
+// every GitHub notification (internal/dispatch/delivery).
 const DispatchDeliveryDurable = consumernames.DispatchDeliveryDurable
 
-// DispatchJobDurable is the stream's durable consumer Dispatch's job intake binds, over a deploy
-// run's job events (internal/dispatch/delivery): the family table's
-// (consumernames.DispatchJobDurable), the other key of Dispatch's selection store.
+// DispatchJobDurable is the stream's durable consumer that an older Dispatch build binds, over a
+// deploy run's job events. This build binds it nowhere, and its delivery reconcile deletes it once
+// no process holds it.
 const DispatchJobDurable = consumernames.DispatchJobDurable
 
 // DispatchLegionStateDurable is the stream's durable consumer Dispatch's Legion state intake binds,
@@ -413,7 +423,8 @@ const DispatchJobDurable = consumernames.DispatchJobDurable
 // (internal/dispatch/legion, intake.go).
 const DispatchLegionStateDurable = "legion-state-events"
 
-// DispatchMergeBotRunnerDurable is the merge bot's pull consumer of the runner's run events.
+// DispatchMergeBotRunnerDurable is the stream's durable consumer of a merge bot runner's run events.
+// This build binds it nowhere; Dispatch's grant and its reserved durables name it (package natsgrant).
 const DispatchMergeBotRunnerDurable = "merge-bot-runner-events"
 
 // ClickHouseDurable is the stream's durable pull consumer the event store's reader, Redpanda
@@ -629,7 +640,7 @@ const KeptRoleSubjectPrefix = KeptTopicPrefix + "role."
 // The role name is written into the segment as contracts.RoleTopicPrefix writes it,
 // unsanitized, so a role's kept subject follows from its role topic.
 func KeptRoleSubject(role string) string {
-	return KeptRoleSubjectPrefix + role
+	return contracts.KeptRoleSubject(role)
 }
 
 // KeptCursorPrefix begins every default kept lane's drain cursor (KeptRoleCursorSubject).
@@ -692,10 +703,6 @@ const KeptDaemonPrefix = KeptTopicPrefix + "daemon."
 func KeptDaemonSubject(project, role string) string {
 	return KeptDaemonPrefix + project + "." + role
 }
-
-// KeptSessionPrefix begins the role service's kept lane of a session, under KeptTopicPrefix: the
-// role service's storage identity alone writes it, never a listener.
-const KeptSessionPrefix = KeptTopicPrefix + "session."
 
 // ParseKeptRoleSubject reads the role and keep time of a stored role copy. The default lane
 // reports a zero keep time. Cursors, expiry notices and subjects that name no role lane return
@@ -941,7 +948,8 @@ func OverlapsPrivateStreamSubject(topic string) bool {
 // StreamSubjects reports the notification subjects the stream carries (streamSubjects) and the two
 // envoy lanes it does not carry yet (streamFilterLanes). The listener's own kept, resume and
 // takeover lanes are not in it. The listener's durable takes every subject instead (cmd/listener
-// consumerFilterAll). The stream's own list is StreamCarriedSubjects.
+// consumerFilterAll). The GitHub rate lane is not in it either, and a session can follow that lane
+// explicitly. The stream's own list is StreamCarriedSubjects.
 func StreamSubjects() []string {
 	return slices.Concat(streamSubjects, streamFilterLanes)
 }

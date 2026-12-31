@@ -18,7 +18,10 @@ bun run test:web web/src/path/to/file.test.tsx
 `bun run build:web` produces `web/dist` for the Dispatch server. `bun run dev`
 runs the Vite development server for interface work. `bun run test:web <file>` runs one unit
 test file; a bare `bun test <file>` loads no DOM, since the DOM comes from the preloads
-`test:web` names (`web/src/__tests__/register-dom.ts`).
+`test:web` names (`web/src/__tests__/register-dom.ts`). That file also turns off React's
+development log of each render. The log reads every property of a query result that one
+component passes to another, so React Query would draw the component again for a change that
+the built page does not draw.
 
 From the repository root, `bazel test //packages/dispatch:bun_test` runs the web unit suite.
 Bazel groups most tests by directory and gives each group only its imported files and the

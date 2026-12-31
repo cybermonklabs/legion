@@ -21,6 +21,8 @@ A transaction that waits for work outside Postgres ends that work by a limit of 
 
 - 5 minutes for a compaction's read.
 
+- What is left of a search's 15 seconds, for the embedding of its query and for the other connections that serve a search by meaning.
+
 The commands `census --store`, `stored-order`, `issue-records` and `delivery-audit` have no limit on their work.
 Each computes over what it reads in read-only transactions, or writes it out, and its session may sit idle for 5 minutes and 15 seconds between two statements of one.
 Neither they nor a compaction's read hold a lock that a write waits for.
@@ -30,7 +32,9 @@ Between two steps, a request that began to compute them more than a second ago l
 A first step that computes for longer than 15 seconds still loses its session.
 A server that freezes over such a request holds the locks of the document and of its issue for up to those 75 seconds.
 
-Some transactions have a limit of their own in place of the 15 seconds: the streamed list of issues (130 seconds, a setting), a batch of the search items worker (30 seconds), a write under a lease's fence and the two passes over the text of versions (10 seconds each) and the task progress worker (half a second).
+Some transactions have a limit of their own in place of the 15 seconds.
+The streamed v1 issue list and the streamed v1 list of a project's current artifacts use `DISPATCH_ISSUE_STREAM_BOUND` as their idle timeout (130 seconds by default).
+A batch of the search items worker uses 30 seconds, a write under a lease's fence and the two passes over the text of versions use 10 seconds each, and the task progress worker uses half a second.
 
 ### What a frozen process can still hold up
 
@@ -55,6 +59,7 @@ The log takes the pool's name from `store.PoolTable`, and the `pool` label of `/
 | `room appends` | `room-appends` |
 | `document checks` | `document-checks` |
 | `event horizon` | `horizon` |
+| `event wakes` | `event-wakes` |
 | `display tree fill` | `text-trees` |
 | `GitHub bulk GraphQL` | `github-graphql-bulk` |
 | `GitHub targeted GraphQL` | `github-graphql-targeted` |

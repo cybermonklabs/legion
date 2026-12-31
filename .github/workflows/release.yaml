@@ -1,7 +1,8 @@
 name: Release Packages
 run-name: >-
   ${{ github.event_name == 'workflow_dispatch' &&
-      format('Test images · {0}{1}', inputs.source_commit, inputs.request_id && format(' · {0}', inputs.request_id) || '') || '' }}
+      format('Test images · {0}{1}{2}', inputs.source_commit, inputs.request_id && format(' · {0}', inputs.request_id) || '',
+        inputs.rollback_target && format(' · checked against {0}', inputs.rollback_target) || '') || '' }}
 on:
   push:
     branches: [main]
@@ -13,6 +14,11 @@ on:
         type: string
       request_id:
         description: Optional identifier to find this run.
+        type: string
+      rollback_target:
+        description: >-
+          For a source_commit without the newest published daemon release: the tag, such as legion-v1.2.3, of
+          the newest published one that it contains. The rollback check then compares the image with that release.
         type: string
 
 permissions: {}
@@ -92,14 +98,6 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
-      - name: Select the published rollback target for the test image
-        id: previous
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          version=$(.github/scripts/release-plan.sh --previous-only legion-v)
-          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.image_source.outputs.commit }}
@@ -107,6 +105,13 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+      - name: Select the published rollback target for the test image
+        id: previous
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROLLBACK_TARGET: ${{ inputs.rollback_target }}
+        run: .github/scripts/release-rollback-target.sh legion-v .rollback-source "$ROLLBACK_TARGET"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: packages/daemon/go.mod
@@ -770,7 +775,9 @@ jobs:
           tags: ${{ env.ENVOY_SMOKE_IMAGE }}
       - name: Container smoke test (testcontainers)
         # The test reads GITHUB_SHA to check the revision embedded in the image.
-        run: GITHUB_SHA="$RELEASE_SHA" go test -tags smoke,testhooks -v -timeout 5m ./internal/smoke/
+        run: |
+          # shellcheck disable=SC2046
+          GITHUB_SHA="$RELEASE_SHA" go test $(scripts/nats-server-stamp.sh) -tags smoke,testhooks -v -timeout 5m ./internal/smoke/
         working-directory: packages/envoy
       - id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -1044,7 +1051,9 @@ jobs:
       - name: Vet envoy-infra, its live-test tags included
         run: go -C packages/envoy/infra vet -tags natslive ./...
       - name: Unit test envoy-infra
-        run: go -C packages/envoy/infra test ./...
+        run: |
+          # shellcheck disable=SC2046
+          go -C packages/envoy/infra test $(packages/envoy/scripts/nats-server-stamp.sh) ./...
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
