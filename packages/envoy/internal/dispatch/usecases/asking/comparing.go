@@ -56,36 +56,20 @@ func (a *Asks) tieComparison(ctx context.Context, tx store.Tx, ask NewAsk, askID
 		return nil
 	}
 	comparisons := a.Server.Comparisons(ask.Compared.ID)
-	tied, err := a.tieOnSavepoint(ctx, tx, comparisons, ask, askID, who)
+	tie := compare.Tie{
+		Comparison: ask.Compared.ID, Force: ask.Compared.Force, Unread: ask.Compared.Unread, Ask: askID,
+		IssueKey: ask.Owner.IssueKey, ArtifactID: ask.Owner.ArtifactID, AskedOf: ask.AskedOf, Viewer: ask.Compared.Viewer,
+		Project: func(ctx context.Context, tx store.Tx) (string, error) {
+			return a.Reads.In(tx).OwnerProject(ctx, ask.Owner.IssueKey, ask.Owner.ArtifactID)
+		},
+	}
+	if who.Kind == "session" {
+		tie.Session = who.ID
+	}
+	tied, err := comparisons.TieToAsk(ctx, tx, tie)
 	if err != nil {
 		comparisons.Log.WarnContext(ctx, "dispatch: could not tie an ask comparison to its question", "ask", askID, "error", err)
 		return nil
 	}
 	return tied
-}
-
-func (a *Asks) tieOnSavepoint(
-	ctx context.Context, tx store.Tx, comparisons *compare.Comparisons, ask NewAsk, askID string, who model.Actor,
-) (*compare.Tied, error) {
-	savepoint, err := tx.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = savepoint.Rollback(ctx) }()
-	project, err := a.Reads.In(savepoint).OwnerProject(ctx, ask.Owner.IssueKey, ask.Owner.ArtifactID)
-	if err != nil {
-		return nil, err
-	}
-	var session string
-	if who.Kind == "session" {
-		session = who.ID
-	}
-	tied, err := comparisons.TieToAsk(ctx, savepoint, compare.Tie{
-		Comparison: ask.Compared.ID, Force: ask.Compared.Force, Unread: ask.Compared.Unread, Ask: askID, Session: session, Project: project,
-		IssueKey: ask.Owner.IssueKey, ArtifactID: ask.Owner.ArtifactID, AskedOf: ask.AskedOf, Viewer: ask.Compared.Viewer,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return tied, savepoint.Commit(ctx)
 }
