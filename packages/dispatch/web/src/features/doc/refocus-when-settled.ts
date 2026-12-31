@@ -176,7 +176,6 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
       const drawnHeight = drawn.getBoundingClientRect().height;
       if (drawnHeight === height) return;
       height = drawnHeight;
-      moving();
     });
     sizes.observe(drawn);
   }
