@@ -254,14 +254,8 @@ export type {
   ReplyBlockWithTrees,
   RequirementCoverage,
   ResultCommitStands,
-  SearchArtifactRef,
-  SearchAsk,
   SearchOperator,
-  SearchOwner,
-  SearchResponse,
-  SearchResult,
   SearchResultKind,
-  SearchResultsPage,
   SessionAskCount,
   StateResponse,
   StatusChangeAnswer,
@@ -271,7 +265,6 @@ export type {
   Subscriber,
   SubscriptionRemovedEventPayload,
   Suggestion,
-  Suggestions,
   TargetCandidate,
   TextAsk,
   TextRewrite,
@@ -289,7 +282,6 @@ export type {
   WriteRecipient,
   WriteRecipientAttempt,
   WriteRecipients,
-  WriteSuggestion,
   WriteValue,
 } from "@legion/contracts";
 export type {
@@ -311,6 +303,12 @@ export type {
   PersonNode,
   ProjectAccess,
   ProjectV2,
+  SearchAsk,
+  SearchOwner,
+  SearchResult,
+  SearchResultsV2,
+  Suggestions,
+  WriteSuggestion,
 } from "@legion/contracts/dispatch-api-v2";
 
 import type { IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
