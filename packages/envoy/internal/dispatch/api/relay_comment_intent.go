@@ -151,11 +151,15 @@ func (c *commentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 	}
 	c.target, c.recorded, c.renewed = target, recorded, renewed
 
+	event, err := mentionFrameEvent(created, comment)
+	if err != nil {
+		return resolvedDelivery{}, nil, err
+	}
 	frame, err := json.Marshal(struct {
 		Event    model.Event `json:"event"`
 		Delivery any         `json:"delivery"`
 	}{
-		Event: mentionFrameEvent(created, comment),
+		Event: event,
 		Delivery: map[string]any{
 			"attempt":    renewed.attempt,
 			"mode":       target.Delivery,
@@ -167,10 +171,9 @@ func (c *commentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		return resolvedDelivery{}, nil, fmt.Errorf("encode comment mention delivery frame: %w", err)
 	}
 	return resolvedDelivery{
-		target: target, route: target.Target,
+		project: created.Project, target: target, route: target.Target,
 		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: comment.ID},
 		body: comment.Body, idempotencyKey: c.intent.DedupeID, wanted: commentExpectsReply(comment), frame: frame,
-		project: created.Project,
 	}, nil, nil
 }
 

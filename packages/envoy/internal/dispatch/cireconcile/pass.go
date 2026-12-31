@@ -1056,13 +1056,16 @@ func (r *Reconciler) reactivateHead(ctx context.Context, writer Writer, head con
 func (r *Reconciler) readMarks(ctx context.Context, writer Writer, c *counts) bucketMarks {
 	now := r.clock()
 	marks, err := writer.ReadMarks(ctx, now, now.Add(-MarkWindow), r.markCursor)
+	c.marksRead = err == nil
 	if err != nil {
 		if !r.cutShort(ctx, c) {
 			r.Logger.Warn("ci reconcile did not read the webhook marks of the CI bucket", "error", err)
 		}
-		return bucketMarks{}
+		if !unreadable(err) {
+			return bucketMarks{}
+		}
+		r.marksUnreadAt = now
 	}
-	c.marksRead = true
 	r.markCursor = marks.Cursor
 	at := marks.Newest
 	if at.After(now) {

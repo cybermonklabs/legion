@@ -256,6 +256,7 @@ import {
   AGENT_TOPIC_PREFIX,
   agentSubject,
   DISPATCH_ISSUE_TOPIC_PREFIX,
+  DISPATCH_RECORD_TOPIC_PREFIX,
   dispatchDocumentSubject,
   dispatchIssueSubject,
   dispatchProjectSubject,
@@ -271,6 +272,7 @@ import {
   MESSAGE_NOT_SENT_PREFIX,
   mergeBotRunSubject,
   NO_PROJECT,
+  PRIVATE_PREFIX,
   roleSubject,
   SUBJECT_MAX_BYTES,
   SUBJECT_SEGMENT_REPLACED,
@@ -283,14 +285,18 @@ import {
   renderEnvelopeReaderGo,
   renderEnvelopeTypescript,
 } from "./gen-envelope";
+import { renderDaemonStateGo } from "./gen-go-daemon-state";
 import {
   renderDispatchFrameSchema,
   renderDispatchFrameSchemaGo,
   renderDispatchFrameVerdicts,
 } from "./gen-go-dispatch-frame";
+import { renderEnvoyNativeCopyGo } from "./gen-go-envoy-native-copy";
+import { renderEnvoyNativeFanoutGo } from "./gen-go-envoy-native-fanout";
 import { renderEnvoyNativeFramesGo } from "./gen-go-envoy-native-frames";
 import { renderEnvoyNativeHeartbeatGo } from "./gen-go-envoy-native-heartbeat";
 import { renderEnvoyNativeMarksGo } from "./gen-go-envoy-native-marks";
+import { renderEnvoyNativeNumbers } from "./gen-go-envoy-native-numbers";
 import { renderEnvoyNativeRecordsGo } from "./gen-go-envoy-native-records";
 import { renderEnvoyNativeRoleCallsGo } from "./gen-go-envoy-native-role-calls";
 import { renderEnvoyNativeRoleChainGo } from "./gen-go-envoy-native-role-chain";
@@ -500,6 +506,12 @@ const RoleTopicPrefix = "notifications.role."
 // DISPATCH_ISSUE_TOPIC_PREFIX in packages/contracts.
 const DispatchIssueTopicPrefix = ${JSON.stringify(DISPATCH_ISSUE_TOPIC_PREFIX)}
 
+// DispatchRecordTopicPrefix begins each issue's plan and step records.
+const DispatchRecordTopicPrefix = ${JSON.stringify(DISPATCH_RECORD_TOPIC_PREFIX)}
+
+// PrivatePrefix begins a private project's physical subject wrapper.
+const PrivatePrefix = ${JSON.stringify(PRIVATE_PREFIX)}
+
 const DispatchServerStartedSubject = ${JSON.stringify(DISPATCH_SERVER_STARTED_SUBJECT)}
 
 // NoProject is the project token of a message name that belongs to no project: an agent message
@@ -526,12 +538,12 @@ func ControllerRoleToken(project string) string {
 }
 
 // MessageNotSentPrefix opens the error of the 503 POST /v1/messages/send and POST
-// /v1/messages/publish answer for a message the bus refused before it sent anything, because the
-// deployed stream does not capture a topic this build stores (bus.ErrSubjectNotDeployed): nothing
-// was stored, and the same message may be sent again once the stream captures the topic. Generated
-// from MESSAGE_NOT_SENT_PREFIX in packages/contracts, which envoy-client's transport reads to tell
-// this answer from a 5xx after which the message may have been stored, so the listener and the
-// client cannot word it apart.
+// /v1/messages/publish answer for a message that was refused before anything was sent: the deployed
+// stream does not capture a topic this build stores (bus.ErrSubjectNotDeployed), or the listener is
+// at the end of its stop. Nothing was stored, and the same message may be sent again once the stream
+// captures the topic or a listener runs. Generated from MESSAGE_NOT_SENT_PREFIX in
+// packages/contracts, which envoy-client's transport reads to tell this answer from a 5xx after which
+// the message may have been stored, so the listener and the client cannot word it apart.
 const MessageNotSentPrefix = ${JSON.stringify(MESSAGE_NOT_SENT_PREFIX)}
 
 // DeliveryDuplicateWindow is how long a repeated delivery is recognised as a duplicate, by the
@@ -693,9 +705,8 @@ const SearchDegradedMeaningTimeout = ${JSON.stringify(SEARCH_DEGRADED_MEANING_TI
 
 // SearchDegradedIndexesBuilding marks the answer of a search of the present that ran while a
 // search index it reads was missing or still being built: it answered from the indexes that were
-// built, or, in a process that moves its database to BM25, from the built-in read (the api package's
-// searchRead); runSearch marks the answer. An answer already marked for its meaning half keeps
-// that mark. Generated from SEARCH_DEGRADED_INDEXES_BUILDING.
+// built; runSearch marks the answer. An answer already marked for its meaning half keeps that
+// mark. Generated from SEARCH_DEGRADED_INDEXES_BUILDING.
 const SearchDegradedIndexesBuilding = ${JSON.stringify(SEARCH_DEGRADED_INDEXES_BUILDING)}
 
 // SearchOperatorPhrase, SearchOperatorOr and SearchOperatorExclude are the operator forms
@@ -903,8 +914,8 @@ const DispatchEventBodyMax = ${DISPATCH_EVENT_BODY_MAX}
 
 // DispatchEventTypes is every event type Dispatch writes to its log, sorted: the members of the
 // DispatchEvent union. Generated from DISPATCH_EVENT_TYPES in packages/contracts, which the
-// TypeScript compiler holds to that union, so a Go reader that sorts every type, as the keyword
-// fill's inventory test (internal/dispatch/textversions) does, learns of a new type from it.
+// TypeScript compiler holds to that union, so a Go reader of every type learns of a new type from
+// it.
 var DispatchEventTypes = []string{
 ${DISPATCH_EVENT_TYPES.map((type) => `\t${JSON.stringify(type)},`).join("\n")}
 }
@@ -2050,6 +2061,7 @@ package listenerwire
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -2298,6 +2310,12 @@ ${definitions.join("\n\n")}
 `;
 }
 
+const checkOnly = process.argv.includes("--check");
+const envoyWebOnly = process.argv.includes("--envoy-web-only");
+if (checkOnly && envoyWebOnly) {
+  throw new Error("gen-go --check checks every output: remove --envoy-web-only");
+}
+
 const envelope = readEnvelopeSchema(await Bun.file(envelopeFile).json()) as Schema;
 const blockSchema = (await Bun.file(blockSchemaFile).json()) as BlockSchemaDocument;
 
@@ -2327,20 +2345,24 @@ ${POSSIBLY_DELIVERED_CAUSES.map((cause) => `\t${JSON.stringify(cause)},`).join("
 `;
 }
 
+const daemonStateOutputs = envoyWebOnly
+  ? []
+  : [
+      {
+        path: resolve(
+          import.meta.dir,
+          "../../envoy/internal/dispatch/legion/state_wire_generated.go"
+        ),
+        rendered: await renderDaemonStateGo(),
+        language: "go" as const,
+      },
+    ];
+
 const outputs = [
+  ...daemonStateOutputs,
   {
     path: resolve(import.meta.dir, "../../envoy/internal/contracts/generated.go"),
     rendered: renderContracts(envelope),
-    language: "go",
-  },
-  {
-    path: resolve(import.meta.dir, "../../envoy/internal/contracts/topicprefix/agent_generated.go"),
-    rendered: `// Code generated by packages/contracts/scripts/gen-go.ts from src/subject.ts. DO NOT EDIT.
-
-package topicprefix
-
-const Agent = ${JSON.stringify(AGENT_TOPIC_PREFIX)}
-`,
     language: "go",
   },
   {
@@ -2509,6 +2531,21 @@ const UnsubscribeRequest = ${JSON.stringify(WEB_CAPABILITY_UNSUBSCRIBE_REQUEST)}
     rendered: renderEnvoyNativeMarksGo(),
     language: "go",
   },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/copy_generated.go"),
+    rendered: renderEnvoyNativeCopyGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/fanout_generated.go"),
+    rendered: renderEnvoyNativeFanoutGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../fixtures/envoy-native/fanout-numbers.json"),
+    rendered: renderEnvoyNativeNumbers(),
+    language: "json",
+  },
 ] satisfies { path: string; rendered: string; language: "go" | "ts" | "json" }[];
 
 function formatGo(gofmt: string, files: readonly string[]): void {
@@ -2519,8 +2556,6 @@ function formatGo(gofmt: string, files: readonly string[]): void {
   });
   if (formatted.exitCode !== 0) throw new Error("gofmt failed");
 }
-
-const checkOnly = process.argv.includes("--check");
 
 const toolDirectory = resolve(import.meta.dir, "../../envoy/internal/dispatch/toolspec");
 if (!checkOnly) {

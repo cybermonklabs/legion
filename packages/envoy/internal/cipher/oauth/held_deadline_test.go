@@ -18,17 +18,17 @@ func TestIntrospectionCarriesTheGatesDeadline(t *testing.T) {
 	heldToken := f.devBoxToken(t, newKey(t), otherPerson)
 	d.hold(otherPerson)
 	answer := f.introspected(t, adaToken)
-	if !answer.Active || answer.Held || answer.NotHeldUntil != deadline.Unix() || answer.ValidFor == nil || *answer.ValidFor != 8 {
-		t.Fatalf("Introspect of %s's token, served until %v = %+v; want active, not held, valid_for 8 and not_held_until %d (the deadline rounded down to its second)",
+	if !answer.Active || answer.Held || answer.NotHeldUntil != deadline.Unix() || answer.ValidFor == nil || *answer.ValidFor != 6 {
+		t.Fatalf("Introspect of %s's token, served until %v = %+v; want active, not held, valid_for 6 and not_held_until %d (the deadline rounded down to its second)",
 			person, deadline, answer, deadline.Unix())
 	}
 	answer = f.introspected(t, bobToken)
-	if !answer.Active || answer.Held || answer.NotHeldUntil != 0 || answer.ValidFor == nil || *answer.ValidFor != 8 {
-		t.Fatalf("Introspect of %s's token, served with no deadline = %+v; want active, not held, valid_for 8 and no not_held_until", servedBob, answer)
+	if !answer.Active || answer.Held || answer.NotHeldUntil != 0 || answer.ValidFor == nil || *answer.ValidFor != 6 {
+		t.Fatalf("Introspect of %s's token, served with no deadline = %+v; want active, not held, valid_for 6 and no not_held_until", servedBob, answer)
 	}
 	answer = f.introspected(t, heldToken)
-	if !answer.Active || !answer.Held || answer.NotHeldUntil != 0 || answer.ValidFor == nil || *answer.ValidFor != 8 {
-		t.Fatalf("Introspect of %s's token, held = %+v; want active, held, valid_for 8 and no not_held_until", otherPerson, answer)
+	if !answer.Active || !answer.Held || answer.NotHeldUntil != 0 || answer.ValidFor == nil || *answer.ValidFor != 6 {
+		t.Fatalf("Introspect of %s's token, held = %+v; want active, held, valid_for 6 and no not_held_until", otherPerson, answer)
 	}
 
 	d.ahead.Add(int64(time.Hour))

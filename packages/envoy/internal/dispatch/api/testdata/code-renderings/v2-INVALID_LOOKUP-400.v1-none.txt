@@ -1,0 +1,2 @@
+v2 problem v2 INVALID_LOOKUP 400, v1 none	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_lookup","title":"Bad Request","status":400,"detail":"m","code":"INVALID_LOOKUP","error":"m"}
+v2 v2 INVALID_LOOKUP 400, v1 none	400	application/json	{}	{"code":"INVALID_LOOKUP","error":"m"}

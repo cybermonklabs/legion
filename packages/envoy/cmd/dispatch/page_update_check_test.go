@@ -292,8 +292,13 @@ func checkedPageStored(t *testing.T, db *store.Store, id string) *crdt.Doc {
 
 func checkedPageRoom(t *testing.T, p *dispatchProcess, id string) *docstest.Peer {
 	t.Helper()
-	page := docstest.Dial(t, p.documentURL(id), asUser(dispatchTestLogin), id, crdt.New())
-	if _, err := page.AwaitAuthentication(t, strconv.Itoa(pmdoc.SchemaVersion())); err != nil {
+	return checkedPageRoomAt(t, p.documentURL(id), strconv.Itoa(pmdoc.SchemaVersion()), id)
+}
+
+func checkedPageRoomAt(t *testing.T, address, token, id string) *docstest.Peer {
+	t.Helper()
+	page := docstest.Dial(t, address, asUser(dispatchTestLogin), id, crdt.New())
+	if _, err := page.AwaitAuthentication(t, token); err != nil {
 		t.Fatalf("authenticate the page: %v", err)
 	}
 	testwait.Receive(t, "the room to send the page the document", page.Answers)
@@ -352,6 +357,7 @@ func checkedPageRefusalLines(p *dispatchProcess, id string) []dispatchlog.Line {
 func requireNoCheckedPageRefusal(t *testing.T, id string, processes ...*dispatchProcess) {
 	t.Helper()
 	for _, p := range processes {
+		p.awaitLinesQueuedSoFar(t)
 		if lines := checkedPageRefusalLines(p, id); len(lines) > 0 {
 			t.Fatalf("a process logged a refusal for document %s:\n%s", id, rawLines(lines))
 		}
@@ -360,13 +366,21 @@ func requireNoCheckedPageRefusal(t *testing.T, id string, processes ...*dispatch
 
 func checkedPageOneLog(t *testing.T, id, message, cause string, processes ...*dispatchProcess) map[string]string {
 	t.Helper()
-	lines := testwait.Until(t, "a process to log the refusal", func() ([]dispatchlog.Line, bool) {
+	refusals := func() []dispatchlog.Line {
 		var lines []dispatchlog.Line
 		for _, p := range processes {
 			lines = append(lines, p.linesMatching(logLine(message, "room", id))...)
 		}
+		return lines
+	}
+	testwait.Until(t, "a process to log the refusal", func() ([]dispatchlog.Line, bool) {
+		lines := refusals()
 		return lines, len(lines) > 0
 	})
+	for _, p := range processes {
+		p.awaitLinesQueuedSoFar(t)
+	}
+	lines := refusals()
 	if len(lines) != 1 {
 		t.Fatalf("the processes logged the refusal %d times, want once:\n%s", len(lines), rawLines(lines))
 	}

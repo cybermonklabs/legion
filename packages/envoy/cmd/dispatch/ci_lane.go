@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package main
 
 import (
@@ -14,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -396,12 +396,8 @@ func readBackLaneControl(ctx context.Context, q store.Queryer, report laneReport
 		case !errors.Is(err, pgx.ErrNoRows) && ctx.Err() == nil:
 			readErr = fmt.Errorf("read ci_lane_controls: %w", err)
 		}
-		timer := time.NewTimer(ciLanePoll)
-		select {
-		case <-timer.C:
+		if clock.Real().Sleep(ctx, ciLanePoll) == nil {
 			continue
-		case <-ctx.Done():
-			timer.Stop()
 		}
 		if other != nil {
 			return report.done(3, "not applied: %s holds another request, and the CI intake has not parked this one within %s", other, wait)

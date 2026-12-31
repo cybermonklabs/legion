@@ -960,9 +960,10 @@ func restoreAgentMaintenance(ctx context.Context, run Runner, workspace Workspac
 			return err
 		}
 		refspecs := strings.Join(issuePodRefspecs(defaultBranch, workspace.Bookmark), "\x00") + "\x00"
+		beforeKept := strings.Join(issuePodRefspecsBeforeKept(defaultBranch, workspace.Bookmark), "\x00") + "\x00"
 		configuredByLegion := defaultBranch != "" && !strings.Contains(defaultBranch, "*") &&
 			tagOpt == "--no-tags\x00" && configured == "false\x00"
-		legacy = configuredByLegion && fetch == refspecs
+		legacy = configuredByLegion && (fetch == refspecs || fetch == beforeKept)
 		partial := configuredByLegion && !legacy && strings.HasPrefix(refspecs, fetch)
 		if partial && issueRefs == "" {
 			imports, err := runCheckedOnClone(ctx, run, cloneDir, "op", "log", "--no-graph", "-T", initialGitImportTemplate)

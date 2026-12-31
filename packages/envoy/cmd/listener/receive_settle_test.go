@@ -86,7 +86,7 @@ func awaitDurable(t *testing.T, client *bus.Client, consumer, what string, held 
 		if err != nil {
 			return fmt.Sprintf("read the durable %s: %v", consumer, err), false
 		}
-		return fmt.Sprintf("push-bound %v, %d pending ack, %d pending", info.PushBound, info.NumAckPending, info.NumPending), held(info)
+		return fmt.Sprintf("push-bound %v, %d pending ack, %d pending, ack floor %d", info.PushBound, info.NumAckPending, info.NumPending, info.AckFloor.Stream), held(info)
 	})
 }
 

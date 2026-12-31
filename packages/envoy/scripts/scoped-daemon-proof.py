@@ -50,12 +50,18 @@ def inbox(account):
 
 
 def wake(project, private):
-    subject = f'notifications.legion.{project.lower()}.wake'
-    return f'private.{project}.{subject}' if private else subject
+    if private:
+        return f'private.{project}.notifications.legion.wake'
+    return f'notifications.legion.{project.lower()}.wake'
 
 
 def wake_reader(project, private):
-    return f'legion-go-{project}-wake-project' + ('%2' if private else '')
+    return f'legion-go-{project}-' + ('private-wake' if private else 'wake-project')
+
+
+def reads_wakes(consumer, project, private):
+    generation = '(~[A-Za-z0-9]{22})?' if private else ''
+    return re.fullmatch(wake_reader(project, private) + generation, consumer) is not None
 
 
 def run(args, env, argv):
@@ -224,7 +230,9 @@ def prove(args):
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__,
-        epilog='Use a Legion release with the per-project wake consumer from #12670 enabled. '
+        epilog='Without --private, use a Legion release whose daemon opens legion-go-<KEY>-wake-project, '
+               'the reader of its project\'s public wakes. With --private, --consumer is '
+               'legion-go-<KEY>-private-wake, or that name and ~<id> for a daemon with consumer_names: fresh. '
                'The scratch NATS admin may publish fixtures, but may not publish $JS.ACK.>. '
                'Give only the candidate daemon write access to a disposable PostgreSQL database '
                'named after --scratch-name with underscores in place of hyphens. '
@@ -243,7 +251,7 @@ def main():
     args = parser.parse_args()
     if (not args.nats_account or not re.fullmatch(r'[0-9a-f]{40}', args.revision)
             or any(not re.fullmatch(r'[A-Z][A-Z0-9]{1,9}', key) for key in (args.project, args.peer))
-            or args.project == args.peer or args.consumer != wake_reader(args.project, args.private)
+            or args.project == args.peer or not reads_wakes(args.consumer, args.project, args.private)
             or not re.fullmatch(r'system:serviceaccount:[a-z0-9-]+:[a-z0-9-]+', args.account)):
         parser.error('invalid full revision, project pair, daemon ServiceAccount, NATS account, or project consumer name')
     if not re.fullmatch(r'legion-scoped-proof-[a-z0-9-]{1,43}', args.scratch_name):

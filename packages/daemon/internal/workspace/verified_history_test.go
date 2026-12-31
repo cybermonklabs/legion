@@ -134,7 +134,7 @@ func TestAFillTakesOnlyTheHistoryTheCacheVouchedFor(t *testing.T) {
 
 func TestAFillWithARefNoDigestNamesRunsTheCheck(t *testing.T) {
 	t.Parallel()
-	for _, ref := range []string{"refs/heads/tmp_local", "refs/heads/tmp_dir/main", "refs/heads/incoming-dir/main"} {
+	for _, ref := range []string{"refs/heads/tmp_local", "refs/heads/tmp_dir/main", "refs/heads/incoming-dir/main", "refs/heads/tmp_" + testCacheToken} {
 		t.Run(ref, func(t *testing.T) {
 			t.Parallel()
 			run := newLocalRunner(t)
@@ -154,8 +154,9 @@ func TestAFillWithARefNoDigestNamesRunsTheCheck(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "the repository cache's history is not whole") {
 				t.Fatalf("StreamCache = %v, want git fsck's refusal", err)
 			}
-			if report.VouchedHistory != "" || !strings.Contains(report.VouchMissed, ref) {
-				t.Errorf("StreamCache reported the vouched history %q and the miss %q, want none taken and %s named", report.VouchedHistory, report.VouchMissed, ref)
+			named := strings.ReplaceAll(ref, testCacheToken, "***")
+			if report.VouchedHistory != "" || !strings.HasSuffix(report.VouchMissed, " "+named) {
+				t.Errorf("StreamCache reported the vouched history %q and the miss %q, want none taken and %s named", report.VouchedHistory, report.VouchMissed, named)
 			}
 		})
 	}

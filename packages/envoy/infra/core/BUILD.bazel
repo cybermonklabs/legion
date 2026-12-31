@@ -140,11 +140,13 @@ go_test(
         "permissions_live_test.go",
         "permissions_protected_test.go",
         "permissions_test.go",
+        "private_projects_daemon_test.go",
         "protected_test.go",
         "pyfmt_test.go",
         "render_check_test.go",
         "seedinputs_test.go",
         "snapshot_comparison_test.go",
+        "stream_users_test.go",
         "task_bucket_grants_test.go",
     ],
     data = glob(["testdata/**"]) + [

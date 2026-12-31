@@ -120,7 +120,10 @@ class TableMenu {
       if (!firstCell) return left - width;
       const style = firstCell.ownerDocument.defaultView?.getComputedStyle(firstCell);
       const paddingLeft = Number.parseFloat(style?.paddingLeft ?? "") || 0;
-      return firstCell.getBoundingClientRect().left + firstCell.clientLeft + paddingLeft - width;
+      const cellLeft = firstCell.getBoundingClientRect().left + caret.table.scrollLeft;
+      const textLeft = cellLeft + firstCell.clientLeft + paddingLeft;
+      const caretLeft = this.view.coordsAtPos(this.view.state.selection.head).left;
+      return Math.max(left, Math.min(textLeft, caretLeft)) - width;
     });
     if (!opened?.menu.isOpen) return;
     const choices: MenuChoice[] = [];

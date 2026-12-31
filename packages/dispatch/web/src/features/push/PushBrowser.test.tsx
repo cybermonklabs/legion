@@ -2,7 +2,7 @@ import { expect, mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { ApiError, api } from "../../api/client";
-import { asksWaitingCountQuery } from "../../api/queries";
+import { myInboxCountQuery } from "../../api/queries";
 import type { InboxRow } from "../../api/types";
 import { renderApp } from "../../app-sign-out-fixture";
 import { pushDeviceQuery } from "./browser-push";
@@ -49,9 +49,10 @@ test("a count that stays at one still closes the ask that stopped waiting", asyn
   } as unknown as ServiceWorkerRegistration;
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const device = pushDeviceQuery("alice").queryKey;
-  const count = asksWaitingCountQuery().queryKey;
+  const count = myInboxCountQuery().queryKey;
+  const waitingOne = { asks_waiting: 1, by_type: {}, needs_you: 1, threads_unread: 0 };
   client.setQueryData(device, { registration, on: false, subscription: null });
-  client.setQueryData(count, 1, { updatedAt: 1 });
+  client.setQueryData(count, waitingOne, { updatedAt: 1 });
   const inbox = spyOn(api, "getInbox").mockResolvedValue([first]);
   const view = render(
     <QueryClientProvider client={client}>
@@ -64,7 +65,7 @@ test("a count that stays at one still closes the ask that stopped waiting", asyn
     notifications.push({ tag: "ask-second", close: closeSecond });
     inbox.mockResolvedValue([second]);
     await act(async () => {
-      client.setQueryData(count, 1, { updatedAt: 2 });
+      client.setQueryData(count, waitingOne, { updatedAt: 2 });
     });
     await waitFor(() => expect(closeFirst).toHaveBeenCalledTimes(1));
     expect(closeSecond).not.toHaveBeenCalled();
@@ -88,7 +89,12 @@ test("an Inbox read cannot close a notification shown after that read started", 
     on: false,
     subscription: null,
   });
-  client.setQueryData(asksWaitingCountQuery().queryKey, 0);
+  client.setQueryData(myInboxCountQuery().queryKey, {
+    asks_waiting: 0,
+    by_type: {},
+    needs_you: 0,
+    threads_unread: 0,
+  });
   const answer = Promise.withResolvers<InboxRow[]>();
   const inbox = spyOn(api, "getInbox").mockImplementation(() => answer.promise);
   const view = render(

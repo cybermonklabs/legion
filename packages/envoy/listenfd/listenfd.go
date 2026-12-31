@@ -65,31 +65,20 @@ func (s Socket) String() string {
 }
 
 func (s Socket) CheckAgainst(host, port Setting) error {
-	var refusals []error
-	if host.Set {
-		refusals = append(refusals, s.checkHost(host))
-	}
-	if port.Set {
-		refusals = append(refusals, s.checkPort(port))
-	}
-	return errors.Join(refusals...)
+	return errors.Join(s.checkHost(host), s.checkPort(port))
 }
 
 // CheckAgainstNumber is CheckAgainst for a port its caller has read as a number already, as
 // Dispatch's settings parser reads DISPATCH_PORT: it compares the host as CheckAgainst does, and
 // the port from the number on as CheckAgainst does, so the two answer alike for the same socket.
 func (s Socket) CheckAgainstNumber(host Setting, port PortNumber) error {
-	var refusals []error
-	if host.Set {
-		refusals = append(refusals, s.checkHost(host))
-	}
-	if port.Set {
-		refusals = append(refusals, s.checkPortNumber(port.Name, port.Number))
-	}
-	return errors.Join(refusals...)
+	return errors.Join(s.checkHost(host), s.checkPortNumber(port))
 }
 
 func (s Socket) checkHost(host Setting) error {
+	if !host.Set {
+		return nil
+	}
 	if host.Value == "" {
 		if s.addr.IP.IsUnspecified() {
 			return nil
@@ -111,22 +100,28 @@ func (s Socket) checkHost(host Setting) error {
 }
 
 func (s Socket) checkPort(port Setting) error {
+	if !port.Set {
+		return nil
+	}
 	n, err := strconv.ParseUint(port.Value, 10, 16)
 	if err != nil {
 		return fmt.Errorf("%s=%q is not a port number: with %s it must be %d", port.Name, port.Value, s, s.addr.Port)
 	}
-	return s.checkPortNumber(port.Name, int(n))
+	return s.checkPortNumber(PortNumber{Name: port.Name, Number: int(n), Set: true})
 }
 
-func (s Socket) checkPortNumber(name string, port int) error {
-	if port < 0 || port > math.MaxUint16 {
-		return fmt.Errorf("%s=%d is not a port number: with %s it must be %d", name, port, s, s.addr.Port)
+func (s Socket) checkPortNumber(port PortNumber) error {
+	if !port.Set {
+		return nil
 	}
-	if port == 0 {
-		return fmt.Errorf("%s=0 asks for a port the kernel chooses, which never names %s: set it to %d or leave it unset", name, s, s.addr.Port)
+	if port.Number < 0 || port.Number > math.MaxUint16 {
+		return fmt.Errorf("%s=%d is not a port number: with %s it must be %d", port.Name, port.Number, s, s.addr.Port)
 	}
-	if port != s.addr.Port {
-		return fmt.Errorf("%s=%d does not match %s", name, port, s)
+	if port.Number == 0 {
+		return fmt.Errorf("%s=0 asks for a port the kernel chooses, which never names %s: set it to %d or leave it unset", port.Name, s, s.addr.Port)
+	}
+	if port.Number != s.addr.Port {
+		return fmt.Errorf("%s=%d does not match %s", port.Name, port.Number, s)
 	}
 	return nil
 }

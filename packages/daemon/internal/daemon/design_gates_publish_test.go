@@ -450,7 +450,7 @@ func TestGateChangeQueuesItsDispatchPublication(t *testing.T) {
 	r.wantPublished("the seeded records of the finished tree", r.published())
 
 	r.apply("child-handed-over", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 3,
-		Type: "issue.updated", Status: "todo", Title: child, Parent: old, Rank: "C", HandedOver: true})
+		Type: "issue.updated", Status: "todo", StatusChanged: true, Title: child, Parent: old, Rank: "C", HandedOver: true})
 	admitted := readIssue(t, r.pool, child)
 	if admitted == nil || admitted.Tree != child {
 		t.Fatalf("%s = %+v after its hand-over, want a root of its own: the carry this row is about never happened", child, admitted)
@@ -560,7 +560,7 @@ func TestClearedGenerationPublishesTheEmptySetPerIssue(t *testing.T) {
 
 		confirmOutboxNeverMerged(t, r.pool, root)
 		r.apply("root-todo", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 4,
-			Type: "issue.updated", Status: "todo", Title: root, Rank: "A", HandedOver: true})
+			Type: "issue.updated", Status: "todo", StatusChanged: true, Title: root, Rank: "A", HandedOver: true})
 		if got := readIssue(t, r.pool, root); got == nil || got.Generation != 2 {
 			t.Fatalf("%s = %+v after its todo, want generation 2: the re-admission this row is about never happened", root, got)
 		}
@@ -580,7 +580,7 @@ func TestClearedGenerationPublishesTheEmptySetPerIssue(t *testing.T) {
 		r.wantPublished("the seeded records", r.published())
 
 		r.apply("child-todo", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 3,
-			Type: "issue.updated", Status: "todo", Title: child, Parent: root, Rank: "B", HandedOver: true})
+			Type: "issue.updated", Status: "todo", StatusChanged: true, Title: child, Parent: root, Rank: "B", HandedOver: true})
 		got := readIssue(t, r.pool, child)
 		if got == nil || got.Generation != 2 || got.Tree != root {
 			t.Fatalf("%s = %+v after its todo, want generation 2 in the tree of %s: the re-entry this row is about never happened", child, got, root)
