@@ -261,9 +261,9 @@ It refuses:
 - `dispatchMachineId`: the user shared by `envoy-dispatch` and the listener beside it, granted
   `DispatchPermissions(dispatchMachineId)`. Give it that listener's `machineId`, since the set
   names its durable consumer and queue group. A `gcp:Dispatch` given `natsAudience` needs no such
-  user: its two pods connect through the auth service instead, each as a `dispatch` entry of the
-  broker's `BROKER_NATS_SERVICES` for machine id `<hostname>`, with the same grant
-  (`gcp:Dispatch`'s inputs).
+  user: its two pods connect through the auth service instead, for machine id `<hostname>`, the app
+  under a `dispatch` entry of the broker's `BROKER_NATS_SERVICES`, with the same grant, and the
+  listener under a `dispatch-listener` entry, with the rights that it uses (`gcp:Dispatch`'s inputs).
 - `daemon: true`: the dedicated user of one Legion daemon, granted `DaemonPermissions()`. Its seed belongs only to that daemon. The set
   holds no consumer delete, so the server refuses the delete each daemon start sends for the
   consumer its earlier releases made,
@@ -356,8 +356,8 @@ probe waits only on the subject it made for that session, and the relay moves a 
 reply whose subject names the session the frame was sent to.
 It needs no rule of its own.
 
-The listener, listener-host, webhook-listener, host, Dispatch, session and edge grants hold no
-subject of the task bucket `legion_tasks`.
+The listener, listener-host, webhook-listener, host, Dispatch, dispatch-listener, session and edge
+grants hold no subject of the task bucket `legion_tasks`.
 The topology service keeps its declared store's provisioning calls.
 
 `nkey` is the public key `envoy-infra seed generate` prints, and the seed stays in the secret
@@ -2213,10 +2213,13 @@ all of them. `create --break-glass` cannot replace `check` or a restore credenti
    than its own, stops the run with exit 1, a `differs:` line naming each difference, and nothing
    is created, the missing buckets included: run it again with a `--bucket` for each bucket the
    restore did not bring, which leaves the restored ones as they are.
-6. Start them.
+6. If the restore brought `envoy_roles`, run `envoy-listener raise-holder-epochs` against the same
+   hub while every listener is still at zero
+   ([Raise the role claims' epochs](buckets.md#raise-the-role-claims-epochs-after-a-restore)).
+7. Start them.
 
 Nothing holds the state `check` found through the restores: a writer that starts between steps 2
-and 6 gets past it, the "unheld restore" the command warns of on every `check` run, until
+and 7 gets past it, the "unheld restore" the command warns of on every `check` run, until
 the coming server-side hold lands, which leaves no writer but the operator a connection.
 
 The rendered `auth.conf` is a key of the chart's ConfigMap `<n>-config`, beside `nats.conf`, which
@@ -2464,7 +2467,7 @@ The deliveries cross through the inbox prefixes that the account holding the con
 At the first hold `JETSTREAM` exports each inbox root whole: `_INBOX.>`, the reply root's `_INBOX_envoy.>`, and `_INBOX_envoy_edge_<machine id>.>` for each edge listener.
 At the containment cut each inbox export carries the exporting account's word: `notifications` for `JETSTREAM`, and the account's name in lower case for every other.
 `JETSTREAM` exports `_INBOX.notifications.>`, `_INBOX_envoy.notifications.>` and `_INBOX_envoy_edge_<machine id>.notifications.>`.
-Every store account exports the listeners' prefix under its word, `_INBOX_envoy.listener.<listener id>.<word>.>`, which a listener's, the webhook listener's and Dispatch's own user each subscribe for their own machine id alone.
+Every store account exports the listeners' prefix under its word, `_INBOX_envoy.listener.<listener id>.<word>.>`, which a listener's, the webhook listener's, a `dispatch-listener` entry's and Dispatch's own user each subscribe for their own machine id alone.
 Each store account that holds a stream an edge listener creates consumers on exports that listener's inbox prefix under its word, `_INBOX_envoy_edge_<machine id>.<word>.>`: `JETSTREAM` for the notification stream, and `LEGACY`, `ROLECLAIMS` and `CISTATE` for the buckets the edge listener watches.
 `CISTATE` and `REDELIVERY` also export nats.go's root under their word, `_INBOX.<word>.>`, for the clients of that root that watch their buckets, each through an ordered push consumer: envoy-dispatch's watches of the CI state, merge-state and webhook redelivery buckets, and the watch of `envoy_private_projects` that a listing of Dispatch's writer or of a listener other than an edge listener makes where the stream's leader cannot read a key.
 `LEGACY` and `ROLECLAIMS` export no default-root prefix: their buckets' only watchers are the listeners and edge listeners, which at the cut watch under their own prefixes.
@@ -2799,7 +2802,7 @@ in at that level can publish on a subject of the list, except one with an exempt
 `loginLevel` the hub's file names no level, and every auth service that has the login key answers.
 
 An auth service says which levels it offers in two places: in the name of its connection, as in
-`envoy-broker-callout levels=0-2`, and in its image's label `org.cybermonklabs.envoy.login-levels`. The label
+`envoy-broker-callout levels=0-3`, and in its image's label `org.cybermonklabs.envoy.login-levels`. The label
 also names the broker setting that a level needs. An image without the label offers level 0 alone.
 An auth service follows the hub without a restart of its own. On each new connection it asks for the
 queue of each level that it offers, and keeps the one that the hub accepts.
@@ -3424,9 +3427,10 @@ The session listener runs in a workload of its own, the Deployment `<n>-listener
 pod. The Deployment has one replica, which runs as its `machineId`, and no input changes that
 count. A rolling update runs a second pod beside it for a short time.
 The count stays at one until the listener's image meets every condition for more than one pod
-([Replicas and graceful shutdown](gcp-dispatch-inputs.md#replicas-and-graceful-shutdown)). One that
-no build meets yet: with a second pod, the next message of an idle session can come about 60 seconds
-late, and behind later ones, after the active pod loses its node or its network.
+([Replicas and graceful shutdown](gcp-dispatch-inputs.md#replicas-and-graceful-shutdown)), and no
+released build meets them yet: cybermonklabs/legion#17741, #17818, #17842 and #17887 are open.
+Without #17842, with a second pod, the next message of an idle session can come about 60
+seconds late, and behind later ones, after the active pod loses its node or its network.
 Two copies share the one durable `listener-<machine id>`: the second stands by and
 takes the durable over within seconds of the first pod's stop (the delivery lease,
 `cmd/listener/README.md`). With a listener build without the delivery lease, whose `/healthz`
