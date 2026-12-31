@@ -1670,6 +1670,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The reason of a failed delivery is stored as the listener or the agent gave it and can hold the agent's title, so this cut writes `the delivery failed` over each `error` and `resolve_error` of an agent that the list of agents does not show the reader (`ProjectVisibleSessions`).
   A delivery that notes no session goes by its target: a role hides its reason when the role's name gives a project that the reader does not see (`legionclaim.RoleProjects`).
   Where a read that decides this fails, the cut hides every reason that it asked for and logs the failure: the write behind the answer can be done already.
+  For a reader from whom rows are hidden, the tag of such a read is the hash of the text after the cuts, and the layer compares it with `If-None-Match` itself: a tag made before them changes with a reason that the reader does not see, and stays when an agent becomes hidden.
 
 - The sentence that refuses a claim gives the title of the session that holds the issue only to a caller whom the list of agents shows that session (`ClaimHolderFor`, `internal/dispatch/api/core/issue_claim.go`).
   It is judged after the claim's transaction has ended, or on that transaction's own connection, because a second connection taken while the first is held can use up the pool.

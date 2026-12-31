@@ -671,38 +671,101 @@ func TestAFailedDeliverysReasonIsJudgedByNoStatementWhileNothingIsPrivate(t *tes
 	}
 }
 
+func (w *reasonWorld) readByTag(t *testing.T, reader reasonReader, path, tag string) *httptest.ResponseRecorder {
+	t.Helper()
+	request := w.request(t, reader, http.MethodGet, path, nil, "")
+	if tag != "" {
+		request.Header.Set("If-None-Match", tag)
+	}
+	return w.Rig.Serve(request)
+}
+
+func TestATagEndsWhenOnlyTheAgentsProjectsChange(t *testing.T) {
+	t.Parallel()
+	w := newReasonWorld(t, nil, func(w *reasonWorld) { w.plantOnComment(t, w.Seen.Comment) })
+	paths := []string{"/api/v1/issues/" + w.Seen.Issue + "/comments", "/api/v2/issues/" + w.Seen.Issue + "/comments"}
+	tags := map[string]string{}
+	for _, path := range paths {
+		open := w.readByTag(t, w.outsider, path, "")
+		tags[path] = open.Header().Get("ETag")
+		if open.Code != http.StatusOK || tags[path] == "" || !strings.Contains(open.Body.String(), reasonOpenTitle) {
+			t.Fatalf("GET %s while its agent works in no hidden project: %d %q %s, want its title and a tag", path, open.Code, tags[path], open.Body)
+		}
+		if again := w.readByTag(t, w.outsider, path, tags[path]); again.Code != http.StatusNotModified {
+			t.Errorf("GET %s by its own tag: %d %s, want 304", path, again.Code, again.Body)
+		}
+	}
+	apitest.SeedExec(t, w.Rig.Database, "the open agent begins to work in the hidden project",
+		`insert into session_projects (session_id, project_key) values ($1, $2)`, reasonOpenAgent, apitest.SightHidden)
+	for _, path := range paths {
+		hidden := w.readByTag(t, w.outsider, path, tags[path])
+		if hidden.Code != http.StatusOK || strings.Contains(hidden.Body.String(), reasonOpenTitle) {
+			t.Fatalf("GET %s by the tag of the answer that held the title: %d %s, want 200 without it", path, hidden.Code, hidden.Body)
+		}
+		if again := w.readByTag(t, w.outsider, path, hidden.Header().Get("ETag")); again.Code != http.StatusNotModified {
+			t.Errorf("GET %s by the tag %q of the cut answer: %d %s, want 304", path, hidden.Header().Get("ETag"), again.Code, again.Body)
+		}
+	}
+}
+
+func TestATagSaysNothingOfAHiddenReason(t *testing.T) {
+	t.Parallel()
+	var paths []string
+	w := newReasonWorld(t, nil, func(w *reasonWorld) {
+		w.plantOnComment(t, w.Seen.Comment)
+		issue := "/api/v1/issues/" + w.Seen.Issue
+		for _, person := range []string{apitest.SightControl, apitest.SightOutsider} {
+			ask := testserver.SeededID(t, w.Rig, "ask", issue+"/asks", map[string]any{"question": "Is this yours?", "asked_of": person})
+			w.plantOnComment(t, testserver.SeededID(t, w.Rig, "comment", issue+"/comments", map[string]any{"body": "The right.", "ask_id": ask}))
+		}
+		paths = []string{"/api/v2/me/inbox", "/api/v1/issues/" + w.Seen.Issue + "/comments", "/api/v2/issues/" + w.Seen.Issue + "/comments"}
+	})
+	tagsOf := func(reader reasonReader) map[string]string {
+		tags := map[string]string{}
+		for _, path := range paths {
+			answer := w.readByTag(t, reader, path, "")
+			tags[path] = answer.Header().Get("ETag")
+			if answer.Code != http.StatusOK || tags[path] == "" || !strings.Contains(answer.Body.String(), reasonOpenTitle) {
+				t.Fatalf("GET %s by %s: %d %q %s, want the failed deliveries and a tag", path, reader.name, answer.Code, tags[path], answer.Body)
+			}
+		}
+		return tags
+	}
+	outsider, member := tagsOf(w.outsider), tagsOf(w.member)
+	apitest.SeedExec(t, w.Rig.Database, "the hidden agent's title was another", `
+		update comment_deliveries set error = replace(error, $1, 'another title'), resolve_error = replace(resolve_error, $1, 'another title')`, reasonTitle)
+	if again := tagsOf(w.outsider); !maps.Equal(again, outsider) {
+		t.Errorf("the outsider's tags once a title that they don't see changed: %q, want the same %q", again, outsider)
+	}
+	if again := tagsOf(w.member); again["/api/v2/me/inbox"] == member["/api/v2/me/inbox"] {
+		t.Errorf("control: the member's tag of the inbox stays %q once the title that they see changed", member["/api/v2/me/inbox"])
+	}
+}
+
 func TestATagOfAnAnswerWithAReasonEndsWhenItsAgentIsHidden(t *testing.T) {
 	t.Parallel()
-	read := func(w *reasonWorld, reader reasonReader, path, tag string) *httptest.ResponseRecorder {
-		t.Helper()
-		request := w.request(t, reader, http.MethodGet, path, nil, "")
-		if tag != "" {
-			request.Header.Set("If-None-Match", tag)
-		}
-		return w.Rig.Serve(request)
-	}
 	var list string
 	var open *httptest.ResponseRecorder
 	w := newReasonWorld(t, nil, func(w *reasonWorld) {
 		w.plantOnComment(t, testserver.SeededID(t, w.Rig, "comment", "/api/v1/artifacts/"+w.Seen.Document+"/comments", map[string]any{"body": "On the document."}))
 		list = "/api/v2/artifacts/" + w.Seen.Document + "/comments"
-		open = read(w, w.outsider, list, "")
+		open = w.readByTag(t, w.outsider, list, "")
 		requireReasons(t, "the list while its agent is public", open, reasonsOnComment(true))
 	})
-	hidden := read(w, w.outsider, list, open.Header().Get("ETag"))
+	hidden := w.readByTag(t, w.outsider, list, open.Header().Get("ETag"))
 	if open.Header().Get("ETag") == "" || hidden.Code != http.StatusOK {
 		t.Fatalf("the list by the tag %q of the reason it showed: %d %s, want 200", open.Header().Get("ETag"), hidden.Code, hidden.Body)
 	}
 	requireReasons(t, "the list once its agent is hidden", hidden, reasonsOnComment(false))
-	if again := read(w, w.outsider, list, hidden.Header().Get("ETag")); again.Code != http.StatusNotModified {
+	if again := w.readByTag(t, w.outsider, list, hidden.Header().Get("ETag")); again.Code != http.StatusNotModified {
 		t.Errorf("the list by its own tag %q: %d %s, want 304", hidden.Header().Get("ETag"), again.Code, again.Body)
 	}
 	for what, path := range map[string]string{"the list": list, "a list without a failed delivery": "/api/v2/issues/" + w.SeenWaiting + "/comments"} {
-		if present := read(w, w.outsider, path, "*"); present.Code != http.StatusNotModified {
+		if present := w.readByTag(t, w.outsider, path, "*"); present.Code != http.StatusNotModified {
 			t.Errorf("%s by any tag: %d %s, want 304", what, present.Code, present.Body)
 		}
 	}
-	if told := read(w, w.member, list, hidden.Header().Get("ETag")); told.Code != http.StatusOK {
+	if told := w.readByTag(t, w.member, list, hidden.Header().Get("ETag")); told.Code != http.StatusOK {
 		t.Errorf("a member's list by the outsider's tag: %d %s, want 200", told.Code, told.Body)
 	}
 }

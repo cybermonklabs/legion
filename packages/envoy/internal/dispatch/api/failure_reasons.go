@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
@@ -30,6 +31,30 @@ func answersDeliveries(route core.ApiRoute) bool {
 	}
 	return reached[reflect.TypeFor[model.CommentDelivery]()] || reached[reflect.TypeFor[model.MessageDelivery]()] ||
 		reached[reflect.TypeFor[core.AcceptedDelivery]()]
+}
+
+func (s *server) hidesRows(ctx context.Context) bool {
+	viewer, err := s.RequestViewer(ctx)
+	return err != nil || !access.SeesEveryRow(viewer)
+}
+
+func (s *server) askedByNoTag(r *http.Request) *http.Request {
+	if len(r.Header.Values("If-None-Match")) == 0 || !s.hidesRows(r.Context()) {
+		return r
+	}
+	asked := r.WithContext(r.Context())
+	asked.Header = r.Header.Clone()
+	asked.Header.Del("If-None-Match")
+	return asked
+}
+
+func (s *server) answeredByTagOfCut(w http.ResponseWriter, r *http.Request, body []byte) bool {
+	if w.Header().Get("ETag") == "" || !s.hidesRows(r.Context()) {
+		return false
+	}
+	w.Header().Del("Content-Length")
+	sum := sha256.Sum256(body)
+	return core.AnswerTagNotModified(w, r, core.QuotedTag(sum[:]))
 }
 
 func (s *server) withoutHiddenReasons(ctx context.Context, header http.Header, body []byte) ([]byte, error) {
