@@ -14,7 +14,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/access/lossnotes"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -28,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -59,6 +62,18 @@ type Dispatch struct {
 	held    map[string]*HeldAnswer
 }
 
+// TB is what the writes need of a test, which a program that is no test can give too.
+type TB interface {
+	Helper()
+	Context() context.Context
+	Fatalf(format string, args ...any)
+}
+
+// On is the writes alone, on the database of a Dispatch that runs elsewhere and sends its own notes.
+func On(pool *pgxpool.Pool) *Dispatch {
+	return &Dispatch{database: &store.Store{Pool: store.NewPool(pool)}, events: events.NewBroker()}
+}
+
 // New starts Dispatch without a sender. The importing package's TestMain sets storetest up.
 func New(t testing.TB) *Dispatch {
 	t.Helper()
@@ -66,6 +81,20 @@ func New(t testing.TB) *Dispatch {
 		database: storetest.Open(t), events: events.NewBroker(), ended: t.Context().Done(), stopSending: func() {},
 		held: map[string]*HeldAnswer{},
 	}
+	issuer := oidctest.New(t)
+	d.Token = issuer.Mint(t, issuer.PublishKey(t, "broker"), issuer.Claims(brokerAccount, audience))
+	mux := http.NewServeMux()
+	d.mount(t, mux, api.IdentityDepsInput{OIDC: oidc.NewVerifierSet([]oidc.NamedIssuer{{URL: issuer.URL()}}, audience)})
+	d.routes = mux
+	server := httptest.NewServer(d)
+	testcleanup.Add(t, server.Close)
+	testcleanup.Add(t, d.StopSending)
+	d.URL = server.URL
+	return d
+}
+
+func (d *Dispatch) mount(t testing.TB, mux *http.ServeMux, callers api.IdentityDepsInput) {
+	t.Helper()
 	nobody := identity.CookieIdentity{}
 	documents := docs.New(docs.Deps{Events: d.events, Identity: nobody})
 	testcleanup.Add(t, func() {
@@ -73,24 +102,35 @@ func New(t testing.TB) *Dispatch {
 			t.Errorf("shut the document service down: %v", err)
 		}
 	})
-	issuer := oidctest.New(t)
-	d.Token = issuer.Mint(t, issuer.PublishKey(t, "broker"), issuer.Claims(brokerAccount, audience))
 	deps, err := api.NewDeps(api.DepsInput{
 		Store: d.database, Identity: nobody, Docs: documents, Events: d.events,
-		IdentityDepsInput: api.IdentityDepsInput{OIDC: oidc.NewVerifierSet([]oidc.NamedIssuer{{URL: issuer.URL()}}, audience)},
+		IdentityDepsInput: callers,
 		ProjectsDepsInput: api.ProjectsDepsInput{AccessAccounts: []core.ServiceSubject{{Subject: brokerAccount}}},
 	})
 	if err != nil {
 		t.Fatalf("build the API's dependencies: %v", err)
 	}
-	mux := http.NewServeMux()
 	testcleanup.Add(t, app.MountAPI(mux, t.Context(), deps).Wait)
-	d.routes = mux
-	server := httptest.NewServer(d)
+}
+
+// ServeTokensOf starts a second copy of Dispatch on the same database and answers its URL. The copy takes
+// the access tokens of the broker at baseURL, which it asks with the account token in tokenFile. It counts
+// by now how long an answer of the broker holds.
+func (d *Dispatch) ServeTokensOf(t testing.TB, baseURL, tokenFile string, now func() time.Time) string {
+	t.Helper()
+	mux := http.NewServeMux()
+	server := httptest.NewServer(mux)
+	verifier, err := ciphertoken.New(ciphertoken.Options{
+		BrokerURL: baseURL, Account: ciphertoken.NewAccountToken(cipher.TokenFileSetting, tokenFile),
+		Origins: []string{server.URL}, Replay: dpopreplay.NewDPoPProofs(d.database.Pool),
+		Address: auth.ForwardedAddress, Now: now,
+	})
+	if err != nil {
+		t.Fatalf("build the verifier of the broker's tokens: %v", err)
+	}
+	d.mount(t, mux, api.IdentityDepsInput{BrokerTokens: verifier})
 	testcleanup.Add(t, server.Close)
-	testcleanup.Add(t, d.StopSending)
-	d.URL = server.URL
-	return d
+	return server.URL
 }
 
 // ServeHTTP is the way into the routes: it drops each request while they are stopped, and keeps back an
@@ -188,7 +228,7 @@ func (d *Dispatch) AwaitTold(t testing.TB) {
 }
 
 // AddPeople makes each person a full member who has signed in.
-func (d *Dispatch) AddPeople(t testing.TB, people ...string) {
+func (d *Dispatch) AddPeople(t TB, people ...string) {
 	t.Helper()
 	recorded := peoplestore.NewPgPeopleStore(d.database.Pool, auth.SingleSigningKey("lossdispatchtest"), nil)
 	for _, person := range people {
@@ -200,7 +240,7 @@ func (d *Dispatch) AddPeople(t testing.TB, people ...string) {
 
 // AddProject makes a public project whose owner is a full member. A test that wants a private one calls
 // MakePrivate next, as its owner does, and that writes a note.
-func (d *Dispatch) AddProject(t testing.TB, project, owner string) {
+func (d *Dispatch) AddProject(t TB, project, owner string) {
 	t.Helper()
 	d.write(t, "add "+project, func(ctx context.Context, tx pgx.Tx, by model.Actor) error {
 		_, _, err := access.CreateProject(ctx, tx, d.events, access.NewProject{Key: project, Name: project, DefaultAssignee: owner}, by)
@@ -209,7 +249,7 @@ func (d *Dispatch) AddProject(t testing.TB, project, owner string) {
 }
 
 // AddPerson puts a person on the project's list.
-func (d *Dispatch) AddPerson(t testing.TB, project, person string) {
+func (d *Dispatch) AddPerson(t TB, project, person string) {
 	t.Helper()
 	d.write(t, "add "+person+" to "+project, func(ctx context.Context, tx pgx.Tx, by model.Actor) error {
 		_, _, err := access.AddPrincipal(ctx, tx, d.events, project, access.PrincipalPerson, person, by)
@@ -219,7 +259,7 @@ func (d *Dispatch) AddPerson(t testing.TB, project, person string) {
 
 // RemovePerson takes a person off the project's list. It answers the time just before the commit, as each
 // loss below does, so a bound that a test counts from it is never too kind.
-func (d *Dispatch) RemovePerson(t testing.TB, project, person string) time.Time {
+func (d *Dispatch) RemovePerson(t TB, project, person string) time.Time {
 	t.Helper()
 	return d.write(t, "take "+person+" off "+project, func(ctx context.Context, tx pgx.Tx, by model.Actor) error {
 		_, _, err := access.RemovePrincipal(ctx, tx, d.events, project, access.PrincipalPerson, person, by)
@@ -228,7 +268,7 @@ func (d *Dispatch) RemovePerson(t testing.TB, project, person string) time.Time 
 }
 
 // SetOwner gives the project to another owner.
-func (d *Dispatch) SetOwner(t testing.TB, project, owner string) time.Time {
+func (d *Dispatch) SetOwner(t TB, project, owner string) time.Time {
 	t.Helper()
 	return d.write(t, "give "+project+" to "+owner, func(ctx context.Context, tx pgx.Tx, by model.Actor) error {
 		_, _, err := access.SetOwner(ctx, tx, d.events, project, owner, by)
@@ -237,7 +277,7 @@ func (d *Dispatch) SetOwner(t testing.TB, project, owner string) time.Time {
 }
 
 // MakePrivate turns the project private.
-func (d *Dispatch) MakePrivate(t testing.TB, project string) time.Time {
+func (d *Dispatch) MakePrivate(t TB, project string) time.Time {
 	t.Helper()
 	return d.write(t, "turn "+project+" private", func(ctx context.Context, tx pgx.Tx, by model.Actor) error {
 		_, _, err := access.SetVisibility(ctx, tx, d.events, project, model.ProjectPrivate, by)
@@ -246,7 +286,7 @@ func (d *Dispatch) MakePrivate(t testing.TB, project string) time.Time {
 }
 
 // Limit makes the person a limited member.
-func (d *Dispatch) Limit(t testing.TB, person string) time.Time {
+func (d *Dispatch) Limit(t TB, person string) time.Time {
 	t.Helper()
 	return d.write(t, "limit "+person, func(ctx context.Context, tx pgx.Tx, _ model.Actor) error {
 		_, err := access.SetMemberKind(ctx, tx, person, model.MemberRestricted)
@@ -254,7 +294,7 @@ func (d *Dispatch) Limit(t testing.TB, person string) time.Time {
 	})
 }
 
-func (d *Dispatch) write(t testing.TB, what string, write func(context.Context, pgx.Tx, model.Actor) error) time.Time {
+func (d *Dispatch) write(t TB, what string, write func(context.Context, pgx.Tx, model.Actor) error) time.Time {
 	t.Helper()
 	var at time.Time
 	err := pgx.BeginFunc(t.Context(), d.database.Pool, func(tx pgx.Tx) error {
