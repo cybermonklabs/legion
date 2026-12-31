@@ -4,9 +4,6 @@ package roombus
 
 import "context"
 
-// FaultSettings is empty: the production build breaks nothing on purpose.
-type FaultSettings struct{}
-
 // Faults is empty: the production build has no faults to hold (Options.Faults).
 type Faults struct{}
 

@@ -14,7 +14,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -99,7 +100,7 @@ func TestATitleListReadsOnlyTheNamesThatHoldEveryWord(t *testing.T) {
 		t.Fatalf("write the issues: %v", err)
 	}
 	apitest.DrainSearchItems(t, ctx, database)
-	issues, _ := api.ParseSearchKindsForTest([]string{"issue"})
+	issues, _ := search.ParseSearchKindsForTest([]string{"issue"})
 	for _, c := range []struct {
 		q      string
 		titled int
@@ -116,7 +117,7 @@ func TestATitleListReadsOnlyTheNamesThatHoldEveryWord(t *testing.T) {
 		if titled != c.titled {
 			t.Errorf("q=%q: the title list holds %d issues; want %d, the names that hold every word up to the depth", c.q, titled, c.titled)
 		}
-		ranked := rankedTitleScansAlone(t, text, parameters)
+		ranked := rankedTitleScansAlone(t, text, parameters, "issue")
 		name := fmt.Sprintf("q=%q", c.q)
 		requireTitleScansHoldNoNameBack(t, name, testserver.ExplainBM25Read(t, ctx, database, "explain (analyze, buffers, format json) ", text, path, parameters), titled)
 		if c.titled < contracts.SearchKindDepth {
@@ -151,17 +152,22 @@ func requireTitleScansHoldNoNameBack(tb testing.TB, name string, plan json.RawMe
 	}
 }
 
-func rankedTitleScansAlone(t testing.TB, read string, parameters core.SearchParametersForTest) string {
+func rankedTitleScansAlone(t testing.TB, read string, parameters core.SearchParametersForTest, kinds ...string) string {
 	t.Helper()
 	window := core.SearchSinceForTest
 	if (*core.SearchParametersUntilForTest(&parameters)) != nil {
 		window = core.SearchUntilForTest
 	}
-	few, ranked := core.SearchBM25TitleTestsForTest(core.SearchBM25NameQueryForTest(core.SearchBM25ReadParamsForTest(window)))
-	if !strings.Contains(read, ranked) || !strings.Contains(read, few) {
-		t.Fatalf("the read's text does not hold both tests of its title scans:\n%s", read)
+	p := core.SearchBM25ReadParamsForTest(window)
+	names := map[string]string{"issue": core.SearchBM25NameQueryForTest(p), "document": core.SearchBM25DocumentNameQueryForTest(p)}
+	for _, kind := range kinds {
+		few, ranked := core.SearchBM25TitleTestsForTest(names[kind])
+		if !strings.Contains(read, ranked) || !strings.Contains(read, few) {
+			t.Fatalf("the read's text does not hold both tests of its %s title scans:\n%s", kind, read)
+		}
+		read = strings.ReplaceAll(strings.ReplaceAll(read, ranked, "true"), few, "false")
 	}
-	return strings.ReplaceAll(strings.ReplaceAll(read, ranked, "true"), few, "false")
+	return read
 }
 
 func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, read string, path core.SearchBM25PathForTest, parameters core.SearchParametersForTest) core.SearchBM25ReadForTest {

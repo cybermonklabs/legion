@@ -641,7 +641,6 @@ func (s *Postgres) OweApprovalAgain(ctx context.Context, tx pgx.Tx, root string,
 	return nil
 }
 
-// DropReadmittedApprovalOf drops the approval kept for root where it is of one of steps.
 func (s *Postgres) DropReadmittedApprovalOf(ctx context.Context, tx pgx.Tx, root string, steps []DesignStep) error {
 	if _, err := tx.Exec(ctx, "delete from readmitted_approvals where issue = $1 and coalesce(nullif(step, ''), $2) = any($3::text[])",
 		root, string(DesignStepSpec), steps); err != nil {
@@ -718,15 +717,6 @@ func (s *Postgres) ClaimKeptDecisions(ctx context.Context, tx pgx.Tx, tree strin
 	return nil
 }
 
-func (s *Postgres) MoveKeptClaims(ctx context.Context, tx pgx.Tx, from, to int64) error {
-	for _, table := range []string{"parked_decisions", "readmitted_approvals"} {
-		if _, err := tx.Exec(ctx, "update "+table+" set claimed_by = $2 where claimed_by = $1", from, to); err != nil {
-			return fmt.Errorf("move the claims of outbox row %d to %d: %w", from, to, err)
-		}
-	}
-	return nil
-}
-
 func (s *Postgres) ReleaseKeptClaims(ctx context.Context, tx pgx.Tx, row int64) ([]string, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
@@ -744,9 +734,8 @@ func (s *Postgres) ReleaseKeptClaims(ctx context.Context, tx pgx.Tx, row int64) 
 	return trees, nil
 }
 
-// ReleaseNoticeClaims releases what outbox row source of issue, or a copy of it, claims of named. A
-// claim of any other row stands. It locks what is named before it reads the copies: a copy that takes
-// the claims over at that moment has either committed, and is read, or finds none left to take.
+// ReleaseNoticeClaims releases what outbox row source of issue, or a copy of it that an earlier
+// release queued, claims of named. A claim of any other row stands.
 func (s *Postgres) ReleaseNoticeClaims(ctx context.Context, tx pgx.Tx, issue string, source int64, named KeptDecisions) error {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return err

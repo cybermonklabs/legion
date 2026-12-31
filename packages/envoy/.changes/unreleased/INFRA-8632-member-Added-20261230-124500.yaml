@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  A session's token says whether its person sees every public project: the rights in the token's answer
+  and in its introspection hold `member`, `full` or `limited`, where the token request asks for it with
+  the new field `envoy_member=true`. The clients send the field beside `envoy_paths`, so exactly where
+  their program names its mail paths. The answer to every other request stays as it is, and so does its
+  context id. While Dispatch cannot say what kind of member the person is, a request that asks is refused
+  `temporarily_unavailable`.
+
+  The auth service compares a `full` with Dispatch's answer at each sign-in at the hub. Once the person is
+  limited it refuses the session, with the new reason `member_limited` in
+  `broker_nats_callout_decisions_total`, and the client comes back by itself with a new token.
+time: 2026-12-30T12:45:00Z
+custom:
+  Issue: INFRA-8632
