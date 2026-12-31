@@ -6,6 +6,8 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -39,7 +41,7 @@ var deliveryOutcomeValues = []string{outcomeSent, outcomeReceived, outcomeDone, 
 
 const refusalTooLarge = "too_large"
 
-var deliveryRefusalReasons = append([]string{refusalTooLarge, withheldNotInProject, withheldProjectNotHeld, withheldAmbiguousKey, withheldPrototypeKey, withheldDispatchProjectUnread, withheldAnswerUnknown, withheldPrivateProject, withheldFrameUnread, withheldAnotherSessionForm, withheldSessionList, copyrules.ForgedTopic}, copyrules.LaneRefusals()...)
+var deliveryRefusalReasons = append([]string{refusalTooLarge, withheldNotInProject, withheldProjectNotHeld, withheldAmbiguousKey, withheldPrototypeKey, withheldDispatchProjectUnread, withheldAnswerUnknown, withheldPrivateProject, withheldFrameUnread, withheldAnotherSessionForm, withheldSessionList, native.ForgedSourceReason, topicMismatchReason, copyrules.ForgedTopic}, copyrules.LaneRefusals()...)
 
 const (
 	expiryKeptHour      = eventline.ExpiredKeptHour
@@ -50,8 +52,8 @@ const (
 var deliveryExpiryReasons = []string{string(expiryKeptHour), string(expiryStreamRemoved), string(expirySessionGone)}
 
 const (
-	recipientLive         = "live"
-	recipientUnresponsive = "unresponsive"
+	recipientLive         = listenerwire.SessionLive
+	recipientUnresponsive = listenerwire.SessionUnresponsive
 )
 
 type deliveryOutcomes struct {

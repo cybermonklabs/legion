@@ -76,6 +76,7 @@ type outbox struct {
 	readRunReport         func(context.Context, string, record.RunReportRead) error
 	readAffectedIssue     func(context.Context, string) error
 	wakeFoldTasks         func(string)
+	requestRoster         func()
 	releaseOutsideForTeam func(context.Context, record.OutboxRow, bool) error
 	prepareReport         func(supervise.Claim)
 	notices               notify.Roles
@@ -123,6 +124,8 @@ type outbox struct {
 	releaseStopped        *releaseStoppedClaims
 	hold                  func(record.OutboxRow) bool
 	beforeStartTask       func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
+	passedStartStop       func(ctx context.Context, row record.OutboxRow)
+	beforeStartRecord     func(ctx context.Context, row record.OutboxRow)
 	beforeStatusWrite     func(record.OutboxRow)
 	failFinish            func(record.OutboxRow) error
 	issueLocks            *issuelock.Locks
@@ -404,7 +407,7 @@ func (r *outbox) logger() *slog.Logger {
 const outboxErrorInFull = "outbox row's error in full; the row and the lines about it keep its start"
 
 func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
-	if row.Kind == record.OutboxKindCheckWake && errors.Is(err, record.ErrOutboxLeaseLost) {
+	if (row.Kind == record.OutboxKindCheckWake || row.Kind == record.OutboxKindDispatchStatus) && errors.Is(err, record.ErrOutboxLeaseLost) {
 		return
 	}
 	var finished *finishedWith
@@ -501,6 +504,11 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, successor *re
 				return nil
 			}
 			return err
+		}
+		if row.Kind == record.OutboxKindDispatchStatus {
+			if err := r.records.DropCloseRequestsBeside(ctx, tx, row); err != nil {
+				return err
+			}
 		}
 		if err := r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
 			return err
@@ -1227,7 +1235,7 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 	if !held {
 		r.log.Info("outbox status write finished without reading or writing Dispatch: its row was dropped, or another lane leased it, while it waited on its issue's lock",
 			"row", row.ID, "issue", row.Issue)
-		return nil
+		return record.ErrOutboxLeaseLost
 	}
 	if record.ArchitectDisplayStatus(payload.Status) {
 		if payload.Reason != "" {
@@ -1297,27 +1305,24 @@ func (r *outbox) requestVerifiedClose(ctx context.Context, row record.OutboxRow,
 	if r.requestClose == nil {
 		return errors.New("the close request executor has no Dispatch close route")
 	}
-	if stands, err := closeStands(ctx, r, row, payload); err != nil || !stands {
+	stands, err := closeStands(ctx, r, row, payload)
+	if err != nil {
 		return err
 	}
+	asks := stands && !payload.OnlyLooks()
 	for range statusWriteReads {
 		issue, err := r.dispatch.IssueRow(ctx, row.Issue)
 		if err != nil {
 			return fmt.Errorf("read Dispatch issue %s before its close request: %w", row.Issue, err)
 		}
-		if issue.Status == record.DoneStatus {
-			closed, err := r.closedByRow(ctx, row)
-			if err != nil {
-				return err
-			}
-			r.log.Info("outbox close request found the issue closed in Dispatch and asked nothing; the daemon takes the close from its event",
-				"row", row.ID, "issue", row.Issue, "revision", issue.LastSeq, "closed_by_this_row", closed)
-			return r.closeTaken(row, payload, closed)
+		closed, err := r.closedByRow(ctx, row)
+		if err != nil {
+			return err
 		}
-		if payload.OnlyLooks() {
-			r.log.Info("outbox dropped close request found the issue open in Dispatch and asked nothing; its reason is not posted",
-				"row", row.ID, "issue", row.Issue, "revision", issue.LastSeq, "status", issue.Status)
-			return nil
+		if closed || !asks || issue.Status == record.DoneStatus {
+			r.log.Info("outbox close request asked Dispatch nothing; its reason is posted only where this row had closed the issue",
+				"row", row.ID, "issue", row.Issue, "revision", issue.LastSeq, "status", issue.Status, "closed_by_this_row", closed)
+			return r.closeTaken(row, payload, closed)
 		}
 		request := dispatch.CloseRequest{RequestID: closeRequestID(r.dispatchProject, row, issue.LastSeq), ExpectedRevision: issue.LastSeq}
 		answer, err := r.requestClose(ctx, row.Issue, request)
@@ -1328,7 +1333,7 @@ func (r *outbox) requestVerifiedClose(ctx context.Context, row record.OutboxRow,
 		if err != nil {
 			return fmt.Errorf("ask Dispatch to close %s: %w", row.Issue, err)
 		}
-		closed := answer.Outcome == closedOutcome
+		closed = answer.Outcome == closedOutcome
 		message := closeAnsweredLine + "Dispatch closed the issue at this request, and the daemon takes the close from its event"
 		if !closed {
 			message = closeAnsweredLine + "another close had closed the issue, and the daemon takes the close from its event"
@@ -1347,10 +1352,10 @@ func (r *outbox) closedByRow(ctx context.Context, row record.OutboxRow) (bool, e
 	}
 	state, err := r.closeState(ctx, row.Issue)
 	if err != nil {
-		return false, fmt.Errorf("read the close of %s, which Dispatch shows done: %w", row.Issue, err)
+		return false, fmt.Errorf("read the newest close request of %s: %w", row.Issue, err)
 	}
 	newest := state.Request
-	return state.Disposition == "verified" && newest != nil && newest.Outcome == closedOutcome &&
+	return newest != nil && newest.Outcome == closedOutcome &&
 		newest.RequestID == closeRequestID(r.dispatchProject, row, newest.ExpectedRevision), nil
 }
 
@@ -1386,10 +1391,21 @@ func closeRefusalTold(r *outbox, row record.OutboxRow, payload record.StatusWrit
 		told += fmt.Sprintf(" The reason the close posts is on no issue; it begins %q.", refusedPreview(payload.Reason))
 	}
 	notice := record.Notice{Kind: "close-refused", Role: claim.RoleArchitect, Reason: told}
-	return func(ctx context.Context, tx pgx.Tx) error { return r.tellRefusal(ctx, tx, row.Issue, notice) }, func() {
-		r.log.Warn("outbox close request refused by Dispatch; its architect is told", "row", row.ID, "issue", row.Issue,
-			"error", storetext.FarSideError(cause.Error()))
-	}
+	outcome := "its architect is told"
+	return func(ctx context.Context, tx pgx.Tx) error {
+			asksAgain, err := r.records.CloseRequestBeside(ctx, tx, row, payload.CloseGeneration)
+			if err != nil {
+				return err
+			}
+			if asksAgain {
+				outcome = "the request queued beside it asks again"
+				return nil
+			}
+			return r.tellRefusal(ctx, tx, row.Issue, notice)
+		}, func() {
+			r.log.Warn("outbox close request refused by Dispatch; "+outcome, "row", row.ID, "issue", row.Issue,
+				"error", storetext.FarSideError(cause.Error()))
+		}
 }
 
 const statusWriteReads = 3
@@ -1651,7 +1667,7 @@ func closeStands(ctx context.Context, r *outbox, row record.OutboxRow, payload r
 		return false, fmt.Errorf("judge the close queued for %s: %w", row.Issue, err)
 	}
 	if issue != nil && issue.Generation != payload.CloseGeneration {
-		r.log.Info("outbox close finished without writing: the issue was taken back into the workflow in a generation of its own",
+		r.log.Info("outbox close request will ask for no close: the issue was taken back into the workflow in a generation of its own",
 			"row", row.ID, "issue", row.Issue, "closed", payload.CloseGeneration, "recorded", issue.Generation)
 		return false, nil
 	}
@@ -3188,6 +3204,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				"row", row.ID, "stop-row", stop, "issue", issue.Key, "claim", token)
 			return r.owedRowDropped(ctx, issue.Key, payload)
 		}
+		if r.passedStartStop != nil {
+			r.passedStartStop(ctx, row)
+		}
 		if checkerStart(payload) && !record.CheckerStartsIn(issue) {
 			r.log.Info("outbox checker start of a stopped or parked issue; finished without acting", "row", row.ID,
 				"issue", issue.Key, "status", issue.Status, "stopped_by", issue.StoppedBy, "role", payload.Role, "look", payload.CheckLook)
@@ -3310,7 +3329,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 		}
 		if found {
-			if err := r.prepareClaimForStep(ctx, machine, issue, payload, work); err != nil {
+			if finished, err := r.prepareClaimForStep(ctx, machine, row, issue, payload, work); err != nil || finished {
 				return err
 			}
 		}
@@ -3379,6 +3398,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if payload.LevelResume() {
 				task.Entry = 0
 			}
+		}
+		if r.beforeStartRecord != nil {
+			r.beforeStartRecord(ctx, row)
 		}
 		if err := machine.StartedBy(ctx, row.ID, task); err != nil {
 			return fmt.Errorf("record the start of claim %s: %w", token, err)
@@ -3462,6 +3484,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			r.log.Info("outbox start serves a phase or a run the issue left before its claim was brought back; it starts no process for it", "row", row.ID,
 				"issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "readmissionTaken", payload.Readmission != nil, "error", brought)
 			return nil
+		}
+		if errors.Is(brought, supervise.ErrStartSuperseded) {
+			r.log.Info("outbox start of another agent's work reached a claim that holds its task at a newer start; finished without launching it again",
+				"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "error", brought)
+			return r.owedRowDropped(ctx, issue.Key, payload)
 		}
 		if errors.Is(brought, supervise.ErrStartStopped) {
 			r.log.Info("outbox start's launch was cut short by a stop of its claim; finished without launching it again",
@@ -4140,6 +4167,18 @@ func (r *outbox) ensureWorkspace(ctx context.Context, key string, repo ghrepo.Re
 	return r.provisionIn(ctx, key, repo, defaultBranch, true)
 }
 
+func (r *outbox) provisionTask(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string, task runtime.TaskWorktree) (string, error) {
+	located, err := workspace.Location(r.stateDir, repo, issue)
+	if err != nil {
+		return "", err
+	}
+	located.DefaultBranch = defaultBranch
+	store, releaseStore := r.provisions.stores.take(located.Clone, r.acts.CloneLockAcross)
+	defer releaseStore()
+	return r.acts.ProvisionTask(ctx, r.stateDir, located, task, store, r.reviewOrigin(repo),
+		paneuser.Lines{Log: r.log, Level: slog.LevelWarn, Message: "task provisioning: ", Attrs: []any{"issue", issue}})
+}
+
 func (r *outbox) ensureReviewObjects(ctx context.Context, key string, repo ghrepo.Repository, git, base, head string) error {
 	if r.podsProvision() {
 		return nil
@@ -4148,8 +4187,20 @@ func (r *outbox) ensureReviewObjects(ctx context.Context, key string, repo ghrep
 	if err != nil {
 		return err
 	}
+	issue, releaseIssue := r.provisions.issues.take(located.Dir)
+	defer releaseIssue()
+	issue.Lock()
+	defer issue.Unlock()
+	store, releaseStore := r.provisions.stores.take(located.Clone, r.acts.CloneLockAcross)
+	defer releaseStore()
+	return r.acts.PrepareReview(ctx, r.stateDir, reviewObjects{located: located, git: git, base: base, head: head, store: store},
+		r.reviewOrigin(repo),
+		paneuser.Lines{Log: r.log, Level: slog.LevelWarn, Message: "review objects: ", Attrs: []any{"issue", key}})
+}
+
+func (r *outbox) reviewOrigin(repo ghrepo.Repository) reviewOrigin {
 	served := r.repositories.serving(repo)
-	readToken := func(ctx context.Context) (string, error) {
+	token := func(ctx context.Context) (string, error) {
 		if r.tokens == nil {
 			return "", errors.New("supervise executor has no GitHub App token manager")
 		}
@@ -4159,15 +4210,7 @@ func (r *outbox) ensureReviewObjects(ctx context.Context, key string, repo ghrep
 		}
 		return lease.Token, nil
 	}
-	issue, releaseIssue := r.provisions.issues.take(located.Dir)
-	defer releaseIssue()
-	issue.Lock()
-	defer issue.Unlock()
-	store, releaseStore := r.provisions.stores.take(located.Clone, r.acts.CloneLockAcross)
-	defer releaseStore()
-	return r.acts.PrepareReview(ctx, r.stateDir, reviewObjects{located: located, git: git, base: base, head: head, store: store},
-		reviewOrigin{URL: reviewFetchURL(r.gitOrigin, repo, served), Token: readToken, Git: r.gitOrigin},
-		paneuser.Lines{Log: r.log, Level: slog.LevelWarn, Message: "review objects: ", Attrs: []any{"issue", key}})
+	return reviewOrigin{URL: reviewFetchURL(r.gitOrigin, repo, served), Token: token, Git: r.gitOrigin}
 }
 
 func reviewFetchURL(origin workspace.GitOrigin, repo, served ghrepo.Repository) string {

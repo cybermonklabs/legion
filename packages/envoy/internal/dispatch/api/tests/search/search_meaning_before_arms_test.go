@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -414,7 +415,7 @@ func beforeArmsAnswer(t *testing.T, target, body string) (lines, items []string)
 	var capped bool
 	var degraded string
 	if strings.HasPrefix(target, "/api/v2/") {
-		var page api.SearchResultsV2ForTest
+		var page apiMoveSearch.SearchResultsV2ForTest
 		if err := json.Unmarshal([]byte(body), &page); err != nil {
 			t.Fatalf("decode the answer of %s: %v", target, err)
 		}
@@ -519,9 +520,9 @@ func (f beforeArmsForm) words(t *testing.T) string {
 }
 
 func beforeArmsForms() []beforeArmsForm {
-	query := fmt.Sprintf("q=%s&limit=%d", beforeArmsWord, api.SearchMaxLimitForTest)
+	query := fmt.Sprintf("q=%s&limit=%d", beforeArmsWord, apiMoveSearch.SearchMaxLimitForTest)
 	v1, v2 := "/api/v1/search/results?"+query, "/api/v2/search-results?"+query
-	named := fmt.Sprintf("/api/v1/search/results?q=%s+%s-7&limit=%d", beforeArmsWord, beforeArmsLarge, api.SearchMaxLimitForTest)
+	named := fmt.Sprintf("/api/v1/search/results?q=%s+%s-7&limit=%d", beforeArmsWord, beforeArmsLarge, apiMoveSearch.SearchMaxLimitForTest)
 	large, small := "&project="+beforeArmsLarge, "&project="+beforeArmsSmall
 	from := "&from=" + url.QueryEscape(beforeArmsBase.Format(time.RFC3339))
 	window := from + "&to=" + url.QueryEscape(beforeArmsBase.Add(110*time.Minute+30*time.Second).Format(time.RFC3339))
@@ -602,7 +603,7 @@ func requireMainsSearches(t *testing.T, past bool) {
 			arguments := beforeArmsBound(statement, beforeArmsArgs(beforeArmsSent(t, form.name, sent, beforeArmsPage).args))
 			read := func(settings []string) []string {
 				found := beforeArmsQuery(t, database, form.name, statement, arguments, settings, func(rows pgx.Rows) (displaymodel.SearchResponse, error) {
-					return core.ScanSearchRowsForTest(rows, form.words(t), api.SearchMaxLimitForTest, 0, false)
+					return core.ScanSearchRowsForTest(rows, form.words(t), apiMoveSearch.SearchMaxLimitForTest, 0, false)
 				})
 				return beforeArmsLines(found.Results, found.Total, found.Reachable, found.TotalCapped)
 			}
@@ -761,7 +762,7 @@ func TestASearchBeforeTheVectorArmsRunNamesNoHiddenRow(t *testing.T) {
 	}
 	cut := beforeArmsCut(t, database, mode.served)
 	for _, kind := range []string{"issue", "ask", "message"} {
-		present := fmt.Sprintf("/api/v1/search/results?q=%s&kind=%s&limit=%d", beforeArmsWord, kind, api.SearchMaxLimitForTest)
+		present := fmt.Sprintf("/api/v1/search/results?q=%s&kind=%s&limit=%d", beforeArmsWord, kind, apiMoveSearch.SearchMaxLimitForTest)
 		for _, search := range []struct {
 			name, target string
 			whole        bool
@@ -818,15 +819,8 @@ func TestASearchBeforeTheVectorArmsRunNamesNoHiddenRow(t *testing.T) {
 	})
 }
 
-// A search that runs its meaning statement draws a plan's snippet from the text that its reader may
-// read, as a search by keywords alone does (TestCurrentBlockAndPastSearchConcealANowPrivatePlanBinding),
-// and so does a related check whose meaning stage answered: a need of an issue in a project made
-// private is gone from the snippet and its tree for a reader outside that project, and stays for a
-// reader inside. Control: the same answer holds an issue that shares no word with the query, so the
-// meaning statement drew the page.
-//
 //nolint:paralleltest // the document writer's staged schema setting is process-wide.
-func TestASearchByMeaningConcealsANowPrivatePlanBinding(t *testing.T) {
+func TestASearchByMeaningKeepsANowPrivatePlanBinding(t *testing.T) {
 	t.Cleanup(pmdoc.CreateStagedForTest())
 	const query, meant = "orrery", "Lantern keeping"
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{
@@ -858,19 +852,15 @@ func TestASearchByMeaningConcealsANowPrivatePlanBinding(t *testing.T) {
 		apitest.RequireTaken(t, "read "+path, response, http.StatusOK)
 		return response
 	}
-	check := func(t *testing.T, token string, seesPrivate bool) {
+	check := func(t *testing.T, token string) {
 		t.Helper()
 		requireSnippet := func(name, snippet, tree string) {
 			t.Helper()
 			for part, text := range map[string]string{"snippet": snippet, "snippet tree": tree} {
-				if !strings.Contains(text, prose) || !strings.Contains(text, publicRef) {
-					t.Errorf("%s: the %s lost the plan's prose or its visible need %q: %s", name, part, publicRef, text)
-				}
-				if seesPrivate && !strings.Contains(text, privateRef) {
-					t.Errorf("%s: the %s lost the need %q that its reader may read: %s", name, part, privateRef, text)
-				}
-				if !seesPrivate && (strings.Contains(text, producer) || strings.Contains(text, "hidden-input")) {
-					t.Errorf("%s: the %s names the need of a now private issue, %q: %s", name, part, privateRef, text)
+				for _, typed := range []string{prose, publicRef, privateRef} {
+					if !strings.Contains(text, typed) {
+						t.Errorf("%s: the %s lost %q, which the plan's author typed: %s", name, part, typed, text)
+					}
 				}
 			}
 		}
@@ -892,9 +882,9 @@ func TestASearchByMeaningConcealsANowPrivatePlanBinding(t *testing.T) {
 		}
 		requireSnippet("the related check", related.Related[at].Snippet, string(related.Related[at].SnippetTree))
 	}
-	t.Run("before-privacy-change", func(t *testing.T) { check(t, apitest.ScopedToken, true) })
+	t.Run("before-privacy-change", func(t *testing.T) { check(t, apitest.ScopedToken) })
 	rig.MakePrivate(t)
 	testserver.SettleServed(t, rig.Served)
-	t.Run("authorized-after-privacy-change", func(t *testing.T) { check(t, apitest.NamingToken, true) })
-	t.Run("outsider-after-privacy-change", func(t *testing.T) { check(t, apitest.ScopedToken, false) })
+	t.Run("authorized-after-privacy-change", func(t *testing.T) { check(t, apitest.NamingToken) })
+	t.Run("outsider-after-privacy-change", func(t *testing.T) { check(t, apitest.ScopedToken) })
 }
