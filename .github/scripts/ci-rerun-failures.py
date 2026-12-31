@@ -349,9 +349,6 @@ def prior_results(repository, run, attempt, client):
                         logs[job_id] = LogProblem(str(error), isinstance(error, UnusableTestEvidence))
                 record = logs[job_id]
                 if isinstance(record, LogProblem):
-                    if conclusion == 'cancelled' and not record.has_test_evidence:
-                        warnings[earlier].append(f'{label}: {record.message}')
-                        continue
                     raise Unreadable(record.message)
                 mismatch = None
                 if record.attempt > earlier:
