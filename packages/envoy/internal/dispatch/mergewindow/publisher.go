@@ -175,13 +175,17 @@ func (p *CheckPublisher) Publish(ctx context.Context, lease *pgxpool.Conn, repo 
 	if err != nil {
 		return PublishOutcome{}, err
 	}
+	pass := &publication{member: m, lease: lease, journal: j, appID: p.appID}
 	reads := publicationReadBudget{remaining: publicationReadsPerPass, appID: p.appID}
-	unread, observed := j.observePublications(e, ctx, lease, repo, owner, name, token, heads, rows, m.now, &reads)
+	unread, observed := j.observePublications(e, ctx, lease, repo, owner, name, func() string { return p.renew(e, pass) }, heads, rows, m.now, &reads)
+	pass.all = observed
+	if pass.stopped {
+		return PublishOutcome{RetryAt: pass.due}, pass.err
+	}
 	groups, err := liveGroupHeads(ctx, lease, repo, heads)
 	if err != nil {
 		return PublishOutcome{}, err
 	}
-	pass := &publication{member: m, lease: lease, all: observed, journal: j, appID: p.appID}
 	for _, post := range posts {
 		row := rows[post.Head]
 		if unread[post.Head] && (row.id == 0 || post.Conclusion == "success") {
@@ -234,7 +238,7 @@ func (p *CheckPublisher) Publish(ctx context.Context, lease *pgxpool.Conn, repo 
 	groupCreates, ordinaryCreates := pass.creates[:firstOrdinary], pass.creates[firstOrdinary:]
 	for _, writes := range [][]change{groupCreates, pass.patches, ordinaryCreates} {
 		for _, change := range writes {
-			if pass.stopped {
+			if p.renew(e, pass) == "" {
 				break
 			}
 			e.post(pass, change)
@@ -302,4 +306,18 @@ func (p *CheckPublisher) token(e *Evaluator, m *member) (string, time.Time, erro
 		e.mu.Unlock()
 	}
 	return token, time.Time{}, nil
+}
+
+func (p *CheckPublisher) renew(e *Evaluator, pass *publication) string {
+	if pass.stopped {
+		return ""
+	}
+	token, due, err := p.token(e, pass.member)
+	if err != nil {
+		pass.err = err
+		pass.stop(due)
+		return ""
+	}
+	pass.token = token
+	return token
 }
