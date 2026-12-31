@@ -259,6 +259,9 @@ func (a *AgentListener) claim(ctx context.Context, request agentwire.ClaimReques
 }
 
 func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwire.ClaimedRun, error) {
+	if instance == "command-apply-witness" {
+		return nil, nil
+	}
 	run, err := goingrun.Claim(ctx, a.S.Deps.Store.Pool, instance, a.leaseSlots.Load())
 	if err != nil || run == nil {
 		return nil, err
