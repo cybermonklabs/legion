@@ -213,6 +213,7 @@ go_deps.module_override(
     patch_strip = 1,
     patches = [
         "//patches:pg_query_go-parser-headers.patch",
+        "//patches:pg_query_go-thread-exit-key.patch",
         "//patches:pg_query_go-protobuf-without-native.patch",
     ],
     path = "github.com/pganalyze/pg_query_go/v6",
