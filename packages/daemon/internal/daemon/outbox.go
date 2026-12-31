@@ -3408,8 +3408,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				task.Entry = 0
 			}
 		}
-		// The outbox records the row of every start but a release restart's; a release restart's row is recorded by
-		// the machine's try that passes the custody read (supervise launchTries), so a refused restart leaves it.
 		if releaseStart == nil {
 			if r.beforeStartRecord != nil {
 				r.beforeStartRecord(ctx, row)
