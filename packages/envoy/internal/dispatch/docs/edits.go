@@ -2804,7 +2804,7 @@ func quoteInOneTextblock(tree *batchTree, field, quote string, occurrence *int) 
 }
 
 func findEditQuote(tree *batchTree, op model.EditOp) (r pmdoc.Range, at pmdoc.TextblockAt, spelled pmdoc.Spelling, byMarker bool, err error) {
-	r, spelled, byMarker, err = quoteInOneTextblock(tree, "find", op.Find, op.Occurrence)
+	r, spelled, byMarker, err = quoteInOneTextblock(tree, "find", op.With, op.Occurrence)
 	if err != nil {
 		return pmdoc.Range{}, pmdoc.TextblockAt{}, pmdoc.Spelling{}, false, err
 	}
