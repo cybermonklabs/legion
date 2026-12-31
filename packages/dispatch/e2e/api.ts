@@ -24,7 +24,15 @@ import {
   repoParams,
   routeUrl,
 } from "../web/src/api/paths";
-import type { Actor, AskRewriteAnswer, GatedStep } from "../web/src/api/types";
+import type {
+  Actor,
+  AskRewriteAnswer,
+  GatedStep,
+  Issue,
+  StatusChangeAnswer,
+  StatusChangeInput,
+  UpdateIssueInput,
+} from "../web/src/api/types";
 import { recordRepositoryIds } from "./fake-github-helpers";
 import { baseUrlOf } from "./harness-ports";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
@@ -468,22 +476,24 @@ export function getIssueEvents(
   );
 }
 
-export async function patchIssue(
-  key: string,
-  input: Body<"/api/v1/issues/{key}", "patch">,
-  options: ApiOptions = {}
-) {
-  const answer = await patch("/api/v1/issues/{key}", { body: input, params: { key } }, options);
+export async function patchIssue(key: string, input: UpdateIssueInput, options: ApiOptions = {}) {
+  const answer = await send<Issue>(
+    "/api/v2/issues/{key}",
+    "PATCH",
+    { body: input, params: { key } },
+    options
+  );
   if (typeof input.repo === "string") await recordRepositoryIds([input.repo]);
   return answer;
 }
 
-export function changeIssueStatus(
-  key: string,
-  input: Body<"/api/v1/issues/{key}/status-change", "post">,
-  options: ApiOptions = {}
-) {
-  return post("/api/v1/issues/{key}/status-change", { body: input, params: { key } }, options);
+export function changeIssueStatus(key: string, input: StatusChangeInput, options: ApiOptions = {}) {
+  return send<StatusChangeAnswer>(
+    "/api/v2/issues/{key}",
+    "PATCH",
+    { body: input, params: { key } },
+    options
+  );
 }
 
 export function recordCheckResult(
@@ -518,7 +528,7 @@ export function setNewIssueSettings(
 }
 
 export function getIssueCoverage(issue: string, options: ApiOptions = {}) {
-  return get("/api/v1/issues/{key}/coverage", { params: { key: issue } }, options);
+  return get("/api/v2/issues/{key}/coverage", { params: { key: issue } }, options);
 }
 
 export async function listIssues(project: string, options: ApiOptions = {}) {
@@ -635,8 +645,8 @@ export function listSessionAnswers(sessionID: string, options: ApiOptions = {}) 
   );
 }
 
-export async function createIssue(input: Body<"/api/v1/issues", "post">, options: ApiOptions = {}) {
-  const answer = await post("/api/v1/issues", { body: input }, options);
+export async function createIssue(input: Body<"/api/v2/issues", "post">, options: ApiOptions = {}) {
+  const answer = await post("/api/v2/issues", { body: input }, options);
   if (typeof input.repo === "string") await recordRepositoryIds([input.repo]);
   return answer;
 }
@@ -1126,11 +1136,11 @@ export function editArtifact(
 }
 
 export function claimIssue(issue: string, options: ApiOptions = {}) {
-  return post("/api/v1/issues/{key}/claim", { body: {}, params: { key: issue } }, options);
+  return put("/api/v2/issues/{key}/claim", { body: {}, params: { key: issue } }, options);
 }
 
 export function releaseClaim(issue: string, options: ApiOptions = {}) {
-  return del("/api/v1/issues/{key}/claim", { body: {}, params: { key: issue } }, options);
+  return del("/api/v2/issues/{key}/claim", { body: {}, params: { key: issue } }, options);
 }
 
 export function createMessage(

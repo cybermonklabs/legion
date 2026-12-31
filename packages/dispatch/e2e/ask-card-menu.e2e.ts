@@ -389,7 +389,7 @@ test("on an issue page 2 picks the card's second option with the card in hand, a
     page.on("request", (request) => {
       if (
         request.method() === "PATCH" &&
-        new URL(request.url()).pathname === `/api/v1/issues/${seeded.issueKey}`
+        new URL(request.url()).pathname === `/api/v2/issues/${seeded.issueKey}`
       ) {
         patches.push(request.postData() ?? "");
       }

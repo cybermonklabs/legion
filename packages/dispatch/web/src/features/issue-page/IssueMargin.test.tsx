@@ -1179,7 +1179,7 @@ test("each refusal of a blocked-by list is the page's sentence about the key it 
 
 // If this test fails because it is brittle, delete it.
 test("a blocked-by list that would make a loop is the page's sentence about the issue it names", () => {
-  const refused = (error: string) => new ApiError(409, { code: "DEPENDENCY_CYCLE", error });
+  const refused = (error: string) => new ApiError(409, { code: "ISSUE_CYCLE", error });
   expect(
     blockedByRefusal(
       refused("CORE-1 would wait on itself through blocked_by and parent links"),
@@ -3450,7 +3450,7 @@ test("the last priority removed by a write that may have been made hands the foc
   getIssue.mockResolvedValue(advancingEvals(4));
   patchIssue
     .mockImplementationOnce((_key, _input, bounds) => {
-      bounds.sent?.({ method: "PATCH", path: "/api/v1/issues/CORE-1" });
+      bounds.sent?.({ method: "PATCH", path: "/api/v2/issues/CORE-1" });
       return Promise.reject(
         new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
       );
@@ -5299,7 +5299,7 @@ test("a parent Dispatch refuses is said in the Parent row with Dispatch's reason
   const { patchIssue, restore } = stubIssueApi();
   const reason = "would create a cycle: CORE-1 → CORE-9 → CORE-1";
   patchIssue.mockImplementationOnce(() =>
-    Promise.reject(new ApiError(409, { code: "PARENT_INPUT", error: reason }))
+    Promise.reject(new ApiError(409, { code: "ISSUE_CYCLE", error: reason }))
   );
   const { unmount } = renderDetails();
 

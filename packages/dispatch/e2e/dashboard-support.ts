@@ -123,7 +123,7 @@ export function namedByR8(seed: DashboardSeed, method: string, sent: URL): boole
     case `${issue}/handoffs`:
     case `${issue}/legion`:
     case `${issue}/decisions`:
-    case `${issue}/coverage`:
+    case `/api/v2/issues/${seed.key}/coverage`:
     case `${issue}/summary`:
       return query === "";
     case `${issue}/results`:
@@ -192,10 +192,11 @@ export function olderOf(rounds: RoundIds, step: Step): readonly string[] {
 
 function expectIssueReadsOnce(reads: ApiRequests, key: string): void {
   const issue = `/api/v1/issues/${key}`;
+  const ofIssue = new RegExp(`^/api/v[12]/issues/${literal(key)}(?:/|$)`);
   const sent = new Map<string, number>();
   for (const read of reads.requests) {
     const { pathname } = new URL(read.path, "http://dashboard");
-    if (pathname !== issue && !pathname.startsWith(`${issue}/`)) continue;
+    if (!ofIssue.test(pathname)) continue;
     const group = `${read.method} ${read.path}`;
     sent.set(group, (sent.get(group) ?? 0) + 1);
   }

@@ -32,7 +32,7 @@ function nextWrite(page: Page, key: string): Promise<Response> {
   return page.waitForResponse(
     (response) =>
       response.request().method() === "PATCH" &&
-      new URL(response.url()).pathname === `/api/v1/issues/${key}`
+      new URL(response.url()).pathname === `/api/v2/issues/${key}`
   );
 }
 
@@ -44,12 +44,12 @@ async function expectTaken(written: Promise<Response>, body: { due_date: string 
 
 function writesOf(requests: ApiRequests, key: string): number {
   return requests.requests.filter(
-    (request) => request.method === "PATCH" && request.path === `/api/v1/issues/${key}`
+    (request) => request.method === "PATCH" && request.path === `/api/v2/issues/${key}`
   ).length;
 }
 
 async function refuseDueDates(page: Page, key: string): Promise<void> {
-  await page.route(`**/api/v1/issues/${key}`, (route) =>
+  await page.route(`**/api/v2/issues/${key}`, (route) =>
     route.request().method() === "PATCH"
       ? route.fulfill({
           body: JSON.stringify({ code: "DUE_DATE_INPUT", error: SERVER_REFUSAL }),

@@ -107,7 +107,7 @@ function headerStatus(page: Page): Locator {
 }
 
 async function queueBehindAHeldStatus(page: Page, issue: string, label: string): Promise<void> {
-  await page.route(`**/api/v1/issues/${issue}`, (route) => {
+  await page.route(`**/api/v2/issues/${issue}`, (route) => {
     const request = route.request();
     if (request.method() === "PATCH" && request.postData()?.includes('"status"')) return;
     return route.fallback();
@@ -210,7 +210,8 @@ test("a write whose key has expired stops and offers a new write @webkit @firefo
   await createProject({ key: "KW", name: "Keyed writes" });
   const issue = await createIssue({ project: "KW", title: "A key that runs out" });
   const before = (await getIssue(issue.key)).status;
-  const path = `/api/v1/issues/${issue.key}`;
+  const issuePath = `/api/v2/issues/${issue.key}`;
+  const commentsPath = `/api/v1/issues/${issue.key}/comments`;
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -218,10 +219,10 @@ test("a write whose key has expired stops and offers a new write @webkit @firefo
     page.on("request", (request) => {
       const { pathname } = new URL(request.url());
       const write = request.method() === "PATCH" || request.method() === "POST";
-      if (write && pathname.startsWith(path)) attempts.push(pathname);
+      if (write && (pathname === issuePath || pathname === commentsPath)) attempts.push(pathname);
     });
-    await outage(page, `**${path}`, "PATCH");
-    await outage(page, `**${path}/comments`, "POST");
+    await outage(page, `**${issuePath}`, "PATCH");
+    await outage(page, `**${commentsPath}`, "POST");
     await page.clock.install();
     await page.goto(`/issues/${issue.key}/conversation`);
     await pickFromList(headerStatus(page), "Todo");
@@ -261,7 +262,7 @@ test("a status change whose answer is lost survives a reload, lands once, and th
 }) => {
   await createProject({ key: "KW", name: "Keyed writes" });
   const issue = await createIssue({ project: "KW", title: "A status once" });
-  const path = `/api/v1/issues/${issue.key}`;
+  const path = `/api/v2/issues/${issue.key}`;
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -837,7 +838,7 @@ test("a sign-out confirmed with a write queued behind a held one sends nothing a
     const tabs: Page[] = [];
     for (const issue of issues) {
       const page = await alice.newPage();
-      const path = `/api/v1/issues/${issue.key}`;
+      const path = `/api/v2/issues/${issue.key}`;
       page.on("dialog", (dialog) => {
         if (dialog.type() === "confirm") confirmedAt ??= Date.now();
         void dialog.accept();
@@ -890,7 +891,7 @@ for (const landed of [false, true]) {
     await createProject({ key: "KW", name: "Keyed writes" });
     const issue = await createIssue({ project: "KW", title: "Held for a sign-out" });
     const before = await getIssue(issue.key);
-    const path = `/api/v1/issues/${issue.key}`;
+    const path = `/api/v2/issues/${issue.key}`;
     const alice = testInfo.project.name.startsWith("chromium-plain-http")
       ? await asPlainHttpUser(browser, "alice")
       : await asUser(browser, "alice");
@@ -974,7 +975,7 @@ test("alice's write queued behind her held one sends nothing once bob signs in f
   await createProject({ key: "KW", name: "Keyed writes" });
   const issue = await createIssue({ project: "KW", title: "Alice's line" });
   const before = await getIssue(issue.key);
-  const path = `/api/v1/issues/${issue.key}`;
+  const path = `/api/v2/issues/${issue.key}`;
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -1090,7 +1091,7 @@ test("a write pending for alice is dropped when bob signs in from another tab, a
   await createProject({ key: "KW", name: "Keyed writes" });
   const issue = await createIssue({ project: "KW", title: "Alice's change" });
   const before = (await getIssue(issue.key)).status;
-  const path = `/api/v1/issues/${issue.key}`;
+  const path = `/api/v2/issues/${issue.key}`;
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -1147,7 +1148,7 @@ test("the pending changes list makes no unnamed Tab stop @firefox", async ({ bro
   const page = await alice.newPage();
   try {
     await page.setViewportSize({ height: 800, width: 1280 });
-    await page.route("**/api/v1/issues/KW-*", async (route) => {
+    await page.route("**/api/v2/issues/KW-*", async (route) => {
       if (route.request().method() === "PATCH") {
         await route.fulfill({ json: { error: "Move refused" }, status: 403 });
       } else {

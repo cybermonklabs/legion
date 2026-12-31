@@ -38,7 +38,6 @@ function bodyRows(table: HTMLElement): string[][] {
 
 test("the Steps tab draws each task's runs as a table, a running run as running", async () => {
   const tab = renderTab(async () => ({
-    issue: "CORE-1",
     tasks: [
       {
         document: null,
@@ -98,7 +97,6 @@ test("the Steps tab draws each task's runs as a table, a running run as running"
 
 test("the Steps tab names each run's last model, its set model and the models that answered", async () => {
   const tab = renderTab(async () => ({
-    issue: "CORE-1",
     tasks: [
       {
         document: null,
@@ -144,7 +142,6 @@ const HEAD_Y = "b2c3d4e5f60718293a4b5c6d7e8f9012345678a1";
 
 test("the Steps tab draws each run's commits, and marks a fix with the check it fixes", async () => {
   const tab = renderTab(async () => ({
-    issue: "CORE-1",
     tasks: [
       {
         document: null,
@@ -189,7 +186,6 @@ test("the Steps tab draws each run's commits, and marks a fix with the check it 
 
 test("the Steps tab draws each of two tasks as its own table, with its own runs", async () => {
   const tab = renderTab(async () => ({
-    issue: "CORE-1",
     tasks: [
       {
         document: null,
@@ -245,7 +241,6 @@ test("the Steps tab draws each of two tasks as its own table, with its own runs"
 
 test("the Steps tab shows the variant of the issue above its tasks, and none where none is named", async () => {
   const drawn = renderTab(async () => ({
-    issue: "CORE-1",
     tasks: [
       {
         document: null,
@@ -274,7 +269,6 @@ test("the Steps tab shows the variant of the issue above its tasks, and none whe
   }
 
   const plain = renderTab(async () => ({
-    issue: "CORE-1",
     tasks: [
       { document: null, needs: null, steps: [record({ id: "implement-1" })], task: "default" },
     ],
@@ -289,7 +283,6 @@ test("the Steps tab shows the variant of the issue above its tasks, and none whe
 
 test("the Steps tab shows each run's own start and end, as a clock and calendar read them", async () => {
   const tab = renderTab(async () => ({
-    issue: "CORE-1",
     tasks: [
       {
         document: null,
@@ -317,7 +310,6 @@ test("the Steps tab shows each run's own start and end, as a clock and calendar 
 
 test("the Steps tab draws each step of the plan with its state, and each task's needs", async () => {
   const tab = renderTab(async () => ({
-    issue: "CORE-1",
     tasks: [
       {
         document: null,
@@ -375,7 +367,7 @@ test("the Steps tab draws each step of the plan with its state, and each task's 
 });
 
 test("a legacy Steps address shows the Other task runs empty state when there are no runs", async () => {
-  const tab = renderTab(async () => ({ issue: "CORE-1", tasks: [] }));
+  const tab = renderTab(async () => ({ tasks: [] }));
   try {
     const empty = await screen.findByRole("region", { name: "Other task runs empty state" });
     expect(empty.textContent).toBe("No runs for tasks without a Plan card.");
@@ -401,7 +393,6 @@ test("the Steps tab says what failed when the read fails, and reads again on Ret
       expect(screen.queryByRole("region", { name: "Other task runs empty state" })).toBeNull();
 
       answer = async () => ({
-        issue: "CORE-1",
         tasks: [
           { document: null, needs: null, steps: [record({ id: "implement-1" })], task: "default" },
         ],

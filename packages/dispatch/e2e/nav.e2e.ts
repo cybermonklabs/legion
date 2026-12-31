@@ -41,7 +41,7 @@ test("sidebar shows Inbox, Pinned, one row per project with its open-ask badge, 
     }
     if (
       request.method() === "GET" &&
-      url.pathname.startsWith("/api/v1/issues/") &&
+      /^\/api\/v[12]\/issues\//.test(url.pathname) &&
       !url.pathname.endsWith("/subscribers")
     ) {
       issueRequests.push(url.pathname);

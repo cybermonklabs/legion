@@ -118,7 +118,7 @@ test("a drag past the first page keeps its rank on reload, and search narrows bo
   const patch = page.waitForResponse(
     (response) =>
       response.request().method() === "PATCH" &&
-      new URL(response.url()).pathname === "/api/v1/issues/RANK-1"
+      new URL(response.url()).pathname === "/api/v2/issues/RANK-1"
   );
   await mouseDrag(page, source, neighbour, 4);
   expect((await patch).status()).toBe(200);
