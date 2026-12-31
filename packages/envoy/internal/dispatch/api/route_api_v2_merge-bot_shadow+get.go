@@ -16,6 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Description: "The merge bot's print-only report for repo (owner/name) on day (YYYY-MM-DD, UTC), beside GitHub's merge-group runs. " +
 			"The report includes the day's recorded groups, queue reads and outcomes of pull-request heads, oldest first. " +
 			"Each group records the fixed maximum size N for its pass from DISPATCH_MERGE_BOT_GROUP_SIZES. " +
+			"A pull request whose head, delivery or rank names an issue of a project the caller cannot see keeps its number, head and verdict: its rank says only whether it has an issue, its check is empty and its test null. A run's tests are empty when its cause names such a pull request, or names none while its members hold one or are unknown. " +
 			"Runs are merge-group runs of .github/workflows/ci.yaml created on the day, oldest first, read from GitHub on every call. " +
 			"Each run's members come from the first queue read that holds its merge group and whose entry positions neither repeat nor skip, on that day or a neighbouring day. " +
 			"Without such a read, membership is null and unknown. Each member includes its recorded outcome. " +

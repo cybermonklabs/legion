@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  While a project is private, the merge bot's pages give no issue key, check or test name of its pull requests to a person who does not see the project, also where the merge bot had not read the pull request's rank.
+  The number, the head and the reason stay.
+time: 2026-12-31T02:55:00Z
+custom:
+  Issue: INFRA-10020
