@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/http"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -728,7 +729,7 @@ func TestInvocationRefusalSchemasAcceptStepsOnlyOnV2KeyedWrites(t *testing.T) {
 				{prefix + "/issues/{key}", "patch", "409", `{"code":"PARENT_STATUS_CONFLICT","error":"refused","issues":[],"changed":[]}`, true},
 				{prefix + "/issues/{key}", "get", "default", `{"code":"ISSUE_NOT_FOUND","error":"refused"}`, false},
 			} {
-				schema, err := contract.CompileAt("paths", row.path, row.method, "responses", row.status, "content", "application/json", "schema")
+				schema, err := contract.CompileAt("paths", row.path, row.method, "responses", row.status, "content", apirefusal.ProblemContentType, "schema")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -736,28 +737,29 @@ func TestInvocationRefusalSchemasAcceptStepsOnlyOnV2KeyedWrites(t *testing.T) {
 				if err := json.Unmarshal([]byte(row.body), &body); err != nil {
 					t.Fatal(err)
 				}
+				body["type"], body["title"], body["status"], body["detail"] = "about:blank", "Refused", float64(http.StatusConflict), body["error"]
 				if err := schema.Validate(body); err != nil {
 					t.Fatalf("%s %s %s without steps: %v", row.method, row.path, row.status, err)
 				}
-				body["steps"] = []any{map[string]any{"key": "note", "state": "answered", "status": float64(201)}}
+				body["invocation_steps"] = []any{map[string]any{"key": "note", "state": "answered", "status": float64(201)}}
 				err = schema.Validate(body)
 				if row.keyed {
 					if err != nil {
 						t.Errorf("%s %s %s rejects durable steps: %v", row.method, row.path, row.status, err)
 					}
-					body["steps"] = []any{map[string]any{"key": "note", "state": "recovered", "status": nil}}
+					body["invocation_steps"] = []any{map[string]any{"key": "note", "state": "recovered", "status": nil}}
 					if err := schema.Validate(body); err != nil {
 						t.Errorf("%s %s rejects a nullable stored status: %v", row.method, row.path, err)
 					}
-					body["steps"] = []any{map[string]any{"key": "note", "state": "answered", "status": float64(201), "response": "private"}}
+					body["invocation_steps"] = []any{map[string]any{"key": "note", "state": "answered", "status": float64(201), "response": "private"}}
 					if err := schema.Validate(body); err == nil {
 						t.Errorf("%s %s accepts private step members", row.method, row.path)
 					}
-					body["steps"] = nil
+					body["invocation_steps"] = nil
 					if err := schema.Validate(body); err == nil {
 						t.Errorf("%s %s accepts null steps rather than an array", row.method, row.path)
 					}
-					delete(body, "steps")
+					delete(body, "invocation_steps")
 					body["unexpected"] = true
 					if err := schema.Validate(body); err == nil {
 						t.Errorf("%s %s no longer closes its refusal object", row.method, row.path)
