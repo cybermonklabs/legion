@@ -15,7 +15,7 @@ paths:
   .github/workflows/{alpine-tools-mirror,dispatch-ci-inputs,release}.yaml:
     ignore:
       - 'unexpected key "cache-mode" for "workflow" section'
-  .github/workflows/{release,worker-image,release-envoy-listener,release-envoy-infra,aws-provider}.yaml:
+  .github/workflows/{release,worker-image,release-envoy-listener,release-envoy-infra,aws-provider,tool-mirrors}.yaml:
     ignore:
       - 'unexpected key "queue" for "concurrency" section'
   .github/workflows/ci-replaced-head.yaml:
