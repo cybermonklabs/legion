@@ -76,6 +76,9 @@ func TestTheNearCopyGateScoresWithThePlanForItsValuesOnEveryRun(t *testing.T) {
 	if err != nil {
 		t.Fatalf("take a connection for the corpus's plans: %v", err)
 	}
+	if _, err := connection.Exec(ctx, "set enable_bitmapscan = off"); err != nil {
+		t.Fatalf("disable the word probe for the fault control: %v", err)
+	}
 	var raw []byte
 	if err := connection.QueryRow(ctx, "explain (format json) "+core.DuplicateScoreQueryForTest, arguments...).Scan(&raw); err != nil {
 		t.Fatalf("explain the scoring statement with its values: %v", err)
