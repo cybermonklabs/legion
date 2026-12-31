@@ -6,6 +6,7 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
@@ -39,6 +40,21 @@ func ArtifactUploadMediaType(r *http.Request) ArtifactUploadMedia {
 		return ArtifactUploadMedia{Refusal: Errorf(apicode.ArtifactInput, "artifact input must be JSON or multipart")}
 	}
 	return ArtifactUploadMedia{RequestType: requestType}
+}
+
+// MultipartBoundary is the boundary that net/http reads the first upload's form with.
+// mime.ParseMediaType decodes boundary*= and boundary*0= into boundary, and net/http passes over both,
+// so each * is escaped, which makes them parameters of another name.
+func MultipartBoundary(contentType string) (string, error) {
+	_, parameters, err := mime.ParseMediaType(strings.NewReplacer("%", "%25", "*", "%2A").Replace(contentType))
+	if err != nil {
+		return "", err
+	}
+	boundary, set := parameters["boundary"]
+	if !set {
+		return "", http.ErrMissingBoundary
+	}
+	return strings.NewReplacer("%25", "%", "%2A", "*").Replace(boundary), nil
 }
 
 func (s *Server) PrepareArtifactUpload(w http.ResponseWriter, r *http.Request, prepared *ArtifactUploadPreparation, media ArtifactUploadMedia) {

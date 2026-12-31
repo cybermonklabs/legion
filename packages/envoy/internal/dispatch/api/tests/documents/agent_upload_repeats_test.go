@@ -762,6 +762,10 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 			body: badMultipartActor, message: "invalid multipart actor",
 		},
 		{
+			name: "media-multipart-numbered-boundary", contentType: "multipart/form-data; boundary=agent-parser-error; boundary*0=other", code: "INVALID_JSON",
+			body: badMultipartActor, message: "invalid multipart actor",
+		},
+		{
 			name: "multipart-text-budget-own", contentType: overTextType, code: "CAP_EXCEEDED",
 			body: overTextOwn, status: http.StatusRequestEntityTooLarge,
 		},

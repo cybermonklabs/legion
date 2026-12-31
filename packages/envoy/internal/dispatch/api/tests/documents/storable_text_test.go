@@ -251,6 +251,7 @@ func TestAReadRefusesANulInItsParameters(t *testing.T) {
 		{"/api/v1/issues/" + issue.Key + "/artifacts/" + nulPath, "path parameter slug"},
 		{"/api/v1/issues?label=" + nulPath, "query parameter label"},
 		{"/api/v1/search?q=" + nulPath + "cd", "query parameter q"},
+		{"/api/v1/issues?x%00y=v", `query parameter x\u0000y`},
 	} {
 		t.Run(row.target, func(t *testing.T) {
 			response := apitest.DispatchRequest(t, handler, http.MethodGet, row.target, nil, "alice")
@@ -300,13 +301,6 @@ func TestCallerTextThatIsNotUTF8IsRefused(t *testing.T) {
 // A refusal names the field it refuses without sending the caller's U+0000 back: a query parameter
 // whose own name holds one is named with the six characters \u0000, as a JSON member name holding
 // one is.
-func TestARefusalSendsBackNoNul(t *testing.T) {
-	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?x%00y=v", nil, "alice")
-	apitest.AssertRefusal(t, "read with a query parameter named x\\u0000y", response.Code, response.Body.Bytes(), "NUL_CHARACTER", `query parameter x\u0000y`)
-}
-
 // A credential decision's or lookup's typed code is relayed to the secrets broker, which reads it
 // against its own PostgreSQL, and Dispatch is the only caller of those routes: a code holding a NUL
 // is refused here and never relayed.

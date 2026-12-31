@@ -945,6 +945,61 @@ func TestAMultipartRetryUnderANewBoundaryIsARepeat(t *testing.T) {
 	}
 }
 
+func TestAMultipartRepeatIsKnownByTheBoundaryItsFormIsReadWith(t *testing.T) {
+	t.Parallel()
+	form := func(boundary, name string) string {
+		return "--" + boundary + "\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\n" + name + "\r\n--" + boundary + "--\r\n"
+	}
+	type upload struct{ contentType, body string }
+	for _, test := range []struct {
+		name          string
+		first, second upload
+		repeats       bool
+	}{
+		{
+			"the same form under a new boundary",
+			upload{"multipart/form-data; boundary=first; boundary*=utf-8''other", form("first", "notes.bin")},
+			upload{"multipart/form-data; boundary=second; boundary*=utf-8''other", form("second", "notes.bin")},
+			true,
+		},
+		{
+			"the same body under another boundary",
+			upload{"multipart/form-data; boundary=first; boundary*=utf-8''first", form("first", "notes.bin") + form("second", "other.bin")},
+			upload{"multipart/form-data; boundary=second; boundary*=utf-8''first", form("first", "notes.bin") + form("second", "other.bin")},
+			false,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewKeyedRigAt(t, "/api/v1/issues/{key}/artifacts", func(run int32, w http.ResponseWriter, _ *http.Request) {
+				core.WriteJSON(w, http.StatusCreated, map[string]any{"run": run})
+			})
+			send := func(sent upload) *httptest.ResponseRecorder {
+				request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/KEYS-1/artifacts", strings.NewReader(sent.body))
+				request.Header.Set("Content-Type", sent.contentType)
+				request.Header.Set("X-Dispatch-User", "alice")
+				request.Header.Set(contracts.IdempotencyKeyHeader, "upload-1")
+				response := httptest.NewRecorder()
+				rig.Handler.ServeHTTP(response, request)
+				return response
+			}
+			if first := send(test.first); first.Code != http.StatusCreated || apitest.Replayed(first) {
+				t.Fatalf("first: status=%d replayed=%v body=%s, want a write", first.Code, apitest.Replayed(first), first.Body.String())
+			}
+			second := send(test.second)
+			if test.repeats {
+				if second.Code != http.StatusCreated || !apitest.Replayed(second) {
+					t.Fatalf("second: status=%d replayed=%v body=%s, want the first answer", second.Code, apitest.Replayed(second), second.Body.String())
+				}
+				return
+			}
+			if code, _ := testserver.RefusalOf(t, second); second.Code != http.StatusUnprocessableEntity || code != contracts.IdempotencyKeyReused {
+				t.Fatalf("second: status=%d body=%s, want 422 %s", second.Code, second.Body.String(), contracts.IdempotencyKeyReused)
+			}
+		})
+	}
+}
+
 func TestBoundaryMaskFindsABoundaryAcrossWrites(t *testing.T) {
 	t.Parallel()
 	body := "--BOUNDARY\r\nfield\r\n--BOUNDARY--\r\n"
