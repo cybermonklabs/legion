@@ -493,7 +493,7 @@ func refuseTooLargeToPublish(w http.ResponseWriter, d *listenerDeps, record *req
 	if item.Source == "dispatch" || item.Role != "" {
 		tooLarge = d.client.SessionCopyTooLarge
 	}
-	err := tooLarge(item, msgID)
+	err := d.tooLargeToPublish(item, msgID, tooLarge)
 	if err == nil {
 		return false
 	}
@@ -505,6 +505,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		r = authorizeMailRequest(r, d)
 		record, w := beginMessageRoute(w, r, logger, sendRoute)
+		record.finishedBodyRefused = d.finishedBodyRefused
 		if r.Method != http.MethodPost {
 			record.refuse(w, http.StatusMethodNotAllowed, outcomeInvalidRequest, "method not allowed")
 			return
@@ -779,7 +780,8 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			if repeat == nil {
 				handed, stored, duplicate, answered := d.handoff.handOffSend(ctx, w, logger, record, sender, &item, legionHandoffTarget{
 					session: targetSession, stampSender: true,
-					optedOut: optedOutOfHandoff(body) || request.ConnectedOnly || verdict != sessionStopped, read: &entryRead,
+					checkFinishedBody: d.stampedTooLarge,
+					optedOut:          optedOutOfHandoff(body) || request.ConnectedOnly || verdict != sessionStopped, read: &entryRead,
 					hold: hold, msgID: keyed, unseen: sought.unseen,
 				})
 				repeat = stored
@@ -833,6 +835,13 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 					slog.String("session_id", recipientSession), slog.String("error", probeErr.Error()))
 			}
 			verdict = judgeSession(sessionReading{standing: true, heard: heard, modeless: len(target.Capabilities) == 0, alias: aliasTarget})
+		}
+		if repeat == nil {
+			if err := d.stampedTooLarge(item); err != nil {
+				wake()
+				record.refuseBusUnavailable(w, err)
+				return
+			}
 		}
 		state, lastSeen := verdict.state(), target.UpdatedAt
 		if !hasEntry {
@@ -1119,6 +1128,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		r = authorizeMailRequest(r, d)
 		arrived := d.clk().Now()
 		record, w := beginMessageRoute(w, r, logger, publishRoute)
+		record.finishedBodyRefused = d.finishedBodyRefused
 		if r.Method != http.MethodPost {
 			record.refuse(w, http.StatusMethodNotAllowed, outcomeInvalidRequest, "method not allowed")
 			return
@@ -1334,6 +1344,10 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			recipients, connected = recipientCounts(r.Context(), d, item.Topic, item.SourceSession, jetStream)
 		}
 		item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, item.SourceSession, contracts.SubjectProjects(item.Topic)...)
+		if err := d.stampedTooLarge(item); err != nil {
+			record.refuseBusUnavailable(w, err)
+			return
+		}
 		if reportsPublishBusCalls() {
 			logger.Info("listener publish entering bus call", slog.String("topic", item.Topic))
 		}

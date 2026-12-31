@@ -16,9 +16,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type standInReader struct {
@@ -173,4 +175,65 @@ func cutTheDuplicateWindow(js natsgo.JetStreamContext, config natsgo.StreamConfi
 		}
 	}
 	return nil
+}
+
+func TestAStoredDuplicateRefusesForgedFrames(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, subject, data string }{
+		{"agent_names_role", "notifications.agent.INFRA.ses_duplicate", `{"topic":"notifications.role.INFRA.reviewer","dedupe_key":"duplicate"}`},
+		{"team_unreadable_role", "notifications.team.a", `{"topic":"notifications.team.b","role":7,"dedupe_key":"duplicate"}`},
+		{"team_doubled_topic", "notifications.team.a", `{"topic":"notifications.team.a","Topic":"notifications.role.INFRA.reviewer","dedupe_key":"duplicate"}`},
+		{"team_doubled_dedupe_key", "notifications.team.a", `{"topic":"notifications.team.a","dedupe_key":"another","dedupe_key":"duplicate"}`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			reader := &standInReader{stored: &bus.StoredMessage{Subject: row.subject, Sequence: 7, Data: []byte(row.data)}}
+			held, _, err := storedCopy(t.Context(), reader, row.subject, contracts.Envelope{DedupeKey: "duplicate"}, 7)
+			if !errors.Is(err, errStoredCopyUnread) || !strings.Contains(err.Error(), "forged_topic") || held.DedupeKey != "" {
+				t.Fatalf("stored duplicate door: got %+v, %v; want errStoredCopyUnread naming forged_topic and no envelope", held, err)
+			}
+		})
+	}
+}
+
+func TestAKeyedRepeatRefusesForgedFrames(t *testing.T) {
+	t.Parallel()
+	const target = "ses_keyed_duplicate"
+	subject := contracts.AgentSubject("INFRA", target)
+	item := contracts.Envelope{Topic: subject, DedupeKey: "duplicate"}
+	handoff, err := json.Marshal(listenerwire.LegionHandoff{OriginalTopic: subject, TargetSession: target, Project: "infra", Envelope: item})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handoffSubject := listenerwire.LegionHandoffSubject("infra", target)
+	doubledEnvelope := `{"topic":"` + subject + `","dedupe_key":"another","Dedupe_Key":"duplicate"}`
+	doubledHandoff := `{"original_topic":"` + subject + `","target_session":"` + target + `","project":"infra","envelope":` + doubledEnvelope + `}`
+	typedTwinHandoff := `{"original_topic":"` + subject + `","target_session":"` + target + `","project":"infra","envelope":{"topic":"` + subject + `","dedupe_key":"duplicate","Dedupe_Key":7}}`
+	for _, row := range []struct {
+		name, subject, data, refusal string
+	}{
+		{"agent_names_role", subject, `{"topic":"notifications.role.INFRA.reviewer","dedupe_key":"duplicate"}`, copyrules.ForgedTopic},
+		{"agent_doubled_topic", subject, `{"topic":"` + subject + `","Topic":"notifications.role.INFRA.reviewer","dedupe_key":"duplicate"}`, copyrules.ForgedTopic},
+		{"agent_doubled_dedupe_key", subject, `{"topic":"` + subject + `","dedupe_key":"another","dedupe_key":"duplicate"}`, copyrules.ForgedTopic},
+		{"handoff_doubled_dedupe_key", handoffSubject, doubledHandoff, `holds dedupe key "another"`},
+		{"control:_the_stored_copy", subject, `{"topic":"` + subject + `","dedupe_key":"duplicate"}`, ""},
+		{"control:_the_stored_handoff", handoffSubject, string(handoff), ""},
+		{"control:_a_stored_handoff_whose_envelope_adds_a_typed_case_twin", handoffSubject, typedTwinHandoff, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			reader := &standInReader{stored: &bus.StoredMessage{Subject: row.subject, Sequence: 7, Data: []byte(row.data)}}
+			repeat, err := readKeyedCopy(t.Context(), reader, item, 7)
+			if row.refusal != "" {
+				if !errors.Is(err, errStoredCopyUnread) || !strings.Contains(err.Error(), row.refusal) || repeat != nil {
+					t.Fatalf("keyed repeat door: got %+v, %v; want errStoredCopyUnread naming %s and no repeat", repeat, err, row.refusal)
+				}
+				return
+			}
+			if err != nil || repeat == nil || repeat.held.Topic != subject || repeat.held.DedupeKey != item.DedupeKey || (repeat.handoff != nil) != (row.subject != subject) {
+				t.Fatalf("keyed repeat of the %s: got %+v, %v; want its envelope on %s with key %s", row.name, repeat, err, subject, item.DedupeKey)
+			}
+		})
+	}
+	if _, refusal := copyrules.ReadStoredFrame(handoffSubject, []byte(doubledEnvelope)); refusal != "" {
+		t.Errorf("the stored-frame door refuses the doubled envelope on %s with %s; want it admitted, so that only the envelope's exact keys refuse the hand-off", handoffSubject, refusal)
+	}
 }

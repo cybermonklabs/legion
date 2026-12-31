@@ -248,7 +248,7 @@ const privateProjectsUnknownLogEvery = 30 * time.Second
 
 const privateProjectsUnknownLine = "listener holds no list of private projects it may act on"
 
-const privateProjectsAbsentLine = "listener finds no synced list of private projects: it reads no project as private until Dispatch writes one"
+const privateProjectsAbsentLine = "listener finds no synced list of private projects: until Dispatch writes one, it reads no project as private and holds Slack messages"
 
 const privateProjectsFoundLine = "listener found the bucket of private projects: it holds each broker token to the private projects it names"
 
@@ -347,6 +347,11 @@ func (p *privateProjects) absent() int64 {
 	return 0
 }
 
+func (p *privateProjects) present() bool {
+	view := p.fresh()
+	return view != nil && !view.absent
+}
+
 func (p *privateProjects) run(ctx context.Context, ticks <-chan time.Time) {
 	for {
 		select {
@@ -427,7 +432,7 @@ func (p *privateProjects) recordAbsent(err error, asked time.Time) {
 	if last == nil || !last.absent {
 		p.logger.Warn(privateProjectsAbsentLine,
 			slog.String("bucket", bus.PrivateProjectsBucket),
-			slog.String("effect", "no project is private on this listener until Dispatch writes a synced list; envoy_private_projects_absent reads 1"),
+			slog.String("effect", "until Dispatch writes a synced list, no project is private on this listener and Slack messages wait for every session; the stream drops one that still waits after 72 hours, and its session is not told; envoy_private_projects_absent reads 1"),
 			slog.String("error", err.Error()))
 	}
 }

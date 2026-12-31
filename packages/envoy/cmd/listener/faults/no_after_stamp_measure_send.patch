@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/api.go
++++ b/packages/envoy/cmd/listener/api.go
+@@ -837,7 +837,7 @@
+ 			verdict = judgeSession(sessionReading{standing: true, heard: heard, modeless: len(target.Capabilities) == 0, alias: aliasTarget})
+ 		}
+ 		if repeat == nil {
+-			if err := d.stampedTooLarge(item); err != nil {
++			if err := error(nil); err != nil {
+ 				wake()
+ 				record.refuseBusUnavailable(w, err)
+ 				return
