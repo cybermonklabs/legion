@@ -332,7 +332,6 @@ interface CoverageWalk {
 }
 
 interface KeptCoverage extends CoverageWalk {
-  readonly revision: number;
   readonly source: WeakRef<readonly unknown[]>;
   stale: boolean;
 }
@@ -2164,7 +2163,6 @@ export class AgentStreamPublisher {
     if (
       kept === undefined ||
       kept.stale ||
-      kept.revision !== this.#historyRevision ||
       kept.source.deref() !== messages ||
       messages.length < kept.read
     ) {
@@ -2172,7 +2170,6 @@ export class AgentStreamPublisher {
         borrowed: new Set(),
         found: new Map(),
         read: 0,
-        revision: this.#historyRevision,
         source: new WeakRef(messages),
         stale: false,
         walk: transcriptWalk(),
