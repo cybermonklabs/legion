@@ -121,6 +121,13 @@ func (s *Postgres) OpenDefects(ctx context.Context, tx pgx.Tx, issue string) ([]
 		"select "+defectColumns+" from defects where issue = $1 and "+openDefect+" order by id", issue)
 }
 
+// LiveDefects reads the issue's open defects and its live unmerged_head reasons, which the merge of
+// the change that carried them leaves live: every defect a withdrawal can name.
+func (s *Postgres) LiveDefects(ctx context.Context, tx pgx.Tx, issue string) ([]Defect, error) {
+	return queryDefects(ctx, tx, fmt.Sprintf("read the live defects of %s", issue),
+		"select "+defectColumns+" from defects where issue = $1 and (("+openDefect+") or "+liveUnmergedHead+") order by id", issue)
+}
+
 func (s *Postgres) CarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]UnmergedHead, error) {
 	if generation > maxInt64 {
 		return nil, fmt.Errorf("read carried task heads of %s: generation %d does not fit a bigint", issue, generation)

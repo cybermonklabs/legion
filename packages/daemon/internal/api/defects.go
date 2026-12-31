@@ -203,7 +203,7 @@ func (s *server) refuseUnheldDefect(w http.ResponseWriter, r *http.Request, issu
 		var err error
 		if open, err = store.ReadOnly(r.Context(), s.pool, "read the open defects of an issue to name them",
 			func(ctx context.Context, tx pgx.Tx) ([]record.Defect, error) {
-				return s.records.OpenDefects(ctx, tx, issue)
+				return s.records.LiveDefects(ctx, tx, issue)
 			}); err != nil {
 			s.logRequestFailure(r, err, "api: read the open defects of an issue", "issue", issue)
 			s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not read the open defects of the issue; nothing was withdrawn")
