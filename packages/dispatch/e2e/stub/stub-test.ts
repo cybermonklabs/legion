@@ -24,10 +24,13 @@ import {
   recordable,
   recordedWrite,
   retargeted,
+  settleCapturedReads,
   written,
 } from "./recording";
 import { recordingPath } from "./recordings";
 import { stubRecording } from "./selection";
+
+const IN_FLIGHT_READS_MS = 5_000;
 
 export async function answerTheBuildPoll(page: Page): Promise<void> {
   await page.route("**/api/v1/dashboard/builds", async (route) => {
@@ -91,7 +94,7 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
         throw new Error(
           `${har} is committed and ${why}, so no row writes it any more. Delete it, with the ` +
             "`.scene.json` beside it. A recording nothing writes passes every check of a pull " +
-            "request and fails the next re-record run of the nightly."
+            "request, and the next run that records its project again does not write it."
         );
       },
       { auto: true },
@@ -195,6 +198,7 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
       await answerTheLiveSocket(page);
       const recorded = await captureReads(page);
       await use(value);
+      await settleCapturedReads(recorded, IN_FLIGHT_READS_MS);
       await context.close();
       if (test.status === "skipped") {
         rmSync(scene, { force: true });

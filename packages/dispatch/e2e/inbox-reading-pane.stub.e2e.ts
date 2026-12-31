@@ -37,17 +37,17 @@ import { stubbed } from "./stub/stub-test";
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/66f7d35f-7970-4f34-9de0-8191b9f6641c",
+    request: "GET //stub/api/v1/artifacts/0291d09b-52b7-4ca0-92bd-bc6685eb2ff8",
     row: "the reading pane shows an anchored question and a question in no document as cards, and the arrow keys, j, k, Enter and ?item= drive it @pr",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/06ebba57-70f8-4de1-a7ba-8276e5be882d",
+    request: "GET //stub/api/v1/artifacts/8f538cf1-1523-480e-aaa7-94d4ed124176",
     row: "the reading pane shows an anchored question and a question in no document as cards, and the arrow keys, j, k, Enter and ?item= drive it @pr",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/06ebba57-70f8-4de1-a7ba-8276e5be882d/versions/3",
+    request: "GET //stub/api/v1/artifacts/8f538cf1-1523-480e-aaa7-94d4ed124176/versions/3",
     row: "the reading pane shows an anchored question and a question in no document as cards, and the arrow keys, j, k, Enter and ?item= drive it @pr",
   }
 );

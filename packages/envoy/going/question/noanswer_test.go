@@ -30,12 +30,13 @@ func TestTheAnswerDispatchWritesForItselfSaysWhatItDrewAndWhatItCouldNotRead(t *
 		cites    bool
 		noAnswer bool
 		words    []string
+		whole    bool
 	}{
 		{name: "a table was drawn", blocks: []going.BlockData{block}, words: []string{"drew it as the table", "Open issues of OPS"}},
 		{name: "a table and the closest items", blocks: []going.BlockData{block}, cites: true, words: []string{"drew it as the table", "These items are the closest", "](dispatch://FERRY-7)"}},
 		{name: "a read did not answer", missed: []string{"Read the comments of FERRY-7"}, words: []string{"did not answer", "Read the comments of FERRY-7"}},
 		{name: "nothing was read and nothing is close", noAnswer: true, words: []string{NoAnswer}},
-		{name: "nothing was drawn, and items are close", cites: true, noAnswer: true, words: []string{NoAnswer, "The closest items"}},
+		{name: "nothing was drawn, and no item answers", cites: true, noAnswer: true, words: []string{NoAnswer}, whole: true},
 	} {
 		a := newAnswer(ferryRun(), Request{Words: "which issues of OPS are open"})
 		a.blocks, a.missedReads = c.blocks, c.missed
@@ -50,6 +51,9 @@ func TestTheAnswerDispatchWritesForItselfSaysWhatItDrewAndWhatItCouldNotRead(t *
 			if !strings.Contains(written, want) {
 				t.Errorf("%s: the answer is %q, want it to hold %q", c.name, written, want)
 			}
+		}
+		if c.whole && written != NoAnswer+"." {
+			t.Errorf("%s: the answer is %q, want the one sentence %q", c.name, written, NoAnswer+".")
 		}
 	}
 }
