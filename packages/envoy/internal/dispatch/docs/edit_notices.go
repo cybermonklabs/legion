@@ -279,10 +279,7 @@ func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, 
 		return false, tx.Commit(ctx)
 	}
 	notice.payload.Name = owner.Name
-	event := model.Event{IssueKey: owner.IssueKey, Type: "artifact.human_edited", Actor: notice.actor, Payload: notice.payload}
-	if owner.IssueKey == nil {
-		event.ArtifactID = &artifactID
-	}
+	event := documentOwnerEvent(model.ArtifactHumanEdited, owner, artifactID, notice.actor, notice.payload)
 	var appended model.Event
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		b.Queue("", claimEditNotice, artifactID).QueryRow(claimed)

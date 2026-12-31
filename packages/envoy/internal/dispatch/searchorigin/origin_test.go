@@ -27,12 +27,12 @@ func request(method, path, agent string) *http.Request {
 
 func served(r *http.Request, kind, id string, read func(*http.Request) searchorigin.Origin) searchorigin.Origin {
 	var origin searchorigin.Origin
-	accesslog.Handler(r.URL.Path, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+	accesslog.HandlerOn(r.URL.Path, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		if kind != "" {
 			accesslog.Note(r.Context(), kind, id)
 		}
 		origin = read(r)
-	}), nil).ServeHTTP(httptest.NewRecorder(), r)
+	}), nil, nil, nil).ServeHTTP(httptest.NewRecorder(), r)
 	return origin
 }
 

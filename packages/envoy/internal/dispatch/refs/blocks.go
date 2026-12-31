@@ -2299,6 +2299,7 @@ func BlockTargets(
 }
 
 func issueNeedTargets(ctx context.Context, q store.Queryer, actor model.Actor, issues []string, found map[string]pmdoc.BlockTarget) error {
+	defer access.Span(ctx)()
 	viewer, err := access.Resolve(ctx, q, actor)
 	if err != nil {
 		return err

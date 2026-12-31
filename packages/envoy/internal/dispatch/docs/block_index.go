@@ -983,10 +983,8 @@ func (s *Service) statePass(ctx context.Context, tx pgx.Tx, pass *preparedPass, 
 	}
 	err = write(ctx, tx, func(b *store.WriteBatch) error {
 		if stamp != nil || completes {
-			if err := s.events.QueueAppend(b, model.Event{
-				Type: "references.published", Actor: model.Actor{Kind: "system", ID: "block-index"},
-				Payload: payload,
-			}, func(event model.Event) { published = event }); err != nil {
+			if err := s.events.QueueAppend(b, model.ReferencesPublished.New(model.Event{}, model.Actor{Kind: "system", ID: "block-index"}, payload),
+				func(event model.Event) { published = event }); err != nil {
 				return err
 			}
 		}

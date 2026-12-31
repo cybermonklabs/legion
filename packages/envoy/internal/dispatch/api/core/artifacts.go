@@ -781,12 +781,13 @@ func (s *Server) storeArtifact(
 			return
 		}
 	}
-	eventType := "artifact.version"
-	payload := docs.ArtifactVersionEventPayload(artifact.ID, artifact.Name, version, diff, documentChanges)
+	written := OwnerForArtifact(artifact).Event("", actor, nil)
 	if created {
-		eventType = "artifact.created"
 		artifact.Versions = []model.Version{version}
-		payload = docs.ArtifactCreatedEventPayload(artifact, documentChanges)
+		written = model.ArtifactCreated.New(written, actor, docs.ArtifactCreatedEventPayload(artifact, documentChanges))
+	} else {
+		written = model.ArtifactVersion.New(written, actor,
+			docs.ArtifactVersionEventPayload(artifact.ID, artifact.Name, version, diff, documentChanges))
 	}
 	var published []*model.Event
 	blockCause := graphstore.NoEvent
@@ -795,7 +796,7 @@ func (s *Server) storeArtifact(
 		if kind == "doc" {
 			stampKind = "artifact"
 		}
-		event, err := s.QueueStampedEvent(ledger, OwnerForArtifact(artifact).Event(eventType, actor, payload), stampKind, artifact.ID)
+		event, err := s.QueueStampedEvent(ledger, written, stampKind, artifact.ID)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -1797,9 +1798,8 @@ func (s *Server) CommitArtifactVersionEvent(
 	written docs.VersionResult,
 	diff *string,
 ) (*model.Event, error) {
-	event, err := s.QueueStampedEvent(ledger, eventOwner.Event(
-		"artifact.version",
-		actor,
+	event, err := s.QueueStampedEvent(ledger, model.ArtifactVersion.New(
+		eventOwner.Event("", actor, nil), actor,
 		docs.ArtifactVersionEventPayload(artifactID, name, written.Version, diff, written.Changes),
 	), "artifact", artifactID)
 	if err != nil {
