@@ -2579,12 +2579,16 @@ stream sequence (`--consumer` with `--through-seq`, or `consumer` with `throughS
    legion intake replay --config legion.yaml --operator-token-file operator-token --consumer legion-go-WIDGETS-dispatch --through-seq 48213
    ```
 
-   Read the outcome of each record. Outcomes of `applied`, `already applied` and `no fact` close
-   the record. A Dispatch event that Dispatch does not store is one example of `no fact`.
+   Read the outcome of each record. Outcomes of `applied`, `already applied`, `no fact` and
+   `reconciled` close the record. A Dispatch event that Dispatch does not store is one example of
+   `no fact`.
    `no fact` can also mean that somebody discarded another copy of the same wake report: a replay of
    a consumer's records skips it and closes its record as discarded, with a reason that names the
    other give-up.
    A replay by the id of either record applies the wake.
+   `reconciled` is the outcome for an event of one of the project's issues when the issue worker
+   holds the project's issues (native custody): the replay applies nothing of the event and wakes
+   the issue's reconcile, which reads the issue's current facts from Dispatch.
    `failed` leaves the record open with its error. A replay from the retired GitHub consumer
    fails with an unsupported durable subject.
    One call takes at most 100 records, the lowest stream sequences first, and `remaining` counts

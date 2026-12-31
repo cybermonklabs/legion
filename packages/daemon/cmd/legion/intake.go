@@ -58,7 +58,7 @@ func (c *intakeCall) selection(required ...string) (api.IntakeSelection, int, bo
 func newIntakeReplayCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "replay --operator-token-file <file> (--give-up <id> | --consumer <name> --through-seq <seq>)",
-		Short: "apply again, through the live handling, one give-up or a consumer's open give-ups at or below a stream sequence",
+		Short: "apply again, through the live handling, one give-up or a consumer's open give-ups at or below a stream sequence; under native custody a project issue's give-up is reconciled instead: it applies nothing and the issue's reconcile reads Dispatch's current facts",
 		Args:  clicmd.NoArguments,
 	}
 	c := newIntakeCall(cmd, stdout, stderr)
