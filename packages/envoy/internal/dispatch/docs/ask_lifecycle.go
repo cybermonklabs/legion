@@ -584,7 +584,7 @@ func (s *Service) nextOwingRoom(ctx context.Context, issueKey string, rooms []st
 		s.log().Warn("dispatch: find the next document of an issue that owes work", "issue", issueKey, "after", last, "error", LoggedError(err))
 		owing = rooms
 	}
-	if next := slices.IndexFunc(owing, func(room string) bool { return room > last }); next >= 0 {
+	if next := slices.IndexFunc(owing, func(room string) bool { return room > last && slices.Contains(rooms, room) }); next >= 0 {
 		return owing[next]
 	}
 	return ""

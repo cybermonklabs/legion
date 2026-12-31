@@ -333,7 +333,6 @@ The four share one module, which pins their dependency versions, and one image; 
   Where a closed issue only owes settlements, it arms them, because to open those documents itself it would hold the issue's lock until it has written into the last of them.
   A document that cannot be read is indexed with no block, as one without text is, so the length of the latest version tells the two apart.
   An index whose version was only cleared, as `rebuild-refs` clears every one, still holds the blocks of the latest version, so they read it as up to date.
-  A question whose block id is too long for any index is the exception: they then open every document of the issue.
   Their query compares each document's blocks with the question ids as one hashed subquery (`in (select unnest(...)) is true`): PostgreSQL prepares the ids of an `= any(...)` again for each document, and without `is true` it can plan a join.
   The query asks about each document by itself, with a `limit 1`, because PostgreSQL answers a plain `exists` over the list of block ids by reading the block index of every document in Dispatch, while the issue's lock is held.
 

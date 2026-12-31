@@ -15,6 +15,7 @@ type settleLines struct {
 	mu      sync.Mutex
 	lines   map[string]*settleLine
 	waiting map[string]int
+	reading chan struct{}
 }
 
 type settleLine struct {
@@ -38,12 +39,19 @@ func (l *settleLines) take(ctx context.Context, owner string) (leave func(), err
 			delete(l.lines, owner)
 		}
 	}
-	select {
-	case line.turn <- struct{}{}:
-		return func() { <-line.turn; quit() }, nil
-	case <-ctx.Done():
+	if err := takeTurn(ctx, line.turn); err != nil {
 		quit()
-		return nil, ctx.Err()
+		return nil, err
+	}
+	return func() { <-line.turn; quit() }, nil
+}
+
+func takeTurn(ctx context.Context, turn chan<- struct{}) error {
+	select {
+	case turn <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
@@ -72,11 +80,10 @@ func (s *Service) takeSettleLine(room string) (leave func(), err error) {
 }
 
 func (s *Service) issueToSettle(room string) (issue string, err error) {
-	leave, err := s.settleLines.take(s.serving, "")
-	if err != nil {
+	if err := takeTurn(s.serving, s.settleLines.reading); err != nil {
 		return "", err
 	}
-	defer leave()
+	defer func() { <-s.settleLines.reading }()
 	err = store.Within(s.serving, s.log(), s.settleIssueWait, "the issue of a document to settle", func(ctx context.Context) error {
 		return s.store.Pool.QueryRow(ctx, `select coalesce((select issue_key from artifacts where id = $1), '')`, room).Scan(&issue)
 	})

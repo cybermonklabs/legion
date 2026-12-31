@@ -444,9 +444,32 @@ func settled(name string) []string { return []string{"artifact.version: " + name
 
 func asked(name string) []string { return append(settled(name), "ask.opened: "+name) }
 
-func eventsOfClose(route closeRoute, cases []string) (want []string, withdrawn []string) {
-	want = slices.Concat(settled(lostSource), []string{"ask.resolved: " + lostSource}, settled(copyOwed))
-	withdrawn = []string{questionBlock, newQuestionElsewhere, newQuestionHeld}
+func (r *closeRig) inOrderOfTheirAsks(t *testing.T, names []string) []string {
+	t.Helper()
+	named := make(map[string]string, len(names))
+	for _, name := range names {
+		named[r.cases[name]] = name
+	}
+	rows, err := r.database.Pool.Query(context.Background(), `
+		select block_artifact_id::text from asks where block_artifact_id = any($1::uuid[]) order by id`, slices.Collect(maps.Keys(named)))
+	if err != nil {
+		t.Fatalf("read the asks of %q: %v", names, err)
+	}
+	ordered, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
+		var document string
+		err := row.Scan(&document)
+		return named[document], err
+	})
+	if err != nil {
+		t.Fatalf("read the asks of %q: %v", names, err)
+	}
+	return ordered
+}
+
+func (r *closeRig) eventsOfClose(t *testing.T, route closeRoute, cases []string) []string {
+	t.Helper()
+	want := slices.Concat(settled(lostSource), []string{"ask.resolved: " + lostSource}, settled(copyOwed))
+	withdrawn := []string{questionBlock, newQuestionElsewhere, newQuestionHeld}
 	if route == stateRoute {
 		want = slices.Concat(want, settled(answeredSource), settled(copyOfAnswered), asked(newQuestionElsewhere), asked(newQuestionHeld))
 	} else {
@@ -458,20 +481,15 @@ func eventsOfClose(route closeRoute, cases []string) (want []string, withdrawn [
 		}
 		want = append(want, "ask.answered: "+answeredSource)
 	}
-	for index, name := range withdrawn {
-		withdrawn[index] = "ask.resolved: " + name
+	for _, name := range r.inOrderOfTheirAsks(t, withdrawn) {
+		want = append(want, "ask.resolved: "+name)
 	}
-	slices.Sort(withdrawn)
-	return slices.Concat(want, withdrawn, []string{"issue.closed"}), withdrawn
+	return append(want, "issue.closed")
 }
 
 func (r *closeRig) requireEventsOfClose(t *testing.T, route closeRoute, cases []string, after int) {
 	t.Helper()
-	want, withdrawn := eventsOfClose(route, cases)
-	got := r.eventsAfter(t, after)
-	if len(got) > len(withdrawn) {
-		slices.Sort(got[len(got)-1-len(withdrawn) : len(got)-1])
-	}
+	want, got := r.eventsOfClose(t, route, cases), r.eventsAfter(t, after)
 	if !slices.Equal(got, want) {
 		t.Errorf("the events of the close:\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 	}
@@ -768,4 +786,26 @@ func TestAClosesStatementsDoNotGrowWithTheIssuesDocuments(t *testing.T) {
 //nolint:paralleltest // CaptureLog swaps the process's default logger.
 func TestAClosesStatementsDoNotGrowWithTheIssuesDocumentsThroughTheStateRoute(t *testing.T) {
 	closeStatements(t, stateRoute)
+}
+
+func TestACloseOpensNoQuestionOfADocumentUploadedAfterItBegan(t *testing.T) {
+	t.Parallel()
+	hook := &apitest.StatementHook{Request: "the close", SQL: "from artifacts a where a.issue_key = $1 and a.kind = 'doc'"}
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun, Tracer: hook})
+	documents := deps.Docs.(*docs.Service)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "An upload during a close", "Context\n")
+	apitest.SettleNow(t, documents, database, issue.PrimaryArtifactID)
+	rig := &closeRig{database: database, issue: issue.Key}
+	before := rig.lastEvent(t)
+	var uploaded string
+	hook.After = sync.OnceFunc(func() {
+		uploaded = testserver.UploadIssueDocument(t, handler, issue.Key, "late.md", apitest.CloseDecision).ID
+	})
+	apitest.RequireTaken(t, "close the issue", patchRoute.send(t, hook.On(handler), issue.Key, "done"), http.StatusOK)
+	if uploaded == "" {
+		t.Fatal("no document was uploaded during the close")
+	}
+	if got, want := rig.eventsAfter(t, before), []string{"artifact.created", "issue.closed"}; !slices.Equal(got, want) {
+		t.Errorf("the events from the upload to the close are %q, want %q", got, want)
+	}
 }

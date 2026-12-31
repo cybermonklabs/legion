@@ -219,13 +219,23 @@ func TestAShutdownEndsTheLineAndLeavesTheRows(t *testing.T) {
 func TestAnotherWriteToTheIssueGoesBetweenTwoSettlements(t *testing.T) {
 	t.Parallel()
 	service, source, copied, region := newLineService(t, 40)
+	const reopening = 3
 	var settled atomic.Int32
-	service.beforeSettleCommit = func(string) { settled.Add(1) }
+	first, release := make(chan string, 1), make(chan struct{})
+	letGo := sync.OnceFunc(func() { close(release) })
+	defer letGo()
+	service.beforeSettleCommit = func(document string) {
+		if settled.Add(1) == 1 {
+			first <- document
+			<-release
+		}
+	}
 	closeInOneTransaction(t, service, source, region)
 	hearIssueWake(service)
-	testwait.Until(t, "the line to move", func() (int32, bool) { now := settled.Load(); return now, now > 0 })
-	most := int32(0)
-	for write := 0; len(owingOf(t, service, copied)) > 5; write++ {
+	testwait.Receive(t, "the first settlement of the line", first)
+	letGo()
+	most, write := int32(0), 0
+	for ; len(owingOf(t, service, copied)) > 5; write++ {
 		if err := joinedWrite(service, func(ctx context.Context) error {
 			tx, _ := txFromContext(ctx)
 			before := settled.Load()
@@ -233,7 +243,7 @@ func TestAnotherWriteToTheIssueGoesBetweenTwoSettlements(t *testing.T) {
 				return err
 			}
 			most = max(most, settled.Load()-before)
-			if write == 3 {
+			if write == reopening {
 				_, err := tx.Exec(ctx, `update issues set closed_at = null where key = 'DOC-1'`)
 				return err
 			}
@@ -241,9 +251,12 @@ func TestAnotherWriteToTheIssueGoesBetweenTwoSettlements(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("write to the issue while its settlements wait: %v", err)
 		}
-		if write == 3 {
+		if write == reopening {
 			hearIssueWake(service)
 		}
+	}
+	if write <= reopening {
+		t.Fatalf("%d writes to the issue ran while its settlements waited, want more than %d, so that one of them opens it again", write, reopening)
 	}
 	if most > 2 {
 		t.Errorf("a write to the issue waited for %d settlements, want the one that runs and at most the one before it in the line", most)
