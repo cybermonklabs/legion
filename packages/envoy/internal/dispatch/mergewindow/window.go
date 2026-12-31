@@ -263,14 +263,7 @@ func newWindow(s Snapshot) *window {
 		unreadLayer: make([]Readiness, len(prs)), atHead: map[string][]int{}, flying: make([]bool, len(prs)), running: make([]runningHold, len(prs))}
 	w.strictQueueUnread = make([]bool, len(prs))
 	byHeadRef := layersByHeadRef(prs)
-	required := s.RequiredChecks
-	if s.BotHeadChecks {
-		required = RequiredHeadChecks(required)
-	}
-	var approvalCheck ApprovalCheck
-	if w.checkMode {
-		approvalCheck = s.ApprovalCheck
-	}
+	required, approvalCheck := w.headChecks()
 	for i, p := range prs {
 		w.readiness[i] = ReadyWithChecks(p, s.RequiredChecks, required, s.Rules.CheckApps, s.ApprovalCheck)
 		if s.BotHeadChecks && !queuedAndRead(p) && w.readiness[i].Ready {
@@ -718,10 +711,6 @@ func (w *window) stackMates(i, j int) bool {
 	return slices.Contains(w.stackRun(i), j) || slices.Contains(w.stackRun(j), i)
 }
 
-func counts(q, x DeliveryRank) bool {
-	return !q.Known || !x.Known || compareEffective(q, x) == Above
-}
-
 type question struct {
 	x, q      int
 	key       ConflictKey
@@ -792,19 +781,13 @@ func (w *window) layerRanks(x int, runRanks []int) []int {
 	return runRanks
 }
 
+// countsAgainstRun is whether some rank that q may hold at (one of its own, or one a layer above it
+// lends it, sources.judged) can be above every rank in ranks (mayBeAbove), so q may hold a pull
+// request that holds at those ranks. A pull request with no Dispatch issue is never above another,
+// so it counts against no run, also where a rank of the run is unread: at best the two tie.
 func (w *window) countsAgainstRun(q int, ranks []int) bool {
 	sources := w.sources[q]
 	return slices.ContainsFunc(sources.judged, func(s int) bool {
-		return (s == q || w.priority[s] != rankExcluded) && w.rankCouldHold(s, ranks)
-	})
-}
-
-func (w *window) rankCouldHold(source int, ranks []int) bool {
-	return !slices.ContainsFunc(ranks, func(r int) bool { return !counts(w.prs[source].Rank, w.prs[r].Rank) })
-}
-
-func (w *window) mayOutrank(q int, ranks []int) bool {
-	return slices.ContainsFunc(w.sources[q].judged, func(s int) bool {
 		return (s == q || w.priority[s] != rankExcluded) && w.mayBeAbove(s, ranks)
 	})
 }
@@ -1266,7 +1249,7 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 		x, other := w.prs[q.x], w.prs[q.q]
 		ranks := w.layerRanks(q.x, w.runSources[i])
 		mayLand := w.mayHold(q.q) && !w.landsThroughHead(i, q.q) &&
-			(w.queueEntry(q.q) || w.inFlight(q.q) || q.byRank && w.mayOutrank(q.q, ranks))
+			(w.queueEntry(q.q) || w.inFlight(q.q) || q.byRank)
 		if q.noHead {
 			fact := fmt.Sprintf("the state of #%d", other.Number)
 			unread.add(fact, "", other.Number)
@@ -1316,7 +1299,7 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 					mayHold = recordAsked(mayHold, other.Number, peerRanks...)
 				}
 				for _, lender := range w.sources[q.q].judged[1:] {
-					if w.priority[lender] == rankCarryUnread && w.rankCouldHold(lender, ranks) {
+					if w.priority[lender] == rankCarryUnread && w.mayBeAbove(lender, ranks) {
 						fact := w.carryFact(lender)
 						unread.add(fact, "", w.prs[lender].Number)
 						if mayLand && w.mayBeAbove(lender, w.sources[q.q].holds) {

@@ -392,8 +392,6 @@ func takeOf(r Readiness, pr mergewindow.PullRequest) mergewindow.BotTake {
 // factWords is a LeftOutFact name as a line of the window's check run says it.
 func factWords(fact string) string {
 	switch fact {
-	case LeftOutFactRank:
-		return "delivery rank"
 	case LeftOutFactIssueResults:
 		return "Dispatch results of the issue"
 	case LeftOutFactDefaultBranch:

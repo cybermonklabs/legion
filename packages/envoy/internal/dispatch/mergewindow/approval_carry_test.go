@@ -325,10 +325,11 @@ func TestAnUnreadCarryOnAnotherTrunkHoldsNothingOnTheDefaultBranch(t *testing.T)
 // lender's rank can lift the holder above the subject. #1's rank is unread, #2 has an issue and
 // conflicts with #1, and #3, the upper layer of #2, has an approval that may not carry to its head.
 // The worker has not answered whether #1 conflicts with #4, so the replay does not run. Where #3
-// has no issue, its rank can at best tie with #1's and cannot lift #2; where #3's issue ranks below
-// #2's, #2 keeps its own rank whatever #3 lends; and where #5, a ready layer above #3, already lends
-// #2 a rank above #3's, #3's carry changes nothing. In each, #3's carry is not a fact that decides
-// whether #2 holds #1. The control is #3 with an issue above #2 and no layer above it.
+// has no issue, its rank can at best tie with #1's and cannot lift #2, so #1 does not wait for
+// #3's carry at all; where #3's issue ranks below #2's, #2 keeps its own rank whatever #3 lends;
+// and where #5, a ready layer above #3, already lends #2 a rank above #3's, #3's carry changes
+// nothing. In each, #3's carry is not a fact that decides whether #2 holds #1. The control is #3
+// with an issue above #2 and no layer above it.
 func TestACarryFactNamesAHolderOnlyWhereItsLenderCanLiftIt(t *testing.T) {
 	t.Parallel()
 	issue := func(board string) DeliveryRank {
@@ -343,15 +344,16 @@ func TestACarryFactNamesAHolderOnlyWhereItsLenderCanLiftIt(t *testing.T) {
 	}
 	const fact = "whether the approval of #3 carries to its head"
 	for _, row := range []struct {
-		name  string
-		rank  DeliveryRank
-		top   bool
-		named bool
+		name   string
+		rank   DeliveryRank
+		top    bool
+		listed bool
+		named  bool
 	}{
-		{"a lender with an issue above the holder", issue("05"), false, true},
-		{"a lender with no issue", DeliveryRank{Known: true}, false, false},
-		{"a lender with an issue below the holder", issue("40"), false, false},
-		{"a lender below a ready layer that lends a higher rank", issue("05"), true, false},
+		{"a lender with an issue above the holder", issue("05"), false, true, true},
+		{"a lender with no issue", DeliveryRank{Known: true}, false, false, false},
+		{"a lender with an issue below the holder", issue("40"), false, true, false},
+		{"a lender below a ready layer that lends a higher rank", issue("05"), true, true, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -385,8 +387,8 @@ func TestACarryFactNamesAHolderOnlyWhereItsLenderCanLiftIt(t *testing.T) {
 					if v.Number != 1 {
 						continue
 					}
-					if v.Kind != NotJudged || !slices.Contains(v.Unread, fact) {
-						t.Fatalf("#1 = kind %v on %q; want Not judged on %s", v.Kind, v.Unread, fact)
+					if v.Kind != NotJudged || slices.Contains(v.Unread, fact) != row.listed {
+						t.Fatalf("#1 = kind %v on %q; want Not judged, with %s listed %t", v.Kind, v.Unread, fact, row.listed)
 					}
 					if got := v.Asked[fact] == 2; got != row.named {
 						t.Fatalf("#1 records %v and its line is %q; want %s asked about #2 %t", v.Asked, v.Line, fact, row.named)

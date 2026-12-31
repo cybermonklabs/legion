@@ -537,8 +537,9 @@ func TestAHoldWithMoreFactsThanTheReplayTriesKeepsThePossibleHolders(t *testing.
 //     #2's stack reads, #2 lands only through #1's head, so it lands with #1 or not at all. The
 //     control is #2 based on the branch of #4, at a head of its own, which can land first.
 //   - #2 has no Dispatch issue, and #1's own issue is unread: #1 ranks above #2 or ties with it,
-//     and a tie holds nothing. The title names #1's own fact in both rows. The control is #2 with
-//     an issue, which may rank above #1.
+//     and a tie holds nothing. So the window asks nothing about #2 and #1, and #1 waits for its own
+//     issue alone, naming no possible holder. The control is #2 with an issue, which may rank
+//     above #1: the window asks about the two, and #1 waits for #2's checks too and names #2.
 //   - Under the approval check, #2's check failed at #2's head and #2's state is unread: no read
 //     of that state makes the check pass at that head. The control's check passed.
 //   - The queue cap has three places. #1 and #4 share a head, and #4 is the upper layer of a stack
@@ -632,7 +633,12 @@ func TestANotJudgedCheckNamesAPossibleHolderOnlyWhereAReadCanMakeItHold(t *testi
 		s, a := peer(issueAt("ACME", 20))
 		check(t, s, a, 1, "the checks of #2 at h2", 2, named{"Not judged: #1 waits for its Dispatch issue", true})
 		s, a = peer(noIssue)
-		check(t, s, a, 1, "the checks of #2 at h2", 2, named{"Not judged: #1 waits for its Dispatch issue", false})
+		h, v := verdictOf(t, mergewindow.Evaluate(s, a).Heads, 1)
+		if want := []string{"the Dispatch issue of #1"}; v.Kind != mergewindow.NotJudged || !slices.Equal(v.Unread, want) || len(v.Asked) != 0 ||
+			h.Title != "Not judged: #1 waits for its Dispatch issue" || asks(s, headOf(1), headOf(2)) {
+			t.Fatalf("#1 = kind %v on %q, names %v, title %q, and the window asks about #1 and #2: %t; want Not judged on %q alone, naming no possible holder and asking nothing about #2",
+				v.Kind, v.Unread, v.Asked, h.Title, asks(s, headOf(1), headOf(2)), want)
+		}
 	})
 	t.Run("an approval check that failed at its head, beside its unread state", func(t *testing.T) {
 		t.Parallel()

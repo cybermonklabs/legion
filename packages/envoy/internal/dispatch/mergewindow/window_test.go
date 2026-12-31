@@ -2429,6 +2429,150 @@ func TestAForkAtAStackBottomsCommitKeepsTheBottomInTheReplay(t *testing.T) {
 	}
 }
 
+// Under a queue cap the replay tries the queue place of a layer whose stack is unread too. #1 at
+// rank 40 is the bottom layer of a stack, ready, and the bot takes it; #2 at rank 5, the layer
+// above it, has no approval, and neither its stack nor its queue place is read; #3 at rank 20 is
+// ready, the bot takes it, and its change conflicts with #1's. If the queue holds #2, #1 lands with
+// #2's rank and holds #3, so #3 is Not judged on the queue of #2 and names #1, not Free. Control:
+// #2's queue place read, so nothing lands #2 and #3 is Free. Without the fix the replay tries no
+// queue place for a layer whose trunk is unknown, and #3 is Free in the first row too.
+func TestTheReplayTriesTheQueuePlaceOfALayerWhoseStackIsUnread(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		unread []string
+		want   mergewindow.VerdictKind
+	}{
+		{"its queue place unread", []string{mergewindow.UnreadStack, mergewindow.UnreadQueue}, mergewindow.NotJudged},
+		{"control: its queue place read", []string{mergewindow.UnreadStack}, mergewindow.Free},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := window(
+				pull(1, issueAt("ACME", 40), layerOf(7, "main")),
+				pull(2, issueAt("ACME", 5), layerOf(7, "b1"), func(p *mergewindow.PullRequest) { p.Approvals, p.Unread = nil, row.unread }),
+				pull(3, issueAt("ACME", 20)),
+			)
+			s.QueueCap = 3
+			s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: {Take: true}, 3: {Take: true}}}
+			h, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, edge{"h3", "h1"})).Heads, 3)
+			if v.Kind != row.want {
+				t.Fatalf("#3 = kind %d on %q, title %q; want kind %d", v.Kind, v.Unread, h.Title, row.want)
+			}
+			if fact := "the queue of #2"; row.want == mergewindow.NotJudged && (!slices.Contains(v.Unread, fact) || v.Asked[fact] != 1) {
+				t.Fatalf("#3 is Not judged on %q and names %v; want %s, naming #1 for it", v.Unread, v.Asked, fact)
+			}
+		})
+	}
+}
+
+// Under a queue cap the replay tries whether the bot takes a layer whose stack is unread. The bot
+// is asked only about a pull request whose trunk is known, so it has not answered for such a
+// layer, and the window must not read that silence as a refusal. #1 at rank 40 is the bottom layer
+// of a stack, ready, and the bot takes it; #2 at rank 5, the layer above it, has its stack unread
+// and its queue place read, outside the queue; #3 at rank 20 is ready, the bot takes it, and its
+// change conflicts with #1's. Once #2's stack is read, the bot may take #2, which lends #1 its rank
+// so that #1 holds #3: #3 is Not judged on the stack of #2 and names #1, whether #2 is ready or its
+// checks are read only at an older head. Control: #2 is a fork, which the bot never takes, so #3 is
+// Free. Without the fix the replay takes the bot's silence as a refusal, and #3 is Free in each row.
+func TestTheReplayTriesTheBotsTakeOfALayerWhoseStackIsUnread(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		edit func(*mergewindow.PullRequest)
+		want mergewindow.VerdictKind
+	}{
+		{"a ready layer", func(*mergewindow.PullRequest) {}, mergewindow.NotJudged},
+		{"a layer whose checks are read at an older head", func(p *mergewindow.PullRequest) { p.ChecksHead = "older" }, mergewindow.NotJudged},
+		{"control: a fork", func(p *mergewindow.PullRequest) { p.CrossRepository = true }, mergewindow.Free},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := window(
+				pull(1, issueAt("ACME", 40), layerOf(7, "main")),
+				pull(2, issueAt("ACME", 5), layerOf(7, "b1"), func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadStack} }, row.edit),
+				pull(3, issueAt("ACME", 20)),
+			)
+			s.QueueCap = 3
+			s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: {Take: true}, 3: {Take: true}}}
+			h, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, edge{"h3", "h1"})).Heads, 3)
+			if v.Kind != row.want {
+				t.Fatalf("#3 = kind %d on %q, title %q; want kind %d", v.Kind, v.Unread, h.Title, row.want)
+			}
+			if fact := "the stack of #2"; row.want == mergewindow.NotJudged && (!slices.Contains(v.Unread, fact) || v.Asked[fact] != 1) {
+				t.Fatalf("#3 is Not judged on %q and names %v; want %s, naming #1 for it", v.Unread, v.Asked, fact)
+			}
+		})
+	}
+}
+
+// The replay names a possible holder that an outcome itself names, not only one that an outcome
+// holds by. #1's own issue is unread, its change conflicts with #2's, and the bot takes it; #2 at
+// rank 10 is a layer of a stack on main, its reviews are unread, and the bot could not read the
+// Dispatch results of its issue. Where #2's reviews approve it, #2 may hold #1, but the bot's
+// answer is still unread, so that outcome is itself Not judged and names #2; where they do not,
+// #2 holds nothing. So #1 is Not judged on the reviews of #2 and names #2 for them. Control: the
+// bot answers that it does not take #2, so no outcome lets #2 hold #1 and #1 names nobody. Without
+// the fix the replay counts only outcomes that hold, and #1 names nobody in the first row too.
+func TestTheReplayNamesAHolderThatAnOutcomeNames(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		take  mergewindow.BotTake
+		named bool
+	}{
+		{"the bot's answer for #2 unread", mergewindow.BotTake{Unread: "the Dispatch results of #2's issue"}, true},
+		{"control: the bot does not take #2", mergewindow.BotTake{}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := window(
+				pull(1, mergewindow.DeliveryRank{Unread: "the Dispatch issue of #1", LinkUnread: true}),
+				pull(2, issueAt("ACME", 10), layerOf(7, "main"), func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadReviews} }),
+			)
+			s.QueueCap = 1
+			s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: {Take: true}, 2: row.take}}
+			h, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, edge{"h1", "h2"})).Heads, 1)
+			if row.named && v.Kind != mergewindow.NotJudged {
+				t.Fatalf("#1 = kind %d on %q, title %q; want Not judged", v.Kind, v.Unread, h.Title)
+			}
+			fact := "the reviews of #2"
+			if named := v.Asked[fact] == 2 && slices.Contains(v.Unread, fact) && slices.Contains(possibleHolders(v.Line), 2); named != row.named {
+				t.Fatalf("#1 is Not judged on %q, names %v, and its line is %q; want #2 named for %s %t", v.Unread, v.Asked, v.Line, fact, row.named)
+			}
+		})
+	}
+}
+
+// A verdict names a possible holder only by a fact it lists as unread (PullRequestVerdict.Asked),
+// also where an outcome of the replay names one by a fact that does not change the verdict. #1 at
+// rank 30, a layer of a stack on main, has its state unread, and its change conflicts with #2's;
+// #2 at rank 10 has its reviews unread, and the bot could not read the Dispatch results of its
+// issue. #1 waits for its own state, and each name it gives is of a fact it lists. Without the
+// check, the replay names #2 for the reviews of #2, which #1 does not list.
+func TestAReplayNamesAHolderOnlyByAFactTheVerdictLists(t *testing.T) {
+	t.Parallel()
+	s := window(
+		pull(1, issueAt("ACME", 30), layerOf(7, "main"), func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadState} }),
+		pull(2, issueAt("ACME", 10), func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadReviews} }),
+	)
+	s.QueueCap = 3
+	s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{2: {Unread: "the Dispatch results of #2's issue"}}}
+	heads := mergewindow.Evaluate(s, answer(s, edge{"h1", "h2"})).Heads
+	for _, h := range heads {
+		for _, v := range h.PullRequests {
+			for fact, n := range v.Asked {
+				if !slices.Contains(v.Unread, fact) {
+					t.Errorf("#%d names #%d for %q, which it does not list as unread (%q)", v.Number, n, fact, v.Unread)
+				}
+			}
+		}
+	}
+	if _, v := verdictOf(t, heads, 1); v.Kind != mergewindow.NotJudged {
+		t.Fatalf("#1 = kind %d on %q; want Not judged on its own state", v.Kind, v.Unread)
+	}
+}
+
 // A holder that a fact it read already keeps from ready holds nothing, whatever the fact it did not
 // read turns out to say, so a lower pull request whose change conflicts with it is judged as though
 // it were not there, and the window asks nothing of their changes; the holder's own verdict still

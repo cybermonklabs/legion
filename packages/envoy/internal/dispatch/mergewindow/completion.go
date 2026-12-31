@@ -52,6 +52,14 @@ func (w *window) stackFact(i int) bool {
 	return w.s.QueueCap > 0 && w.chain[i] != nil && (!w.trunkKnown[i] || slices.Contains(w.prs[i].Unread, UnreadStack))
 }
 
+// mayTakeOnceStacked is whether the merge bot may take layer i once its stack is read: the replay
+// tries its stack (stackFact), and no read fact of i rules the take out. The bot is asked only
+// about a layer whose trunk is known (maySetRank), so the replay tries its answer too.
+func (w *window) mayTakeOnceStacked(i int) bool {
+	return w.stackFact(i) && !w.prs[i].Draft && !w.flying[i] && w.priority[i] != rankExcluded &&
+		(w.readiness[i].Ready || w.unreadLayer[i].Unread != "")
+}
+
 func (w *window) unstable(i int) bool {
 	return !w.prs[i].Rank.Known || w.unreadLayer[i].Unread != "" || QueuePlaceUnread(w.prs[i]) ||
 		w.botUnread(i) != "" || w.priority[i] == rankCarryUnread || w.stackFact(i)
@@ -164,7 +172,7 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 	}
 	addQueue := func(i int) {
 		p := &w.prs[i]
-		if w.trunkKnown[i] && QueuePlaceUnread(*p) && (p.QueueHead == "" || p.QueueHead == p.Head) {
+		if (w.trunkKnown[i] || w.stackFact(i)) && QueuePlaceUnread(*p) && (p.QueueHead == "" || p.QueueHead == p.Head) {
 			add(replayKey{kind: replayQueue, name: fmt.Sprintf("the queue of #%d", p.Number)}, p.UnreadCauses[UnreadQueue], i)
 		}
 	}
@@ -192,7 +200,7 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 			add(replayKey{kind: replayStack, name: fmt.Sprintf("the stack of #%d", p.Number)}, p.UnreadCauses[UnreadStack], i)
 		}
 		offer := w.botUnread(i)
-		if offer == "" && w.s.Bot != nil && w.unreadLayer[i].Unread != "" && w.mayLendUnreadRank(i) && !w.botLeavesOut(i) {
+		if offer == "" && w.s.Bot != nil && (w.unreadLayer[i].Unread != "" && w.mayLendUnreadRank(i) || w.mayTakeOnceStacked(i)) && !w.botLeavesOut(i) {
 			if _, read := w.s.Bot.Takes[p.Number]; !read {
 				offer = fmt.Sprintf("whether the merge bot takes #%d", p.Number)
 			}
@@ -651,16 +659,28 @@ func differingReplayFacts(inputs []replayFact, worlds []replayWorld, kinds []Ver
 	return unread
 }
 
-func (w *window) replayAsked(x completionIndex, i int, inputs []replayFact, worlds []replayWorld, held [][]int) map[string]int {
+// replayAsked names, for each fact of the verdict (unread) that is not the subject's own, a pull
+// request that the fact can make hold the subject: one that holds it in an outcome (held) and not
+// in the outcome that differs only in that fact, or one that an outcome names as a possible holder
+// (named) where the outcome that differs only in that fact neither holds it nor names it.
+func (w *window) replayAsked(x completionIndex, i int, inputs []replayFact, worlds []replayWorld, unread facts, held, named [][]int) map[string]int {
 	var asked map[string]int
 	for k, f := range inputs {
-		if w.ownFact(x, i, f) {
+		if w.ownFact(x, i, f) || !slices.Contains(unread.names, f.key.name) {
 			continue
 		}
 		owns := func(number int) bool {
 			return slices.ContainsFunc(f.members, func(m int) bool { return w.prs[m].Number == number })
 		}
 		chosen := 0
+		choose := func(number int) {
+			if q := w.byNumber(number); q < 0 || !w.mayHold(q) {
+				return
+			}
+			if chosen == 0 || owns(number) && !owns(chosen) || owns(number) == owns(chosen) && number < chosen {
+				chosen = number
+			}
+		}
 		for m, world := range worlds {
 			left := world.choices
 			left[k] = 0
@@ -671,11 +691,13 @@ func (w *window) replayAsked(x completionIndex, i int, inputs []replayFact, worl
 					continue
 				}
 				for _, number := range held[m] {
-					if q := w.byNumber(number); slices.Contains(held[n], number) || q < 0 || !w.mayHold(q) {
-						continue
+					if !slices.Contains(held[n], number) {
+						choose(number)
 					}
-					if chosen == 0 || owns(number) && !owns(chosen) || owns(number) == owns(chosen) && number < chosen {
-						chosen = number
+				}
+				for _, number := range named[m] {
+					if !slices.Contains(held[m], number) && !slices.Contains(held[n], number) && !slices.Contains(named[n], number) {
+						choose(number)
 					}
 				}
 			}
@@ -703,6 +725,18 @@ func holderNumbers(j judgement) []int {
 	for _, h := range slices.Concat(j.holders, j.confirmed) {
 		if !slices.Contains(numbers, h.Number) {
 			numbers = append(numbers, h.Number)
+		}
+	}
+	return numbers
+}
+
+// namedHolders is each pull request that j names as a possible holder (asked) by one of its unread
+// facts.
+func namedHolders(j judgement) []int {
+	var numbers []int
+	for _, fact := range j.unread.names {
+		if n, asked := j.asked[fact]; asked && !slices.Contains(numbers, n) {
+			numbers = append(numbers, n)
 		}
 	}
 	return numbers
@@ -791,7 +825,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 			}
 			n := w.prs[i].Number
 			var classes [maxCompletionWorlds]VerdictKind
-			var held [maxCompletionWorlds][]int
+			var held, named [maxCompletionWorlds][]int
 			var first judgement
 			agree := len(worlds) > 0
 			for k, world := range worlds {
@@ -805,6 +839,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 							verdict = judgement{kind: NotJudged, unread: subjectFacts, subjectUnread: true}
 						}
 						held[k] = holderNumbers(verdict)
+						named[k] = namedHolders(verdict)
 						classes[k] = completionClass(verdict.kind)
 						if k == 0 {
 							first = verdict
@@ -823,7 +858,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 				original := h.judged[m]
 				asked := original.asked
 				if len(worlds) > 0 {
-					asked = w.replayAsked(x, i, inputs, worlds, held[:len(worlds)])
+					asked = w.replayAsked(x, i, inputs, worlds, unread, held[:len(worlds)], named[:len(worlds)])
 				}
 				h.judged[m] = judgement{kind: NotJudged, unread: unread, asked: asked,
 					peerReadOnly:     w.samePeerReads(original, unread, inputs),
