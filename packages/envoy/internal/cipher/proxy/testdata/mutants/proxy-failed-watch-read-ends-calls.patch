@@ -1,0 +1,17 @@
+# proxy-failed-watch-read-ends-calls: a read of a grant that did not happen ends the grant's calls, so a database
+# failover cuts every stream the airlock carries.
+# must fail: TestAnEndedGrantsCallEndsAsAReadOfItAnswers
+# must fail: TestOneGrantsCarriedCallsShareOneRead
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/bound.go
++++ b/packages/envoy/internal/cipher/proxy/bound.go
+@@ -1287,7 +1287,7 @@
+ // has a bad minute.
+ func (s *Server) carryRead(ctx context.Context, read string, err error) *cutCall {
+ 	status, code, why := s.grantRefusal(ctx, read, err)
+-	if status == http.StatusProxyAuthRequired || status == http.StatusForbidden {
++	if status == http.StatusProxyAuthRequired || status == http.StatusForbidden || code == codeGrantUnreadable { // MUTANT
+ 		return &cutCall{status, code, why}
+ 	}
+ 	return nil

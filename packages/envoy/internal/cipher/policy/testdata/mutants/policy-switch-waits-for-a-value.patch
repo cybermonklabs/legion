@@ -1,0 +1,16 @@
+# policy-switch-waits-for-a-value: the operation that switches waits for a value for as long as its own context lasts,
+# where the store does not answer.
+# must fail: TestASwitchWaitsForNoStoreThatDoesNotAnswer
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/policy/candidate.go
++++ b/packages/envoy/internal/cipher/policy/candidate.go
+@@ -409,7 +409,7 @@
+ 	if len(reads) == 0 {
+ 		return selected, nil
+ 	}
+-	bounded, end := c.clk.WithTimeout(ctx, switchReads)
++	bounded, end := c.clk.WithTimeout(ctx, time.Hour) // MUTANT: as long as its caller waits.
+ 	defer end()
+ 	_ = c.readValues(bounded, c.lockNow, reads, false)
+ 	if bounded.Err() != nil && ctx.Err() == nil {

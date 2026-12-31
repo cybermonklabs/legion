@@ -474,6 +474,7 @@ A refused banner stops that check with an `UNKNOWN` step: exit 3, or exit 1 if a
 
 `lib/await.sh` holds the waits of `dev-broker.sh`, `dev-airlock.sh` and `airlock-check.sh`.
 A wait has no time limit of its own: it ends at its fact, at the exit of a process it watches, or when the caller stops the script, and a stopped script prints the wait it was in (`dev-broker: stopped while waiting for …`).
+The waits of `lib/policy-activation.sh` are the exception: each has a limit, and running out fails the check.
 What the broker's code has already done by the end of a wait is read once, so a broker that does it late fails: the grant once the approval page has answered, the proxy's address once the metrics port's is logged, and the lines of k47's refused calls once those of its allowed calls are there.
 k47 sends its refused calls first for that: the broker logs a refusal before it answers it, and a call that it carried only after.
 `airlock-check.sh`, `judge-check.sh`, `proxy-chain-check.sh` and `github-profile-check.sh` print that line from the log of the stack they stopped (`stack_stop` in `lib/await.sh` holds the stop for the first three).
@@ -542,7 +543,9 @@ is a file of the stack's two roots, that test root and the stands' own authority
 a client of the stack trusts; `PROXY_ROOT_FILE` is the test root alone. The brokers and
 the `ca` stand date their certificates by one clock file, `PROXY_CLOCK_OFFSET_FILE`
 (`BROKER_PROXY_TEST_CLOCK_OFFSET_FILE`), which holds `0s` until a check writes another Go
-duration into it. `PROXY_CA_URL` and `PROXY_CA_POOL` name the stand and the pool,
+duration into it. `PROXY_CA_URL` and `PROXY_CA_POOL` name the stand and the pool, and
+`PROXY_CANDIDATE_CA_POOL` the pool of a candidate generation, which has a policy of its own once
+a check gives it one (`POST /policy` with `pool` beside `names`) and the stack's until then;
 `PROXY_STANDS_CA_CERT_FILE` and `PROXY_STANDS_CA_KEY_FILE` the stands' own authority, which
 a check can mount as a broker's self-signed pair.
 
@@ -600,6 +603,21 @@ Options: `--keep-values` and `--no-kind`, the two negative controls
 `DEV_AIRLOCK_PROXIED_GITHUB` other than `1` or a `DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME` that is no
 duration.
 
+The brokers serve the stack's profiles file, and a check that needs the next profile generation
+has the stack roll them, as a deployment's rollout does. The check writes the next profiles file to
+`$AIRLOCK_DIR/candidate-profiles.json` and sends the script `SIGUSR1`: the script starts as many
+brokers again with that file as `BROKER_CANDIDATE_PROFILES_FILE` and the pool
+`PROXY_CANDIDATE_CA_POOL` as `BROKER_CANDIDATE_PROXY_CA_POOL`, points the two fronts at them
+once each answers `/healthz` 200, stops the old ones, and prints the new brokers' lines and
+`dev-airlock: rolled the brokers onto the candidate <file>`. It rolls once in a run. The roll
+activates nothing: each broker reads the activation request at
+`$AIRLOCK_DIR/activation-request.json` (`BROKER_POLICY_ACTIVATION_FILE`), which is absent until a
+check writes it. `lib/policy-activation.sh` does both steps for `airlock-check.sh`'s `k7` and
+`proxy-chain-check.sh`'s `k27`. It waits up to 3 minutes for the roll, up to 5 for every broker
+to hold the candidate, up to 5 for the activation's receipt, and up to 1 for every broker to serve
+the new generation. A wait that
+runs out fails the check, with what it waited for and the broker's own answer.
+
 ## proxy-chain-check.sh
 
 Runs the checks of the proxy's chain on the local stack (`dev-airlock.sh --one-broker`)
@@ -621,12 +639,18 @@ DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" packages/envoy/scripts/proxy-chain
   and lasts at most 25 hours; at 5 days and 1 minute the broker logs a new intermediate and
   the call succeeds; with the `ca` stand failing from day 4, the leaf at 6 days and 12 hours
   ends no later than the old intermediate; when the stand answers again the broker logs a
-  new intermediate; a second process is not ready while the stand fails; a broker rolled onto
-  a profiles file with a new host, at the generation after the stack's, before the stand's policy
-  names it is not ready, and after the policy is applied the call to the new host succeeds. From
-  that roll on, the stack's own broker, at the stack's generation, answers `503 POLICY_STALE`, and
-  no step calls it. Its negative control is a broker with `BROKER_PROXY_TEST_RENEWAL_MARGIN=0s`,
-  which at 5 days and 1 minute still signs with its first intermediate and logs no renewal.
+  new intermediate; a second process is not ready while the stand fails. Then it adds a host. A
+  broker whose own generation binds it, while its pool's policy does not name it, is not ready
+  and is refused for that host; the wider file must be the first policy of its database, so that
+  broker has a database of its own, which the check makes and drops. The stack's broker, rolled to
+  hold the wider file as its candidate while the candidate's pool still names the old hosts, stays
+  ready and serves a call, and `policy-addresses --prepared-for` exits 1 and names it. Once the
+  candidate's pool names the new host, the same process is prepared, an activation request moves
+  the database to the new generation (`lib/policy-activation.sh`), and the call to the new host
+  succeeds through it. The log's `proxy intermediate` and `proxy intermediate request failed`
+  lines each carry their `generation`, which is how the check tells the two apart. Its negative
+  control is a broker with `BROKER_PROXY_TEST_RENEWAL_MARGIN=0s`, which at 5 days and 1 minute
+  still signs with its first intermediate and logs no renewal.
 - `k21`: a broker whose mounted `BROKER_AIRLOCK_CA_CERT_FILE` and `BROKER_AIRLOCK_CA_KEY_FILE`
   are an intermediate and its chain to its root starts, ready, and signs a leaf a client
   verifies against the root alone; its control, the same intermediate with no chain, is
@@ -774,16 +798,22 @@ expects to refuse to start — takes its environment from the running stack brok
 (`/proc/<pid>/environ`) with the few variables it must change put in their place, so
 none of them can be missing a setting `dev-airlock.sh` gave the stack's. `k7` goes
 furthest with that device: its names are the consumers' own and its hosts are the real
-services, so its broker has the stack's whole environment with its profiles file, its two
-ports and its public URL changed, and both `AGENT_SECRETS_URL` and the grant's proxy
-point at it. Its profiles file is the stack's with the consumers' kinds added, at the
-generation after the stack's: its first load commits that generation as the policy head,
-and from then on the stack's own brokers answer `503 POLICY_STALE` to every request,
-decision and release, so every step after it goes through this broker. Before it starts,
-the `ca` stand is given that file's hosts as its policy, as a deploy applies the pool's
-issuance policy before a roll, and the broker is ready once it logs its intermediate: a
-broker takes only an intermediate that permits exactly its own bound hosts, and one with
-none completes no TLS handshake on its proxy port. `k5`'s control is a second stack under
+services, so its broker has the stack's whole environment with its two ports, its proxy's
+URL and its public URL changed, and both `AGENT_SECRETS_URL` and the grant's proxy
+point at it. `k7`'s profiles file is the stack's with the consumers' kinds added, at the
+generation after the stack's, and no broker's start activates a generation on a database
+that has one. So `k7` reaches it as a deployment does, with `lib/policy-activation.sh`: the
+stack rolls its brokers so that each holds that file as its candidate, `k7`'s broker starts
+with the same candidate, and the check publishes the activation request, which names both
+addresses, once every broker holds it. The check fails, naming what it waited for, when the
+roll, the receipt or a broker's switch does not come in time; otherwise it requires that every
+broker serves the new generation in the process that held it as its candidate, and that each of
+the stack's own answers a reread 200. Before the roll, the candidate's pool is given that file's
+hosts as its policy, as a deploy does, and the pool of the generation being served keeps its own.
+Each broker holds a separate intermediate for each of its two generations, both under the test
+root, and takes one only if it permits exactly that generation's hosts. It is ready with the one
+for the generation it serves, and offers its candidate once it holds the other; a generation with
+none completes no TLS handshake on the proxy port. `k5`'s control is a second stack under
 `--keep-values`, `k6`'s a second stack under `--no-kind`, and `k9`'s a second stack under
 `--idle-seconds 60`.
 
@@ -1397,28 +1427,29 @@ from that wheel's own requirements.
 
 ## airlock-mutants.sh
 
-Proves that the airlock's differential fuzz test, the Lean proofs, the proxy's own tests,
-the policy's and the request state machine's tests, and the NATS grant and layout tests catch a
-defect. Each file of
-`internal/cipher/proxyrules/testdata/mutants`, `internal/cipher/proxy/testdata/mutants`,
-`internal/cipher/policy/testdata/mutants` and `internal/cipher/requests/testdata/mutants` is one
-defect as a unified diff; for each, the script copies `packages/envoy` to a fresh directory under
-`$TMPDIR`, applies that one patch there, and requires the copy to fail — a `go-*.patch` under the
-comparison fuzz test over the committed seed corpus, a `lean-*.patch` under `lake build` or, when
-it still builds, that same comparison against the mutated model, and a `proxy-*.patch`,
-`policy-*.patch` or `requests-*.patch` under every test its own `# must fail: <Test>` lines name,
-in that package. By default, a `proxy-*.patch` must fail each of those tests in both runs of the
+Proves that the airlock's differential fuzz test, the Lean proofs, the tests of Cipher's
+packages and the NATS grant and layout tests catch a defect. Each file of `testdata/mutants` in a package of `internal/cipher` or of `cmd` is one defect as
+a unified diff; for each, the script copies `packages/envoy` to a fresh directory under `$TMPDIR`,
+applies that one patch there, and requires the copy to fail. In `proxyrules`, a `go-*.patch` must
+fail the comparison fuzz test over the committed seed corpus, and a `lean-*.patch` must fail
+`lake build` or, when it still builds, that same comparison against the mutated model. In any other
+package a patch is named `<package>-*.patch` and must fail every test of that package that its own
+`# must fail: <Test>` lines name; the script finds each such directory itself, and exits 2 for a
+patch named otherwise. A `nats-*.patch` has rules of its own, below. By default, a `proxy-*.patch` must fail each of those tests in both runs of the
 proxy package's `TestMain`, the run of an HTTP/1.1 client and the run of an h2-only one: a named
 test that passes, skips or ends with no verdict in either run is not a catch, and the `FAIL:` line
 names the test and the run, and for a run with no verdict what ended it: its deadline or a kill,
-or the test binary itself, with its exit status. A `requests-*.patch`, and a
-`nats-session-path-*.patch`, `nats-session-list-*.patch` or `nats-daemon-projects-*.patch`, need the
-Postgres `BROKER_TEST_DATABASE_URL` names. Without one it is not run: it prints `UNKNOWN:`, the summary
-names it, and the run exits 3, so a check that reads the exit never takes a mutant nobody ran for a
-caught one.
-`--skip-database-mutants` leaves those mutants out on purpose: each prints `SKIPPED:`, the summary
-lists them, and they alone do not make the run exit 3. Each `proxy-*`, `policy-*` and `requests-*`
-mutant's named tests run first on an unpatched copy and must pass there, a proxy mutant's in both
+or the test binary itself, with its exit status. The runner discovers `<package>-*.patch`
+under `internal/cipher/*/testdata/mutants` and `cmd/*/testdata/mutants`, and searches the directories
+listed below for `nats-*.patch`. Each name runs once. A repeated name is an error.
+
+The package mutants outside `proxyrules`, `proxy` and `policy` need PostgreSQL, as do
+`proxy-call-line-names-no-way`, `proxy-token-revoke-*`, `proxy-values-held-by-names`,
+`nats-session-path-*`, `nats-session-list-*` and `nats-daemon-projects-*`. Set
+`BROKER_TEST_DATABASE_URL` for these cases. With no database they report `UNKNOWN:` and the run
+exits 3 unless a case fails. The optional `--skip-database-mutants` flag records an intentional
+omission and leaves those cases `UNKNOWN:`.
+The tests a mutant names run first on an unpatched copy and must pass there, a proxy mutant's in both
 runs: one that fails there (a database that refuses connections, a test broken on the head) is
 reported `UNKNOWN:` and not run, since its failure would read as a catch. A run in which no mutant
 ran exits 3. A mutant nothing catches fails the run.
@@ -1427,10 +1458,10 @@ If a proxy mutant's defect affects only one protocol, add one `# fails in: http/
 `# fails in: h2` line to its header. Say in the header why only that run is affected.
 Each named test must fail in that run. The script does not run the other protocol on the patched
 copy. Each test must still pass in both runs on the unpatched copy. The script refuses any other
-value, more than one `# fails in:` line, or a `# fails in:` line in a policy or requests mutant.
+value, more than one `# fails in:` line, or a `# fails in:` line in another package's mutant.
 The `PASS:` line names the runs that caught the mutant.
 
-Each named test of a `proxy-*`, `policy-*` or `requests-*` mutant runs in a test binary run of its
+Each test a mutant names runs in a test binary run of its
 own (`go test -c` once per package of the unpatched copy and once per run of a mutant, then the
 binary with `-test.run '^<Test>$'`), in each run it is held to, under a deadline of its own:
 `-test.timeout` from `AIRLOCK_MUTANT_RUN_TIMEOUT`, whole seconds or minutes above `30s` (`90s` by
@@ -1506,12 +1537,12 @@ The `go-*` mutants compare against the model this checkout built, at
 `internal/cipher/proxyrules/lean/.lake/build/bin/airlock-model` (`lake build` in
 `internal/cipher/proxyrules/lean`); the script reads no `AIRLOCK_MODEL` of its caller's.
 With no name it runs every mutant; a name is a patch's file name with or without
-`.patch`. It prints one `PASS:`, `FAIL:`, `UNKNOWN:` or `SKIPPED:` line per mutant, beside a
+`.patch`. It prints one `PASS:`, `FAIL:` or `UNKNOWN:` line per mutant, beside a
 NATS mutant's `BASELINE:` and `DEADLINE:` lines. It
 exits 1 when any was not caught, else 3 when any was not run or none ran, else 0, and 2 when a
-tool it needs is missing (`go`, GNU `patch` or `git`, coreutils `timeout` for the `proxy-*`,
-`policy-*`, `requests-*` and `nats-*` mutants, `diff` and `flock` for the `nats-*` mutants, and
-`lake` for the model mutants), when `AIRLOCK_MUTANT_RUN_TIMEOUT` or
+tool it needs is missing (`go`, GNU `patch` or `git`, coreutils `timeout` for a mutant that names
+its tests, `diff` and `flock` for the `nats-*` mutants, and `lake` for the model mutants), when a
+patch's name does not start with its package's, when `AIRLOCK_MUTANT_RUN_TIMEOUT` or
 `AIRLOCK_MUTANT_BASELINE_TIMEOUT` is not a deadline it takes, when it refuses a `nats-*.patch`
 header, or when another process holds the lock of the `nats-*` mutants. No patch ever touches
 this repository.

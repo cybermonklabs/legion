@@ -1,0 +1,16 @@
+# proxy-switch-ends-open-calls: a switch ends every open call at once, a request that had its last check
+# before the activation and still waits for its connection included.
+# must fail: TestARequestWaitingForItsConnectionFinishesAsItWasAuthorized
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/follow.go
++++ b/packages/envoy/internal/cipher/proxy/follow.go
+@@ -276,7 +276,7 @@
+ 	if w.policies[p.key] == p {
+ 		delete(w.policies, p.key)
+ 	}
+-	by := p.confirmed.Add(decideWithin)
++	by := p.confirmed // MUTANT: no time for a decision.
+ 	grants := map[*grantWatch]struct{}{}
+ 	for call := range p.calls {
+ 		grants[call.presented], grants[call.handled] = struct{}{}, struct{}{}

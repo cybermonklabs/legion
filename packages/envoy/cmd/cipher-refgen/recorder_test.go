@@ -39,6 +39,8 @@ func writeCarried(w http.ResponseWriter, status int) { w.WriteHeader(status) }
 
 func carried(w http.ResponseWriter, r *http.Request) { writeCarried(w, len(r.URL.Path)) }
 
+func writeUnrouted(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) }
+
 func served(w http.ResponseWriter) {
 	status := http.StatusCreated
 	writeJSON(w, status)

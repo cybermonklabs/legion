@@ -6,22 +6,21 @@
 
 --- a/packages/envoy/internal/cipher/proxy/carried.go
 +++ b/packages/envoy/internal/cipher/proxy/carried.go
-@@ -159,9 +159,8 @@
+@@ -212,9 +212,7 @@
  	if info.handledBy != "" {
- 		call.handled = s.joinLocked(now, info.grant.GrantID, info.handledBy, info.grant.Operator, call)
+ 		call.handled = s.joinLocked(info.read, info.grant.GrantID, info.handledBy, info.grant.Operator, call)
  	}
 -	if info.unswapped == "" {
 -		call.handled.carrying++
 -	}
-+	// MUTANT: every call counts as one that carries the grant's values.
 +	call.handled.carrying++
  	w.open++
- 	w.settleLocked()
- 	return call
-@@ -219,9 +218,7 @@
- 	w.mu.Lock()
- 	defer w.mu.Unlock()
+ 	call.policy = s.followLocked(now, info.decided.policy)
+ 	call.policy.calls[call] = struct{}{}
+@@ -318,9 +316,7 @@
  	call.left = true
+ 	delete(call.policy.calls, call)
+ 	w.unfollowLocked(call.policy)
 -	if call.info.unswapped == "" {
 -		call.handled.carrying--
 -	}

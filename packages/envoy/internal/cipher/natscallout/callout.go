@@ -147,6 +147,23 @@ func StartDeciding(ctx context.Context, settings Settings, deps Deps, decide Dec
 }
 
 func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (*Service, error) {
+	prepared, err := prepare(settings, deps, decide)
+	if err != nil {
+		return nil, err
+	}
+	return prepared.Answer()
+}
+
+// Prepared is an auth service that has read its keys and started its hub connection without subscribing.
+type Prepared struct{ service *Service }
+
+// Prepare is every step of Start that a wrong setting can fail. It does not subscribe, so a process
+// that may not serve yet can run it: the hub asks that process about no connection until Answer.
+func Prepare(settings Settings, deps Deps) (*Prepared, error) {
+	return prepare(settings, deps, Decide)
+}
+
+func prepare(settings Settings, deps Deps, decide DecideFunc) (*Prepared, error) {
 	if settings.Protected == nil {
 		return nil, errors.New("natscallout: BROKER_NATS_LEGION_PROJECTS and BROKER_NATS_LISTENER_MACHINE_IDS must build the protected-consumer inventory before the auth service starts")
 	}
@@ -212,7 +229,6 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		answer: &answerer{issuer: issuer, xkey: xkey, account: account, protected: settings.Protected, level: slices.Max(offered), deps: deps, services: settings.Services, decide: decide,
 			clock: clk, refusalWork: rs.refusalWork, drops: &drops{}, hub: newHubClock(),
 			dropped: &tally{clock: clk}, refusals: &tally{clock: clk}, failures: &tally{clock: clk}, unread: &tally{clock: clk}, sessions: &refusedSessions{clock: clk}},
-		login:        newLoginStatus(clk.Now()),
 		offered:      offered,
 		loginStopped: make(chan struct{}),
 		slots:        make(chan struct{}, rs.slots),
@@ -223,7 +239,6 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		reported:     make(chan struct{}),
 		settings:     rs,
 	}
-	s.beat.Store(s.clock.Now().UnixNano())
 	hub.start(func() (*nats.Conn, error) {
 		conn, err := dial()
 		if err != nil {
@@ -231,11 +246,20 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		}
 		return conn, nil
 	}, s.deliver)
+	return &Prepared{service: s}, nil
+}
+
+// Answer starts login negotiation and permits subscribing to the hub's request queue.
+func (p *Prepared) Answer() (*Service, error) {
+	s := p.service
+	now := s.clock.Now()
+	s.login = newLoginStatus(now)
+	s.beat.Store(now.UnixNano())
 	ctx, stopLogin := context.WithCancel(context.Background())
 	s.stopLogin = stopLogin
 	go func() {
 		defer close(s.loginStopped)
-		(&loginLoop{hub: hub, offered: offered, now: clk.Now, report: s.takeLoginAnswer}).run(ctx)
+		(&loginLoop{hub: s.hub, offered: s.offered, now: s.clock.Now, report: s.takeLoginAnswer}).run(ctx)
 	}()
 	go s.beatWhileTurning()
 	go s.countWhileRunning()
@@ -408,6 +432,7 @@ func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
 	kind := credentialKind(req)
 	var decision Decision
 	var refused *Refusal
+	a.mayServe()
 	switch {
 	case serverXKey == "":
 		refused = refuse(labelUnsealed, "the authorization request was not sealed to the service's key")
@@ -418,7 +443,9 @@ func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
 		}
 		return
 	default:
-		decision, refused = settle(req)
+		for waited := true; waited; waited = a.mayServe() {
+			decision, refused = settle(req)
+		}
 	}
 	user, refused := admit(a.account, a.protected, a.level, req, decision, refused, a.deps.now())
 	if refused != nil && a.refusalWork != nil {
@@ -442,6 +469,9 @@ func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
 		a.unread.add("unread_authority", func() string { return decision.Name + ": " + decision.UnreadAuthority.Error() })
 	}
 }
+
+// mayServe is Deps.MayServe.
+func (a *answerer) mayServe() (waited bool) { return a.deps.MayServe != nil && a.deps.MayServe() }
 
 func (a *answerer) send(msg *nats.Msg, req Request, user *jwt.UserClaims, refused *Refusal, serverXKey string) {
 	encoded, err := sign(a.issuer, req, user, refused)

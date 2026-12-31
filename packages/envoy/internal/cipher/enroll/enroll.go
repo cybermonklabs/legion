@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -137,10 +138,8 @@ func New(s *Service, pending PendingEnder) (*Service, error) {
 	return s, nil
 }
 
-type ServiceLogin struct {
-	Service string
-	Issuers []string
-}
+// ServiceLogin is a ServiceAccount's entry of BROKER_SERVICE_LOGINS (policy.Attribution).
+type ServiceLogin = policy.ServiceLogin
 
 type Service struct {
 	Store   *store.Store
@@ -149,19 +148,35 @@ type Service struct {
 	Pod     identity.PodVerifier
 	Issuers []oidc.NamedIssuer
 
-	Projects projectaccess.Access
+	// Live is the broker's policy. Which service an account is, which services a launcher enrols
+	// pods for, and whether Dispatch is asked about projects are settings of one policy
+	// generation, so each operation reads them off the set it captured (CapturedPolicy). nil
+	// decides by this Service's own fields alone, which is a test's.
+	Live *policy.Current
+	// Projects asks Dispatch about a person's projects, where ProjectsUnder says an operation under
+	// set does: requests.ProjectsByPolicy, which cmd/cipherd wires, since this process can hold the
+	// client for its other generation alone. An unset ProjectsUnder asks under every set, the safe
+	// side, as requests.Machine.ProjectsUnder is.
+	Projects      projectaccess.Access
+	ProjectsUnder func(set *policy.Set, client projectaccess.Access) projectaccess.Access
 
 	Sessions SessionBinder
 
 	Chain *record.ChainVerifier
 
+	// PodOperators is BROKER_POD_OPERATORS, the entries of every policy generation this process was
+	// given: PodOperator answers which of them one set applies, and is their one reader.
+	PodOperators map[string]string
+	Persons      *podperson.Persons
+	// ServiceLogins and ServicesByAccount, where a test sets them, stand in for the captured set's
+	// own (policy.Set.Attribution). cmd/cipherd leaves both nil.
 	ServiceLogins     map[string]ServiceLogin
-	PodOperators      map[string]string
-	Persons           *podperson.Persons
 	ServicesByAccount map[string]string
-	ServiceEnrollers  map[string][]string
 	Subjects          identity.Subjects
-	Policy            *exchange.Set
+	// Policy is the exchange's entries, of the machines of every policy generation this process was
+	// given: an entry says who a machine is, and the deciding set whether it is a service's, and
+	// whose (policy.Attribution.MachineService).
+	Policy *exchange.Set
 
 	// PodEnrollmentRegistrars restricts selected pod accounts to one launcher subject and
 	// the single issuer in their exchange entry, instead of any launcher of the same service.
@@ -173,6 +188,114 @@ type Service struct {
 	testConflictHook func()
 
 	pending PendingEnder
+}
+
+// ErrPolicyMoved is a write whose transaction found the committed policy past the set it was
+// decided under: it wrote nothing, and its caller decides again.
+var ErrPolicyMoved = fmt.Errorf("%w: it moved while an enrollment was decided", policy.ErrPolicyStale)
+
+// CapturedPolicy is the set one operation decides under, captured once: the live policy, held to
+// the committed head's profile generation, profile file and configuration
+// (policy.Current.AtHeadGeneration). It holds the set to no revision: nothing read here is a
+// secret's tag, each value belongs to the generation, so a revision cannot change an enrollment's
+// answer, while holding to one would make an enrollment wait for a listing of the store, and fail
+// while the store is down. Every error is policy.ErrPolicyStale, a context that ended included,
+// since a caller reads any other as a verdict on the account it asked about. It is nil for a
+// Service with no Live.
+func (s *Service) CapturedPolicy(ctx context.Context) (*policy.Set, error) {
+	if s.Live == nil {
+		return nil, nil
+	}
+	set, err := s.Live.AtHeadGeneration(ctx)
+	if err != nil && !errors.Is(err, policy.ErrPolicyStale) {
+		return nil, fmt.Errorf("%w: %w", policy.ErrPolicyStale, err)
+	}
+	return set, err
+}
+
+// ShownPolicy is the set of a read that writes nothing: the captured one (CapturedPolicy), so an
+// answer follows the committed policy, and the live one where the head cannot be read or reached.
+// The operation a caller is let on to by such a read is held to the head itself.
+func (s *Service) ShownPolicy(ctx context.Context) *policy.Set {
+	if s.Live == nil {
+		return nil
+	}
+	if set, err := s.CapturedPolicy(ctx); err == nil {
+		return set
+	}
+	return s.Live.Get()
+}
+
+// underPolicy runs op under the captured set, and again under the next one while its write finds
+// that the policy moved: afresh under each policy that activates (policy.Tries).
+func (s *Service) underPolicy(ctx context.Context, op func(set *policy.Set) error) error {
+	var tries policy.Tries
+	for {
+		set, err := s.CapturedPolicy(ctx)
+		if err != nil {
+			return err
+		}
+		if !tries.Under(set) {
+			return ErrPolicyMoved
+		}
+		if err = op(set); !errors.Is(err, ErrPolicyMoved) {
+			return err
+		}
+	}
+}
+
+// holdPolicy shares the committed head's row until tx ends, so no activation commits before tx
+// does, and answers ErrPolicyMoved where the head is not of set's generation, profile file and
+// configuration. The caller runs it before tx reads or writes a row: a share of the head waits for
+// no other share, so it adds no order to the locks taken after it.
+func holdPolicy(ctx context.Context, tx pgx.Tx, set *policy.Set) error {
+	if set == nil || set.Head.Revision == 0 {
+		return nil
+	}
+	head, err := store.SharePolicyHead(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if !head.Admits(set.Head.ProfileGeneration, set.Head.ProfileFileDigest, set.Head.ConfigurationDigest) {
+		return ErrPolicyMoved
+	}
+	return nil
+}
+
+// LoginOf is the BROKER_SERVICE_LOGINS entry of the account subject under set.
+func (s *Service) LoginOf(set *policy.Set, subject string) (ServiceLogin, bool) {
+	logins := s.ServiceLogins
+	if logins == nil {
+		logins = set.Attribution().ServiceLogins
+	}
+	login, listed := logins[subject]
+	return login, listed
+}
+
+// PodOperator is the person BROKER_POD_OPERATORS maps the account subject to under set, "" for an
+// account it maps to nobody. A mapped account logs in through its BROKER_SERVICE_LOGINS entry, so an
+// entry whose account set's own logins do not list is another generation's and maps nobody: an
+// account that is a roster person's pod now and that the next policy maps stays its roster's until
+// the switch. Every entry counts where there is no policy to ask, a nil set or one no broker loaded
+// (a nil Attribution.Machines, as in Attribution.MachineService).
+func (s *Service) PodOperator(set *policy.Set, subject string) string {
+	person := record.CanonicalLogin(s.PodOperators[subject])
+	if person == "" || set == nil || s.ServiceLogins == nil && set.Attribution().Machines == nil {
+		return person
+	}
+	if _, listed := s.LoginOf(set, subject); !listed {
+		return ""
+	}
+	return person
+}
+
+// ProjectAccess is the client an operation under set asks about a person's projects, nil for one
+// that asks nothing (ProjectsUnder).
+func (s *Service) ProjectAccess(set *policy.Set) projectaccess.Access {
+	if s.ProjectsUnder == nil {
+		return s.Projects
+	}
+	return s.ProjectsUnder(set, s.Projects)
 }
 
 type execer interface {
@@ -219,6 +342,9 @@ type TokenLogin struct {
 	Thumbprint                     string
 	JWK                            json.RawMessage
 	Expires                        time.Time
+	// Under is the set the login was decided under (CapturedPolicy): it is written only while the
+	// committed head is of it, and otherwise answers ErrPolicyMoved.
+	Under *policy.Set
 }
 
 func (s *Service) IssueTokenLogin(ctx context.Context, login TokenLogin) (uuid.UUID, error) {
@@ -235,6 +361,9 @@ func (s *Service) IssueTokenLogin(ctx context.Context, login TokenLogin) (uuid.U
 }
 
 func (s *Service) IssueTokenLoginTx(ctx context.Context, tx pgx.Tx, login TokenLogin) (uuid.UUID, error) {
+	if err := holdPolicy(ctx, tx, login.Under); err != nil {
+		return uuid.Nil, err
+	}
 	var operator *string
 	if login.Operator != "" {
 		operator = new(record.CanonicalLogin(login.Operator))
@@ -301,6 +430,12 @@ func (s *Service) AuthenticateLauncher(ctx context.Context, lid string) (string,
 		return thumbprint, true, nil
 	}
 	if subject != nil {
+		// Whether an account is a person's pod's is read off the live policy (podperson.Persons.Named),
+		// so the head is asked, which switches this process, before either answer.
+		set, err := s.CapturedPolicy(ctx)
+		if err != nil {
+			return "", false, err
+		}
 		if *service == podperson.LoginService {
 			snapshot := s.Persons.Snapshot(s.issuerName(issuer), *subject, loginOperator(operator))
 			if err := snapshot.Err(); err != nil {
@@ -311,7 +446,7 @@ func (s *Service) AuthenticateLauncher(ctx context.Context, lid string) (string,
 			}
 			return thumbprint, true, nil
 		}
-		if !s.tokenLoginListed(*subject, *service, issuer, operator) {
+		if !s.tokenLoginListed(set, *subject, *service, issuer, operator) {
 			return "", false, nil
 		}
 		return thumbprint, true, nil
@@ -328,12 +463,15 @@ func (s *Service) AuthenticateLauncher(ctx context.Context, lid string) (string,
 	return thumbprint, true, nil
 }
 
-func (s *Service) tokenLoginListed(subject, service string, issuer, operator *string) bool {
+// tokenLoginListed reports whether the account subject still logs in as service: a machine's or a
+// person's box's account while an exchange entry lists it and set gives it that service, and a
+// ServiceAccount by its entry under set.
+func (s *Service) tokenLoginListed(set *policy.Set, subject, service string, issuer, operator *string) bool {
 	if read := s.Subjects.ReadSubject(subject); read.Kind != identity.SubjectOther {
 		listing, listed := s.Policy.Listed(read.Principal)
-		return listed && listing.Service == service
+		return listed && set.Attribution().MachineService(read.Account.Address, listing.Service) == service
 	}
-	login, found := s.ServiceLogins[subject]
+	login, found := s.LoginOf(set, subject)
 	if !found {
 		return false
 	}
@@ -379,7 +517,16 @@ func (s *Service) CredentialForKey(ctx context.Context, id, thumbprint string) (
 // Create records in as an enrollment. Its session, the name a caller states or the name the broker
 // gives a person's pod, is where the broker sends the receipt for each of its requests, through
 // Envoy's listener, so Create takes only a name exchange.ReceiptSession takes.
-func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (Enrollment, error) {
+func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (created Enrollment, err error) {
+	err = s.underPolicy(ctx, func(set *policy.Set) error {
+		created, err = s.createUnder(ctx, set, cred, in)
+		return err
+	})
+	return created, err
+}
+
+// createUnder is Create decided under set, and written only while the committed head is of it.
+func (s *Service) createUnder(ctx context.Context, set *policy.Set, cred Credential, in Enrollment) (Enrollment, error) {
 	if in.Slot != "" && (in.Kind != "pod" || !record.ValidSlot(in.Slot)) {
 		return Enrollment{}, ErrInvalidSlot
 	}
@@ -404,7 +551,7 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 			return Enrollment{}, err
 		}
 	}
-	if !s.authorized(cred, in.Kind, in.Operator, snapshot) {
+	if !s.authorized(set, cred, in.Kind, in.Operator, snapshot) {
 		return Enrollment{}, ErrOperatorMismatch
 	}
 	in.Subject = nil
@@ -419,7 +566,7 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 		if claims.PodUID != in.RuntimeID {
 			return Enrollment{}, ErrPodIdentity
 		}
-		if err := s.podUnderTokenLogin(cred, claims, in); err != nil {
+		if err := s.podUnderTokenLogin(set, cred, claims, in); err != nil {
 			return Enrollment{}, err
 		}
 		issuer, ok := s.IssuerURL(claims.Issuer)
@@ -450,10 +597,10 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 	if err := checkProjectList(in); err != nil {
 		return Enrollment{}, err
 	}
-	if err := s.checkMember(ctx, cred, in); err != nil {
+	if err := s.checkMember(ctx, set, cred, in); err != nil {
 		return Enrollment{}, err
 	}
-	if err := s.checkProjects(ctx, in); err != nil {
+	if err := s.checkProjects(ctx, set, in); err != nil {
 		return Enrollment{}, err
 	}
 	in.carry, in.name = s.carryPrincipal(cred, in), s.namePrincipal(cred, in)
@@ -466,7 +613,7 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 
 	const maxAttempts = 3
 	for range maxAttempts {
-		result, retry, err := s.createAttempt(ctx, cred, in)
+		result, retry, err := s.createAttempt(ctx, set, cred, in)
 		if retry {
 			continue
 		}
@@ -475,11 +622,12 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 	return Enrollment{}, fmt.Errorf("create enrollment: exhausted retries after concurrent changes to runtime %s", in.RuntimeID)
 }
 
-func (s *Service) checkMember(ctx context.Context, cred Credential, in Enrollment) error {
-	if s.Projects == nil || in.Operator == nil || s.signInCredential(cred.Subject) {
+func (s *Service) checkMember(ctx context.Context, set *policy.Set, cred Credential, in Enrollment) error {
+	access := s.ProjectAccess(set)
+	if access == nil || in.Operator == nil || s.signInCredential(cred.Subject) {
 		return nil
 	}
-	restricted, err := projectaccess.Restricted(ctx, s.Projects, *in.Operator)
+	restricted, err := projectaccess.Restricted(ctx, access, *in.Operator)
 	switch {
 	case err != nil:
 		return err
@@ -499,14 +647,15 @@ func checkProjectList(in Enrollment) error {
 	return nil
 }
 
-func (s *Service) checkProjects(ctx context.Context, in Enrollment) error {
-	if s.Projects == nil || in.Operator == nil {
+func (s *Service) checkProjects(ctx context.Context, set *policy.Set, in Enrollment) error {
+	access := s.ProjectAccess(set)
+	if access == nil || in.Operator == nil {
 		if len(in.Projects) > 0 {
 			return fmt.Errorf("%w: this broker holds no client of Dispatch's project access (BROKER_PROJECT_ACCESS_URL)", ErrProjectsUnchecked)
 		}
 		return nil
 	}
-	err := projectaccess.ListAllowed(ctx, s.Projects, *in.Operator, in.Projects)
+	err := projectaccess.ListAllowed(ctx, access, *in.Operator, in.Projects)
 	var unseen *projectaccess.NotVisibleError
 	switch {
 	case err == nil:
@@ -523,12 +672,15 @@ func (s *Service) checkProjects(ctx context.Context, in Enrollment) error {
 	return fmt.Errorf("%w: %w", ErrProjectsUnchecked, err)
 }
 
-func (s *Service) createAttempt(ctx context.Context, cred Credential, in Enrollment) (result Enrollment, retry bool, err error) {
+func (s *Service) createAttempt(ctx context.Context, set *policy.Set, cred Credential, in Enrollment) (result Enrollment, retry bool, err error) {
 	tx, err := s.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return Enrollment{}, false, err
 	}
 	defer tx.Rollback(ctx)
+	if err := holdPolicy(ctx, tx, set); err != nil {
+		return Enrollment{}, false, err
+	}
 	err = tx.QueryRow(ctx, `select 1 from launcher_credentials where id=$1 and revoked_at is null for share`, cred.ID).Scan(nil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Enrollment{}, false, ErrUnauthenticated
@@ -550,7 +702,7 @@ func (s *Service) createAttempt(ctx context.Context, cred Credential, in Enrollm
 		if s.testConflictHook != nil {
 			s.testConflictHook()
 		}
-		return s.recoverConflict(ctx, cred, in)
+		return s.recoverConflict(ctx, set, cred, in)
 	}
 	if err != nil {
 		return Enrollment{}, false, err
@@ -780,12 +932,15 @@ func auditAdoption(ctx context.Context, tx pgx.Tx, from, to uuid.UUID, actor str
 	return err
 }
 
-func (s *Service) recoverConflict(ctx context.Context, cred Credential, in Enrollment) (Enrollment, bool, error) {
+func (s *Service) recoverConflict(ctx context.Context, set *policy.Set, cred Credential, in Enrollment) (Enrollment, bool, error) {
 	tx, err := s.Store.Pool.Begin(ctx)
 	if err != nil {
 		return Enrollment{}, false, err
 	}
 	defer tx.Rollback(ctx)
+	if err := holdPolicy(ctx, tx, set); err != nil {
+		return Enrollment{}, false, err
+	}
 	var existing Enrollment
 	var live bool
 	err = tx.QueryRow(ctx, `select id, thumbprint, lease_expires_at, enrollment_lease_live(lease_expires_at) from enrollments
@@ -1057,7 +1212,17 @@ func (s *Service) verifyPodToken(ctx context.Context, raw string) (identity.PodC
 	return claims, nil
 }
 
-func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, error) {
+func (s *Service) Renew(ctx context.Context, id, podToken string) (renewed Renewal, err error) {
+	err = s.underPolicy(ctx, func(set *policy.Set) error {
+		renewed, err = s.renewUnder(ctx, set, id, podToken)
+		return err
+	})
+	return renewed, err
+}
+
+// renewUnder is Renew decided under set, and written only while the committed head is of it: a
+// machine the committed policy no longer lists for its service gets no further lease.
+func (s *Service) renewUnder(ctx context.Context, set *policy.Set, id, podToken string) (Renewal, error) {
 	withToken := podToken != ""
 	var claims identity.PodClaims
 	var podOwner string
@@ -1078,6 +1243,9 @@ func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, erro
 		return Renewal{}, err
 	}
 	defer tx.Rollback(ctx)
+	if err := holdPolicy(ctx, tx, set); err != nil {
+		return Renewal{}, err
+	}
 
 	var kind string
 	var subject, operator *string
@@ -1095,7 +1263,7 @@ func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, erro
 	if err != nil {
 		return Renewal{}, err
 	}
-	if err := s.heldCredentialEnded(kind, cred, credLive); err != nil {
+	if err := s.heldCredentialEnded(set, kind, cred, credLive); err != nil {
 		return Renewal{}, err
 	}
 	switch {
@@ -1165,12 +1333,12 @@ func (s *Service) podOwnerNow(ctx context.Context, token string, claims identity
 	return sandbox, nil
 }
 
-func (s *Service) livePersonPodLogin(cred Credential, snapshot *podperson.RosterSnapshot) bool {
+func (s *Service) livePersonPodLogin(set *policy.Set, cred Credential, snapshot *podperson.RosterSnapshot) bool {
 	if !s.PersonPodLogin(cred) || cred.PodUID == "" {
 		return false
 	}
-	if record.CanonicalLogin(s.PodOperators[*cred.Subject]) != "" {
-		return s.PersonOf(s.issuerName(cred.Issuer), loginOperator(cred.Service), *cred.Subject, *cred.Operator) == *cred.Operator
+	if person := s.PodOperator(set, *cred.Subject); person != "" {
+		return person == *cred.Operator
 	}
 	if loginOperator(cred.Service) != podperson.LoginService || !s.Persons.Rostered(s.issuerName(cred.Issuer), *cred.Subject) {
 		return false
@@ -1182,11 +1350,11 @@ func (s *Service) livePersonPodLogin(cred Credential, snapshot *podperson.Roster
 	return snapshot.Err() == nil
 }
 
-func (s *Service) loginPerson(service, subject, issuer, operator *string) string {
+func (s *Service) loginPerson(set *policy.Set, service, subject, issuer, operator *string) string {
 	if subject == nil {
 		return ""
 	}
-	return s.PersonOf(s.issuerName(issuer), loginOperator(service), *subject, loginOperator(operator))
+	return s.PersonOf(set, s.issuerName(issuer), loginOperator(service), *subject, loginOperator(operator))
 }
 
 func loginOperator(value *string) string {
@@ -1196,8 +1364,11 @@ func loginOperator(value *string) string {
 	return *value
 }
 
-func (s *Service) PersonOf(issuer, service, subject, operator string) string {
-	if person := record.CanonicalLogin(s.PodOperators[subject]); person != "" {
+// PersonOf is whom a pod of the account subject acts for under set: the person
+// BROKER_POD_OPERATORS maps it to (PodOperator), else, for a login of the person pods' own
+// service, the operator that login recorded while a roster decides the account.
+func (s *Service) PersonOf(set *policy.Set, issuer, service, subject, operator string) string {
+	if person := s.PodOperator(set, subject); person != "" {
 		return person
 	}
 	if service != podperson.LoginService || !s.Persons.Rostered(issuer, subject) {
@@ -1206,17 +1377,19 @@ func (s *Service) PersonOf(issuer, service, subject, operator string) string {
 	return record.CanonicalLogin(operator)
 }
 
-func (s *Service) ActingPerson(issuer, service, subject, operator string) string {
-	person := s.PersonOf(issuer, service, subject, operator)
-	if person == "" || record.CanonicalLogin(s.PodOperators[subject]) != "" || s.Persons.Admits(issuer, subject, person) {
+// ActingPerson is PersonOf while a fresh read of the account's roster still lists that person, for
+// one a roster decides.
+func (s *Service) ActingPerson(set *policy.Set, issuer, service, subject, operator string) string {
+	person := s.PersonOf(set, issuer, service, subject, operator)
+	if person == "" || s.PodOperator(set, subject) != "" || s.Persons.Admits(issuer, subject, person) {
 		return person
 	}
 	return ""
 }
 
-func (s *Service) authorized(cred Credential, kind string, operator *string, snapshot *podperson.RosterSnapshot) bool {
+func (s *Service) authorized(set *policy.Set, cred Credential, kind string, operator *string, snapshot *podperson.RosterSnapshot) bool {
 	if s.PersonPodLogin(cred) {
-		return kind == "pod" && operator != nil && *operator == *cred.Operator && s.livePersonPodLogin(cred, snapshot)
+		return kind == "pod" && operator != nil && *operator == *cred.Operator && s.livePersonPodLogin(set, cred, snapshot)
 	}
 	serviceKind := kind == "pod" || (kind == "session" && s.machineCredential(cred))
 	switch {
@@ -1230,7 +1403,7 @@ func (s *Service) authorized(cred Credential, kind string, operator *string, sna
 	return true
 }
 
-func (s *Service) podUnderTokenLogin(cred Credential, claims identity.PodClaims, in Enrollment) error {
+func (s *Service) podUnderTokenLogin(set *policy.Set, cred Credential, claims identity.PodClaims, in Enrollment) error {
 	if in.Claim != "" && cred.Subject == nil {
 		return fmt.Errorf("%w: only a launcher whose own token proved its login states a claim", ErrInvalidClaim)
 	}
@@ -1263,7 +1436,7 @@ func (s *Service) podUnderTokenLogin(cred Credential, claims identity.PodClaims,
 		}
 		return nil
 	}
-	if !s.launches(cred.Service, claims.Subject) {
+	if !s.launches(set, cred.Service, claims.Subject) {
 		service := ""
 		if cred.Service != nil {
 			service = *cred.Service
@@ -1293,17 +1466,24 @@ func (s *Service) AuthorizeRestrictedPod(registrar, subject, issuer string) erro
 	return nil
 }
 
-func (s *Service) launches(service *string, podAccount string) bool {
+func (s *Service) launches(set *policy.Set, service *string, podAccount string) bool {
 	if service == nil {
 		return false
 	}
-	_, ok := PodService(s.ServicesByAccount, s.ServiceEnrollers, *service, podAccount)
+	accounts := s.ServicesByAccount
+	if accounts == nil {
+		accounts = set.Attribution().ServicesByAccount
+	}
+	_, ok := PodService(accounts, set.EnrolledServices(*service), *service, podAccount)
 	return ok
 }
 
-func PodService(servicesByAccount map[string]string, enrollers map[string][]string, launcherService, podAccount string) (string, bool) {
+// PodService is the service servicesByAccount binds podAccount to, where a launcher that logs in
+// as launcherService enrols its pods: its own service's, and those of enrolled, the services
+// BROKER_SERVICE_ENROLLERS lists for it (policy.Set.EnrolledServices).
+func PodService(servicesByAccount map[string]string, enrolled []string, launcherService, podAccount string) (string, bool) {
 	bound, listed := servicesByAccount[podAccount]
-	if !listed || (bound != launcherService && !slices.Contains(enrollers[launcherService], bound)) {
+	if !listed || (bound != launcherService && !slices.Contains(enrolled, bound)) {
 		return "", false
 	}
 	return bound, true
@@ -1313,7 +1493,7 @@ func ownPod(cred Credential, podAccount string) bool {
 	return cred.Subject != nil && *cred.Subject == podAccount
 }
 
-func (s *Service) sameLauncher(cred Credential, enrolledLoginSubject, enrolledLoginService, enrolledPodAccount *string) bool {
+func (s *Service) sameLauncher(set *policy.Set, cred Credential, enrolledLoginSubject, enrolledLoginService, enrolledPodAccount *string) bool {
 	if cred.Operator != nil || cred.Subject == nil || enrolledLoginSubject == nil || enrolledPodAccount == nil {
 		return false
 	}
@@ -1326,7 +1506,7 @@ func (s *Service) sameLauncher(cred Credential, enrolledLoginSubject, enrolledLo
 	if registrar, restricted := s.PodEnrollmentRegistrars[*enrolledPodAccount]; restricted && registrar != *cred.Subject {
 		return false
 	}
-	return s.launches(cred.Service, *enrolledPodAccount)
+	return s.launches(set, cred.Service, *enrolledPodAccount)
 }
 
 func (s *Service) machineCredential(cred Credential) bool {
@@ -1336,7 +1516,9 @@ func (s *Service) machineCredential(cred Credential) bool {
 	return s.Subjects.ReadSubject(*cred.Subject).Kind == identity.SubjectMachine
 }
 
-func (s *Service) heldCredentialEnded(kind string, cred Credential, credLive bool) error {
+// heldCredentialEnded is why the login that enrolled a session of kind holds it no longer under set,
+// nil for one that does.
+func (s *Service) heldCredentialEnded(set *policy.Set, kind string, cred Credential, credLive bool) error {
 	if kind != "session" {
 		return nil
 	}
@@ -1349,18 +1531,25 @@ func (s *Service) heldCredentialEnded(kind string, cred Credential, credLive boo
 	default:
 		return nil
 	}
-	if credLive && cred.Service != nil && s.tokenLoginListed(*cred.Subject, *cred.Service, nil, nil) {
+	if credLive && cred.Service != nil && s.tokenLoginListed(set, *cred.Subject, *cred.Service, nil, nil) {
 		return nil
 	}
 	return ended
 }
 
 func (s *Service) Revoke(ctx context.Context, cred Credential, id, by string) error {
+	return s.underPolicy(ctx, func(set *policy.Set) error { return s.revokeUnder(ctx, set, cred, id, by) })
+}
+
+func (s *Service) revokeUnder(ctx context.Context, set *policy.Set, cred Credential, id, by string) error {
 	tx, err := s.Store.Pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if err := holdPolicy(ctx, tx, set); err != nil {
+		return err
+	}
 
 	var operator, enrolledSubject, enrolledLoginSubject, enrolledLoginService *string
 	var kind, enrolledRuntimeID string
@@ -1376,7 +1565,7 @@ func (s *Service) Revoke(ctx context.Context, cred Credential, id, by string) er
 	if err != nil {
 		return err
 	}
-	if !s.authorized(cred, kind, operator, nil) {
+	if !s.authorized(set, cred, kind, operator, nil) {
 		return ErrOperatorMismatch
 	}
 	if cred.Operator == nil || s.PersonPodLogin(cred) {
@@ -1385,7 +1574,7 @@ func (s *Service) Revoke(ctx context.Context, cred Credential, id, by string) er
 				return ErrNotEnrollingCredential
 			}
 		} else if enrolledBy != cred.ID &&
-			!(kind == "pod" && s.sameLauncher(cred, enrolledLoginSubject, enrolledLoginService, enrolledSubject)) {
+			!(kind == "pod" && s.sameLauncher(set, cred, enrolledLoginSubject, enrolledLoginService, enrolledSubject)) {
 			return ErrNotEnrollingCredential
 		}
 	}
@@ -1413,10 +1602,10 @@ func (s *Service) signInCredential(subject *string) bool {
 	return s.Subjects.ReadSubject(*subject).Kind == identity.SubjectSignIn
 }
 
-func (s *Service) podAccounts(person string) []string {
+func (s *Service) podAccounts(set *policy.Set, person string) []string {
 	mine := []string{}
-	for subject, operator := range s.PodOperators {
-		if record.CanonicalLogin(operator) == person {
+	for subject := range s.PodOperators {
+		if s.PodOperator(set, subject) == person {
 			mine = append(mine, subject)
 		}
 	}
@@ -1428,6 +1617,7 @@ func (s *Service) liveCredentials(ctx context.Context, person string, services b
 	if person == "" || person == record.AnyoneApprover {
 		return nil, nil
 	}
+	set := s.ShownPolicy(ctx)
 	rows, err := s.Store.Pool.Query(ctx, `select c.id, c.host, c.service, c.subject, c.dispatch_scopes,
 			coalesce((select ev.login from credential_request_events ev where ev.record_id = r.id and ev.event = 'approved'), ''),
 			c.created_at, c.expires_at, c.expires_at <= now(), c.issuer, c.operator from launcher_credentials c
@@ -1438,7 +1628,7 @@ func (s *Service) liveCredentials(ctx context.Context, person string, services b
 				or ($2 and c.service is not null and (r.id is not null or c.subject is not null)))
 			and c.revoked_at is null
 			and (c.expires_at > now() or exists (select 1 from enrollments e where e.launcher_credential_id = c.id and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)))
-		order by c.created_at desc, c.id`, person, services, s.podAccounts(person), podperson.LoginService)
+		order by c.created_at desc, c.id`, person, services, s.podAccounts(set, person), podperson.LoginService)
 	if err != nil {
 		return nil, err
 	}
@@ -1451,7 +1641,7 @@ func (s *Service) liveCredentials(ctx context.Context, person string, services b
 		if s.signInCredential(c.Subject) {
 			continue
 		}
-		switch owner := s.loginPerson(c.Service, c.Subject, c.Issuer, c.Operator); {
+		switch owner := s.loginPerson(set, c.Service, c.Subject, c.Issuer, c.Operator); {
 		case owner != "":
 			if owner != person {
 				continue
@@ -1518,11 +1708,22 @@ func (s *Service) RevokeOwnCredential(ctx context.Context, id, person, actor str
 }
 
 func (s *Service) revokeCredential(ctx context.Context, id, person, actor string, services bool) error {
+	return s.underPolicy(ctx, func(set *policy.Set) error {
+		return s.revokeCredentialUnder(ctx, set, id, person, actor, services)
+	})
+}
+
+// revokeCredentialUnder is revokeCredential decided under set, which says whom a pod's login acts
+// for and so who may end it, and written only while the committed head is of it.
+func (s *Service) revokeCredentialUnder(ctx context.Context, set *policy.Set, id, person, actor string, services bool) error {
 	tx, err := s.Store.Pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if err := holdPolicy(ctx, tx, set); err != nil {
+		return err
+	}
 	var approver, host string
 	var service, subject, issuer, operator *string
 	var revokedAt *time.Time
@@ -1539,7 +1740,7 @@ func (s *Service) revokeCredential(ctx context.Context, id, person, actor string
 		return ErrNoCredential
 	}
 	var svc string
-	if owner := s.loginPerson(service, subject, issuer, operator); owner != "" {
+	if owner := s.loginPerson(set, service, subject, issuer, operator); owner != "" {
 		approver = owner
 	} else if service != nil {
 		if !services {
@@ -1723,11 +1924,12 @@ func (s *Service) Lookup(ctx context.Context, id string) (proof.Enrollment, bool
 		issuerName := s.issuerName(row.Issuer)
 		person := record.CanonicalLogin(*row.Operator)
 		refusal := &RosterRefusal{Enrollment: id, Person: person, Namespace: podperson.Namespace(*row.Subject)}
-		if s.PersonOf(issuerName, podperson.LoginService, *row.Subject, *row.Operator) != person {
+		set := s.ShownPolicy(ctx)
+		if s.PersonOf(set, issuerName, podperson.LoginService, *row.Subject, *row.Operator) != person {
 			refusal.Reason = "the settings make its account no person's pod's"
 			return row, false, refusal
 		}
-		if record.CanonicalLogin(s.PodOperators[*row.Subject]) == "" {
+		if s.PodOperator(set, *row.Subject) == "" {
 			if err := s.Persons.Snapshot(issuerName, *row.Subject, person).Err(); err != nil {
 				refusal.Reason, refusal.Stale = err.Error(), errors.Is(err, podperson.ErrRosterUnavailable)
 				return row, false, refusal

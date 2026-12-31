@@ -42,6 +42,7 @@ const (
 	exitPending      = 75  // request still waiting for a person or for the model judge, or its status could not be read when --wait ran out
 	exitRenewRefused = 76  // renew reached a refusal in terminalRenewal; the worker shim must not restart it
 	exitDenied       = 77  // request denied
+	exitPolicyStale  = 79  // request or the run form: the broker answered POLICY_STALE, and CIPHER_POLICY_STALE_RETRY_BUDGET=0 has it not asked again
 	exitCannotRun    = 126 // register --exec command exists but could not run
 	exitNotFound     = 127 // register --exec command was not found
 	exitHangup       = 129 // secret prompt received SIGHUP
@@ -130,6 +131,9 @@ AGENT_SECRETS_MACHINE_* / AGENT_SECRETS_POOL_* settings reads them from
                              curlrc in place of the command's, git by those and the machine's
                              CA directory, a Go program by those, its own roots and its CA
                              directories; any other value refuses such a release
+  CIPHER_POLICY_STALE_RETRY_BUDGET
+                             how long a grant request or release is asked again while the broker
+                             answers HTTP 503 POLICY_STALE, 3m to 1h (default 5m); 0 asks once
   OMP_SESSION_ID             the agent session the broker names and notifies if a pending request
                              expires, where the broker identity records no session of its own, as
                              a sign-in on this machine does not; falls back to ENVOY_SESSION_ID,
@@ -173,6 +177,7 @@ AGENT_SECRETS_MACHINE_* / AGENT_SECRETS_POOL_* settings reads them from
 
 const usageExitCodes = `
 exit codes: 0 done, 1 failed, 2 usage error, 75 still waiting for approval (or its status unreadable when --wait ran out), 76 permanent renewal refusal, 77 denied;
+with CIPHER_POLICY_STALE_RETRY_BUDGET=0, request and the run form exit 79 when the broker answers POLICY_STALE;
 register --exec exits 127 when COMMAND is not found and 126 when it cannot run;
 secret create and set end by the signal on hang-up (SIGHUP), interrupt (Ctrl-C), quit (Ctrl-\)
 or termination (SIGTERM) at the value prompt: a shell reports 129, 130, 131 or 143
@@ -455,6 +460,14 @@ func refuse(stderr io.Writer, prefix string, src source, err error) {
 		return
 	}
 	fmt.Fprintf(stderr, "%s: %s\n", prefix, refusalText(src, err))
+}
+
+// refusedExit is the exit status of a grant request or release that failed with err.
+func refusedExit(err error) int {
+	if errors.Is(err, cipherclient.ErrPolicyStaleNotRetried) {
+		return exitPolicyStale
+	}
+	return 1
 }
 
 func refusalText(src source, err error) string {
@@ -878,7 +891,7 @@ func cmdRequest(args []string, stdout, stderr io.Writer) int {
 	result, raw, err := c.CreateRequest(ctx, signer, names, *reason, ttl, requestSessionID(), nil)
 	if err != nil {
 		refuse(stderr, "agent-secrets request", c.source(ctx), err)
-		return 1
+		return refusedExit(err)
 	}
 	switch result.State {
 	case "granted", "pending", "denied":
@@ -1186,6 +1199,8 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 	switch end {
 	case askRefused:
 		return 1
+	case askPolicyStale:
+		return exitPolicyStale
 	case askStillWaiting:
 		return exitPending
 	}
@@ -1218,7 +1233,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 	values, err := c.GrantValues(ctx, signer, *grantID, releaseCall{Command: record.ClipCommand(command), Reason: *reason})
 	if err != nil {
 		refuse(stderr, "agent-secrets", src(), err)
-		return 1
+		return refusedExit(err)
 	}
 	if file, ok := signer.(*fileSigner); ok {
 		if err := file.checkSelection(); err != nil {

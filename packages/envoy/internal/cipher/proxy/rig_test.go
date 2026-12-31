@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/logmask"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
@@ -219,11 +220,13 @@ type fakeGrants struct {
 	refusals    map[string]error
 	values      map[string]map[string]requests.AirlockSecret
 	valuesErr   error
+	releaseErr  error
 	valueCalls  map[string]int
 	connCalls   int
-	// version is the policy version the broker holds now, which every read answers as the one
-	// it ran under. A row moves it to play a policy change the broker took by its periodic
-	// reload, which reaches a pod's held values no other way.
+	// version is the version of the values this process hands out now (requests.Machine's
+	// PolicyVersion), which every read of them answers as the one it ran under. A row moves it to play
+	// a policy change the broker took by its periodic reload, which reaches a pod's held values no
+	// other way, and each activation moves it once this process has switched (learnLocked).
 	version string
 	// access is the placeholder each (grant, name, slot) of an exchange was minted, as the
 	// broker's own table holds it: minted once and answered again after.
@@ -236,10 +239,26 @@ type fakeGrants struct {
 	enrollmentCalls int
 	enrollmentErr   error
 	grantErrs       map[string]error
-	// rules is the airlock's rules the fake answers (AirlockRules), as the broker's live policy
-	// holds them: testRules unless the row's rig was built with others (newRuledRig), or the row
-	// changes them (setRules) to play a retag the broker read.
+	// rules is the airlock's rules of the committed policy, which every connection read answers
+	// (AirlockConnection.Policy): testRules unless the row's rig was built with others
+	// (newRuledRig), or the row changes them, by a retag the broker read (setRules) or by the next
+	// policy generation (commit, activate).
 	rules proxyrules.Rules
+	// generation is the committed policy generation, and passed what its policies answer as Passed.
+	// before is the Passed of the generation before it until this process learns of the switch.
+	generation     int64
+	passed, before chan struct{}
+	// overtake runs once, at the next question of whether the head still admits a policy and
+	// before that question's answer: an activation that commits after a request was decided.
+	overtake func()
+	// headErr is what each read of the head answers while a row sets it, and headStalls has each of
+	// them wait for its context's end. readsStall has each connection read wait for that, or for the
+	// channel's close, after which it answers.
+	headErr    error
+	headStalls bool
+	readsStall chan struct{}
+	// checksNoProjects is whether the policy checks no project (AirlockPolicy.ChecksProjects).
+	checksNoProjects bool
 }
 
 func newFakeGrants() *fakeGrants {
@@ -251,6 +270,8 @@ func newFakeGrants() *fakeGrants {
 		version:     "policy-v1",
 		access:      map[string]string{},
 		rules:       testRules(),
+		generation:  1,
+		passed:      make(chan struct{}),
 	}
 }
 
@@ -262,14 +283,125 @@ func (f *fakeGrants) AirlockRules() proxyrules.Rules {
 	return f.rules
 }
 
-// setRules replaces the rules every later request and CONNECT reads.
+// setRules replaces the rules every later request and CONNECT reads, in the generation that is.
 func (f *fakeGrants) setRules(rules proxyrules.Rules) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.rules = rules
 }
 
-func (f *fakeGrants) AirlockConnection(_ context.Context, placeholder string) (requests.AirlockConnection, error) {
+// commit is the activation of the next policy generation, whose rules are rules, by another process,
+// with its notification lost: the head admits the generation before it no more, and this process
+// learns of that at its next read that decides by the head, which switches it as the broker's does.
+func (f *fakeGrants) commit(rules proxyrules.Rules) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.learnLocked()
+	f.generation++
+	f.rules, f.before, f.passed = rules, f.passed, make(chan struct{})
+}
+
+// activate is commit with its notification received: this process has switched when it returns.
+func (f *fakeGrants) activate(rules proxyrules.Rules) {
+	f.commit(rules)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.learnLocked()
+}
+
+// learnLocked is this process switching to the generation at the head. The version of what it hands
+// out moves whatever the activation changed, as the broker's covers the generation, the profile file
+// and the configuration of its head (policy.Set.ValuesVersion).
+func (f *fakeGrants) learnLocked() {
+	if f.before != nil {
+		close(f.before)
+		f.before = nil
+		f.version = fmt.Sprintf("policy-generation-%d", f.generation)
+	}
+}
+
+// overtakeNext is the overtake of the next question of the head.
+func (f *fakeGrants) overtakeNext(overtake func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.overtake = overtake
+}
+
+// failHead is what each read of the head answers from here on, and nil has it answer again.
+func (f *fakeGrants) failHead(why error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.headErr = why
+}
+
+// stallHead has each read of the head from here on wait for its context's end, and false ends that.
+func (f *fakeGrants) stallHead(stalls bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.headStalls = stalls
+}
+
+// stallReads has each connection read from here on wait until its context ends or answer is called.
+func (f *fakeGrants) stallReads() (answer func()) {
+	stall := make(chan struct{})
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.readsStall = stall
+	return sync.OnceFunc(func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.readsStall = nil
+		close(stall)
+	})
+}
+
+// policyLocked is the policy at the head, as a read that decides by it answers it.
+func (f *fakeGrants) policyLocked() requests.AirlockPolicy {
+	f.learnLocked()
+	return requests.AirlockPolicy{
+		Rules: f.rules, Head: policyrev.Head{ProfileGeneration: f.generation}, Passed: f.passed,
+		ChecksProjects: !f.checksNoProjects,
+	}
+}
+
+func (f *fakeGrants) HoldsPolicy(ctx context.Context, decided requests.AirlockPolicy) (bool, error) {
+	f.mu.Lock()
+	overtake := f.overtake
+	f.overtake = nil
+	f.mu.Unlock()
+	if overtake != nil {
+		overtake()
+	}
+	f.mu.Lock()
+	stalls, err, holds := f.headStalls, f.headErr, decided.Head.ProfileGeneration == f.generation
+	f.mu.Unlock()
+	if stalls {
+		<-ctx.Done()
+		return false, ctx.Err()
+	}
+	return holds && err == nil, err
+}
+
+func (f *fakeGrants) HeadPolicy(context.Context) (requests.AirlockPolicy, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.headErr != nil {
+		return requests.AirlockPolicy{}, f.headErr
+	}
+	return f.policyLocked(), nil
+}
+
+func (f *fakeGrants) AirlockConnection(ctx context.Context, placeholder string) (requests.AirlockConnection, error) {
+	f.mu.Lock()
+	stall := f.readsStall
+	f.mu.Unlock()
+	if stall != nil {
+		select {
+		case <-stall:
+		case <-ctx.Done():
+			return requests.AirlockConnection{}, ctx.Err()
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.connCalls++
@@ -285,13 +417,29 @@ func (f *fakeGrants) AirlockConnection(_ context.Context, placeholder string) (r
 		// with the pause, and answers the grant beside it, as requests' AirlockConnection does.
 		return conn, *conn.Paused
 	}
+	conn.Policy = f.policyLocked()
 	return conn, nil
 }
 
+// AirlockReleasable is the release checks of AirlockValues with no value read, so it runs under the
+// policy at the head as they do.
+func (f *fakeGrants) AirlockReleasable(context.Context, string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.learnLocked()
+	return f.releaseErr
+}
+
+// AirlockValues runs under the policy at the head, as the broker's release checks do, so it switches
+// this process first.
 func (f *fakeGrants) AirlockValues(_ context.Context, grantID string) (map[string]requests.AirlockSecret, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.learnLocked()
 	f.valueCalls[grantID]++
+	if f.releaseErr != nil {
+		return nil, "", f.releaseErr
+	}
 	if f.valuesErr != nil {
 		return nil, "", f.valuesErr
 	}
@@ -321,10 +469,18 @@ func (f *fakeGrants) setValues(grantID string, values map[string]requests.Airloc
 	f.values[grantID] = values
 }
 
-// refuseValues is what the release checks answer for every grant from here on: the refusal a
-// grant the current policy no longer allows gets, among the others. It is taken under the lock
-// because a row that writes it while a joined connection's watcher is reading would otherwise
-// be a race of its own.
+// refuseRelease is what the release checks answer for every grant from here on, and so what a read
+// of its values answers too, which runs them first: the refusal of a grant the current policy no
+// longer allows, among the others.
+func (f *fakeGrants) refuseRelease(why error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.releaseErr = why
+}
+
+// refuseValues is what the read of every grant's values answers from here on, though its release
+// checks alone allow it. It is taken under the lock because a row that writes it while a joined
+// connection's watcher is reading would otherwise be a race of its own.
 func (f *fakeGrants) refuseValues(why error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -417,6 +573,9 @@ type logCapture struct {
 	logtest.Recorder
 	written *logtest.Buffer
 	broker  slog.Handler
+	// hold, where a row sets it before its first request, runs as each line is about to be written: how
+	// a row has the broker's log take a line late.
+	hold func(record slog.Record)
 }
 
 // newLogCapture is a logCapture with nothing written yet.
@@ -429,6 +588,9 @@ func newLogCapture() *logCapture {
 // (linesAtLeast) and then reads written, and a record kept first could be seen by that wait while
 // the proxy's goroutine, held off the CPU on a loaded runner, had not yet written its line.
 func (c *logCapture) Handle(ctx context.Context, record slog.Record) error {
+	if c.hold != nil {
+		c.hold(record)
+	}
 	if err := c.broker.Handle(ctx, record); err != nil {
 		return err
 	}
@@ -551,14 +713,16 @@ func (c *logCapture) callsAtLeast(t *testing.T, n int) []logLine {
 // rig is one row's whole world: the proxy, what it dials, what it may resolve, the stand-in
 // service behind the bound host, two tunnel services, and the log.
 type rig struct {
-	t         *testing.T
-	proxy     *Server
-	addr      string
-	grants    *fakeGrants
-	logs      *logCapture
+	t      *testing.T
+	proxy  *Server
+	addr   string
+	grants *fakeGrants
+	logs   *logCapture
+	// authority signs for the proxy in every row whose Options name no CA, whichever policy
+	// generation the row's broker serves (everyGeneration).
 	authority *Authority
 
-	// trust is what the command's own client trusts: the proxy's authority, so a bound host
+	// trust is what the command's own client trusts: the root the proxy releases, so a bound host
 	// verifies, and the service certificates of the two tunnel hosts.
 	trust *x509.CertPool
 	// addresses is what resolve answers, which is how a row says a name is public or private.
@@ -584,6 +748,8 @@ type rig struct {
 	// open as one that won that race does.
 	holdResolve func(ctx context.Context)
 	holdDial    func(ctx context.Context) context.Context
+	// dialled, where a row sets one, is each connection a dial opened as the proxy is handed it.
+	dialled func(net.Conn) net.Conn
 	// dialTimeout is the dialer's own Timeout for each address a row names it for, as the
 	// production dialer has one (New): how a row has a dial time out on its own, with the error
 	// net.Dialer itself answers, rather than end because its command went away.
@@ -632,9 +798,9 @@ func newRig(t *testing.T, o Options, wrap ...func(net.Conn) net.Conn) *rig {
 	return newRuledRig(t, testRules(), o, wrap...)
 }
 
-// newRuledRig is newRig with rules as the fake grants' airlock rules, the rules the proxy reads on
-// each request (GrantSource.AirlockRules). A row that gives a grant source of its own (o.Grants)
-// has that source's rules read instead, and rules go to a fake nothing reads.
+// newRuledRig is newRig with rules as the rules of the fake grants' policy, which the proxy decides
+// each request by. A row that gives a grant source of its own (o.Grants) has that source's rules
+// read instead, and rules go to a fake nothing reads.
 func newRuledRig(t *testing.T, rules proxyrules.Rules, o Options, wrap ...func(net.Conn) net.Conn) *rig {
 	t.Helper()
 	return newServedRig(t, nil, rules, o, wrap...)
@@ -665,7 +831,11 @@ func newServedRig(t *testing.T, also []string, rules proxyrules.Rules, o Options
 	r.trust.AddCert(tunnelCA.Certificate())
 
 	r.authority = newTestAuthority(t)
-	r.trust.AddCert(r.authority.Certificate())
+	r.authority.hosts = append(r.authority.hosts, hostsOf(rules)...)
+	if o.CA == nil {
+		o.CA = everyGeneration(r.authority)
+	}
+	r.trust.AppendCertsFromPEM([]byte(o.CA.ReleaseRoots()))
 
 	r.addresses = map[string][]netip.Addr{
 		boundHost:  {netip.MustParseAddr("93.184.216.34")},
@@ -686,7 +856,6 @@ func newServedRig(t *testing.T, also []string, rules proxyrules.Rules, o Options
 	if o.Grants == nil {
 		o.Grants = r.grants
 	}
-	o.CA = r.authority
 	o.Log = slog.New(r.logs)
 	o.Dial = r.dial
 	o.Resolve = r.resolve
@@ -740,6 +909,9 @@ func (r *rig) dial(ctx context.Context, network, addr string) (net.Conn, error) 
 		r.dialledFor = map[string]string{}
 	}
 	r.dialledFor[conn.LocalAddr().String()] = callerOfContext(ctx).GrantID
+	if r.dialled != nil {
+		return r.dialled(conn), nil
+	}
 	return conn, nil
 }
 
@@ -1112,15 +1284,37 @@ func newTestAuthority(t *testing.T) *Authority {
 	return newTestAuthorityOn(t, nil)
 }
 
+// testHosts is the hosts a test authority signs for: every name under the domains the rows use.
+var testHosts = []string{"*.com", "*.net", "*.test"}
+
 // newTestAuthorityOn is newTestAuthority signing by clock, and nil is the system's.
 func newTestAuthorityOn(t *testing.T, clock Clock) *Authority {
 	t.Helper()
 	certFile, keyFile := writeCAFiles(t)
-	authority, err := NewAuthority(certFile, keyFile, AuthorityOptions{Clock: clock})
+	authority, err := NewAuthority(certFile, keyFile, AuthorityOptions{Clock: clock, Hosts: slices.Clone(testHosts)})
 	if err != nil {
 		t.Fatalf("the test certificate authority: %v", err)
 	}
 	return authority
+}
+
+// everyGeneration is authority as the authority of every policy generation a row's broker serves,
+// for the rows that are not about which generation signs (authorities_test.go's are).
+func everyGeneration(authority *Authority) *Authorities {
+	a := &Authorities{roots: authority.roots, of: map[int64]*Authority{}}
+	for generation := range int64(10) {
+		a.of[generation] = authority
+	}
+	return a
+}
+
+// hostsOf is every host rules bind a name to.
+func hostsOf(rules proxyrules.Rules) []string {
+	var hosts []string
+	for _, name := range rules.Names {
+		hosts = append(hosts, rules.HostsOf(name.Name)...)
+	}
+	return hosts
 }
 
 // writeCAFiles makes one certificate authority through the stand-in package and writes its PEM

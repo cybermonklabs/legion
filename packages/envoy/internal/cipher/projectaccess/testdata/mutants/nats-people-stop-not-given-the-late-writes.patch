@@ -3,12 +3,11 @@
 # must fail: TestARowFromBeforeTheIssuerColumnKeepsItsFirstIssuer
 --- a/packages/envoy/cmd/cipherd/main.go
 +++ b/packages/envoy/cmd/cipherd/main.go
-@@ -728,7 +728,7 @@
+@@ -854,7 +854,6 @@
  	stop(context.Background(), brokerStop{
  		Drain: drain, DrainNow: drainNow, Draining: draining.Store,
  		Shutdown: srv.Shutdown, WaitDetached: detached.Wait, ShutdownAirlock: airlockShutdown, ShutdownEdge: edgeShutdown, ShutdownMetrics: metricsServer.Shutdown,
--		WaitKept: projectClient.AwaitKept, EndServing: func() { started.EndServing(); replica.Ended() }, CloseStore: st.Close,
-+		EndServing: func() { started.EndServing(); replica.Ended() }, CloseStore: st.Close,
- 		Log: slog.Default(),
- 	})
- }
+-		WaitKept: waitKept,
+ 		Answered: func(all bool) {
+ 			replica.answering.Store(!all)
+ 			completions.LogEnded(slog.Default(), all)

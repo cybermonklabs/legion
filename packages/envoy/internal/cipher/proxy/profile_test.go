@@ -106,6 +106,10 @@ func (g *rolledGrants) AirlockValues(ctx context.Context, grantID string) (map[s
 	return g.machine.Load().AirlockValues(ctx, grantID)
 }
 
+func (g *rolledGrants) AirlockReleasable(ctx context.Context, grantID string) error {
+	return g.machine.Load().AirlockReleasable(ctx, grantID)
+}
+
 func (g *rolledGrants) PolicyVersion() string { return g.machine.Load().PolicyVersion() }
 
 func (g *rolledGrants) AirlockAccessPlaceholder(ctx context.Context, grantID, name, slot string) (string, error) {
@@ -119,7 +123,16 @@ func (g *rolledGrants) ProxyGrantsOfEnrollment(ctx context.Context, enrollmentID
 func (g *rolledGrants) ProxyPlaceholderGrant(ctx context.Context, placeholder string) (string, error) {
 	return g.machine.Load().ProxyPlaceholderGrant(ctx, placeholder)
 }
+
 func (g *rolledGrants) AirlockRules() proxyrules.Rules { return g.machine.Load().AirlockRules() }
+
+func (g *rolledGrants) HoldsPolicy(ctx context.Context, decided requests.AirlockPolicy) (bool, error) {
+	return g.machine.Load().HoldsPolicy(ctx, decided)
+}
+
+func (g *rolledGrants) HeadPolicy(ctx context.Context) (requests.AirlockPolicy, error) {
+	return g.machine.Load().HeadPolicy(ctx)
+}
 
 func (g *rolledGrants) ScopeTokenRefused(ctx context.Context, token string) []string {
 	return g.machine.Load().ScopeTokenRefused(ctx, token)

@@ -27,7 +27,9 @@ import (
 // its transaction began. The revoke in flight runs once more on a pool whose transactions begin at
 // REPEATABLE READ unless they name a level, where a check that took the pool's default would fail
 // its lock with 40001 once the revoke committed. Each answers ErrGrantNotLive with no value and no
-// grant.used row.
+// grant.used row, and the adoption alone answers that the grant moved (errGrantMoved).
+//
+// Control: requests-moved-grant-reads-as-ended.
 //
 // Control, in the test: with nothing changed during the read or the mint, the same release
 // answers its one value and writes its one row.
@@ -75,7 +77,9 @@ func TestAReleaseWhoseGrantEndsDuringItsMintReleasesNothing(t *testing.T) {
 						_, err := m.Store.Pool.Exec(ctx, `update enrollments set revoked_at=now() where id=$1`, enr)
 						return err
 					case "adoption":
-						_, err := m.Store.Pool.Exec(ctx, `update grants set enrollment_id=$2 where id=$1`, grantID, other)
+						// The enrollment it leaves ends with the move, as a claim's hand-over ends it.
+						_, err := m.Store.Pool.Exec(ctx, `with moved as (update grants set enrollment_id=$2 where id=$1)
+							update enrollments set revoked_at=now() where id=$3`, grantID, other, enr)
 						return err
 					case "grant expiry":
 						_, err := m.Store.Pool.Exec(ctx, `update grants set expires_at=now()-interval '1 second' where id=$1`, grantID)
@@ -164,6 +168,8 @@ func TestAReleaseWhoseGrantEndsDuringItsMintReleasesNothing(t *testing.T) {
 					}
 				} else if !errors.Is(got.err, ErrGrantNotLive) || got.values != 0 || rows != 0 {
 					t.Fatalf("the release after %s = %d values, %d grant.used rows, %v; want ErrGrantNotLive and neither a value nor a row", change, got.values, rows, got.err)
+				} else if moved := errors.Is(got.err, errGrantMoved); moved != (change == "adoption") {
+					t.Fatalf("the release after %s answers %v; want it to say that the grant moved only where it did", change, got.err)
 				}
 			})
 		}

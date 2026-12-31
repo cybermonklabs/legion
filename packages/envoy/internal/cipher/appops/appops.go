@@ -224,9 +224,11 @@ var (
 	ErrIncomplete       = errors.New("GitHub's answer to the App operation did not arrive whole")
 )
 
+// Executor makes the App operations. A caller's App is the one Bindings names, its key the stored
+// secret the policy serves that App from, read from the store of the set the operation is decided
+// under.
 type Executor struct {
 	Policy   *policy.Current
-	Store    secretstore.Reader
 	GitHub   secrets.GitHubApp
 	Bindings map[string]Binding
 	// Log takes the github_quota_refusal and github_quota_inspection_gap lines of each 403 or 429
@@ -234,6 +236,17 @@ type Executor struct {
 	Log *slog.Logger
 }
 
+// errPolicyMoved is an operation stopped just before it was sent, since the committed policy had
+// moved past the one it was decided and signed under.
+var errPolicyMoved = fmt.Errorf("%w: it moved while the App operation was signed", policy.ErrPolicyStale)
+
+// Do makes call as caller's App. An operation is a call to GitHub and no transaction of the
+// broker's, so no lock can hold the policy still for it. It is decided under the committed
+// revision itself (policy.Current.AtHeadRevision), since a revision can narrow the App's tags and no
+// later check would find that, and the head is read again once the request is signed and its
+// connection open, immediately before it is sent. A policy that moved by then sends nothing, and
+// the operation is decided again, a bounded number of times under one policy and afresh under each
+// one that activates (policy.Tries). One that was sent is never sent again for the policy's sake.
 func (e *Executor) Do(ctx context.Context, caller string, call Call) (Answer, error) {
 	if e == nil {
 		return Answer{}, ErrUnbound
@@ -242,15 +255,41 @@ func (e *Executor) Do(ctx context.Context, caller string, call Call) (Answer, er
 	if !bound {
 		return Answer{}, ErrUnbound
 	}
-	secretType, storeSource, served := servedApp(e.Policy.Get(), binding.Source)
+	ctx = policy.OneCatchUp(ctx)
+	var tries policy.Tries
+	for {
+		set, err := e.Policy.AtHeadRevision(ctx)
+		if err != nil {
+			return Answer{}, err
+		}
+		if !tries.Under(set) {
+			return Answer{}, errPolicyMoved
+		}
+		answer, err := e.do(ctx, set, caller, binding, call)
+		if !errors.Is(err, errPolicyMoved) {
+			return answer, err
+		}
+	}
+}
+
+// do is one decision of Do under set, and the call it allows.
+func (e *Executor) do(ctx context.Context, set *policy.Set, caller string, binding Binding, call Call) (Answer, error) {
+	secretType, storeSource, served := servedApp(set, binding.Source)
 	if !served {
 		return Answer{}, fmt.Errorf("%w: %s", ErrSourceUnserved, binding.Source)
 	}
-	value, err := e.Store.Read(ctx, storeSource, secretstore.ReadOptions{})
+	value, err := set.Store().Read(ctx, storeSource, secretstore.ReadOptions{})
 	if err != nil {
 		return Answer{}, fmt.Errorf("%w: %s: %w", ErrSourceUnreadable, binding.Source, err)
 	}
 	value, _ = policy.TrimLineEnding(value)
+	call.Request.Check = func(ctx context.Context) error {
+		holds, err := e.Policy.HoldsRevision(ctx, set.Head)
+		if err == nil && !holds {
+			err = errPolicyMoved
+		}
+		return err
+	}
 	response, err := e.GitHub.AppOperation(ctx, secrets.AppSource{Name: binding.Source, Type: secretType, Value: value, AppID: binding.AppID}, call.Request)
 	if err != nil {
 		return Answer{}, err
@@ -294,7 +333,7 @@ func (e *Executor) Unresolved(ctx context.Context, set *policy.Set, listed []str
 			lines = append(lines, fmt.Sprintf("%s: the policy serves %s as no github-app or github-app-kms secret", entry, binding.Source))
 			continue
 		}
-		value, err := e.Store.Read(ctx, storeSource, secretstore.ReadOptions{})
+		value, err := set.Store().Read(ctx, storeSource, secretstore.ReadOptions{})
 		if err != nil {
 			lines = append(lines, fmt.Sprintf("%s: the store did not answer %s's value: %v", entry, binding.Source, err))
 			continue

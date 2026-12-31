@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/cipher/store/policy_revisions.go
++++ b/packages/envoy/internal/cipher/store/policy_revisions.go
+@@ -431,7 +431,7 @@
+ 			bound = append(bound, policyrev.ActivationProcess{Process: r.Process, Pod: r.Pod, Serves: r.Serves, SnapshotDigest: holds, AccessDigest: r.AccessDigest})
+ 			if other, seen := first[r.Serves]; !seen {
+ 				first[r.Serves] = r
+-			} else if other.AccessDigest != r.AccessDigest {
++			} else if false {
+ 				waiting = append(waiting, fmt.Sprintf("%s: processes %s and %s were started with different access settings, so one of them can still allow what the other's settings no longer do",
+ 					r.Serves, other.Process, r.Process))
+ 			}

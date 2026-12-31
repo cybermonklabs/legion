@@ -733,11 +733,11 @@ func TestAFailedGrantReadingCannotHideTheOtherGrantsRefusal(t *testing.T) {
 		t.Run(failed, func(t *testing.T) {
 			r, watched, _ := newCarriedRig(t, enrollmentRules())
 			r.addGrant(peerPlaceholder, peerGrantID, testEnrollID, peerName, peerValue)
-			info := connInfo{grant: watchedConnection(t, watched, peerPlaceholder)}
+			info := connInfo{grant: watchedConnection(t, watched, peerPlaceholder), decided: decidedGET(peerName, peerPlaceholder)}
 			chosen := pair{name: peerName, slot: requests.SlotValue}
 			watched.refuseConnection(failed, databaseDown)
-			presented := r.proxy.readCarried(t.Context(), workerPlaceholder, "", false)
-			handled := r.proxy.readCarried(t.Context(), peerPlaceholder, "", true)
+			presented := r.proxy.readCarried(t.Context(), workerPlaceholder, "", askNone)
+			handled := r.proxy.readCarried(t.Context(), peerPlaceholder, "", askValues)
 			if cut := r.proxy.carryRefusal(r.fake(t).Now(), info, chosen, presented, handled); cut != nil {
 				t.Fatalf("a failed read beside a live grant ended the call: %+v", cut)
 			}
@@ -748,9 +748,9 @@ func TestAFailedGrantReadingCannotHideTheOtherGrantsRefusal(t *testing.T) {
 			}
 			watched.endGrant(revoked, grantID)
 			if revoked == workerPlaceholder {
-				presented = r.proxy.readCarried(t.Context(), revoked, "", false)
+				presented = r.proxy.readCarried(t.Context(), revoked, "", askNone)
 			} else {
-				handled = r.proxy.readCarried(t.Context(), revoked, "", true)
+				handled = r.proxy.readCarried(t.Context(), revoked, "", askValues)
 			}
 			cut := r.proxy.carryRefusal(r.fake(t).Now(), info, chosen, presented, handled)
 			if cut == nil || cut.status != http.StatusProxyAuthRequired || cut.code != codeGrantNotLive {
@@ -761,16 +761,16 @@ func TestAFailedGrantReadingCannotHideTheOtherGrantsRefusal(t *testing.T) {
 	t.Run("a withdrawn handled name", func(t *testing.T) {
 		r, watched, _ := newCarriedRig(t, enrollmentRules())
 		r.addGrant(peerPlaceholder, peerGrantID, testEnrollID, peerName, peerValue)
-		info := connInfo{grant: watchedConnection(t, watched, peerPlaceholder)}
+		info := connInfo{grant: watchedConnection(t, watched, peerPlaceholder), decided: decidedGET(peerName, peerPlaceholder)}
 		chosen := pair{name: peerName, slot: requests.SlotValue}
-		presented := r.proxy.readCarried(t.Context(), workerPlaceholder, "", false)
-		handled := r.proxy.readCarried(t.Context(), peerPlaceholder, "", true)
+		presented := r.proxy.readCarried(t.Context(), workerPlaceholder, "", askNone)
+		handled := r.proxy.readCarried(t.Context(), peerPlaceholder, "", askValues)
 		if cut := r.proxy.carryRefusal(r.fake(t).Now(), info, chosen, presented, handled); cut != nil {
 			t.Fatalf("live grants keeping the chosen name ended the call: %+v", cut)
 		}
 
 		watched.refuseConnection(workerPlaceholder, databaseDown)
-		presented = r.proxy.readCarried(t.Context(), workerPlaceholder, "", false)
+		presented = r.proxy.readCarried(t.Context(), workerPlaceholder, "", askNone)
 		if cut := r.proxy.carryRefusal(r.fake(t).Now(), info, chosen, presented, handled); cut != nil {
 			t.Fatalf("a failed presented read with the handled name kept ended the call: %+v", cut)
 		}
@@ -779,7 +779,7 @@ func TestAFailedGrantReadingCannotHideTheOtherGrantsRefusal(t *testing.T) {
 		withheld.Names = maps.Clone(withheld.Names)
 		delete(withheld.Names, chosen.name)
 		watched.setConnection(peerPlaceholder, withheld)
-		handled = r.proxy.readCarried(t.Context(), peerPlaceholder, "", true)
+		handled = r.proxy.readCarried(t.Context(), peerPlaceholder, "", askValues)
 		cut := r.proxy.carryRefusal(r.fake(t).Now(), info, chosen, presented, handled)
 		if cut == nil || cut.status != http.StatusForbidden || cut.code != codeNoBoundName {
 			t.Fatalf("the handled read withdrawing the chosen name beside a failed presented read decided %+v; want 403 %s at that read", cut, codeNoBoundName)
@@ -1163,4 +1163,452 @@ func TestARevokedGrantsOpenWebSocketEndsWithinFifteenSeconds(t *testing.T) {
 		awaitCalls(t, registry, 0)
 		wantGrants(t, r, registry)
 	})
+}
+
+// TestAnEndedGrantsCallEndsAsAReadOfItAnswers: a grant is revoked just after a read of its watch found it
+// live. Its open call ends as the first read that finds the end answers: within the limit for one that
+// takes a second and a half, and as it answers, not at a later read, for one that takes longer than the
+// limit leaves it. A read that the database fails ends no call, and the next one decides once the
+// database answers again. Until its end the call carries every message in order, and after it none. The
+// open call of another grant, whose reads are as slow or fail as well, goes on. Each interval costs one
+// read of each grant.
+//
+// Controls: proxy-watch-interval-raised, proxy-watch-gives-up-on-a-late-answer and
+// proxy-failed-watch-read-ends-calls.
+func TestAnEndedGrantsCallEndsAsAReadOfItAnswers(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		// fails is how many reads after the revocation the database fails, and takes how long the read
+		// after them takes to answer.
+		fails int
+		takes time.Duration
+	}{
+		{"the read takes a second and a half", 0, 1500 * time.Millisecond},
+		{"the read takes longer than the limit leaves it", 0, 8 * time.Second},
+		{"one read fails, and the next answers", 1, 0},
+		{"two reads fail, and the next is slow", 2, 8 * time.Second},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r, watched, registry := newCarriedRig(t, testRules())
+			r.addGrant(sharedPlaceholder, sharedGrantID, sharedEnrollment, workerName, sharedValue)
+			stand := newSocketStand(r)
+			ending, _ := dialSocket(t, r, workerPlaceholder)
+			staying, _ := dialSocket(t, r, sharedPlaceholder)
+			var sent []string
+			both := func(message string) {
+				t.Helper()
+				for conn, of := range map[*websocket.Conn]string{ending: "ending: ", staying: "staying: "} {
+					exchange(t, conn, websocket.TextMessage, of+message)
+					sent = append(sent, of+message)
+				}
+			}
+			both("while both grants live")
+			awaitCalls(t, registry, 2)
+			fake := r.fake(t)
+			r.watchTick(t)
+			next := fake.Now().Add(watchInterval)
+			awaitWatchesArmed(t, r, next)
+
+			fake.Advance(time.Millisecond)
+			ended := fake.Now()
+			before := readCounts(watched, workerPlaceholder, sharedPlaceholder)
+			for range row.fails {
+				watched.refuseConnection(workerPlaceholder, databaseDown)
+				watched.refuseConnection(sharedPlaceholder, databaseDown)
+				fake.Set(next)
+				next = next.Add(watchInterval)
+				awaitWatchesArmed(t, r, next)
+				both(fmt.Sprintf("after the failed read %s after the revocation", fake.Now().Sub(ended)))
+			}
+			watched.liveAgain(sharedPlaceholder)
+			watched.endGrant(workerPlaceholder, testGrantID)
+
+			answer := watched.stallReads()
+			t.Cleanup(answer)
+			fake.Set(next)
+			want := map[string]int{workerPlaceholder: before[workerPlaceholder] + row.fails + 1, sharedPlaceholder: before[sharedPlaceholder] + row.fails + 1}
+			testwait.Until(t, "the read of each grant to begin", func() (map[string]int, bool) {
+				counts := readCounts(watched, workerPlaceholder, sharedPlaceholder)
+				return counts, maps.Equal(counts, want)
+			})
+			answered := next.Add(row.takes)
+			fake.Set(answered)
+			both("while the read runs")
+			answer()
+			socketEnds(t, ending, stand)
+			if now := fake.Now(); !now.Equal(answered) {
+				t.Errorf("the call ended at %s; want it ended as the read answered, at %s", now, answered)
+			}
+			if took := fake.Now().Sub(ended); row.fails == 0 && row.takes <= carriedReadBudget && took > carriedCloseBound {
+				t.Errorf("the call ended %s after its grant did; want %s at most", took, carriedCloseBound)
+			}
+			exchange(t, staying, websocket.TextMessage, "staying: after the other call's end")
+			sent = append(sent, "staying: after the other call's end")
+			if read := stand.read(); !slices.Equal(read, sent) {
+				t.Errorf("the service read %q; want %q, and nothing the ended call sent after its end", read, sent)
+			}
+			if counts := readCounts(watched, workerPlaceholder, sharedPlaceholder); !maps.Equal(counts, want) {
+				t.Errorf("the grants were read %v times in all; want %v, once each in each interval", counts, want)
+			}
+			if joins := r.logs.joins(); len(joins) != 1 || joins[0].fields["grant"] != testGrantID || joins[0].fields["reason"] != requests.ErrGrantNotLive.Error() {
+				t.Errorf("the proxy logged %v for the ends; want one line, of %s, whose grant ended", joins, testGrantID)
+			}
+			awaitCalls(t, registry, 1)
+		})
+	}
+}
+
+// TestALateReadThatFindsTheGrantEndedIsNotDropped: a read of a grant's watch is slow, in its read of the
+// grant or in the values after it, and a switch has the grant read once more meanwhile, which finds it
+// live. The grant ends, and the slow read finds that. The call ends as it answers, though the other read
+// began later and has decided it.
+//
+// Control: proxy-late-revocation-dropped.
+func TestALateReadThatFindsTheGrantEndedIsNotDropped(t *testing.T) {
+	for _, slowIn := range []string{"connection " + workerPlaceholder, "values " + testGrantID} {
+		t.Run(slowIn, func(t *testing.T) {
+			r, watched, registry := newCarriedRig(t, testRules())
+			stand := newSocketStand(r)
+			conn, _ := dialSocket(t, r, workerPlaceholder)
+			exchange(t, conn, websocket.TextMessage, "while the grant lives")
+			awaitCalls(t, registry, 1)
+			r.proxy.DropName(workerName)
+			slow := watched.shut(t, slowIn)
+			r.watchTick(t)
+			testwait.Receive(t, "the watch's slow read to begin", slow.arrived)
+			at := r.fake(t).Now()
+			watched.activate(rulesOn(boundHost, keptHost))
+			awaitHeldUnder(t, r.proxy, 2, 1)
+			exchange(t, conn, websocket.TextMessage, "after the switch")
+			watched.endGrant(workerPlaceholder, testGrantID)
+			watched.refuseRelease(requests.ErrGrantNotLive)
+			slow.open()
+			socketEnds(t, conn, stand)
+			if now := r.fake(t).Now(); !now.Equal(at) {
+				t.Errorf("the clock moved from %s to %s; the row moves none", at, now)
+			}
+			if joins := r.logs.joins(); len(joins) != 1 || joins[0].fields["reason"] != requests.ErrGrantNotLive.Error() {
+				t.Errorf("the proxy logged %v for the end; want one line, the grant's end", joins)
+			}
+			awaitCalls(t, registry, 0)
+		})
+	}
+}
+
+// TestACallIsHeldToAReadThatBeganBeforeItJoined: a request reads its grant and waits for its value, and
+// the watch of an open call of the same grant reads the grant meanwhile. What that read finds ends the
+// new call too, as the read answers: no other read is made before the next interval, and that can end past
+// the bound.
+//
+// Control: proxy-read-in-flight-skips-new-calls.
+func TestACallIsHeldToAReadThatBeganBeforeItJoined(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		// withheld takes the call's name out of the grant, and ends the grant otherwise.
+		withheld bool
+		status   int
+		code     string
+		reason   string
+	}{
+		{"the grant ended", false, http.StatusProxyAuthRequired, codeGrantNotLive, requests.ErrGrantNotLive.Error()},
+		{"the name was withheld", true, http.StatusForbidden, codeNoBoundName, workerName + " is no longer a name of this grant"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r, watched, registry := newCarriedRig(t, twoNameRules(workerName, carriedBetaName))
+			own := testConnection()
+			own.Names = map[string]requests.AirlockGrantName{
+				workerName:      {Slots: map[string]string{requests.SlotValue: workerPlaceholder}},
+				carriedBetaName: {Slots: map[string]string{requests.SlotValue: carriedBetaPlaceholder}},
+			}
+			watched.setConnection(workerPlaceholder, own)
+			watched.setValues(testGrantID, map[string]requests.AirlockSecret{
+				workerName:      {Slots: map[string]string{requests.SlotValue: workerValue}},
+				carriedBetaName: {Slots: map[string]string{requests.SlotValue: carriedBetaValue}},
+			})
+			holdCalls(r)
+			fake, client := r.fake(t), r.client(workerPlaceholder)
+			first := fake.Now().Add(watchInterval)
+			open := startHeld(r, client, heldPath(0), "X-Beta", "Token "+carriedBetaPlaceholder)
+			defer open.cancel()
+			awaitCalls(t, registry, 1)
+			awaitWatchesArmed(t, r, first)
+
+			fake.Advance(watchInterval / 2)
+			r.proxy.DropName(workerName)
+			values := watched.shut(t, "values "+testGrantID)
+			joining := startHeld(r, client, heldPath(1), "Authorization", "Bearer "+workerPlaceholder)
+			defer joining.cancel()
+			testwait.Receive(t, "the new call's read of its value to begin", values.arrived)
+			read := watched.shut(t, "connection "+workerPlaceholder)
+			fake.Set(first)
+			testwait.Receive(t, "the watch's read of the grant to begin", read.arrived)
+
+			if row.withheld {
+				withheld := own
+				withheld.Names = map[string]requests.AirlockGrantName{carriedBetaName: own.Names[carriedBetaName]}
+				watched.setConnection(workerPlaceholder, withheld)
+			} else {
+				watched.endGrant(workerPlaceholder, testGrantID)
+			}
+			values.open()
+			awaitCalls(t, registry, 2)
+			read.open()
+			endedWith(t, "the call that joined after the read began", []*heldCall{joining}, row.status, row.code, row.reason)
+			if now := fake.Now(); !now.Equal(first) {
+				t.Errorf("the call ended at %s; want it ended by the read of %s", now, first)
+			}
+			if row.withheld {
+				stillOpen(t, "the call of the name the grant keeps", []*heldCall{open})
+				return
+			}
+			endedWith(t, "the call the watch was made for", []*heldCall{open}, row.status, row.code, row.reason)
+		})
+	}
+}
+
+// TestACallIsHeldToAReadThatAnsweredBeforeItJoined: a request reads its grant and waits for its value, and
+// a read of the grant's watch begins and ends meanwhile, which finds the request's name withheld. The call
+// ends as it joins, and not at the next interval's read. The watch is there for a call handled for another
+// grant of the connection, so its read asks for no value and nothing of it is left to publish.
+//
+// Control: proxy-late-join-unchecked.
+func TestACallIsHeldToAReadThatAnsweredBeforeItJoined(t *testing.T) {
+	r, watched, registry := newCarriedRig(t, enrollmentRules())
+	r.addGrant(peerPlaceholder, peerGrantID, testEnrollID, peerName, peerValue)
+	own := testConnection()
+	own.Names = map[string]requests.AirlockGrantName{
+		workerName:  {Slots: map[string]string{requests.SlotValue: workerPlaceholder}},
+		foreignName: {Slots: map[string]string{requests.SlotValue: foreignPlaceholder}},
+	}
+	watched.setConnection(workerPlaceholder, own)
+	holdCalls(r)
+	fake, client := r.fake(t), r.client(workerPlaceholder)
+	first := fake.Now().Add(watchInterval)
+	open := startHeld(r, client, heldPath(0), "X-Second", "Token "+peerPlaceholder)
+	defer open.cancel()
+	awaitCalls(t, registry, 1)
+	awaitWatchesArmed(t, r, first)
+
+	fake.Advance(watchInterval / 2)
+	values := watched.shut(t, "values "+testGrantID)
+	joining := startHeld(r, client, heldPath(1), "Authorization", "Bearer "+workerPlaceholder)
+	defer joining.cancel()
+	testwait.Receive(t, "the new call's read of its value to begin", values.arrived)
+	withheld := own
+	withheld.Names = maps.Clone(own.Names)
+	delete(withheld.Names, workerName)
+	watched.setConnection(workerPlaceholder, withheld)
+	fake.Set(first)
+	testwait.Until(t, "the watch's whole read of the grant to be published", func() (bool, bool) {
+		r.proxy.carried.mu.Lock()
+		defer r.proxy.carried.mu.Unlock()
+		published := r.proxy.carried.watches[testGrantID].latest != nil
+		return published, published
+	})
+	values.open()
+	endedWith(t, "the call that joined after the read", []*heldCall{joining}, http.StatusForbidden, codeNoBoundName, workerName+" is no longer a name of this grant")
+	if now := fake.Now(); !now.Equal(first) {
+		t.Errorf("the call ended at %s; want it ended by the read of %s", now, first)
+	}
+	stillOpen(t, "the call of the other grant", []*heldCall{open})
+}
+
+// TestWhatLastsOfAReadForACallThatJoinedLater: a read that began before a call joined, though after its
+// request's own read, ends the call by what nothing takes back, and by nothing else: its request has
+// asked for the hold, the release and the value itself since. A refusal for now has the code of a grant's
+// end, and is none. A call handled for another grant of its connection is held to the connection's grant
+// by its end alone.
+//
+// Control: proxy-refusal-for-now-lasts.
+func TestWhatLastsOfAReadForACallThatJoinedLater(t *testing.T) {
+	forNow := fmt.Errorf("%w: %s's requesters name a group whose members were not read", requests.ErrGrantNotLive, workerName)
+	for _, row := range []struct {
+		name string
+		// connection and release are what the read of the grant and its release checks answer, nil for
+		// a grant they allow.
+		connection, release error
+		// unnamed takes the call's name out of the grant, and switched has another policy read it so.
+		unnamed, switched bool
+		valueless         bool
+		want              string
+	}{
+		{name: "the grant ended", connection: &requests.EndedGrantError{GrantID: testGrantID}, want: codeGrantNotLive},
+		{name: "the release checks found the grant ended", release: requests.ErrGrantNotLive, want: codeGrantNotLive},
+		{name: "the name was withheld", unnamed: true, want: codeNoBoundName},
+		{name: "another policy has no such name", unnamed: true, switched: true},
+		{name: "the grant is refused for now", connection: forNow},
+		{name: "the release is refused for now", release: forNow},
+		{name: "the slot has no value", valueless: true},
+		{name: "the read failed", connection: databaseDown},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r, watched, _ := newCarriedRig(t, testRules())
+			grant := watchedConnection(t, watched, workerPlaceholder)
+			decided := decidedGET(workerName, workerPlaceholder)
+			decided.policy = grant.Policy
+			info, chosen := connInfo{grant: grant, decided: decided}, pair{name: workerName, slot: requests.SlotValue}
+			if row.unnamed {
+				unnamed := grant
+				unnamed.Names = map[string]requests.AirlockGrantName{}
+				watched.setConnection(workerPlaceholder, unnamed)
+			}
+			if row.switched {
+				watched.activate(testRules())
+			}
+			if row.valueless {
+				watched.setValues(testGrantID, map[string]requests.AirlockSecret{})
+			}
+			if row.connection != nil {
+				watched.refuseConnection(workerPlaceholder, row.connection)
+			}
+			watched.refuseRelease(row.release)
+			lasting := r.proxy.readCarried(t.Context(), workerPlaceholder, "", askValues).lasting()
+
+			presented := ""
+			if row.want == codeGrantNotLive {
+				presented = row.want
+			}
+			for _, call := range []struct {
+				name    string
+				handled *grantReading
+				want    string
+			}{
+				{"a call handled for the grant", lasting, row.want},
+				{"a call handled for another grant", nil, presented},
+			} {
+				got := ""
+				if cut := r.proxy.carryRefusal(r.fake(t).Now(), info, chosen, lasting, call.handled); cut != nil {
+					got = cut.code
+				}
+				if got != call.want {
+					t.Errorf("%s ends with %q; want %q", call.name, got, call.want)
+				}
+			}
+		})
+	}
+}
+
+// TestASlowReadOfTheGrantCostsNoOtherRead: a read of the watch takes nearly an interval to say that the
+// grant lives, and its value takes longer. The next read comes at the watch's next moment all the same.
+//
+// Control: proxy-watch-waits-after-a-slow-read.
+func TestASlowReadOfTheGrantCostsNoOtherRead(t *testing.T) {
+	r, watched, registry := newCarriedRig(t, testRules())
+	holdCalls(r)
+	call := startHeld(r, r.client(workerPlaceholder), heldPath(0), "Authorization", "Bearer "+workerPlaceholder)
+	defer call.cancel()
+	awaitCalls(t, registry, 1)
+	fake := r.fake(t)
+	next := fake.Now().Add(2 * watchInterval)
+	r.proxy.DropName(workerName)
+	read, values := watched.shut(t, "connection "+workerPlaceholder), watched.shut(t, "values "+testGrantID)
+	r.watchTick(t)
+	testwait.Receive(t, "the watch's read of the grant to begin", read.arrived)
+	fake.Set(next.Add(-time.Second))
+	read.open()
+	testwait.Receive(t, "the watch's read of the value to begin", values.arrived)
+	fake.AwaitArmedAt(t, "the watch's next read", next)
+	stillOpen(t, "while the value is waited for", []*heldCall{call})
+}
+
+// TestAWatchCountsFromTheReadThatAdmittedItsCall: a request reads its grant, and its value takes five
+// seconds more. The first read of the watch comes one interval after the request's own read, since a
+// revocation can have followed that at once.
+//
+// Control: proxy-watch-counts-from-the-join.
+func TestAWatchCountsFromTheReadThatAdmittedItsCall(t *testing.T) {
+	r, watched, registry := newCarriedRig(t, testRules())
+	holdCalls(r)
+	fake := r.fake(t)
+	asked := fake.Now()
+	values := watched.shut(t, "values "+testGrantID)
+	call := startHeld(r, r.client(workerPlaceholder), heldPath(0), "Authorization", "Bearer "+workerPlaceholder)
+	defer call.cancel()
+	testwait.Receive(t, "the read of the request's value to begin", values.arrived)
+	fake.Advance(5 * time.Second)
+	values.open()
+	awaitCalls(t, registry, 1)
+	awaitWatchesArmed(t, r, asked.Add(watchInterval))
+}
+
+// TestAGrantIsReadWhileItsWatchWaitsForAValue: a read of a grant's watch finds the grant live and waits
+// for its value, which was reread or which a switch has read again. That holds up no later read of the
+// grant: one revoked just after is found at the watch's next moment all the same, and its open call ends
+// within the bound with the value still waited for. An answer that refuses the release ends the call as it
+// comes, and not at a later read. A call whose value alone does not come goes on: nothing says that its
+// grant ended.
+//
+// Control: proxy-watch-waits-for-values, where the watch arms its timer once the values answer.
+func TestAGrantIsReadWhileItsWatchWaitsForAValue(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		// switched has a switch of the policy make the read ask for the value, and not a reread of its name.
+		switched bool
+		// revoked ends the grant while the value is waited for, and refused has the value's read answer
+		// late that the policy no longer allows the release.
+		revoked, refused bool
+	}{
+		{"the grant is revoked", false, true, false},
+		{"the grant is revoked after a switch", true, true, false},
+		{"the late answer refuses the release", false, false, true},
+		{"the grant stays", false, false, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r, watched, registry := newCarriedRig(t, testRules())
+			stand := newSocketStand(r)
+			conn, _ := dialSocket(t, r, workerPlaceholder)
+			exchange(t, conn, websocket.TextMessage, "while the grant lives")
+			awaitCalls(t, registry, 1)
+			fake := r.fake(t)
+			first := fake.Now().Add(watchInterval)
+			next := first.Add(watchInterval)
+			if row.switched {
+				watched.activate(rulesOn(boundHost, keptHost))
+				awaitHeldUnder(t, r.proxy, 2, 1)
+			} else {
+				r.proxy.DropName(workerName)
+			}
+			values := watched.shut(t, "values "+testGrantID)
+			r.watchTick(t)
+			testwait.Receive(t, "the watch's read of the grant's value to begin", values.arrived)
+			fake.AwaitArmedAt(t, "the end of the time the watch waits for the value", first.Add(restWait))
+			fake.Advance(revokedAfterRead)
+			ended := fake.Now()
+			if row.revoked {
+				watched.endGrant(workerPlaceholder, testGrantID)
+			}
+			fake.Set(first.Add(restWait))
+			fake.AwaitArmedAt(t, "the watch's next read", next)
+			reason := requests.ErrGrantNotLive.Error()
+			if row.refused {
+				refusal := fmt.Errorf("%w: the policy no longer allows %s", requests.ErrGrantNotLive, workerName)
+				reason = refusal.Error()
+				watched.refuseRelease(refusal)
+				values.open()
+				socketEnds(t, conn, stand)
+				if now := fake.Now(); !now.Equal(first.Add(restWait)) {
+					t.Errorf("the socket ended at %s; want it ended as the answer came, at %s", now, first.Add(restWait))
+				}
+			} else {
+				fake.Set(next)
+				if !row.revoked {
+					fake.AwaitArmedAt(t, "the watch to wait for the same value again", next.Add(restWait))
+					fake.Set(ended.Add(carriedCloseBound))
+					exchange(t, conn, websocket.TextMessage, "past the bound")
+					if joins := r.logs.joins(); len(joins) != 0 {
+						t.Errorf("the proxy ended the socket: %v; want it carried on, since its grant lives", joins)
+					}
+					return
+				}
+				socketEnds(t, conn, stand)
+				if took := fake.Now().Sub(ended); took > carriedCloseBound-carriedReadBudget {
+					t.Errorf("the socket ended %s after its grant did; want %s at most", took, carriedCloseBound-carriedReadBudget)
+				}
+			}
+			if joins := r.logs.joins(); len(joins) != 1 || joins[0].fields["reason"] != reason {
+				t.Errorf("the proxy logged %v for the end; want one line, %q", joins, reason)
+			}
+			awaitCalls(t, registry, 0)
+		})
+	}
 }

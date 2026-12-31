@@ -119,8 +119,9 @@ func (s *server) listLauncherCredentials(w http.ResponseWriter, r *http.Request,
 // A person's own logins stay theirs to list and end whatever Dispatch answers, as a lost machine's
 // login must, and a service's login is out of reach of a person the broker cannot read, as it is
 // of a restricted member. route names the route for the log line. It asks Dispatch through the
-// enroll service's client within projectaccess.RelayedReadBound, and asks nothing on a broker with
-// no client of Dispatch.
+// enroll service's client within projectaccess.RelayedReadBound, and asks nothing under a policy
+// that checks no project (enroll.Service.ProjectAccess). A policy that could not be read holds the
+// person to their own logins too.
 func (s *server) machineLoginsOwnOnly(r *http.Request, person, route string) bool {
 	if s.deps.Enroll.Projects == nil {
 		return false
@@ -128,7 +129,15 @@ func (s *server) machineLoginsOwnOnly(r *http.Request, person, route string) boo
 	ctx, cancel := s.clock.WithTimeout(r.Context(), projectaccess.RelayedReadBound)
 	defer cancel()
 	login := record.CanonicalLogin(person)
-	restricted, err := projectaccess.Restricted(ctx, s.deps.Enroll.Projects, login)
+	restricted := false
+	set, err := s.deps.Enroll.CapturedPolicy(ctx)
+	if err == nil {
+		access := s.deps.Enroll.ProjectAccess(set)
+		if access == nil {
+			return false
+		}
+		restricted, err = projectaccess.Restricted(ctx, access, login)
+	}
 	if err != nil {
 		if r.Context().Err() == nil && s.ownOnlyLogged.Allow(login) {
 			slog.Warn(MachineLoginsOwnOnlyMessage, "route", route, "person", login, "error", err)

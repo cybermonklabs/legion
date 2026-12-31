@@ -6,13 +6,11 @@
 
 --- a/packages/envoy/internal/cipher/proxy/carried.go
 +++ b/packages/envoy/internal/cipher/proxy/carried.go
-@@ -345,7 +345,9 @@
+@@ -577,6 +577,7 @@
  	}
- 	if values {
- 		if reading.values, err = s.valuesFor(ctx, grant); err != nil {
-+			// MUTANT: what the values read failed with decides the whole reading.
- 			reading.valuesCut = s.carryRead(ctx, "values", err)
-+			reading.cut, reading.decided = reading.valuesCut, reading.valuesCut != nil
+ 	if err != nil {
+ 		reading.releaseCut = s.carryRead(ctx, read, err)
++		reading.cut, reading.decided = reading.releaseCut, reading.releaseCut != nil
+ 		if grantOver(err) {
+ 			reading.over = reading.releaseCut
  		}
- 	}
- 	return reading

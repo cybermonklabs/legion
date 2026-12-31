@@ -148,6 +148,8 @@ func writeTokenLoginRefusal(w http.ResponseWriter, err error) (couldNotComplete 
 		writeError(w, http.StatusConflict, "KEY_HOLDS_LIVE_CREDENTIAL", err.Error())
 	case errors.Is(err, machine.ErrKeyBindsReadToken):
 		writeError(w, http.StatusConflict, "KEY_BINDS_READ_TOKEN", err.Error())
+	case writePolicyUnusable(w, "token login", err):
+		return true
 	default:
 		writeInternal(w, "token login", err)
 		return true

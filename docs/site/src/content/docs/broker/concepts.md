@@ -3165,14 +3165,15 @@ What the airlock does not stop is as much of the design as what it does:
   answers stream or a long poll, is ended with the grant within 15 seconds rather than running to
   the idle limit. A call whose service has not answered yet gets the `407` itself. On each pod the
   calls of one grant share one read of the grant every 13 seconds, whatever their number, and each
-  call is checked against that read for its own name and slot. The 15 seconds hold where no slow
-  read already runs as the revocation commits, and while the read after it, and the end of the call,
-  finish within 2 seconds of that read's start: a slower read ends the call when it finishes, and a
-  read that fails ends no call, so a database failover cuts no call the proxy carries. A call
+  call is checked against that read for its own name and slot. The 15 seconds hold when no
+  earlier read overruns its interval and the next read and call closure finish within 2 seconds
+  of that read's start. If an earlier read still runs at the next 13-second moment, the next
+  read begins when the earlier read finishes, up to 25 seconds from its start. A slower read
+  ends the call as soon as it finds a refusal. An unavailable value read leaves carried calls alone. A call
   handled for another grant of its session is held to both grants
   ([The watch of carried calls](/legion/broker/operate/#the-watch-of-carried-calls)).
-  A tunnel to a host no kind of the grant binds carries no value, so the idle limit is the whole
-  of what bounds one. The first `407` of a request whose read took the grant's values out of a
+  A tunnel to a host no kind of the grant binds carries no value. The idle limit and the check
+  after a policy activation can end it. The first `407` of a request whose read took the grant's values out of a
   pod's memory says so: it carries `Cipher-Proxy-Values-Removed: 1`, and a later `407` of the
   same grant carries none.
 

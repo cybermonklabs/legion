@@ -42,6 +42,7 @@ type grantProtocolRig struct {
 	db         *pgx.Conn
 	binary     string
 	env        []string
+	broker     *brokerProcess
 }
 
 func newGrantProtocolRig(t *testing.T, judged bool, binary string, extraEnv ...string) grantProtocolRig {
@@ -93,7 +94,7 @@ func newGrantProtocolRig(t *testing.T, judged bool, binary string, extraEnv ...s
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close(context.Background()) })
-	return grantProtocolRig{pods: pods, pod: pod, other: other, db: db, binary: binary, env: env}
+	return grantProtocolRig{pods: pods, pod: pod, other: other, db: db, binary: binary, env: env, broker: broker}
 }
 
 type protocolGrant struct {
@@ -417,6 +418,8 @@ func protocolAwaitLocked(t *testing.T, ctx context.Context, tx pgx.Tx, want int)
 	})
 }
 
+// protocolAppBroker is a broker of the next profile generation, in place of the rig's own: that one
+// has served its purpose once it enrolled the rig's pods.
 func protocolAppBroker(t *testing.T, rig grantProtocolRig) podclient.Pods {
 	t.Helper()
 	value, err := json.Marshal(policytest.TypeValue(policy.TypeGitHubApp))
@@ -427,8 +430,11 @@ func protocolAppBroker(t *testing.T, rig grantProtocolRig) podclient.Pods {
 		"tags": {"owner": "`+grantService+`", "tier": "agent", "`+policy.TagType+`": "`+policy.TypeGitHubApp+`", "`+policy.TagGitHubOwners+`": "ada"},
 		"value": `+string(value)+`}]}`))
 	profiles := profilesFile(t, `{"generation": 1, "profiles": [{"name": "APP_KEY", "github": {"accounts": ["ada"], "permissions": {"metadata": "read"}}}]}`)
-	return protocolBroker(t, rig, nil, "BROKER_MEMORY_SECRETS_FILE="+secrets, "BROKER_PROFILES_FILE="+profiles,
-		"BROKER_GITHUB_APP_FIELD_REQUESTERS="+grantService, "BROKER_GITHUB_APP_FIELD_SECRETS=APP_KEY")
+	settings := []string{"BROKER_MEMORY_SECRETS_FILE=" + secrets, "BROKER_PROFILES_FILE=" + profiles,
+		"BROKER_GITHUB_APP_FIELD_REQUESTERS=" + grantService, "BROKER_GITHUB_APP_FIELD_SECRETS=APP_KEY"}
+	rig.broker.stop(t)
+	raiseGeneration(t, rig.binary, rig.env, append(slices.Clone(rig.env), settings...))
+	return protocolBroker(t, rig, nil, settings...)
 }
 
 func TestConcurrentReplacementsMakeOneSuccessor(t *testing.T) {

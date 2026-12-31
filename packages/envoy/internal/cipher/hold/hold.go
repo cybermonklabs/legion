@@ -36,24 +36,36 @@ const logEvery = time.Minute
 
 const maxRemembered = 4096
 
+// Access is what a gate asks: Dispatch's answer of a person, and the hold kept from an earlier one.
+type Access interface {
+	Person(ctx context.Context, person string) (projectaccess.PersonAnswer, error)
+	KeptHold(ctx context.Context, person string) (standing projectaccess.KeptStanding, found bool, err error)
+}
+
 type Config struct {
-	Access  *projectaccess.Client
-	Log     *slog.Logger
-	Metrics *metrics.Registry
-	Now     func() time.Time
-	Clock   clock.Clock
+	Access          Access
+	Log             *slog.Logger
+	Metrics         *metrics.Registry
+	Now             func() time.Time
+	Clock           clock.Clock
+	RequireDeadline bool
 	// AskTimeout replaces askTimeout when positive, for a test of a bound behind the ask that must
 	// not wait the ask out; no deployment sets it.
 	AskTimeout time.Duration
 }
 
+type gateAccess struct {
+	Access
+	RequireDeadline bool
+}
+
 type Gate struct {
-	access     *projectaccess.Client
-	log        *slog.Logger
-	unchecked  *metrics.Counter
-	now        func() time.Time
-	clock      clock.Clock
-	askTimeout time.Duration
+	access          gateAccess
+	log             *slog.Logger
+	unchecked       *metrics.Counter
+	now             func() time.Time
+	clock           clock.Clock
+	askTimeout      time.Duration
 
 	mu            sync.Mutex
 	warned        map[string]time.Time
@@ -62,8 +74,13 @@ type Gate struct {
 }
 
 func New(cfg Config) *Gate {
+	requireDeadline := cfg.RequireDeadline
+	if client, ok := cfg.Access.(*projectaccess.Client); ok && client != nil {
+		requireDeadline = requireDeadline || client.RequireDeadline
+	}
 	g := &Gate{
-		access: cfg.Access, log: cfg.Log, now: cfg.Now, clock: cfg.Clock, askTimeout: cfg.AskTimeout,
+		access: gateAccess{Access: cfg.Access, RequireDeadline: requireDeadline},
+		log: cfg.Log, now: cfg.Now, clock: cfg.Clock, askTimeout: cfg.AskTimeout,
 		warned: map[string]time.Time{},
 	}
 	if g.log == nil {
@@ -126,10 +143,10 @@ func (g *Gate) checkUntil(ctx context.Context, person string) (time.Time, error)
 }
 
 func (g *Gate) notHeld(person string, until, asOf time.Time) (time.Time, error) {
-	switch g.access.NotHeldDeadline(until, asOf) {
-	case projectaccess.DeadlineMissing:
+	switch {
+	case until.IsZero() && g.access.RequireDeadline:
 		return time.Time{}, fmt.Errorf("%w: %s: %w", errUncheckable, person, errNoDeadline)
-	case projectaccess.DeadlinePassed:
+	case !until.IsZero() && (until.Equal(asOf) || !until.After(g.now())):
 		return time.Time{}, fmt.Errorf("%w: %s: %w, %s", errUncheckable, person, errDeadlinePassed, until.UTC().Format(time.RFC3339Nano))
 	}
 	return until, nil

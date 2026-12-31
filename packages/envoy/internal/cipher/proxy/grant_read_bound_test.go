@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
@@ -216,7 +217,8 @@ func TestAProxyBuiltAsTheBrokerBuildsItBoundsItsGrantReadsAtTheReleaseDeadline(t
 // naming the answer counted failed.
 func TestAGrantReadWhoseCallerWentAwayWritesNoError(t *testing.T) {
 	t.Parallel()
-	grants := newStalledGrants(1)
+	// The CONNECT's read and its handshake's answer; the request's own is the one that stalls.
+	grants := newStalledGrants(2)
 	registry := metrics.New()
 	r := newRig(t, Options{Grants: grants, Answers: answer.NewAnswers(registry)})
 	client := r.client(workerPlaceholder)
@@ -258,7 +260,7 @@ func TestAGrantReadWhoseCallerWentAwayWritesNoError(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestAGrantReadPastItsBoundWritesItsError(t *testing.T) {
 	t.Parallel()
-	grants := newStalledGrants(1)
+	grants := newStalledGrants(2)
 	registry := metrics.New()
 	r := newRig(t, Options{Grants: grants, Answers: answer.NewAnswers(registry)})
 	r.proxy.grantReadBound = shortBound
@@ -342,7 +344,20 @@ func TestAHoldCheckPastItsBoundWritesItsError(t *testing.T) {
 
 // rigCarriedCall is the connection and the pair of a call the proxy carries for the rig's grant.
 func rigCarriedCall(grant requests.AirlockConnection) (connInfo, pair) {
-	return connInfo{password: workerPlaceholder, grant: grant}, pair{name: workerName, slot: requests.SlotValue}
+	return connInfo{password: workerPlaceholder, grant: grant, decided: decidedGET(workerName, workerPlaceholder)}, pair{name: workerName, slot: requests.SlotValue}
+}
+
+// decidedGET is the decision of a GET of /v1/things on the bound host by name's placeholder, as
+// serveDecided leaves it for the watch of the call.
+func decidedGET(name, held string) *decision {
+	return &decision{
+		request: &proxyrules.Request{
+			ConnectHost: boundHost, ConnectPort: 443, SNI: boundHost, HostHeader: boundHost,
+			Method: http.MethodGet, Path: "/v1/things", RawPath: "/v1/things",
+		},
+		grant:     proxyrules.Grant{Secret: name, Placeholder: held},
+		operation: func(string) string { return "the call has no body" },
+	}
 }
 
 // checkInBackground runs one watch read of the rig's grant for a call it carries, and that call's
@@ -353,7 +368,7 @@ func checkInBackground(s *Server, watch context.Context, grant requests.AirlockC
 	done := make(chan *cutCall, 1)
 	info, chosen := rigCarriedCall(grant)
 	go func() {
-		reading := s.readCarried(watch, info.password, grant.Operator, true)
+		reading := s.readCarried(watch, info.password, grant.Operator, askValues)
 		done <- s.carryRefusal(s.clock.Now(), info, chosen, reading, reading)
 	}()
 	return done

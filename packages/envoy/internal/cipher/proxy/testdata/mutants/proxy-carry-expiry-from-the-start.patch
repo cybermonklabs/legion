@@ -5,22 +5,22 @@
 
 --- a/packages/envoy/internal/cipher/proxy/carried.go
 +++ b/packages/envoy/internal/cipher/proxy/carried.go
-@@ -358,7 +358,7 @@
- // when the read began. It answers false for an entry that has left, which publishes nothing.
- func (s *Server) publishCarried(g *grantWatch, reading *grantReading, start time.Time) bool {
- 	// Read before the lock is taken, so that a clock that panics leaves no lock held.
+@@ -676,7 +676,7 @@
+ // under another policy, since nothing here says that a release is allowed. A superseded reading decides
+ // nothing (supersededLocked).
+ func (s *Server) checkLive(g *grantWatch, reading *grantReading) {
 -	now := s.clock.Now()
-+	_ = s.clock.Now()
- 	type check struct {
- 		call               *carriedCall
- 		info               connInfo
-@@ -382,7 +382,8 @@
- 	w.mu.Unlock()
- 
- 	for _, c := range checks {
--		if why := s.carryRefusal(now, c.info, c.chosen, c.presented, c.handled); why != nil {
-+		// MUTANT: the time the read started at.
-+		if why := s.carryRefusal(start, c.info, c.chosen, c.presented, c.handled); why != nil {
- 			go s.cutCarried(c.call, why)
- 		}
- 	}
++	now := reading.at
+ 	w := s.carried
+ 	w.mu.Lock()
+ 	if g.closed || g.supersededLocked(reading) {
+@@ -698,8 +698,7 @@
+ // reading is dropped (supersededLocked). It answers false for an entry that has left, which publishes
+ // nothing.
+ func (s *Server) publishCarried(g *grantWatch, reading *grantReading) bool {
+-	// Read before the lock is taken, so that a clock that panics leaves no lock held.
+-	now := s.clock.Now()
++	now := reading.at
+ 	w := s.carried
+ 	w.mu.Lock()
+ 	if g.closed || g.supersededLocked(reading) {

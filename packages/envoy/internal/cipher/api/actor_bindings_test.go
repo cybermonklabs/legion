@@ -43,14 +43,20 @@ func newPilotRig(t *testing.T) *pilotRig {
 
 func (r *pilotRig) register(t *testing.T, person string) (int, []byte) {
 	t.Helper()
+	return r.req(t, http.MethodPost, "/v1/oauth/exchange/actor-bindings", r.registrar, r.binding(t, person))
+}
+
+// binding is the body that registers r's key for the pilot's session, acting for person.
+func (r *pilotRig) binding(t *testing.T, person string) map[string]any {
+	t.Helper()
 	jkt, err := proof.Thumbprint(&r.key.PublicKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return r.req(t, http.MethodPost, "/v1/oauth/exchange/actor-bindings", r.registrar, map[string]any{
+	return map[string]any{
 		"session": testPilot.Session, "actor_uid": testPilot.ActorUID, "binding_generation": 1, "thumbprint": jkt,
 		"person": person, "project_scope": oauthwire.ProjectScopeNamed, "projects": []string{testPilot.Project},
-	})
+	}
 }
 
 // The registration reply's fields a client reads are the row the broker stored, not the request.

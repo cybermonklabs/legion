@@ -1,0 +1,18 @@
+# proxy-late-revocation-dropped: a read that finds a grant ended is dropped where a read that began later was
+# published first, so the calls of the ended grant go on until the next interval's read.
+# must fail: TestALateReadThatFindsTheGrantEndedIsNotDropped
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -595,9 +595,7 @@
+ // in its place. One that found the grant ended is never superseded: the later read can have answered before
+ // that end, and an end found late ends the grant's calls as it is found.
+ func (g *grantWatch) supersededLocked(reading *grantReading) bool {
+-	if reading.over != nil {
+-		return false
+-	}
++	// MUTANT: whatever the reading found.
+ 	return g.latest != nil && g.latest.began > reading.began
+ }
+ 

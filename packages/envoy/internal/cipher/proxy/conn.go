@@ -2,9 +2,13 @@ package proxy
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"fmt"
 	"io"
+	"maps"
 	"net"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -193,7 +197,7 @@ func (c *cutConn) Read(b []byte) (int, error) {
 }
 
 // bothEnds closes a tunnel's two connections as one, so the registry holds one entry per tunnel
-// and the drain closes the command's side and the service's side together.
+// and the drain ends the command's side and the service's side together.
 type bothEnds struct{ client, upstream io.Closer }
 
 func (b bothEnds) Close() error {
@@ -204,33 +208,105 @@ func (b bothEnds) Close() error {
 	return err
 }
 
-// track registers c as a connection the drain must close. http.Server.Shutdown neither closes a
-// hijacked connection nor waits for one, and every tunnel and every bound connection of this
-// proxy is hijacked out of the outer server, so without this registry a drain would return with
-// the command's connections still open and the pod still holding its grant's values.
-func (s *Server) track(c io.Closer) {
+// track registers what the drain must end, known by key: a connection hijacked out of the outer
+// server, as every tunnel and every bound connection of this proxy is, or a plain-HTTP forward.
+// http.Server.Shutdown neither closes a hijacked connection nor waits for one, so without this
+// registry a drain would return with the command's connections still open and the pod still holding
+// its grant's values.
+func (s *Server) track(key any, end func()) {
 	s.openMu.Lock()
 	defer s.openMu.Unlock()
-	s.open[c] = struct{}{}
+	s.open[key] = end
 }
 
-// forget drops a connection that has closed on its own.
-func (s *Server) forget(c io.Closer) {
+// forget drops what has ended on its own.
+func (s *Server) forget(key any) {
 	s.openMu.Lock()
 	defer s.openMu.Unlock()
-	delete(s.open, c)
+	delete(s.open, key)
 }
 
-// closeOpen closes every connection the registry holds and empties it.
-func (s *Server) closeOpen() {
-	s.openMu.Lock()
-	open := make([]io.Closer, 0, len(s.open))
-	for c := range s.open {
-		open = append(open, c)
+// endOpen ends everything the registry holds, empties it, and waits until ctx ends for the ends and
+// for the handler of every answer to return. The ends run beside each other, since the close of a
+// connection whose command reads nothing takes closeWithin. It closes what the outer server still
+// runs too: a CONNECT whose dial has not answered is in no registry, and one whose dial had can
+// register a tunnel after the first ends, so the registry is emptied again once no handler runs. A
+// switch can end a tunnel until the registry's end of it has run, and that end's line is waited for
+// too, after the ends.
+func (s *Server) endOpen(ctx context.Context) error {
+	var ending sync.WaitGroup
+	endAll := func() {
+		s.openMu.Lock()
+		ends := slices.Collect(maps.Values(s.open))
+		clear(s.open)
+		s.openMu.Unlock()
+		for _, end := range ends {
+			ending.Go(end)
+		}
 	}
-	clear(s.open)
-	s.openMu.Unlock()
-	for _, c := range open {
-		c.Close()
+	endAll()
+	ending.Go(func() { _ = s.outer.Close() })
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		<-s.answering.none()
+		endAll()
+		ending.Wait()
+		<-s.answering.none()
+	}()
+	select {
+	case <-ended:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("%w: %w", ErrStillAnswering, ctx.Err())
 	}
+}
+
+// endJoined is cutJoined with the close of the socket held to closeWithin. tls.Conn.Close writes
+// close_notify first and gives that write five seconds, which a command that reads nothing takes
+// whole.
+func (s *Server) endJoined(cut *cutConn, c net.Conn) {
+	socket := s.clock.AfterFunc(closeWithin, func() { _ = cut.Conn.Close() })
+	defer socket.Stop()
+	cutJoined(cut, c)
+}
+
+// answering counts the answers a server's handlers are still at, and the end lines of unread calls
+// that are still to be written (endUnreadLocked). It is no sync.WaitGroup because a drain that ran out
+// of time waits while a request on a connection still open can begin one.
+type answering struct {
+	mu      sync.Mutex
+	running int
+	idle    chan struct{}
+}
+
+func (a *answering) begin() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.running++
+}
+
+func (a *answering) end() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.running--; a.running == 0 && a.idle != nil {
+		close(a.idle)
+		a.idle = nil
+	}
+}
+
+// none is closed once no handler is at an answer and no end line is still to be written.
+func (a *answering) none() <-chan struct{} {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	idle := a.idle
+	if idle == nil {
+		idle = make(chan struct{})
+		if a.running == 0 {
+			close(idle)
+		} else {
+			a.idle = idle
+		}
+	}
+	return idle
 }

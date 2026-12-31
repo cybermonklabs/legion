@@ -1,0 +1,17 @@
+# oauth-renewal-needs-no-entry: a pilot's renewal reads a missing exchange entry as one that names no service, so a broker that started on
+# the policy without the account renews the binding a broker that switched to it refuses.
+# Applied with patch -p1 from a copy; its tests need the Postgres BROKER_TEST_DATABASE_URL names.
+# must fail: TestAPilotNoEntryListsRenewsNothing
+
+--- a/packages/envoy/internal/cipher/oauth/actor_binding.go
++++ b/packages/envoy/internal/cipher/oauth/actor_binding.go
+@@ -193,7 +193,8 @@
+ 		if err != nil {
+ 			return err
+ 		}
+-		if listing, listed := p.exchange.Registry.Policy().Listed(pilot.Principal()); !listed || !machineListed(set, listing) {
++		// MUTANT: a missing entry is not a refusal.
++		if listing, _ := p.exchange.Registry.Policy().Listed(pilot.Principal()); !machineListed(set, listing) {
+ 			return actorBindingRefusal()
+ 		}
+ 		if err := p.heldRefusal(ctx, claims.Person); err != nil {

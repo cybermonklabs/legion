@@ -7,13 +7,12 @@
 
 --- a/packages/envoy/internal/cipher/proxy/carried.go
 +++ b/packages/envoy/internal/cipher/proxy/carried.go
-@@ -394,7 +394,8 @@
+@@ -478,7 +478,7 @@
  	}
- 	// Counted from the read's start and not from now: a moment that passed while the read ran fires
- 	// at once, and the read it starts sees what this one was too early to see.
--	g.due = nextWatch(g.due, start, s.watch)
-+	// MUTANT: from the reading's end.
-+	g.due = nextWatch(g.due, now, s.watch)
+ 	// The next moment of the grid after now: a timer armed for a moment the clock has passed since
+ 	// fires at once, and the next read then checks at that clock's time.
+-	g.due = nextWatch(g.due, started, s.watch)
++	g.due = nextWatch(g.due, s.clock.Now(), s.watch)
  	g.timer.ResetAt(g.due)
  	return true
  }

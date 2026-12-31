@@ -2573,17 +2573,19 @@ account, and names none, `issuer-keys` ([Rotating the token-signing
 key](#rotating-the-token-signing-key)), `profiles check`, which reads the
 file `BROKER_PROFILES_FILE` names and needs no setting, `approvals count`, which reads a file of
 log entries, `policy-config`, which reads a settings file and no setting
-([Ordering a profiles change](#ordering-a-profiles-change)), `policy-head`, which prints the
-committed policy head's identity ([The committed policy head](#the-committed-policy-head)), and
-`policy-addresses`, which lists or retires the addresses the revision fence waits at ([The
-revision fence](#the-revision-fence)); the removed `airlock-check` is refused naming `profiles
+([Ordering a profiles change](#ordering-a-profiles-change)), `judge-dispatch-check`, which checks
+the model judge's Dispatch settings, `policy-head`, which prints the
+committed policy head's identity ([The committed policy head](#the-committed-policy-head)),
+`policy-addresses`, which lists the addresses an activation must cover with the processes at each,
+answers whether they hold its candidate or serve it, and retires an address with no process, and
+`policy-activation`, which prints the receipt an activation left ([The revision
+fence](#the-revision-fence) has both); the removed `airlock-check` is refused naming `profiles
 check`, anything else is refused with a usage line, and `envoy-broker` with no argument serves.
-The first five, `policy-head` and `policy-addresses` read the broker's database, sign in to it as
-the server does, and bind no listener. `end-sessions` and `versions` read the broker's settings,
-so either runs in any one-off process of the image that has what the serving broker has, all
-three items below. `revoke-dispatch-signins`, `old-sessions`, `issuer-keys`, `policy-head` and
-`policy-addresses` read no broker setting but `BROKER_DATABASE_URL` (`config.LoadDatabase`), so each
-needs the first item alone, signing in by RDS IAM token or by password as that item says:
+`end-sessions`, `versions`, `revoke-dispatch-signins`, `old-sessions`, `issuer-keys`,
+`policy-head`, `policy-addresses` and `policy-activation` sign in to the broker's database
+as the server does and bind no listener. `end-sessions` and `versions` need all three items
+below. The other six read only `BROKER_DATABASE_URL` (`config.LoadDatabase`) and need only the
+first item, including the credentials for RDS IAM or password sign-in:
 
 - a route to the broker's database, such as any proxy the broker's pods reach it through, and the
   serving broker's `BROKER_DATABASE_URL`, with whatever else it signs in to the database with:
@@ -2668,28 +2670,24 @@ the judge decides only a request that waits for a person. With `BROKER_SIGNIN` u
 missing a sign-in setting refuses exactly as above, so a deployment that lost its sign-in settings
 never starts without its approval page.
 
-Moving between the two settings is a roll of the broker's pods, and while pods of both kinds
-share the database, a request a person would decide is refused unless it is approved on a pod
-with sign-in on, by a person or by that pod's model judge, before the sweep of a pod at the
-committed policy head reaches it. A grant approved that way stays when the switch is made, as any
-grant does. An `off` pod denies at once each such request it serves, and its sweep, at the committed
-policy head, within `BROKER_SWEEP_SECONDS`, denies each one a pod with sign-in on queued that is
-still pending. `BROKER_SIGNIN` is part of the policy
-configuration, so the new setting comes at a greater profile generation
-([Ordering a profiles change](#ordering-a-profiles-change)), and once the first pod of the new
-setting has committed its head, a pod of the old setting answers `503 POLICY_STALE` to every
-operation the fence covers and its sweep denies nothing: in a roll to sign-in on, no `off` pod
-denies a request a pod with sign-in on queues. A pod cannot tell a request queued in the overlap
-from one an earlier run left, so a cutover that denies nothing queued during it has no overlap:
-stop every pod of the old setting before the first pod of the new one starts.
+`BROKER_SIGNIN` is part of the policy configuration, so the new setting comes at a greater profile
+generation and takes effect at its activation, not as a pod starts
+([Ordering a profiles change](#ordering-a-profiles-change)). Give the pods the new setting as their
+candidate, in `BROKER_CANDIDATE_POLICY_SETTINGS_FILE` beside `BROKER_CANDIDATE_PROFILES_FILE`, while
+they serve the old one. Every pod then switches in place at the commit, and none denies a request
+under a setting that is not in force. Do not stop the pods of the old setting first: a pod that starts
+with the new one alone waits for the activation and serves nothing, and an activation needs a serving
+pod at each address, so nothing could activate it.
 
-- **Turning sign-in on.** Set the four `BROKER_SIGNIN_*` settings, unset `BROKER_SIGNIN`, and
-  roll the pods. A session denied during the roll reads `BROKER_SIGNIN=off` in its denial and asks
-  again once the last `off` pod has stopped.
-- **Turning sign-in off.** Set `BROKER_SIGNIN=off`, unset every `BROKER_SIGNIN_*` setting and
-  the model judge's, and roll the pods. Every request still pending when the sweep of the first
-  `off` pod at the committed policy head reaches it, whether an earlier run or a pod still on
-  sign-in queued it, is denied.
+- **Turning sign-in on.** Set the four `BROKER_SIGNIN_*` settings in the pods' environment, leave
+  `BROKER_SIGNIN` as it is there, name the new value in the candidate's settings file, roll the pods
+  and activate. A session denied before the commit reads `BROKER_SIGNIN=off` in its denial and asks
+  again after it. Unset `BROKER_SIGNIN` in the next apply, which makes the policy the pods' own.
+- **Turning sign-in off.** Name `BROKER_SIGNIN=off` in the candidate's settings file, leave the
+  `BROKER_SIGNIN_*` settings and the model judge's in the environment, which the old setting still
+  uses, roll the pods and activate. Every request still pending when a pod's sweep reaches it after the
+  commit, within `BROKER_SWEEP_SECONDS`, is denied, and a grant approved before it stays. Unset those
+  settings in the next apply.
 
 ## Signing in to RDS by IAM token
 
@@ -3670,15 +3668,28 @@ before it hands the request on.
 
 A pod that finds the head moved runs the operation again under the new set: with no load where the
 operation is neither an approval nor a release and the pod already serves the head's revision, as
-it does once a peer's reread has reached it, and otherwise after it loads the policy once. A pod
+it does once a peer's reread has reached it, and otherwise after it loads the policy once. An
+operation that an activation overtakes on a pod that holds the new policy ready starts again under
+that policy, with one load of its own there, so an activation refuses none. A pod
 still behind after that load, or whose profile generation or configuration cannot reach
-the head, answers `503 POLICY_STALE` and commits nothing: on the API, on the approval page (which
-names the records it decided and the ones it did not), at the airlock's proxy and on
-`POST /v1/secrets/{name}/reread`. The sweep's denial takes no load and answers no caller: a pod
+the head, refuses and commits nothing. It answers `503 POLICY_STALE` to `POST /v1/requests`, a
+grant's values, `POST /v1/secrets/{name}/reread`, on the approval page (which names the records it
+decided and the ones it did not) and at the airlock's proxy, and `500 INTERNAL` on every other route
+of the API. The sweep's denial takes no load and answers no caller: a pod
 behind the head, or one that cannot reach it, denies nothing at that sweep, logs
 `broker sweeper: denied no pending request, since this pod is behind the committed policy head; they are left to the pods at the head`
 at INFO, and leaves the requests pending for the pods at the head. A proxy call served from a value
-the proxy already holds is no release, reads no head and keeps every check it made before. Each
+the proxy already holds is no release and is held to no revision, but the proxy holds each call to
+the head's profile generation, profile file and configuration: it reads the head before it decides
+the call, and again once the connection the call leaves on is open, and decides the call again under
+the new policy where an activation has committed between the two. A call whose second read came before
+the activation goes on as it was decided. The proxy adds no resend of its own. Where a first copy of a
+call may have reached its service, a second one goes out only where Go's HTTP transport repeats the
+call anyway, and only with the same credential. Otherwise nothing more is sent, and the answer says
+`Cipher-Proxy-Forwarded: unknown`: it is `502` for the copy that failed, the refusal of the new policy or
+of an ended grant where that ended the call first, or `503` where the committed policy could not be read.
+An enrollment, a machine login and
+a GitHub App operation are held to the head too; an App operation to its revision. Each
 request's creation, decision (the sweep's denial among them), `grant.used` row and
 `broker: released a grant` line carries `policy_revision`, the revision it ran under; a reuse keeps
 the revision of the grant's own decision.
@@ -3686,7 +3697,10 @@ the revision of the grant's own decision.
 Approvals, by a person or the judge, and the three releases also need a current shared full
 validation of the head. When this pod holds the head's revision and the head's last full
 validation began 600 seconds ago or more, they refuse with `503 POLICY_STALE` at once, with no
-load. A pod behind the head takes its one catch-up load first, as above, and that full load
+load. A pod that has switched since that validation began takes a load in place of the refusal: an
+activation carries the time its candidate was loaded, which can be close to the bound, and a switch
+to one two minutes old or older starts a full load at once. A pod behind the head takes its one
+catch-up load first, as above, and that full load
 validates the head anew where the store did not hold its List, so its operation usually goes
 through; a catch-up whose List the 1Password store answered from its last result, during a budget
 hold, validates nothing. When no full load validated the head's revision, as after a reread
@@ -3694,38 +3708,124 @@ committed a new one, they take the one catch-up load, which validates it where t
 hold its List, and refuse only if the head is still unvalidated or moved again after that load. A
 request's creation, a reuse and a denial take no part in that bound and keep every other check.
 
-A pod of an older profile generation answers `POLICY_STALE` to every operation the fence covers
-once the head is at a greater generation, and clients retry that answer. So a greater generation
-activates only once every address the database records, envoy-broker's and cipherd's, has a pod
-ready to serve the very snapshot that activates it. `policy_addresses` records the scheme and host
-of each `BROKER_PUBLIC_URL` a pod has served at, until
+A profile generation above the head's activates only in one explicit transaction, which a serving
+pod runs for the activation request the deployment mounts (`BROKER_POLICY_ACTIVATION_FILE`); no
+start, refresh or reread raises the generation, and only a database that holds no head takes its
+first generation from a start's complete full load. The request names the candidate by its
+generation, profile-file digest and configuration digest, and every address that must hold it,
+envoy-broker's and cipherd's. The activation commits only when those are exactly the addresses the
+database records, every pod registered at them holds that very candidate, a draining one included,
+one of them at each address serves, all of them hold one snapshot of it, and the candidate's full
+validation began under 600 seconds ago; otherwise it commits nothing, and the active generation does
+not move. The database refuses a head of a higher generation without a receipt, so a pod of an
+earlier release that starts at one fails its start and raises nothing. An activation leaves a receipt,
+which `envoy-broker policy-activation --request <request id>` prints: what the request named, the
+revision, and each process it counted, with its pod, its address, and the digests of its snapshot and of
+its access settings.
+
+`policy_addresses` records the scheme and host of each `BROKER_PUBLIC_URL` a pod has served at, until
 `envoy-broker policy-addresses --retire <address>` takes it off: retire an address whose Deployment
-is gone for good, or every later activation waits for it (`--force` retires one that still has a
-live pod). A pod records its row in `policy_replicas`, with its generation, both digests and the
-snapshot it holds, as the last step before it serves, after everything of its start that can fail
-(its binds, the NATS auth service, its proxy's intermediate); it beats the row every five seconds
-and deletes it when it stops, and the row is live for fifteen seconds after its last beat. A new
-pod whose commit would wait is staged: it keeps its first complete load, values and groups read,
-records its row, logs
-`broker: waiting to activate this process's profile generation until every serving address has a process of it`
-naming the addresses it waits at and what runs there, serves nobody on its API port, answers its
-liveness and startup probes on its metrics port, and asks again every five seconds. A staged pod
-offers its snapshot only once the hub has accepted its NATS auth service, or has given no answer
-for 10 seconds, so a release that the hub refuses takes nothing from the older pods; when the hub
-refuses it later, it takes the offer back and waits again. It
-prepares a new candidate when its own is two minutes old, when the addresses offer different
-snapshots, or when the head moves at the old generation, withdrawing its offer under the head's lock
-first and adopting with no load where its snapshot has already won. The older pods serve until
-the last address has a staged pod; then one staged pod commits its snapshot and the others adopt
-it, each publishing the load it holds with no read of the secret store, and serve. An older pod's
-`GET /healthz` answers `503 POLICY_STALE` once a pod of the new head at its own address has
-answered its own `GET /healthz` 200 and is not draining; readiness then moves that address's
-traffic. The row cannot say when Kubernetes has added the new pod's endpoint, but the older pod
-leaves only after its own probe has failed, which takes longer than the new pod's first probe. A
-Deployment rolled alone completes only once the other rolls too. `envoy-broker policy-addresses`
-prints each address with its live pods. This needs every serving pod on a release that records its
-row: roll such a release with the profiles file and the configuration unchanged before a change
-that takes a greater generation, since a pod of an earlier release records nothing. Roll the fence out in two steps: first the build that carries it,
+is gone for good, or every later activation is refused for it. It refuses an address with a pod still
+registered there, a silent one included. A pod records its
+row in `policy_replicas`, with the policy it serves and the candidate
+it holds, each by its generation, both digests and its snapshot, as the last step before it serves,
+after everything of its start that can fail (its binds, the NATS auth service's keys and connection, its
+proxy's intermediate), and answers the Envoy hub only after it; it beats the row every five seconds,
+and the row is live for fifteen seconds after
+its last beat. A row that is not live refuses an activation, since its age does not prove that its
+process cannot still answer, and neither age nor a command takes it off. A row leaves when its
+process stops cleanly, once every handler of it has returned, or when the process is proved to have
+exited. A pod whose row is gone while it runs, as after a restore of the database, finds that out at its
+next beat. It then takes no request, no proxied call and answers no hub until it has registered again
+with the checks of a start. It exits if one refuses it, or if the database does not answer for five
+seconds, and leaves the row that a try may have written to the next process of its pod. It logs
+`broker: this process's policy_replicas row is gone while it runs; it takes no request until it has registered again`.
+
+**Proof that a process has exited.** Mount an `emptyDir` in the broker's container, in no other
+container of the pod, and set `BROKER_PROCESS_LOCK_DIR` to its path. Each process locks a file of its
+own there until the kernel ends it. When a container crashes and restarts, the new process finds the
+old one's lock free, takes its row off once it has been silent for fifteen seconds, and logs
+`broker: a process of this pod left its policy_replicas row and has exited; the row is taken off`.
+Where the lock is held, missing or replaced, the row stays, and it logs
+`broker: a process of this pod left its policy_replicas row, and nothing proves that it has exited;
+the row blocks an activation`. Nothing else may write or delete in that directory. A broker that
+cannot use it does not start.
+
+These rows cannot be proved, and each blocks every later activation while the broker serves the
+active policy: a pod lost with its node, evicted, or killed before its clean stop ended, because no
+process of that pod comes back; and a process that ran without the setting. So give the pod its whole
+stop budget (below), and set the directory in the same roll as this release.
+
+**Which processes have ended.** A row leaves with its process, so the database also records each end, in
+the transaction that takes the row off, whoever does. `envoy-broker policy-addresses --json` lists them:
+
+- `ended` names each ended process with its address, its pod, when it registered and ended, and `proved`:
+  whether its own clean stop or its free lock proved that it answers nothing any more. The stop of an
+  earlier release and a delete by hand prove nothing.
+- `covered` is the time, on the database's clock, in which `ended` misses no end. Its `from` is when
+  migration 0078 ran, and moves up as proved ends older than 48 hours leave the list. An end that is not
+  proved stays. `from` is empty where a trigger that writes the record is off, or on a standby.
+- An empty `pod` or `registered_at` means a process of an earlier release, or one from before 0078.
+
+Two things it cannot show. A process of an earlier release can answer with no row, before it writes one
+or after it lost it: only the removal of its pod by its own node shows that it has gone. And a restore, or
+a failover that loses commits, takes ends with it.
+
+**The first roll of this release.** Migration 0078 does not run while a recorded process is silent,
+because a process of an earlier release holds no lock. The new pod then fails its start, naming the
+process, and the running pods go on unchanged. Do not retry past that: find out whether the process
+has exited. An earlier release also deletes a silent row an hour after its last beat, so a table with
+no silent row does not prove that every old process has exited. Account for each old container
+before the roll.
+
+A pod serves the active generation and holds the candidate beside it, a second complete policy that it
+publishes nowhere and decides nothing by. A candidate on the same secret store is prepared from what
+the pod has listed for the active policy, at its start and at each later validation of the head, and
+costs no listing; one on another store is listed at the start, and again only while an activation
+request waits for it or two pods hold different listings of it. When the
+head moves to the candidate, each pod switches to it with no restart and no refusal. An activation
+notifies every pod in its own transaction, and a pod that misses the notification switches at its
+next beat or its next decision, whichever is first. Where the head is already a later revision of
+that generation, the pod takes the sources that changed from the head's own record and asks the secret
+store nothing for them, so it switches while the store is down too, and a person can still end a grant,
+a login or an enrollment there. A changed secret whose value it has to check holds that first operation
+for at most two seconds. Only where the record does not give the head's own digest does the pod describe
+those sources in the store. A pod whose candidate cannot be read or loaded serves the active generation, offers no
+candidate, and keeps the activation waiting. So a rollout stages no pod
+and makes none answer `POLICY_STALE`: a pod that does not hold the candidate keeps the activation
+from committing, and every pod goes on deciding under the head. A pod that cannot hold the committed
+head all the same, as when the load that would take it there fails, refuses each decision
+([The revision fence](#the-revision-fence)), and its `GET /healthz` answers `503 POLICY_STALE` once a pod
+of that head at its own address has answered its own `GET /healthz` 200 and is not draining;
+readiness then hands that address's traffic to the pods that can serve. A Deployment rolled alone
+activates nothing until the other's pods hold the candidate too.
+An activation also waits while two pods of one address, a draining one included, were started with
+different access settings: those that say which account, service or workflow may do what, who is in a
+group, who decides for a person, whose tokens the broker takes and what it may reach for a caller, such
+as `BROKER_SERVICES`, `BROKER_API_ACCOUNTS`, `BROKER_PERSON_ROSTER_GROUPS`, `BROKER_JUDGE_MODEL` and
+`BROKER_SIGNIN_DOMAIN`. No digest of the policy covers them, and a pod keeps what it was started with.
+So after a roll that takes an entry away, activate once every pod of the roll before has stopped;
+`--prepared-for` names two pods that differ. The pods of two addresses are not compared: make such a
+roll on each Deployment that has the entry.
+
+**Between the activation and the apply after it.** The Deployment still gives its pods the activated
+policy as the candidate. A pod that starts then must have the access settings that the activation
+recorded for its address, whatever secrets have changed since. A pod of an earlier roll, which a
+rollback of the Deployment brings back, has others, so it does not start and names the generation and
+the address. So change no access setting in that time: the new pods would not start, and the running
+ones would go on as they are. An address that was not in the request takes no pod until then either.
+The next apply makes the policy the Deployment's own (`BROKER_PROFILES_FILE`, with no candidate), and
+from there access settings change without a new generation. Two limits stay. The last roll before the
+activation has the settings that were recorded, so a rollback to it brings back an entry that a later
+apply took away. And a pod whose row is gone is found at its next beat, up to five seconds later while
+the database answers.
+
+`envoy-broker policy-addresses` prints each address with every pod registered there, the silent ones
+included, `--json` the same as one object, `--prepared-for <request file>` whether they hold the request's candidate and which do not, and
+`--served <request file>` whether every one of them serves it after the activation. This needs every
+serving pod on a release that records its row: roll such a release with the
+profiles file and the configuration unchanged before a change that takes a greater generation, since
+a pod of an earlier release records nothing. Roll the fence out in two steps: first the build that carries it,
 with the profiles file unchanged at generation 0, on every pod; only once no older image runs, a
 profiles file at generation 1. A new pod checks its generation and its first complete load against
 the head before it serves, and an equal generation with other bytes fails its start; recover by
@@ -3740,6 +3840,8 @@ and increase the delay between attempts with random variation. They wait at leas
 
 The retry budget is `5m` per operation. Set `CIPHER_POLICY_STALE_RETRY_BUDGET` in the client
 process's environment to a Go duration from `3m` to `1h`. An unset or invalid value uses `5m`.
+`0` turns the retry off, for a probe that must see each such refusal: the operation then fails on
+the first one, and `agent-secrets request` and `agent-secrets NAME -- <command>` exit 79.
 A shorter caller deadline still applies. This budget is separate from `agent-secrets --wait`,
 which is the wait for approval. A tool that `agent-secrets` launches owns its own HTTP requests,
 and so does the `git` that Dispatch's merge bot runs to fetch and push through the airlock proxy.
@@ -3809,25 +3911,31 @@ A pod refuses an intermediate with a DNS name more or a name less, or one withou
 So a change that adds a bound host to the profiles file, or removes one, changes the names every
 intermediate must carry, and it follows these rules.
 
-- **On a pool (`BROKER_PROXY_CA_POOL`), apply the pool's issuance policy first, then roll the
-  pods.** The policy's name constraints become the new hosts' names, and only then do pods start
-  with the new profiles file. The policy's name constraints overwrite the request's, so they carry
-  the exclusion too (`excludedIpRanges: ["0.0.0.0/0", "::/0"]`): a policy without it gives every
-  pod an answer it refuses (`its name constraints exclude the IP ranges []; …`). A pod started on
-  the new file while the policy still carries the old names is refused its first intermediate
-  (`its name constraints permit […]; want exactly the bound hosts' names […]`) and is not ready,
-  so the roll keeps the old pods. To apply both in one change, make the broker's Deployment depend
-  on the policy, so that the same apply updates the policy and then rolls the pods; a deployment
-  has that order only where its own deployment code declares the dependency. Between the two, an
-  old pod that renews is refused the new names in the same way, keeps signing with the
-  intermediate it holds, and retries until the roll replaces it. So a roll that stalls leaves each
-  old pod signing only until that intermediate ends: between about 2 days (the time a pod renews
-  ahead) and 7 days after the policy change, and less where the pod was already retrying.
+While a candidate is mounted, a pod signs for each of its two generations apart: each has a
+certificate of its own that carries its own generation's hosts and no other's, all under one root, so
+a command that was given the root before the activation verifies every certificate after it. A
+candidate that has no certificate yet is not offered to an activation, and takes no serving pod out of
+readiness.
+
+- **On a pool (`BROKER_PROXY_CA_POOL`), give a candidate that changes the hosts a pool of its own
+  (`BROKER_CANDIDATE_PROXY_CA_POOL`), under the same root, and leave the serving generation's pool as
+  it is.** A pool's name constraints overwrite the request's, so one pool names one generation's hosts.
+  Set the candidate's pool to the new hosts' names, the exclusion included
+  (`excludedIpRanges: ["0.0.0.0/0", "::/0"]`): a policy without it gives every pod an answer it refuses
+  (`its name constraints exclude the IP ranges []; …`), and one with other names is refused too
+  (`its name constraints permit […]; want exactly the bound hosts' names […]`), and the candidate then
+  keeps the activation waiting. Once the activation has committed and the candidate's files are the
+  deployment's own, name its pool in `BROKER_PROXY_CA_POOL`. Do not change the policy of the pool a
+  serving generation uses: a pod of it that restarts then has no certificate and is not ready, and one
+  that renews keeps signing only until its intermediate ends. With `BROKER_CANDIDATE_PROXY_CA_POOL`
+  unset, both generations use one pool, which serves a candidate that binds the same hosts.
 - **On a mounted intermediate (`BROKER_AIRLOCK_CA_CERT_FILE`), issue a new intermediate for the new
-  names at every host change.** It carries the same constraints, the IP exclusion included. A
-  broker started on the new profiles file with the old intermediate refuses to start. Today's
-  self-signed root is not an intermediate, carries no name constraints, and is exempt from this
-  rule.
+  names at every host change, and mount it as the candidate's
+  (`BROKER_CANDIDATE_AIRLOCK_CA_CERT_FILE`, `BROKER_CANDIDATE_AIRLOCK_CA_KEY_FILE`).** It carries the
+  same constraints, the IP exclusion included, and chains to the same root. A candidate given an
+  intermediate for other names cannot be used, and the pod serves without it. Today's self-signed root
+  is not an intermediate, carries no name constraints, and is exempt from this rule: it signs for both
+  generations, and the pod itself refuses each generation a host that is not its own.
 - **A mounted intermediate is never renewed by the running broker.** Issue the next one and restart
   the pods before it ends, at most 7 days and 5 minutes after its start, the longest life a broker
   takes. Once it has ended, each pod answers `GET /healthz` with `503 NO_INTERMEDIATE`, signs no
@@ -3894,7 +4002,7 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 
 | Log line | Meaning |
 | --- | --- |
-| `broker stop budget drain=<drain> shutdown=60s total=<their sum>` | The first line of the run, before the database or the secret store is reached for: the whole budget a stop spends, `BROKER_DRAIN_SECONDS` and the 60 seconds in-flight requests get after it. `total` is what a deployment's `terminationGracePeriodSeconds` has to cover, and with the defaults the line reads `drain=5s shutdown=60s total=65s` ([Running more than one pod](#running-more-than-one-pod)). |
+| `broker stop budget drain=<drain> shutdown=60s unregister=15s total=<their sum>` | The first line of the run, before the database or the secret store is reached for: the whole budget a stop spends, `BROKER_DRAIN_SECONDS`, the 60 seconds in-flight requests get after it, and the 15 seconds in which the pod takes its row off `policy_replicas`. `total` is what a deployment's `terminationGracePeriodSeconds` has to cover, and with the defaults the line reads `drain=5s shutdown=60s unregister=15s total=80s` ([Running more than one pod](#running-more-than-one-pod)). |
 | `database sign-in method=<method>` | At startup, before the broker reaches for AWS or its database: `rds-iam` when each connection signs in with an RDS IAM token the broker mints, `password` when it signs in as `BROKER_DATABASE_URL` and libpq's defaults say (a password in the URL, `PGPASSWORD`, a passfile, or none for a server that trusts it). |
 | `secret store store=<store> credentials=<source>` | At startup, once the store is built: the store's registry name with the credentials its package signs in with — `aws-secrets-manager` under the AWS SDK's credential chain (`aws-sdk`), `gcp-secret-manager` under Application Default Credentials (`application-default`), `onepassword` under the token `BROKER_ONEPASSWORD_TOKEN_FILE` holds (`service account token file`), or `memory` over its file (`memory secrets file`). |
 | `onepassword requests held call=<call> spent=<n> budget=<n> reserve=<n> describes=<n> describe_cap=<n>` | At WARN, once for each kind of hold on each pod. `spent` counts the conservative window of up to 25 hourly rows. `call=list` holds when non-Describe spending would exceed the budget minus the normal `reserve`. `call=describe` holds when its own `describe_cap`, or the budget minus the reserve plus that cap, would be exceeded. `describes` reports that subset's spending; saturating the cap can use half the normal reserve. A cold load can log `call=first` against the List allowance. A Describe-cap hold never suppresses a List hold line ([What to run](#what-to-run)). |
@@ -3915,7 +4023,7 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `broker: kubernetes issuer cannot be read name=<name> url=<issuer URL> error=…` | At WARN: the broker answered a token of an issuer it had read `503 ISSUER_UNAVAILABLE` with `Retry-After`, because the token names a key that the broker does not hold and the issuer's key set cannot be read. `error` names the key set it could not read. The broker writes this line once, not once for each token, until the issuer can be read again. Check the broker's route to that issuer. |
 | `broker: kubernetes issuer can be read again name=<name> url=<issuer URL>` | At INFO, once for each issuer that could not be read, as the startup's `read=false` line or the line above said, when it can be read again: a token of it verifies, the token exchange reads a key of it, or the background read of an issuer the startup could not read succeeds, whichever comes first. From then the broker checks that issuer's tokens. |
 | `broker listening addr=<host:port>` | Startup finished: configuration, migrations and the first read of the namespace all succeeded, and every port is bound: the API's, at this address; the airlock's proxy port, where the deployment has one (`airlock proxy listening addr=<host:port>`, just after), and its TLS port, where the deployment has one (`airlock TLS proxy listening addr=<host:port>`, after that); the edge, where the deployment has one (the line below); and the metrics port. |
-| `proxy certificate authority source=pool pool=<pool> renew_before=<duration> release_roots=<n>` / `proxy certificate authority source=mounted release_roots=<n>` | At INFO, at startup, on a broker with the airlock: where the proxy's certificate authority comes from, the pool `BROKER_PROXY_CA_POOL` names or the mounted pair, how long before its intermediate's end a pod on a pool asks for the next (2 days, unless the local stack's `BROKER_PROXY_TEST_RENEWAL_MARGIN` says otherwise), and how many roots of `BROKER_PROXY_RELEASE_ROOTS_FILE` each release carries beside the chain's own. |
+| `proxy certificate authority source=pool pool=<pool> generation=<n> renew_before=<duration> release_roots=<n>` / `proxy certificate authority source=mounted release_roots=<n>` | At INFO, at startup, on a broker with the airlock: where the proxy's certificate authority comes from, the pool `BROKER_PROXY_CA_POOL` names or the mounted pair, how long before its intermediate's end a pod on a pool asks for the next (2 days, unless the local stack's `BROKER_PROXY_TEST_RENEWAL_MARGIN` says otherwise), and how many roots of `BROKER_PROXY_RELEASE_ROOTS_FILE` each release carries beside the chain's own. On a pool, once for each profile generation the pod can serve: the served one, and the candidate it was given. The lines below carry `generation` too, the one whose certificate they are about. |
 | `proxy intermediate serial=<hex> names=<names> not_before=<time> not_after=<time> self_signed=<bool>` | At INFO, once for each certificate the proxy signs with: the mounted one at startup, and each intermediate a pod on a pool takes, the first and each renewal. `names` are its name constraints, the names it may sign a leaf for and the names under them, space-separated, and empty for a certificate that has none. The pool also lists each intermediate it issued, by this serial. |
 | `proxy intermediate renewal serial=<hex> at=<time>` | At INFO, on a pod on a pool, right after each `proxy intermediate` line of an intermediate it takes: the moment it will ask for the next, while it holds the intermediate of this serial. That is `renew_before` before that intermediate's end (2 days), or 5 minutes after the pod took it where that is later. `at` is in UTC, RFC 3339, with a fraction of a second where the moment has one. |
 | `proxy intermediate request failed pool=<pool> error=… retry_in=<duration>` | At WARN, once for each request for an intermediate that got none: the pool did not answer or refused, or its answer is refused because it certifies another key, reaches no root, chains to another root than the pod's first intermediate, is past a bound every intermediate is held to (`its path length is …, not 0`, `its key usage does not name signing certificates`, `its extended key usage is […], not serverAuth alone`, `its life is …, past the 168h0m0s a pod asks for and 5m0s of slack`, `its name constraints permit […]; want exactly the bound hosts' names […]`, the line a roll writes when the pool's policy does not yet name a host the profiles file added, `its name constraints permit IP ranges …`, `its name constraints exclude the IP ranges …; want them to say what a pod's CSR does, that excludes 0.0.0.0/0 and ::/0`, `… do not exclude 0.0.0.0/0` or `… do not exclude ::/0`, the line of a policy without the exclusion, or `its name constraints are not marked critical`), or could sign no trusted leaf for a bound host (`it signs no leaf a command trusts for <host>`). The pod asks again after `retry_in`, which starts at 1 second and doubles to 5 minutes. A pod that has no intermediate is not ready meanwhile; one that holds one goes on signing with it until its end. A pool that did not answer or refused issued nothing, but each refused answer is a 7-day certificate the pool issued and bills, for a new key each time. While the cause lasts, as on a roll before the policy apply, a second authority in the pool whose root is not the pod's first, or a policy past a bound, each pod asks about ten times in its first 9 minutes and then once every 5 minutes: about 288 certificates a day for each pod, 576 for two pods, about $288 a day at $0.50 a certificate, where the authority and the intermediates a deployment takes cost about $206 to $320 a month. This line reports each one, so alert on it. The pod does not stop asking on its own: apply the policy, or fix the pool's authorities, to stop it. |
@@ -3949,7 +4057,7 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `broker: <operation> failed error=…` | A request failed with a 500 or 503; the line carries the cause the response does not. A token whose check reached no verdict, because the discovery document or the key set of its issuer could not be read, is one of these: the line names the check, such as `broker: verify the caller's identity token failed`, or `broker: OAuth request failed` on the token endpoint, and the route answers `503 ISSUER_UNAVAILABLE` with `Retry-After` ([What it depends on](#what-it-depends-on)). A reread whose caller went away before it finished is not one of these: it answers `503 REQUEST_ENDED`, logs nothing and is counted `cancelled`, since anyone can end a request. A reread that reached its route's 25-second bound first is one, `reread secret failed` with a `500`: the store did not answer in time ([Request bounds](#request-bounds)). One reread whose request ended only while it read the value of a `github-app`, `github-app-kms`, `github-installations`, `google-login`, `google-service-account`, `azure-login`, `anthropic-federation` or `userdata` secret has already put the secret's new tags in force on that pod, so it still tells the other pods to reread the secret, as a `200` does, whichever way its request ended. A held read of a request (`GET /v1/requests/{id}?wait=`) whose caller went away before its wait ran out or in the half second after it, by a Ctrl-C, a timeout of its own or a front door that cut the call, is not one of these either: it answers `503 REQUEST_ENDED`, logs nothing, and is counted `cancelled`, not `failed` ([Metrics](#metrics)). Nor is a session's release of a grant's values (`POST /v1/grants/{id}/values`), a read of the pending list (`GET /v1/pending`), a grant's revoke Dispatch relays (`POST /v1/grants/{id}/revoke-by-approver`) or an OAuth request, a token revocation (`POST /v1/oauth/revoke`) among them, whose caller went away before it finished, so that a read of the store, a mint or a token exchange's wait for its issuer's key set failed on that end: the release, the list and the revoke answer `503 REQUEST_ENDED`, an OAuth request gets the library's own answer, or `503 ISSUER_UNAVAILABLE` where its key-set wait ended, and each logs nothing, not `read grant values failed`, `list pending requests failed`, `revoke grant failed`, `OAuth request failed`, `OAuth revocation failed` or `mint failed`, and is counted `cancelled`. A release whose minter refused the stored value still writes its `mint failed` line, of class `stored-value`, whoever waits (below). One that reached its route's bound first, 25 seconds for a release, 4 for the list and the revoke and 8 for an OAuth request ([Request bounds](#request-bounds)), waited on a store or an upstream too slow to answer, which is a failure: it writes its line and is counted `failed`, so a store that stalls on every request leaves a line for each request whose caller waits out that bound. Every other read of a request that ends early is one of these, `read request failed` with a failed `503 DATABASE_UNAVAILABLE`: a read with no wait, which owes its answer at once, and a held read the database stalled until its caller gave up or the 45-second bound ended it. A held read's wait counts from when the request arrived, before its proof is checked, so a caller that goes away while its proof is still being checked leaves inside its wait; one that goes away while the broker looks its enrollment up or records its proof's jti ends that check instead, which is `verify proof failed`, a failed `503 DATABASE_UNAVAILABLE`. |
 | `broker: mint failed name=<NAME> type=<type> class=<class> attempts=<attempts> error=…` | At ERROR, for each release of a type secret its minter could not make, but one whose caller went away first and whose stored value the minter did not refuse. `class` says whose fix it is: `stored-value`, the secret's value is not a key or login the type takes, so its owner stores a new one; `binding`, a `google-service-account`, `anthropic-federation` or `userdata` secret the deployment binds to no account, or to an account its stored value does not name, a `github-app-kms` secret it binds to no Cloud KMS key version, or to another than its stored value names, or a `tailscale-federation` secret it does not bind, or binds to another client id than its stored value names, so the operator fixes `BROKER_SERVICE_ACCOUNT_SECRETS`, `BROKER_KMS_APP_SECRETS` or `BROKER_TAILSCALE_FEDERATION_SECRET` — this one is not the secret's owner to fix by storing a new value, and the mint is refused before any call reaches Google or Tailscale; `refused`, GitHub, Google, Anthropic or the cluster's Kubernetes API answered and refused, such as a Google login that needs a new sign-in, a GitHub App with no installation on a listed account, or Anthropic's `401 authentication_error` when no federation rule admits the account's token (its Console's authentication history names why). For GitHub, Google or Anthropic, the secret's owner signs in again, fixes the App or fixes the rule. For a Kubernetes `401` or `403`, the operator checks the broker pod's ServiceAccount token and its Role in `cipher-azure`; `upstream`, GitHub, Google, Anthropic or the cluster's Kubernetes API could not be asked, did not answer before the release reached the broker's bound on it ([Request bounds](#request-bounds)), answered no usable reply or rate limited the call, or answered a narrowed GitHub token holding more than the narrowing asked, which the broker revokes at GitHub, so check the broker's egress and the upstream's status. For an `azure-login` mint, `refused` also means that the configured secret is below human tier, the stored name is no ServiceAccount name, the issuer is unset or no Kubernetes caller is configured. Check the secret's name and tier and the broker's Azure settings. An unreadable, malformed or expired projected token, an unavailable cluster address, pod token or CA, or an unusable or wrong-issuer TokenRequest token is `upstream`: check the broker's mounted files, cluster access and `BROKER_AZURE_ISSUER`. For a `tailscale-federation` mint, `refused` means that Tailscale refused the exchange, so check that the projected token is fresh and check the federated identity's issuer, subject and audience, or that `BROKER_TAILSCALE_TOKEN_FILE` and `BROKER_TAILSCALE_FEDERATION_SECRET` are unset (`attempts=0`). A token file that the broker cannot read or that holds no JSON Web Token is `upstream`, and so is an answer from Tailscale with no access token, one with white space around it, the broker's own projected token in its place, no lifetime, or a lifetime past 9223372036 seconds. For an `anthropic-federation` mint, a failure to mint the identity token at Google is `upstream`, with Google's own reason in the error, and so is an answer from Anthropic whose token does not start `sk-ant-oat01-` or names no lifetime. For a `userdata` mint, `refused` also means that the releasing session acts for no person, or that its person's address is not of the value's domain or holds a character a prefix cannot name; neither is a fault of the secret, and the session's person, or a session that acts for one, asks instead. For a `github-installations` secret, a token its minter stored with 20 minutes or less left is `upstream`, naming the token's `expires_at`: check the minter, whose next write serves again. `attempts` is how many times the broker sent the call the mint failed at, `1` to `3` ([the mint retry](#the-mint-retry)), and `0` for a failure that was no call's, such as a stored value the minter could not read. An `upstream` failure of a call that could be retried names fewer than `3` when the time left before the release's bound did not hold the next wait and a whole 5-second attempt after it, so the broker made no further attempt. An `anthropic-federation` exchange is sent once and never again (`attempts=1`): the identity token it carries may be good for one exchange only, so the next release mints a new one and asks again. A `tailscale-federation` exchange is sent once too (`attempts=1`), since Tailscale does not document whether it takes one projected token twice; the next release asks again with the token the file holds then. A `stored-value` failure also refuses the secret as `value-malformed`, so its grants release nothing until a value that decodes is stored. The minter refuses the value before any call, so a `stored-value` failure writes this line and refuses the secret whoever waits: a release whose caller went away meanwhile does both. A narrowing the caller got wrong is never this line: see `broker: narrowing refused`. A mint of any other class whose release's caller went away first is never this line either: the call it cut short is counted `cancelled` in `broker_mint_attempts_total`, the release answers `503 REQUEST_ENDED` (the line above), and nothing of the secret changes. The error never holds the stored value, a token or a value from GitHub's answer. A session's release is answered `502 MINT_FAILED` with the same error. A call through the airlock's proxy is answered `403 MINT_FAILED` with the same error, or, for the class `upstream`, `503 GRANT_UNREADABLE`, which names nothing of it. |
 | `github_quota_refusal resource=… class=… observed_timestamp_seconds=… installation=… app=… request_id=…` | At WARN, once for each answer GitHub gives that refuses for a rate limit, to a call the broker makes itself or to an App operation it relays, each attempt of a retried call its own line: an App's installations listing, a mint's and a metadata read's alike, a token request, a revoke, a give-back's among them, the read of the App a Cloud KMS key version signs for, a scope token's check, and each App operation. `installation` is `app-<id>` for a call the App's JSON Web Token signs, the installation's id for one an installation's token signs, and `unknown` where the broker knows neither, as for the give-back of a value token. `app` is the id of the GitHub App whose mint the call is part of, or that an App operation runs as, and is absent where the call is part of no App's mint, as for a scope token's check. `class` follows the refusal rule Dispatch and the airlock follow too. A `429` is always a refusal, and a `403` is one unless its body's message is `Resource not accessible by integration` or `Must have admin rights`, whatever its headers say. The class is `primary` for `X-RateLimit-Remaining: 0`, else `secondary` for any `Retry-After`, else the limit the body's message names (`API rate limit exceeded` or `API rate limit already exceeded` is `primary`; `You have exceeded a secondary rate limit` or `You have triggered an abuse detection mechanism` is `secondary`), else `unclassified`, which a reader of the refusals counts as unknown. `request_id` is GitHub's, where it sent one. A body cut off, past what the broker reads of it, or longer than 64 KiB is not read, so that answer is classed from its headers alone and writes `github_quota_inspection_gap` as well; an App operation's answer cut off or past the relay limit is classed the same way. These two lines count each such answer: `broker_mint_attempts_total` counts no attempt of a metadata read's listing or of a scope token's check, and a series of it can start above 0 ([Metrics](#metrics)). |
-| `airlock proxy: a grant could not be read read=<connection, enrollment, values or azure access placeholder> error=…` | At ERROR, for each grant read of the airlock's proxy port that did not happen: the store did not answer, or a mint's upstream did not answer or answered a `5xx`, a `408` or a rate limit. `read` names the read: `connection`, the grant behind the proxy password, read at each `CONNECT`, each plain-HTTP request, each request on a bound connection and each watch read of a grant that carried calls depend on, once for all of them ([The watch of carried calls](#the-watch-of-carried-calls)); `enrollment`, the other live grants of its enrollment that bind the host; `values`, the grant's values, which is the release itself; and `azure access placeholder`, the placeholder of an access token the proxy exchanged for. The command is answered `503 GRANT_UNREADABLE`, in words that name nothing of the failure, and counted `failed` ([Metrics](#metrics)), and a call the proxy carries is left alone. The proxy's grant reads of one request end 25 seconds after its handler starts, but for the read of an access token's placeholder, which comes after the exchange at the token endpoint and ends 25 seconds after that read starts; those of each watch read end 25 seconds after the watch read starts ([Request bounds](#request-bounds)). So a store that stalls writes this line, once for each read and not once for each carried call. A read whose command went away first writes the line below instead. |
+| `airlock proxy: a grant could not be read read=<connection, enrollment, release, values or azure access placeholder> error=…` | At ERROR, for each grant read of the airlock's proxy port that did not happen: the store did not answer, or a mint's upstream did not answer or answered a `5xx`, a `408` or a rate limit. `read` names the read: `connection`, the grant behind the proxy password, read at each `CONNECT`, each plain-HTTP request, each request on a bound connection and each watch read of a grant that carried calls depend on, once for all of them ([The watch of carried calls](#the-watch-of-carried-calls)); `enrollment`, the other live grants of its enrollment that bind the host; `release`, whether the grant may still be released, asked without reading a value for the calls that are open when a policy activates; `values`, the grant's values, which is the release itself; and `azure access placeholder`, the placeholder of an access token the proxy exchanged for. The command is answered `503 GRANT_UNREADABLE`, in words that name nothing of the failure, and counted `failed` ([Metrics](#metrics)), and a call the proxy carries is left alone, but for one that an activated policy has to decide: that call ends when its time is over ([The watch of carried calls](#the-watch-of-carried-calls)). The proxy's grant reads of one request end 25 seconds after its handler starts, but for the read of an access token's placeholder, which comes after the exchange at the token endpoint and ends 25 seconds after that read starts; those of each watch read end 25 seconds after the watch read starts ([Request bounds](#request-bounds)). So a store that stalls writes this line, once for each read and not once for each carried call. A read whose command went away first writes the line below instead. |
 | `airlock proxy: the caller ended before a grant could be read read=… error=…` | At INFO, in place of the line above, for a grant read whose command went away before it answered: the command closed its connection or ended its request, the last call the proxy carried for the grant ended before the watch's read answered, or the watch ended the call that the read was for. It says nothing of the store. Where the command still reads, it is answered `503 GRANT_UNREADABLE`; that answer is counted `cancelled`, not `failed` ([Metrics](#metrics)), and a carried call is left alone. A call that the watch ended is answered with why. |
 | `airlock proxy: whether Dispatch holds a person could not be read person=<email> error=…` | At ERROR, for each check of the hold on the airlock's proxy port that decided nothing: Dispatch refused the broker's own account, Dispatch could not be asked and its last answer could not be read from the broker's store, the person's last not-held answer has passed its deadline, or, on a new connection or request, Dispatch holds the person by an answer the broker could not keep. A new connection or request is answered `503 HOLD_UNCHECKABLE`, counted `failed` ([Metrics](#metrics)); a carried call is ended for a passed deadline and otherwise left alone. The check runs under the proxy's 25-second bound on its grant reads ([Request bounds](#request-bounds)). A check whose command went away first writes the line below instead. |
 | `airlock proxy: the caller ended before whether Dispatch holds a person could be read person=<email> error=…` | At INFO, in place of the line above, for a check of the hold whose command went away before it answered, or whose grant's last carried call ended first. It says nothing of Dispatch or of the store. The answer, and a carried call's end, are the line above's, but the answer is counted `cancelled`, not `failed` ([Metrics](#metrics)). |
@@ -4014,7 +4122,28 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `broker: policy revision identity=<RFC 8785 object>` | At INFO, when a pod first adopts a committed policy revision and each time its revision changes, never for a later validation of the same revision. `identity` is the head identity of [The committed policy head](#the-committed-policy-head) as one string, its validation pair the one in force at the adoption; copy it whole into the file `envoy-broker policy-head --against` reads. `broker_policy_revision` holds the same revision ([Metrics](#metrics)). |
 | `broker: policy head moved during load error=…` | At INFO, from the five-minute reload: the committed head moved after this load began listing, so this load committed nothing and the pod adopts the head at its catch-up or next load. It is no store failure, and the reload writes no `agent secret policy load failed; previous policy kept` line for it. |
 | `broker: reread secret deferred until the policy catches up name=… error=…` | At WARN, after `POST /v1/secrets/{name}/reread` answered `202`: the reread found this pod behind the committed head and could not adopt the head in this call, because its profile generation or configuration cannot reach the head or the head moved again during its catch-up load, so it changed nothing. The pod adopts the head at its next load that can reach it. |
-| `broker: <operation>: the policy is behind the committed revision error=…` | At WARN, with each `503 POLICY_STALE` the API answers ([The revision fence](#the-revision-fence)): the pod was still behind the head after its one catch-up load. The judge writes its own lines for an approval or a refusal it did not apply for this reason, and the request then waits for its person. |
+| `broker: <operation>: the policy is behind the committed revision error=…` | At WARN, with each `503 POLICY_STALE` the API answers, and each `500 INTERNAL` it answers for the same reason on a route that does not name that code, and each `503 temporarily_unavailable` of an OAuth route for it, whose operation is `OAuth request` ([The revision fence](#the-revision-fence)): the pod was still behind the head after its one catch-up load. The judge writes its own lines for an approval or a refusal it did not apply for this reason, and the request then waits for its person. |
+| `broker: policy request completed route=<route> outcome=<answered or refused> code=<code> policy_revision=<n> generation=<n> process=<id> pod=<pod> started_at=<time> started_policy_revision=<n> number=<n>`, with `request_id=<id>` where the answer has one and `cut=<code>` where the broker ended the call | At INFO, once for each answer a policy decision, a reuse, a grant's end or a release can change, on the API port, the edge (its token requests) and the airlock's ports: the line to count completed requests and `POLICY_STALE` refusals by during an activation ([The revision fence](#the-revision-fence)). `code` is the code of the answer, but for one case: a refusal made because the pod could not use the committed policy names `POLICY_STALE` here also where the route answered `INTERNAL` or `temporarily_unavailable`. `policy_revision` is empty for a refusal made before the policy was read, for a `POLICY_STALE` refusal, and where the pod's policy moved while the answer was being decided, which includes the request that switches a pod; `started_policy_revision` is the revision the pod published when the request started. `number` counts the lines of one process from 1, over all its ports, with no gap, so a missing number is a line that was lost; two lines can appear out of order. The count includes each `airlock proxy: a tunnel or plain request the policy no longer carries` line. `cut` is the code of the refusal for which the broker ended a call it was already carrying, and `outcome` is then of the answer that call had begun with. A tunnel's line is written as the tunnel opens, so it never has a `cut`: the line of the tunnel's end says it. It carries no secret value. |
+| `broker: policy requests ended process=<id> pod=<pod> last_number=<n> all_ended=<bool>` | At INFO, once at a clean stop, after the pod's ports have closed. `last_number` is the last `number` that a line of the process has, 0 where none has one. `all_ended=false` says a handler still ran, or the line of a tunnel's end was still to be written, when the stop's time was up, so a later line can follow and what that handler answered is unknown. A process that was killed writes no such line. |
+| `broker: a process of this pod left its policy_replicas row and has exited; the row is taken off process=<id> pod=<pod>` | At INFO, from a pod whose container restarted after a crash: the file lock of the process before it is free, so that process has exited, and its row no longer blocks an activation ([The revision fence](#the-revision-fence)). |
+| `broker: a process of this pod left its policy_replicas row, and nothing proves that it has exited; the row blocks an activation process=<id> pod=<pod> lock_held=<bool> error=…` | At WARN, once for each such row. With `lock_held=true` that process still runs. Otherwise `error` says why its lock proves nothing: it recorded none, or its file is missing or is another file. |
+| `broker: this process stops while a handler of it still runs, so it leaves its policy_replicas row; the row blocks an activation until the next process of this pod finds this one's lock free process=<id> pod=<pod>` | At ERROR, at a stop whose time ran out. A pod that is being deleted has no next process, so its row then blocks every later activation. |
+| `broker: this process no longer holds its lock in BROKER_PROCESS_LOCK_DIR; its policy_replicas row names none from here on, so nothing can prove its exit process=<id> lock=<path>` | At ERROR: the process's lock file was deleted or replaced. Find what writes in that directory. The process goes on serving, and must stop cleanly for its row to leave. |
+| `broker: this process's policy_replicas row is gone while it runs; it takes no request until it has registered again process=<id> pod=<pod>` | At ERROR, at the first beat that finds the row gone. No broker deletes the row of a running process, so find what did: a hand on the table, or a restore of the database. Requests wait until one of the next two lines. |
+| `broker: this process has registered its policy_replicas row again, and takes requests process=<id> pod=<pod>` | At INFO: it passed the checks of a start, and the requests that waited go on. |
+| `broker: fatal error="broker: this process's policy_replicas row was gone, and it did not register again: <why>"` | At ERROR, and the process exits non-zero. `<why>` is the check that refused it, or the database's last error where none did within five seconds. A database restored to before the last activation is one such refusal: its committed policy is not the one this process serves. The container's restart is an ordinary start. |
+| `broker: this process committed a policy activation request_id=<id> generation=<n> profile_file=<digest> configuration=<digest> snapshot=<digest> revision=<n> addresses=[…] processes=[…] apply_repository=… apply_commit=… apply_workflow_run=… apply_attempt=…` | At INFO, from the one pod whose own transaction committed the activation request. `processes` are the pods the activation counted, as its receipt holds them. |
+| `broker: this activation request had already committed request_id=<id> …`, with the fields of the line above | At INFO, once from each other pod that finds the request's receipt, and again from a pod that starts while the request is still mounted. An activation is one pair of `request_id` and `revision` across this line and the one above, however many lines carry it. |
+| `broker: this process now serves the profile generation it had prepared revision=<n> generation=<n> profile_file=<digest> configuration=<digest> snapshot=<digest>` | At INFO, once from each pod that switches in place to the candidate it held. |
+| `broker: this process has not seen the activation request commit; each beat tries again request_id=<id> error=…` | The activation has not committed yet. `error` names each address and process it waits for and why; `envoy-broker policy-addresses --prepared-for <request file>` answers the same. |
+| `broker: loading this process's candidate policy failed; it serves the committed policy and tries the candidate again error=…` | At WARN, at the first failure of a run: the pod goes on serving, and offers an activation the candidate it last loaded, or none. An activation waits for it until a load succeeds. |
+| `broker: the candidate policy cannot be used; this process serves the committed policy, holds no candidate, and keeps an activation waiting until it restarts error=…` | At ERROR, at startup: a file or setting of the candidate is wrong, or its secret store does not open. The pod serves. Correct the candidate and roll it again. |
+| `broker: the candidate policy did not load; this process serves the committed policy, holds no candidate yet, and tries again error=…`, then `broker: the candidate policy has loaded, and this process holds it ready` | At ERROR and INFO: the first load of the candidate failed, and a later one succeeded. The pod serves throughout, and an activation waits for it between the two. |
+| `broker: the candidate policy changes settings that this process also reads once at its start; what the policy decides follows the switch, and the login of a machine listed here follows at the next restart settings=[…]` | At WARN, at startup, where the candidate adds a machine account to `BROKER_VM_SERVICES` whose exchange entry fixes the session name that the entry of an account it drops fixes. Such an account, listed as `BROKER_VM_SERVICES=<account>`, logs in once the pod has restarted. Every other machine account follows the switch: one the new policy adds logs in from then on, one it moves logs in as its new service, and one it drops is refused. |
+| `broker: runtime settings that only one of the two mounted policy generations uses are left out of the other active_without=[…] candidate_without=[…]` | At INFO, at startup, during a rollout that turns sign-in or the project checks on or off, or moves the secrets to another store: the settings each generation runs without. |
+| `broker: the candidate policy could not be read, so runtime settings the active policy turns off are left out of it, whether or not the candidate uses them …` | At INFO, at startup, beside the ERROR line of a candidate that cannot be used: the settings the committed policy runs without. |
+| `broker: entries of an account or secret that only one of the two mounted policy generations lists are left out of the other active=[…] candidate=[…]` | At INFO, at startup, during a rollout that changes which accounts or secrets the policy lists: the settings whose entries of an account or secret only the other generation lists, which each generation runs without. |
+| `broker: the committed policy is the one the activation request names, and the database holds no receipt of that request request_id=<id>` | At WARN: the policy is active and another request, or none, activated it. Read the receipt of the request that did. |
 | `broker: a second signal arrived while the broker was still starting up, so it is stopping without a drain: it had not begun serving when that signal was read` | At ERROR: two signals reached a process that had not finished booting, so it exited non-zero without draining. The line says what was true when the second signal was read, which is what the process can observe; a boot that bound its socket in the two statements after that read logs it too. The lines above it say how far the boot got. Expected only when someone or something stopped a pod twice during startup. |
 | `broker: signalled while starting up, before it had bound anything stage=…` | One signal reached the process before it bound its socket, so it finished the stage it was in and stopped cleanly, serving nothing and running no drain. `stage` is `the first policy load` or `the catch-up policy load`. |
 
@@ -4075,9 +4204,9 @@ limits the Slack token to no channel, as during an outage of Dispatch.
 The airlock's proxy port has no request bound of its own, since a call it carries to a service, a
 streamed answer or a tunnel, runs for as long as the service answers. Its grant reads and its hold
 check take the release route's bound, since what the proxy reads is that same release: those of
-one request end 25 seconds after its handler starts, and those of each watch read of a grant that
-carried calls depend on ([The watch of carried calls](#the-watch-of-carried-calls)) 25 seconds
-after the read starts. Two reads of a request take 25 seconds of their own from their
+one request end 25 seconds after its handler starts. A watch read of a grant that carried calls depend
+on ([The watch of carried calls](#the-watch-of-carried-calls)) has 25 seconds for the grant itself, and 25
+seconds more for the hold check, the release checks and the values. Two reads of a request take 25 seconds of their own from their
 own start, since each comes after the proxy has read the command's body or called an upstream,
 which takes as long as the command or the upstream does: the read of the grant a leftover
 placeholder was minted for, and the read of an access token's placeholder after an Azure
@@ -4430,6 +4559,14 @@ either.
   by the proxy's transport, which checks the name again: when that check or that dial fails, the
   line beside this one is `airlock proxy: upstream`, the `502` the command was answered, and no
   refusal line.
+- `airlock proxy: a tunnel or plain request the policy no longer carries`, at INFO, as a new policy
+  ends an open tunnel or a plain-HTTP request ([The watch of carried calls](#the-watch-of-carried-calls)).
+  It names the caller, the `issue` and the `host` as those lines do, with `port` and `address`
+  empty, `code` and `reason` for why it ended, and `process` and `number`, its place among that
+  process's `broker: policy request completed` lines. `code` is `HOST_NOW_BOUND` for a tunnel and
+  `PLAIN_HTTP_TO_BOUND_HOST` for a plain-HTTP request where the new policy binds the host, the code
+  of the refusal where the grant opens no connection any more, and `POLICY_STALE` where the pod
+  could not decide the call in time.
 
 The proxy reads the port a command asks for once, as the number it names, and writes it as that
 number: a port written with leading zeros is dialled and logged as its number, a URL that names
@@ -4662,8 +4799,10 @@ The proxy answers an Azure token request itself, after it makes the exchange.
 The watch holds that call too, from before the proxy reads its form.
 
 Each pod keeps one watch for each grant that at least one of its carried calls depends on.
-The first call of a grant on a pod starts the grant's watch, and the watch reads the grant 13 seconds later.
+The first call of a grant on a pod starts the grant's watch. The watch schedules its first read 13 seconds after the call's own grant read.
 Later calls of that grant on that pod join the same watch.
+A call can wait for its value while the watch reads the grant, and join after that read began.
+If that read finds that the grant ended, or that the call's name was withheld, the call ends as it joins or as the read answers.
 At each 13-second moment, the watch reads the grant once, whatever the number of its calls.
 It reads the grant's values only while one of those calls carries one: a call to GitHub that carries no placeholder of the grant carries none.
 A values read that the broker refuses with `407` or `403` ends only calls that carry a value of the grant, and any other failed values read ends none.
@@ -4675,12 +4814,26 @@ When a read still runs at the watch's next 13-second moment, the next read begin
 The later reads stay at the watch's 13-second moments.
 When the last call of a grant on a pod ends, the watch of that grant stops.
 
-So the next watch read begins at most 13 seconds after a revocation commits, also when the revocation commits just after a read.
+When no earlier read overruns its interval, the next watch read begins at most 13 seconds after a revocation commits.
 The revoked grant's calls then end within 15 seconds of the commit while that read, its hold check, any values it reads and the end of the calls finish within 2 seconds of the read's start.
 A slower read ends the calls when it finishes.
 Where a read already runs when the revocation commits, and still runs at the watch's next 13-second moment, the next read begins when it ends, up to 25 seconds after its start.
 The calls can then end later than those 15 seconds.
-A read that fails ends no call, so a database failover cuts no call that the proxy carries, and the next read decides.
+A failed ordinary grant read leaves carried calls alone. During a database outage the grant can still expire, and the next successful read checks its state.
+
+An activated policy has a bound of its own, which a slow read does not move.
+Every 3 seconds the proxy asks the committed head whether it still admits the policy that its open calls were decided under.
+Once the head does not, the proxy decides each of those calls again under the new policy.
+It reads the grant, asks whether Dispatch holds its person and checks that a release of the grant is still allowed.
+It reads no value for that, so a slow secret store or mint does not delay the decision.
+A call that the new policy allows goes on with no byte lost.
+A call that it refuses, or that the pod cannot decide in time, carries no byte later than 13 seconds after the activation committed, and its connections are closed 1 second later.
+A tunnel and a plain HTTP request that the proxy only forwards are decided again in the same way.
+The decision reads each grant once for all of its calls, apart from the watch's own reads.
+The watch's next read reads the grant's values again, and a name or a slot that the new values no longer hold ends its calls when that read answers.
+While the pod cannot read the head at all, it ends no call, and the first read that answers decides.
+A call whose time is over by then is closed within 6 seconds of the moment the head can be read again.
+The proxy logs `airlock proxy: the policy changed, so its open calls are decided again` once for each policy that passed.
 
 A watch read ends calls as follows:
 
@@ -4938,13 +5091,16 @@ in flight 60 seconds. Those 60 are the server's own `WriteTimeout`, the 45-secon
 plus the 15 seconds a handler needs to write its answer, because that is the longest exchange the
 broker itself allows a request past its headers: one admitted in the drain's last instant still
 gets its whole deadline. A connection that has sent no headers for five seconds is closed as
-idle rather than waited for; its header read has its own ten-second `ReadHeaderTimeout`. So `terminationGracePeriodSeconds` must be at least any preStop pause, plus
-`BROKER_DRAIN_SECONDS`, plus 60 seconds — 65 seconds with the defaults and no pause. A preStop
+idle rather than waited for; its header read has its own ten-second `ReadHeaderTimeout`. The pod then
+takes its row off `policy_replicas`, within 15 seconds: a pod killed before that leaves a row that
+nothing can take off, and that refuses every later activation
+([The revision fence](#the-revision-fence)). So `terminationGracePeriodSeconds` must be at least any preStop pause, plus
+`BROKER_DRAIN_SECONDS`, plus 75 seconds — 80 seconds with the defaults and no pause. A preStop
 pause and the drain do the same job and are both paid out of the one grace period, so size the
 period for their sum, or set the pause to 0 and let the drain do it alone. Past the grace period
 the kubelet kills the container whatever the broker still believes it is allowed, and the
 in-flight requests the budget exists for are dropped anyway. The broker logs the whole figure at
-boot, so nobody adds it up by hand: `broker stop budget drain=5s shutdown=60s total=65s`.
+boot, so nobody adds it up by hand: `broker stop budget drain=5s shutdown=60s unregister=15s total=80s`.
 
 **`/healthz` as the readiness probe, and as nothing else.** A liveness probe on it has the kubelet
 kill the container in the middle of the drain, which is what the drain exists to prevent
