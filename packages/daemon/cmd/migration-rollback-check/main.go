@@ -88,6 +88,7 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 	var targets []columnChange
 	var indexes []indexCheck
 	var problems []error
+	var accepted strings.Builder // what records accept or do not, written after the summary line
 	for filename := range strings.SplitSeq(string(bytes.TrimSuffix(paths, []byte{0})), "\x00") {
 		if filename == "" {
 			continue
@@ -97,10 +98,11 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 			return err
 		}
 		part, err := classifyMigration(string(sql))
-		if err != nil {
-			problems = append(problems, fmt.Errorf("migration %s: %w", filename, err))
-		}
 		part.path = filename
+		part.record = recordFor(&accepted, filename, sql, previous)
+		if err != nil {
+			problems = append(problems, part.refuse(&accepted, fmt.Errorf("migration %s: %w", filename, err)))
+		}
 		loaded = append(loaded, part)
 		targets = append(targets, part.changes...)
 		for _, index := range part.indexes {
@@ -109,9 +111,11 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 		}
 	}
 	fmt.Fprintf(out, "Daemon rollback check compared %s with %s: %d new migrations, %d schema changes to check\n", previous, candidate, len(loaded), len(targets))
+	fmt.Fprint(out, accepted.String())
 	if len(targets) > 0 {
-		problems = append(problems, checkReferences(previous, loaded, targets))
+		problems = append(problems, checkReferences(out, previous, loaded, targets))
 	}
+	problems = append(problems, staleRecords(candidate))
 	if replay {
 		if err := errors.Join(problems...); err != nil || len(loaded) == 0 {
 			return err
@@ -131,11 +135,12 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 
 type migration struct {
 	path    string
+	record  *acceptedMigration
 	changes []columnChange
 	indexes []indexCheck
 }
 
-func checkReferences(previous string, loaded []migration, targets []columnChange) error {
+func checkReferences(out io.Writer, previous string, loaded []migration, targets []columnChange) error {
 	sources, err := daemonSources(previous)
 	if err != nil {
 		return fmt.Errorf("read previous daemon source at %s: %w", previous, err)
@@ -149,9 +154,9 @@ func checkReferences(previous string, loaded []migration, targets []columnChange
 		for _, change := range m.changes {
 			source := reads[change.column]
 			if source != "" {
-				problems = append(problems, fmt.Errorf("%s: %s (previous release uses it at %s)", m.path, change.description(), source))
+				problems = append(problems, m.refuse(out, fmt.Errorf("%s: %s (previous release uses it at %s)", m.path, change.description(), source)))
 			} else if change.risk != "" {
-				problems = append(problems, fmt.Errorf("%s: %s", m.path, change.description()))
+				problems = append(problems, m.refuse(out, fmt.Errorf("%s: %s", m.path, change.description())))
 			}
 		}
 	}

@@ -123,6 +123,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The check compares the selected source with the previous published `legion-v*` release and refuses an image built without that release's history.
   Among new migrations, it refuses drops or renames of tables and views, column drops or renames used by the previous build, type changes, constraints that could reject earlier writes, and statements it cannot classify.
   It reports the migration and affected object, earlier query, or unsupported statement.
+  A compiled-in record in `packages/daemon/cmd/migration-rollback-check/accepted.go` accepts these refusals for the one migration it names,
+  printing each with the record's reason, only at its recorded SHA-256 and against the previous releases its audit read,
+  and a record whose file the candidate lacks fails the check.
   The static check reads SQL string literals and Go constant expressions it can resolve within each package.
   It refuses data writes in new migrations because replay applies the migrations before the tests seed their rows.
   It accepts only literal defaults when adding columns because evaluating an expression can change existing state.
