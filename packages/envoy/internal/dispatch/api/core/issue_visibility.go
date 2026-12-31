@@ -19,10 +19,6 @@ func ProjectWrittenIssue(ctx context.Context, q store.Queryer, issue *model.Issu
 	ProjectIssueKeys(ctx, q, []*[]string{&issue.UnmetBlockers}, &issue.Parent, &issue.PriorityFrom)
 }
 
-func projectIssueKeyFields(ctx context.Context, q store.Queryer, fields ...**string) {
-	ProjectIssueKeys(ctx, q, nil, fields...)
-}
-
 // projectIssueKeys is hideUnseenIssueKeys for a write's reply, which the write has already
 // committed: where the read of what the viewer sees fails, it drops every key of the lists and
 // clears every field.

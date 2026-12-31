@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -126,7 +125,6 @@ func NewDriveRigOn(t *testing.T, raw *store.Store, keys apitest.DriveKeys, sampl
 		CiStamps:              StampedCIStamps{},
 	})
 	world.Rows = GetRowsOf(ServedRoutes(world.Rig.Served))
-	(*api.ServerReadWorkersForTest(world.Rig.Served)) = &duty.Work{}
 	world.Tracer.WaitWork = world.WaitReadWork
 	return world
 }
