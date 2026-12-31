@@ -146,9 +146,10 @@ def divide(labels, parts):
         sys.exit('Expected distinct parts and a part for the remaining tests.')
     if len(set(labels)) != len(labels):
         sys.exit('Duplicate target in the required selection.')
-    separate_listener = ('programs' in parts and ('api' in parts or 'vets' in parts) and
-                         any(label.startswith(f'//{PROGRAMS}/dispatch:') for label in labels))
+    has_dispatch = any(label.startswith(f'//{PROGRAMS}/dispatch:') for label in labels)
+    separate_listener = has_dispatch and 'programs' in parts and ('api' in parts or 'vets' in parts)
     rest = [name for name in parts if name != 'controls']
+    listener_on_scripts = has_dispatch and set(rest) == {'scripts', 'programs', 'other'}
     share_api = (separate_listener and set(rest) == {'tools', 'programs', 'vets', 'other'} and
                  {ENVOY + '/loadtest', ENVOY + '/internal/dispatch/store'} <=
                  {label[2:].partition(':')[0] for label in labels})
@@ -164,6 +165,8 @@ def divide(labels, parts):
             sys.exit(f'Expected an explicit test label, got {label!r}.')
         if 'controls' in parts and label.startswith(CONTROLS):
             part = 'controls'
+        elif listener_on_scripts and match[1] == PROGRAMS + '/listener':
+            part = 'scripts'
         elif share_api and inside(match[1], API):
             part = 'programs'
         else:
