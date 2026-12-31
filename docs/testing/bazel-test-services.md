@@ -129,6 +129,7 @@ They restore nothing else outside `events`, so a check of what a migration makes
 Its build fails where the base holds no schema file at all, as after a move of the directory.
 The `state_before_*` targets apply only the migrations older than their cutoff, and `state_ci_wait_volume` also loads the historical CI rows before taking the backup.
 `clickhouse_claims`, `clickhouse_migrated`, `clickhouse_volume_migrated`, `clickhouse_volume_timeline` and `clickhouse_volume_timeline_held` use `//bazel/clickhouse:state_migrated`.
+`clickhouse_replicas_first_migrated` restores that state on the first of two replicas only, and its test joins the second one to the store.
 `clickhouse_migrated_in_memory` uses `state_change_base`: despite its name, its store always lacks at least one migration.
 `clickhouse_before_phase_session_end`, `clickhouse_before_starting_state`, `clickhouse_before_unknown_intervals` and `clickhouse_volume_before_check_attempts` each use the cutoff fixture of their name.
 `clickhouse_claims` caps the server at 3.2 GiB of memory, the services with `volume` in their name at 1.6 GiB, and the others at 819 MiB.
@@ -139,11 +140,13 @@ The two tests of the later migrations fail at a later `Start` instead, because t
 So a test saves that time where it is the first of its target to start the store, where the tests of the target share one store, or where its service names its backup.
 Before the first restore, the launcher reads the ClickHouse executable in 16 parts at once.
 On a busy disk, a server that reads the executable one page at a time for its integrity check can spend most of the test waiting for it.
-After eight seconds the launcher tells the readers to stop and gives them one second to exit before it kills them.
+After eight seconds, the timeout sends a stop signal to the shell that started the readers.
+That shell kills its readers and waits for them to exit.
+The timeout kills the whole group if the shell is still running one second later.
 The server starts even if a reader fails or the launcher cannot write the warning.
 The server still checks its executable, and the read and restore count against the test's time limit.
 The `clickhouse` service starts empty and each test applies its migrations.
-The two replicas start empty too; a later `Start` that sets `KeepSchema` keeps their schema only when an earlier test of the same binary reset both replicas and its first migration then applied as many migrations as `Options.Migrations` gives, each replica's ledger held exactly those versions, and each replica still held, after the migration, the mark written into a Memory table on it before the migration, which a replica that starts again does not hold, and `MigrateSchema` fails the test when one of those checks fails; a second such `Start`, or one after a store was reset or a replica stopped or killed, clears both replicas, and the test migrates them again.
+The two replicas of `clickhouse_replicas` start empty too; a later `Start` that sets `KeepSchema` keeps their schema only when an earlier test of the same binary reset both replicas and its first migration then applied as many migrations as `Options.Migrations` gives, each replica's ledger held exactly those versions, and each replica still held, after the migration, the mark written into a Memory table on it before the migration, which a replica that starts again does not hold, and `MigrateSchema` fails the test when one of those checks fails; a second such `Start`, or one after a store was reset or a replica stopped or killed, clears both replicas, and the test migrates them again.
 The test of one migration applies the migrations up to that one and no later one, with `migrateThrough` in `telemetry/store_test.go`, so that its time does not grow with each new migration.
 Four tests apply all of them on purpose.
 `TestLegionReaderReadsNoCICopyOfAPrivateRepository` and `TestAResultStoredBeforeCheckAttemptsReachesNoPublicView` each ask what the newest public views show of a row stored earlier.

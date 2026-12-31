@@ -2,6 +2,7 @@ package copyrules
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -56,45 +57,19 @@ func LaneMessageRefusal(subject string, headerBlock []byte) string {
 		return LaneRefusedMessageID
 	}
 	msgIDName := []byte(native.HeaderNatsMsgID)
-	if bytes.Count(headerBlock, msgIDName) > 1 {
+	lines, whole := HeaderLines(headerBlock)
+	if !whole || bytes.Count(headerBlock, msgIDName) > 1 {
 		return LaneRefusedHeaderBlock
 	}
 	var msgID []byte
 	directGet := false
-	rest := headerBlock
-	for status := true; ; status = false {
-		end := bytes.IndexByte(rest, '\n')
-		if end <= 0 || rest[end-1] != '\r' || bytes.IndexByte(rest[:end-1], '\r') >= 0 {
+	for _, line := range lines {
+		if bytes.Equal(line.Name, msgIDName) {
+			msgID = bytes.TrimLeft(line.Value, " ")
+		} else if bytes.Contains(line.Name, msgIDName) || bytes.Contains(line.Value, msgIDName) {
 			return LaneRefusedHeaderBlock
 		}
-		line := rest[:end-1]
-		rest = rest[end+1:]
-		if status {
-			if !bytes.Equal(line, []byte("NATS/1.0")) {
-				return LaneRefusedHeaderBlock
-			}
-			continue
-		}
-		if len(line) == 0 {
-			if len(rest) != 0 {
-				return LaneRefusedHeaderBlock
-			}
-			break
-		}
-		name, value, ok := bytes.Cut(line, []byte(":"))
-		if !ok {
-			return LaneRefusedHeaderBlock
-		}
-		if bytes.Equal(name, msgIDName) {
-			msgID = bytes.TrimLeft(value, " ")
-		} else if bytes.Contains(line, msgIDName) {
-			return LaneRefusedHeaderBlock
-		}
-		for _, header := range directGetHeaders {
-			if bytes.Equal(name, []byte(header)) {
-				directGet = true
-			}
-		}
+		directGet = directGet || slices.Contains(directGetHeaders[:], string(line.Name))
 	}
 	if directGet {
 		return LaneRefusedDirectGet

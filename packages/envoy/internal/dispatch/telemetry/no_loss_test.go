@@ -411,9 +411,7 @@ func insertingServer(t *testing.T, store *telemetrytest.Store, running []string)
 	t.Helper()
 	newest, at := "", ""
 	for _, server := range running {
-		if err := store.ServerClient(t, server, telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
-			t.Fatalf("flush the logs of %s: %v", server, err)
-		}
+		store.FlushLogsOn(t, server)
 		last := store.QueryOn(t, server, telemetrytest.Admin, "SELECT toString(max(event_time_microseconds)) FROM system.query_log WHERE user = '"+telemetrytest.Connect.User+"' AND query_kind = 'Insert' AND type = 'QueryFinish'")
 		if !strings.HasPrefix(last, "1970-") && last > at {
 			newest, at = server, last
