@@ -15,28 +15,13 @@ var (
 	headWords  = regexp.MustCompile("(?i)artifact|\\bops\\b|\\bbatch\\b|\\bcaller\\b|\\bactor\\b|\\bbearer\\b|[`{}_]")
 )
 
-var leavingTheCatalogue = []string{
-	"POST /api/v2/delivery-rank", "POST /api/v2/projects/{key}/delivery-rank", "POST /api/v2/projects/{key}/related-searches",
-	"POST /api/v2/markdown-round-trips", "POST /api/v2/markdown-file-round-trips", "POST /api/v2/issues/{key}/results/dry-run",
-	"POST /api/v2/issues/{key}/result-carries/dry-run", "POST /api/v2/me/capability-checks", "POST /api/v2/search-records/{id}/opened-hits",
-}
-
 func writesWalked(t *testing.T) []goingapi.Operation {
 	t.Helper()
 	catalogue := realCatalogue(t)
 	var walked []goingapi.Operation
 	for _, operation := range catalogue.Operations() {
-		switch {
-		case !operation.Writes():
-		case slices.Contains(leavingTheCatalogue, operation.Name):
-			t.Logf("%s reads and writes nothing a person asked for; it leaves the catalogue with a reason, and this walk skips it until then", operation.Name)
-		default:
+		if operation.Writes() {
 			walked = append(walked, operation)
-		}
-	}
-	for _, name := range leavingTheCatalogue {
-		if operation, held := catalogue.Named(name); !held || !operation.Writes() {
-			t.Errorf("%s is no longer an offered write: drop it from leavingTheCatalogue", name)
 		}
 	}
 	if len(walked) == 0 {
@@ -117,6 +102,36 @@ func TestEveryWriteOfTheCatalogueSaysWhatItDoesInAPersonsWords(t *testing.T) {
 				t.Errorf("%s labels its path value %s as %q; want what it names in a person's words", operation.Name, name, label)
 			}
 		}
+	}
+}
+
+func TestEveryWriteOfTheCatalogueGivesAnExampleOfWordsThatAskForIt(t *testing.T) {
+	t.Parallel()
+	for _, operation := range writesWalked(t) {
+		switch example := operation.Example; {
+		case example == "":
+			t.Errorf("%s gives no example of words that ask for it", operation.Name)
+		case headWords.MatchString(example):
+			t.Errorf("%s gives the example %q, which holds %q", operation.Name, example, headWords.FindString(example))
+		}
+	}
+}
+
+func TestEveryWriteThatNamesAnothersChangeNamesAWriteOfTheCatalogue(t *testing.T) {
+	t.Parallel()
+	catalogue := realCatalogue(t)
+	named := 0
+	for _, operation := range writesWalked(t) {
+		if operation.Same == "" {
+			continue
+		}
+		named++
+		if same, held := catalogue.Named(operation.Same); !held || !same.Writes() {
+			t.Errorf("%s says %s makes its change, and the catalogue holds no such write", operation.Name, operation.Same)
+		}
+	}
+	if named == 0 {
+		t.Fatal("the walk read no write that names another's change, so it could not fail")
 	}
 }
 

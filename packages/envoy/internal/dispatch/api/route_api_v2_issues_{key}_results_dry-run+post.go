@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -26,5 +27,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		Refusals:    checkResultRefusals(),
 		RefusalForm: core.RefusalProblem,
+		Going:       goingapi.Declared{LeftOut: "it is the dry run of a result's record and changes nothing"},
 	}
 })

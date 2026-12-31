@@ -64,8 +64,7 @@ const (
 func documented(entries ...string) scripted {
 	return scripted{
 		issues: map[string]Issue{"DEMO-7": {Key: "DEMO-7", Project: "DEMO", Title: "Board columns"}},
-		yes:    map[string]bool{"instructs": true},
-		choices: map[string]string{"group": "artifacts", "route": editDocument, editPlace: placeEnd,
+		choices: map[string]string{"route": documentText, editPlace: placeEnd,
 			editText: columnSentence},
 		reads: map[string]string{
 			documentPath:               `{"items":[` + strings.Join(entries, ",") + `]}`,
@@ -168,7 +167,7 @@ func TestACommentAndAnAskAreFoundAmongThoseOfTheirIssue(t *testing.T) {
 	source := hearing(scripted{
 		issues:  map[string]Issue{"DEMO-1": {Key: "DEMO-1", Project: "DEMO", Title: "Login"}},
 		yes:     map[string]bool{"instructs": true},
-		choices: map[string]string{"group": "comments", "route": commentBody, "path:id": "c-2"},
+		choices: map[string]string{"route": commentBody, "path:id": "c-2"},
 		reads:   map[string]string{"/api/v2/issues/DEMO-1/comments": comments},
 		notes:   &[]string{},
 	}, `{"body":"Ship it on Monday"}`)
@@ -181,7 +180,7 @@ func TestACommentAndAnAskAreFoundAmongThoseOfTheirIssue(t *testing.T) {
 	resolve := hearing(scripted{
 		issues:  map[string]Issue{"DEMO-1": {Key: "DEMO-1", Project: "DEMO", Title: "Login"}},
 		yes:     map[string]bool{"instructs": true},
-		choices: map[string]string{"group": "asks", "route": resolveAsk, "path:id": "q-2"},
+		choices: map[string]string{"route": resolveAsk, "path:id": "q-2"},
 		reads:   map[string]string{"/api/v2/issues/DEMO-1/asks": asks},
 		notes:   &[]string{},
 	}, "")
@@ -191,7 +190,7 @@ func TestACommentAndAnAskAreFoundAmongThoseOfTheirIssue(t *testing.T) {
 	unsure := hearing(scripted{
 		issues:  map[string]Issue{"DEMO-1": {Key: "DEMO-1", Project: "DEMO", Title: "Login"}},
 		yes:     map[string]bool{"instructs": true},
-		choices: map[string]string{"group": "asks", "route": resolveAsk},
+		choices: map[string]string{"route": resolveAsk},
 		reads:   map[string]string{"/api/v2/issues/DEMO-1/asks": asks},
 		notes:   &[]string{},
 	}, "")
@@ -230,7 +229,7 @@ func TestAnAgentSessionTheWordsNameIsFoundAmongTheSessionsThoughItsPathHasNoList
 		"make the login worker follow the ask about the login provider on DEMO-1":           "PUT asks/q-2/followers/s-7",
 		"make the agent that writes docs follow the ask about the login provider on DEMO-1": "PUT asks/q-2/followers/s-8",
 	} {
-		source := following(map[string]string{"group": "asks", "route": follow, "path:id": "q-2", "path:session_id": "s-8"})
+		source := following(map[string]string{"route": follow, "path:id": "q-2", "path:session_id": "s-8"})
 		outcome, err := PlanChosen(t.Context(), source, Request{Words: words, Project: "DEMO"}, catalogue)
 		if err != nil || outcome.Proposal == nil {
 			t.Fatalf("%q: plan = %+v (%v), want the follow", words, outcome, err)
@@ -254,7 +253,7 @@ func TestAnAgentSessionTheWordsNameIsFoundAmongTheSessionsThoughItsPathHasNoList
 			t.Errorf("%q: a typed judgment chose among the agent sessions %t; want it only where the words do not name one by its title", words, judged)
 		}
 	}
-	unsure := following(map[string]string{"group": "asks", "route": follow, "path:id": "q-2"})
+	unsure := following(map[string]string{"route": follow, "path:id": "q-2"})
 	outcome, err := PlanChosen(t.Context(), unsure, Request{Words: "make an agent follow the ask about the login provider on DEMO-1", Project: "DEMO"}, catalogue)
 	if want := "Which agent session: “Login worker” or “Docs writer”?"; err != nil || outcome.Question != want {
 		t.Errorf("plan = %+v (%v), want the question %q", outcome, err, want)

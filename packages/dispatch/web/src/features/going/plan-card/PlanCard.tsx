@@ -525,44 +525,69 @@ function EditorField({
   }
 }
 
+interface RowEditing {
+  readonly editors: readonly Editor[];
+  readonly open: boolean;
+  readonly toggle: () => void;
+}
+
+const NO_EDITORS: readonly Editor[] = [];
+
+function useRowEditing(model: RunModel, row: PlanRow, reviewing: boolean): RowEditing {
+  const edits = model.edits[row.row];
+  const editors = reviewing
+    ? rowEditors(row, edits).filter(
+        (editor) =>
+          editor.field !== "body" && (row.class !== "create_plain" || editor.field !== "title")
+      )
+    : NO_EDITORS;
+  const [chosen, setChosen] = useState<boolean | undefined>(undefined);
+  if (!reviewing && chosen !== undefined) setChosen(undefined);
+  const open = chosen ?? editors.some((editor) => edits?.[editor.field] !== undefined);
+  return { editors, open, toggle: () => setChosen(!open) };
+}
+
+function EditToggle({
+  editing,
+  row,
+}: {
+  readonly editing: RowEditing;
+  readonly row: number;
+}): ReactNode {
+  if (editing.editors.length === 0) return null;
+  return (
+    <Button
+      aria-expanded={editing.open}
+      aria-label={`Edit the values of row ${row + 1}`}
+      data-plan-edit=""
+      onClick={editing.toggle}
+      variant="link"
+    >
+      Edit
+    </Button>
+  );
+}
+
 function RowEditors({
+  editing,
   model,
   row,
 }: {
+  readonly editing: RowEditing;
   readonly model: RunModel;
-  readonly row: PlanRow;
+  readonly row: number;
 }): ReactNode {
-  const edits = model.edits[row.row];
-  const editors = rowEditors(row, edits).filter(
-    (editor) =>
-      editor.field !== "body" && (row.class !== "create_plain" || editor.field !== "title")
-  );
-  const [open, setOpen] = useState(() =>
-    editors.some((editor) => edits?.[editor.field] !== undefined)
-  );
-  if (editors.length === 0) return null;
+  if (!editing.open || editing.editors.length === 0) return null;
   return (
-    <div className="flex min-w-0 flex-col items-start gap-2" data-plan-editors={row.row}>
-      <Button
-        aria-expanded={open}
-        aria-label={`Edit the values of row ${row.row + 1}`}
-        onClick={() => setOpen(!open)}
-        variant="link"
-      >
-        Edit
-      </Button>
-      {open ? (
-        <div className="grid w-full min-w-0 gap-2 md:grid-cols-2">
-          {editors.map((editor) => (
-            <EditorField
-              editor={editor}
-              key={editor.field}
-              onEdit={(words) => model.edit(row.row, editor.field, words)}
-              readOnly={model.busy === "approve"}
-            />
-          ))}
-        </div>
-      ) : null}
+    <div className="grid w-full min-w-0 gap-2 md:grid-cols-2" data-plan-editors={row}>
+      {editing.editors.map((editor) => (
+        <EditorField
+          editor={editor}
+          key={editor.field}
+          onEdit={(words) => model.edit(row, editor.field, words)}
+          readOnly={model.busy === "approve"}
+        />
+      ))}
     </div>
   );
 }
@@ -771,6 +796,17 @@ function DiffRow({ line }: { readonly line: DiffLine }): ReactNode {
   }
 }
 
+function SpecPart({ spec }: { readonly spec: string }): ReactNode {
+  return (
+    <details className="min-w-0 text-sm" data-plan-spec="">
+      <summary className={`cursor-pointer text-xs underline ${textMutedOnSurface}`}>Spec</summary>
+      <p className={`mt-1 whitespace-pre-wrap break-words leading-prose ${textSecondaryOnSurface}`}>
+        {spec}
+      </p>
+    </details>
+  );
+}
+
 function DocumentChange({ view }: { readonly view: RowView }): ReactNode {
   const added = view.diff.filter((line) => line.kind === "added").length;
   const removed = view.diff.filter((line) => line.kind === "removed").length;
@@ -932,6 +968,7 @@ function PlanRowItem({
       ? fields.filter((field) => field.ok).map((field) => `${subjectOf(field)} undone.`)
       : [];
   const warned = view.kept && row.state === "waiting";
+  const editing = useRowEditing(model, row, reviewing);
   const chips = reviewing
     ? view.chips
     : view.chips.filter(
@@ -939,7 +976,7 @@ function PlanRowItem({
       );
   return (
     <li
-      className={`flex min-w-0 items-start gap-2 border-b px-3 py-2 text-sm last:border-b-0 ${borderDefault}`}
+      className={`flex min-w-0 items-start gap-2 border-b px-3 py-2 text-sm last:border-b-0 any-pointer-coarse:pt-1 any-pointer-coarse:pb-3 ${borderDefault}`}
       data-plan-mark={kind}
       data-plan-row={row.row}
     >
@@ -997,13 +1034,25 @@ function PlanRowItem({
                     <Chip change={change} />
                   </span>
                 ))}
+            {view.changes.length === 0 && editing.editors.length > 0 ? (
+              <>
+                {" "}
+                <EditToggle editing={editing} row={row.row} />
+              </>
+            ) : null}
           </p>
           {view.changes.length === 0 ? null : (
-            <div className="flex min-w-0 flex-wrap gap-x-4 gap-y-1 text-xs">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-xs">
               {view.changes.map((change) => (
                 <ChangeLine change={change} key={change.field} />
               ))}
+              <EditToggle editing={editing} row={row.row} />
             </div>
+          )}
+          {view.also === undefined ? null : (
+            <p className={`min-w-0 break-words text-xs ${textMutedOnSurface}`} data-plan-also="">
+              {view.also}
+            </p>
           )}
         </div>
         {reviewing && view.newIssue !== undefined ? (
@@ -1016,8 +1065,9 @@ function PlanRowItem({
             ))}
           </span>
         )}
+        {view.spec === undefined ? null : <SpecPart spec={view.spec} />}
         {row.source === undefined ? null : <SourceMark source={row.source} />}
-        {reviewing ? <RowEditors model={model} row={row} /> : null}
+        <RowEditors editing={editing} model={model} row={row.row} />
         {view.quote === undefined ? null : (
           <p
             className={`border-l-2 pl-2 text-xs leading-prose ${borderDefault} ${textMutedOnSurface}`}

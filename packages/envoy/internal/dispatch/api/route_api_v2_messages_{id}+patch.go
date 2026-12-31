@@ -23,7 +23,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"past a bound. 404 MESSAGE_NOT_FOUND for an id no message has and, before every rule above, for a message " +
 			"the caller may not read: one of a project it does not read, or a message of a conversation with no issue " +
 			"that the conversation's rule does not let it read.",
-		Going:    goingapi.Declared{Row: "Edit", Words: map[string]string{"body": "message"}},
+		Going:    goingapi.Declared{Row: "Edit", Words: map[string]string{"body": "message"}, Example: "fix my last message: the release is on Tuesday"},
 		Handler:  (&server{Server: s}).editMessageV2,
 		Resource: "messages", Kind: core.KindItemForAPI, Key: "{id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: editMessageInput{}},

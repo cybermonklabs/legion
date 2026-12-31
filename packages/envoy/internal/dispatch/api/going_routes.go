@@ -448,6 +448,9 @@ func goingRunIsTheCallers(author, caller model.Actor) bool {
 }
 
 func (s *server) getGoingCapability(w http.ResponseWriter, r *http.Request) {
+	if s.Deps.Decider != nil {
+		s.Deps.Decider.Warm()
+	}
 	configured := s.Deps.Answerer != nil
 	core.WriteJSON(w, http.StatusOK, goingCapability{
 		ModelConfigured: configured,

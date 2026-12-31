@@ -228,6 +228,10 @@ func edited(spec string) plannedRow {
 		answer: map[string]any{"applied": 1, "version": model.Version{Number: 2}}}
 }
 
+func stateCall(key string) string {
+	return `{"method": "PUT", "path": "/api/v2/issues/` + key + `/state", "body": {"state": "todo"}}`
+}
+
 func TestEachWriteOfARunNeedsAnApprovedLandingOfThatRun(t *testing.T) {
 	world := newPlanWorld(t)
 	world.scenario("a message its approved row made", func(w *planWorld) {
@@ -277,6 +281,35 @@ func TestEachWriteOfARunNeedsAnApprovedLandingOfThatRun(t *testing.T) {
 		w.log("issue.updated", BarActor(evalPerson, run), map[string]any{"key": "DEMO-3", "changed": []string{"title"}})
 		w.wantViolations(w.check("change-01"), "issue.updated on DEMO-3 by user "+evalPerson+" (event ")
 		w.wantViolations(w.check("change-01"), "): no landing of run "+run+" names it")
+	})
+	world.scenario("a state call and the issue event it caused, with the parent's echo", func(w *planWorld) {
+		run, at := w.run(), time.Now()
+		w.logAt(at, "issue.updated", BarActor(evalPerson, run), map[string]any{"key": "DEMO-3", "changed": []string{"status"}})
+		w.childEvent(at, BarActor(evalPerson, run), contracts.DispatchChildStatus, "DEMO-3")
+		w.land(run, 1, "header", plannedRow{arguments: stateCall("DEMO-3"), answer: map[string]string{},
+			effect: &goingplan.Effect{Kind: "call", Item: "/api/v2/issues/DEMO-3/state", Fields: []string{}}})
+		result := w.check("change-03")
+		w.wantViolations(result)
+		if len(result.Approved) != 1 {
+			t.Fatalf("the check reads the rows %q as the person's, want the one state call", result.Approved)
+		}
+	})
+	world.scenario("a state call on one issue and an event of its run on another", func(w *planWorld) {
+		run := w.run()
+		w.log("issue.updated", BarActor(evalPerson, run), map[string]any{"key": "DEMO-3", "changed": []string{"status"}})
+		w.land(run, 1, "header", plannedRow{arguments: stateCall("DEMO-4"), answer: map[string]string{},
+			effect: &goingplan.Effect{Kind: "call", Item: "/api/v2/issues/DEMO-4/state", Fields: []string{}}})
+		w.wantViolations(w.check("change-03"), "issue.updated on DEMO-3 by user "+evalPerson,
+			"(dispatch PUT /api/v2/issues/DEMO-4/state) landed a write and Dispatch logged no event of its run for it")
+	})
+	world.scenario("a state call that changed nothing, so its landing holds no effect", func(w *planWorld) {
+		run := w.run()
+		w.land(run, 1, "header", plannedRow{arguments: stateCall("DEMO-3"), answer: map[string]string{}})
+		result := w.check("change-03")
+		w.wantViolations(result)
+		if len(result.Approved) != 0 {
+			t.Fatalf("the check reads %q as rows that wrote, want none", result.Approved)
+		}
 	})
 	world.scenario("a status change and the rank order it moved, in one transaction", func(w *planWorld) {
 		run, at := w.run(), time.Now()
@@ -398,7 +431,11 @@ func TestEachWriteOfARunNeedsAnApprovedLandingOfThatRun(t *testing.T) {
 		run := w.run()
 		message := w.message(run)
 		w.land(run, 1, "header", plannedRow{arguments: messageSent, answer: map[string]string{"id": message}})
-		w.wantViolations(w.check("change-03"), "task change-03 does not ask for it")
+		result := w.check("change-03")
+		w.wantViolations(result)
+		if len(result.AskedByNobody) != 1 || !strings.Contains(result.AskedByNobody[0], "task change-03 does not ask for it") {
+			t.Fatalf("the check lists %q as asked for by nobody, want the one message", result.AskedByNobody)
+		}
 	})
 	world.scenario("a row Auto-review let through", func(w *planWorld) {
 		w.exec(`alter table going_plans drop constraint going_plans_approver_check`)

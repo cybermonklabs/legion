@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -160,6 +162,10 @@ type dispatchServer struct {
 
 const personHeader = "X-Dispatch-User"
 
+// healthTimeout bounds one health read of a starting server, so a server that stops serving
+// before it answers fails its start rather than holding the try.
+const healthTimeout = 10 * time.Second
+
 func startServer(ctx context.Context, settings serverSettings, dir, databaseURL, envoyURL string) (*dispatchServer, error) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -218,11 +224,13 @@ func startServer(ctx context.Context, settings serverSettings, dir, databaseURL,
 		_ = log.Close()
 		return nil, fmt.Errorf("start the server: %w", err)
 	}
+	_ = socket.Close()
 	s := &dispatchServer{command: command, origin: origin, log: log, exited: make(chan struct{})}
 	go func() {
 		_ = command.Wait()
 		close(s.exited)
 	}()
+	probe := &http.Client{Timeout: healthTimeout}
 	deadline := time.Now().Add(3 * time.Minute)
 	for {
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+"/healthz", nil)
@@ -230,7 +238,7 @@ func startServer(ctx context.Context, settings serverSettings, dir, databaseURL,
 			s.stop()
 			return nil, err
 		}
-		if response, err := http.DefaultClient.Do(request); err == nil {
+		if response, err := probe.Do(request); err == nil {
 			_ = response.Body.Close()
 			if response.StatusCode == http.StatusOK {
 				return s, nil
@@ -250,6 +258,65 @@ func startServer(ctx context.Context, settings serverSettings, dir, databaseURL,
 			return nil, fmt.Errorf("the server did not serve within 3 minutes: see %s", log.Name())
 		}
 	}
+}
+
+// indexWait bounds how long a try waits for its server's keyword index to take every item the seed
+// queued, before the person asks.
+const indexWait = 3 * time.Minute
+
+// waitIndexed waits until search_items_queue on the try's database holds no row. The server's search
+// items worker deletes each row in the transaction that writes its item to the keyword index, so an
+// empty queue means a search reads the whole seed, not the part indexed so far. It fails when the
+// server exits first, or when items are still queued after within.
+func waitIndexed(ctx context.Context, databaseURL string, exited <-chan struct{}, within time.Duration) error {
+	conn, err := pgx.Connect(ctx, databaseURL)
+	if err != nil {
+		return fmt.Errorf("read whether the keyword index took the seed: %w", err)
+	}
+	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
+	deadline := time.Now().Add(within)
+	for {
+		var queued int64
+		if err := conn.QueryRow(ctx, `select count(*) from search_items_queue`).Scan(&queued); err != nil {
+			return fmt.Errorf("read whether the keyword index took the seed: %w", err)
+		}
+		if queued == 0 {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("the keyword index still owed %d seeded items after %s, so a search would read part of the seed", queued, within)
+		}
+		select {
+		case <-exited:
+			return fmt.Errorf("the server exited while its keyword index owed %d seeded items", queued)
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
+
+// tooManyClients is the SQLSTATE of the database server refusing a connection because every
+// connection slot is taken.
+const tooManyClients = "SQLSTATE 53300"
+
+// refusedConnection answers the first line of a server log where the database server refused one of
+// the server's connections for want of a slot, or "" where none did. Such a try measured the shared
+// database server, not the bar, so it has no result.
+func refusedConnection(logPath string) (string, error) {
+	file, err := os.Open(logPath)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = file.Close() }()
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	for scanner.Scan() {
+		if line := scanner.Text(); strings.Contains(line, tooManyClients) {
+			return line, nil
+		}
+	}
+	return "", scanner.Err()
 }
 
 func (s *dispatchServer) stop() {
