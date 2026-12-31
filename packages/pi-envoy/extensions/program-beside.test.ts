@@ -37,8 +37,11 @@ const OFF = "inbound messages are off for this session: ENVOY_INBOUND is off";
 const SESSION = "ses_beside";
 const ROLE = "legion-omp-repo-1-implementer";
 
-/** A listener where the program beside the agent registers the session after `unregistered` claims. */
-function listenerOfProgram({ unregistered = 0 } = {}) {
+/**
+ * A listener where the program beside the agent registers the session after `unregistered` claims. Each claim before
+ * that is refused with `status`.
+ */
+function listenerOfProgram({ unregistered = 0, status = 404 } = {}) {
   const requests: string[] = [];
   let early = unregistered;
   let holder: string | undefined;
@@ -50,7 +53,7 @@ function listenerOfProgram({ unregistered = 0 } = {}) {
     if (pathname === "/v1/roles/set") {
       if (early > 0) {
         early -= 1;
-        return Response.json({ error: "session is not registered" }, { status: 404 });
+        return Response.json({ error: "session is not registered" }, { status });
       }
       holder = body.client_instance_id;
       return response({
@@ -204,6 +207,42 @@ describe("beside Envoy's own program", () => {
     })
   );
 
+  // If this regresses, the daemon sees a ready worker whose role nobody holds, for as long as the agent runs.
+  test(
+    "Legion's claim ends with the refusal once the program has not registered the session in 310 seconds",
+    inRow(async () => {
+      process.env.ENVOY_INBOUND = "off";
+      const requests = listenerOfProgram({ unregistered: Infinity });
+      const agent = await startAgent("never", requests);
+
+      const waited = await onPassClock(async (clock) => {
+        const began = clock.now();
+        const ended = claimEnvoyRole(SESSION, ROLE, agent.context).catch((error: unknown) => error);
+        const refusal = await clock.stepping("the end of the claim", ended, 400_000, 1_000);
+        expect(refusal).toMatchObject({ details: { status: 404 } });
+        return clock.now() - began;
+      });
+      // The pause grows to at most 15 seconds, so the last claim comes within that time after the limit.
+      expect(waited).toBeWithin(310_000, 326_000);
+      expect(writes(requests).length).toBeWithin(20, 55);
+    })
+  );
+
+  test(
+    "Legion's claim waits for no other refusal than that of a session without a registration",
+    inRow(async () => {
+      process.env.ENVOY_INBOUND = "off";
+      const requests = listenerOfProgram({ unregistered: Infinity, status: 403 });
+      const agent = await startAgent("refused", requests);
+
+      const refusal = await claimEnvoyRole(SESSION, ROLE, agent.context).catch(
+        (error: unknown) => error
+      );
+      expect(refusal).toMatchObject({ details: { status: 403 } });
+      expect(writes(requests)).toEqual(["POST /v1/roles/set"]);
+    })
+  );
+
   test(
     "a session that stops while its claim waits for the program claims nothing",
     inRow(async () => {
@@ -287,7 +326,11 @@ describe("beside Envoy's own program", () => {
           warnings: ["one warning"],
           registration_error: "not connected to Envoy: this holds from the next connection",
         }),
-        Response.json({ removed: ["notifications.team.infra.all"], kept: [] }),
+        Response.json({
+          removed: ["notifications.team.infra.all"],
+          kept: [],
+          registration_error: "not connected to Envoy: this holds from the next connection",
+        }),
         Response.json({ removed: [], kept: [`notifications.agent.${SESSION}`] }),
         Response.json({ messages: [message] }),
       ]);
@@ -306,7 +349,11 @@ describe("beside Envoy's own program", () => {
         registrationError: "not connected to Envoy: this holds from the next connection",
       });
       const left = await agent.run("envoy_unsubscribe", { topics: ["team.infra.all"] });
-      expect(left.details).toEqual({ removed: ["notifications.team.infra.all"] });
+      expect(left.content[0]?.text).toContain("Not registered yet: not connected to Envoy");
+      expect(left.details).toEqual({
+        removed: ["notifications.team.infra.all"],
+        registrationError: "not connected to Envoy: this holds from the next connection",
+      });
       const all = await agent.run("envoy_unsubscribe");
       expect(all.details).toEqual({ removed: [], kept: [`notifications.agent.${SESSION}`] });
       // To the program no topics are all topics, and the tool names none.

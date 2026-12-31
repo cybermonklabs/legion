@@ -244,6 +244,7 @@ const environmentKeys = [
   "PI_CODING_AGENT_DIR",
   "AGENT_SECRETS_URL",
   "AGENT_SECRETS_MACHINE_IDENTITY",
+  "ENVOY_LAUNCHER_SOCKET",
 ] as const;
 
 const entryEnvironmentKeys = ["PATH", "DISPATCH_HOST", "DISPATCH_SESSION_ID"] as const;
@@ -2115,6 +2116,39 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     expect(pane.tools.find((tool) => tool.name === "legion")).toBeDefined();
     expect(pane.exits).toEqual([]);
   });
+  // If this regresses, each side question that Envoy's program asks in a copy of the conversation registers the copy
+  // with the daemon as the worker's session, and the copy asks for the worker's role.
+  test.each([
+    { launched: true, registered: ["ses_launched"] },
+    { launched: false, registered: ["ses_launched", "ses_copy"] },
+  ])(
+    "a second main session of the process claims nothing where a launcher runs the agent: $launched",
+    async ({ launched, registered }) => {
+      if (launched) process.env.ENVOY_LAUNCHER_SOCKET = "/tmp/launcher.sock";
+      for (const id of ["ses_launched", "ses_copy"]) {
+        testAgentRoster().push({
+          id,
+          kind: "main",
+          session: { sessionManager: { getSessionId: () => id } },
+          sessionFile: `/tmp/${id}.jsonl`,
+        });
+      }
+      const pane = await bootPane({ role: "implementer", sessionId: "ses_launched" });
+      const copy = await createPi({ bindEnvoy: false });
+      legionExtension(copy.pi);
+      await hook(copy.handlers, "session_start")(
+        {},
+        sessionContext("ses_copy", "/tmp/ses_copy.jsonl")
+      );
+
+      expect(
+        daemonRequests(pane.requests)
+          .filter((request) => request.path === "/legion/v1/claims/register")
+          .map((request) => (request.body as { readonly sessionId: string }).sessionId)
+      ).toEqual(registered);
+      expect(pane.exits).toEqual([]);
+    }
+  );
   // If this test fails because it is brittle, delete it.
   test("throws naming the missing variable when a phase worker boots without LEGION_BOOT_TOKEN", async () => {
     const pane = await claimPane({ role: "tester" });

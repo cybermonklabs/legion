@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  With `ENVOY_INBOUND=off`, a role claim that waits for Envoy's program to register the session ends after 310 seconds with the listener's refusal. Before, it waited without end, and the daemon saw a ready worker whose role nobody held.
+  Where Legion's launcher runs Oh My Pi, the copy of the conversation in which Envoy's program asks a side question counts as a subagent: it takes no role and changes no subscription.
+time: 2026-12-31T12:34:14Z
+custom:
+  Issue: INFRA-8609

@@ -38,6 +38,7 @@ import {
   parseAgentStreamHistoryRequest,
   parseAgentStreamInterrupt,
   ROLE_TOPIC_PREFIX,
+  SESSION_LIVE_WINDOW_MS,
   SHELL_INPUT_CAPABILITY,
   slackTopicChannel,
   zodSchemaApi,
@@ -8932,18 +8933,24 @@ function installRoleClaimBridge(
     );
 
   // The program registers the session from its own process, so a claim can come before it. The
-  // listener answers that with 404, which would end the agent's start as a refusal.
+  // listener answers that with 404, which would end the agent's start as a refusal. A program that
+  // never registers must end it: the wait is as long as that of Claude Code's plugin (ROLE_CLAIM_WAIT_MS).
+  const registrationWaitMs = SESSION_LIVE_WINDOW_MS + 10_000;
   const onceRegistered = async <T>(
     targetSessionID: string,
     role: string,
     claimNow: () => Promise<T>
   ): Promise<T> => {
+    const deadline = Date.now() + registrationWaitMs;
     for (let retries = 0; ; retries += 1) {
       try {
         return await claimNow();
       } catch (error) {
         const early =
-          programBeside && error instanceof EnvoyApiError && error.details.status === 404;
+          programBeside &&
+          error instanceof EnvoyApiError &&
+          error.details.status === 404 &&
+          Date.now() < deadline;
         if (!early) throw error;
         if (retries === 0) {
           logger.warn(
