@@ -129,10 +129,10 @@ func TestARetrysLinesNameLockTimeoutOnlyWhereALockWaitEndedTheAttempt(t *testing
 		ended *pgconn.PgError
 		bound bool
 	}{
-		{"gave up waiting for a lock", &pgconn.PgError{Code: lockNotAvailable, Message: "canceling statement due to lock timeout"}, true},
-		{"was refused a lock", &pgconn.PgError{Code: lockNotAvailable, Message: `could not obtain lock on relation "held"`}, false},
-		{"lost a deadlock", &pgconn.PgError{Code: deadlockDetected}, false},
-		{"could not serialize", &pgconn.PgError{Code: serializationFailure}, false},
+		{"gave up waiting for a lock", &pgconn.PgError{Code: pgerrcode.LockNotAvailable, Message: "canceling statement due to lock timeout"}, true},
+		{"was refused a lock", &pgconn.PgError{Code: pgerrcode.LockNotAvailable, Message: `could not obtain lock on relation "held"`}, false},
+		{"lost a deadlock", &pgconn.PgError{Code: pgerrcode.DeadlockDetected}, false},
+		{"could not serialize", &pgconn.PgError{Code: pgerrcode.SerializationFailure}, false},
 	} {
 		t.Run(row.lost, func(t *testing.T) {
 			records := &logtest.Recorder{}

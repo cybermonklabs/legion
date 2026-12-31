@@ -42,6 +42,7 @@ go_library(
         "request.go",
         "restore.go",
         "rollback.go",
+        "running_locks.go",
         "runs.go",
         "second.go",
         "send_request_key_column.go",
