@@ -118,7 +118,7 @@ var stepsStillTaken = []string{
 
 func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 	t.Parallel()
-	tour := witnessedTour(t)
+	tour := witnessed(t, testserver.NewRouteTourServing(t, apptest.RegisterModules))
 	refused := map[string]int{}
 	var sentByAToken, stillTaken []string
 	for _, step := range testserver.TourSteps() {
