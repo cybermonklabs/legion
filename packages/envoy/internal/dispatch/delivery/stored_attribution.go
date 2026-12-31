@@ -478,14 +478,16 @@ const writeStoredRows = `
 	where pr.repo = given.repo and pr.number = given.number and pr.updated_at = given.read_at`
 
 func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.Pool, pr DeliveryPullRequest, mergeEventAt *time.Time) (bool, error) {
-	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	tx, err := pool.BeginInTurn(store.WithoutTurnRequest(ctx), func(ctx context.Context, tx pgx.Tx) error {
+		if err := duty.CheckFence(ctx, tx); err != nil {
+			return err
+		}
+		return lockHeadLinkReadOf(ctx, tx, pr.Repo, pr.Number)
+	})
 	if err != nil {
 		return false, fmt.Errorf("complete %s#%d: %w", pr.Repo, pr.Number, err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if err := lockHeadLinkReadOf(ctx, tx, pr.Repo, pr.Number); err != nil {
-		return false, fmt.Errorf("lock %s#%d: %w", pr.Repo, pr.Number, err)
-	}
 	if claimed, err := claimEffect(ctx, tx, effectPullRequest); err != nil || !claimed {
 		return false, err
 	}
