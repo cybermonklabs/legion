@@ -350,7 +350,7 @@ export function WaitingList({
           </p>
         )}
         <h2
-          className={`text-base font-semibold ${pageInkText}`}
+          className={`text-sm font-semibold ${pageInkText}`}
           onKeyDown={(event) => {
             if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
               event.preventDefault();
