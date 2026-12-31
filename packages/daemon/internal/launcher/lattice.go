@@ -20,6 +20,7 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -58,6 +59,7 @@ func serveLattice(ctx context.Context, cfg Config, server string, run workspace.
 	}
 	saves := newLatticeSaveQueue(ws.Dir)
 	saves.log, saves.trace = log, cfg.latticeTrace
+	saves.roles = newLatticeRoleConfigs(cfg, ws.Clone, log)
 	socketDir := cfg.WatchmanDir
 	if socketDir == "" {
 		socketDir = WatchmanDir
@@ -123,6 +125,8 @@ type latticeSaveQueue struct {
 	// superseded holds each working copy whose save a newer pod superseded. The launcher runs no
 	// more saves there and answers each request from it.
 	superseded map[string]*latticeSuperseded
+	// roles names each role whose own Jujutsu repository config a save does not carry.
+	roles *latticeRoleConfigs
 }
 
 // latticeSupersededPaths caps the changed paths a superseded working copy's answer names.
@@ -349,7 +353,7 @@ func (q *latticeSaveQueue) saveRound(ready []string, save func(string) latticeSa
 		}
 	}
 	root := q.begin(q.issue)
-	issue := q.saveOrAnswer(q.issue, save)
+	issue := q.saveOrAnswer(q.issue, save).withUncovered(q.roles.notCovered()...)
 	for _, batch := range copies {
 		batch.report = batch.report.withIssue(issue)
 		close(batch.done)
@@ -628,7 +632,7 @@ func (q *latticeSaveQueue) serveRequest(w http.ResponseWriter, r *http.Request) 
 		if r.Context().Err() != nil {
 			return
 		}
-		report = localLatticeSave("2 s wait expired", "workspace changes since the last confirmed save", latticeScratchPath)
+		report = localLatticeSave("2 s wait expired", "workspace changes since the last confirmed save", latticeScratchPath).withUncovered(q.roles.notCovered()...)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(report)
@@ -663,6 +667,120 @@ func (r latticeSaveReport) withIssue(issue latticeSaveReport) latticeSaveReport 
 		}
 	}
 	return r
+}
+
+// withUncovered adds each of paths that the report does not name yet.
+func (r latticeSaveReport) withUncovered(paths ...string) latticeSaveReport {
+	if len(paths) == 0 {
+		return r
+	}
+	r.NotCovered = slices.Clone(r.NotCovered)
+	for _, path := range paths {
+		if !slices.Contains(r.NotCovered, path) {
+			r.NotCovered = append(r.NotCovered, path)
+		}
+	}
+	return r
+}
+
+// latticeRoleConfigs compares each role's own copy of the Lattice repository's Jujutsu config with
+// the provisioned config. The contained save loads the provisioned config, so a save does not carry
+// a role's change to its own copy: the answer names that role's config as not covered. The launcher
+// does not carry the change into the save, because the restored config would then give one role's
+// config to every role.
+type latticeRoleConfigs struct {
+	clone       string
+	provisioned string
+	homes       string
+	roles       []string
+	log         func(string, ...any)
+	mu          sync.Mutex
+	logged      map[string]string
+}
+
+func newLatticeRoleConfigs(cfg Config, clone string, log func(string, ...any)) *latticeRoleConfigs {
+	if cfg.RolesDir == "" {
+		return nil
+	}
+	return &latticeRoleConfigs{
+		clone: clone, provisioned: filepath.Join(cfg.cover().HomeMounts, ConfigHomeDir), homes: filepath.Join(cfg.RolesDir, RoleHomesDir),
+		roles: slices.Clone(cfg.Roles), log: log, logged: make(map[string]string),
+	}
+}
+
+// notCovered names the config of each role whose copy differs from the provisioned config or cannot
+// be read. A role with no config home of its own yet has no copy to differ.
+func (c *latticeRoleConfigs) notCovered() []string {
+	if c == nil {
+		return nil
+	}
+	id, err := latticeRepoConfigID(c.clone)
+	var provisioned []byte
+	if err == nil {
+		provisioned, err = readRepoConfig(c.provisioned, id)
+	}
+	var uncovered []string
+	for _, role := range c.roles {
+		home := filepath.Join(c.homes, role, RoleConfigHomeDir)
+		if _, statErr := os.Lstat(home); errors.Is(statErr, fs.ErrNotExist) {
+			continue
+		}
+		problem := err
+		if problem == nil {
+			own, readErr := readRepoConfig(home, id)
+			switch {
+			case readErr != nil:
+				problem = readErr
+			case string(own) == string(provisioned):
+				c.note(role, nil)
+				continue
+			}
+		}
+		c.note(role, problem)
+		uncovered = append(uncovered, role+" role's jj repository config")
+	}
+	return uncovered
+}
+
+// note logs a role's read failure once for each new message.
+func (c *latticeRoleConfigs) note(role string, problem error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	message := ""
+	if problem != nil {
+		message = problem.Error()
+	}
+	if c.logged[role] == message {
+		return
+	}
+	c.logged[role] = message
+	if message != "" && c.log != nil {
+		c.log("launcher: Lattice saves name role %s's jj repository config as not covered: %s", role, message)
+	}
+}
+
+// readRepoConfig reads the Jujutsu repository config for id under a config home. A missing file is
+// an empty config, as Jujutsu reads it.
+func readRepoConfig(configHome, id string) ([]byte, error) {
+	body, err := rolefile.Read(filepath.Join(configHome, "jj", "repos", id, "config.toml"), workspaceReadAnswerBytes)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	return body, err
+}
+
+// latticeRepoConfigID reads the id that names the Lattice repository's directory under a Jujutsu
+// config home's jj/repos.
+func latticeRepoConfigID(clone string) (string, error) {
+	id, err := rolefile.Read(filepath.Join(clone, ".jj", "repo", "config-id"), 256)
+	if err != nil {
+		return "", fmt.Errorf("read the Lattice repository configuration id: %w", err)
+	}
+	configID := strings.TrimSpace(string(id))
+	if !filepath.IsLocal(configID) || configID == "." || filepath.Base(configID) != configID {
+		return "", fmt.Errorf("invalid Lattice repository configuration id %q", configID)
+	}
+	return configID, nil
 }
 
 func saveLatticeCopy(ctx context.Context, run workspace.Runner, issue, dir, server string, log func(string, ...any)) latticeSaveReport {
