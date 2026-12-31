@@ -187,6 +187,7 @@ func loadGoProgram(sources map[string]string, modules goModules) (*goProgram, er
 			Defs:       map[*ast.Ident]types.Object{},
 			Uses:       map[*ast.Ident]types.Object{},
 			Selections: map[*ast.SelectorExpr]*types.Selection{},
+			Instances:  map[*ast.Ident]types.Instance{}, // the type arguments of each instantiation, for typeArguments
 		}
 		config := types.Config{Importer: importer, Error: func(error) {}}
 		pkg, _ := config.Check(key, program.fileset, packages[key].files, info)
