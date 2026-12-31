@@ -171,6 +171,12 @@ func KeepReportNotice(ctx context.Context, pool store.TxPool, records record.Sto
 	return keepReportNotice(ctx, pool, records, "dispatch-report-refused", issue, key, reason, at)
 }
 
+// KeepImportNotice queues a notice about the task workflow import of the issue for its architect, one
+// for each key.
+func KeepImportNotice(ctx context.Context, pool store.TxPool, records record.Store, issue, key, reason string, at time.Time) error {
+	return keepReportNotice(ctx, pool, records, "task-workflow-import-notice", issue, key, reason, at)
+}
+
 func keepReportNotice(ctx context.Context, pool store.TxPool, records record.Store, source, issue, key, reason string, at time.Time) error {
 	return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		fresh, err := records.MarkProcessed(ctx, tx, source, key)
