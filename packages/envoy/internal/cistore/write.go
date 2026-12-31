@@ -96,7 +96,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			}
 			return st, nil
 		}
-		st, err := stored()
+		st, err := s.storedState(key, entry, rev, stored)
 		if err != nil {
 			return err
 		}
@@ -114,7 +114,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		}
 		s.rearmChangedReport(&st, before)
 		checks = len(st.Checks)
-		buf, err := sealRecord(key, &st, rev != 0, before.hash, generation)
+		buf, written, err := sealRecord(key, &st, rev != 0, before.hash, generation)
 		var bounded boundWrite
 		if errors.Is(err, bus.ErrTooLarge) {
 			if b.fitHeadEvidence {
@@ -132,7 +132,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 				bounded.warn(s.logger, identity)
 				return bounded.refused
 			}
-			buf = bounded.buf
+			buf, written = bounded.buf, bounded.state
 		} else if err != nil {
 			return err
 		}
@@ -145,7 +145,8 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			}
 		}
 		s.beforeSwap(key)
-		_, err = kvCall(ctx, s.logger, rewatched, func() (uint64, error) {
+		var revision uint64
+		revision, err = kvCall(ctx, s.logger, rewatched, func() (uint64, error) {
 			if rev == 0 {
 				return kv.CreateWithin(ctx, key, buf)
 			}
@@ -153,6 +154,11 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		})
 		switch {
 		case err == nil:
+			if written != nil {
+				s.written.wrote(key, revision, buf, *written, s.verdictApp)
+			} else {
+				s.written.forget(key)
+			}
 			b.created = rev == 0 || createUnanswered
 			b.written = true
 			bounded.warn(s.logger, identity)
@@ -173,31 +179,51 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 	}
 }
 
+// storedState is the record the write read, entry at revision rev, as stored decodes it. Where the
+// store's own last write of key put entry (writtenRecords), it is the state that write encoded.
+func (s *Store) storedState(key string, entry nats.KeyValueEntry, rev uint64, stored func() (State, error)) (State, error) {
+	if rev == 0 {
+		return stored()
+	}
+	st, held := s.written.take(key, rev, entry.Value())
+	if !held {
+		return stored()
+	}
+	if checkWritten != nil {
+		checkWritten(key, st, func() (any, error) { return stored() })
+	}
+	return st, nil
+}
+
 func (s *Store) reconnected(ctx context.Context, deadline time.Time, lost error) bool {
 	waitCtx, cancel := s.clock.WithDeadline(ctx, deadline)
 	defer cancel()
 	return bus.Reconnected(waitCtx, lost)
 }
 
-func sealRecord(key string, st *State, existing bool, hash string, generation uint64) ([]byte, error) {
+// sealRecord also answers st where the store may keep it as the record's decoded state, and nil where it may not (State.encode).
+func sealRecord(key string, st *State, existing bool, hash string, generation uint64) ([]byte, *State, error) {
 	if existing && st.Hash() != hash {
 		st.unverify()
 		if st.Generation == generation {
 			bumpGeneration(st)
 		}
 	}
-	buf, err := encodeRecord(st)
+	buf, exact, err := st.encode()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	settlement, err := settlementSize(*st)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := boundsRefusal(key, len(buf), settlement); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return buf, nil
+	if !exact {
+		return buf, nil, nil
+	}
+	return buf, st, nil
 }
 
 type recordEvidence struct {
@@ -307,6 +333,7 @@ type evidenceRefusal struct {
 
 type boundWrite struct {
 	buf              []byte
+	state            *State // the state buf encodes, where the path that sealed buf reports it
 	refused          error
 	evidenceRefusals []evidenceRefusal
 	refusedStatuses  []string
@@ -358,7 +385,9 @@ func (s *Store) atBounds(key string, stored func() (State, error), existing bool
 			return nil, nil
 		}
 		s.rearmChangedReport(&st, before)
-		return sealRecord(key, &st, existing, before.hash, generation)
+		buf, written, err := sealRecord(key, &st, existing, before.hash, generation)
+		bounded.state = written
+		return buf, err
 	}
 	if len(bounded.refusedStatuses) > 0 || len(bounded.refusedNotes) > 0 {
 		buf, err := fit(false)

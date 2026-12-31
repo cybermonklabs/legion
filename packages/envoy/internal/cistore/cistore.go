@@ -15,6 +15,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"hash"
@@ -117,6 +119,20 @@ type CIOKRun struct {
 // carry updated_at instead of observed_at. The retired updated_at becomes
 // observed_at.
 func (check *Check) UnmarshalJSON(data []byte) error {
+	return check.decodeWire(func(wire any) error { return json.Unmarshal(data, wire) })
+}
+
+// UnmarshalJSONFrom is UnmarshalJSON read from the decoder it is handed, which every decode of a
+// record goes through (encoding/json is built on encoding/json/v2, which takes this method before
+// UnmarshalJSON). A check holds its run's link, so a record at its 384 KiB bound is mostly checks;
+// through UnmarshalJSON the decoder scanned each check whole to hand it over as bytes, and the
+// method then parsed those bytes again. Here the check is parsed once, from the decoder, under the
+// options of the decode it is part of.
+func (check *Check) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	return check.decodeWire(func(wire any) error { return jsonv2.UnmarshalDecode(dec, wire) })
+}
+
+func (check *Check) decodeWire(decode func(wire any) error) error {
 	type checkAlias Check
 	*check = Check{}
 	wire := struct {
@@ -124,7 +140,7 @@ func (check *Check) UnmarshalJSON(data []byte) error {
 		ObservedAt *string `json:"observed_at"`
 		UpdatedAt  string  `json:"updated_at"`
 	}{checkAlias: (*checkAlias)(check)}
-	if err := json.Unmarshal(data, &wire); err != nil {
+	if err := decode(&wire); err != nil {
 		return err
 	}
 	if wire.ObservedAt != nil {
@@ -284,8 +300,8 @@ type State struct {
 const recordSchema = 1
 
 func encodeRecord(st *State) ([]byte, error) {
-	st.Schema = recordSchema
-	return json.Marshal(st)
+	buf, _, err := st.encode()
+	return buf, err
 }
 
 const handoverGrace = 5 * time.Minute
@@ -311,7 +327,19 @@ func (state *State) UnmarshalJSON(data []byte) error {
 	return err
 }
 
+// UnmarshalJSONFrom is UnmarshalJSON read from the decoder it is handed, as Check's is: a
+// json.Unmarshal of a whole record into a State no longer scans the record once to hand it over as
+// bytes before parsing it.
+func (state *State) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	_, err := state.decodeWire(func(wire any) error { return jsonv2.UnmarshalDecode(dec, wire) })
+	return err
+}
+
 func (state *State) decodeJSON(data []byte) (bool, error) {
+	return state.decodeWire(func(wire any) error { return json.Unmarshal(data, wire) })
+}
+
+func (state *State) decodeWire(decode func(wire any) error) (bool, error) {
 	type stateAlias State
 	*state = State{}
 	wire := struct {
@@ -320,14 +348,20 @@ func (state *State) decodeJSON(data []byte) (bool, error) {
 		Kind      json.RawMessage `json:"kind"`
 		Packed    *packedRuns     `json:"packed_runs"`
 	}{stateAlias: (*stateAlias)(state)}
-	if err := json.Unmarshal(data, &wire); err != nil {
+	if err := decode(&wire); err != nil {
 		return false, err
 	}
-	if (wire.Resettled || state.SettledEmitted) && state.EmittedCount == 0 {
-		state.EmittedCount = 1
-	}
+	state.settledCount(wire.Resettled)
 	state.restoreRuns(wire.Packed)
 	return len(wire.Kind) != 0, nil
+}
+
+// settledCount is decodeWire's rule for a decoded state: a record that emitted a settlement, by the
+// retired resettled marker (resettled) or by SettledEmitted, emitted at least one.
+func (state *State) settledCount(resettled bool) {
+	if (resettled || state.SettledEmitted) && state.EmittedCount == 0 {
+		state.EmittedCount = 1
+	}
 }
 
 const retiredHeadKind = "head"
@@ -538,6 +572,7 @@ type Store struct {
 	ttl            time.Duration
 	maxAge         atomic.Int64
 	pendingJobs    sync.Map
+	written        writtenRecords
 	direct         directReads
 
 	storeTestHooks
@@ -1412,7 +1447,7 @@ func (c ciCache) CompleteRead(kvwatch.Read) {
 }
 
 func newCICopy(s *Store) kvwatch.Copy[cachedRecord] {
-	return kvwatch.NewCopy(kvwatch.Rows[cachedRecord]{Decode: func(entry kvwatch.Entry) (cachedRecord, bool, error) { return decodeRecord(entry, s.verdictApp) }, DecodesEntryAlone: true, Stored: s.storedLocked, Removed: s.removedLocked})
+	return kvwatch.NewCopy(kvwatch.Rows[cachedRecord]{Decode: s.decodeRecord, DecodesEntryAlone: true, Stored: s.storedLocked, Removed: s.removedLocked})
 }
 
 // DecodeState is the state a put record of the bucket leaves, whose row the cache keeps

@@ -96,7 +96,7 @@ func (s *Store) atHeadEvidenceBounds(ctx context.Context, cutoff time.Time, key 
 			continue
 		}
 		s.rearmChangedReport(&st, before)
-		buf, err := sealRecord(key, &st, existing, before.hash, generation)
+		buf, _, err := sealRecord(key, &st, existing, before.hash, generation)
 		if err == nil {
 			result.buf = buf
 			existing = true
