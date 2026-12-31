@@ -194,6 +194,7 @@ type LandStore interface {
 	MarkStackCall(ctx context.Context, id int64) error
 	RecordStackMerge(ctx context.Context, id int64, request string) error
 	RecordMergeCallEnd(ctx context.Context, id int64) error
+	RecordMergeCallNotTaken(ctx context.Context, id int64) error
 	ConfirmMerge(ctx context.Context, id int64, layers []MergeLayer, found bool) error
 	RefuseMerge(ctx context.Context, id int64, kind, reason string) error
 	RecordLayerMerges(ctx context.Context, id int64, layers []MergeLayer) error

@@ -131,6 +131,11 @@ func (s callEndThenStop) RecordMergeCallEnd(ctx context.Context, id int64) error
 	return s.landingStore.RecordMergeCallEnd(ctx, id)
 }
 
+func (s callEndThenStop) RecordMergeCallNotTaken(ctx context.Context, id int64) error {
+	*s.stop = true
+	return s.landingStore.RecordMergeCallNotTaken(ctx, id)
+}
+
 func (s callEndThenStop) Merges(ctx context.Context, repo string, staging uuid.UUID) ([]mergebot.MergeAction, error) {
 	if *s.stop {
 		*s.stop = false

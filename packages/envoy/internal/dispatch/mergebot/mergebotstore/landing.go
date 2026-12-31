@@ -161,27 +161,38 @@ func (s *Store) RecordStackMerge(ctx context.Context, id int64, request string) 
 }
 
 // RecordMergeCallEnd stamps clock_timestamp() as the end of merge id's failed merge call
-// (MergeFailurePlan.CallEndedAt) and clears its stack call mark in the same write: GitHub answered
-// the call, or the bot read the unit after a fault, and it then sets merge-bot back to failure on
-// each head that did not merge, so the row is no longer a call GitHub may have taken unknown to
-// the bot. Only the pass that made the call knows when it returned, so the stamp takes no fence.
-// The clearing does: a pass that lost its lease stamps the end alone and leaves the mark, so the
-// lease's holder reads what GitHub did with the call. The fenced write that finds the lease moved
-// ends ctx (duty.BeginFenced), so the stamp alone runs on a context that the end does not cancel,
-// bounded by callEndBound.
+// (MergeFailurePlan.CallEndedAt) and clears its stack call mark in the same write, after a call
+// whose outcome the bot did not know until it read the unit: it then sets merge-bot back to
+// failure on each head that did not merge, so the row is no longer a call GitHub may have taken
+// unknown to the bot. Only the pass that made the call knows when it returned, so the stamp takes
+// no fence. The clearing does: a pass that lost its lease stamps the end alone and leaves the
+// mark, so the lease's holder reads what GitHub did with the call. The fenced write that finds the
+// lease moved ends ctx (duty.BeginFenced), so the stamp alone runs on a context that the end does
+// not cancel, bounded by callEndBound.
 func (s *Store) RecordMergeCallEnd(ctx context.Context, id int64) error {
-	const stamp = `update merge_bot_merges set failure_plan=failure_plan||jsonb_build_object('call_ended_at',clock_timestamp())`
-	const where = ` where id=$1 and action in ('merge','success_posted') and confirmed_at is null`
-	tag, err := duty.ExecFenced(ctx, s.pool, stamp+`, stack_call=false`+where, id)
+	tag, err := duty.ExecFenced(ctx, s.pool, callEndStamp+`, stack_call=false`+callEndWhere, id)
 	if errors.Is(err, duty.ErrFenced) {
 		unfenced, cancel := context.WithTimeout(context.WithoutCancel(ctx), callEndBound)
 		defer cancel()
-		tag, err = s.pool.Exec(unfenced, stamp+where, id)
+		tag, err = s.pool.Exec(unfenced, callEndStamp+callEndWhere, id)
 	}
 	return oneRow(tag, err, fmt.Sprintf("merge %d is absent, confirmed, or failed", id))
 }
 
-const callEndBound = 10 * time.Second
+// RecordMergeCallNotTaken stamps the end of merge id's failed merge call and clears its stack call
+// mark in one write with no fence, for a call that GitHub cannot run later: GitHub refused it or
+// answered without acting on it, or the grants proxy did not forward it. Such a row is no call
+// GitHub may have taken, whichever process holds the lease.
+func (s *Store) RecordMergeCallNotTaken(ctx context.Context, id int64) error {
+	tag, err := s.pool.Exec(ctx, callEndStamp+`, stack_call=false`+callEndWhere, id)
+	return oneRow(tag, err, fmt.Sprintf("merge %d is absent, confirmed, or failed", id))
+}
+
+const (
+	callEndStamp = `update merge_bot_merges set failure_plan=failure_plan||jsonb_build_object('call_ended_at',clock_timestamp())`
+	callEndWhere = ` where id=$1 and action in ('merge','success_posted') and confirmed_at is null`
+	callEndBound = 10 * time.Second
+)
 
 func (s *Store) ConfirmMerge(ctx context.Context, id int64, layers []mergebot.MergeLayer, found bool) error {
 	return inTx(ctx, s.pool.Begin, func(tx pgx.Tx) error { return confirmMergeTx(ctx, tx, id, layers, found) })

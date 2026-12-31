@@ -859,14 +859,19 @@ func refusedLayer(layers []MergeLayer) int {
 func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, mainAt string, err error) (bool, string, error) {
 	ctx, cancel := unitContext(ctx)
 	defer cancel()
-	if endErr := l.store.RecordMergeCallEnd(ctx, id); endErr != nil {
-		l.b.log().Warn("dispatch: merge bot: the end of a failed merge call was not recorded; its wait counts from the failure post",
-			"repo", l.s.Repo, "staging", l.s.ID, "merge", id, "error", endErr)
-	}
 	var refusal *MergeRefusal
 	var notSent *MergeNotSent
 	var notApplied *MergeNotApplied
-	if !errors.As(err, &refusal) && !errors.As(err, &notSent) && !errors.As(err, &notApplied) {
+	notTaken := errors.As(err, &refusal) || errors.As(err, &notSent) || errors.As(err, &notApplied)
+	recordEnd := l.store.RecordMergeCallEnd
+	if notTaken {
+		recordEnd = l.store.RecordMergeCallNotTaken
+	}
+	if endErr := recordEnd(ctx, id); endErr != nil {
+		l.b.log().Warn("dispatch: merge bot: the end of a failed merge call was not recorded; its wait counts from the failure post",
+			"repo", l.s.Repo, "staging", l.s.ID, "merge", id, "error", endErr)
+	}
+	if !notTaken {
 		return false, "", l.revokeAfter(ctx, id, "the merge's outcome is unknown, and it did not merge", err)
 	}
 	merges, readErr := l.store.Merges(ctx, l.s.Repo, l.s.ID)
