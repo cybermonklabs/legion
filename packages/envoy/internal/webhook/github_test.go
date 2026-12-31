@@ -1474,6 +1474,7 @@ func TestAWorkflowRunIsStoredForDispatchWhateverItsFoldAnswers(t *testing.T) {
 		wantStatus int
 	}{
 		{"transient failure", errors.New("CI bucket unavailable"), http.StatusServiceUnavailable},
+		{"unread record", &bus.UnreadableSubjectError{Stream: "KV_" + bus.CIStateBucket, Subject: "unread-record"}, http.StatusServiceUnavailable},
 		{"size refusal not of the record's bound", bus.ErrTooLarge, http.StatusUnprocessableEntity},
 		{"permanent refusal", fmt.Errorf("%w: %w", contracts.ErrCIRecordBound, bus.ErrTooLarge), http.StatusOK},
 	} {

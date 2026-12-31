@@ -1,11 +1,13 @@
 // Package subjectnamestest holds the one table of recorded names that each rule for reading one is
 // held to: subjectnames in Go, its SQL expressions, and the second writing of them that
-// deliveryaudit's comments.sql, a script psql runs, has to hold.
+// deliveryaudit's comments.sql, a script psql runs, has to hold. It also holds the topic that a test
+// expects Dispatch to send to a role on.
 package subjectnamestest
 
 import (
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -21,6 +23,12 @@ type Name struct {
 	Claim string
 	// OldForm is subjectnames.OldForm of the subject.
 	OldForm string
+}
+
+// RoleTopic is the topic that a test expects Dispatch to send to role on. It does not call
+// subjectnames.RoleTopic, which the test checks.
+func RoleTopic(role string) string {
+	return contracts.RoleSubject(contracts.RoleProject(role), role)
 }
 
 // Names is every shape a recorded subject can have: a session's agent subject in each form, the

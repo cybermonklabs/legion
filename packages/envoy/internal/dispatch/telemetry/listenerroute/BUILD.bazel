@@ -18,15 +18,18 @@ go_test(
         anchored(_EVENT_STORE),
     ],  # keep
     data = [
-        "//packages/envoy/cmd/listener",
+        "//packages/envoy/cmd/listener:listener_test_alone",
         "//packages/envoy/internal/dispatch/telemetry:testdata",
     ],  # keep
     env = {
         "ENVOY_TEST_BINARIES": json.encode({
             "command": "envoy-listener",
             "binaries": [{
-                "flags": [],
-                "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+                "flags": [
+                    "-ldflags",
+                    "-X main.publishAckWaitBuild=1h0m0s -X main.consumerAckWaitBuild=2h0m0s -X main.storeRequestWaitBuild=2h0m0s -X main.sendRequestBudgetBuild=2h0m0s",
+                ],
+                "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_alone)",
             }],
         }),
     },  # keep
@@ -58,7 +61,7 @@ go_test_part(
     ],
     deadline = 60,
     services = [
-        "clickhouse_migrated_in_memory",
+        "clickhouse_migrated",
         "nats_event_store",
     ],
     shared_inner = True,

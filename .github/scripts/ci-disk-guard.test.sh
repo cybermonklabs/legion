@@ -86,6 +86,16 @@ class DiskGuard(unittest.TestCase):
                 fixture.wait(timeout=2)
         self.assertIn(detail + ' [scan time unavailable]', observer['replay']())
 
+    def test_scans_the_output_bases_of_an_inventory_beside_build_and_test(self):
+        beside = self.scratch / 'inventory-check.abcdefgh'
+        (beside / 'output-bases' / '0123456789abcdef').mkdir(parents=True)
+        (self.scratch / 'inventory-check.ijklmnop' / 'source').mkdir(parents=True)
+        scans = list(observer['directories'](self.scratch, temporary_root=self.root / 'tmp'))
+        own = [scan for scan in scans if scan.label.startswith('Inventory checker own output bases')]
+        self.assertEqual(own, [observer['Scan'](f'Inventory checker own output bases in {beside / "output-bases"}',
+                                                beside / 'output-bases')])
+        self.assertEqual(len([scan for scan in scans if scan.label.startswith('Inventory checker private')]), 2)
+
 
 unittest.main()
 PY

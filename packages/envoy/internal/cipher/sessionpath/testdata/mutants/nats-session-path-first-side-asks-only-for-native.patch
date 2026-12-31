@@ -1,0 +1,15 @@
+# nats-session-path-first-side-asks-only-for-native: of what the hub would do with the token, a listener's word asks only whether it was told native.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestAListenersWordStoresNothingWhereTheHubWouldNotStoreTheOldPath/told-to-try-again/new-sessions-on-native
+# must fail: TestAListenersWordStoresNothingWhereTheHubWouldNotStoreTheOldPath/an-actor-from-before-the-offer/new-sessions-on-native
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -235,7 +235,7 @@
+ 		}
+ 		kept := true
+ 		switch {
+-		case path == "" && (l.Refused || l.firstPath() != Legacy || rules.judge(l, "").refused != ""):
++		case path == "" && (l.Refused || l.firstPath() != Legacy):
+ 			return Standing{Path: StoredNone, Place: now.place(), Problem: TryAgain}, nil
+ 		case path == "":
+ 			path = Legacy

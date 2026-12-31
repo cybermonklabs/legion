@@ -3,7 +3,6 @@
 package core
 
 import (
-	"bytes"
 	"context"
 
 	"net/http"
@@ -44,16 +43,6 @@ var AttachEventTreesForTest = AttachEventTrees
 func BindRequestKeyRecoveryForTest[T RecoveryPoint](ctx context.Context, tx pgx.Tx, point T) error {
 	return BindRequestKeyRecovery[T](ctx, tx, point)
 }
-
-var BrokerAccountRefusalsForTest = brokerAccountRefusals
-
-type BrokerCallForTest = BrokerCall
-
-var BrokerLookupCallForTest = BrokerLookupCall
-
-const BrokerNotFoundCodeForTest = brokerNotFoundCode
-
-type BrokerRefusalV2ForTest = brokerRefusalV2
 
 const CallerAuthorForTest = CallerAuthorForAPI
 
@@ -163,14 +152,7 @@ type IdRouteForTest = IdRoute
 
 var IfNoneMatchMatchesForTest = IfNoneMatchMatches
 
-func KeyedAnswerBodyForTest(v *KeyedAnswer) *bytes.Buffer { return &v.Body }
-
 var KeyedAnswerDeliverForTest = (*KeyedAnswer).Deliver
-
-type KeyedAnswerFieldsForTest struct {
-	Request *http.Request
-	W       http.ResponseWriter
-}
 
 var KeyedAnswerFinalStatusForTest = (*KeyedAnswer).FinalStatus
 
@@ -182,7 +164,11 @@ const KeyedBookkeepingForTest = KeyedBookkeeping
 
 const KindLogForTest = KindLogForAPI
 
+const KindStreamForTest = KindStreamForAPI
+
 var MarkCISupersessionForTest = markCISupersession
+
+const MaxEventIDsForTest = MaxEventIDs
 
 const NearCopyChecksPageMaxForTest = NearCopyChecksPageMax
 
@@ -198,10 +184,6 @@ func NewEventListOptionsForTest(f EventListOptionsFieldsForTest) *EventListOptio
 	return &EventListOptions{Descending: f.Descending, Limit: f.Limit}
 }
 
-func NewKeyedAnswerForTest(f KeyedAnswerFieldsForTest) *KeyedAnswer {
-	return &KeyedAnswer{Request: f.Request, W: f.W}
-}
-
 func NewPageForTest[T any](items []T, total int, query PageQuery) Page[T] {
 	return NewPage[T](items, total, query)
 }
@@ -209,8 +191,6 @@ func NewPageForTest[T any](items []T, total int, query PageQuery) Page[T] {
 const NotCIResultRoleForTest = notCIResultRole
 
 var PastAnswerServeForTest = (*PastAnswer).Serve
-
-const PersonMarksLockNamespaceForTest = personMarksLockNamespace
 
 var PersonNodeTitleTreesForTest = PersonNodeTitleTrees
 
@@ -220,7 +200,7 @@ const PriorityLevelsForTest = priorityLevels
 
 type PrioritySideForTest = PrioritySide
 
-const ProjectRepositoriesPatternForTest = projectRepositoriesPattern
+const ProjectRepositoriesPatternForTest = "/access/projects/{key}/repositories"
 
 type ReceivingBodiesForTest = ReceivingBodies
 
@@ -229,8 +209,6 @@ var ReceivingBodiesReceivedForTest = (*ReceivingBodies).Received
 func RequestKeyClaimAttemptForTest(v *RequestKeyClaim) int { return v.Attempt }
 
 func RequestKeyClaimLoginForTest(v *RequestKeyClaim) string { return v.Login }
-
-var RequestWithViewerForTest = RequestWithViewer
 
 func ResolvedCallerErrForTest(v *ResolvedCaller) error { return v.Err }
 
@@ -260,13 +238,17 @@ type CommentRecoveryForTest = commentRecovery
 
 type UploadRecoveryForTest = uploadRecovery
 
-type SeenDocumentKeyForTest = seenDocumentKey
-
 var ServerCallerReadsRowForTest = (*Server).CallerReadsRow
 
 var ServerGateDaemonWriterForTest = (*Server).gateDaemonWriter
 
+var ServerOwedBlockTextForTest = (*Server).owedBlockText
+
 var ServerReadEventsAfterIDOnLogForTest = (*Server).readEventsAfterIDOnLog
+
+var ServerReadEventsAheadForTest = (*Server).readEventsAhead
+
+var ServerRunTestHookForTest = (*Server).runTestHook
 
 const ServiceListPrivacyStoresForTest = serviceListPrivacyStores
 
@@ -278,7 +260,11 @@ const StoredSuccessorValueForTest = StoredSuccessorValue
 
 const SuccessorRelForTest = SuccessorRel
 
-type UserIssueStateForTest = UserIssueState
+var TestHookFanoutHeldKeysForTest = (*TestHookFanout).heldKeys
+
+const TestHookLockNamespaceForTest = testHookLockNamespace
+
+const TestHookPollForTest = testHookPoll
 
 var V2AsOfForTest = v2AsOf
 
@@ -299,3 +285,10 @@ func WriteEventCaptureIdsForTest(v *writeEventCapture) []int64 { return v.ids }
 func WriteEventCaptureObserveFuncForTest(v *writeEventCapture) func(id int64) { return v.observe }
 
 type ActorInputForTest = ActorInput
+
+// What the tests of routes alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+const MaintenanceSweepBatchForTest = MaintenanceSweepBatch
+
+var RequestKeyLoginForTest = RequestKeyLogin

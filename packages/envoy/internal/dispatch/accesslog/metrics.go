@@ -86,10 +86,10 @@ const OtherMethod = "other"
 // file version and download sets whatever type its bytes are stored as. The response decides,
 // not its route: one pattern answers a document version's JSON and a file version's bytes.
 //
-// Labels stay bounded: route is the mounted pattern the line names ("unmatched" and "refused"
-// included), method is one the router mounts or OtherMethod, and code is the class of the line's
-// status, 1xx to 5xx (a client's close, the line's 499, is 4xx; a panic is 5xx, unless the
-// response streams and was observed at its first byte, which keeps the class it had then).
+// Labels stay bounded: route is the mounted pattern the line names ("unmatched", "refused" and the
+// router's "/assets/" included), method is one the router mounts or OtherMethod, and code is the
+// class of the line's status, 1xx to 5xx (a client's close, the line's 499, is 4xx; a panic is 5xx,
+// unless the response streams and was observed at its first byte, which keeps the class it had then).
 //
 // A request whose series exists takes no lock and allocates nothing: it reads the series from a
 // snapshot of every series made so far. The first request of a method, route and status class
@@ -140,7 +140,7 @@ func (o *Observer) Mount(methods []string) {
 
 type observerKey struct{}
 
-// WithObserver is ctx carrying observer, so each route's line (Handler, Refused) of a request
+// WithObserver is ctx carrying observer, so each route's line (HandlerOn, Refused) of a request
 // whose context is built on it also times that request. A server sets it once, as the base
 // context every request's context is built on (cmd/dispatch's newHTTPServer), so a request costs
 // nothing to carry it. A request whose context carries none is timed by nothing, which is how

@@ -139,8 +139,10 @@ func requireRepairAtBoot(t *testing.T, rig testserver.RuleRig, projects ...strin
 
 func TestTheTreeModelsWriteCases(t *testing.T) {
 	t.Parallel()
-	status := func(key, to string) apitest.RuleWrite { return patchOf(key, map[string]any{"status": to}) }
-	move := func(key, parent string) apitest.RuleWrite { return patchOf(key, map[string]any{"parent": parent}) }
+	status := func(key, to string) apitest.RuleWrite { return apitest.PatchOf(key, map[string]any{"status": to}) }
+	move := func(key, parent string) apitest.RuleWrite {
+		return apitest.PatchOf(key, map[string]any{"parent": parent})
+	}
 	create := func(project, parent string) apitest.RuleWrite {
 		return apitest.RuleWrite{Method: http.MethodPost, Path: "/api/v1/issues", Body: map[string]any{"project": project, "title": "Issue 30", "parent": parent, "force": true}}
 	}
@@ -180,7 +182,7 @@ func TestTheTreeModelsWriteCases(t *testing.T) {
 		{name: "move 5 under 12 is refused: Dispatch moves no closed issue",
 			writes: []apitest.RuleWrite{move("OTHR-5", "ACME-12")}, code: http.StatusConflict, refus: "ISSUE_CLOSED"},
 		{name: "move 1 under 2 is refused: a cycle",
-			writes: []apitest.RuleWrite{move("ACME-1", "ACME-2")}, code: http.StatusConflict, refus: "PARENT_INPUT"},
+			writes: []apitest.RuleWrite{move("ACME-1", "ACME-2")}, code: http.StatusConflict, refus: "ISSUE_CYCLE"},
 		{name: "move 2 under 99 is refused: no such parent",
 			writes: []apitest.RuleWrite{move("ACME-2", "ACME-99")}, code: http.StatusBadRequest, refus: "PARENT_INPUT"},
 		{name: "move 2 under 3 is taken",

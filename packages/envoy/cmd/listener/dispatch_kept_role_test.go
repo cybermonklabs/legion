@@ -58,7 +58,8 @@ func keepAsTheOutbox(t *testing.T, client *bus.Client, role string, item contrac
 	if !bounded {
 		giveUp = time.Now().Add(contracts.ListenerCallTimeout)
 	}
-	stored := client.WindowUntil(func() time.Time { return giveUp }).PublishStoredAsync(bus.KeptRoleSubject(role), item, bus.KeptAttemptMsgID(item.DedupeKey, role, 1))
+	identity := &bus.KeptCopyIdentity{Key: bus.MsgIDKey(item).String(), Role: role, Attempt: 1}
+	stored := client.WindowUntil(func() time.Time { return giveUp }).PublishStoredAsync(bus.KeptRoleSubject(role), item, identity.LogicalID(), identity)
 	if err := testwait.Receive(t, "the stream to store the outbox's copy on role "+role+"'s kept lane", stored); err != nil {
 		t.Fatalf("keep %s on role %s's kept lane as the outbox does: %v", item.EventID, role, err)
 	}
@@ -74,7 +75,7 @@ func TestDispatchReadsAndIsWokenByAControllerClaimMadeOnTheRoleRoute(t *testing.
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			seed, public := testnats.User(t)
-			grant := natsgrant.FamilyDeny(natsgrant.Dispatch("role-route-test"), natsgrant.FamilyGrantListener)
+			grant := natsgrant.FamilyDeny(natsgrant.Dispatch("role-route-test", storeWords), natsgrant.FamilyGrantListener)
 			server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
 				Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
 				Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
@@ -140,7 +141,7 @@ func TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder(t *testing
 	item := dispatchKeptCopiesOf(t, 1).Copies[0]
 	keepAsTheOutbox(t, harness.client, role, item)
 	kept := waitForKeptRoleMessage(t, harness.client, role, item.EventID)
-	if kept.Topic != contracts.RoleTopicPrefix+role {
+	if kept.Topic != contracts.RoleSubject(contracts.RoleProject(role), role) {
 		t.Fatalf("the kept copy's topic is %q, want the role topic Dispatch published it on", kept.Topic)
 	}
 
@@ -169,7 +170,7 @@ func TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey(t *testi
 		role   = "kept-for-the-mentioned-session"
 		holder = "ses_mentioned_by_the_held_comment"
 	)
-	roleTopic := contracts.RoleTopicPrefix + role
+	roleTopic := contracts.RoleSubject(contracts.RoleProject(role), role)
 	lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
 	kept := dispatchKeptCopiesOf(t, 1)
 	item, mentionKey := kept.Copies[0], kept.Keys["mention"]

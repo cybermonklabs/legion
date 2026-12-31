@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 type sessionEntry struct {
@@ -113,6 +115,7 @@ var sessionReadsWithoutAnEntry = map[string]string{
 	"dispatch_recipient_keys":                  "the entries of messages reach it",
 	"dispatch_title_writer_keys":               "the agent's title reaches it",
 	"dispatch_writer_keys":                     "each entry with a writer reaches it",
+	"dispatch_stamp_search_record":             "TestASearchOfAnAgentWaitsForItsProject holds its own wait",
 }
 
 func (e sessionEntry) id(side, at int) string {
@@ -198,6 +201,7 @@ func fillEntries(t *testing.T, database *Store) {
 func TestNoKeyIsDecidedByASessionWithoutItsProject(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
 
 	const early = "placed-first"

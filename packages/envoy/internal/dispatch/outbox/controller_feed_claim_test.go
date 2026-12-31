@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/roleresolution"
 	"github.com/sjawhar/envoy/sessiontiming"
 )
@@ -84,7 +85,7 @@ func testControllerClaimWakesPendingFeed(t *testing.T, replacing bool) {
 	t.Helper()
 	const holder, previous = "ses_claim_wakes_feed", "ses_claim_wakes_previous"
 	seed, public := testnats.User(t)
-	grant := natsgrant.FamilyDeny(natsgrant.Dispatch("claim-wake-test"), natsgrant.FamilyGrantListener)
+	grant := natsgrant.FamilyDeny(natsgrant.Dispatch("claim-wake-test", natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener)
 	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
 		Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
 		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
@@ -138,12 +139,12 @@ func testControllerClaimWakesPendingFeed(t *testing.T, replacing bool) {
 		scanDone, release := make(chan struct{}), make(chan struct{})
 		releaseScan = sync.OnceFunc(func() { close(release) })
 		var firstScan sync.Once
-		outbox.afterRetryArmed = func(time.Duration) {
+		setAfterRetryArmed(t, outbox, func(time.Duration) {
 			firstScan.Do(func() {
 				close(scanDone)
 				<-release
 			})
-		}
+		})
 		stop := runOn(t, outbox)
 		t.Cleanup(func() {
 			releaseScan()

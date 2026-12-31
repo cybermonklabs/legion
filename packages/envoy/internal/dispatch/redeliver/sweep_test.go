@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -78,7 +79,7 @@ func newHarness(t *testing.T) *harness {
 	t.Helper()
 	h := newHarnessWithoutClient(t)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: clientID, PEM: h.pemText}, h.webhook.URL(),
-		githubapp.WithLimits(h.limits), githubapp.WithRateLimitClock(clocktest.WithNow(clock.Real(), h.clock.Now)))
+		githubapp.WithLimits(h.limits), githubapptest.WithRateLimitClock(clocktest.WithNow(clock.Real(), h.clock.Now)))
 	if err != nil {
 		t.Fatalf("App client: %v", err)
 	}
@@ -921,7 +922,10 @@ type pausedClaim struct {
 
 func (p *pausedClaim) Update(key string, value []byte, last uint64) (uint64, error) {
 	revision, err := p.KeyValue.Update(key, value, last)
-	if err == nil && strings.Contains(string(value), `"in_flight":true`) {
+	var claim struct {
+		InFlight bool `json:"in_flight"`
+	}
+	if err == nil && json.Unmarshal(value, &claim) == nil && claim.InFlight {
 		p.once.Do(func() {
 			close(p.entered)
 			<-p.release

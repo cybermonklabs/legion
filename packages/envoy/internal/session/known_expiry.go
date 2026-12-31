@@ -53,32 +53,37 @@ type ExpiryAccessRule struct {
 // ExpiryAccessFacts is what the frame rules read of a message itself. It holds no decision, since a
 // session's access can change between the walk and its return, and no content of the message. Asks is
 // nil where the build that wrote the facts recorded none, so a reader of them cannot know what the
-// message asks.
+// message asks. With PrivateRecord the first of Projects is the project of the message's private name, which
+// alone decides who may see it, so the list must keep its order.
 type ExpiryAccessFacts struct {
 	Projects         []string           `json:"projects,omitempty"`
 	Unread           string             `json:"unread,omitempty"`
 	EdgeRules        []ExpiryAccessRule `json:"edge_rules,omitempty"`
 	Referenced       []string           `json:"referenced,omitempty"`
 	ReferencesUnread string             `json:"references_unread,omitempty"`
+	OriginFamily     string             `json:"origin_family,omitempty"`
+	PrivateRecord    bool               `json:"private_record,omitempty"`
 	Asks             *ExpiryAsks        `json:"asks,omitempty"`
 }
 
 // ExpiryAsks is what a Dispatch event asks of its reader beside the projects it is of and refers to. Unplaced says that
-// it names another session, or an item whose project it does not tell. Results are the projects that its results were
+// it names another session, or an item whose project it does not tell, and Quote that such an item is a quote. Results are the projects that its results were
 // recorded in, and Undelivered those of the event that reached no session. Neither names the event's own project, and
 // "" stands for one that the event does not tell. ResultsUnread is why the event cannot be shown without one of its
 // results, so that only a reader from whom one is hidden does not get it.
 type ExpiryAsks struct {
 	Unplaced      bool     `json:"unplaced,omitempty"`
+	Quote         bool     `json:"quote,omitempty"`
 	Results       []string `json:"results,omitempty"`
 	ResultsUnread string   `json:"results_unread,omitempty"`
 	Undelivered   []string `json:"undelivered,omitempty"`
 }
 
 func (f ExpiryAccessFacts) Equal(other ExpiryAccessFacts) bool {
-	return slices.Equal(f.Projects, other.Projects) && f.Unread == other.Unread &&
+	return slices.Equal(f.Projects, other.Projects) && f.Unread == other.Unread && f.PrivateRecord == other.PrivateRecord &&
 		slices.Equal(f.EdgeRules, other.EdgeRules) &&
 		slices.Equal(f.Referenced, other.Referenced) && f.ReferencesUnread == other.ReferencesUnread &&
+		f.OriginFamily == other.OriginFamily &&
 		f.Asks.equal(other.Asks)
 }
 
@@ -86,7 +91,7 @@ func (a *ExpiryAsks) equal(other *ExpiryAsks) bool {
 	if a == nil || other == nil {
 		return a == other
 	}
-	return a.Unplaced == other.Unplaced && slices.Equal(a.Results, other.Results) && a.ResultsUnread == other.ResultsUnread &&
+	return a.Unplaced == other.Unplaced && a.Quote == other.Quote && slices.Equal(a.Results, other.Results) && a.ResultsUnread == other.ResultsUnread &&
 		slices.Equal(a.Undelivered, other.Undelivered)
 }
 
@@ -114,6 +119,18 @@ const (
 // FrontKeyStream is the key stream of a gap that the front of the stream at streamID tells. A host shows nothing for a
 // key it has confirmed, and the last message before the front can itself be a loss, so the two never share a key.
 func FrontKeyStream(streamID string) string { return frontKeyPrefix + streamID }
+
+// StartKey is the key of the gap that a start after a loss tells where the session confirmed the stream's front, or a
+// later one, before: a client shows nothing for a key that it confirmed. made is when the start's consumer was made, and
+// the key's sequence is that time in microseconds, which a client reads exactly as a JavaScript number. The key names no
+// front, so its confirmation moves no position. A made that is not known has no key.
+func StartKey(streamID string, made time.Time) *ExpiryKey {
+	at := made.UnixMicro()
+	if at <= 0 {
+		return nil
+	}
+	return &ExpiryKey{StreamID: frontKeyPrefix + "start:" + streamID, Sequence: uint64(at)}
+}
 
 // AfterKeyStream is the key stream of a possible loss, which no message names: what followed an open set's place can
 // have left the stream before it was handed out. Under the stream's own identity it could share a key with a message

@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
@@ -42,7 +43,7 @@ func (s *server) judgeBodyDrain(ctx context.Context, q core.Queryer, caller core
 		}
 		var refusal *apicode.Refused
 		if errors.As(judged.refusal, &refusal) {
-			_, status := core.RenderCode(step.Route.Version, refusal.Code, refusal.StatusOverride)
+			_, status, _, _ := apirefusal.RenderCode(step.Route.RefusalFormForAPI(), refusal.Code, refusal.StatusOverride)
 			if bodyBoundKeepsStatus(status) {
 				return judged, nil
 			}
@@ -143,7 +144,7 @@ func (s *server) judgeDelegatedWrite(ctx context.Context, q core.Queryer, caller
 	default:
 		return layerJudgement{}, nil
 	}
-	decoded, delivery, decodeErr, err := s.delegatedWriteRefusal(ctx, q, caller.Project, caller.Actor.ID, route, step.Path, body)
+	decoded, delivery, decodeErr, err := s.delegatedWriteRefusal(ctx, q, caller.Project.Key(), caller.Actor.ID, route, step.Path, body)
 	switch {
 	case decodeErr != nil:
 		return layerJudgement{inputRefusal: decodeErr}, nil
@@ -226,11 +227,11 @@ func (s *server) judgeApproveOnlyAskAnswer(ctx context.Context, q core.Queryer, 
 	if err != nil || !found || !sees {
 		return layerJudgement{unreadable: true}, err
 	}
-	facts, err := askFacts(ctx, q, step.Path.PathValue("id"))
+	kind, err := askKind(ctx, q, step.Path.PathValue("id"))
 	if err != nil {
 		return layerJudgement{}, err
 	}
-	return layerJudgement{refusal: asking.RefuseApproveOnly(facts.Kind)}, nil
+	return layerJudgement{refusal: asking.RefuseApproveOnly(kind)}, nil
 }
 
 func (*server) judgeV2Upload(_ context.Context, _ core.Queryer, _ core.RuleCaller, step *core.RuleStep, body []byte) (layerJudgement, error) {

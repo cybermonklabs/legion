@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-func (b *Bot) stagingReadyAtConclusion(ctx context.Context, s Staging) (ready, judged bool) {
-	_, ready, judged, _ = b.notReadyAtConclusion(ctx, s, 0)
-	return ready, judged
-}
-
 func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (notReady []StagingLeft, ready, judged, pending bool) {
 	seen, found := b.latest[s.Repo]
 	if !found || seen.evaluation.Judgement <= 0 || seen.evaluation.PassAt.IsZero() || seen.evaluation.InputFingerprint == "" {
@@ -162,6 +157,11 @@ func (b *Bot) ownCIFor(ctx context.Context, repo string, pr mergewindow.PullRequ
 	if kept != nil {
 		return kept
 	}
+	return b.readOwnCI(ctx, repo, pr, head)
+}
+
+// readOwnCI reads the fact on the pull request's own ci at head, whatever its issue's readiness.
+func (b *Bot) readOwnCI(ctx context.Context, repo string, pr mergewindow.PullRequest, head string) *OwnCI {
 	return new(b.OwnCI(githubrate.WithCaller(ctx, GitHubCaller), repo, pr.Number, head, pr.BaseRef))
 }
 
@@ -182,7 +182,11 @@ func (b *Bot) readIssueResults(ctx context.Context, repo string, event bool, pr 
 	if b.Results == nil {
 		return IssueResults{}, errors.New("the bot has no issue results reader")
 	}
-	results, err := b.Results(withWindowCIServing(githubrate.WithCaller(ctx, GitHubCaller), event), pr.Rank.IssueKey, head, repo, base, pr.Number)
+	ctx = withWindowCIServing(githubrate.WithCaller(ctx, GitHubCaller), event)
+	if pr.ChecksHead == head && len(pr.FailedChecks) > 0 {
+		ctx = WithWindowCheckFailures(ctx, repo, head, pr.FailedChecks)
+	}
+	results, err := b.Results(ctx, pr.Rank.IssueKey, head, repo, base, pr.Number)
 	if err == nil && (results.StaleHead != nil || len(results.UnreadableCIRepo) > 0) {
 		attrs := []any{"repo", repo, "number", pr.Number, "issue", pr.Rank.IssueKey, "head", head}
 		if results.StaleHead != nil {
@@ -206,6 +210,13 @@ func (b *Bot) designGateReady(ctx context.Context, issue, repo string, number in
 	}
 	if !legion {
 		return true, nil
+	}
+	taskForm, ready, err := b.Stagings.TaskDesignReady(ctx, issue)
+	if err != nil {
+		return false, fmt.Errorf("read the design readiness of %s: %w", issue, err)
+	}
+	if taskForm {
+		return ready, nil
 	}
 	open, published, openPresent, err := b.Stagings.DesignGate(ctx, issue)
 	if err != nil {

@@ -19,6 +19,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 const MethodVersion = 1
@@ -202,7 +204,10 @@ type handler struct {
 	clock          deadlineClock
 	observePut     func(k int, kept bool)
 	stall          time.Duration
+	relay          string
 	pause          func(req Request)
+	maintenanceEnd context.Context
+	endMaintenance context.CancelFunc
 }
 
 type deadlineClock interface {
@@ -251,10 +256,12 @@ func newHandler(gitDir, origin string, parallel int, unchanged bool) *handler {
 		cache:       make(map[cacheKey]*list.Element),
 		stall:       defaultStall,
 	}
+	h.maintenanceEnd, h.endMaintenance = context.WithCancel(context.Background())
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("POST /v1/conflicts", h.conflicts)
 	mux.HandleFunc("POST /v1/forward-merges", h.forwardMerges)
+	mux.HandleFunc("POST /v1/file-list-bases", h.fileListBases)
 	mux.HandleFunc("POST /v1/review-comparison", h.reviewComparison)
 	mux.HandleFunc("POST /v1/staging", h.stage)
 	mux.HandleFunc("POST /v1/staging-refs/delete", h.deleteStagingRefs)
@@ -267,8 +274,6 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 const repoPattern = `^[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$`
-
-var shaRule = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
 func CheckRepo(repo string) error {
 	_, err := ParseRepo(repo)
@@ -283,8 +288,8 @@ func ParseRepo(repo string) (string, error) {
 }
 
 func parseCommit(field, sha string) (string, error) {
-	if !shaRule.MatchString(sha) {
-		return "", fmt.Errorf("%s is not a whole commit id (40 lowercase hex digits, or 64 for a SHA-256 repository)", field)
+	if !commitid.Valid(sha) {
+		return "", fmt.Errorf("%s is not a whole commit id (%s)", field, commitid.Words)
 	}
 	return sha, nil
 }

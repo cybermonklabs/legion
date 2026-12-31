@@ -22,7 +22,12 @@ type namedPersonFixture struct {
 
 func NewNamedPersonFixture(t *testing.T) namedPersonFixture {
 	t.Helper()
-	f := namedPersonFixture{AccessFixture: NewAccessFixture(t, TestServerOptions{})}
+	return NewNamedPersonFixtureOn(t, TestServerOptions{})
+}
+
+func NewNamedPersonFixtureOn(t *testing.T, options TestServerOptions) namedPersonFixture {
+	t.Helper()
+	f := namedPersonFixture{AccessFixture: NewAccessFixture(t, options)}
 	f.Issue = f.Project(t, apitest.NamedPersonProject)
 	for _, login := range []string{apitest.NamedPersonAuthor, apitest.NamedPersonSilent, apitest.NamedPersonUnlisted, apitest.NamedPersonOwnerListed, apitest.NamedPersonOwnerUnlisted} {
 		SeedMember(t, f.Database, f.Deps, login, "full", "")
@@ -140,10 +145,10 @@ func (f *namedPersonFixture) MarkdownMentionResponse(t *testing.T, version strin
 
 func (f namedPersonFixture) SeedTargets(t *testing.T) apitest.NamedPersonTargets {
 	t.Helper()
-	closed := apitest.CreatedIssue(t, "seed an issue to close", f.Send(t, http.MethodPost, "/api/v1/issues",
+	closed := apitest.CreatedIssue(t, "seed an issue to close", f.Send(t, http.MethodPost, "/api/v2/issues",
 		map[string]string{"project": apitest.NamedPersonProject, "title": "Finished work", "spec": "# Finished work"}, apitest.AccessOwner))
 	closedAsk := f.OpenAsk(t, closed.Key)
-	apitest.NamedPersonStatus(t, "close issue", f.Send(t, http.MethodPatch, "/api/v1/issues/"+closed.Key,
+	apitest.NamedPersonStatus(t, "close issue", f.Send(t, http.MethodPatch, "/api/v2/issues/"+closed.Key,
 		map[string]string{"status": "done"}, apitest.AccessOwner), http.StatusOK)
 	answered := f.OpenAsk(t, f.Issue)
 	apitest.NamedPersonStatus(t, "answer ask", f.Send(t, http.MethodPost, "/api/v1/asks/"+answered+"/answer",

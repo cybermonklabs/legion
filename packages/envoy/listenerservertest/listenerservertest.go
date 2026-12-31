@@ -77,6 +77,8 @@ type settings struct {
 	webhookSecret string
 	ciLane        bool
 	brokerURL     string
+	messageIDKey  string
+	flags         []string
 }
 
 // WithKeysFailing has the issuer answer every read of its key set with status from before the
@@ -110,6 +112,22 @@ func WithBroker(url string) Option {
 	return func(s *settings) { s.brokerURL = url }
 }
 
+// WithMessageIDKeyFile has the listener store messages under ids of the message id key in the file at
+// path.
+func WithMessageIDKeyFile(path string) Option {
+	return func(s *settings) { s.messageIDKey = path }
+}
+
+// WithLongWaits runs a build of the listener that waits for hours, not seconds, for NATS to confirm or
+// answer: a slow server then delays a test that checks none of those waits, and does not fail it. A
+// Bazel test names //packages/envoy/cmd/listener:listener_test_alone under these flags.
+func WithLongWaits() Option {
+	return func(s *settings) {
+		s.flags = []string{"-ldflags", "-X main.publishAckWaitBuild=1h0m0s -X main.consumerAckWaitBuild=2h0m0s" +
+			" -X main.storeRequestWaitBuild=2h0m0s -X main.sendRequestBudgetBuild=2h0m0s"}
+	}
+}
+
 // Server is one listener process the test started, with the NATS server and the issuer it runs
 // on.
 type Server struct {
@@ -127,11 +145,10 @@ type Server struct {
 	http    *http.Client
 }
 
-// Start starts the listener on a NATS server of its own (or WithNATSURL's), provisioned with the
-// stream and the buckets a listener copies, behind its shared token (SharedToken) and a
-// projected-token verifier over an issuer of its own that lists Dispatch's account
-// (DispatchPrincipal) alone, and returns once the listener answers /healthz healthy. The listener
-// stops when the test ends.
+// Start provisions the operator-managed buckets on a NATS server of its own (or WithNATSURL's),
+// then starts the listener with its shared token (SharedToken) and a projected-token verifier over
+// an issuer that lists Dispatch's account (DispatchPrincipal) alone. It returns once the listener
+// answers /healthz healthy. The listener stops when the test ends.
 func Start(t *testing.T, options ...Option) *Server {
 	t.Helper()
 	var set settings
@@ -148,7 +165,7 @@ func Start(t *testing.T, options ...Option) *Server {
 		_, natsURL = testnats.Start(t)
 	}
 	bustest.ProvisionURL(t, natsURL, 1)
-	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: command, Dir: listenerDir(t)})
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: command, Dir: listenerDir(t), Flags: set.flags})
 	held := cmdtest.HoldPort(t)
 	origin := "http://127.0.0.1:" + strconv.Itoa(held.Port)
 	cmd := exec.Command(binary)
@@ -168,6 +185,9 @@ func Start(t *testing.T, options ...Option) *Server {
 	}
 	if set.ciLane {
 		cmd.Env = append(cmd.Env, webhook.CILaneEnvVar+"=on")
+	}
+	if set.messageIDKey != "" {
+		cmd.Env = append(cmd.Env, bus.MessageIDKeyFileEnvVar+"="+set.messageIDKey)
 	}
 	if set.brokerURL != "" {
 		account := filepath.Join(t.TempDir(), "listener-account-token")
@@ -195,6 +215,15 @@ func Start(t *testing.T, options ...Option) *Server {
 
 // Output is what the listener has written to its standard output and error so far.
 func (s *Server) Output() string { return s.process.Output.String() }
+
+// Stop stops the listener with SIGTERM, as a deploy does, and returns once its process has exited.
+// Every Start gives its listener the same machine id, and while one runs, another on its NATS server
+// stands by and never answers healthy: a test stops the first before it starts the next.
+func (s *Server) Stop(t testing.TB) {
+	t.Helper()
+	s.process.Terminate(t)
+	s.process.WaitExit(t, "SIGTERM")
+}
 
 func listenerDir(t *testing.T) string {
 	t.Helper()
@@ -251,15 +280,6 @@ func (s *Server) LastStored(t testing.TB, subject string) listenerwire.Envelope 
 func (s *Server) Token(t testing.TB, subject string) string {
 	t.Helper()
 	return s.issuer.Mint(t, s.key, s.issuer.Claims(subject, audience))
-}
-
-// TokenUntil is Token expiring at exp, as a projected token the kubelet rewrote later is: two
-// tokens minted for one subject in one second differ only by their exp.
-func (s *Server) TokenUntil(t testing.TB, subject string, exp time.Time) string {
-	t.Helper()
-	claims := s.issuer.Claims(subject, audience)
-	claims["exp"] = exp.Unix()
-	return s.issuer.Mint(t, s.key, claims)
 }
 
 // AccountTokenFile is a file of its own holding Dispatch's token (Token of DispatchPrincipal), as

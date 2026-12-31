@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -23,15 +21,7 @@ import (
 func roleRouteListener(t *testing.T, rig *listenerRig) (http.Handler, clusterIssuer, *ciphertokentest.StubBroker, *ciphertokentest.Caller) {
 	t.Helper()
 	useDispatchPrincipal(rig.cold, rigDispatchPrincipal)
-	broker := ciphertokentest.NewStubBroker(t)
-	accountFile := filepath.Join(t.TempDir(), "listener-account-token")
-	if err := os.WriteFile(accountFile, []byte("listener-account-token\n"), 0o600); err != nil {
-		t.Fatalf("write the listener's own account token: %v", err)
-	}
-	tokens := newBrokerTokens(listenerBrokerConfig{BrokerURL: broker.Server.URL, AccountTokenFile: accountFile, Origin: listenerBrokerOrigin})
-	if err := tokens.open(t.Context(), rig.cold.client.Conn, 1); err != nil {
-		t.Fatalf("open the spent-proof bucket: %v", err)
-	}
+	tokens, broker := stubBrokerTokens(t, rig.cold.client)
 	issuer := newClusterIssuer(t)
 	listener := apiAuth(listenerAPIAuth{
 		token:    rigSharedToken,

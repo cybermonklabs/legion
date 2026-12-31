@@ -7,10 +7,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf16"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
@@ -19,7 +19,7 @@ const (
 	issueUpdate = "dispatch_issue_update"
 )
 
-func checkArguments(tool goingtools.Tool, args arguments) error {
+func checkArguments(tool goingtools.Tool, args goingtools.Arguments) error {
 	if why := objectProblem(tool.Spec.Arguments, args); why != "" {
 		return refusal("%s", why)
 	}
@@ -30,14 +30,14 @@ func checkArguments(tool goingtools.Tool, args arguments) error {
 		if _, named := args["ref"]; named {
 			return refusal("name the issue document with issue and artifact, not ref")
 		}
-		if !hasText(args.text("artifact")) && !hasText(args.text("issue")) {
+		if !hasText(args.Text("artifact")) && !hasText(args.Text("issue")) {
 			return refusal("name an issue or a document artifact")
 		}
 		if tool.Spec.Name == "dispatch_doc_edit" {
 			if _, fenced := args["precondition"]; !fenced || string(args["ops"]) == "[]" {
 				return refusal("a direct edit needs operations and a document precondition")
 			}
-		} else if !hasText(args.text("quote")) {
+		} else if !hasText(args.Text("quote")) {
 			return refusal("a suggestion needs a non-blank quote")
 		}
 		return nil
@@ -46,7 +46,7 @@ func checkArguments(tool goingtools.Tool, args arguments) error {
 	// claim/release pair. Every bound path argument names an existing item.
 	for _, route := range tool.Routes {
 		for _, name := range route.Path {
-			if name != goingtools.CallerSession && !hasText(args.text(name)) {
+			if name != goingtools.CallerSession && !hasText(args.Text(name)) {
 				return refusal("argument %q must name the target", name)
 			}
 		}
@@ -58,7 +58,7 @@ func checkArguments(tool goingtools.Tool, args arguments) error {
 				return refusal("argument %q is not allowed when planning a plain issue create", name)
 			}
 		}
-		if !hasText(args.text("title")) || !hasText(args.text("project")) {
+		if !hasText(args.Text("title")) || !hasText(args.Text("project")) {
 			return refusal("a plain issue create needs a non-blank project and title")
 		}
 	case issueUpdate:
@@ -71,7 +71,7 @@ func checkArguments(tool goingtools.Tool, args arguments) error {
 	return nil
 }
 
-func issueUpdateProblem(args arguments) error {
+func issueUpdateProblem(args goingtools.Arguments) error {
 	for _, name := range []string{"remove_external_link", "reason"} {
 		if _, named := args[name]; named {
 			return refusal("argument %q is a separate CLI operation and cannot be part of this field row", name)
@@ -83,7 +83,7 @@ func issueUpdateProblem(args arguments) error {
 		}
 	}
 	for _, name := range []string{"before", "after", "title"} {
-		if _, named := args[name]; named && !hasText(args.text(name)) {
+		if _, named := args[name]; named && !hasText(args.Text(name)) {
 			return refusal("argument %q must not be blank", name)
 		}
 	}
@@ -116,7 +116,7 @@ func issueUpdateProblem(args arguments) error {
 }
 
 // Check the generated fields in declaration order, using their actual bounds.
-func objectProblem(fields []toolspec.ToolField, args arguments) string {
+func objectProblem(fields []toolspec.ToolField, args goingtools.Arguments) string {
 	remaining := len(args)
 	for _, field := range fields {
 		value, exists := args[field.Name]
@@ -145,7 +145,7 @@ func objectProblem(fields []toolspec.ToolField, args arguments) string {
 }
 
 func valueProblem(field toolspec.ToolField, value json.RawMessage) string {
-	kind := argumentKind(value)
+	kind := goingtools.ArgumentKind(value)
 	if kind == jsontext.KindNull {
 		if field.Nullable {
 			return ""
@@ -159,11 +159,7 @@ func valueProblem(field toolspec.ToolField, value json.RawMessage) string {
 			return "must be a string"
 		}
 		if field.Min != nil || field.Max != nil {
-			units := 0
-			for _, r := range argumentText(value) {
-				units += utf16.RuneLen(r)
-			}
-			size = float64(units)
+			size = float64(text.Units16(goingtools.ArgumentText(value)))
 		}
 	case toolspec.ToolFieldNumber:
 		if kind != jsontext.KindNumber {
@@ -182,11 +178,11 @@ func valueProblem(field toolspec.ToolField, value json.RawMessage) string {
 			return "must be true or false"
 		}
 	case toolspec.ToolFieldEnum:
-		if kind != jsontext.KindString || !slices.Contains(field.Values, argumentText(value)) {
+		if kind != jsontext.KindString || !slices.Contains(field.Values, goingtools.ArgumentText(value)) {
 			return "must be one of " + strings.Join(field.Values, ", ")
 		}
 	case toolspec.ToolFieldArray:
-		items, ok := argumentList[json.RawMessage](value)
+		items, ok := goingtools.ArgumentList[json.RawMessage](value)
 		if !ok || field.Item == nil {
 			return "must be an array of declared values"
 		}
@@ -197,8 +193,8 @@ func valueProblem(field toolspec.ToolField, value json.RawMessage) string {
 			}
 		}
 	case toolspec.ToolFieldObject:
-		var object arguments
-		if kind != jsontext.KindBeginObject || json.Unmarshal(value, &object) != nil {
+		object, ok := goingtools.ArgumentObject(value)
+		if !ok {
 			return "must be an object"
 		}
 		return objectProblem(field.Fields, object)
@@ -246,17 +242,17 @@ func issueRef(text string) (int, bool) {
 	return index, true
 }
 
-func checkIssueRefs(tool goingtools.Tool, args arguments, needs []int, earlier []agentwire.PlanChange) error {
+func checkIssueRefs(tool goingtools.Tool, args goingtools.Arguments, needs []int, earlier []agentwire.PlanChange) error {
 	for _, route := range tool.Routes {
 		for _, name := range route.Path {
-			if _, ref := issueRef(args.text(name)); ref {
+			if _, ref := issueRef(args.Text(name)); ref {
 				return refusal("argument %q is the target and cannot name a new issue", name)
 			}
 		}
 	}
 	for _, name := range issueRefArguments(tool.Spec.Name) {
 		check := func(value json.RawMessage) error {
-			text := argumentText(value)
+			text := goingtools.ArgumentText(value)
 			index, ref := issueRef(text)
 			switch {
 			case !ref:
@@ -271,7 +267,7 @@ func checkIssueRefs(tool goingtools.Tool, args arguments, needs []int, earlier [
 				return nil
 			}
 		}
-		if list, ok := argumentList[json.RawMessage](args[name]); ok {
+		if list, ok := goingtools.ArgumentList[json.RawMessage](args[name]); ok {
 			for _, item := range list {
 				if err := check(item); err != nil {
 					return err

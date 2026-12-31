@@ -34,7 +34,7 @@ type dispatchListenerReplyRig struct {
 func newDispatchListenerReplyRig(t *testing.T) *dispatchListenerReplyRig {
 	t.Helper()
 	broker := ciphertokentest.NewStubBroker(t)
-	sends := newDispatchSendRig(t, nil, func(input *api.DepsInput) {
+	sends := newDispatchSendRig(t, func(input *api.DepsInput) {
 		input.BrokerTokens = apitest.StubBrokerTokens(t, broker)(input.Store)
 	}, listenerservertest.WithBroker(broker.Server.URL))
 	return &dispatchListenerReplyRig{

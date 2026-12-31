@@ -1,22 +1,23 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ComponentProps, createElement } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
-import { myInboxCountQuery, whoAmIQuery } from "../api/queries";
+import { issueQuery, myInboxCountQuery, whoAmIQuery } from "../api/queries";
 import type {
   CredentialPendingRow,
   IssueSummary,
   MyRepliesResponse,
-  Priorities,
+  PrioritiesV2,
   Project,
 } from "../api/types";
 import { useAgentWorkspace } from "../features/agent-view/agent-workspace";
 import { AgentWorkspaceNavigation } from "../features/refs/WorkspaceLink";
 import { Sidebar } from "../features/sidebar/Sidebar";
+import { prioritiesAnswer } from "./priorities-answer";
 
 function WorkspaceSidebar(props: ComponentProps<typeof Sidebar>) {
   const workspace = useAgentWorkspace(props.user.login, false);
@@ -27,18 +28,17 @@ function WorkspaceSidebar(props: ComponentProps<typeof Sidebar>) {
   );
 }
 
-function summary(parked: number, unplaced: number, written = true): Priorities {
-  return {
+function summary(parked: number, unplaced: number, written = true): PrioritiesV2 {
+  return prioritiesAnswer([], {
     ...(written
       ? {}
       : {
           empty:
             "No priority is live now, so the list is empty. Write one, then say which work advances it.",
         }),
-    priorities: [],
-    priority_work_parked: { by_priority: {}, count: parked, issues: [] },
-    work_under_no_priority: { by_project: {}, count: unplaced, issues: [] },
-  };
+    priority_work_parked: { count: parked },
+    work_under_no_priority: { count: unplaced },
+  });
 }
 
 const railSpies: { mockRestore: () => void }[] = [];
@@ -101,7 +101,7 @@ const OFF_INBOX = "/settings";
 function renderSidebar(
   pathname = OFF_INBOX,
   pending?: CredentialPendingRow[] | "unreadable",
-  priorities: Priorities = summary(0, 0, false),
+  priorities: PrioritiesV2 = summary(0, 0, false),
   unreadThreads: number | null = 0,
   waiting: number | Error = 2
 ) {
@@ -262,6 +262,37 @@ test("sidebar marks the current project", async () => {
     sidebar.getIssue.mockRestore();
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();
+  }
+});
+
+test("sidebar marks the current pinned issue on its Threads tab where the rule draws the tree or behind ?threads=1, reading no issue for it, and not on a child's Threads address", async () => {
+  window.localStorage.removeItem("dispatch.conversation.page:alice");
+  for (const [path, parent, current] of [
+    ["/issues/CORE-1/threads", null, true],
+    ["/issues/CORE-1/threads/4c9f3e12-1111-4222-8333-444444444444", null, true],
+    ["/issues/CORE-1/threads?threads=1", "CORE-0", true],
+    ["/issues/CORE-1/threads", "CORE-0", false],
+  ] as const) {
+    const sidebar = renderSidebar(path);
+    act(() =>
+      sidebar.queryClient.setQueryData(issueQuery("CORE-1").queryKey, {
+        closed_at: null,
+        key: "CORE-1",
+        parent,
+      } as never)
+    );
+    try {
+      const pinned = await screen.findByRole("link", { name: /CORE-1.*Pinned work/ });
+      if (current) expect(pinned, path).toHaveAttribute("aria-current", "page");
+      else expect(pinned, path).not.toHaveAttribute("aria-current");
+      expect(sidebar.getIssue).not.toHaveBeenCalled();
+    } finally {
+      sidebar.view.unmount();
+      sidebar.getCredentialPending.mockRestore();
+      sidebar.getIssue.mockRestore();
+      sidebar.listIssues.mockRestore();
+      sidebar.listProjects.mockRestore();
+    }
   }
 });
 
@@ -431,7 +462,9 @@ test("the rail's Priorities entry carries no number where no priority exists", a
 
   try {
     const entry = await screen.findByRole("link", { name: /^Priorities/ });
-    await waitFor(() => expect(sidebar.listPriorities).toHaveBeenCalledWith({ summary: true }));
+    await waitFor(() =>
+      expect(sidebar.listPriorities).toHaveBeenCalledWith({ limit: 0, project: [] })
+    );
     expect(entry.textContent).toBe("PrioritiesPriorities and the work under them");
   } finally {
     sidebar.view.unmount();

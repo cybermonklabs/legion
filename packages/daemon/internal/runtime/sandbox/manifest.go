@@ -114,7 +114,7 @@ var runtimeOwned = func() map[string]bool {
 
 var composed = map[string]string{
 	settingsOverlays:                "the runtime composes in every pod from the operator's own overlays and the role's own (role_config_files)",
-	runtime.SpendAttributesVariable: "the runtime composes in every pod from the operator's own attributes and the launch's issue and role",
+	runtime.SpendAttributesVariable: "the runtime composes in every pod from the operator's own attributes and the launch's issue, role, repository and experiment arms",
 }
 
 var runtimeOwnedOrComposed = func() map[string]bool {
@@ -449,6 +449,7 @@ type claudeInputs struct {
 	session string
 	resume  bool
 	mcp     string
+	servers map[string]claudelaunch.Server
 }
 
 type ompInputs struct {
@@ -535,6 +536,10 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	if !spec.PhaseCommits.Known {
 		return launch{}, refuse("the spec does not say whether %s commits in its phase (PhaseCommits), so the runtime cannot tell whether it is a review role", spec.Role)
 	}
+	if spec.AgentProgram != "" && spec.Role != claim.RoleImplementer {
+		return launch{}, refuse("the %s reads no task of its own from Dispatch, and only the %s runs its program through the launcher: order the %s without an agent program",
+			spec.Role, claim.RoleImplementer, spec.Role)
+	}
 	slot, _ := spec.Claim.Slot()
 	l := launch{spec: spec, name: r.sandboxOf(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}
 	where := r.sandboxConfig.Controller()
@@ -570,20 +575,23 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		l.codexArms = codexExperimentArms(spec.Variants)
 	}
 	if l.runsClaude() {
-		if spec.ResumeSession != "" {
+		if spec.ResumeSession != "" && spec.AgentProgram == "" {
 			return launch{}, refuse("a Claude Code claim resumes its session from its recorded transcript, never by the session id %s alone", spec.ResumeSession)
 		}
 		mcp, err := claudelaunch.MCPConfig(claudeBun, claudePluginDir, claudeConfigDir(slot))
 		if err != nil {
 			return launch{}, refuse("its Claude Code MCP configuration: %v", err)
 		}
-		l.claude = claudeInputs{legion: r.tools.Legion, session: claudelaunch.NewSessionID(), mcp: string(mcp)}
+		l.claude = claudeInputs{legion: r.tools.Legion, session: claudelaunch.NewSessionID(), mcp: string(mcp),
+			servers: claudelaunch.MCPServers(claudeBun, claudePluginDir, claudeConfigDir(slot))}
 		if spec.ResumeSessionFile != "" {
 			session, err := claudelaunch.ResumeSession(claudeConfigDir(slot), spec.ResumeSessionFile)
 			if err != nil {
 				return launch{}, refuse("%v", err)
 			}
 			l.claude.session, l.claude.resume = session, true
+		} else if spec.ResumeSession != "" {
+			l.claude.session, l.claude.resume = spec.ResumeSession, true
 		}
 	}
 	if l.runsOMP() && l.trades(r) {
@@ -1208,7 +1216,7 @@ func roleEnvironment(slot claim.Agent) []corev1.EnvVar {
 }
 
 func roleStateHome(slot claim.Agent) string {
-	return scratchRoot + "/state/" + string(slot)
+	return launcher.RoleStateHome(string(slot))
 }
 
 func claudeConfigDir(slot claim.Agent) string {

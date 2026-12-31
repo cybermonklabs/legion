@@ -20,14 +20,15 @@ A key that is already taken is refused, whoever asks.
 A limited member can work in a project they can see but cannot change its settings, even
 through a personal agent token.
 
-A project page has up to three tabs:
+The project page has these tabs.
 
-- **Issues**: the project's issues, as a List or a Board.
-- **Documents**: the project's documents that belong to no single issue. Pick or drop a file here to
-  upload it.
-- **Architecture**: the project's components and how much tracked work each has. This tab appears
-  only when the project has an architecture source, which you add in **Settings → Architecture
-  sources**.
+- **Issues** shows the project's issues as a List or a Board.
+- **Documents** holds documents that belong to the project. Pick or drop a file here to upload it.
+- **Finished** lists closed, completed issues with their recorded plan selections, elapsed time,
+  attempts, failures, fixes and ratings.
+- **Architecture** shows the project's components and how much tracked work each has. The tab
+  appears when you add an architecture source in **Settings → Architecture sources**.
+- **Access** shows who can see the project.
 
 Opening a project from the sidebar takes you to Architecture when the project has a source, and to
 Issues otherwise. When an ask in the project is waiting on you — its next move a person's, and
@@ -121,7 +122,7 @@ Only a person or the controller can resume a child after that stop or when Dispa
 Removing the `legion` label needs a person or the project's proven controller.
 With proven sessions enabled, that authority also applies to moving Legion work to Triage, Icebox, Backlog or Done, or changing its parent, including through **Unlink them**.
 The managing architect can still park its active child and move work under another issue of its own tree.
-The current managing parent can request cancellation with a recorded reason when close verification finds unfinished work and no child is open.
+A person or the current managing parent's proven architect can request cancellation with a recorded reason when close verification finds unfinished work and no direct child is open.
 To see why a Todo child has not started, read `start_wait` in `GET /api/v2/issues/{key}?include=legion`.
 When the daemon reports a hold, `start_hold_reason` gives its reason, such as `design_gate` for a hold on approval.
 
@@ -184,6 +185,8 @@ When the epic is done, the table asks first. **Reopen it too** moves the epic to
 The question lists each change it makes, and says of each issue above the epic that it stands above it, since the table may not show that issue. **Cancel** changes nothing.
 The table does not ask to reopen an open epic or an epic it has just created.
 **Finish** of an interrupted New epic or Merge refuses to move issues under an epic that has closed since.
+If the source epic is still open, the table asks Dispatch whether it can close before Merge or Finish moves any issues.
+If its checks prevent that close, the table shows Dispatch's reason and sends no changes.
 Naming and renaming an epic happen in a dialog in the page, like creating an issue.
 If a new epic may duplicate another issue, **Create anyway** is an explicit choice.
 If Dispatch created the epic but lost its answer, the table says so and leaves the selected issues in place rather than guessing the new epic's key.
@@ -249,7 +252,11 @@ lane sets the issue's own priority. A card that inherits its priority does not m
 
 Priority runs from P0, the highest, to P3. An issue with no priority shows a muted **Priority**
 tag. The badge is a picker wherever it appears: the issue header, a Board card, a List row, and an
-Inbox row. Choose it and pick a value. Closed issues cannot change priority.
+Inbox card's head band. Choose it and pick a value. Closed issues cannot change priority.
+
+The list opens on the issue's own priority, and each row shows its key: `0` to `3` pick P0 to P3 at
+once. [Priority and status lists](/legion/dispatch/keyboard/#priority-and-status-lists) has the
+other keys.
 
 An issue with no priority of its own takes the priority of the nearest issue above it that has
 one, in any project. Its badge shows that priority and the issue it comes from, such as
@@ -439,8 +446,8 @@ as an upload whose file it could not save, or had not saved yet when your sign-i
 lookup, approval or denial of a machine login
 code, because Dispatch does not write the code to the browser's storage. The sign-in page lists
 these apart, under **Leaving this page drops this. Check it after you sign in as …, and do it again
-if needed**. A stopped change that a later one replaced is listed there too, and needs nothing from
-you. Signing out asks you first,
+if needed**. A stopped change that a later one replaced is listed there too, because Dispatch no
+longer keeps it. Signing out asks you first,
 listing each change it would discard, in this tab and in your other Dispatch tabs (when a tab does
 not answer at once, it says it would also discard **any unsent changes in your other Dispatch
 tabs**), and discards nothing until Dispatch has signed you out: meanwhile none of your changes

@@ -503,14 +503,10 @@ func fixtureRows() []planRow {
 			_, err := f.st.LiveClaimsTx(ctx, tx, "legion")
 			return err
 		})),
-		one("internal/store Store.MergedHeads 1", byIssue(5), func(ctx context.Context, f *planFixture) error {
-			_, err := f.st.MergedHeads(ctx, "legion", planIssue)
-			return err
-		}),
 		one("internal/store Store.RecordClaimsTx 1",
-			scans(pgplan.Scan{Index: "claims_live", Key: []string{"project"}, Rows: planLive}, byIssueScan(3)),
+			scans(byIssueScan(3), byTokenScan(), byTokenScan()),
 			tx(func(ctx context.Context, tx pgx.Tx, f *planFixture) error {
-				_, err := f.st.RecordClaimsTx(ctx, tx, "legion", "LEGION", time.Now().UTC(), []string{"LEGION-44", "LEGION-46"})
+				_, err := f.st.RecordClaimsTx(ctx, tx, "legion", "LEGION", time.Now().UTC(), []string{"LEGION-44", "LEGION-46"}, []claim.Token{planToken})
 				return err
 			})),
 		one("internal/store Store.TreeLiveClaims 1",
@@ -641,6 +637,16 @@ func writeRows() []planRow {
 		c.Tree, c.Issue = "LEGION-48", "LEGION-48"
 		return c, nil
 	}
+	noLaunch := SavedTaskLaunch{
+		TaskLaunch:      claim.TaskLaunch{Issue: "LEGION-8", Task: "build", Attempt: "00000000-0000-4000-8000-000000000001", Launch: 1},
+		TaskLaunchProof: claim.TaskLaunchProof{TeamRun: "00000000-0000-4000-8000-000000000002", BindingID: "00000000-0000-4000-8000-000000000003"},
+	}
+	unlessCustodyChanged := func(err error) error {
+		if errors.Is(err, ErrTaskCustodyChanged) {
+			return nil
+		}
+		return err
+	}
 	return []planRow{
 		{
 			keys:   []string{"internal/store advancePhaseWork 1", "internal/store advancePhaseWork 2"},
@@ -690,6 +696,16 @@ func writeRows() []planRow {
 		one("internal/store Store.PutClaimActivity 1", byToken(), func(ctx context.Context, f *planFixture) error {
 			_, err := f.st.PutClaimActivity(ctx, planToken, 0, claim.SessionActivity{At: at})
 			return err
+		}),
+		one("internal/store Store.ClearUnstartedTaskProcess 1", byToken(), func(ctx context.Context, f *planFixture) error {
+			return unlessCustodyChanged(f.st.ClearUnstartedTaskProcess(ctx, noLaunch, 1))
+		}),
+		one("internal/store Store.FollowTaskSession 1", byToken(), func(ctx context.Context, f *planFixture) error {
+			_, err := f.st.FollowTaskSession(ctx, noLaunch)
+			return unlessCustodyChanged(err)
+		}),
+		one("internal/store Store.EndLostTaskSession 1", byToken(), func(ctx context.Context, f *planFixture) error {
+			return unlessCustodyChanged(f.st.EndLostTaskSession(ctx, noLaunch, at))
 		}),
 		one("internal/store Store.PutClaimStep 1", byToken(), func(ctx context.Context, f *planFixture) error {
 			_, err := f.st.PutClaimStep(ctx, planToken, supervise.StepRecord{At: at, Tool: "bash", CallID: "call-1", StartedAt: at})

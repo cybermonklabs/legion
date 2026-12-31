@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
 )
@@ -119,7 +120,10 @@ func normalizedKeptCopies(t *testing.T, eventIDs []int64, entry keptCopiesEntry)
 	}
 	named := strings.NewReplacer(renames...)
 	key := func(value string) string {
-		if fixed, ok := keys[value]; ok {
+		original, forwarded := strings.CutPrefix(value, contracts.RoleForwardDedupePrefix)
+		if fixed, ok := keys[original]; ok && forwarded {
+			return contracts.RoleForwardDedupePrefix + fixed
+		} else if ok {
 			return fixed
 		}
 		return named.Replace(value)
@@ -245,7 +249,7 @@ func (r *roleRig) issueMessage(t *testing.T, issue, messageID, body string) mode
 	t.Helper()
 	return appendEvent(t, r.database, r.broker, model.Event{
 		IssueKey: new(issue), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: messageID, IssueKey: new(issue), Body: body},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: messageID, IssueKey: new(issue), Body: body}},
 	})
 }
 
@@ -286,7 +290,7 @@ func TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder(t *testing
 
 	rig.awaitPublished(t, "the event of an unheld role", event)
 	kept := rig.keptCopyNamed(t, role, fmt.Sprintf("dispatch-%d", event.ID))
-	if kept.Topic != contracts.RoleTopicPrefix+role || kept.DedupeKey != fmt.Sprintf("dispatch-%d", event.ID) {
+	if kept.Topic != subjectnamestest.RoleTopic(role) || kept.DedupeKey != fmt.Sprintf("dispatch-%d", event.ID) {
 		t.Fatalf("the kept copy is topic %q dedupe key %q, want the role topic Dispatch published it on under its own key", kept.Topic, kept.DedupeKey)
 	}
 	rig.requireOneKept(t, role)
@@ -361,7 +365,7 @@ func TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey(t *testi
 		holder = "ses_mentioned_by_the_held_comment"
 		issue  = "T-1"
 	)
-	roleTopic := contracts.RoleTopicPrefix + role
+	roleTopic := subjectnamestest.RoleTopic(role)
 	route := "role:" + role
 	seedIssue(t, rig.database, issue, &route)
 	event, mentionKeys := failedRoleComment(t, rig.database, rig.broker, issue, role, failedMention{"session:" + holder, holder})
@@ -395,7 +399,7 @@ func TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey(t *test
 
 	rig.awaitPublished(t, "the comment of an unheld role", event)
 	kept := rig.keptCopyNamed(t, role, fmt.Sprintf("dispatch-%d", event.ID))
-	if kept.Topic != contracts.RoleTopicPrefix+role {
+	if kept.Topic != subjectnamestest.RoleTopic(role) {
 		t.Fatalf("the kept copy's topic is %q, want the role topic Dispatch published it on", kept.Topic)
 	}
 	if stored, err := rig.client.NextStoredMessage(testwait.Context(t), contracts.LegacyAgentSubject(second), 1); !errors.Is(err, natsgo.ErrMsgNotFound) {
@@ -527,4 +531,79 @@ func TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote(t *testing.T
 			role, onTheLane, firstKept.EventID, secondKey)
 	}
 	holdKeptCopies(t, []int64{first.ID, second.ID}, keptCopiesEntry{Copies: []contracts.Envelope{firstKept, secondKept}})
+}
+
+// requireStoredAs proves the id that stored has: the stream takes item under logical as the message it
+// holds. The listener's half of the test stores the recorded copy under that id.
+func requireStoredAs(t *testing.T, keyed *envoybustest.Client, stored envoybustest.StoredMessage, item contracts.Envelope, logical string, keep envoybustest.Keep) {
+	t.Helper()
+	if !strings.HasPrefix(stored.MsgID, "envoy.storage.v1.") {
+		t.Fatalf("%s holds a copy under the clear id %q, want an id of the message id key", stored.Subject, stored.MsgID)
+	}
+	ack, err := keyed.PublishStoredAckKeptFor(testwait.Context(t), stored.Subject, item, logical, keep)
+	if err != nil || !ack.Duplicate || ack.Sequence != stored.Sequence {
+		t.Fatalf("the stream took the copy of %s again under %q as %+v (%v), want the message %d that it holds", stored.Subject, logical, ack, err, stored.Sequence)
+	}
+}
+
+func requireKeptAs(t *testing.T, keyed *envoybustest.Client, stored envoybustest.StoredMessage, item contracts.Envelope, role string) {
+	t.Helper()
+	identity := &envoybustest.KeptCopyIdentity{Key: envoybustest.MsgIDKey(item).String(), Role: role, Attempt: 1}
+	requireStoredAs(t, keyed, stored, item, identity.LogicalID(), envoybustest.Keep{WriterCopy: identity})
+}
+
+func TestTheActualOutboxAndKeyedListenerShareKeepAndForwardSequences(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRig(t)
+	dispatch := *rig
+	dispatch.client = keyedClient(t, rig.url)
+	const keptRole, forwardRole, holder = "keyed-pair-kept", "keyed-pair-forward", "ses_keyed_pair_holder"
+	rig.claimRegisteredAt(t, forwardRole, holder, 0)
+	person := model.Actor{Kind: "user", ID: "alice"}
+	keptEvent := rig.routedEvent(t, "T-1", keptRole, person)
+	forwardEvent := rig.routedEvent(t, "T-2", forwardRole, person)
+	rig.runOutboxOn(t, dispatch.deps())
+	rig.awaitPublished(t, "the event of an unheld role", keptEvent)
+	rig.awaitPublished(t, "the event of a held role", forwardEvent)
+
+	subject := contracts.LegacyAgentSubject(holder)
+	kept, forwarded := keptLane(t, rig.client, keptRole), storedOn(t, rig.client, subject)
+	if len(kept) != 1 || len(forwarded) != 1 {
+		t.Fatalf("the outbox kept %d copies and forwarded %d, want one of each", len(kept), len(forwarded))
+	}
+	keptItem, forwardItem := envelopeOf(t, kept[0]), envelopeOf(t, forwarded[0])
+	requireKeptAs(t, dispatch.client, kept[0], keptItem, keptRole)
+	requireStoredAs(t, dispatch.client, forwarded[0], forwardItem, envoybustest.ForwardMsgID(forwardItem.DedupeKey, subject), envoybustest.Keep{})
+	holdKeptCopies(t, []int64{keptEvent.ID, forwardEvent.ID}, keptCopiesEntry{Copies: []contracts.Envelope{keptItem, forwardItem}})
+}
+
+// What the outbox does with the notice is TestAnExpiredOutboxCopyIsKeptAgainAndReachesAHolderThatClaimsTheRoleInTime.
+func TestARealKeylessListenerExpiryMakesTheKeyedOutboxKeepTheEventAgain(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRig(t)
+	dispatch := *rig
+	dispatch.client = keyedClient(t, rig.url)
+	const role = "keyed-listener-expiry"
+	route := "role:" + role
+	seedIssue(t, rig.database, "T-1", &route)
+	event := rig.issueMessage(t, "T-1", "3b2f4a6d-7c18-4a52-9e0b-1d5c7a9f2e34", "for whoever takes the role")
+	rig.runOutboxOn(t, dispatch.deps())
+	rig.awaitPublished(t, "the event of an unheld role", event)
+	first := keptLane(t, rig.client, role)
+	if len(first) != 1 {
+		t.Fatalf("role %s's kept lane holds %d copies, want the one the outbox kept", role, len(first))
+	}
+	item := envelopeOf(t, first[0])
+	requireKeptAs(t, dispatch.client, first[0], item, role)
+
+	expire(t, rig.client, role, first[0])
+	rig.broker.Publish(event)
+	again := testwait.Until(t, "the outbox to keep the event again after its copy's expiry", func() (envoybustest.StoredMessage, bool) {
+		lane := keptLane(t, rig.client, role)
+		return lane[len(lane)-1], len(lane) == 2
+	})
+	if notice := expiryNoticeOf(t, role, again); notice.Attempt != 2 || notice.SourceEventID != fmt.Sprint(event.ID) {
+		t.Fatalf("a listener without the key reads %+v from the copy kept again, want attempt 2 of event %d", notice, event.ID)
+	}
+	holdKeptCopies(t, []int64{event.ID}, keptCopiesEntry{Copies: []contracts.Envelope{item}})
 }

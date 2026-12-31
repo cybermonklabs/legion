@@ -18,14 +18,6 @@ var checkedEmbeddedMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, e
 })
 
 func CheckVersions(ctx context.Context, databaseURL string) (*pgmigrate.VersionCheck, error) {
-	return checkVersions(ctx, databaseURL, false)
-}
-
-func CheckRequiredVersions(ctx context.Context, databaseURL string) (*pgmigrate.VersionCheck, error) {
-	return checkVersions(ctx, databaseURL, true)
-}
-
-func checkVersions(ctx context.Context, databaseURL string, requiredOnly bool) (*pgmigrate.VersionCheck, error) {
 	migrations, err := checkedEmbeddedMigrations()
 	if err != nil {
 		return nil, fmt.Errorf("migrations refused: %w", err)
@@ -57,28 +49,10 @@ func checkVersions(ctx context.Context, databaseURL string, requiredOnly bool) (
 			}
 		}
 	}
-	if !requiredOnly {
-		return check, nil
-	}
-	pending := make(map[string]bool, len(check.Pending))
-	for _, name := range check.Pending {
-		pending[name] = true
-	}
-	recorded := make(map[int]bool, len(migrations))
-	for _, migration := range migrations {
-		if !pending[migration.Name] {
-			recorded[migration.Version] = true
-		}
-	}
-	var required []string
-	for _, migration := range requiredUnrecorded(migrations, recorded) {
-		required = append(required, migration.Name)
-	}
-	check.Pending = required
 	return check, nil
 }
 
-func UnappliedRequiredMigrations(ctx context.Context, tx pgx.Tx) ([]int, error) {
+func UnappliedMigrations(ctx context.Context, tx pgx.Tx) ([]int, error) {
 	migrations, err := checkedEmbeddedMigrations()
 	if err != nil {
 		return nil, fmt.Errorf("migrations refused: %w", err)
@@ -88,18 +62,10 @@ func UnappliedRequiredMigrations(ctx context.Context, tx pgx.Tx) ([]int, error) 
 		return nil, err
 	}
 	var unapplied []int
-	for _, migration := range requiredUnrecorded(migrations, recorded) {
-		unapplied = append(unapplied, migration.Version)
-	}
-	return unapplied, nil
-}
-
-func requiredUnrecorded(migrations []pgmigrate.Migration, recorded map[int]bool) []pgmigrate.Migration {
-	var required []pgmigrate.Migration
 	for _, migration := range migrations {
-		if !recorded[migration.Version] && !deferredIndexVersion(migration.Version) && !waitsForDeferredIndex(migration, recorded) {
-			required = append(required, migration)
+		if !recorded[migration.Version] {
+			unapplied = append(unapplied, migration.Version)
 		}
 	}
-	return required
+	return unapplied, nil
 }

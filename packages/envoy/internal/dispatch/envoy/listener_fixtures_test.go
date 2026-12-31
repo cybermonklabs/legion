@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/testcheckout"
@@ -27,15 +28,13 @@ var updateListenerFixtures = flag.Bool("update", false,
 const listenerFramesFixture = "packages/envoy/cmd/listener/testdata/dispatch-frames.json"
 
 type listenerFrames struct {
-	EventKeys        []string                   `json:"event_keys"`
-	MessageEventKeys []string                   `json:"message_event_keys"`
-	Frames           map[string]string          `json:"frames"`
-	Events           map[string]string          `json:"events"`
-	QueuedMessage    queuedMessage              `json:"queued_message"`
-	Requests         map[string]listenerRequest `json:"requests"`
-	Actors           map[string]string          `json:"actors"`
-	PayloadTypes     map[string]string          `json:"payload_types"`
-	Payloads         map[string]string          `json:"payloads"`
+	Frames        map[string]string          `json:"frames"`
+	Events        map[string]string          `json:"events"`
+	QueuedMessage queuedMessage              `json:"queued_message"`
+	Requests      map[string]listenerRequest `json:"requests"`
+	Actors        map[string]string          `json:"actors"`
+	PayloadTypes  map[string]string          `json:"payload_types"`
+	Payloads      map[string]string          `json:"payloads"`
 }
 
 type listenerRequest struct {
@@ -241,7 +240,7 @@ func withTextLeftOut(t *testing.T, frame string) string {
 func edgeVerdictFrames(t *testing.T) map[string]string {
 	t.Helper()
 	own := contracts.LegacyAgentSubject(frameSession)
-	privLane := contracts.RoleTopicPrefix + framePrivRole
+	privLane := subjectnames.RoleTopic(framePrivRole)
 	target := "session:" + frameSession
 	mention := map[string]any{"attempt": 1, "mode": "steer", "comment_id": frameComment, "target": target}
 	targeted := map[string]any{"attempt": 1, "mode": "steer"}
@@ -638,36 +637,14 @@ func TestTheListenersDispatchFramesAreWhatDispatchWrites(t *testing.T) {
 	t.Parallel()
 	types, payloads := listenerPayloads(t)
 	holdListenerFixture(t, listenerFramesFixture, listenerFrames{
-		EventKeys:        jsonKeysOf(reflect.TypeFor[model.Event]()),
-		MessageEventKeys: jsonKeysOf(reflect.TypeFor[model.MessageEventPayload]()),
-		Frames:           edgeVerdictFrames(t),
-		Events:           listenerEvents(t),
-		QueuedMessage:    queuedCopyMessage(),
-		Requests:         clientRequests(t),
-		Actors:           listenerActors(t),
-		PayloadTypes:     types,
-		Payloads:         payloads,
+		Frames:        edgeVerdictFrames(t),
+		Events:        listenerEvents(t),
+		QueuedMessage: queuedCopyMessage(),
+		Requests:      clientRequests(t),
+		Actors:        listenerActors(t),
+		PayloadTypes:  types,
+		Payloads:      payloads,
 	})
-}
-
-func jsonKeysOf(of reflect.Type) []string {
-	var keys []string
-	for index := range of.NumField() {
-		field := of.Field(index)
-		tag := field.Tag.Get("json")
-		name, _, _ := strings.Cut(tag, ",")
-		switch {
-		case name == "-":
-		case field.Anonymous && name == "" && field.Type.Kind() == reflect.Struct:
-			keys = append(keys, jsonKeysOf(field.Type)...)
-		case !field.IsExported():
-		case name == "":
-			keys = append(keys, field.Name)
-		default:
-			keys = append(keys, name)
-		}
-	}
-	return keys
 }
 
 func holdListenerFixture(t *testing.T, path string, want any) {

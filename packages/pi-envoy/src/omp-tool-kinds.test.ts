@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   AGENT_STREAM_TOOL_LIMITS,
   type AgentStreamToolKind,
@@ -656,6 +659,32 @@ test("the describer ends a call Oh My Pi never ran as incomplete", () => {
   });
   expect(describer.result(outcome("bash", { ...never, executed: true }))).toEqual({});
   expect(describer.result(outcome("bash", { executed: false }))).toEqual({});
+});
+
+test("the describer still gives an ask call its kind, without the question, when the form reader is missing or cannot be loaded", () => {
+  const ask = {
+    arguments: { html: `<form><label>Which branch ships? <input name="branch"></label></form>` },
+    id: "call-1",
+    name: "ask",
+  };
+  expect(ompToolDescriber({ branch: noBranch }).call(ask)).toEqual({
+    kind: "question",
+    view: { kind: "question", question: { choices: [], question: "Which branch ships?" } },
+  });
+  const readers = mkdtempSync(join(tmpdir(), "form-reader-"));
+  try {
+    writeFileSync(join(readers, "unparsed.js"), "export const askFormView = ;\n");
+    writeFileSync(join(readers, "other.js"), "export const askFormViewOf = () => undefined;\n");
+    for (const formReader of ["missing", "unparsed", "other"].map((name) => join(readers, name))) {
+      const describer = ompToolDescriber({ branch: noBranch, formReader });
+      expect({ formReader, call: describer.call(ask) }).toEqual({
+        formReader,
+        call: { kind: "question" },
+      });
+    }
+  } finally {
+    rmSync(readers, { force: true, recursive: true });
+  }
 });
 
 describe("the describer's start time for a call", () => {

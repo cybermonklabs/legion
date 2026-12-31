@@ -39,6 +39,8 @@ var ChangedAfterCursorForTest = changedAfterCursor
 
 const ChangedAfterSinceWaitForTest = changedAfterSinceWait
 
+type ClaimAnswerForTest = ClaimAnswer
+
 var ClaimBlockedByForTest = ClaimBlockedBy
 
 var CloneActorForTest = cloneActor
@@ -46,7 +48,7 @@ var CloneActorForTest = cloneActor
 // CloseDeploySampleForTest is what the read of a close holds of one repository's deploys.
 type CloseDeploySampleForTest struct {
 	Held, Implicit bool
-	Deploys        []displaymodel.Deploy
+	Deploys        []model.Deploy
 }
 
 func closeDeploySampleForTest(reads closeDeployReads, repo string) CloseDeploySampleForTest {
@@ -226,6 +228,8 @@ type JudgementFieldsForTest struct {
 
 type JudgementForTest = Judgement
 
+const KeptRefusalTextForTest = keptRefusalText
+
 var LabelFilterLimitForTest = LabelFilterLimit
 
 var LabelFoldMapForTest = LabelFoldMap
@@ -248,8 +252,6 @@ var LegionIssueStateOfForTest = legionIssueStateOf
 type LogPageForTest[T any] = LogPage[T]
 
 var NameTreeKindsForTest = nameTreeKinds
-
-var NearCopyCheckNotMadeForTest = nearCopyCheckNotMade
 
 func NewHolderLivenessForTest(f HolderLivenessFieldsForTest) *holderLiveness {
 	return &holderLiveness{fetched: f.Fetched, holder: f.Holder}
@@ -351,6 +353,8 @@ var ResolveIssueWaitsForTest = resolveIssueWaits
 type RiskTextsForTest = RiskTexts
 
 func RosterCacheBuiltSentForTest(v *RosterCache) *time.Time { return &v.built.sent }
+
+func RosterCacheFetchedForTest(v *RosterCache) *RouteRoster { return &v.fetched }
 
 func RosterCacheFetchForTest(v *RosterCache) *rosterFetch { return v.fetch }
 
@@ -455,15 +459,11 @@ var SettingsScopeForTest = SettingsScope
 
 type StatusChangeMoveForTest = StatusChangeMove
 
-type StatusChangeRecoveryForTest = StatusChangeRecovery
-
 const StatusChangeRuleSentenceForTest = StatusChangeRuleSentence
 
 var StatusGroupForTest = StatusGroup
 
 var StopCauseOfForTest = stopCauseOf
-
-type StopNoticeForTest = stopNotice
 
 const StoreRouteRosterQueryForTest = storeRouteRosterQuery
 
@@ -560,3 +560,8 @@ func VerifiedCloseDeploysForTest(read *verifiedCloseCheckRead, repo string) Clos
 func VerifiedCloseReadsExactBranchesForTest(read *verifiedCloseCheckRead) bool {
 	return read.readsExactBranches()
 }
+
+// What the tests of issues alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+type LensKindReadForTest = LensKindRead

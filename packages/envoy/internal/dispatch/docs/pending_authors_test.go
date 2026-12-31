@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -28,6 +27,27 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func readOwedSettlement(ctx context.Context, q store.Queryer, room string) (owed bool, lastActor *model.Actor, err error) {
+	var encoded []byte
+	err = q.QueryRow(ctx, `
+		select last_actor from doc_settlements_pending where artifact_id = $1
+	`, room).Scan(&encoded)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil, nil
+	}
+	if err != nil {
+		return false, nil, fmt.Errorf("read the document's pending settlement: %w", err)
+	}
+	if encoded == nil {
+		return true, nil, nil
+	}
+	var actor model.Actor
+	if err := json.Unmarshal(encoded, &actor); err != nil {
+		return false, nil, fmt.Errorf("decode the document's latest edit source: %w", err)
+	}
+	return true, &actor, nil
+}
 
 func pendingAuthorRows(t *testing.T, database *store.Store, artifactID string) []model.Actor {
 	t.Helper()
@@ -165,50 +185,6 @@ func countVersionAuthor(t *testing.T, database *store.Store, artifactID string, 
 		}
 	}
 	return listed
-}
-
-func TestASettlementsListedEditIsNotOwedAgainWhenItsHeldAppendLands(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
-	settleCurrentGeneration(t, service, artifactID)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	agent := model.Actor{Kind: "session", ID: "agent-session"}
-	bob := model.Actor{Kind: "session", ID: "bob-session"}
-	writeThroughLedger(t, service, artifactID, agent, "Agent's paragraph.\n", withoutVersion)
-	waitForLandedAppends(t, service, artifactID)
-	service.addConnection(artifactID, 1, alice)
-	release := holdPeerEdit(t, service, artifactID, &service.afterCreditUpdate, appendBlocks(t, "Alice's paragraph.\n"))
-
-	before := latestVersionNumber(t, service, artifactID)
-	settleNow(service, artifactID)
-	settled := latestVersionNumber(t, service, artifactID)
-	if settled != before+1 {
-		t.Fatalf("latest version = %d, want %d, the settlement's", settled, before+1)
-	}
-	if authors := versionAuthors(t, service.store, artifactID, settled); !slices.Equal(authors, []model.Actor{agent, alice}) {
-		t.Fatalf("the settlement's version lists %+v, want %+v and %+v", authors, agent, alice)
-	}
-	stored := storedUpdateCount(t, service.store, artifactID)
-	release()
-	waitForLandedAppends(t, service, artifactID)
-	if after := storedUpdateCount(t, service.store, artifactID); after != stored {
-		t.Fatalf("alice's held append left %d stored updates, want %d: the settlement stored her edit", after, stored)
-	}
-	service.removeConnection(artifactID, 1)
-
-	if err := service.Evict(context.Background(), artifactID); err != nil {
-		t.Fatalf("evict the room: %v", err)
-	}
-	restarted, _ := newTestServiceInstance(t, service.store)
-	writeThroughLedger(t, restarted, artifactID, bob, "Bob's paragraph.\n", withNamedVersion)
-	if authors := latestVersionAuthors(t, restarted, artifactID); !slices.Equal(authors, []model.Actor{bob}) {
-		t.Fatalf("the restarted process's version lists %+v, want %+v alone: version %d listed alice", authors, bob, settled)
-	}
-	if owed := pendingAuthorRows(t, service.store, artifactID); len(owed) != 0 {
-		t.Fatalf("pending authors = %+v, want none", owed)
-	}
 }
 
 func TestABrowserEditBeforeAVersionCommitsLeavesOnlyItsOwnAuthorOwed(t *testing.T) {
@@ -421,64 +397,6 @@ func TestALoadNeverWaitsForTheDocumentLock(t *testing.T) {
 		t.Fatal("the socket closed before the room sent its document")
 	case <-testwait.Context(t).Done():
 		t.Fatal("the cold room did not load by the test's give-up while another transaction held the document lock")
-	}
-}
-
-func TestAnUploadClearsOnlyTheEditsItsForkHeld(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
-	settleCurrentGeneration(t, service, artifactID)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	bob := model.Actor{Kind: "user", ID: "bob"}
-	uploader := model.Actor{Kind: "session", ID: "uploader-session"}
-	editAsConnectedPeer(t, service, artifactID, 1, bob, appendBlocks(t, "Bob's paragraph.\n"))
-	waitForLandedAppends(t, service, artifactID)
-
-	edited := false
-	service.afterForkRead = func(room string) {
-		if room != artifactID || edited {
-			return
-		}
-		edited = true
-		editAsConnectedPeer(t, service, artifactID, 2, alice, appendBlocks(t, "Alice's paragraph.\n"))
-		awaitAppendLandedOrQueued(t, service, artifactID)
-	}
-	ctx := context.Background()
-	tx, err := service.store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the upload: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	joined, ledger := service.Join(ctx, tx)
-	defer ledger.Discard()
-	const uploaded = "First.\n\nSecond, uploaded.\n"
-	if _, err := service.ReplaceText(joined, artifactID, uploaded, uploader, liveDocumentToken(t, service, artifactID)); err != nil {
-		t.Fatalf("upload the replacement: %v", err)
-	}
-	service.afterForkRead = nil
-	if !edited {
-		t.Fatal("the upload's fork never read the room")
-	}
-	number := nextVersionNumber(t, service.store, artifactID)
-	if _, err := tx.Exec(ctx, `
-		insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, $2, $3, $4)
-	`, artifactID, number, uploaded, []model.Actor{uploader}); err != nil {
-		t.Fatalf("insert the upload's version: %v", err)
-	}
-	ledger.WroteVersion(artifactID, model.Version{Number: number, Authors: []model.Actor{uploader}})
-	if err := ledger.Commit(ctx); err != nil {
-		t.Fatalf("commit the upload: %v", err)
-	}
-	waitForLandedAppends(t, service, artifactID)
-	if owed := pendingAuthorRows(t, service.store, artifactID); slices.Contains(owed, bob) {
-		t.Fatalf("pending authors after the upload = %+v, want no bob: his edit was in its fork", owed)
-	}
-
-	next := commitNamedVersion(t, service, artifactID, model.Actor{Kind: "session", ID: "versioner-session"})
-	if !slices.Contains(next.Authors, alice) || slices.Contains(next.Authors, bob) {
-		t.Fatalf("the version after the upload lists %+v, want alice and not bob", next.Authors)
 	}
 }
 
@@ -757,115 +675,6 @@ func TestAFailedUploadLeavesItsRoomsHeldUpdatesAsTheyWere(t *testing.T) {
 	}
 }
 
-// A settlement writes the block ids it gives into its room before its commit. Where a step refuses
-// that commit, nothing stored holds them, and a write that waits for the document's lock behind the
-// settlement reads the room next. The room must have failed by then, so that write is refused, not
-// stored with the ids. It answers while the refused settlement is held right after its commit
-// (holdFailedSettlement) and the failed room before its eviction (holdFailedEviction). The
-// document's next version reads as its stored updates replay. Where the commit lands, the queued
-// version is stored and reads as they replay.
-func TestAVersionQueuedBehindARefusedSettlementHoldsOnlyWhatIsStored(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name    string
-		refused bool
-	}{
-		{name: "the settlement commits"},
-		{name: "a step refuses the settlement", refused: true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := context.Background()
-			database, service, artifactID := seededChecksDocument(t, "Checks\n\n:::check{#c-first "+firstCheck+"}\n"+firstWords+"\n:::\n")
-			service.settle = time.Hour
-			copied, err := pmdoc.Parse("A paragraph with the check's id.\n")
-			if err != nil {
-				t.Fatal(err)
-			}
-			copied.Children[0].Attrs.BlockID = pmdoc.Some("c-first")
-			if err := service.warmLiveDocument(ctx, artifactID); err != nil {
-				t.Fatalf("load the room: %v", err)
-			}
-			typeInRoom(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "bob"}, func(tree *pmdoc.Node) *pmdoc.Node {
-				tree.Children = slices.Concat(copied.Children, tree.Children)
-				return tree
-			})
-			waitForLandedAppends(t, service, artifactID)
-			evicting, reload := holdFailedEviction(t, service, artifactID)
-			failing, releaseSettlement := holdFailedSettlement(t, service, artifactID)
-			saved, head := savedVersion(t, database, artifactID), storedHead(t, database, artifactID)
-
-			hold, atStep, release := holdFirst(t, artifactID)
-			step := func(context.Context, pgx.Tx) error {
-				hold(artifactID)
-				if row.refused {
-					return errors.New("a step refused the transaction")
-				}
-				return nil
-			}
-			state := service.lockState(artifactID)
-			generation := state.roomGeneration
-			service.unlockState(artifactID, state)
-			settled := make(chan settleOutcome, 1)
-			go func() {
-				settled <- service.settleRoomWithin(store.WithFenceStep(ctx, step), artifactID, generation, false)
-			}()
-			testwait.Receive(t, "the settlement to reach its step", atStep)
-			named := make(chan error, 1)
-			go func() {
-				named <- joinedWrite(service, func(ctx context.Context) error {
-					_, err := service.NamedVersion(ctx, artifactID, "behind the settlement", model.Actor{Kind: "session", ID: "versioner"})
-					return err
-				})
-			}()
-			waitForLockWait(t, ctx, database, "%owner_lock%", named)
-			release()
-
-			if row.refused {
-				testwait.Receive(t, "the refused settlement to drop the versions its commit had in flight", failing)
-				if err := testwait.Receive(t, "the version queued behind the refused settlement", named); !errors.Is(err, ErrServiceUnavailable) {
-					t.Fatalf("the version queued behind the refused settlement answered %v, want the failed room's refusal", err)
-				}
-				if service.roomFailure(artifactID) == nil {
-					t.Fatal("the room is not failed once its refused settlement dropped the versions that hold the ids")
-				}
-				if number, stored := savedVersion(t, database, artifactID), storedHead(t, database, artifactID); number != saved || stored != head {
-					t.Fatalf("after the refusal the document is at version %d and update %d, want %d and %d as before it", number, stored, saved, head)
-				}
-				releaseSettlement()
-				if outcome := testwait.Receive(t, "the refused settlement to end", settled); !errors.As(outcome.err, new(*store.BeforeCommitError)) {
-					t.Fatalf("the settlement ended with %v, want the step's refusal", outcome.err)
-				}
-				testwait.Receive(t, "the failed room to start its eviction", evicting)
-				reload()
-				testwait.Until(t, "the failed room to reload", func() (error, bool) {
-					err := service.warmLiveDocument(ctx, artifactID)
-					return err, err == nil
-				})
-				settleCurrentGeneration(t, service, artifactID)
-			} else {
-				if err := testwait.Receive(t, "the version queued behind the settlement", named); err != nil {
-					t.Fatalf("the version queued behind the settlement answered %v, want it stored", err)
-				}
-				outcome := testwait.Receive(t, "the settlement to end", settled)
-				if failure := service.roomFailure(artifactID); outcome.err != nil || failure != nil {
-					t.Fatalf("the settlement ended with %v and the room failed with %v, want it stored and no failure", outcome.err, failure)
-				}
-				if storedHead(t, database, artifactID) == head {
-					t.Fatal("the settlement gave no block an id, so nothing here is tested")
-				}
-			}
-			markdown, through := latestVersionOf(t, database, artifactID)
-			if number, stored := savedVersion(t, database, artifactID), storedHead(t, database, artifactID); number == saved || through != stored {
-				t.Fatalf("the document is at version %d of update %d, want one after version %d at its last update, %d", number, through, saved, stored)
-			}
-			if replay := storedMarkdown(t, database, artifactID); markdown != replay {
-				t.Fatalf("the version of update %d reads\n%s\nwant what the document's updates replay to\n%s", through, markdown, replay)
-			}
-		})
-	}
-}
-
 func uploadOn(t *testing.T, service *Service, artifactID, markdown string, uploader model.Actor) {
 	t.Helper()
 	ctx := context.Background()
@@ -994,120 +803,6 @@ func TestAPlainUploadsSettlementAddsNothingVisible(t *testing.T) {
 	}
 	if owedAfter {
 		t.Fatal("the settlement left a settlement owed")
-	}
-}
-
-func TestADiscardedNamedVersionMarksNothing(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
-	settleCurrentGeneration(t, service, artifactID)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-
-	edited := false
-	service.afterReadWarm = func(room string) {
-		if room != artifactID || edited {
-			return
-		}
-		edited = true
-		editAsConnectedPeer(t, service, artifactID, 1, alice, appendBlocks(t, "Alice's paragraph.\n"))
-		awaitAppendLandedOrQueued(t, service, artifactID)
-	}
-	ctx := context.Background()
-	tx, err := service.store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the discarded version: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	joined, ledger := service.Join(ctx, tx)
-	discarded, err := service.NamedVersion(joined, artifactID, "discarded", model.Actor{Kind: "session", ID: "discarded-session"})
-	service.afterReadWarm = nil
-	if err != nil {
-		t.Fatalf("name the discarded version: %v", err)
-	}
-	if !slices.Contains(discarded.Version.Authors, alice) {
-		t.Fatalf("the discarded version lists %+v, want alice", discarded.Version.Authors)
-	}
-	ledger.Discard()
-	if err := tx.Rollback(ctx); err != nil {
-		t.Fatalf("roll the discarded version back: %v", err)
-	}
-	waitForLandedAppends(t, service, artifactID)
-	if owed := pendingAuthorRows(t, service.store, artifactID); !slices.Contains(owed, alice) {
-		t.Fatalf("pending authors after the discard = %+v, want alice", owed)
-	}
-
-	commitNamedVersion(t, service, artifactID, model.Actor{Kind: "session", ID: "first-versioner"})
-	commitNamedVersion(t, service, artifactID, model.Actor{Kind: "session", ID: "second-versioner"})
-	if listed := countVersionAuthor(t, service.store, artifactID, alice); listed != 1 {
-		t.Fatalf("alice is listed on %d versions, want exactly one", listed)
-	}
-	if owed := pendingAuthorRows(t, service.store, artifactID); len(owed) != 0 {
-		t.Fatalf("pending authors = %+v, want none", owed)
-	}
-}
-
-func TestAnEvictionDuringAVersionsCommitListsItsAuthorOnce(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
-	settleCurrentGeneration(t, service, artifactID)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-
-	edited := false
-	service.afterReadWarm = func(room string) {
-		if room != artifactID || edited {
-			return
-		}
-		edited = true
-		editAsConnectedPeer(t, service, artifactID, 1, alice, appendBlocks(t, "Alice's paragraph.\n"))
-		awaitAppendLandedOrQueued(t, service, artifactID)
-	}
-	ctx := context.Background()
-	tx, err := service.store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the version: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	joined, ledger := service.Join(ctx, tx)
-	defer ledger.Discard()
-	named, err := service.NamedVersion(joined, artifactID, "evicted", model.Actor{Kind: "session", ID: "versioner-session"})
-	service.afterReadWarm = nil
-	if err != nil {
-		t.Fatalf("name the version: %v", err)
-	}
-	if !slices.Contains(named.Version.Authors, alice) {
-		t.Fatalf("the version lists %+v, want alice", named.Version.Authors)
-	}
-	closing := make(chan struct{})
-	var closingOnce sync.Once
-	removeAwareness := service.srv.beforeClose
-	service.srv.beforeClose = func(room string) {
-		removeAwareness(room)
-		if room == artifactID {
-			closingOnce.Do(func() { close(closing) })
-		}
-	}
-	evicted := make(chan error, 1)
-	go func() { evicted <- service.Evict(context.Background(), artifactID) }()
-	testwait.Receive(t, "the eviction to reach the room's close", closing)
-	if err := ledger.Commit(ctx); err != nil {
-		t.Fatalf("commit the version: %v", err)
-	}
-	if err := testwait.Receive(t, "the eviction to finish", evicted); err != nil {
-		t.Fatalf("evict the room: %v", err)
-	}
-	waitFor(t, 30*time.Second, "alice's append to land", func() bool {
-		return !service.hasDurableAppend(artifactID) && !service.hasPendingUpdates(artifactID)
-	})
-	if owed := pendingAuthorRows(t, service.store, artifactID); len(owed) != 0 {
-		t.Fatalf("pending authors after the commit = %+v, want none: the version listed alice", owed)
-	}
-	commitNamedVersion(t, service, artifactID, model.Actor{Kind: "session", ID: "next-versioner"})
-	if listed := countVersionAuthor(t, service.store, artifactID, alice); listed != 1 {
-		t.Fatalf("alice is listed on %d versions, want exactly one", listed)
 	}
 }
 

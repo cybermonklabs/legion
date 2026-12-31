@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -24,11 +25,12 @@ import (
 )
 
 var (
-	DocumentMissingRefusal = apicode.Refusal{Condition: apicode.DocumentMissing, Code: apicode.ArtifactNotFound}
-	BlockMissingRefusal    = apicode.Refusal{Condition: apicode.BlockMissing, Code: apicode.BlockNotFound}
-	VersionMissingRefusal  = apicode.Refusal{Condition: apicode.VersionMissing, Code: apicode.VersionNotFound}
-	IssueMissingRefusal    = apicode.Refusal{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound}
-	ProjectMissingRefusal  = apicode.Refusal{Condition: apicode.ProjectMissing, Code: apicode.ProjectNotFound}
+	DocumentMissingRefusal   = apicode.Refusal{Condition: apicode.DocumentMissing, Code: apicode.ArtifactNotFound}
+	BlockMissingRefusal      = apicode.Refusal{Condition: apicode.BlockMissing, Code: apicode.BlockNotFound}
+	VersionMissingRefusal    = apicode.Refusal{Condition: apicode.VersionMissing, Code: apicode.VersionNotFound}
+	IssueMissingRefusal      = apicode.Refusal{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound}
+	ProjectMissingRefusal    = apicode.Refusal{Condition: apicode.ProjectMissing, Code: apicode.ProjectNotFound}
+	ProjectNotCoveredRefusal = apicode.Refusal{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope}
 )
 
 var (
@@ -82,12 +84,14 @@ const ArtifactUploadPreconditionText = "To replace a document, precondition {doc
 const ArtifactUploadAnswerText = "Answers 201, artifact the artifact's row as it stands once the " +
 	"upload is stored and version the version the upload wrote, for a new artifact and for a new version alike."
 
+const DocumentLiveRefusalText = "A rebuild whose owner cannot confirm that no room is live is 409 DOCUMENT_LIVE."
+
 func ArtifactUploadRefusals(moreInput string) string {
 	return "A body that is neither JSON nor multipart is 415 JSON_CONTENT_TYPE, and an empty JSON body 400 " +
 		"INVALID_JSON; 400 ARTIFACT_INPUT (primary given, content beside a file, blank content under an existing " +
 		"document's name" + moreInput + "), ARTIFACT_KIND_MISMATCH, INVALID_ARTIFACT (no name, no " +
-		"file, a new name or key over 2692 bytes), 413 REQUEST_TOO_LARGE past 25 MB or a markdown document past 1 MiB. " +
-		"A rebuild whose owner cannot confirm that no room is live is 409 DOCUMENT_LIVE."
+		"file, a new name over " + strconv.Itoa(MaxNewArtifactNameBytes) + " bytes or a new key over " +
+		strconv.Itoa(MaxNewArtifactKeyBytes) + " bytes), 413 REQUEST_TOO_LARGE past 25 MB or a markdown document past 1 MiB."
 }
 
 func UploadBodyRefusals(more ...apicode.Refusal) []apicode.Refusal {
@@ -98,8 +102,13 @@ func UploadBodyRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		{Condition: apicode.UploadKindMismatch, Code: apicode.ArtifactKindMismatch},
 		{Condition: apicode.PreconditionMalformed, Code: apicode.InvalidPrecondition},
 		FileStoreDownRefusal,
-		DocumentLiveRefusal,
+		{Condition: apicode.UploadTextNotUTF8, Code: apicode.InvalidUTF8},
 	}, more...)
+}
+
+func DocumentUploadRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return DocumentContentRefusals(UploadBodyRefusals(append(more, DocumentLiveRefusal,
+		apicode.Refusal{Condition: apicode.UploadTextHoldsNUL, Code: apicode.NULCharacter})...)...)
 }
 
 var V2ArtifactList = ListBoundsForAPI{}
@@ -154,17 +163,30 @@ func NewArtifactV2(ctx context.Context, artifact model.Artifact, head ArtifactHe
 	return row
 }
 
-func (s *Server) ArtifactRowsV2(ctx context.Context, r *http.Request, artifacts []model.Artifact, heads map[string]ArtifactHead, include ArtifactV2Include) ([]ArtifactV2, error) {
+// ArtifactRowV2 is ArtifactRowsV2 for the one artifact that is the whole answer.
+func (s *Server) ArtifactRowV2(ctx context.Context, r *http.Request, artifact model.Artifact, heads map[string]ArtifactHead, include ArtifactV2Include) (ArtifactV2, error) {
+	rows, err := s.ArtifactRowsV2(ctx, r, []model.Artifact{artifact}, heads, include, func(int) string { return "" })
+	if err != nil {
+		return ArtifactV2{}, err
+	}
+	return rows[0], nil
+}
+
+// ArtifactRowsV2 reads artifacts as /api/v2 shows them. A read at a past time names what it leaves
+// out of a row by the row's JSON pointer in the answer, which at gives.
+func (s *Server) ArtifactRowsV2(ctx context.Context, r *http.Request, artifacts []model.Artifact, heads map[string]ArtifactHead, include ArtifactV2Include, at func(index int) string) ([]ArtifactV2, error) {
 	rows := make([]ArtifactV2, len(artifacts))
 	var textRows []int
-	var ids []string
+	var ids, places []string
 	if include.text {
 		textRows = make([]int, 0, len(artifacts))
 		ids = make([]string, 0, len(artifacts))
+		places = make([]string, 0, len(artifacts))
 	}
 	for index := range artifacts {
 		row := &rows[index]
 		*row = NewArtifactV2(ctx, artifacts[index], heads[artifacts[index].ID])
+		ApprovalAtTheCut(ctx, artifacts[index].Approval, at(index))
 		if row.Kind != "doc" || row.DeletedAt != nil {
 			continue
 		}
@@ -172,8 +194,9 @@ func (s *Server) ArtifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 		case include.text:
 			textRows = append(textRows, index)
 			ids = append(ids, row.ID)
+			places = append(places, at(index))
 		case include.blocks:
-			blocks, err := s.documentBlocks(ctx, row.ID)
+			blocks, err := s.documentBlocks(ctx, row.ID, at(index)+"/blocks")
 			if err != nil {
 				return nil, err
 			}
@@ -182,7 +205,7 @@ func (s *Server) ArtifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 	}
 	if len(textRows) > 0 {
 		// kept for one release: stored-ask-state
-		texts, err := s.documentTexts(ctx, ids, include.blocks, !readsAsks(r))
+		texts, err := s.documentTexts(ctx, ids, places, include.blocks, !readsAsks(r))
 		if err != nil {
 			return nil, err
 		}
@@ -264,7 +287,7 @@ func (s *Server) AnswerArtifactList(w http.ResponseWriter, r *http.Request, list
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	items, err := s.ArtifactRowsV2(ctx, r, artifacts, heads, ArtifactIncludeOf(include))
+	items, err := s.ArtifactRowsV2(ctx, r, artifacts, heads, ArtifactIncludeOf(include), asof.ElementsOf("/items"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -333,11 +356,11 @@ func (s *Server) uploadRowV2(ctx context.Context, q Queryer, r *http.Request, ar
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.ArtifactRowsV2(ctx, r, []model.Artifact{artifact}, heads, ArtifactV2Include{})
+	row, err := s.ArtifactRowV2(ctx, r, artifact, heads, ArtifactV2Include{})
 	if err != nil {
 		return nil, err
 	}
-	return ArtifactUploadV2{Artifact: rows[0], Version: version}, nil
+	return ArtifactUploadV2{Artifact: row, Version: version}, nil
 }
 
 type ArtifactUploadV2 struct {
@@ -365,4 +388,8 @@ func formUploadInput(body JsonArtifactUpload, file *UploadFile) (artifactUploadI
 		Supplied:     body.Actor,
 		file:         true,
 	}, nil
+}
+
+func V2DocumentIDs() *IdRoute {
+	return &IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound}
 }

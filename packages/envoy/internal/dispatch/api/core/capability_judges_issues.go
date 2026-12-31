@@ -21,10 +21,23 @@ var (
 )
 
 func IssueWriterOf(ctx context.Context, q Queryer, caller RuleCaller, supplied *model.Actor) (IssueWriter, error) {
+	return writerOf(ctx, q, caller, supplied, SessionActorOf)
+}
+
+// WriterOrPersonOf is IssueWriterOf for a call that decides later whether the caller's person writes
+// instead, and refuses a session with too long an id where that session writes.
+func WriterOrPersonOf(ctx context.Context, q Queryer, caller RuleCaller, supplied *model.Actor) (IssueWriter, error) {
+	return writerOf(ctx, q, caller, supplied, sessionActorOfAnyLength)
+}
+
+func writerOf(
+	ctx context.Context, q Queryer, caller RuleCaller, supplied *model.Actor,
+	session func(context.Context, Queryer, model.Actor, *model.Actor) (model.Actor, error),
+) (IssueWriter, error) {
 	actor := caller.Actor
 	if !caller.Human {
 		var err error
-		if actor, err = SessionActorOf(ctx, q, caller.Actor, supplied); err != nil {
+		if actor, err = session(ctx, q, caller.Actor, supplied); err != nil {
 			return IssueWriter{}, err
 		}
 	}
@@ -95,12 +108,8 @@ func (s *Server) JudgeIssueWrite(ctx context.Context, q Queryer, caller RuleCall
 	if _, err := planBoardMove(ctx, q, call); err != nil {
 		return nil, err
 	}
-	if read.waits.Provided || read.changesBlockers || read.parentProvided || read.priorityProvided || input.RefuseOpenForeignChildren {
-		project, _, err := IssueProject(ctx, q, key)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := foreignDependencyTargets(ctx, q, project, callerProject, read.targets, read.parentKey); err != nil {
+	if read.writesGraph(input) {
+		if err := RefuseUnseenDependencies(ctx, q, callerProject, read.targets, read.parentKey); err != nil {
 			return nil, err
 		}
 	}
@@ -274,7 +283,7 @@ func (s *Server) JudgeIssueWrite(ctx context.Context, q Queryer, caller RuleCall
 		if read.parentProvided {
 			return atCall(parentWaitPathAtCall()), nil
 		}
-		if err := assertBlockersLeaveNoWaitPath(ctx, q, key, blockers); err != nil {
+		if err := assertBlockersLeaveNoWaitPath(ctx, q, nil, key, blockers); err != nil {
 			return nil, err
 		}
 	}
@@ -339,13 +348,9 @@ func (s *Server) CloseChecksAtCall(ctx context.Context, q Queryer, key string, e
 	if read.inputs.artifact == "" {
 		return nil, nil
 	}
-	version, err := approvedVerificationVersion(ctx, q, read.inputs.artifact)
-	if err != nil {
-		return nil, err
-	}
 	const outside = "the close's check results read GitHub-derived state (deploys, default branches, " +
 		"commit attribution and CI discovery) on the call's own pool, which only the call reads"
-	if version != 0 {
+	if version := read.inputs.approvedVersion; version != 0 {
 		checks, err := ApprovedCheckBlocks(ctx, q, read.inputs.artifact, version, "", nil)
 		if err != nil {
 			return nil, err
@@ -461,7 +466,7 @@ func (s *Server) judgeIssueCreate(ctx context.Context, q Queryer, caller RuleCal
 func (s *Server) judgeIssueCreateWrite(ctx context.Context, q Queryer, writer IssueWriter, input CreateIssueInput, create issueCreate) (*RuleAtCall, error) {
 	parentKey, waits, callerProject := create.parentKey, create.waits, writer.CallerProject
 	if len(waits.targets) > 0 || parentKey != "" {
-		if _, err := foreignDependencyTargets(ctx, q, input.Project, callerProject, waits, parentKey); err != nil {
+		if err := RefuseUnseenDependencies(ctx, q, callerProject, waits, parentKey); err != nil {
 			return nil, err
 		}
 	}
@@ -503,7 +508,7 @@ func (s *Server) judgeIssueCreateWrite(ctx context.Context, q Queryer, writer Is
 			return RuleAtCallOf(apicode.DependencyCycle,
 				"the write checks the wait path of its blockers through the parent link it writes, which only the write itself reads"), nil
 		}
-		if err := assertBlockersLeaveNoWaitPath(ctx, q, key, waits.targets); err != nil {
+		if err := assertBlockersLeaveNoWaitPath(ctx, q, nil, key, waits.targets); err != nil {
 			return nil, err
 		}
 	}

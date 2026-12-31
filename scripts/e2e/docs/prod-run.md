@@ -16,6 +16,7 @@ Use a clean checkout of that commit for `legion` (`packages/daemon`, `./cmd/legi
 Build those and `dev-oidc-issuer` with the Go version declared in the checkout and with Go build information enabled.
 Add only `packages/daemon/internal/daemon/prod_run_live_test.go` from the rig to that checkout and build `driver` with `go -C packages/daemon test -c -buildvcs=true -tags e2e -o "$KIT/driver" ./internal/daemon`.
 The driver build, unlike the two service builds, then has `vcs.modified=true`; the daemon code compiled into the driver comes from the specified main commit.
+That commit is older than the nats-server stamp rule and holds no `packages/envoy/scripts/nats-server-stamp.sh`, so the driver takes no stamp flags.
 Build `envoy-listener` and render `grants.json` at the checkout's two pins with the commands in [the shared rig](lib/live-rig.md).
 Do not replace the pinned listener with the build of Dispatch.
 

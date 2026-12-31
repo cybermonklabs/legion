@@ -81,8 +81,9 @@ func TestTheReviewHeadMigrationCarriesNoWayBackAndARollbackKeepsEveryReviewOfEit
 		t.Fatalf("the way back of %d = %q, %v; want none: the migration carries no way back", reviewHeadsSHA256Version, block, err)
 	}
 	through := migrations.ExplicitNonMergingTasks
-	if applied := migrateThrough(t, store, through); applied != 1 {
-		t.Fatalf("migrate through explicit non-merging tasks applied %d migrations, want this one", applied)
+	above := len(migrationsThrough(t, through)) - len(migrationsThrough(t, reviewHeadsSHA256Version))
+	if applied := migrateThrough(t, store, through); applied != above {
+		t.Fatalf("migrate through explicit non-merging tasks applied %d migrations, want the %d above the review-head widening", applied, above)
 	}
 	if got := timesRecorded(t, store, through); got != 1 {
 		t.Fatalf("before the rollback %d is recorded %d times, want 1", through, got)

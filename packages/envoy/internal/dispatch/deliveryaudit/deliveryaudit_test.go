@@ -38,6 +38,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/roleresolution"
@@ -87,7 +89,7 @@ func (r *recorder) Request(_ string, item contracts.Envelope, _ envoybustest.Req
 
 // PublishStoredAsync takes a role route kept on the role's kept lane, recording the envelope,
 // whose topic is still the role's.
-func (r *recorder) PublishStoredAsync(_ string, item contracts.Envelope, _ string) <-chan error {
+func (r *recorder) PublishStoredAsync(_ string, item contracts.Envelope, _ string, _ *envoybustest.KeptCopyIdentity) <-chan error {
 	return r.PublishAsync(item)
 }
 
@@ -501,7 +503,7 @@ func (r *rig) expectAddressedAsRecorded(t *testing.T, row map[string]string) {
 	if session, ok := strings.CutPrefix(row["target"], "session:"); ok {
 		subject = contracts.LegacyAgentSubject(session)
 	} else if role, ok := strings.CutPrefix(row["target"], "role:"); ok {
-		subject = contracts.RoleTopicPrefix + role
+		subject = subjectnamestest.RoleTopic(role)
 	}
 	want := fmt.Sprint(subject != "" && slices.Contains(recorded, subject))
 	if row["addressed"] != want {
@@ -980,6 +982,7 @@ func TestTheTraceWritesItsFiveSectionsInOrder(t *testing.T) {
 // state that was taken back.
 func TestTheTraceStatesAnAskAsAReadOfItDoes(t *testing.T) {
 	r := newRig(t)
+	facts.LetRowsDiffer(t, r.database.Pool)
 	r.call(t, http.MethodPost, "/api/v1/projects", "alice", "", map[string]any{"key": "ACME", "name": "Acme"}, http.StatusCreated)
 	issue, _ := createIssue(t, r, "ACME", "Ask", "An ask.\n")
 	ctx := context.Background()

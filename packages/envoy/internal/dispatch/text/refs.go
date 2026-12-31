@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 )
 
 // referenceEnd is every character that ends a reference: whitespace (the Unicode space separators
@@ -59,23 +61,23 @@ func ReferenceSpans(body string) [][]int {
 	return spans
 }
 
-// IssueNumberShape is an issue key's number: from 1 up, with no leading zero, as Dispatch numbers
-// its issues.
-const IssueNumberShape = `[1-9][0-9]*`
+// IssueKeyShape matches an issue key without anchors.
+const IssueKeyShape = keyshape.IssueKeyShape
 
-// IssueKeyShape is an issue's key as Dispatch writes one, unanchored: a project key of two to ten
-// capital letters and digits, a letter first, a hyphen and its number (IssueNumberShape). Go's
-// regular expressions and Postgres's read it alike, so a Postgres pattern takes it as it is
-// (api's duplicateTitleKeyPattern); and lower-casing its text changes its letters alone, so the
-// lower-cased text matches a key lower-cased (api's duplicateIssueKeyLexeme).
-const IssueKeyShape = `[A-Z][A-Z0-9]{1,9}-` + IssueNumberShape
+var issueKeyPattern = regexp.MustCompile(`^` + keyshape.IssueKeyShape + `$`)
+var issueKeyPrefixPattern = regexp.MustCompile(`^` + keyshape.IssueKeyShape)
 
-var issueKeyPattern = regexp.MustCompile(`^` + IssueKeyShape + `$`)
-
-// IsIssueKey reports whether key is a whole issue key as Dispatch writes one (IssueKeyShape).
+// IsIssueKey reports whether key is a whole issue key as Dispatch writes one.
 func IsIssueKey(key string) bool { return issueKeyPattern.MatchString(key) }
 
-var projectKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
+func IssueKeyPrefix(s string) int {
+	return len(issueKeyPrefixPattern.FindString(s))
+}
+
+var projectKeyPattern = regexp.MustCompile(keyshape.ProjectKeyPattern)
+
+func IsProjectKey(key string) bool { return projectKeyPattern.MatchString(key) }
+
 var artifactSlugPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
 // versionPattern is a document version as a reference writes one: a positive decimal, with no sign
@@ -633,15 +635,7 @@ func countIn(s, substr string) int {
 	return strings.Count(s, substr)
 }
 
-// trimmedBytes counts what trimWork answers.
 var trimmedBytes atomic.Uint64
-
-// trimWork is how many bytes trimReference has read, in all, since the process started: each
-// span once for each parenthesis count it makes, and every byte its walk back steps over. It is
-// what holds the trim to one pass over a closing run (TestExtractTrimsALongClosingRunInLinearTime),
-// where a trim that counted the parentheses again for every byte it dropped read a 1 MiB run in 13
-// to 26 seconds.
-func trimWork() uint64 { return trimmedBytes.Load() }
 
 // ReferenceAt is the reference that starts at offset of body, cut as Extract cuts one: the span of
 // the reference grammar there (referencePattern), cut where a link's address ends and less what

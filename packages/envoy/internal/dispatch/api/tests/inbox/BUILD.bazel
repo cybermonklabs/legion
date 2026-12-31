@@ -6,27 +6,8 @@ load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skip
 go_test(
     name = "inbox_test",
     size = "medium",  # keep
-    srcs = [
-        "command_receipt_inbox_test.go",
-        "inbox_approval_gate_test.go",
-        "inbox_counts_test.go",
-        "inbox_dismiss_race_test.go",
-        "inbox_dismiss_test.go",
-        "inbox_dismissed_narrowing_test.go",
-        "inbox_dismissed_scale_plan_test.go",
-        "inbox_dismissed_scale_seed_test.go",
-        "inbox_dismissed_scale_test.go",
-        "inbox_read_test.go",
-        "inbox_rows_test.go",
-        "inbox_test.go",
-        "inbox_thread_type_test.go",
-        "main_test.go",
-        "seen_target_test.go",
-        "thread_followers_test.go",
-        "thread_page_etag_test.go",
-        "thread_page_walk_test.go",
-        "thread_pages_test.go",
-    ],
+    # keep
+    srcs = [],
     args = skipped_tests(),  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/tests/inbox/inbox_test.tsv",  # keep
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -36,6 +17,7 @@ go_test(
     ) + API_DATA,  # keep
     deadline = 300,  # keep
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
     shared_inner = True,  # keep
@@ -51,10 +33,13 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/access",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/api/apitest/testserver",
+        "//packages/envoy/internal/dispatch/api/conversations",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/inbox",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asks/routes",
         "//packages/envoy/internal/dispatch/displaymodel",
@@ -64,12 +49,15 @@ go_test(
         "//packages/envoy/internal/dispatch/model/payloadcases",
         "//packages/envoy/internal/dispatch/outbox/threadreach",
         "//packages/envoy/internal/dispatch/platform/apiform",
+        "//packages/envoy/internal/dispatch/platform/threadpage",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/facts",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
+        "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
     ],

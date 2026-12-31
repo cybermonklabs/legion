@@ -24,11 +24,9 @@ const (
 )
 
 type dispatchFrames struct {
-	EventKeys        []string          `json:"event_keys"`
-	MessageEventKeys []string          `json:"message_event_keys"`
-	Frames           map[string]string `json:"frames"`
-	Events           map[string]string `json:"events"`
-	QueuedMessage    struct {
+	Frames        map[string]string `json:"frames"`
+	Events        map[string]string `json:"events"`
+	QueuedMessage struct {
 		TargetSession  string                 `json:"target_session"`
 		IdempotencyKey string                 `json:"idempotency_key"`
 		Source         string                 `json:"source"`

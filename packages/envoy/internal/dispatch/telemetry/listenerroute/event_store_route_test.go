@@ -164,7 +164,7 @@ func oneRecordThroughTheListener(t *testing.T, part int) {
 	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
 	store.Migrate(t)
 	store.GrantReaders(t)
-	listener := listenerservertest.Start(t, listenerservertest.WithNATSURL(store.NATSURL), listenerservertest.WithGitHubWebhook(githubWebhookSecret), listenerservertest.WithCILane())
+	listener := listenerservertest.Start(t, listenerservertest.WithNATSURL(store.NATSURL), listenerservertest.WithGitHubWebhook(githubWebhookSecret), listenerservertest.WithCILane(), listenerservertest.WithLongWaits())
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the listener's output:\n%s", listener.Output())
@@ -770,8 +770,8 @@ func (l *listenerSender) requireIdempotencyControl(t *testing.T, store *telemetr
 
 func (l *listenerSender) requireUncapturedRefused(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
-	topic := "notifications.envoy.refused_message_end.ses_" + rand.Text()
-	publish := telemetrytest.Publish{Route: "listener-publish", Topic: topic, Message: "refused message end", DedupeKey: "event-store-uncaptured", Payload: json.RawMessage(`{}`), Path: "uncaptured"}
+	topic := "notifications.uncaptured." + rand.Text()
+	publish := telemetrytest.Publish{Route: "listener-publish", Topic: topic, Message: "a message no stream subject captures", DedupeKey: "event-store-uncaptured", Payload: json.RawMessage(`{}`), Path: "uncaptured"}
 	status, answer := l.postPublish(t, publishRequest(t, publish, ""))
 	t.Logf("POST /v1/messages/publish to %s answered %d %s", topic, status, strings.TrimSpace(answer))
 	if status != http.StatusBadRequest || !strings.Contains(answer, "no stream subject captures") {
