@@ -221,7 +221,10 @@ def redact(source, target):
         if len(head) < len(ZSTD) and source.endswith('.zst'):
             raise RuntimeError(f'{len(head)} bytes, shorter than a zstd header, so not finished')
         with open(target, 'wb') as out:
-            if head != ZSTD:
+            # zstd also reads a file that starts with a skippable frame (magic 0x184D2A50 to 0x184D2A5F), and a .zst name says
+            # the file is zstd: such a file is decoded too, and a file that zstd cannot decode stays private.
+            skippable = len(head) == len(ZSTD) and head[0] & 0xF0 == 0x50 and head[1:] == b'\x2a\x4d\x18'
+            if head != ZSTD and not skippable and not source.endswith('.zst'):
                 pending, ended = [head], len(head) < len(ZSTD)
                 stream(lambda size: pending.pop() if pending else b'' if ended else os.read(fd, size), out.write, True)
             else:

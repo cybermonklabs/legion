@@ -676,28 +676,48 @@ done
 check "control: both stopped commands ended as stopped ones" \
   "$(is "$(cat "$work"/marked-*-stopped-test/ci-build-and-test/test.exit | grep -cx 8)" 2)"
 
-echo "A record step whose replacement is stopped midway, or fails before it starts, uploads no file that it did not check:"
-for stop in killed failed; do
-  run_dir=$work/scrub-$stop
+echo "A record step whose check is stopped midway, fails before it starts, cannot put a checked copy in place, or never"
+echo "runs, uploads no file that it did not check:"
+for stop in killed failed blocked stopped-before; do
+  run_dir=$work/check-$stop
   mkdir -p "$run_dir/bazel-bep/test-reports"
   printf '{"a":1}\n' > "$run_dir/bazel-bep/a.json"
   printf '{"m":"%s"}\n' "$token_marker" > "$run_dir/bazel-bep/m.json"
-  # killed: $work/kill/zstd kills the replacement when it reads this log, before the last file.
+  # killed: $work/kill/zstd kills the check when it reads this log, after a.json and m.json.
   printf 'spawn %s\n' "$marked_url" | zstd -qc > "$run_dir/bazel-bep/x-exec.binpb.zst"
   printf '{"z":"%s"}\n' "$(sed 's/=/\\u003d/g' <<< "$marked_url")" > "$run_dir/bazel-bep/test-reports/z.json"
-  stopper=$work/kill
-  if [[ $stop == failed ]]; then stopper=$work/stop; fi
-  env PATH="$stopper:$work/bin:$PATH" RUNNER_TEMP="$run_dir" TESTED_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa "${marked[@]}" \
+  stopper=$work/bin
+  case $stop in
+    killed) stopper=$work/kill ;;
+    failed) stopper=$work/stop ;;
+    # A directory where m.json's checked copy goes.
+    blocked) mkdir -p "$run_dir/bazel-bep-checked/m.json" ;;
+  esac
+  env PATH="$work/bin:$PATH" RUNNER_TEMP="$run_dir" TESTED_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa "${marked[@]}" \
     bash "$script_dir/ci-build-and-test.sh" record github-actions example/fixture/1/1/ci > "$run_dir/record.out" 2>&1 || :
-  held=$(find "$run_dir" -maxdepth 1 -type d -name 'bazel-bep.unchecked.*')
-  check "$stop: the step says the replacement failed" "$(is "$(grep -c '^::error::scrub_records failed' "$run_dir/record.out")" 1)"
-  check "$stop: control: the files it did not check are held, and they hold the markers" "$(is "$(
-    holding "$held" "$token_marker"):$(holding "$held" "$url_marker")" "$([[ $stop == killed ]] && echo 0:2 || echo 1:2)")"
-  check "$stop: no uploaded file holds the token or the URL" \
-    "$(is "$(holding "$run_dir/bazel-bep" "$token_marker"):$(holding "$run_dir/bazel-bep" "$url_marker")" 0:0)"
+  check_status=none
+  if [[ $stop != stopped-before ]]; then
+    check_status=0
+    env PATH="$stopper:$work/bin:$PATH" RUNNER_TEMP="$run_dir" "${marked[@]}" \
+      bash "$script_dir/ci-build-and-test.sh" check-records > "$run_dir/check.out" 2>&1 || check_status=$?
+  fi
+  held=$run_dir/bazel-bep uploaded=$run_dir/bazel-bep-checked
+  check "$stop: control: the record ran" "$(is "$([[ -f $held/ci-failed-targets.json || -f $uploaded/ci-failed-targets.json ]] && echo 1)" 1)"
+  check "$stop: check-records ends as the stop makes it end" "$(is "$check_status" "$(
+    case $stop in killed) echo 137 ;; failed) echo 124 ;; blocked) echo 1 ;; stopped-before) echo none ;; esac)")"
+  if [[ $stop == blocked ]]; then
+    check "blocked: the step names the file it left out" \
+      "$(is "$(grep -c '^::error::m.json is left out of the upload' "$run_dir/check.out")" 1)"
+  fi
+  check "$stop: control: the files it did not check stay, and they hold the markers" "$(is "$(
+    holding "$held" "$token_marker"):$(holding "$held" "$url_marker")" "$(
+    case $stop in killed) echo 0:2 ;; blocked) echo 1:0 ;; *) echo 1:2 ;; esac)")"
+  check "$stop: the upload holds the files it checked, and neither the token nor the URL" "$(is "$(
+    find "$uploaded" -type f -name '*.json' -not -name 'ci-failed-*' 2> /dev/null | wc -l):$(
+    holding "$uploaded" "$token_marker"):$(holding "$uploaded" "$url_marker")" "$(
+    case $stop in killed) echo 2:0:0 ;; blocked) echo 2:0:0 ;; *) echo 0:0:0 ;; esac)")"
 done
-check "killed: the files it checked before the stop are uploaded" \
-  "$(is "$(cd "$work/scrub-killed/bazel-bep" && ls a.json m.json 2> /dev/null | wc -l)" 2)"
+check "stopped-before: no upload directory" "$(is "$([[ -e $work/check-stopped-before/bazel-bep-checked ]] && echo yes)" '')"
 
 echo "A sign-in lists the identity request for publish, which replaces it as it is and as JSON writers escape it:"
 run BUILD_SERVICE="$secret" "${marked[@]}"
@@ -709,10 +729,29 @@ printf '{"args":["--client_env\\u003dACTIONS_ID_TOKEN_REQUEST_TOKEN\\u003d%s","%
 check "control: the event file holds each marker in each form" "$(is "$(grep -o -e "$token_marker" -e "$url_marker" \
   "$runner/build-service/raw/bep.json" | sort | uniq -c | tr '\n' ' ' | tr -s ' ')" " 4 idtoken-9c2d 1 request-token-5e1f ")"
 marked_size=$(wc -c < "$runner/build-service/raw/bep.json")
+# A log that starts with a skippable frame, which zstd passes over, and the URL in it and in the first block of the
+# frame after it. The frame's literals are Huffman-coded (most are a or b), so its bytes do not hold the URL as it
+# is, and its later blocks keep the first one whole if the end of the file is masked as plain text.
+python3 -I - "$marked_url" "$runner/build-service/raw/skip-exec.binpb" << 'PY'
+import random, subprocess, sys
+url, path = sys.argv[1:]
+payload = f'skipped {url}\n'.encode()
+rng = random.Random(7)
+filler = ''.join(rng.choice('ab') for _ in range(1 << 19))
+frame = subprocess.run(['zstd', '-qc'], input=f'spawn {url}\n{filler}\n'.encode(), capture_output=True, check=True).stdout
+with open(path, 'wb') as out:
+    out.write(b'\x50\x2a\x4d\x18' + len(payload).to_bytes(4, 'little') + payload + frame)
+PY
+check "control: zstd reads the URL in the log, and its frame does not hold it as it is" "$(is "$(
+  zstd -dqc -- "$runner/build-service/raw/skip-exec.binpb" | grep -c -e "$url_marker"):$(
+  tail -c +$((8 + 9 + ${#marked_url} + 1)) "$runner/build-service/raw/skip-exec.binpb" | grep -ac -e "$url_marker")" 1:0)"
 publish_status=0
 RUNNER_TEMP="$runner" bash "$script" publish "$runner/published" > /dev/null 2>&1 || publish_status=$?
 check "publish exits 0, and the published file keeps its size and holds neither the token nor the URL" "$(is "$publish_status:$(
   wc -c < "$runner/published/bep.json"):$(holding "$runner/published" "$token_marker"):$(holding "$runner/published" "$url_marker")" \
   "0:$marked_size:0:0")"
+check "publish decodes the log that starts with a skippable frame, and zstd reads the published log whole" "$(is "$(
+  [[ -s $runner/published/skip-exec.binpb ]] && echo 1):$(grep -ac -e "$url_marker" "$runner/published/skip-exec.binpb"):$(
+  zstd -tq -- "$runner/published/skip-exec.binpb" 2> /dev/null && echo whole)" 1:0:whole)"
 
 summary "build-service.sh signs in, skips with a reason, and publishes only redacted files"

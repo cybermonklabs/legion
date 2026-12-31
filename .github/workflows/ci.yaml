@@ -1154,17 +1154,25 @@ jobs:
         env:
           CI_TEST_HEAD: ${{ github.event.pull_request.head.sha || github.event.after }}
         run: |
-          if [[ -f "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" ]]; then
-            bash "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB${LEGION_REPORT_SUFFIX:-}"
+          recorder="$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
+          status=0
+          if [[ -f "$recorder" ]]; then
+            bash "$recorder" record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB${LEGION_REPORT_SUFFIX:-}" || status=$?
           elif [[ ! -f "$RUNNER_TEMP/bazel-bep/bep.json" && -f "$RUNNER_TEMP/bazel-bep/build.json" ]]; then
             mv -- "$RUNNER_TEMP/bazel-bep/build.json" "$RUNNER_TEMP/bazel-bep/bep.json"
           fi
+          if [[ -f "$recorder" ]] && bash "$recorder" checked-dir > /dev/null 2>&1; then
+            bash "$recorder" check-records || status=$?
+          else
+            mv -T -- "$RUNNER_TEMP/bazel-bep" "$RUNNER_TEMP/bazel-bep-checked" || status=$?
+          fi
+          exit "$status"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && steps.package-check.outcome != 'failure'
         with:
           name: bazel-bep${{ env.LEGION_REPORT_SUFFIX }}
-          path: ${{ runner.temp }}/bazel-bep/
+          path: ${{ runner.temp }}/bazel-bep-checked/
           retention-days: 14
           if-no-files-found: warn
 
