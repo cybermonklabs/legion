@@ -4,10 +4,16 @@ import type { Locator, Page } from "@playwright/test";
 
 import { CONTROL } from "../web/src/components/control-names";
 import { setLiveSessions } from "./agents";
-import { createAsk, createComment, createIssue, createProject } from "./api";
+import { createAsk, createIssue, createProject } from "./api";
 import { control, controlRow } from "./filters";
 import { paneScroller, selectRow } from "./inbox-pane";
-import { agentRowId, holdReadMarks, seedAgentThread, THREAD_SESSION } from "./inbox-threads";
+import {
+  agentRowId,
+  holdReadMarks,
+  seedAgentThread,
+  seedCommentThread,
+  THREAD_SESSION,
+} from "./inbox-threads";
 import { issueRead, presetChooser, presetMenu } from "./issue-page";
 import { expectOpeningLanded, focusThePage } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
@@ -179,7 +185,7 @@ for (const { field, key, name } of [
     browser,
   }) => {
     const issue = await createIssue({ project: "CORE", title: "The issue under the dialog" });
-    await createComment(issue.key, { body: "A row for the page's focus." });
+    await seedCommentThread(issue.key, "A row for the page's focus.", "A reply.");
     const context = await asUser(browser, "alice");
     try {
       await withIssuePage(context, "alice");
