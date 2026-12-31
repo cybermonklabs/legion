@@ -749,6 +749,7 @@ after_hour_streams_stop() {
     wait "$pid" 2>/dev/null || true
   done
   AFTER_HOUR_STREAM_PIDS=()
+  ! pid=$(server_log_stopped) || die "shape: the log of $pid"
 }
 
 after_hour_stand_ins() {
@@ -1728,6 +1729,7 @@ replay_prewarm_stream_stop() {
     wait "$pid" 2>/dev/null || true
   done
   PREWARM_STREAM_PIDS=()
+  ! pid=$(server_log_stopped) || die "shape: the log of $pid"
 }
 
 replay_arm_prewarm() {
