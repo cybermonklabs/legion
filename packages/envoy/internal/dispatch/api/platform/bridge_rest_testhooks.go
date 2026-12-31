@@ -33,4 +33,14 @@ var RunIndexRetirementOnForTest = runIndexRetirementOn
 
 var RunOwedIndexBuildOnForTest = runOwedIndexBuildOn
 
+var RunUpkeepRetirementOnForTest = runUpkeepRetirementOn
+
+const UpkeepRetiredLineForTest = upkeepRetiredLine
+
+const UpkeepRetirementDeferredLineForTest = upkeepRetirementDeferredLine
+
+const UpkeepRetirementFailedLineForTest = upkeepRetirementFailedLine
+
+const UpkeepRetirementWaitsLineForTest = upkeepRetirementWaitsLine
+
 var WriteOverdueLinesForTest = writeOverdueLines

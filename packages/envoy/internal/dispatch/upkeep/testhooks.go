@@ -6,16 +6,13 @@ import (
 	"context"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type runnerHooks struct {
 	afterIssueMarks      func(context.Context) error
 	beforeBatchCommit    func(context.Context) error
 	beforeActivationFill func(context.Context, pgx.Tx) error
-	beforeReconcileWrite func(context.Context) error
-	afterPendingBatch    func(ctx context.Context, at pgtype.Timestamptz, kind, id string) error
-	beforeHeldRetry      func()
+	beforeWindowsDrop    func(context.Context) error
 }
 
 func (h runnerHooks) runAfterIssueMarks(ctx context.Context) error {
@@ -39,22 +36,9 @@ func (h runnerHooks) runBeforeActivationFill(ctx context.Context, tx pgx.Tx) err
 	return h.beforeActivationFill(ctx, tx)
 }
 
-func (h runnerHooks) runBeforeReconcileWrite(ctx context.Context) error {
-	if h.beforeReconcileWrite == nil {
+func (h runnerHooks) runBeforeWindowsDrop(ctx context.Context) error {
+	if h.beforeWindowsDrop == nil {
 		return nil
 	}
-	return h.beforeReconcileWrite(ctx)
-}
-
-func (h runnerHooks) runAfterPendingBatch(ctx context.Context, at pgtype.Timestamptz, kind, id string) error {
-	if h.afterPendingBatch == nil {
-		return nil
-	}
-	return h.afterPendingBatch(ctx, at, kind, id)
-}
-
-func (h runnerHooks) runBeforeHeldRetry() {
-	if h.beforeHeldRetry != nil {
-		h.beforeHeldRetry()
-	}
+	return h.beforeWindowsDrop(ctx)
 }

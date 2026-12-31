@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -30,7 +31,7 @@ func headCoverageWorker(t *testing.T, db *store.Store, wake <-chan struct{}) fun
 	if err != nil {
 		t.Fatal(err)
 	}
-	leases, err := callers.ForAll(upkeep.LeaseCallers()...)
+	leases, err := callers.ForAll(fmt.Sprintf("the search upkeep a test starts after %d other callers", len(callers.Reserved())))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,6 +100,15 @@ func saveHeadIssueVector(t *testing.T, q querier, key, identity string) {
 		embedded_hash = excluded.embedded_hash, embedding = excluded.embedding, model = excluded.model,
 		embedded_at = excluded.embedded_at, pending_since = excluded.pending_since`, key, embed.Literal(oneVector()), identity)
 	mustExec(t, q, `delete from embedding_queue where kind = 'issue' and id = $1`, key)
+}
+
+func saveIssueVectorAt(t *testing.T, q querier, key, title, spec string) {
+	t.Helper()
+	mustExec(t, q, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+		select 'issue', $1, input.text, `+contentHash("input.text")+`, `+contentHash("input.text")+`, $4::vector, $5, now()
+		from (select issue_embedding_text($2, $3) as text) input
+		on conflict (kind, id) do update set embedded_hash = excluded.embedded_hash, embedding = excluded.embedding,
+			model = excluded.model, embedded_at = excluded.embedded_at`, key, title, spec, embed.Literal(oneVector()), configuredIdentity)
 }
 
 func requireHeadAnswer(t *testing.T, db *store.Store, stage string) {
