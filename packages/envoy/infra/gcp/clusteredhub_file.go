@@ -48,7 +48,7 @@ func refuseClusteredHubFile(s clusteredHubSettings, rule natsversion.HubRule) er
 		return err
 	}
 	if _, global := graph.Accounts[natslayout.SourceGlobal]; global && !rule.ImageCarries(s.images.nats, natsversion.MemberGlobalAccount) {
-		return core.InputErrorf("natsImage", "natsImage %s: the hub's file declares the account %s, NATS's own nats-server does not start with such a file, and nothing says that this image holds a build that does: write the tag <version>-legion.<n> beside the digest, which has to be %s or a later one, or list the digest in natsversion",
+		return core.InputErrorf("natsImage", "natsImage %s: the hub's file declares the account %s, NATS's own nats-server does not start with such a file, and nothing says that this image holds a build that does: write our tag, <version>-legion.<n> or <version>-legion.<n>.<m>, beside the digest, which has to be %s or a later one, or list the digest in natsversion",
 			s.images.nats, natslayout.SourceGlobal, natsversion.FirstTagWithGlobalAccount)
 	}
 	return nil

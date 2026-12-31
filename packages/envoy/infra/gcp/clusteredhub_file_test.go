@@ -202,6 +202,7 @@ func TestHubFileWithTheGlobalAccountNeedsAnImageThatTakesIt(t *testing.T) {
 		{"$G and NATS's own image", global, natsImage, true},
 		{"$G and NATS's own image with its tag", global, "example.com/nats:2.15.6-alpine@" + unknown, true},
 		{"$G and our tag beside a digest that is not listed", global, "example.com/nats:2.15.4-legion.5@" + unknown, false},
+		{"$G and our tag with a further number", global, "example.com/nats:2.15.4-legion.6.1@" + unknown, false},
 		{"$G and an earlier tag of ours", global, "example.com/nats:2.15.4-legion.4@" + unknown, true},
 		{"$G and a digest that is not listed", global, "example.com/nats@" + unknown, true},
 		{"$G and an image of a build that does not take it", global, "example.com/nats@" + without, true},

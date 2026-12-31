@@ -31,9 +31,10 @@ type HubBuildMark struct {
 // releases refuse such a file.
 const MemberGlobalAccount = "global-account-in-accounts"
 
-// FirstTagWithGlobalAccount is the first tag <version>-legion.<n> of our own images whose build carries
-// MemberGlobalAccount. Each later one carries it too, so a repaired image needs no entry in a list here
-// before a hub can run it.
+// FirstTagWithGlobalAccount is the first tag of our own images whose build carries MemberGlobalAccount.
+// Such a tag is <version>-legion.<n> or <version>-legion.<n>.<m>, and one without <m> counts as <m> 0.
+// Each later one carries the member too, so a repaired image needs no entry in a list here before a hub
+// can run it.
 const FirstTagWithGlobalAccount = "2.15.4-legion.5"
 
 // A HubRule is which hub builds carry the fix of nats-server's LoadLastSeq fault, which answers
@@ -85,7 +86,7 @@ var hubRule = HubRule{}
 
 var (
 	imageDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-	legionTag   = regexp.MustCompile(`:([0-9]+)\.([0-9]+)\.([0-9]+)-legion\.([0-9]+)$`)
+	legionTag   = regexp.MustCompile(`:([0-9]+)\.([0-9]+)\.([0-9]+)-legion\.([0-9]+)(?:\.([0-9]+))?$`)
 )
 
 // ErrHubNotFixed is what HubRefusal answers, wrapped, for a build the rule does not pass, and
@@ -206,10 +207,13 @@ func tagFrom(name, first string) bool {
 	return ok && sinceOK && slices.Compare(tag[:], since[:]) >= 0
 }
 
-func legionTagOf(name string) (tag [4]int, ok bool) {
+func legionTagOf(name string) (tag [5]int, ok bool) {
 	parts := legionTag.FindStringSubmatch(name)
 	if parts == nil {
 		return tag, false
+	}
+	if parts[len(tag)] == "" {
+		parts[len(tag)] = "0"
 	}
 	for i := range tag {
 		if tag[i], ok = component(parts[i+1]); !ok {

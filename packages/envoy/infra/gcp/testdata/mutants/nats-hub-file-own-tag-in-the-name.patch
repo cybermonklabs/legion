@@ -3,12 +3,12 @@
 # must fail: TestAnImageCarriesWhatTheBuildInItCarries
 --- a/packages/envoy/natsversion/hubbuild.go
 +++ b/packages/envoy/natsversion/hubbuild.go
-@@ -85,7 +85,7 @@
+@@ -86,7 +86,7 @@
  
  var (
  	imageDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
--	legionTag   = regexp.MustCompile(`:([0-9]+)\.([0-9]+)\.([0-9]+)-legion\.([0-9]+)$`)
-+	legionTag   = regexp.MustCompile(`([0-9]+)\.([0-9]+)\.([0-9]+)-legion\.([0-9]+)$`)
+-	legionTag   = regexp.MustCompile(`:([0-9]+)\.([0-9]+)\.([0-9]+)-legion\.([0-9]+)(?:\.([0-9]+))?$`)
++	legionTag   = regexp.MustCompile(`([0-9]+)\.([0-9]+)\.([0-9]+)-legion\.([0-9]+)(?:\.([0-9]+))?$`)
  )
  
  // ErrHubNotFixed is what HubRefusal answers, wrapped, for a build the rule does not pass, and

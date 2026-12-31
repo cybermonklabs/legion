@@ -2442,9 +2442,12 @@ On a hub without a layout step, `nats.conf` and `auth.conf` count together.
 **The server's image.** NATS's own nats-server does not start with a file whose `accounts` block names `$G`.
 With such a file, the component refuses a `natsImage` unless one of these says that its build takes the file:
 
-- The tag beside the digest, `<version>-legion.<n>`, is `2.15.4-legion.5` or a later one.
+- The tag beside the digest, `<version>-legion.<n>` or `<version>-legion.<n>.<m>`, is `2.15.4-legion.5` or a later one.
+  A tag without `<m>` counts as `<m>` 0, so `2.15.4-legion.6.1` comes after `2.15.4-legion.6` and before `2.15.4-legion.7`.
   A repaired image needs only this tag, and no release of this module.
 - `natsversion` lists the digest, for an image that the stack names by its digest alone.
+  It can list only a build whose record says that it carries the LoadLastSeq fix ([Moving the hub's nats-server](#moving-the-hubs-nats-server)).
+  For each other build, use the tag.
 
 Kubernetes pulls by the digest, and nothing compares the tag with it.
 So change both together.
