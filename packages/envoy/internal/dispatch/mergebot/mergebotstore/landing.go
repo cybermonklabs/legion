@@ -166,16 +166,22 @@ func (s *Store) RecordStackMerge(ctx context.Context, id int64, request string) 
 // each head that did not merge, so the row is no longer a call GitHub may have taken unknown to
 // the bot. Only the pass that made the call knows when it returned, so the stamp takes no fence.
 // The clearing does: a pass that lost its lease stamps the end alone and leaves the mark, so the
-// lease's holder reads what GitHub did with the call.
+// lease's holder reads what GitHub did with the call. The fenced write that finds the lease moved
+// ends ctx (duty.BeginFenced), so the stamp alone runs on a context that the end does not cancel,
+// bounded by callEndBound.
 func (s *Store) RecordMergeCallEnd(ctx context.Context, id int64) error {
 	const stamp = `update merge_bot_merges set failure_plan=failure_plan||jsonb_build_object('call_ended_at',clock_timestamp())`
 	const where = ` where id=$1 and action in ('merge','success_posted') and confirmed_at is null`
 	tag, err := duty.ExecFenced(ctx, s.pool, stamp+`, stack_call=false`+where, id)
 	if errors.Is(err, duty.ErrFenced) {
-		tag, err = s.pool.Exec(ctx, stamp+where, id)
+		unfenced, cancel := context.WithTimeout(context.WithoutCancel(ctx), callEndBound)
+		defer cancel()
+		tag, err = s.pool.Exec(unfenced, stamp+where, id)
 	}
 	return oneRow(tag, err, fmt.Sprintf("merge %d is absent, confirmed, or failed", id))
 }
+
+const callEndBound = 10 * time.Second
 
 func (s *Store) ConfirmMerge(ctx context.Context, id int64, layers []mergebot.MergeLayer, found bool) error {
 	return inTx(ctx, s.pool.Begin, func(tx pgx.Tx) error { return confirmMergeTx(ctx, tx, id, layers, found) })
