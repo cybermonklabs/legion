@@ -54,6 +54,7 @@ _SUSPENDED_MARKS_LEGS = {
 
 _MANIFEST_READS = _CATALOG_READS + [
     "//:go_work",
+    "//bazel/go:nats_server_stamp.bzl",
     "//packages/envoy/internal/mergestate:all_files",
     ":dispatch_fence_manifest_paths",
     "//packages/envoy/internal/store:all_files",
@@ -61,6 +62,7 @@ _MANIFEST_READS = _CATALOG_READS + [
     "//packages/envoy/marks:all_files",
     "//packages/envoy/marks/markstore:all_files",
     "//packages/envoy/modelreplay/roleepoch:tree",
+    "//packages/envoy/scripts:nats-server-stamp.sh",
 ]
 
 # keep
