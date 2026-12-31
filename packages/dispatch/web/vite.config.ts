@@ -79,9 +79,11 @@ const sourceFile = (path: string) => fileURLToPath(new URL(`./src/${path}`, impo
 
 const FIRST_SCRIPT = sourceFile("main.tsx");
 const KEPT_IN_FIRST_SCRIPT = [
+  "../../../contracts/src/dispatch-snippet.ts",
   "components/PeoplePicker.tsx",
   "components/list/ControlRow.tsx",
   "components/list/holder.tsx",
+  "components/useNestedPanels.ts",
   "features/conversation/delivery.ts",
   "features/going/answer-status.ts",
   "features/refs/kind-icons.tsx",
