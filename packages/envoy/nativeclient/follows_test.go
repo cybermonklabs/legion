@@ -13,11 +13,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-var (
-	everyFollowOrder = flag.Bool("every-follow-order", false, "play every order of four events on the list of topics from each start, and not only of two or three, and each pair of steady answers from each start, and not only from one")
-	slowFollowOrders = flag.Int("slow-follow-orders", 4000, "how many random orders with slow saves to play on the list of topics")
-	slowFollowSeed   = flag.Uint64("slow-follow-seed", 1, "the seed of the random orders with slow saves")
-)
+var slowFollowSeed = flag.Uint64("slow-follow-seed", 1, "the seed of the random orders with slow saves")
 
 const (
 	topicA, topicB, topicC = "notifications.a", "notifications.b", "notifications.c"
@@ -115,6 +111,7 @@ type followWorld struct {
 	named          string
 	endsBy         time.Time
 	alone          bool
+	isSplit        bool
 	stands         bool
 	write          string
 	context        string
@@ -148,9 +145,12 @@ type followWorld struct {
 	out          []*airList
 	before       map[string]ownWish
 	given        map[uint64]bool
+	endedAway    bool
 	settled      map[uint64]bool
+	isAnswered   map[uint64]bool
 	owesQuestion bool
 	beatOff      map[string]bool
+	namedOff     map[string]string
 	stay         uint64
 	goneIn       uint64
 
@@ -242,6 +242,8 @@ func (w *followWorld) starts() {
 	w.news, w.asked, w.air, w.early, w.beat, w.quiet, w.endedAt = nil, false, nil, nil, nil, time.Time{}, time.Time{}
 	w.lists, w.toldOn, w.stored, w.storedHere, w.token, w.heldRights, w.isFresh = nil, map[string]bool{}, map[uint64]bool{}, map[string]bool{}, false, "", true
 	w.out, w.before, w.given, w.settled, w.owesQuestion, w.beatOff = nil, map[string]ownWish{}, map[uint64]bool{}, map[uint64]bool{}, false, map[string]bool{}
+	w.namedOff, w.isSplit = nil, false
+	w.isAnswered = map[uint64]bool{}
 	for t, c := range w.disk.pending {
 		for _, old := range append(slices.Clone(c.before), c) {
 			w.before[t] = w.before[t].with(ownWish{follows: !old.ends, ends: old.ends})
@@ -642,6 +644,9 @@ func (w *followWorld) sends(r native.SessionListRequest) {
 		if _, pending := w.disk.pending[t]; !pending && !waits && !r.Whole {
 			w.fails("%s goes out as a change, and the host has none of it", t)
 		}
+		if c, pending := w.disk.pending[t]; pending && !r.Whole && w.isAnswered[c.number] {
+			w.fails("the change of %s goes out once more, and a stored list has answered it", t)
+		}
 	}
 	for _, t := range r.Saved {
 		if slices.Contains(r.Add, t) || slices.Contains(r.Remove, t) {
@@ -656,8 +661,8 @@ func (w *followWorld) sends(r native.SessionListRequest) {
 		w.air.carries = append(w.air.carries, w.disk.pending[t].number)
 	}
 	for _, t := range append(slices.Clone(r.Add), r.Remove...) {
-		c := w.disk.pending[t]
-		if c.ends != slices.Contains(r.Remove, t) || r.Whole && !w.given[c.number] {
+		c, waits := w.disk.pending[t]
+		if c.ends != slices.Contains(r.Remove, t) || r.Whole && !waits {
 			continue
 		}
 		for _, wish := range append(slices.Clone(c.before), c) {
@@ -720,7 +725,7 @@ func (w *followWorld) serves(r native.SessionListRequest) native.SessionCallAnsw
 	switch {
 	case w.unavailable:
 		return native.SessionCallAnswer[native.SessionListResult]{Refusal: &native.SessionCallRefusal{Code: native.SessionCallRefusalUnavailable, RetryAfterMs: 1000}}
-	case w.hasNoneFor(r.Base) && !r.Whole:
+	case w.hasNoneFor(r.Base) && (!r.Whole || r.CameBy != w.cameBy):
 		result.Status, result.CameBy = native.SessionListStatusNoList, w.cameBy
 		return answer
 	case !w.hasNoneFor(r.Base) && (r.Base == nil || r.Base.LogID != w.log || r.Base.ListSeq != w.seq || r.Base.Write != w.write):
@@ -839,7 +844,7 @@ func (w *followWorld) comes(c *airList, a native.SessionCallAnswer[native.Sessio
 	if isLast {
 		w.alone = a.Refusal != nil
 		if w.alone {
-			w.parts = append(w.parts, c.numbers...)
+			w.isSplit, w.parts = true, append(w.parts, c.numbers...)
 		}
 	}
 	for _, other := range w.out {
@@ -922,6 +927,7 @@ func (w *followWorld) comes(c *airList, a native.SessionCallAnswer[native.Sessio
 		w.lists = append(w.lists, w.hearsList(c, a.Result))
 		w.keepsWhatIsAhead()
 		w.out, w.before, w.beatOff = nil, map[string]ownWish{}, map[string]bool{}
+		w.namedOff = reasons(list.TakenOff)
 		held := a.Result.ContextID
 		if a.Result.Status == native.SessionListStatusStored {
 			for _, number := range c.numbers {
@@ -933,6 +939,9 @@ func (w *followWorld) comes(c *airList, a native.SessionCallAnswer[native.Sessio
 					delete(w.settled, w.disk.pending[t].number)
 				}
 			}
+			for _, number := range c.numbers {
+				w.isAnswered[number] = w.settled[number]
+			}
 			held = w.context
 			if w.firstOwn.logID != list.LogID {
 				w.firstOwn = listNumber{list.LogID, list.ListSeq}
@@ -943,10 +952,15 @@ func (w *followWorld) comes(c *airList, a native.SessionCallAnswer[native.Sessio
 			for _, t := range c.request.Add {
 				w.storedHere[t] = true
 			}
-			if len(c.request.Saved)+len(w.disk.saved.takenOff) == 0 && !slices.ContainsFunc(slices.Collect(maps.Values(w.disk.pending)), func(c followChange) bool {
-				return !w.settled[c.number] && (slices.Contains(w.parts, c.number) || w.overtaken[c.number] > 0 || w.overtook[c.number])
+			waits, isShared := slices.Collect(maps.Values(w.disk.pending)), slices.ContainsFunc(w.parts, func(number uint64) bool { return w.overtook[number] })
+			isPart := func(c followChange) bool { return !w.settled[c.number] && slices.Contains(w.parts, c.number) }
+			if len(c.request.Saved)+len(w.disk.saved.takenOff) == 0 && !slices.ContainsFunc(waits, func(c followChange) bool {
+				return isShared && isPart(c) || !w.settled[c.number] && (w.overtaken[c.number] > 0 || w.overtook[c.number])
 			}) {
-				w.overtakenLists, w.parts = 0, nil
+				w.overtakenLists = 0
+				if !slices.ContainsFunc(waits, isPart) {
+					w.parts = nil
+				}
 			}
 		}
 		w.isFresh = w.isFresh && held == w.heldRights
@@ -1007,7 +1021,8 @@ func (w *followWorld) hearsList(c *airList, r *native.SessionListResult) heardLi
 
 func (w *followWorld) owesSaved() bool {
 	isTold := func(t string) bool { return w.toldRemovals[t] > 0 }
-	return slices.ContainsFunc(slices.Collect(maps.Keys(w.takenOff)), isTold) || slices.ContainsFunc(w.moved, func(t string) bool { return slices.Contains(w.disk.saved.topics, t) })
+	heard := joined(slices.Collect(maps.Keys(w.namedOff)), slices.Collect(maps.Keys(w.beatOff)))
+	return slices.ContainsFunc(heard, isTold) || slices.ContainsFunc(w.moved, func(t string) bool { return slices.Contains(w.disk.saved.topics, t) })
 }
 
 func (w *followWorld) agent(topic string, ends bool) {
@@ -1033,7 +1048,7 @@ func (w *followWorld) agent(topic string, ends bool) {
 
 func (w *followWorld) agentAlone(topic string, ends bool) {
 	if !slices.ContainsFunc(slices.Collect(maps.Values(w.disk.pending)), func(c followChange) bool { return !c.ends && !w.settled[c.number] }) {
-		w.alone = false
+		w.alone, w.isSplit = false, false
 	}
 	have, waits := w.disk.pending[topic]
 	c := followChange{topic: topic, ends: ends, wasFollowed: !ends && w.disk.followed[topic]}
@@ -1131,6 +1146,7 @@ func (w *followWorld) saves() {
 			}
 		}
 		w.keeps(*n.list)
+		w.endedAway = false
 	}
 	if n.gone {
 		w.disk.followed = map[string]bool{}
@@ -1236,6 +1252,7 @@ var followEvents = []string{
 	"the record is read to its end", "another program stores its list", "one topic more fits", "no topic more fits", "the names are wanted", "the host ends the session",
 	"the loop is busy", "the mail says no list", "another program stays ahead",
 	"the service takes the list", "another program begins a list", "a program with other rights stores the list", "the new token comes", "the list is lost in a move",
+	"the agent ends C on the other path",
 }
 
 func (w *followWorld) changesElsewhere(topic string, ends bool) (happened bool) {
@@ -1457,6 +1474,18 @@ func (w *followWorld) happens(event string) (happened bool) {
 		if !w.over && !w.stands && w.isPumped && !isPaused && !w.asked && !w.token && w.news == nil && w.failed.number == 0 && len(w.calls) == calls {
 			w.fails("on the new connection no list goes, and the mail waits for one")
 		}
+	case "the agent ends C on the other path":
+		c, waits := w.disk.pending[topicC]
+		if w.over || waits && c.ends || !waits && (w.endedAway || !slices.Contains(w.disk.saved.topics, topicC)) {
+			return false
+		}
+		if !w.happens("the list is lost in a move") {
+			w.cameBy += 7
+		}
+		delete(w.disk.pending, topicC)
+		delete(w.foreign, topicC)
+		w.disk.followed[topicC], w.wants[topicC], w.endedAway = false, false, true
+		w.starts()
 	case "the service has no list any more", "the list is lost in a move":
 		if !w.has {
 			return false
@@ -1614,11 +1643,11 @@ func (w *followWorld) happens(event string) (happened bool) {
 			w.fails("the change of %s has not gone with the next try", wish.topic)
 		}
 	case "the host gives its list", "the host knows no list":
-		if !w.asked {
+		if !w.asked || w.endedAway && event == "the host knows no list" {
 			return false
 		}
 		w.asked = false
-		topics := slices.Clone(w.disk.saved.topics)
+		topics := slices.DeleteFunc(slices.Clone(w.disk.saved.topics), func(t string) bool { return t == topicC && w.endedAway })
 		for _, t := range slices.Sorted(maps.Keys(w.disk.pending)) {
 			if !w.disk.pending[t].ends && !slices.Contains(topics, t) {
 				topics = append(topics, t)
@@ -1643,6 +1672,9 @@ func (w *followWorld) happens(event string) (happened bool) {
 				c := followChange{topic: topic, number: w.core.numbers, since: w.now, wasFollowed: w.disk.followed[topic]}
 				w.disk.pending[topic] = c
 				w.wants[topic] = true
+				if w.isSplit {
+					w.parts = append(w.parts, c.number)
+				}
 				changes = append(changes, c)
 			}
 		}
@@ -1788,6 +1820,7 @@ func followStarts() map[string][]string {
 		"a sign-in is out beside a query":         then(isLower, "a heartbeat goes out", "the heartbeat is answered", "the names are wanted", "a heartbeat goes out", "the heartbeat is answered", "time passes"),
 		"a sign-in is out beside two follows":     then(signedIn, "one topic more fits", "the loop is busy", "the agent follows A", "the agent follows B", "a heartbeat goes out", "the heartbeat is answered", "the names are wanted", "a heartbeat goes out", "the heartbeat is answered", "time passes"),
 		"an end was refused with a follow":        then(signedIn, "no topic more fits", "the loop is busy", "the agent ends C", "the agent follows A", "a heartbeat goes out", "the heartbeat is answered", "the list is answered", "the agent follows C"),
+		"a whole list of the host has no answer":  {"the service has no list any more", "the list is answered", "the host saves", "the host gives its list"},
 		"the host's own list came too late":       {"the service has no list any more", "the list is answered", "the host saves", "the host gives its list", "another program begins a list", "the list is answered", "the host saves"},
 		"a token is as old as another list":       then(signedIn, "a program with other rights stores the list", "a heartbeat goes out", "the heartbeat is answered", "the list is answered", "the new token comes", "another program follows B", "the list is answered", "the host saves", "a program with other rights stores the list"),
 		"a passive list is out":                   then(signedIn, "a program with other rights stores the list", "a heartbeat goes out", "the heartbeat is answered", "the list is answered", "the new token comes"),
@@ -2233,16 +2266,25 @@ func bringsNoRound(t *testing.T, isInTurn bool, playsFrom func(start int) bool) 
 		}
 		delete(faults, limit)
 	}
+	depth := "one steady fault each, from half of the starts"
+	switch {
+	case isInTurn && *EverySearch:
+		depth = "two answers in turn, from each start"
+	case isInTurn:
+		depth = "two answers in turn, from one start each"
+	}
+	search := NewSearch(t, "%s", depth)
 	for name, fault := range faults {
 		if fault.isInTurn != isInTurn {
 			continue
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			ends := search.Part()
 			played, wrong := 0, map[string][]string{}
 			starts := followStarts()
 			for i, start := range slices.Sorted(maps.Keys(starts)) {
-				if !playsFrom(i) || fault.isInTurn && !*everyFollowOrder && (i+len(name)+int(*slowFollowSeed))%len(starts) != 0 {
+				if !playsFrom(i) || fault.isInTurn && !*EverySearch && (i+len(name)+int(*slowFollowSeed))%len(starts) != 0 {
 					continue
 				}
 				for _, between := range []string{"", "the connection breaks", "the rights change", "the agent follows A", "the agent ends C", "C is closed", "the names are wanted", "the mail says no list", "a live copy comes"} {
@@ -2250,7 +2292,7 @@ func bringsNoRound(t *testing.T, isInTurn bool, playsFrom func(start int) bool) 
 						fault.token != "" && !strings.HasPrefix(between, "the connection") && !strings.HasPrefix(between, "the agent") && between != "" || fault.isInTurn && !strings.HasPrefix(between, "the agent") && between != "" {
 						continue
 					}
-					r := rand.New(rand.NewPCG(*slowFollowSeed, uint64(played)))
+					r := rand.New(rand.NewPCG(*slowFollowSeed, uint64(i)<<32|uint64(played)))
 					for most, spread := range map[string]func(time.Duration) time.Duration{
 						"no":          func(d time.Duration) time.Duration { return d },
 						"the longest": func(d time.Duration) time.Duration { return d + d/4 },
@@ -2262,6 +2304,7 @@ func bringsNoRound(t *testing.T, isInTurn bool, playsFrom func(start int) bool) 
 						w, _ := replayFollows(starts[start])
 						w.core.limits.spread = spread
 						played++
+						search.Plays.Add(1)
 						if why := w.staysWrong(fault, between); why != "" {
 							verb, _, _ := strings.Cut(why, " has gone")
 							wrong[verb] = append(wrong[verb], fmt.Sprintf("from %q, with %q in between and %s random part: %s", start, between, most, why))
@@ -2269,9 +2312,10 @@ func bringsNoRound(t *testing.T, isInTurn bool, playsFrom func(start int) bool) 
 					}
 				}
 			}
-			for _, orders := range wrong {
-				t.Errorf("%s: %d of %d plays go round, one of them %s", name, len(orders), played, slices.Min(orders))
+			for verb, orders := range wrong {
+				search.Complains(t, len(orders), verb+" goes round", fmt.Sprintf("%s: one of %d plays is %s", name, played, slices.Min(orders)))
 			}
+			ends()
 		})
 	}
 }
@@ -2281,52 +2325,69 @@ func TestFollows_RandomOrdersWithSlowSaves(t *testing.T) {
 	starts, rare := followStarts(), map[string]int{"the host saves": 4, "the host puts it off": 3, "the host ends the session": 6}
 	names := slices.Sorted(maps.Keys(starts))
 	events := append(slices.Clone(followEvents), "the list is answered", "the list is answered", "the list is answered", "an earlier list is answered", "time passes")
-	wrong := map[string][]string{}
-	for seed := range *slowFollowOrders {
-		r := rand.New(rand.NewPCG(*slowFollowSeed, uint64(seed)))
-		order := slices.Clone(starts[names[r.IntN(len(names))]])
-		w, _ := replayFollows(order)
-		for range 4 + r.IntN(20) {
-			e := events[r.IntN(len(events))]
-			if one := rare[e]; one > 0 && r.IntN(one) != 0 || w.wrong != "" || !w.happens(e) {
-				continue
-			}
-			order = append(order, e)
-		}
-		if w.wrong == "" {
-			w.settles()
-		}
-		kind, _, _ := strings.Cut(strings.Map(func(r rune) rune {
-			if r >= '0' && r <= '9' {
-				return -1
-			}
-			return r
-		}, w.wrong), ": save")
-		if have, known := wrong[kind]; w.wrong != "" && (!known || len(order) < len(have)) {
-			wrong[kind] = order
-		}
+	const shares = 8
+	plays := 500
+	if *EverySearch {
+		plays = 60_000
 	}
-	for _, kind := range slices.Sorted(maps.Keys(wrong)) {
-		order := shortestFollows(wrong[kind])
-		t.Errorf("%s, after: %s", playsFollows(order).wrong, strings.Join(order, "; "))
+	search := NewSearch(t, "random orders with slow saves on the list of topics, %d in each of %d shares, by the seed %d", plays, shares, *slowFollowSeed)
+	for share := range shares {
+		t.Run(fmt.Sprintf("share %d of %d", share+1, shares), func(t *testing.T) {
+			t.Parallel()
+			ends := search.Part()
+			wrong := map[string][]string{}
+			for i := range plays {
+				search.Plays.Add(1)
+				r := rand.New(rand.NewPCG(*slowFollowSeed, uint64(i*shares+share)))
+				order := slices.Clone(starts[names[r.IntN(len(names))]])
+				w, _ := replayFollows(order)
+				for range 4 + r.IntN(20) {
+					e := events[r.IntN(len(events))]
+					if one := rare[e]; one > 0 && r.IntN(one) != 0 || w.wrong != "" || !w.happens(e) {
+						continue
+					}
+					order = append(order, e)
+				}
+				if w.wrong == "" {
+					w.settles()
+				}
+				kind, _, _ := strings.Cut(strings.Map(func(r rune) rune {
+					if r >= '0' && r <= '9' {
+						return -1
+					}
+					return r
+				}, w.wrong), ": save")
+				if have, known := wrong[kind]; w.wrong != "" && (!known || len(order) < len(have)) {
+					wrong[kind] = order
+				}
+			}
+			for _, kind := range slices.Sorted(maps.Keys(wrong)) {
+				order := shortestFollows(wrong[kind])
+				search.Complains(t, 1, playsFollows(order).wrong, strings.Join(order, "; "))
+			}
+			ends()
+		})
 	}
 }
 
 func TestFollows_EveryOrderOfAFewEvents(t *testing.T) {
 	t.Parallel()
+	few, first := 2, 3
+	if *EverySearch {
+		few, first = 4, 4
+	}
+	search := NewSearch(t, "orders of up to %d events on the list of topics from each start, and of up to %d from a program that has just started", few, first)
 	for name, start := range followStarts() {
-		depth := 2
-		switch {
-		case *everyFollowOrder:
-			depth = 4
-		case start == nil:
-			depth = 3
+		depth := few
+		if start == nil {
+			depth = first
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			if w, happened := replayFollows(start); !happened || w.wrong != "" {
 				t.Fatalf("the start happens %t: %s; calls %q", happened, w.wrong, w.calls)
 			}
+			ends := search.Part()
 			played, wrong := 0, map[string]string{}
 			var play func(events []string)
 			play = func(events []string) {
@@ -2338,6 +2399,7 @@ func TestFollows_EveryOrderOfAFewEvents(t *testing.T) {
 					w.settles()
 				}
 				played++
+				search.Plays.Add(1)
 				if w.wrong != "" {
 					if have, known := wrong[w.wrong]; !known || strings.Count(have, ",") > len(events) {
 						wrong[w.wrong] = strings.Join(events, ", ")
@@ -2354,8 +2416,9 @@ func TestFollows_EveryOrderOfAFewEvents(t *testing.T) {
 			play(nil)
 			t.Logf("%d orders played", played)
 			for _, why := range slices.Sorted(maps.Keys(wrong)) {
-				t.Errorf("%s, after: %s", why, wrong[why])
+				search.Complains(t, 1, why, name+": "+wrong[why])
 			}
+			ends()
 		})
 	}
 }

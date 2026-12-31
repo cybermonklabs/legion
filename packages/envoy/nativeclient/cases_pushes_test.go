@@ -1777,6 +1777,115 @@ func TestCase_P4_AWaitOfMoreThanADay(t *testing.T) {
 	}
 }
 
+func TestCase_P8_TheServicePushesOnlyToALiveHolder(t *testing.T) {
+	t.Parallel()
+	const lastPush, waits, heardAgain = 5 * time.Minute, 10 * time.Minute, 62 * time.Minute
+	for name, isToldToWait := range map[string]bool{"each read is answered": false, "the service names a wait for one read": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				begun, waitsFrom := time.Now(), time.Time{}
+				r.svc.treat = func(q request, _ int) *treatment {
+					switch at := time.Since(begun); {
+					case q.Verb == native.HeartbeatVerb && at > time.Minute && at < heardAgain:
+						return &treatment{loseRequest: true}
+					case q.Verb == native.RoleCallVerbCatchup && isToldToWait && at > 20*time.Minute && waitsFrom.IsZero():
+						waitsFrom = time.Now()
+						return &treatment{answer: unavailable(q.Verb, waits)}
+					}
+					return nil
+				}
+				r.start(t)
+				var texts []string
+				for _, minute := range []time.Duration{2, 4, 6, 8, 30, 59} {
+					after(time.Until(begun.Add(minute * time.Minute)))
+					texts = append(texts, fmt.Sprint(int(minute)))
+					r.svc.storeCopy(reviewer, body(texts[len(texts)-1]), "envoy.roles.v1.send.session."+otherSession+".c1", minute*time.Minute < lastPush)
+					after(95 * time.Second)
+					if !isToldToWait || minute != 30 {
+						wantTexts(t, r, reviewer, texts...)
+					}
+				}
+				after(time.Until(begun.Add(heardAgain + time.Minute)))
+				wantHeard(t, r, nativeclient.Role{}, nativeclient.WordStill, nativeclient.WordMoves)
+				reads := r.svc.sent(native.RoleCallVerbCatchup, reviewer)
+				var last time.Time
+				for _, read := range reads {
+					if least := 90 * time.Second; read.At.Sub(begun) > lastPush && read.At.Sub(last) < least {
+						t.Errorf("a read goes %s after the one before, want %s or more", read.At.Sub(last), least)
+					}
+					if since := read.At.Sub(waitsFrom); !waitsFrom.IsZero() && since > 0 && since < waits {
+						t.Errorf("a read goes %s after one that was told to wait %s", since, waits)
+					}
+					last = read.At
+				}
+				after(15 * time.Minute)
+				if n := len(r.svc.sent(native.RoleCallVerbCatchup, reviewer)); n != len(reads) {
+					t.Errorf("%d reads go once a heartbeat is answered, want none without a push", n-len(reads))
+				}
+				if n := r.svc.unread(reviewer); n != 0 {
+					t.Errorf("%d messages are not confirmed", n)
+				}
+			})
+		})
+	}
+}
+
+func TestCase_P8_AHeartbeatThatIsRefusedDoesNotStand(t *testing.T) {
+	t.Parallel()
+	const lastPush, standsAgain = 5 * time.Minute, 62 * time.Minute
+	for _, code := range []native.HeartbeatRefusalCode{native.HeartbeatRefusalBadRequest, "not_allowed"} {
+		for name, silent := range map[string][2]time.Duration{
+			"from the second heartbeat on":           {},
+			"after ten minutes without an answer":    {time.Minute, 10 * time.Minute},
+			"with ten minutes of silence in between": {10 * time.Minute, 20 * time.Minute},
+		} {
+			t.Run(fmt.Sprintf("%s, %s", code, name), func(t *testing.T) {
+				t.Parallel()
+				synctest.Test(t, func(t *testing.T) {
+					r := newRig(t, reviewer)
+					begun := time.Now()
+					r.svc.treat = func(q request, _ int) *treatment {
+						switch at := time.Since(begun); {
+						case q.Verb != native.HeartbeatVerb || at < time.Minute || at > standsAgain:
+							return nil
+						case at >= silent[0] && at < silent[1]:
+							return &treatment{loseRequest: true}
+						}
+						return &treatment{answer: fmt.Appendf(nil, `{"request_id":%q,"refusal":{"code":%q}}`, q.beat.RequestID, code)}
+					}
+					r.start(t)
+					var texts []string
+					for _, minute := range []time.Duration{2, 4, 6, 8, 30, 59} {
+						after(time.Until(begun.Add(minute * time.Minute)))
+						texts = append(texts, fmt.Sprint(int(minute)))
+						r.svc.storeCopy(reviewer, body(texts[len(texts)-1]), "envoy.roles.v1.send.session."+otherSession+".c1", minute*time.Minute < lastPush)
+						after(95 * time.Second)
+						wantTexts(t, r, reviewer, texts...)
+					}
+					if refused := wordsOf(r, nativeclient.Role{}, nativeclient.WordHeartbeatRefused); len(refused) != 1 || refused[0].Reason != string(code) {
+						t.Errorf("the host hears %+v of refused heartbeats, want one word with %s", refused, code)
+					}
+					after(time.Until(begun.Add(standsAgain + 2*time.Minute)))
+					reads := r.svc.sent(native.RoleCallVerbCatchup, reviewer)
+					var last time.Time
+					for _, read := range reads {
+						if last.Sub(begun) > lastPush {
+							pushWithin(t, "a read goes after the one before", read.At.Sub(last), 90*time.Second, 90*time.Second+lag)
+						}
+						last = read.At
+					}
+					after(15 * time.Minute)
+					if n := len(r.svc.sent(native.RoleCallVerbCatchup, reviewer)); n != len(reads) {
+						t.Errorf("%d reads go once a heartbeat stands, want none without a push", n-len(reads))
+					}
+				})
+			})
+		}
+	}
+}
+
 func TestCase_P8_TheConnectionBreaksEachMinute(t *testing.T) {
 	t.Parallel()
 	for name, breaks := range map[string]func(*rig){

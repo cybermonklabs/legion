@@ -13,6 +13,7 @@ type messageEnd int
 
 const (
 	endNone messageEnd = iota
+	endRefusing
 	endRefused
 	endHandled
 )
@@ -23,6 +24,7 @@ type messageCopy struct {
 	heardWith uint64
 	isPassed  bool
 	isShown   bool
+	isOthers  bool
 }
 
 type message struct {
@@ -41,6 +43,7 @@ type messages struct {
 	log     string
 	known   map[string]*message
 	places  []spot
+	began   uint64
 	handled *native.SessionHandled
 	hostHad uint64
 }
@@ -62,9 +65,10 @@ func (m *messages) isTold(id, store string, at spot, read uint64) *messageCopy {
 		k = &message{}
 		m.known[id] = k
 	}
+	m.hostHad = max(m.hostHad, m.atHostAs(k))
 	heard := messageCopy{spot: at, store: store, heardWith: read}
 	if i := slices.IndexFunc(k.copies, func(c messageCopy) bool { return c.store == store && c.Seq == at.Seq }); i >= 0 {
-		if k.copies[i].isShown {
+		if k.copies[i].isShown && !k.copies[i].isOthers {
 			heard.spot, heard.isShown = k.copies[i].spot, true
 		}
 		k.copies[i] = heard
@@ -82,19 +86,33 @@ func (m *messages) losesPlace(seq uint64) {
 
 func (m *messages) shows(id string, at spot, read uint64) {
 	m.losesPlace(at.Seq)
-	if k := m.known[withoutID]; k != nil {
-		k.copies = slices.DeleteFunc(k.copies, func(c messageCopy) bool { return c.store == m.store && c.Seq == at.Seq })
-	}
+	m.takesNumber(id, m.store, at.Seq, func(c messageCopy) bool { return c.heardWith < read })
 	c := m.isTold(id, m.store, at, read)
 	c.spot, c.isShown = at, true
 }
 
+func (m *messages) takesNumber(id, store string, seq uint64, isOlder func(messageCopy) bool) {
+	for other, k := range m.known {
+		for i, c := range k.copies {
+			k.copies[i].isOthers = c.isOthers || other != id && c.store == store && c.Seq == seq && isOlder(c)
+		}
+	}
+}
+
+func (m *messages) hearsOf(id, store string, at spot, read uint64) {
+	if i, found := slices.BinarySearchFunc(m.places, at.Seq, bySeq); found && store == m.store && m.isNewer(at, m.places[i]) {
+		m.losesPlace(at.Seq)
+	}
+	m.takesNumber(id, store, at.Seq, func(c messageCopy) bool { return m.isNewer(at, c.spot) })
+	m.isTold(id, store, at, read)
+}
+
 func (m *messages) isHad(id string) { m.known[id].isHad = true }
 
-func (m *messages) isNoLongerHad(id string) {
+func (m *messages) isRefusing(id string) {
 	k := m.known[id]
 	m.hostHad = max(m.hostHad, m.atHostAs(k))
-	k.isHad = false
+	k.isHad, k.end = false, endRefusing
 }
 
 func (m *messages) atHost() uint64 {
@@ -131,21 +149,46 @@ func (m *messages) isShownHere(id string) bool {
 
 func (m *messages) numberOf(id string) uint64 { return m.known[id].numberIn(m.store) }
 
-func (k *message) numberIn(store string) (lowest uint64) {
+func (k *message) lowest(counts func(messageCopy) bool) (lowest uint64) {
 	for _, c := range k.copies {
-		if c.store == store && !c.isPassed && (lowest == 0 || c.Seq < lowest) {
+		if (lowest == 0 || c.Seq < lowest) && counts(c) {
 			lowest = c.Seq
 		}
 	}
 	return lowest
 }
 
-func (m *messages) hold() (lowest uint64) {
-	for _, k := range m.known {
-		if k.end != endNone {
-			continue
+func (k *message) numberIn(store string) uint64 {
+	return k.lowest(func(c messageCopy) bool { return c.store == store && !c.isPassed && !c.isOthers })
+}
+
+func (m *messages) isNamedNow(c messageCopy) bool {
+	return c.store == m.store && c.heardWith >= m.began && !c.isOthers
+}
+
+func (m *messages) refusalNumber(id string, reached uint64) uint64 {
+	return m.known[id].lowest(func(c messageCopy) bool { return m.isNamedNow(c) && c.Seq <= reached && !m.isOthers(id, c.Seq) })
+}
+
+func (m *messages) isOthers(id string, seq uint64) bool {
+	for other, k := range m.known {
+		if other != id && slices.ContainsFunc(k.copies, func(c messageCopy) bool { return m.isNamedNow(c) && c.Seq == seq }) {
+			return true
 		}
-		if seq := k.numberIn(m.store); seq != 0 && (lowest == 0 || seq < lowest) {
+	}
+	return false
+}
+
+func (m *messages) hold() (lowest uint64) {
+	for id, k := range m.known {
+		seq := uint64(0)
+		switch k.end {
+		case endNone:
+			seq = k.numberIn(m.store)
+		case endRefusing:
+			seq = m.refusalNumber(id, math.MaxUint64)
+		}
+		if seq != 0 && (lowest == 0 || seq < lowest) {
 			lowest = seq
 		}
 	}
@@ -159,13 +202,13 @@ func (m *messages) ownEnd() uint64 {
 	return math.MaxUint64
 }
 
-func (m *messages) isOwedARead(number uint64, isHeld func(string) bool) bool {
+func (m *messages) isOwedARead(number uint64, isHeld func(string) bool) (isOwed, hasID bool) {
 	for id, k := range m.known {
 		if seq := k.numberIn(m.store); seq != 0 && seq <= number && m.isNew(id, isHeld) {
-			return true
+			isOwed, hasID = true, hasID || id != withoutID
 		}
 	}
-	return false
+	return isOwed, hasID
 }
 
 func (m *messages) isNewer(at, than spot) bool {
@@ -191,7 +234,7 @@ func (m *messages) placeWithin(number spot) spot {
 }
 
 func (m *messages) isPlace(k *message, c messageCopy) bool {
-	return c.store == m.store && k.end != endNone && c.isShown
+	return c.store == m.store && k.end >= endRefused && c.isShown && !c.isOthers
 }
 
 func (m *messages) placeBelow(seq uint64) (at spot) {
@@ -242,13 +285,17 @@ func (m *messages) isHandled(id string) {
 }
 
 func (m *messages) forgets(answered uint64, isHeld func(string) bool) {
+	isSettled := func(c messageCopy) bool { return c.store == m.store && c.Seq <= answered }
 	maps.DeleteFunc(m.known, func(id string, k *message) bool {
-		if k.end != endHandled && !m.isNew(id, isHeld) ||
-			slices.ContainsFunc(k.copies, func(c messageCopy) bool { return c.store != m.store || c.Seq > answered }) {
+		if id == withoutID {
+			k.copies = slices.DeleteFunc(k.copies, isSettled)
+			return len(k.copies) == 0
+		}
+		if k.end != endHandled && !m.isNew(id, isHeld) || slices.ContainsFunc(k.copies, func(c messageCopy) bool { return !isSettled(c) }) {
 			return false
 		}
 		for _, c := range k.copies {
-			if k.end == endHandled && c.isShown {
+			if m.isPlace(k, c) {
 				m.takesPlace(c.spot)
 			}
 		}

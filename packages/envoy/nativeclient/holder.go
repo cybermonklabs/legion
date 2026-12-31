@@ -59,6 +59,7 @@ type holder struct {
 	anewAsked  bool
 	next       uint64
 	startedAt  time.Time
+	readAt     time.Time
 	doneSince  map[string]bool
 	newer      map[string]bool
 	savedGap   time.Time
@@ -164,6 +165,11 @@ func (h *holder) step() (next time.Time) {
 	h.takeAnswers(now)
 	h.takes(h.lease.waited(now), now)
 	due := h.asks(now)
+	unpushed := h.unpushedAt()
+	if !unpushed.IsZero() && !unpushed.After(now) {
+		h.readOn(now, true)
+		unpushed = time.Time{}
+	}
 	if h.link != nil {
 		if h.reading == nil && h.mayRead() {
 			h.stopOldRead()
@@ -185,6 +191,7 @@ func (h *holder) step() (next time.Time) {
 	}
 	sooner(due.at)
 	sooner(h.still.next)
+	sooner(unpushed)
 	if h.link != nil {
 		for _, c := range h.calls() {
 			sooner(h.due(c))
@@ -367,6 +374,13 @@ func (h *holder) tell(n leaseNotice) {
 func (h *holder) isReading() bool { return h.lease.given.step == leaseHold }
 
 func (h *holder) mayRead() bool { return h.readWanted && h.isReading() && !h.row.holds() }
+
+func (h *holder) unpushedAt() time.Time {
+	if !h.s.unpushed.Load() || !h.isReading() || h.reading != nil || h.readWanted || h.more {
+		return time.Time{}
+	}
+	return h.readAt.Add(h.s.times.Heartbeat)
+}
 
 func (h *holder) flow() {
 	h.next, h.anewAsked = 0, false

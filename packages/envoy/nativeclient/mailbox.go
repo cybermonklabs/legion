@@ -107,7 +107,7 @@ func (m *mailbox) arrives(c liveCopy, first listNumber, free bool, read uint64, 
 	if c.store != m.store {
 		m.otherStore = true
 		if !c.isGap {
-			m.isTold(c.id, c.store, c.spot, read)
+			m.hearsOf(c.id, c.store, c.spot, read)
 		}
 		return dropped
 	}
@@ -115,6 +115,7 @@ func (m *mailbox) arrives(c liveCopy, first listNumber, free bool, read uint64, 
 		c.list.logID == first.logID && c.list.seq >= first.seq
 	if fits && free {
 		isNew := m.isNew(c.id, isHeld)
+		m.hearsOf(c.id, c.store, c.spot, read)
 		m.shows(c.id, c.spot, read)
 		m.number = c.spot
 		if isNew {
@@ -124,7 +125,7 @@ func (m *mailbox) arrives(c liveCopy, first listNumber, free bool, read uint64, 
 	}
 	m.hears(c.Seq)
 	if !c.isGap {
-		m.isTold(c.id, m.store, c.spot, read)
+		m.hearsOf(c.id, c.store, c.spot, read)
 	}
 	return dropped
 }
@@ -147,10 +148,10 @@ func (m *mailbox) page(p native.SessionMailPage, after *uint64, until time.Time,
 	m.moved(p.MailboxID)
 	m.log = p.LogID
 	if named && after == nil {
-		m.reading, m.number = readingStands, through
+		m.reading, m.number, m.began = readingStands, through, read
 		m.standsBelow(p)
 	}
-	if through.Seq > m.number.Seq {
+	if through.Seq > m.number.Seq || through.Seq == m.number.Seq && m.isNewer(through, m.number) {
 		m.number = through
 	}
 	if named {
@@ -186,10 +187,11 @@ func (m *mailbox) pageIsDropped(p native.SessionMailPage, after *uint64, read ui
 		if c.Session != m.session {
 			continue
 		}
+		at := spot{Seq: c.Seq, LogID: c.LogID, LogSeq: c.LogSeq}
 		if isPresent {
 			m.hears(c.Seq)
 		}
-		m.isTold(c.MessageID, p.MailboxID, spot{Seq: c.Seq, LogID: c.LogID, LogSeq: c.LogSeq}, read)
+		m.hearsOf(c.MessageID, p.MailboxID, at, read)
 	}
 }
 

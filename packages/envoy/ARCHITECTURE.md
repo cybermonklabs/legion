@@ -38,7 +38,7 @@ The three share one module, which pins their dependency versions, and one image;
   Its answer types hold no message text, topic or sender, so an unknown answer field cannot reach output.
   `deploy/session-mail.md` gives the operator's commands and the alarm and restore procedures.
 
-- The native client (`nativeclient`) is a library: a Go program that contains it takes part in Envoy as an agent's session does, holds roles and gets their mail.
+- The native client (`nativeclient`) is a library: a Go program that contains it takes part in Envoy as an agent's session does, holds roles and gets their mail and the session's own.
   Its fault runs are a file of `packages/contracts` (`fixtures/envoy-native/role-mail-runs.json`), so a library in another language can be held to the same rules.
   It reaches the role service and the read service by requests of the contracts in `listenerwire/native`, and imports no code of a server.
   To its host it is one interface, `Host`: the library says what came and what became of a role, and the host alone shows, records and decides.
@@ -1557,7 +1557,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   They also give the sample one defect at a time, and the judge has to find each by the check that is for it, so a judge that sees nothing fails too.
   Two more right clients, the sample at a quicker and at a slower speed, play a part of the list each, so a judge that asks for the sample's own timing fails too.
   The ordinary tests play the calls that the file names, and the test argument `-every` plays all runs, and each fault at every call that goes out.
-  `-every` also gives each search for role mail in `nativeclient` its full depth, and a line that begins with `SEARCH` says in the log what it played.
+  `-every` also gives each search in `nativeclient` its full depth, for role mail and for the session's own, and a line that begins with `SEARCH` says in the log what it played.
   At full depth a search goes on after a complaint, since what lies behind the first one would else stay unplayed, and it names each kind of complaint once, with its shortest play.
   From the block `words` of the file it makes the runs of the host's words, such as a claim or a release, in every order, since no list of single orders is complete.
   The longer sequences are for the libraries: the sample client does not hold in all of them, so its own tests leave them out.
@@ -1594,6 +1594,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A gap that the host has not saved outlives its connection, and waits until the new read has got to where it was read: else it would pass an older message that the read brings later.
   A connection never reconnects by itself, since nats.go would subscribe the subjects of the old rights again: the session dials a new one with `natsdial`, whose only bound is the caller's context, claims, and reads from the first copy.
   Its heartbeat names no address for the answer: the read service works it out from the session and the request's id, so no request can have an answer sent elsewhere.
+  Once the host has heard that no heartbeat stands, the session reads the mail of each role that it holds as after a push, 90 seconds after its last read, until one stands: the service pushes only to a holder that it counts as live.
+  A heartbeat stands once the service has taken it: a refusal begins that reading and does not end it, except `unavailable`, which counts as no answer.
+  A message that comes around the answer to one that stands can take up to 150 seconds by the two periods, since the service's next push can be a minute away.
   A role stands still once a call of it has had no definite answer for two minutes, or once the host wants it, no epoch of it is held, and the host has heard nothing of any answer for as long (`unheard` in `status.go`): what holds a claim up need not be a call without an answer.
   The two minutes begin anew whenever the session begins or stops having something to do for the role (`anewAt`), and where it stops, a standing still ends in that moment, also while a wait that the service named goes on.
   Only a page of its mail ends the silence of a role that wants to read: a `held` or a `claim_again` is no step of the mail, so a role whose claims go round without a page is told and logged after two minutes (`silences` in `status.go`).
@@ -1657,23 +1660,34 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Each number carries its mailbox, so a change of the mailbox changes no record, and what was known holds again when that mailbox comes back.
   What a page or a live copy that was dropped has said counts too, since nobody else says it: such a message holds the place until a page has gone over its number whose read went out after that word, and until then one read from the start is owed.
   That also holds for a number at or below the answered place, since the service can have been set back without the part's knowing.
+  A mailbox that was set back can keep its id for a while, and then one of its numbers can belong to another message: the one that has lost it holds no place by it and gives none.
+  A page takes a number only from a message whose word is older than the page's read, since a word that came while the read was out can be the newer one; it stays, and one more read goes.
+  A live copy takes a number only from a message with an older log place, since the log says which of the two was stored later.
   Whether the host takes the mode of a message is asked when the message comes and again each time it goes to the host, since the modes can change while it waits.
   The library refuses by the mode only what came live.
   What a page brings goes to the host each time, also after a "not now", since the host of an earlier program can have finished it.
+  What the host has put off comes again only once nothing later of the same mailbox is open, also where a new read brings it back.
+  A gap stands before the copies of its page that the host does not have open, so the row alone says what is later than it.
   A "not now" says only when its message wants a read, and of all that asks for a read from the start the earliest moment counts: one that is owed already waits for no "not now".
   A message that was refused, and a gap that was saved, are known while the program runs, so neither reaches the host again when the service is set back.
-  Two copies of the service can differ for minutes, as in a rollout: one answers a call with another mailbox, and the page of the next read names the first one again.
+  A live copy of which only the mailbox and the number can be read holds the place by its number, until a page has gone over it whose read went out after that copy.
+  What the page of an older read brings goes to the host at once all the same, so a stream of damaged copies keeps no mail back.
+  All sessions share the numbers of a mailbox's stream, so a hole in them says nothing of a copy that can still come to light below the place.
+  Of the messages that it has forgotten the part keeps the last 256 numbers and falls back to the greatest one below such a copy; after a restore that goes back further, the place is unknown until the next copy is finished, as at a first page.
+
+- Two copies of the service can differ for minutes, as in a rollout: one answers a call with another mailbox, and the page of the next read names the first one again.
   So a call that was sent elsewhere goes to the same mailbox again only with growing pauses.
   They are counted for each kind of call and each mailbox, and only an answer that says how such a call went ends them.
   The page of a read that names no mailbox does not, since it can come from the other copy.
   A page of another mailbox than its read named, and another mailbox for a read that named none, count as answers that cannot be read, and a page that ends below the number that its read asked for counts like one that says `more`.
   A page that answers a read after a number gives the host none of its copies at or below that number, and its gaps are taken as always.
-  A live copy of which only the mailbox and the number can be read holds the place by its number, until a page shows a message there or a later read has gone over it.
+  The loop writes each such copy into the log.
   A receipt that is answered for another mailbox than its own confirms nothing.
   A read, a receipt or a refusal that is sent to the very mailbox that it named has no answer that can be read, and holds no other call.
   A right service sends none of them, and one that is wrong must not be asked as fast as it answers.
-  All sessions share the numbers of a mailbox's stream, so a hole in them says nothing of a copy that can still come to light below the place.
-  Of the messages that it has forgotten the part keeps the last 256 numbers and falls back to the greatest one below such a copy; after a restore that goes back further, the place is unknown until the next copy is finished, as at a first page.
+
+- A refusal keeps no number of its own: it goes under the lowest one that the present reading has named for its message, and never under one at which something tells of another message.
+  Once a page has gone over that number without showing the message, or another message has it, the refusal holds the place no longer, and it goes only if the message comes under another number.
 
 - Each call of a session of `nativeclient` about its topics changes one list that the service keeps for the session (`follows.go`, `follows_recovery.go`, `follows_removal.go`).
   The repeats of one list call are one call: the first answer that settles anything ends it, whichever of them it answers, and settles only what that one carried.
@@ -1694,8 +1708,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A whole list that hears `no_list` goes at once for each stay that is new to the recovery, and a stay that was named before counts, since two copies of the service can name two stays in turn.
   A change that hears `no_list` again after the recovery's sign-in was stored waits longer each time, or one service that is behind would bring a round without a pause.
   A `changed` that names the very base of its call leaves that call's pause running, since no right service sends it; only a whole list can hear it, where the list of its base is in force again, and the sign-in follows at once.
-  The lists into which one was split because it was too long share the pauses after a `changed`, or each part would begin them anew.
-  So do the topics that the host gives back meanwhile for a lower list, but no new wish of the agent.
+  The lists into which one was split because it was too long share the pauses after a `changed` once one of them was overtaken, or each part would begin them anew.
+  A part that only names topics as saved counts like the others.
+  That can cost the topics of a later part one more pause, of 30 seconds and up to a quarter more, before they are followed.
+  An owed list between them that others overtake is none of the parts, so it leaves them no pause once it is stored.
+  The topics that the host gives back meanwhile for a lower list count as parts too, but no new wish of the agent.
   `ended` to a list that ends nothing counts as an answer that cannot be read, since otherwise the next list would go as fast as the service answers.
   A refusal that no list should get, such as `no_list`, waits for the next regular heartbeat as `bad_request` does.
   A list that already has the program's own rights leaves none to state, so a waiting change goes on it at once.
@@ -1713,7 +1730,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   No other save ends it, since a crash after such a save would leave the agent without the topics that collected nothing.
   Where the host does not know what its agent follows either, the save that says so empties the saved list and keeps its number, so a list that the service has after all is told topic by topic.
   The word that the host gives for a lost list, its topics or that it knows none, counts for the stay that the service named with the loss: once the session has moved, the host is asked again.
+  A move between the two paths ends the session's library, so what the other path has answered or ended meanwhile shows in what the host gives to the next start, and never in one that runs.
+  The agent can end a topic just while the host is asked, and the end can come after the names, so a waiting follow that they leave out can go out once more before the end removes it.
+  A repeated follow has the host's mark that the topic was followed before only if the follow that waits has it, so one without it shows that the host no longer has the marked one, and the topic counts as new.
   The whole list that a loss asks for stands in one value that the next loss replaces, so the answer to a later whole list settles no follow that only an earlier one carried; the mark of the loss and its number live on until the session's mailbox has been read to its end.
+  It carries every waiting follow whose topic it names, as that follow stands when the list goes out, so its answer settles also the one of a topic that the saved list had already.
   Behind the other topics it also names one that the service has put off, if the session may have followed it before, since the service notes a gap only for a topic that the whole list names; a new follow waits for its own call.
   A new token counts only as long as the rights of the list stay those that it was fetched for.
   The host keeps no name of the list that an end could use, so the end of a session names the newest list that an answer has named in this program.
@@ -1744,6 +1765,32 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Until that save is done the marked follow counts for nothing: it explains no difference of a list.
   The topic counts as off the saved list as soon as that save waits, so the library does not follow it again itself: the host's save says that it is gone, and only a new wish of the agent brings it back.
   Only a heartbeat that confirms the host's saved number and write advances the evidence times, since fan-out may not yet have read a newly stored list.
+
+- The loop of a session's own mail (`mailloop.go`) carries out what those rules say is due, and decides nothing itself but how fast its calls leave.
+  A wrong service can answer in more ways than the rules foresee, so calls whose answers settle nothing go 64 in a row and then 24 a minute (`mailpace.go`).
+  An answer settles something if it brings a message or a gap that no page of this connection has shown, ends a wish of the host or a refusal, confirms what the host has finished, or names a wait for the next call.
+  How many calls a right service causes in a row has no limit, since the wishes of the agent and its unread mail decide it, but each of them settles something.
+  A call that waits here counts as one without an answer, so the rules repeat it.
+  The first refusal of each message, a new connection and the end of the session wait for nothing.
+  One goroutine owns the rules' state: each answer, live text, heartbeat and word of the host is posted to it, so no two of them change that state at once.
+  A second one makes the calls of the host for this mail (`mailhost.go`), so a host that is slow or does not return holds up no read, no receipt, no heartbeat and no role.
+  It looks once more before it gives an item: new rights and the end of the session stop a give that was decided before them, or the host would get mail that the session may not see any more.
+  An answer of the host counts at the moment at which it is given, inside the call or later, and the number that it gets back is counted in that same step.
+  A `Save` is asked for one at a time and holds back no mail, except where the rules wait for the mark of a lost list or for a topic that is told as restored.
+  The rules number their calls and the wire does not: each request has a random id, since two calls of one session answer below one prefix and an earlier program's answers can still arrive there.
+  A live text whose headers are damaged is never refused: its number leads to a read, which brings the whole message.
+  New rights cut the connection off in the step that publishes them, and what arrived over it afterwards counts for nothing.
+  The rules cannot see why a connection is new, so the loop tells them whether the host has set rights since the last one: a pause ends with a connection that broke, and not with one that a token has brought.
+  An end has two parts: first the open items, their receipts and a sign-in that is out, then the ends of the presence and of the list side by side.
+  The rules of the topics let the end of the list go, but know the session's own mail alone, so the loop tells them as long as a role is not through: else the list would end before the presence.
+  The second part keeps a share of the time, so a host that never answers cannot cost the session its goodbye.
+  Both bounds stand on the session and not in the call that waits for them, since a second end with a sooner deadline moves them while the first one waits.
+  In that part no heartbeat with a presence goes any more, and a connection that comes gets both ends together, once the pause since their last tries is over.
+  A goodbye that could not be sent had no try, so it goes with the next connection without that pause.
+  Only a role that still has something to send holds the goodbye for one pause there, since its receipt goes first.
+  A heartbeat that is still open when the goodbye goes can write the presence after it, so the goodbye goes once more after that heartbeat's answer, unless a later try has done so already.
+  Where the host names the time of the end, the second part also has what the first one leaves, so a network that is away for a moment does not cost it either.
+  What the operator reads (`MailStatus`, and the log's word that the mail stands still, in `mailwatch.go`) is worked out beside the rules, and no rule reads it.
 
 - `attributiontext` owns the public pull-request attribution inputs that Dispatch reads.
   The webhook normalizer and that package use one parser, `internal/prtext`, which imports the standard library alone so intake links no Dispatch implementation.

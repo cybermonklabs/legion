@@ -88,7 +88,7 @@ func (h *holder) send(c *call, now time.Time) {
 	h.noteTry(c.key, now)
 	c.went, c.link, c.epoch, c.rights = now, h.link, epoch, h.lease.rightsNumber()
 	if c == h.reading {
-		h.pushedNow = false
+		h.pushedNow, h.readAt = false, now
 	}
 	c.tries++
 	wait := h.s.spread(doubled(h.s.times.Repeat, c.tries-1, h.s.times.RepeatMost*4/5))

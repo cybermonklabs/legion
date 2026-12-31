@@ -902,7 +902,7 @@ func TestFollows_FO27_RenewalNeitherCreatesNorClearsStart(t *testing.T) {
 			if run == "whole" {
 				f.signs = followNeed{true, f.calls}
 				f.owes = followNeed{true, f.calls}
-				f.sendsWhole([]string{topicC}, nil, w.now)
+				f.sendsWhole([]string{topicC}, w.now)
 				f.listWasAsked = true
 			}
 			f.rights = followRights{context: "theirs"}
@@ -926,7 +926,7 @@ func TestFollows_FO30_RememberedDeferredFollowIsAtomicAndStable(t *testing.T) {
 		f.signs = followNeed{true, f.calls}
 		f.owes = followNeed{true, f.calls}
 		f.listWasAsked = true
-		f.sendsWhole([]string{topicC}, nil, w.now)
+		f.sendsWhole([]string{topicC}, w.now)
 		f.next(w.now, false)
 		result := &native.SessionListResult{Status: native.SessionListStatusStored, List: &native.SessionList{SessionListBase: native.SessionListBase{LogID: "l1", ListSeq: 30, Write: callID(30)}, ListID: "stable"}, Later: &native.SessionTopicsLater{Topics: []string{topicC}, RetryAfterMs: 30000}}
 		number := f.call.number

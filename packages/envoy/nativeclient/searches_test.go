@@ -12,7 +12,7 @@ import (
 	"testing"
 )
 
-var EverySearch = flag.Bool("every", false, "play each search of the role mail at its full depth and to its end")
+var EverySearch = flag.Bool("every", false, "play each search at its full depth and to its end")
 
 type Search struct {
 	Plays        atomic.Int64
