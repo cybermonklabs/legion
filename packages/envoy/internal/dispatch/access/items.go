@@ -1,5 +1,7 @@
 package access
 
+import "github.com/sjawhar/envoy/internal/dispatch/store"
+
 func IssueProjectClause(keyExpr, viewerParam string) string {
 	return clause("IssueProjectClause", ProjectClause(issueProjectSQL(keyExpr), viewerParam))
 }
@@ -47,9 +49,46 @@ func ItemClause(alias, viewerParam string) string {
 			and `+DocumentClause("owner_document", viewerParam)+` offset 0) end)`)
 }
 
+// MessagePartiesSQL names those whom a reader of the direct message idExpr has to be allowed to see: the parties of its
+// conversation and, while a project is private, the session that wrote it and the one that wrote the conversation's first
+// message. The stored parties name the author and the target of the first message, and an agent that works for a person writes
+// as that person, so they do not name its session.
+//
+// Two sessions need not see the others then, and stand there as "reader:session:<id>" too: the one that the conversation is
+// addressed to, which goes on working with what it was sent, and the one that wrote the message. An agent that began a
+// conversation with a hidden one is neither for its answers, and does not read them.
 func MessagePartiesSQL(idExpr string) string {
-	return `(select message_node.parties from graph_nodes message_node
+	return `(select case when coalesce(cardinality(message_node.parties), 0) = 0
+				or not (select exists (select 1 from public.projects where visibility = 'private'))
+			then message_node.parties
+			else message_node.parties || array(
+				with recursive above as (
+					select m.in_reply_to, m.author, m.target from messages m
+					where m.id = ` + store.CastableUUID("message_node.id") + `
+					union all
+					select up.in_reply_to, up.author, up.target from above join messages up on up.id = above.in_reply_to
+				), named as (
+					select ` + writingSession("message_node.made_by") + ` as session, true as wrote, true as reads
+					union all
+					select ` + writingSession("author") + `, true, false from above where in_reply_to is null
+					union all
+					select substr(target, 9), false, true from above where in_reply_to is null and target like 'session:_%'
+				)
+				select distinct stands.party from named
+				cross join lateral (values ('session:' || named.session, named.wrote), ('reader:session:' || named.session, named.reads)) stands(party, holds)
+				where named.session is not null and stands.holds and stands.party <> all(message_node.parties)
+				order by stands.party) end
+		from graph_nodes message_node
 		where message_node.kind = 'message' and message_node.id = ` + idExpr + `)::text[]`
+}
+
+func writingSession(actor string) string {
+	return `coalesce(nullif(` + actor + `->'act'->>'session', ''), case when ` + actor + `->>'kind' = 'session' then nullif(` + actor + `->>'id', '') end)`
+}
+
+// DirectMessageClause passes the direct message idExpr by its parties (MessagePartiesSQL).
+func DirectMessageClause(idExpr, viewerParam string) string {
+	return `(select ` + PartyClause("stated.parties", viewerParam) + ` from (select ` + MessagePartiesSQL(idExpr) + ` as parties offset 0) stated)`
 }
 
 // DirectPostPartiesSQL is the parties of the post of a direct conversation with the id of idExpr, which is kept as a message or as a
@@ -61,7 +100,7 @@ func DirectPostPartiesSQL(idExpr string) string {
 
 func MessageClause(alias, viewerParam string) string {
 	return clause("MessageClause", `(case when `+alias+`.issue_key is not null then `+ProjectClause(KeyProjectSQL(alias+`.issue_key`), viewerParam)+`
-		else `+PartyClause(MessagePartiesSQL(alias+`.id::text`), viewerParam)+` end)`)
+		else `+DirectMessageClause(alias+`.id::text`, viewerParam)+` end)`)
 }
 
 // ResultClause passes a check result, the check_results row resultExpr names, when the viewer sees
