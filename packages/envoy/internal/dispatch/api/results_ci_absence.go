@@ -102,7 +102,7 @@ func (s *server) requireEventCIAbsence(ctx context.Context, q core.Queryer, chec
 	ignored := cichecks.IsWholeSuiteJob(name)
 	if !ignored && core.EventBridgeMarker(selected).Id != 0 {
 		// A counted run of the job: Dispatch keeps the agent's result beside it, and the run keeps
-		// its authority over the check here until the cut (INFRA-4843 R11a).
+		// its authority over the check here until the cut.
 		return nil
 	}
 	if !core.EventAbsenceVerified(recorded) || !ignored && !selected.AbsenceEligible {

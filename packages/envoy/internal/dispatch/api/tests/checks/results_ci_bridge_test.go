@@ -336,7 +336,7 @@ func TestEventCIRecordsAnAbsentJobOnlyAfterItsHeadSettles(t *testing.T) {
 }
 
 // From the release that delivers test reports, an authorized agent records a result for a check
-// that names a CI job beside a counted run of that job at the commit it tested (INFRA-4843 R11a):
+// that names a CI job beside a counted run of that job at the commit it tested:
 // Dispatch keeps the result, and until the cut the job's run decides the check there.
 func TestAnAgentResultBesideARunOfTheNamedJobIsKeptAndDecidesNothing(t *testing.T) {
 	t.Parallel()

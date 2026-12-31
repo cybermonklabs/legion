@@ -546,8 +546,12 @@ func TestBranchOnlyEditPreservesFallbackAndItsCISupersession(t *testing.T) {
 		t.Errorf("the settler did not preserve the newer CI result across the branch edit: outcome=%d run=%d err=%v", outcome, run, err)
 	}
 	f.Set(absent, true, nil)
-	if response := post(); response.Code != http.StatusConflict {
-		t.Errorf("a sparse listener record must not hide the older wording-equivalent marker: %d %s", response.Code, response.Body.String())
+	if response := post(); response.Code != http.StatusCreated {
+		t.Errorf("an agent's result beside the older wording-equivalent CI marker is kept: %d %s", response.Code, response.Body.String())
+	}
+	if err := database.Pool.QueryRow(t.Context(), `select ci_superseded, ci_superseding_run_id from check_results where id = $1::uuid`,
+		result.ID).Scan(&outcome, &run); err != nil || outcome != int16(core.CiSupersededFailureForTest) || run != 23 {
+		t.Errorf("a result kept beside the CI marker changed the earlier result's supersession: outcome=%d run=%d err=%v", outcome, run, err)
 	}
 	apitest.UploadDocument(t, handler, owner, "verification.md",
 		strings.Replace(apitest.CiCheckBlock("fixture", attrs+wordsMovedBranch), "builds", "starts", 1))

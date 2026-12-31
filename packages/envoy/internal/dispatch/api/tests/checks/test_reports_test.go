@@ -189,8 +189,8 @@ func TestATestReportStoresItsAttemptAndMarksInOneTransaction(t *testing.T) {
 func TestAGroupReportMarksEachMembersIssue(t *testing.T) {
 	t.Parallel()
 	rig := newTestReportRig(t)
-	bound, revision := rig.issueWithCheck(t)
-	other, _ := rig.issueWithCheck(t)
+	bound, revision := rig.issueWithCheckIn(t, apitest.SpecResultsProject, "Refunds reach the ledger")
+	other, _ := rig.issueWithCheckIn(t, apitest.SpecResultsProject, "Rotate the signing keys nightly")
 	const staging = "00000000-0000-4000-8000-000000000003"
 	const headA, headB = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	ref := "automation/merge-bot/" + staging + "/1"
