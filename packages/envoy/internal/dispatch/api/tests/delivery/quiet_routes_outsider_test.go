@@ -99,7 +99,7 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes(t *testi
 		"/api/v1/settings/delivery":                                   {"on VAULT-1: no such session", `"last_error":"`},
 		"/api/v2/settings/delivery":                                   {"on VAULT-1: no such session", `"last_error":"`},
 	}
-	markers := []string{"VAULT", "Quokka", "narwhal", "guest@example.org"}
+	markers := []string{"VAULT", "Quokka", "narwhal", "guest@example.org", "no such session"}
 	const agentToken, serviceToken = "a-token-of-alices-agent", "a-token-of-the-roster-reader"
 	caller := testserver.NewBrokerCaller(t)
 	scoped := apitest.PersonScopedTokenAnswer(caller.Jkt)
@@ -145,6 +145,9 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes(t *testi
 		if row := routes[target][len(routes[target])-1]; !strings.Contains(body, row) {
 			t.Errorf("GET %s no longer answers bob the row with %s: %s", target, row, body)
 		}
+		if strings.Contains(body, `"last_error":""`) {
+			t.Errorf("GET %s answers bob an error without a word: %s", target, body)
+		}
 	}
 
 	const roster = "/api/v2/projects/VAULT/exclusion-roster"
@@ -158,13 +161,13 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes(t *testi
 	refused := func(request func(string) *http.Request, target string) string {
 		t.Helper()
 		response := rig.Serve(request(target))
-		code, _ := testserver.RefusalOf(t, response)
+		code, message := testserver.RefusalOf(t, response)
 		if strings.Contains(response.Body.String(), "guest@example.org") {
 			t.Errorf("GET %s names VAULT's guest: %s", target, response.Body)
 		}
-		return fmt.Sprintf("%d %s", response.Code, code)
+		return fmt.Sprintf("%d %s %s", response.Code, code, strings.ReplaceAll(message, "VAULT", "NONE"))
 	}
-	if got, want := refused(alice, roster), fmt.Sprintf("%d %s", http.StatusForbidden, apicode.ServiceCallerRequired.Name()); got != want {
+	if got, want := refused(alice, roster), fmt.Sprintf("%d %s ", http.StatusForbidden, apicode.ServiceCallerRequired.Name()); !strings.HasPrefix(got, want) {
 		t.Errorf("GET %s as alice = %s, want %s", roster, got, want)
 	}
 	for who, request := range map[string]func(string) *http.Request{"bob": bob, "alice's agent": agent} {

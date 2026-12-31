@@ -107,10 +107,9 @@ func newOutsiderViewWorld(t *testing.T) *outsiderViewWorld {
 	world.fail(t, "record issue.deployed for acme/widgets#9071 on "+world.vault+": no such session")
 	world.agentToken = apitest.MintListingToken(t, rig.Handler, listedMember, "an agent of the listed member's", []string{"HUB"})
 
-	world.vaultMarkers = []string{
-		"VAULT", "Quokka", "narwhal", "wombat", "tapir", "serval", "dingo", "tayra", "fossa", "Pangolin", "Okapi", "Axolotl", "Potoroo",
-	}
-	world.shownToListed = append([]string{vaultSession, "#9071", "#9073", "#9074", "#9078", "#9079", "#9080", "#9081", "no such session"}, world.vaultMarkers...)
+	names := []string{"VAULT", "Quokka", "narwhal", "wombat", "tapir", "serval", "dingo", "tayra", "fossa", "Pangolin", "Okapi", "Axolotl", "Potoroo"}
+	world.vaultMarkers = append([]string{"potoroo", "no such session"}, names...)
+	world.shownToListed = append([]string{vaultSession, "#9071", "#9073", "#9074", "#9078", "#9079", "#9080", "#9081"}, names...)
 	return world
 }
 
@@ -123,8 +122,6 @@ func (world *outsiderViewWorld) file(t *testing.T, project, title string, fields
 	return apitest.CreatedIssue(t, "file "+title, apitest.DispatchRequest(t, world.rig.Handler, http.MethodPost, "/api/v1/issues", body, listedMember)).Key
 }
 
-// outsiderMerge is a merged pull request: the issues that its delivery and its stored head give it,
-// its own title and branch, and the session that made it, HUB's where it names none.
 type outsiderMerge struct {
 	number                   int
 	ago                      time.Duration
@@ -178,11 +175,12 @@ type outsiderPage struct {
 	who    string
 	client *testserver.SocketClient
 	bodies map[string]json.RawMessage
+	frames map[string]int
 }
 
 func (world *outsiderViewWorld) open(t *testing.T, who string, as http.Header) *outsiderPage {
 	t.Helper()
-	page := &outsiderPage{who: who, client: world.rig.DialBuild(t, "dev", as), bodies: map[string]json.RawMessage{}}
+	page := &outsiderPage{who: who, client: world.rig.DialBuild(t, "dev", as), bodies: map[string]json.RawMessage{}, frames: map[string]int{}}
 	page.client.Send(t, testserver.DeliverySubscribe("timeline", testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "")))
 	page.client.Send(t, testserver.DeliverySubscribe("measures", testserver.PresetView(core.DeliveryLiveMeasuresForTest, 7, "")))
 	page.client.Send(t, testserver.DeliverySubscribe("pipeline", testserver.LivePipelineView(nil)))
@@ -197,8 +195,6 @@ func (world *outsiderViewWorld) openListed(t *testing.T) *outsiderPage {
 	return world.open(t, "the listed member", apitest.AsUser(listedMember))
 }
 
-// openOutsiders opens the views as the member whom VAULT's list does not name, and as an agent of the
-// listed member whose token names HUB alone.
 func (world *outsiderViewWorld) openOutsiders(t *testing.T) []*outsiderPage {
 	t.Helper()
 	return []*outsiderPage{
@@ -216,11 +212,24 @@ func (world *outsiderViewWorld) openAll(t *testing.T) (listed *outsiderPage, out
 	return listed, world.openOutsiders(t)
 }
 
-// outsiderFrame is one frame as a page was sent it, and the view that the page holds after it.
 type outsiderFrame struct {
-	sent []byte
-	view string
-	body json.RawMessage
+	sent     []byte
+	view     string
+	answered json.RawMessage
+}
+
+func withoutFreshness(t *testing.T, body json.RawMessage) json.RawMessage {
+	t.Helper()
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil {
+		t.Fatalf("read a view's fields: %v: %s", err, body)
+	}
+	delete(fields, "freshness")
+	kept, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return kept
 }
 
 func (page *outsiderPage) take(t *testing.T, what string) outsiderFrame {
@@ -228,31 +237,38 @@ func (page *outsiderPage) take(t *testing.T, what string) outsiderFrame {
 	taken := outsiderFrame{sent: page.client.Take(t, what)}
 	switch frame := testserver.DecodeSocketFrame(t, taken.sent).(type) {
 	case core.DeliveryLiveSnapshot:
-		taken.view, taken.body = frame.Sub, frame.Body
+		taken.view, taken.answered = frame.Sub, frame.Body
+		page.bodies[frame.Sub] = frame.Body
 	case core.DeliveryLiveDelta:
-		taken.view, taken.body = frame.Sub, testserver.ApplyLiveDelta(t, outsiderViews[frame.Sub], page.bodies[frame.Sub], frame)
+		page.bodies[frame.Sub] = testserver.ApplyLiveDelta(t, outsiderViews[frame.Sub], page.bodies[frame.Sub], frame)
+		taken.view, taken.answered = frame.Sub, withoutFreshness(t, page.bodies[frame.Sub])
 	case dispatchwire.LiveError:
 		t.Fatalf("waiting for %s: the socket sent %+v", what, frame)
 	}
-	if taken.view != "" {
-		page.bodies[taken.view] = taken.body
-	}
+	page.frames[taken.view]++
 	return taken
 }
 
-func (page *outsiderPage) takeUntil(t *testing.T, what string, reached func(timeline, measures string) bool) (frames []outsiderFrame) {
+func (page *outsiderPage) takeUntil(t *testing.T, what string, reached func(page *outsiderPage) bool) (frames []outsiderFrame) {
 	t.Helper()
-	for !reached(string(page.bodies["timeline"]), string(page.bodies["measures"])) {
+	for !reached(page) {
 		frames = append(frames, page.take(t, page.who+"'s "+what))
 	}
 	return frames
 }
 
-func (page *outsiderPage) takeUntilP0(t *testing.T, title string) []outsiderFrame {
+func (page *outsiderPage) takeUntilError(t *testing.T, words string) {
 	t.Helper()
-	return page.takeUntil(t, "P0 "+title+" in the timeline and the measures", func(timeline, measures string) bool {
-		return strings.Contains(timeline, title) && strings.Contains(measures, title)
-	})
+	for !strings.Contains(string(page.take(t, page.who+"'s freshness with the error "+words).sent), words) {
+	}
+}
+
+func (page *outsiderPage) shows(view, words string) bool {
+	return strings.Contains(string(page.bodies[view]), words)
+}
+
+func showsP0(title string) func(page *outsiderPage) bool {
+	return func(page *outsiderPage) bool { return page.shows("timeline", title) && page.shows("measures", title) }
 }
 
 func requireNothingOfVault(t *testing.T, what string, body []byte, markers []string) {
@@ -301,7 +317,7 @@ func TestAnOutsiderFindsNothingOfAPrivateProjectInTheDeliveryViews(t *testing.T)
 	world.makeVault(t, model.ProjectPrivate)
 	listed, outsiders := world.openAll(t)
 
-	requireAllOf(t, "the listed member's timeline", listed.bodies["timeline"], world.shownToListed)
+	requireAllOf(t, "the listed member's timeline", listed.bodies["timeline"], append([]string{"no such session"}, world.shownToListed...))
 	requireAllOf(t, "the listed member's measures", listed.bodies["measures"], []string{"VAULT", "Axolotl", "no such session"})
 	requireAllOf(t, "the listed member's pipeline", listed.bodies["pipeline"], []string{"VAULT", "no such session"})
 	for _, page := range outsiders {
@@ -310,21 +326,22 @@ func TestAnOutsiderFindsNothingOfAPrivateProjectInTheDeliveryViews(t *testing.T)
 			requireAnError(t, page.who+"'s "+view, body)
 		}
 		requireAllOf(t, page.who+"'s timeline", page.bodies["timeline"], []string{"Plum harvest", "plum jam", "Fig repair", "fig repair",
-			"Cherry outage", "Orchard", "Plum notes", "kiwi bump", "Sorrel backlog", "#9072", "#9075", "#9077"})
+			"Cherry outage", "Orchard", "kiwi bump", "Sorrel backlog", "#9072", "#9075", "#9077"})
 		requireAllOf(t, page.who+"'s measures", page.bodies["measures"], []string{"Cherry outage", "Fig repair"})
 	}
 
 	world.fail(t, "record issue.deployed for acme/widgets#9071 on "+world.vault+": the ibis session ended")
-	for !strings.Contains(string(listed.take(t, "the listed member's freshness with the next error").sent), "the ibis session ended") {
-	}
+	listed.takeUntilError(t, "the ibis session ended")
 	world.merge(t, outsiderMerge{number: 9076, ago: 4 * time.Hour, title: "feat: ibex export", delivered: world.vault, head: world.vault, session: vaultSession})
 	world.file(t, "VAULT", "Ibex outage", map[string]any{"priority": 0})
 	world.hub.PassQuiet(t)
-	listed.takeUntilP0(t, "Ibex outage")
+	listed.takeUntil(t, "views with VAULT's P0 and merge", func(page *outsiderPage) bool {
+		return showsP0("Ibex outage")(page) && page.shows("timeline", "ibex export")
+	})
 	world.file(t, "HUB", "Quince outage", map[string]any{"priority": 0})
 	world.hub.PassQuiet(t)
 	for _, page := range outsiders {
-		for _, frame := range page.takeUntilP0(t, "Quince outage") {
+		for _, frame := range page.takeUntil(t, "views with HUB's next P0", showsP0("Quince outage")) {
 			requireNothingOfVault(t, "a frame to "+page.who+" after VAULT's error, P0 and merge", frame.sent, append([]string{"ibis", "Ibex", "ibex"}, world.vaultMarkers...))
 		}
 	}
@@ -332,31 +349,36 @@ func TestAnOutsiderFindsNothingOfAPrivateProjectInTheDeliveryViews(t *testing.T)
 
 // TestADeliveryPageLosesAProjectThatTurnsPrivateWhileItIsOpen: the members and the listed member's
 // agent hold the three views while VAULT is public, and all see it. VAULT then turns private to the
-// listed member, and the next answer of a view holds nothing of it for the two others: once where a
-// P0 of VAULT's and one of HUB's follow, whose own frames name no P0 of VAULT's, and once where
-// nothing is written and only the clock moves on, until a pull request of HUB's leaves the window.
+// listed member, and each later answer of the timeline and the measures holds nothing of it for the
+// two others. That is so where another error of VAULT's, a P0 of VAULT's and one of HUB's follow, and
+// no frame has the words of that error or of VAULT's P0; and where nothing is written and only the
+// clock moves on, until a pull request of HUB's leaves the window. The last error of before the
+// switch stays in what a page holds until a view is sent whole or the next error comes: a delta never
+// carries it.
 func TestADeliveryPageLosesAProjectThatTurnsPrivateWhileItIsOpen(t *testing.T) {
 	t.Parallel()
 	for name, follows := range map[string]struct {
-		drive   func(t *testing.T, world *outsiderViewWorld)
-		reached func(timeline, measures string) bool
+		drive   func(t *testing.T, world *outsiderViewWorld, listed *outsiderPage)
+		reached func(page *outsiderPage) bool
 	}{
 		"a write follows": {
-			drive: func(t *testing.T, world *outsiderViewWorld) {
+			drive: func(t *testing.T, world *outsiderViewWorld, listed *outsiderPage) {
+				world.fail(t, "record issue.deployed for acme/widgets#9071 on "+world.vault+": the ibis session ended")
+				listed.takeUntilError(t, "the ibis session ended")
 				world.file(t, "VAULT", "Ibex outage", map[string]any{"priority": 0})
 				world.file(t, "HUB", "Quince outage", map[string]any{"priority": 0})
 				world.hub.PassQuiet(t)
 			},
-			reached: func(timeline, measures string) bool {
-				return strings.Contains(timeline, "Quince outage") && strings.Contains(measures, "Quince outage")
-			},
+			reached: showsP0("Quince outage"),
 		},
 		"only the clock moves on": {
-			drive: func(t *testing.T, world *outsiderViewWorld) {
+			drive: func(t *testing.T, world *outsiderViewWorld, _ *outsiderPage) {
 				world.hub.Settle(t)
 				world.hub.Clock.Advance(11 * time.Minute)
 			},
-			reached: func(timeline, _ string) bool { return !strings.Contains(timeline, "sloe wine") },
+			reached: func(page *outsiderPage) bool {
+				return !page.shows("timeline", "sloe wine") && page.frames["measures"] > 0
+			},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -367,15 +389,18 @@ func TestADeliveryPageLosesAProjectThatTurnsPrivateWhileItIsOpen(t *testing.T) {
 				requireAllOf(t, page.who+"'s timeline while VAULT is public", page.bodies["timeline"], append([]string{"sloe wine"}, world.shownToListed...))
 			}
 
+			for _, page := range append(outsiders, listed) {
+				clear(page.frames)
+			}
 			world.turnVault(t, model.ProjectPrivate)
-			follows.drive(t, world)
+			follows.drive(t, world, listed)
 			listed.takeUntil(t, "views once "+name, follows.reached)
 			requireAllOf(t, "the listed member's timeline", listed.bodies["timeline"], world.shownToListed)
 			for _, page := range outsiders {
 				for _, frame := range page.takeUntil(t, "views once "+name, follows.reached) {
-					requireNothingOfVault(t, "a frame to "+page.who+" after VAULT turned private", frame.sent, []string{"Ibex"})
+					requireNothingOfVault(t, "a frame to "+page.who+" after VAULT turned private", frame.sent, []string{"Ibex", "ibis"})
 					if frame.view != "" {
-						requireNothingOfVault(t, "after a frame since VAULT turned private "+page.who+"'s "+frame.view, frame.body, world.vaultMarkers)
+						requireNothingOfVault(t, "after a frame since VAULT turned private "+page.who+"'s "+frame.view, frame.answered, world.vaultMarkers)
 					}
 				}
 			}
