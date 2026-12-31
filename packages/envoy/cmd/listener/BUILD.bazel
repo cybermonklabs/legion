@@ -340,6 +340,7 @@ go_library(
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/topology",
+        "//packages/envoy/internal/visible",
         "//packages/envoy/internal/webhook",
         "//packages/envoy/listenerconn",
         "//packages/envoy/listenerwire",
@@ -1147,6 +1148,8 @@ go_test(
         "kept_reports_test.go",
         "kept_role_unsent_test.go",
         "key_taken_header_test.go",
+        "known_absent_rule_hooks_test.go",
+        "known_absent_rule_test.go",
         "known_session_handoff_test.go",
         "known_session_hook_test.go",
         "known_session_test.go",
@@ -1780,6 +1783,7 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/topology",
+        "//packages/envoy/internal/visible",
         "//packages/envoy/internal/webhook",
         "//packages/envoy/listenerclient",
         "//packages/envoy/listenerconn",
@@ -2202,7 +2206,6 @@ go_test_part(
     deadline = 60,
     services = [],
     shared = True,
-    tags = ["cpu:4"],
 )
 
 # keep
@@ -2218,7 +2221,6 @@ go_test_part(
     deadline = 60,
     services = [],
     shared = True,
-    tags = ["cpu:4"],
 )
 
 # keep
@@ -2234,7 +2236,6 @@ go_test_part(
     deadline = 60,
     services = [],
     shared = True,
-    tags = ["cpu:4"],
 )
 
 # keep
@@ -2250,7 +2251,6 @@ go_test_part(
     deadline = 60,
     services = [],
     shared = True,
-    tags = ["cpu:4"],
 )
 
 # keep

@@ -57,28 +57,49 @@ func TestAKeptMessagePassesACopyThatCannotBeItsOwn(t *testing.T) {
 		forward.DedupeKey += "-other"
 		return marshalListenerEnvelope(t, forward)
 	}}
-	for _, row := range []struct {
+	forged := plantedCopy{"a copy with a forged source", agent, func(t *testing.T, forward contracts.Envelope) []byte {
+		forward.Source = "github"
+		return marshalListenerEnvelope(t, forward)
+	}}
+	otherWords := plantedCopy{"its own key with other words", agent, marshalListenerEnvelope}
+	const gone = "a copy that left the stream"
+	left := plantedCopy{gone, agent, marshalListenerEnvelope}
+	type keptRow struct {
 		name, key string
 		planted   []plantedCopy
 		conflict  bool
-	}{
-		{"an ordinary key", ordinary, []plantedCopy{undecodable}, false},
-		{"an ordinary key", ordinary, []plantedCopy{elsewhere}, false},
-		{"an ordinary key", ordinary, []plantedCopy{another}, false},
-		{"an ordinary key, twice", ordinary, []plantedCopy{undecodable, elsewhere}, false},
-		{"the daemon's key", daemon, []plantedCopy{undecodable}, false},
-		{"the daemon's key", daemon, []plantedCopy{elsewhere}, false},
-		{"a copy that an older listener kept", older, []plantedCopy{undecodable}, false},
-		{"a copy that an older listener kept", older, []plantedCopy{elsewhere}, false},
-		{"Dispatch's post", post, []plantedCopy{undecodable}, false},
-		{"Dispatch's post", post, []plantedCopy{elsewhere}, false},
-		{"a minted key", minted, []plantedCopy{another}, false},
-		{"a minted key", minted, []plantedCopy{undecodable}, true},
-		{"a minted key", minted, []plantedCopy{elsewhere}, true},
-	} {
-		t.Run(row.name+", "+row.planted[len(row.planted)-1].name, func(t *testing.T) {
+		checked   bool
+	}
+	rows := []keptRow{
+		{"an ordinary key", ordinary, []plantedCopy{undecodable}, false, false},
+		{"an ordinary key", ordinary, []plantedCopy{elsewhere}, false, false},
+		{"an ordinary key", ordinary, []plantedCopy{another}, false, false},
+		{"an ordinary key, twice", ordinary, []plantedCopy{undecodable, elsewhere}, false, false},
+		{"the daemon's key", daemon, []plantedCopy{undecodable}, false, false},
+		{"the daemon's key", daemon, []plantedCopy{elsewhere}, false, false},
+		{"a copy that an older listener kept", older, []plantedCopy{undecodable}, false, false},
+		{"a copy that an older listener kept", older, []plantedCopy{elsewhere}, false, false},
+		{"Dispatch's post", post, []plantedCopy{undecodable}, false, false},
+		{"Dispatch's post", post, []plantedCopy{elsewhere}, false, false},
+		{"a minted key", minted, []plantedCopy{another}, false, false},
+		{"a minted key", minted, []plantedCopy{undecodable}, true, false},
+		{"a minted key", minted, []plantedCopy{elsewhere}, true, false},
+		{"a minted key", minted, []plantedCopy{forged, undecodable}, false, true},
+	}
+	for _, checked := range []bool{false, true} {
+		rows = append(rows, keptRow{"a minted key", minted, []plantedCopy{otherWords}, true, checked},
+			keptRow{"a minted key", minted, []plantedCopy{left}, true, checked})
+	}
+	for _, other := range []plantedCopy{forged, undecodable, another, elsewhere} {
+		rows = append(rows, keptRow{"a minted key", minted, []plantedCopy{other}, false, true})
+	}
+	for _, row := range rows {
+		t.Run(fmt.Sprintf("%s, %s, source check %t", row.name, row.planted[len(row.planted)-1].name, row.checked), func(t *testing.T) {
 			t.Parallel()
-			rig := newPassRig(t)
+			rig := newSourceRulePassRig(t, row.checked)
+			if row.checked {
+				addStreamSubject(t, rig.harness.client.JS(), "notifications.envoy.notice.>")
+			}
 			item := passEnvelope(passRole, "agent", passSender, row.key+id.New(), "the kept message")
 			keep := func() string {
 				return rig.route(t, rig.token, item, nil).require(t, "the message for a silent holder", http.StatusAccepted).taken.EventID
@@ -116,8 +137,13 @@ func TestAKeptMessagePassesACopyThatCannotBeItsOwn(t *testing.T) {
 			planted := 0
 			first := msgID
 			for _, other := range row.planted {
-				msgID = pastOtherMsgID(first, rig.plants(t, other.subject, other.data(t, forward), msgID))
-				if other.subject == agent {
+				seq := rig.plants(t, other.subject, other.data(t, forward), msgID)
+				msgID = pastOtherMsgID(first, seq)
+				if other.name == gone {
+					if err := rig.harness.client.JS().DeleteMsg(bus.Stream, seq, natsgo.Context(testwait.Context(t))); err != nil {
+						t.Fatalf("take the planted copy out of the stream: %v", err)
+					}
+				} else if other.subject == agent {
 					planted++
 				}
 			}

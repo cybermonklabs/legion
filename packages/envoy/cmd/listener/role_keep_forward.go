@@ -155,6 +155,8 @@ func pastOtherMsgID(first string, seq uint64) string {
 
 var errKeptKeyConflict = errors.New("the key belongs to another message")
 
+var errForwardedCopyGone = fmt.Errorf("%w: it left the stream", errStoredCopyRefused)
+
 func forwardKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, stored bus.StoredMessage, handed roleForward, forward contracts.Envelope) (contracts.Envelope, uint64, bool, error) {
 	subject := contracts.LegacyAgentSubject(handed.sessionID)
 	kept := stored.Keep
@@ -202,7 +204,9 @@ func forwardKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 				continue
 			}
 		}
-		if bus.KeyNamesTheMessage(handed.item) && !named && !errors.Is(err, errStoredCopyOtherKey) {
+		foreign := errors.Is(err, errStoredCopyOtherKey) ||
+			refused && cfg.client.SourceCheckEnabled() && !errors.Is(err, errForwardedCopyGone)
+		if bus.KeyNamesTheMessage(handed.item) && !named && !foreign {
 			return contracts.Envelope{}, 0, true, errKeptKeyConflict
 		}
 		msgID = pastOtherMsgID(first, ack.Sequence)
@@ -233,7 +237,7 @@ func readForwardedFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		if !sequenceGone(ctx, cfg.client, seq) {
 			return frame, stored, fmt.Errorf("%w: %v", &bus.UnreadableSubjectError{Stream: bus.Stream, Subject: subject}, err)
 		}
-		err = fmt.Errorf("%w: the stream no longer holds sequence %d of %s", errStoredCopyRefused, seq, subject)
+		err = fmt.Errorf("%w: sequence %d of %s", errForwardedCopyGone, seq, subject)
 	}
 	return frame, stored, err
 }

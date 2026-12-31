@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/roles"
 )
@@ -96,7 +95,7 @@ func keepPastWithdrawn(cfg listenerDeliveryHandlerConfig, path string, sent bus.
 type pastPlanted struct{ sentAs, msgID string }
 
 func (p pastPlanted) from(sentAs string) string {
-	if p.msgID == "" || p.sentAs != sentAs {
+	if p.sentAs != sentAs {
 		return sentAs
 	}
 	return p.msgID
@@ -106,16 +105,8 @@ func (s *roleSend) planted(ctx context.Context, seq uint64) bool {
 	if !s.d.client.SourceCheckEnabled() {
 		return false
 	}
-	stored, err := readCopyAt(ctx, s.d.client, contracts.LegacyAgentSubject(s.holder), seq)
-	if err == nil {
-		err = refuseForgedCopy(*s.d.delivery, stored)
-	}
-	if err != nil {
-		return errors.Is(err, errStoredCopyRefused)
-	}
-	frame, refusal := copyrules.ReadStoredFrame(stored.Subject, stored.Data)
-	_, err = roleframe.DecodeEnvelope(frame.Data())
-	return refusal != "" || err != nil
+	_, _, err := readStoredFrame(ctx, s.d.client, *s.d.delivery, contracts.LegacyAgentSubject(s.holder), s.forwardedTo(s.holder), seq)
+	return errors.Is(err, errStoredCopyRefused)
 }
 
 func (s *roleSend) standing(ctx context.Context, seq uint64) (held contracts.Envelope, stored bus.StoredMessage, withdrawn, answered bool) {
@@ -167,13 +158,23 @@ func frameStoredLate(frame contracts.Envelope, stored bus.StoredMessage) bool {
 	return stored.Time.Sub(sentAt) >= lateFrameAge-streamClockAllowance
 }
 
+func underAnothersKey(cfg listenerDeliveryHandlerConfig, held, item contracts.Envelope) bool {
+	return cfg.client.SourceCheckEnabled() && bus.MsgIDKey(held) != bus.MsgIDKey(item)
+}
+
 func readStoredFrame(ctx context.Context, reader copyReader, cfg listenerDeliveryHandlerConfig, subject string, item contracts.Envelope, seq uint64) (contracts.Envelope, bus.StoredMessage, error) {
 	frame, stored, err := storedCopy(ctx, reader, subject, item, seq)
 	if err != nil {
 		return frame, stored, err
 	}
 	stored.Time = cfg.takeoverFaults.frameStoredAt(subject, seq, stored.Time)
-	return frame, stored, refuseForgedCopy(cfg, stored)
+	if err := refuseForgedCopy(cfg, stored); err != nil {
+		return frame, stored, err
+	}
+	if underAnothersKey(cfg, frame, item) {
+		return frame, stored, fmt.Errorf("%w: sequence %d of %s is not its own: its key makes another message id", errStoredCopyRefused, seq, subject)
+	}
+	return frame, stored, nil
 }
 
 var errLateFrameUnsettled = errors.New("whether a frame stands was not settled")
@@ -198,26 +199,23 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	defer cancelCopy()
 	var ack bus.StoredAck
 	var err error
+	withdrawn := false
 	if faults.lateCopyPublish != nil {
 		err = faults.lateCopyPublish(role, seq)
 	}
 	if err == nil {
-		ack, err = keepTakenRoleFrame(copyCtx, cfg, originCopyLate, role, frame, seq, takenFrameKeep(stored.Keep, frame, stored.Time))
+		ack, err = keepTakenRoleFrameUnless(copyCtx, cfg, originCopyLate, role, frame, seq, takenFrameKeep(stored.Keep, frame, stored.Time), func(kept uint64) (stands bool, err error) {
+			readCtx, cancelRead := clock.WithShownTimeout(cfg.clk(), context.WithoutCancel(ctx), roleForwardTimeout)
+			defer cancelRead()
+			withdrawn, stands, err = lateMarkAt(readCtx, cfg, role, kept)
+			return stands, err
+		})
 	}
 	if err != nil {
 		return false, fmt.Errorf("%w: %w", errLateFrameUnsettled, err)
 	}
-	withdrawn := false
-	if ack.Duplicate {
-		readCtx, cancelRead := clock.WithShownTimeout(cfg.clk(), context.WithoutCancel(ctx), roleForwardTimeout)
-		defer cancelRead()
-		withdrawn, err = lateMarkAt(readCtx, cfg, role, ack.Sequence)
-		if err != nil {
-			return false, fmt.Errorf("%w: %w", errLateFrameUnsettled, err)
-		}
-		if withdrawn && role != requestedRole {
-			return false, errLateFrameKeyConflict
-		}
+	if withdrawn && role != requestedRole {
+		return false, errLateFrameKeyConflict
 	}
 	if !withdrawn {
 		startHandover(cfg, role, runKeptRoleDrain)

@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -324,7 +325,7 @@ func TestDispatchSendsToARoleOfAPrivateProject(t *testing.T) {
 	rig.claimed(t, privOwner, role, "PRIV")
 	rig.send(t, passOf(t, passDispatch(), passEvent(role))).require(t, "an event for the live holder", http.StatusOK)
 	testwait.Eventually(t, "the holder to be sent both kept messages and the event", func() bool { return len(rig.forwards(t, privOwner)) == 3 })
-	private := func() ([]string, bool) { return []string{"PRIV"}, true }
+	private := visible.PrivateList{State: visible.ListWhole, Projects: []string{"PRIV"}}
 	for _, stored := range append(kept, rig.stored(t, contracts.LegacyAgentSubject(privOwner))...) {
 		scope := copyScopeOf(privOwner, stored.Subject, stored.Keep.Origin, stored.Data)
 		for _, reader := range []struct {
@@ -335,7 +336,7 @@ func TestDispatchSendsToARoleOfAPrivateProject(t *testing.T) {
 				verdict frameVerdict
 				sees    bool
 			}{
-				"the private-project rule": {privateFrameVerdict(sessionScope{known: true, projects: []string{reader.project}}.mail(), private, func() bool { return true }, scope), reader.sees},
+				"the private-project rule": {privateFrameVerdict(sessionScope{known: true, projects: []string{reader.project}}.mail(), private, scope), reader.sees},
 				"the edge rule":            {edgeFrameVerdict(nil, []string{reader.project}, scope), reader.sees && scope.text.Event != nil},
 			} {
 				if (read.verdict.action != frameDrop) != read.sees {
