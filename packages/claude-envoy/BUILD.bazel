@@ -894,3 +894,133 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "control_batch_alone_26",
+    size = "small",
+    srcs = ["tests/envoy-channel-follows.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'brings the topic back at no later start'"],
+    env = {"LEGION_CONTROL": "batch-alone", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_followed_again_27",
+    size = "small",
+    srcs = ["tests/envoy-channel-follows.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'cuts off leaves a follow made since'"],
+    env = {"LEGION_CONTROL": "followed-again", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_before_turn_28",
+    size = "small",
+    srcs = ["tests/envoy-channel-follows.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'that waits behind a registration'"],
+    env = {"LEGION_CONTROL": "before-turn", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_taken_first_29",
+    size = "small",
+    srcs = ["tests/envoy-channel-follows.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'names only after the session was left'"],
+    env = {"LEGION_CONTROL": "taken-first", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_not_widened_30",
+    size = "small",
+    srcs = ["tests/envoy-channel-follows.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'an unsubscribe that comes'"],
+    env = {"LEGION_CONTROL": "not-widened", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_reconnect_31",
+    size = "small",
+    srcs = ["tests/envoy-channel-follows.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'on a reconnect after three days'"],
+    env = {"LEGION_CONTROL": "reconnect", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_gap_32",
+    size = "small",
+    srcs = ["tests/envoy-channel-follows.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'after a gap that names no lost message'"],
+    env = {"LEGION_CONTROL": "gap", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_batch_alone_33",
+    size = "small",
+    srcs = ["tests/codex-removals.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'brings the topic back at no later start'"],
+    env = {"LEGION_CONTROL": "batch-alone"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "control_followed_again_34",
+    size = "small",
+    srcs = ["tests/codex-removals.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'cuts off leaves a follow made since'"],
+    env = {"LEGION_CONTROL": "followed-again"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "control_not_widened_35",
+    size = "small",
+    srcs = ["tests/codex-removals.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'an unsubscribe that comes'"],
+    env = {"LEGION_CONTROL": "not-widened"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)

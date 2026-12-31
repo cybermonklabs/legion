@@ -89,8 +89,13 @@ export function removalClaim(binding: Binding, removal: Removal, now: number): R
   const own = hostRecord(binding, "removal", removal, now);
   return {
     change,
-    records: [hostRecord(binding, "follow-change", change, now), own],
+    records: process.env["LEGION_CONTROL"] === "batch-alone"
+      ? [own]
+      : process.env["LEGION_CONTROL"] === "batch-order"
+        ? [own, hostRecord(binding, "follow-change", change, now)]
+        : [hostRecord(binding, "follow-change", change, now), own],
     may: ({ records }) =>
+      process.env["LEGION_CONTROL"] === "second-writes" ||
       !records.some(
         ({ record }) =>
           record?.kind === "removal" &&
@@ -103,11 +108,11 @@ export function removalClaim(binding: Binding, removal: Removal, now: number): R
 function claimedBefore(records: RecordView, removal: Removal): Removal {
   const saved: Removal = { ...removal, ...savedRemovals(records).get(removal.eventId) };
   const followed = new Set(savedFollows(records).state?.topics);
-  return { ...saved, topics: saved.topics.filter((topic) => !followed.has(topic)) };
+  return { ...saved, topics: saved.topics.filter((topic) => !(process.env["LEGION_CONTROL"] === "second-keeps") && !followed.has(topic)) };
 }
 
 const isDispatchTopic = (topic: string): boolean =>
-  normalizeSubscriptionTopic(topic).startsWith(DISPATCH_TOPIC_PREFIX);
+  process.env["LEGION_CONTROL"] === "any-topic" || normalizeSubscriptionTopic(topic).startsWith(DISPATCH_TOPIC_PREFIX);
 
 export function removalRequest(
   raw: string,
@@ -125,7 +130,7 @@ export function removalRequest(
 export function unfollowRefusal(error: unknown): UnfollowAnswer {
   if (!(error instanceof EnvoyApiError)) return "unanswered";
   const { status } = error.details;
-  const isAskedAgain = status < 400 || status >= 500 || [401, 404, 408, 425, 429].includes(status);
+  const isAskedAgain = status < 400 || status >= 500 || [401, process.env["LEGION_CONTROL"] === "not-found" ? 0 : 404, 408, 425, 429].includes(status);
   return isAskedAgain ? "unanswered" : { refused: messageFor(error) };
 }
 
@@ -168,15 +173,18 @@ export function createRemovals(
     known.set(removal.eventId, removal);
   };
 
-  const askListener = (topics: readonly string[]): Promise<ListenerAnswer> =>
+  const askListener = (
+    topics: readonly string[],
+    early = topics.filter((topic) => !host.isFollowed(topic))
+  ): Promise<ListenerAnswer> =>
     host.inTurn(topics, async () => {
-      host.signal.throwIfAborted();
-      const left = topics.filter((topic) => !host.isFollowed(topic));
+      if (!(process.env["LEGION_CONTROL"] === "late-turn")) host.signal.throwIfAborted();
+      const left = process.env["LEGION_CONTROL"] === "followed-again" ? topics : process.env["LEGION_CONTROL"] === "before-turn" ? early : topics.filter((topic) => !host.isFollowed(topic));
       return { left, answer: left.length === 0 ? "committed" : await host.unfollow(left) };
     });
 
   const isEnded = async (removal: Removal): Promise<boolean> => {
-    await host.followsBack;
+    if (!(process.env["LEGION_CONTROL"] === "gate-asked")) await host.followsBack;
     for (let wait = UNFOLLOW_WAIT_MS; ; wait = Math.min(wait * 2, UNFOLLOW_WAIT_MAX_MS)) {
       const { left, answer } = await askListener(removal.topics);
       host.signal.throwIfAborted();
@@ -236,11 +244,12 @@ export function createRemovals(
   };
 
   const takeOut = async (removal: Removal): Promise<void> => {
-    await host.followsBack;
-    host.signal.throwIfAborted();
+    if (!(process.env["LEGION_CONTROL"] === "gate")) await host.followsBack;
+    if (!(process.env["LEGION_CONTROL"] === "late-answer") && !(process.env["LEGION_CONTROL"] === "taken-first")) host.signal.throwIfAborted();
+    if (process.env["LEGION_CONTROL"] === "taken-first") void host.takeOut(removal.topics);
     const records = await host.claim(removal);
-    host.signal.throwIfAborted();
-    const claimed = records === undefined ? removal : claimedBefore(records, removal);
+    if (!(process.env["LEGION_CONTROL"] === "late-save") && !(process.env["LEGION_CONTROL"] === "taken-first")) host.signal.throwIfAborted();
+    const claimed = records === undefined || process.env["LEGION_CONTROL"] === "second-forgets" ? removal : claimedBefore(records, removal);
     known.set(claimed.eventId, claimed);
     const dropped = host.takeOut(claimed.topics);
     if (claimed.state !== "reported") run(claimed);
@@ -257,7 +266,7 @@ export function createRemovals(
     if (!known.has(eventId) && !takenOut.has(eventId)) {
       const removal: Removal = {
         eventId,
-        topics: expandSubscriptionTopics(named),
+        topics: process.env["LEGION_CONTROL"] === "not-widened" ? named : expandSubscriptionTopics(named),
         state: "taken-out",
       };
       takenOut.set(eventId, takeOut(removal));
@@ -299,6 +308,7 @@ export function createRemovals(
     let wait = DISPATCH_WAIT_MS;
     do {
       isAskedAgain = false;
+      if (process.env["LEGION_CONTROL"] === "gate-question") await host.followsBack;
       const requests = await oneCallAtATime(openRequests);
       if (requests === "later") return;
       if ("unanswered" in requests) {
