@@ -3388,7 +3388,7 @@ mod tests {
     /// then each run reads the file. Where the file only has to be old enough, one read is enough then.
     #[test]
     fn a_content_holds_for_its_stamp_after_a_second_read_or_once_the_file_is_old_where_that_is_enough() {
-        let root = std::env::temp_dir().join(format!("incremental-again-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("incremental-holds-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
         let path = root.join("file");
         fs::write(&path, "a").unwrap();
