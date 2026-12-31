@@ -56,6 +56,7 @@ if [[ ,$selected_hosts, == *,pi,* ]]; then
   docker run --rm --entrypoint /opt/omp/bin/omp "$image" --version >"$evidence/images/omp-version.txt"
   omp_version=$(<"$root/.omp-pin")
   omp_version=${omp_version##*@}
+  omp_version=${omp_version%%-*}
   tr ' /@' '\n' <"$evidence/images/omp-version.txt" | grep -Fqx -e "$omp_version" -e "v$omp_version" || refuse 'the actual worker omp executable differs from .omp-pin'
   docker run --rm --entrypoint cat "$image" /opt/legion/pi-envoy/dist/build-commit >"$evidence/images/pi-envoy-dist-build-commit"
   [ "$(cat "$evidence/images/pi-envoy-dist-build-commit")" = "$head" ] || refuse 'the Pi plugin was built from another commit'

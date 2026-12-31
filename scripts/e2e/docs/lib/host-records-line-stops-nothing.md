@@ -26,9 +26,12 @@ On Oh My Pi the held turn calls its tool with a wrong argument, and on Claude Co
 
 ## Evidence
 
-`line-stops-nothing.jsonl` holds the counts of each step, the turn in which the working agent read the line, and two times:
+`line-stops-nothing.jsonl` holds the counts of each step and the turn in which the working agent read the line.
+It also records the elapsed time and its source:
 
-- `toldAfterMs`: from the first question to the silent records until the line's own time.
+- `toldAfterMs`: from the first question to the silent records until the earlier of the line's own time and the first time the driver saw it.
 
-- `firstRefusalMs`: from the same question until the silence first counted as a refusal.
-  The line says for how many seconds the store has not answered, and that number grows by five at each refusal, so the first one is this much before the line.
+- `toldFrom`: whether that time came from the line's row or the driver's first sight of it.
+
+The duration quoted inside the reason names the unanswered question, not the whole outage.
+It is recorded as `silentForSeconds` but does not set the notice's deadline.
