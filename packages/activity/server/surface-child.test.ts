@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
+import { buildServer } from "./build";
 import { openReadModel } from "./model";
 import { processRow, processRowWithSetup } from "./process-row";
 import { childProcesses, serviceEntry, serviceSettings, startService } from "./service.fixture";
@@ -34,6 +35,8 @@ test("residentBytes reads a live process's resident memory and nothing for a gon
   expect(residentBytes(child.pid)).toBeUndefined();
 });
 
+// Fails if the launcher's worker thread runs the service's entry, which loads all of the service's
+// modules for each launch: only the child process may run it.
 processRowWithSetup(
   "a main route starts its surface's child process, which answers over IPC from its own read model and store",
   async () => {
@@ -43,10 +46,8 @@ processRowWithSetup(
       `import { isMainThread } from "node:worker_threads";
 import { runService } from ${JSON.stringify(join(import.meta.dir, "index.ts"))};
 import { serviceEntry } from ${JSON.stringify(join(import.meta.dir, "service.fixture.ts"))};
-await runService(async () => {
-  if (!isMainThread) throw new Error("The launcher worker loaded the service entry.");
-  return { ...(await serviceEntry()), path: import.meta.path };
-});
+if (!isMainThread) throw new Error("The launcher worker loaded the service entry.");
+await runService(async () => ({ ...(await serviceEntry()), path: import.meta.path }));
 `
     );
     return startService(temp(), { ...(await serviceEntry()), path });
@@ -71,6 +72,54 @@ await runService(async () => {
     }
   },
   (service) => service.stop()
+);
+
+// Fails if the server's build, run as it is or compiled the way the preview's executable is,
+// cannot find its launcher's worker script, or if its child does not run in its own mode.
+processRow(
+  "a built server and an executable compiled from it start a surface child through the launcher beside the service",
+  async () => {
+    const directory = entries();
+    const entry = join(directory, "entry.ts");
+    await Bun.write(
+      entry,
+      `import { spawnSurfaceChild } from ${JSON.stringify(join(import.meta.dir, "surface-child.ts"))};
+if (process.argv[2] === "--surface") {
+  process.send?.({ mode: process.argv.slice(2) });
+} else {
+  const child = spawnSurfaceChild(import.meta.path, {}, "probe", (message) => {
+    console.log(JSON.stringify(message));
+    child.kill("SIGTERM");
+  });
+  await child.started;
+  console.log(JSON.stringify({ exited: await child.exited }));
+}
+`
+    );
+    const files = await buildServer(join(directory, "bundle"), entry);
+    const executable = join(directory, "service");
+    const compile = Bun.spawnSync({
+      cmd: [process.execPath, "build", ...files, "--compile", "--outfile", executable],
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect([compile.exitCode, compile.stderr.toString()]).toEqual([0, ""]);
+    for (const cmd of [[process.execPath, files[0] ?? ""], [executable]]) {
+      const run = Bun.spawn({ cmd, cwd: "/", stdout: "pipe", stderr: "pipe" });
+      const [printed, errors, code] = await Promise.all([
+        new Response(run.stdout).text(),
+        new Response(run.stderr).text(),
+        run.exited,
+      ]);
+      expect([cmd, code, errors]).toEqual([cmd, 0, ""]);
+      expect(
+        printed
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line))
+      ).toEqual([{ mode: ["--surface", "probe"] }, { exited: expect.any(Number) }]);
+    }
+  }
 );
 
 processRow(

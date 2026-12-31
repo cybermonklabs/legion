@@ -4,8 +4,6 @@ import { parentPort } from "node:worker_threads";
 import { selfCommand } from "./self-command";
 import type { SurfaceChild } from "./surface-modules";
 
-export const surfaceLauncherMode = "--launch-surface";
-
 type Launch = {
   type: "launch";
   cmd: string[];
@@ -29,14 +27,28 @@ export function residentBytes(pid: number): number | undefined {
   }
 }
 
-/** Keeps the blocking process launch and its IPC off the service's request thread. */
+/**
+ * The script of the launcher's worker thread, beside this module: `surface-launcher.ts` beside the
+ * source, and `surface-launcher.js` beside a build's `activity-server.js` (`server/build.ts`) or
+ * inside an executable compiled from both. Bun's build leaves this URL as it is.
+ */
+const launcherScript = new URL(
+  `./surface-launcher.${import.meta.path.endsWith(".ts") ? "ts" : "js"}`,
+  import.meta.url
+);
+
+/**
+ * Keeps the blocking process launch and its IPC off the service's request thread. The launch runs
+ * in a worker thread whose script loads only this file's launcher, not the service's modules. The
+ * child runs `entry`.
+ */
 export function spawnSurfaceChild(
   entry: string,
   env: NodeJS.ProcessEnv,
   name: string,
   receive: (message: unknown) => void
 ): SurfaceChild {
-  const worker = new Worker(entry, { argv: [surfaceLauncherMode], smol: true, ref: true });
+  const worker = new Worker(launcherScript, { smol: true, ref: true });
   const started = Promise.withResolvers<number>();
   const exited = Promise.withResolvers<number>();
   const stopped = new Int32Array(new SharedArrayBuffer(4));

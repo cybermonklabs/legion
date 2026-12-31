@@ -52,8 +52,9 @@ No transaction is open while a read waits for its next row: the writes left at t
 When a read fails, the rows it gave before the failure are staged, so a refresh that handles that failure keeps them; a failure to stage them is thrown in its place, with the read's failure as its cause.
 When the code that handles a read's rows throws, the refresh fails, and the writes left do not run.
 The service starts the writer, its read workers and surface children by running its own entry again with a mode (`--refresh`, `--read <lane>`, `--surface <name>`), through `selfCommand` in `server/self-command.ts`: in an executable from `bun build --compile` the entry is inside Bun's embedded file system and Bun passes it to the child itself, so the command leaves it out.
-The same entry runs `--launch-surface` in a worker thread to start a surface child and relay its messages.
-The entry handles this mode before loading the surfaces.
+A worker thread starts each surface child and relays its messages.
+Its script is `server/surface-launcher.ts`, which loads only the launcher in `server/surface-child.ts`: the service's entry imports all of the service's modules, and a worker that ran it would load them again for each launch, which takes hundreds of milliseconds on a loaded host.
+`server/build.ts` builds that script as `surface-launcher.js` beside `activity-server.js`, and `build-preview.sh` compiles both files into the executable.
 Each read worker holds a read-only connection and reads the last committed generation while the writer publishes.
 Read workers, surface children and the writer wait up to 5 s for a SQLite lock.
 The main process's visibility lookup has zero busy timeout.

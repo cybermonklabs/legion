@@ -24,6 +24,8 @@ They skip unless `ACTIVITY_TEST_STORE_URL` names one, such as `http://127.0.0.1:
 The test store needs a `transcripts` database (`CREATE DATABASE transcripts`) and no credential.
 A URL whose host is not a loopback address is refused unless `ACTIVITY_TEST_STORE_ALLOW_REMOTE=1` is also set.
 
+The server build writes `activity-server.js` and `surface-launcher.js`. Keep them in the same directory: the service runs the second in a worker thread to start each surface child.
+
 Run `bun ./dist/server/activity-server.js` with the following environment:
 
 - `ACTIVITY_WEB_DIST`: absolute path to the generated `web/dist` directory.
