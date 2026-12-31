@@ -248,13 +248,17 @@ function DesignPriorityFace({
     >
       {priority === 0 && urgentMark === "square" ? (
         <UrgentSquare />
+      ) : priority === null && compact ? (
+        <span aria-label="No priority" className="inline-flex shrink-0" role="img">
+          <PriorityBars priority={null} />
+        </span>
       ) : (
         <PriorityBars priority={priority} />
       )}
       {priority === null ? (
-        <span className={compact ? "hidden" : undefined} {...page?.pageChrome}>
-          No priority
-        </span>
+        compact ? null : (
+          <span {...page?.pageChrome}>No priority</span>
+        )
       ) : (
         <span {...page?.authorText}>{label}</span>
       )}
