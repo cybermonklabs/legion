@@ -137,14 +137,11 @@ func (w *workflowRuntime) todoMoveProof(recorded record.Issue, events []json.Raw
 			"issue", recorded.Key, "todo", move, "listed", upTo, "recorded", recorded.LastDispatchSeq)
 		return todoProof{refused: true}, nil
 	}
-	// A listing omits the writer. The worker needs it when applying todo to a running child.
-	replayMove := recorded.Parent != nil && !claim.IsTreeRoot(recorded.Key, recorded.Tree) &&
-		record.InWorkflow(recorded) && recorded.Status != "todo"
-	replay, err := stopsAfterTodo(recorded, events, move, upTo, replayMove)
+	replay, err := stopsAfterTodo(recorded, events, move, upTo)
 	return todoProof{move: move, replay: replay}, err
 }
 
-func stopsAfterTodo(recorded record.Issue, events []json.RawMessage, move, upTo int64, replayMove bool) ([]intake.IssueHint, error) {
+func stopsAfterTodo(recorded record.Issue, events []json.RawMessage, move, upTo int64) ([]intake.IssueHint, error) {
 	var todo *intake.IssueHint
 	var replay []intake.IssueHint
 	for i, raw := range events {
@@ -166,12 +163,12 @@ func stopsAfterTodo(recorded record.Issue, events []json.RawMessage, move, upTo 
 			replay = append(replay, intake.IssueHint{Issue: recorded.Key, Kind: head.Type, Event: head.ID, Revision: head.Seq})
 		}
 	}
-	if len(replay) == 0 && !replayMove {
+	if len(replay) == 0 {
 		return nil, nil
 	}
 	if move > recorded.LastDispatchSeq {
 		if todo == nil {
-			return nil, fmt.Errorf("the event log of %s up to %d does not hold the todo at %d to replay", recorded.Key, upTo, move)
+			return nil, fmt.Errorf("the event log of %s up to %d holds stops after its todo at %d but not that todo", recorded.Key, upTo, move)
 		}
 		replay = append([]intake.IssueHint{*todo}, replay...)
 	}
@@ -285,7 +282,7 @@ func (w *workflowRuntime) storedTodoMove(ctx context.Context, recorded record.Is
 		return todoProof{}, err
 	}
 	if changed == nil || changed.Seq <= recorded.LastDispatchSeq {
-		replay, err := stopsAfterTodo(recorded, events, recorded.TodoMoveSeq, listed.Seq, false)
+		replay, err := stopsAfterTodo(recorded, events, recorded.TodoMoveSeq, listed.Seq)
 		return todoProof{move: recorded.TodoMoveSeq, replay: replay}, err
 	}
 	todo, err := w.authorizedTodoMove(recorded, events, listed.Seq)
