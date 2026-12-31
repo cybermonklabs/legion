@@ -427,7 +427,7 @@ function outlineDeafMessage(
 
 export interface OutlineKind {
   readonly kind: Exclude<ComposerKind, "suggestion">;
-  readonly label: ReactNode;
+  readonly label: { readonly mark: string; readonly words: string };
 }
 
 export interface OutlineLook {
@@ -550,7 +550,7 @@ interface MentionComposerProps {
   readonly notice?: ReactNode;
   readonly onCancelReply?: (draft: SentDraft) => void;
   readonly onClose: (byReader: boolean, emptyEscape?: boolean) => void;
-  readonly onSent: (answer: unknown) => unknown;
+  readonly onSent: (answer: unknown, byReader: boolean) => unknown;
   readonly outline?: OutlineLook;
   readonly owner: ComposerOwner;
   readonly ownMoves?: number;
@@ -879,7 +879,7 @@ export function MentionComposer({
     lastFocusedFieldRef: lastFocusedField,
     onCancelReply,
     onClose,
-    outline,
+    outline: outline && { aimed: outline.target !== undefined, end: outline.end },
     replacement,
     sendingNow: outgoing.sendingNow,
     setConfirmingDiscard,
@@ -1309,7 +1309,8 @@ export function MentionComposer({
         replyTo.parentKind,
         replyTo.id,
         owner.kind === "issue" ? owner.issueKey : undefined,
-        replyTo.questionDocument
+        replyTo.questionDocument,
+        replyTo.actor?.kind
       )}
       to={replyTo.to}
     />

@@ -5,7 +5,6 @@ import { keptTab, keyMinted } from "../../__tests__/kept-sends-harness";
 import { ApiError, type SentRequest, type WriteMethod } from "../../api/client";
 import {
   endedWithoutVerdict,
-  endingOf,
   notConfirmedRowNote,
   retriesUnderItsKey,
   retryNote,
@@ -14,6 +13,9 @@ import {
   SendInterruptedError,
   SendStoppedError,
   stoppedWriteNote,
+  type Unseen,
+  unseenUnderANewKey,
+  writeUnderKey,
 } from "./keyed-write";
 import {
   KEPT_SEND_RESUME_MS,
@@ -434,7 +436,7 @@ const NOT_SAVED = { note: undefined, own: undefined };
 const ANEW = { note: TWICE, own: OWN_WORDS.anew };
 
 const LEFT_OPEN: Record<
-  "elsewhere" | "nothing" | "under-key",
+  "nothing" | Unseen,
   Record<keyof typeof ENDINGS, { note: string | undefined; own: string | undefined }>
 > = {
   elsewhere: {
@@ -452,7 +454,7 @@ const LEFT_OPEN: Record<
     "a 404 before the key was looked up": NOT_SAVED,
     "a 404 of the handler": NOT_SAVED,
     "a 409 with a cut body": NOT_SAVED,
-    "a 422 for a key of another write": NOT_SAVED,
+    "a 422 for a key of another write": ANEW,
     "a 422 of the handler": NOT_SAVED,
     "a stop": { note: SAME_KEY, own: SAME_KEY },
     "an expired key": { note: EXPIRED, own: OWN_WORDS.anew },
@@ -475,9 +477,22 @@ test.each(
   )
 )(
   "with $unseen unseen, a write that ended with $ending says the same before and after a reload",
-  ({ ending, said, unseen }) => {
-    const left = unseen === "nothing" ? undefined : (unseen as "elsewhere" | "under-key");
-    const before = endingOf(ENDINGS[ending as keyof typeof ENDINGS](), left);
+  async ({ ending, said, unseen }) => {
+    let left = unseen === "nothing" ? undefined : (unseen as Unseen);
+    const before = await writeUnderKey(
+      () => Promise.reject(ENDINGS[ending as keyof typeof ENDINGS]()),
+      KEY,
+      {
+        carried: null,
+        leftOpen: (open) => {
+          left = open;
+        },
+        unseen: left,
+      }
+    ).then(
+      () => new Error("the write landed"),
+      (ended: Error) => ended
+    );
     const now = PRESSED_AT + (ending === "an expired key" ? IDEMPOTENCY_KEY_TTL_MS : 0);
     const stored = endedWithoutVerdict(before) ? left : undefined;
     const after = refusalFrom(keptRefusal(before), KEY, KEYED, now, stored);
@@ -514,6 +529,15 @@ test("a change under a key says it can be made twice where a send of it stands o
     "a refusal before the key was looked up": twice,
     "a stop after a send without a key": twice,
   });
+});
+
+test("a kept 422 for a key of another write says that the write may have been made, whatever was kept with it", () => {
+  const kept = keptRefusal(new ApiError(422, { code: "KEY_REUSED", error: "the key is used" }));
+  for (const unseen of [undefined, "elsewhere", "under-key"] as const) {
+    const refusal = refusalFrom(kept, KEY, KEYED, PRESSED_AT, unseen);
+    expect(unseenUnderANewKey(refusal)).toBe("elsewhere");
+    expect(retryNote(true, refusal, "saved")).toBe(TWICE);
+  }
 });
 
 test("a press sent elsewhere and never under this key comes back as one whose Retry is a new write", () => {

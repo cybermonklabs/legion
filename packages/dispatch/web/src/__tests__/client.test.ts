@@ -7,6 +7,7 @@ import {
   AnswerNotKeptError,
   ApiError,
   apiErrorMessage,
+  askSnoozeRequest,
   commentBodyRequest,
   createApiClient,
   type FetchImplementation,
@@ -28,6 +29,7 @@ import {
   type UploadImplementation,
 } from "../api/client";
 import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../api/query-client";
+import type { BroadcastRead, BroadcastSummary } from "../api/types";
 import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write";
 import { onFakeClock, settle } from "./fake-clock";
 
@@ -1201,8 +1203,8 @@ test("API client sends a Rewrite's instructions to their own route, and a Rewrit
   await api.rewriteAsk("ask-1", keyed("write-2"));
 
   expect(stub.requests.map(({ init, path }) => [init?.method, path])).toEqual([
-    ["POST", "/api/v1/asks/ask-1/instructed-rewrites"],
-    ["POST", "/api/v1/asks/ask-1/rewrites"],
+    ["POST", "/api/v2/asks/ask-1/instructed-rewrites"],
+    ["POST", "/api/v2/asks/ask-1/rewrites"],
   ]);
   expect(JSON.parse(stub.requests[0]?.body as string)).toEqual({
     instructions: "Make it shorter.",
@@ -1648,6 +1650,31 @@ test("API client reaches an agent conversation's artifacts under the agent's ses
   ]);
 });
 
+test("API client reads the broadcasts' page as its rows, and one broadcast by its id", async () => {
+  const sent = {
+    author: { id: "alice", kind: "user" },
+    body: "The build is green.",
+    created_at: "2026-09-10T00:00:00Z",
+    delivery: "steer",
+    id: "broadcast-1",
+  };
+  const listed: BroadcastSummary = { ...sent, recipients: 2, replies: 1 };
+  const opened: BroadcastRead = { ...sent, recipients: [] };
+  const stub = stubFetch(({ path }) =>
+    Response.json(
+      path === "/api/v2/broadcasts" ? { items: [listed], total: 1, limit: 50, offset: 0 } : opened
+    )
+  );
+  const api = createApiClient(stub.fetch);
+
+  expect(await api.listBroadcasts()).toEqual([listed]);
+  expect(await api.getBroadcast("broadcast-1")).toEqual(opened);
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v2/broadcasts",
+    "/api/v2/broadcasts/broadcast-1",
+  ]);
+});
+
 test("API client exposes response status and server error code on failure", async () => {
   const stub = stubFetch(() =>
     Response.json({ error: "Issue is closed", code: "ISSUE_CLOSED" }, { status: 409 })
@@ -2037,7 +2064,7 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["POST", "/api/v1/issues"],
     ["GET", "/api/v1/issues/CORE-1"],
     ["GET", "/api/v1/inbox"],
-    ["GET", "/api/v1/me/asks/waiting-count"],
+    ["GET", "/api/v2/me/asks/waiting-count"],
     ["GET", "/api/v1/projects/CORE/asks/waiting-count"],
     ["GET", "/api/v1/me/asks/by-session"],
     ["POST", "/api/v1/issues/CORE-1/asks"],
@@ -2411,9 +2438,18 @@ test("API client keeps only small idempotent /me/ writes alive during navigation
   await api.revokeAgentToken("token-1", keyed("delete-1"));
   await api.createAgentToken({ name: "planner" }, keyed("write-1"));
   await api.putIssueState("CORE-1", { dismissed: oversizedDismissed }, keyed("put-3"));
+  await api.send(askSnoozeRequest("ask-1", "2027-06-01T09:00:00.000Z"), keyed("patch-1"));
+  await api.send(askSnoozeRequest("ask-1", null), keyed("patch-2"));
 
-  const [smallIssueState, agentState, revokedToken, createdToken, oversizedIssueState] =
-    stub.requests;
+  const [
+    smallIssueState,
+    agentState,
+    revokedToken,
+    createdToken,
+    oversizedIssueState,
+    snooze,
+    unsnooze,
+  ] = stub.requests;
   expect(smallIssueState?.init?.keepalive).toBe(true);
   expect(agentState?.init?.keepalive).toBe(true);
   expect(revokedToken?.init?.keepalive).toBe(true);
@@ -2423,6 +2459,8 @@ test("API client keeps only small idempotent /me/ writes alive during navigation
     64 * 1024
   );
   expect(oversizedIssueState?.init?.keepalive).toBeUndefined();
+  expect(snooze?.init).toMatchObject({ keepalive: true, method: "PATCH" });
+  expect(unsnooze?.init).toMatchObject({ keepalive: true, method: "PATCH" });
 });
 
 test("API client sends each DELETE to v2 under its key, and one to v1 without one", async () => {

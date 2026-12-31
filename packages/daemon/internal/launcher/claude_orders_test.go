@@ -99,7 +99,7 @@ type keeperOrderRig struct {
 func newKeeperOrderRig(t *testing.T, row keeperOrderRow, dsn, dsnFile string, worker int) *keeperOrderRig {
 	t.Helper()
 	ctx := context.Background()
-	r := &keeperOrderRig{t: t, row: row, dsnFile: dsnFile, dir: filepath.Join(t.TempDir(), "claude"), claim: "walk-" + strconv.Itoa(worker)}
+	r := &keeperOrderRig{t: t, row: row, dsnFile: dsnFile, dir: filepath.Join(realTempDir(t), "claude"), claim: "walk-" + strconv.Itoa(worker)}
 	var err error
 	if r.db, err = pgx.Connect(ctx, dsn); err != nil {
 		t.Fatal(err)
