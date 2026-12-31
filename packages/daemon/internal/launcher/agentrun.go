@@ -270,7 +270,7 @@ func (h *agentHost) warmCodegraph(ctx context.Context, env []string, workspace s
 	self, err := h.m.cfg.ownExecutable()
 	if err == nil {
 		err = h.m.Beside(ctx, roleCommand{
-			Argv: []string{self, shimArgument, "host", shimwire.OpWarmCodegraphPodRun, workspace, launcherLife},
+			Argv: []string{self, shimArgument, "host", shimwire.OpWarmCodegraphPodRun, workspace},
 			Env:  env, Generation: h.generation, Directory: workspace,
 		})
 	}
@@ -712,6 +712,10 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 	if err := host.prepareVolume(life, env); err != nil {
 		return err
 	}
+	warm := shimwire.EnvValue(env, shimwire.WarmCodegraphEnv) == "1"
+	if warm {
+		env = append(slices.Clip(env), shimwire.LauncherLifeEnv+"="+launcherLife)
+	}
 	var err error
 	if env, err = active.login.Open(life, env); err != nil {
 		return fmt.Errorf("open the agent's login: %w", err)
@@ -731,7 +735,7 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 	}
 	program.UseModelRoute(route, env)
 	daemon := &agentDaemon{m: m, generation: command.Generation, active: active}
-	if shimwire.EnvValue(env, shimwire.WarmCodegraphEnv) == "1" {
+	if warm {
 		daemon.beside = func() { host.warmCodegraph(life, env, command.Agent.Directory) }
 	}
 	started := make(chan error, 1)

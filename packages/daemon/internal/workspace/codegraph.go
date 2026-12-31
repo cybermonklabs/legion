@@ -67,8 +67,8 @@ func WarmCodegraphIndex(ctx context.Context, start procgroup.Starter, dir string
 	warmCodegraphIndexOn(ctx, clock.Real(), start, true, dir, launched, "", "")
 }
 
-// WarmCodegraphIndexUnder is WarmCodegraphIndex as a command of the pod's launcher. The launcher ends it with the
-// agent, by SIGKILL, so the record of the build names this launcher: a build that it ended is no failed one.
+// WarmCodegraphIndexUnder is WarmCodegraphIndex for an agent that the pod's launcher runs. The launcher ends the
+// build with the agent, by SIGKILL, so its record names this launcher: a build that it ended is no failed one.
 func WarmCodegraphIndexUnder(ctx context.Context, start procgroup.Starter, dir, launcher string) {
 	warmCodegraphIndexOn(ctx, clock.Real(), start, true, dir, time.Now(), "", launcher)
 }
@@ -92,8 +92,9 @@ func warmCodegraphIndexOn(ctx context.Context, c clock.Clock, start procgroup.St
 		}
 	}
 	lease := filepath.Join(codegraphDir, warmLeaseName)
+	var touched time.Time
 	if podGuard {
-		waitOutDeadLease(ctx, c, lease)
+		touched = waitOutDeadLease(ctx, c, lease)
 	}
 	release, held := acquireWarmLease(dir, lease)
 	if !held {
@@ -135,8 +136,7 @@ func warmCodegraphIndexOn(ctx context.Context, c clock.Clock, start procgroup.St
 			}
 		}
 	}
-	// A build that died leaves CodeGraph's own lock, with a process number that another process can have by now.
-	lockLive := dirExists && !current && !died && codegraphLockHeldByLiveProcess(dir)
+	lockLive := dirExists && !current && !(died && lockOfTheDeadBuild(dir, touched)) && codegraphLockHeldByLiveProcess(dir)
 	removeRecord := func() {
 		if podGuard {
 			removeWarmBuild(dir, recordFile)
@@ -161,8 +161,8 @@ func warmCodegraphIndexOn(ctx context.Context, c clock.Clock, start procgroup.St
 		}
 		subcommand = "index"
 	}
-	if died {
-		if _, err := runCodegraph(ctx, c, start, podGuard, codegraphPath, dir, "unlock"); err != nil {
+	if died && lockOfTheDeadBuild(dir, touched) {
+		if err := os.Remove(codegraphLock(dir)); err != nil {
 			fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up for %s could not remove the lock of the build that died: %s\n", dir, err)
 		}
 	}
@@ -274,15 +274,34 @@ func leaseStep(step string) {
 }
 
 // waitOutDeadLease returns when the lease is free or stale, or when its holder has shown that it lives: a live
-// one touches the lease every warmLeaseHeartbeat. A build that was killed leaves a lease that nobody touches.
-func waitOutDeadLease(ctx context.Context, c clock.Clock, path string) {
+// one touches the lease every warmLeaseHeartbeat. A build that was killed leaves a lease that nobody touches, and
+// touched is then when it did so last.
+func waitOutDeadLease(ctx context.Context, c clock.Clock, path string) (touched time.Time) {
 	first, err := os.Stat(path)
 	for err == nil && time.Since(first.ModTime()) < warmLeaseStale && c.Sleep(ctx, warmLeaseLook) == nil {
 		var now os.FileInfo
 		if now, err = os.Stat(path); err == nil && !now.ModTime().Equal(first.ModTime()) {
-			return
+			return time.Time{}
 		}
 	}
+	if err != nil {
+		return time.Time{}
+	}
+	return first.ModTime()
+}
+
+func codegraphLock(dir string) string { return filepath.Join(dir, ".codegraph", "codegraph.lock") }
+
+// lockOfTheDeadBuild tells whether CodeGraph's own lock is what the dead build left. A build that lived a
+// warmLeaseHeartbeat after touched would have touched its lease again, so a later lock is another writer's. The
+// process number in the lock cannot tell: another process can have it by now, and in a gVisor pod each role, and
+// each command of the launcher, counts its own.
+func lockOfTheDeadBuild(dir string, touched time.Time) bool {
+	if touched.IsZero() {
+		return false
+	}
+	lock, err := os.Stat(codegraphLock(dir))
+	return err == nil && !lock.ModTime().After(touched.Add(warmLeaseHeartbeat))
 }
 
 func acquireWarmLease(dir, path string) (release func(), held bool) {
@@ -459,7 +478,7 @@ func codegraphStatus(stdout string) (initialized, current bool) {
 }
 
 func codegraphLockHeldByLiveProcess(dir string) bool {
-	lock, err := os.Open(filepath.Join(dir, ".codegraph", "codegraph.lock"))
+	lock, err := os.Open(codegraphLock(dir))
 	if err != nil {
 		return false
 	}

@@ -6,6 +6,10 @@ import "strings"
 // that it runs itself, and the working-copy command for each copy that it makes.
 const WarmCodegraphEnv = "LEGION_WARM_CODEGRAPH"
 
+// LauncherLifeEnv names the process of the launcher that runs the agent, for the record of each build that the
+// agent's end ends: the one beside the agent, and those of its working copies.
+const LauncherLifeEnv = "LEGION_LAUNCHER_LIFE"
+
 const OpWarmCodegraphPodRun = "warm-codegraph-pod-run"
 
 func EnvValue(env []string, name string) string {

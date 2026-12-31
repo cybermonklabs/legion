@@ -19,12 +19,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// aCodegraphBuild stands for the build of the index: it says in its working directory how it was called, and works
-// until it is killed.
+// aCodegraphBuild stands for the build of the index: it says in its working directory how it was called and by which
+// launcher, and works until it is killed.
 const aCodegraphBuild = `#!/bin/sh
-echo "$@" > asked
+echo "$@" "$LEGION_LAUNCHER_LIFE" > asked
 while :; do echo tick >> ticks; sleep 0.05; done
 `
+
+// indexNotBuilt begins the launcher's line on a build that failed.
+const indexNotBuilt = "the CodeGraph index of "
 
 func standInForTheLauncher(t *testing.T, script string) func() (string, error) {
 	t.Helper()
@@ -90,6 +93,9 @@ func TestTheCodeGraphIndexIsBuiltBesideTheAgentAndEndsWithIt(t *testing.T) {
 			if again := ticks(); again != first {
 				t.Errorf("the build of the index wrote %d bytes after the stop was answered", again-first)
 			}
+			if said := a.log.String(); strings.Contains(said, indexNotBuilt) {
+				t.Errorf("a stop is told as a failed build of the index:\n%s", said)
+			}
 		})
 	}
 }
@@ -114,16 +120,15 @@ func TestABuildOfTheCodeGraphIndexThatFailsCostsTheIndexAlone(t *testing.T) {
 	}
 	conversation := a.conversation(t)
 	buildAsked(t, a.work)
-	const line = "the CodeGraph index of "
-	testwait.Eventually(t, "the launcher's line on the index that is not built", func() bool { return strings.Contains(a.log.String(), line) })
+	testwait.Eventually(t, "the launcher's line on the index that is not built", func() bool { return strings.Contains(a.log.String(), indexNotBuilt) })
 	if answer, ok := a.prompt(t, 7, conversation, "say what you are").(launcherwire.TurnStarted); !ok {
 		t.Fatalf("after a failed build of the index, the agent's socket answered %#v, want a started turn", answer)
 	}
 	if ended := a.turnEnd(t); ended.End.Reason != "completed" {
 		t.Errorf("a turn after a failed build of the index ended as %q, want completed", ended.End.Reason)
 	}
-	if said := a.log.String(); strings.Count(said, line) != 1 {
-		t.Errorf("the launcher said %d times that the index is not built, want once:\n%s", strings.Count(said, line), said)
+	if said := a.log.String(); strings.Count(said, indexNotBuilt) != 1 {
+		t.Errorf("the launcher said %d times that the index is not built, want once:\n%s", strings.Count(said, indexNotBuilt), said)
 	}
 	a.conn.stop(7)
 }
@@ -134,7 +139,10 @@ func TestTheCodeGraphIndexWaitsForTheConversationAndNothingWaitsForIt(t *testing
 	m.cfg.launcherExecutable = standInForTheLauncher(t, aCodegraphBuild)
 	asked := filepath.Join(command.Agent.Directory, "asked")
 	opened := make(chan time.Duration, 1)
-	heldRunner(m, func(ctx context.Context, host agentrun.Host, daemon agentrun.Daemon) error {
+	m.cfg.runAgent = func(ctx context.Context, settings agentrun.Settings, _ agentrun.Program, host agentrun.Host, daemon agentrun.Daemon) error {
+		if life := shimwire.EnvValue(settings.Environment, shimwire.LauncherLifeEnv); life != launcherLife {
+			t.Errorf("the agent has the launcher %q in its environment, want %q: the builds of its working copies name it", life, launcherLife)
+		}
 		process, err := host.Start(ctx, agentrun.Command{Argv: []string{"/bin/sh", "-c", "exec sleep 60"}})
 		if err != nil {
 			return err
@@ -153,7 +161,7 @@ func TestTheCodeGraphIndexWaitsForTheConversationAndNothingWaitsForIt(t *testing
 		opened <- time.Since(before)
 		<-ctx.Done()
 		return nil
-	})
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	if err := m.startAgentRun(ctx, command, append(env, shimwire.WarmCodegraphEnv+"=1"), dir, active, startMark{stopped: make(chan struct{})}); err != nil {
@@ -177,7 +185,7 @@ func TestTheMemoryGuardMayEndTheBuildOfALauncherCommandAndNotTheCommand(t *testi
 	pod.add(
 		guardProcess{pid: agentInit, ppid: guardSelf, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "tester"}, ns: testerNamespace},
 		guardProcess{pid: commandInit, ppid: guardSelf, exe: exe, args: []string{"legion", "launcher", "role-init", "--" + OwnHomeFlag, "--role", "tester"}, ns: namespace},
-		guardProcess{pid: command, ppid: commandInit, exe: exe, args: []string{exe, shimArgument, "host", shimwire.OpWarmCodegraphPodRun, "/legion/workspaces/legion-209", "a-launcher"}, ns: namespace},
+		guardProcess{pid: command, ppid: commandInit, exe: exe, args: []string{exe, shimArgument, "host", shimwire.OpWarmCodegraphPodRun, "/legion/workspaces/legion-209"}, ns: namespace},
 		guardProcess{pid: build, ppid: command, exe: node, args: []string{node, "/opt/codegraph/lib/dist/bin/codegraph.js", "init"}, ns: namespace, anon: 900 * guardMiB},
 		guardProcess{pid: git, ppid: build, exe: "/usr/bin/git", args: []string{"git", "ls-files"}, ns: namespace},
 	)

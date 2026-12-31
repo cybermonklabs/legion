@@ -73,14 +73,14 @@ func hostWords(_ *cobra.Command, args []string) error {
 	switch {
 	case (len(args) == 2 || len(args) == 3) && args[0] == paneuser.OpWarmCodegraphRun:
 		return nil
-	case (len(args) == 2 || len(args) == 3) && args[0] == shimwire.OpWarmCodegraphPodRun:
+	case len(args) == 2 && args[0] == shimwire.OpWarmCodegraphPodRun:
 		return nil
 	case len(args) != 1:
 		return clicmd.UsageError{Err: fmt.Errorf("name one op: %s", strings.Join(hostOpNames(), ", "))}
 	case args[0] == paneuser.OpWarmCodegraphRun:
 		return clicmd.UsageError{Err: fmt.Errorf("name the workspace to build an index of: %s <workspace> [<daemon>]", paneuser.OpWarmCodegraphRun)}
 	case args[0] == shimwire.OpWarmCodegraphPodRun:
-		return clicmd.UsageError{Err: fmt.Errorf("name the working copy to build an index of: %s <workspace> [<launcher>]", shimwire.OpWarmCodegraphPodRun)}
+		return clicmd.UsageError{Err: fmt.Errorf("name the working copy to build an index of: %s <workspace>", shimwire.OpWarmCodegraphPodRun)}
 	}
 	return nil
 }
@@ -95,11 +95,7 @@ func hostOp(ctx context.Context, args []string, stdin io.Reader, stdout io.Write
 		}
 		return warmCodegraphRun(ctx, args[1], repairer)
 	case shimwire.OpWarmCodegraphPodRun:
-		launcher := ""
-		if len(args) == 3 {
-			launcher = args[2]
-		}
-		return warmCodegraphPodRun(ctx, args[1], launcher)
+		return warmCodegraphPodRun(ctx, args[1])
 	}
 	reading := json.NewDecoder(stdin)
 	var asked paneuser.Request
@@ -469,11 +465,11 @@ func warmCodegraphRun(ctx context.Context, dir, repairer string) error {
 	return nil
 }
 
-func warmCodegraphPodRun(ctx context.Context, dir, launcher string) error {
+func warmCodegraphPodRun(ctx context.Context, dir string) error {
 	if !filepath.IsAbs(dir) {
 		return fmt.Errorf("the working copy to build an index of is %q, which is no absolute path", dir)
 	}
-	workspace.WarmCodegraphIndexUnder(ctx, procgroup.NoReaper, dir, launcher)
+	workspace.WarmCodegraphIndexUnder(ctx, procgroup.NoReaper, dir, os.Getenv(shimwire.LauncherLifeEnv))
 	return nil
 }
 
