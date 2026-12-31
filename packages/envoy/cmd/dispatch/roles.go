@@ -31,6 +31,7 @@ const (
 	jobStartupAnnouncer
 	jobPprof
 	jobNATSStreamPresence
+	jobNATSAccess
 	jobGitHubCallReceipts
 	jobCallerShares
 	jobGitHubRatePublisher
@@ -109,7 +110,7 @@ const (
 	jobBootRepairs
 	jobCIIntake
 	jobChangePlanner
-	jobNATSAccess
+	jobTesterWaitNotices
 )
 
 const (
@@ -130,6 +131,7 @@ var jobs = [...]struct {
 	jobStartupAnnouncer:               {"startup announcer", roles.All, nil, nil},
 	jobPprof:                          {"pprof", roles.All, nil, nil},
 	jobNATSStreamPresence:             {"NATS stream presence", roles.All, nil, nil},
+	jobNATSAccess:                     {"NATS access", workerRole, nil, nil},
 	jobGitHubCallReceipts:             {"GitHub call receipts", roles.All, nil, nil},
 	jobCallerShares:                   {"caller shares", roles.All, nil, nil},
 	jobGitHubRatePublisher:            {"GitHub rate publisher", roles.All, nil, nil},
@@ -208,7 +210,7 @@ var jobs = [...]struct {
 	jobBootRepairs:                    {"boot repairs", workerRole, []string{"boot repairs"}, oneShotBootRepairLeases()},
 	jobCIIntake:                       {"CI intake", workerRole, delivery.CIIntakeLeaseCallers(), delivery.CIIntakeDuties()},
 	jobChangePlanner:                  {"change planner", apiRole, nil, nil},
-	jobNATSAccess:                     {"NATS access", workerRole, nil, nil},
+	jobTesterWaitNotices:              {"tester wait notices", workerRole, nil, nil},
 }
 
 func leaseCallersOf(set roles.Set) []string {
