@@ -200,6 +200,7 @@ go_test(
         "seed_mount_test.go",
         "sender_limit_test.go",
         "shell_test.go",
+        "source_check_test.go",
         "tailnet_joined_test.go",
         "tailnet_service_test.go",
         "user_kind_test.go",
