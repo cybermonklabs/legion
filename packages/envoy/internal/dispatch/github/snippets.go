@@ -78,6 +78,7 @@ func CacheKey(parts ...string) string {
 
 func Claim(ctx context.Context, pool *store.Pool, repository, key string) (ReadClaim, bool, error) {
 	c := ReadClaim{Key: key, Repository: repository, ID: uuid.NewString()}
+	ctx = store.AsideFromRequest(ctx)
 	err := store.AsOwnerIn(ctx, pool, OwnerClaimsSnippetRead, func(q store.Queryer) error {
 		if err := execOn(ctx, q, `insert into github_repository_generations (repository) values ($1) on conflict do nothing`, repository); err != nil {
 			return err
@@ -94,6 +95,7 @@ func Claim(ctx context.Context, pool *store.Pool, repository, key string) (ReadC
 }
 
 func Release(ctx context.Context, pool *store.Pool, c ReadClaim) error {
+	ctx = store.AsideFromRequest(ctx)
 	return store.AsOwnerIn(ctx, pool, OwnerClaimsSnippetRead, func(q store.Queryer) error {
 		return releaseClaim(ctx, q, c)
 	})
@@ -121,6 +123,7 @@ type File struct {
 // file back until Authority lets the reader have it.
 func FileForNobody(ctx context.Context, q store.Queryer, repository, commit, path string) (File, bool, error) {
 	f := File{Commit: commit, Path: path}
+	ctx = store.AsideFromRequest(ctx)
 	err := store.AsOwnerIn(ctx, q, OwnerReadsSnippetCache, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `update github_snippet_files set used_at = clock_timestamp()
 			where cache_key = $1 and repository = $2 and commit_sha = $3 and path = $4 returning content, undrawable`,
@@ -166,6 +169,7 @@ type Publication struct {
 }
 
 func Publish(ctx context.Context, pool *store.Pool, c ReadClaim, result Publication) (bool, error) {
+	ctx = store.AsideFromRequest(ctx)
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return false, err

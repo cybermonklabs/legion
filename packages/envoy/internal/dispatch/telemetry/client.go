@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
 const requestTimeout = 6 * time.Minute
@@ -87,6 +89,7 @@ func (c *Client) Query(ctx context.Context, statement string) (string, error) {
 	if c.login.Password != "" {
 		request.Header.Set("X-ClickHouse-Key", c.login.Password)
 	}
+	accesslog.NoteOutsideCall(ctx)
 	response, err := c.http.Do(request)
 	if err != nil {
 		return "", fmt.Errorf("send a statement to clickhouse: %w", err)

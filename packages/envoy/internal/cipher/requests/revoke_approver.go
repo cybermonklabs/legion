@@ -26,17 +26,18 @@ import (
 // secret (restricted_approver.go), and ends a grant only as its operator: a login the grant admits
 // only as an approver, by its own login, record.AnyoneApprover or a group, is asked its member kind
 // after the rule and before the transaction (revokeApproves), and refused ErrNotApprover, in words
-// that say why, when Dispatch calls it a restricted member. While Dispatch does not answer, only
-// the person the grant names as its approver ends it as an approver, since a revoke only takes
-// access away, and one held up by an outage would hold up whoever is ending a grant to stop a leak
-// (RevokeUncheckedMessage). Every revoke through record.AnyoneApprover or a group then, whatever
-// session holds the grant, and every other failure to read the kind, refuses it
+// that say why, when Dispatch calls it a restricted member. While Dispatch does not answer, a person
+// whom the broker keeps as a full member revokes as while it answers. Of everyone else, only the person
+// the grant names as its approver ends it as an approver, since a revoke only takes access away, and one
+// held up by an outage would hold up whoever is ending a grant to stop a leak (RevokeUncheckedMessage).
+// Their revoke through record.AnyoneApprover or a group then, whatever session holds the grant, and
+// every other failure to read the kind, refuses it
 // *projectaccess.MemberKindUncheckable, with nothing written, as it refuses every other read of a
 // person's member kind. A grant on a person's session can still be ended by that person, its
 // operator, who asks Dispatch nothing (namedOnGrant); a grant on a session that acts for no person
 // (a service's pod, a person's pod that BROKER_POD_OPERATORS no longer maps or whose role
 // namespace's roster group no longer admits its person, or a machine's own session: operatorOf) is
-// ended through the broker by nobody but its named approver until Dispatch answers. The operator's
+// ended through the broker by those two alone until Dispatch answers. The operator's
 // revoke asks nothing. actor is
 // what every row it writes records as having done it, which the caller proved: "human:<login>" for
 // a revoke Dispatch relays from its signed-in person,

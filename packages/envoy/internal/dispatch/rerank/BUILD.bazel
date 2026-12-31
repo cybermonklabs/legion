@@ -9,6 +9,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/rerank",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/redirects",

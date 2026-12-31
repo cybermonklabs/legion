@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -64,9 +65,9 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 	}
 	var askPage, threadPage Page
 	// The importer can begin with the snapshot only while the exporter's transaction is open. Where it
-	// has not begun when the ask half ends, the ask half drops it and reads the thread half itself on
-	// the exporter's transaction, the same snapshot, since waiting for a connection while it holds one
-	// could take every connection.
+	// has not begun when the ask half ends, or was refused its wait for a connection (connwait), the ask
+	// half drops it and reads the thread half itself on the exporter's transaction, the same snapshot,
+	// since waiting for a connection while it holds one could take every connection.
 	const (
 		importPending int32 = iota
 		importSettled
@@ -82,7 +83,10 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 		if err != nil {
 			return err
 		}
-		importer, err := pool.ImportSnapshot(importCtx, snapshot)
+		importer, err := pool.ImportSnapshot(connwait.Apart(importCtx), snapshot)
+		if _, refused := connwait.Refused(err); refused {
+			importState.CompareAndSwap(importPending, importDropped)
+		}
 		if !importState.CompareAndSwap(importPending, importSettled) {
 			if err == nil {
 				endReadOnly(importCtx, importer)
@@ -100,7 +104,8 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 		var err error
 		hooks.runBeforeAskStatement()
 		askPage, err = readHalf(exportCtx, exporter, asks)
-		if importState.CompareAndSwap(importPending, importDropped) {
+		importState.CompareAndSwap(importPending, importDropped)
+		if importState.Load() == importDropped {
 			dropImporter()
 			if err == nil {
 				threadPage, err = readHalf(exportCtx, exporter, threads)
@@ -151,24 +156,26 @@ func readCounts(ctx context.Context, pool *store.Pool, asks, threads statement) 
 
 // beside runs aside on a goroutine of its own and here on the calling goroutine, side by side,
 // and answers the error of here, else that of aside, once both are done; either's error cancels
-// the context the other runs under. The ask half runs here: it starts without waiting for a
-// goroutine to be scheduled, and the read wakes for one finished half, not two.
+// the context the other runs under. A refused wait for a connection (connwait) comes first, since
+// the other's error is then only that cancellation. The ask half runs here: it starts without
+// waiting for a goroutine to be scheduled, and the read wakes for one finished half, not two.
 func beside(ctx context.Context, aside, here func(context.Context) error) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	asideDone := make(chan error, 1)
 	go func() {
 		err := aside(ctx)
 		if err != nil {
-			cancel()
+			cancel(err)
 		}
 		asideDone <- err
 	}()
 	hereErr := here(ctx)
 	if hereErr != nil {
-		cancel()
+		cancel(hereErr)
 	}
-	if asideErr := <-asideDone; hereErr == nil {
+	asideErr := <-asideDone
+	if _, refused := connwait.Refused(asideErr); refused || hereErr == nil {
 		return asideErr
 	}
 	return hereErr
