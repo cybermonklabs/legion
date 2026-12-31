@@ -25,8 +25,9 @@ var (
 
 // Orders are the controller's orders to a running agent. Each names the conversation that it is for.
 //
-// CancelTurn stops this turn and no other, as a person's stop does, and its end says that no person did. It returns false when the turn has
-// ended already, and ErrNotKnown when the turn has not ended after cancelTimeout.
+// CancelTurn stops this turn and no other, as a person's stop does, and its end says that no person
+// did. It returns false when the turn has ended already, and ErrNotKnown when the turn has not ended
+// after cancelTimeout.
 //
 // Compact compacts the conversation of an idle agent, in a turn of its own. Instructions say what the
 // summary must keep. It returns when that turn has ended. When ctx ends first, it returns ErrNotKnown,
@@ -95,9 +96,20 @@ func (r *runner) beginCompaction(conversation, instructions string) (*turn, erro
 	return r.turn, nil
 }
 
+const compactCommand = "/compact"
+
 // compactPrompt is the command that Claude Code and Codex both take. Codex reads no instructions.
 func compactPrompt(instructions string) []acp.ContentBlock {
-	return []acp.ContentBlock{acp.TextBlock(strings.TrimSpace("/compact " + instructions))}
+	return []acp.ContentBlock{acp.TextBlock(strings.TrimSpace(compactCommand + " " + instructions))}
+}
+
+func kindOf(blocks []acp.ContentBlock) journal.Kind {
+	if len(blocks) == 1 && blocks[0].Text != nil {
+		if words := strings.Fields(blocks[0].Text.Text); len(words) > 0 && words[0] == compactCommand {
+			return journal.KindCompact
+		}
+	}
+	return journal.KindWork
 }
 
 // compacting is what the program said of the compaction that a turn is for. The answer to the prompt

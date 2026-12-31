@@ -188,7 +188,7 @@ func (r *runner) take(ctx context.Context, q launcherwire.TurnRequest) (launcher
 				blocks, absent = r.promptFor(q), false
 				continue
 			}
-			switch err := r.begin(journal.KindWork, q.Message, blocks); {
+			switch err := r.begin(kindOf(q.Blocks), q.Message, blocks); {
 			case err == nil:
 				had = true
 			case errors.Is(err, journal.ErrStarted), errors.Is(err, errClosing):
