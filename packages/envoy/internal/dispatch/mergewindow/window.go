@@ -1617,17 +1617,21 @@ func (w *window) combineHead(head string, members []int, own []judgement, tops [
 func (w *window) render(h headJudgement) HeadVerdict {
 	verdict := HeadVerdict{Head: h.head, Conclusion: "success", Kept: h.kept, PullRequests: make([]PullRequestVerdict, len(h.members)), Rank: w.postRank(h.members)}
 	var topConfirmed []Holder
+	var topAsked map[string]int
 	for _, k := range h.tops {
 		for _, c := range h.judged[k].confirmed {
 			if !slices.ContainsFunc(topConfirmed, func(o Holder) bool { return o.Number == c.Number && w.headOfNumber(o.Layer) == w.headOfNumber(c.Layer) }) {
 				topConfirmed = append(topConfirmed, c)
 			}
 		}
+		if len(h.judged[k].confirmed) > 0 {
+			topAsked = mergeAsked(topAsked, h.judged[k].asked)
+		}
 	}
 	for k, i := range h.members {
 		j := h.judged[k]
-		if j.kind == NotJudged && len(j.confirmed) == 0 && w.draft(i) && !slices.Contains(h.tops, k) {
-			j.confirmed = topConfirmed
+		if len(topConfirmed) > 0 && j.kind == NotJudged && len(j.confirmed) == 0 && !h.baseSettled[k] && w.draft(i) && !slices.Contains(h.tops, k) {
+			j.confirmed, j.asked = topConfirmed, mergeAsked(mergeAsked(nil, j.asked), topAsked)
 		}
 		published := j.kind == NotJudged && len(j.confirmed) == 0 && h.baseSettled[k] && !w.judgedOnly
 		if published {
