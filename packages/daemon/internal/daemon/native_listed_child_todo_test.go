@@ -819,3 +819,115 @@ func TestALostVerifiedChildCloseIsTakenOnceFromTheCurrentWorkflowRead(t *testing
 		}
 	}
 }
+
+// A listing must decide the last todo when the issue worker cannot take it.
+// An earlier stop still belongs to the worker and must hold through the final todo.
+func TestListedTodoSettlesPastEventsTheWorkerCannotTake(t *testing.T) {
+	t.Parallel()
+	person := dispatch.Actor{Kind: "user", ID: "a-person"}
+	session := dispatch.Actor{Kind: "session", ID: "ses-agent"}
+	rootDaemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(nativeReadmitKey)}
+	for _, tc := range []struct {
+		name            string
+		phase           phase.Phase
+		firstActor      dispatch.Actor
+		firstStatus     string
+		wantGeneration  uint64
+		wantEarlierStop bool
+	}{
+		{"done root after a session's in_progress", phase.Done, session, "in_progress", 2, false},
+		{"done root after the daemon's testing", phase.Done, rootDaemon, "testing", 2, false},
+		{"verifying root after a session's in_progress", phase.Verifying, session, "in_progress", 2, false},
+		{"verifying root after the daemon's testing", phase.Verifying, rootDaemon, "testing", 2, false},
+		{"verifying root after a person's backlog", phase.Verifying, person, "backlog", 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const listed = 6
+			events := []json.RawMessage{
+				nativeStatusMove(nativeReadmitKey, 5, tc.firstActor, tc.firstStatus, nil),
+				nativeStatusMove(nativeReadmitKey, listed, session, "todo", nil),
+			}
+			r := newNativeReadmitRig(t, events, nil)
+			summary := dispatch.IssueSummary{Key: nativeReadmitKey, Title: nativeReadmitKey, Status: "todo", Rank: "A",
+				HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: listed}
+			r.client.issues = map[string]dispatch.Issue{nativeReadmitKey: {
+				Key: nativeReadmitKey, Project: "LEGION", Title: nativeReadmitKey, Status: "todo", Rank: "A",
+				HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: listed,
+			}}
+			r.client.listed = []dispatch.IssueSummary{summary}
+			r.w.dispatch = heldChildLog{r.client}
+			root := r.issue()
+			root.LastDispatchSeq = 4
+			if tc.phase == phase.Verifying {
+				entered := time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond)
+				wait, err := json.Marshal(record.StoredWait{Entered: entered, EnteredGeneration: 1,
+					Checks: []record.WaitCheck{{ID: "c-root", When: "merge", Answer: "no result", Since: entered}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				root.Phase, root.Status, root.DispatchStatus = phase.Verifying, "testing", "in_progress"
+				root.CloseWaitSince, root.CloseWait = &entered, wait
+			}
+			putOutboxIssue(t, r.w.pool, r.w.records, root)
+			r.queue.client = missedCancellationSnapshots{snapshot: dispatch.WorkflowSnapshot{
+				Issue: nativeReadmitKey, Project: "LEGION", Open: true, Status: "todo", Revision: listed,
+				Labeled: true, Admission: dispatch.WorkflowAdmission{Eligible: true},
+			}}
+			list := func(pass int) {
+				t.Helper()
+				if err := r.w.reconcileTaskAdmission(t.Context(), []dispatch.IssueSummary{summary}, false); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := r.w.applyOwedAdmissionPass(t.Context(), fmt.Sprintf("listed-with-skipped-move-%d", pass),
+					intake.OwedPass{Since: time.Now()}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			checkListedTodoStopsReoffering(t, r.w, r.queue, nativeReadmitKey, listed, tc.wantGeneration, tc.wantEarlierStop, list)
+		})
+	}
+	t.Run("child after the daemon's in_progress and todo", func(t *testing.T) {
+		t.Parallel()
+		daemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(writeChild)}
+		r := newProbeRig(t, "in_progress", []probeMove{
+			{seq: 5, by: daemon, status: "in_progress"},
+			{seq: 6, by: daemon, status: "todo"},
+		}, nil)
+		checkListedTodoStopsReoffering(t, r.w, r.queue, writeChild, 6, 2, false, func(int) {
+			listedTodoRig{t: t, w: r.w, queue: r.queue, seq: 6}.listed()
+		})
+	})
+}
+
+func checkListedTodoStopsReoffering(t *testing.T, w *workflowRuntime, queue *taskIssueQueue, key string,
+	revision int64, generation uint64, earlierStop bool, list func(int),
+) {
+	t.Helper()
+	for pass := range 2 {
+		ready := make(chan struct{})
+		queue.ready = ready
+		list(pass)
+		queue.mu.Lock()
+		offered := queue.issues[key] != nil
+		queue.mu.Unlock()
+		close(ready)
+		testwait.Eventually(t, "the issue worker finishes the listed history", func() bool {
+			queue.mu.Lock()
+			defer queue.mu.Unlock()
+			return len(queue.issues) == 0
+		})
+		if offered != (earlierStop && pass == 0) {
+			t.Errorf("listing %d offered replay = %t, want %t", pass+1, offered, earlierStop && pass == 0)
+		}
+		got := readIssue(t, w.pool, key)
+		if earlierStop && (got.StoppedBy != key || got.StopSeq != revision-1) {
+			t.Errorf("after listing %d the person's stop stands at %d by %q, want %d by %s",
+				pass+1, got.StopSeq, got.StoppedBy, revision-1, key)
+		}
+		if got.Generation != generation || (!earlierStop || pass == 1) && got.LastDispatchSeq != revision {
+			t.Errorf("after listing %d %s stands at generation %d and sequence %d, want generation %d and sequence %d",
+				pass+1, key, got.Generation, got.LastDispatchSeq, generation, revision)
+		}
+	}
+}
