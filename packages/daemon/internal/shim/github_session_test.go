@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -23,15 +24,25 @@ func newGitHubRoleTestShim(t *testing.T, helperScript string) *shim {
 		t.Fatal(err)
 	}
 	helper := filepath.Join(t.TempDir(), "github-helper")
-	if err := os.WriteFile(helper, []byte(helperScript), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	writeHelperProgram(t, helper, helperScript)
 	s := &shim{
 		commands: t.Context(), log: log.New(io.Discard, "", 0), children: subreaper.NewGuard(),
 		github: gitHubSession{dir: t.TempDir(), keyDir: keyDir, binary: helper},
 	}
 	t.Cleanup(s.github.close)
 	return s
+}
+
+// writeHelperProgram writes an executable script under the fork lock, as paneuser does for a
+// program: a child that another test forks while the file is still open for writing would hold
+// it open, and running the script would then fail with "text file busy".
+func writeHelperProgram(t *testing.T, path, script string) {
+	t.Helper()
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
+	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestAReadyGitHubHelperExitCausesShimReconnect(t *testing.T) {
@@ -159,9 +170,7 @@ func TestGitHubRoleKeepsTheLegacyRouteUntilItsFirstReadyHelper(t *testing.T) {
 			helpers := map[string]string{}
 			for name, script := range scripts {
 				helpers[name] = filepath.Join(t.TempDir(), name)
-				if err := os.WriteFile(helpers[name], []byte(script), 0o700); err != nil {
-					t.Fatal(err)
-				}
+				writeHelperProgram(t, helpers[name], script)
 			}
 			s := newGitHubRoleTestShim(t, "#!/bin/sh\nexit 1\n")
 			if err := s.github.prepare(Config{
