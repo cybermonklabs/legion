@@ -114,6 +114,32 @@ func TestTheRaiseOperationRaisesEveryStandingClaimAndCountsWhatItLeft(t *testing
 		requireRaised(t, registry, before)
 	})
 
+	t.Run("the scan's watch is slow to stop: the raise waits for it", func(t *testing.T) {
+		t.Parallel()
+		url := testnats.URL(t)
+		before := grantRaiseRoles(t, openEpochListenerStore(t, setupPublishTestClient(t)), "raise-slow-stop")
+		proxy := testnats.StartProxy(t, url)
+		client, err := bus.Connect([]string{proxy.URL()})
+		if err != nil {
+			t.Fatalf("connect the raise: %v", err)
+		}
+		defer client.Close()
+		registry, err := store.OpenRoleClaims(testwait.Context(t), client.Conn)
+		if err != nil {
+			t.Fatalf("open the raise's role bucket: %v", err)
+		}
+		stop := proxy.WithholdDelivery("", "consumer_delete_response")
+		var out, errOut bytes.Buffer
+		ended := make(chan int, 1)
+		go func() { ended <- raiseHolderEpochs(testwait.Context(t), registry, &out, &errOut) }()
+		testwait.Receive(t, "the scan's watch to begin to stop", stop.Held())
+		testwait.Quiet(t, "the raise to end while its scan's watch stops, which its caller answers by closing the connection", ended, 500*time.Millisecond,
+			"a raise that does not wait ends once its one claim is written, some milliseconds after the scan")
+		stop.Release()
+		requireRaiseAnswer(t, &out, testwait.Receive(t, "the raise to end", ended), raiseLine(len(before), 0, 0, 0), 0)
+		requireNothingOnStderr(t, &errOut)
+	})
+
 	t.Run("a write changed a claim first: counted, exit 1", func(t *testing.T) {
 		t.Parallel()
 		const changed, raised = "raise-changed-a", "raise-changed-b"
