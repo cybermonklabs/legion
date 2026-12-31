@@ -1177,6 +1177,29 @@ describe("a mention that could not be delivered", () => {
       root: ANSWERED?.id ?? "",
       target: ANSWERED?.thread.replies?.[0]?.id ?? "",
     },
+    {
+      kind: "question, with a quote of the question,",
+      pages: {
+        asks: () => ({
+          ...asksThreadBody,
+          threads: asksThreadBody.threads.map((row) => ({
+            ...row,
+            thread: {
+              ...row.thread,
+              replies: (row.thread.replies ?? []).map((reply) => ({
+                ...refused(ANSWERED?.thread.replies?.[0], reply),
+                ...(reply.id === ANSWERED?.thread.replies?.[0]?.id
+                  ? { reply_block: { artifact_id: "", block_id: "", quote: row.question } }
+                  : {}),
+              })),
+            },
+          })),
+        }),
+      },
+      read: "listAskThreads",
+      root: ANSWERED?.thread.replies?.[0]?.id ?? "",
+      target: ANSWERED?.thread.replies?.[0]?.id ?? "",
+    },
   ] as const) {
     test(`a reply under a ${kind} says that its mention failed, and Retry takes the line away before the page is read again`, async () => {
       const window = stubWindow(1440);

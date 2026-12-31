@@ -1187,9 +1187,9 @@ test("threads-failed-mention: a reply in an open thread says that its mention fa
   for (const shown of [page, newPage]) await shown.setViewportSize({ height: 900, width: 800 });
   for (const [shown, thread, parent, turn] of [
     [page, root, { reply_to: root }, "[data-inbox-thread-turn]"],
-    [page, question, { reply_to_ask: question }, "[data-reply]"],
+    [page, question, { ask_id: question }, "[data-reply]"],
     [newPage, root, { reply_to: root }, "[data-thread-entry]"],
-    [newPage, question, { reply_to_ask: question }, "[data-thread-entry]"],
+    [newPage, question, { ask_id: question }, "[data-thread-entry]"],
   ] as const) {
     await setSessionSendStatus(marlin.session_id, 404);
     const reply = await createComment(key, { body, ...parent });

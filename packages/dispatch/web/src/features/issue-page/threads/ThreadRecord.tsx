@@ -2,7 +2,7 @@ import { type MutationKey, type QueryKey, useQuery } from "@tanstack/react-query
 import { type ReactNode, type RefObject, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { whoAmIQuery } from "../../../api/queries";
+import { askThreadQuery, whoAmIQuery } from "../../../api/queries";
 import type { CommentWithTrees, IssueDetails, MessageWithTrees } from "../../../api/types";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { useFocusHandOff } from "../../../hooks/useFocusHandOff";
@@ -199,10 +199,13 @@ export function OpenedRecord({
     </li>
   );
 
-  const mentionReads: readonly QueryKey[] =
-    record.kind === "ask"
-      ? [["asks", issue.key, "threads"], askQuery(record.thread).queryKey]
-      : [["comments", issue.key, "threads"], commentQuery(record.thread).queryKey];
+  const mentionReads: readonly QueryKey[] = [
+    ["asks", issue.key, "threads"],
+    ["comments", issue.key, "threads"],
+    askQuery(record.thread).queryKey,
+    askThreadQuery(record.thread).queryKey,
+    commentQuery(record.thread).queryKey,
+  ];
   const entries = placedEntries(record).flatMap(({ depth, post }) => {
     const own =
       record.kind !== "message" &&
