@@ -3,8 +3,11 @@ package events
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -122,6 +125,10 @@ func TestProjectEventsCarryTheRankRevision(t *testing.T) {
 	}
 }
 
+// TestAnEventRecordsTheRankRevisionOfAProjectThatItsWriterDoesNotSee: only an owner rule appends such an event, and there
+// ProjectRankRevisionOf answers the stored number too. The request itself is refused twice, by the row of the project that
+// Append locks and by the policy of events. Both ask dispatch_viewer_projects, as ProjectRankRevisionOf does, so that a
+// request is refused exactly where that function would give it no number.
 func TestAnEventRecordsTheRankRevisionOfAProjectThatItsWriterDoesNotSee(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
@@ -154,12 +161,37 @@ func TestAnEventRecordsTheRankRevisionOfAProjectThatItsWriterDoesNotSee(t *testi
 	if err := tx.QueryRow(ctx, `select `+store.ProjectRankRevisionOf("'NEW'")).Scan(&seen); err != nil || seen != nil {
 		t.Fatalf("the writer reads the revision %v of the new project: %v, want none while another project is private", seen, err)
 	}
+	created := model.Event{
+		ProjectKey: new("NEW"), Type: "project.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: model.ProjectCreatedPayload{Project: model.Project{Key: "NEW"}, Visibility: model.ProjectPublic},
+	}
+	refused := func(what string, step func(tx pgx.Tx) error, want func(error) bool) {
+		t.Helper()
+		savepoint, err := tx.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := step(savepoint); !want(err) {
+			t.Errorf("%s: %v, want the refusal of a project that the writer does not see", what, err)
+		}
+		if err := savepoint.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refused("the request itself appends the event", func(tx pgx.Tx) error {
+		_, err := NewBroker().Append(ctx, tx, created)
+		return err
+	}, func(err error) bool { return errors.Is(err, pgx.ErrNoRows) })
+	refused("the request itself stores the event", func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `insert into events (project_key, seq, type, actor, payload, notify)
+			values ('NEW', 1, 'project.created', '{"kind":"user","id":"alice"}', '{"rank_revision":0}', false)`)
+		return err
+	}, func(err error) bool {
+		return store.ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) && strings.Contains(err.Error(), `row-level security policy for table "events"`)
+	})
 	var recorded *int64
 	create("record the new project", func(tx pgx.Tx) error {
-		event, err := NewBroker().Append(ctx, tx, model.Event{
-			ProjectKey: new("NEW"), Type: "project.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: model.ProjectCreatedPayload{Project: model.Project{Key: "NEW"}, Visibility: model.ProjectPublic},
-		})
+		event, err := NewBroker().Append(ctx, tx, created)
 		if err != nil {
 			return err
 		}

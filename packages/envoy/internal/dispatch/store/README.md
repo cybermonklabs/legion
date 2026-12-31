@@ -1233,6 +1233,12 @@ Nobody knows who wrote a text without such a receipt, so its delivery gets the p
 Where Dispatch wrote the text itself, the receipt names whoever asked for the delivery.
 No comment list shows the author, so this leaves a list's mark and its ETag as they were (`comment_side_table_watermark`).
 
+The event of a reply holds the first words of the message that it answers (`reply_body`), so it takes the keys of that message beside those of the reply.
+The triggers of an earlier release gave it the keys of the reply alone, and the step of `events` passes over such an event.
+The step `messages_reply_previews`, just before the step of `events`, walks `messages`, finds the events of each reply by `events_message_state`, and adds the projects and the persons of the answered message.
+It leaves an event as it is whose own keys keep out everybody who may not read that message, as that of a reply within one project, so the fill does not write most of these events again.
+Where the answered message has the mark of a missing source, the event takes that mark until the source comes, as a new one does.
+
 Session tuple marks have a worker of their own (`api.RunSessionTuples`), which checks `session_tuple_marks` every second for the process's lifetime, also after all fills end.
 A mark keeps `made_at`, the start of the transaction that first made it, across a repeated session change and every committed step.
 With no private project, no latest privacy preparation in `preparing` or `committed`, and no limited member, the worker takes turns with the key fill.
@@ -1314,6 +1320,10 @@ Once a project is private or a person is a limited member, such a request is ref
 
 A change that adds a step to the fill is released before the fill starts, or its migration sets `paused = true` in `key_fill_control`.
 After the fill has ended the row is not paused, because the walk of later session tuple marks needs that, so the servers of such a release would begin the new step at once, with nobody watching it.
+Migration `20261230225900` brings the step `messages_reply_previews`.
+If it is live before the fill's first start, nobody has to do anything more: the fill takes that step with the others.
+If the fill has begun by then, also if it has ended, the migration pauses it: let it go on with `update key_fill_control set paused = false;` once somebody watches it.
+No ended step begins again, because the new step writes the events itself, and the triggers pass their keys on.
 
 To run the fill, as the tables' owner:
 

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The event of a reply to a message (`message.created`, `message.answered`, `message.edited`) holds the first 160 characters of the message that it answers. It now also takes the keys of that message: its projects, and the persons of a message that belongs to no project. So once row security is on, only somebody who may read the answered message reads the event from the database. Until now such an event had the keys of the reply alone, and the start of a message of a private project stood in an event that every reader of the reply's own project could read. The reply itself stays readable as before.
+
+  The key fill corrects the events from before with a new step, `messages_reply_previews`. If migration `20261230225900` is live before the fill's first start, nobody has to do anything more. It pauses a fill that has begun, also one that has ended, because somebody has to watch a new step: start it again with `update key_fill_control set paused = false;`. `envoy-dispatch row-security on` refuses until the step has ended.
+time: 2026-12-30T22:59:00Z
+custom:
+  Issue: INFRA-10019

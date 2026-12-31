@@ -243,6 +243,20 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.beside = []keyFillClone{{relation: "events", row: receipt}}
 		fixture.named = []keyFillClone{{relation: "events", rows: silent, row: later}}
 		fixture.sources = 1
+	case replyPreviewsStep:
+		const silent = 1000
+		reply := keyFillID(fill.progress, "n")
+		fixture.row = map[string]string{"id": reply, "in_reply_to": keyFillSource("messages", "n"), "body": keyFillWords}
+		shows := maps.Clone(event)
+		shows["type"] = `'message.answered'`
+		shows["payload"] = `jsonb_build_object('id', ` + reply + `, 'in_reply_to', ` + keyFillSource("messages", "n") + `, 'reply_body', ` + keyFillWords + `)`
+		shows["subject_project"], shows["copied_project_keys"], shows["target_project_keys"] = `'SEEDB'`, `'{}'::text[]`, `'{}'::text[]`
+		edited := maps.Clone(shows)
+		edited["type"] = `'message.edited'`
+		edited["payload"] = `jsonb_build_object('id', ` + keyFillID(fill.progress, fmt.Sprint(place)) + `, 'body', ` + keyFillWords + `)`
+		fixture.beside = []keyFillClone{{relation: "events", row: shows}}
+		fixture.named = []keyFillClone{{relation: "events", rows: silent, row: edited}}
+		fixture.sources = 1
 	case "messages":
 		fixture.row = map[string]string{"body": keyFillWords}
 		fixture.dearest = map[string]string{"in_reply_to": keyFillSource("messages", "1"), "replies_to_quote": `'quoted words'`, "target": `'session:catalog-session'`}

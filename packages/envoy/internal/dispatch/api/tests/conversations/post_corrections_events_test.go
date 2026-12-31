@@ -5,6 +5,7 @@ package conversations_test
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -288,6 +289,62 @@ func TestEveryEventOfADeletedMessageGivesNoBodyAndKeepsTheReplysFrozenPreview(t 
 	}
 	if frozen != 1 {
 		t.Fatalf("the reply's frozen preview of the deleted message is in %d of the reply's events, want the one that froze it", frozen)
+	}
+}
+
+// TestAReplyEditedAfterItsPostWasDeletedStoresNothingOfTheDeletedWords: the event of such an edit takes no keys of the
+// deleted message, so everybody who may read the reply may read it. The edit before the deletion shows that an edit stores
+// those words while they stand.
+func TestAReplyEditedAfterItsPostWasDeletedStoresNothingOfTheDeletedWords(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A reply that outlives its post", "A spec")
+	const word = "zarquonfar"
+	parent := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "The " + word + " stands here.\n\nIts second paragraph."}, "alice")
+	newestEdit := func(reply string) (stored string, payload map[string]any) {
+		t.Helper()
+		if err := database.Pool.QueryRow(t.Context(), `select payload::text from events
+			where type = 'message.edited' and payload ->> 'id' = $1 order by id desc limit 1`, reply).Scan(&stored); err != nil {
+			t.Fatalf("read the newest edit of reply %s: %v", reply, err)
+		}
+		if err := json.Unmarshal([]byte(stored), &payload); err != nil {
+			t.Fatal(err)
+		}
+		return stored, payload
+	}
+	replies := map[string]string{}
+	for name, block := range map[string]map[string]any{
+		"plain":   {},
+		"block":   {"in_reply_to_block": "b1"},
+		"quoting": {"in_reply_to_block": "b1", "quote": word},
+	} {
+		input := map[string]any{"body": "a reply", "in_reply_to": parent.ID}
+		maps.Copy(input, block)
+		replies[name] = apitest.CreateIssueMessage(t, handler, issue.Key, input, "bob").ID
+		apitest.EditIssueMessage(t, handler, replies[name], "a reply, corrected once", "bob")
+		if stored, _ := newestEdit(replies[name]); !strings.Contains(stored, word) {
+			t.Fatalf("control: the edit of the %s reply stores nothing of the standing message: %s", name, stored)
+		}
+	}
+
+	apitest.DeleteIssueMessage(t, handler, parent.ID, "alice")
+
+	for name, reply := range replies {
+		apitest.EditIssueMessage(t, handler, reply, "a reply, corrected twice", "bob")
+		stored, payload := newestEdit(reply)
+		if payload["body"] != "a reply, corrected twice" {
+			t.Fatalf("the newest edit of the %s reply is not the one after the deletion: %s", name, stored)
+		}
+		if _, held := payload["reply_body"]; held || strings.Contains(stored, word) {
+			t.Errorf("the edit of the %s reply after the deletion stores words of the deleted message: %s", name, stored)
+		}
+		if name == "plain" {
+			continue
+		}
+		block, _ := payload["reply_block"].(map[string]any)
+		if block == nil || block["block_id"] != "b1" || block["text"] != "" || block["quote"] != nil || block["occurrence"] != nil {
+			t.Errorf("the edit of the %s reply stores reply_block %v, want its block named and no text or quote", name, payload["reply_block"])
+		}
 	}
 }
 

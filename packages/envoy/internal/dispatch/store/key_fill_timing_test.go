@@ -645,6 +645,8 @@ func (p keyFillProof) sourcesOf(t *testing.T, fill keyFill, place string) (named
 		source("events", errorReceipts[fill.table].of("t", "p"))
 	case "comment_deliveries_error_receipts", "message_deliveries_error_receipts":
 		source("events", errorReceipts[fill.over].of("t", "p"))
+	case replyPreviewsStep:
+		source("events", `p.type like 'message.%' and p.payload ->> 'id' = t.id::text and p.payload ? 'reply_body'`)
 	case "definitions_answer_author":
 		source("agent_sessions", `p.id = t.writer and p.placed_by_broker`)
 	case "search_records":
@@ -690,6 +692,10 @@ func unsettledKeyFillRows(t *testing.T, database *Store, fill keyFill) int64 {
 	case "comment_deliveries_error_receipts", "message_deliveries_error_receipts":
 		statement = `select count(*) from public.` + fill.over + ` t join public.events e on ` + errorReceipts[fill.over].of("t", "e") + `
 			where not t.target_project_keys <@ e.target_project_keys`
+	case replyPreviewsStep:
+		statement = `select count(*) from public.messages t join public.messages p on p.id = t.in_reply_to
+			join public.events e on e.type like 'message.%' and e.payload ->> 'id' = t.id::text and e.payload ? 'reply_body'
+			where not p.project_key = any(e.target_project_keys || e.subject_project)`
 	case "definitions_answer_author":
 		statement = `select count(*) from public.definitions t join public.agent_sessions p on p.id = t.writer and p.placed_by_broker
 			where t.agent_answer is not null and p.project_key is not null and not t.copied_project_keys @> array[p.project_key]`

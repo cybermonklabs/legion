@@ -291,14 +291,14 @@ func init() {
 	event.Targets = append(event.Targets, copiedRowsOf(from{
 		later, secondProjectOf(later), earlier, secondProjectOf(earlier),
 		rowOf("issues", "t.type in ('result.recorded', 'result.retracted') and p.key = t.payload ->> 'issue'"),
-		secondProjectOf(message),
+		secondProjectOf(message), answeredMessage, secondProjectOf(answeredMessage),
 		secondProjectOf(rowOf("message_deliveries", "t.type = 'message.delivery' and "+uuidNamed("message_id", "t.payload ->> 'message_id'")+" and p.attempt::text = t.payload ->> 'attempt'")),
 		secondProjectOf(rowOf("comment_deliveries", "t.type = 'comment.delivery' and "+uuidNamed("comment_id", "t.payload ->> 'comment_id'")+" and p.attempt::text = t.payload ->> 'attempt' and p.target = t.payload ->> 'target'")),
 	})...)
 	event.EveryProjectWhen = eventsOfEveryProject(judgedEventTypes)
 	event.EveryProjectReader = true
 	RowSecurityClasses["events"] = event
-	contentMigrationRegistry = beforeNodeChanged(beforeJoinedStage(beforeIssueNames(RowSecurityClasses)))
+	contentMigrationRegistry = beforeNodeChanged(beforeReplyPreviews(beforeJoinedStage(beforeIssueNames(RowSecurityClasses))))
 	contentMigrationRegistry[documentRoomState] = RowSecurityTable{Class: RowSecurityOpen}
 	contentMigrationRegistry["check_result_supersessions"] = RowSecurityTable{Class: RowSecurityOpen}
 	contentMigrationRegistry[roleHolderRevisions] = RowSecurityTable{Class: RowSecurityOpen}
@@ -308,7 +308,7 @@ func init() {
 		table.ParentGuard = true
 		RowSecurityClasses[name] = table
 	}
-	contentInstalledRegistry = beforeNodeChanged(beforeJoinedStage(RowSecurityClasses))
+	contentInstalledRegistry = beforeNodeChanged(beforeReplyPreviews(beforeJoinedStage(RowSecurityClasses)))
 }
 
 func beforeJoinedStage(source RowSecurityList) RowSecurityList {
