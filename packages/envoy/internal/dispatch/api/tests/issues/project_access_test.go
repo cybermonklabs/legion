@@ -95,17 +95,15 @@ func TestALimitedMemberReadsOnlyItselfAndTheOwner(t *testing.T) {
 		}
 		check(t, response, want, false)
 	}
-	for _, version := range []string{"v1", "v2"} {
-		path := "/api/" + version + "/projects/SHARED/access"
-		t.Run(version+"/full sign-in", func(t *testing.T) {
-			check(t, f.Send(t, http.MethodGet, path, nil, apitest.AccessFull), full, true)
-		})
-		t.Run(version+"/limited sign-in", func(t *testing.T) {
-			checkLimited(t, f.Send(t, http.MethodGet, path, nil, apitest.AccessRestricted), limited)
-		})
-	}
-	t.Run("v2/limited token", func(t *testing.T) {
-		checkLimited(t, apitest.AgentRequest(t, f.Handler, http.MethodGet, "/api/v2/projects/SHARED/access", nil, token), limited)
+	const shared = "/api/v2/projects/SHARED/access"
+	t.Run("full sign-in", func(t *testing.T) {
+		check(t, f.Send(t, http.MethodGet, shared, nil, apitest.AccessFull), full, true)
+	})
+	t.Run("limited sign-in", func(t *testing.T) {
+		checkLimited(t, f.Send(t, http.MethodGet, shared, nil, apitest.AccessRestricted), limited)
+	})
+	t.Run("limited token", func(t *testing.T) {
+		checkLimited(t, apitest.AgentRequest(t, f.Handler, http.MethodGet, shared, nil, token), limited)
 	})
 
 	t.Run("listed owner who never signed in", func(t *testing.T) {

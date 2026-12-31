@@ -9,7 +9,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/members", Caller: core.CallerRule{Kind: core.CallerAdminForAPI},
+		Method: http.MethodGet, Pattern: "/members", Caller: core.CallerRule{Kind: core.CallerAdminForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightOpenOnlyForAPI,
 		Description: "List the people Dispatch holds, in email order, each with their member kind: full, or restricted to " +
 			"the projects whose lists name them. Only an administrator (DISPATCH_ADMINS) signed in as themselves reads it: " +

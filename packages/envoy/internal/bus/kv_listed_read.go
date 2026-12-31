@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -17,9 +18,10 @@ import (
 
 // GetListedFromLeader reads a key from the stream's leader and answers nats.ErrKeyNotFound only where
 // the key's newest message is a deletion or the leader lists the key no longer. A leader that cannot
-// open the block that holds a message still lists its key and finds no message there, where GetFromLeader
-// answers nats.ErrKeyNotFound. So once the leader listed the key, a second read that finds none or fails
-// answers ErrUnreadableSubject, with its cause. The end of the caller's own time stays what it is.
+// open the block that holds a message still lists its key and returns no message (LeaderReturnedNoMessage),
+// where GetFromLeader answers nats.ErrKeyNotFound or the server's error. So once the leader listed the key, a
+// second read that finds none or fails answers ErrUnreadableSubject, with its cause. The end of the caller's
+// own time stays what it is.
 //
 // A server whose copy of the stream had a write error knows no leader and answers beside the leader. Where its
 // answer comes first, a question is asked again for up to a second (ShareLeaderAsks). Where no leader answers
@@ -53,11 +55,11 @@ func noLeader(err error) error {
 func pastMiss[T any](ctx context.Context, kv KeyValue, keys string, read func() (T, error)) (T, error) {
 	var none T
 	got, err := read()
-	if !errors.Is(err, nats.ErrKeyNotFound) {
+	if !LeaderReturnedNoMessage(err) {
 		return got, err
 	}
 	if listed, listErr := kv.lists(ctx, keys); listErr != nil || !listed {
-		return none, cmp.Or(noLeader(listErr), err)
+		return none, cmp.Or(noLeader(listErr), nats.ErrKeyNotFound)
 	}
 	if got, err = read(); err == nil {
 		return got, nil
@@ -126,17 +128,32 @@ func (kv KeyValue) nextFromLeader(ctx context.Context, keys string, revision uin
 	if err != nil {
 		return nil, err
 	}
-	message, err := readStoredMessage[storedAnswer]("KV_"+kv.Bucket(), answer.Data)
-	eventline.APIError("KeyValue.nextFromLeader", "STREAM.MSG.GET", err)
-	if errors.Is(err, nats.ErrMsgNotFound) {
-		return nil, nats.ErrKeyNotFound
+	var next struct {
+		Error   *nats.APIError `json:"error"`
+		Message *struct {
+			Subject  string    `json:"subject"`
+			Sequence uint64    `json:"seq"`
+			Header   []byte    `json:"hdrs"`
+			Data     []byte    `json:"data"`
+			Time     time.Time `json:"time"`
+		} `json:"message"`
 	}
-	if err != nil {
-		return nil, err
+	if err := json.Unmarshal(answer.Data, &next); err != nil {
+		return nil, fmt.Errorf("decode the stream's answer: %w", err)
 	}
-	key, ok := strings.CutPrefix(message.Subject, prefix)
-	if !ok || message.Sequence < revision {
-		return nil, fmt.Errorf("the stream answered subject %s at sequence %d", message.Subject, message.Sequence)
+	if next.Error != nil {
+		eventline.APIError("KeyValue.nextFromLeader", "STREAM.MSG.GET", next.Error)
+		if LeaderReturnedNoMessage(next.Error) {
+			return nil, nats.ErrKeyNotFound
+		}
+		return nil, next.Error
 	}
-	return kv.entryOf(key, message), nil
+	if next.Message == nil {
+		return nil, errors.New("the stream's answer holds no message")
+	}
+	key, ok := strings.CutPrefix(next.Message.Subject, prefix)
+	if !ok || next.Message.Sequence < revision {
+		return nil, fmt.Errorf("the stream answered subject %s at sequence %d", next.Message.Subject, next.Message.Sequence)
+	}
+	return kv.entryOf(key, (*storedAnswer)(next.Message)), nil
 }
