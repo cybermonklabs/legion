@@ -169,13 +169,9 @@ Review the exact tested joined head.
 			c.ProcessEnded.Incarnation == tester.saved.ProcessLocator.Incarnation
 	})
 
-	// Keep genuine passing evidence for the old tree. It must not satisfy the
-	// corrected tree's report, even when both belong to the same pull request. A fail and a pass at one
-	// head read as neither, so the old fail is retracted first.
-	r.person(http.MethodPost, "/api/v1/results/"+oldFailed+"/retract",
-		map[string]string{"reason": "The old tree passes once its check is run again."}, http.StatusCreated, nil)
+	// A pass beside the standing fail at one head decides neither.
 	recordAttestationCheck(r, oldHead, "pass")
-	awaitAttestationCheck(r, client, oldHead, "yes", "")
+	awaitAttestationCheck(r, client, oldHead, "unknown", "pass_and_fail")
 	fixed := r.repo.Commit(t, branchA, map[string]string{"a.txt": "repaired input A\n"}, "Repair A")
 	corrected := mergeAttestationInput(r, joinedBranch, branchA)
 	if r.ancestor(fixed, oldHead) || !r.ancestor(fixed, corrected) || !r.ancestor(headB, corrected) || !r.ancestor(oldHead, corrected) {
@@ -199,6 +195,11 @@ Review the exact tested joined head.
 	requireAttestationResult(t, view, "a", fixReceipt)
 	requireAttestationResult(t, view, "b", firstB)
 	requireAttestationGateHeld(t, view)
+	awaitAttestationCheck(r, client, oldHead, "unknown", "pass_and_fail")
+	// Keep genuine passing evidence for the old tree. It must not satisfy the corrected tree's report,
+	// even when both belong to the same pull request.
+	r.person(http.MethodPost, "/api/v1/results/"+oldFailed+"/retract",
+		map[string]string{"reason": "The old tree passes once its check is run again."}, http.StatusCreated, nil)
 	awaitAttestationCheck(r, client, oldHead, "yes", "")
 
 	stale := report.Facts{Summary: "A pre-fix tester result.", Commit: oldHead, Verdict: "pass", Body: "{}"}
@@ -379,7 +380,7 @@ func takeAttestationTask(r *tasksRig, client *dispatch.HTTPClient, id string, ro
 					if launch.Number != identity.Launch {
 						continue
 					}
-					if launch.Retired || launch.Session != c.session ||
+					if launch.Retired || launch.BindingID != "" || launch.Session != c.session ||
 						launch.ReportWriteRoute != report.DurableWriteRoute || launch.Placement == nil ||
 						!strings.EqualFold(launch.Placement.Repository, liveRepo) ||
 						launch.Placement.Revision != head || launch.Placement.PullRequest != pull {
