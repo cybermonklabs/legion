@@ -213,7 +213,7 @@ func (e *Engine) reparentRead(ctx context.Context, tx pgx.Tx, fact intake.Repare
 	}
 	e.logOnCommit(ctx, "workflow: a re-parented root that ran is told it stays its own tree", "issue", fact.Issue,
 		"parent", fact.Parent, "tree", fact.Tree, "basis_version", version)
-	return intake.Result{}, e.notice(ctx, tx, fact.Tree, record.Notice{Kind: "child-status", Role: claim.RoleArchitect, Reason: told})
+	return intake.Result{}, nil
 }
 
 func reparentedWords(issue, parent, tree, ran string, version int) string {
