@@ -618,6 +618,7 @@ def go_test_fixture_binary(name, of):
     go_test_binary(
         name = name,
         race = "off",
+        tags = ["ci-fixture"],
         testonly = True,
         **attrs
     )
