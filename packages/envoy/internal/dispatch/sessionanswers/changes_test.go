@@ -1233,13 +1233,13 @@ func TestAnAfterReadReadsPublishedEventsThroughBoundedIndexes(t *testing.T) {
 	at := f.now.Add(30 * 24 * time.Hour)
 	f.exec(`
 		with noise as (
-			select case when n <= 512
+			select n, case when n <= 512
 			       then $1::timestamptz - interval '48 hours' - make_interval(mins => n)
 			       else $1::timestamptz - make_interval(mins => n - 512) end as at
 			from generate_series(1, 520) n
 		)
-		insert into events (seq, type, actor, payload, notify, created_at, published_at)
-		select 0, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb,
+		insert into events (project_key, seq, type, actor, payload, notify, created_at, published_at)
+		select 'AN', n, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb,
 		       jsonb_build_object('id', gen_random_uuid()::text), false, at, at
 		from noise
 	`, at)
@@ -1373,10 +1373,10 @@ func TestAnAfterReadReadsEachArmByAnIndexRange(t *testing.T) {
 	f := afterReadFixture(t)
 	ctx := context.Background()
 	f.exec(`
-		insert into events (seq, type, actor, payload, notify, created_at, published_at)
-		select 0, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb,
+		insert into events (project_key, seq, type, actor, payload, notify, created_at, published_at)
+		select 'AN', n, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb,
 		       jsonb_build_object('id', gen_random_uuid()::text), false, now(), now()
-		from generate_series(1, 8)
+		from generate_series(1, 8) n
 	`)
 	f.send()
 	if _, err := f.database.Pool.Exec(ctx, `select pg_clear_relation_stats('public', 'event_recipients_catch_up')`); err != nil {
