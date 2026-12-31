@@ -1383,3 +1383,72 @@ func TestAHeldReopeningIsReadAgainAfterTheCloseCommits(t *testing.T) {
 		t.Fatalf("%s after catch-up and its owed reads = %+v, want generation 2 at authorized Todo revision %d", key, got, todo.Seq)
 	}
 }
+
+func TestAQueuedOrdinaryListingRespectsALaterRecoveryHold(t *testing.T) {
+	t.Parallel()
+	rig := newNativeIssueReconcileRig(t)
+	ctx := t.Context()
+	todo := rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "todo" })
+	rig.w.wakeTaskAdmission(todo.Key)
+	rig.w.reconcileOwed(ctx)
+	work, err := store.ReadOnly(ctx, rig.w.pool, "read the ordinary listing's retained work", rig.w.admission.RetainedWork)
+	if err != nil || !work.Settle {
+		t.Fatalf("the ordinary listing should owe retained settlement, got %+v (%v)", work, err)
+	}
+	if got := readIssue(t, rig.w.pool, todo.Key); got == nil || got.LastDispatchSeq >= todo.Seq {
+		t.Fatalf("the ordinary listing already applied before its retained pass: %+v", got)
+	}
+
+	rig.leaveUnread(t)
+	rig.w.reconcileIssues(ctx, issueReconcileOnGiveUp, []string{todo.Key})
+	if !rig.w.admission.HoldsIssue(todo.Key) {
+		t.Fatal("the later recovery read did not hold the issue")
+	}
+	rig.settleNativeAdmission(t)
+	if got := readIssue(t, rig.w.pool, todo.Key); got == nil || got.LastDispatchSeq >= todo.Seq {
+		t.Fatalf("the earlier ordinary listing bypassed the later recovery hold: %+v", got)
+	}
+
+	rig.consume(t, rig.client.move(t, reconcileWaiting, "title", func(summary *dispatch.IssueSummary) {
+		summary.Title = "The later hold can now release"
+	}))
+	rig.finishCatchUp(t, todo.Key)
+	if got := readIssue(t, rig.w.pool, todo.Key); got == nil || got.LastDispatchSeq != todo.Seq {
+		t.Fatalf("after catch-up %s has record %+v, want the Todo at revision %d", todo.Key, got, todo.Seq)
+	}
+}
+
+func TestAListedLabelRemovalStopsAChildThatCanEnterUnderItsParent(t *testing.T) {
+	t.Parallel()
+	const key = "CAPTURE-972"
+	rig := newNativeIssueReconcileRig(t)
+	parent := reconcileRunning
+	child := dispatch.IssueSummary{
+		Key: key, Parent: &parent, Title: key, Status: "todo", HandedOver: true, Rank: "C", ResolvedRepo: "acme/widgets", LastSeq: 1,
+	}
+	putOutboxIssue(t, rig.w.pool, record.NewStore(), record.Issue{
+		Key: key, Parent: &parent, Tree: parent, Project: "CAPTURE", Title: key, Status: "todo", DispatchStatus: "todo",
+		Phase: phase.Admitted, Generation: 1, HandedOver: true, Rank: "C", LastDispatchSeq: 1,
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+	})
+	rig.client.mu.Lock()
+	rig.client.listed = append(rig.client.listed, child)
+	rig.client.mu.Unlock()
+	rig.client.seedHistory(child)
+
+	unlabelled := rig.client.move(t, key, "labels", func(summary *dispatch.IssueSummary) { summary.HandedOver = false })
+	rig.giveUp(t, unlabelled, 11)
+	rig.leaveUnread(t)
+	rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{key})
+	rig.consume(t, rig.client.move(t, reconcileWaiting, "title", func(summary *dispatch.IssueSummary) {
+		summary.Title = "The consumer caught up after the child's label removal"
+	}))
+	rig.finishCatchUp(t, key)
+	rig.w.reconcileOwed(t.Context())
+	rig.settleNativeAdmission(t)
+
+	if got := readIssue(t, rig.w.pool, key); got == nil || got.StoppedBy != key || got.LastDispatchSeq != unlabelled.Seq {
+		t.Fatalf("child %s after its label was removed at %d has record %+v, want its own stop recorded",
+			key, unlabelled.Seq, got)
+	}
+}
