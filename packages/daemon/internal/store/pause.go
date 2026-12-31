@@ -131,7 +131,7 @@ func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStop
 		}
 		if running, runs, err := runningProjectReleaseTx(ctx, tx, token); err != nil {
 			return err
-		} else if runs {
+		} else if runs && req.By.Kind == PauseByController {
 			return &ProjectReleasingError{Release: running}
 		}
 		if pause, err = scanPause(tx.QueryRow(ctx, `insert into project_pauses (project, began_at, by_kind, by_session, reason)
