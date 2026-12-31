@@ -52,7 +52,8 @@ type StreamValue struct {
 // LastValue reads the newest message on subject from the leader of stream. It answers the zero
 // StreamValue only where the leader's index does not list the subject, and *UnreadableSubjectError where
 // the leader goes on listing a message that it does not return. A server can give one request the answer
-// of another, so each read here refuses an answer that names a subject outside the one it asked for.
+// of another, so each read here refuses an answer that names another stream, or a subject outside the one
+// it asked for.
 func LastValue(ctx context.Context, api JetStreamAPI, stream, subject, writer string) (StreamValue, error) {
 	stored, err := lastStored(ctx, api, stream, subject)
 	if LeaderReturnedNoMessage(err) {
@@ -176,6 +177,9 @@ func leaderInfo(ctx context.Context, api JetStreamAPI, stream string, request an
 	eventline.APIError("leaderInfo", "STREAM.INFO", err)
 	if err != nil {
 		return leaderAnswer{}, err
+	}
+	if page.Config.Name != stream {
+		return leaderAnswer{}, fmt.Errorf("the answer is of stream %q", page.Config.Name)
 	}
 	if answeredByLeader(page.Cluster, page.Config.Replicas) != nil {
 		return leaderAnswer{}, errNotLeader

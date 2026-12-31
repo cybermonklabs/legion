@@ -65,7 +65,7 @@ func (a *answers) RequestWithContext(context.Context, string, []byte) (*nats.Msg
 func TestAValueThatTheFirstReadMissesIsJudgedByTheIndex(t *testing.T) {
 	const (
 		missing = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
-		listed  = `{"state":{"subjects":{"s.a":1}},"cluster":{"leader":"n1"}}`
+		listed  = `{"config":{"name":"S"},"state":{"subjects":{"s.a":1}},"cluster":{"leader":"n1"}}`
 		value   = `{"message":{"subject":"s.a","seq":7,"data":"eA=="}}`
 	)
 	for name, row := range map[string]struct {
@@ -90,10 +90,14 @@ func TestAValueThatTheFirstReadMissesIsJudgedByTheIndex(t *testing.T) {
 func TestAnAnswerToAnotherRequestIsRefused(t *testing.T) {
 	const (
 		missing = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
-		listed  = `{"state":{"subjects":{"s.a":1}},"cluster":{"leader":"n1"}}`
+		listed  = `{"config":{"name":"S"},"state":{"subjects":{"s.a":1}},"cluster":{"leader":"n1"}}`
 		value   = `{"message":{"subject":"s.a","seq":7,"data":"eA=="}}`
 		other   = `{"message":{"subject":"x.\n","seq":7,"data":"eA=="}}`
-		index   = `{"state":{"subjects":{"x.\n":3}},"cluster":{"leader":"n1"}}`
+		index   = `{"config":{"name":"S"},"state":{"subjects":{"x.\n":3}},"cluster":{"leader":"n1"}}`
+
+		config    = `"metadata":{"` + bus.StreamIDMetadataKey + `":"log-one"}},"state":{"first_seq":2,"last_seq":7},"cluster":{"leader":"n1"}}`
+		described = `{"config":{"name":"S",` + config
+		elsewhere = `{"config":{"name":"T",` + config
 	)
 	last := func(subject string) func(bus.JetStreamAPI) (any, error) {
 		return func(api bus.JetStreamAPI) (any, error) { return bus.LastValue(t.Context(), api, "S", subject, "test") }
@@ -103,6 +107,7 @@ func TestAnAnswerToAnotherRequestIsRefused(t *testing.T) {
 	}
 	list := func(api bus.JetStreamAPI) (any, error) { return bus.ListSubjects(t.Context(), api, "S", "s.>") }
 	count := func(api bus.JetStreamAPI) (any, error) { return bus.CountOnSubject(t.Context(), api, "S", "s.a") }
+	summary := func(api bus.JetStreamAPI) (any, error) { return bus.ReadStreamSummary(t.Context(), api, "S") }
 	stored := bus.StreamValue{Subject: "s.a", Seq: 7, Data: []byte("x")}
 	for name, row := range map[string]struct {
 		read    func(bus.JetStreamAPI) (any, error)
@@ -122,6 +127,11 @@ func TestAnAnswerToAnotherRequestIsRefused(t *testing.T) {
 		"the subjects, of another filter":              {list, answers{index}, nil},
 		"the count":                                    {count, answers{listed}, uint64(1)},
 		"the count, of another subject":                {count, answers{index}, nil},
+		"the count, of another stream":                 {count, answers{elsewhere}, nil},
+		"the subjects, of another stream":              {list, answers{elsewhere}, nil},
+		"the last value, with another stream's index":  {last("s.a"), answers{missing, elsewhere}, nil},
+		"the summary":                                  {summary, answers{described}, bus.StreamSummary{ID: "log-one", FirstSeq: 2, LastSeq: 7}},
+		"the summary, of another stream":               {summary, answers{elsewhere}, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, err := row.read(bus.JetStreamAPI{Requests: &row.answers})
