@@ -231,3 +231,37 @@ func TestARepeatByWhoLostTheAskAnswersAsForAMissingOne(t *testing.T) {
 		}
 	}
 }
+
+// A command run that has ended admits no write, so a repeat made for it is answered from its key alone, without the
+// route's handler. The body was refused before the ask was read.
+func TestARepeatForAnEndedRunAnswersAsForAMissingAsk(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateAskRig(t)
+	ask := rig.OpenAsk(t, rig.Issue(t, apitest.PrivateTestProject, "An ask that a command run rewrites", nil))
+	rig.MakePrivate(t)
+	var run string
+	if err := rig.Database.Pool.QueryRow(t.Context(), `insert into going_requests (author, project, words, ends_at)
+		values (jsonb_build_object('kind', 'user', 'id', $1::text), '', 'Rewrite the question.', now() + interval '1 hour') returning id::text`, apitest.UnlistedPerson).Scan(&run); err != nil {
+		t.Fatalf("record the command run: %v", err)
+	}
+	unseen := rig.AskCallers(t)[0].Hidden
+	inTheRun := func(request *http.Request) {
+		unseen(request)
+		request.Header.Set(contracts.GoingRunHeader, run)
+	}
+	const path = "/api/v1/asks/{id}/instructed-rewrites"
+	write := apitest.AskWrite{Route: http.MethodPost + " " + path, Path: path, Body: `{"instructions":null}`}
+	for key, target := range map[string]string{"in-a-run": ask, "in-a-run-missing": apitest.MissingAsk} {
+		if first := rig.SendWrite(write, "", target, 0, "", inTheRun, key); first.Code != http.StatusBadRequest {
+			t.Fatalf("%s: %d %s, want the body refused before the ask is read", key, first.Code, first.Body.String())
+		}
+	}
+	apitest.SeedExec(t, rig.Database, "the command run ends", `update going_requests set ends_at = now() where id = $1`, run)
+	again, missing := rig.SendWrite(write, "", ask, 0, "", inTheRun, "in-a-run"), rig.SendWrite(write, "", apitest.MissingAsk, 0, "", inTheRun, "in-a-run-missing")
+	if missing.Code != http.StatusBadRequest || !apitest.Replayed(missing) {
+		t.Fatalf("the repeat for a missing ask answers %d %s, want its kept 400", missing.Code, missing.Body.String())
+	}
+	if differences := apitest.AnswerDifferences(again, missing, strings.NewReplacer("in-a-run-missing", "in-a-run", apitest.MissingAsk, ask)); len(differences) > 0 {
+		t.Errorf("the repeat for the hidden ask %s", strings.Join(differences, "; "))
+	}
+}
