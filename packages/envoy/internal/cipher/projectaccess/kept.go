@@ -86,7 +86,7 @@ func (c *Client) Keep(keeper Keeper, log *slog.Logger, registry *metrics.Registr
 	}
 	if registry != nil {
 		kept.kindUnchecked = registry.NewCounter("broker_member_kind_unchecked_total",
-			"Member-kind reads answered from the store while Dispatch could not be asked, at most one a minute per person: full, served; restricted, none or unreadable, refused.")
+			"Member-kind fallbacks when Dispatch could not be asked, counted at most once a minute per person unless the result changes. Full serves. Restricted, none and unreadable refuse.")
 		kept.projectUnchecked = registry.NewCounter("broker_project_visibility_unchecked_total",
 			"Project reads of the request machine's person rule the broker answered from the answer it kept for the person and project because Dispatch could not be asked, at most one a minute per person and project, by that answer: public, visible or missing, served; not_visible, none, unreadable or stale (older than the serving bound), refused.")
 	}

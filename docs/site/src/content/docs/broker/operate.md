@@ -4114,7 +4114,7 @@ request whose caller went away is.
 Each read of Dispatch a route makes under its bound ends at a limit of its own, or early enough to
 leave the rest of the request its reserve, whichever comes first. A read cut short is one Dispatch
 did not answer, decided as during an outage of Dispatch: by the answer the broker kept, where it
-keeps one (a person last answered a full member within the hour is served as one), and otherwise
+keeps one (a person last answered a full member is served as one), and otherwise
 as that check decides while Dispatch is down. The request then goes on with its reserve left, and
 answers within its bound rather than failing at it. On
 `POST /v1/oauth/token` the token exchange's reads, the approver's member kind, the projects check
