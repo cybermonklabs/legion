@@ -166,39 +166,41 @@ func TestAFullLogQueueHoldsNoRequest(t *testing.T) {
 
 //nolint:paralleltest // it replaces the process's standard error (os.Stderr) and the access line's output (accesslog.SetOutput).
 func TestEachLogQueueNamesItselfInItsWarn(t *testing.T) {
-	stderr, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = stderr.Close() })
-	t.Cleanup(accesslog.SetOutput(io.Discard))
-	saved := os.Stderr
-	t.Cleanup(func() { os.Stderr = saved })
-	os.Stderr = stderr
-
-	state := &startupState{met: metrics.New(), log: &switchedLines{direct: io.Discard}, signals: context.Background()}
-	closeLogLines, closeAccessLines := state.startLogLines(), state.startAccessLines()
-	tooLong := make([]byte, queuedByteCap+1)
-	for i, lines := range []*accesslog.Lines{state.diagnostics, state.stopReport, state.accessLines} {
-		for range i + 1 {
-			_, _ = lines.Write(tooLong)
-		}
-	}
-	closeAccessLines()
-	closeLogLines()
-
-	written, err := os.ReadFile(stderr.Name())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{
-		`,"severity":"WARNING","message":"dispatch: a full queue dropped log writes","queue":"diagnostic","dropped":1}` + "\n",
-		`,"severity":"WARNING","message":"dispatch: a full queue dropped log writes","queue":"stop-report","dropped":2}` + "\n",
-		`,"severity":"WARNING","message":"dispatch: a full queue dropped log writes","queue":"access","dropped":3}` + "\n",
+	for _, queue := range []struct {
+		name  string
+		lines func(state *startupState) *accesslog.Lines
+	}{
+		{"diagnostic", func(state *startupState) *accesslog.Lines { return state.diagnostics }},
+		{"stop-report", func(state *startupState) *accesslog.Lines { return state.stopReport }},
+		{"access", func(state *startupState) *accesslog.Lines { return state.accessLines }},
 	} {
-		if strings.Count(string(written), want) != 1 {
-			t.Errorf("standard error lacks one line that ends with %q:\n%s", want, written)
-		}
+		t.Run(queue.name, func(t *testing.T) {
+			stderr, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = stderr.Close() })
+			t.Cleanup(accesslog.SetOutput(io.Discard))
+			saved := os.Stderr
+			t.Cleanup(func() { os.Stderr = saved })
+			os.Stderr = stderr
+
+			state := &startupState{met: metrics.New(), log: &switchedLines{direct: io.Discard}, signals: context.Background()}
+			closeLogLines, closeAccessLines := state.startLogLines(), state.startAccessLines()
+			_, _ = queue.lines(state).Write(make([]byte, queuedByteCap+1))
+			closeAccessLines()
+			closeLogLines()
+
+			written, err := os.ReadFile(stderr.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			const warn = `,"severity":"WARNING","message":"dispatch: a full queue dropped log writes","queue":"`
+			want := warn + queue.name + `","dropped":1}` + "\n"
+			if strings.Count(string(written), warn) != 1 || strings.Count(string(written), want) != 1 {
+				t.Errorf("standard error lacks one such line alone, which ends with %q:\n%s", want, written)
+			}
+		})
 	}
 }
 
