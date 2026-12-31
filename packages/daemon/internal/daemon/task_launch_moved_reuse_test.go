@@ -460,6 +460,8 @@ func TestAMoveDuringAnUnfinishedLaunchFindsItsProcessBeforeItEndsTheWorker(t *te
 			r := newIssueRig(t)
 			r.sup.store, r.sup.deps.Store = st, st
 			r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+			search := &launchSearches{Runtime: r.rt}
+			r.sup.deps.Runtime = search
 			life, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
 			if err != nil {
 				t.Fatal(err)
@@ -524,6 +526,7 @@ func TestAMoveDuringAnUnfinishedLaunchFindsItsProcessBeforeItEndsTheWorker(t *te
 			ob := &outbox{supervisor: r.sup, pool: st.Pool(), records: record.NewStore(), log: quietLogger(), now: time.Now}
 			w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project, outbox: ob}
 
+			searchedBefore := len(search.searched)
 			if row.passHolds {
 				settled, _ := ob.launchSettle.confirm(worker)
 				err := ob.stopElsewhere(ctx, record.Issue{Key: custodyTestIssue, Tree: moved})
@@ -531,10 +534,17 @@ func TestAMoveDuringAnUnfinishedLaunchFindsItsProcessBeforeItEndsTheWorker(t *te
 					t.Errorf("the move's end beside a launch pass answered %v, left the worker %s and stopped %d processes, want it waiting, the launch unfinished and none stopped",
 						err, m.View().Claim.State, len(r.rt.CallsOf("Stop")))
 				}
+				if searched := search.searched[searchedBefore:]; len(searched) != 0 {
+					t.Errorf("the move's end beside a launch pass searched for the worker's process at generations %v, want no search while the pass has the worker",
+						searched)
+				}
 				settled()
 			}
 			err = w.launchSelectedTask(ctx, snapshot, slot)
 			testwait.Returns(t, "the move's end of the worker to settle", m.Wait)
+			if len(search.searched) == searchedBefore {
+				t.Errorf("no search for the worker's process was seen after the move, so the check of a search cannot fail")
+			}
 			saved, readErr := st.ReadTaskLaunch(ctx, launch.TaskLaunch, take.TeamRun)
 			stopped := slices.ContainsFunc(r.rt.CallsOf("Stop"), func(call fake.Call) bool { return call.Locator.Incarnation == running.Incarnation })
 			t.Logf("the launch pass after the move answered %v; the worker is %s in tree %s; launch 1 is at generation %d with locator %+v, ended %t (%v); the process %s stopped %t",
