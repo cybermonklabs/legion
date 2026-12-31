@@ -95,6 +95,7 @@ import {
   claudeStepsFail,
   claudeServerAwayAfterAClear,
   claudeUnsavedLine,
+  claudeWhileTheLinkMoves,
   claudeWaitsBehindALine,
 } from "./host-records-claude-early-end";
 import { claudeCardBeforeTheStep } from "./host-records-claude-before-the-step";
@@ -1085,6 +1086,7 @@ export class Scenarios {
       "late-quote": claudeLateQuote,
       "unsaved-line": claudeUnsavedLine,
       "server-away-after-a-clear": claudeServerAwayAfterAClear,
+      "while-the-link-moves": claudeWhileTheLinkMoves,
       "role-taken": claudeRoleTaken,
       "role-after-a-clear": claudeRoleAfterAClear,
       "role-stays-beside": claudeRoleStaysBeside,

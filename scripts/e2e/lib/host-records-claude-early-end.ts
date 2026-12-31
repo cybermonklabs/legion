@@ -3893,6 +3893,13 @@ async function sessionNamedAtTheClear(dir: string): Promise<string> {
   throw new Refusal("Claude Code named no session after the /clear");
 }
 
+/** Claude Code's own word on each start and each end of a session goes into a file of `dir`. */
+function reportsItsSessions(host: Host, dir: string): void {
+  const report = `input=$(cat); printf '%s\\n' "$input" >> '${join(dir, SWITCHES)}'`;
+  const hooks = [{ hooks: [{ type: "command", command: "sh", args: ["-c", report], timeout: 20 }] }];
+  host.files["cwd/.claude/settings.json"] = JSON.stringify({ hooks: { SessionStart: hooks, SessionEnd: hooks } });
+}
+
 /** A terminal whose session is another one than that in which its process began. `writes` has the person write to the session that comes. */
 async function terminalThatMoved(
   scenarios: Scenarios,
@@ -3904,10 +3911,7 @@ async function terminalThatMoved(
 ): Promise<Terminal> {
   const host = scenarios.host(dir, true);
   host.pluginData = PLUGIN_DIR_DATA;
-  // Claude Code's own word on each start and each end of a session.
-  const report = `input=$(cat); printf '%s\\n' "$input" >> '${join(dir, SWITCHES)}'`;
-  const hooks = [{ hooks: [{ type: "command", command: "sh", args: ["-c", report], timeout: 20 }] }];
-  host.files["cwd/.claude/settings.json"] = JSON.stringify({ hooks: { SessionStart: hooks, SessionEnd: hooks } });
+  reportsItsSessions(host, dir);
   await host.start();
   await answered(scenarios, host, `before-it-${randomUUID()}`);
   const first = serverStandings(host);
@@ -4523,6 +4527,177 @@ export async function claudeServerAwayAfterAClear(
   await sideBySide(
     ways.map(([moved, awayMs]) => () => serverAwayAfterAMove(scenarios, dir, moved, awayMs)),
     2
+  );
+}
+
+interface InTheMove {
+  readonly from: Sender;
+  readonly session: string;
+  readonly words: string;
+  readonly at: number;
+  id?: string;
+  refusal?: string;
+}
+
+/** The server takes the plugin's part inside Claude Code for gone after ten seconds without a request. */
+const HELD_AT_MOST_MS = 8_000;
+
+/**
+ * The person types `/clear`, so the plugin's server moves to the socket of the new session while messages come. With nothing held, an agent's and
+ * a person's messages come one after another over the whole move. With the move held, the plugin's part inside Claude Code asks at the new
+ * socket for the first time, and the server has not counted that request: both sockets are open, an agent's and a person's message come, and the
+ * turn of a typed prompt ends. The agent has each message once and by itself, and each one counts as handled.
+ */
+async function messagesWhileTheLinkMoves(scenarios: Scenarios, dir: string, isHeld: boolean): Promise<void> {
+  const { model, relay } = scenarios;
+  if (isHeld && !holdsAt(scenarios.rig.plugin, "mod-moves")) throw new Refusal("This build has no hold where the link moves");
+  const own = join(dir, isHeld ? "with-the-move-held" : "with-nothing-held");
+  const host = scenarios.host(own, true);
+  host.pluginData = PLUGIN_DIR_DATA;
+  reportsItsSessions(host, own);
+  await host.start();
+  await answered(scenarios, host, `before-it-${randomUUID()}`);
+  const first = serverStandings(host).flatMap(({ listens }) => listens);
+  const asked = model.requests.length;
+  const { steer, letGo, events } = heldBuild(host, jsonl(await host.file("events")).length);
+  const sent: InTheMove[] = [];
+  const sends = async (from: Sender, session: string, name: string): Promise<void> => {
+    const each: InTheMove = { from, session, words: tag(name), at: Date.now() };
+    sent.push(each);
+    if (from === "agent") {
+      await relay.publish(session, each.words);
+      return;
+    }
+    await relay.post(relay.rig.dispatch, `/api/v1/agents/${session}/messages`, { body: each.words, delivery: "steer" }, true).then(
+      ({ id }) => (each.id = id as string),
+      (error: unknown) => (each.refusal = String(error).slice(0, 300))
+    );
+  };
+  const hasIt = ({ words }: InTheMove): boolean => {
+    const { itself, quotes } = whatTheAgentHad(scenarios, words, asked);
+    return itself + quotes > 0;
+  };
+  const clearedAt = Date.now();
+  const sockets: { afterMs: number; listens: string[] }[] = [];
+  let isOver = false;
+  const watching = (async (): Promise<void> => {
+    for (; !isOver; await Bun.sleep(100)) {
+      const listens = serverStandings(host).flatMap((each) => each.listens).sort();
+      if (JSON.stringify(listens) !== JSON.stringify(sockets.at(-1)?.listens)) sockets.push({ afterMs: Date.now() - clearedAt, listens });
+    }
+  })();
+  void watching.catch(() => undefined);
+  let move: Json | null = null;
+  try {
+    if (isHeld) steer("mod-moves", "hold");
+    else await sends("agent", host.id, "just-before-the-clear");
+    await host.prompt("/clear");
+    const session = await sessionNamedAtTheClear(own);
+    const next = scenarios.host(join(own, "after-clear"), true, session, undefined, host.root);
+    next.pluginData = host.pluginData;
+    await orRefuse("The listener does not list the session after the /clear", async () => (await registered(scenarios, session)) !== null);
+    if (isHeld) {
+      await orRefuse("The plugin did not ask at a new socket", async () => (await events("mod-moves")).length > 0);
+      const heldAt = (await events("mod-moves"))[0]!.at as number;
+      const listens = serverStandings(host).flatMap((each) => each.listens);
+      await sends("agent", session, "in-the-move-of-an-agent");
+      await sends("person", session, "in-the-move-of-a-person");
+      const typed = tag("typed-in-the-move");
+      await host.prompt(typed);
+      const left = (): number => Math.max(0, heldAt + HELD_AT_MOST_MS - 500 - Date.now());
+      const isAnswered = await soon(() => model.requests.slice(asked).some((each) => reads(each, typed)), left());
+      const hasEnded = isAnswered && (await soon(async () => !(await isBusy(host)), left()));
+      await Bun.sleep(Math.min(500, left()));
+      const wereRead = sent.filter(hasIt).map(({ words }) => words);
+      letGo();
+      move = { startsAfterMs: heldAt - clearedAt, heldMs: Date.now() - heldAt, listens, isAnswered, hasEnded, wereRead };
+    } else
+      for (let count = 0; count < 24; count++) {
+        await sends(SENDERS[count % 2]!, session, `one-after-another-${count}`);
+        await Bun.sleep(500);
+      }
+    await sends("agent", session, "after-the-move-of-an-agent");
+    await sends("person", session, "after-the-move-of-a-person");
+    await Bun.sleep(FAILS_WITHIN_MS);
+    // Dispatch stores a message to a session that takes no steer, and tells the person that its delivery failed.
+    for (const each of sent.filter(({ id }) => id !== undefined)) {
+      const { message } = await relay.messageThread(each.id!);
+      const deliveries = message.deliveries as Json[];
+      if (deliveries.length > 0 && deliveries.every(({ state }) => state === "failed")) each.refusal = String(deliveries.at(-1)!.error).slice(0, 300);
+    }
+    const taken = sent.filter(({ refusal }) => refusal === undefined);
+    const ofTheNext = taken.filter((each) => each.session === session);
+    await soon(() => ofTheNext.every(hasIt), COMES_AGAIN_MS);
+    await Bun.sleep(QUIET_MS);
+    await host.capture("after-the-move");
+    const byThemselves = new Set(taken.filter(hasIt).map(({ words }) => words));
+    const isDone = async ({ from, words, id }: InTheMove): Promise<boolean> =>
+      from === "agent" ? doneAt(scenarios, next, words) !== undefined : (await completionsOf(next, id!)).length === 1;
+    await soon(async () => (await Promise.all(ofTheNext.map(isDone))).every(Boolean), COMES_WITHIN_MS);
+    const areDone = await Promise.all(ofTheNext.map(isDone));
+    isOver = true;
+    await watching;
+    await goOn(scenarios, host, "the-session-goes-on");
+    await host.kill();
+    await next.start(true);
+    await goOn(scenarios, next, "after-the-restart");
+    await Bun.sleep(QUIET_MS);
+    const early = taken.filter((each) => each.session === host.id);
+    const wasReadBeforeTheClear = early.every(hasIt);
+    if (!wasReadBeforeTheClear) {
+      // It belongs to the session before the `/clear`, so it waits for that one.
+      await next.prompt(`/resume ${host.id}`);
+      await soon(() => early.every(hasIt), COMES_AGAIN_MS);
+      await Bun.sleep(QUIET_MS);
+    }
+    await next.capture("final");
+    const movedAfterMs = sockets.find(({ listens }) => listens.length > 0 && !listens.some((each) => first.includes(each)))?.afterMs ?? null;
+    const seen = {
+      isHeld,
+      sessions: { before: host.id, next: session },
+      first,
+      sockets,
+      movedAfterMs,
+      move,
+      wasReadBeforeTheClear,
+      messages: sent.map((each) => ({
+        words: each.words,
+        afterMs: each.at - clearedAt,
+        ...(each.refusal === undefined ? {} : { refusal: each.refusal }),
+        most: whatTheAgentHad(scenarios, each.words, asked),
+        readAfterMs: (model.requests.slice(asked).find((request) => reads(request, each.words))?.at ?? Number.NaN) - each.at,
+        isReadByItself: byThemselves.has(each.words),
+        isDone: areDone[ofTheNext.indexOf(each)] ?? null,
+      })),
+    };
+    record(join(dir, "while-the-link-moves.jsonl"), { at: Date.now(), ...seen });
+    const said = JSON.stringify(seen);
+    if (first.length !== 1) throw new Refusal(`The row cannot read the server's one socket: ${said}`);
+    assert(movedAfterMs !== null, `The server does not leave the socket of the session before the /clear: ${said}`);
+    if (isHeld && (move!.listens.length !== 2 || move!.heldMs > HELD_AT_MOST_MS + 1_000)) throw new Refusal(`The move was not held with both sockets open: ${said}`);
+    const during = ofTheNext.filter(({ at }) => at - clearedAt < movedAfterMs).length;
+    if (during < 2 || ofTheNext.length - during < 2) throw new Refusal(`Too few messages came before or after the move: ${said}`);
+    for (const each of seen.messages.filter(({ refusal }) => refusal === undefined)) {
+      const { itself, quotes } = each.most;
+      assert(itself + quotes > 0, `The agent never has ${each.words}: ${said}`);
+      assert(itself <= 1 && quotes <= 1, `The agent has ${each.words} twice: ${said}`);
+    }
+    assert(ofTheNext.every(({ words }) => byThemselves.has(words)), `A message waits until the person types: ${said}`);
+    assert(areDone.every(Boolean), `A message is read and does not count as handled: ${said}`);
+    if (isHeld && !move!.hasEnded) throw new Refusal(`No turn ended while the move was held: ${said}`);
+  } finally {
+    isOver = true;
+    letGo();
+  }
+}
+
+export async function claudeWhileTheLinkMoves(scenarios: Scenarios, dir: string, isTerminal: boolean): Promise<void> {
+  onlyInATerminal(isTerminal);
+  const only = process.env.HOST_RECORDS_LINK_MOVE;
+  if (only !== undefined && only !== "held" && only !== "nothing-held") throw new Refusal(`HOST_RECORDS_LINK_MOVE names no case of this row: ${only}`);
+  await sideBySide(
+    [false, true].filter((isHeld) => only === undefined || (only === "held") === isHeld).map((isHeld) => () => messagesWhileTheLinkMoves(scenarios, dir, isHeld)),
+    1
   );
 }
 
