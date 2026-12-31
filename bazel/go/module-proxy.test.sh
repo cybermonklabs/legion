@@ -180,11 +180,16 @@ run_graph() {
 }
 
 run_sums() {
-  local name=$1 sums=$2 want=$3 unwanted=$4 status=0 out case_dir path missing=""
+  local name=$1 sums=$2 want=$3 unwanted=$4 other=${5:-} status=0 out case_dir path missing=""
   case_dir=$(mktemp -d "$work/case.XXXXXX")
   mkdir -p "$case_dir/tree/sub"
   printf '%b' "$sums" > "$case_dir/tree/sub/go.sum"
-  out=$(MODULE_PROXY_TEST_SUMS="$case_dir/tree/sub/go.sum" TMPDIR="$case_dir" bash "$script" "$work/sdk/bin/go" \
+  if [ -n "$other" ]; then
+    mkdir -p "$case_dir/tree/other"
+    printf '%b' "$other" > "$case_dir/tree/other/go.sum"
+  fi
+  (cd "$case_dir/tree" && find . -name go.sum -print0 | xargs -0 cat) > "$case_dir/sums"
+  out=$(MODULE_PROXY_TEST_SUMS="$case_dir/sums" TMPDIR="$case_dir" bash "$script" "$work/sdk/bin/go" \
     "$pinned" "$case_dir/tree" "$case_dir/out" module_proxy_test sums 2>&1) || status=$?
   for path in $want; do
     [ -f "$case_dir/out/$path" ] || missing="$missing $path"
@@ -209,6 +214,10 @@ run_sums "sums: each version the sums name is fetched, and only the go.mod of on
 run_sums "sums: go.mod lines alone fetch no zip, and the tree holds their go.mod files" \
   'example.com/t v1.0.0/go.mod h1:ghi=\n' "example.com/t/@v/v1.0.0.mod" "example.com/t/@v/v1.0.0.zip"
 run_sums "sums: an empty go.sum writes an empty tree" '' "" "example.com"
+run_sums "sums: two go.sum files fetch every version either names, the one they share included" \
+  'example.com/m v1.0.0 h1:abc=\nexample.com/m v1.0.0/go.mod h1:def=\nexample.com/t v1.0.0 h1:ghi=\n' \
+  "example.com/m/@v/v1.0.0.zip example.com/t/@v/v1.0.0.zip example.com/t/@v/v1.1.0.zip example.com/t/@v/v1.1.0.mod" "" \
+  'example.com/m v1.0.0 h1:abc=\nexample.com/m v1.0.0/go.mod h1:def=\nexample.com/t v1.1.0 h1:jkl=\n'
 
 case_dir=$(mktemp -d "$work/case.XXXXXX")
 mkdir -p "$case_dir/tree/sub"
