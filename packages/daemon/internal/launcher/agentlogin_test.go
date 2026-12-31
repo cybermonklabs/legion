@@ -36,7 +36,7 @@ case "$1" in
     [ -z "$LOGIN_TEST_KEYGEN_SLEEP" ] || sleep "$LOGIN_TEST_KEYGEN_SLEEP"
     exit 0 ;;
   renew)
-    shift; { printf 'renew %s\n' "$$"; printf '%s\0' "$@"; } >>"$AGENT_SECRETS_KEY_DIR/renew.log"
+    shift; { sleep 0.5; printf 'renew %s\n' "$$"; printf '%s\0' "$@"; } >>"$AGENT_SECRETS_KEY_DIR/renew.log"
     if [ -n "$LOGIN_TEST_RENEW_HOLDS" ]; then sleep 120 & fi
     if [ -n "$LOGIN_TEST_RENEW_EXIT" ]; then exit "$LOGIN_TEST_RENEW_EXIT"; fi
     exec sleep 300 ;;
