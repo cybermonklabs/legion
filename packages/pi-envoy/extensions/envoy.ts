@@ -8891,7 +8891,7 @@ function installReconcile(
       }
       if (!claimed.claimed) {
         if (claimed.holder === host) return false;
-        sendNotice(
+        void (
           `This session asked for the role ${role} just before Envoy's plugin stopped, and does not have it: ${claimed.holder} holds it.`
         );
         settleAskedRole(host);
