@@ -39,11 +39,10 @@ const (
 	SourceGitHub = "github"
 )
 
-var readable = regexp.MustCompile(`^repos/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(?:(?<reference>pulls|issues)/(?<number>[0-9]+)|commits/(?<checks>` + commitid.AbbreviatedPattern(7) + `)/check-runs|(?<runs>actions/runs))$`)
+var readable = regexp.MustCompile(`^repos/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(?:(?<reference>pulls|issues)/[0-9]+|commits/(?<checks>` + commitid.AbbreviatedPattern(7) + `)/check-runs|(?<runs>actions/runs))$`)
 
 var (
 	referenceGroup = readable.SubexpIndex("reference")
-	numberGroup    = readable.SubexpIndex("number")
 	checksGroup    = readable.SubexpIndex("checks")
 	runsGroup      = readable.SubexpIndex("runs")
 )
@@ -332,7 +331,7 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 	if reader != nil && answer.status == http.StatusOK && match[referenceGroup] != "" {
 		judged := answer
 		if answersPullAsIssue(answer.proxyResponse) {
-			target := "/repos/" + name + "/pulls/" + match[numberGroup]
+			target := "/repos/" + name + "/pulls/" + numberNamed(match)
 			judged, err = ask(target)
 			if answeredFailure(w, r, target, judged, err) {
 				return

@@ -105,11 +105,15 @@ func sightOf(r *http.Request, reader Reader, repository string, match []string) 
 	case match[runsGroup] != "":
 		return reader.Commit(r.Context(), repository, r.URL.Query().Get(workflowRunsCommit))
 	}
-	number, err := strconv.ParseInt(match[numberGroup], 10, 32)
+	number, err := strconv.ParseInt(numberNamed(match), 10, 32)
 	if err != nil {
 		number = 0
 	}
 	return reader.Number(r.Context(), repository, int(number))
+}
+
+func numberNamed(match []string) string {
+	return match[0][strings.LastIndexByte(match[0], '/')+1:]
 }
 
 func missing(match []string) proxyResponse {
