@@ -48,7 +48,7 @@ end if;
 select * into k from (select home.project as key_project_key from (values (0)) one left join lateral (
 		select * from (select 0 as place, (source_fact_0_project)::text as project, (source_fact_0_owner)::text as owner, (source_fact_0_parties)::text[] as parties where source_fact_0_present union all select 1 as place, ('!')::text as project, (null::text)::text as owner, (null::text[])::text[] as parties where (t.ask_id is not null) and not source_0_present) homes
 		order by homes.place, homes.project limit 1) home on true) expected;
-new.project_key := k.key_project_key;
+new.project_key := null; -- CONTROL (tester, scratch): the stamp gives no key
 return new;
 end
 $$;
