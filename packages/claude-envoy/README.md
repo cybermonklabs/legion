@@ -1285,15 +1285,16 @@ so two tasks whose shown words are the same stay apart, and a task whose shown s
 shows as its old subject removed and its new subject added. Its row does not hold the list, so
 the session folds the task rows as it indexes the transcript and keeps the folded
 list every 64 task rows, in at most 256 checkpoints that hold at most about 2 MiB of task lists
-(the spacing doubles when a long transcript passes either bound). A replay or a page starts from
-the checkpoint before each result and reads the task rows from there (`src/claude-plan.ts`,
-`PlanIndex` in `src/claude-transcript.ts`), and the live view folds the same rows as it follows
-the transcript. A call that the row records as denied (`toolDenialKind`) is incomplete; one whose
-result is an error is failed, and no status is read from the words of a result. A call carries no
-start time and no running state, because Claude Code records neither. When a result's record
-reaches the view only after that result was sent, as when Claude Code writes a later row first,
-the result carries no view, a denied one reads failed, and its end time is the one the stream
-itself saw, until the page is built again.
+(the spacing doubles when a long transcript passes either bound). For each result, a replay or a
+page reads the task rows since the checkpoint before it, or since the previous result it built
+when at most one checkpoint spacing of task rows lies between them (`src/claude-plan.ts`,
+`PlanIndex` and `planFold` in `src/claude-transcript.ts`), and the live view folds the same rows
+as it follows the transcript. A call that the row records as denied (`toolDenialKind`) is
+incomplete; one whose result is an error is failed, and no status is read from the words of a
+result. A call carries no start time and no running state, because Claude Code records neither.
+When a result's record reaches the view only after that result was sent, as when Claude Code writes
+a later row first, the result carries no view, a denied one reads failed, and its end time is the
+one the stream itself saw, until the page is built again.
 
 A Claude Code subagent's row on the Agents page opens that subagent's own transcript, which Claude
 Code writes beside the session's as `<session>/subagents/agent-<agent id>.jsonl`. Only an agent id
