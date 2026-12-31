@@ -158,7 +158,7 @@ func TestAHubActsWhileAWriteHoldsTheChangeLog(t *testing.T) {
 		mark := rig.Mark()
 		writeIssueFacts(t, database, project, project+"-4", project+"-3", worked, worked.Add(time.Hour), nil)
 		committed := time.Now()
-		rig.WaitFor(t, mark, "a recompute of the Legion board for the facts that wait, in "+hub, recomputeOfView(t, board))
+		rig.WaitFor(t, mark, "a recompute of the Legion board for the facts that wait, in "+hub, recomputeOfView(t, board, "HUB"))
 		testwait.OnTimeWithin(t, meter, "new facts on the Legion board in "+hub, committed, hubActsWithin, 0)
 		return body
 	}
