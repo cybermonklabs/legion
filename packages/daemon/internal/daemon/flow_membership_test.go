@@ -96,11 +96,16 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	p.waitState("the daemon to keep Dispatch's answer that FP-11 waits on FP-99", func(api.State) bool {
 		return slices.Equal(keptBlockers(t, p.st.Pool(), p.cfg.Project)["FP-11"].Keys, []string{"FP-99"})
 	})
+	linkedKept := keptBlockers(t, p.st.Pool(), p.cfg.Project)["FP-11"]
 	keepsSlot("while it waits on FP-99")
 	p.wantInFlight("slot kept through a wait", r11, r12, r13, r14)
 	p.wantDelivered("slot kept through a wait", initial...)
 	unlinked := p.move(11, "in_progress")
 	p.waitAcknowledged("the event that takes FP-11's link to FP-99 off", unlinked)
+	p.waitState("the daemon to keep Dispatch's newer answer that FP-11 waits on nothing", func(api.State) bool {
+		kept := keptBlockers(t, p.st.Pool(), p.cfg.Project)["FP-11"]
+		return kept.Revision > linkedKept.Revision && len(kept.Keys) == 0
+	})
 	keepsSlot("once its link is gone")
 	p.wantInFlight("slot kept after a wait", r11, r12, r13, r14)
 	p.wantDelivered("slot kept after a wait", initial...)
