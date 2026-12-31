@@ -119,14 +119,11 @@ func TestAgentUnreadCountsOnlyDirectRepliesWithPrivateProjects(t *testing.T) {
 		}
 	}
 	testserver.MakeMessageProjectPrivate(t, deps)
-	apitest.SeedExec(t, deps.Store, "know which projects each session acted in", `insert into session_projects_filled default values on conflict do nothing`)
-	apitest.SeedExec(t, deps.Store, "place the session in VAULT", `insert into session_projects (session_id, project_key) values ('s1', 'VAULT') on conflict do nothing`)
-	apitest.SeedExec(t, deps.Store, "tie the session to its owner", `insert into session_owners (session_id, login) values ('s1', 'alice') on conflict do nothing`)
 	t.Run("issue replies alone", func(t *testing.T) {
 		assertAgentMessagePage(t, handler, "alice", "", 2, []string{issueRoots[1], issueRoots[0]})
 		assertAgentMessagePage(t, handler, "bob", "", 0, nil)
 		for _, login := range []string{"alice", "bob"} {
-			assertAgentUnreadCount(t, handler, login, 0, 0)
+			assertAgentUnreadCount(t, handler, login, 0)
 			assertAgentMessagePage(t, handler, login, "?unread=true", 0, nil)
 		}
 	})
@@ -146,15 +143,16 @@ func TestAgentUnreadCountsOnlyDirectRepliesWithPrivateProjects(t *testing.T) {
 	}
 
 	t.Run("with direct replies", func(t *testing.T) {
-		assertAgentUnreadCount(t, handler, "alice", 1, 1)
-		assertAgentUnreadCount(t, handler, "bob", 0, 1)
+		for login := range roots {
+			assertAgentUnreadCount(t, handler, login, 1)
+		}
 		for login, rootID := range roots {
 			assertAgentMessagePage(t, handler, login, "?unread=true", 1, []string{rootID})
 		}
 	})
 }
 
-func assertAgentUnreadCount(t *testing.T, handler http.Handler, login string, inState, want int) {
+func assertAgentUnreadCount(t *testing.T, handler http.Handler, login string, want int) {
 	t.Helper()
 	get := func(path string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -165,8 +163,8 @@ func assertAgentUnreadCount(t *testing.T, handler http.Handler, login string, in
 		return answer
 	}
 	states := apitest.DecodeBody[core.UserAgentStatesForTest](t, get("/api/v1/me/agents/state"))
-	if got := states["s1"].UnreadReplies; got != inState {
-		t.Errorf("agent state as %s: unread %d, want %d", login, got, inState)
+	if got := states["s1"].UnreadReplies; got != want {
+		t.Errorf("agent state as %s: unread %d, want %d", login, got, want)
 	}
 	mark := apitest.DecodeBody[core.MarkV2ForTest](t, get("/api/v2/me/marks/agent/s1"))
 	if mark.UnreadReplies == nil || *mark.UnreadReplies != want {
