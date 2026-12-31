@@ -71,6 +71,8 @@ const (
 	UpdateTurnStarted  = "_turn_started"
 	UpdateTurnComplete = "turn_complete"
 	UpdateSessionEnded = "_session_ended"
+	UpdateShellStarted = "_shell_started"
+	UpdateShellEnded   = "_shell_ended"
 
 	UpdateSessionRewound = "session_rewound"
 )
@@ -174,4 +176,12 @@ type RewindResult struct {
 type SessionEnded struct {
 	SessionUpdate string `json:"sessionUpdate"`
 	Reason        string `json:"reason"`
+}
+
+// ShellResult is how the command ended, and at most 8,000 characters of what it wrote. ExitCode comes
+// when it is "exit" only. It is 128 and the number of the signal when a signal ended the command.
+type ShellResult struct {
+	Output   string `json:"output"`
+	ExitCode *int   `json:"exitCode,omitempty"`
+	Ended    string `json:"ended"`
 }

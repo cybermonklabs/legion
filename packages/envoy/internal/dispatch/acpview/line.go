@@ -10,6 +10,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/legionacp"
 )
 
 type line struct {
@@ -52,7 +53,9 @@ type update struct {
 	Turn              string          `json:"turn"`
 	StopReason        string          `json:"stopReason"`
 	Cursor            string          `json:"cursorId"`
-	Capabilities      struct {
+	Command           string          `json:"command"`
+	legionacp.ShellResult
+	Capabilities struct {
 		Rewind json.RawMessage `json:"rewind"`
 	} `json:"capabilities"`
 	Meta updateMeta `json:"_meta"`

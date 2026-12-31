@@ -206,6 +206,8 @@ func (f *fold) add(l line) {
 		f.event(l, "", "notice", cmp.Or(heading, "Notice:"), strings.TrimSpace(u.Title+"\n"+u.Description))
 	case "_message_state":
 		f.messageState(l)
+	case legionacp.UpdateShellStarted, legionacp.UpdateShellEnded:
+		f.shell(l)
 	case legionacp.UpdateTurnStarted:
 		f.closeReply(l)
 		f.turn(l.number, u.Turn)
@@ -380,6 +382,22 @@ func (f *fold) messageState(l line) {
 		reason := map[string]string{"plan_mode": "This agent has no plan mode."}[u.Reason]
 		r.state = &sendState{l.at, name, capText(cmp.Or(reason, u.Reason), contracts.AgentStreamStopReasonChars)}
 	}
+	r.touch(l)
+}
+
+func (f *fold) shell(l line) {
+	u := l.update
+	r := f.sent[u.MessageID]
+	if r == nil {
+		r = f.sentRow(l, u.MessageID)
+		r.id = "u:" + u.MessageID
+	}
+	text := "!" + u.Command
+	if u.Kind == legionacp.UpdateShellEnded {
+		text = u.Report(text)
+	}
+	r.parts, r.size = nil, 0
+	r.add(textPart, "", text)
 	r.touch(l)
 }
 

@@ -28,6 +28,7 @@ import {
   readAgentStreamEventKind,
   readAgentStreamImages,
   readAgentStreamImagesOmitted,
+  shellCommandFrom,
   splitAgentStreamPiCardText,
 } from "@legion/contracts/agent-stream";
 import {
@@ -946,9 +947,12 @@ export function turnSaysBody(turn: DispatchTurn, body: string): boolean {
 }
 
 export function matchTurnBody(turn: DispatchTurn, body: string): true | string | undefined {
-  const report = completedShellOutput(turn.text, body);
-  if (report !== undefined) return report;
-  if (turnSaysBody(turn, body)) return true;
+  const command = shellCommandFrom(body);
+  for (const said of command === undefined ? [body] : [body, `!${command}`]) {
+    const report = completedShellOutput(turn.text, said);
+    if (report !== undefined) return report;
+    if (turnSaysBody(turn, said)) return true;
+  }
   const carried = dispatchEventBody(body);
   return carried.cut && carried.body === turn.text ? true : undefined;
 }
