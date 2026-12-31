@@ -11,6 +11,8 @@ from pathlib import Path
 
 import yaml
 
+from release_workflows_test import eval_expr
+
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW_BYTES = 64_000
 PINNED = re.compile(r"\./\.github/(?!.*\.\.).+|docker://.+@sha256:[0-9a-f]{64}|[^@:]+@[0-9a-f]{40}")
@@ -87,7 +89,10 @@ class WorkflowFilesTest(unittest.TestCase):
 
     def test_build_service_steps_receive_only_a_presence_flag(self):
         flag = "LEGION_BUILD_SERVICE"
-        presence = re.compile(r"\$\{\{\s*secrets\.BUILD_SERVICE\s*!=\s*''\s*\}\}")
+        local = r"secrets\.BUILD_SERVICE\s*!=\s*''"
+        planned = r"env\.LEGION_RUN_BUILD_SERVICE\s*==\s*'true'\s*\|\|\s*env\.LEGION_RUN_BUILD_SERVICE\s*==\s*''\s*&&\s*"
+        presence = re.compile(r"\$\{\{\s*" + local + r"\s*\}\}")
+        selection = re.compile(r"\$\{\{\s*" + planned + local + r"\s*\}\}")
         checked = 0
         for path in workflows(ROOT):
             workflow = yaml.safe_load(path.read_text())
@@ -98,11 +103,52 @@ class WorkflowFilesTest(unittest.TestCase):
                     checked += 1
                     with self.subTest(workflow=path.name, job=job, step=index):
                         value = (step.get("env") or {}).get(flag)
+                        allowed = (presence, selection) if step.get("id") == "affected" else (presence,)
                         self.assertTrue(
-                            isinstance(value, str) and presence.fullmatch(value) is not None,
+                            isinstance(value, str) and any(pattern.fullmatch(value) for pattern in allowed),
                             f"{flag} must receive the Boolean build-service presence flag",
                         )
         self.assertGreater(checked, 0, f"no workflow steps use {flag}")
+
+    def test_every_job_of_a_run_selects_with_the_plans_build_service_switch(self):
+        def workflow_value(expression, context):
+            return eval_expr(expression, context)[1]
+
+        workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yaml").read_text())
+        jobs = workflow["jobs"]
+        prepare, worker, ci = (jobs[name] for name in ("prepare-packages", "package-part", "ci"))
+        select, = [step for step in ci["steps"] if step.get("id") == "affected"]
+        switch = select["env"]["LEGION_BUILD_SERVICE"]
+        for job in (worker, ci):
+            self.assertEqual("write", job.get("permissions", workflow["permissions"]).get("id-token"))
+        secrets = ("secret", "")
+        for planned, at_worker, at_ci in [(p, w, c) for p in secrets for w in secrets for c in secrets]:
+            with self.subTest(planned=planned, worker=at_worker, ci=at_ci):
+                decided = workflow_value(prepare["outputs"].get("build-service", "''"),
+                                         {"secrets": {"BUILD_SERVICE": planned}})
+                needs = {"needs": {"prepare-packages": {"outputs": {"build-service": str(decided).lower()}}}}
+                selected = []
+                for job, secret in ((worker, at_worker), (ci, at_ci)):
+                    env = {name: workflow_value(value, needs) for name, value in job["env"].items()
+                           if name == "LEGION_RUN_BUILD_SERVICE"}
+                    token = job.get("permissions", workflow["permissions"]).get("id-token") == "write"
+                    selected.append(workflow_value(switch, {"env": env, "secrets": {"BUILD_SERVICE": secret}}) and token)
+                self.assertEqual([bool(planned)] * 2, selected, switch)
+        for secret in secrets:
+            self.assertIs(bool(secret), workflow_value(switch, {"env": {}, "secrets": {"BUILD_SERVICE": secret}}))
+        self.assertEqual({"name": "build-service", "deployment": False}, prepare["environment"])
+        self.assertEqual({"contents": "read"}, prepare["permissions"])
+        for job in (worker, ci):
+            self.assertEqual("${{ needs.prepare-packages.outputs.build-service }}", job["env"]["LEGION_RUN_BUILD_SERVICE"])
+        signs_in = []
+        for job in (worker, ci):
+            for step in job["steps"]:
+                if "LEGION_RUN_BUILD_SERVICE" in repr(step):
+                    self.assertIn(step.get("id"), ("package-check", "affected"), step.get("name"))
+                if "BUILD_SERVICE" in step.get("env", {}):
+                    self.assertIn("secrets.BUILD_SERVICE", step["env"]["BUILD_SERVICE"])
+                    signs_in.append(step.get("id"))
+        self.assertIn("tailnet", signs_in)
 
     def test_prepare_packages_checkouts_do_not_keep_credentials(self):
         workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yaml").read_text())

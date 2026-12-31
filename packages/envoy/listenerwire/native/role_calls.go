@@ -6,9 +6,8 @@ import (
 	"strings"
 )
 
-// RoleClaimRequest asks for a role. An empty PreviousSessionID and a nil IfEpoch are absent fields.
-// IfEpoch, the epoch that the caller saw, is a hard claim's alone. It is a pointer so that an epoch
-// which the caller failed to read is refused, and never sent as a claim with no condition.
+// RoleClaimRequest asks for a role. An empty PreviousSessionID is an absent field. IfEpoch, the epoch that
+// the caller saw, is a hard claim's alone: nil is a claim with no condition, and 0 is refused.
 type RoleClaimRequest struct {
 	Role              string
 	Project           string
@@ -96,7 +95,8 @@ type RoleEndAnswer struct {
 	RetryAfterMs uint64
 }
 
-// RoleHoldersRequest reads every role with its holder. After is empty for the first page, else the Next
+// RoleHoldersRequest reads the held roles of the groups that the service serves, and those alone: the
+// listener lists the roles of its own groups. After is empty for the first page, else the Next
 // of the page before.
 type RoleHoldersRequest struct {
 	After string
@@ -111,8 +111,8 @@ type RoleHeldBy struct {
 
 // RoleHoldersAnswer answers a read of the holders: RoleHoldersResultPage with Holders, in the order of
 // their projects and then of their roles, by their bytes, and with Next, empty on the last page, or
-// RoleHoldersResultUnavailable with RetryAfterMs. ListenerServesAll is false from the first moment of a
-// move of a group.
+// RoleHoldersResultUnavailable with RetryAfterMs. ListenerServesAll is true
+// while the listener serves both groups, and false from the first moment of a move of either.
 type RoleHoldersAnswer struct {
 	Result            string
 	Next              string
@@ -354,10 +354,16 @@ func RolePageTake(copies []RoleMailCopy, maxPayload int) int {
 	copies = copies[:min(len(copies), RolePageMaxCopies)]
 	sizes := make([]int, len(copies))
 	for i, c := range copies {
-		c.Seq, c.FirstAt, c.Repeat = JSONSequenceMax, JSONSequenceMax, false
-		sizes[i] = len(c.json())
+		sizes[i] = RolePageCopyBytes(c)
 	}
 	return pageTake(sizes, RolePageMetadataMaxBytes, maxPayload, len(sizes))
+}
+
+// RolePageCopyBytes is what c takes in a page, at the longest text of its Seq, FirstAt and Repeat. A
+// page has a comma between two copies, and RolePageMetadataMaxBytes beside them at most.
+func RolePageCopyBytes(c RoleMailCopy) int {
+	c.Seq, c.FirstAt, c.Repeat = JSONSequenceMax, JSONSequenceMax, false
+	return len(c.json())
 }
 
 // RoleCopyFitsPage reports whether c fits alone into a page of at most maxPayload bytes.
