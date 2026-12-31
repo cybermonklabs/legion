@@ -710,7 +710,7 @@ func (failingPublisher) Request(string, contracts.Envelope, envoybustest.Request
 	return failedPublish()
 }
 
-func (failingPublisher) PublishStoredAsync(string, contracts.Envelope, string) <-chan error {
+func (failingPublisher) PublishStoredAsync(string, contracts.Envelope, string, *envoybustest.KeptCopyIdentity) <-chan error {
 	return failedPublish()
 }
 
@@ -735,7 +735,7 @@ func (p partialPublisher) Request(subject string, _ contracts.Envelope, _ envoyb
 	return p.Publish(subject)
 }
 
-func (p partialPublisher) PublishStoredAsync(subject string, _ contracts.Envelope, _ string) <-chan error {
+func (p partialPublisher) PublishStoredAsync(subject string, _ contracts.Envelope, _ string, _ *envoybustest.KeptCopyIdentity) <-chan error {
 	return p.Publish(subject)
 }
 

@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -54,6 +55,41 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"ENVOY_NATS_SOCKS5_PROXY": func(t *testing.T) {
 		if err := natsConnect(map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1", "ENVOY_NATS_SOCKS5_PROXY": "socks5://127.0.0.1:1055"}, localNATS); err == nil || errors.Is(err, natsurl.ErrRemoteNATS) || !strings.Contains(err.Error(), "ENVOY_NATS_SOCKS5_PROXY") || !strings.Contains(err.Error(), "is a URL") {
 			t.Errorf("ENVOY_NATS_SOCKS5_PROXY=socks5://127.0.0.1:1055: err = %v, want the address refused as a URL, naming the setting", err)
+		}
+	},
+	"ENVOY_MESSAGE_ID_KEY_FILE": func(t *testing.T) {
+		path := writeFile(t, "public-message-id-key", strings.Repeat("a", 64))
+		key, err := bus.LoadMessageIDKey(envGetter(map[string]string{"ENVOY_MESSAGE_ID_KEY_FILE": path}).lookup)
+		if err != nil || key == nil {
+			t.Fatalf("configured key: key present = %t, err = %v", key != nil, err)
+		}
+		if got := key.Fingerprint(); got != "ffe054fe7ae0" {
+			t.Errorf("configured key fingerprint = %q, want the public fixture's fingerprint", got)
+		}
+		key, err = bus.LoadMessageIDKey(envGetter(nil).lookup)
+		if err != nil || key != nil {
+			t.Errorf("unset: key present = %t, err = %v; want no key and no error", key != nil, err)
+		}
+		malformed := strings.Repeat("!", 64)
+		for _, disabled := range []string{"", "1"} {
+			nats := map[string]string{"DISPATCH_NATS_DISABLED": disabled}
+			for _, accepted := range []map[string]string{nil, {"ENVOY_MESSAGE_ID_KEY_FILE": path}} {
+				if boot := resolveWith(t, withOverrides(nats, accepted)); boot.NATSDisabled != (disabled == "1") {
+					t.Errorf("DISPATCH_NATS_DISABLED=%q with a key setting %t: NATSDisabled = %t", disabled, accepted != nil, boot.NATSDisabled)
+				}
+			}
+			for name, broken := range map[string]string{
+				"empty path": "",
+				"missing":    filepath.Join(t.TempDir(), "missing-key"),
+				"malformed":  writeFile(t, "malformed-key", malformed),
+			} {
+				_, err := resolveBootConfig(bootEnvironment(withOverrides(nats, map[string]string{"ENVOY_MESSAGE_ID_KEY_FILE": broken})))
+				if err == nil || !strings.Contains(err.Error(), "ENVOY_MESSAGE_ID_KEY_FILE") {
+					t.Errorf("DISPATCH_NATS_DISABLED=%q, %s: boot err = %v, want a refusal naming the setting", disabled, name, err)
+				} else if broken != "" && strings.Contains(err.Error(), broken) || strings.Contains(err.Error(), malformed) {
+					t.Errorf("DISPATCH_NATS_DISABLED=%q, %s: the refusal holds the key path or contents", disabled, name)
+				}
+			}
 		}
 	},
 	"ENVOY_NATS_REPLICAS": func(t *testing.T) {
