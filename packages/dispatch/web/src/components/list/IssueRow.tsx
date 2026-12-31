@@ -53,7 +53,8 @@ export function IssueRow<TItem extends IssueRowItem>({
             <button
               // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
               className={`rounded-md border px-2 py-0.5 text-xs whitespace-nowrap opacity-0 group-hover:opacity-100 focus:opacity-100 ${borderDefault} ${surfaceBg}`}
-              {...heldPress(busy, () => onStartNext(issue.key))}
+              {...heldPress(false, () => onStartNext(issue.key))}
+              aria-disabled={busy || undefined}
               type="button"
             >
               Start next

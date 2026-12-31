@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query";
 import {
   type FocusEvent,
   memo,
@@ -13,6 +14,7 @@ import {
 import { UNSAFE_NavigationContext, useLocation, useNavigate } from "react-router-dom";
 
 import { primarySpec } from "../../api/issue-cache";
+import { issueStepsQuery } from "../../api/queries";
 import type { IssueDetails, UserState } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { useDelayedFocus } from "../../components/reader-acts";
@@ -343,6 +345,7 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   ]);
   const drawsHistory = drawer?.open === true || opensHistory;
   const open = drawer === undefined || drawer.open;
+  useQuery({ ...issueStepsQuery(issue.key), enabled: !open && !opensPanel });
   const lastReadSeq = stateForIssue(state, issue.key).last_read_seq;
   const visitMark = useRef<{ readonly issue: string; readonly seq: number } | undefined>(undefined);
   const held = visitMark.current?.issue === issue.key ? visitMark.current : undefined;

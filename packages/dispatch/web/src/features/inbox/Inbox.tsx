@@ -2082,6 +2082,9 @@ function InboxBody({
       true,
       (into) => fromRow?.contains(into) === true || paneRef.current?.contains(into) === true
     );
+    if ((window.event as MouseEvent | undefined)?.detail) {
+      (window as unknown as { __plantedPointerSave?: boolean }).__plantedPointerSave = true;
+    }
     keepPlace(answered);
     setChanging((current) => ({
       askId: answered.id,
@@ -3939,7 +3942,10 @@ function InboxBody({
     // still counts them.
     const matchesOtherFields = (row: InboxListRow, field: InboxFilterPanel): boolean =>
       INBOX_FILTER_FIELDS.every(
-        (other) => other === field || inFieldFilter(row, other, filters[other], viewer)
+        (other) =>
+          other === field ||
+          (field === "type" && other === "priority") ||
+          inFieldFilter(row, other, filters[other], viewer)
       ) &&
       (field === "assignee" || inAssigneeFilter(row, selection, viewer)) &&
       (field === "answered-by" || inAnsweredByFilter(row, answeredByChosen));

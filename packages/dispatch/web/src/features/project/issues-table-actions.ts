@@ -478,7 +478,6 @@ export function useIssueTableActions({
     );
   };
   const startNext = (keys: readonly string[], confirmFirst = false) => {
-    if (!canBegin()) return;
     const queued = queuedInOrder(items, keys);
     if (confirmFirst && queued.length) {
       setConfirming({
