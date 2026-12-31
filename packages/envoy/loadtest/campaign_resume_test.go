@@ -108,8 +108,14 @@ func TestAFinishedCampaignListsItsInstancesAgainUntilNoneIsLeft(t *testing.T) {
 		return listing()
 	}
 	first := listing()
-	if first.Completed || len(first.CampaignInstances) != 3 || first.CampaignInstances[0].DeleteAfter == "" {
-		t.Fatalf("the listing at the dry run's end is %+v, want its three copies left, each with its delete time, and not completed", first)
+	derived := 0
+	for _, cp := range tc.stateNow().Dumps[0].Copies {
+		if cp.Role == campaignRoleDerive {
+			derived++
+		}
+	}
+	if first.Completed || derived == 0 || len(first.CampaignInstances) != derived || first.CampaignInstances[0].DeleteAfter == "" {
+		t.Fatalf("the listing at the dry run's end is %+v, want the %d copies made from its prepared one left, each with its delete time, and not completed", first, derived)
 	}
 	gone := resume(campaignDeleteAfter)
 	if !gone.Completed || len(gone.CampaignInstances) != 0 || !gone.ListedAt.After(first.ListedAt) {
