@@ -1,0 +1,4169 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { inConversation } from "./host-records-claude-cut-off";
+import { handled, restart, tag } from "./host-records-claude-handled";
+import { tenInACall } from "./host-records-claude-saved-cards";
+import { PLUGIN_DIR_DATA, sessionAfterClear } from "./host-records-claude-sessions";
+import { owned, type ProcessInfo, signal } from "./host-records-codex-process";
+import { openDispatchGate } from "./host-records-dispatch-gate";
+import type { Host } from "./host-records-host";
+import { COMPACTING } from "./host-records-model";
+import {
+  eligible,
+  heldNotes,
+  hostRecords,
+  type Json,
+  jsonl,
+  matching,
+  quotesNotes,
+  Refusal,
+  record,
+  rowText,
+  sideBySide,
+  text,
+  until,
+} from "./host-records-runtime";
+import type { Scenarios } from "./host-records-scenarios";
+import { addSecondPlugin } from "./host-records-second-plugin";
+
+const QUIET_MS = 8_000;
+const SETTLE_MS = 3_000;
+/** Two messages this close together come while the plugin still waits for the turn of the first. */
+const BETWEEN_TWO_MS = 500;
+/** The request reaches the stand-in in one process, and the answer reaches the relay from another. */
+const SAME_MOMENT_MS = 1_000;
+const MOST_ROWS = 2;
+/** A model that thinks first: its request stands open this long without one piece of an answer. */
+const THINKS_MS = 10_000;
+/** The spec's limit from the storage of a message to its receipt. */
+const RECEIPT_MS = 2_000;
+/** Longer than two of the plugin's longest waits between two tries of a message that it still owes. */
+const FAILS_MS = 75_000;
+/** How long a resumed session without a prompt gets to bring a message by itself. */
+const COMES_BY_ITSELF_MS = 30_000;
+/** Envoy sends a message again that the host gave back. */
+const COMES_AGAIN_MS = 120_000;
+/** The turn of the message itself, and one more that the plugin may start for it. */
+const MOST_FAILED_TURNS = 2;
+/** Claude Code sends the request of one turn two times after a 529 and four times after a 400. */
+const MOST_TRIES = 4;
+const SENDERS = ["agent", "person"] as const;
+
+type Sender = (typeof SENDERS)[number];
+type Window = "hook" | "compaction";
+
+interface Sent {
+  readonly words: string;
+  readonly delivery: Json;
+  readonly messageId?: string;
+}
+
+const lastWords = ({ input }: Json): string =>
+  text((input.messages as Json[]).findLast(({ role }) => role === "user")?.content);
+const isCompaction = (request: Json): boolean => lastWords(request).includes(COMPACTING);
+/** A request without tools only asks for the conversation's title. */
+const isTurn = (request: Json): boolean =>
+  (request.input.tools ?? []).length > 0 || isCompaction(request);
+/** A person's handled messages, which the plugin quotes after a resume and a compaction. The agent may not act on them. */
+const REMINDER = /\[Dispatch: what people wrote to this session.*?<\/system-reminder>/gs;
+const holds = (request: Json, words: string): boolean =>
+  isTurn(request) &&
+  JSON.stringify(request.input.messages).replaceAll(REMINDER, "").includes(words);
+/** Whether the agent itself gets the words, and not only the request for a summary of its conversation. */
+const reads = (request: Json, words: string): boolean =>
+  holds(request, words) && !isCompaction(request);
+
+const unspaced = (value: string): string => value.replaceAll(/\s/g, "");
+const isBusy = async (host: Host): Promise<boolean> =>
+  (await host.file("output")).includes("esc to interrupt");
+
+async function soon(read: () => boolean | Promise<boolean>, ms: number): Promise<boolean> {
+  for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(250))
+    if (await read()) return true;
+  return read();
+}
+
+async function orRefuse(what: string, read: () => boolean | Promise<boolean>): Promise<void> {
+  if (!(await soon(read, 90_000))) throw new Refusal(what);
+}
+
+/** The project's own `UserPromptSubmit` hook, which waits while the model stand-in holds the mark that a prompt names. */
+function addSlowHook(host: Host, url: string): void {
+  const command = `mark=$(grep -oE 'HOOK-WAIT:[0-9a-f-]{36}' | head -n 1 | cut -d: -f2); if [ -n "$mark" ]; then curl -fsS ${url}/shell/$mark >/dev/null; fi; exit 0`;
+  host.files["cwd/.claude/settings.json"] = JSON.stringify({
+    hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command, timeout: 600 }] }] },
+  });
+}
+
+async function send(
+  { relay }: Scenarios,
+  host: Host,
+  from: Sender,
+  words: string
+): Promise<Sent> {
+  if (from === "agent") {
+    await relay.publish(host.id, words);
+    return { words, delivery: await relay.delivery(host.id, words) };
+  }
+  const { id } = await relay.person(host.id, words, "steer");
+  return { words, delivery: await relay.delivery(host.id, words), messageId: id };
+}
+
+/** One message that is handled and answered, in a session that is idle after it. `name` is part of its words. */
+async function answered(scenarios: Scenarios, host: Host, name: string): Promise<void> {
+  const { words } = await handled(scenarios, host, name);
+  await until("the answer to stand in the conversation, and the session to be idle", async () => {
+    const rows = jsonl(await host.stored("transcript"));
+    const asked = rows.findIndex((row) => JSON.stringify(row).includes(words));
+    const isAnswered = rows.slice(asked + 1).some(({ type }) => type === "assistant");
+    return asked >= 0 && isAnswered && !(await isBusy(host)) ? true : undefined;
+  });
+}
+
+/** Claude Code puts the words of a turn that it takes back into the composer, where the next prompt would send them. */
+async function emptyComposer(host: Host): Promise<boolean> {
+  const screen = await host.file("output");
+  const composer = unspaced(screen.slice(Math.max(0, screen.lastIndexOf("\u276f"))));
+  if (!composer.includes("HOST-RECORDS-") || (await isBusy(host))) return false;
+  await host.press("C-c");
+  await Bun.sleep(SETTLE_MS);
+  return true;
+}
+
+async function goOn({ model }: Scenarios, host: Host, name: string): Promise<string> {
+  const words = tag(name);
+  await host.prompt(words);
+  await until(`the agent's turn for ${name}`, () =>
+    model.requests.some((request) => reads(request, words)) ? true : undefined
+  );
+  return words;
+}
+
+/** What Dispatch shows the person of their message beside its state: each attempt's error, and each reply. */
+async function toldOf({ relay }: Scenarios, messageId: string): Promise<string[]> {
+  const { message, replies = [] } = await relay.messageThread(messageId);
+  return [
+    ...(message.deliveries as Json[]).map(({ error }) => error),
+    ...(replies as Json[]).map(({ body }) => body),
+  ].filter((each): each is string => typeof each === "string" && each !== "");
+}
+
+/** When the relay first got `done` for a copy of the message. */
+function doneAt({ relay }: Scenarios, host: Host, words: string): number | undefined {
+  return relay.deliveries
+    .filter(({ session, data }) => session === host.id && data.includes(words))
+    .flatMap((copy) => relay.answers(copy))
+    .filter(({ data }) => data === "done")
+    .map(({ at }): number => at)
+    .sort((a, b) => a - b)[0];
+}
+
+/** The composer still held the message, so the person's own prompt carried it. */
+function refuseIfCarried(raw: string, host: Host, words: string, typed: string): void {
+  if (matching(raw, host.id, typed).some((row) => JSON.stringify(row).includes(words)))
+    throw new Refusal("The next prompt held the message's words, so it says nothing of the message");
+}
+
+/** The turn that a message starts ends by Esc before its first request to the model. */
+async function endedBeforeItsRequest(
+  scenarios: Scenarios,
+  dir: string,
+  from: Sender,
+  window: Window
+): Promise<void> {
+  const { model, relay } = scenarios;
+  const host = scenarios.host(join(dir, `${window}-${from}`), true);
+  if (window === "hook") addSlowHook(host, model.url);
+  else model.namesInItsSummary = true;
+  await host.start();
+  const before = `before-it-${randomUUID()}`;
+  if (window === "compaction") model.fillsTheWindow.add(before);
+  await answered(scenarios, host, before);
+
+  const mark = randomUUID();
+  const plain = tag(`of-${from === "agent" ? "another-agent" : "a-person"}`);
+  const words = window === "hook" ? `${plain}-HOOK-WAIT:${mark}` : plain;
+  const held = window === "hook" ? mark : COMPACTING;
+  if (window === "hook") model.holdShell(mark);
+  else model.holdSilently(COMPACTING);
+  try {
+    const asked = model.requests.length;
+    const { delivery, messageId } = await send(scenarios, host, from, words);
+    const isInTheWindow = (): boolean =>
+      window === "hook" ? model.ran(mark) > 0 : model.requests.slice(asked).some(isCompaction);
+    if (!(await soon(isInTheWindow, 90_000))) {
+      const raw = await host.stored("transcript");
+      const isSomewhere =
+        matching(raw, host.id, words).length > 0 ||
+        model.requests.slice(asked).some((each) => holds(each, words));
+      assert(isSomewhere, "The message is in no row and in no request, 90 s after it came");
+      throw new Refusal(
+        window === "hook"
+          ? "Claude Code ran no UserPromptSubmit hook for this message, so there is no moment before its request to end the turn in"
+          : "Claude Code did not compact at the start of this message's turn, so there is no moment before its request to end the turn in"
+      );
+    }
+    model.fillsTheWindow.delete(before);
+    await Bun.sleep(SETTLE_MS);
+    const wasBusy = await isBusy(host);
+    const wasDone = relay.answered(host.id, words) !== undefined;
+    await host.capture("before-its-request");
+    if (model.requests.slice(asked).some((each) => reads(each, words)))
+      throw new Refusal("The turn's request went to the model before the Esc");
+    const compactionHeldIt = model.requests.slice(asked).some((each) => holds(each, words));
+    const since = model.requests.length;
+    const isRead = (): boolean => model.requests.slice(since).some((each) => reads(each, words));
+    await host.press("Escape");
+    const didTheEscEndIt = await soon(async () => !(await isBusy(host)), SETTLE_MS);
+    await Bun.sleep(SETTLE_MS);
+    model.release(held);
+    await Bun.sleep(QUIET_MS);
+    await until("the session to be idle after the Esc", async () =>
+      (await isBusy(host)) ? undefined : true
+    );
+    await host.capture("after-the-esc");
+    const wasDoneAfter = relay.answered(host.id, words) !== undefined;
+    let read = isRead() ? "before the next prompt" : undefined;
+    const wasInComposer = await emptyComposer(host);
+
+    const typed = await goOn(scenarios, host, "the-session-goes-on");
+    if (read === undefined && (await soon(isRead, 30_000))) read = "in the next turn";
+    await host.capture("went-on");
+    refuseIfCarried(await host.stored("transcript"), host, words, typed);
+    await restart(host);
+    await goOn(scenarios, host, "after-the-restart");
+    if (read === undefined && (await soon(isRead, 120_000))) read = "after the resume";
+    const told = messageId === undefined ? [] : await toldOf(scenarios, messageId);
+    if (read !== undefined) await relay.done(await relay.redeliver(delivery));
+    const raw = await host.stored("transcript");
+    const readAt: number | undefined = model.requests.find((each) => reads(each, words))?.at;
+    const doneAt: number | undefined = relay.deliveries
+      .filter(({ session, data }) => session === host.id && data.includes(words))
+      .flatMap((copy) => relay.answers(copy))
+      .filter(({ data }) => data === "done")
+      .map(({ at }): number => at)
+      .sort((a, b) => a - b)[0];
+    const seen = {
+      from,
+      window,
+      readAt,
+      doneAt,
+      wasBusy,
+      didTheEscEndIt,
+      wasDone,
+      wasDoneAfter,
+      compactionHeldIt,
+      wasInComposer,
+      read: read ?? "never",
+      told,
+      rowsInTheFile: matching(raw, host.id, words).length,
+      rowsInTheConversation: inConversation(raw, host.id, words).length,
+    };
+    record(join(host.dir, "ended-before-its-request.jsonl"), { at: Date.now(), words, ...seen });
+    await host.capture("restarted");
+    if (!wasBusy || !didTheEscEndIt)
+      throw new Refusal(
+        `The Esc ended no turn that waited before its request: ${JSON.stringify(seen)}`
+      );
+    assert(
+      read !== undefined || told.length > 0,
+      `A message was lost and nobody was told: ${JSON.stringify(seen)}`
+    );
+    assert(
+      seen.rowsInTheConversation <= MOST_ROWS,
+      `The message shows ${seen.rowsInTheConversation} times: ${JSON.stringify(seen)}`
+    );
+    assert(
+      !wasDone &&
+        (told.length > 0 ||
+          doneAt === undefined ||
+          (readAt !== undefined && readAt <= doneAt + SAME_MOMENT_MS)),
+      `The message counted as handled before a request carried it: ${JSON.stringify(seen)}`
+    );
+  } finally {
+    model.release(held);
+    model.namesInItsSummary = false;
+  }
+}
+
+/** What the transcript says of the message: whether it stands in the conversation, and what the newest rows are. */
+function standingOf(raw: string, host: Host, words: string): Json {
+  const rows = jsonl(raw);
+  return {
+    inTheFile: matching(raw, host.id, words).length,
+    inTheConversation: inConversation(raw, host.id, words).length,
+    lastPromptLeaf: rows.findLast(({ type }) => type === "last-prompt")?.leafUuid ?? null,
+    newestRow: rows.findLast(({ type }) => type === "user" || type === "assistant")?.uuid ?? null,
+    lastRows: rows.slice(-6).map(({ type, subtype, uuid }) => ({ type, subtype, uuid })),
+  };
+}
+
+async function composerHolds(host: Host, words: string): Promise<boolean> {
+  return unspaced(await host.file("output"))
+    .split("\u276f")
+    .at(-1)!
+    .includes(unspaced(words));
+}
+
+/** Types on, and waits until the prompt stands in the transcript. */
+async function typedOn(
+  scenarios: Scenarios,
+  host: Host,
+  name: string,
+  words: string
+): Promise<Json> {
+  const wasInComposer = await composerHolds(host, words);
+  await emptyComposer(host);
+  const typed = await goOn(scenarios, host, name);
+  await until(`${name} to stand in the transcript`, async () =>
+    matching(await host.stored("transcript"), host.id, typed).length > 0 ? true : undefined
+  );
+  const raw = await host.stored("transcript");
+  const request = scenarios.model.requests.find((each) => reads(each, typed));
+  return {
+    wasInComposer,
+    didThePromptCarryIt: matching(raw, host.id, typed).some((row) =>
+      JSON.stringify(row).includes(words)
+    ),
+    isInTheSameRequest: request !== undefined && readsItself(request, words),
+    ...standingOf(raw, host, words),
+  };
+}
+
+/**
+ * What carries the message when the turn ends: a turn that it started, a prompt that a person typed, or nothing yet.
+ * Or a typed prompt whose turn compacts while the message comes: at its start, or once the model refused it as too long.
+ */
+type Carrier =
+  | "own-turn"
+  | "typed-prompt"
+  | "typed-and-compacts"
+  | "typed-and-overflows"
+  | "compaction";
+type Next = "types-on" | "copy-comes" | "dies" | "dies-while-it-thinks" | "clears";
+
+interface Silent extends Sent {
+  /** The request that the model does not answer. */
+  readonly request: Json;
+  /** The words by which the stand-in holds that request. */
+  readonly held: string;
+  /** Whether the model gets the message in that request. */
+  readonly carries: boolean;
+}
+
+/** Brings the message to the moment in which the model has said nothing, and the turn can still be taken back. */
+async function whileTheModelIsSilent(
+  scenarios: Scenarios,
+  host: Host,
+  from: Sender,
+  carrier: Carrier,
+  before: string
+): Promise<Silent> {
+  const { model } = scenarios;
+  const words = tag(`of-${from === "agent" ? "another-agent" : "a-person"}`);
+  const carried = (): Json | undefined => model.requests.find((each) => reads(each, words));
+  if (carrier === "own-turn") {
+    model.holdSilently(words);
+    const sent = await send(scenarios, host, from, words);
+    const request = await until("the message's request", carried);
+    return { ...sent, held: words, request, carries: true };
+  }
+  if (carrier === "compaction") {
+    const asked = model.requests.length;
+    model.holdSilently(COMPACTING);
+    const sent = await send(scenarios, host, from, words);
+    const compaction = (): Json | undefined => model.requests.slice(asked).find(isCompaction);
+    await orRefuse(
+      "Claude Code did not compact at the start of this message's turn",
+      () => compaction() !== undefined
+    );
+    model.fillsTheWindow.delete(before);
+    return { ...sent, held: COMPACTING, request: compaction()!, carries: false };
+  }
+  if (carrier === "typed-and-compacts" || carrier === "typed-and-overflows") {
+    const typed = tag("typed-second");
+    const asked = model.requests.length;
+    model.holdSilently(COMPACTING);
+    if (carrier === "typed-and-overflows") model.overflows.add(typed);
+    await host.prompt(typed);
+    await orRefuse("The typed prompt did not start with a compaction", () =>
+      model.requests.slice(asked).some(isCompaction)
+    );
+    model.fillsTheWindow.delete(before);
+    model.overflows.delete(typed);
+    const wasRefused = model.requests.slice(asked).some((each) => reads(each, typed));
+    if (wasRefused !== (carrier === "typed-and-overflows"))
+      throw new Refusal("The compaction came at another moment of the typed prompt's turn");
+    const since = model.requests.length;
+    const sent = await send(scenarios, host, from, words);
+    await Bun.sleep(SETTLE_MS);
+    await host.capture("in-the-compaction");
+    if (carried() !== undefined)
+      throw new Refusal("The message was in a request before the compaction was over");
+    model.holdSilently(typed);
+    model.holdSilently(words);
+    model.release(COMPACTING);
+    const next = (): Json | undefined =>
+      model.requests.slice(since).find((each) => reads(each, typed) || reads(each, words));
+    await orRefuse("No request followed the compaction", () => next() !== undefined);
+    const request = next()!;
+    if (!readsItself(request, typed))
+      throw new Refusal("The request after the compaction does not hold the typed prompt");
+    return { ...sent, held: typed, request, carries: readsItself(request, words) };
+  }
+  const first = tag("typed-first");
+  model.holdSilently(first);
+  await host.prompt(first);
+  const isAsked = (): boolean => model.requests.some((each) => reads(each, first));
+  await orRefuse("The first typed prompt reached no request", isAsked);
+  const sent = await send(scenarios, host, from, words);
+  await Bun.sleep(SETTLE_MS);
+  await host.press("Escape");
+  await Bun.sleep(SETTLE_MS);
+  model.release(first);
+  await host.capture("waits-for-a-prompt");
+  if (carried() !== undefined)
+    throw new Refusal("The message was in a request before the typed prompt that shall carry it");
+  if (await composerHolds(host, sent.words))
+    throw new Refusal("Claude Code put the message itself into the composer");
+  await emptyComposer(host);
+  const second = tag("typed-second");
+  model.holdSilently(second);
+  await host.prompt(second);
+  await orRefuse("The typed prompt did not carry the message", () => carried() !== undefined);
+  const request = carried()!;
+  if (!reads(request, second))
+    throw new Refusal("The message came in a turn of its own, and not with the typed prompt");
+  return { ...sent, held: second, request, carries: true };
+}
+
+/** What the stand-in answers names each marked text after a compaction. The message itself stands outside of that. */
+const ANSWERS = /HOST-RECORDS-MODEL-ACK(?: HOST-RECORDS-[a-z0-9-]+)+/g;
+const readsItself = (request: Json, words: string): boolean =>
+  reads(request, words) &&
+  JSON.stringify(request.input.messages)
+    .replaceAll(REMINDER, "")
+    .replaceAll(ANSWERS, "")
+    .includes(words);
+
+/** How many times the fullest of the requests holds the message itself, without the prompt that quotes an unread note. */
+const mostInOneRequest = (requests: readonly Json[], words: string): number =>
+  Math.max(
+    0,
+    ...requests.filter(isTurn).map(
+      ({ input }) =>
+        (input.messages as Json[])
+          .flatMap(({ content }) =>
+            typeof content === "string" ? [content] : content.map((part: Json) => text([part]))
+          )
+          .map((each) => each.replaceAll(REMINDER, "").replaceAll(ANSWERS, ""))
+          .filter((each) => each.includes(words) && !quotesNotes(each)).length
+    )
+  );
+
+/** Fails unless the message's text was saved as still owed before the relay got `done`. */
+async function assertOwedFirst({ relay }: Scenarios, host: Host, { words, delivery }: Sent) {
+  const { event_id: eventId } = JSON.parse(delivery.data) as Json;
+  const owed = hostRecords(await host.stored("records")).find(
+    ({ kind, payload }) => kind === "owed" && payload.identity.eventId === eventId
+  );
+  assert(owed, `${words} counted before a request carried it, and its text is not saved as owed`);
+  relay.assertRecordedFirst(delivery, owed.id);
+}
+
+/**
+ * The turn that carries a message ends before the model has said anything, by Esc or because the process dies.
+ * The message then comes with the next prompt, at the next start or in the session after a `/clear`, and shows once.
+ */
+async function endedBeforeAnyAnswer(
+  scenarios: Scenarios,
+  dir: string,
+  from: Sender,
+  carrier: Carrier,
+  next: Next
+): Promise<void> {
+  const { model, relay, rig } = scenarios;
+  const host = scenarios.host(join(dir, `${next}-${from}`), true);
+  if (next === "clears") host.pluginData = PLUGIN_DIR_DATA;
+  await host.start();
+  const before = `before-it-${randomUUID()}`;
+  model.namesInItsSummary = carrier !== "own-turn" && carrier !== "typed-prompt";
+  if (carrier === "compaction" || carrier === "typed-and-compacts") model.fillsTheWindow.add(before);
+  await answered(scenarios, host, before);
+  const marks: string[] = [];
+  try {
+    const silent = await whileTheModelIsSilent(scenarios, host, from, carrier, before);
+    const { words, delivery, messageId, request, held, carries } = silent;
+    marks.push(held, words);
+    const answer = (): void => {
+      for (const mark of marks) model.release(mark);
+    };
+    await Bun.sleep(SETTLE_MS);
+    await host.capture("the-model-is-silent");
+    const beforeTheEnd = standingOf(await host.stored("transcript"), host, words);
+    let since = model.requests.length;
+    // With "compaction" the window stays full after the Esc, so the next prompt compacts again and takes the message in.
+    const isIn = carrier === "compaction" ? reads : readsItself;
+    const firstRead = (): Json | undefined =>
+      model.requests.slice(since).find((each) => isIn(each, words));
+    const isRead = (): boolean => firstRead() !== undefined;
+    let wasTakenBack: boolean | undefined;
+    const endsAt = Date.now();
+    if (next === "dies-while-it-thinks") {
+      await host.kill();
+      answer();
+    } else {
+      await host.press("Escape");
+      await Bun.sleep(2 * SETTLE_MS);
+      answer();
+      await host.capture("after-the-esc");
+      wasTakenBack = await composerHolds(host, held);
+    }
+    const hasEnded = next === "dies-while-it-thinks" || request.abortedAt !== undefined;
+    const afterTheEnd = standingOf(await host.stored("transcript"), host, words);
+    const doneThen = doneAt(scenarios, host, words);
+
+    let read: string | undefined;
+    let readAt: number | undefined;
+    const readIs = (when: string): void => {
+      if (read !== undefined || !isRead()) return;
+      read = when;
+      readAt = firstRead()?.at;
+    };
+    const told = async (): Promise<string[]> =>
+      messageId === undefined ? [] : await toldOf(scenarios, messageId);
+    let at = host;
+    let typed: Json | undefined;
+    let copyWasDone: boolean | undefined;
+    let wasInComposerBeforeTheClear = false;
+    // A start that finds the message's line in the conversation may count it before a request has carried it.
+    let startsAgainAt: number | undefined;
+    let toldInTime: string[] | undefined;
+    if (next === "types-on" || next === "copy-comes") {
+      await Bun.sleep(QUIET_MS);
+      readIs("by itself after the Esc");
+      if (next === "copy-comes") {
+        const copy = await relay.redeliver(delivery);
+        copyWasDone = await soon(
+          () => relay.answers(copy).some(({ data }) => data === "done"),
+          QUIET_MS
+        );
+      }
+      typed = await typedOn(scenarios, host, "the-session-goes-on", words);
+      await soon(isRead, 120_000);
+      readIs("in or after the next turn");
+      await Bun.sleep(QUIET_MS);
+      await host.capture("went-on");
+      toldInTime = await told();
+      await restart(host);
+    } else if (next === "clears") {
+      readIs("by itself after the Esc");
+      wasInComposerBeforeTheClear = await composerHolds(host, words);
+      await emptyComposer(host);
+      since = model.requests.length;
+      at = await sessionAfterClear(scenarios, host);
+      await soon(isRead, 60_000);
+      readIs("in the session after the /clear");
+      await Bun.sleep(QUIET_MS);
+      await host.capture("after-the-clear");
+      writeFileSync(
+        join(host.dir, "session-after-the-clear-transcript.jsonl"),
+        await at.stored("transcript")
+      );
+      toldInTime = await told();
+      await host.kill();
+      await at.start(true);
+    } else {
+      if (next === "dies") await host.kill();
+      since = model.requests.length;
+      startsAgainAt = Date.now();
+      await host.start(true, rig.plugin, false);
+      await Bun.sleep(COMES_BY_ITSELF_MS);
+      readIs("by itself after the resume");
+      await host.capture("resumed");
+    }
+    const isLostUntilARestart = toldInTime !== undefined && read === undefined;
+    const after = await typedOn(scenarios, at, "after-the-restart", words);
+    await soon(isRead, 120_000);
+    readIs("in a turn after the resume");
+    await Bun.sleep(QUIET_MS);
+    const afterTheRestart = standingOf(await at.stored("transcript"), at, words);
+    await restart(at);
+    const last = await typedOn(scenarios, at, "after-the-second-restart", words);
+    await Bun.sleep(QUIET_MS);
+    await at.capture("restarted-twice");
+    const final = standingOf(await at.stored("transcript"), at, words);
+    // A message that a request carried stays with the conversation in which its line stands, also after a `/clear`.
+    let isInTheOldConversation = false;
+    let inTheOldConversation: number | null = null;
+    // Without a role, mail that never counted waits at Envoy for the old conversation, and shows when somebody returns to it.
+    let waitedForTheReturn = false;
+    if (next === "clears") {
+      await at.kill();
+      const asked = model.requests.length;
+      startsAgainAt = Date.now();
+      const doneBefore = doneAt(scenarios, host, words);
+      await host.start(true);
+      const old = await typedOn(scenarios, host, "back-in-the-old-conversation", words);
+      inTheOldConversation = old.inTheConversation;
+      isInTheOldConversation =
+        old.isInTheSameRequest &&
+        old.inTheConversation === 1 &&
+        old.inTheFile === afterTheEnd.inTheFile;
+      await soon(() => doneAt(scenarios, host, words) !== undefined, 60_000);
+      waitedForTheReturn =
+        !carries &&
+        doneBefore === undefined &&
+        doneAt(scenarios, host, words) !== undefined &&
+        model.requests.slice(asked).some((each) => holds(each, words));
+      await host.capture("back-in-the-old-conversation");
+    }
+    const staysHandled = (carries && isInTheOldConversation) || waitedForTheReturn;
+    const firstCarriedAt: number | undefined = model.requests.find((each) => reads(each, words))?.at;
+    const seen = {
+      from,
+      carrier,
+      next,
+      hasEnded,
+      carries,
+      wasTakenBack,
+      doneBeforeTheEnd: doneThen === undefined ? null : doneThen - endsAt,
+      doneAfterItsRequestMs:
+        doneThen === undefined || firstCarriedAt === undefined ? null : doneThen - firstCarriedAt,
+      read: read ?? "never",
+      readAfterTheEndMs: readAt === undefined ? null : readAt - endsAt,
+      isLostUntilARestart,
+      toldInTime,
+      told: await told(),
+      copyWasDone,
+      wasInComposerBeforeTheClear,
+      beforeTheEnd,
+      afterTheEnd,
+      typed,
+      after,
+      afterTheRestart,
+      isInTheLastRequest: last.isInTheSameRequest,
+      isInTheOldConversation,
+      inTheOldConversation,
+      waitedForTheReturn,
+      mostInOneRequest: mostInOneRequest(model.requests, words),
+      final,
+    };
+    record(join(host.dir, "ended-before-any-answer.jsonl"), { at: Date.now(), words, ...seen });
+    if (!hasEnded)
+      throw new Refusal(`Nothing ended the request of the silent model: ${JSON.stringify(seen)}`);
+    if (carrier === "typed-prompt" && wasTakenBack !== true)
+      throw new Refusal(`Claude Code did not take the typed prompt back: ${JSON.stringify(seen)}`);
+    if (
+      carrier !== "compaction" &&
+      model.requests.slice(since).some((each) => isCompaction(each) && holds(each, words))
+    )
+      throw new Refusal(`A later compaction took the message in: ${JSON.stringify(seen)}`);
+    if ((wasInComposerBeforeTheClear || (typed ?? after).wasInComposer) && read === undefined)
+      throw new Refusal(
+        `The composer held the message, and the driver emptied it: ${JSON.stringify(seen)}`
+      );
+    if ((typed ?? after).didThePromptCarryIt && !/by itself|clear/.test(seen.read))
+      throw new Refusal(
+        `The next prompt held the message's words, so it says nothing of the message: ${JSON.stringify(seen)}`
+      );
+    const wasTold = (toldInTime ?? seen.told).length > 0;
+    assert(
+      (read !== undefined && !isLostUntilARestart) || wasTold || staysHandled,
+      `A message was lost and nobody was told: ${JSON.stringify(seen)}`
+    );
+    // Above a later compaction the message no longer stands in the chain of rows, and the agent has it all the same.
+    assert(
+      final.inTheConversation === 1 ||
+        (final.inTheConversation === 0 &&
+          (last.isInTheSameRequest || wasTold || staysHandled || carrier === "compaction")),
+      `The message shows ${final.inTheConversation} times, and not once: ${JSON.stringify(seen)}`
+    );
+    assert(
+      seen.mostInOneRequest <= 1 && (inTheOldConversation ?? 0) <= 1,
+      `One conversation shows the message more than once: ${JSON.stringify(seen)}`
+    );
+    // Claude Code keeps a person's message in its own queue while a turn compacts, and the turn's request leaves it there.
+    if (!carries && from === "agent" && carrier !== "compaction" && beforeTheEnd.inTheFile === 0)
+      throw new Refusal(`The message was not in the turn that ended: ${JSON.stringify(seen)}`);
+    const firstDone = doneAt(scenarios, host, words);
+    const wasFoundAtAStart =
+      firstDone !== undefined &&
+      startsAgainAt !== undefined &&
+      firstDone >= startsAgainAt &&
+      afterTheEnd.inTheConversation === 1;
+    if (
+      firstDone !== undefined &&
+      !wasFoundAtAStart &&
+      (firstCarriedAt === undefined || firstDone < firstCarriedAt - SAME_MOMENT_MS)
+    )
+      await assertOwedFirst(scenarios, host, silent);
+  } finally {
+    for (const mark of [...marks, COMPACTING]) model.release(mark);
+    model.overflows.clear();
+    model.fillsTheWindow.delete(before);
+    model.namesInItsSummary = false;
+  }
+}
+
+const serversOf = (host: Host): ProcessInfo[] =>
+  owned((environment) => environment.includes(`HOST_RECORDS_RUN=${host.run}`)).filter(({ argv }) =>
+    argv.some((part) => part.endsWith("/envoy-channel.js"))
+  );
+
+/**
+ * The plugin's server dies in a running session, and the person starts it again from `/mcp`.
+ * The mod lives on, so it has to find the new server by its own tries. One message comes while no server runs.
+ */
+async function serverComesBack(scenarios: Scenarios, dir: string): Promise<void> {
+  const { model, relay } = scenarios;
+  const host = scenarios.host(join(dir, "server-comes-back"), true);
+  await host.start();
+  await answered(scenarios, host, `before-it-${randomUUID()}`);
+  const old = serversOf(host).map(({ pid }) => pid);
+  if (old.length === 0) throw new Refusal("The session has no server to kill");
+  const killedAt = Date.now();
+  for (const pid of old) signal(pid, "SIGKILL");
+  await until("the killed server to be gone", () =>
+    serversOf(host).some(({ pid }) => old.includes(pid)) ? undefined : true
+  );
+  const meanwhile = tag("while-no-server-runs");
+  await relay.publish(host.id, meanwhile);
+  await Bun.sleep(SETTLE_MS);
+  const cameByItself = serversOf(host).length > 0;
+  await host.prompt("/mcp reconnect all");
+  await orRefuse("Claude Code started no new server", () => serversOf(host).length > 0);
+  const backAt = Date.now();
+  await soon(() => doneAt(scenarios, host, meanwhile) !== undefined, 120_000);
+  const doneMeanwhile = doneAt(scenarios, host, meanwhile);
+  await host.capture("server-is-back");
+  const afterwards: { from: Sender; words: string; doneAfterMs: number | null }[] = [];
+  for (const from of SENDERS) {
+    const { words } = await send(scenarios, host, from, tag(`after-it-from-${from}`));
+    const sentAt = Date.now();
+    await soon(() => doneAt(scenarios, host, words) !== undefined, 60_000);
+    const done = doneAt(scenarios, host, words);
+    afterwards.push({ from, words, doneAfterMs: done === undefined ? null : done - sentAt });
+    await Bun.sleep(SETTLE_MS);
+  }
+  await Bun.sleep(QUIET_MS);
+  await host.capture("messages-after-it");
+  const raw = await host.stored("transcript");
+  const all = [meanwhile, ...afterwards.map(({ words }) => words)];
+  const receipts = all.map((words) => {
+    const carriedAt: number | undefined = model.requests.find((each) => readsItself(each, words))?.at;
+    const firstDone = doneAt(scenarios, host, words);
+    return {
+      mostInOneRequest: mostInOneRequest(model.requests, words),
+      doneAfterItsRequestMs:
+        carriedAt === undefined || firstDone === undefined ? null : firstDone - carriedAt,
+    };
+  });
+  const ofThePerson = afterwards.find(({ from }) => from === "person")!.words;
+  const seen = {
+    killed: old.length,
+    cameByItself,
+    backAfterMs: backAt - killedAt,
+    meanwhileDoneMs: doneMeanwhile === undefined ? null : doneMeanwhile - killedAt,
+    afterwards,
+    receipts,
+    isInThePersonsOwnWords: matching(raw, host.id, ofThePerson).every(
+      (row) => !rowText(row).startsWith("envoy:\n")
+    ),
+    standing: all.map((words) => standingOf(raw, host, words).inTheConversation),
+  };
+  record(join(host.dir, "server-comes-back.jsonl"), { at: Date.now(), ...seen });
+  if (cameByItself)
+    throw new Refusal(`A server came back by itself: ${JSON.stringify(seen)}`);
+  assert(
+    receipts.every(({ mostInOneRequest: times }) => times === 1) &&
+      seen.standing.every((times) => times === 1),
+    `Not each message shows once after the server came back: ${JSON.stringify(seen)}`
+  );
+  assert(
+    doneMeanwhile !== undefined && afterwards.every(({ doneAfterMs }) => doneAfterMs !== null),
+    `A message never counted after the server came back: ${JSON.stringify(seen)}`
+  );
+  assert(
+    receipts.every(
+      ({ doneAfterItsRequestMs: after }) => after !== null && after >= -SAME_MOMENT_MS
+    ),
+    `A message counted before a request carried it: ${JSON.stringify(seen)}`
+  );
+  assert(
+    seen.isInThePersonsOwnWords,
+    `The person's message came as a card, so the mod did not find the new server: ${JSON.stringify(seen)}`
+  );
+}
+
+/**
+ * The model has answered in the turn, by a tool call that fills the window, and a message comes while the tool runs.
+ * Claude Code compacts before the turn's next request. The compaction fails, or the person ends it, and no request held the message.
+ */
+async function endedInALaterCompaction(
+  scenarios: Scenarios,
+  dir: string,
+  from: Sender,
+  ends: "fails" | "by-esc",
+  next: "types-on" | "dies"
+): Promise<void> {
+  const { model } = scenarios;
+  const host = scenarios.host(join(dir, `${ends}-${next}-${from}`), true);
+  await host.start();
+  await answered(scenarios, host, `before-it-${randomUUID()}`);
+  const call = randomUUID();
+  model.namesInItsSummary = true;
+  model.fillsTheWindow.add(call);
+  model.holdShell(call);
+  if (ends === "fails") model.refusesCompactions = true;
+  else model.holdSilently(COMPACTING);
+  try {
+    await host.prompt(`HOST-RECORDS-SHELL:${call}`);
+    await until("the agent's tool call to run", () => (model.ran(call) > 0 ? true : undefined));
+    const words = tag(`of-${from === "agent" ? "another-agent" : "a-person"}`);
+    const asked = model.requests.length;
+    const later = (): Json[] => model.requests.slice(asked);
+    const carried = (): Json | undefined => later().find((each) => reads(each, words));
+    const sent = await send(scenarios, host, from, words);
+    await Bun.sleep(SETTLE_MS);
+    await host.capture("in-the-call");
+    const inTheCall = standingOf(await host.stored("transcript"), host, words);
+    model.fillsTheWindow.delete(call);
+    model.release(call);
+    await orRefuse("The turn did not compact before its next request", () =>
+      later().some(isCompaction)
+    );
+    const compactedAt: number = later().find(isCompaction)!.at;
+    if (carried() !== undefined)
+      throw new Refusal("A request held the message before the turn compacted");
+    if (ends === "by-esc") {
+      await Bun.sleep(SETTLE_MS);
+      await host.capture("compacts");
+      await host.press("Escape");
+      await Bun.sleep(2 * SETTLE_MS);
+      model.release(COMPACTING);
+    }
+    await soon(async () => !(await isBusy(host)), 60_000);
+    await Bun.sleep(QUIET_MS);
+    await host.capture("the-step-ended");
+    const didTheTurnGoOn = carried() !== undefined;
+    const doneInTheTurn = doneAt(scenarios, host, words);
+    const atTheEnd = standingOf(await host.stored("transcript"), host, words);
+    const compactions = later().filter(isCompaction).length;
+    model.refusesCompactions = false;
+    let startsAgainAt: number | undefined;
+    if (next === "dies") {
+      startsAgainAt = Date.now();
+      await restart(host);
+      await Bun.sleep(COMES_BY_ITSELF_MS);
+    }
+    const after = await typedOn(scenarios, host, "the-session-goes-on", words);
+    await soon(() => carried() !== undefined, 120_000);
+    await soon(() => doneAt(scenarios, host, words) !== undefined, 60_000);
+    await Bun.sleep(QUIET_MS);
+    await host.capture("went-on");
+    const firstCarriedAt: number | undefined = carried()?.at;
+    const firstDone = doneAt(scenarios, host, words);
+    const told = sent.messageId === undefined ? [] : await toldOf(scenarios, sent.messageId);
+    const seen = {
+      from,
+      ends,
+      next,
+      compactions,
+      didTheTurnGoOn,
+      doneInTheTurnMs: doneInTheTurn === undefined ? null : doneInTheTurn - compactedAt,
+      carriedMs: firstCarriedAt === undefined ? null : firstCarriedAt - compactedAt,
+      doneMs: firstDone === undefined ? null : firstDone - compactedAt,
+      mostInOneRequest: mostInOneRequest(later(), words),
+      told,
+      inTheCall,
+      atTheEnd,
+      after,
+      final: standingOf(await host.stored("transcript"), host, words),
+    };
+    record(join(host.dir, "ended-in-a-later-compaction.jsonl"), { at: Date.now(), words, ...seen });
+    if (didTheTurnGoOn)
+      throw new Refusal(`The turn went on after the compaction: ${JSON.stringify(seen)}`);
+    if (after.didThePromptCarryIt)
+      throw new Refusal(`The next prompt held the message's words: ${JSON.stringify(seen)}`);
+    assert(
+      firstCarriedAt !== undefined || told.length > 0,
+      `A message was lost and nobody was told: ${JSON.stringify(seen)}`
+    );
+    assert(
+      seen.mostInOneRequest <= 1,
+      `One request holds the message more than once: ${JSON.stringify(seen)}`
+    );
+    const wasFoundAtAStart =
+      firstDone !== undefined &&
+      startsAgainAt !== undefined &&
+      firstDone >= startsAgainAt &&
+      atTheEnd.inTheConversation === 1;
+    if (
+      firstDone !== undefined &&
+      !wasFoundAtAStart &&
+      (firstCarriedAt === undefined || firstDone < firstCarriedAt - SAME_MOMENT_MS)
+    )
+      await assertOwedFirst(scenarios, host, sent);
+  } finally {
+    model.refusesCompactions = false;
+    model.fillsTheWindow.delete(call);
+    model.release(call);
+    model.release(COMPACTING);
+    model.namesInItsSummary = false;
+  }
+}
+
+/** How often one request holds the message, and how often in the plugin's prompt that quotes it. A summary's own mention is none. */
+function copiesIn({ input }: Json, words: string): { lines: number; quotes: number } {
+  const parts = (input.messages as Json[])
+    .flatMap(({ content }) =>
+      typeof content === "string" ? [content] : content.map((part: Json) => text([part]))
+    )
+    .map((each: string) => each.replaceAll(REMINDER, "").replaceAll(ANSWERS, ""));
+  const count = (each: readonly string[]): number =>
+    each.reduce((sum, part) => sum + part.split(words).length - 1, 0);
+  return {
+    lines: count(parts.filter((each: string) => !quotesNotes(each))),
+    quotes: count(parts.filter(quotesNotes)),
+  };
+}
+
+/**
+ * An agent's card comes while the last request of a turn runs, and the turn ends by itself. The plugin's own turn quotes the card
+ * and compacts: before its first request, or after the model refused that as too long. The model says nothing to the request that
+ * follows, and the person presses Esc and types on. Each later request holds the card, and no more often than that one did.
+ */
+async function quotedThenCompacted(
+  scenarios: Scenarios,
+  dir: string,
+  compacts: "at-the-start" | "after-a-refusal"
+): Promise<void> {
+  const { model } = scenarios;
+  const host = scenarios.host(join(dir, compacts), true);
+  await host.start();
+  await answered(scenarios, host, `before-it-${randomUUID()}`);
+  const first = tag("the-turn-before");
+  const words = tag("of-another-agent");
+  model.namesInItsSummary = true;
+  if (compacts === "at-the-start") model.fillsTheWindow.add(first);
+  else model.overflows.add(words);
+  model.hold(first);
+  model.holdSilently(COMPACTING);
+  try {
+    await host.prompt(first);
+    await orRefuse("The first turn reached no request", () =>
+      model.requests.some((each) => reads(each, first))
+    );
+    await Bun.sleep(SETTLE_MS);
+    const asked = model.requests.length;
+    const sent = await send(scenarios, host, "agent", words);
+    await Bun.sleep(SETTLE_MS);
+    await host.capture("in-the-turn");
+    model.release(first);
+    const later = (): Json[] => model.requests.slice(asked).filter(isTurn);
+    await orRefuse("No turn with a compaction followed", () => later().some(isCompaction));
+    model.fillsTheWindow.delete(first);
+    model.overflows.delete(words);
+    const compacted = later().findIndex(isCompaction);
+    const beforeIt = later()
+      .slice(0, compacted + 1)
+      .map((each) => ({ isCompaction: isCompaction(each), ...copiesIn(each, words) }));
+    model.holdSilently(words);
+    model.release(COMPACTING);
+    const following = (): Json | undefined =>
+      later()
+        .slice(compacted + 1)
+        .find((each) => !isCompaction(each));
+    await orRefuse("No request followed the compaction", () => following() !== undefined);
+    const request = following()!;
+    const inTheRequest = copiesIn(request, words);
+    await Bun.sleep(SETTLE_MS);
+    await host.capture("the-model-is-silent");
+    const doneBeforeTheEsc = doneAt(scenarios, host, words);
+    const since = model.requests.length;
+    await host.press("Escape");
+    await Bun.sleep(2 * SETTLE_MS);
+    model.release(words);
+    await host.capture("after-the-esc");
+    const hasEnded = request.abortedAt !== undefined;
+    const afterTheEsc = standingOf(await host.stored("transcript"), host, words);
+    await Bun.sleep(QUIET_MS);
+    const cameByItself = model.requests.slice(since).some((each) => readsItself(each, words));
+    const typed = await typedOn(scenarios, host, "the-session-goes-on", words);
+    await soon(() => model.requests.slice(since).some((each) => readsItself(each, words)), 120_000);
+    await Bun.sleep(QUIET_MS);
+    const untilTheNext = model.requests.length;
+    const next = await typedOn(scenarios, host, "one-more-turn", words);
+    await Bun.sleep(QUIET_MS);
+    await host.capture("went-on");
+    const untilTheRestart = model.requests.length;
+    await restart(host);
+    await typedOn(scenarios, host, "after-the-restart", words);
+    await Bun.sleep(QUIET_MS);
+    await host.capture("final");
+    const didCompactAgain = model.requests.slice(since).some(isCompaction);
+    const inRequests = (from: number, to?: number) =>
+      model.requests
+        .slice(from, to)
+        .filter((each) => isTurn(each) && !isCompaction(each))
+        .map((each) => copiesIn(each, words));
+    const seen = {
+      compacts,
+      hasEnded,
+      cameByItself,
+      didCompactAgain,
+      beforeIt,
+      inTheRequest,
+      doneBeforeTheEscMs: doneBeforeTheEsc === undefined ? null : doneBeforeTheEsc - request.at,
+      afterTheEsc,
+      afterTheTyped: inRequests(since, untilTheNext),
+      afterTheNext: inRequests(untilTheNext, untilTheRestart),
+      afterTheRestart: inRequests(untilTheRestart),
+      typed,
+      next,
+      final: standingOf(await host.stored("transcript"), host, words),
+    };
+    record(join(dir, "quoted-then-compacted.jsonl"), { at: Date.now(), words, ...seen });
+    await host.kill();
+    if (inTheRequest.lines + inTheRequest.quotes > 0 && !hasEnded)
+      throw new Refusal(`The Esc did not end the silent request: ${JSON.stringify(seen)}`);
+    const wasRefused = beforeIt.some((each) => !each.isCompaction && each.quotes === 1);
+    if (wasRefused !== (compacts === "after-a-refusal"))
+      throw new Refusal(`The compaction came at another moment: ${JSON.stringify(seen)}`);
+    if ([typed, next].some((each) => each.didThePromptCarryIt))
+      throw new Refusal(`The next prompt held the message's words: ${JSON.stringify(seen)}`);
+    const sum = ({ lines, quotes }: { lines: number; quotes: number }): number => lines + quotes;
+    const all = [...seen.afterTheTyped, ...seen.afterTheNext, ...seen.afterTheRestart];
+    // A card that the Esc took back may come again once. One that a request holds is not quoted or written again.
+    let before = inTheRequest;
+    for (const each of all) {
+      assert(
+        each.lines <= 1 && each.quotes <= 1 && (sum(before) === 0 || sum(each) <= sum(before)),
+        `The agent has the card again after the Esc: ${JSON.stringify(seen)}`
+      );
+      before = each;
+    }
+    const isMissing =
+      !seen.afterTheTyped.some((each) => sum(each) > 0) ||
+      [...seen.afterTheNext, ...seen.afterTheRestart].some((each) => sum(each) === 0);
+    if (isMissing && didCompactAgain)
+      throw new Refusal(`A later compaction can have taken the card in: ${JSON.stringify(seen)}`);
+    if (isMissing && [typed, next].some((each) => each.wasInComposer))
+      throw new Refusal(`The driver emptied a composer with the message: ${JSON.stringify(seen)}`);
+    assert(!isMissing, `The agent no longer has the card: ${JSON.stringify(seen)}`);
+    if (
+      inTheRequest.quotes !== 1 ||
+      (compacts === "at-the-start" && beforeIt.some((each) => sum(each) > 0))
+    )
+      throw new Refusal(`The silent request is not the first that quotes: ${JSON.stringify(seen)}`);
+    assert(
+      doneAt(scenarios, host, words) !== undefined,
+      `The card never counted as read: ${JSON.stringify(seen)}`
+    );
+    await assertOwedUnlessCarried(scenarios, host, sent, request.at);
+  } finally {
+    for (const mark of [first, words, COMPACTING]) model.release(mark);
+    model.fillsTheWindow.delete(first);
+    model.overflows.delete(words);
+    model.namesInItsSummary = false;
+  }
+}
+
+/** Fails where a message counted before a request carried it, and its text was not saved as owed first. */
+async function assertOwedUnlessCarried(
+  scenarios: Scenarios,
+  host: Host,
+  sent: Sent,
+  carriedAt: number
+): Promise<void> {
+  const firstDone = doneAt(scenarios, host, sent.words);
+  if (firstDone !== undefined && firstDone < carriedAt - SAME_MOMENT_MS)
+    await assertOwedFirst(scenarios, host, sent);
+}
+
+/** The host waits 30 s for the mod's word on a message, and a real compaction often takes longer. */
+const LONG_COMPACTION_MS = 45_000;
+
+/** A message starts a turn that compacts for longer than the host waits for the mod, and nobody presses Esc. */
+async function inALongCompaction(scenarios: Scenarios, dir: string, from: Sender): Promise<void> {
+  const { model } = scenarios;
+  const host = scenarios.host(join(dir, `long-${from}`), true);
+  await host.start();
+  const before = `before-it-${randomUUID()}`;
+  model.namesInItsSummary = true;
+  model.fillsTheWindow.add(before);
+  await answered(scenarios, host, before);
+  try {
+    const silent = await whileTheModelIsSilent(scenarios, host, from, "compaction", before);
+    const { words, request } = silent;
+    const compactedAt: number = request.at;
+    const carried = (): Json | undefined =>
+      model.requests.find((each) => readsItself(each, words));
+    await Bun.sleep(LONG_COMPACTION_MS);
+    const wasStillOpen = request.abortedAt === undefined && carried() === undefined;
+    const doneInTheCompaction = doneAt(scenarios, host, words);
+    await host.capture("still-compacts");
+    const releasedAt = Date.now();
+    model.release(COMPACTING);
+    await soon(() => carried() !== undefined, 120_000);
+    await soon(() => doneAt(scenarios, host, words) !== undefined, 60_000);
+    await Bun.sleep(QUIET_MS);
+    await host.capture("compacted");
+    const firstDone = doneAt(scenarios, host, words);
+    const firstCarriedAt: number | undefined = carried()?.at;
+    const seen = {
+      from,
+      wasStillOpen,
+      doneInTheCompactionMs:
+        doneInTheCompaction === undefined ? null : doneInTheCompaction - compactedAt,
+      compactedForMs: releasedAt - compactedAt,
+      doneMs: firstDone === undefined ? null : firstDone - compactedAt,
+      carriedMs: firstCarriedAt === undefined ? null : firstCarriedAt - compactedAt,
+      mostInOneRequest: mostInOneRequest(model.requests, words),
+      final: standingOf(await host.stored("transcript"), host, words),
+    };
+    record(join(host.dir, "in-a-long-compaction.jsonl"), { at: Date.now(), words, ...seen });
+    if (!wasStillOpen)
+      throw new Refusal(`The compaction ended before the driver let it: ${JSON.stringify(seen)}`);
+    assert(firstCarriedAt !== undefined, `No request carried the message: ${JSON.stringify(seen)}`);
+    assert(firstDone !== undefined, `The message never counted: ${JSON.stringify(seen)}`);
+    assert(
+      seen.mostInOneRequest === 1,
+      `No request holds the message itself exactly once: ${JSON.stringify(seen)}`
+    );
+    assert(
+      doneInTheCompaction === undefined && firstDone >= firstCarriedAt - SAME_MOMENT_MS,
+      `The message counted before a request carried it: ${JSON.stringify(seen)}`
+    );
+  } finally {
+    model.release(COMPACTING);
+    model.fillsTheWindow.delete(before);
+    model.namesInItsSummary = false;
+  }
+}
+
+/**
+ * A card starts a turn that compacts first, and a Stop ends that turn before its first request.
+ * Dispatch does not answer the host while the message comes, so a person's message is a card too.
+ * What the Stop took back or called "not known" stays away. Another agent's message comes again.
+ */
+async function stoppedBeforeItsRequest(
+  scenarios: Scenarios,
+  dir: string,
+  from: Sender
+): Promise<void> {
+  const { model, relay, rig, selection } = scenarios;
+  const own = join(dir, from);
+  const gate = await openDispatchGate(rig, selection.placement, own);
+  const host = scenarios.host(own, true);
+  host.reachDispatchBy(gate);
+  const before = `before-it-${randomUUID()}`;
+  model.namesInItsSummary = true;
+  model.fillsTheWindow.add(before);
+  await host.start();
+  await answered(scenarios, host, before);
+  const unwatch = relay.watchTurns(host.id);
+  const words = tag(`of-${from === "agent" ? "another-agent" : "a-person"}`);
+  const asked = model.requests.length;
+  model.holdSilently(COMPACTING);
+  try {
+    if (from === "person") gate.become("unavailable");
+    const { messageId, delivery } = await send(scenarios, host, from, words);
+    await orRefuse("The message started no turn that compacts first", () =>
+      model.requests.slice(asked).some(isCompaction)
+    );
+    model.fillsTheWindow.delete(before);
+    gate.become("open");
+    await Bun.sleep(SETTLE_MS);
+    await host.capture("before-its-request");
+    const screen = await host.file("output");
+    const isCard =
+      /envoy:|claude-envoy plugin sent/.test(
+        screen.slice(screen.lastIndexOf("HOST-RECORDS-MODEL-ACK"))
+      ) ||
+      matching(await host.stored("transcript"), host.id, words).some((row) =>
+        /envoy:/.test(JSON.stringify(row))
+      );
+    if (model.requests.some((each) => readsItself(each, words)))
+      throw new Refusal("The turn's request went to the model before the Stop");
+    // Every row that says the words to the agent. For a person's message, also a prompt of the plugin that quotes it.
+    const rowsOf = async (): Promise<string[]> => [
+      ...new Set(
+        jsonl(await host.stored("transcript"))
+          .filter(
+            (row) =>
+              rowText(row).includes(words) &&
+              (eligible(row, host.id) || (from === "person" && quotesNotes(rowText(row))))
+          )
+          .map(({ uuid }) => uuid as string)
+      ),
+    ];
+    const standing = await rowsOf();
+    if (standing.length === 0) throw new Refusal("The message had no row before the Stop");
+    const wasDone = relay.answered(host.id, words) !== undefined;
+    const turn = await relay.heldTurn(host).catch((error: unknown) => {
+      throw new Refusal(`No turn that Dispatch can stop while it compacts: ${error}`);
+    });
+    const stoppedAt = Date.now();
+    const stopped = await relay.interrupt(host.id, turn.frame.turnId);
+    await Bun.sleep(SETTLE_MS);
+    model.release(COMPACTING);
+    const since = model.requests.length;
+    const isRead = (): boolean =>
+      model.requests
+        .slice(since)
+        .some((each) => readsItself(each, words) || (isCompaction(each) && holds(each, words)));
+    await Bun.sleep(QUIET_MS);
+    await host.capture("after-the-stop");
+    const doneAfterTheStopMs = (doneAt(scenarios, host, words) ?? Number.NaN) - stoppedAt;
+    let read = isRead() ? "by itself after the Stop" : undefined;
+    const readIs = (when: string): void => {
+      if (read === undefined && isRead()) read = when;
+    };
+    const next = await typedOn(scenarios, host, "the-session-goes-on", words);
+    await soon(isRead, 30_000);
+    readIs("in or after the next turn");
+    const isLostUntilARestart = read === undefined;
+    const writtenAgain = (await rowsOf()).filter((uuid) => !standing.includes(uuid));
+    const toldBeforeTheRestart = messageId === undefined ? [] : await toldOf(scenarios, messageId);
+    await host.capture("went-on");
+    await restart(host);
+    await goOn(scenarios, host, "after-the-restart");
+    await soon(isRead, 30_000);
+    readIs("after the resume");
+    const wasSettled = doneAt(scenarios, host, words) !== undefined;
+    await relay.done(await relay.redeliver(delivery));
+    await Bun.sleep(QUIET_MS);
+    if (!wasSettled) readIs("after a repeat of the event");
+    const told = messageId === undefined ? [] : await toldOf(scenarios, messageId);
+    const isTakenBack = messageId !== undefined && stopped.withdrawn?.includes(messageId) === true;
+    const isNotKnown = toldBeforeTheRestart.length > 0;
+    const writtenLater = (await rowsOf()).filter(
+      (uuid) => !standing.includes(uuid) && !writtenAgain.includes(uuid)
+    );
+    const seen = {
+      from,
+      isCard,
+      wasDone,
+      doneAfterTheStopMs,
+      stopped,
+      standing,
+      writtenAgain,
+      writtenLater,
+      mostInOneRequest: mostInOneRequest(model.requests, words),
+      isLostUntilARestart,
+      isTakenBack,
+      isNotKnown,
+      toldBeforeTheRestart,
+      told,
+      read: read ?? "never",
+      next,
+      final: standingOf(await host.stored("transcript"), host, words),
+    };
+    record(join(host.dir, "stopped-before-its-request.jsonl"), { at: Date.now(), words, ...seen });
+    await host.capture("restarted");
+    if (!isCard) throw new Refusal(`The message came as no card: ${JSON.stringify(seen)}`);
+    if (next.didThePromptCarryIt || next.wasInComposer)
+      throw new Refusal(`The composer or the next prompt held the message: ${JSON.stringify(seen)}`);
+    assert.equal(stopped.outcome, "stopped", `The Stop ended no turn: ${JSON.stringify(seen)}`);
+    assert.deepEqual(
+      writtenLater,
+      [],
+      `A restart or a second copy wrote the message again: ${JSON.stringify(seen)}`
+    );
+    assert(
+      writtenAgain.length <= 1 && seen.mostInOneRequest <= 1,
+      `The message was written again where it still stood: ${JSON.stringify(seen)}`
+    );
+    if (from === "agent") {
+      assert(!isLostUntilARestart, `Another agent's message was lost: ${JSON.stringify(seen)}`);
+      return;
+    }
+    assert(
+      isTakenBack || isNotKnown || !isLostUntilARestart,
+      `The person's message was lost and the person was not told: ${JSON.stringify(seen)}`
+    );
+    assert(
+      !isTakenBack || read === undefined,
+      `The Stop took the person's message back, and the agent got it: ${JSON.stringify(seen)}`
+    );
+    // The row that stood at the Stop may stay in the conversation. "Not known" allows that, and no second row.
+    if (isTakenBack || isNotKnown)
+      assert.deepEqual(
+        writtenAgain,
+        [],
+        `The Stop ended the person's message, and it came back by itself: ${JSON.stringify(seen)}`
+      );
+  } finally {
+    model.release(COMPACTING);
+    model.fillsTheWindow.delete(before);
+    model.namesInItsSummary = false;
+    gate.close();
+    unwatch();
+  }
+}
+
+/** A person's message that a Stop has ended, while the plugin or Claude Code still holds something of it. */
+interface EndedByAStop {
+  readonly host: Host;
+  readonly sent: Sent;
+  /** How many requests the model had before the message. */
+  readonly asked: number;
+  readonly stopped: Json;
+  /** Another prompt of the driver that came after the Stop. */
+  readonly typed?: string;
+  readonly more: () => Json;
+  /** Why the order of events that the row is about did not occur, if it did not. */
+  readonly missed: () => string | undefined;
+}
+
+/** What says a person's message to the agent: its requests, and the rows of the conversation. */
+function shows(scenarios: Scenarios, host: Host, words: string, asked: number) {
+  return {
+    isRead: (): boolean =>
+      scenarios.model.requests.slice(asked).some((each) => holds(each, words)),
+    rows: async (): Promise<string[]> =>
+      matching(await host.stored("transcript"), host.id, words).map(
+        (row) => `${row.uuid} ${row.type} ${rowText(row).slice(0, 60)}`
+      ),
+  };
+}
+
+/** Whether the Stop took the message back, or the person reads that its outcome is not known. */
+async function endOf(
+  scenarios: Scenarios,
+  { messageId }: Sent,
+  stopped: Json
+): Promise<{ isTakenBack: boolean; isNotKnown: boolean }> {
+  const isTakenBack = stopped.withdrawn?.includes(messageId) === true;
+  const isNotKnown = await soon(
+    async () => (await toldOf(scenarios, messageId!)).some((each) => /not known/i.test(each)),
+    isTakenBack ? SETTLE_MS : 30_000
+  );
+  return { isTakenBack, isNotKnown };
+}
+
+/** Goes on in the session, starts it again and repeats the event. A message that a Stop has ended stays away through all of it. */
+async function staysAway(
+  scenarios: Scenarios,
+  file: string,
+  end: { isTakenBack: boolean; isNotKnown: boolean },
+  { host, sent, asked, stopped, typed, more, missed }: EndedByAStop
+): Promise<void> {
+  const { relay } = scenarios;
+  const { words, delivery, messageId } = sent;
+  const { isRead, rows } = shows(scenarios, host, words, asked);
+  let back: string | undefined;
+  const look = async (when: string): Promise<void> => {
+    const now = { isRead: isRead(), rows: await rows() };
+    if (back === undefined && (now.isRead || now.rows.length > 0))
+      back = `${when}: ${JSON.stringify(now)}`;
+  };
+  await look("before the person typed on");
+  const wasBackByItself = back !== undefined;
+  const next = await typedOn(scenarios, host, "the-session-goes-on", words);
+  await soon(isRead, 15_000);
+  await look("with the person's next prompt");
+  await host.capture("went-on");
+  await restart(host);
+  await goOn(scenarios, host, "after-the-restart");
+  await soon(isRead, 15_000);
+  await look("after the resume");
+  await relay.done(await relay.redeliver(delivery));
+  await Bun.sleep(QUIET_MS);
+  await look("after a repeat of the event");
+  const raw = await host.stored("transcript");
+  const seen = {
+    ...end,
+    stopped,
+    back: back ?? "never",
+    told: await toldOf(scenarios, messageId!),
+    next,
+    ...more(),
+    final: standingOf(raw, host, words),
+  };
+  record(join(host.dir, file), { at: Date.now(), words, ...seen });
+  await host.capture("restarted");
+  if (stopped.outcome !== "stopped")
+    throw new Refusal(`The Stop ended no turn: ${JSON.stringify(seen)}`);
+  const cameBack = `The message came back by itself after the Stop: ${JSON.stringify(seen)}`;
+  const isInAPrompt =
+    typed !== undefined &&
+    matching(raw, host.id, typed).some((row) => JSON.stringify(row).includes(words));
+  const inThePrompt = `The composer or the driver's prompt held the message: ${JSON.stringify(seen)}`;
+  if (isInAPrompt) throw new Refusal(inThePrompt);
+  assert(!wasBackByItself, cameBack);
+  if (next.didThePromptCarryIt || next.wasInComposer) throw new Refusal(inThePrompt);
+  assert(back === undefined, cameBack);
+  assert(
+    end.isTakenBack || end.isNotKnown,
+    `The person's message was lost and the person was not told: ${JSON.stringify(seen)}`
+  );
+  const why = end.isNotKnown ? missed() : "The Stop took the message back in time";
+  if (why !== undefined) throw new Refusal(`${why}: ${JSON.stringify(seen)}`);
+}
+
+/**
+ * Another plugin still checks a prompt when a person's message comes, and it checks that message too, beside the turn that the
+ * prompt then starts. A Stop ends this turn. Claude Code answers for the message only after the Stop's deadline.
+ */
+async function droppedAfterAStop(
+  scenarios: Scenarios,
+  dir: string,
+  startedBy: "a-typed-prompt" | "another-agent",
+  answers: "before-the-next-prompt" | "in-the-next-turn"
+): Promise<void> {
+  const { model, relay } = scenarios;
+  const host = scenarios.host(join(dir, `${startedBy}-${answers}`), true);
+  addSecondPlugin(host, model.url);
+  await host.start();
+  await answered(scenarios, host, `before-it-${randomUUID()}`);
+  const unwatch = relay.watchTurns(host.id);
+  const first = tag("starts-the-turn");
+  const nextTurn = tag("the-next-turn");
+  const words = tag("of-a-person");
+  model.hold(first);
+  for (const each of [first, words]) model.keepsPrompts.add(each);
+  const ofThePlugin = (kind: string, text: string): Json[] =>
+    model.toldByThePlugin.filter((each) => each.kind === kind && each.text.includes(text));
+  try {
+    await orRefuse("The second plugin does not run", () => model.isPluginReady());
+    if (startedBy === "a-typed-prompt") await host.prompt(first);
+    else await relay.publish(host.id, first);
+    await orRefuse("The second plugin did not check the first prompt", () =>
+      ofThePlugin("kept", first).length > 0
+    );
+    const asked = model.requests.length;
+    const { isRead, rows } = shows(scenarios, host, words, asked);
+    const sent = await send(scenarios, host, "person", words);
+    const isCheckedBesideIt = await soon(() => ofThePlugin("kept", words).length > 0, 15_000);
+    model.keepsPrompts.delete(first);
+    await orRefuse("The first prompt started no turn", () =>
+      model.requests.some((each) => reads(each, first))
+    );
+    if (!isCheckedBesideIt)
+      throw new Refusal("Claude Code checks the message only after the first prompt");
+    await Bun.sleep(SETTLE_MS);
+    const turn = await relay.heldTurn(host).catch((error: unknown) => {
+      throw new Refusal(`No turn that Dispatch can stop beside the check: ${error}`);
+    });
+    if (isRead() || (await rows()).length > 0)
+      throw new Refusal("The agent had the message before the Stop");
+    const stoppedAt = Date.now();
+    const stopped = await relay.interrupt(host.id, turn.frame.turnId);
+    const stopAnsweredAfterMs = Date.now() - stoppedAt;
+    model.release(first);
+    const end = await endOf(scenarios, sent, stopped);
+    await host.capture("after-the-stop");
+    if (answers === "in-the-next-turn") {
+      await emptyComposer(host);
+      model.hold(nextTurn);
+      await host.prompt(nextTurn);
+      await orRefuse("No next turn began while the message was still checked", () =>
+        model.requests.some((each) => reads(each, nextTurn))
+      );
+      await Bun.sleep(SETTLE_MS);
+    }
+    const letGoAt = Date.now();
+    model.keepsPrompts.delete(words);
+    await Bun.sleep(QUIET_MS);
+    await host.capture("claude-code-has-answered");
+    model.release(nextTurn);
+    await Bun.sleep(QUIET_MS);
+    await staysAway(scenarios, "dropped-after-a-stop.jsonl", end, {
+      host,
+      sent,
+      asked,
+      stopped,
+      typed: nextTurn,
+      more: () => ({
+        startedBy,
+        answers,
+        stopAnsweredAfterMs,
+        letGoAfterTheStopMs: letGoAt - stoppedAt,
+        claudeCodeAnswered: ofThePlugin("prompt", words).map(({ at, drop, error }) => ({
+          afterTheStopMs: at - stoppedAt,
+          drop,
+          error,
+        })),
+        lines: ofThePlugin("line", words).map(({ at }) => at - stoppedAt),
+      }),
+      missed: () =>
+        ofThePlugin("prompt", words).some(({ at }) => at >= letGoAt)
+          ? undefined
+          : "Claude Code never answered for the prompt after the Stop",
+    });
+  } finally {
+    for (const each of [first, nextTurn]) model.release(each);
+    for (const each of [first, words]) model.keepsPrompts.delete(each);
+    unwatch();
+  }
+}
+
+/** How long the host tries to take a message from a Dispatch that does not answer, with some to spare. It then shows a card. */
+const SHOWS_A_CARD_MS = 20_000;
+
+/**
+ * After an Esc, Claude Code takes nothing from a plugin until the person types, so a person's card waits in the plugin.
+ * The next prompt lets it in, and another plugin refuses its line. A Stop then ends that turn, and the person reads "not known".
+ * The permission to write the card is from before that Stop.
+ */
+async function refusedBeforeAStop(scenarios: Scenarios, dir: string): Promise<void> {
+  const { model, relay, rig, selection } = scenarios;
+  const own = join(dir, "refused-line");
+  const gate = await openDispatchGate(rig, selection.placement, own);
+  const host = scenarios.host(own, true);
+  host.reachDispatchBy(gate);
+  addSecondPlugin(host, model.url);
+  await host.start();
+  await answered(scenarios, host, `before-it-${randomUUID()}`);
+  const unwatch = relay.watchTurns(host.id);
+  const byEsc = tag("ended-by-esc");
+  const byDispatch = tag("ended-by-dispatch");
+  const words = tag("of-a-person");
+  model.refusesLines.add(words);
+  for (const each of [byEsc, byDispatch]) model.hold(each);
+  try {
+    await orRefuse("The second plugin does not run", () => model.isPluginReady());
+    await host.prompt(byEsc);
+    await orRefuse("The first turn did not begin", () =>
+      model.requests.some((each) => reads(each, byEsc))
+    );
+    await Bun.sleep(SETTLE_MS);
+    await host.press("Escape");
+    await orRefuse("The Esc ended no turn", async () => !(await isBusy(host)));
+    model.release(byEsc);
+    await emptyComposer(host);
+    const asked = model.requests.length;
+    const { isRead, rows } = shows(scenarios, host, words, asked);
+    gate.become("unavailable");
+    const sent = await send(scenarios, host, "person", words);
+    await Bun.sleep(SHOWS_A_CARD_MS);
+    gate.become("open");
+    await host.capture("waits-after-the-esc");
+    await host.prompt(byDispatch);
+    await orRefuse("The turn after the Esc did not begin", () =>
+      model.requests.some((each) => reads(each, byDispatch))
+    );
+    const refused = (): Json[] =>
+      model.toldByThePlugin.filter(({ kind, text: line, isRefused }) =>
+        kind === "line" && isRefused && line.includes(words)
+      );
+    if (!(await soon(() => refused().length > 0, 30_000)))
+      throw new Refusal("The plugin wrote no line of the message for the second plugin to refuse");
+    const isCard = refused().every(({ text: line }) => /mark: [0-9a-f]{24}/.test(line));
+    const turn = await relay.heldTurn(host).catch((error: unknown) => {
+      throw new Refusal(`No turn that Dispatch can stop after the refused line: ${error}`);
+    });
+    if (isRead() || (await rows()).length > 0)
+      throw new Refusal("The agent had the message before the Stop");
+    const stoppedAt = Date.now();
+    const stopped = await relay.interrupt(host.id, turn.frame.turnId);
+    model.release(byDispatch);
+    const end = await endOf(scenarios, sent, stopped);
+    await Bun.sleep(QUIET_MS);
+    await host.capture("after-the-stop");
+    model.refusesLines.delete(words);
+    await orRefuse("The second plugin still refuses the line", () => model.isPluginReady());
+    await staysAway(scenarios, "refused-before-a-stop.jsonl", end, {
+      host,
+      sent,
+      asked,
+      stopped,
+      typed: byDispatch,
+      more: () => ({
+        isCard,
+        lines: model.toldByThePlugin
+          .filter(({ kind, text: line }) => kind === "line" && line.includes(words))
+          .map(({ at, isRefused }) => ({ afterTheStopMs: at - stoppedAt, isRefused })),
+      }),
+      missed: () => (isCard ? undefined : "The refused line was no card"),
+    });
+  } finally {
+    for (const each of [byEsc, byDispatch]) model.release(each);
+    model.refusesLines.delete(words);
+    gate.close();
+    unwatch();
+  }
+}
+
+/**
+ * Another agent's card is being written during a turn, and another plugin takes its time with that line. A person's card waits
+ * behind it, with its permission to be written. A Stop ends the turn, and only then does the first line come through.
+ * The person's card is not written any more. The build tells when the host hands the card over, and when Claude Code comes to
+ * write it and asks whether it may.
+ */
+async function waitsBehindALine(scenarios: Scenarios, dir: string): Promise<void> {
+  const { model, relay, rig, selection } = scenarios;
+  const own = join(dir, "behind-a-line");
+  const gate = await openDispatchGate(rig, selection.placement, own);
+  const host = scenarios.host(own, true);
+  host.reachDispatchBy(gate);
+  addSecondPlugin(host, model.url);
+  await host.start();
+  await answered(scenarios, host, `before-it-${randomUUID()}`);
+  const unwatch = relay.watchTurns(host.id);
+  const busy = tag("a-long-answer");
+  const ahead = tag("of-another-agent");
+  const words = tag("of-a-person");
+  model.hold(busy);
+  model.keepsLines.add(ahead);
+  const told = (kind: string, text: string): Json[] =>
+    model.toldByThePlugin.filter((each) => each.kind === kind && each.text.includes(text));
+  try {
+    await orRefuse("The second plugin does not run", () => model.isPluginReady());
+    await host.prompt(busy);
+    await orRefuse("The turn did not begin", () =>
+      model.requests.some((each) => reads(each, busy))
+    );
+    const asked = model.requests.length;
+    const { isRead, rows } = shows(scenarios, host, words, asked);
+    const from = jsonl(await host.file("events")).length;
+    await send(scenarios, host, "agent", ahead);
+    await orRefuse("The second plugin keeps no line of the other agent", () =>
+      told("kept-line", ahead).length > 0
+    );
+    gate.become("unavailable");
+    const sent = await send(scenarios, host, "person", words);
+    const handOver = async (): Promise<Json | undefined> =>
+      jsonl(await host.file("events"))
+        .slice(from)
+        .find(
+          ({ operation, identity }) =>
+            operation === "hand-over" && identity?.person?.id === sent.messageId
+        );
+    await orRefuse("The host handed no card of the message over", async () =>
+      (await handOver()) !== undefined
+    );
+    gate.become("open");
+    await Bun.sleep(SETTLE_MS);
+    const turn = await relay.heldTurn(host).catch((error: unknown) => {
+      throw new Refusal(`No turn that Dispatch can stop while the card waits: ${error}`);
+    });
+    if (isRead() || told("line", words).length > 0 || (await rows()).length > 0)
+      throw new Refusal("The card did not wait behind the other line");
+    const stopped = await relay.interrupt(host.id, turn.frame.turnId);
+    const stoppedAt = Date.now();
+    model.release(busy);
+    const end = await endOf(scenarios, sent, stopped);
+    await host.capture("after-the-stop");
+    if (told("line", ahead).length > 0)
+      throw new Refusal("The other line came through before the Stop had ended");
+    model.keepsLines.delete(ahead);
+    await orRefuse("The second plugin still keeps the other line", () =>
+      told("line", ahead).length > 0
+    );
+    await Bun.sleep(QUIET_MS);
+    await host.capture("the-first-line-is-through");
+    const questions = jsonl(await host.file("events"))
+      .slice(from)
+      .filter(
+        (event) =>
+          event.operation === "before-write" && event.dispatchMessageId === sent.messageId
+      );
+    await staysAway(scenarios, "waits-behind-a-line.jsonl", end, {
+      host,
+      sent,
+      asked,
+      stopped,
+      typed: busy,
+      more: () => ({
+        lines: [...told("kept-line", ahead), ...told("line", ahead), ...told("line", words)].map(
+          ({ at, kind, text }) => ({
+            afterTheStopMs: at - stoppedAt,
+            kind,
+            of: text.includes(words) ? "the person" : "the other agent",
+          })
+        ),
+        questionsAfterTheStopMs: questions.map(({ at }) => at - stoppedAt),
+      }),
+      missed: () =>
+        questions.length === 0
+          ? "Claude Code never came to write the card, so it did not wait behind the other line"
+          : undefined,
+    });
+    assert.equal(
+      told("line", words).length,
+      0,
+      "The line of the person's message was written after the Stop"
+    );
+  } finally {
+    model.release(busy);
+    model.keepsLines.delete(ahead);
+    gate.close();
+    unwatch();
+  }
+}
+
+/** The plugin gives a message back once the store has kept it for a minute. */
+const STORE_IS_AWAY_MS = 70_000;
+
+/**
+ * A person presses Esc during a turn, and then resumes another conversation in the same terminal. The first message of a person
+ * that comes there cannot be saved once, so its prompt does not run, and Envoy sends it again. It shows and starts its turn by itself: the
+ * Esc was for the conversation before. The build tells when the host hands the message over, and refuses the save after that.
+ * An agent's card cannot be shown here: Claude Code asks the model with it before that save.
+ */
+async function escapedBeforeASwitch(
+  scenarios: Scenarios,
+  dir: string,
+  from: Sender
+): Promise<void> {
+  const { model } = scenarios;
+  const own = join(dir, `escaped-${from}`);
+  const host = scenarios.host(own, true);
+  host.pluginData = PLUGIN_DIR_DATA;
+  await host.start();
+  await answered(scenarios, host, `of-the-resumed-conversation-${randomUUID()}`);
+  await sessionAfterClear(scenarios, host);
+  await orRefuse("The session after the /clear stays busy", async () => !(await isBusy(host)));
+  const busy = tag("a-long-answer");
+  model.hold(busy);
+  const control = join(host.root, "proof", "control.json");
+  const steer = (operation: string, action: string): void =>
+    writeFileSync(control, JSON.stringify({ operation, action }));
+  try {
+    await host.prompt(busy);
+    await orRefuse("The turn did not begin", () =>
+      model.requests.some((each) => reads(each, busy))
+    );
+    await host.press("Escape");
+    await orRefuse("The Esc did not end the turn", () =>
+      model.requests.some((each) => reads(each, busy) && each.abortedAt !== undefined)
+    );
+    model.release(busy);
+    await Bun.sleep(SETTLE_MS);
+    await emptyComposer(host);
+    await host.prompt(`/resume ${host.id}`);
+    await Bun.sleep(QUIET_MS);
+    await orRefuse("The listener does not list the resumed session", async () =>
+      (await fetch(`${scenarios.rig.listener}/v1/registry/${host.id}`)).ok
+    );
+    await host.capture("resumed");
+
+    const words = tag(`of-${from === "agent" ? "another-agent" : "a-person"}`);
+    const asked = model.requests.length;
+    const { isRead, rows } = shows(scenarios, host, words, asked);
+    const start = jsonl(await host.file("events")).length;
+    const events = async (operation: string): Promise<Json[]> =>
+      jsonl(await host.file("events"))
+        .slice(start)
+        .filter((event) => event.operation === operation);
+    steer("hand-over", "hold");
+    const sent = await send(scenarios, host, from, words);
+    assert(
+      await soon(async () => (await events("hand-over")).length > 0, 90_000),
+      "The message was not handed over in the resumed session"
+    );
+    const savesBefore = (await events("append")).length;
+    steer("append", "unavailable");
+    await orRefuse("The host saved nothing after the hand-over", async () =>
+      (await events("append")).length > savesBefore
+    );
+    await Bun.sleep(STORE_IS_AWAY_MS);
+    if (isRead()) throw new Refusal("A request held the message although its save had failed");
+    rmSync(control, { force: true });
+    const canSaveAgainAt = Date.now();
+    const copies = (): Json[] =>
+      scenarios.relay.deliveries.filter(({ data }) => data.includes(words));
+    await soon(() => isRead() || copies().length > 1, COMES_AGAIN_MS);
+    const wentOnWithTheFirst = isRead() && copies().length < 2;
+    const cameByItself = await soon(isRead, COMES_BY_ITSELF_MS);
+    const cameAfterMs = cameByItself ? Date.now() - canSaveAgainAt : null;
+    await Bun.sleep(QUIET_MS);
+    await host.capture("the-records-work-again");
+    if (!cameByItself) await typedOn(scenarios, host, "the-session-goes-on", words);
+    const cameWithTheNextPrompt = !cameByItself && (await soon(isRead, COMES_BY_ITSELF_MS));
+    const seen = {
+      from,
+      cameAfterMs,
+      cameWithTheNextPrompt,
+      failedSaves: (await events("append")).length - savesBefore,
+      wentOnWithTheFirst,
+      copiesAfterMs: copies().map(({ at }) => at - canSaveAgainAt),
+      rows: await rows(),
+      wasDone: doneAt(scenarios, host, words) !== undefined,
+      messageId: sent.messageId ?? null,
+    };
+    await host.capture("final");
+    record(join(dir, "escaped-before-a-switch.jsonl"), { at: Date.now(), words, ...seen });
+    if (wentOnWithTheFirst)
+      throw new Refusal(`The first copy went on, and Envoy sent no second one: ${JSON.stringify(seen)}`);
+    assert(
+      cameByItself,
+      `The message waited for the person after an Esc in another conversation: ${JSON.stringify(seen)}`
+    );
+    assert(
+      seen.wasDone && seen.rows.length === 1,
+      `The message does not stand in the conversation once: ${JSON.stringify(seen)}`
+    );
+  } finally {
+    model.release(busy);
+    rmSync(control, { force: true });
+  }
+}
+
+/**
+ * An agent's card comes after an Esc, so the plugin holds it until the person types. The next prompt writes its line, and another
+ * plugin refuses that until the turn has ended by itself. The card goes back to Envoy, comes again, and starts a turn, and nobody
+ * types. A card that comes during a turn is no case: its refused line goes back at once.
+ */
+async function refusedUntilTheTurnEnds(scenarios: Scenarios, dir: string): Promise<void> {
+  const { model } = scenarios;
+  const host = scenarios.host(join(dir, "refused-after-an-esc"), true);
+  addSecondPlugin(host, model.url);
+  await host.start();
+  await answered(scenarios, host, `before-it-${randomUUID()}`);
+  const byEsc = tag("ended-by-esc");
+  const busy = tag("a-long-answer");
+  const words = tag("of-another-agent");
+  model.refusesLines.add(words);
+  for (const each of [byEsc, busy]) model.hold(each);
+  try {
+    await orRefuse("The second plugin does not run", () => model.isPluginReady());
+    await host.prompt(byEsc);
+    await orRefuse("The first turn did not begin", () =>
+      model.requests.some((each) => reads(each, byEsc))
+    );
+    await Bun.sleep(SETTLE_MS);
+    await host.press("Escape");
+    await orRefuse("The Esc ended no turn", async () => !(await isBusy(host)));
+    await orRefuse("The Esc did not end the turn's request", () =>
+      model.requests.some((each) => reads(each, byEsc) && each.abortedAt !== undefined)
+    );
+    model.release(byEsc);
+    await emptyComposer(host);
+    const asked = model.requests.length;
+    const { isRead, rows } = shows(scenarios, host, words, asked);
+    await send(scenarios, host, "agent", words);
+    await Bun.sleep(SETTLE_MS);
+    await host.capture("waits-after-the-esc");
+    if (model.toldByThePlugin.some(({ kind, text: line }) => kind === "line" && line.includes(words)))
+      throw new Refusal("The card's line came before the next prompt, so the plugin did not hold it");
+    await host.prompt(busy);
+    await orRefuse("The turn after the Esc did not begin", () =>
+      model.requests.some((each) => reads(each, busy))
+    );
+    const lines = (): Json[] =>
+      model.toldByThePlugin.filter(({ kind, text: line }) => kind === "line" && line.includes(words));
+    await orRefuse("No line of the card came for the second plugin to refuse", () =>
+      lines().some(({ isRefused }) => isRefused)
+    );
+    await Bun.sleep(SETTLE_MS);
+    if (isRead()) throw new Refusal("A request held the card although its line was refused");
+    model.release(busy);
+    await orRefuse("The turn did not end", async () => !(await isBusy(host)));
+    const endedAt = Date.now();
+    model.refusesLines.delete(words);
+    await orRefuse("The second plugin still refuses the line", () => model.isPluginReady());
+    const allowedAt = Date.now();
+    const copies = (): number[] =>
+      scenarios.relay.deliveries
+        .filter(({ data }) => data.includes(words))
+        .map(({ at }): number => at);
+    while (
+      !isRead() &&
+      Date.now() < Math.min(Math.max(allowedAt, ...copies()), allowedAt + 2 * COMES_AGAIN_MS) + COMES_AGAIN_MS
+    )
+      await Bun.sleep(250);
+    const cameByItself = isRead();
+    const readAt: number | undefined = model.requests
+      .slice(asked)
+      .find((each) => reads(each, words))?.at;
+    await soon(() => doneAt(scenarios, host, words) !== undefined, 30_000);
+    await Bun.sleep(QUIET_MS);
+    await host.capture("the-turn-ended");
+    const requests = model.requests.slice(asked).filter((each) => reads(each, words)).length;
+    if (cameByItself) await goOn(scenarios, host, "after-it-came-again");
+    else await typedOn(scenarios, host, "the-session-goes-on", words);
+    const cameWithTheNextPrompt = !cameByItself && (await soon(isRead, COMES_BY_ITSELF_MS));
+    await Bun.sleep(QUIET_MS);
+    const firstDone = doneAt(scenarios, host, words);
+    const seen = {
+      cameByItself,
+      cameWithTheNextPrompt,
+      readAfterTheTurnMs: readAt === undefined ? null : readAt - endedAt,
+      doneAfterItsRequestMs:
+        readAt === undefined || firstDone === undefined ? null : firstDone - readAt,
+      requests,
+      mostInOneRequest: mostInOneRequest(model.requests.slice(asked), words),
+      copiesAfterTheTurnMs: copies().map((at) => at - endedAt),
+      lines: lines().map(({ at, door, isRefused }) => ({
+        afterTheTurnMs: at - endedAt,
+        door,
+        isRefused,
+      })),
+      rows: await rows(),
+    };
+    await host.capture("final");
+    record(join(dir, "refused-until-the-turn-ends.jsonl"), { at: Date.now(), words, ...seen });
+    assert(cameByItself || cameWithTheNextPrompt, `The card never came: ${JSON.stringify(seen)}`);
+    assert(cameByItself, `The card waited until a person typed: ${JSON.stringify(seen)}`);
+    assert(
+      seen.rows.length === 1 &&
+        requests === 1 &&
+        seen.mostInOneRequest === 1 &&
+        seen.doneAfterItsRequestMs !== null &&
+        seen.doneAfterItsRequestMs >= -SAME_MOMENT_MS,
+      `The card does not stand once, started a second turn, or counted as read too early: ${JSON.stringify(seen)}`
+    );
+    if (copies().filter((at) => at < readAt!).length < 2)
+      throw new Refusal(`The card came without a second copy from Envoy: ${JSON.stringify(seen)}`);
+  } finally {
+    for (const each of [byEsc, busy]) model.release(each);
+    model.refusesLines.delete(words);
+  }
+}
+
+/**
+ * A person's card comes during a turn, since Dispatch did not answer the host in time. A Stop begins just as the host hands it to
+ * the plugin. The card is not written after the Stop, and the person reads that its outcome is not known.
+ */
+async function stoppedInTheHandOver(scenarios: Scenarios, dir: string): Promise<void> {
+  const { model, relay, rig, selection } = scenarios;
+  const own = join(dir, "hand-over");
+  const gate = await openDispatchGate(rig, selection.placement, own);
+  const host = scenarios.host(own, true);
+  host.reachDispatchBy(gate);
+  await host.start();
+  await answered(scenarios, host, `before-it-${randomUUID()}`);
+  const unwatch = relay.watchTurns(host.id);
+  const busy = tag("a-long-answer");
+  const words = tag("of-a-person");
+  model.hold(busy);
+  try {
+    await host.prompt(busy);
+    await orRefuse("The first turn did not begin", () =>
+      model.requests.some((each) => reads(each, busy))
+    );
+    const asked = model.requests.length;
+    const { isRead, rows } = shows(scenarios, host, words, asked);
+    const from = jsonl(await host.file("events")).length;
+    await host.control("hand-over", "hold");
+    gate.become("unavailable");
+    const sent = await send(scenarios, host, "person", words);
+    const handOver = async (): Promise<Json | undefined> =>
+      jsonl(await host.file("events"))
+        .slice(from)
+        .find(
+          ({ operation, identity }) =>
+            operation === "hand-over" && identity?.person?.id === sent.messageId
+        );
+    await orRefuse("The host handed no card of the message over", async () =>
+      (await handOver()) !== undefined
+    );
+    gate.become("open");
+    const isCard = (await handOver())?.identity?.person?.mode;
+    const turn = await relay.heldTurn(host).catch((error: unknown) => {
+      throw new Refusal(`No turn that Dispatch can stop during the hand-over: ${error}`);
+    });
+    const isKeptBack = heldNotes(await host.stored("transcript")).some((each) =>
+      each.includes(words)
+    );
+    if (isRead() || isKeptBack || (await rows()).length > 0)
+      throw new Refusal("The card was written before the Stop");
+    const stopped = await relay.interrupt(host.id, turn.frame.turnId);
+    model.release(busy);
+    await host.capture("after-the-stop");
+    await host.clearControl();
+    const end = await endOf(scenarios, sent, stopped);
+    await Bun.sleep(QUIET_MS);
+    await host.capture("handed-over");
+    await staysAway(scenarios, "stopped-in-the-hand-over.jsonl", end, {
+      host,
+      sent,
+      asked,
+      stopped,
+      typed: busy,
+      more: () => ({ mode: isCard ?? null }),
+      missed: () => undefined,
+    });
+  } finally {
+    model.release(busy);
+    gate.close();
+    unwatch();
+  }
+}
+
+/**
+ * A person's typed prompt still runs its hooks while two messages of other agents come. The model then says nothing,
+ * and an Esc takes the prompt back into the composer. A row below the prompt could go with it.
+ */
+async function twoCardsInTheHook(scenarios: Scenarios, dir: string): Promise<void> {
+  const { model, relay } = scenarios;
+  const host = scenarios.host(join(dir, "two-agents"), true);
+  addSlowHook(host, model.url);
+  await host.start();
+  await answered(scenarios, host, `before-it-${randomUUID()}`);
+  const mark = randomUUID();
+  const typed = `${tag("typed-second")}-HOOK-WAIT:${mark}`;
+  const both = [tag("first-of-another-agent"), tag("second-of-another-agent")];
+  model.holdShell(mark);
+  for (const each of [typed, ...both]) model.holdSilently(each);
+  try {
+    await host.prompt(typed);
+    await orRefuse(
+      "Claude Code ran no UserPromptSubmit hook for the typed prompt",
+      () => model.ran(mark) > 0
+    );
+    for (const words of both) {
+      await send(scenarios, host, "agent", words);
+      await Bun.sleep(BETWEEN_TWO_MS);
+    }
+    const rowsOf = (raw: string, words: string): Json[] =>
+      jsonl(raw)
+        .filter((row) => JSON.stringify(row).includes(words))
+        .map(({ type, operation, attachment, uuid, parentUuid }) => ({
+          type,
+          operation,
+          attachment: attachment?.type,
+          uuid,
+          parentUuid,
+        }));
+    const inTheHook = await host.stored("transcript");
+    const rowsInTheHook = [typed, ...both].map((words) => rowsOf(inTheHook, words));
+    const wasACard = matching(inTheHook, host.id, both[1]!).length > 0;
+    const asked = (): Json | undefined => model.requests.find((each) => reads(each, typed));
+    if (asked() !== undefined)
+      throw new Refusal("The typed prompt's request went out before its hook had ended");
+    model.release(mark);
+    await orRefuse("The typed prompt reached no request", () => asked() !== undefined);
+    const request = asked()!;
+    await Bun.sleep(SETTLE_MS);
+    await host.capture("the-model-is-silent");
+    const raw = await host.stored("transcript");
+    const beforeTheEsc = both.map((words) => ({
+      rows: rowsOf(raw, words),
+      carries: readsItself(request, words),
+      wasDone: relay.answered(host.id, words) !== undefined,
+      ...standingOf(raw, host, words),
+    }));
+    await host.press("Escape");
+    await Bun.sleep(2 * SETTLE_MS);
+    const wasCutOff = request.abortedAt !== undefined;
+    for (const each of [typed, ...both]) model.release(each);
+    await host.capture("after-the-esc");
+    const wasTakenBack = await composerHolds(host, typed);
+    await soon(async () => !(await isBusy(host)), 30_000);
+    const composer = await Promise.all(both.map((words) => composerHolds(host, words)));
+    await emptyComposer(host);
+    const inTheNewestOf = (after: string): boolean[] =>
+      both.map((words) =>
+        readsItself(model.requests.findLast((each) => reads(each, after))!, words)
+      );
+    const prompt = await goOn(scenarios, host, "the-session-goes-on");
+    await soon(() => inTheNewestOf(prompt).every(Boolean), FAILS_MS);
+    const wentOn = inTheNewestOf(prompt);
+    await host.capture("went-on");
+    for (const words of both)
+      refuseIfCarried(await host.stored("transcript"), host, words, prompt);
+    await restart(host);
+    const last = await goOn(scenarios, host, "after-the-restart");
+    await soon(() => inTheNewestOf(last).every(Boolean), FAILS_MS);
+    const afterTheRestart = inTheNewestOf(last);
+    const stored = await host.stored("transcript");
+    const seen = {
+      wasCutOff,
+      wasTakenBack,
+      wasACard,
+      rowsInTheHook,
+      beforeTheEsc,
+      composer,
+      wentOn,
+      afterTheRestart,
+      mostInOneRequest: both.map((words) => mostInOneRequest(model.requests, words)),
+      final: both.map((words) => standingOf(stored, host, words)),
+    };
+    record(join(host.dir, "two-cards-in-the-hook.jsonl"), { at: Date.now(), both, ...seen });
+    await host.capture("restarted");
+    if (both.some((_, index) => composer[index] === true && afterTheRestart[index] !== true))
+      throw new Refusal(`The driver took a message out of the composer: ${JSON.stringify(seen)}`);
+    assert(
+      wentOn.every(Boolean) && afterTheRestart.every(Boolean),
+      `A message was lost and nobody was told: ${JSON.stringify(seen)}`
+    );
+    assert(
+      seen.mostInOneRequest.every((most) => most <= 1),
+      `One request shows a message more than once: ${JSON.stringify(seen)}`
+    );
+    if (!wasCutOff || !wasTakenBack)
+      throw new Refusal(`The Esc did not take the typed prompt back: ${JSON.stringify(seen)}`);
+  } finally {
+    for (const each of [mark, typed, ...both]) model.release(each);
+  }
+}
+
+type InPlay = "during-the-compaction" | "own-turn-overflows" | "own-turn";
+
+/**
+ * In a Legion pane, a Stop ends a turn in which the model has said nothing. The message came while that turn compacted
+ * after a refused request, or it started the turn itself. The agent gets it later, or its sender hears of it.
+ */
+async function stoppedInAPane(
+  scenarios: Scenarios,
+  dir: string,
+  from: Sender,
+  inPlay: InPlay
+): Promise<void> {
+  const { model, relay } = scenarios;
+  const host = scenarios.host(join(dir, `${inPlay}-${from}`));
+  const compacts = inPlay !== "own-turn";
+  model.namesInItsSummary = compacts;
+  await host.start();
+  await answered(scenarios, host, `before-it-${randomUUID()}`);
+  const unwatch = relay.watchTurns(host.id);
+  const words = tag(`of-${from === "agent" ? "another-agent" : "a-person"}`);
+  const typed = tag("typed-second");
+  const starts = inPlay === "during-the-compaction" ? typed : words;
+  try {
+    let since = model.requests.length;
+    if (compacts) {
+      model.overflows.add(starts);
+      model.holdSilently(COMPACTING);
+    } else model.holdSilently(words);
+    let early: Sent | undefined;
+    if (starts === typed) await host.prompt(typed);
+    else early = await send(scenarios, host, from, words);
+    if (compacts) {
+      const asked = since;
+      const compaction = await soon(() => model.requests.slice(asked).some(isCompaction), 90_000);
+      if (!compaction) await host.capture("no-compaction");
+      const wasRefused = model.requests.slice(asked).some((each) => reads(each, starts));
+      if (!compaction || !wasRefused)
+        throw new Refusal(
+          `The turn did not compact after a refused request: ${JSON.stringify({ compaction, wasRefused })}`
+        );
+      model.overflows.delete(starts);
+    }
+    const sent = early ?? (await send(scenarios, host, from, words));
+    let wasStillCompacting: boolean | undefined;
+    if (compacts) {
+      await Bun.sleep(SETTLE_MS);
+      await host.capture("in-the-compaction");
+      const compaction = model.requests.slice(since).findLast(isCompaction);
+      wasStillCompacting =
+        compaction?.abortedAt === undefined && model.requests.at(-1) === compaction;
+      model.holdSilently(typed);
+      model.holdSilently(words);
+      since = model.requests.length;
+      model.release(COMPACTING);
+    }
+    const first = since;
+    const next = (): Json | undefined =>
+      model.requests.slice(first).find((each) => reads(each, typed) || reads(each, words));
+    await orRefuse("No request came for the model to be silent on", () => next() !== undefined);
+    const request = next()!;
+    await Bun.sleep(SETTLE_MS);
+    await host.capture("the-model-is-silent");
+    const beforeTheStop = standingOf(await host.stored("transcript"), host, words);
+    const wasDone = relay.answered(host.id, words) !== undefined;
+    const turn = await relay.heldTurn(host).catch((error: unknown) => {
+      throw new Refusal(`No turn that Dispatch can stop while the model is silent: ${error}`);
+    });
+    const atTheStop = model.requests.length;
+    const stopped = await relay.interrupt(host.id, turn.frame.turnId);
+    await Bun.sleep(SETTLE_MS);
+    const wasCutOff = request.abortedAt !== undefined;
+    for (const mark of [typed, words]) model.release(mark);
+    const isRead = (): boolean =>
+      model.requests.slice(atTheStop).some((each) => readsItself(each, words));
+    await Bun.sleep(QUIET_MS);
+    await host.capture("after-the-stop");
+    const afterTheStop = standingOf(await host.stored("transcript"), host, words);
+    let read = isRead() ? "by itself after the Stop" : undefined;
+    const prompt = await goOn(scenarios, host, "the-session-goes-on");
+    await soon(isRead, 30_000);
+    if (read === undefined && isRead()) read = "in or after the next turn";
+    const nextRequest = model.requests.find((each) => reads(each, prompt))!;
+    const isInTheNextRequest = readsItself(nextRequest, words);
+    const isLostUntilARestart = read === undefined;
+    const isNotKnown =
+      sent.messageId !== undefined &&
+      /not known/i.test(JSON.stringify(await relay.messageThread(sent.messageId)));
+    const told = sent.messageId === undefined ? [] : await toldOf(scenarios, sent.messageId);
+    await host.capture("went-on");
+    const newestHolds = (after: string): boolean =>
+      readsItself(model.requests.findLast((each) => reads(each, after))!, words);
+    const isKept = newestHolds(prompt);
+    await restart(host);
+    const later = await goOn(scenarios, host, "after-the-restart");
+    await soon(isRead, 30_000);
+    if (read === undefined && isRead()) read = "after the resume";
+    const isKeptAfterTheRestart = newestHolds(later);
+    const tookItIn = model.requests
+      .slice(atTheStop)
+      .some((each) => isCompaction(each) && holds(each, words));
+    const isTakenBack =
+      sent.messageId !== undefined && stopped.withdrawn?.includes(sent.messageId) === true;
+    const seen = {
+      from,
+      inPlay,
+      carries: readsItself(request, words),
+      holdsWhatStartedTheTurn: readsItself(request, starts),
+      wasDone,
+      stopped,
+      wasCutOff,
+      wasStillCompacting,
+      isTakenBack,
+      isNotKnown,
+      told,
+      read: read ?? "never",
+      isInTheNextRequest,
+      isKept,
+      isKeptAfterTheRestart,
+      isLostUntilARestart,
+      isOnlyInTheSummary: reads(request, words) && !readsItself(request, words),
+      tookItIn,
+      mostInOneRequest: mostInOneRequest(model.requests, words),
+      beforeTheStop,
+      afterTheStop,
+      final: standingOf(await host.stored("transcript"), host, words),
+    };
+    record(join(host.dir, "stopped-in-a-pane.jsonl"), { at: Date.now(), words, ...seen });
+    await host.capture("restarted");
+    if (seen.isOnlyInTheSummary || tookItIn)
+      throw new Refusal(`A summary holds the message, and not a row: ${JSON.stringify(seen)}`);
+    assert(
+      (isKept && isKeptAfterTheRestart) || isTakenBack || isNotKnown,
+      `A message was lost and nobody was told: ${JSON.stringify(seen)}`
+    );
+    assert(
+      !wasDone || seen.carries,
+      `The message counted as handled, and no request held it: ${JSON.stringify(seen)}`
+    );
+    assert(
+      !isTakenBack || read === undefined,
+      `The Stop took the person's message back, and the agent got it: ${JSON.stringify(seen)}`
+    );
+    assert(
+      seen.mostInOneRequest <= 1,
+      `One request shows the message more than once: ${JSON.stringify(seen)}`
+    );
+    assert.equal(stopped.outcome, "stopped", `The Stop ended no turn: ${JSON.stringify(seen)}`);
+    if (!wasCutOff || !seen.holdsWhatStartedTheTurn || wasStillCompacting === false)
+      throw new Refusal(`The run did not reach the state that it names: ${JSON.stringify(seen)}`);
+  } finally {
+    for (const mark of [COMPACTING, typed, words]) model.release(mark);
+    model.overflows.delete(starts);
+    model.namesInItsSummary = false;
+    unwatch();
+  }
+}
+
+/** The menu line that Claude Code marks as chosen. The menu stands at the screen's end, below the conversation. */
+async function chosen(host: Host): Promise<string> {
+  const lines = (await host.file("output")).split("\n");
+  return lines.findLast((line) => line.includes("\u276f")) ?? "";
+}
+
+/** Goes back in the conversation to before the newest prompt that `isIt` names, as a person does in the `/rewind` menu. */
+async function rewound(host: Host, isIt: (line: string) => boolean): Promise<void> {
+  await host.prompt("/rewind");
+  await orRefuse("Claude Code opened no list of prompts to go back to", async () =>
+    (await host.file("output")).includes("(current)")
+  );
+  await host.capture("rewind-list");
+  let isFound = false;
+  for (let step = 0; step < 4 && !isFound; step += 1) {
+    await host.press("Up");
+    await Bun.sleep(500);
+    isFound = isIt(await chosen(host));
+  }
+  if (!isFound) {
+    // The list can leave the message out. The newest prompt in it then stands before the message, or is the message.
+    await host.capture("rewind-not-named");
+    await host.press("Escape");
+    await Bun.sleep(SETTLE_MS);
+    await host.prompt("/rewind");
+    await orRefuse("Claude Code opened no second list of prompts to go back to", async () =>
+      (await host.file("output")).includes("(current)")
+    );
+    await host.press("Up");
+    await Bun.sleep(500);
+  }
+  await host.capture("rewind-chosen");
+  await host.press("Enter");
+  await orRefuse("Claude Code did not offer to restore the conversation", async () =>
+    /restore conversation/i.test(await host.file("output"))
+  );
+  await host.capture("rewind-ways");
+  for (let step = 0; step < 5; step += 1) {
+    const line = await chosen(host);
+    if (/restore conversation/i.test(line)) break;
+    await host.press("Down");
+    await Bun.sleep(500);
+  }
+  if (!/restore conversation/i.test(await chosen(host)))
+    throw new Refusal("The driver could not choose to restore the conversation alone");
+  await host.press("Enter");
+  await Bun.sleep(SETTLE_MS);
+  await host.capture("rewound");
+}
+
+/** The row that stands directly above the message, which is what `holds` in the plugin looks at. */
+function above(raw: string, host: Host, words: string): string | undefined {
+  const [row] = matching(raw, host.id, words);
+  const parent = jsonl(raw).find(({ uuid }) => uuid !== undefined && uuid === row?.parentUuid);
+  return parent === undefined ? undefined : `${parent.type} ${parent.subtype ?? ""}`.trim();
+}
+
+/**
+ * The model gets the message and has not answered when the person presses Esc, goes back to the answer before it
+ * and on from there, and the process dies before the record of the message is saved.
+ */
+async function leftBehind(scenarios: Scenarios, dir: string, from: Sender): Promise<void> {
+  const { model, relay } = scenarios;
+  const host = scenarios.host(join(dir, from), true);
+  await host.start();
+  host.requireProofHook();
+  await answered(scenarios, host, "before-it");
+  await host.control("confirmRow");
+  const words = tag(`left-by-the-conversation-${from}`);
+  model.holdSilently(words);
+  try {
+    const { delivery } = await send(scenarios, host, from, words);
+    await until("the message's request to reach the model", () =>
+      model.requests.some((request) => reads(request, words)) ? true : undefined
+    );
+    await Bun.sleep(SETTLE_MS);
+    await host.capture("its-request-waits");
+    const [row] = matching(await host.stored("transcript"), host.id, words);
+    assert(row !== undefined, "The message has no row while its request waits");
+    await host.escapeTurn();
+    model.release(words);
+    await Bun.sleep(QUIET_MS);
+    await host.capture("after-the-esc");
+    const wasInComposer = await emptyComposer(host);
+    const stands = async (): Promise<boolean> =>
+      inConversation(await host.stored("transcript"), host.id, words).some(
+        ({ uuid }) => uuid === row.uuid
+      );
+    const isKeptAtTheEsc = await stands();
+    if (isKeptAtTheEsc) {
+      await rewound(host, (line) =>
+        from === "person" ? line.includes(words) : /claude-envoy plugin|envoy:/.test(line)
+      );
+      await emptyComposer(host);
+    }
+    const typed = await goOn(scenarios, host, "the-session-goes-on");
+    await Bun.sleep(SETTLE_MS);
+    await host.capture("went-on");
+    const raw = await host.stored("transcript");
+    refuseIfCarried(raw, host, words, typed);
+    const { event_id: eventId } = JSON.parse(delivery.data) as Json;
+    const wasRecorded = jsonl(await host.stored("records")).some(
+      ({ kind, payload }) => kind === "completion" && payload.identity.eventId === eventId
+    );
+    const before = {
+      from,
+      wasInComposer,
+      isKeptAtTheEsc,
+      wasRecorded,
+      above: above(raw, host, words),
+      rowsBefore: matching(raw, host.id, words).length,
+      inTheConversation: inConversation(raw, host.id, words).length,
+    };
+    record(join(host.dir, "left-by-the-conversation.jsonl"), { at: Date.now(), words, ...before });
+    if (await stands())
+      throw new Refusal(
+        "Claude Code kept the interrupted message in the conversation, so this run says nothing of one that it left"
+      );
+    if (wasRecorded)
+      throw new Refusal(
+        "The record of the message was saved before the kill, so the restart decides nothing"
+      );
+
+    await restart(host);
+    const since = model.requests.length;
+    await relay.done(await relay.redeliver(delivery));
+    await goOn(scenarios, host, "after-the-restart");
+    const isRead = await soon(
+      () => model.requests.slice(since).some((request) => reads(request, words)),
+      120_000
+    );
+    const after = await host.stored("transcript");
+    const seen = {
+      ...before,
+      isRead,
+      rowsAfter: matching(after, host.id, words).length,
+      inTheConversationAfter: inConversation(after, host.id, words).length,
+    };
+    record(join(host.dir, "left-by-the-conversation.jsonl"), { at: Date.now(), words, ...seen });
+    await host.capture("restarted");
+    assert(
+      isRead,
+      `A message was saved as handled, and no request after the restart held it: ${JSON.stringify(seen)}`
+    );
+  } finally {
+    model.release(words);
+  }
+}
+
+/** The state of each saved card in its own conversation, before the person leaves it. */
+async function waits(
+  { model }: Scenarios,
+  own: Host,
+  cards: readonly { readonly words: string; readonly delivery: Json }[]
+): Promise<Json[]> {
+  const records = hostRecords(await own.stored("records"));
+  const raw = await own.stored("transcript");
+  return cards.map(({ words, delivery }) => {
+    const { event_id: eventId } = JSON.parse(delivery.data) as Json;
+    return {
+      words,
+      isCompleted: records.some(
+        ({ kind, payload }) => kind === "completion" && payload.identity.eventId === eventId
+      ),
+      isRead: model.requests.some((request) => reads(request, words)),
+      rows: matching(raw, own.id, words).length,
+    };
+  });
+}
+
+/**
+ * Cards of one conversation wait and a side question of it still runs while the person opens another conversation.
+ * `at-its-start`: another process saved two cards, which start a turn at the resume. The project's hook keeps that turn
+ * from its request, and the person presses Esc, so the cards wait for the person's next input. Where Claude Code can run no
+ * side question before the conversation's first request, the row keeps what the person was told and goes on without one.
+ */
+async function besideASideQuestion(
+  scenarios: Scenarios,
+  dir: string,
+  when: "in-the-call" | "at-its-start"
+): Promise<void> {
+  const { model, relay } = scenarios;
+  const other = scenarios.host(join(dir, when), true);
+  other.pluginData = PLUGIN_DIR_DATA;
+  addSlowHook(other, model.url);
+  await other.start();
+  await handled(scenarios, other, "of-the-other-conversation");
+  const own = await sessionAfterClear(scenarios, other);
+  const mark = randomUUID();
+  const isAtItsStart = when === "at-its-start";
+  const cards = await tenInACall(
+    scenarios,
+    { by: other, at: own },
+    isAtItsStart ? `-HOOK-WAIT:${mark}` : ""
+  );
+  const question = tag("a-side-question");
+  const save = async (label: string): Promise<void> => {
+    await other.capture(label);
+    for (const name of ["transcript", "records"] as const)
+      writeFileSync(join(other.dir, `${label}-own-${name}.jsonl`), await own.stored(name), {
+        mode: 0o600,
+      });
+  };
+  try {
+    if (isAtItsStart) {
+      await other.kill();
+      cards.release();
+      model.holdShell(mark);
+      await other.start(true);
+      await other.prompt(`/resume ${own.id}`);
+      await orRefuse(
+        "No UserPromptSubmit hook ran for the saved cards after the /resume",
+        () => model.ran(mark) > 0
+      );
+    }
+    model.hold(question);
+    await relay.offers(own.id, "btw");
+    const isAsked = ({ input }: Json): boolean => lastWords({ input }).includes(question);
+    const ask = async (): Promise<{ readonly id: string; readonly told: readonly string[] }> => {
+      const { id } = await relay.person(own.id, question, "btw");
+      const told = await until(
+        "the side question to reach the model, or the person to be told that it did not",
+        async () => {
+          if (model.requests.some(isAsked)) return [];
+          const { message } = await relay.messageThread(id);
+          const words = [
+            ...(message.deliveries as Json[]).flatMap(({ error }) => (error == null ? [] : [String(error)])),
+            ...(await relay.repliesTo(id)),
+          ];
+          return words.length > 0 && !model.requests.some(isAsked) ? words : undefined;
+        }
+      );
+      return { id, told };
+    };
+    // Claude Code forks no conversation while a prompt waits in a hook.
+    const askedInTheTurn = isAtItsStart ? undefined : await ask();
+    await save("both-wait");
+    await other.escapeTurn();
+    model.release(mark);
+    cards.release();
+    await Bun.sleep(SETTLE_MS);
+    await emptyComposer(other);
+    const { id: questionId, told } = askedInTheTurn ?? (await ask());
+    const runs = told.length === 0;
+    if (!runs && !isAtItsStart)
+      throw new Refusal(`The side question did not run, and the person was told: ${JSON.stringify(told)}`);
+    await save("before-the-switch");
+    const waiting = await waits(scenarios, own, cards.saved);
+    const isAnswered = runs && (await relay.repliesTo(questionId)).length > 0;
+    record(join(other.dir, "beside-a-side-question.jsonl"), {
+      at: Date.now(),
+      when,
+      waiting,
+      isAnswered,
+      told,
+    });
+    if (isAnswered)
+      throw new Refusal("The side question was answered before the person left the conversation");
+    if (!waiting.some(({ isCompleted, isRead }) => !isCompleted && !isRead))
+      throw new Refusal(
+        `No saved card waited when the person left the conversation: ${JSON.stringify(waiting)}`
+      );
+    const since = model.requests.length;
+    const open = async (at: Host): Promise<string> => {
+      await other.prompt(`/resume ${at.id}`);
+      const typed = tag("typed-after-the-resume");
+      await other.prompt(typed);
+      await scenarios.shown(at, typed);
+      return typed;
+    };
+    const typed = await open(other);
+    const strays = async (): Promise<string[]> => {
+      const raw = await other.stored("transcript");
+      return cards.all
+        .map(({ words }) => words)
+        .filter(
+          (words) =>
+            matching(raw, other.id, words).length > 0 ||
+            model.requests.some((request) => holds(request, words) && holds(request, typed))
+        );
+    };
+    await Bun.sleep(5 * QUIET_MS);
+    const whileItRan = await strays();
+    await save("in-the-other-conversation");
+    model.release(question);
+    await Bun.sleep(5 * QUIET_MS);
+    const afterIt = await strays();
+    await save("after-the-side-question");
+    const answers = (await relay.repliesTo(questionId)).length;
+    await open(own);
+    const isRead = (words: string): boolean =>
+      model.requests.slice(since).some((request) => reads(request, words) && !holds(request, typed));
+    await soon(() => cards.all.every(({ words }) => isRead(words)), 150_000);
+    const unread = cards.all.map(({ words }) => words).filter((words) => !isRead(words));
+    const seen = { when, whileItRan, afterIt, unread, answers };
+    record(join(other.dir, "beside-a-side-question.jsonl"), { at: Date.now(), ...seen });
+    await save("back");
+    assert.deepEqual(
+      [...whileItRan, ...afterIt],
+      [],
+      `Cards of one conversation showed in another: ${JSON.stringify(seen)}`
+    );
+    assert.deepEqual(
+      unread,
+      [],
+      `Cards did not come back in their own conversation: ${JSON.stringify(seen)}`
+    );
+    if (runs && answers === 0)
+      throw new Refusal(
+        "The side question got no answer after the switch, so it did not keep the first conversation's records open"
+      );
+  } finally {
+    model.release(question);
+    model.release(mark);
+    cards.release();
+  }
+}
+
+/**
+ * The request with a message went out, and the model says nothing for ten seconds. The message counts within the spec's limit.
+ * Another message comes while that request runs, so the request does not hold it. It counts only with the next one.
+ */
+async function thinksFirst(scenarios: Scenarios, dir: string, from: Sender): Promise<void> {
+  const { model, relay } = scenarios;
+  const host = scenarios.host(join(dir, `thinks-first-${from}`), true);
+  addSlowHook(host, model.url);
+  await host.start();
+  await answered(scenarios, host, `before-it-${randomUUID()}`);
+  const words = tag(`of-${from === "agent" ? "another-agent" : "a-person"}`);
+  const mark = randomUUID();
+  const later = `${tag("while-the-request-runs")}-HOOK-WAIT:${mark}`;
+  model.holdShell(mark);
+  model.holdSilently(words);
+  try {
+    const first = await send(scenarios, host, from, words);
+    const storedAt = Date.parse([first.delivery.headers["Envoy-Stored-At"]].flat()[0]);
+    const request = await until("the request with the message", () =>
+      model.requests.find((each) => reads(each, words))
+    );
+    await soon(() => doneAt(scenarios, host, words) !== undefined, RECEIPT_MS);
+    const { delivery } = await send(scenarios, host, from, later);
+    await Bun.sleep(THINKS_MS);
+    await host.capture("while-the-model-thinks");
+    const done = doneAt(scenarios, host, words);
+    const seen = {
+      from,
+      doneAfterStorageMs: done === undefined ? null : done - storedAt,
+      doneAfterRequestMs: done === undefined ? null : done - request.at,
+      wasLaterDoneWhileItThinks: doneAt(scenarios, host, later) !== undefined,
+      wasLaterRead: model.requests.some((each) => reads(each, later)),
+    };
+    record(join(host.dir, "thinks-first.jsonl"), { at: Date.now(), words, later, ...seen });
+    if (seen.wasLaterRead)
+      throw new Refusal(`The first request did not stand open: ${JSON.stringify(seen)}`);
+    assert(
+      seen.doneAfterStorageMs !== null && seen.doneAfterStorageMs <= RECEIPT_MS,
+      `The model thinks, and the message of the running request does not count within ${RECEIPT_MS} ms: ${JSON.stringify(seen)}`
+    );
+    assert(
+      seen.doneAfterRequestMs! >= -SAME_MOMENT_MS,
+      `The message counted before a request carried it: ${JSON.stringify(seen)}`
+    );
+    assert(
+      !seen.wasLaterDoneWhileItThinks,
+      `A message that came after the request began counted with that request: ${JSON.stringify(seen)}`
+    );
+    await scenarios.committed(host, first.delivery);
+    model.release(words);
+    // The hook holds a prompt that names its mark. A card's own words are not in the prompt that points at it.
+    const wasInTheHook = await soon(() => model.ran(mark) > 0, QUIET_MS);
+    const wasDoneInTheHook = wasInTheHook && doneAt(scenarios, host, later) !== undefined;
+    model.release(mark);
+    const next = await until("the request with the later message", () =>
+      model.requests.find((each) => reads(each, later))
+    );
+    await relay.done(delivery);
+    const laterDoneAfterMs = doneAt(scenarios, host, later)! - next.at;
+    record(join(host.dir, "thinks-first.jsonl"), {
+      at: Date.now(),
+      later,
+      laterDoneAfterMs,
+      wasInTheHook,
+      wasDoneInTheHook,
+    });
+    assert(!wasDoneInTheHook, `${later} counted at the end of a request that did not hold it`);
+    assert(
+      laterDoneAfterMs >= -SAME_MOMENT_MS && laterDoneAfterMs <= RECEIPT_MS,
+      `The later message counted ${laterDoneAfterMs} ms after the request that carried it`
+    );
+    await host.capture("answered");
+    const rowsOf = async (each: string): Promise<number> =>
+      inConversation(await host.stored("transcript"), host.id, each).length;
+    for (const each of [words, later])
+      await until(`${each} to show in the conversation`, async () =>
+        (await rowsOf(each)) > 0 ? true : undefined
+      );
+    await restart(host);
+    for (const copy of [first.delivery, delivery]) await relay.done(await relay.redeliver(copy));
+    await goOn(scenarios, host, "after-the-restart");
+    await Bun.sleep(QUIET_MS);
+    await host.capture("restarted");
+    for (const each of [words, later])
+      assert.equal(await rowsOf(each), 1, `${each} shows not once after a kill and a second copy`);
+  } finally {
+    model.release(mark);
+    model.release(words);
+  }
+}
+
+/** The tries of one turn of Claude Code to compact a full window before it gives up. */
+const TRIES_OF_A_TURN = 4;
+
+/**
+ * The window is full and the model refuses to summarize, so each turn ends before its request. A message must not start turn
+ * after turn while that lasts, and the agent gets it once a summary works again. Where only one turn fails, it comes by itself.
+ */
+async function stepsFail(
+  scenarios: Scenarios,
+  dir: string,
+  from: Sender,
+  when: "at-its-own-turn" | "in-a-turn" | "once"
+): Promise<void> {
+  const { model } = scenarios;
+  const host = scenarios.host(join(dir, `steps-fail-${when}-${from}`), true);
+  await host.start();
+  const call = randomUUID();
+  const before = when === "in-a-turn" ? call : `before-it-${randomUUID()}`;
+  model.namesInItsSummary = true;
+  try {
+    if (when === "in-a-turn") {
+      await answered(scenarios, host, `before-it-${randomUUID()}`);
+      model.fillsTheWindow.add(before);
+      model.holdShell(call);
+      await host.prompt(`HOST-RECORDS-SHELL:${call}`);
+      await until("the agent's tool call to run", () => (model.ran(call) > 0 ? true : undefined));
+    } else {
+      model.fillsTheWindow.add(before);
+      await answered(scenarios, host, before);
+    }
+    const words = tag(`of-${from === "agent" ? "another-agent" : "a-person"}`);
+    const asked = model.requests.length;
+    const later = (): Json[] => model.requests.slice(asked);
+    const isRead = (): boolean => later().some((each) => reads(each, words));
+    const failures = async (): Promise<Json[]> =>
+      jsonl(await host.stored("transcript")).filter(({ isApiErrorMessage: is }) => is === true);
+    if ((await failures()).length > 0) throw new Refusal("A turn failed before the message came");
+    model.refusesCompactions = when === "once" ? TRIES_OF_A_TURN : true;
+    const sent = await send(scenarios, host, from, words);
+    if (when === "in-a-turn") {
+      await Bun.sleep(SETTLE_MS);
+      model.release(call);
+    }
+    if (!(await soon(async () => (await failures()).length > 0, 60_000))) {
+      if (later().some((each) => holds(each, words)))
+        throw new Refusal("A request held the message, and no turn failed");
+      assert.fail(`The message of ${from} started no turn`);
+    }
+    if (when !== "once") await Bun.sleep(FAILS_MS);
+    await host.capture("while-it-fails");
+    const failed = await failures();
+    const compactions = later().filter(isCompaction);
+    const isOwnTurnFirst = compactions[0] !== undefined && !holds(compactions[0], words);
+    const failedTurns = failed.length - (isOwnTurnFirst ? 1 : 0);
+    const wentOn = when !== "once" && later().some((each) => isTurn(each) && !isCompaction(each));
+    const doneWhileItFails = when !== "once" && doneAt(scenarios, host, words) !== undefined;
+    const standing = standingOf(await host.stored("transcript"), host, words);
+    if (when !== "once") model.refusesCompactions = false;
+    const worksAgainAt = Date.now();
+    const cameByItself = await soon(isRead, when === "once" ? COMES_AGAIN_MS : COMES_BY_ITSELF_MS);
+    const typed = cameByItself
+      ? undefined
+      : await typedOn(scenarios, host, "a-summary-works-again", words);
+    const cameWithTheNextPrompt = !cameByItself && (await soon(isRead, 60_000));
+    const isDone = await soon(() => doneAt(scenarios, host, words) !== undefined, 30_000);
+    await Bun.sleep(QUIET_MS);
+    const allFailed = (await failures()).length;
+    const readAt: number | undefined = later().find((each) => reads(each, words))?.at;
+    const firstDone = doneAt(scenarios, host, words);
+    const seen = {
+      from,
+      when,
+      failedTurns,
+      isOwnTurnFirst,
+      failedAt: failed.map(({ timestamp }) => timestamp).slice(0, 20),
+      allFailed,
+      compactions: compactions.length,
+      readsItself: later().filter((each) => readsItself(each, words)).length,
+      readMs: readAt === undefined ? null : readAt - worksAgainAt,
+      doneAfterReadMs:
+        readAt === undefined || firstDone === undefined ? null : firstDone - readAt,
+      typed: typed ?? null,
+      cameByItself,
+      cameWithTheNextPrompt,
+      isDone,
+      doneWhileItFails,
+      mostInOneRequest: mostInOneRequest(later(), words),
+      told: sent.messageId === undefined ? [] : await toldOf(scenarios, sent.messageId),
+      standing,
+      final: standingOf(await host.stored("transcript"), host, words),
+    };
+    record(join(host.dir, "steps-fail.jsonl"), { at: Date.now(), words, ...seen });
+    await host.capture("a-summary-works-again");
+    assert(
+      failedTurns <= MOST_FAILED_TURNS &&
+        compactions.length <= (MOST_FAILED_TURNS + 1) * TRIES_OF_A_TURN,
+      `The same message started turn after turn while each turn failed: ${JSON.stringify(seen)}`
+    );
+    if (when === "once" && allFailed > 1)
+      throw new Refusal(`More than one turn failed: ${JSON.stringify(seen)}`);
+    if (wentOn)
+      throw new Refusal(`A turn went on without a summary: ${JSON.stringify(seen)}`);
+    if (typed?.didThePromptCarryIt || typed?.wasInComposer)
+      throw new Refusal(`The composer held the message's words: ${JSON.stringify(seen)}`);
+    assert(
+      when !== "once" || cameByItself,
+      `After one failed turn the message waited for the person: ${JSON.stringify(seen)}`
+    );
+    assert(
+      (cameByItself || cameWithTheNextPrompt) && isDone && !doneWhileItFails,
+      `The agent did not get the message, or it counted before that: ${JSON.stringify(seen)}`
+    );
+    assert(
+      firstDone! >= readAt! - SAME_MOMENT_MS,
+      `The message counted before a request carried it: ${JSON.stringify(seen)}`
+    );
+    assert(
+      seen.mostInOneRequest <= 1,
+      `One request holds the message more than once: ${JSON.stringify(seen)}`
+    );
+  } finally {
+    model.refusesCompactions = false;
+    model.fillsTheWindow.delete(before);
+    model.release(call);
+    model.namesInItsSummary = false;
+  }
+}
+
+/** The plugin waits ten minutes for the answer of a side question. */
+const QUESTION_LIMIT_MS = 10 * 60_000;
+const QUESTION_WAITS_MS = QUESTION_LIMIT_MS + 60_000;
+
+/**
+ * A person asks a side question that gets no answer: before the session's first answer, or from a model that stays silent.
+ * The person reads once that it did not run or got no answer, and why. A later question is answered.
+ */
+async function sideQuestionUnanswered(
+  scenarios: Scenarios,
+  dir: string,
+  why: "too-early" | "a-silent-model"
+): Promise<string> {
+  const { model, relay, rig } = scenarios;
+  const host = scenarios.host(join(dir, `question-${why}`), true);
+  const mark = randomUUID();
+  const side = (mark: string): string => `HOST-RECORDS-SIDE:${mark}`;
+  await host.start(false, rig.plugin, why === "a-silent-model");
+  try {
+    if (why === "a-silent-model") {
+      await answered(scenarios, host, `before-it-${randomUUID()}`);
+      model.holdSilently(side(mark));
+    }
+    await orRefuse("The session is not registered", async () =>
+      (await fetch(`${rig.listener}/v1/registry/${host.id}`)).ok
+    );
+    await relay.offers(host.id, "btw");
+    const askedAt = Date.now();
+    const { id } = await relay.person(host.id, side(mark), "btw");
+    let told: string[] = [];
+    await soon(async () => (told = await toldOf(scenarios, id)).length > 0, QUESTION_WAITS_MS);
+    const toldAfterMs = Date.now() - askedAt;
+    const askedBefore = model.asked(mark);
+    const endedByTheHostMs = model.requests
+      .filter(
+        ({ input, abortedAt }) =>
+          abortedAt !== undefined && JSON.stringify(input.messages).includes(side(mark))
+      )
+      .map(({ abortedAt }): number => abortedAt - askedAt);
+    if (why === "a-silent-model") model.release(side(mark));
+    else await goOn(scenarios, host, "the-first-prompt");
+    await soon(async () => !(await isBusy(host)), 60_000);
+    await Bun.sleep(QUIET_MS);
+    const again = randomUUID();
+    const { id: next } = await relay.person(host.id, side(again), "btw");
+    const isAnsweredLater = await soon(
+      async () =>
+        (await relay.repliesTo(next)).some((reply) =>
+          reply.includes(`HOST-RECORDS-SIDE-ANSWER-${again}`)
+        ),
+      60_000
+    );
+    const seen = {
+      why,
+      told,
+      toldAfterMs,
+      askedBefore,
+      endedByTheHostMs,
+      asked: model.asked(mark),
+      isAnsweredLater,
+      toldInTheEnd: await toldOf(scenarios, id),
+    };
+    record(join(dir, "side-question-unanswered.jsonl"), { at: Date.now(), ...seen });
+    await host.capture("asked-again");
+    if (told.some((each) => each.includes(`HOST-RECORDS-SIDE-ANSWER-${mark}`)))
+      throw new Refusal(`Claude Code answered the question: ${JSON.stringify(seen)}`);
+    if (why === "a-silent-model" && askedBefore === 0)
+      throw new Refusal(`The question did not reach the model: ${JSON.stringify(seen)}`);
+    // Claude Code drops a request that stays silent for five minutes and asks the model again, so one of them is still open.
+    if (why === "a-silent-model" && endedByTheHostMs.length >= askedBefore)
+      throw new Refusal(`Claude Code itself gave the question up: ${JSON.stringify(seen)}`);
+    const plain =
+      why === "too-early"
+        ? /did not run: this session has not answered anything/
+        : /got no answer within 10 minutes/;
+    assert(
+      seen.toldInTheEnd.length === 1 && plain.test(seen.toldInTheEnd[0]!),
+      `The person did not read once, in plain words, why the question got no answer: ${JSON.stringify(seen)}`
+    );
+    assert(
+      why === "too-early" ? askedBefore === 0 : toldAfterMs >= QUESTION_LIMIT_MS - SAME_MOMENT_MS,
+      `The person was told something else than what happened: ${JSON.stringify(seen)}`
+    );
+    assert(isAnsweredLater, `A question asked later got no answer: ${JSON.stringify(seen)}`);
+    return id;
+  } finally {
+    model.release(side(mark));
+  }
+}
+
+export async function claudeSideQuestionUnanswered(
+  scenarios: Scenarios,
+  dir: string,
+  isTerminal: boolean
+): Promise<void> {
+  onlyInATerminal(isTerminal);
+  let early: string | undefined;
+  await sideBySide(
+    [
+      async () => {
+        early = await sideQuestionUnanswered(scenarios, dir, "too-early");
+      },
+      async () => {
+        await sideQuestionUnanswered(scenarios, dir, "a-silent-model");
+      },
+    ],
+    1
+  );
+  const told = await toldOf(scenarios, early!);
+  assert.equal(told.length, 1, `The person was told again later: ${JSON.stringify(told)}`);
+}
+
+/** A step hook of another plugin throws. Claude Code skips that hook and asks the model, so the message is read as any other. */
+async function stepHookThrows(scenarios: Scenarios, dir: string, from: Sender): Promise<void> {
+  const { model } = scenarios;
+  const host = scenarios.host(join(dir, `hook-throws-${from}`), true);
+  addSecondPlugin(host, model.url);
+  await host.start();
+  await answered(scenarios, host, `before-it-${randomUUID()}`);
+  const words = tag(`of-${from === "agent" ? "another-agent" : "a-person"}`);
+  const name = randomUUID();
+  const thrown = (): number =>
+    model.toldByThePlugin.filter((each) => each.kind === "failed-step" && each.name === name)
+      .length;
+  try {
+    model.failsSteps = { name, times: Number.MAX_SAFE_INTEGER };
+    await orRefuse("The second plugin does not hear that its hook throws", () =>
+      model.isPluginReady()
+    );
+    const asked = model.requests.length;
+    const { isRead, rows } = shows(scenarios, host, words, asked);
+    await send(scenarios, host, from, words);
+    if (!(await soon(() => thrown() > 0, 60_000))) {
+      if (isRead()) throw new Refusal("The hook did not throw");
+      assert.fail(`The message of ${from} started no turn`);
+    }
+    const cameByItself = await soon(isRead, COMES_BY_ITSELF_MS);
+    const isDone = await soon(() => doneAt(scenarios, host, words) !== undefined, 30_000);
+    await Bun.sleep(QUIET_MS);
+    const readers = model.requests.slice(asked).filter((each) => reads(each, words));
+    const seen = {
+      from,
+      thrown: thrown(),
+      cameByItself,
+      isDone,
+      rows: await rows(),
+      requests: readers.length,
+      doneAfterReadMs: (doneAt(scenarios, host, words) ?? Number.NaN) - (readers[0]?.at ?? Number.NaN),
+    };
+    record(join(host.dir, "hook-throws.jsonl"), { at: Date.now(), words, ...seen });
+    await host.capture("the-hook-threw");
+    assert(
+      cameByItself &&
+        isDone &&
+        seen.rows.length === 1 &&
+        seen.requests === 1 &&
+        seen.doneAfterReadMs >= -SAME_MOMENT_MS,
+      `The agent did not read the message once although the host skips the hook: ${JSON.stringify(seen)}`
+    );
+  } finally {
+    model.failsSteps = null;
+  }
+}
+
+/**
+ * Each request to the model fails for a while, as with an overloaded provider or a request that it refuses for good.
+ * The message must not start turn after turn meanwhile, and the agent gets it once the model answers again.
+ */
+async function requestFails(
+  scenarios: Scenarios,
+  dir: string,
+  from: Sender,
+  status: 400 | 529,
+  dies: boolean
+): Promise<void> {
+  const { model } = scenarios;
+  const host = scenarios.host(join(dir, `fails-${status}-${from}${dies ? "-dies" : ""}`), true);
+  host.environment = { ...host.environment, CLAUDE_CODE_MAX_RETRIES: "1" };
+  await host.start();
+  await answered(scenarios, host, `before-it-${randomUUID()}`);
+  const words = tag(`of-${from === "agent" ? "another-agent" : "a-person"}`);
+  const rowsIn = (raw: string): number =>
+    new Set(matching(raw, host.id, words).map(({ uuid }) => uuid)).size;
+  const failedTurns = async (): Promise<number> =>
+    jsonl(await host.stored("transcript")).filter(({ isApiErrorMessage: is }) => is === true).length;
+  model.refusal = status;
+  try {
+    const { messageId, delivery } = await send(scenarios, host, from, words);
+    const first = await until("a request with the message, which fails", () =>
+      model.requests.find((each) => reads(each, words))
+    );
+    await Bun.sleep(FAILS_MS);
+    await host.capture("while-it-fails");
+    const errorRows = await failedTurns();
+    if (errorRows === 0) throw new Refusal("No turn ended with the model's refusal");
+    const requests = model.requests.filter((each) => reads(each, words)).length;
+    const done = doneAt(scenarios, host, words);
+    const failing = {
+      from,
+      status,
+      errorRows,
+      requests,
+      doneAfterRequestMs: done === undefined ? null : done - first.at,
+    };
+    record(join(host.dir, "request-fails.jsonl"), { at: Date.now(), words, ...failing });
+    assert(
+      requests <= MOST_FAILED_TURNS * MOST_TRIES && errorRows <= MOST_FAILED_TURNS,
+      `The same message started turn after turn while the model failed: ${JSON.stringify(failing)}`
+    );
+    assert(
+      done === undefined || done - first.at >= -SAME_MOMENT_MS,
+      `The message counted before a request carried it: ${JSON.stringify(failing)}`
+    );
+    if (dies) await host.kill();
+    const since = model.requests.length;
+    model.refusal = undefined;
+    if (dies) await host.start(true);
+    const isRead = (): boolean => model.requests.slice(since).some((each) => reads(each, words));
+    const isReadUnasked = await soon(isRead, QUIET_MS);
+    const wasInComposer = await emptyComposer(host);
+    const typed = await goOn(scenarios, host, "the-model-answers-again");
+    const read = await soon(isRead, 60_000);
+    const isDone = await soon(() => doneAt(scenarios, host, words) !== undefined, 30_000);
+    const told = messageId === undefined ? [] : await toldOf(scenarios, messageId);
+    await Bun.sleep(QUIET_MS);
+    const raw = await host.stored("transcript");
+    const seen = {
+      ...failing,
+      isReadUnasked,
+      wasInComposer,
+      read,
+      isDone,
+      told,
+      dies,
+      rowsInTheFile: rowsIn(raw),
+      rowsInTheConversation: inConversation(raw, host.id, words).length,
+    };
+    record(join(host.dir, "request-fails.jsonl"), { at: Date.now(), words, ...seen });
+    await host.capture("answers-again");
+    if (!isReadUnasked) refuseIfCarried(raw, host, words, typed);
+    if (wasInComposer && !read)
+      throw new Refusal(`The driver emptied a composer that held words: ${JSON.stringify(seen)}`);
+    assert(
+      read,
+      `The agent never got the message after its request failed: ${JSON.stringify(seen)}`
+    );
+    assert(isDone, `The message never counts as handled: ${JSON.stringify(seen)}`);
+    assert.equal(
+      seen.rowsInTheConversation,
+      1,
+      `The message shows ${seen.rowsInTheConversation} times: ${JSON.stringify(seen)}`
+    );
+    await restart(host);
+    await scenarios.relay.done(await scenarios.relay.redeliver(delivery));
+    const again = await goOn(scenarios, host, "after-the-restart");
+    await Bun.sleep(QUIET_MS);
+    await host.capture("restarted");
+    assert(
+      model.requests.some((each) => reads(each, again) && reads(each, words)),
+      `The agent no longer has the message after a kill: ${JSON.stringify(seen)}`
+    );
+    const rowsAfterTheKill = rowsIn(await host.stored("transcript"));
+    assert.equal(
+      rowsAfterTheKill,
+      seen.rowsInTheFile,
+      `The message was written again after a kill and a second copy: ${JSON.stringify(seen)}`
+    );
+  } finally {
+    model.refusal = undefined;
+  }
+}
+
+const IN_THE_STOP_MS = 1_000;
+const OUTAGE_MS = 3_000;
+/** What the plugin puts in the place of a line that it can't take. */
+const REPLACED = "A message from Dispatch stood here";
+const IGNORED_REFUSAL = unspaced("a deny of a row the engine appends");
+
+/** How a request holds a message: the message itself, the plugin's prompt that quotes its card, and the note that a person withdrew it. */
+function howItStandsIn(request: Json, words: string): { itself: number; quotes: number; withdrawals: number } {
+  const seen = { itself: 0, quotes: 0, withdrawals: 0 };
+  const texts = (request.input.messages as Json[]).flatMap(({ content }) =>
+    typeof content === "string" ? [content] : content.map((part: Json) => String(part.text ?? JSON.stringify(part)))
+  );
+  for (const each of texts)
+    for (const before of each.replaceAll(REMINDER, "").split(words).slice(0, -1))
+      if (/the person's own words:\s*$/.test(before)) seen.quotes += 1;
+      else if (/The person withdrew \d+ messages? before you acted on it:[^"]*"$/.test(before)) seen.withdrawals += 1;
+      else seen.itself += 1;
+  return seen;
+}
+/** The most that one of the agent's requests since `asked` holds of a message. The note of a withdrawal does not count as the message. */
+function whatTheAgentHad({ model }: Scenarios, words: string, asked: number) {
+  const had = model.requests
+    .slice(asked)
+    .filter((each) => reads(each, words))
+    .map((each) => howItStandsIn(each, words));
+  const most = (of: keyof (typeof had)[number]): number => Math.max(0, ...had.map((each) => each[of]));
+  return { itself: most("itself"), quotes: most("quotes"), withdrawals: most("withdrawals") };
+}
+/** What Dispatch shows the person at the end: whether an attempt counts as taken back, and each text beside it. */
+async function toldAtTheEnd(scenarios: Scenarios, messageId: string): Promise<{ told: string[]; isWithdrawn: boolean }> {
+  const { message } = await scenarios.relay.messageThread(messageId);
+  return {
+    told: await toldOf(scenarios, messageId),
+    isWithdrawn: (message.deliveries as Json[]).some(({ withdrawn_at: at }) => at != null),
+  };
+}
+/** The listener sends an event again that got no answer in time. The session answers the copy, and has time to show it. */
+async function comesOnceMore({ relay }: Scenarios, { delivery }: Sent): Promise<void> {
+  const copy = await relay.redeliver(delivery);
+  await orRefuse("The session gave the message's last copy no answer", () => relay.answers(copy).length > 0);
+  await Bun.sleep(QUIET_MS * 2);
+}
+const saysNotRun = (each: string): boolean => /did not run|not run|withdr[ae]w|taken back|took back/i.test(each);
+
+/** The build's own word on what a held host does next, and what it did since `start`. */
+function heldBuild(host: Host, start: number) {
+  const control = join(host.root, "proof", "control.json");
+  return {
+    steer: (operation: string, action: string): void => writeFileSync(control, JSON.stringify({ operation, action })),
+    letGo: (): void => rmSync(control, { force: true }),
+    events: async (operation: string): Promise<Json[]> =>
+      jsonl(await host.file("events"))
+        .slice(start)
+        .filter((event) => event.operation === operation),
+  };
+}
+
+/** What Claude Code and the plugins did with the lines of a message. The second plugin loads first, so it sees each refusal of the plugin under test. */
+const linesOf = ({ model }: Scenarios, words: string, since: number): Json[] =>
+  model.toldByThePlugin
+    .filter(({ kind, text: line }) => (kind === "line" || kind === "denied-line") && line.includes(words))
+    .map(({ at, kind, door, deny }) => ({ afterMs: at - since, kind, door, ...(deny === undefined ? {} : { deny }) }));
+
+/**
+ * A person's message waits in Claude Code's queue while the agent's tool runs. The plugin's server dies meanwhile, the tool ends, and
+ * the person starts the server again. The new server does not know the name that the message's line asks it to save, so the plugin refuses that line.
+ * The agent reads the message once. If a Stop ends the turn while its next request is open, the person hears that the message did not run
+ * only where no request had it. Where only the store is down for a moment, the plugin repeats the save, and refuses no line.
+ */
+async function unsavedOnItsLine(
+  scenarios: Scenarios,
+  dir: string,
+  how: "a-new-server" | "a-short-outage",
+  then: "goes-on" | "goes-on-with-its-request-open" | "a-stop"
+): Promise<void> {
+  const { model, relay } = scenarios;
+  const host = scenarios.host(join(dir, `${how}-${then}`), true);
+  addSecondPlugin(host, model.url, "first");
+  await host.start();
+  await answered(scenarios, host, `before-it-${randomUUID()}`);
+  await orRefuse("The second plugin does not run", () => model.isPluginReady());
+  const unwatch = relay.watchTurns(host.id);
+  const call = randomUUID();
+  const typed = tag("typed-first");
+  const words = tag("of-a-person");
+  model.holdShell(call);
+  const { steer, letGo, events } = heldBuild(host, jsonl(await host.file("events")).length);
+  try {
+    await host.prompt(`${typed} HOST-RECORDS-SHELL:${call}`);
+    await orRefuse("The agent ran no tool", () => model.ran(call) > 0);
+    const asked = model.requests.length;
+    const toldBefore = model.toldByThePlugin.length;
+    const copies = (): number => relay.deliveries.filter(({ data }) => data.includes(words)).length;
+    const { rows } = shows(scenarios, host, words, asked);
+    const isRead = (): boolean => {
+      const { itself, quotes } = whatTheAgentHad(scenarios, words, asked);
+      return itself + quotes > 0;
+    };
+    if (how === "a-short-outage") steer("mod-before-next", "hold");
+    const sent = await send(scenarios, host, "person", words);
+    await Bun.sleep(SETTLE_MS);
+    await host.capture("in-the-queue");
+    if (isRead() || (await rows()).length > 0 || linesOf(scenarios, words, 0).length > 0)
+      throw new Refusal("The message did not wait in the queue");
+    if (how === "a-new-server") {
+      const old = serversOf(host).map(({ pid }) => pid);
+      if (old.length === 0) throw new Refusal("The session has no server to kill");
+      for (const pid of old) signal(pid, "SIGKILL");
+      await orRefuse("The killed server stays", () => !serversOf(host).some(({ pid }) => old.includes(pid)));
+    }
+    const isStopped = then === "a-stop";
+    const running = !isStopped ? undefined : await relay.heldTurn(host).catch((error: unknown) => {
+      throw new Refusal(`No turn that Dispatch can stop before the server came back: ${error}`);
+    });
+    if (then !== "goes-on") model.holdAfterWork(typed);
+    const letGoAt = Date.now();
+    model.release(call);
+    let cameBeforeTheServer: number | null = null;
+    let refusedSaves: number | null = null;
+    if (how === "a-new-server") {
+      // The line comes in while no server runs, so its save waits for the next server, which does not know the line's name yet.
+      await Bun.sleep(SETTLE_MS);
+      cameBeforeTheServer = linesOf(scenarios, words, letGoAt).length;
+      await host.press("-l", "/mcp reconnect all");
+      await Bun.sleep(1_000);
+      await host.press("Enter");
+      await orRefuse("Claude Code started no new server during the turn", () => serversOf(host).length > 0);
+    } else {
+      await orRefuse("The plugin did not ask for the record of the prompt's line", async () =>
+        (await events("mod-before-next")).some(({ dispatchMessageId }) => dispatchMessageId === sent.messageId)
+      );
+      const savesBefore = (await events("append")).length;
+      steer("append", "unavailable");
+      await Bun.sleep(OUTAGE_MS);
+      refusedSaves = (await events("append")).length - savesBefore;
+      letGo();
+    }
+    const backAfterMs = Date.now() - letGoAt;
+    const isReplaced = (): boolean =>
+      [...model.requests.slice(asked).map(({ input }) => input.messages), ...model.toldByThePlugin.slice(toldBefore)].some((each) =>
+        JSON.stringify(each).includes(REPLACED)
+      );
+    let wasRefused = false;
+    // Claude Code gives no plugin the refusal of a line that it appends itself. It says on the screen that it did not follow it.
+    const isRefused = async (): Promise<boolean> =>
+      (wasRefused ||= unspaced(await host.file("output")).includes(IGNORED_REFUSAL));
+    // A session that goes on is judged to its end, also where the plugin did nothing with the line.
+    const comes = !isStopped ? (_: string, read: () => boolean | Promise<boolean>) => soon(read, COMES_AGAIN_MS) : orRefuse;
+    if (how === "a-new-server")
+      await comes("The plugin refused and replaced no line of the message", async () => (await isRefused()) || isReplaced());
+    await comes("The turn asked the model nothing after its call", () =>
+      model.requests.slice(asked).some((each) => reads(each, typed))
+    );
+    if (then !== "goes-on") await orRefuse("The request after the call was not held", () => model.hasWorked(typed));
+    await Bun.sleep(SETTLE_MS);
+    await isRefused();
+    await host.capture("the-save-is-over");
+    let copiesWhileItWasOpen: number | null = null;
+    if (then === "goes-on-with-its-request-open") {
+      if (how === "a-new-server") await soon(() => copies() > 1, COMES_AGAIN_MS);
+      await Bun.sleep(QUIET_MS * 2);
+      copiesWhileItWasOpen = copies();
+      await host.capture("the-request-is-still-open");
+      model.release(typed);
+    }
+    const wasReadBeforeTheStop = isRead();
+    const stoppedAfterMs = Date.now() - letGoAt;
+    let stopped: Json | undefined;
+    let end: { isTakenBack: boolean; isNotKnown: boolean } | undefined;
+    if (running !== undefined) {
+      stopped = await relay.interrupt(host.id, running.frame.turnId);
+      for (const each of [typed, words]) model.release(each);
+      end = await endOf(scenarios, sent, stopped);
+    } else await soon(isRead, COMES_AGAIN_MS);
+    await Bun.sleep(QUIET_MS * 2);
+    await host.capture("after-it");
+    const isReadByItself = isRead();
+    if (running === undefined) await soon(() => doneAt(scenarios, host, words) !== undefined, COMES_AGAIN_MS);
+    const next = await typedOn(scenarios, host, "the-session-goes-on", words);
+    await Bun.sleep(QUIET_MS);
+    if (isStopped) {
+      await comesOnceMore(scenarios, sent);
+    }
+    const last = model.requests.filter(({ input }) => (input.tools ?? []).length > 0).at(-1)!;
+    const atTheEnd = await toldAtTheEnd(scenarios, sent.messageId!);
+    const seen = {
+      how,
+      then,
+      copies: copies(),
+      copiesWhileItWasOpen,
+      cameBeforeTheServer,
+      refusedSaves,
+      backAfterMs,
+      lines: linesOf(scenarios, words, letGoAt),
+      wasReadBeforeTheStop,
+      stoppedAfterMs: running === undefined ? null : stoppedAfterMs,
+      isReadByItself,
+      isRead: isRead(),
+      requests: model.requests.slice(asked).filter((each) => holds(each, words)).map(({ at }) => at - letGoAt),
+      inTheLastRequest: howItStandsIn(last, words),
+      mostInOneRequest: whatTheAgentHad(scenarios, words, asked),
+      wasRefused,
+      isReplaced: isReplaced(),
+      rows: await rows(),
+      stopped: stopped ?? null,
+      ...end,
+      ...atTheEnd,
+      next,
+      doneAfterMs: (doneAt(scenarios, host, words) ?? Number.NaN) - letGoAt,
+    };
+    record(join(host.dir, "unsaved-line.jsonl"), { at: Date.now(), words, ...seen });
+    await host.capture("final");
+    const isToldNotRun = end?.isTakenBack === true || seen.isWithdrawn || seen.told.some(saysNotRun);
+    assert(
+      !isToldNotRun || !isReadByItself,
+      `The person reads that the message did not run, and the agent had it: ${JSON.stringify(seen)}`
+    );
+    if (next.didThePromptCarryIt || next.wasInComposer)
+      throw new Refusal(`The composer or the driver's prompt held the message: ${JSON.stringify(seen)}`);
+    assert(
+      !isToldNotRun || !seen.isRead,
+      `The person reads that the message did not run, and the agent had it later: ${JSON.stringify(seen)}`
+    );
+    assert(
+      seen.mostInOneRequest.itself <= 1 &&
+        seen.mostInOneRequest.quotes <= 1 &&
+        seen.mostInOneRequest.withdrawals <= (isStopped ? 1 : 0),
+      `The agent reads the person's message twice: ${JSON.stringify(seen)}`
+    );
+    assert(
+      isStopped ? seen.isRead || isToldNotRun || end?.isNotKnown === true : seen.mostInOneRequest.itself === 1,
+      `The person's message is lost: ${JSON.stringify(seen)}`
+    );
+    assert(
+      running !== undefined || Number.isFinite(seen.doneAfterMs),
+      `The agent read the message, and it does not count as done: ${JSON.stringify(seen)}`
+    );
+    if (stopped !== undefined && stopped.outcome !== "stopped")
+      throw new Refusal(`The Stop ended no turn: ${JSON.stringify(seen)}`);
+    if (then === "a-stop" && !wasReadBeforeTheStop && !seen.isReplaced)
+      throw new Refusal(`The agent did not have the message before the Stop: ${JSON.stringify(seen)}`);
+    if (how === "a-new-server" && copiesWhileItWasOpen !== null && copiesWhileItWasOpen < 2)
+      throw new Refusal(`The message did not come again while the request was open: ${JSON.stringify(seen)}`);
+    if (cameBeforeTheServer === 0)
+      throw new Refusal(`The line came in only after the new server: ${JSON.stringify(seen)}`);
+    if (how === "a-new-server") {
+      if (!wasRefused && !seen.isReplaced)
+        throw new Refusal(`The plugin refused and replaced no line of the message: ${JSON.stringify(seen)}`);
+    } else {
+      assert(!wasRefused && !seen.isReplaced, `The plugin gave the line up in a short outage: ${JSON.stringify(seen)}`);
+      if (refusedSaves === null || refusedSaves < 2)
+        throw new Refusal(`The plugin repeated no save while the store was down: ${JSON.stringify(seen)}`);
+    }
+  } finally {
+    letGo();
+    for (const each of [call, typed, words]) model.release(each);
+    unwatch();
+  }
+}
+
+/**
+ * A person's message waits in Claude Code's queue while the agent's tool runs. The turn takes it, and a Stop ends that turn while the
+ * plugin still waits for the record of its line. The person hears that the message did not run only where the agent never reads it.
+ * The save is only slow, or the store is down for a part of the Stop, or it stays down until the Stop has its answer.
+ */
+async function stoppedOnTheWayIn(
+  scenarios: Scenarios,
+  dir: string,
+  save: "slow" | "down-in-the-stop" | "down-past-the-stop"
+): Promise<void> {
+  const { model, relay } = scenarios;
+  const host = scenarios.host(join(dir, `a-stop-on-the-way-${save}`), true);
+  addSecondPlugin(host, model.url, "first");
+  await host.start();
+  await answered(scenarios, host, `before-it-${randomUUID()}`);
+  await orRefuse("The second plugin does not run", () => model.isPluginReady());
+  const unwatch = relay.watchTurns(host.id);
+  const call = randomUUID();
+  const words = tag("of-a-person");
+  model.holdShell(call);
+  const { steer, letGo, events } = heldBuild(host, jsonl(await host.file("events")).length);
+  try {
+    await host.prompt(`HOST-RECORDS-SHELL:${call}`);
+    await orRefuse("The agent ran no tool", () => model.ran(call) > 0);
+    const asked = model.requests.length;
+    const { rows } = shows(scenarios, host, words, asked);
+    const isRead = (): boolean => {
+      const { itself, quotes } = whatTheAgentHad(scenarios, words, asked);
+      return itself + quotes > 0;
+    };
+    steer("mod-before-next", "hold");
+    const sent = await send(scenarios, host, "person", words);
+    await Bun.sleep(SETTLE_MS);
+    const isAsked = async (): Promise<boolean> =>
+      (await events("mod-before-next")).some(({ dispatchMessageId }) => dispatchMessageId === sent.messageId);
+    const wasAskedInTheCall = await isAsked();
+    model.release(call);
+    await orRefuse("The plugin did not ask for the record of the prompt's line", isAsked);
+    await Bun.sleep(SETTLE_MS);
+    const wasReadBefore = isRead();
+    const turn = await relay.heldTurn(host).catch((error: unknown) => {
+      throw new Refusal(`No turn that Dispatch can stop while the line is on its way: ${error}`);
+    });
+    const savesBefore = (await events("append")).length;
+    if (save !== "slow") {
+      steer("append", "unavailable");
+      await orRefuse("The plugin did not repeat the save", async () => (await events("append")).length > savesBefore + 1);
+    }
+    const stoppedAt = Date.now();
+    let stopAnsweredAfterMs = Number.NaN;
+    // A Stop that Dispatch answers with an error says nothing of the message, which is judged all the same.
+    const stopping = relay
+      .interrupt(host.id, turn.frame.turnId)
+      .catch((error: unknown): Json => ({ outcome: "failed", error: String(error) }))
+      .finally(() => {
+        stopAnsweredAfterMs = Date.now() - stoppedAt;
+      });
+    // Claude Code ends no turn while a hook of the plugin still works, and the Stop's answer says so after 3 seconds.
+    if (save === "down-past-the-stop") {
+      await stopping;
+      await Bun.sleep(SETTLE_MS);
+    } else await Bun.sleep(IN_THE_STOP_MS);
+    const refusedSaves = save === "slow" ? null : (await events("append")).length - savesBefore;
+    const letGoAt = Date.now();
+    letGo();
+    const stopped = await stopping;
+    const isEnded = stopped.outcome === "stopped";
+    const end = await endOf(scenarios, sent, stopped);
+    await host.capture("after-the-stop");
+    await Bun.sleep(QUIET_MS);
+    await host.capture("the-line-has-its-answer");
+    if (wasReadBefore) throw new Refusal("The agent had the message before the Stop");
+    const isReadByItself = isRead();
+    const startedByItself = model.requests
+      .slice(asked)
+      .some((each) => holds(each, words) && each.at > Math.max(stoppedAt + stopAnsweredAfterMs, letGoAt) + SETTLE_MS);
+    const next = await typedOn(scenarios, host, "the-session-goes-on", words);
+    await Bun.sleep(QUIET_MS);
+    await comesOnceMore(scenarios, sent);
+    const last = model.requests.filter(({ input }) => (input.tools ?? []).length > 0).at(-1)!;
+    const seen = {
+      save,
+      ...end,
+      stopped,
+      ...(await toldAtTheEnd(scenarios, sent.messageId!)),
+      wasAskedInTheCall,
+      refusedSaves,
+      isReplaced: JSON.stringify([model.requests.slice(asked).map(({ input }) => input.messages)]).includes(REPLACED),
+      wasRefused: unspaced(await host.file("output")).includes(IGNORED_REFUSAL),
+      doneAfterMs: (doneAt(scenarios, host, words) ?? Number.NaN) - stoppedAt,
+      stopAnsweredAfterMs,
+      letGoAfterTheStopMs: letGoAt - stoppedAt,
+      isReadByItself,
+      startedByItself,
+      isRead: isRead(),
+      inTheLastRequest: howItStandsIn(last, words),
+      mostInOneRequest: whatTheAgentHad(scenarios, words, asked),
+      rows: await rows(),
+      next,
+      lines: linesOf(scenarios, words, stoppedAt),
+      requests: model.requests.slice(asked).filter((each) => holds(each, words)).map(({ at }) => at - stoppedAt),
+    };
+    record(join(host.dir, "stopped-on-the-way-in.jsonl"), { at: Date.now(), words, ...seen });
+    await host.capture("final");
+    const isToldNotRun = end.isTakenBack || seen.isWithdrawn || seen.told.some(saysNotRun);
+    assert(
+      !isToldNotRun || !isReadByItself,
+      `The person reads that the message did not run, and the agent had it: ${JSON.stringify(seen)}`
+    );
+    assert(!isEnded || !startedByItself, `The message started a turn by itself after the Stop: ${JSON.stringify(seen)}`);
+    if (next.didThePromptCarryIt || next.wasInComposer)
+      throw new Refusal(`The composer or the driver's prompt held the message: ${JSON.stringify(seen)}`);
+    assert(
+      !isToldNotRun || !seen.isRead,
+      `The person reads that the message did not run, and the agent had it later: ${JSON.stringify(seen)}`
+    );
+    assert(
+      seen.mostInOneRequest.itself <= 1 && seen.mostInOneRequest.quotes <= 1 && seen.mostInOneRequest.withdrawals <= 1,
+      `The agent reads the message twice after the Stop: ${JSON.stringify(seen)}`
+    );
+    assert(
+      isToldNotRun || end.isNotKnown || (seen.isRead && Number.isFinite(seen.doneAfterMs)),
+      `The person is told nothing of the message: ${JSON.stringify(seen)}`
+    );
+    if (!isEnded && save !== "down-past-the-stop")
+      throw new Refusal(`The Stop ended no turn: ${JSON.stringify(seen)}`);
+  } finally {
+    letGo();
+    model.release(call);
+    unwatch();
+  }
+}
+
+/** The plugin in Claude Code looks for its server fast for about 31 seconds. */
+const FIRST_SEARCH_MS = 45_000;
+const FAILS_WITHIN_MS = 1_500;
+const HEARS_MS = 60_000;
+/** How long a person waits at most for a message once the server is back: about half a minute. */
+const COMES_WITHIN_MS = 40_000;
+
+async function killServers(host: Host): Promise<void> {
+  const old = serversOf(host).map(({ pid }) => pid);
+  if (old.length === 0) throw new Refusal("The session has no server to kill");
+  for (const pid of old) signal(pid, "SIGKILL");
+  await orRefuse("The killed server stays", () => !serversOf(host).some(({ pid }) => old.includes(pid)));
+}
+
+/**
+ * The plugin's server dies while a person's message waits, and the person starts it again only after the plugin's first search for it.
+ * A second message comes while no server runs, and a third one after it. The agent has each of them once, soon after the server is back,
+ * or the person hears of it.
+ */
+async function serverCameBackLate(scenarios: Scenarios, dir: string): Promise<void> {
+  const { model, relay } = scenarios;
+  const host = scenarios.host(join(dir, "a-late-server"), true);
+  addSecondPlugin(host, model.url, "first");
+  await host.start();
+  await answered(scenarios, host, `before-it-${randomUUID()}`);
+  await orRefuse("The second plugin does not run", () => model.isPluginReady());
+  const call = randomUUID();
+  const words = { waits: tag("waits-for-the-turn"), meanwhile: tag("while-no-server-runs"), after: tag("after-it") };
+  model.holdShell(call);
+  try {
+    await host.prompt(`HOST-RECORDS-SHELL:${call}`);
+    await orRefuse("The agent ran no tool", () => model.ran(call) > 0);
+    const asked = model.requests.length;
+    const hasIt = (which: string): boolean => {
+      const { itself, quotes } = whatTheAgentHad(scenarios, which, asked);
+      return itself + quotes > 0;
+    };
+    const ids: Partial<Record<keyof typeof words, string>> = {};
+    ids.waits = (await send(scenarios, host, "person", words.waits)).messageId!;
+    await Bun.sleep(SETTLE_MS);
+    await killServers(host);
+    const killedAt = Date.now();
+    model.release(call);
+    await Bun.sleep(SETTLE_MS);
+    // Dispatch can refuse a message to a session whose server is away. Then the person knows it at once.
+    const notSent: Partial<Record<keyof typeof words, string>> = {};
+    const posts = async (name: keyof typeof words): Promise<void> => {
+      await relay
+        .post(relay.rig.dispatch, `/api/v1/agents/${host.id}/messages`, { body: words[name], delivery: "steer" }, true)
+        .then(
+          ({ id }) => (ids[name] = id),
+          (error: unknown) => (notSent[name] = String(error).slice(0, 300))
+        );
+    };
+    await posts("meanwhile");
+    await Bun.sleep(Math.max(0, killedAt + FIRST_SEARCH_MS - Date.now()));
+    const cameByItself = serversOf(host).length > 0;
+    const look = async (): Promise<Json> => {
+      const seen: Json = {};
+      for (const name of Object.keys(ids) as (keyof typeof words)[]) {
+        const { message } = await relay.messageThread(ids[name]!);
+        seen[name] = {
+          isRead: hasIt(words[name]),
+          most: whatTheAgentHad(scenarios, words[name], asked),
+          isDone: doneAt(scenarios, host, words[name]) !== undefined,
+          ...(await toldAtTheEnd(scenarios, ids[name]!)),
+          attempts: (message.deliveries as Json[]).map(({ attempt, state, error, accepted_at, delivered_at }) => ({
+            attempt,
+            state,
+            error,
+            accepted_at,
+            delivered_at,
+          })),
+        };
+      }
+      return seen;
+    };
+    const whileItWasAway = await look();
+    const gaveUp = {
+      wasRefused: unspaced(await host.file("output")).includes(IGNORED_REFUSAL),
+      isReplaced: model.requests.slice(asked).some(({ input }) => JSON.stringify(input.messages).includes(REPLACED)),
+    };
+    await host.capture("no-server");
+    await host.press("-l", "/mcp reconnect all");
+    await Bun.sleep(1_000);
+    await host.press("Enter");
+    await orRefuse("Claude Code started no new server", () => serversOf(host).length > 0);
+    const backAt = Date.now();
+    const cameAfterMs: Json = {};
+    const comes = async (name: keyof typeof words, since: number): Promise<void> => {
+      cameAfterMs[name] = (await soon(() => hasIt(words[name]), COMES_AGAIN_MS)) ? Date.now() - since : null;
+    };
+    await Promise.all([comes("waits", backAt), ...(ids.meanwhile === undefined ? [] : [comes("meanwhile", backAt)])]);
+    await host.capture("the-server-is-back");
+    const sentAt = Date.now();
+    await posts("after");
+    if (ids.after !== undefined) await comes("after", sentAt);
+    await Bun.sleep(QUIET_MS * 2);
+    await host.capture("after-the-third-message");
+    const inTheSession = await look();
+    await restart(host);
+    await soon(() => (Object.keys(ids) as (keyof typeof words)[]).every((name) => hasIt(words[name])), HEARS_MS);
+    await goOn(scenarios, host, "after-the-restart");
+    await Bun.sleep(QUIET_MS);
+    const afterARestart = await look();
+    const seen = {
+      cameByItself,
+      notSent,
+      awayMs: backAt - killedAt,
+      ...gaveUp,
+      cameAfterMs,
+      whileItWasAway,
+      inTheSession,
+      afterARestart,
+      lines: linesOf(scenarios, words.waits, killedAt),
+    };
+    record(join(host.dir, "server-came-back-late.jsonl"), { at: Date.now(), words, ...seen });
+    await host.capture("final");
+    const isLost = ({ isRead, told, isWithdrawn }: Json): boolean => !isRead && told.length === 0 && !isWithdrawn;
+    const lost = (at: Json): string[] => Object.keys(at).filter((name) => isLost(at[name]));
+    if (cameByItself) throw new Refusal(`Claude Code started the server by itself: ${JSON.stringify(seen)}`);
+    for (const [name, each] of Object.entries(afterARestart) as [string, Json][])
+      assert(each.most.itself <= 1 && each.most.quotes <= 1, `The agent reads "${name}" twice: ${JSON.stringify(seen)}`);
+    for (const at of [inTheSession, afterARestart])
+      for (const [name, each] of Object.entries(at) as [string, Json][])
+        assert(
+          !each.isRead || !(each.isWithdrawn || each.told.some(saysNotRun)),
+          `The person reads that "${name}" did not run, and the agent had it: ${JSON.stringify(seen)}`
+        );
+    assert.deepEqual(lost(afterARestart), [], `A message is lost, also after a restart: ${JSON.stringify(seen)}`);
+    assert.deepEqual(
+      lost(inTheSession),
+      [],
+      `The person hears nothing of a message that waits for the session's next start: ${JSON.stringify(seen)}`
+    );
+    for (const [name, ms] of Object.entries(cameAfterMs))
+      assert(
+        (ms !== null && ms <= COMES_WITHIN_MS) || inTheSession[name].told.length > 0,
+        `"${name}" took too long once the server was back: ${JSON.stringify(seen)}`
+      );
+    assert(ids.after !== undefined, `The session takes no message after its server is back: ${JSON.stringify(seen)}`);
+    if (!gaveUp.wasRefused && !gaveUp.isReplaced)
+      throw new Refusal(`The plugin's first search for its server did not end: ${JSON.stringify(seen)}`);
+  } finally {
+    for (const each of [call, ...Object.values(words)]) model.release(each);
+  }
+}
+
+/** The person ends the session while the plugin still looks for its server. No process of the session stays. */
+async function endedWithoutAServer(scenarios: Scenarios, dir: string): Promise<void> {
+  const host = scenarios.host(join(dir, "ended-without-a-server"), true);
+  await host.start();
+  await answered(scenarios, host, `before-it-${randomUUID()}`);
+  const running = (): string[] =>
+    owned((environment) => environment.includes(`HOST_RECORDS_RUN=${host.run}`))
+      .map(({ argv }) => argv.join(" ").slice(0, 200))
+      // The row's own driver holds the terminal and lives on.
+      .filter((each) => /^\S*(claude|bun|node)\b/.test(each) && !/\/host-records-agent\.ts\b/.test(each));
+  await killServers(host);
+  const killedAt = Date.now();
+  await Bun.sleep(FIRST_SEARCH_MS);
+  const before = running();
+  if (before.length === 0) throw new Refusal("The row does not see the session's own process");
+  await host.press("-l", "/exit");
+  await Bun.sleep(1_000);
+  await host.press("Enter");
+  const leftAt = Date.now();
+  const isGone = await soon(() => running().length === 0, HEARS_MS);
+  const seen = { awayMs: leftAt - killedAt, before, isGone, goneAfterMs: isGone ? Date.now() - leftAt : null, after: running() };
+  record(join(host.dir, "ended-without-a-server.jsonl"), { at: Date.now(), ...seen });
+  assert(isGone, `A process stays after the session's end: ${JSON.stringify(seen)}`);
+  assert(seen.goneAfterMs! < 15_000, `The session ends late without its server: ${JSON.stringify(seen)}`);
+}
+
+type Standing = { sessionId: string | null; listens: string[]; connected: string[] };
+
+/** The session that Claude Code named to a server of the plugin, and that server's sockets for the plugin's part inside Claude Code. */
+function serverStanding(pid: number): Standing | null {
+  try {
+    const sessionId =
+      readFileSync(`/proc/${pid}/environ`, "utf8")
+        .split("\0")
+        .find((each) => each.startsWith("CLAUDE_CODE_SESSION_ID="))
+        ?.slice("CLAUDE_CODE_SESSION_ID=".length) ?? null;
+    const inodes = new Set(
+      readdirSync(`/proc/${pid}/fd`).flatMap((fd) => {
+        try {
+          return /^socket:\[(\d+)\]$/.exec(readlinkSync(`/proc/${pid}/fd/${fd}`))?.[1] ?? [];
+        } catch {
+          return [];
+        }
+      })
+    );
+    const own = readFileSync("/proc/net/unix", "utf8")
+      .split("\n")
+      .map((line) => line.trim().split(/\s+/))
+      .filter((parts) => inodes.has(parts[6] ?? "") && /\/ce-[0-9a-f]+\.sock$/.test(parts[7] ?? ""));
+    const names = (of: string[][]): string[] => [...new Set(of.map((parts) => parts[7]!.split("/").at(-1)!))];
+    return {
+      sessionId,
+      listens: names(own.filter((parts) => parts[3] === "00010000")),
+      connected: names(own.filter((parts) => parts[5] === "03")),
+    };
+  } catch (error) {
+    if (["ENOENT", "ESRCH", "EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) return null;
+    throw error;
+  }
+}
+const serverStandings = (host: Host): Standing[] => serversOf(host).flatMap(({ pid }) => serverStanding(pid) ?? []);
+
+type Moved = "a-clear" | "a-resume" | "two-clears";
+
+/** The person asks Claude Code for its MCP servers again, unless it has started the plugin's by itself. */
+async function serverStartedAgain(host: Host): Promise<{ cameByItself: boolean; isStarted: boolean }> {
+  const cameByItself = serversOf(host).length > 0;
+  if (!cameByItself) {
+    await host.press("-l", "/mcp reconnect all");
+    await Bun.sleep(1_000);
+    await host.press("Enter");
+    await soon(() => serversOf(host).length > 0, HEARS_MS);
+  }
+  return { cameByItself, isStarted: serversOf(host).length > 0 };
+}
+
+async function registered({ rig }: Scenarios, session: string): Promise<Json | null> {
+  const answer = await fetch(`${rig.listener}/v1/registry/${session}`, { signal: AbortSignal.timeout(10_000) });
+  return answer.ok ? ((await answer.json()) as Json) : null;
+}
+
+/** A terminal whose session is another one than that in which its process began. `host` has the process, `next` is its session now. */
+async function terminalThatMoved(
+  scenarios: Scenarios,
+  dir: string,
+  moved: Moved
+): Promise<{ host: Host; next: Host; first: Standing[]; tookMailBetween: boolean | null }> {
+  const host = scenarios.host(dir, true);
+  host.pluginData = PLUGIN_DIR_DATA;
+  await host.start();
+  await answered(scenarios, host, `before-it-${randomUUID()}`);
+  const first = serverStandings(host);
+  const next = await sessionAfterClear(scenarios, host);
+  await orRefuse("The session after the /clear stays busy", async () => !(await isBusy(host)));
+  if (moved === "a-clear") return { host, next, first, tookMailBetween: null };
+  if (moved === "two-clears") {
+    const killed = (await registered(scenarios, next.id))?.client_instance_id;
+    await killServers(host);
+    if ((await serverStartedAgain(host)).cameByItself) throw new Refusal("Claude Code started the server by itself");
+    // The killed server's entry stays for a while, so only an entry of the new one counts.
+    const tookMailBetween = await soon(async () => {
+      const entry = await registered(scenarios, next.id);
+      return entry !== null && entry.client_instance_id !== killed && (entry.capabilities ?? []).includes("steer");
+    }, COMES_WITHIN_MS);
+    const last = await sessionAfterClear(scenarios, host);
+    await orRefuse("The session after the second /clear stays busy", async () => !(await isBusy(host)));
+    return { host, next: last, first, tookMailBetween };
+  }
+  await host.kill();
+  await next.start(true);
+  await answered(scenarios, next, `before-the-resume-${randomUUID()}`);
+  const ofTheNext = serverStandings(next);
+  if ((await registered(scenarios, host.id)) !== null)
+    throw new Refusal("The listener still lists the session that the /resume opens");
+  await next.prompt(`/resume ${host.id}`);
+  await Bun.sleep(QUIET_MS);
+  await orRefuse("The listener does not list the resumed session", async () => (await registered(scenarios, host.id)) !== null);
+  await orRefuse("The resumed session stays busy", async () => !(await isBusy(next)));
+  return { host: next, next: host, first: ofTheNext, tookMailBetween: null };
+}
+
+/**
+ * The terminal's session changes, by `/clear` or `/resume`, and later the plugin's server dies. The person starts it again from `/mcp`, so
+ * Claude Code itself starts the new server. The part of the plugin inside Claude Code has lived on since before the change. A message that
+ * comes while no server runs and one that comes after it reach the agent once.
+ */
+async function serverAwayAfterAMove(scenarios: Scenarios, dir: string, moved: Moved, awayMs: number): Promise<void> {
+  const { model, relay } = scenarios;
+  const { host, next, first, tookMailBetween } = await terminalThatMoved(
+    scenarios,
+    join(dir, `${moved}-away-for-${awayMs / 1_000}-seconds`),
+    moved
+  );
+  const asked = model.requests.length;
+  const hasIt = (which: string): boolean => {
+    const { itself, quotes } = whatTheAgentHad(scenarios, which, asked);
+    return itself + quotes > 0;
+  };
+  const words = { before: tag("before-the-server-dies"), meanwhile: tag("while-no-server-runs"), after: tag("after-it") };
+  type Name = keyof typeof words;
+  const ids: Partial<Record<Name, string>> = {};
+  const notSent: Partial<Record<Name, string>> = {};
+  const isTaken = async (name: Name): Promise<boolean> => {
+    await relay
+      .post(relay.rig.dispatch, `/api/v1/agents/${next.id}/messages`, { body: words[name], delivery: "steer" }, true)
+      .then(
+        async ({ id }) => {
+          // Dispatch stores a message to a session without the plugin's part in Claude Code, and marks its delivery as failed.
+          await Bun.sleep(FAILS_WITHIN_MS);
+          const { message } = await relay.messageThread(id as string);
+          const deliveries = message.deliveries as Json[];
+          if (deliveries.length > 0 && deliveries.every(({ state }) => state === "failed"))
+            notSent[name] = String(deliveries.at(-1)!.error).slice(0, 300);
+          else ids[name] = id as string;
+        },
+        (error: unknown) => (notSent[name] = String(error).slice(0, 300))
+      );
+    return ids[name] !== undefined;
+  };
+  const cameAfterMs: Json = {};
+  const comes = async (name: Name, since: number): Promise<void> => {
+    cameAfterMs[name] = (await soon(() => hasIt(words[name]), COMES_AGAIN_MS)) ? Date.now() - since : null;
+  };
+  const isTakenBefore = await soon(() => isTaken("before"), COMES_WITHIN_MS);
+  if (isTakenBefore) await comes("before", Date.now());
+  await orRefuse("The session stays busy before its server dies", async () => !(await isBusy(host)));
+  const afterTheClear = serverStandings(host);
+  await killServers(host);
+  const killedAt = Date.now();
+  await isTaken("meanwhile");
+  await Bun.sleep(Math.max(0, killedAt + awayMs - Date.now()));
+  const { cameByItself, isStarted } = await serverStartedAgain(host);
+  const backAt = Date.now();
+  await Bun.sleep(SETTLE_MS);
+  const second = serverStandings(host);
+  await host.capture("the-server-is-back");
+  const meanwhileComes = ids.meanwhile === undefined ? undefined : comes("meanwhile", backAt);
+  // The session can take mail again only once the plugin's two parts have met.
+  const takesMailAfterMs = (await soon(() => isTaken("after"), COMES_WITHIN_MS)) ? Date.now() - backAt : null;
+  const sentAt = Date.now() - FAILS_WITHIN_MS;
+  if (ids.after !== undefined) await comes("after", sentAt);
+  await meanwhileComes;
+  await Bun.sleep(QUIET_MS);
+  await host.capture("after-the-last-message");
+  const atTheEnd = serverStandings(host);
+  const look = async (): Promise<Json> => {
+    const seen: Json = {};
+    for (const name of Object.keys(ids) as Name[])
+      seen[name] = {
+        isRead: hasIt(words[name]),
+        most: whatTheAgentHad(scenarios, words[name], asked),
+        ...(await toldAtTheEnd(scenarios, ids[name]!)),
+      };
+    return seen;
+  };
+  const inTheSession = await look();
+  const seen: Json = {
+    moved,
+    tookMailBetween,
+    awayMs: backAt - killedAt,
+    cameByItself,
+    isStarted,
+    sessions: { before: host.id, next: next.id },
+    servers: { first, afterTheClear, second, atTheEnd },
+    registry: { before: await registered(scenarios, host.id), next: await registered(scenarios, next.id) },
+    notSent,
+    takesMailAfterMs,
+    cameAfterMs,
+    inTheSession,
+  };
+  const evidence = join(dir, "server-away-after-a-clear.jsonl");
+  record(evidence, { at: Date.now(), words, ...seen });
+  await host.kill();
+  await next.start(true);
+  await soon(() => (Object.keys(ids) as Name[]).every((name) => hasIt(words[name])), HEARS_MS);
+  await goOn(scenarios, next, "after-the-restart");
+  await Bun.sleep(QUIET_MS);
+  seen.afterARestart = await look();
+  record(evidence, { at: Date.now(), words, ...seen });
+  await next.capture("final");
+  const { registry: _, ...rest } = seen;
+  const said = `${moved}: ${JSON.stringify(rest)}`;
+  assert(isStarted && second.length > 0 && atTheEnd.length > 0, `The session has no server again: ${said}`);
+  assert(isTakenBefore && cameAfterMs.before !== null, `The session gets no message before its server dies: ${said}`);
+  assert(ids.after !== undefined, `The session takes no message after its server is back: ${said}`);
+  assert(inTheSession.after.isRead, `A message does not reach the session whose server is back: ${said}`);
+  if (ids.meanwhile !== undefined)
+    assert(
+      inTheSession.meanwhile.isRead || inTheSession.meanwhile.told.length > 0,
+      `The person hears nothing of the message that came while no server ran: ${said}`
+    );
+  for (const at of [inTheSession, seen.afterARestart])
+    for (const [name, each] of Object.entries(at) as [string, Json][])
+      assert(each.most.itself <= 1 && each.most.quotes <= 1, `The agent reads "${name}" twice: ${said}`);
+  for (const [name, ms] of Object.entries(cameAfterMs))
+    assert(
+      (ms !== null && ms <= COMES_WITHIN_MS) || (!inTheSession[name].isRead && inTheSession[name].told.length > 0),
+      `"${name}" took too long once the server was back: ${said}`
+    );
+  if (first.length === 0 || first.some(({ sessionId, listens }) => sessionId === null || listens.length === 0))
+    throw new Refusal(`The row cannot read a server's session and socket: ${said}`);
+  if (cameByItself) throw new Refusal(`Claude Code started the server by itself: ${said}`);
+  if (ids.meanwhile === undefined) throw new Refusal(`Dispatch took no message while no server ran: ${said}`);
+}
+
+function onlyInATerminal(isTerminal: boolean): void {
+  assert(isTerminal, "Only a terminal has an Esc and a /resume");
+}
+
+export async function claudeEndedInTheHook(
+  scenarios: Scenarios,
+  dir: string,
+  isTerminal: boolean
+): Promise<void> {
+  onlyInATerminal(isTerminal);
+  await sideBySide(
+    SENDERS.map((from) => () => endedBeforeItsRequest(scenarios, dir, from, "hook")),
+    1
+  );
+}
+
+export async function claudeLeftByTheConversation(
+  scenarios: Scenarios,
+  dir: string,
+  isTerminal: boolean
+): Promise<void> {
+  onlyInATerminal(isTerminal);
+  await sideBySide(
+    SENDERS.map((from) => () => leftBehind(scenarios, dir, from)),
+    1
+  );
+}
+
+export async function claudeCardsBesideASideQuestion(
+  scenarios: Scenarios,
+  dir: string,
+  isTerminal: boolean
+): Promise<void> {
+  onlyInATerminal(isTerminal);
+  await sideBySide(
+    (["in-the-call", "at-its-start"] as const).map(
+      (when) => () => besideASideQuestion(scenarios, dir, when)
+    ),
+    1
+  );
+}
+
+export async function claudeThinksFirst(
+  scenarios: Scenarios,
+  dir: string,
+  isTerminal: boolean
+): Promise<void> {
+  onlyInATerminal(isTerminal);
+  await sideBySide(
+    SENDERS.map((from) => () => thinksFirst(scenarios, dir, from)),
+    1
+  );
+}
+
+export async function claudeRequestFails(
+  scenarios: Scenarios,
+  dir: string,
+  isTerminal: boolean
+): Promise<void> {
+  onlyInATerminal(isTerminal);
+  await sideBySide(
+    ([529, 400] as const).flatMap((status) =>
+      SENDERS.flatMap((from) =>
+        [false, true].map((dies) => () => requestFails(scenarios, dir, from, status, dies))
+      )
+    ),
+    1
+  );
+}
+
+const endsEarly =
+  (carrier: Carrier, nexts: readonly Next[], atOnce: number) =>
+  async (scenarios: Scenarios, dir: string, isTerminal: boolean): Promise<void> => {
+    onlyInATerminal(isTerminal);
+    await sideBySide(
+      nexts.flatMap((next) =>
+        SENDERS.map((from) => () => endedBeforeAnyAnswer(scenarios, dir, from, carrier, next))
+      ),
+      atOnce
+    );
+  };
+
+export const claudeEndedBeforeAnyAnswer = endsEarly(
+  "own-turn",
+  ["types-on", "dies", "dies-while-it-thinks", "clears"],
+  2
+);
+
+/** Claude Code takes a prompt that a person typed back into the composer, and with it what the plugin put beside it. */
+export const claudeTakenBackWithAPrompt = endsEarly(
+  "typed-prompt",
+  ["types-on", "copy-comes", "dies", "clears"],
+  2
+);
+
+/** The card can stand below a typed prompt whose turn compacts, so what takes that prompt back could take the card too. */
+export const claudeTakenBackAfterACompaction = endsEarly(
+  "typed-and-compacts",
+  ["types-on", "dies"],
+  1
+);
+
+export const claudeTakenBackAfterAnOverflow = endsEarly(
+  "typed-and-overflows",
+  ["types-on", "dies"],
+  1
+);
+
+export const claudeEndedInTheCompaction = endsEarly("compaction", ["types-on", "dies"], 1);
+
+export const claudeClearedInTheCompaction = endsEarly("compaction", ["clears"], 1);
+
+export async function claudeEndedInALaterCompaction(
+  scenarios: Scenarios,
+  dir: string,
+  isTerminal: boolean
+): Promise<void> {
+  onlyInATerminal(isTerminal);
+  await sideBySide(
+    (["fails", "by-esc"] as const).flatMap((ends) =>
+      (["types-on", "dies"] as const).flatMap((next) =>
+        SENDERS.map((from) => () => endedInALaterCompaction(scenarios, dir, from, ends, next))
+      )
+    ),
+    1
+  );
+}
+
+export async function claudeServerComesBack(
+  scenarios: Scenarios,
+  dir: string,
+  isTerminal: boolean
+): Promise<void> {
+  onlyInATerminal(isTerminal);
+  await serverComesBack(scenarios, dir);
+}
+
+export async function claudeInALongCompaction(
+  scenarios: Scenarios,
+  dir: string,
+  isTerminal: boolean
+): Promise<void> {
+  onlyInATerminal(isTerminal);
+  await sideBySide(
+    SENDERS.map((from) => () => inALongCompaction(scenarios, dir, from)),
+    1
+  );
+}
+
+export async function claudeStoppedBeforeItsRequest(
+  scenarios: Scenarios,
+  dir: string,
+  isTerminal: boolean
+): Promise<void> {
+  onlyInATerminal(isTerminal);
+  await sideBySide(
+    SENDERS.map((from) => () => stoppedBeforeItsRequest(scenarios, dir, from)),
+    1
+  );
+}
+
+export async function claudeDroppedAfterAStop(
+  scenarios: Scenarios,
+  dir: string,
+  isTerminal: boolean
+): Promise<void> {
+  onlyInATerminal(isTerminal);
+  await sideBySide(
+    (["a-typed-prompt", "another-agent"] as const).flatMap((startedBy) =>
+      (["before-the-next-prompt", "in-the-next-turn"] as const).map(
+        (answers) => () => droppedAfterAStop(scenarios, dir, startedBy, answers)
+      )
+    ),
+    1
+  );
+}
+
+export async function claudeQuotedThenCompacted(
+  scenarios: Scenarios,
+  dir: string,
+  isTerminal: boolean
+): Promise<void> {
+  onlyInATerminal(isTerminal);
+  await sideBySide(
+    (["at-the-start", "after-a-refusal"] as const).map(
+      (compacts) => () => quotedThenCompacted(scenarios, dir, compacts)
+    ),
+    1
+  );
+}
+
+export async function claudeRefusedUntilTheTurnEnds(
+  scenarios: Scenarios,
+  dir: string,
+  isTerminal: boolean
+): Promise<void> {
+  onlyInATerminal(isTerminal);
+  await refusedUntilTheTurnEnds(scenarios, dir);
+}
+
+export async function claudeStepsFail(
+  scenarios: Scenarios,
+  dir: string,
+  isTerminal: boolean
+): Promise<void> {
+  onlyInATerminal(isTerminal);
+  await sideBySide(
+    [
+      ...(["at-its-own-turn", "in-a-turn", "once"] as const).flatMap((when) =>
+        SENDERS.map((from) => () => stepsFail(scenarios, dir, from, when))
+      ),
+      ...SENDERS.map((from) => () => stepHookThrows(scenarios, dir, from)),
+    ],
+    1
+  );
+}
+
+export async function claudeEscapedBeforeASwitch(
+  scenarios: Scenarios,
+  dir: string,
+  isTerminal: boolean
+): Promise<void> {
+  onlyInATerminal(isTerminal);
+  await sideBySide(
+    [() => escapedBeforeASwitch(scenarios, dir, "person")],
+    1
+  );
+}
+
+export async function claudeWaitsBehindALine(
+  scenarios: Scenarios,
+  dir: string,
+  isTerminal: boolean
+): Promise<void> {
+  onlyInATerminal(isTerminal);
+  await waitsBehindALine(scenarios, dir);
+}
+
+export async function claudeUnsavedLine(
+  scenarios: Scenarios,
+  dir: string,
+  isTerminal: boolean
+): Promise<void> {
+  onlyInATerminal(isTerminal);
+  await sideBySide(
+    [
+      () => unsavedOnItsLine(scenarios, dir, "a-new-server", "goes-on"),
+      () => unsavedOnItsLine(scenarios, dir, "a-new-server", "goes-on-with-its-request-open"),
+      () => unsavedOnItsLine(scenarios, dir, "a-new-server", "a-stop"),
+      () => unsavedOnItsLine(scenarios, dir, "a-short-outage", "goes-on"),
+      () => stoppedOnTheWayIn(scenarios, dir, "slow"),
+      () => stoppedOnTheWayIn(scenarios, dir, "down-in-the-stop"),
+      () => stoppedOnTheWayIn(scenarios, dir, "down-past-the-stop"),
+      () => serverCameBackLate(scenarios, dir),
+      () => endedWithoutAServer(scenarios, dir),
+    ],
+    1
+  );
+}
+
+export async function claudeServerAwayAfterAClear(
+  scenarios: Scenarios,
+  dir: string,
+  isTerminal: boolean
+): Promise<void> {
+  onlyInATerminal(isTerminal);
+  await sideBySide(
+    (
+      [
+        ["a-clear", 10_000],
+        ["a-clear", FIRST_SEARCH_MS],
+        ["a-resume", 10_000],
+        ["two-clears", 10_000],
+      ] as const
+    ).map(([moved, awayMs]) => () => serverAwayAfterAMove(scenarios, dir, moved, awayMs)),
+    2
+  );
+}
+
+export async function claudeStoppedInTheHandOver(
+  scenarios: Scenarios,
+  dir: string,
+  isTerminal: boolean
+): Promise<void> {
+  onlyInATerminal(isTerminal);
+  await stoppedInTheHandOver(scenarios, dir);
+}
+
+export async function claudeRefusedBeforeAStop(
+  scenarios: Scenarios,
+  dir: string,
+  isTerminal: boolean
+): Promise<void> {
+  onlyInATerminal(isTerminal);
+  await refusedBeforeAStop(scenarios, dir);
+}
+
+export async function claudeStoppedInAPane(
+  scenarios: Scenarios,
+  dir: string,
+  isTerminal: boolean
+): Promise<void> {
+  assert(!isTerminal, "Only a Legion pane has the bridge");
+  await sideBySide(
+    (["during-the-compaction", "own-turn-overflows", "own-turn"] as const).flatMap((inPlay) =>
+      SENDERS.map((from) => () => stoppedInAPane(scenarios, dir, from, inPlay))
+    ),
+    1
+  );
+}
+
+export async function claudeTwoCardsInTheHook(
+  scenarios: Scenarios,
+  dir: string,
+  isTerminal: boolean
+): Promise<void> {
+  onlyInATerminal(isTerminal);
+  await twoCardsInTheHook(scenarios, dir);
+}
