@@ -21,17 +21,21 @@ import (
 
 // TestARerankedTextCutAtItsBoundKeepsNoPartOfAnAsk: the reranker gets a document's text up to its
 // first 65,536 characters, and nothing of an ask's attributes or question or of a plan task's
-// attributes, wherever that bound falls: in an ask's question, in its attributes, in its opening
-// marker, after its end, or in a plan task's attributes.
+// attributes, wherever that bound falls: in an ask's question, also after an ask's opening that
+// the question quotes, in its attributes, in its opening marker, after its end, or in a plan task's
+// attributes. A text keeps its words after an ask's opening quoted in a sentence, whether the bound
+// cuts it or not.
 func TestARerankedTextCutAtItsBoundKeepsNoPartOfAnAsk(t *testing.T) {
 	t.Parallel()
 	const bound, word, asked = 65_536, "sapphirine", "quillwort"
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "RBOUND", "Survey of the long notes", "Nothing of note.").Key
 	filler := searchtest.DistinctWords(12_000, " ")
-	lead := "\n\nThe " + word + " survey asks: "
+	lead := "\n\nThe " + word + " survey asks the crew of the long notes a question that stays open:\n"
 	ask := `:::ask{#survey urgency="med" multiple="false"}` + "\nDoes the " + asked + " survey hold " +
 		strings.Repeat(asked+" ", 40) + "?\n- Keep\n- Drop\n:::\n"
+	quoting := `:::ask{#survey urgency="med" multiple="false"}` + "\nWrite :::ask{#example} to ask whether the " +
+		asked + " survey holds " + strings.Repeat(asked+" ", 40) + "?\n- Keep\n- Drop\n:::\n"
 	plan := `:::plan_task{#gravel needs="dispatch://RBOUND-1/spec#b-gravelpit" issue="dispatch://RBOUND-1"}` +
 		"\nKeep the log.\n:::\n"
 	askParts, planParts := []string{asked, "urgency"}, []string{"needs", "dispatch", "gravelpit"}
@@ -39,13 +43,16 @@ func TestARerankedTextCutAtItsBoundKeepsNoPartOfAnAsk(t *testing.T) {
 		name, block string
 		opensAt     int
 		parts       []string
-		id          string
+		keeps, id   string
 	}{
 		{name: "in-question.md", block: ask, opensAt: bound - 100, parts: askParts},
+		{name: "past-a-quoted-opening.md", block: quoting, opensAt: bound - 100, parts: askParts},
 		{name: "in-attributes.md", block: ask, opensAt: bound - len(`:::ask{#survey urgency="m`), parts: askParts},
 		{name: "in-opening.md", block: ask, opensAt: bound - len(":::a"), parts: askParts},
 		{name: "after-end.md", block: ask, opensAt: bound - 50 - len(ask), parts: askParts},
 		{name: "in-plan-attributes.md", block: plan, opensAt: bound - len(`:::plan_task{#gravel needs="dispatch://R`), parts: planParts},
+		{name: "quoted-in-a-sentence.md", block: "Write :::ask{#id} to ask a person.\n\n" + filler[:600], opensAt: bound - 300, keeps: "to ask a person"},
+		{name: "short.md", block: "Write :::ask{#id} to ask a person.\n", opensAt: 200, keeps: "to ask a person"},
 	}
 	if len(filler) < bound {
 		t.Fatalf("the filler comes to %d bytes, want at least %d", len(filler), bound)
@@ -53,8 +60,15 @@ func TestARerankedTextCutAtItsBoundKeepsNoPartOfAnAsk(t *testing.T) {
 	for i, document := range documents {
 		markdown := filler[:document.opensAt-len(lead)] + lead + document.block
 		opens, ends := strings.Index(markdown, document.block), len(markdown)
-		if opens != document.opensAt || opens >= bound || (ends > bound) != (document.name != "after-end.md") {
+		cut := document.name != "after-end.md" && document.name != "short.md"
+		if opens != document.opensAt || opens >= bound || (ends > bound) != cut {
 			t.Fatalf("%s: the block spans characters %d to %d around the bound %d, want it to open at %d", document.name, opens, ends, bound, document.opensAt)
+		}
+		if strings.Contains(document.block, ":::ask{#example}") && strings.Index(markdown, ":::ask{#example}") >= bound {
+			t.Fatalf("%s: the quoted opening stands past the bound %d", document.name, bound)
+		}
+		if at := strings.Index(markdown, word); at+len(word) > bound-64 {
+			t.Fatalf("%s: %s ends at character %d, want room for the name before the bound %d", document.name, word, at+len(word), bound)
 		}
 		documents[i].id = testserver.CreateIssueDocument(t, handler, issue, document.name, "A first version.\n").ID
 		if written, err := database.Pool.Exec(t.Context(), `
@@ -101,6 +115,9 @@ func TestARerankedTextCutAtItsBoundKeepsNoPartOfAnAsk(t *testing.T) {
 			if strings.Contains(got, part) {
 				t.Errorf("the reranker's input of %s holds %q of its block: %q", document.name, part, got)
 			}
+		}
+		if !strings.Contains(got, document.keeps) {
+			t.Errorf("the reranker's input of %s lacks %q: %q", document.name, document.keeps, got)
 		}
 	}
 }
