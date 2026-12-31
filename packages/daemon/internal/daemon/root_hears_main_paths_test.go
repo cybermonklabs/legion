@@ -414,6 +414,11 @@ func toldInPlacePath(r *mainPathRig) string {
 		r.apply("opened:"+ask, intake.DispatchAskOpened{Key: r.key, Ask: ask, Kind: record.AskQuestion,
 			AuthorSession: "ses-architect", Mark: record.EventMark{Seq: r.nextSeq()}})
 	}
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.Declare(ctx, tx, r.key, record.EventMark{Seq: r.seq})
+	}); err != nil {
+		r.t.Fatalf("record the hand-back the questions made before questions stopped starting waits: %v", err)
+	}
 	r.apply("replied:ask-a", intake.DispatchAskReply{Key: r.key, Ask: "ask-a", WaitingOn: "agent", Actor: alice,
 		Mark: record.EventMark{Seq: r.nextSeq()}})
 	if got := r.issue(); got.DeclaredSeq == 0 || got.AwaitingPerson() {

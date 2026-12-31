@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 func awaitingRoot(since int64) record.Issue {
@@ -39,25 +40,40 @@ func declaredSeq(t *testing.T, pool *pgxpool.Pool) int64 {
 	return recordedRoot(t, pool).DeclaredSeq
 }
 
-func TestOnlyATreeSessionsQuestionDeclaresAHandBack(t *testing.T) {
+func seedGateRequest(t *testing.T, pool *pgxpool.Pool, seq int64) {
+	t.Helper()
+	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: gateDoc, LatestVersion: 2})
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().PutRootAsk(context.Background(), tx, record.RootAsk{Issue: "LEGION-208", Ask: "ask-approval", Kind: record.AskApproval,
+			Artifact: gateDoc, Open: true, WaitingOn: "agent", WaitingOnSeq: seq, Seq: seq})
+	})
+}
+
+func requestHandBack(mark record.EventMark) intake.DispatchAskReply {
+	return intake.DispatchAskReply{Key: "LEGION-208", Ask: "ask-approval", WaitingOn: "human", Actor: askArchitect, Mark: mark}
+}
+
+func TestAnOpenedAskDeclaresNoHandBack(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		fact intake.DispatchAskOpened
-		want int64
 	}{
 		{"a tree session's question", intake.DispatchAskOpened{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion,
-			AuthorSession: askArchitect.ID, Mark: askSeq(5)}, 5},
+			AuthorSession: askArchitect.ID, Mark: askSeq(5)}},
 		{"a question opened outside the tree", intake.DispatchAskOpened{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion,
-			AuthorSession: askOutsider.ID, Mark: askSeq(5)}, 0},
+			AuthorSession: askOutsider.ID, Mark: askSeq(5)}},
 		{"the gate's approval request", intake.DispatchAskOpened{Key: "LEGION-208", Ask: "ask-approval", Kind: record.AskApproval,
-			AuthorSession: askArchitect.ID, Mark: askSeq(5)}, 0},
+			AuthorSession: askArchitect.ID, Mark: askSeq(5)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool, apply := askRig(t)
 			apply("opened", tc.fact)
-			if got := declaredSeq(t, pool); got != tc.want {
-				t.Fatalf("declared_seq = %d, want %d", got, tc.want)
+			if got := declaredSeq(t, pool); got != 0 {
+				t.Fatalf("declared_seq = %d, want nothing declared: only the architect's declared wait defers its start", got)
+			}
+			if got := mirroredAsk(t, pool, tc.fact.Ask); got == nil || !got.WithHuman() {
+				t.Fatalf("mirror row = %#v, want the ask mirrored with the person", got)
 			}
 			if got := recordedRoot(t, pool).Phase; got != phase.Admitted {
 				t.Fatalf("phase = %s, want the root left admitted: the mirror decides nothing", got)
@@ -69,8 +85,10 @@ func TestOnlyATreeSessionsQuestionDeclaresAHandBack(t *testing.T) {
 func TestTheNewestHandBackIsTheOneTheWaitBeginsAt(t *testing.T) {
 	t.Parallel()
 	pool, apply := askRig(t)
-	apply("q1", intake.DispatchAskOpened{Key: "LEGION-208", Ask: "ask-q1", Kind: record.AskQuestion, AuthorSession: askArchitect.ID, Mark: askSeq(5)})
-	apply("q2", intake.DispatchAskOpened{Key: "LEGION-208", Ask: "ask-q2", Kind: record.AskQuestion, AuthorSession: askArchitect.ID, Mark: askSeq(9)})
+	seedGateRequest(t, pool, 4)
+	apply("first", requestHandBack(askSeq(5)))
+	apply("note", intake.DispatchAskReply{Key: "LEGION-208", Ask: "ask-approval", WaitingOn: "agent", Actor: askArchitect, Mark: askSeq(7)})
+	apply("second", requestHandBack(askSeq(9)))
 	if got := declaredSeq(t, pool); got != 9 {
 		t.Fatalf("declared_seq = %d, want the newest hand-back 9", got)
 	}
@@ -79,13 +97,18 @@ func TestTheNewestHandBackIsTheOneTheWaitBeginsAt(t *testing.T) {
 func TestALateHandBackAtOrBelowTheHandoutDeclaresNothing(t *testing.T) {
 	t.Parallel()
 	pool, apply := askRig(t)
+	seedGateRequest(t, pool, 2)
+	if _, err := pool.Exec(context.Background(), `update issues set last_dispatch_seq = 3 where key = 'LEGION-208'`); err != nil {
+		t.Fatal(err)
+	}
 	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().StartHandout(context.Background(), tx, "LEGION-208") })
-	apply("old", intake.DispatchAskOpened{Key: "LEGION-208", Ask: "ask-old", Kind: record.AskQuestion, AuthorSession: askArchitect.ID, Mark: askSeq(1)})
+	apply("old", requestHandBack(askSeq(3)))
 	if got := declaredSeq(t, pool); got != 0 {
 		t.Fatalf("declared_seq = %d, want nothing declared at or below the handout", got)
 	}
-	apply("fresh", intake.DispatchAskOpened{Key: "LEGION-208", Ask: "ask-new", Kind: record.AskQuestion, AuthorSession: askArchitect.ID, Mark: askSeq(2)})
-	if got := declaredSeq(t, pool); got != 2 {
+	apply("note", intake.DispatchAskReply{Key: "LEGION-208", Ask: "ask-approval", WaitingOn: "agent", Actor: askArchitect, Mark: askSeq(4)})
+	apply("fresh", requestHandBack(askSeq(5)))
+	if got := declaredSeq(t, pool); got != 5 {
 		t.Fatalf("declared_seq = %d, want the hand-back past the handout", got)
 	}
 }
@@ -100,7 +123,7 @@ func TestAReplyOnAnAskTheRootCannotWaitOnDeclaresNothing(t *testing.T) {
 		want int64
 	}{
 		{"a question of the root's own tree", record.RootAsk{Issue: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion,
-			Open: true, WaitingOn: "agent", WaitingOnSeq: 4, ByTree: true, Seq: 4}, nil, 6},
+			Open: true, WaitingOn: "agent", WaitingOnSeq: 4, ByTree: true, Seq: 4}, nil, 0},
 		{"a question the root's tree did not open", record.RootAsk{Issue: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion,
 			Open: true, WaitingOn: "agent", WaitingOnSeq: 4, Seq: 4}, nil, 0},
 		{"an approval request no gate names", record.RootAsk{Issue: "LEGION-208", Ask: "ask-q", Kind: record.AskApproval, Artifact: "artifact-208",
@@ -350,8 +373,8 @@ func TestAChangesRequestThatAnswersAWaitIsNotAlsoToldAsANotice(t *testing.T) {
 func TestAChangesRequestToldByNoticeIsAHandout(t *testing.T) {
 	t.Parallel()
 	pool, apply := askRig(t)
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2})
-	apply("q", intake.DispatchAskOpened{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, AuthorSession: askArchitect.ID, Mark: askSeq(5)})
+	seedGateRequest(t, pool, 4)
+	apply("handed back", requestHandBack(askSeq(5)))
 	if got := declaredSeq(t, pool); got != 5 {
 		t.Fatalf("declared_seq = %d, want the hand-back recorded", got)
 	}
@@ -369,8 +392,8 @@ func TestAChangesRequestToldByNoticeIsAHandout(t *testing.T) {
 func TestALateChangesRequestKeepsANewerHandBack(t *testing.T) {
 	t.Parallel()
 	pool, apply := askRig(t)
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2})
-	apply("q", intake.DispatchAskOpened{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, AuthorSession: askArchitect.ID, Mark: askSeq(20)})
+	seedGateRequest(t, pool, 4)
+	apply("handed back", requestHandBack(askSeq(20)))
 	apply("changes", intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactChangesRequested,
 		Version: 2, Reason: "say more", Mark: askSeq(18)})
 	root := recordedRoot(t, pool)
@@ -383,11 +406,61 @@ func TestALateChangesRequestKeepsANewerHandBack(t *testing.T) {
 func TestAHandBackRecordsWhenTheWaitBegins(t *testing.T) {
 	t.Parallel()
 	pool, apply := askRig(t)
+	seedGateRequest(t, pool, 4)
 	at := time.Date(2026, 9, 23, 1, 2, 3, 0, time.UTC)
-	apply("q", intake.DispatchAskOpened{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, AuthorSession: askArchitect.ID,
-		Mark: record.EventMark{Seq: 5, At: at}})
+	apply("handed back", requestHandBack(record.EventMark{Seq: 5, At: at}))
 	if root := recordedRoot(t, pool); root.DeclaredSeq != 5 || !root.DeclaredAt.Equal(at) {
 		t.Fatalf("declared = %d at %s, want 5 at %s", root.DeclaredSeq, root.DeclaredAt, at)
+	}
+}
+
+func TestAnAnswerADeclaredWaitOwnsWakesNoOtherWait(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		waiting string
+		owned   int64
+		want    string
+	}{
+		{"the root's wait on the same ask", "ask-q", 8, "ended"},
+		{"the root's wait on another ask", "ask-other", 8, "kept"},
+		{"an answer no declared wait owns", "ask-q", 0, "answered"},
+		{"another answer than the declared wait's", "ask-q", 9, "answered"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			seedIssue(t, pool, askRoot())
+			seedClaimSession(t, pool, "architect-claim", askArchitect.ID)
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			root := awaitingRoot(3)
+			root.Awaiting.Ask = tc.waiting
+			seedAt(t, pool, root, phase.AwaitingPerson)
+			seedQuestion(t, pool, "ask-q", 4)
+			seedQuestion(t, pool, "ask-other", 4)
+			bootBefore(t, pool, engine)
+			ctx := WithDeclaredAnswers(context.Background(), "LEGION-208", map[string]int64{"ask-q": tc.owned})
+			fact := intake.DispatchAskClosed{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, State: "answered", Actor: askPerson, Mark: askSeq(8)}
+			if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "api", "answered", fact,
+				custodyResume{engine.store}, historicalPlanWriter{engine}, admissionStub{}, custodyStopNotice{engine.store}); err != nil {
+				t.Fatalf("apply the answer: %v", err)
+			}
+			factLeft(t, pool)
+			got := recordedRoot(t, pool)
+			switch tc.want {
+			case "ended":
+				if got.Awaiting != nil || got.Phase == phase.AwaitingPerson || got.HandoutSeq < 8 {
+					t.Fatalf("root = phase %s awaiting %+v handout_seq %d, want its wait ended without an answer and the answer taken in", got.Phase, got.Awaiting, got.HandoutSeq)
+				}
+			case "kept":
+				if got.Awaiting == nil || got.Awaiting.Ask != "ask-other" || got.Awaiting.AnsweredAt != nil || got.Phase != phase.AwaitingPerson {
+					t.Fatalf("root = phase %s awaiting %+v, want its wait on ask-other left unanswered", got.Phase, got.Awaiting)
+				}
+			default:
+				if got.Awaiting == nil || got.Awaiting.AnsweredAt == nil || got.Awaiting.AnsweredBy != record.AnsweredByAsk {
+					t.Fatalf("root awaiting %+v, want its wait answered by the ask", got.Awaiting)
+				}
+			}
+		})
 	}
 }
 

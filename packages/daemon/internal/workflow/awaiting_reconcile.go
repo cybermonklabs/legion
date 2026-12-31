@@ -643,7 +643,15 @@ func resumeTask(key string, waiting record.Awaiting, step record.DesignStep, gat
 		if armed && gateClosed && !pending {
 			task.WriteString(", or request approval again and register that version with register_gate")
 		}
-		task.WriteString(" — or close it if you no longer need it. Handing one back starts your next wait; then end your turn.")
+		task.WriteString(" — or close it if you no longer need it.")
+		if request || armed && gateClosed && !pending {
+			task.WriteString(" An approval request you hand to the person starts your next wait.")
+		}
+		if len(questions) > 0 {
+			task.WriteString(" A question you hand back starts no wait by itself: to wait for its answer, call declare_wait with the legion tool, " +
+				"giving wait_id, ask_id, ask_revision and wake_at.")
+		}
+		task.WriteString(" Then end your turn.")
 	case len(still) > 0:
 		fmt.Fprintf(&task, " Still with the person: %s. Continue.", strings.Join(still, ", "))
 	case pending && armed:

@@ -100,7 +100,7 @@ func TestAsksOfARootAreMirroredWhateverTheirOrder(t *testing.T) {
 	for _, tc := range []struct {
 		order    []int
 		declared int64
-	}{{[]int{0, 1, 2, 3}, 7}, {[]int{3, 2, 1, 0}, 0}, {[]int{1, 3, 0, 2}, 7}} {
+	}{{[]int{0, 1, 2, 3}, 0}, {[]int{3, 2, 1, 0}, 0}, {[]int{1, 3, 0, 2}, 0}} {
 		order := tc.order
 		t.Run(fmt.Sprint(order), func(t *testing.T) {
 			pool, apply := askRig(t)

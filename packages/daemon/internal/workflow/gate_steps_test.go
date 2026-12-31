@@ -450,6 +450,9 @@ func TestUnderTwoGatedStepsTheResumeAsksTheReviewOfTheDocumentItWasOf(t *testing
 			if tc.question {
 				apply("question", intake.DispatchAskOpened{Key: gatedRoot, Ask: "ask-q", Kind: record.AskQuestion, AuthorSession: askArchitect.ID,
 					Mark: record.EventMark{Seq: 9}})
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					return record.NewStore().Declare(t.Context(), tx, gatedRoot, record.EventMark{Seq: 9})
+				})
 			}
 			if entered := reconcileAwaiting(t, pool, engine); len(entered) != 1 || entered[0] != gatedRoot {
 				t.Fatalf("the pass returned %v, want the root, which hands its work to the person", entered)

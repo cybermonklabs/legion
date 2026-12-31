@@ -257,8 +257,8 @@ func TestCatchUpReadsAnAdmittedRootsAsksFromItsLastHandout(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if got.DeclaredSeq != 9 || ask == nil || !ask.WithHuman() || !ask.ByTree {
-			t.Fatalf("root after the catch-up = %#v with ask %#v, want the question mirrored with the person and declared at 9", got, ask)
+		if got.DeclaredSeq != 0 || ask == nil || !ask.WithHuman() || !ask.ByTree {
+			t.Fatalf("root after the catch-up = %#v with ask %#v, want the question mirrored with the person and no wait declared", got, ask)
 		}
 		cursor, set, err := records.CaughtUpSeq(ctx, tx, "CAPTURE-100")
 		if err != nil || !set || cursor != 9 {

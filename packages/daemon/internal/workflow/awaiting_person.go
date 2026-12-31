@@ -50,9 +50,35 @@ func (e *Engine) declare(ctx context.Context, tx pgx.Tx, root record.Issue, mark
 	return e.store.Declare(ctx, tx, root.Key, mark)
 }
 
+type declaredAnswersKey struct{}
+
+type declaredAnswers struct {
+	issue string
+	asks  map[string]int64
+}
+
+func WithDeclaredAnswers(ctx context.Context, issue string, asks map[string]int64) context.Context {
+	if len(asks) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, declaredAnswersKey{}, declaredAnswers{issue: issue, asks: asks})
+}
+
+func declaredAnswer(ctx context.Context, issue, ask string, mark record.EventMark) bool {
+	owned, ok := ctx.Value(declaredAnswersKey{}).(declaredAnswers)
+	if !ok || owned.issue != issue {
+		return false
+	}
+	seq, ok := owned.asks[ask]
+	return ok && seq > 0 && seq == mark.Seq
+}
+
 func (e *Engine) personAnswered(ctx context.Context, tx pgx.Tx, root record.Issue, ask string, mark record.EventMark, decline *record.AskDecline) error {
 	if !root.AwaitingPerson() || root.Awaiting.AnsweredAt != nil {
 		return nil
+	}
+	if declaredAnswer(ctx, root.Key, ask, mark) {
+		return e.leaveToDeclaredWait(ctx, tx, root, ask, mark)
 	}
 	answer, by := "workflow: a person acted on an ask of a root waiting on them", record.AnsweredByReply
 	switch {
@@ -68,6 +94,24 @@ func (e *Engine) personAnswered(ctx context.Context, tx pgx.Tx, root record.Issu
 	}
 	e.logOnCommit(ctx, answer, "issue", root.Key, "ask", ask)
 	return e.answerWait(ctx, tx, root, waitAnswer{by: by, detail: ask})
+}
+
+func (e *Engine) leaveToDeclaredWait(ctx context.Context, tx pgx.Tx, root record.Issue, ask string, mark record.EventMark) error {
+	if root.Awaiting.Ask != ask || !placedAfter(root, mark) {
+		e.logOnCommit(ctx, "workflow: the architect's declared wait owns a person's answer, which answers no other wait of the root", "issue", root.Key,
+			"ask", ask, "act_seq", mark.Seq, "waiting_on", root.Awaiting.Ask, "version", root.Awaiting.GateVersion)
+		return nil
+	}
+	e.logOnCommit(ctx, "workflow: the architect's declared wait owns the answer of the ask the root waits on; the root's wait ends, and only the declared wait tells the architect",
+		"issue", root.Key, "ask", ask, "act_seq", mark.Seq, "since_seq", root.Awaiting.Since.Seq)
+	root.Awaiting = nil
+	if err := e.WriteIssue(ctx, tx, root); err != nil {
+		return err
+	}
+	if err := e.store.TakeInThrough(ctx, tx, root.Key, mark.Seq); err != nil {
+		return err
+	}
+	return e.store.MarkIssueMoved(ctx, tx, root.Key, e.now())
 }
 
 func (e *Engine) itemLeft(ctx context.Context, tx pgx.Tx, root record.Issue, before, after record.RootAsk, by record.Answer, detail string) error {

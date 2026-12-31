@@ -1,7 +1,9 @@
 kind: Fixed
 body: |-
-  The issue worker no longer takes a question that the architect opens or hands back to a person as a wait on that person; only the wait the architect declares on the question defers it.
-  So the answer to a declared wait reaches the architect once, as the saved task of that wait. The answer, the close and the replies of a question still reach the daemon as they arrive, as do the events of an approval request.
+  A question that the architect opens or hands back to a person no longer starts a wait on that person, whether the daemon reads it live or at boot. Only a wait the architect declares with declare_wait defers its start. The daemon still records the question, its replies and its close. An approval request that the architect hands back still starts the daemon's wait.
+  The answer that a current declared wait owns reaches the architect once, as the saved task of that wait. It answers no other wait of the root. A wait the root recorded before this change on the same question ends without a resume of its own.
+  A person's answer to a question that an earlier session of the architect's claim asked, with no wait declared on it, reaches the architect once, if the answer came after a later session took the claim.
+  The resume task tells the architect that a question it hands back starts no wait by itself, and names declare_wait.
 time: 2026-12-30T22:28:39Z
 custom:
   Issue: INFRA-10405

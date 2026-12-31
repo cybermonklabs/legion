@@ -328,7 +328,7 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 	if err := q.applyTriageLabel(ctx, hint, readEvent); err != nil {
 		return errors.Join(err, foldErr)
 	}
-	if err := q.applyReviewFact(ctx, hint, readEvent); err != nil {
+	if err := q.applyReviewFact(ctx, hint, snapshot, readEvent); err != nil {
 		return errors.Join(err, foldErr)
 	}
 	if err := q.work.recordEventPriorities(ctx, snapshot, hint, readEvent); err != nil {

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -70,13 +71,68 @@ func (p personWait) deliveryID() string {
 	return fmt.Sprintf("%s%s/%d/%s/%d", personWaitPrefix, p.ID, p.Declared.EventID, p.kind, p.source)
 }
 
+func declaredAnswers(snapshot dispatch.WorkflowSnapshot, now time.Time) map[string]int64 {
+	answers := map[string]int64{}
+	for _, p := range personWaits(snapshot, now) {
+		if p.kind == "answer" {
+			answers[p.AskID] = p.Answered.Sequence
+		}
+	}
+	return answers
+}
+
+func (w *workflowRuntime) declaredAnswersOf(ctx context.Context, issue string) (map[string]int64, error) {
+	if _, reads := w.dispatch.(interface {
+		WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error)
+	}); !reads {
+		return nil, nil
+	}
+	snapshot, ok, err := currentPeopleSnapshot(ctx, w.dispatch, issue)
+	if dispatch.NoRouteAtV2(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the declared waits of %s: %w", issue, err)
+	}
+	if !ok {
+		return nil, nil
+	}
+	return declaredAnswers(snapshot, w.clockNow()), nil
+}
+
+func unwaitedAnswers(snapshot dispatch.WorkflowSnapshot) []dispatch.WorkflowAsk {
+	if snapshot.People == nil {
+		return nil
+	}
+	waited := make(map[string]bool, len(snapshot.People.Waits))
+	for _, w := range snapshot.People.Waits {
+		waited[w.AskID] = true
+	}
+	var result []dispatch.WorkflowAsk
+	for _, ask := range snapshot.People.Asks {
+		answered := ask.Answered
+		if ask.ID == "" || waited[ask.ID] || ask.Kind != record.AskQuestion || ask.State != "answered" ||
+			ask.Link != "dispatch://"+snapshot.Issue+"/ask/"+ask.ID || ask.Author.Kind != "session" || ask.Author.ID == "" ||
+			answered == nil || answered.EventID <= 0 || answered.Actor.Kind != "user" || answered.Actor.ID == "" {
+			continue
+		}
+		result = append(result, ask)
+	}
+	return result
+}
+
+func unwaitedAnswerID(ask dispatch.WorkflowAsk) string {
+	return fmt.Sprintf("%sask/%s/answer/%d", personWaitPrefix, ask.ID, ask.Answered.EventID)
+}
+
 func (w *workflowRuntime) reconcilePersonWaits(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 	if !snapshot.Open || snapshot.Project != w.dispatchProject || dispatch.Parked(snapshot.Status) {
 		return nil
 	}
 	now := w.clockNow()
 	waits := personWaits(snapshot, now)
-	if len(waits) == 0 {
+	answers := unwaitedAnswers(snapshot)
+	if len(waits) == 0 && len(answers) == 0 {
 		return nil
 	}
 	return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -119,35 +175,103 @@ func (w *workflowRuntime) reconcilePersonWaits(ctx context.Context, snapshot dis
 				return err
 			}
 		}
-		return nil
+		return w.tellUnwaitedAnswers(ctx, tx, *issue, answers, now)
 	})
 }
 
-func currentPersonWaits(ctx context.Context, client any, issue string, now time.Time) ([]personWait, error) {
+func (w *workflowRuntime) tellUnwaitedAnswers(ctx context.Context, tx pgx.Tx, issue record.Issue, answers []dispatch.WorkflowAsk, now time.Time) error {
+	if len(answers) == 0 {
+		return nil
+	}
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return err
+	}
+	token, err := claim.NewToken(project, issue.Key, claim.RoleArchitect)
+	if err != nil {
+		return err
+	}
+	for _, ask := range answers {
+		var current string
+		var replaced *time.Time
+		err := tx.QueryRow(ctx, `select coalesce(c.session, ''), (
+				select min(later.recorded_at) from claim_sessions asker
+				join claim_sessions later on later.project = asker.project and later.claim = asker.claim and later.kind = 'session'
+					and later.name <> asker.name and later.recorded_at > asker.recorded_at
+				where asker.project = c.project and asker.kind = 'session' and asker.name = $2 and asker.claim = c.token)
+			from claims c where c.token = $1`, string(token), ask.Author.ID).Scan(&current, &replaced)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("read whether session %s still holds the architect's role of %s: %w", ask.Author.ID, issue.Key, err)
+		}
+		if current == "" || current == ask.Author.ID || replaced == nil || !ask.Answered.At.After(*replaced) {
+			continue
+		}
+		identity := unwaitedAnswerID(ask)
+		fresh, err := w.records.MarkProcessed(ctx, tx, "person-answer-reconciliation", issue.Key+"/"+identity)
+		if err != nil {
+			return err
+		}
+		if !fresh {
+			continue
+		}
+		text := fmt.Sprintf("A person answered ask %s, which session %s asked before your session took the architect's role, "+
+			"and no wait was declared on it. Read the ask and its answer, then continue the work.", ask.Link, ask.Author.ID)
+		row, err := record.NewOutboxRow(issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleArchitect,
+			Generation: issue.GenerationOf("start", claim.RoleArchitect), WaitID: identity, Task: text}, now)
+		if err != nil {
+			return err
+		}
+		if err := w.records.Enqueue(ctx, tx, row); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func currentPeopleSnapshot(ctx context.Context, client any, issue string) (dispatch.WorkflowSnapshot, bool, error) {
 	reader, ok := client.(interface {
 		WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error)
 	})
 	if !ok {
-		return nil, fmt.Errorf("cannot read person waits for %s from Dispatch", issue)
+		return dispatch.WorkflowSnapshot{}, false, fmt.Errorf("cannot read person waits for %s from Dispatch", issue)
 	}
 	snapshot, err := reader.WorkflowSnapshot(ctx, issue)
 	if dispatch.Missing(err) {
-		return nil, nil
+		return dispatch.WorkflowSnapshot{}, false, nil
 	}
 	if err != nil || snapshot.Issue != issue || !snapshot.Open || dispatch.Parked(snapshot.Status) {
+		return dispatch.WorkflowSnapshot{}, false, err
+	}
+	return snapshot, true, nil
+}
+
+func currentPersonWaits(ctx context.Context, client any, issue string, now time.Time) ([]personWait, error) {
+	snapshot, ok, err := currentPeopleSnapshot(ctx, client, issue)
+	if !ok {
 		return nil, err
 	}
 	return personWaits(snapshot, now), nil
 }
 
 func currentPersonDelivery(ctx context.Context, client any, issue, id string, now time.Time) (bool, error) {
-	waits, err := currentPersonWaits(ctx, client, issue, now)
-	for _, p := range waits {
+	snapshot, ok, err := currentPeopleSnapshot(ctx, client, issue)
+	if !ok {
+		return false, err
+	}
+	for _, p := range personWaits(snapshot, now) {
 		if p.source != 0 && p.deliveryID() == id {
 			return true, nil
 		}
 	}
-	return false, err
+	for _, ask := range unwaitedAnswers(snapshot) {
+		if unwaitedAnswerID(ask) == id {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (r *outbox) personWaitDue(ctx context.Context, issue string, due record.WaitDue) error {
