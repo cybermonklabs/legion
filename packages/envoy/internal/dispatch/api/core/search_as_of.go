@@ -469,7 +469,7 @@ func searchAsOfVisibleItem(kind, id string, seen int) string {
 
 func searchAsOfHiddenNode(kind string, seen int) string {
 	return `item_node.kind = '` + kind + `' and ` + refs.MayBeRefusedRow(kind, "item_node") + `
-                      and not ` + refs.VisibleKindRow(kind, "item_node", searchParam(seen))
+                      and false and not ` + refs.VisibleKindRow(kind, "item_node", searchParam(seen))
 }
 
 const searchAsOfEntryIssue = `(entry.kept->>'issue_key')`
