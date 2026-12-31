@@ -486,7 +486,7 @@ func startHeldForItsPod(t *testing.T) *heldRoundStart {
 	place := report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue, Repository: repo}
 	client := &nativeProductionLaunchDispatch{team: take.TeamRun, placement: place, snapshot: snapshot}
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client, dispatchProject: "LEGION", projectID: r.project,
-		outbox: &outbox{supervisor: r.sup}, log: quietLogger(), issueReconcileWake: make(chan struct{}, 1)}
+		outbox: &outbox{supervisor: r.sup}, log: quietLogger(), issueReconcileWake: make(chan struct{}, 1), life: ctx}
 	offered := make(chan error, 4)
 	w.taskIssues, err = newTaskIssueQueue(w, client, func(ctx context.Context, read dispatch.WorkflowSnapshot) error {
 		err := w.launchSelectedTask(ctx, read, read.Tasks[0])
