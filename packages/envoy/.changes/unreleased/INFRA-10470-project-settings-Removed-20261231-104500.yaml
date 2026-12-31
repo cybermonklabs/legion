@@ -7,7 +7,8 @@ body: |-
   `410 API_V1_ENDED`. `PATCH /api/v2/projects/{key}` writes `default_assignee`, `default_repository`
   and `proven_sessions`, and the two architecture source writes have the same path under `/api/v2`.
   A `dispatch config set` or `unset` from an earlier release still calls the old routes for these
-  settings and gets that answer, so update the `dispatch` command before the server.
+  settings and gets that answer, so update the `dispatch` command before the server. A Settings page
+  that was open before the update saves these settings to the old paths, so reload it.
 time: 2026-12-31T10:45:00Z
 custom:
   Issue: INFRA-10470
