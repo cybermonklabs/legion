@@ -1099,6 +1099,7 @@ var RowSecurityClasses = RowSecurityList{
 	"search_items_bm25_terms":              {Class: RowSecurityServer, Holds: "the words of a search_items row", Requests: true, ClosedLater: "the keyword search reads it"},
 	"search_items_bm25_terms_fill":         {Class: RowSecurityServer, Holds: "the item that a fill reached"},
 	"search_items_queue":                   {Class: RowSecurityServer, Holds: "an item that the search index owes a read", Requests: true, ClosedLater: "the check for near copies reads there which items the search index still owes a read"},
+	"search_items_unwritten":               {Class: RowSecurityServer, Holds: "an item whose text an index of search_items may still hold in its memory", Requests: true, ClosedLater: "the keyword search reads it"},
 	"search_term_queue":                    {Class: RowSecurityServer, Holds: "the words of an item's former text", Requests: true, ClosedLater: "a document's removal queues its words there"},
 	"search_term_stats":                    {Class: RowSecurityServer, Holds: "a word of a project's items", Requests: true, ClosedLater: "the check for related items reads it"},
 	"search_term_totals":                   {Class: RowSecurityServer, Holds: "how many items of a project its words are counted from", Requests: true, ClosedLater: "the check for related items reads it"},
