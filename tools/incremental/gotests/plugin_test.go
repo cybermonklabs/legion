@@ -36,8 +36,9 @@ func TestMain(m *testing.M) {
 	os.Exit(testwait.Run(m))
 }
 
-// fillBuildCache gives the go command the standard library already compiled (build_cache.bzl). Bazel starts this program with an
-// empty build cache.
+// fillBuildCache gives the go command a build cache of this process's own that holds the standard library already compiled
+// (build_cache.bzl). Bazel can hand each shard the same GOCACHE (--test_env), and a copy into a cache that another shard uses
+// shortens files that its go command has mapped: SIGBUS.
 func fillBuildCache() error {
 	filled := os.Getenv("GOTESTS_BUILD_CACHE")
 	if filled == "" {
@@ -47,8 +48,11 @@ func fillBuildCache() error {
 	if err != nil {
 		return err
 	}
-	to := buildCache()
-	if err := os.MkdirAll(to, 0o755); err != nil {
+	to, err := os.MkdirTemp(os.Getenv("TEST_TMPDIR"), "go-build-")
+	if err != nil {
+		return err
+	}
+	if err := os.Setenv("GOCACHE", to); err != nil {
 		return err
 	}
 	// A copy, since the go command writes in its cache and sets the times of what it takes from it.
