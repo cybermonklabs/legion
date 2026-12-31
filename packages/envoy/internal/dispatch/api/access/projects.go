@@ -41,8 +41,6 @@ var projectOpenAsksJoin = `
 			group by a.project_key
 		) open_asks on open_asks.project_key = p.key`
 
-var projectRowQuery = `select * from (` + projectListSelect + projectListOrder + `) listed where listed.key = $1`
-
 func scanListedProject(row pgx.Row) (model.Project, error) {
 	var project model.Project
 	if err := row.Scan(&project.Key, &project.Name, &project.OpenAsks, &project.GatedSteps,

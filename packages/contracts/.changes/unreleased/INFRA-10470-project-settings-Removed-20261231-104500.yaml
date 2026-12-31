@@ -1,0 +1,13 @@
+kind: Removed
+body: |-
+  The `/api/v1` document (`schemas/dispatch-openapi/`) no longer describes
+  `PUT /api/v1/projects/{key}/default-assignee`, `PUT` and `DELETE /api/v1/projects/{key}/proven-sessions`,
+  and `PUT` and `DELETE /api/v1/projects/{key}/architecture-sources/{owner}/{repo}`, nor the schemas
+  `ProjectDefaultAssigneeInput` and `PutArchitectureSourceInput`, which only they used.
+  `@legion/contracts` no longer exports those two types from the `/api/v1` document. The `/api/v2`
+  document keeps `PATCH /api/v2/projects/{key}`, the two architecture source writes and
+  `PutArchitectureSourceInput`. In the `/api/v1` document `Project` and `ProjectDefaultAssignee` lose
+  the member `write_recipients`, which only answers of these writes carried.
+time: 2026-12-31T10:45:00Z
+custom:
+  Issue: INFRA-10470
