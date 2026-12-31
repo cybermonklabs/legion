@@ -1,8 +1,10 @@
 package codex
 
 import (
+	"encoding/json"
 	"maps"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -107,20 +109,27 @@ func begins(held, want []part, more bool) bool {
 	return len(want) > 0 && (len(held) == len(want) || more && len(held) > len(want)) && slices.Equal(held[:len(want)], want)
 }
 
-// unheard gives the IDs of the jobs, each a command that ended, which the model still takes for running. Before
-// a request, Codex tells the model which commands run on after their first answer and which of them ended, where
-// that changed, and writes the same into the conversation. So a command that the model waited for is never there,
-// and one that is there as running ended after the last request began.
-func (c *Codex) unheard(agent string) (map[string]bool, error) {
+// heard says of each job, a command that ended, whether the model heard of its end. Before a request, Codex tells
+// the model which commands run on after their first answer and which of them ended, where that changed, and writes
+// the same into the conversation. So a command that the model waited for is never there, and one that is there as
+// running ended after the last request began. Codex writes the end of a command before it says that it ended. So
+// one is missing here only when it had no such end, or when nobody can read the conversation.
+//
+// Codex names 16 at the most, and keeps an ended one until the model collects its output. While it leaves some
+// out, the calls say of a command that it does not name whether the model heard of its end.
+func (c *Codex) heard(agent string) map[string]bool {
 	type state struct {
 		Payload struct {
-			Full bool `json:"full"`
-			Item struct {
+			Full  bool  `json:"full"`
+			Began int64 `json:"started_at_ms"`
+			Ended int64 `json:"completed_at_ms"`
+			Item  struct {
 				ID      string `json:"id"`
 				Process string `json:"process_id"`
 			} `json:"item"`
 			State struct {
 				Commands struct {
+					Omitted  *int `json:"omitted"`
 					Sessions map[string]*struct {
 						Status string `json:"status"`
 					} `json:"sessions"`
@@ -128,29 +137,103 @@ func (c *Codex) unheard(agent string) (map[string]bool, error) {
 			} `json:"state"`
 		} `json:"payload"`
 	}
+	type end struct {
+		process      string
+		began, ended time.Time
+	}
 	files, err := c.files(agent)
-	runs, processes := make(map[string]bool), make(map[string]string)
+	last, omitted, ends := make(map[string]string), 0, make(map[string]end)
 	for i := 0; i < len(files) && err == nil; i++ {
 		_, err = rows.Read(files[i], 0, commands, func(line state) bool {
+			now := line.Payload.State.Commands
 			if line.Payload.Full {
-				clear(runs)
+				clear(last)
+				omitted = 0
 			}
-			if item := line.Payload.Item; item.Process != "" {
-				processes[jobID(item.ID)] = item.Process
+			if now.Omitted != nil {
+				omitted = *now.Omitted
 			}
-			for process, now := range line.Payload.State.Commands.Sessions {
-				if now == nil || now.Status != "" {
-					runs[process] = now != nil && now.Status == "Running"
+			if item := line.Payload.Item; item.ID != "" {
+				ends[jobID(item.ID)] = end{item.Process, time.UnixMilli(line.Payload.Began), time.UnixMilli(line.Payload.Ended)}
+			}
+			for process, command := range now.Sessions {
+				if command == nil {
+					delete(last, process)
+				} else if command.Status != "" {
+					last[process] = command.Status
 				}
 			}
 			return true
 		})
 	}
-	unheard := make(map[string]bool)
-	for job, process := range processes {
-		unheard[job] = runs[process]
+	var said calls
+	if omitted > 0 && err == nil {
+		said, err = readCalls(files)
 	}
-	return unheard, err
+	if err != nil {
+		return nil
+	}
+	heard := make(map[string]bool)
+	for job, e := range ends {
+		status := last[e.process]
+		outlasted := said.named[e.process] || said.outlasted(e.began, e.ended)
+		heard[job] = status == "Exited" || status == "" && (omitted == 0 || !outlasted || !said.asked[e.process].Before(e.ended))
+	}
+	return heard
+}
+
+// calls says when all calls of a request had their answers, for each request, and when a call that collects the
+// output of a command's process had its last answer. An answer that names a process says that it runs on.
+type calls struct {
+	answered []time.Time
+	asked    map[string]time.Time
+	named    map[string]bool
+}
+
+func readCalls(files []string) (calls, error) {
+	type call struct {
+		Timestamp time.Time `json:"timestamp"`
+		Payload   struct {
+			Type      string          `json:"type"`
+			Call      string          `json:"call_id"`
+			Name      string          `json:"name"`
+			Arguments string          `json:"arguments"`
+			Script    string          `json:"input"`
+			Output    json.RawMessage `json:"output"`
+		} `json:"payload"`
+	}
+	said, names := calls{asked: make(map[string]time.Time), named: make(map[string]bool)}, make(map[string][][]string)
+	var err error
+	for i := 0; i < len(files) && err == nil; i++ {
+		_, err = rows.Read(files[i], 0, asks, func(line call) bool {
+			switch line.Payload.Type {
+			case "token_count":
+				said.answered = append(said.answered, line.Timestamp)
+			case "function_call", "custom_tool_call":
+				if strings.Contains(line.Payload.Name+line.Payload.Script, "write_stdin") {
+					names[line.Payload.Call] = process.FindAllStringSubmatch(line.Payload.Arguments+line.Payload.Script, -1)
+				}
+			default:
+				for _, name := range names[line.Payload.Call] {
+					said.asked[name[1]] = line.Timestamp
+				}
+				for _, name := range process.FindAllSubmatch(line.Payload.Output, -1) {
+					said.named[string(name[1])] = true
+					delete(said.asked, string(name[1]))
+				}
+			}
+			return true
+		})
+	}
+	return said, err
+}
+
+// outlasted says whether a command ran on while the model got the answers of a request. Codex gives the first answer
+// of a command after 250 ms at the least, when the command did not end before.
+func (c calls) outlasted(began, ended time.Time) bool {
+	return slices.ContainsFunc(c.answered, func(at time.Time) bool {
+		return at.Sub(began) >= 250*time.Millisecond && at.Before(ended)
+	})
 }
 
 // knows says whether the model has this many results of a subagent from after since, as the agent's own
@@ -237,4 +320,6 @@ var (
 	marks    = []string{`"role":"user"`, `"type":"compacted"`, `"type":"token_usage_record"`, `"type":"turn_aborted"`}
 	results  = []string{`"type":"agent_message"`, `"type":"token_usage_record"`, `"type":"turn_aborted"`}
 	commands = []string{`"type":"world_state"`, `"type":"CommandExecution"`}
+	asks     = []string{`"type":"token_count"`, `"type":"function_call`, `"type":"custom_tool_call`}
+	process  = regexp.MustCompile(`session(?:_id\W+| ID )(\d+)`)
 )

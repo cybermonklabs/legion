@@ -282,7 +282,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 				events := tour.EventsBesideReceipts(t)
 				again := tour.Send(t, route, request, key)
 				sameAnswer := again.Body.String() == first.Body.String()
-				if route.Replay != nil || route.Reread != nil {
+				if (route.Replay != nil || route.Reread != nil) && first.Body.Len() > 0 && again.Body.Len() > 0 {
 					sameAnswer = apitest.JsonEqual(t, apitest.WithoutMembers(t, again.Body.Bytes(), step.ReplayMoves),
 						string(apitest.WithoutMembers(t, first.Body.Bytes(), step.ReplayMoves)))
 				}

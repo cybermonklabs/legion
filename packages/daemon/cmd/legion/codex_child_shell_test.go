@@ -39,11 +39,7 @@ func TestCodexPinnedChildShellCannotUsePrivateAuthority(t *testing.T) {
 	if output, err := version.CombinedOutput(); err != nil || !bytes.Equal(bytes.TrimSpace(output), []byte("codex-cli 0.171.0")) {
 		t.Fatalf("this fixture requires Codex 0.171.0: %v: %s", err, output)
 	}
-	sandbox := exec.CommandContext(ctx, binary, "sandbox", "/bin/true")
-	sandbox.Env = env
-	if output, err := sandbox.CombinedOutput(); err != nil {
-		t.Fatalf("this machine cannot start the sandbox of Codex, which needs unprivileged user namespaces: %v: %s", err, output)
-	}
+	requireCodexSandbox(t, ctx, binary, env)
 	python, err := exec.LookPath("python3")
 	if err != nil {
 		t.Fatal(err)

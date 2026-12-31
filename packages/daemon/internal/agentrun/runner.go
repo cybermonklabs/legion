@@ -161,6 +161,7 @@ type runner struct {
 	wantsTask    bool
 	closing      bool
 	turn         *turn
+	past         int
 	queue        []*turn
 	work         *turn
 	unread       []*turn

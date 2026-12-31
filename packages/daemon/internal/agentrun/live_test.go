@@ -84,7 +84,9 @@ func TestOwnTurnsOnCodex(t *testing.T) {
 				t.Run(tc.job.name+" that ends "+tc.ends, func(t *testing.T) { tc.run(t, program, r.rig, r.seen) })
 			}
 			if model == "gpt-6-luna" {
-				t.Run("the launcher dies while jobs run", func(t *testing.T) { r.diesWithTheLauncher(t, program, command, subagent) })
+				t.Run("the launcher dies while jobs run", func(t *testing.T) {
+					r.diesWithTheLauncher(t, program, command, subagent, "command `sleep 300", "subagent ")
+				})
 				t.Run("Codex dies while a result waits", func(t *testing.T) { r.diesAlone(t, program) })
 			}
 			for _, thread := range r.seen.threads() {
@@ -123,7 +125,7 @@ func TestOwnTurnsOnClaudeCode(t *testing.T) {
 	t.Run("the launcher dies while jobs run", func(t *testing.T) { r.diesWithTheLauncher(t, program, command, subagent) })
 }
 
-func (r *liveRun) diesWithTheLauncher(t *testing.T, program liveProgram, command, subagent liveJob) {
+func (r *liveRun) diesWithTheLauncher(t *testing.T, program liveProgram, command, subagent liveJob, named ...string) {
 	before := len(r.daemon.ends())
 	first, second := "sleep 300."+strconv.Itoa(os.Getpid()), "sleep 301."+strconv.Itoa(os.Getpid())
 	r.liveTurn(t, fmt.Sprintf(command.ask, first)+"Then: "+fmt.Sprintf(subagent.ask, second)+
@@ -131,7 +133,7 @@ func (r *liveRun) diesWithTheLauncher(t *testing.T, program liveProgram, command
 	eventually(t, 3*time.Minute, "the turn did not end", func() bool { return len(r.daemon.ends()) > before })
 	eventually(t, time.Minute, "the model did not leave both jobs running when its turn ended", func() bool { return runs(first) && runs(second) })
 	r.dies(t)
-	r.tellsOfTheDeath(t, program, before+2, "These background jobs of yours still ran then.")
+	r.tellsOfTheDeath(t, program, before+2, append([]string{"These background jobs of yours still ran then."}, named...)...)
 }
 
 func (r *liveRun) diesAlone(t *testing.T, program liveProgram) {
@@ -145,14 +147,14 @@ func (r *liveRun) diesAlone(t *testing.T, program liveProgram) {
 	if err := exec.Command("pkill", "-KILL", "-P", strconv.Itoa(r.host.processes[len(r.host.processes)-1].cmd.Process.Pid)).Run(); err != nil {
 		t.Fatalf("kill Codex below its adapter: %v", err)
 	}
-	r.tellsOfTheDeath(t, program, before+2, "These background jobs of yours had ended before")
+	r.tellsOfTheDeath(t, program, before+2, "These background jobs of yours had ended before", "subagent ", "command `sleep 25`")
 }
 
 // tellsOfTheDeath waits for this many ends of turns, and looks for the one message about the death.
-func (r *liveRun) tellsOfTheDeath(t *testing.T, program liveProgram, ends int, says string) {
+func (r *liveRun) tellsOfTheDeath(t *testing.T, program liveProgram, ends int, parts ...string) {
 	t.Helper()
 	told := func() []string {
-		return slices.DeleteFunc(program.asked(t, r.rig), func(text string) bool { return !strings.Contains(text, says) })
+		return slices.DeleteFunc(program.asked(t, r.rig), func(text string) bool { return !strings.Contains(text, parts[0]) })
 	}
 	eventually(t, 3*time.Minute, "the turn after the death did not end", func() bool {
 		return len(r.daemon.ends()) >= ends && r.daemon.last().Turn == "" && len(told()) > 0
@@ -161,6 +163,8 @@ func (r *liveRun) tellsOfTheDeath(t *testing.T, program liveProgram, ends int, s
 	t.Logf("the agent was told %q", told())
 	if turn := r.daemon.last().Turn; len(told()) != 1 || turn != "" {
 		t.Errorf("the agent was told %d times of the death, and the turn %q runs, want once and none", len(told()), turn)
+	} else if slices.ContainsFunc(parts, func(part string) bool { return !strings.Contains(told()[0], part) }) {
+		t.Errorf("the agent was told %q, want all of %q in it", told()[0], parts)
 	}
 	wantHeld(t, r.rig)
 }
