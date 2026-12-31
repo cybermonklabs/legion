@@ -728,6 +728,8 @@ func TestTheOutboxPublishesEachEventOnceAcrossBothProcesses(t *testing.T) {
 		t.Errorf("the role's topic carried %d envelopes, want none: the outbox forwards to the holder itself:\n%v", len(carried), carried)
 	}
 
+	head = streamHead(t, js) // PLANT guard-rate-only: nothing the row published is after this head
+	plantPublish(t, js, contracts.GithubRateSubject("installation", "1", "plant"), "planted-github-rate")
 	perMessage := map[string]int{}
 	for _, message := range readStreamMessagesFrom(t, js, head) {
 		if message.item.Topic == "" || strings.HasPrefix(message.item.Topic, contracts.GithubRateTopicPrefix) {
