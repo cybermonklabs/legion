@@ -9,8 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -98,19 +96,6 @@ func TestARetryOfAStoppedTaskWorkerEndsTheWaitItsLaunchDeclaredBeforeItEndsTheLa
 	}
 	if err := machineOf(t, worker).Handle(ctx, supervise.StreamTurnStart{Claim: worker.token, DeliveryID: saved.BindingID}); err != nil {
 		t.Fatal(err)
-	}
-	deadline, err := record.NewOutboxRow(issue, record.WaitDue{ID: waitID}, time.Now().Add(time.Hour))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		records := record.NewStore()
-		if _, err := records.MarkProcessed(ctx, tx, "task-wait-deadline", waitID); err != nil {
-			return err
-		}
-		return records.Enqueue(ctx, tx, deadline)
-	}); err != nil {
-		t.Fatalf("record the deadline of the wait %s: %v", waitID, err)
 	}
 	claims := "/legion/v1/operator/claims/" + string(worker.token)
 	if recorder := h.operator(http.MethodPost, claims+"/stop", nil); recorder.Code != http.StatusOK {
