@@ -20,6 +20,7 @@ The call sites are grouped by how they pass the DSN:
   [`write-counts.sh`](../write-counts.md#write-countssh) reads `DATABASE_URL` before it makes a directory or builds anything, sourcing [`lib/loopback-dsn.sh`](#libloopback-dsnsh) itself.
   [`dispatch-compose-credential.sh`](../dispatch-compose-credential.md#dispatch-compose-credentialsh) reads `LEGION_TEST_PG_DSN`, or `DATABASE_URL`, before it starts `dev-stack.sh` or builds anything, sourcing [`lib/loopback-dsn.sh`](#libloopback-dsnsh) itself, then creates and drops its compose Dispatch's database with `psql_env`.
   [`nats-callout-sessions.sh`](../nats-callout-sessions.md#nats-callout-sessionssh) checks its effective database URL before host setup or stack startup: the final forwarded `--database-url` option is used when nonempty; otherwise it uses `LEGION_TEST_PG_DSN`, then `DATABASE_URL`.
+  [`dispatch-subscriber-reads.sh`](../dispatch-subscriber-reads.md#dispatch-subscriber-readssh) reads `LEGION_TEST_PG_DSN` before it builds anything, sourcing [`lib/rig.sh`](./rig.md#librigsh), then names its own database with `run_database_url_env`.
   `packages/envoy/scripts/dev-stack.sh` checks the URL that the same option and variables select, before creating a work directory or starting a client.
 
 - With the variable's name, through `run_database_url_env` alone, in the step that names the run's own database:
@@ -98,6 +99,7 @@ Every refusal is one line and prints no host, address, service, password or pass
 
 `--reject-sslpassword` additionally refuses the presence of `sslpassword`, including empty values and percent-encoded URL keys.
 The compose credential proof and `dev-stack.sh` opt in because they pass URLs through `pg-url.sh` to `psql`; `nats-callout-sessions.sh` opts in because it hands its URL to `dev-stack.sh`.
+[`dispatch-subscriber-reads.sh`](../dispatch-subscriber-reads.md#dispatch-subscriber-readssh) opts in because its `psql_env` would give `psql` the passphrase as an argument.
 That splitter moves the password into `PGPASSWORD`, and reads a query key as libpq does, with percent escapes decoded and the spaces around it dropped.
 It refuses a URL that holds an SSL client key's passphrase, since libpq reads one from no environment variable.
 Default calls to `host_and_keywords(dsn, what)` and `rewritten(dsn, what, database)`, and `--dbname` without the option, still preserve valid `sslpassword` values for direct-libpq consumers.
@@ -118,7 +120,7 @@ The shell helpers read their caller's DSN through [`lib/loopback-dsn.py`](#liblo
 `psql_env` runs `psql` on the DSN a variable holds.
 Each call site that [`lib/loopback-dsn.py`](#libloopback-dsnpy) lists has this file in one of three ways:
 
-- Through [`lib/rig.sh`](./rig.md#librigsh), which sources it: `plan-pointer-drive.sh`, `verification-results.sh`, `typed-block-parity.sh`, `answers-cursor.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `dispatch-session-settings.sh`, `dispatch-live-stop.sh`, `check-states-publish.sh`, [`architecture-kinds.sh`](../architecture-kinds.md#architecture-kindssh), [`lib/two-builds.sh`](./two-builds.md#libtwo-buildssh) and pi-legion's skill-scenario rig, `packages/pi-legion/scripts/skill-scenarios/rig.sh`.
+- Through [`lib/rig.sh`](./rig.md#librigsh), which sources it: `plan-pointer-drive.sh`, `verification-results.sh`, `typed-block-parity.sh`, `answers-cursor.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `dispatch-session-settings.sh`, `dispatch-live-stop.sh`, `check-states-publish.sh`, `dispatch-subscriber-reads.sh`, [`architecture-kinds.sh`](../architecture-kinds.md#architecture-kindssh), [`lib/two-builds.sh`](./two-builds.md#libtwo-buildssh) and pi-legion's skill-scenario rig, `packages/pi-legion/scripts/skill-scenarios/rig.sh`.
 
 - On its own: [`envoy-session-delivery.sh`](../envoy-session-delivery.md#envoy-session-deliverysh), `dispatch-broker.sh`, `dispatch-unreadable-rows.sh`, `hook-prompt-two-builds.sh`, [`leading-mark-reads.sh`](../leading-mark-reads.md#leading-mark-readssh), [`composed-workflows.sh`](../composed-workflows.md#composed-workflowssh), [`write-counts.sh`](../write-counts.md#write-countssh), [`dispatch-compose-credential.sh`](../dispatch-compose-credential.md#dispatch-compose-credentialsh), [`nats-callout-sessions.sh`](../nats-callout-sessions.md#nats-callout-sessionssh), `packages/envoy/scripts/dev-stack.sh`, [`lib/dispatch-live-test.sh`](./dispatch-live-test.md#libdispatch-live-testsh), [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh) and [`lib/hnsw-freeze.sh`](./hnsw-freeze.md).
   `envoy-session-delivery.sh` keeps an `await_port_file` and a `keep_port` of its own and sources no rig.
