@@ -862,28 +862,36 @@ func TestTheEndOfTheSessionIsReadBehindTheEndOfTheConnection(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
 	h.begin()
-	seen := make(seenEnd, 1)
+	h.refuses["m2"] = true
+	const refused, over = "the launcher refused a message", "the connection to the launcher ended"
+	seen := lines{refused: make(chan struct{}, 1), over: make(chan struct{}, 1)}
 	c := NewConversation(h.dial, slog.New(slog.NewTextHandler(seen, nil)))
 	ended := make(chan error, 1)
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
 	go func() { ended <- c.Run(ctx) }()
-	c.Put(Message{ID: "m1", Blocks: textBlocks("text")}, func(string) { testwait.Receive(t, "the program to see the end of the connection", seen) })
+	c.Put(Message{ID: "m1", Blocks: textBlocks("text")}, func(string) { testwait.Receive(t, "the program to see the end of the connection", seen[over]) })
 	h.waitFor("m1")
+	// While the program waits for the answer to m1, it cannot see the end: that answer waits for the lines
+	// before it. Once m2 is refused, nothing waits for an answer.
+	c.Put(Message{ID: "m2", Blocks: textBlocks("text")}, func(string) {})
+	testwait.Receive(t, "the program to read that m2 is refused", seen[refused])
 	h.save()
 	h.sayEnded()
 	h.hangUp()
 	require.ErrorIs(t, testwait.Receive(t, "the run to end", ended), ErrSessionEnded)
 }
 
-// seenEnd hears from the log that the program has seen the end of its connection.
-type seenEnd chan struct{}
+// lines hears of some lines of the log.
+type lines map[string]chan struct{}
 
-func (s seenEnd) Write(line []byte) (int, error) {
-	if strings.Contains(string(line), "the connection to the launcher ended") {
-		select {
-		case s <- struct{}{}:
-		default:
+func (l lines) Write(line []byte) (int, error) {
+	for text, came := range l {
+		if strings.Contains(string(line), text) {
+			select {
+			case came <- struct{}{}:
+			default:
+			}
 		}
 	}
 	return len(line), nil

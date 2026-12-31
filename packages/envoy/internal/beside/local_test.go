@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -146,17 +147,31 @@ func TestARoleReplacesTheEarlierOne(t *testing.T) {
 // The listener sees the earlier claim as alive for minutes, so to it the new program must be the same one.
 func TestARoleHoldsAfterARestart(t *testing.T) {
 	t.Parallel()
-	p := startPod(t, http.NotFoundHandler())
-	var said map[string]any
-	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": "lead"}, &said))
-	for _, conversation := range []string{hubSession, "conversation-2"} {
-		p.killProgram(t)
-		p.stop()
-		p.startAs(conversation)
-		p.startProgram(t)
-		testwait.Eventually(t, "the program to be connected", func() bool { return p.described(t).Connected })
-		testwait.Eventually(t, conversation+" to have the role", func() bool { return p.holder(t, "lead").Holder == conversation })
-		require.Equal(t, "lead", p.described(t).Role, "the role is lost in %s", conversation)
+	for _, given := range []bool{false, true} {
+		t.Run(fmt.Sprintf("from Legion=%t", given), func(t *testing.T) {
+			t.Parallel()
+			role := "lead"
+			var p *pod
+			if given {
+				role, p = legionsRole, startLegionsPod(t)
+			} else {
+				p = startPod(t, http.NotFoundHandler())
+				var said map[string]any
+				require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": role}, &said))
+			}
+			for _, conversation := range []string{hubSession, "conversation-2"} {
+				p.killProgram(t)
+				p.stop()
+				p.startAs(conversation)
+				p.begin()
+				p.startProgram(t)
+				testwait.Eventually(t, "the program to be connected", func() bool { return p.described(t).Connected })
+				began := time.Now()
+				p.awaitRole(t, role)
+				require.Less(t, time.Since(began), 20*time.Second)
+				require.Equal(t, role, p.described(t).Role, "the role is lost in %s", conversation)
+			}
+		})
 	}
 }
 
@@ -172,40 +187,108 @@ func (p *pod) holder(t *testing.T, role string) listenerwire.RoleHolder {
 	return holder
 }
 
+const legionsRole = "infra-lead"
+
+// startLegionsPod starts an agent with a role from Legion, in its first turn, and waits until it has the role.
+func startLegionsPod(t *testing.T) *pod {
+	t.Helper()
+	p := newPodAs(t, legionsRole, http.NotFoundHandler(), (*hub).begin)
+	p.awaitRole(t, legionsRole)
+	return p
+}
+
+func (p *pod) awaitRole(t *testing.T, role string) {
+	t.Helper()
+	testwait.Eventually(t, "the agent to have the role "+role, func() bool { return p.holder(t, role).Holder == p.session })
+}
+
+// passes has the program register some times. After each request it does so once more, and looks at the role.
+func (p *pod) passes(t *testing.T) {
+	t.Helper()
+	for range 3 {
+		before := p.registered(t).UpdatedAt
+		var said map[string]any
+		require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/subscribe", map[string]any{"topics": []string{team}}, &said))
+		testwait.Eventually(t, "the next registration", func() bool { return p.registered(t).UpdatedAt > before })
+	}
+}
+
+// Before the agent's task, a message that was kept for its role would take the first turn.
+func TestLegionsRoleWaitsForTheFirstTurn(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name         string
+		runs, begins bool
+	}{
+		{"which begins", false, true},
+		{"which runs already", true, false},
+		{"which never begins", false, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			began := time.Now()
+			p := newPodAs(t, legionsRole, http.NotFoundHandler(), func(h *hub) {
+				if row.runs {
+					h.begin()
+				}
+			})
+			testwait.Eventually(t, "the agent to be registered", func() bool { return p.registered(t).SessionID == hubSession })
+			if !row.runs {
+				require.Equal(t, http.StatusAccepted, p.tellRole(t, legionsRole))
+				p.passes(t)
+				require.Empty(t, p.holder(t, legionsRole).Holder)
+				_, waiting := p.texts()
+				require.Empty(t, waiting)
+			}
+			if row.begins {
+				p.begin()
+			}
+			p.awaitRole(t, legionsRole)
+			if row.runs || row.begins {
+				require.Less(t, time.Since(began), firstTurnWait)
+			} else {
+				require.GreaterOrEqual(t, time.Since(began), firstTurnWait)
+			}
+			if row.runs {
+				require.Equal(t, http.StatusOK, p.tellRole(t, legionsRole))
+			}
+			p.awaitWaiting(t, 1)
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			require.Equal(t, 1, p.turns, "the message is not in the agent's first turn")
+		})
+	}
+}
+
 // The agent slept for more than an hour, and nothing of its pod starts again.
 func TestLegionsRoleComesBackAfterALongSleep(t *testing.T) {
 	t.Parallel()
-	const role, plugin = "infra-lead", "plugin-1"
-	p := startPod(t, http.NotFoundHandler())
-	p.begin()
-	claim := func() {
-		status, answer := p.call(t, http.MethodPost, "/v1/roles/set", listenerwire.RoleSetRequest{SessionID: hubSession, Role: role, Soft: true, ClientInstanceID: plugin})
-		require.Equal(t, http.StatusOK, status, "%s", answer)
-	}
-	claim()
-	cut := func() {
-		p.wire.Cut()
-		testwait.Eventually(t, "the program to miss its connection", func() bool { return !p.described(t).Connected })
-	}
-	// A registration begins when the one before it has seen the role.
-	for range 2 {
-		before := p.registered(t).UpdatedAt
-		cut()
-		p.wire.Restore()
-		testwait.Eventually(t, "the next registration", func() bool { return p.registered(t).UpdatedAt > before })
-	}
-
-	cut()
-	require.NoError(t, p.server.ReleaseRole(role))
+	p := startLegionsPod(t)
+	before := p.holder(t, legionsRole).ClientInstanceID
+	p.wire.Cut()
+	testwait.Eventually(t, "the program to miss its connection", func() bool { return !p.described(t).Connected })
+	require.NoError(t, p.server.ReleaseRole(legionsRole))
 	p.server.EndSession(t, hubSession)
-	testwait.Eventually(t, "nobody to have the role", func() bool { return p.holder(t, role).Holder == "" })
+	testwait.Eventually(t, "nobody to have the role", func() bool { return p.holder(t, legionsRole).Holder == "" })
+	woke := time.Now()
 	p.wire.Restore()
-	testwait.Eventually(t, "the agent to have its role again", func() bool { return p.holder(t, role).Holder == hubSession })
-	require.Equal(t, http.StatusOK, p.tellRole(t, role))
+	p.awaitRole(t, legionsRole)
+	require.Less(t, time.Since(woke), 20*time.Second, "the role came only with a second look")
+	require.Equal(t, before, p.holder(t, legionsRole).ClientInstanceID)
+	require.Equal(t, http.StatusOK, p.tellRole(t, legionsRole))
 	p.awaitWaiting(t, 1)
-	// To the listener it is still the plugin's, so the plugin gets it when it asks.
-	require.Equal(t, plugin, p.holder(t, role).ClientInstanceID)
-	claim()
+}
+
+// Envoy gives a role to a second process of the session once the claim of the first was not renewed for five
+// minutes. Only a registration under the claim's own name renews it.
+func TestEachRegistrationRenewsLegionsRole(t *testing.T) {
+	t.Parallel()
+	p := startLegionsPod(t)
+	claimed := p.holder(t, legionsRole).ClaimRevision
+	p.passes(t)
+	testwait.Eventually(t, "the claim to be renewed", func() bool { return p.holder(t, legionsRole).ClaimRevision > claimed })
+	status, answer := p.call(t, http.MethodPost, "/v1/roles/set", listenerwire.RoleSetRequest{SessionID: hubSession, Role: legionsRole, Soft: true, ClientInstanceID: "second-process"})
+	require.Equal(t, http.StatusConflict, status, "%s", answer)
 }
 
 // tellRole sends a message to who has the role. The answer is 202 when nobody has it and the listener keeps it.
@@ -218,99 +301,77 @@ func (p *pod) tellRole(t *testing.T, role string) int {
 	return status
 }
 
-func TestWhichOfLegionsRolesTheProgramClaimsAgain(t *testing.T) {
+// The role from Legion stays the session's, also while another agent has it.
+func TestLegionsRoleWithAnotherAgentIsToldOnce(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name    string
-		leaving []string
-		listed  [][]string
-		between time.Duration
-		want    []string
-	}{
-		{"one that the listener lost, and not at once when it goes again", nil, [][]string{{"lead"}, {}, {}, {}}, givenBack, []string{"lead"}},
-		{"none in the moment in which the plugin gives it back", nil, [][]string{{"lead"}, {}, {}}, 0, nil},
-		{"not the earlier one of two", nil, [][]string{{"lead"}, {"second"}, {}, {}}, givenBack, []string{"second"}},
-		{"none that the agent gave back", []string{contracts.RoleTopicPrefix + "lead"}, [][]string{{"lead"}, {}, {}}, givenBack, nil},
-	} {
+	var holder string
+	state := t.TempDir()
+	start := func() (*link, *[]Message) {
+		l, told := startLink(t, state, func(path string, body map[string]any) (int, any) {
+			switch path {
+			case "/v1/roles/lead":
+				return http.StatusOK, listenerwire.RoleHolder{Role: "lead", Holder: holder, ClientInstanceID: ownInstance}
+			case "/v1/roles/set":
+				if holder != "" {
+					return http.StatusConflict, listenerwire.RoleRefusal{Error: "held", Holder: holder}
+				}
+				require.Equal(t, true, body["soft"])
+				holder = ownSession
+			}
+			return http.StatusOK, registeredAnswer()
+		})
+		l.Role = "lead"
+		return l, told
+	}
+	l, told := start()
+	for lost := range 2 {
+		holder = ""
+		require.NoError(t, l.register(t.Context()))
+		require.Equal(t, ownSession, holder)
+		require.Len(t, *told, lost)
+		holder = "session-2"
+		for range 2 {
+			require.NoError(t, l.register(t.Context()))
+		}
+		require.Len(t, *told, lost+1)
+		require.True(t, (*told)[lost].Quiet)
+		require.Contains(t, text((*told)[lost]), "lead is held by session session-2")
+		require.Empty(t, l.describe(t.Context()).Role)
+	}
+	again, told := start()
+	require.NoError(t, again.register(t.Context()))
+	require.Empty(t, *told, "a restart tells it again")
+	holder = ""
+	require.NoError(t, again.register(t.Context()))
+	require.Equal(t, ownSession, holder)
+}
+
+// A new pod can start while Envoy still sees the one before it. The agent lost nothing then.
+func TestLegionsRoleThatTheReplacedOneStillHas(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, session string }{{"the same session", ownSession}, {"an earlier session", "session-0"}} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			var now, claimed []string
-			l, told := startLink(t, t.TempDir(), func(path string, body map[string]any) (int, any) {
-				switch path {
-				case "/v1/interests/subscribe":
-					return http.StatusOK, registeredAnswer()
-				case "/v1/interests/unsubscribe":
-					return http.StatusOK, listenerwire.UnsubscribeResponse{}
-				case "/v1/registry/" + ownSession:
-					return http.StatusOK, listenerwire.SessionInfo{SessionID: ownSession, Roles: now}
-				case "/v1/roles/set":
-					claimed = append(claimed, body["role"].(string))
-					require.Equal(t, "plugin-1", body["client_instance_id"])
-					return http.StatusOK, registeredAnswer()
+			held := true
+			l, told := startLink(t, t.TempDir(), func(path string, _ map[string]any) (int, any) {
+				switch {
+				case path == "/v1/roles/lead":
+					return http.StatusOK, listenerwire.RoleHolder{Role: "lead", Holder: row.session, ClientInstanceID: "instance-0"}
+				case path == "/v1/roles/set" && held:
+					return http.StatusConflict, listenerwire.RoleRefusal{Error: "held", Holder: row.session}
 				}
-				if role := strings.TrimPrefix(path, "/v1/roles/"); slices.Contains(now, role) {
-					return http.StatusOK, listenerwire.RoleHolder{Role: role, Holder: ownSession, ClientInstanceID: "plugin-1"}
-				}
-				return http.StatusNotFound, listenerwire.APIError{Error: "nobody has it"}
+				return http.StatusOK, registeredAnswer()
 			})
-			require.NoError(t, l.change(func(a *asked) { a.Leaving = row.leaving }))
-			for _, now = range row.listed {
-				_ = l.register(t.Context())
-				if !l.missing.IsZero() {
-					l.missing = l.missing.Add(-row.between)
-				}
+			l.Role = "lead"
+			for range 2 {
+				require.ErrorContains(t, l.register(t.Context()), "lead is held", "the role is not asked for again soon")
 			}
-			require.Equal(t, row.want, claimed)
+			held = false
+			require.NoError(t, l.register(t.Context()))
+			require.Equal(t, ownSession, l.wants().Session)
 			require.Empty(t, *told)
 		})
 	}
-}
-
-// Under another name than the plugin's, a claim would keep the plugin from the role at its next start.
-func TestLegionsRoleIsNotClaimedWithoutThePluginsName(t *testing.T) {
-	t.Parallel()
-	roles, away, claims := []string{"lead"}, http.StatusServiceUnavailable, 0
-	l, told := startLink(t, t.TempDir(), func(path string, _ map[string]any) (int, any) {
-		switch path {
-		case "/v1/registry/" + ownSession:
-			return http.StatusOK, listenerwire.SessionInfo{SessionID: ownSession, Roles: roles}
-		case "/v1/roles/lead":
-			return away, listenerwire.APIError{Error: "away"}
-		case "/v1/roles/set":
-			claims++
-		}
-		return http.StatusOK, registeredAnswer()
-	})
-	require.ErrorContains(t, l.register(t.Context()), "away")
-	roles, away = nil, http.StatusNotFound
-	require.NoError(t, l.register(t.Context()))
-	require.Zero(t, claims)
-	require.Empty(t, *told)
-}
-
-func TestLegionsRoleWithAnotherAgentIsToldOnce(t *testing.T) {
-	t.Parallel()
-	roles, holder := []string{"lead"}, ownSession
-	l, told := startLink(t, t.TempDir(), func(path string, _ map[string]any) (int, any) {
-		switch path {
-		case "/v1/registry/" + ownSession:
-			return http.StatusOK, listenerwire.SessionInfo{SessionID: ownSession, Roles: roles}
-		case "/v1/roles/lead":
-			return http.StatusOK, listenerwire.RoleHolder{Role: "lead", Holder: holder, ClientInstanceID: "plugin-1"}
-		case "/v1/roles/set":
-			return http.StatusConflict, listenerwire.RoleRefusal{Error: "held", Holder: holder}
-		}
-		return http.StatusOK, registeredAnswer()
-	})
-	require.NoError(t, l.register(t.Context()))
-	require.Empty(t, *told)
-	roles, holder = nil, "session-2"
-	for range 2 {
-		require.NoError(t, l.register(t.Context()))
-	}
-	require.Len(t, *told, 1)
-	require.True(t, (*told)[0].Quiet)
-	require.Contains(t, text((*told)[0]), "lead is held by session session-2")
 }
 
 // Without it, an agent that is registered could not send until the next try.
@@ -642,17 +703,16 @@ func TestTheIntentOfARoleIsOnTheDiskBeforeTheClaim(t *testing.T) {
 // Legion's role stays, also when the agent asks for it again and then for another one.
 func TestTheRoleThatLegionGaveStays(t *testing.T) {
 	t.Parallel()
-	p := startPod(t, http.NotFoundHandler())
-	status, answer := p.call(t, http.MethodPost, "/v1/roles/set", listenerwire.RoleSetRequest{SessionID: hubSession, Role: "infra-lead"})
-	require.Equal(t, http.StatusOK, status, "%s", answer)
-	for _, same := range []string{"infra-lead", "_.infra-lead"} {
+	p := startLegionsPod(t)
+	for _, same := range []string{legionsRole, "_." + legionsRole} {
 		var said map[string]any
 		require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": same}, &said))
-		require.Equal(t, "infra-lead", said["role"])
+		require.Equal(t, legionsRole, said["role"])
 		require.Equal(t, http.StatusConflict, p.ask(t, http.MethodPost, "/role", map[string]any{"role": "other"}, &said))
 		require.Equal(t, "role_fixed", said["code"])
 	}
-	require.Equal(t, []string{"infra-lead"}, p.registered(t).Roles)
+	require.Equal(t, []string{legionsRole}, p.registered(t).Roles)
+	require.Equal(t, legionsRole, p.described(t).Role)
 }
 
 func TestANewConversationTakesTheRoleOver(t *testing.T) {
