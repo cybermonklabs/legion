@@ -114,7 +114,7 @@ func (b *Batch) Send(ctx context.Context, sender BatchSender, batch *pgx.Batch) 
 	var last *attempt
 	for _, q := range batch.QueuedQueries {
 		if k := b.keys[q]; k != nil {
-			last = &k.attempt
+			last, held = &k.attempt, callbacks
 			continue
 		}
 		a := b.takes[q]
@@ -305,7 +305,7 @@ func (p *sentPart) end(state *connection, err error) {
 		for _, a := range p.attempts {
 			a.cancel(state)
 		}
-		for _, k := range p.answers {
+		for _, k := range p.keys {
 			k.attempt.cancel(state)
 		}
 		return

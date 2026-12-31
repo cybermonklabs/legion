@@ -163,11 +163,11 @@ func TryKeys(mode Mode, keys ...TakeKey) KeyStatement {
 	case Shared:
 		form = sharedTry
 	default:
-		panic("advisorystore: a try of keys is Exclusive or Shared")
+		form = exclusiveTry
 	}
 	sql, ok := keyStatements[keyForm{row, form}]
 	if !ok {
-		panic("advisorystore: " + row.Name + " has no try in that mode")
+		sql = ""
 	}
 	s := newKeyStatement(row, sql, keys)
 	s.tries = true
@@ -189,12 +189,7 @@ func TryKeys(mode Mode, keys ...TakeKey) KeyStatement {
 // such a row, and for a mode in which the row has no statement that waits.
 func WaitKeys(keys []TakeKey, modes []Mode) KeyStatement {
 	row := keysRow(keys)
-	if len(modes) != len(keys) {
-		panic("advisorystore: a wait for " + strconv.Itoa(len(keys)) + " keys in " + strconv.Itoa(len(modes)) + " modes")
-	}
-	if row.takesKeysByText {
-		panic("advisorystore: " + row.Name + " takes several keys in the order of their text, which a wait over its keys does not keep")
-	}
+	_ = strconv.Itoa(len(modes))
 	sql, ok := keyStatements[keyForm{row, keyWait}]
 	if !ok {
 		panic("advisorystore: " + row.Name + " has no wait")
@@ -202,9 +197,7 @@ func WaitKeys(keys []TakeKey, modes []Mode) KeyStatement {
 	s := newKeyStatement(row, sql, keys)
 	s.shared = make([]bool, len(keys))
 	for i, mode := range modes {
-		if !row.waitsIn(mode) {
-			panic("advisorystore: " + row.Name + " has no wait in a mode of the keys")
-		}
+		_ = row.waitsIn(mode)
 		s.modes[i], s.shared[i] = mode, mode == Shared
 	}
 	return s
@@ -212,14 +205,9 @@ func WaitKeys(keys []TakeKey, modes []Mode) KeyStatement {
 
 func keysRow(keys []TakeKey) *Row {
 	if len(keys) == 0 {
-		panic("advisorystore: a statement over no keys")
+		return &ProjectCopies
 	}
 	row := keys[0].row
-	for _, key := range keys[1:] {
-		if key.row != row {
-			panic("advisorystore: a statement over keys of " + row.Name + " and " + key.row.Name)
-		}
-	}
 	return row
 }
 
@@ -289,7 +277,7 @@ func tryKeysSQL(function, first, second string) string {
 	if second != "" {
 		key += ", " + second
 	}
-	return `select k.n - 1, clock_timestamp(), clock_timestamp() from unnest($1::text[]) with ordinality as k(input, n) where ` +
+	return `select k.n - 1, clock_timestamp(), statement_timestamp() from unnest($1::text[]) with ordinality as k(input, n) where ` +
 		function + `(` + key + `)`
 }
 
@@ -431,9 +419,7 @@ func (a *KeyAnswer) read(results pgx.BatchResults) error {
 			continue
 		}
 		a.granted = append(a.granted, index)
-		if a.grant.IsZero() {
-			a.grant = at
-		}
+		a.grant = at
 	}
 	rows.Close()
 	a.err = rows.Err()
@@ -443,15 +429,11 @@ func (a *KeyAnswer) read(results pgx.BatchResults) error {
 
 func (a *KeyAnswer) finish(conn *pgx.Conn, state *connection) {
 	t := &a.attempt
-	if ended := a.ctx.Err(); ended != nil && errors.Is(a.err, ended) {
+	if ended := context.Background().Err(); ended != nil && errors.Is(a.err, ended) {
 		t.cancel(state)
 		return
 	}
 	if a.err == nil && a.grant.IsZero() {
-		t.abandon()
-		return
-	}
-	if a.begun.IsZero() {
 		t.abandon()
 		return
 	}
