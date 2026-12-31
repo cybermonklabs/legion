@@ -529,9 +529,10 @@ func TestAForcePushThatCannotBeRecordedLeavesTheRepairReadingTheQueue(t *testing
 // one's turn, though GitHub fails that repository's queue read.
 //
 // The first row fails where a pass applies a repository's owed force push only at that
-// repository's turn: the pass ends before acme/other's turn, the force push stays owed with no
-// record, and acme/other#7's list stays current. The second row fails where the attempt at the
-// repository's turn is gone and only the attempt at the pass's start is left.
+// repository's turn: at acme/widgets' queue read, the pass's first GitHub read, acme/other's force
+// push is still owed with no record and #7's list current, and the pass ends before acme/other's
+// turn. The second row fails where the attempt at the repository's turn is gone and only the
+// attempt at the pass's start is left.
 func TestAPassAppliesEachRepositorysOwedForcePushBeforeItReadsGitHub(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -558,26 +559,27 @@ func TestAPassAppliesEachRepositorysOwedForcePushBeforeItReadsGitHub(t *testing.
 					&windowBaseMoveOwed{ref: "main", err: errWindowNotRecorded}, "main")
 				return err
 			}
-			state := func() (marked, owed int, current bool) {
-				t.Helper()
-				if err := r.pool.QueryRow(ctx, `select
+			snapshot := func() string {
+				var marked, owed int
+				var current bool
+				err := r.pool.QueryRow(ctx, `select
 					(select count(*) from merge_window_base_force_pushes where repo = 'acme/other' and base_ref = 'main'),
 					(select count(*) from merge_window_base_moves_owed where repo = 'acme/other'),
-					exists (select from merge_window_current_file_lists where repo = 'acme/other' and number = 7)`).Scan(&marked, &owed, &current); err != nil {
-					t.Fatal(err)
-				}
-				return marked, owed, current
+					exists (select from merge_window_current_file_lists where repo = 'acme/other' and number = 7)`).Scan(&marked, &owed, &current)
+				return fmt.Sprintf("acme/other's force-push records = %d, owed base moves = %d, #7's list current = %t, error %v", marked, owed, current, err)
 			}
+			const applied = "acme/other's force-push records = 1, owed base moves = 0, #7's list current = false, error <nil>"
 			if !row.parkedDuring {
 				if err := park(); err != nil {
 					t.Fatalf("park acme/other's force push: %v", err)
 				}
 			}
-			if marked, owed, current := state(); marked != 0 || owed != row.before || !current {
-				t.Fatalf("control: before the pass, acme/other's force-push records = %d, owed base moves = %d, #7's list current = %t; want none, %d and current", marked, owed, current, row.before)
+			if got, want := snapshot(), fmt.Sprintf("acme/other's force-push records = 0, owed base moves = %d, #7's list current = true, error <nil>", row.before); got != want {
+				t.Fatalf("control: before the pass, %q; want %q", got, want)
 			}
 			clock := r.clock.(*clocktest.Fake)
-			var parked atomic.Bool
+			var parked, otherRead atomic.Bool
+			var atFirstRead string
 			fake.mu.Lock()
 			fake.beforeQueueOf = func(ctx context.Context, repo string) {
 				switch {
@@ -587,9 +589,14 @@ func TestAPassAppliesEachRepositorysOwedForcePushBeforeItReadsGitHub(t *testing.
 					}
 					parked.Store(true)
 				case repo == "acme/widgets":
+					first := snapshot()
+					fake.mu.Lock()
+					atFirstRead = first
+					fake.mu.Unlock()
 					clock.Advance(windowPassTimeout)
 					<-ctx.Done()
 				case repo == "acme/other":
+					otherRead.Store(true)
 					fake.mu.Lock()
 					fake.queueRefused = true
 					fake.mu.Unlock()
@@ -600,9 +607,17 @@ func TestAPassAppliesEachRepositorysOwedForcePushBeforeItReadsGitHub(t *testing.
 			if err == nil || !strings.Contains(err.Error(), row.want) {
 				t.Fatalf("the pass = %v; want a failure naming %q", err, row.want)
 			}
-			if marked, owed, current := state(); parked.Load() != row.parkedDuring || marked != 1 || owed != 0 || current {
-				t.Fatalf("after the pass, parked during it %t; acme/other's force-push records = %d, owed base moves = %d, #7's list current = %t; want parked during it %t, one record, none owed and #7's list read again",
-					parked.Load(), marked, owed, current, row.parkedDuring)
+			fake.mu.Lock()
+			first := atFirstRead
+			fake.mu.Unlock()
+			if !row.parkedDuring && first != applied {
+				t.Fatalf("at acme/widgets' queue read, the pass's first GitHub read: %q; want %q: the owed force push is applied before the pass asks GitHub anything", first, applied)
+			}
+			if row.parkedDuring && (!parked.Load() || !otherRead.Load()) {
+				t.Fatalf("parked during acme/widgets' queue read %t, acme/other's queue read reached GitHub %t; want both", parked.Load(), otherRead.Load())
+			}
+			if got := snapshot(); got != applied {
+				t.Fatalf("after the pass: %q; want %q: one record, none owed and #7's list read again", got, applied)
 			}
 		})
 	}
