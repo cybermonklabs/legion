@@ -177,7 +177,8 @@ export function fitOutput(
   pictures: readonly string[],
   kept: readonly string[],
   limit: number,
-  writeFull: (full: string) => string
+  writeFull: (full: string) => string,
+  closing?: string
 ): string {
   const whole = [text, ...pictures, ...kept].join("\n");
   if (whole.length <= limit) return whole;
@@ -185,13 +186,14 @@ export function fitOutput(
   const marker = `(the full result, ${full.length} characters: ${writeFull(full)})`;
   const droppedLine = (left: number): string =>
     `(${left} more picture line${left === 1 ? "" : "s"} left out: see the full result)`;
-  const keptLength = kept.reduce((sum, line) => sum + line.length + 1, 0);
+  const last = closing === undefined ? kept : [closing, ...kept];
+  const lastLength = last.reduce((sum, line) => sum + line.length + 1, 0);
   let pictureLength = pictures.reduce((sum, line) => sum + line.length + 1, 0);
   let shown = pictures.length;
   const tailLength = (): number => {
     const left = pictures.length - shown;
     return (
-      marker.length + pictureLength + (left === 0 ? 0 : droppedLine(left).length + 1) + keptLength
+      marker.length + pictureLength + (left === 0 ? 0 : droppedLine(left).length + 1) + lastLength
     );
   };
   while (shown > 0 && tailLength() + 1 > limit) {
@@ -203,7 +205,7 @@ export function fitOutput(
     marker,
     ...pictures.slice(0, shown),
     ...(left === 0 ? [] : [droppedLine(left)]),
-    ...kept,
+    ...last,
   ].join("\n");
   const room = limit - after.length - 1;
   return room >= 0 ? `${text.slice(0, room)}\n${after}` : after.slice(0, limit);
@@ -670,6 +672,7 @@ export async function runDispatchCli(
   }
   const { tool, args } = parsed;
   let text: string;
+  let closing: string | undefined;
   let body: Uint8Array | undefined;
   const pictures: string[] = [];
   const notes: string[] = [];
@@ -698,6 +701,7 @@ export async function runDispatchCli(
       },
     });
     text = result.text;
+    closing = result.closing;
     body = result.body;
     for (const warning of result.warnings ?? []) {
       io.stderr(`${warning}\n`);
@@ -768,7 +772,8 @@ export async function runDispatchCli(
       (host === "claude" || host === "codex") && !machineReadable
         ? CLAUDE_OUTPUT_MAX
         : Number.POSITIVE_INFINITY,
-      writeFull
+      writeFull,
+      closing
     )
   );
   return code;

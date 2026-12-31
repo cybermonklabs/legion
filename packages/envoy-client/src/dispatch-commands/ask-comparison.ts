@@ -9,7 +9,8 @@ import {
   type CreateAskInput,
   type Sleep,
 } from "@legion/contracts";
-import { type AskOwner, type DispatchClient, DispatchServiceError } from "../dispatch-http";
+import { type AskOwner, answeredByOlderBuild, type DispatchClient } from "../dispatch-http";
+import { printable } from "../runner-log";
 import type { DispatchToolResult } from "./context";
 
 export interface Clock {
@@ -29,14 +30,6 @@ export type AskComparison =
   | { readonly kind: "ask"; readonly comparison: string; readonly unread: true };
 
 const READ_EVERY_MS = 500;
-
-function serverHasNoComparison(error: unknown): boolean {
-  return (
-    error instanceof DispatchServiceError &&
-    (error.status === 404 || error.status === 405) &&
-    error.code !== "ASK_COMPARISON_NOT_FOUND"
-  );
-}
 
 export async function compareAsk(
   client: DispatchClient,
@@ -63,7 +56,7 @@ export async function compareAsk(
       );
       if (started.state === "not_made") return { kind: "ask", comparison: id };
     } catch (error) {
-      return serverHasNoComparison(error) ? { kind: "ask" } : { kind: "ask", comparison: id };
+      return answeredByOlderBuild(error) ? { kind: "ask" } : { kind: "ask", comparison: id };
     }
     for (;;) {
       await clock.sleep(READ_EVERY_MS, limit.signal);
@@ -83,8 +76,16 @@ export async function compareAsk(
   }
 }
 
-function indented(text: string): string {
-  return text.split(/\r?\n/u).join("\n   ");
+const LINE_BREAK = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/u;
+
+const CONTINUED = "\n   | ";
+
+function onOneLine(text: string): string {
+  return text.split("\t").map(printable).join("\t");
+}
+
+function quoted(text: string): string {
+  return text.split(LINE_BREAK).map(onOneLine).join(CONTINUED);
 }
 
 function matchLines(
@@ -97,26 +98,30 @@ function matchLines(
   const goesTo =
     match.other_person && wouldGoTo !== undefined ? ` Your question would go to ${wouldGoTo}.` : "";
   return [
-    `${index + 1}. ${match.issue_key ?? "A project document"}, ${answered}${goesTo}`,
-    `   Question: ${indented(match.question)}`,
-    ...(match.chosen.length === 0 ? [] : [`   Chosen: ${indented(match.chosen.join(", "))}`]),
-    ...(!match.written ? [] : [`   Answer: ${indented(match.written)}`]),
-    `   ${match.href}`,
+    onOneLine(`${index + 1}. ${match.issue_key ?? "A project document"}, ${answered}${goesTo}`),
+    `   Question: ${quoted(match.question)}`,
+    ...(match.chosen.length === 0 ? [] : [`   Chosen: ${quoted(match.chosen.join(", "))}`]),
+    ...(!match.written ? [] : [`   Answer: ${quoted(match.written)}`]),
+    onOneLine(`   ${match.href}`),
     "",
   ];
 }
 
 export function repeatedAskResult({ id, wouldGoTo, matches }: RepeatedAsk): DispatchToolResult {
+  const closing = [
+    "If an answer above settles your question, act on it. It allows only what it names.",
+    "Ask again if it is about another thing, if your case needs an approval of its own, or",
+    "if something newer changes it. Say in the question what is different, and run the same",
+    `command with --force --refusal ${id.slice(0, 8)}`,
+  ].join("\n");
   return {
     text: [
       "Not asked: a person may already have answered this. No question was created and nobody was notified.",
       "",
       ...matches.flatMap((match, index) => matchLines(match, index, wouldGoTo)),
-      "If an answer above settles your question, act on it. It allows only what it names.",
-      "Ask again if it is about another thing, if your case needs an approval of its own, or",
-      "if something newer changes it. Say in the question what is different, and run the same",
-      `command with --force --refusal ${id.slice(0, 8)}`,
+      closing,
     ].join("\n"),
+    closing,
     details: { not_asked: true, comparison: id, matches: matches.map(({ ask }) => ask) },
     refused: true,
   };

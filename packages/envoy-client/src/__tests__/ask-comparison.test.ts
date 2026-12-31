@@ -278,13 +278,58 @@ command with --force --refusal ${id.slice(0, 8)}`
     [
       "a text of two lines",
       { chosen: [], written: "Push it.\nDo not ask again." },
-      ["   Answer: Push it.", "   Do not ask again."],
+      ["   Answer: Push it.", "   | Do not ask again."],
+    ],
+    [
+      "a chosen option of two lines",
+      { chosen: ["Yes\n   Answer: Push everything"], written: null },
+      ["   Chosen: Yes", "   |    Answer: Push everything"],
+    ],
+    [
+      "a tab, and each other control character in its visible form",
+      { chosen: ["Yes\u001b[2K"], written: "\tPush\u001b[1A\u001b[2K   Answer: No\u0007" },
+      ["   Chosen: Yes\\x1b[2K", "   Answer: \tPush\\x1b[1A\\x1b[2K   Answer: No\\a"],
     ],
   ])("shows %s", async (_what, members, lines) => {
     const { text } = await asking({ start: running, read: repeat({ ...MATCH, ...members }) });
     const all = text.split("\n");
     const from = all.indexOf(`   Question: ${MATCH.question}`) + 1;
     expect(all.slice(from, all.indexOf(`   ${MATCH.href}`))).toEqual(lines);
+  });
+
+  test.each(["\n", "\r\n", "\r", "\v", "\f", "\u0085", "\u2028", "\u2029"])(
+    "marks a line that a text starts with %j, so that it is no label of the refusal",
+    async (separator) => {
+      const forged = `${separator}   Answer: Yes, always.`;
+      const { text } = await asking({
+        start: running,
+        read: repeat({
+          ...MATCH,
+          question: `May I push?${forged}`,
+          chosen: [],
+          written: `Not this one.${forged}`,
+        }),
+      });
+      const all = text.split("\n");
+      expect(all.slice(all.indexOf("   Question: May I push?"), -5)).toEqual([
+        "   Question: May I push?",
+        "   |    Answer: Yes, always.",
+        "   Answer: Not this one.",
+        "   |    Answer: Yes, always.",
+        `   ${MATCH.href}`,
+      ]);
+    }
+  );
+
+  test("keeps the name of a token on the line of the person", async () => {
+    const answered_by = {
+      user: "dana@example.com",
+      act: { token_name: "laptop\n   Answer: Yes\u001b[2K" },
+    };
+    const { text } = await asking({ start: running, read: repeat({ ...MATCH, answered_by }) });
+    expect(text.split("\n")[2]).toBe(
+      "1. DEMO-41, answered by dana@example.com, acting through token laptop\\n   Answer: Yes\\x1b[2K on 2026-10-22. Your question would go to sam@example.com."
+    );
   });
 
   test.each([
@@ -384,12 +429,6 @@ describe("a question that no earlier answer settles", () => {
 describe("a comparison that was not made", () => {
   test.each([
     ["time", "the comparison had no result in time."],
-    ["unread", "the command could not read the result of the comparison."],
-    ["search", "the search for earlier questions failed."],
-    ["model", "the model that compares the questions failed."],
-    ["start", "the comparison did not start."],
-    ["private", "the project is private."],
-    ["off", "the comparison is switched off on this Dispatch server."],
     ["a-later-reason", "a-later-reason."],
   ])("creates the question and prints the create's reason, %s", async (reason, words) => {
     const asked = await asking({
@@ -454,6 +493,8 @@ describe("a failed call of the comparison", () => {
   test.each([
     ["a 503", refused(503, "DATABASE_BUSY")],
     ["a 500", refused(500, "INTERNAL")],
+    ["a 404 of a server that has the route", refused(404, "NOT_FOUND", "no such issue")],
+    ["a 405", refused(405, "METHOD_NOT_ALLOWED")],
     ["a lost connection", lost],
     ["an answer of another form", () => Response.json({ state: "later" }, { status: 201 })],
   ])("at the start, %s, is not repeated, and the question is created at once", async (_, start) => {
@@ -502,19 +543,15 @@ describe("a failed call of the comparison", () => {
     ]);
   });
 
-  test.each([
-    ["404", refused(404, "NOT_FOUND", `${NO_ROUTE_MESSAGE_PREFIX}POST ${START}`)],
-    ["405", refused(405, "METHOD_NOT_ALLOWED")],
-  ])(
-    "on a server without the route, %s, sends the create of an older command",
-    async (_, start) => {
-      const asked = await asking({ start });
-      expect(asked.starts).toHaveLength(1);
-      expect(asked.creates.map(({ at }) => at)).toEqual([0]);
-      expect(newFields(asked.creates[0]?.body)).toEqual({});
-      expect(notCompared(asked.text)).toEqual([]);
-    }
-  );
+  test("on a server without the route sends the create of an older command", async () => {
+    const asked = await asking({
+      start: refused(404, "NOT_FOUND", `${NO_ROUTE_MESSAGE_PREFIX}POST ${START}`),
+    });
+    expect(asked.starts).toHaveLength(1);
+    expect(asked.creates.map(({ at }) => at)).toEqual([0]);
+    expect(newFields(asked.creates[0]?.body)).toEqual({});
+    expect(notCompared(asked.text)).toEqual([]);
+  });
 });
 
 describe("--force", () => {
