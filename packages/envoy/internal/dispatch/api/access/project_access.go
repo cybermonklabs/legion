@@ -177,7 +177,10 @@ func (s *Server) writeProjectAccessPerson(w http.ResponseWriter, r *http.Request
 	answer, ok := s.writeProjectAccess(w, r, by, removed, func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error) {
 		if !remove {
 			answer, event, err := access.AddPrincipal(ctx, tx, s.Deps.Events, key, access.PrincipalPerson, person, by)
-			return answer, []model.Event{event}, err
+			if err != nil || event.ID == 0 {
+				return answer, nil, err
+			}
+			return answer, []model.Event{event}, nil
 		}
 		owes, err := access.RemovalOwes(ctx, tx, key, person)
 		if err != nil {

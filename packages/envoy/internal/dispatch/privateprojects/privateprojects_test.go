@@ -205,7 +205,8 @@ var (
 )
 
 // A person's switch to private is awaited until the bucket holds the key of that very switch: not
-// while the key of an earlier one stands, and an error where no pass writes it in time.
+// while the key of an earlier one stands, and an error where no pass writes it in time. The same
+// switch sent again after that error stores none of its own, and its wait ends on the first one's key.
 func TestASwitchIsAwaitedUntilItsKeyStands(t *testing.T) {
 	r := newRig(t, dispatchAnswer())
 	r.provision(t)
@@ -215,10 +216,13 @@ func TestASwitchIsAwaitedUntilItsKeyStands(t *testing.T) {
 	start(t, writer)
 	r.awaitKeys(t, "PRIV")
 
-	r.setVisibility(t, "PRIV", "private")
+	require.NoError(t, switchTo(t.Context(), r.database, "PRIV", "public", "private"))
 	writer.listWait = 200 * time.Millisecond
 	require.Equal(t, notListed, testwait.Receive(t, "the wait whose key is the switch before's", await(t, writer, "PRIV")))
 
+	first := r.newestRow(t, "PRIV")
+	r.setVisibility(t, "PRIV", "private")
+	require.Equal(t, first, r.newestRow(t, "PRIV"), "the newest switch after the same one was sent again")
 	writer.listWait = time.Minute
 	listed := await(t, writer, "PRIV")
 	if ended, early := testwait.Within(listed, 200*time.Millisecond); early {
@@ -226,7 +230,7 @@ func TestASwitchIsAwaitedUntilItsKeyStands(t *testing.T) {
 	}
 	wake <- struct{}{}
 	require.Equal(t, listedPrivate, testwait.Receive(t, "the wait to end once the key stands", listed))
-	require.Equal(t, r.newestRow(t, "PRIV"), r.value(t, "PRIV"))
+	require.Equal(t, first, r.value(t, "PRIV"))
 
 	require.NoError(t, r.admin.DeleteKeyValue(topology.PrivateProjectsBucket))
 	r.setVisibility(t, "PUB", "private")
