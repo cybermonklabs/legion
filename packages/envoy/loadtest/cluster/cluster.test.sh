@@ -1652,6 +1652,10 @@ case $verb in
       *"current_setting('log_parameter_max_length')"*)
         if [ -f "$FAKE_DIR/log-parameters-off" ] && [[ " $c " != *" -d ${FAKE_LOG_PARAMETERS_KEPT:-none} "* ]]; then echo '0 0'; else echo '1kB 1kB'; fi
         ;;
+      # The issue whose repository a seed's copy loses, and the one loadgen would stage for, which is
+      # the same unless FAKE_ATTRIBUTION_GIVEN or FAKE_ATTRIBUTION_STAGED (each may be empty) says so.
+      *"update issues set repo = null"*) [ -z "${FAKE_ATTRIBUTION_GIVEN-LGA-1}" ] || echo "${FAKE_ATTRIBUTION_GIVEN-LGA-1}" ;;
+      *"with recursive subjects as (select key from issues)"*) [ -z "${FAKE_ATTRIBUTION_STAGED-LGA-1}" ] || echo "${FAKE_ATTRIBUTION_STAGED-LGA-1}" ;;
       psql* | "env PGOPTIONS=-c statement_timeout=0 psql "*) ;;
       *cpuinfo*) printf 'model name\t: Fake CPU @ 2.00GHz\n' ;;
       # Dispatch's container keeps its 16-core limit; Postgres's reads FAKE_DIR/cpu.max.
@@ -2679,7 +2683,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
   FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL \
-  FAKE_HEALTHZ_COMMIT FAKE_HEALTHZ_OUTBOX FAKE_HEALTHZ_NO_OUTBOX FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_SETTINGS_OMIT \
+  FAKE_HEALTHZ_COMMIT FAKE_HEALTHZ_OUTBOX FAKE_HEALTHZ_NO_OUTBOX FAKE_ATTRIBUTION_GIVEN FAKE_ATTRIBUTION_STAGED FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_SETTINGS_OMIT \
   FAKE_NO_PROBE_PROJECTS FAKE_PRIVATE_PROJECT FAKE_RANK_DEPLOYMENT FAKE_RANK_CLONE_FAILS FAKE_RANK_LOCK_LOST FAKE_RANK_LOG_LOST FAKE_LOG_PARAMETERS_KEPT FAKE_PG_LOG_SHORT FAKE_PG_SESSIONS FAKE_EXEC_RAW \
   FAKE_SCRUB_PROJECTS FAKE_SCRUB_RULES_CHANGED
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
@@ -7882,7 +7886,7 @@ seed_fake_args=(--github-fake sample --github-fake-image "ghcr.io/cybermonklabs/
 
 part_tenfold_seed() {
 
-local envimg oldimg mix_args incluster_args seed_fake_args bad seed_flags flags run_dir created seedfin_at mult_at run_at created_at trigger_at
+local envimg oldimg mix_args incluster_args seed_fake_args bad seed_flags flags run_dir created seedfin_at mult_at run_at created_at trigger_at heads_at given_at served_at asked_at
 tenfold_seed_setup
 
 reset_fake
@@ -7939,6 +7943,14 @@ run_at=$(grep -n -m1 'run -source mix' "$fake/kubectl.log" | cut -d: -f1)
   fail "tenfold --seed's order is not the seed, the copy, replay-mix (kubectl.log lines $seedfin_at, $mult_at, $run_at)"
 grep '^replay-mix-ts ' "$fake/runner-starts" | grep -qF -- ' -attribution-stage 120 -attribution-repos cybermonklabs/legion,theorem-labs/agent-infra ' ||
   fail "tenfold --seed's replay does not stage the attribution pass as its window opens: $(grep '^replay-mix-ts ' "$fake/runner-starts")"
+heads_at=$(grep -n -m1 ' sh pr-heads ' "$fake/kubectl.log" | cut -d: -f1)
+given_at=$(grep -n -m1 'update issues set repo = null' "$fake/kubectl.log" | cut -d: -f1)
+served_at=$(awk -v from="${given_at:-0}" 'NR > from && /rollout status deployment\/dispatch( |$)/ { print NR; exit }' "$fake/kubectl.log")
+asked_at=$(grep -n -m1 'with recursive subjects as (select key from issues)' "$fake/kubectl.log" | cut -d: -f1)
+{ [ -n "$heads_at" ] && [ -n "$given_at" ] && [ -n "$served_at" ] && [ -n "$asked_at" ] &&
+  ((heads_at < given_at && given_at < served_at && served_at < asked_at && asked_at < run_at)); } ||
+  fail "tenfold --seed did not take the repository from one issue between loadgen pr-heads and Dispatch's start, and ask for it before the replay (kubectl.log: heads $heads_at, taken $given_at, Dispatch $served_at, asked $asked_at, replay $run_at)"
+[ "$(jq -r .attribution_issue "$run_dir/state.json")" = LGA-1 ] || fail "state.json does not name the issue the staged pull requests credit"
 visibility_before_the_run public "tenfold --seed"
 grep -q 'create database dispatch template dispatch_seed' "$fake/kubectl.log" || fail "tenfold --seed did not make database dispatch again from the seed"
 created_at=$(awk '/create database dispatch template dispatch_seed/ { print NR; exit }' "$fake/kubectl.log")
@@ -8022,7 +8034,7 @@ pass "in-cluster tenfold --seed runs up, the seed (loadgen seed, seed-refs, seed
 
 part_tenfold_seed_stops() {
 
-local envimg oldimg mix_args incluster_args seed_fake_args
+local envimg oldimg mix_args incluster_args seed_fake_args attribution_case attribution_name attribution_env attribution_words held_pid
 tenfold_seed_setup
 export FAKE_FAST_SLEEP=$replay_fast_sleep FAKE_COPY_SOURCE=seed
 export "${pod_dsn_env[@]}"
@@ -8036,6 +8048,40 @@ grep -qF 'tenfold: exiting with status 143; tearing run' "$tmp/out" || fail "ten
 ! grep -q '^seed-refs ' "$fake/runner-starts" || fail "tenfold went on to loadgen seed-refs after the TERM"
 [ ! -f "$fake/lock.json" ] || fail "tenfold --seed stopped by a TERM did not run down (the lock is still there)"
 pass "a TERM mid-seed ends tenfold with 143, starts nothing after the seed, and tears the run down"
+
+for attribution_case in "given|FAKE_ATTRIBUTION_GIVEN=|holds no issue whose repository can be taken" \
+  "none|FAKE_ATTRIBUTION_STAGED=|holds no issue of no repository, so the run could stage no attribution pass" \
+  "other|FAKE_ATTRIBUTION_STAGED=LGA-7|would stage its pull requests for LGA-7, not for LGA-1"; do
+  IFS='|' read -r attribution_name attribution_env attribution_words <<<"$attribution_case"
+  reset_fake
+  export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-seed-attribution-$attribution_name
+  export "${attribution_env?}"
+  run_cluster tenfold "${incluster_args[@]}" "${seed_fake_args[@]}" --seed "${mix_args[@]}"
+  unset "${attribution_env%%=*}"
+  { ((RC != 0)) && grep -qF -- "$attribution_words" "$tmp/out" && ! grep -q '^replay-mix-ts ' "$fake/runner-starts"; } ||
+    fail "a seed's copy with attribution case $attribution_name was not stopped before the load naming it (exit $RC): $(tail -n 5 "$tmp/out")"
+done
+pass "a seed's copy on which the run could stage no attribution pass, or would stage it for another issue than the one the copy gave, stops before the load"
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-seed-hold LOADTEST_HOLD_ON_FAILURE=$tmp/hold-on-failure
+: >"$LOADTEST_HOLD_ON_FAILURE"
+FAKE_ATTRIBUTION_STAGED= bash "$cluster" tenfold "${incluster_args[@]}" "${seed_fake_args[@]}" --seed "${mix_args[@]}" >"$tmp/held-out" 2>&1 &
+held_pid=$!
+until grep -qF "stays up while $LOADTEST_HOLD_ON_FAILURE is there" "$tmp/held-out"; do
+  kill -0 "$held_pid" 2>/dev/null || fail "tenfold did not hold a copy whose step stopped before its load: $(tail -n 5 "$tmp/held-out")"
+  sleep 0.2
+done
+[ -f "$fake/lock.json" ] || fail "tenfold holds a copy whose lock is gone"
+run_cluster replay-mix --namespace "$ns" ts2 --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 2m --merges-per-day 100 "${embed_args[@]}"
+{ ((RC == 0)) && grep -q '^replay-mix-ts2 ' "$fake/runner-starts" && ! grep -q '^replay-mix-ts ' "$fake/runner-starts"; } ||
+  fail "a second step did not run on the held copy (exit $RC): $(tail -n 5 "$tmp/out")"
+[ -f "$fake/lock.json" ] || fail "the second step took the held copy down"
+rm -f -- "$LOADTEST_HOLD_ON_FAILURE"
+unset LOADTEST_HOLD_ON_FAILURE
+if wait "$held_pid"; then fail "a held tenfold whose step had stopped exited 0"; fi
+{ [ ! -f "$fake/lock.json" ] && grep -qF 'tearing run' "$tmp/held-out"; } || fail "a held tenfold did not run down once its file was gone: $(tail -n 5 "$tmp/held-out")"
+pass "with LOADTEST_HOLD_ON_FAILURE's file there, a tenfold whose step stopped keeps its copy, on which a second step runs, and runs down once the file is gone"
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-seed-runner-log

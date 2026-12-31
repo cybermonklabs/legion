@@ -2620,6 +2620,7 @@ run_command_alive() {
 }
 
 KEEP_FOR_DEFAULT=2h
+TENFOLD_COPY_DONE=tenfold-copy-done.json
 
 hold_until() {
   local until
@@ -9105,6 +9106,7 @@ replay_mix_run() {
   [ -z "${OPT[webhook-rates]:-}" ] || step_parts+=,webhooks
   if [ "$copy_source" = seed ]; then
     step_parts+=,attribution
+    attribution_issue_check "replay-mix $name"
     probe_args+=(-attribution-stage "$ATTRIBUTION_STAGE_ROWS" -attribution-repos "$(IFS=,; echo "${MERGE_WINDOW_REPOS_PRODUCTION[*]}")")
     note "replay-mix $name: the run stages $ATTRIBUTION_STAGE_ROWS stored pull requests for delivery reconcile's next attribution pass as its window opens (loadgen run -attribution-stage)"
   fi
@@ -9831,6 +9833,7 @@ cmd_tenfold() {
     copy_run "$COPY_MULTIPLE" "$COPY_BASELINES" "$private" false "$snapshot" "$build_start" "$write_from" "$write_to" "$(duration_seconds "$duration")"
   fi
   tenfold_visibility "$probe"
+  jq -n --arg at "$(utc_now)" '{completed_at: $at}' >"$RUN_DIR/$TENFOLD_COPY_DONE" || die "tenfold: writing $TENFOLD_COPY_DONE failed"
   replay_mix_run "$name" "$mix" "$rate" "$sess" "$hour" "$duration" "$probe"
   down_run
   RUN_TAKEN=""
@@ -9848,6 +9851,17 @@ tenfold_seed() {
   reset_copy "$RUN_DIR/logs/seed-reset.json"
 }
 
+tenfold_hold() {
+  local file=${LOADTEST_HOLD_ON_FAILURE:-}
+  { [ -n "$file" ] && [ -e "$file" ] && jq -e '.completed_at' "$RUN_DIR/$TENFOLD_COPY_DONE" >/dev/null 2>&1; } || return 0
+  note "tenfold: stopped with status $1 after the copy was done; run $RUN stays up while $file is there, so cluster.sh replay-mix can take the step again"
+  trap 'rm -f -- "$file"' TERM INT HUP
+  while [ -e "$file" ]; do
+    sleep 2 &
+    wait "$!" || true
+  done
+}
+
 tenfold_exit() {
   local rc=$?
   trap - EXIT
@@ -9857,6 +9871,7 @@ tenfold_exit() {
   dispatch_rank_cancel
   checker_tmp_remove
   if [ -n "${RUN_TAKEN:-}" ]; then
+    tenfold_hold "$rc"
     note "tenfold: exiting with status $rc; tearing run $RUN down"
     isolated down_run
     ((ISOLATED_RC == 0)) || note "tenfold: down failed; run: cluster.sh down --namespace $NS --run $RUN"
