@@ -786,6 +786,7 @@ function PaletteDialog({
     line,
     login,
     onReturn: setQuery,
+    opens: "bar",
     place: scope.place,
     typed: query,
     words: searchText,

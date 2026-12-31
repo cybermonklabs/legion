@@ -15,7 +15,7 @@ import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { newSendKey } from "../../../lib/send-key";
 import type { OfferRow } from "../../search/offer";
 import { type FirstLine, followUpLine } from "../../search/useFirstLine";
-import { forgetOpenAsk, openRunAsked, subscribeOpenAsk } from "../open-ask";
+import { forgetOpenAsk, type OpenPlace, openRunAsked, subscribeOpenAsk } from "../open-ask";
 import {
   type ApprovalMode,
   LEVEL_BOUNDS,
@@ -127,6 +127,7 @@ export interface PlanBarInput {
   readonly line: FirstLine;
   readonly login: string | undefined;
   readonly onReturn: (typed: string) => void;
+  readonly opens: OpenPlace;
   readonly place: RunPlace;
   readonly typed: string;
   readonly words: string;
@@ -1273,7 +1274,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
 
   const open = (kept: StoredRun) => whenDrawn(() => openKept(kept));
 
-  const askedOpen = useSyncExternalStore(subscribeOpenAsk, openRunAsked);
+  const askedOpen = useSyncExternalStore(subscribeOpenAsk, () => openRunAsked(input.opens));
   const toOpen = askedOpen === undefined ? undefined : mine.find((kept) => kept.id === askedOpen);
   const openWanted = useRef<StoredRun | undefined>(undefined);
   openWanted.current = toOpen !== undefined && toOpen.id !== id ? toOpen : undefined;
