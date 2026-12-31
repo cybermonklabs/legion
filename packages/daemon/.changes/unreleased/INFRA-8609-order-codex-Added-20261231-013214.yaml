@@ -3,7 +3,7 @@ body: |-
   The daemon can now also run a Codex implementer through its pod's launcher, as it runs Claude Code: set `acp_roles: [implementer]` beside `worker_backends.implementer: codex`.
   The implementer then reads its task from Dispatch with a command, and gets messages and reports the end of a turn through the launcher.
   Its conversation is saved in the session database and goes on in a new pod, so this way needs no kept volume and no microVM.
-  An implementer that already has a conversation needs its kept volume until its first start in this way: change `keep_volume`, the microVM or the volume's class and size only after that start. Until then the daemon refuses each start in the issue that would replace the volume, and the refusal names the claim that needs it.
+  An implementer that already has a conversation needs its kept volume until its first start in this way: change `keep_volume`, the microVM or the volume's class and size only after that start. Until then the daemon refuses each start in the issue that would replace the volume, and the refusal names the claim that needs it. That first start saves the conversation in the session database before Codex runs, and does not run Codex where it cannot.
   A message that was held for an implementer at that moment reaches its new process over Envoy.
   When the Envoy tool server of a role ends its Codex, for example because another conversation holds the role, the launcher's log names the reason.
   Codex gets its gateway, model, effort and token from the settings of today, and the skills of the role are installed in its home.

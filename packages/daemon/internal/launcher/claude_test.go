@@ -1699,6 +1699,38 @@ func TestACodexConversationIsSavedAndEachNewPodGoesOnWithIt(t *testing.T) {
 	}
 }
 
+// A start that brought a conversation from another home of Codex saves it before the agent runs: the claim names
+// that file until the agent registers, and from then on the session database holds the only other copy.
+func TestACodexConversationThatAStartBroughtIsSavedBeforeTheAgentRuns(t *testing.T) {
+	t.Parallel()
+	r := newRunKeeperRig(t)
+	rollout := filepath.Join(r.state, codexHomeDir, "sessions", "2026", "12", "31", "rollout-2026-12-31T00-41-25-"+codexThread+".jsonl")
+	k := r.codexKeeper(codexThread, 1)
+	if err := k.saveBrought(t.Context()); err == nil || !strings.Contains(err.Error(), "finds no file") {
+		t.Errorf("the save of a start that brought no file of the conversation: %v, want a refusal that says so", err)
+	}
+	brought := "{\"n\":1}\n{\"n\":2}\n"
+	write(t, rollout, brought, time.Now())
+	appendRow, replaceRow := k.appendRow, k.replaceRow
+	refuse := func(context.Context, *ompsessions.Conn, string, int64, []byte, time.Time) error {
+		return errors.New("the database refuses the write")
+	}
+	k.appendRow, k.replaceRow = refuse, refuse
+	if err := k.saveBrought(t.Context()); err == nil || !strings.Contains(err.Error(), "holds 0 of the 16 bytes") {
+		t.Errorf("the save of a conversation that the database does not take: %v, want a refusal that says what it holds", err)
+	}
+	k.appendRow, k.replaceRow = appendRow, replaceRow
+	if err := k.saveBrought(t.Context()); err != nil {
+		t.Fatalf("the save of the conversation that the start brought: %v; the keeper logged %q", err, r.log.String())
+	}
+	r.wantRow(rollout, brought, "before the agent runs")
+
+	r.codexKeeper(codexThread, 2)
+	if err := k.saveBrought(t.Context()); err == nil {
+		t.Errorf("a keeper whose claim a later generation holds says that it saved the conversation, want a refusal")
+	}
+}
+
 func TestACodexConversationThatNoTurnHasWrittenIsLeftToTheProgram(t *testing.T) {
 	t.Parallel()
 	r := newRunKeeperRig(t)
