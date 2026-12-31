@@ -17,11 +17,14 @@ import (
 	"github.com/sjawhar/legion/tools/testkeys/analysis"
 )
 
-// importedBy are the directories of what a test binary takes from outside the project: Go's own sources and tools, and each module in the
-// cache. The analysis knows them by their version. But the go command builds from what lies there, so an edit in place is another binary, and
+// importedBy are the directories of what a test binary takes from outside the project: Go's own sources and tools, the go command too, which
+// can be a script that starts another one beside it, and each module in the cache. The analysis knows them by their version. But the go command builds from what lies there, so an edit in place is another binary, and
 // each test rests on them.
 func importedBy(b *analysis.Binary, goroot string) []string {
 	dirs := []string{filepath.Join(goroot, "src"), filepath.Join(goroot, "pkg")}
+	if bin := filepath.Join(goroot, "bin"); exists(bin) {
+		dirs = append(dirs, bin)
+	}
 	for _, p := range b.Packages {
 		if !p.Own && !p.Std && !slices.Contains(dirs, p.Root) {
 			dirs = append(dirs, p.Root)

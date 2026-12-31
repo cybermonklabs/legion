@@ -4,9 +4,27 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/tools/testkeys/analysis"
 )
+
+// The go command can be a script that starts the real one, which lies beside it.
+func TestTheProgramsOfGosOwnTreeCount(t *testing.T) {
+	goroot := t.TempDir()
+	bin := filepath.Join(goroot, "bin")
+	if dirs := importedBy(&analysis.Binary{}, goroot); slices.Contains(dirs, bin) {
+		t.Errorf("a directory that is not there is in %q", dirs)
+	}
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if dirs := importedBy(&analysis.Binary{}, goroot); !slices.Contains(dirs, bin) {
+		t.Errorf("%s is not in %q", bin, dirs)
+	}
+}
 
 func TestWhatLiesOutsideTheProjectCountsByItsContent(t *testing.T) {
 	root, keep := t.TempDir(), t.TempDir()
