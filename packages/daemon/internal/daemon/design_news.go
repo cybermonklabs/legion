@@ -408,6 +408,13 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 			if err != nil {
 				return err
 			}
+			waits, err := r.newsWaits(ctx, tx, facts, start, named)
+			if err != nil {
+				return err
+			}
+			if waits {
+				continue
+			}
 			request.Claim = named
 			queue, err := workflow.StartRow(ctx, tx, r.records, start.Issue.Key, request, now)
 			if err != nil {

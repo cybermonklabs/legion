@@ -112,7 +112,12 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 		return err
 	case why != "":
 		r.log.Info("the words of a start end unsent, because they no longer hold", "row", row.ID, "claim", token, "why", why)
-		return nil
+		if len(stored.News) == 0 {
+			return nil
+		}
+		return &finishedWith{news: func(ctx context.Context, tx pgx.Tx) error {
+			return record.QueueDesignNews(ctx, r.records, tx, held.Tree, r.now().UTC())
+		}}
 	}
 	if supervise.SaidReady(held.State) {
 		text := d.Task
@@ -130,7 +135,7 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 		case err != nil:
 			return err
 		case sent && len(d.News) > 0:
-			return &finishedWith{told: func(ctx context.Context, tx pgx.Tx) error {
+			return &finishedWith{news: func(ctx context.Context, tx pgx.Tx) error {
 				return store.TellDesignNews(ctx, tx, fmt.Sprintf("outbox row %d", row.ID), d.News, r.now().UTC())
 			}}
 		case sent:
@@ -156,6 +161,40 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 		}
 	}
 	return wait.Routine(wait.Errorf("the words of a start wait for the session of claim %s, which is %s", token, held.State))
+}
+
+func (r *outbox) newsWaits(ctx context.Context, tx pgx.Tx, facts record.NewsFacts, start record.OwedHolder, named claim.Token) (bool, error) {
+	rows, err := tx.Query(ctx, `select payload->'holds'->'news' from outbox where issue = $1 and kind = $2 and payload->>'role' = $3
+		and coalesce(payload->>'claim', '') = $4 and payload->'holds' ? 'news'`,
+		start.Issue.Key, string(record.OutboxKindAgentMessage), string(start.Role), string(named))
+	if err != nil {
+		return false, fmt.Errorf("read the news that waits in messages for %s: %w", start.Token, err)
+	}
+	waiting, err := pgx.CollectRows(rows, pgx.RowTo[record.DeliveryNews])
+	if err != nil {
+		return false, fmt.Errorf("read the news that waits in messages for %s: %w", start.Token, err)
+	}
+	if len(waiting) == 0 || start.Run.Claim.StopHolds() {
+		return len(waiting) > 0, nil
+	}
+	items, openings, err := r.owedToClaim(ctx, tx, facts, start.Issue, start.Role, start.Token)
+	if err != nil {
+		return false, err
+	}
+	for _, news := range waiting {
+		items = slices.DeleteFunc(items, func(owed record.DeliveryNewsItem) bool {
+			return slices.ContainsFunc(news.Items, func(item record.DeliveryNewsItem) bool {
+				return item.Issue == owed.Issue && item.Audience == owed.Audience && item.Agent == owed.Agent &&
+					item.Step == owed.Step && item.Artifact == owed.Artifact && item.To == owed.To
+			})
+		})
+		openings = slices.DeleteFunc(openings, func(owed record.DeliveryOpening) bool {
+			return slices.ContainsFunc(news.Openings, func(opening record.DeliveryOpening) bool {
+				return opening.Issue == owed.Issue && opening.Audience == owed.Audience && opening.Agent == owed.Agent
+			})
+		})
+	}
+	return len(items) == 0 && len(openings) == 0, nil
 }
 
 func wordsKey(row record.OutboxRow, stored, now supervise.Delivery) string {

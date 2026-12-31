@@ -495,7 +495,7 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 	}
 	step := ownerStepOfRow(row)
 	transact := func(write func(context.Context, pgx.Tx) error) error { return store.Transact(ctx, r.pool, write) }
-	if finished != nil && finished.told != nil {
+	if finished != nil && finished.news != nil {
 		transact = func(write func(context.Context, pgx.Tx) error) error {
 			return store.TransactScoped(ctx, r.pool, "finish an outbox row that tells of the design", treelock.Exclusive(), write)
 		}
@@ -524,8 +524,8 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 				return err
 			}
 		}
-		if finished != nil && finished.told != nil {
-			if err := finished.told(ctx, tx); err != nil {
+		if finished != nil && finished.news != nil {
+			if err := finished.news(ctx, tx); err != nil {
 				return err
 			}
 		}
@@ -1313,12 +1313,12 @@ const closedOutcome = "closed"
 
 type finishedWith struct {
 	successor record.OutboxRow
-	told      func(context.Context, pgx.Tx) error
+	news      func(context.Context, pgx.Tx) error
 }
 
 func (f *finishedWith) Error() string {
 	if f.successor.Kind == "" {
-		return "the row's run is done, and its finish keeps what it told of the design"
+		return "the row's run is done, and its finish records what became of its news of the design"
 	}
 	return fmt.Sprintf("the row's run is done, and its finish queues a %s row under its id", f.successor.Kind)
 }
