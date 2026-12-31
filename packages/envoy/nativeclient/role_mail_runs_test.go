@@ -146,14 +146,18 @@ func (l *runsClient) Give(_ context.Context, item nativeclient.Item, answer func
 		case rolemailruns.NotNow:
 			return int(answer(nativeclient.NotNow))
 		case rolemailruns.Never:
-			return int(answer(nativeclient.Never("the host refuses it")))
+			return int(answer(nativeclient.Never))
 		}
 		return int(answer(nativeclient.Handled))
 	}
 	given := false
-	if role := rolemailruns.Role(item.Role); item.Copy == nil {
+	switch role := rolemailruns.Role(item.Role); {
+	case item.Unreadable != nil:
+		answer(nativeclient.Handled)
+		given = true
+	case item.Copy == nil:
 		given = l.out.Gap(role, uint64(item.Gap.UnixMilli()), int(item.PutOffs), said)
-	} else {
+	default:
 		given = l.out.Handle(role, native.RoleMailCopy{
 			Copy: item.Copy.ID, FirstAt: uint64(item.Copy.StoredAt.UnixMilli()), Repeat: item.Copy.Repeat, PublicationDigest: item.Copy.Digest,
 			OriginSubject: item.Copy.OriginSubject, OriginProject: item.Copy.OriginProject, Body: item.Copy.Body,
