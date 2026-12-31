@@ -120,17 +120,18 @@ export async function prepareJudgePacket(
   }
   if (item.kind === "questions") item.evidence_at = decisionEvidenceCut(item);
   const facts = await dispatchFacts(item, owner);
-  let argument: string;
-  try {
-    argument = await dispatchArgument(item);
-  } finally {
-    const latest = await describeDispatchItem(item.item);
-    if (!sameDispatchRevision(item, latest)) {
-      throw new DispatchRevisionMoved(
-        "The Dispatch item revision moved while preparing judgement packets"
-      );
-    }
+  const lateRead = await dispatchArgument(item).then(
+    (argument) => ({ argument }),
+    (error: unknown) => ({ error })
+  );
+  const latest = await describeDispatchItem(item.item);
+  if (!sameDispatchRevision(item, latest)) {
+    throw new DispatchRevisionMoved(
+      "The Dispatch item revision moved while preparing judgement packets"
+    );
   }
+  if ("error" in lateRead) throw lateRead.error;
+  const { argument } = lateRead;
   const binding = { source: item.item, id: item.id, field: "argument" };
   const packet: FactsFile = { item, facts, withheld: argument ? [binding] : [] };
   const late: ArgumentFile = {

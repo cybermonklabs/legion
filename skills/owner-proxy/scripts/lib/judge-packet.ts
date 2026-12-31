@@ -10,9 +10,9 @@ import { field, stringField } from "./json.ts";
 export { dispatchAskTarget, dispatchGet } from "./dispatch-ask.ts";
 export {
   type DispatchItem,
-  type Revision,
   decisionEvidenceCut,
   describeDispatchItem,
+  type Revision,
   readDispatchAskAtArrival,
   sameDispatchRevision,
 } from "./dispatch-request.ts";
