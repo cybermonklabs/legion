@@ -791,8 +791,19 @@ func TestACIIntakeAfterARealLossStartsAtTheFirstMessageOfTheStream(t *testing.T)
 				refused := errors.New("the test refuses the create: the server answered 503")
 				refuse := func() error { return refused }
 				r.tuning.beforeCreate.Store(&refuse)
-				if err := lane.ensureCIDurable(t.Context()); !errors.Is(err, refused) {
-					t.Fatalf("control: the take-over whose create is refused = %v, want %v", err, refused)
+				ctx := t.Context()
+				hold, err := duty.TryHold(ctx, lane.leases, intakeHoldName(lane.positionKey), lane.holder, duty.HoldOptions{
+					TTL: intakeHoldTTL, Renew: intakeHoldRenew, Margin: intakeHoldMargin,
+				})
+				if err != nil || hold == nil {
+					t.Fatalf("take the intake's hold before the refused create: hold %v, error %v", hold, err)
+				}
+				takeoverErr := lane.ensureCIDurable(ctx)
+				if err := hold.Release(ctx); err != nil {
+					t.Fatalf("release the intake's hold after the refused create: %v", err)
+				}
+				if !errors.Is(takeoverErr, refused) {
+					t.Fatalf("control: the take-over whose create is refused = %v, want %v", takeoverErr, refused)
 				}
 			}
 			said := func() int {
