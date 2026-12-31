@@ -37,7 +37,7 @@ import (
 
 var whatIsNoGate = map[string][]string{
 	"the handler goes on to use what it reads, and an access clause only bounds it": {
-		"github.(*Server).githubAccount", "asks.(*Reads).beside", "core.(*Server).DefineSubject", "issues.(*Server).dryRunCheckResultFrom", "issues.(*Server).issueChildBranch", "core.(*Server).IssueCoverage", "issues.(*Server).IssueEventBasis",
+		"github.(*Server).githubAccount", "asks.(*Reads).beside", "core.(*Server).DefineSubject", "issues.(*Server).dryRunCheckResultFrom", "issues.(*Server).issueChildBranch", "core.(*Server).IssueCoverage", "issues.(*Server).IssueEventBasis", "core.(*Server).MarksOf",
 		"core.(*Server).readDuplicateCandidates", "core.(*Server).readEventPage", "going.(*Server).readGoingRunWithPlan", "issues.(*Server).readIssueDetails",
 		"issues.(*Server).ReadIssueParts", "core.(*Server).readIssueKey", "core.(*Server).ReadPersonNodes", "core.(*Server).RelatedSearch", "issues.(*Server).ResolveCheckRows", "issues.(*Server).retireReportLaunch",
 		"going.(*Server).undoGoingEffects", "platform.WaitingPairs", "core.DocumentAtAddress", "core.LockReasoningOwners", "core.NodeOf", "core.ReadIssueWriteRows", "core.relatedMatchKeywords",
@@ -288,7 +288,7 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		{What: "a person's count of what refers to an issue", Gate: "refs.ReferencedByIssueReadable", Status: http.StatusOK,
 			Send: asPerson(http.MethodGet, "/api/v2/reference-row-count?"+apitest.ReferenceRowsQuery("dispatch://"+own.Issue, "header").Encode(), nil)},
 		{What: "a person's read of a comment's followers", Gate: "conversations.CommentProject", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/comments/"+own.Comment+"/followers", nil)},
-		{What: "a person's read of their mark on a document", Gate: "api.artifactProject", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/me/documents/"+own.Document+"/read", nil)},
+		{What: "a person's read of their mark on a document", Gate: "api.artifactProject", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/me/marks/document/"+own.Document, nil)},
 		{What: "a person's read of a deleted document's block", Gate: "core.hidesBlock", Status: http.StatusGone, Send: asPerson(http.MethodGet, "/api/v1/references?to="+url.QueryEscape(goneBlock), nil)},
 		{What: "a person's read of the search's coverage", Gate: "search.(*Server).searchCoverage", Status: http.StatusNotFound, Send: asPerson(http.MethodGet, "/api/v1/search/coverage", nil)},
 		{What: "a person's search of issues for one exact key", Gate: "core.(*Server).readIssueKey", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/search?kind=issue&q="+own.Issue, nil)},
@@ -305,7 +305,7 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 			Send: asPerson(http.MethodGet, "/api/v2/agents/"+uuid.NewString()+"/stream/history?before="+contracts.AgentStreamHistoryProbe, nil)},
 		{What: "a person's marks on a document", Gate: "access.(*Server).hiddenDocuments", Status: http.StatusOK, Send: asPerson(http.MethodPatch, "/api/v2/me/marks",
 			map[string]any{"items": []map[string]any{{"kind": "document", "id": own.Document, "read_version": 1}}})},
-		{What: "a person's marks on an ask", Gate: "access.(*Server).unseenAsks", Status: http.StatusOK, Send: asPerson(http.MethodPatch, "/api/v2/me/marks",
+		{What: "a person's marks on an ask", Gate: "access.(*Server).unseen", Status: http.StatusOK, Send: asPerson(http.MethodPatch, "/api/v2/me/marks",
 			map[string]any{"items": []map[string]any{{"kind": "ask", "id": own.Ask, "snoozed_until": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}}})},
 		{What: "a person's first device", Gate: "platform.(*Server).postPushSubscription", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
 			return apitest.PushTestRequest(t, rig.Handler, http.MethodPost, apitest.PushSubscriptionsPath, person, apitest.TestServerURL, apitest.PushTestBody(apitest.PushTestEndpoint, "Phone"))
