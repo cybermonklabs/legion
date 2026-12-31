@@ -31,6 +31,16 @@ test("a value stands beside the label of a chip and is part of its name", () => 
   expect(chip.querySelector("[data-count]")?.textContent).toBe("0");
 });
 
+test("a chip that is no choice states its value, and one that wraps keeps its label whole", () => {
+  render(<Chip label="Owner" size="page" value="Nightly release pipeline" wrap />);
+  const chip = screen.getByRole("button", { name: "Owner Nightly release pipeline" });
+  expect(chip.hasAttribute("aria-pressed")).toBe(false);
+  expect([...chip.children].map((part) => part.textContent)).toEqual([
+    "Owner",
+    "Nightly release pipeline",
+  ]);
+});
+
 test("a chip takes the palette and the tooltips of the page around it", () => {
   const chip = <Chip label="Mine" selected={false} size="page" title="Threads that you wrote in" />;
   const { rerender } = render(<PaletteScope name="page">{chip}</PaletteScope>);
