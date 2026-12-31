@@ -20,6 +20,13 @@ The Plan view answers that `409` until the block-index pass, or a write, has ind
 A standing node's location is a `part_of` tuple, so moving it must not change its reference.
 Do not pin a message block or a lens finding: neither has a revision number to pin.
 
+An issue's references are read one list at a time.
+`GET /api/v2/issues/{key}/references?relation=links` lists the nodes that the issue's own content links to, and `relation=linked_from_only` lists the nodes that link to the issue or to its content and that the content does not link to.
+On each row, `also_references` says whether the links go both ways.
+`GET /api/v2/issues/{key}/reference-counts` answers the totals of those two lists, as `links` and `linked_from_only`, with no rows.
+`GET /api/v2/reference-node?to=<dispatch ref>` answers one node without its edges: the `node` that `GET /api/v2/references?to=` answers.
+A node that the reader may not see is in no list and in no total, and its own address answers `404`, as an address that nothing has does.
+
 Leave `default_query_exec_mode` out of the server's `DATABASE_URL`, or set it to `cache_statement`, pgx's default: under any other mode, the Referenced by count (`GET /api/v2/reference-row-count` and its `/api/v1` form) is planned again on every request, not once for each connection.
 
 Before applying migration `0032_refs_provenance`, repair each `anchor.artifact_id` in asks or comments that is not a bare UUID with its four hyphens: the migration refuses it.
