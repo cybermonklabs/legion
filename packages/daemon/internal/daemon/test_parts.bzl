@@ -70,6 +70,10 @@ _HELD_SHUTDOWN = [
     "TestAStopTaskRetriedWhileItsWorkersShutdownIsHeldShutsTheWorkerDownOnce",
 ]
 
+_TREE_STOP = [
+    "TestAWaitWakeHeldBeforeAStopTakesNoWorkAcrossARestartAndTheResume",
+]
+
 PART_TESTS = (
     _PLUGIN_PACK
     + _KEPT_PROPERTY
@@ -82,6 +86,7 @@ PART_TESTS = (
     + _STOPPED_HELPER_BOUND
     + _NEXT_CHANGE_DOORS
     + _HELD_SHUTDOWN
+    + _TREE_STOP
 )
 
 def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
@@ -297,6 +302,24 @@ def daemon_test_parts(daemon_test_env):
         shared = True,
         tags = ["x86_64"],
         tools = ["jj"],
+    )
+
+    go_test_part(
+        name = "daemon_tree_stop_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_TREE_STOP),
+        ],
+        deadline = 60,
+        shared = True,
+        tags = ["x86_64"],
+        tools = [
+            "jj",
+            "tmux",
+        ],
     )
 
     go_test_part(
