@@ -96,7 +96,8 @@ func walkReadOnlyTokens(t *testing.T) {
 	if part < 0 {
 		t.Fatalf("readOnlyWalkParts does not list %s, so nothing says which requests it sends", t.Name())
 	}
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, Register: apptest.RegisterModules})
+	// The rig renders the OpenAPI document before it serves, as the dispatch command does.
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, Register: apptest.RegisterModules, PrepareOpenAPI: true})
 	caller := testserver.NewBrokerCaller(t)
 	tokens := readOnlyWalkTokens(t, rig, caller)
 	table := apptest.ReadOnlyTable()

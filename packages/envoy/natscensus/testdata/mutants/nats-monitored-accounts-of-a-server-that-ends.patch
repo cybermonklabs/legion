@@ -1,0 +1,14 @@
+# nats-monitored-accounts-of-a-server-that-ends: a server is asked whether it is ready only before its accounts, so one that ends while they are read counts.
+# package: ./natscensus/
+# must fail: TestLiveAccountsOfAServerThatIsNotReadyAreRefused
+--- a/packages/envoy/natscensus/accounts_monitor.go
++++ b/packages/envoy/natscensus/accounts_monitor.go
+@@ -120,7 +120,7 @@
+ 	if peers, err = m.peers(ctx); err != nil {
+ 		return nil, nil, err
+ 	}
+-	return accounts, peers, m.ready(ctx)
++	return accounts, peers, nil
+ }
+ 
+ func (m monitor) ready(ctx context.Context) error {
