@@ -1468,6 +1468,96 @@ for (const press of ["Approve", "Send request for changes"] as const) {
   });
 }
 
+function refusedChanges() {
+  const row = decided(specApproval());
+  const moved = requestAt(row, 5);
+  texts["artifact-1:5"] = versionText(5, SPEC_V4);
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue({ ask: moved, ...moved.thread });
+  const answerAsk = answerAskAnswers().mockRejectedValue(
+    new ApiError(409, { code: "ASK_EDITED", error: "the request changed" })
+  );
+  return { answerAsk, getAsk, moved, row };
+}
+
+async function sendChanges(user: UserEvent): Promise<HTMLElement> {
+  expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+  await user.click(foot().getByRole("button", { name: "Request changes" }));
+  await user.type(foot().getByRole("textbox", { name: "Reason (required)" }), "Name it.");
+  const send = foot().getByRole("button", { name: "Send request for changes" });
+  await user.click(send);
+  return send;
+}
+
+test("a request for changes refused because the request moved is held until the Inbox's list, read again, draws the new version, with no act of the reader", async () => {
+  const user = userEvent.setup();
+  const { answerAsk, getAsk, moved, row } = refusedChanges();
+  const listed = Promise.withResolvers<MyInboxRead>();
+  const getMyInbox = spyOn(api, "getMyInbox").mockReturnValue(listed.promise);
+  const { view } = renderApproval(row, undefined, PaneOfTheList);
+
+  try {
+    const send = await sendChanges(user);
+    await waitFor(() => expect(getMyInbox).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(send).toHaveAttribute("aria-disabled", "true"));
+    expect(send).toHaveAccessibleDescription(READS_4_ASKS_5);
+    expect(screen.getByLabelText("Document version 4")).toBeInTheDocument();
+
+    answerAsk.mockReturnValue(new Promise<never>(() => {}));
+    listed.resolve(inboxHolding(moved));
+    expect(await screen.findByLabelText("Document version 5")).toBeInTheDocument();
+    await waitFor(() => expect(send).not.toHaveAttribute("aria-disabled"));
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+    await user.click(send);
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
+    expect(answerAsk.mock.calls.map(([, input]) => input.expected_edited_at)).toEqual([
+      row.edited_at,
+      MOVED_AT,
+    ]);
+  } finally {
+    view.unmount();
+    answerAsk.mockRestore();
+    getAsk.mockRestore();
+    getMyInbox.mockRestore();
+  }
+});
+
+test("a request for changes refused because the request moved, whose list read fails, says so and sends again, and that refusal reads the list again", async () => {
+  const user = userEvent.setup();
+  const { answerAsk, getAsk, moved, row } = refusedChanges();
+  const getMyInbox = spyOn(api, "getMyInbox").mockRejectedValue(new Error("the list is unread"));
+  const { view } = renderApproval(row, undefined, PaneOfTheList);
+
+  try {
+    const send = await sendChanges(user);
+    await waitFor(() => expect(getMyInbox).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(send).not.toHaveAttribute("aria-disabled"));
+    expect(foot().getByRole("alert")).toHaveTextContent(
+      "Your answer was not saved, because the question changed."
+    );
+    expect(screen.getByLabelText("Document version 4")).toBeInTheDocument();
+
+    getMyInbox.mockResolvedValue(inboxHolding(moved));
+    await user.click(send);
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(getMyInbox).toHaveBeenCalledTimes(2));
+    expect(await screen.findByLabelText("Document version 5")).toBeInTheDocument();
+    answerAsk.mockReturnValue(new Promise<never>(() => {}));
+    await waitFor(() => expect(send).not.toHaveAttribute("aria-disabled"));
+    await user.click(send);
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(3));
+    expect(answerAsk.mock.calls.map(([, input]) => input.expected_edited_at)).toEqual([
+      row.edited_at,
+      row.edited_at,
+      MOVED_AT,
+    ]);
+  } finally {
+    view.unmount();
+    answerAsk.mockRestore();
+    getAsk.mockRestore();
+    getMyInbox.mockRestore();
+  }
+});
+
 test("Retry of a kept Approve that Dispatch refuses because the request changed reads the Inbox's list again, so the next one names the newer version", async () => {
   const user = userEvent.setup();
   const row = decided(specApproval());
