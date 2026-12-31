@@ -139,7 +139,7 @@ var DeliveryClaimLapseInterval = fmt.Sprintf(
 // (outbox.decidePostIntentCopy), a later attempt that took the comment supersedes an earlier one
 // (MentionAttemptDeliveredLaterSQL), the delivery sweep resumes neither and settles neither
 // failed, the session's answers list holds both (sessionanswers.query), and the session may
-// accept either as its own turn (api.acceptDelivery).
+// accept either as its own turn (conversations.acceptDelivery).
 const (
 	DeliveryStatePending = "pending"
 	DeliveryStateSent    = "sent"
@@ -217,7 +217,7 @@ func MentionAttemptStandsSQL(row string) string {
 // not running: that attempt handed the recipient the comment, so this one is superseded and
 // nothing may send it. Whichever of the two senders comes second settles it
 // (supersedeCommentDelivery in internal/dispatch/api), and the delivery sweep settles every such
-// attempt left pending and claim-free (settleSupersededMentions), so none stays pending for good.
+// attempt left pending and claim-free (SettleSupersededMentions), so none stays pending for good.
 func MentionAttemptDeliveredLaterSQL(row string) string {
 	return MentionDeliveredAfterSQL(row+`.comment_id`, row+`.target`, row+`.attempt`)
 }
@@ -284,7 +284,7 @@ func OwnerlessCommentSQL(alias string) string {
 // attempt of the same target that did not fail (MentionAttemptStandsSQL), and claimed by nobody
 // within DeliveryClaimLapse. The delivery sweep sends no such attempt; it settles the overtaken
 // ones superseded once that later attempt has been sent (MentionAttemptDeliveredLaterSQL,
-// settleSupersededMentions in internal/dispatch/api), and leaves the ones past the window. The
+// SettleSupersededMentions in internal/dispatch/api), and leaves the ones past the window. The
 // outbox counts such an attempt among those that did not reach their session when a comment is
 // edited (loadFailedMentionSessions), and holds no copy back for one of a role whose holder it
 // cannot read (copyWaitsForIntentAttempt).

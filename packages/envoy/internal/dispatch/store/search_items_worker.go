@@ -141,7 +141,7 @@ const SearchItemsWorkerIdleTimeout = 30 * time.Second
 
 const searchItemsWorkerIdleQuery = `select set_config('idle_in_transaction_session_timeout', $1, true)`
 
-// TryDrainSearchItemsQueue runs one batch of the search items worker (api.RunSearchItemsWorker) in a
+// TryDrainSearchItemsQueue runs one batch of the search items worker (search.RunSearchItemsWorker) in a
 // transaction of its own. It answers how many queue rows it took, whether the worker goes on at once
 // with another batch (more), and whether it held the worker's lease, search-items-worker
 // (duty.TryTransactionLease). Where another process's worker batch holds that lease it answers held

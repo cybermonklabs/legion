@@ -134,7 +134,7 @@ func MyAgentDismissedRoot(root string) string {
 //
 // `newest` - `order by created_at desc, id desc limit 1` - and unread_reply_ids are what the
 // page draws of an Agent row and what a dismissal of that row carries back
-// (inboxDismissCheckAgentRoots, api/inbox_dismiss.go). That check reads them out of this same
+// (inboxDismissCheckAgentRoots, api/inbox/inbox_dismiss.go). That check reads them out of this same
 // lateral rather than spelling the walk again, so the reply the page drew and the reply the
 // check reads are one reply by construction: a second spelling that named another would refuse
 // every dismissal this page's own answer asks for.

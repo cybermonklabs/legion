@@ -199,7 +199,7 @@ type Actor struct {
 // the document rooms' lost-write notice (docs/lostedit.go), so an actor handed to the document
 // service must carry none. The store's writer compares recorded actors with == only to reuse one
 // encoding of a writer across the rows a write binds (graphstore.writerEncoder), and two equal
-// recorded actors encode alike. The api package's recordedActor drops it here, bearerSessionActor
+// recorded actors encode alike. The core package's RecordedActor drops it here, bearerSessionActor
 // builds a session actor without it, and actingPerson answers the person with its Act alone. The
 // handlers that record the caller gate's own actor for a browser caller (messages.go,
 // message_delivery.go, comment_delivery.go, issue_claim.go) keep the cookie's credential in memory
@@ -234,7 +234,7 @@ func SocketReader(ctx context.Context) (Actor, bool) {
 }
 
 // DeliveryRankCutoverActor is Dispatch's own system actor of the project.updated events the
-// delivery-rank cutover appends (api.DeliveryRankCutover): the moment from which Dispatch ranks by
+// delivery-rank cutover appends (issues.DeliveryRankCutover): the moment from which Dispatch ranks by
 // the one rule and a process of the release before, which ranked each project by its own setting,
 // answers no decision.
 var DeliveryRankCutoverActor = Actor{Kind: "system", ID: "delivery-rank-cutover"}
@@ -296,7 +296,7 @@ func (a Actor) SameAs(other Actor) bool {
 // compares, and the person and the workload a credential names besides them. It is what a
 // caller compares by when SameAs cannot tell two credentials apart, because three of the
 // credentials Dispatch admits carry no id at all - a personal token is {Kind: "session", ID:
-// "", Owner: &owner} (api/agent_tokens.go), the deployment's shared token is {}, and a pod's
+// "", Owner: &owner} (api/access/agent_tokens.go), the deployment's shared token is {}, and a pod's
 // service-account token is {Service: &subject}. Under SameAs any two personal tokens are one
 // writer, whoever owns them, and the shared token is every pod's token.
 //
@@ -407,12 +407,12 @@ func DecodeAnchor(data []byte, anchor *Anchor) error {
 // log's payloads, the Inbox's reply rows, a session's answers, the body history, the reference
 // graph's comment and message nodes and their blocks' nodes (refs/graph.go,
 // refs/item_block_nodes.go), the block a reply quotes (refs.ReplyBlocks), an id prefix's
-// candidates (refs/prefix.go) and a search hit (api.stampSearchPostMarks) - so that one decode
+// candidates (refs/prefix.go) and a search hit (core.stampSearchPostMarks) - so that one decode
 // stands behind all of them and no read of a deleted post can answer a mark of another shape. A
 // deleted document's mark, the same two columns of its artifacts row, is read through it too: the
 // row itself (docs.ScanArtifact), the document an ask's write would write
-// (api.askServer.RefuseDeleted), a reference's document (api.loadArtifactsByRefKey), an issue
-// summary's document (api/issue_summary.go), a question map's document (refs.QuestionMap) and
+// (core.askServer.RefuseDeleted), a reference's document (issues.loadArtifactsByRefKey), an issue
+// summary's document (api/documents/issue_summary.go), a question map's document (refs.QuestionMap) and
 // the reference graph's document nodes (refs/graph.go). Both are nil for a post that stands, the
 // time is answered in UTC as every other time a read answers is, and an author that deleted the
 // post is read as the actor it was stored as. A mark with no actor stored (deleted_by null, which
@@ -1067,7 +1067,7 @@ type AskAnsweredEventPayload struct {
 // transaction: Changed names each field whose value the write moved, as api's issueChangedFields
 // names them (for issue.created every field the new issue holds a value in), Ancestors the
 // issue's parent chain, parent first up to the root ([] for a root), and ThreadLogins, only when
-// the status or the assignee moved, whose Inbox rows the write can move (api/issue_patch.go): for
+// the status or the assignee moved, whose Inbox rows the write can move (api/issues/issue_patch.go): for
 // a close or a reopen every login with a Replies row on one of the issue's open asks, read by the
 // event's own insert, after the ask writes the transaction queued before it
 // (events.IssueLoginsOf), for an assignee move the assignee the issue was taken from and the
@@ -1168,7 +1168,7 @@ func (p IssueEventPayload) WithRankRevision(revision *int64) any {
 }
 
 // WithOwnerClosedAt is the payload carrying closedAt as the issue's closed_at. A close stamps the
-// row's closed_at again after it read the row back (api/issue_patch.go), so the append of its
+// row's closed_at again after it read the row back (api/issues/issue_patch.go), so the append of its
 // issue.closed takes closed_at from the row, as it takes last_seq (events.Broker.QueueAppend), and
 // the payload records the stamp that the row keeps.
 func (p IssueEventPayload) WithOwnerClosedAt(closedAt *time.Time) any {
@@ -1805,7 +1805,7 @@ type MessageWithdrawnEventPayload struct {
 //carry:part legion_model.go
 
 // StepRecordedEventType and PlanRecordedEventType are the events the steps and plans routes
-// append for each write of a step record or a run's plan that sets a field (api/steps.go,
+// append for each write of a step record or a run's plan that sets a field (api/issues/steps.go,
 // commitRecordWrite). RecordEventTypes lists both, the list a server.started announcement carries
 // as emits and stores in its row (internal/dispatch/startup, Deps.Lists.Emits), so a reader learns
 // which builds publish them.
@@ -2009,7 +2009,7 @@ type Route struct {
 }
 
 // IssueStatusTriage is the status every issue is created in: nobody has decided yet whether the
-// work is wanted. It is named because a write's advice reads it (api.computeWriteAdvice resolves
+// work is wanted. It is named because a write's advice reads it (core.computeWriteAdvice resolves
 // who owns the status only there), and one spelling is better than two.
 const IssueStatusTriage = "triage"
 

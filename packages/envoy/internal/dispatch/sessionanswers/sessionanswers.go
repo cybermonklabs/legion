@@ -150,7 +150,7 @@ var formsCutQuery = `
 //   - S2 (message_ids' second arm): the session's message deliveries the listener took: targeted
 //     messages, direct or on an issue, and broadcast copies. `sent` is one it handed to the
 //     running session, `queued` one it stored for a session that is not running and hands over
-//     when it runs again (api/envoy_resolve.go, deliveryOutcome); both are words a person wrote
+//     when it runs again (api/conversations/envoy_resolve.go, deliveryOutcome); both are words a person wrote
 //     that reach the session, so both are read (model.DeliveryTakenStatesSQL). It is an index-only
 //     scan of message_deliveries_session_taken (20261114081435, which replaced 0147's
 //     message_deliveries_session_created), whose predicate holds both states and which carries

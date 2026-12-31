@@ -732,9 +732,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     pace, on a goroutine of its own, one lease for its five live queues and two bootstrap
 //     queues and one pass of each active queue per tick.
 //   - search-term-stats: the term-statistics refresh.
-//   - issue-ask-repair: the repair of closed and reopened issues' asks (api.RunIssueAskRepair).
+//   - issue-ask-repair: the repair of closed and reopened issues' asks (usecases.RunIssueAskRepair).
 //   - suggestion-outcomes: the keyed writes' maintenance sweep (api.RunMaintenanceSweep).
-//   - delivery-resume: the resume of owed deliveries (api.RunDeliveryResume), apart from the
+//   - delivery-resume: the resume of owed deliveries (conversations.RunDeliveryResume), apart from the
 //     maintenance sweep's lease.
 //   - settlement-resumption: the document settlement resumption
 //     (docs.Service.RunSettlementResumption).
@@ -758,10 +758,10 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     (delivery.consumerLease), the two delivery durables and the Legion state intake's
 //     legion-state-events.
 //   - key-fill: the fill of the rows' keys (api.RunKeyFill).
-//   - meaning-vectors-fill: the meaning vector fill (api.RunMeaningVectorsFill).
-//   - search-items-fill: the BM25 counts fill (api.RunBM25CountsFill), in a process whose roles
+//   - meaning-vectors-fill: the meaning vector fill (search.RunMeaningVectorsFill).
+//   - search-items-fill: the BM25 counts fill (search.RunBM25CountsFill), in a process whose roles
 //     include api.
-//   - search-word-counts-fill: the search word counts' walk (api.RunSearchWordCountsFill), on a
+//   - search-word-counts-fill: the search word counts' walk (search.RunSearchWordCountsFill), on a
 //     caller of its own in a process whose roles include worker.
 //   - parent-status-repair-once-ready, retire-plain-refresh-tokens and
 //     fill-review-content-hashes: the three sequential boot repairs (bootRepairJobs in
@@ -778,17 +778,17 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // pass; an operator can pause the key fill, and the meaning fill can pause while an operator takes a
 // backup. Each connection goes back once its pass is done, so each fill is counted like any other
 // caller.
-// The search items worker (api.RunSearchItemsWorker) is not among them: each of its batches holds
+// The search items worker (search.RunSearchItemsWorker) is not among them: each of its batches holds
 // the lease search-items-worker for its own transaction alone (duty.TryTransactionLease,
 // TryDrainSearchItemsQueue), on the shared pool's connection that runs the batch, so it takes no
 // connection here, and a process whose try finds it held ends its pass. Nor is the search index
-// compaction (api.RunSearchIndexCompaction), each of whose steps holds the lease
+// compaction (search.RunSearchIndexCompaction), each of whose steps holds the lease
 // search-index-compaction in the same way (CompactSearchIndex). Nor is the suggestion
 // outcome sweep: it takes no lease, since the
 // cursor row each of its pages holds for update serialises two processes by itself
 // (api/suggestion_outcomes.go).
 //
-// The check states settler (api's runCheckStates) is one caller too, with leases of a name per
+// The check states settler (api's RunCheckStates) is one caller too, with leases of a name per
 // issue rather than one name: each settle of an issue holds that issue's lease
 // (check-states:<issue>) on a connection of this pool while its computation reads through the
 // shared pool, which a connection of the shared pool held that long could not do
@@ -1459,7 +1459,7 @@ type relayPoolKey struct{}
 // OnRelayPool marks ctx so that every statement this pool sends under it runs on the delivery
 // relay's pool (relayPoolSize) rather than on the shared pool: a read, a connection it hands out
 // (Acquire, AcquireFunc), a copy, a batch, and a transaction that Begin or BeginTx opens with
-// every statement of that transaction. The relay marks its own context (api.relayIntent) and so
+// every statement of that transaction. The relay marks its own context (conversations.RelayIntent) and so
 // do the intent pass and the renewal of the claims it holds (internal/dispatch/outbox), so a
 // statement of a relay runs there wherever it is written.
 //

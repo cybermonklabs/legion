@@ -556,7 +556,7 @@ func PlanItemIndex(
 // links located's mentions write. For binds it to each new item it indexes. It lets a write plan
 // that body before its transaction takes a transaction id, rather than read and index the item
 // after its insert (IndexItem): a write holds its transaction id only for its database
-// statements. Its caller is the api piece's createStoredMessage (api/messages.go), which plans
+// statements. Its caller is the api piece's createStoredMessage (api/conversations/messages.go), which plans
 // the body of a direct message that has a fresh id and answers no message, and binds the plan to
 // the message's id and created_at in its write's batch.
 type NewItemPlan struct {
@@ -1512,7 +1512,7 @@ func IndexOwedItemBlocks(ctx context.Context, pool Pool, item OwedItemBlock, ori
 //
 // Five writers take no owner lock, in three exceptions, and cost this one nothing:
 // cmd/dispatch-seed's three item loaders fill a database before any server is started on it;
-// api's writeBroadcast writes direct messages, whose conversation is no owner (store.OwnerOf);
+// api's WriteBroadcast writes direct messages, whose conversation is no owner (store.OwnerOf);
 // and RebuildAll raises the owed markers of every comment, message and ask so the index
 // re-derives them, and writes no item row and no other column of a state row. Every other writer
 // holds the owner this takes, by taking it itself or through the lock its caller took.

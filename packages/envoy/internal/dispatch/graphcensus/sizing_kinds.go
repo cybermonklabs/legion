@@ -464,7 +464,7 @@ func storeKinds() []StoreKind {
 			" the asks child ships: its authored_by, its node and its part_of its decision being a block's, which the" +
 			" block terms count",
 	}, {
-		// Counted off graphstore.InteractionFacts, which the going POST (api's recordGoingRequest), the
+		// Counted off graphstore.InteractionFacts, which the going POST (api's RecordGoingRequest), the
 		// frame path and the backfill (graphstore.WriteRun) write a run through, the backfill each run
 		// recorded before this release: the words, ends_at and source values, and
 		// graphstore.AuthorFacts' authored_by with its author's aliases (an alias_of and a recorded_as
@@ -505,7 +505,7 @@ func storeKinds() []StoreKind {
 	}, {
 		// Counted off api's retireConvertedDocument, the one writer of a moved_to out of a document's
 		// address, which appends one through writeReasoningPointer each time the pre-mortem conversion
-		// (api.ConvertPremortem) retires a document.
+		// (documents.ConvertPremortem) retires a document.
 		Name: "document_move", MovedBy: movedWithLenses, Tuples: 1, Assumed: 1 * sizingWindowDays,
 		Driver: "assumed at one a day, the pre-mortem the lens term assumes a day, since the one writer of a moved_to" +
 			" out of a document's address is the pre-mortem conversion, which moves the address of each pre-mortem" +
@@ -543,7 +543,7 @@ func storeKinds() []StoreKind {
 			" its author, and the constrained_by of the requirement it forced",
 	}, {
 		// Counted off api's writeRisk and writeReasoningNodes, which the pre-mortem conversion
-		// (api.ConvertPremortem) writes its risks through too: the visibility, state and project, the
+		// (documents.ConvertPremortem) writes its risks through too: the visibility, state and project, the
 		// part_of its lens, the heading, early_warning and prevention values the route requires, and
 		// graphstore.AuthorFacts' authored_by and aliases, with one prevented_by.
 		Name: "risk", MovedBy: movedWithLenses, Nodes: 1, Tuples: 11, Assumed: 11 * sizingWindowDays,
