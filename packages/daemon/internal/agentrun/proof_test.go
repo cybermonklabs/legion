@@ -538,73 +538,63 @@ func TestANewTryThatAnotherTurnReplacesStillBringsTheMessage(t *testing.T) {
 	})
 }
 
-func TestAMessageIsLetGoOnlyAfterALookThatCouldRead(t *testing.T) {
-	for _, silent := range []bool{false, true} {
-		for name, stopped := range map[string]bool{"its own turn failed": false, "a person stopped its turn": true} {
-			t.Run(fmt.Sprintf("%s, the program names no prompt: %t", name, silent), func(t *testing.T) {
-				synctest.Test(t, func(t *testing.T) {
-					r, s := scripted(t)
-					s.silent = silent
-					r.agent.Steering, r.agent.Unshown, r.settings.NewTries = true, true, 0
-					r.launch()
-					finish := make(chan struct{})
-					r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-						if stopped {
-							return turn.Hold()
-						}
-						turn.Until(finish)
-						return agentruntest.Overloaded()
-					}
-					v := r.viewAs(ana, "write")
-					v.prompt("m-81", "Do it.")
-					pass(50 * time.Millisecond)
-					s.unread.Store(true)
-					if stopped {
-						v.stop(r.running())
-					}
-					close(finish)
-					pass(time.Minute)
-					v.wantStates("m-81")
-					s.unread.Store(false)
-					pass(time.Minute)
-					v.wantStates("m-81", "dropped")
-				})
-			})
-		}
-	}
-}
-
-func TestAStoppedPromptWithoutARowIsDropped(t *testing.T) {
-	for name, silent := range map[string]bool{"of a program that names its prompts": false, "of one that does not": true} {
+func TestAMessageWhoseOwnTurnFailsIsLetGoOnlyAfterALookThatCouldRead(t *testing.T) {
+	for name, silent := range map[string]bool{"a program that names its prompts": false, "one that does not": true} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				r, s := scripted(t)
 				s.silent = silent
-				r.agent.Steering, r.agent.Unshown = true, true
+				r.agent.Steering, r.agent.Unshown, r.settings.NewTries = true, true, 0
 				r.launch()
-				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-					if turn.Text() == "Do it." {
-						return turn.Hold()
-					}
-					return turn.Reply("Done.")
+				r.agent.Play = func(*agentruntest.Turn) agentruntest.Outcome {
+					s.unread.Store(true)
+					return agentruntest.Overloaded()
 				}
 				v := r.viewAs(ana, "write")
-				asked := v.prompt("m-81", "Do it.")
-				pass(50 * time.Millisecond)
-				v.stop(r.running())
-				v.ended(asked, `{"stopReason":"cancelled"}`)
+				v.ended(v.prompt("m-81", "Do it."), `{"stopReason":"_failed"}`)
+				pass(time.Minute)
+				v.wantStates("m-81")
+				s.unread.Store(false)
 				pass(time.Minute)
 				v.wantStates("m-81", "dropped")
-				v.steer("m-81", "Do it.", held)
-				r.turn("m-1", "Go on.").next()
-				pass(time.Minute)
-				v.steer("m-81", "Do it.", free)
-				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Reply("Done.") }
-				v.ended(v.prompt("m-81", "Do it."), `{"stopReason":"end_turn"}`)
-				v.wantStates("m-81", "dropped", "dropped", "saved")
-				wantShown(t, r, "Do it.", 1)
 			})
 		})
+	}
+}
+
+func TestAStoppedPromptWithoutARowIsDropped(t *testing.T) {
+	for _, text := range []string{"Do it.", "/srv/app is broken. Repair it."} {
+		for name, silent := range map[string]bool{"a program that names its prompts": false, "one that does not": true} {
+			t.Run(fmt.Sprintf("%q, %s", text, name), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					r, s := scripted(t)
+					s.silent = silent
+					r.agent.Steering, r.agent.Unshown = true, true
+					r.launch()
+					r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+						if turn.Text() == text {
+							return turn.Hold()
+						}
+						return turn.Reply("Done.")
+					}
+					v := r.viewAs(ana, "write")
+					asked := v.prompt("m-81", text)
+					pass(50 * time.Millisecond)
+					v.stop(r.running())
+					v.ended(asked, `{"stopReason":"cancelled"}`)
+					pass(time.Minute)
+					v.wantStates("m-81", "dropped")
+					v.steer("m-81", text, held)
+					r.turn("m-1", "Go on.").next()
+					pass(time.Minute)
+					v.steer("m-81", text, free)
+					r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Reply("Done.") }
+					v.ended(v.prompt("m-81", text), `{"stopReason":"end_turn"}`)
+					v.wantStates("m-81", "dropped", "dropped", "saved")
+					wantShown(t, r, text, 1)
+				})
+			})
+		}
 	}
 }
 
@@ -1181,25 +1171,35 @@ func TestUnreadMessagesGetTheirTurnsInTheirOrder(t *testing.T) {
 }
 
 func TestEqualMessagesOfTheSameInstantAreBothSaved(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		r := steered(t)
-		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-			turn.Show()
-			turn.ShowSteered(<-turn.Steers())
-			time.Sleep(time.Millisecond)
-			turn.ShowSteered(<-turn.Steers())
-			turn.Say("Done.")
-			return agentruntest.Outcome{}
-		}
-		a, b := r.viewAs(ana, "write"), r.viewAs(ben, "write")
-		r.turn("m-1", "Do it.").next()
-		pass(time.Second)
-		a.steer("m-81", "Yes.", legionacp.OutcomeInjected)
-		b.steer("m-82", "Yes.", legionacp.OutcomeInjected)
-		pass(time.Minute)
-		a.wantStates("m-81", "saved")
-		b.wantStates("m-82", "saved")
-		wantShown(t, r, "Yes.", 2)
-		wantPrompts(t, r, "Do it.")
-	})
+	for written, prompts := range map[int][]string{1: {"Do it.", "Yes."}, 2: {"Do it."}} {
+		t.Run(fmt.Sprintf("the turn writes %d of them", written), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := steered(t)
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					if turn.Text() != "Do it." {
+						return turn.Reply("Done.")
+					}
+					turn.Show()
+					for went := range 2 {
+						if text := <-turn.Steers(); went < written {
+							turn.ShowSteered(text)
+						}
+						time.Sleep(time.Millisecond)
+					}
+					turn.Say("Done.")
+					return agentruntest.Outcome{}
+				}
+				a, b := r.viewAs(ana, "write"), r.viewAs(ben, "write")
+				r.turn("m-1", "Do it.").next()
+				pass(time.Second)
+				a.steer("m-81", "Yes.", legionacp.OutcomeInjected)
+				b.steer("m-82", "Yes.", legionacp.OutcomeInjected)
+				pass(time.Minute)
+				a.wantStates("m-81", "saved")
+				b.wantStates("m-82", "saved")
+				wantShown(t, r, "Yes.", 2)
+				wantPrompts(t, r, prompts...)
+			})
+		})
+	}
 }

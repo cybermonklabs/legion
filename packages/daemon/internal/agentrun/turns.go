@@ -382,7 +382,7 @@ func (r *runner) hadPrompt(t *turn, late bool) bool {
 	case r.commands[name]:
 		return true
 	default:
-		return late && (name != "" && len(t.took) > 0 || t.answered() && (name != "" || r.messages[t.message] != nil))
+		return late && t.answered() && (name != "" || r.messages[t.message] != nil)
 	}
 }
 
