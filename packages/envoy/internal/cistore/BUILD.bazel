@@ -97,6 +97,7 @@ go_test(
         "render_test.go",
         "reread_test.go",
         "retained_status_record_test.go",
+        "revisions_resume_test.go",
         "revisions_test.go",
         "rewatch_bench_test.go",
         "rewritten_key_test.go",

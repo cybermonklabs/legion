@@ -44,10 +44,10 @@ func schemaMovedFrom(schema pmdoc.Schema) error {
 // everything it decides and changes nothing shared before the check that follows it. Where the
 // served schema is no longer the one the write took, the whole step runs once more under the
 // served schema and its second result replaces the first; an install during that second run, or a
-// second run that answers so itself, ends the write with ErrSchemaChangedDuringWrite. A run under the served schema that ends in an ordinary
-// refusal keeps the loss checks and staged removals it decided, which a write holds once it decides
-// them, and drops its renamed asks and their carried authors. Outside a joined write, or inside
-// another step, it runs step once.
+// second run that answers so itself, ends the write with ErrSchemaChangedDuringWrite. A run under the
+// served schema that ends in an ordinary refusal keeps the loss checks and the staged removals it
+// decided, which a write holds once it decides them, and drops its staged marks, its renamed asks and
+// their carried authors. Outside a joined write, or inside another step, it runs step once.
 func UnderWriteSchema[T any](ctx context.Context, step func() (T, error)) (T, error) {
 	return underDocumentSchema(ctx, "", step)
 }
@@ -97,6 +97,7 @@ type stagedWrites struct {
 	renamed   map[string]map[string]struct{}
 	carried   map[string]map[string]model.Actor
 	losses    map[string]*lossCheck
+	marks     map[string]*stagedMarks
 }
 
 func (l *Ledger) schemaOf(artifactID string) pmdoc.Schema {
@@ -208,6 +209,11 @@ func (l *Ledger) applyStaged(succeeded bool) {
 			if write := l.live[artifactID]; write != nil {
 				mergeInto(&write.renamedAskBlockIDs, renamed)
 				mergeInto(&write.carriedAskAuthors, staged.carried[artifactID])
+			}
+		}
+		for artifactID, marks := range staged.marks {
+			if write := l.live[artifactID]; write != nil {
+				marks.record(write)
 			}
 		}
 	}

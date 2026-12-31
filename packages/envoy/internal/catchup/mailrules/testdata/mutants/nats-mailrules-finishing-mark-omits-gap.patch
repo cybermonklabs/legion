@@ -1,0 +1,13 @@
+# nats-mailrules-finishing-mark-omits-gap: a program list clears whole_wanted without first noting the gap from its since time.
+# package: ./internal/catchup/mailrules/
+# must fail: TestFinishingWholeWantedReturnsItsMarkAndGapTogether
+# must fail: TestAProgramListTakeoverReturnsTheFinishingGap
+--- a/packages/envoy/internal/catchup/mailrules/reconcile.go
++++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
+@@ -402,5 +402,4 @@
+ 	if mark != nil && programList && next.Kind == "list" && next.FirstNumber == 0 && next.Count > finished.Count && next.WriteID != finished.WriteID {
+-		since := mark.Since
+-		return nil, &since
++		return nil, nil
+ 	}
+ 	return mark, nil

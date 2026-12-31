@@ -29,7 +29,9 @@ func waitForGroup(cmd *exec.Cmd) error {
 	return err
 }
 
-func sweepUserNamespace(*os.File) error { return errRoleNamespacesNeedLinux }
+func (g *pidGuard) endNamespace(*os.File) error { return errRoleNamespacesNeedLinux }
+
+func (m *manager) endSpaces(...*roleSpace) error { return errRoleNamespacesNeedLinux }
 
 func endUnheldRoleInit(int) error { return errRoleNamespacesNeedLinux }
 

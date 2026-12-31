@@ -158,6 +158,7 @@ function Header({ shown }: { shown: IssueDetails }): ReactNode {
   return (
     <IssueHeader
       documentArtifact={undefined}
+      documentPageVersion={undefined}
       isClosed={shown.closed_at !== null}
       issue={shown}
       priorityWrite={priorityWrite}
@@ -398,7 +399,7 @@ describe("every close of the page sends the rule's dry run first", () => {
     const cleanup = renderOutlineHeader(issue);
     try {
       await user.click(await screen.findByRole("button", { name: "Issue actions" }));
-      await user.click(screen.getByRole("button", { name: "Close issue" }));
+      await user.click(screen.getByRole("menuitem", { name: "Close issue" }));
       await expectDryRunFirst(writes, "CORE-1", "done");
     } finally {
       cleanup();
@@ -558,7 +559,7 @@ describe("every other status write of the page sends its write with no dry run",
     const cleanup = renderOutlineHeader(closedChild);
     try {
       await user.click(await screen.findByRole("button", { name: "Issue actions" }));
-      await user.click(screen.getByRole("button", { name: "Reopen into Backlog" }));
+      await user.click(screen.getByRole("menuitem", { name: "Reopen into Backlog" }));
       await expectWriteWithNoDryRun(writes, "CORE-1", "backlog");
     } finally {
       cleanup();

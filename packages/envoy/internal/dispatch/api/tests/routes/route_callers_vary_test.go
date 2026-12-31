@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -50,7 +51,7 @@ var callerSessionAnswersMounts = []string{"GET /api/v1/agents/{session_id}/answe
 var callerValueChecks = []callerValueCheck{
 	{code: apicode.ActorSessionMismatch, check: "the Referenced by page's and count's hold of a session's credential to its own session (referencedByListing)",
 		value: "the session the query names", why: "a credential that proved one session reads as that session; the query's session parameter names another",
-		mounts:  []string{"GET /api/v1/reference-rows", "GET /api/v2/reference-rows", "GET /api/v1/reference-row-count", "GET /api/v2/reference-row-count"},
+		mounts:  []string{"GET /api/v2/reference-rows", "GET /api/v2/reference-row-count"},
 		witness: callerMounted{mount: "GET /api/v2/reference-rows"},
 		vary: func(t *testing.T, v callerVary) callerReply {
 			return v.Send(t, callerQueryEdited(v.built.send, func(query url.Values) { query.Del("session") }), v.built.target)
@@ -555,7 +556,7 @@ func (v callerVary) Recorded(t *testing.T, built callerBuilt) []byte {
 			_ = json.Unmarshal(raw, &body)
 		}
 	}
-	if written, err := api.ServerRecordedActorForTest(v.w.served, presented, actor, human, body.Actor); err == nil {
+	if written, _, err := v.w.served.ResolveRecordedActor(presented, actor, human, body.Actor); err == nil {
 		actor = written
 	}
 	encoded, err := json.Marshal(actor.Recorded())
@@ -609,14 +610,14 @@ func (v callerVary) ownSearch(t *testing.T) (string, displaymodel.SearchResult) 
 	return answer.SearchID, answer.Items[0]
 }
 
-func (v callerVary) searchToured(t *testing.T) api.SearchResultsV2ForTest {
+func (v callerVary) searchToured(t *testing.T) apiMoveSearch.SearchResultsV2ForTest {
 	t.Helper()
 	response := httptest.NewRecorder()
 	v.w.handler.ServeHTTP(response, v.kind.present(t, v.w, callerSend{method: http.MethodGet, target: "/api/v2/search-results?q=toured+issue"}, v.built.target))
 	if response.Code != http.StatusOK {
 		t.Fatalf("search as %s: status=%d body=%s", v.kind.id, response.Code, apitest.CutBody(response.Body.String()))
 	}
-	return apitest.DecodeBody[api.SearchResultsV2ForTest](t, response)
+	return apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response)
 }
 
 func (mount callerMount) segmentBefore(wildcard string) string {

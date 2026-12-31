@@ -122,7 +122,7 @@ func RowSecurityPredicate(classes RowSecurityList, name, alias string, viewer Ro
 	key := column(table.KeyColumn())
 	home := viewer.seesProject(key)
 	if classes.HoldsOwner(name) {
-		owner, parties := column("owner"), column(table.PartiesColumn())
+		owner, parties := column(table.OwnerColumn()), column(table.PartiesColumn())
 		home += " or (" + key + " is null and ((" + viewer.Open + ") or (" + owner + " is not null and " + parties + " && (" + viewer.Parties + ")::text[])))"
 	} else {
 		home += " or (" + key + " is null and (" + viewer.Open + "))"
@@ -166,7 +166,8 @@ func searchRecordPredicate(alias string, viewer RowSecurityViewer) string {
 	filter, truncated, maker, makerProject := column("filter_project_keys"), column("filter_projects_truncated"), column("maker_key"), column("maker_project_key")
 	return "case when " + filter + " is null or " + truncated + " is null or " + maker + " is null then (" + viewer.Open + ") else " +
 		"(" + viewer.seesProjects(filter) + ") and (cardinality(" + filter + ") > 0 or (" + viewer.Open + ")) and (not " + truncated + " or (select public.dispatch_projects_cover_all((" + viewer.Projects + ")::text[]))) and " +
-		"(case when (" + viewer.Open + ") then " + maker + " not like 'session:%' or " + makerProject + " is null or " + viewer.seesProject(makerProject) + " else " +
+		"(case when (" + viewer.Open + ") then " + maker + " not like 'session:%' or " + makerProject + " is null or " + viewer.seesProject(makerProject) +
+		" or " + maker + " = 'session:' || (" + session + ") or " + makerProject + " = '" + EveryProjectTarget + "' and (select public.dispatch_projects_cover_all((" + viewer.Projects + ")::text[])) else " +
 		maker + " = 'person:' || (" + person + ") or " + maker + " = 'session:' || (" + session + ") end) end"
 }
 
@@ -182,8 +183,8 @@ func RowSecurityKeyCheck(classes RowSecurityList, name string) (checkName, expre
 	key := pgx.Identifier{table.KeyColumn()}.Sanitize()
 	expression = key + " is not null and " + key + " <> ''"
 	if classes.HoldsOwner(name) {
-		parties := pgx.Identifier{table.PartiesColumn()}.Sanitize()
-		expression = "num_nonnulls(" + key + ", owner) = 1 and (" + key + " is null or (" + key + " <> '' and " + parties + " is null)) and (owner is null or (owner <> '' and " + parties + " is not null))"
+		owner, parties := pgx.Identifier{table.OwnerColumn()}.Sanitize(), pgx.Identifier{table.PartiesColumn()}.Sanitize()
+		expression = "num_nonnulls(" + key + ", " + owner + ") = 1 and (" + key + " is null or (" + key + " <> '' and " + parties + " is null)) and (" + owner + " is null or (" + owner + " <> '' and " + parties + " is not null))"
 	}
 	if table.HasTargets() {
 		target := pgx.Identifier{table.TargetColumn()}.Sanitize()

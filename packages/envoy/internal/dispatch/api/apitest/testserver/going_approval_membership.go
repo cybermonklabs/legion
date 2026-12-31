@@ -9,18 +9,19 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 )
 
-// proposeByToken proposes a rename in a run that a personal token started, so the run's credential is
+// ProposeByToken proposes a rename in a run that a personal token started, so the run's credential is
 // that token and only the check of the reviewer's own sign-in reads a session.
 func (w CommandWitness) ProposeByToken(t *testing.T) (string, goingplan.Plan, agentwire.Client) {
 	t.Helper()
 	issue := CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry timetable")
 	token := apitest.MintPersonalToken(t, w.Alice, "", "command starter", nil)
-	input := api.GoingRunInputForTest{Words: "Rename the ferry timetable"}
+	input := going.GoingRunInputForTest{Words: "Rename the ferry timetable"}
 	created := apitest.AgentRequest(t, w.Handler, http.MethodPost, apitest.CommandBarRuns, input, token.Token)
 	apitest.RequireCommandStatus(t, "start a run with the personal token", created, http.StatusCreated)
 	id := apitest.DecodeBody[struct{ ID string }](t, created).ID
