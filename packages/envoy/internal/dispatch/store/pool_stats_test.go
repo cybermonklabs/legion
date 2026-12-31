@@ -14,7 +14,7 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 	if len(initial) != 1 || initial[0].Name != "requests" || initial[0].Stat == nil || initial[0].Stat.MaxConns() != workerSharedPoolSize {
 		t.Fatalf("initial Stats = %+v, want only requests (MaxConns=%d)", initial, workerSharedPoolSize)
 	}
-	if _, err := OpenRequestPool(t.Context(), database.Pool); err != nil {
+	if _, err := openRequestPoolAtItsShare(t.Context(), database.Pool); err != nil {
 		t.Fatal(err)
 	}
 	requests, _ := SharedPartsFor(roles.All, PoolSizes{})

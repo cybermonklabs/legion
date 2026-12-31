@@ -457,10 +457,9 @@ type Precondition func(ctx context.Context, tx pgx.Tx) (bool, error)
 // counts as live again (Registration.renew).
 //
 // The registry's statements, especially the heartbeat, run on a separate pool. Register opens it
-// from the configuration the shared pool gives it (store.Pool.RegistryConfig, sized at
-// [store.RegistryPoolSize]), and Deregister closes it. A heartbeat queued behind requests waiting
-// on a writer's lock can run late, and missed heartbeats make a process that still serves look
-// gone. Also, cmd/dispatch's
+// from the configuration the shared pool gives it (store.Pool.RegistryConfig), and Deregister
+// closes it. A heartbeat queued behind requests waiting on a writer's lock can run late, and missed
+// heartbeats make a process that still serves look gone. Also, cmd/dispatch's
 // shutdown decides whether the database has stopped answering from the shared pool's
 // connections (store.Pool.Use): a heartbeat timing out there every few seconds hands a connection
 // back each time, which reads as a database still answering, and the process would never exit.
