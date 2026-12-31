@@ -174,7 +174,7 @@ func TestAWriteKeepsTheLinkOfEachPictureThatItBrings(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			written, err := pmdoc.ParseForWrite(after, held.Node())
+			written, _, _, err := pmdoc.ParseWritten(after, held.Node())
 			if err != nil {
 				return err
 			}

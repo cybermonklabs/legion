@@ -303,7 +303,7 @@ func refuseNonParagraphs(rebuilt []*pmdoc.Node) error {
 }
 
 func questionMarkdownBlocks(question string, budget *pmdoc.WriteBudget) ([]*pmdoc.Node, error) {
-	doc, err := pmdoc.ParseFragment(question, false, budget)
+	doc, err := pmdoc.ParseFragmentHolding(question, false, budget, nil)
 	if err != nil && !errors.Is(err, pmdoc.ErrSchema) {
 		return nil, err
 	}

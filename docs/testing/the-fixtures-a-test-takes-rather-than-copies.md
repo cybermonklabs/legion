@@ -31,7 +31,6 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `Until` and `Context`, and Envoy's `UntilPolling` and `UntilChanged`, use the test binary's deadline less `Margin`.
   The daemon's `Until` and `Context` also end at their span when it comes first.
   A step that is only slow on a loaded machine fails nothing.
-  `packages/envoy`'s `HoldsOnChange` (`internal/testwait/legacy.go`) is `Holds` for a condition whose source signals each change: it asks again at each change and at its poll, and ends at its bound.
 
 - The daemon module's `Eventually` and `Until` hold a test whose fact never comes for their span, and waits that hold their spans one after another, or the run itself, can bring the test binary to `Margin` before its deadline (under `-timeout 30m`, about 29.5 minutes after it began).
   Every later `Eventually` or `Until` in that binary then begins past that moment, asks once and fails.

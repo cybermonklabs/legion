@@ -28,7 +28,7 @@ import (
 func TestADecisionThatTheStepWritesAgainKeepsAFieldThatThisBuildDoesNotCreate(t *testing.T) {
 	t.Parallel()
 	const task = ":::plan_task{#build role=\"builder\"}\nBuild it.\n:::\n"
-	if _, err := pmdoc.ParseForWrite(task, nil); err == nil {
+	if _, _, _, err := pmdoc.ParseWritten(task, nil); err == nil {
 		t.Fatal("this build creates a task's role, so the decision below proves nothing")
 	}
 	held := "::::decision{#d1 replaced=\"false\"}\nWe build it.\n\n" + task + "::::\n"

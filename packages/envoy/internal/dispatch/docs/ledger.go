@@ -565,10 +565,9 @@ type ledgerVersion struct {
 }
 
 type ledgerSeed struct {
-	actor       model.Actor
-	rendered    renderedTree
-	askBlocks   map[string]struct{}
-	owesNothing bool
+	actor     model.Actor
+	rendered  renderedTree
+	askBlocks map[string]struct{}
 }
 
 type ledgerContextKey struct{}
@@ -687,9 +686,7 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 	}
 	for _, artifactID := range l.order {
 		write := l.live[artifactID]
-		if l.service.checkRendering != nil && !write.finished {
-			l.service.checkRendering("commit", write)
-		}
+		l.service.serviceSeams.runCheckRenderingAtCommit(write)
 		if shadow := write.newShadow(); shadow != nil {
 			captures = append(captures, roomCapture{room: artifactID, capture: authorCapture{state: write.state}, shadow: shadow})
 		}
@@ -714,11 +711,7 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 		resolveInFlightRuns(l.inFlight, true)
 		l.inFlight = nil
 	}
-	if err == nil && l.service.afterLiveCommit != nil {
-		for _, artifactID := range l.order {
-			l.service.afterLiveCommit(artifactID)
-		}
-	}
+	l.service.serviceSeams.runAfterLiveCommit(l.order, err)
 	l.versions = nil
 	if err != nil {
 		switch {
@@ -960,9 +953,6 @@ func (l *Ledger) recordSettlementCredit(ctx context.Context) error {
 		if err := recordAskAuthors(ctx, l.tx, artifactID, seededAskAuthors(seed)); err != nil {
 			return err
 		}
-		if seed.owesNothing {
-			continue
-		}
 		if _, listed := released[artifactID][actorKey(seed.actor)]; listed {
 			continue
 		}
@@ -1024,9 +1014,6 @@ func (l *Ledger) releasedAuthors() map[string]map[string]struct{} {
 
 func (l *Ledger) creditRooms() {
 	for artifactID, seed := range l.seeds {
-		if seed.owesNothing {
-			continue
-		}
 		state := l.service.lockState(artifactID)
 		state.creditSeq.Add(1)
 		state.registerAskAuthors(seed.askBlocks, seed.actor)
@@ -1047,15 +1034,11 @@ func (l *Ledger) creditRooms() {
 	}
 }
 
-func (l *Ledger) seeded(artifactID string, rendered renderedTree, askBlocks map[string]struct{}, actor model.Actor, owes bool) {
+func (l *Ledger) seeded(artifactID string, rendered renderedTree, askBlocks map[string]struct{}, actor model.Actor) {
 	if l.seeds == nil {
 		l.seeds = make(map[string]ledgerSeed)
 	}
-	l.seeds[artifactID] = ledgerSeed{actor: actor, rendered: rendered, askBlocks: askBlocks, owesNothing: !owes}
-}
-
-func (l *Ledger) seedOwes(artifactID string) bool {
-	return !l.seeds[artifactID].owesNothing
+	l.seeds[artifactID] = ledgerSeed{actor: actor, rendered: rendered, askBlocks: askBlocks}
 }
 
 func (l *Ledger) writtenRendering(artifactID string) renderedTree {

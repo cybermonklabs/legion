@@ -249,10 +249,6 @@ func (n NamedFind) written() string {
 	return fmt.Sprintf(" (%q) with occurrence %d", n.Quote, *n.Occurrence)
 }
 
-func (e *ErrFindCrossesSpan) Kind() string {
-	return spanKind(e.Span.Mark.Type)
-}
-
 func spanKind(markType string) string {
 	switch markType {
 	case "strong":
@@ -1113,9 +1109,7 @@ func (s *Service) stillWorkingIn(ctx context.Context) stillWorking {
 		if said.IsZero() {
 			said = time.Now()
 		}
-		if s.whileComputing != nil {
-			s.whileComputing()
-		}
+		s.serviceSeams.runWhileComputing()
 		if lost != nil || time.Since(said) < stillWorkingEvery {
 			return lost
 		}

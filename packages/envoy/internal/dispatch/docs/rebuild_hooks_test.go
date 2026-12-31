@@ -172,7 +172,7 @@ func TestARebuildFromAVersionHoldingAnElementThisBuildCannotCreateRestoresIt(t *
 func TestARebuildFromGivenTextKeepsAFieldThatTheDocumentHoldsAndThisBuildDoesNotCreate(t *testing.T) {
 	t.Parallel()
 	const held = ":::plan_task{#build role=\"builder\"}\nBuild it.\n:::\n"
-	if _, err := pmdoc.ParseForWrite(held, nil); err == nil {
+	if _, _, _, err := pmdoc.ParseWritten(held, nil); err == nil {
 		t.Fatal("this build creates a task's role, so the rebuild below proves nothing")
 	}
 	database := storetest.Open(t)
