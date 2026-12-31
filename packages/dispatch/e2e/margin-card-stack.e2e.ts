@@ -51,15 +51,28 @@ interface Box {
   readonly top: number;
 }
 
-function scope(boxes: readonly Box[], commentCount: number, at: string): string[] {
+function scope(
+  boxes: readonly Box[],
+  commentCount: number,
+  orphans: readonly string[],
+  at: string
+): string[] {
   const found: string[] = [];
   const decisions = boxes.filter((box) => box.region === "Decisions");
   const comments = boxes.filter((box) => box.region === "Anchored comments");
+  const discussion = boxes.filter((box) => box.region === "Discussion").map((box) => box.id);
   if (decisions.length !== DECISION_CARDS) {
     found.push(`${at}: expected ${DECISION_CARDS} decisions, saw ${decisions.length}`);
   }
-  if (comments.length !== commentCount) {
-    found.push(`${at}: expected ${commentCount} anchored comments, saw ${comments.length}`);
+  if (comments.length !== commentCount - orphans.length) {
+    found.push(
+      `${at}: expected ${commentCount - orphans.length} anchored comments, saw ${comments.length}`
+    );
+  }
+  if (discussion.join(" ") !== orphans.join(" ")) {
+    found.push(
+      `${at}: expected [${orphans.join(", ")}] under Discussion, saw [${discussion.join(", ")}]`
+    );
   }
   if (boxes.length !== DECISION_CARDS + commentCount) {
     found.push(`${at}: unexpected cards or regions`);
@@ -131,8 +144,8 @@ test("the margin's decision and comment cards stay stacked through every change 
       body: "A comment on r4, beside its decisions.",
     }),
   ];
-  const [replied] = anchored;
-  if (replied === undefined) throw new Error("no comment was seeded");
+  const [replied, onR3] = anchored;
+  if (replied === undefined || onR3 === undefined) throw new Error("no comment was seeded");
   await page.setViewportSize(viewportAt(1440));
   await openSpec(page, data.key, REQUIREMENTS.r1);
   const margin = page.getByTestId("margin-sheet");
@@ -147,6 +160,7 @@ test("the margin's decision and comment cards stay stacked through every change 
     await expect(marginCard(page, comment.id)).toBeVisible();
   }
   const bob = await asUser(browser, "bob");
+  let orphans: readonly string[] = [];
   try {
     const other = await bob.newPage();
     await other.setViewportSize(viewportAt(1440));
@@ -158,7 +172,7 @@ test("the margin's decision and comment cards stay stacked through every change 
       await test.step(name, async () => {
         await expectReachableControls(page, commentCount);
         const boxes = await settledBoxes(page);
-        expect(scope(boxes, commentCount, name)).toEqual([]);
+        expect(scope(boxes, commentCount, orphans, name)).toEqual([]);
         expect(overlaps(boxes, name)).toEqual([]);
       });
     };
@@ -192,6 +206,11 @@ test("the margin's decision and comment cards stay stacked through every change 
       { ops: [{ block: "r3", op: "delete" }], summary: "Drop r3" },
       { login: "bob" }
     );
+    orphans = [onR3.id];
+    const orphan = margin
+      .locator('section[aria-label="Discussion"]')
+      .locator(`[data-margin-item="${onR3.id}"]`);
+    await expect(orphan).toBeVisible();
     await expect(editor).not.toContainText(REQUIREMENTS.r3);
     await check("block with decisions deleted");
 
@@ -224,6 +243,8 @@ test("the margin's decision and comment cards stay stacked through every change 
     await added.getByRole("button", { exact: true, name: "Resolve" }).click();
     await expect(added).toHaveCount(0);
     await check("comment card removed");
+    await orphan.getByRole("button", { expanded: false }).click();
+    await expect(orphan.getByText("Text changed.")).toBeVisible();
   } finally {
     await bob.close();
   }
