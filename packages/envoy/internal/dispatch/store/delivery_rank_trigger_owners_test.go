@@ -195,6 +195,27 @@ func TestARequestsWriteMovesTheOrderOfAProjectItDoesNotSee(t *testing.T) {
 	}
 }
 
+// A planned merge whose task passed with no commit holds no blocked_by wait while the pass stands:
+// the report's task_decision, written after the report row, and a failure round that fails the
+// attempt each move the waiters' orders.
+func TestARunsDecisionMovesTheOrderOfItsBlockersWaiters(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedDeliveryRankRows(t, database)
+	reported := `insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks) values ('PUB-1', '@b1', 1, 'Done', 'pass', '', '{}')`
+	for _, write := range []string{
+		`update workflow_run_reports set task_decision = 'pass' where issue_key = 'PUB-1'`,
+		`insert into workflow_task_failure_rounds (issue_key, inputs, members, failed, reports) values ('PUB-1', '{}', '{}', array['@b1']::uuid[], '{}')`,
+	} {
+		inDeliveryRankTx(t, database, reported, func(tx pgx.Tx) {
+			deliveryRankExec(t, tx, write, "set constraints all immediate")
+			if stored := deliveryRankRows(t, tx); stored != bothOrdersMoved {
+				t.Errorf("%s stores %q, want %q", write, stored, bothOrdersMoved)
+			}
+		})
+	}
+}
+
 func TestAnOrderIsCountedAtTheCommitWhoeverStagedIt(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)

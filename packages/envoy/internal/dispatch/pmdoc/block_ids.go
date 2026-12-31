@@ -18,16 +18,6 @@ var blockIDGenerator = struct {
 	mint func() string
 }{mint: newBlockID}
 
-func SetBlockIDGenerator(mint func() string) {
-	blockIDGenerator.Lock()
-	defer blockIDGenerator.Unlock()
-	if mint == nil {
-		blockIDGenerator.mint = newBlockID
-		return
-	}
-	blockIDGenerator.mint = mint
-}
-
 func MintBlockID() string {
 	blockIDGenerator.RLock()
 	mint := blockIDGenerator.mint

@@ -59,7 +59,7 @@ func TestTheFourCorrectionEventsCarryTheirBodiesAndTheirMarks(t *testing.T) {
 	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "the first comment body"}, "alice")
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "the first message body"}, "alice")
 
-	edited := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+comment.ID,
+	edited := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/comments/"+comment.ID,
 		map[string]any{"body": "the comment body that replaces it"}, "alice")
 	if edited.Code != http.StatusOK {
 		t.Fatalf("edit the comment: status=%d body=%s", edited.Code, edited.Body.String())
@@ -193,7 +193,7 @@ func TestEveryEventOfADeletedCommentGivesNoBodyAndKeepsTheReplysFrozenPreview(t 
 		"anchor":     map[string]any{"artifact": "spec", "quote": "A spec"},
 		"suggestion": map[string]string{"replace_with": "the withdrawn replacement"},
 	}, "alice")
-	resolved := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/resolve", nil, "alice")
+	resolved := apitest.PutCommentState(t, handler, comment.ID, "resolved", "alice")
 	if resolved.Code != http.StatusOK {
 		t.Fatalf("resolve the comment: status=%d body=%s", resolved.Code, resolved.Body.String())
 	}

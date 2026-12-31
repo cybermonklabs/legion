@@ -32,7 +32,7 @@ Take the lock of the process's own `server_processes` row before both, so that a
 ## A daemon's write
 
 A write whose token proves the session `legion-daemon:<PROJECT>` is decided by that project's fence, also where it writes another project's issue, so a daemon that lost its lead is refused wherever it writes.
-Such a write can name its epoch in the request header `Legion-Epoch: <PROJECT>/<epoch>`, and a new leader raises the fence with `PUT /api/v1/projects/{key}/legion/fence`.
+Such a write can name its epoch in the request header `Legion-Epoch: <PROJECT>/<epoch>`, and a new leader raises the fence with `PUT /api/v2/projects/{key}/legion/fence`.
 The Legion daemon does neither yet, so the fence of its project stays 0.
 While the fence is 0, a write with no header passes, so that a daemon from before the fence keeps working until a leader raises it.
 Dispatch ignores the header on a write of any other credential, and only counts it, because nothing but the daemon's own token proves whose epoch it is.
