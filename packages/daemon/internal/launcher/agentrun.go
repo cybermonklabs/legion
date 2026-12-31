@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -229,7 +230,7 @@ func (h *agentHost) modelRoute(ctx context.Context, claude claudecode.Settings, 
 	run := func(ctx context.Context, argv, env []string) error {
 		return h.Run(ctx, agentrun.Command{Argv: argv, Environment: env, Directory: claude.Directory})
 	}
-	route, env, err := claudelaunch.PrepareModelRouteOfRole(ctx, claude.Environment, dir, run)
+	route, env, err := claudelaunch.PrepareModelRouteOfRole(ctx, claude.Environment, onRealRoot(cmp.Or(h.m.cfg.RolesDir, h.m.private), dir), run)
 	if route.File != "" {
 		route.File = filepath.Join(claude.Temporary, filepath.Base(route.File))
 	}
