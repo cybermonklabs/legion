@@ -123,6 +123,10 @@ var (
 // that doesn't exist does too, and any difference would tell the two apart. So does a kept 404 of a route whose target
 // that gate judges, and of a result: it says only that the row of the path isn't there.
 func (s *server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.ApiRoute, route core.KeyedRoute, held core.HeldRequestKey) bool {
+	names, refused := keptAnswerOf(mounted), held.Status != nil && !held.Succeeded()
+	if names == keptMarks && !(&apiinbox.Server{Server: s.Server}).SeesMarked(&core.ReplayedRefusal{ResponseWriter: w, Hidden: true}, r) {
+		return false
+	}
 	missing := (&apiaccess.Server{Server: s.Server}).MissingTargetAnswer(mounted)
 	if missing != nil && !held.AnsweredBeforeReadCheck && hidesPathTarget(r) {
 		if prepared := preparedKeyedRequestOf(r); prepared != nil && prepared.handler != nil {
@@ -131,7 +135,6 @@ func (s *server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 		missing(&core.ReplayedRefusal{ResponseWriter: w, Hidden: true}, r)
 		return false
 	}
-	names, refused := keptAnswerOf(mounted), held.Status != nil && !held.Succeeded()
 	ofResult := names == keptCheck || names == keptDryRun
 	notThere := (missing != nil || ofResult) && held.Status != nil && *held.Status == http.StatusNotFound
 	var err error
@@ -144,8 +147,6 @@ func (s *server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 		err = s.refuseKept(r, names, held)
 	}
 	switch {
-	case err == nil && names == keptMarks:
-		return (&apiinbox.Server{Server: s.Server}).SeesMarked(&core.ReplayedRefusal{ResponseWriter: w, Hidden: true}, r)
 	case err == nil:
 		return true
 	case !errors.Is(err, errKeptUnjudged) && !errors.Is(err, errKeptForAnother):
