@@ -41,6 +41,8 @@ import {
   unsaved,
   withOpened,
   withoutLine,
+  wordsOf,
+  wordsPastBoth,
 } from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
 
@@ -339,7 +341,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     patch(line.key, ({ stored }) => ({
       edit: undefined,
       failed: TREE_WORDS.notes.textChanged,
-      refused: line.text,
+      refused: wordsOf(line),
       ...(stored === undefined || revision === undefined
         ? {}
         : { stored: { ...stored, revision } }),
@@ -357,7 +359,7 @@ function createStore(login: string, issueKey: string): HeldStore {
       if (line.tried !== true) patch(key, { tried: true });
       return;
     }
-    if (!resumed && line.refused === line.text) return;
+    if (!resumed && line.refused !== undefined && sameWords(line, line.refused)) return;
     if (flying.has(key)) {
       again.add(key);
       return;
@@ -390,10 +392,11 @@ function createStore(login: string, issueKey: string): HeldStore {
     if (line?.stored === undefined || line.text.trim() !== "") return;
     const text = line.savedText ?? "";
     const more = saysMore(line, { negative: line.savedNegative, text: "" });
+    const { refused } = line;
     patch(key, {
       text,
       ...(more
-        ? { refused: line.refused === undefined ? undefined : text }
+        ? { refused: refused === undefined ? undefined : { ...refused, text } }
         : {
             edit: undefined,
             failed: undefined,
@@ -425,22 +428,30 @@ function createStore(login: string, issueKey: string): HeldStore {
     page()?.readAgain();
   };
 
-  const failed = (key: string, creating: boolean, error: unknown, askedAgain: boolean) => {
+  const failed = (
+    key: string,
+    frozen: FrozenWrite,
+    creating: boolean,
+    error: unknown,
+    askedAgain: boolean
+  ) => {
     const outright = refusedOutright(error);
     const changed = nodeChangedOf(error);
-    patch(key, ({ edit, stored }) => ({
+    const heldBack = (line: Line) =>
+      changed === undefined && wordsPastBoth(line, frozen) ? wordsOf(frozen) : wordsOf(line);
+    patch(key, (line) => ({
       failed:
         changed === undefined
           ? refusalWords(error, TREE_WORDS.notes.unsaved)
           : TREE_WORDS.notes.textChanged,
       ...(outright && creating ? { create: undefined } : {}),
-      ...(outright && !creating ? { edit: undefined, refused: edit?.text } : {}),
-      ...(changed === undefined || stored === undefined
+      ...(outright && !creating ? { edit: undefined, refused: heldBack(line) } : {}),
+      ...(changed === undefined || line.stored === undefined
         ? {}
-        : { stored: { ...stored, revision: changed.current_revision } }),
+        : { stored: { ...line.stored, revision: changed.current_revision } }),
     }));
     if (pages.size === 0) return;
-    if (askedAgain) {
+    if (askedAgain && changed === undefined) {
       save(key);
       return;
     }
@@ -465,7 +476,7 @@ function createStore(login: string, issueKey: string): HeldStore {
         return;
       }
       if (!landedBefore(answer.error)) {
-        failed(key, creating, answer.error, askedAgain);
+        failed(key, frozen, creating, answer.error, askedAgain);
         return;
       }
       if (creating || (line?.stored !== undefined && !isPosted(line.stored))) {
@@ -525,7 +536,7 @@ function createStore(login: string, issueKey: string): HeldStore {
         patch(key, {
           create: undefined,
           failed: TREE_WORDS.notes.savedElsewhere,
-          refused: more ? undefined : line.text,
+          refused: more ? undefined : wordsOf(line),
         });
       } else remove(key);
       for (const each of below) {
