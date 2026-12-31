@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -43,6 +44,7 @@ type idleRigTaskWork struct {
 	slots      map[string]idleRigTaskSlot
 	takes      map[string]idleRigTaskTake
 	executions map[string]idleRigTaskExecution
+	reports    map[string]report.Receipt
 }
 
 type idleRigTaskGiven struct {
@@ -70,7 +72,7 @@ func newIdleRigTaskWork(r *idleWakeRig) *idleRigTaskWork {
 	r.t.Helper()
 	work := &idleRigTaskWork{rig: r, t: r.t, fail: r.t.Errorf, project: r.cfg.Project, held: map[string][]idleRigTaskGiven{}, runs: map[string]string{}, folds: map[string]int{},
 		launches: map[string][]dispatch.WorkflowLaunch{}, attempts: map[string]string{}, teams: map[string]string{}, slots: map[string]idleRigTaskSlot{},
-		takes: map[string]idleRigTaskTake{}, executions: map[string]idleRigTaskExecution{}}
+		takes: map[string]idleRigTaskTake{}, executions: map[string]idleRigTaskExecution{}, reports: map[string]report.Receipt{}}
 	work.publish = func(subject string, data []byte) {
 		if _, err := r.js.Publish(context.Background(), subject, data); err != nil {
 			work.fail("publish %s: %v", subject, err)
@@ -311,10 +313,14 @@ func (w *idleRigTaskWork) taskChangedLocked(issue, task string, actor map[string
 }
 
 func (w *idleRigTaskWork) publishChanged(issue, eventID string, stored json.RawMessage) {
+	w.publishEvent(issue, report.TaskChangedEvent, eventID, stored)
+}
+
+func (w *idleRigTaskWork) publishEvent(issue, kind, eventID string, stored json.RawMessage) {
 	if w.publish == nil {
 		return
 	}
-	subject := "notifications.dispatch.issue." + issue + "." + report.TaskChangedEvent
+	subject := "notifications.dispatch.issue." + issue + "." + kind
 	envelope, err := idleRigNotification(subject, "dispatch", eventID, string(stored))
 	if err != nil {
 		w.fail("encode the %s envelope: %v", subject, err)
@@ -672,10 +678,13 @@ func (w *idleRigTaskWork) foldTasks(key string, snapshot *dispatch.WorkflowSnaps
 	var folded []string
 	for _, task := range given {
 		slot := w.slots[key+"/"+task.key]
+		reported, holdsReport := w.reports[key+"/"+task.attempt]
 		held := dispatch.WorkflowTaskSlot{ID: task.key, Key: task.key, Attempt: task.attempt, ReadinessRevision: task.revision,
 			ReleaseID: slot.releaseID, ClosedAt: slot.closedAt, DependencyInputs: slices.Clone(task.dependencies)}
 		if task.attempt != "" {
-			held.TeamRun, held.LaunchReady = task.team, true
+			// The current attempt may confirm a launch until it holds a report (LaunchAllowed, envoy
+			// dispatch/workflowstore/task_custody.go:317-318).
+			held.TeamRun, held.LaunchReady = task.team, !holdsReport
 		} else {
 			held.Ready = !slot.closed
 		}
@@ -687,9 +696,16 @@ func (w *idleRigTaskWork) foldTasks(key string, snapshot *dispatch.WorkflowSnaps
 		}
 		folded = append(folded, task.earlier...)
 		if task.attempt != "" {
-			snapshot.Attempts = append(snapshot.Attempts, dispatch.WorkflowAttempt{ID: task.attempt, Task: task.key,
+			current := dispatch.WorkflowAttempt{ID: task.attempt, Task: task.key,
 				TaskKey: task.key, Definition: task.definition, TeamRun: task.team, TeamProject: w.project,
-				PlanID: plan.ID, Current: true, Launches: slices.Clone(w.launches[key+"/"+task.attempt])})
+				PlanID: plan.ID, Current: true, Launches: slices.Clone(w.launches[key+"/"+task.attempt])}
+			if holdsReport {
+				// A report with no verdict on a task that is no check decides a pass (TaskReportDecision, envoy
+				// dispatch/api/core/workflow_tasks.go:244), and the pass of the attempt that holds the slot stands
+				// (attemptPassStands, workflowstore/task_snapshot.go:1766-1774): its attempts hold no inputs.
+				current.Report, current.Decision, current.PassStands = &reported, string(report.TaskPass), true
+			}
+			snapshot.Attempts = append(snapshot.Attempts, current)
 			folded = append(folded, task.attempt)
 		}
 	}
@@ -720,8 +736,11 @@ func (w *idleRigTaskWork) give(ctx context.Context, st *store.Store, issue strin
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.held[issue] = append(w.held[issue], idleRigTaskGiven{key: task, attempt: attempt, team: take.TeamRun, revision: revision,
-		definition: dispatch.WorkflowTask{ID: task, Role: string(role), Type: "implementation", Agent: agent}})
+	definition := dispatch.WorkflowTask{ID: task, Role: string(role), Type: "implementation", Agent: agent}
+	if role == w.rig.options.MergingRole {
+		definition.Merges = new(true)
+	}
+	w.held[issue] = append(w.held[issue], idleRigTaskGiven{key: task, attempt: attempt, team: take.TeamRun, revision: revision, definition: definition})
 	w.runs["/api/v2/issues/"+issue+"/runs/"+attempt+"/launches/"] = issue
 	w.attempts[issue+"/"+attempt] = task
 	w.teams[issue+"/"+attempt] = take.TeamRun
@@ -763,6 +782,111 @@ func (w *idleRigTaskWork) renew(ctx context.Context, st *store.Store, issue stri
 	return ""
 }
 
+// reportable says whether the current attempt of the role's task of issue holds a launch that a report can bind to:
+// its latest launch holds a session, a binding and a placement and is not retired (envoy
+// dispatch/api/issues/workflow_tasks.go:739-750), and the attempt holds no report yet.
+func (w *idleRigTaskWork) reportable(issue string, role claim.Role) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	_, _, refused := w.reportLaunchLocked(issue, role)
+	return refused == ""
+}
+
+func (w *idleRigTaskWork) reportLaunchLocked(issue string, role claim.Role) (int, dispatch.WorkflowLaunch, string) {
+	at := slices.IndexFunc(w.held[issue], func(given idleRigTaskGiven) bool { return given.key == string(role) })
+	if at < 0 || w.held[issue][at].attempt == "" {
+		return 0, dispatch.WorkflowLaunch{}, "no current attempt of the rig holds it"
+	}
+	attempt := w.held[issue][at].attempt
+	if _, reported := w.reports[issue+"/"+attempt]; reported {
+		return 0, dispatch.WorkflowLaunch{}, "its attempt " + attempt + " already holds a report"
+	}
+	rows := w.launches[issue+"/"+attempt]
+	if len(rows) == 0 {
+		return 0, dispatch.WorkflowLaunch{}, "its attempt " + attempt + " holds no launch"
+	}
+	launch := rows[len(rows)-1]
+	if launch.Retired || launch.Session == "" || launch.BindingID == "" || launch.Placement == nil {
+		return 0, dispatch.WorkflowLaunch{}, fmt.Sprintf("the latest launch of its attempt %s holds no bound, placed launch with a session (%+v)", attempt, launch)
+	}
+	return at, launch, ""
+}
+
+// report holds the report that the worker of the role's task of issue sends from its current launch, as Dispatch
+// accepts a task report on an open issue (envoy dispatch/api/issues/workflow_tasks.go taskReportFor and
+// workflow_reports.go):
+//   - It binds to the current attempt's latest launch (reportable).
+//   - Its facts hold a summary (workflow_tasks.go:768-770), the handoff body an implementer's report must carry
+//     (:771-780), and the exact commit of a task that produces work (TaskReportDecision, api/core/workflow_tasks.go:202-204):
+//     the launch's placed revision, else head.
+//   - Dispatch keeps the handoff and sets its ID and version on the receipt (workflow_reports.go:1101-1107), keeps the
+//     receipt as accepted (:1109), records the attempt's decision, which raises the readiness revision of the task's
+//     slot (RecordTaskDecision, workflowstore/task_rounds.go:109-119; TaskReadinessChanged, task_plan.go:525-526), and
+//     queues a handoff.recorded event (handoffs.go:136-140) and a workflow.report.accepted event that names the run and
+//     the receipt (workflow_reports.go:1134).
+//
+// The rig stores both events at the issue's next two sequences and publishes them as Dispatch's outbox does. A failure
+// fails t, the test that asked for the report.
+func (w *idleRigTaskWork) report(t testing.TB, issue string, role claim.Role, head string) report.Receipt {
+	t.Helper()
+	phase := report.HandoffPhase(string(role))
+	if phase == "" {
+		t.Fatalf("report the %s task of %s, a role whose report carries no handoff, which the rig does not model", role, issue)
+	}
+	w.mu.Lock()
+	receipt, author, refused := w.keepReportLocked(issue, role, phase, head)
+	w.mu.Unlock()
+	if refused != "" {
+		t.Fatalf("report the %s task of %s: %s", role, issue, refused)
+	}
+	for _, event := range []struct {
+		kind    string
+		payload map[string]any
+	}{
+		{"handoff.recorded", map[string]any{"handoff_id": receipt.HandoffID, "phase": phase, "version": receipt.HandoffVersion}},
+		{report.Event, map[string]any{"run": receipt.Run, "receipt": receipt.ID}},
+	} {
+		_, stored, eventID := w.rig.board.storeNextOf(issue, func(seq int64) map[string]any {
+			return map[string]any{"issue_key": issue, "project": w.project, "seq": seq, "type": event.kind, "actor": author,
+				"notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano), "payload": event.payload}
+		})
+		w.publishEvent(issue, event.kind, eventID, stored)
+	}
+	return receipt
+}
+
+// keepReportLocked keeps the receipt and handoff of report while w.mu is held. It takes the board's lock after w.mu,
+// as taskChangedLocked does.
+func (w *idleRigTaskWork) keepReportLocked(issue string, role claim.Role, phase, head string) (report.Receipt, map[string]any, string) {
+	at, launch, refused := w.reportLaunchLocked(issue, role)
+	if refused != "" {
+		return report.Receipt{}, nil, refused
+	}
+	attempt := w.held[issue][at].attempt
+	commit := launch.Placement.Revision
+	if !commitid.Valid(commit) {
+		commit = head
+	}
+	summary := "The " + string(role) + " task of " + issue + " is done."
+	body, err := json.Marshal(map[string]string{"summary": summary, "commit": commit})
+	if err != nil {
+		return report.Receipt{}, nil, "encode its handoff: " + err.Error()
+	}
+	receipt := report.Receipt{ID: fmt.Sprintf("00000000-0000-4000-8002-%012d", len(w.reports)+1), Issue: issue, Run: attempt,
+		Launch: launch.Number, Session: launch.Session, Status: report.Accepted,
+		Facts: report.Facts{Summary: summary, Commit: commit, Body: string(body)}}
+	author := map[string]any{"kind": "session", "id": launch.Session,
+		"act": map[string]any{"session": dispatch.DaemonSession(issue), "session_proven": true}}
+	w.rig.board.mu.Lock()
+	handoff := w.rig.board.keepHandoff(issue, phase, receipt.ID, launch.Session, receipt.Body, author)
+	w.rig.board.mu.Unlock()
+	receipt.HandoffID, _ = handoff["id"].(string)
+	receipt.HandoffVersion, _ = handoff["version"].(int)
+	w.reports[issue+"/"+attempt] = receipt
+	w.held[issue][at].revision++
+	return receipt, author, ""
+}
+
 func idleRigTaskChanged(project, issue string, seq int64, task string) map[string]any {
 	return map[string]any{
 		"issue_key": issue, "project": project, "seq": seq, "type": report.TaskChangedEvent,
@@ -794,4 +918,25 @@ func (r *idleWakeRig) tookItsDelivery() func(api.OperatorClaim) bool {
 			(idleRigWorking(c) || claimHeldIn(c, supervise.StateIdle, nil) ||
 				c.State == string(api.ClaimQueued) && c.Locator == nil)
 	}
+}
+
+// reportTask stands the role of issue as done with its task: the worker reports it from the launch it took, Dispatch
+// holds that report (idleRigTaskWork.report), and the daemon drops the task's delivery. Only that report lets another
+// delivery reach the worker: the claim keeps the delivery of its task launch, and refuses every other delivery while
+// it does (supervise/delivery.go:396-397), until a workflow read shows the attempt's report for that launch
+// (task_launch_delivery.go:27-56; supervise/delivery.go:1047-1053). So the report waits until the claim is idle with
+// that delivery, and the wait after it reads the drop itself: the claim holds no delivery. Each wait that ends unmet
+// fails t.
+func (r *idleWakeRig) reportTask(t *testing.T, issue idleRigIssue) {
+	t.Helper()
+	token := r.token(issue)
+	idleRigEventually(t, fmt.Sprintf("the %s of %s idle with the delivery of the task launch it took, to report the task", issue.role, issue.key), func() bool {
+		c := r.api.claim(token)
+		return c.Pending != nil && r.tookItsDelivery()(c) && claimHeldIn(c, supervise.StateIdle, r.api.stored(token)) &&
+			r.tasks.reportable(issue.key, issue.role)
+	})
+	receipt := r.tasks.report(t, issue.key, issue.role, idleRigHead(issue.key))
+	idleRigEventually(t, fmt.Sprintf("the daemon dropping the delivery of the %s task of %s, whose report %s Dispatch holds", issue.role, issue.key, receipt.ID), func() bool {
+		return r.api.claim(token).Pending == nil
+	})
 }

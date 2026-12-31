@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -23,6 +24,11 @@ func TestAClaimRetiredForPromptFailuresInAPodOnAnOlderImageComesBackOnTheDaemons
 		},
 		Clock:       supervise.RealClock{},
 		orphanSweep: time.Hour,
+		// The implementer reports its task before the operator's deliver, and a plan with no unfinished task makes the
+		// daemon ask Dispatch to close the issue (core/taskgraph/decide.go:79-80). So its task merges, as a merger's does
+		// in a real plan: a merging task stays unfinished from its report until Dispatch shows its merge delivered
+		// (task_reconcile.go:2525-2529).
+		MergingRole: claim.RoleImplementer,
 	}, nil, "older")
 	issue := rig.issue("older")
 	token := rig.token(issue)
@@ -38,6 +44,8 @@ func TestAClaimRetiredForPromptFailuresInAPodOnAnOlderImageComesBackOnTheDaemons
 		return claimHeldIn(registered, supervise.StateIdle, rig.api.stored(token)) && rig.tookItsDelivery()(registered) &&
 			registered.PluginContract == api.DaemonAPIVersion()
 	})
+	// An operator's deliver reaches a task worker only once Dispatch holds its task's report (reportTask).
+	rig.reportTask(t, issue)
 
 	older := api.DaemonAPIVersion() - 1
 	if !rig.kube.madeByAnOlderDaemon(issue.pod, moveOlderImage) || !rig.kube.recordMakerContract(issue.pod, older) {
