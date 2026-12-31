@@ -86,6 +86,7 @@ const ALSO_WAITS_IN_AUTO_REVIEW = [
   "Every change other than a change of an issue's fields, a claim or its release, and a new issue with no spec. So the text of a document, a comment or a message waits, and so does the spec of a new issue.",
   "A claim of an issue that another person or a session holds, and the release of a claim that is not yours.",
   "A close of an issue that has an open ask or a claim, because the close also withdraws the ask and releases the claim.",
+  "A move of an issue to the backlog, the icebox or triage, or the removal of its legion label, while work beneath it is under way or a session claims an issue beneath it, because the change stops that work.",
 ];
 
 const MODES: readonly ApprovalMode[] = ["ask", "auto_review"];
