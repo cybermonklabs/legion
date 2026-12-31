@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `envoy-infra buckets create --private-projects-bucket` makes `envoy_private_projects` where it is
+  absent and writes nothing in it, for a Dispatch beside the hub to write its list; a bucket there is
+  left as it is. The single-node compose file's `buckets` one-shot passes it, and passes
+  `--empty-private-projects` as the setting `ENVOY_EMPTY_PRIVATE_PROJECTS`, `true` by default; where
+  a Dispatch runs beside the compose file, set it to `false` in `compose/.env`. `create` runs the
+  private-projects step on the run's one connection, and sends a refused read or create of
+  `envoy_private_projects` again only up to the run's one deadline, 180 seconds from its start, as it
+  does for the copied buckets.
+time: 2026-12-31T12:25:53Z
+custom:
+  Issue: INFRA-9380

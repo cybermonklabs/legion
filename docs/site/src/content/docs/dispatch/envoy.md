@@ -2242,10 +2242,13 @@ answering `/healthz` `503` `waiting` and every route `503`
 without. The `buckets` service runs that command for the
 four buckets this listener copies: `envoy_interests`, `envoy_roles`, `envoy_sessions` and
 `envoy_known_sessions` (it mounts no GitHub route, so it opens no `envoy_ci_state`). Since it runs
-no Dispatch of its own, it also passes `--empty-private-projects`: it makes a fifth bucket,
-`envoy_private_projects`, and writes in it the completion marker alone, a finished list that names
-no private project, so the listener acts for each project as public. A later run leaves a finished
-list as it is, also one that a Dispatch run beside the compose file has written there.
+no Dispatch of its own, by default it also passes `--empty-private-projects`: it makes a fifth
+bucket, `envoy_private_projects`, and writes in it the completion marker alone, a finished list that
+names no private project, so the listener acts for each project as public. A later run leaves as it
+is a bucket whose completion marker counts: one whose value is a time and that the NATS server did
+not write. Where a Dispatch runs beside the compose file, set `ENVOY_EMPTY_PRIVATE_PROJECTS=false` in
+`.env`: `buckets` then makes `envoy_private_projects` and writes nothing in it, and Dispatch writes
+the list.
 
 Every `up` runs `buckets` again, an upgrade's included. A bucket that is there at one copy with its
 own configuration is left as it is, and its log (`docker compose -f single-node.compose.yml logs

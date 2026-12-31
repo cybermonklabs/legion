@@ -9,6 +9,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -275,4 +277,144 @@ func TestAListenerTakesTheListThatCreateWritesForFinished(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireCounts("control: a marker by hand that holds a time")
+}
+
+// TestCreateWithPrivateProjectsBucketMakesTheBucketAndWritesNothing: create with
+// --private-projects-bucket, alone or beside --empty-private-projects=false as the single-node compose
+// file passes them for a Dispatch beside the hub, makes envoy_private_projects where it is absent and
+// writes nothing in it. A run after Dispatch wrote a project's key leaves the bucket as it is and ends
+// at 0. --empty-private-projects=false alone leaves the bucket absent, and the flag is create's alone,
+// without --break-glass.
+func TestCreateWithPrivateProjectsBucketMakesTheBucketAndWritesNothing(t *testing.T) {
+	t.Setenv(bus.ReplicasEnvVar, "")
+	const created = "created " + bus.PrivateProjectsBucket + " (1 copies)\n"
+	const present = bus.PrivateProjectsBucket + " present: left as it is, and nothing is written in it\n"
+	for _, flags := range [][]string{
+		{"--private-projects-bucket"},
+		{"--private-projects-bucket", "--empty-private-projects=false"},
+	} {
+		t.Run(strings.Join(flags, " "), func(t *testing.T) {
+			uri, js := server(t)
+			run := func() (int, string, string) {
+				t.Helper()
+				return runCreate(t, append([]string{"create", "--nats", uri, "--bucket", bus.KnownSessionBucket}, flags...)...)
+			}
+			code, stdout, stderr := run()
+			if code != 0 || stderr != "" || !strings.HasSuffix(stdout, created) {
+				t.Fatalf("create with %v = %d, want 0 ending %q\nstdout: %s\nstderr: %s", flags, code, created, stdout, stderr)
+			}
+			if info := streamOf(t, js, bus.PrivateProjectsBucket); info.State.LastSeq != 0 {
+				t.Fatalf("KV_%s after the run holds last sequence %d, want 0: nothing written", bus.PrivateProjectsBucket, info.State.LastSeq)
+			}
+			bucket, err := js.KeyValue(bus.PrivateProjectsBucket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := bucket.Put("PRIV", []byte("private")); err != nil {
+				t.Fatal(err)
+			}
+			before := streamOf(t, js, bus.PrivateProjectsBucket)
+			code, stdout, stderr = run()
+			if code != 0 || stderr != "" || !strings.HasSuffix(stdout, present) {
+				t.Fatalf("create with %v over Dispatch's key = %d, want 0 ending %q\nstdout: %s\nstderr: %s", flags, code, present, stdout, stderr)
+			}
+			assertUnchanged(t, js, bus.PrivateProjectsBucket, before)
+			if keys := privateProjectKeys(t, js); !slices.Equal(keys, []string{"PRIV"}) {
+				t.Fatalf("%s holds %v after the run, want Dispatch's PRIV alone", bus.PrivateProjectsBucket, keys)
+			}
+		})
+	}
+	t.Run("--empty-private-projects=false alone", func(t *testing.T) {
+		uri, js := server(t)
+		code, stdout, stderr := runCreate(t, "create", "--nats", uri, "--bucket", bus.KnownSessionBucket, "--empty-private-projects=false")
+		if code != 0 || stderr != "" || strings.Contains(stdout, bus.PrivateProjectsBucket) {
+			t.Fatalf("create with --empty-private-projects=false = %d, want 0 naming no %s\nstdout: %s\nstderr: %s", code, bus.PrivateProjectsBucket, stdout, stderr)
+		}
+		if _, err := js.StreamInfo("KV_" + bus.PrivateProjectsBucket); !errors.Is(err, natsgo.ErrStreamNotFound) {
+			t.Fatalf("create with --empty-private-projects=false made KV_%s: %v", bus.PrivateProjectsBucket, err)
+		}
+	})
+	t.Run("not create's", func(t *testing.T) {
+		uri, js := server(t)
+		for _, args := range [][]string{
+			{"check", "--nats", uri, "--this-machine", "--private-projects-bucket"},
+			{"create", "--nats", uri, "--break-glass", "--operator", "me", "--bucket", bus.SessionBucket, "--private-projects-bucket"},
+		} {
+			code, stdout, stderr := runCreate(t, args...)
+			if want := "--private-projects-bucket is create's alone, without --break-glass"; code != 2 || !strings.Contains(stderr, want) {
+				t.Errorf("%s with --private-projects-bucket = %d, want the usage error %q\n%s%s", args[0], code, want, stdout, stderr)
+			}
+		}
+		if _, err := js.StreamInfo("KV_" + bus.PrivateProjectsBucket); !errors.Is(err, natsgo.ErrStreamNotFound) {
+			t.Fatalf("a run refused as a usage error made KV_%s: %v", bus.PrivateProjectsBucket, err)
+		}
+	})
+}
+
+// grantedBut renders the hub's users: the run's user, whose nkey is public, may publish to every
+// subject but each of refused and subscribe to every subject, and the test's own watcher may do
+// both everywhere.
+func grantedBut(t *testing.T, public, watcher string, refused ...string) string {
+	t.Helper()
+	everything := core.Rules{Allow: []string{">"}}
+	publish := core.Rules{Allow: []string{">"}, Deny: refused}
+	config, err := core.Authorization{Users: []core.User{
+		{Name: "run", NKey: public, Publish: &publish, Subscribe: &everything, HasSeed: true},
+		{Name: "watcher", NKey: watcher, Publish: &everything, Subscribe: &everything},
+	}, NoAuthUser: "watcher"}.Render(nil)
+	if err != nil {
+		t.Fatalf("render the hub's users: %v", err)
+	}
+	return config
+}
+
+// TestEmptyPrivateProjectsEndsByTheRunsOneDeadline: create's read and create of
+// KV_envoy_private_projects, which the user's grant refuses, are sent again every refusalRetry only
+// up to the deadline that the copied bucket's sends had, refusalWait after the run's connection is
+// up, on that one connection. The grant refuses the copied bucket's read for 60 seconds, then the
+// private-projects bucket's read for 60 more, then its create: the run sends its last create 175
+// seconds after its start and fails naming that refusal, and the bucket is not made. Each refusal
+// reaches the run as bus.ErrPublishDenied through the connection's own JetStream context (nc.JS()),
+// or the run would wait out each request's own timeout and arm no retry.
+func TestEmptyPrivateProjectsEndsByTheRunsOneDeadline(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Time{})
+	seed, public := testnats.User(t)
+	_, watcher := testnats.User(t)
+	known, private := "KV_"+bus.KnownSessionBucket, "KV_"+bus.PrivateProjectsBucket
+	readPrivate, createPrivate := "$JS.API.STREAM.INFO."+private, "$JS.API.STREAM.CREATE."+private
+	server, uri := testnats.StartConfig(t, grantedBut(t, public, watcher, "$JS.API.STREAM.INFO."+known, readPrivate, createPrivate), []string{"-js"}, true)
+	_, js := jetStream(t, uri)
+
+	stdout, stderr := &syncBuffer{}, &syncBuffer{}
+	done := startCreate(t, t.Context(), fake, testnats.SeedOnly(seed), stdout, stderr, "create", "--bucket", bus.KnownSessionBucket, "--empty-private-projects", "--nats", uri)
+	start := fake.Now()
+	end := start.Add(refusalWait)
+	grants := map[time.Time][]string{
+		start.Add(60 * time.Second):  {readPrivate, createPrivate},
+		start.Add(120 * time.Second): {createPrivate},
+	}
+	for next := start.Add(refusalRetry); next.Before(end); next = next.Add(refusalRetry) {
+		fake.AwaitArmedAt(t, "the next send of a request that the grant refuses", next)
+		if refused, ok := grants[next]; ok {
+			if err := server.Reload(t, grantedBut(t, public, watcher, refused...)); err != nil {
+				t.Fatalf("reload with the grant refusing %v: %v", refused, err)
+			}
+		}
+		fake.Set(next)
+	}
+	code := testwait.Receive(t, "the run to end by its one deadline, "+refusalWait.String()+" after its start", done)
+	if code != 1 || !strings.Contains(stdout.String(), "created "+bus.KnownSessionBucket) ||
+		!strings.Contains(stderr.String(), "envoy-infra buckets create: create "+private+": ") ||
+		!strings.Contains(stderr.String(), `Permissions Violation for Publish to "`+createPrivate+`"`) {
+		t.Fatalf("the run = %d, want 1 failing the refused create of %s after it made %s\nstdout: %s\nstderr: %s", code, private, bus.KnownSessionBucket, stdout, stderr)
+	}
+	for _, what := range []string{"read " + known, "read " + private, "create " + private} {
+		if lines := strings.Count(stderr.String(), what+": refused under this user's grant"); lines != 1 {
+			t.Errorf("the run wrote %d lines saying %s is refused, want 1\n%s", lines, what, stderr)
+		}
+	}
+	if _, err := js.StreamInfo(private); !errors.Is(err, natsgo.ErrStreamNotFound) {
+		t.Fatalf("the run made %s although the grant refused its create: %v", private, err)
+	}
 }

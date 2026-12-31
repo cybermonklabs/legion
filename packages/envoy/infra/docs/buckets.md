@@ -36,11 +36,12 @@ connection, as `--nats` names the hub. It takes its replies under `--inbox-prefi
 prefix, so it runs the command with `--inbox-prefix _INBOX.`, as a Job running as the
 clustered hub's `gke` user does, or with `create --break-glass`
 ([Until the cutover](#until-the-cutover-create---break-glass)). The buckets user is granted exactly
-what the command without `--empty-private-projects` and the restore after `check` send, and nothing
-more (`buckets.Grant`). With `--empty-private-projects`, `create` also reads and creates
-`KV_envoy_private_projects`, publishes its completion marker to `$KV.envoy_private_projects.synced`
-and reads that bucket; `buckets.Grant` does not cover these, so a run with that flag needs a user
-whose grant does. `buckets.Grant` holds:
+what the command without `--empty-private-projects` or `--private-projects-bucket` and the restore
+after `check` send, and nothing more (`buckets.Grant`). With `--empty-private-projects`, `create`
+also reads and creates `KV_envoy_private_projects`, publishes its completion marker to
+`$KV.envoy_private_projects.synced` and reads that bucket; with `--private-projects-bucket` alone,
+it reads and creates `KV_envoy_private_projects` and writes nothing in it. `buckets.Grant` does not
+cover these, so a run with either flag needs a user whose grant does. `buckets.Grant` holds:
 
 - publish `$JS.API.INFO` (`create` reads the account's JetStream info before each create),
   `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` (every connection reads it, and `--first-deployment`

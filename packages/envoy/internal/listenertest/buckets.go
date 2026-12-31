@@ -1,6 +1,7 @@
 package listenertest
 
 import (
+	"os"
 	"strings"
 	"testing"
 
@@ -53,6 +54,23 @@ func ProvisionFinished(t testing.TB, uri string, env []string) {
 	if _, seed := provisionSettings(t, env); seed == "" {
 		bustest.FinishPrivateProjects(t, uri)
 	}
+}
+
+// ProvisionFinishedAs is ProvisionFinished for a hub whose clients connect through the auth service,
+// such as testnatscallout's: admin, a connection of the hub's administrator, makes every bucket a
+// listener copies at one copy (bustest.Provision), and the administrator, whose nkey seed the file
+// seedFile holds, writes in the private-projects bucket on the hub at uri a finished list that names
+// no private project (bustest.FinishPrivateProjects).
+func ProvisionFinishedAs(t testing.TB, admin *natsgo.Conn, uri, seedFile string) {
+	t.Helper()
+	if err := bustest.Provision(admin, 1); err != nil {
+		t.Fatalf("provision the hub's buckets: %v", err)
+	}
+	seed, err := os.ReadFile(seedFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bustest.FinishPrivateProjects(t, uri, bus.WithEnvironment(testnats.SeedOnly(strings.TrimSpace(string(seed)))))
 }
 
 func provisionSettings(t testing.TB, env []string) (replicas int, seed string) {

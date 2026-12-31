@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/cmd/envoy-probe/probe"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
@@ -187,14 +186,7 @@ func (r *roleSendRig) startRoleService(t *testing.T) (stop func()) {
 
 func (r *roleSendRig) startListener(t *testing.T) *stack {
 	t.Helper()
-	if err := bustest.Provision(r.admin, 1); err != nil {
-		t.Fatalf("make the listener's buckets: %v", err)
-	}
-	seed, err := os.ReadFile(r.hub.AdminSeedFile())
-	if err != nil {
-		t.Fatal(err)
-	}
-	bustest.FinishPrivateProjects(t, r.hub.URL(), bus.WithEnvironment(testnats.SeedOnly(strings.TrimSpace(string(seed)))))
+	listenertest.ProvisionFinishedAs(t, r.admin, r.hub.URL(), r.hub.AdminSeedFile())
 	s := &stack{natsURL: r.hub.URL(), token: id.New(), client: newProbeHTTPClient(t)}
 	s.listener = listenertest.Start(t, listenertest.Options{
 		NATSURL: s.natsURL, MachineID: roleSendMachine, Token: s.token, Unprovisioned: true,

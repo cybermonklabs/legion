@@ -144,8 +144,10 @@ Until it has read one, it answers such a request `503 private_projects_unknown` 
 Dispatch writes the list; it does not make the bucket.
 So on a shared NATS keep this order: `envoy-infra topology apply` makes the bucket, then Dispatch's first sync writes the list, then the listener starts.
 A rollout in another order gives ready listener pods that answer 503 to project requests until Dispatch writes the list.
-`compose/single-node.compose.yml` runs no Dispatch of its own, so its `buckets` one-shot passes `--empty-private-projects`: it makes the bucket and writes in it the completion marker alone, a finished list that names no private project.
-The marker lands only in a bucket that has never held a message. A bucket whose marker's value is a time holds a finished list, alone or with the project keys of a Dispatch run beside the compose file (below), and is left as it is, so the one-shot runs again at each start. A bucket without such a marker, such as one with a project's key alone, is left as it is and fails the one-shot.
+`compose/single-node.compose.yml` runs no Dispatch of its own, so by default its `buckets` one-shot passes `--empty-private-projects`: it makes the bucket and writes in it the completion marker alone, a finished list that names no private project.
+The marker lands only in a bucket that has never held a message. A bucket whose completion marker counts, one whose value is a time and that the NATS server did not write, holds a finished list and is left as it is, so the one-shot runs again at each start. A bucket without such a marker, such as one with a project's key alone, is left as it is and fails the one-shot.
+The setting is `ENVOY_EMPTY_PRIVATE_PROJECTS` in `compose/.env`, `true` by default.
+Where a Dispatch runs beside the compose file ([below](#dispatchs-identity-at-the-envoy-listener)), set `ENVOY_EMPTY_PRIVATE_PROJECTS=false`: the one-shot then makes the bucket where it is absent and writes nothing in it (`--private-projects-bucket`), and Dispatch writes the list.
 
 Once the bucket exists, a rolling update of a listener reads it at once, and a release that changes what a producer writes into an envelope keeps one order: roll the listener Deployment, then the plugin pair, then the Dispatch Deployment, and expect the loss the middle step leaves.
 A plugin pair from before the change keeps every live delivery, because its card renderer drops a value it does not know, and loses from its 72-hour replay window every message the new value marks, so the window between the listener and the plugin pair is the window to keep short.
@@ -608,6 +610,10 @@ Elsewhere, set `ENVOY_ACCOUNT_TOKEN_FILE` to the host path of Dispatch's token f
 file mounts it into the container, and refuses `up` when the path does not exist), and the
 listener's `ENVOY_OIDC_ISSUER`, `ENVOY_OIDC_AUDIENCE`, `ENVOY_DISPATCH_PRINCIPAL` and
 `ENVOY_API_TOKEN` instead.
+
+With `single-node.compose.yml`, also set `ENVOY_EMPTY_PRIVATE_PROJECTS=false` in the same
+`compose/.env`: its `buckets` one-shot then makes `envoy_private_projects` and writes nothing in it,
+and Dispatch writes the list of private projects ([Listener configuration](#listener-configuration)).
 
 ## Dispatch's NATS credential
 

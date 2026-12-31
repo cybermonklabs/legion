@@ -18,40 +18,40 @@ import (
 
 var projectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
 
-// emptyPrivateProjects serves create's --empty-private-projects, for a hub that no Dispatch serves,
-// such as single-node compose: it makes envoy_private_projects where it is absent, and writes in it
-// the completion marker alone, a finished list that names no private project, so the hub's
-// listeners hold a list and act for each project as public.
+// createPrivateProjects serves create's --empty-private-projects and --private-projects-bucket on the
+// command's own connection. It makes envoy_private_projects where it is absent. With finish
+// (--empty-private-projects), for a hub that no Dispatch serves, such as single-node compose, it
+// writes in it the completion marker alone, a finished list that names no private project, so the
+// hub's listeners hold a list and act for each project as public. Without finish
+// (--private-projects-bucket alone), it writes nothing in the bucket, and a Dispatch beside the hub
+// writes the list.
 //
 // It publishes the marker with an expected last stream sequence of 0, so the marker lands only in a
 // stream that has never held a message, and never finishes a list that Dispatch has begun. Where the
 // stream has held a message, or the server refuses the marker for that reason, it reads the bucket
 // and writes nothing (judgePrivateProjects). The read of the stream and its create are sent again
-// while the user's grant refuses them, as create's other requests are (untilGranted).
-func emptyPrivateProjects(ctx context.Context, clk clock.Clock, stdout, stderr io.Writer, conn *nats.Conn, js nats.JetStreamContext, replicas int) int {
-	deadline := clk.Now().Add(refusalWait)
-	ctx, cancel := context.WithTimeout(ctx, refusalWait)
+// while the user's grant refuses them, as create's other requests are (untilGranted), and the whole
+// step ends by deadline, the command's one deadline.
+func createPrivateProjects(ctx context.Context, clk clock.Clock, stdout, stderr io.Writer, deadline time.Time, conn *nats.Conn, js nats.JetStreamContext, replicas int, finish bool) int {
+	ctx, cancel := clk.WithDeadline(ctx, deadline)
 	defer cancel()
 	stream := "KV_" + bus.PrivateProjectsBucket
-	request := func(verb string, send func(context.Context) (*nats.StreamInfo, error)) func() (*nats.StreamInfo, error) {
-		return func() (*nats.StreamInfo, error) {
-			sent, cancel := clock.WithShownTimeout(clk, ctx, bus.RequestTimeout)
-			defer cancel()
-			return bus.RefusedRequest(conn, []string{"$JS.API.STREAM." + verb + "." + stream}, func() (*nats.StreamInfo, error) { return send(sent) })
-		}
-	}
-	info, err := untilGranted(ctx, clk, stderr, deadline, "read "+stream, request("INFO", func(sent context.Context) (*nats.StreamInfo, error) {
+	info, err := untilGranted(ctx, clk, stderr, deadline, "read "+stream, func() (*nats.StreamInfo, error) {
+		sent, cancel := clock.WithShownTimeout(clk, ctx, bus.RequestTimeout)
+		defer cancel()
 		return js.StreamInfo(stream, nats.Context(sent))
-	}))
+	})
 	if errors.Is(err, nats.ErrStreamNotFound) {
 		config, ok := privateProjectsStream(replicas)
 		if !ok {
 			stderrf(stderr, "envoy-infra buckets create: the topology declares no %s; nothing is written\n", stream)
 			return 1
 		}
-		_, err := untilGranted(ctx, clk, stderr, deadline, "create "+stream, request("CREATE", func(sent context.Context) (*nats.StreamInfo, error) {
+		_, err := untilGranted(ctx, clk, stderr, deadline, "create "+stream, func() (*nats.StreamInfo, error) {
+			sent, cancel := clock.WithShownTimeout(clk, ctx, bus.RequestTimeout)
+			defer cancel()
 			return js.AddStream(&config, nats.Context(sent))
-		}))
+		})
 		if err != nil && !errors.Is(err, nats.ErrStreamNameAlreadyInUse) {
 			stderrf(stderr, "envoy-infra buckets create: create %s: %v; nothing is written\n", stream, err)
 			return 1
@@ -59,11 +59,18 @@ func emptyPrivateProjects(ctx context.Context, clk clock.Clock, stdout, stderr i
 		if _, err := fmt.Fprintf(stdout, "created %s (%d copies)\n", bus.PrivateProjectsBucket, replicas); err != nil {
 			return printResult(stderr, err)
 		}
+		if !finish {
+			return 0
+		}
 		return finishPrivateProjects(ctx, stdout, stderr, conn, js)
 	}
 	if err != nil {
 		stderrf(stderr, "envoy-infra buckets create: read %s: %v; nothing is written\n", stream, err)
 		return 1
+	}
+	if !finish {
+		_, err := fmt.Fprintf(stdout, "%s present: left as it is, and nothing is written in it\n", bus.PrivateProjectsBucket)
+		return printResult(stderr, err)
 	}
 	if info.State.LastSeq > 0 {
 		return judgePrivateProjects(ctx, stdout, stderr, conn, js)
@@ -137,7 +144,7 @@ func judgePrivateProjects(ctx context.Context, stdout, stderr io.Writer, conn *n
 		marker = "a completion marker that does not count (the NATS server wrote it, or its value is no time)"
 	}
 	stderrf(stderr, "envoy-infra buckets create: refused: %s has held messages, and holds %d project keys, %d other keys and %s; it is left as it is and nothing is written. "+
-		"--empty-private-projects finishes only a list that no Dispatch writes; a hub that Dispatch serves gets its bucket from envoy-infra topology apply and its list from Dispatch's sync\n",
+		"--empty-private-projects finishes only a list that no Dispatch writes; a hub that Dispatch serves gets its bucket from envoy-infra topology apply, or from create --private-projects-bucket, and its list from Dispatch's sync\n",
 		bus.PrivateProjectsBucket, named, other, marker)
 	return 1
 }
