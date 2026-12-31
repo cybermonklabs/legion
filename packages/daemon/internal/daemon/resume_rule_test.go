@@ -301,6 +301,10 @@ type retainedBoard struct {
 	// admitted holds the revision each admission check that moved an issue to in_progress answered,
 	// by its reservation, as Dispatch keeps a keyed request's answer.
 	admitted map[string]int64
+	// slotHeld, when set, answers whether the daemon holds issue's admission slot; takenWithoutSlot
+	// counts the takes Dispatch got while it did not.
+	slotHeld         func(issue string) bool
+	takenWithoutSlot int
 }
 
 func newRetainedBoard(root, member record.Issue, definition dispatch.WorkflowTask) *retainedBoard {
@@ -494,6 +498,11 @@ func (*retainedBoard) OutsideTaskGrants(context.Context, string) ([]dispatch.Out
 func (b *retainedBoard) TakeTask(ctx context.Context, issue, task string, take dispatch.TaskTake) (dispatch.TaskGrant, error) {
 	if issue != b.member {
 		return dispatch.TaskGrant{}, fmt.Errorf("the board holds no task of %s", issue)
+	}
+	if b.slotHeld != nil && !b.slotHeld(issue) {
+		b.mu.Lock()
+		b.takenWithoutSlot++
+		b.mu.Unlock()
 	}
 	grant, err := b.readmitTaskBoard.TakeTask(ctx, issue, task, take)
 	if err != nil {

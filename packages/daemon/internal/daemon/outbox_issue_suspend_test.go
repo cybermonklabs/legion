@@ -737,6 +737,11 @@ func checkReopenedMembers(t *testing.T) {
 	definition := dispatch.WorkflowTask{ID: string(claim.RoleImplementer), Role: string(claim.RoleImplementer), Agent: string(claim.RoleImplementer),
 		Type: "implementation", Repository: member.Repo, Text: "Finish the member's implementation from the branch its tree's close left."}
 	board := newRetainedBoard(root, member, definition)
+	board.slotHeld = func(issue string) bool {
+		var held bool
+		err := pool.QueryRow(context.Background(), `select exists (select 1 from slots where issue = $1)`, issue).Scan(&held)
+		return err == nil && held
+	}
 	outboxClient := &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}, approval: board.specApproval()}
 	outboxClient.issueRow, outboxClient.statusWritten = board.IssueRow, board.daemonWrite
 	runner := &outbox{pool: pool, records: records, project: "legion", dispatchProject: "LEGION", supervisor: sup,
@@ -866,6 +871,12 @@ func checkReopenedMembers(t *testing.T) {
 	granted := board.granted()
 	if len(granted) != 1 {
 		t.Fatalf("Dispatch granted %v for %s's task, want one attempt", granted, member.Key)
+	}
+	board.mu.Lock()
+	withoutSlot := board.takenWithoutSlot
+	board.mu.Unlock()
+	if withoutSlot != 0 {
+		t.Fatalf("Dispatch was asked %d times to take %s's task while the member held no admission slot, want each take after admission gave it its slot", withoutSlot, member.Key)
 	}
 	implementer, _ := sup.Machine(worker)
 	sup.deps.Conns.(*fake.Conns).Register(worker, fake.NewConn())
