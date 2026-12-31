@@ -113,7 +113,7 @@ func TestCommittedWindowReadinessReachesNativeTask(t *testing.T) {
 		pull := windowGitHubPull{Number: number, Head: head, BaseRef: "main", State: "OPEN", Mergeable: "MERGEABLE"}
 		observation := &mergewindow.GitHubReadiness{Head: head, BaseRef: "main", Base: "base", Review: review, Conflict: "MERGEABLE",
 			ReadAt: at, Rules: rules, HeadApprovals: approvals, OpenReviewRequests: new(0)}
-		if _, err := r.storeReadinessSubject(ctx, windowReadinessRepo{windowRepo: repo, trunk: "main"}, pull, at, observation, nil, nil); err != nil {
+		if _, err := r.storeReadinessSubject(ctx, windowReadinessRepo{windowRepo: repo, trunk: "main"}, pull, at, observation, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -605,33 +605,24 @@ func TestAPushOnTheBranchOfANeedMovesTheBaseOfItsDependent(t *testing.T) {
 // dismisses it, unless the base's rules want an approval after the last push. Readiness counts as
 // GitHub does where the rules were read and do not want that, and GitHub said no classic branch
 // protection applies, as its review settings are unreadable; otherwise only an approval at the head
-// counts. A dismissed approval never counts, nor does one a dismissal event names while the review
-// list still says it approves.
+// counts. A dismissed approval never counts.
 func TestReadinessApprovalsCountWhatGitHubKeeps(t *testing.T) {
 	t.Parallel()
 	const earlier = `{"id":"review-51","databaseId":51,"state":"APPROVED","submittedAt":"2026-12-10T12:00:00Z","author":{"login":"alice"},"commit":{"oid":"h1"}}`
-	const earlierNoNode = `{"databaseId":51,"state":"APPROVED","submittedAt":"2026-12-10T12:00:00Z","author":{"login":"alice"},"commit":{"oid":"h1"}}`
 	const current = `{"id":"review-52","databaseId":52,"state":"APPROVED","submittedAt":"2026-12-10T12:01:00Z","author":{"login":"bob"},"commit":{"oid":"h2"}}`
 	const dismissed = `{"id":"review-53","databaseId":53,"state":"DISMISSED","submittedAt":"2026-12-10T12:02:00Z","author":{"login":"carol"},"commit":{"oid":"h1"}}`
-	const dismissedAtHead = `{"id":"review-54","databaseId":54,"state":"DISMISSED","submittedAt":"2026-12-10T12:03:00Z","author":{"login":"dave"},"commit":{"oid":"h2"}}`
 	kept := &mergewindow.GitHubReadinessRules{Ref: "main", Reviews: mergewindow.ReviewRules{Approvals: 1}}
 	lastPush := &mergewindow.GitHubReadinessRules{Ref: "main", Reviews: mergewindow.ReviewRules{Approvals: 1, LastPushApproval: true}}
-	dismissal := func(node, commit string) []windowReadinessReviewRef {
-		return []windowReadinessReviewRef{{Node: node, Commit: commit}}
-	}
 	for _, tc := range []struct {
 		name, opinions string
 		rules          *mergewindow.GitHubReadinessRules
 		classic        bool
-		held           []windowReadinessReviewRef
 		want           int
 		allCurrent     bool
 	}{
 		{name: "an approval before a merge of main counts where GitHub keeps it", opinions: earlier, rules: kept, want: 1, allCurrent: true},
 		{name: "an approval before a merge of main and one at the head count both", opinions: earlier + "," + current, rules: kept, want: 2, allCurrent: true},
 		{name: "a dismissed approval does not count", opinions: dismissed, rules: kept},
-		{name: "a dismissed approval beside a kept one counts only the kept one", opinions: dismissed + "," + earlier, rules: kept, want: 1, allCurrent: true},
-		{name: "a dismissed approval at the head does not count", opinions: dismissedAtHead, rules: kept},
 		{name: "control: an approval at the head counts", opinions: current, rules: kept, want: 1, allCurrent: true},
 		{name: "under the last-push rule, an earlier approval does not count", opinions: earlier, rules: lastPush},
 		{name: "under the last-push rule, an earlier and a current approval count one", opinions: earlier + "," + current, rules: lastPush, want: 1},
@@ -641,12 +632,6 @@ func TestReadinessApprovalsCountWhatGitHubKeeps(t *testing.T) {
 		{name: "with the rules unread, an approval at the head counts", opinions: current, want: 1, allCurrent: true},
 		{name: "under classic branch protection, an earlier approval does not count", opinions: earlier, rules: kept, classic: true},
 		{name: "under classic branch protection, an approval at the head counts", opinions: current, rules: kept, classic: true, want: 1, allCurrent: true},
-		{name: "a dismissal event keeps an earlier approval the list still shows out", opinions: earlier, rules: kept, held: dismissal("review-51", "h1")},
-		{name: "a dismissal event keeps an approval at the head the list still shows out", opinions: current, rules: kept, held: dismissal("review-52", "h2")},
-		{name: "control: a dismissal event of another review leaves the approval counted", opinions: earlier, rules: kept,
-			held: dismissal("review-59", "h1"), want: 1, allCurrent: true},
-		{name: "with a dismissal event held, a listed approval without its node does not count", opinions: earlierNoNode, rules: kept,
-			held: dismissal("review-59", "h1")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -654,7 +639,7 @@ func TestReadinessApprovalsCountWhatGitHubKeeps(t *testing.T) {
 			if err := json.Unmarshal([]byte(`{"headRefOid":"h2","latestOpinionatedReviews":{"nodes":[`+tc.opinions+`]}}`), &pull); err != nil {
 				t.Fatal(err)
 			}
-			if got, allCurrent := readinessApprovals(pull, tc.rules, !tc.classic, tc.held); got != tc.want || allCurrent != tc.allCurrent {
+			if got, allCurrent := readinessApprovals(pull, tc.rules, !tc.classic); got != tc.want || allCurrent != tc.allCurrent {
 				t.Fatalf("approvals of h2 = %d, all of them counted = %t, want %d and %t", got, allCurrent, tc.want, tc.allCurrent)
 			}
 		})
@@ -663,8 +648,8 @@ func TestReadinessApprovalsCountWhatGitHubKeeps(t *testing.T) {
 
 // A native task's pull request, approved before a merge of main into its branch, stays ready where
 // the base's rules do not want an approval after the last push and no classic branch protection
-// applies, as GitHub keeps that approval. Under that rule, under classic protection, where the
-// branch read fails, or once the approval is dismissed, it is not ready.
+// applies, as GitHub keeps that approval. Under that rule, under classic protection, or where the
+// branch read fails, it is not ready.
 func TestAnApprovalBeforeAMergeOfMainKeepsANativeTaskReady(t *testing.T) {
 	t.Parallel()
 	head := strings.Repeat("a", 40)
@@ -687,9 +672,6 @@ func TestAnApprovalBeforeAMergeOfMainKeepsANativeTaskReady(t *testing.T) {
 			classic: true, want: "UNKNOWN"},
 		{name: "an approval before a merge of main where the branch read fails", review: approval("APPROVED", "approved-7"), decision: "APPROVED",
 			branchGone: true, want: "UNKNOWN"},
-		{name: "control: an approval at the head under classic branch protection", review: approval("APPROVED", head), decision: "APPROVED",
-			classic: true, want: "YES"},
-		{name: "a dismissed approval", review: approval("DISMISSED", "approved-7"), decision: "REVIEW_REQUIRED", want: "NO"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

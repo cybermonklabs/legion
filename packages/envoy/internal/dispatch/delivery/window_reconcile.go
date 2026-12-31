@@ -1083,7 +1083,6 @@ type windowPage struct {
 }
 
 type windowReview struct {
-	ID          string    `json:"id"`
 	DatabaseID  int64     `json:"databaseId"`
 	State       string    `json:"state"`
 	SubmittedAt time.Time `json:"submittedAt"`

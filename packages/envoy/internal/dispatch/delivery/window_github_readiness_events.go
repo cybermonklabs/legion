@@ -228,27 +228,14 @@ func (f *windowReadinessFence) rememberStatus(s windowReadinessStatus) bool {
 }
 
 // windowReadinessFence holds what review and status events said about a pull request until a
-// GitHub read proves it. Dismissed holds the dismissals that a direct read proved while the review
-// list still showed the review as approved; a server older than this field rewrites the fence
-// without it, so during a rollout a proof can be lost and the stale approval counted again until
-// the list says DISMISSED.
+// GitHub read proves it.
 type windowReadinessFence struct {
 	Head       string                         `json:"head,omitempty"`
 	Review     bool                           `json:"review,omitempty"`
 	Dismissals []windowReadinessReviewRef     `json:"dismissals,omitempty"`
-	Dismissed  []windowReadinessReviewRef     `json:"dismissed,omitempty"`
 	Requests   []windowReadinessChangeRequest `json:"change_requests,omitempty"`
 	Statuses   []windowReadinessStatus        `json:"statuses,omitempty"`
 	Retry      bool                           `json:"retry,omitempty"`
-}
-
-// dismissed lists each review that a dismissal event names, proven or not, for the count to leave
-// out.
-func (f *windowReadinessFence) dismissed() []windowReadinessReviewRef {
-	if f == nil {
-		return nil
-	}
-	return slices.Concat(f.Dismissals, f.Dismissed)
 }
 
 func (f *windowReadinessFence) atHead(head string) {
@@ -268,19 +255,8 @@ func (f *windowReadinessFence) apply(o *mergewindow.GitHubReadiness, p windowGit
 		}
 	}
 	f.Dismissals = slices.DeleteFunc(f.Dismissals, func(d windowReadinessReviewRef) bool {
-		proven := verified[windowReadinessReviewProof{d, "DISMISSED"}]
-		if proven && !slices.Contains(f.Dismissed, d) {
-			f.Dismissed = append(f.Dismissed, d)
-		}
-		return proven
+		return verified[windowReadinessReviewProof{d, "DISMISSED"}]
 	})
-	// Only a whole list that was read can show that GitHub stopped listing a review as approved. A
-	// pass that selects no reviews, such as the census, leaves Nodes nil.
-	if p.Reviews.Nodes != nil && !p.ReviewsUnread && !p.Reviews.PageInfo.HasNextPage {
-		f.Dismissed = slices.DeleteFunc(f.Dismissed, func(d windowReadinessReviewRef) bool {
-			return !slices.ContainsFunc(p.Reviews.Nodes, func(v windowReview) bool { return v.ID == d.Node && v.State == "APPROVED" })
-		})
-	}
 	if o.Review != "APPROVED" && o.Review != "NONE" {
 		return
 	}

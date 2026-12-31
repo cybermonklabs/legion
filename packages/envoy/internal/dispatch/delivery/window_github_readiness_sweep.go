@@ -34,7 +34,7 @@ const windowReadinessIdentity = `number ` + windowReadinessPullIDs + ` state hea
 const windowReadinessSubjectSelection = windowReadinessIdentity +
 	` baseRef{target{oid}} potentialMergeCommit{oid parents(first:3){nodes{oid}}}`
 
-const windowReadinessReviewNodes = windowReviewPageInfo + ` nodes{id databaseId state submittedAt author{login ... on Node{id}} commit{oid}}`
+const windowReadinessReviewNodes = windowReviewPageInfo + ` nodes{databaseId state submittedAt author{login ... on Node{id}} commit{oid}}`
 
 func (r *WindowReconcile) runGitHubReadinessSweep(ctx context.Context, leases duty.Leases, first time.Time) {
 	duty.RunWoken(ctx, duty.WokenLoop{Clock: r.clock, MinGap: windowReadinessSweepInterval,
@@ -407,7 +407,6 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 		}
 		var observation *mergewindow.GitHubReadiness
 		var verified map[windowReadinessReviewProof]bool
-		var count windowReadinessCount
 		if p.State == "OPEN" {
 			observation = r.githubReadiness(ctx, repo, p, subject.started, cost)
 			if observation != nil && (observation.Review == "APPROVED" || observation.Review == "NONE") {
@@ -419,14 +418,12 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 					}) {
 						classicOff = r.readinessClassicOff(ctx, repo.windowRepo, rules.Ref, cost)
 					}
-					count = func(rules *mergewindow.GitHubReadinessRules, dismissed []windowReadinessReviewRef) (int, bool) {
-						return readinessApprovals(p, rules, classicOff, dismissed)
-					}
+					observation.HeadApprovals, observation.AllApprovalsCurrent = readinessApprovals(p, observation.Rules, classicOff)
 					verified = r.readVerifiedReadinessReviews(ctx, repo.windowRepo, p, observation.Review, reviewFences[p.Number].reviewsToVerify(p), cost)
 				}
 			}
 		}
-		covered, err := r.storeReadinessSubject(ctx, repo, p, subject.started, observation, verified, count)
+		covered, err := r.storeReadinessSubject(ctx, repo, p, subject.started, observation, verified)
 		if err != nil {
 			return nil, err
 		}
@@ -444,7 +441,7 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 	return incomplete, nil
 }
 
-func readinessApprovals(p windowGitHubPull, rules *mergewindow.GitHubReadinessRules, classicOff bool, dismissed []windowReadinessReviewRef) (count int, allCurrent bool) {
+func readinessApprovals(p windowGitHubPull, rules *mergewindow.GitHubReadinessRules, classicOff bool) (count int, allCurrent bool) {
 	anyCommit := rules != nil && !rules.Reviews.LastPushApproval && classicOff
 	approvals := make(map[string]bool)
 	allCurrent = true
@@ -455,8 +452,7 @@ func readinessApprovals(p windowGitHubPull, rules *mergewindow.GitHubReadinessRu
 		if !review.opinion() || review.Author.Login == "" || review.Commit.OID == "" {
 			return 0, false
 		}
-		if slices.ContainsFunc(dismissed, func(d windowReadinessReviewRef) bool { return review.ID == "" || review.ID == d.Node }) ||
-			review.Commit.OID != p.Head && !anyCommit {
+		if review.Commit.OID != p.Head && !anyCommit {
 			allCurrent = false
 			continue
 		}
@@ -494,12 +490,8 @@ func (repo windowReadinessRepo) covered(p windowGitHubPull, o *mergewindow.GitHu
 	return o.Rules != nil && o.HeadChecks != nil && (o.MergeabilityPending || o.Conflict == "MERGEABLE" && o.MergeChecks != nil)
 }
 
-// windowReadinessCount counts the approvals of a pull request's review list under the base's rules,
-// leaving out each review that a dismissal event names.
-type windowReadinessCount func(rules *mergewindow.GitHubReadinessRules, dismissed []windowReadinessReviewRef) (count int, allCurrent bool)
-
 func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo windowReadinessRepo, p windowGitHubPull, started time.Time,
-	o *mergewindow.GitHubReadiness, verified map[windowReadinessReviewProof]bool, count windowReadinessCount) (bool, error) {
+	o *mergewindow.GitHubReadiness, verified map[windowReadinessReviewProof]bool) (bool, error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return false, err
@@ -575,11 +567,6 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 				fence.apply(o, p, verified)
 			}
 			fence.applyChecks(o, recent)
-		}
-		if count != nil && !newerHeld {
-			// The fences that the pass read for its first batch can be older than this row's, so
-			// count against the fence locked here.
-			o.HeadApprovals, o.AllApprovalsCurrent = count(o.Rules, fence.dismissed())
 		}
 		if !readinessChecksNotBehind(o.HeadChecks, o.Rules, settlement) {
 			o.HeadChecks = nil
