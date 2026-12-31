@@ -13,6 +13,7 @@ import {
   endWait,
   giveUpRead,
   handled,
+  hasPassed,
   hearReach,
   isComplete,
   isNext,
@@ -31,6 +32,7 @@ import {
   reread,
   saveGap,
   sendPlace,
+  shownAt,
   standingPlace,
   takePage,
 } from "../../src/native/mailbox";
@@ -67,7 +69,11 @@ export class MailboxLibrary {
   }
 
   shown(id: string): SessionPlace | undefined {
-    return this.#state.passed.filter((one) => one.message_id === id).at(-1);
+    return shownAt(this.#state, id);
+  }
+
+  hasPassed(id: string): boolean {
+    return hasPassed(this.#state, id);
   }
 
   isComplete(id: string): boolean {
