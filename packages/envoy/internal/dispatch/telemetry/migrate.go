@@ -146,7 +146,7 @@ func migrate(ctx context.Context, client *Client, lock Lock, migrations []pgmigr
 		for _, row := range recorded {
 			done[row.Version] = true
 		}
-		for _, migration := range migrations {
+		for _, migration := range migrations[:len(migrations)-1] {
 			if done[migration.Version] {
 				continue
 			}
