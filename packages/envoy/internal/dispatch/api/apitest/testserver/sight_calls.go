@@ -92,7 +92,7 @@ func (f *SightFixture) Calls(route core.ApiRouteForTest, of apitest.ProjectFixtu
 		if parsed, err := url.ParseQuery(query); err == nil {
 			for _, named := range parsed {
 				values = append(values, named...)
-				if strings.HasSuffix(route.Pattern, "/references") {
+				if route.Pattern == "/api/v1/references" || route.Pattern == "/api/v2/references" {
 					for _, value := range named {
 						values = append(values, strings.TrimPrefix(value, "dispatch://"))
 					}

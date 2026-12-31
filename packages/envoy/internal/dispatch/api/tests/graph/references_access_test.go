@@ -29,7 +29,7 @@ type referencesAccessClient struct {
 	agent   func(method, path string) http.Header
 }
 
-func (c referencesAccessClient) Do(t testing.TB, method, path string, body any, login string, header http.Header) (int, []byte) {
+func (c referencesAccessClient) Do(t testing.TB, method, path string, body any, login string, header http.Header) (int, bool, []byte) {
 	t.Helper()
 	var reader io.Reader = http.NoBody
 	switch body := body.(type) {
@@ -57,7 +57,7 @@ func (c referencesAccessClient) Do(t testing.TB, method, path string, body any, 
 	}
 	response := httptest.NewRecorder()
 	c.handler.ServeHTTP(response, request)
-	return response.Code, response.Body.Bytes()
+	return response.Code, response.Header().Get("ETag") != "", response.Body.Bytes()
 }
 
 // TestEachReferencesAnswerToTheSecondReaderIsItsAnswerWithoutTheRowsItMayNotRead is Part 1 of
@@ -66,8 +66,8 @@ func (c referencesAccessClient) Do(t testing.TB, method, path string, body any, 
 // not read, and each is sent its own world's whole reads, paired by name: every form of a read as the
 // second reader and as the agent whose token names the public project alone, one form for each node
 // as the first, and those of X as the third. Each answer of the second reader and of the agent,
-// normalized by its world, must be the same on both databases; the third
-// reader's answers 403 on both; and a read must not err alike on both. The first reader may read
+// normalized by its world, must be the same on both databases, and carry an ETag on both or on
+// neither; the third reader's answers 403 on both; and a read must not err alike on both. The first reader may read
 // every row, so her answers on the two databases differ: the comparison of hers must fail, or the
 // normalizer erases a difference. To stay within the 60 s of a small target, both databases are
 // seeded at once, eight reads go at a time and each connection keeps the plan of a statement
@@ -114,7 +114,8 @@ func requireReadableRows(t *testing.T, full referencesAccessArm) {
 				t.Errorf("the seed sends no read %q as the second reader", name)
 				continue
 			}
-			answer := full.world.Normalize(read.Send(t, full.client))
+			status, _, body := read.Send(t, full.client)
+			answer := full.world.Normalize(status, body)
 			for _, row := range rows {
 				if !bytes.Contains(answer, []byte(row)) {
 					t.Errorf("%s leaves out %s, which links to %s and which its reader may read", read.Name, row, issue)
@@ -161,7 +162,7 @@ func referencesAccessTimestampSwap(t *testing.T, world *apitest.ReferencesAccess
 	if path == "" {
 		t.Fatal("the seed has no first-reader read of X")
 	}
-	status, raw := client.Do(t, http.MethodGet, path, nil, apitest.ReferencesAccessFirstReader, nil)
+	status, _, raw := client.Do(t, http.MethodGet, path, nil, apitest.ReferencesAccessFirstReader, nil)
 	if status != http.StatusOK {
 		t.Fatalf("read X for the timestamp substitution: %d %s", status, raw)
 	}
@@ -303,14 +304,15 @@ func compareReferencesAccess(t *testing.T, full, without referencesAccessArm, co
 	}
 	type answer struct {
 		status     int
+		tagged     bool
 		normalized []byte
 	}
 	type answerPair struct{ full, without answer }
 	answered := make([]answerPair, len(pairs))
 	send := func(read apitest.ReferencesAccessRead, arm referencesAccessArm, into *answer) func() {
 		return func() {
-			status, body := read.Send(t, arm.client)
-			*into = answer{status, arm.world.Normalize(status, body)}
+			status, tagged, body := read.Send(t, arm.client)
+			*into = answer{status, tagged, arm.world.Normalize(status, body)}
 		}
 	}
 	next := make(chan func(), 2*len(pairs))
@@ -335,17 +337,21 @@ func compareReferencesAccess(t *testing.T, full, without referencesAccessArm, co
 	for index, pair := range pairs {
 		read := pair.full
 		fullStatus, withoutStatus := answered[index].full.status, answered[index].without.status
+		fullTagged, withoutTagged := answered[index].full.tagged, answered[index].without.tagged
 		fullAnswer, withoutAnswer := answered[index].full.normalized, answered[index].without.normalized
 		for _, answer := range [][]byte{fullAnswer, withoutAnswer} {
 			if bytes.Contains(answer, []byte("{UNLABELLED")) {
 				t.Errorf("%s: the answer names a value no seed label names: %s", read.Name, answer)
 			}
 		}
-		alike := bytes.Equal(fullAnswer, withoutAnswer)
+		alike := fullTagged == withoutTagged && bytes.Equal(fullAnswer, withoutAnswer)
 		switch {
 		case read.Login == apitest.ReferencesAccessFirstReader:
 			if fullStatus != read.FirstReaderStatus {
 				t.Errorf("%s answers the first reader %d on the seed, want %d: %s", read.Name, fullStatus, read.FirstReaderStatus, fullAnswer)
+			}
+			if fullTagged != read.FirstReaderTagged {
+				t.Errorf("%s answers the first reader with an ETag: %t on the seed, want %t", read.Name, fullTagged, read.FirstReaderTagged)
 			}
 			firstReaderReads++
 			if !alike {
@@ -353,8 +359,9 @@ func compareReferencesAccess(t *testing.T, full, without referencesAccessArm, co
 			}
 			continue
 		case read.Login == apitest.ReferencesAccessThirdReader && !read.Backlinks:
-			if fullStatus != http.StatusForbidden || withoutStatus != http.StatusForbidden {
-				t.Errorf("%s answers %d on the seed and %d without the second reader's rows, want 403 on both", read.Name, fullStatus, withoutStatus)
+			if fullStatus != http.StatusForbidden || withoutStatus != http.StatusForbidden || fullTagged || withoutTagged {
+				t.Errorf("%s answers %d (an ETag: %t) on the seed and %d (%t) without the second reader's rows, want 403 and no ETag on both",
+					read.Name, fullStatus, fullTagged, withoutStatus, withoutTagged)
 			}
 			continue
 		case alike && read.Readable && (fullStatus < 200 || fullStatus > 299):
@@ -362,6 +369,9 @@ func compareReferencesAccess(t *testing.T, full, without referencesAccessArm, co
 		}
 		if !alike {
 			differs[read.Name] = referencesAccessDifference(fullAnswer, withoutAnswer)
+			if fullTagged != withoutTagged {
+				differs[read.Name] = fmt.Sprintf("an ETag: %t on the seed, %t without", fullTagged, withoutTagged)
+			}
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(paired)) {

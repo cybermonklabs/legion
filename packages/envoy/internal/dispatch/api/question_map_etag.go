@@ -170,14 +170,12 @@ func (s *server) checkQuestionMapNotModified(ctx context.Context, aad []byte, if
 		if !candidateMatchesRevisions(c.state, revisions) {
 			continue
 		}
-		if c.state.ProjectKey != "" {
-			projects, err := s.RequestViewer(ctx)
-			if err != nil {
-				return "", false, err
-			}
-			if !projects.Reads(c.state.ProjectKey) {
-				continue
-			}
+		projects, err := s.RequestViewer(ctx)
+		if err != nil {
+			return "", false, err
+		}
+		if !projects.Reads(c.state.ProjectKey) {
+			continue
 		}
 		return c.quoted, true, nil
 	}
@@ -203,7 +201,7 @@ func candidateMatchesRevisions(state core.QuestionMapTagState, revisions refs.Qu
 	if state.OwnerArtifactID != "" && revisions.OwnerArtifacts[state.OwnerArtifactID] != state.OwnerRev {
 		return false
 	}
-	if state.ProjectKey != "" && revisions.Projects[state.ProjectKey] != state.ProjectRev {
+	if state.ProjectKey == "" || revisions.Projects[state.ProjectKey] != state.ProjectRev {
 		return false
 	}
 	for _, cd := range state.CopyDocs {
