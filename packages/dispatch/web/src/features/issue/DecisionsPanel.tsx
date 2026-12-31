@@ -201,6 +201,7 @@ function TabDecision({
   const source = decisionTextSource(decision, documentId, issueKey);
   const path = nodePath(decision.ref);
   const {
+    content,
     reads,
     taskComments,
     tree: headingTree,
@@ -223,6 +224,7 @@ function TabDecision({
     ),
     decision: shown,
     heading,
+    headingContent: content,
     paths: { ...cardPaths(issueKey, spec), decision: path },
     renderText: (text) => (
       <DecisionBlocks
