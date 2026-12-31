@@ -325,13 +325,38 @@ type EditPrecondition struct {
 	Document    string                  `json:"document,omitempty"`
 	Blocks      []EditBlockPrecondition `json:"blocks,omitempty"`
 	DeleteCount *int64                  `json:"-"`
+	Removal     RemovalRule             `json:"-"`
+}
+
+// RemovalRule says whether an edit without a token may remove text that it does not quote.
+type RemovalRule int
+
+const (
+	// RemovalNeedsNoToken applies such an edit.
+	RemovalNeedsNoToken RemovalRule = iota
+	// RemovalNeedsToken refuses it, since its caller may not have read that text.
+	RemovalNeedsToken
+)
+
+// WithRemoval returns p with its edit held to rule: p itself, which may be nil, under
+// RemovalNeedsNoToken, and else a copy.
+func (p *EditPrecondition) WithRemoval(rule RemovalRule) *EditPrecondition {
+	if rule == RemovalNeedsNoToken {
+		return p
+	}
+	var held EditPrecondition
+	if p != nil {
+		held = *p
+	}
+	held.Removal = rule
+	return &held
 }
 
 // ChecksContent reports whether p holds a write to the content its caller read: a document token
-// or block tokens. A precondition that names only DeleteCount does not, nor does nil. One that
-// names nothing at all does, so the write refuses it for naming neither token.
+// or block tokens. A precondition that names only DeleteCount or RemovalNeedsToken does not, nor
+// does nil. One that names nothing at all does, so the write refuses it for naming neither token.
 func (p *EditPrecondition) ChecksContent() bool {
-	return p != nil && (p.Document != "" || len(p.Blocks) > 0 || p.DeleteCount == nil)
+	return p != nil && (p.Document != "" || len(p.Blocks) > 0 || p.DeleteCount == nil && p.Removal == RemovalNeedsNoToken)
 }
 
 // EditBlockPrecondition identifies one stable block and its canonical-content token.
