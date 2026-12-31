@@ -90,7 +90,8 @@
         ],
         "requests": {
           "listener GET /v1/interests/${A}": 0,
-          "socket POST /subscribe": 1
+          "socket POST /subscribe": 1,
+          "listener": 0
         }
       }
     },
@@ -185,7 +186,8 @@
           ]
         },
         "requests": {
-          "listener GET /v1/interests/${A}": 0
+          "listener GET /v1/interests/${A}": 0,
+          "listener": 0
         }
       }
     },
@@ -264,7 +266,8 @@
           "updated_at"
         ],
         "requests": {
-          "listener GET /v1/interests/${A}": 0
+          "listener GET /v1/interests/${A}": 0,
+          "listener": 0
         }
       }
     },
@@ -374,7 +377,8 @@
           "updated_at"
         ],
         "requests": {
-          "listener GET /v1/interests/${A}": 0
+          "listener GET /v1/interests/${A}": 0,
+          "listener": 0
         }
       }
     },
@@ -463,7 +467,8 @@
         "requests": {
           "listener GET /v1/interests/${A}": 0,
           "socket POST /role": 1,
-          "listener GET /v1/roles/capture-free": 0
+          "listener GET /v1/roles/capture-free": 0,
+          "listener": 0
         }
       }
     }
