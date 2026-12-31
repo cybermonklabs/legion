@@ -1,22 +1,24 @@
 {
-  "baseline": "20261229092756_baseline.up.sql",
-  "commit": "0aa7a49fc67303c9c99e4c430e59d7548b33be1d",
-  "job": "build service run 20261231T135724Z-0aa7a49fc673-86ce, measurement 2 of 3",
-  "runner": "build-service",
+  "baseline": "20261231203723_baseline.up.sql",
+  "commit": "ff9bf0c73b8a4959818513b903fea487a56b6a88",
+  "job": "https://github.com/cybermonklabs/legion/actions/runs/53035590112/job/164222320847",
+  "runner": "ubuntu-24.04",
+  "processor": "AMD EPYC 7763 64-Core Processor",
+  "load": "7.26",
   "race": true,
   "set": {
-    "files": 342,
-    "time_ns": 10351209280,
-    "blocks": 1037501
+    "files": 1,
+    "time_ns": 1531694518,
+    "blocks": 720540
   },
   "replay": {
-    "files": 1223,
-    "time_ns": 26654960141,
-    "blocks": 1241008
+    "files": 1242,
+    "time_ns": 20452669617,
+    "blocks": 1251092
   },
   "newest": {
     "files": 300,
-    "time_ns": 8612781696,
-    "blocks": 307542
+    "time_ns": 6487223893,
+    "blocks": 317941
   }
 }
