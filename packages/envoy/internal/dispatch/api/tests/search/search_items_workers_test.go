@@ -354,7 +354,9 @@ func TestASearchItemsWorkerThatKeepsFailingWaitsASecondDoubledUpToAMinute(t *tes
 	}
 	var got []time.Duration
 	for range want {
-		got = append(got, worker.Pass(t.Context()).Sub(fake.Now()))
+		next := worker.Pass(t.Context())
+		got = append(got, next.Sub(fake.Now()))
+		fake.Set(next)
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("a search items worker that keeps failing waits %v, want %v", got, want)
