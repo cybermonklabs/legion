@@ -150,7 +150,6 @@ func testALabelRemovalAfterAPark(t *testing.T, cause gcLocalCause, notice string
 	r.requireBystandersUntouched(stage)
 }
 
-// moveStopped stores a move of gcStopped by actor to status, labeled or not, with the extra payload fields.
 func moveStopped(r *gcRig, actor dispatch.Actor, status string, labeled bool, extra map[string]any) intake.IssueHint {
 	r.board.mu.Lock()
 	r.board.issues[gcStopped].labeled, r.board.issues[gcStopped].status = labeled, status
@@ -165,8 +164,6 @@ func moveStopped(r *gcRig, actor dispatch.Actor, status string, labeled bool, ex
 	return r.board.store(gcStopped, "issue.updated", actor, payload)
 }
 
-// parkedRig is the rig around the labeled, handed-over gcStopped, whose queue applies facts with every
-// lifecycle handler production runs.
 func parkedRig(t *testing.T) *gcRig {
 	r := newGCRig(t, gcLocal, gcShapes[0], gcStopped, "")
 	r.queue.lifecycleHandlers = r.admitted

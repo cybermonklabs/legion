@@ -310,9 +310,8 @@ func (e *Engine) recordManualRootClose(ctx context.Context, tx pgx.Tx, issue, pe
 // unlabelled root from the line by itself. A root whose tree has run is stopped here: leaving that
 // one to the admission would leave its running agents going, which is what the stop exists to end.
 //
-// A park may already have ended the issue's own work. Its descendants still take the removal.
-// A label restored while parked can leave HandedOver false, so in that case parkedLabelStop
-// requires the queue to have read the removal for this walk.
+// An issue a park already took out of the workflow is stopped too (parkedLabelStop), and answers
+// false: it has nothing of its own left to leave.
 func (e *Engine) labelRemoved(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
 	if fact.PersonActor == "" && !controllerStatusWrite(fact) && fact.LabelSetter != string(claim.RoleController) {
 		return false, nil
