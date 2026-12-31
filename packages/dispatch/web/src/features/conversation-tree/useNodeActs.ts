@@ -21,8 +21,10 @@ import {
 import {
   type FrozenEdit,
   type LineKind,
+  type LineWords,
   refusalWords,
   type StoredNode,
+  sameWords,
   storedAddress,
   storedFrom,
   storedRowId,
@@ -52,6 +54,7 @@ export interface UndoStep {
   readonly place?: NodePlace;
   readonly request?: WriteRequest;
   readonly remakes?: LineKind;
+  readonly shown?: readonly (LineWords | undefined)[];
 }
 
 interface Press {
@@ -156,6 +159,7 @@ export function useNodeActs({
   treeNow,
   forget,
   onUndone,
+  unsavedWords,
   writeBack,
 }: {
   readonly issueKey: string;
@@ -163,6 +167,7 @@ export function useNodeActs({
   readonly treeNow: RefObject<AssembledTree>;
   readonly forget: (line: string) => void;
   readonly onUndone?: (row: string) => void;
+  readonly unsavedWords?: (row: string) => LineWords | undefined;
   readonly writeBack?: (row: string, text: string) => boolean;
 }): NodeActs {
   const client = useQueryClient();
@@ -243,12 +248,17 @@ export function useNodeActs({
   });
   const { mutate } = write;
 
+  const stamp = useCallback(
+    (step: UndoStep): UndoStep => ({ ...step, shown: step.rows.map((row) => unsavedWords?.(row)) }),
+    [unsavedWords]
+  );
+
   const send = useCallback(
     (press: Press) => {
       hold(press.rows, true);
-      mutate(press);
+      mutate(press.step === undefined ? press : { ...press, step: stamp(press.step) });
     },
-    [hold, mutate]
+    [hold, mutate, stamp]
   );
 
   const revisionOf = useCallback(
@@ -392,16 +402,19 @@ export function useNodeActs({
       if (!remember) return;
       const was = edit.over[0]?.text ?? "";
       setUndoSteps((before) => [
-        { addresses: [storedAddress(issueKey, stored)], kind: "text", rows, text: was },
+        stamp({ addresses: [storedAddress(issueKey, stored)], kind: "text", rows, text: was }),
         ...before,
       ]);
     },
-    [client, issueKey, note]
+    [client, issueKey, note, stamp]
   );
 
-  const remember = useCallback((step: UndoStep) => {
-    setUndoSteps((before) => [step, ...before]);
-  }, []);
+  const remember = useCallback(
+    (step: UndoStep) => {
+      setUndoSteps((before) => [stamp(step), ...before]);
+    },
+    [stamp]
+  );
 
   const takeBack = useCallback(
     (rows: readonly string[], created: StoredNode) => {
@@ -432,6 +445,12 @@ export function useNodeActs({
   const undo = useCallback(() => {
     const [step, ...rest] = undoSteps;
     if (step === undefined) return;
+    const showsOther = step.rows.some((row, at) => {
+      const words = unsavedWords?.(row);
+      const then = step.shown?.[at];
+      return words !== undefined && (then === undefined || !sameWords(words, then));
+    });
+    if (showsOther) return;
     setUndoSteps(rest);
     const created = step.created;
     if (step.kind === "create" && created !== undefined) {
@@ -472,7 +491,7 @@ export function useNodeActs({
       withRevision({ node: address, op: UNDO_OP[step.kind] ?? "restore" })
     );
     send({ act: "undo", ops, rows: step.rows, undone: step });
-  }, [forget, note, placeOps, send, takeBack, undoSteps, withRevision, writeBack]);
+  }, [forget, note, placeOps, send, takeBack, undoSteps, unsavedWords, withRevision, writeBack]);
 
   const say = useCallback((row: string, words: string | undefined) => note([row], words), [note]);
 

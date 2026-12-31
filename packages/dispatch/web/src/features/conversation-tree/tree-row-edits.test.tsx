@@ -140,12 +140,22 @@ async function stores(server: Server, request: WriteRequest): Promise<unknown> {
   const nodes = ops.map((op) => {
     const node = nodeAt(op);
     const revision = String(Number(node?.revision) + 1);
+    const state = op.op === "delete" ? "rejected" : op.op === "restore" ? "proposed" : node?.state;
     server.nodes = server.nodes.map((each) =>
       each === node
-        ? { ...each, revision, ...(op.op === "text" ? { text: op.text ?? "" } : {}) }
+        ? {
+            ...each,
+            revision,
+            ...(state === undefined ? {} : { state }),
+            ...(op.op === "text" ? { text: op.text ?? "" } : {}),
+          }
         : each
     );
-    return { address: op.node, revision, state: node?.state ?? "proposed" };
+    return {
+      address: op.node,
+      revision,
+      state: op.op === "delete" ? "gone" : (state ?? "proposed"),
+    };
   });
   return { nodes };
 }
@@ -650,6 +660,51 @@ for (const { kind, row: id } of EDITS.filter(
       expect(noteOf(tree.row(id))).toBe("");
       expect(tree.row(id).textContent).toContain(mine);
       expect(server.sent).toHaveLength(1);
+    }));
+}
+
+for (const { kind, row: id } of EDITS) {
+  test(`Ctrl+Z on a saved ${kind} that shows refused words sends nothing and keeps the words with their note; once the row is emptied, Ctrl+Z puts back the words from before its last stored edit`, () =>
+    withServer(async (server) => {
+      const before = textOf(server, id);
+      const tree = await openTree();
+      await tree.user.type(await editRow(tree, id), " Mine.");
+      await tree.user.keyboard("{Escape}");
+      await waitFor(() => expect(readLines(READER.id, KEY)).toEqual([]));
+      const isNode = kind === "requirement" || kind === "check";
+      const theirs = "Somebody's newer words.";
+      if (isNode) changed(server, id, theirs);
+      else {
+        server.reply = () =>
+          Promise.reject(
+            new ApiError(403, { code: "FORBIDDEN", error: "This row takes no edit." })
+          );
+      }
+      await tree.user.type(await editRow(tree, id), " Twice.");
+      await tree.user.keyboard("{Escape}");
+      await waitFor(() =>
+        expect(noteOf(tree.row(id))).toBe(
+          isNode
+            ? TREE_WORDS.notes.textChanged
+            : TREE_WORDS.notes.textUnsaved("This row takes no edit.")
+        )
+      );
+      server.reply = stores;
+      const sent = server.sent.length;
+      const stored = textOf(server, id);
+      act(() => tree.row(id).focus());
+      await tree.user.keyboard("{Control>}z{/Control}");
+      await rest(50);
+      expect(server.sent, "the undo went to words the row does not show").toHaveLength(sent);
+      expect(textOf(server, id)).toBe(stored);
+      expect(tree.row(id).textContent).toContain(`${before} Mine. Twice.`);
+
+      await tree.user.clear(await editRow(tree, id));
+      await tree.user.keyboard("{Escape}");
+      await waitFor(() => expect(readLines(READER.id, KEY)).toEqual([]));
+      act(() => tree.row(id).focus());
+      await tree.user.keyboard("{Control>}z{/Control}");
+      await waitFor(() => expect(textOf(server, id)).toBe(before));
     }));
 }
 

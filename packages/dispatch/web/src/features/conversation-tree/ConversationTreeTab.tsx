@@ -73,6 +73,7 @@ import {
   kindsUnder,
   type Line,
   type LineKind,
+  type LineWords,
   nodeRowOf,
   placeAmong,
   placeOfKind,
@@ -86,6 +87,7 @@ import {
   storedRowId,
   underAddress,
   unsaved,
+  wordsOf,
 } from "./tree-lines";
 import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
 import { askAgain, commentAgain } from "./tree-remake";
@@ -165,12 +167,15 @@ function ReadersTree({
   const [cameBack, setCameBack] = useState<string | null>(null);
   const wroteBack = useRef<(row: string, text: string) => boolean>(() => false);
   const writeBack = useCallback((row: string, text: string) => wroteBack.current(row, text), []);
+  const unsavedNow = useRef<(row: string) => LineWords | undefined>(() => undefined);
+  const unsavedWords = useCallback((row: string) => unsavedNow.current(row), []);
   const acts = useNodeActs({
     forget,
     issueKey,
     login: reader,
     onUndone: setCameBack,
     treeNow,
+    unsavedWords,
     writeBack,
   });
   created.current = (key, stored) =>
@@ -244,6 +249,10 @@ function ReadersTree({
       ),
     [rowEdits]
   );
+  unsavedNow.current = (row) => {
+    const line = rowEdits.get(row);
+    return line !== undefined && unsavedRows.has(row) ? wordsOf(line) : undefined;
+  };
   const entries = useMemo(() => treeMap(tree, maySettle, reader), [maySettle, reader, tree]);
   const liveItem = lines.live === null ? undefined : itemOf.get(lines.live);
   const here =
