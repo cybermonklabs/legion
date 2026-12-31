@@ -147,6 +147,23 @@ func TestAnAfterMergeCheckFailureOnTheOpenIssueTellsTheArchitectOnce(t *testing.
 			if !openDefect(t) {
 				t.Fatalf("the close state does not hold the defect %s open while its fix is undelivered", failed)
 			}
+
+			// A retry keeps the notice's key and event, so a receiver that took the first try recognizes the second.
+			notice := naming(t)[0]
+			first, err := testserver.ReadDeliveryIntents(t.Context(), f.Database.Pool, `post_kind = 'message' and post_id = $1 and attempt = 1`, notice.ID)
+			if err != nil || len(first) != 1 || first[0].DedupeID != core.CheckDefectNoticeKeyPrefix+failed {
+				t.Fatalf("UNKNOWN: the notice's first intent is %+v (%v), want one keyed %s", first, err, core.CheckDefectNoticeKeyPrefix+failed)
+			}
+			retried := apitest.WantStatus(t, "retry the notice in another mode", apitest.DispatchRequest(t, f.Handler, http.MethodPost,
+				"/api/v2/messages/"+notice.ID+"/deliveries", map[string]any{"delivery": "steer"}, "alice"), http.StatusCreated)
+			if attempt := apitest.DecodeBody[model.MessageDelivery](t, retried); attempt.Attempt != 2 {
+				t.Fatalf("UNKNOWN: the retry made attempt %+v, want attempt 2", attempt)
+			}
+			second, err := testserver.ReadDeliveryIntents(t.Context(), f.Database.Pool, `post_kind = 'message' and post_id = $1 and attempt = 2`, notice.ID)
+			if err != nil || len(second) != 1 || second[0].DedupeID != first[0].DedupeID || second[0].EventID == nil || first[0].EventID == nil ||
+				*second[0].EventID != *first[0].EventID || second[0].EventSeq != first[0].EventSeq {
+				t.Fatalf("the notice's retry wrote the intents %+v (%v), want one with the first intent's key %s and event", second, err, first[0].DedupeID)
+			}
 		})
 	}
 }

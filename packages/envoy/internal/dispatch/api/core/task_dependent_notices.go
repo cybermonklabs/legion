@@ -149,18 +149,27 @@ func (s *Server) settleCheckDefectsOf(ctx context.Context, issue string, checks 
 	}
 }
 
+// checkDefectSettleBound bounds the locked part of a check defect settlement, so a close or a result
+// write does not wait long for the issue's owner lock to send a notice. A settlement that runs out
+// leaves the notice owed, and the next settlement sends it.
+const checkDefectSettleBound = 2 * time.Second
+
 // settleCheckDefects tells the issue architect once of each defect that OpenCheckDefectIDs judges
 // from checks. The comparison behind checks reads the pool and GitHub, so it cannot run in the
 // transaction that records a result. This transaction reads under the issue's owner lock which
 // defects are still owed a notice, so a repeated or concurrent settlement sends each notice once.
-// A read without the lock comes first, so a settlement that owes nothing, as before most closes,
-// does not wait for the issue. With no architect, it sends nothing and the notices stay owed.
+// Reads without the lock come first, so a settlement that owes nothing or has no architect to
+// tell, as before most closes, does not wait for the issue. With no architect, it sends nothing
+// and the notices stay owed.
 func (s *Server) settleCheckDefects(ctx context.Context, issue string, checks []displaymodel.CheckBlock) error {
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return err
 	}
 	if owed, err := owedCheckDefectNotices(ctx, pool, issue, checks); err != nil || len(owed) == 0 {
+		return err
+	}
+	if architect, err := CurrentTaskArchitect(ctx, pool, issue); err != nil || architect == "" {
 		return err
 	}
 	type failure struct{ check, commit string }
@@ -170,8 +179,10 @@ func (s *Server) settleCheckDefects(ctx context.Context, issue string, checks []
 			failures[result.ID] = failure{check: check.BlockID, commit: result.CommitSHA}
 		}
 	}
+	bounded, cancel := context.WithTimeout(ctx, checkDefectSettleBound)
+	defer cancel()
 	var owed []string
-	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	tx, err := s.BeginInTurn(bounded, func(ctx context.Context, tx pgx.Tx) error {
 		owed = nil
 		var open bool
 		if err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(issue),
@@ -185,11 +196,11 @@ func (s *Server) settleCheckDefects(ctx context.Context, issue string, checks []
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(ctx)
+	defer tx.Rollback(context.WithoutCancel(ctx))
 	if len(owed) == 0 {
 		return nil
 	}
-	architect, err := CurrentTaskArchitect(ctx, tx, issue)
+	architect, err := CurrentTaskArchitect(bounded, tx, issue)
 	if err != nil || architect == "" {
 		return err
 	}
@@ -201,11 +212,11 @@ func (s *Server) settleCheckDefects(ctx context.Context, issue string, checks []
 				"Its fix is the next change of this issue: a task whose fixes_defect is `%s`, which starts once every current task is done.",
 			failed.check, result, failed.commit, result)})
 	}
-	events, err := AppendTaskNotices(ctx, tx, s.Deps.Events, issue, notices)
+	events, err := AppendTaskNotices(bounded, tx, s.Deps.Events, issue, notices)
 	if err != nil {
 		return err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := tx.Commit(bounded); err != nil {
 		return err
 	}
 	s.Publish(ctx, events...)
