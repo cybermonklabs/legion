@@ -105,6 +105,7 @@ type listKnown struct {
 	call       int
 	settled    map[string]bool
 	made       map[string]Change
+	madeAt     map[string]time.Time
 	laterFrom  map[string]time.Time
 	laterUntil map[string]time.Time
 	adoptions  []*adoption
@@ -215,6 +216,11 @@ func newListKnown() listKnown {
 func (w *world) startsWith(s Saved) {
 	w.isNew, w.mark, w.startedAt = s.IsNew, s.ListWasAsked, time.Now()
 	w.confirmedAt, w.context = s.ListConfirmedAt, w.rights
+	for _, c := range w.host.Changes {
+		if !strings.HasPrefix(c.ID, "change-") {
+			w.made[c.Topic] = c
+		}
+	}
 	w.lost = maps.Clone(w.openLosses)
 	if w.lost == nil {
 		w.lost = map[string]time.Time{}
@@ -256,7 +262,7 @@ func (w *world) tryOfThisList(c call) bool {
 }
 
 func (w *world) stepsForward(c call) bool {
-	return c.list != nil && w.afterFollow || w.replacesOpenList(c) || c.receipt != nil && w.paceOf(c.verb).repairs && c.receipt.Places[sessionID].Seq > w.sentHighest
+	return c.list != nil && w.afterFollow || w.replacesOpenList(c) || c.receipt != nil && w.paceOf(c.verb).repairs && (len(c.receipt.Gaps) > 0 || c.receipt.Places[sessionID].Seq > w.sentHighest)
 }
 
 func (w *world) judgeWishes(changes []Change) {
@@ -315,6 +321,9 @@ func (w *world) judgeList(c call) {
 	clear(w.mayHearOff)
 	for _, ids := range w.tries[c.requestID].ids {
 		w.carrying[c.requestID] = append(w.carrying[c.requestID], ids...)
+	}
+	if r.Start && r.Base != nil && !r.Whole && !w.owesStart && w.untilStored && w.mailNoList {
+		w.owesStart = true
 	}
 	if r.Start && r.Base == nil && w.mayStart && !w.owesStart {
 		w.base, w.owesStart = nil, true
@@ -449,6 +458,11 @@ func (w *world) counts(topic string) bool {
 func (w *world) idsOf(r *native.SessionListRequest) map[string][]string {
 	out := map[string][]string{}
 	if r.Whole && r.Base != nil {
+		for _, topic := range r.Add {
+			if c := w.made[topic]; c.ID != "" && !w.settled[c.ID] && !slices.Contains(w.topics, topic) {
+				out[topic] = []string{c.ID}
+			}
+		}
 		return out
 	}
 	for i, topic := range slices.Concat(r.Add, r.Remove) {
@@ -508,6 +522,11 @@ func (w *world) waitInLater() (must, may []string) {
 		before := w.host.List != nil && slices.Contains(w.host.List.Topics, topic) || slices.ContainsFunc(waits, func(c Change) bool { return c.WasFollowed || c.ID == w.made[topic].ID })
 		if before && time.Now().Before(w.laterFrom[topic]) {
 			must = append(must, topic)
+		}
+	}
+	for _, c := range w.host.Changes {
+		if c.ID == w.made[c.Topic].ID && !c.Ends && !w.settled[c.ID] && !slices.Contains(w.topics, c.Topic) && !slices.Contains(may, c.Topic) {
+			may = append(may, c.Topic)
 		}
 	}
 	return must, may
@@ -589,6 +608,7 @@ func (w *world) hearsSaved(t carried, l *native.SessionListResult) {
 	}
 	removals := len(l.List.TakenOff) > 0
 	switch {
+	case removals && len(t.request.Saved) > 0 && l.Status == native.SessionListStatusChanged && w.changedRow < 2:
 	case removals && len(t.request.Saved) > 0:
 		pause := ownPauses[min(w.savedRow, len(ownPauses)-1)]
 		w.savedRow++
@@ -756,6 +776,10 @@ func (w *world) hearsStored(t carried, result *native.SessionListResult) {
 		if !w.counts(topic) && slices.Contains(had, topic) {
 			a.changes = append(a.changes, topic)
 			w.made[topic] = Change{Topic: topic}
+			if w.madeAt == nil {
+				w.madeAt = map[string]time.Time{}
+			}
+			w.madeAt[topic] = time.Now()
 		}
 	}
 	for _, topic := range result.Added {

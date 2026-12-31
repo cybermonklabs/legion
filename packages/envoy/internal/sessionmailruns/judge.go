@@ -111,7 +111,7 @@ func (p *pacing) waits() bool { return p.open != nil && time.Since(p.open.at) < 
 func (p *pacing) fails(now time.Time) {
 	pause := ownPauses[min(max(p.tries, p.goes-1)+p.late, len(ownPauses)-1)]
 	p.late = 0
-	least := min(ownPauses[min(p.tries-p.before, len(ownPauses)-1)], ownPauses[min(p.least, len(ownPauses)-1)])
+	least := min(ownPauses[min(p.tries-p.before, len(ownPauses)-1)], ownPauses[max(min(p.least, len(ownPauses)-1), 0)])
 	p.open, p.named, p.free, p.repairs = nil, false, false, false
 	p.tries++
 	p.least++
@@ -246,11 +246,20 @@ func (w *world) judgeAnswer(c call, a answer, first bool) {
 		if first && a.page != nil && w.data.Form.Tries == FirstPageEndsTheRead {
 			w.dropsPage(c, a.page)
 		}
+		if first && c.receipt != nil && a.places != nil && p.open != nil && p.open.receipt != nil && p.open.receipt.MailboxID == c.receipt.MailboxID && p.open.receipt.Places[sessionID] == c.receipt.Places[sessionID] && len(p.open.receipt.Gaps) == len(c.receipt.Gaps) {
+			p.answered()
+			w.hearsPlace(c, a.places)
+		}
+		if first && a.heartbeat != nil && a.heartbeat.Mail != nil && a.heartbeat.Mail.MailboxID == w.box && a.heartbeat.Mail.Newest[sessionID] > w.number {
+			w.mayRead, w.mayReach = true, max(w.mayReach, a.heartbeat.Mail.Newest[sessionID])
+		}
 		if first && a.heartbeat != nil && c.heartbeat.End == "" {
 			w.mayConfirm(c, a.heartbeat.Mail)
 		}
 		if first && c.list != nil && a.list != nil && !p.named {
-			if p.least = 0; p.open == nil && !p.sent.IsZero() {
+			if p.least = 0; p.open != nil {
+				p.least = -1
+			} else if !p.sent.IsZero() {
 				p.from = p.sent.Add(ownPauses[0])
 			}
 		}
@@ -364,7 +373,7 @@ func (w *world) judgeAnswer(c call, a answer, first bool) {
 }
 
 func (w *world) judgeUp() {
-	if !w.regular.IsZero() {
+	if !w.regular.IsZero() && w.regularBefore.IsZero() {
 		w.regularBefore = w.regular
 	}
 	w.known.conn, w.upAt, w.regular = w.conn, time.Now(), time.Time{}

@@ -46,6 +46,7 @@ type mailKnown struct {
 	sentHighest   uint64
 	gapsAt        time.Time
 	anotherAt     time.Time
+	anotherBox    string
 	answeredAt    time.Time
 	justBefore    []stood
 	regular       time.Time
@@ -392,6 +393,10 @@ func (w *world) firstMailbox(id string) {
 func (w *world) hearsNamed(id string, sentAt time.Time) {
 	if w.data.Form.ReturnsByAPage && w.box != "" && id != w.box && w.left[id] && !sentAt.Before(w.boxAt) {
 		w.asks(&w.owesAnother)
+		w.anotherBox = id
+		if !sentAt.Before(w.pagedAt) {
+			w.pageFrom, w.pageUntil = time.Time{}, time.Time{}
+		}
 		return
 	}
 	w.hearsMailbox(id, sentAt)
@@ -903,7 +908,8 @@ func (w *world) hearsPage(c call, p *native.SessionMailPage) {
 		w.mayRead = w.mayRead || w.gapsAsked && c.at.Before(w.gapsAt)
 		w.gapsAsked = false
 	}
-	if !c.at.Before(w.anotherAt) {
+	if !c.at.Before(w.anotherAt) || w.anotherBox != "" && w.anotherBox == p.MailboxID {
+		w.anotherBox = ""
 		w.mayRead = w.mayRead || w.owesAnother && c.at.Equal(w.anotherAt)
 		w.owesAnother = false
 	}
@@ -1721,6 +1727,9 @@ func (w *world) judgeAnswered(c *hostCall, a Answer) {
 		}
 		if _, ok := w.offSince[c.name]; !ok {
 			w.offSince[c.name] = time.Now()
+			if _, ok := w.mayOffSince[c.name]; !ok {
+				w.mayOffSince[c.name] = x.givenAt
+			}
 		}
 		if x.conn != w.conn || w.reset || moved {
 			w.dropWaiting()
