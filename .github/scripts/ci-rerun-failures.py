@@ -337,7 +337,7 @@ def log_record(client, job_id, repository, run, attempt):
         except urllib.error.HTTPError as error:
             if 500 <= error.code < 600 and read < LOG_READ_ATTEMPTS:
                 continue
-            return LogProblem(str(error), error.code in (404, 410))
+            return LogProblem(str(error), error.code in (404, 410, 502))
         except (OSError, http.client.HTTPException) as error:
             # A single log read can spend five minutes of the ten-minute step.
             cause = getattr(error, 'reason', error)
