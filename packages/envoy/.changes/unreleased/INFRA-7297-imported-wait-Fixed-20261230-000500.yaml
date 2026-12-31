@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `PUT /api/v2/issues/{key}/workflow/import` with a `person_wait` stored the event `workflow.wait.declared` and did not announce it: the server's own subscribers were not told of it, and `envoy_dispatch_events_committed_total` did not count it. The event is now announced once, after the import is stored, as `PUT /api/v2/issues/{key}/workflow/waits/{id}` does for the same event.
+time: 2026-12-30T00:05:00Z
+custom:
+  Issue: INFRA-7297
