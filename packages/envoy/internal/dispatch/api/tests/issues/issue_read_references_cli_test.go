@@ -47,7 +47,7 @@ func newReferencesReadCLI(t *testing.T) *referencesReadCLI {
 		for member, value := range more {
 			body[member] = value
 		}
-		return apitest.CreateAdvancingIssue(t, read.rig.Handler, body, "alice").Key
+		return apitest.CreateIssue(t, read.rig.Handler, body, "alice").Key
 	}
 	read.source = create("Another plan", nil)
 	read.blocked = create("It waits", map[string]any{"blocked_by": []string{read.rig.Issue}})
