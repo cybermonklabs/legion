@@ -142,31 +142,49 @@ func TestADefinitionAttemptIsNotCountedAfterItsCallerOrTheServerEnded(t *testing
 
 func TestADefinitionIsNotClaimedAfterItsCallerEndedInTheWaitForAConnection(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewRewriteRigWith(t, nil, apitest.RewriteRigOptions{Clock: clocktest.TimeoutsAtGiveUp(t, clock.Real())})
-	id := rig.StoppedDefinition()
-	fake := clocktest.New(time.Now())
-	deps := (*api.ServerDepsForTest(rig.Served))
-	deps.Clock, deps.Store = fake, storetest.SingleConnection(t, rig.Database)
-	served := testserver.DirectServer(deps)
-	held, err := deps.Store.Pool.Acquire(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	release := sync.OnceFunc(held.Release)
-	defer release()
-	caller, leave := context.WithCancel(t.Context())
-	defer leave()
-	claimed := make(chan error, 1)
-	go func() { claimed <- api.ServerResumeDefinitionForTest(served, caller, id, "alice") }()
-	fake.AwaitArmedAt(t, "the claim to begin", fake.Now().Add(core.DefinitionClaimWaitForTest))
-	leave()
-	release()
-	if err := testwait.Receive(t, "the claim whose caller left", claimed); !errors.Is(err, context.Canceled) {
-		t.Errorf("the claim whose caller left before it had a connection answered %v, want an error that wraps context.Canceled", err)
-	}
-	testwait.Returns(t, "a run that should not have started", api.ServerDetachedForTest(served).Wait)
-	if attempts := rig.DefinitionAttempts(id); attempts != 1 {
-		t.Errorf("the claim whose caller left before it had a connection counted attempt %d", attempts)
+	for _, end := range []struct {
+		name   string
+		caller func(context.Context) (caller context.Context, end func())
+		want   error
+	}{
+		{name: "the caller left", want: context.Canceled, caller: func(ctx context.Context) (context.Context, func()) {
+			return context.WithCancel(ctx)
+		}},
+		{name: "the pass reached its cutoff and its timer has not fired", want: core.ErrSweepCutoff, caller: func(ctx context.Context) (context.Context, func()) {
+			ticks := clocktest.New(time.Now())
+			cutoff := core.SweepCutoff{Clock: ticks, At: ticks.Now().Add(api.MaintenanceSweepInterval)}
+			return context.WithValue(ctx, core.SweepCutoffKey{}, cutoff), func() { ticks.Set(cutoff.At) }
+		}},
+	} {
+		t.Run(end.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewRewriteRigWith(t, nil, apitest.RewriteRigOptions{Clock: clocktest.TimeoutsAtGiveUp(t, clock.Real())})
+			id := rig.StoppedDefinition()
+			fake := clocktest.New(time.Now())
+			deps := (*api.ServerDepsForTest(rig.Served))
+			deps.Clock, deps.Store = fake, storetest.SingleConnection(t, rig.Database)
+			served := testserver.DirectServer(deps)
+			held, err := deps.Store.Pool.Acquire(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			release := sync.OnceFunc(held.Release)
+			defer release()
+			caller, leave := end.caller(t.Context())
+			defer leave()
+			claimed := make(chan error, 1)
+			go func() { claimed <- api.ServerResumeDefinitionForTest(served, caller, id, "alice") }()
+			fake.AwaitArmedAt(t, "the claim to begin", fake.Now().Add(core.DefinitionClaimWaitForTest))
+			leave()
+			release()
+			if err := testwait.Receive(t, "the claim whose caller ended", claimed); !errors.Is(err, end.want) {
+				t.Errorf("the claim whose caller ended before it had a connection answered %v, want an error that wraps %v", err, end.want)
+			}
+			testwait.Returns(t, "a run that should not have started", api.ServerDetachedForTest(served).Wait)
+			if attempts := rig.DefinitionAttempts(id); attempts != 1 {
+				t.Errorf("the claim whose caller ended before it had a connection counted attempt %d", attempts)
+			}
+		})
 	}
 }
 
