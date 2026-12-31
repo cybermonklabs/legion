@@ -1483,7 +1483,7 @@ test("a list whose rows come after it opens in a low window shows the first one 
   await page.setViewportSize({ height: 664, width: 390 });
   await createProject({ key: "CORE", name: "Core" });
   const people = Promise.withResolvers<void>();
-  await page.route(/\/api\/v1\/users(?:\?|$)/u, async (route) => {
+  await page.route(/\/api\/v2\/users(?:\?|$)/u, async (route) => {
     await people.promise;
     await route.continue();
   });
@@ -1494,8 +1494,13 @@ test("a list whose rows come after it opens in a low window shows the first one 
   const side = 65;
   const height = Math.ceil(drawn.height + 2 * side);
   await resizeTo(page, { height, width: 390 });
-  await button.evaluate((node: HTMLElement, above) => {
+  await button.evaluate(async (node: HTMLElement, above) => {
+    const from = window.scrollY;
+    const scrolled = new Promise((settled) =>
+      window.addEventListener("scroll", settled, { once: true })
+    );
     window.scrollBy(0, node.getBoundingClientRect().top - above);
+    if (window.scrollY !== from) await scrolled;
     node.focus({ preventScroll: true });
   }, side);
   await expect.poll(async () => Math.round((await button.boundingBox())?.y ?? 0)).toBe(side);
@@ -3848,8 +3853,8 @@ test("a second Enter on the held Snooze selected asks leaves the focus where the
   await createProject({ key: "CORE", name: "Core" });
   let holding = false;
   const held: Route[] = [];
-  await page.route("**/api/v1/me/asks/*/snooze", async (route) => {
-    if (route.request().method() !== "PUT" || !holding) return route.fallback();
+  await page.route("**/api/v2/me/marks/ask/*", async (route) => {
+    if (route.request().method() !== "PATCH" || !holding) return route.fallback();
     held.push(route);
   });
   const landingOf = (slots: Record<string, string>) =>
@@ -5352,8 +5357,8 @@ test("after the Inbox bar's Snooze lands with the pointer travelling over the li
       [upper, lower].map((id) =>
         page.waitForResponse(
           (response) =>
-            response.request().method() === "PUT" &&
-            new URL(response.url()).pathname === `/api/v1/me/asks/${id}/snooze`
+            response.request().method() === "PATCH" &&
+            new URL(response.url()).pathname === `/api/v2/me/marks/ask/${id}`
         )
       )
     ),

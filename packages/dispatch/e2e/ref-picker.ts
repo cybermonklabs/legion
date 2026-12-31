@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import type { Artifact, SearchResult } from "../web/src/api/types";
-import type { RefPickerKind } from "../web/src/features/refs/ref-picker";
+import type { RefPickerRow } from "../web/src/features/refs/ref-picker";
 import { searchPath } from "./search";
 
 export function refPicker(scope: Page | Locator): Locator {
@@ -11,7 +11,7 @@ export function commentField(page: Page): Locator {
   return page.getByRole("textbox", { exact: true, name: "Comment" }).last();
 }
 
-export const rowKinds: Record<RefPickerKind, string> = {
+export const rowKinds: Record<RefPickerRow["kind"], string> = {
   agent: "Agents",
   ask: "Asks",
   "ask-part": "Ask parts",
@@ -19,6 +19,7 @@ export const rowKinds: Record<RefPickerKind, string> = {
   comment: "Comments",
   "comment-block": "Comment blocks",
   component: "Components",
+  date: "Dates",
   document: "Documents",
   "document-block": "Document blocks",
   issue: "Issues",
@@ -33,7 +34,7 @@ export function pickerRows(list: Locator): Promise<string[]> {
   return list.evaluate(
     (node, names) =>
       [...node.querySelectorAll<HTMLElement>('[role="option"]')].map((option) => {
-        const kind = option.dataset.refKind as RefPickerKind;
+        const kind = option.dataset.refKind as RefPickerRow["kind"];
         return `${names[kind]}: ${option.querySelector("span span")?.textContent ?? ""}`;
       }),
     rowKinds
