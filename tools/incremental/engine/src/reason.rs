@@ -197,7 +197,7 @@ pub enum Gap {
         /// The other unit.
         unit: String,
         /// The others with which it raced too: in the same run, and in those before it from which its record had a gap of this
-        /// kind already. The next run gives it out only while none of them runs.
+        /// kind already. The next run gives it out only while nothing else runs.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         others: Vec<String>,
     },

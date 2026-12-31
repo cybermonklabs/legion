@@ -41,13 +41,61 @@ pub fn engine_program() -> Command {
     program(env!("CARGO_BIN_EXE_incremental-engine"))
 }
 
+/// The first bytes of a file, mapped for reading and writing. The file itself is closed.
+#[cfg(target_os = "linux")]
+pub struct Map(*mut u8);
+
+#[cfg(target_os = "linux")]
+pub const PAGE: usize = 4096;
+
+#[cfg(target_os = "linux")]
+impl Map {
+    pub fn new(path: &Path) -> Self {
+        let file = fs::File::options().read(true).write(true).open(path).unwrap();
+        let rights = libc::PROT_READ | libc::PROT_WRITE;
+        let at = unsafe {
+            libc::mmap(std::ptr::null_mut(), PAGE, rights, libc::MAP_SHARED, std::os::fd::AsRawFd::as_raw_fd(&file), 0)
+        };
+        assert_ne!(at, libc::MAP_FAILED);
+        Self(at.cast())
+    }
+
+    pub fn put(&self, letter: u8) {
+        unsafe { self.0.write_volatile(letter) };
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Map {
+    fn drop(&mut self) {
+        unsafe { libc::munmap(self.0.cast(), PAGE) };
+    }
+}
+
+/// The time of the last change of a file.
+pub fn time(path: &Path) -> (i64, i64) {
+    let there = fs::metadata(path).unwrap();
+    (std::os::unix::fs::MetadataExt::ctime(&there), std::os::unix::fs::MetadataExt::ctime_nsec(&there))
+}
+
 pub struct Scratch(PathBuf);
 
 impl Scratch {
     pub fn new() -> Self {
+        Self::below(&std::env::temp_dir())
+    }
+
+    /// One in the memory of the machine, for what changes through a [`Map`]. On a disk the kernel can write the page back at any
+    /// moment, and the next change moves the time of the file then.
+    pub fn in_memory() -> Self {
+        let memory = Path::new("/dev/shm");
+        if memory.is_dir() { Self::below(memory) } else { Self::new() }
+    }
+
+    fn below(dir: &Path) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let name = format!("incremental-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
-        let dir = std::env::temp_dir().join(name);
+        let dir = dir.join(name);
         fs::create_dir_all(dir.join("project")).unwrap();
         Self(dir)
     }

@@ -304,6 +304,13 @@ fn say_status(options: &Options) -> Result<()> {
     }
     let now = status(&mut engine, &options.units)?;
     engine.keep_digests();
+    for path in engine.held_open() {
+        println!(
+            "open      {}: somebody has it open for writing, so each run reads it. What they write through memory while a \
+             unit runs, and take back before it ends, nobody sees",
+            path.strip_prefix(&options.root).unwrap_or(&path).display()
+        );
+    }
     for (unit, now) in now {
         match now {
             Now::Holds(by) => println!("holds     {unit}: {}", seen(by)),

@@ -272,7 +272,7 @@ impl Tracer {
                 if is_held {
                     lock(&self.shared.held).insert(pid);
                     // One that was traced for its call alone stays so.
-                    for tid in mem::threads(pid).filter(|tid| self.asked.contains_key(tid)) {
+                    for tid in mem::threads(pid).into_iter().flatten().filter(|tid| self.asked.contains_key(tid)) {
                         self.leaving.remove(&tid);
                     }
                 }
@@ -292,7 +292,7 @@ impl Tracer {
             }
             Order::LetGo(pid, waits) => {
                 lock(&self.shared.held).remove(&pid);
-                let own: HashSet<i32> = mem::threads(pid).filter(|tid| is_own(*tid)).collect();
+                let own: HashSet<i32> = mem::threads(pid).into_iter().flatten().filter(|tid| is_own(*tid)).collect();
                 for tid in &own {
                     unsafe { ptrace(PTRACE_INTERRUPT, *tid, 0, 0) };
                 }
@@ -402,9 +402,8 @@ pub fn spare(tid: i32, signal: c_int, is_lost: impl Fn(&user_regs_struct) -> boo
 
 /// Whether what is at a path can let somebody wait who opens it.
 fn can_wait(path: &[u8]) -> bool {
-    use std::os::unix::ffi::OsStrExt;
-    let there = std::fs::metadata(std::ffi::OsStr::from_bytes(path));
-    there.is_ok_and(|there| !there.is_file() && !there.is_dir())
+    let there = crate::answer::stat(path, true);
+    there.is_ok_and(|there| ![S_IFREG, S_IFDIR].contains(&(there.st_mode & S_IFMT)))
 }
 
 /// Whether this thread is traced by the one that asks.
@@ -422,11 +421,12 @@ fn trace(tid: i32) -> bool {
     unsafe { ptrace(PTRACE_SEIZE, tid, 0, c_ulong::from(options as u32)) == 0 }
 }
 
-/// Traces every thread of a process, also those that it makes meanwhile.
+/// Traces every thread of a process, also those that it makes meanwhile. Says no where nobody can tell which it has.
 fn seize(pid: i32) -> bool {
     loop {
         let mut is_new = false;
-        for tid in mem::threads(pid) {
+        let Some(all) = mem::threads(pid) else { return false };
+        for tid in all {
             if trace(tid) {
                 is_new = true;
             } else if !is_own(tid) && !mem::is_dead(tid) {
@@ -496,7 +496,7 @@ pub mod tests {
             }
             let two = Self { pid, ends, _stack: stack, _alone };
             two.within("the first thread waits for its child", &|stat| {
-                mem::threads(pid).count() == 2 && stat.contains(") D ")
+                mem::threads(pid).is_some_and(|all| all.len() == 2) && stat.contains(") D ")
             });
             two
         }
@@ -538,7 +538,7 @@ pub mod tests {
     fn nobody_waits_for_a_first_thread_that_went_without_a_word() {
         let two = Two::new();
         can_wake();
-        let guard = Guard::new(crate::filter::build(RET_USER_NOTIF, &[]));
+        let guard = Guard::new(crate::filter::build(RET_USER_NOTIF, &[], false));
         let told = guard.tells(two.pid, SYS_bind as i32, 0).expect("the kernel lets it trace the thread");
         let (say, said) = channel();
         let waits = std::thread::spawn(move || say.send(told.gave()));

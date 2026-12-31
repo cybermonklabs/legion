@@ -2872,6 +2872,11 @@ impl<'a> Engine<'a> {
         self.world.paths_looked_at()
     }
 
+    /// The files that somebody had open for writing when this run or status read them last ([`World::held_open`]).
+    pub fn held_open(&self) -> Vec<PathBuf> {
+        self.world.held_open()
+    }
+
     /// The first question of this record that is among these.
     fn first_of(&self, changed: &Set<Key>, candidate: &Candidate, record: &Record) -> Option<QuestionNo> {
         if changed.is_empty() {
@@ -3867,8 +3872,10 @@ impl<'a> Engine<'a> {
     /// entry is somebody else's, it stays, and the unit has no result ([`foreseen::can_put`]). Where no directory stands
     /// there, nothing is asked: a file or a link at the place of an output is replaced, as it was before.
     fn dir_is_its_own(&self, unit: &str, path: &Below, at: &Path) -> bool {
-        if !fs::symlink_metadata(at).is_ok_and(|there| there.is_dir()) {
-            return true;
+        match fs::symlink_metadata(at) {
+            Ok(there) if there.is_dir() => {}
+            Ok(_) => return true,
+            Err(error) => return world::is_answer(&error),
         }
         let waiting = self.store.waiting(unit);
         let all = self.outputs_of(unit).chain(&waiting).flat_map(BTreeMap::values);
@@ -5386,7 +5393,7 @@ impl<'a> Engine<'a> {
                 let at = self.world.places().at(&Below { place: String::new(), path: path.clone() });
                 let doubt = match (&answer, at) {
                     (None, _) | (_, None) => Some("nobody knows what it holds".to_owned()),
-                    (Some(Answer::Absent), Some(at)) if !at.exists() => None,
+                    (Some(Answer::Absent), Some(at)) if at.try_exists().is_ok_and(|is_there| !is_there) => None,
                     (Some(_), Some(at)) => said.changed(&at).map(|doubt| doubt.why),
                 };
                 used.extend(answer.map(|answer| Asked::Got(question.clone(), answer)));
@@ -5484,7 +5491,7 @@ impl<'a> Engine<'a> {
         self.struck.insert(unit);
     }
 
-    /// Reads with whom a unit that is to run raced when it ran last, so that it does not run beside one of them again.
+    /// Reads with whom a unit that is to run raced when it ran last, so that nothing runs beside it now.
     pub(crate) fn note_raced(&mut self, unit: &str) {
         let last = self.pending.iter().rfind(|record| record.unit == unit).map(|record| &record.complete);
         let last = last.or_else(|| self.store.records(unit).first().map(|record| &record.complete));
@@ -5496,9 +5503,9 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// With whom a unit raced that [`Engine::note_raced`] was asked about.
-    pub(crate) fn raced_with(&self, unit: &str) -> impl Iterator<Item = &str> {
-        self.raced.get(unit).into_iter().flatten().map(String::as_str)
+    /// Whether a unit raced that [`Engine::note_raced`] was asked about, or raced in this run.
+    pub(crate) fn has_raced(&self, unit: &str) -> bool {
+        self.raced.contains_key(unit)
     }
 
     /// Notes what the next run does with the units whose records this run took back ([`Engine::strike`]), with those that ran
@@ -6248,10 +6255,10 @@ impl<'a> Engine<'a> {
         })
     }
 
-    /// Whether the answer to this question about a path is the noted one now.
+    /// Whether the answer to this question about a path is the noted one now, after the run.
     fn is_as_noted(&self, note: NoteNo) -> bool {
         let note = self.store.facts.notes.get(note);
-        self.world.answer(self.store.facts.questions.get(note.question)).as_ref() == Some(&note.answer)
+        self.world.answer_after(self.store.facts.questions.get(note.question)).as_ref() == Some(&note.answer)
     }
 
     /// Why this note may not be what the run got, where the engine found the answer: before the run where `is_before`, else
@@ -6261,7 +6268,7 @@ impl<'a> Engine<'a> {
         let question = self.store.facts.questions.get(note.question);
         let changed = |question: &Question| Some((Since::Changed, changed_while_it_ran(question)));
         let of_path = |question: &Question, content: &Answer, is_known: bool| {
-            if is_known && self.world.answer(question).as_ref() != Some(content) {
+            if is_known && self.world.answer_after(question).as_ref() != Some(content) {
                 return changed(question);
             }
             match self.world.since(question, as_of.map_or(held.at, |one| one.at), is_known) {

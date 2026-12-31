@@ -351,6 +351,7 @@ fn a_file_that_was_used_only_in_part_is_kept_when_its_other_parts_change() {
                 files: vec!["module".to_owned()],
                 asked,
                 start: false,
+                after: Vec::new(),
                 by: Vec::new(),
                 unless: Vec::new(),
             }];
@@ -385,7 +386,7 @@ fn a_part_of_the_start_or_of_programs_hides_nothing_where_nobody_watched() {
         let run = |name: &str| {
             let mut ran = done(name, Vec::new());
             let (files, asked) = (vec!["module".to_owned()], vec![got(own("part", name), "1")]);
-            ran.parts = vec![Part { files, asked, start, by: by.clone(), unless: unless.clone() }];
+            ran.parts = vec![Part { files, asked, start, after: Vec::new(), by: by.clone(), unless: unless.clone() }];
             ran
         };
         let mut plugin = Closures::new(vec![asker("a", "P")], answer, run);
