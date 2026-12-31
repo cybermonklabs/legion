@@ -2054,7 +2054,7 @@ func (mp *copyMultiplier) settle(ctx context.Context) error {
 	if err != nil || done {
 		return err
 	}
-	if err := checkReplicaDeltaVersions(ctx, mp.db.Pool, mp.rec.Multiple); err != nil {
+	if err := mp.checkReplicaVersions(ctx); err != nil {
 		return err
 	}
 	var filled []string
