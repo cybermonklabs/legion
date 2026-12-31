@@ -51,7 +51,7 @@ import { useSelectionBarKeys } from "../threads/quote-reply";
 import { agentRow, plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { SelectedWordsBar } from "../threads/SelectedWordsBar";
 import { AskCard } from "./AskCard";
-import { answeredAsk, thread as askRead } from "./ask-card-fixture";
+import { answeredAsk, thread as askRead, firstAnswer, openAsk } from "./ask-card-fixture";
 import { renderInbox, rowIds, shortRow } from "./inbox-page-fixture";
 import { ThreadBody } from "./ThreadBody";
 import { ThreadRowCard } from "./ThreadRowCard";
@@ -1557,7 +1557,17 @@ const LATE_REPLY = {
   created_at: "2026-10-12T01:00:00Z",
 } as const;
 
-const LATE_REPLY_READS = {
+const LATE_WRITE_READS = {
+  answer: (late: boolean) => ({
+    ...askRead(
+      late
+        ? answeredAsk({
+            answer: { ...firstAnswer, at: LATE_REPLY.created_at, text: LATE_REPLY.body },
+          })
+        : openAsk()
+    ),
+    replies: [comment("early", "An earlier reply.", { created_at: "2026-10-12T00:05:00Z" })],
+  }),
   ask: (late: boolean) => ({
     ...askRead(answeredAsk()),
     replies: late ? [comment("late", LATE_REPLY.body, LATE_REPLY)] : [],
@@ -1578,21 +1588,36 @@ test.each([
     kind: "comment",
     queryKey: commentQuery("comment-1").queryKey,
     read: "getComment",
+    write: "comment",
   },
   {
     id: "message-1",
     kind: "message",
     queryKey: messageQuery("CORE-1", "message-1").queryKey,
     read: "getMessage",
+    write: "message",
   },
-  { id: "ask-1", kind: "ask", queryKey: askThreadQuery("ask-1").queryKey, read: "getAsk" },
+  {
+    id: "ask-1",
+    kind: "ask",
+    queryKey: askThreadQuery("ask-1").queryKey,
+    read: "getAsk",
+    write: "ask",
+  },
+  {
+    id: "ask-1",
+    kind: "ask",
+    queryKey: askThreadQuery("ask-1").queryKey,
+    read: "getAsk",
+    write: "answer",
+  },
 ] as const)(
-  "an Inbox $kind thread whose row has a reply that the page does not is marked read only once a read has brought the reply",
-  async ({ id, kind, queryKey, read }) => {
+  "an Inbox $kind thread whose row has a write that the page does not is marked read only once a read has brought the write ($write)",
+  async ({ id, kind, queryKey, read, write }) => {
     spy("getIssue", { closed_at: null } as unknown as IssueDetails);
     const reads = spyOn(api, read as "getComment");
     const answer = (late: boolean) =>
-      reads.mockResolvedValue(LATE_REPLY_READS[kind](late) as unknown as CommentRead);
+      reads.mockResolvedValue(LATE_WRITE_READS[write](late) as unknown as CommentRead);
     const mark = answerThreadReads().mockResolvedValue(undefined);
     restores.push(reads, mark);
     const sight = installIntersectionObserver();

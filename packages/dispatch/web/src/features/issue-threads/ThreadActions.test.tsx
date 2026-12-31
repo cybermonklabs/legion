@@ -587,6 +587,13 @@ test.each([
       expect(screen.queryByRole("button", { name }), name).toBeNull();
     }
 
+    read.mockRejectedValue(new ApiError(503, { error: "down" }));
+    await readAgain(client);
+    await act(afterFrameAndTasks);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("Could not load this thread.")).toBeVisible();
+    expect(document.querySelector("[data-inbox-thread-turn]")).toBeNull();
+
     read.mockResolvedValue(READ);
     await readAgain(client);
     expect(await screen.findByRole("textbox", { name: "Reply" })).toHaveValue("Keep this draft");
@@ -644,6 +651,29 @@ test("a reply that came while the thread could not be read again is marked read 
   } finally {
     sight.restore();
   }
+});
+
+test("an edit that arrives after a failed read leaves the warning and offers no action until the thread is read again", async () => {
+  const user = userEvent.setup();
+  const client = seeded(ROOT, { closed_at: null });
+  const read = spyOn(api, "getComment").mockRejectedValue(new ApiError(503, { error: "down" }));
+  drawPane(client);
+  await screen.findByRole("button", { name: "Resolve" });
+  await readAgain(client);
+  await screen.findByText(NOT_REFRESHED);
+  act(() => {
+    client.setQueryData(commentQuery(ROOT.id).queryKey, (kept: CommentRead | undefined) =>
+      structuredClone(kept)
+    );
+  });
+  await act(afterFrameAndTasks);
+  expect(screen.getAllByText(NOT_REFRESHED)).toHaveLength(1);
+  expect(screen.queryByRole("button", { name: "Resolve" })).toBeNull();
+
+  read.mockResolvedValue(READ);
+  await user.click(screen.getByRole("button", { name: RETRY_READ }));
+  expect(await screen.findByRole("button", { name: "Resolve" })).toBeVisible();
+  expect(screen.queryByText(NOT_REFRESHED)).toBeNull();
 });
 
 test.each([

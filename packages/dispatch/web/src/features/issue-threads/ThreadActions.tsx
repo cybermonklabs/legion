@@ -10,6 +10,7 @@ import {
 } from "react";
 
 import { issueQuery, myRepliesKey, userStateQuery } from "../../api/queries";
+import { useFailedRead } from "../../api/query-client";
 import type { Comment, MyReplyRow } from "../../api/types";
 import { armHeldClick } from "../../components/held-press";
 import { stopUnlessPressed, useFocusHandOff } from "../../hooks/useFocusHandOff";
@@ -92,7 +93,7 @@ export function useThreadActions(
   const [pinned, togglePin] = usePin(issueKey, pinId);
   const read = useQuery({ ...commentQuery(id), enabled: false });
   const issue = useQuery({ ...issueQuery(issueKey), enabled: false });
-  const unread = read.isError;
+  const unread = useFailedRead(commentQuery(id).queryKey) !== undefined;
   const closed = issue.data !== undefined && issue.data.closed_at !== null;
   const root = read.data?.comment;
   const reread = async (acted: string) => {

@@ -40,6 +40,7 @@ import {
 } from "./filters";
 import { blankPlaces, withFontlessPage } from "./fontless";
 import { nextFrames } from "./frames";
+import { untilRoutesSeeRequests } from "./held-press";
 import {
   asSession,
   OTHER_SESSION,
@@ -1929,6 +1930,7 @@ test("a reply that a thread's failed read leaves out is not marked read, and whe
     await page.route(read, (route) =>
       route.fulfill({ json: { error: "unavailable" }, status: 503 })
     );
+    await untilRoutesSeeRequests(page);
     await reply("Mirror 2 is still behind.");
     const retry = pane(page).getByRole("button", {
       exact: true,
