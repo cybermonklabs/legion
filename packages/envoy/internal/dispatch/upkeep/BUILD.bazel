@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
 
 # gazelle:build_tags testhooks
 
@@ -59,6 +59,7 @@ go_test(
         "settled_row_versions_test.go",
         "testhelpers_test.go",
         "windows_test.go",
+        "zz_measure_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/dispatch-seed",  # keep
@@ -115,4 +116,15 @@ go_test(
         "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
+)
+
+go_test_part(
+    name = "upkeep_measure_test",
+    of = "upkeep_test",
+    args = [
+        "-test.run",
+        "^TestZZMeasure.*$$",
+        "-test.v",
+    ],
+    deadline = 900,
 )
