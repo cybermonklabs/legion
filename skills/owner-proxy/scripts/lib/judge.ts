@@ -51,8 +51,7 @@ async function readReplayGuidance(
     config.ledger.startsWith("dispatch://")
   )
     return;
-  if (!(await lstat(socket)).isSocket())
-    throw new Error("Shadow replay needs a private socket");
+  if (!(await lstat(socket)).isSocket()) throw new Error("Shadow replay needs a private socket");
 
   const path = process.env.OWNER_PROXY_REPLAY_SPEC_PINS;
   if (guidanceAt !== undefined && timestampMicros(guidanceAt) === undefined)
@@ -67,7 +66,8 @@ async function readReplayGuidance(
     const manifest = asObject(JSON.parse(await file.readFile("utf8")));
     if (manifest?.project !== work.project || manifest.at !== guidanceAt)
       throw new Error("The replay pin project or cutoff does not match the work");
-    if (!Array.isArray(manifest.documents)) throw new Error("The replay Spec pins need a document list");
+    if (!Array.isArray(manifest.documents))
+      throw new Error("The replay Spec pins need a document list");
     return { guidanceAt, replayPins: manifest.documents.map(replaySpecPin) };
   } finally {
     await file.close();
@@ -130,10 +130,16 @@ export async function judgeCommand<WorkItem>(
         return { session, pid };
       }
     }
-    const replayGuidance = field(raw, "reason") === "resume"
-      ? undefined
-      : await readReplayGuidance(work, config);
-    const { session, pid } = await startJudge(work, config, prepare, undefined, undefined, replayGuidance);
+    const replayGuidance =
+      field(raw, "reason") === "resume" ? undefined : await readReplayGuidance(work, config);
+    const { session, pid } = await startJudge(
+      work,
+      config,
+      prepare,
+      undefined,
+      undefined,
+      replayGuidance
+    );
     return { session, pid };
   }
   if (!values.item || !values.ledger) throw new Error("Use --work-json - or --item with --ledger");

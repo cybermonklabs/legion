@@ -29,6 +29,7 @@ export async function acquireExclusiveFlock(fd: number, waitMs: number): Promise
   const args = ["flock", "--exclusive", "--conflict-exit-code", String(LOCK_BUSY)];
   if (Number.isFinite(remaining)) args.push("--timeout", String(remaining / 1_000));
   const child = Bun.spawn([...args, "0"], {
+    env: { ...process.env, LC_ALL: "C" },
     stdin: fd,
     stdout: "ignore",
     stderr: "pipe",
