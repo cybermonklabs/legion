@@ -647,7 +647,7 @@ func newReadmissionDaemon(t *testing.T, pool *store.Pool, records record.Store, 
 		repositories: repos, defaultBranches: branches, dispatch: board, dispatchProject: root.Project, projectID: "legion",
 		bootStore: trees, outbox: runner, log: logger, now: time.Now, life: life, installs: &installations{},
 		issueReconcileWake: make(chan struct{}, 1)}
-	queue, err := newTaskIssueQueue(d.worker, board, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+	queue, err := newTaskIssueQueue(d.worker, board, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		d.mu.Lock()
 		d.read[snapshot.Issue]++
 		d.mu.Unlock()
