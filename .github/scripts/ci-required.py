@@ -51,7 +51,7 @@ DESIGN_CONFIGS = {'.gitignore', '.ignore', 'biome.json', 'biome.jsonc', 'biome.d
 
 BROKER_DECLARATION_PACKAGES = {
     '', 'bazel/bun', 'bazel/go', 'bazel/nats', 'bazel/patches', 'bazel/postgres', 'bazel/sh', 'bazel/tools',
-    'packages/daemon/internal/daemon', 'packages/daemon/internal/fixturegit',
+    'packages/contracts', 'packages/daemon/internal/daemon', 'packages/daemon/internal/fixturegit',
     'packages/daemon/internal/runtime/sandbox', 'packages/dispatch-client', 'packages/envoy/cmd/dispatch',
     'packages/envoy/internal/cipher/api', 'packages/envoy/scripts', 'packages/envoy/testcheckout',
     'plugins/pi-dispatch', 'scripts', 'scripts/e2e/lib',
@@ -87,6 +87,9 @@ BROKER_CHECKS = {'broker_reference_test', 'broker_refusals_test'}
 # coverage and still pass. check_demotions refuses that as it refuses a demotion.
 BROKER_LABELS = {f'//{BROKER_PACKAGE}:{name}' for name in BROKER_CHECKS}
 
+PLUGINS = ('packages/pi-envoy', 'packages/pi-legion')
+BUNDLED_BY_PLUGINS = ('packages/contracts', 'packages/envoy-client', 'packages/pi-shared')
+
 KNOWN_FAILURES = {
 }
 
@@ -114,10 +117,12 @@ def is_guide(path, package):
 
 
 def is_broker_input(path):
-    return path.startswith(('packages/daemon/internal/dispatch/', 'packages/envoy/dispatchwire/report/')) or path in {
+    return path.startswith(('packages/daemon/internal/dispatch/', 'packages/envoy/dispatchbody/',
+                            'packages/envoy/dispatchwire/')) or path in {
         '.bazelversion', 'bazel/sh/deadline.sh', 'bazel/tools/with-tools.sh', 'bazel/nats/nats_server.sh',
         'bazel/postgres/bin/locale', 'bazel/postgres/pg_ready.sh', 'bazel/postgres/pg_server.sh',
         'bazel/postgres/pg_server_in_memory.sh',
+        'packages/contracts/fixtures/envoy-native/role-service.json',
         'packages/daemon/internal/daemon/dispatch_broker_live_test.go',
         'packages/daemon/internal/daemon/daemon_credentials.go',
         'packages/daemon/internal/fixturegit/jj_rows.yaml',
@@ -247,6 +252,8 @@ def related_targets(changed, definitions, script_tests):
     targets = dead_code_targets(changed)
     if script_tests:
         targets['scripts'] = script_tests
+    if any(name == source or name.startswith(source + '/') for name in changed for source in BUNDLED_BY_PLUGINS):
+        targets.update({plugin: {'bun_test_schemas_at_import'} for plugin in PLUGINS})
     if changed & FENCE_INPUTS:
         targets[FENCE] = {'formal_model_dispatch_fence'}
     if changed & {'', 'bazel/tools'}:
@@ -438,7 +445,7 @@ def gazelle_changed(base, head):
         if not changed:
             continue
         builds, paths = tree_files(commit)
-        go = {path.rpartition('/')[0] for path in paths if path.endswith('.go')}
+        go = {path.rpartition('/')[0] for path, mode in paths.items() if path.endswith('.go') and mode != '040000'}
         for status, path in changed:
             parents = [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
             if path.endswith('.go'):
@@ -475,6 +482,9 @@ def select(base, head, mode='required'):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
         check_demotions(previous - labels, new_tree.keys())
+        unselected = extra_tests.intersection({GAZELLE_TEST, NOTE_CHECK}) - labels
+        if unselected:
+            sys.exit(f'Required test is not a small nonmanual test rule: {" ".join(sorted(unselected))}')
         vet_native_modules(native, paths, status_pipe)
         for label in sorted(labels.intersection(KNOWN_FAILURES)):
             print(f'Omitted from required check (fails on main): {label}', file=sys.stderr)
