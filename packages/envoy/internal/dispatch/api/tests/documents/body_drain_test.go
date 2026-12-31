@@ -311,7 +311,7 @@ func TestADrainAnswersAtOnceAfterAFailedReadOrAtItsOwnDeadline(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			drains := clocktest.New(time.Now().Add(-time.Hour))
-			served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{BodyDrainClock: drains}})
+			served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{BodyDrainClock: drains, CredentialCheck: time.Hour}})
 			handler := api.ServerDrainBeforeAnswerForTest(served, core.ApiRouteForTest{RouteRow: core.RouteRowForTest{BodyLimit: core.JsonBodyLimitForTest}, Version: core.ApiV1ForTest}, func(w http.ResponseWriter, r *http.Request) {
 				if row.reads {
 					lift := api.ServerReadForForTest(served, w)
