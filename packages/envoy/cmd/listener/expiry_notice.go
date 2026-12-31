@@ -39,6 +39,22 @@ func (m *sessionRelays) frontGap(sessionID, streamID string, position, first uin
 	return !placed || walk.EarlyDrop || !registered || position+1 < walk.KnownFrom || first > walk.Through+1
 }
 
+func (m *sessionRelays) gapConfirmed(sessionID string, key session.ExpiryKey) bool {
+	if m.cfg.known == nil {
+		return false
+	}
+	record, _ := m.cfg.known.Get(sessionID)
+	return record.Expiry.HasConfirmed(key)
+}
+
+func (m *sessionRelays) clampedKey(sessionID, streamID string, first uint64, made time.Time) *session.ExpiryKey {
+	front := session.ExpiryKey{StreamID: session.FrontKeyStream(streamID), Sequence: max(first, 2) - 1}
+	if !m.gapConfirmed(sessionID, front) {
+		return &front
+	}
+	return session.StartKey(streamID, made)
+}
+
 func (m *sessionRelays) frontTold(body listenerwire.SubscribeRequest, point session.ToldResumePoint, first uint64, told *session.ToldResumePoint) bool {
 	if told == nil || *told != point {
 		return false
@@ -290,10 +306,10 @@ func (d *listenerDeps) tellExpiry(ctx context.Context, ends time.Time, body list
 		return nil
 	}
 	gone := frontGone(answer.Delivery, registered.streamFirst)
-	creating := d.consumers.inFlight(body.SessionID) != nil
+	creating := d.consumers.inFlight(body.SessionID)
 	var notice *expiryNotice
 	var err error
-	if !creating {
+	if creating == nil {
 		noticeCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, min(ends.Sub(d.clk().Now()), knownRecordWriteBound()))
 		defer cancel()
 		notice, err = relays.judgeExpiryNotice(noticeCtx, body.SessionID, answer.Delivery.StreamID,
@@ -305,9 +321,12 @@ func (d *listenerDeps) tellExpiry(ctx context.Context, ends time.Time, body list
 	}
 	delivery := *answer.Delivery
 	waits := notice != nil && notice.waits
-	if (creating || err != nil || waits) && gone != nil && subscribeDelivery(body).ConfirmsGap {
-		delivery.Gap = new(false)
-		answer.Delivery = &delivery
+	if gone != nil && subscribeDelivery(body).ConfirmsGap {
+		neverNoticed := creating != nil && creating.start.Clamped && relays.gapConfirmed(body.SessionID, *gone)
+		if err != nil || waits || creating != nil && !neverNoticed {
+			delivery.Gap = new(false)
+			answer.Delivery = &delivery
+		}
 	}
 	if notice == nil || waits {
 		return nil

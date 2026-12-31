@@ -305,9 +305,10 @@ func githubIDText(id uint64) string {
 const GithubReadinessKind = "readiness"
 
 // GithubBodyKind is the kind of the subject notifications.github.<owner>.<repo>.body, on which the
-// listener publishes one copy of each delivery's envelope that carries GitHub's body
-// (GithubEnvelopes), for the readers of the whole body. Like every named-only kind, no wildcard
-// topic takes it.
+// listener publishes one copy of each pull request's, review's and push's envelope that carries
+// GitHub's body (GithubEnvelopes), for the readers of the whole body. An issue, a comment and a
+// sub-issue change carry their whole body on their own envelopes and have no copy. Like every
+// named-only kind, no wildcard topic takes it.
 const GithubBodyKind = "body"
 
 var githubKindsNamedOnly = []string{GithubCIKind, GithubEventStreamsKind, GithubReadinessKind, GithubBodyKind}
@@ -443,9 +444,10 @@ func GithubCICopyDedupeKey(delivery string) string {
 }
 
 // GithubCICopy is the copy GitHub's lane carries of one delivery of a CI event, and whether the
-// delivery has one (githubCICopyToken). Its payload is the signed body as GitHub sent it. Its
-// dedupe key distinguishes it from the normalized envelope of the same delivery.
-func GithubCICopy(input GithubEnvelopeInput, raw []byte) (Envelope, bool) {
+// delivery has one (githubCICopyToken). Its payload is body: the listener stores the fields of the
+// signed body that Dispatch reads (githubbody.ProjectCICopy), and Dispatch reads a whole body the
+// same way. Its dedupe key distinguishes it from the normalized envelope of the same delivery.
+func GithubCICopy(input GithubEnvelopeInput, body []byte) (Envelope, bool) {
 	token := githubCICopyToken(input.Event, input.Body)
 	if token == "" {
 		return Envelope{}, false
@@ -453,7 +455,7 @@ func GithubCICopy(input GithubEnvelopeInput, raw []byte) (Envelope, bool) {
 	owner, repo := githubRepo(input.Body)
 	item := githubCIEnvelope(input, GithubCICopySubject(owner, repo, input.Event, token), githubCISummary(input.Event, token, input.Body))
 	item.DedupeKey = GithubCICopyDedupeKey(input.Delivery)
-	item.Payload = string(raw)
+	item.Payload = string(body)
 	return item, true
 }
 

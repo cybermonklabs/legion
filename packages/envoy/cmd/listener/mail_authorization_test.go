@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -224,7 +223,7 @@ func TestARefusedPrivateRegistrationChecksContinuityBeforeCleanup(t *testing.T) 
 				answer := call(http.MethodPost, subscribeRoute, body)
 				requireStatus(t, answer, http.StatusForbidden, name)
 				refused++
-				counted(t, refusal.RegistrationContinuity, refused)
+				counted(t, refusal.RegistrationNotProven, refused)
 				if holder := rig.holder(t, privRole); holder != privOwner {
 					t.Errorf("%s released the private role: holder %q", name, holder)
 				}
@@ -414,11 +413,12 @@ func TestAnUnreadKnownRecordCannotAuthorizePrivateCleanup(t *testing.T) {
 				answer := rig.callShared(t, http.MethodPost, subscribeRoute, consumerRegistration(privOwner, "epoch-1", topics...))
 				want, retry := http.StatusServiceUnavailable, "1"
 				if !asked.entryUnread && (unopened || asked.blind) {
-					want, retry, cause = http.StatusForbidden, "", refusal.RegistrationContinuity
+					want, retry, cause = http.StatusForbidden, "", refusal.RegistrationNotProven
 				}
 				requireStatus(t, answer, want, "cleanup with unread registration authority")
 				if asked.entryUnread {
 					cause = refusal.PrivateProjectsUnknown
+					requirePrivateListOutage(t, answer, "cleanup with neither the list nor the entry read")
 					lines := linesIn(rig.harness.logs.String(), "listener could read neither which projects are private nor who may register the session", map[string]any{"level": "WARN"})
 					if len(lines) != 1 || !unopened && !strings.Contains(fmt.Sprint(lines[0]["authority_error"]), "known leader read failed") || !strings.Contains(fmt.Sprint(lines[0]["authority_error"]), "session leader read failed") {
 						t.Errorf("the outage logged %v, want one line that names both failed reads", lines)
@@ -577,12 +577,8 @@ func TestPublicMailDoesNotReturnAnotherSessionsPrivateSenderMetadata(t *testing.
 func TestAnUnknownReplyQuoteWaitsForTheOriginalProjectCheck(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
-	payload := comment("PUB-1", "public reply")
-	payload.ReplyBlock = &model.ReplyBlock{
-		Node: "comment/11111111-1111-4111-8111-111111111111#quoted", BlockID: "quoted",
-		Text: "private quote", Quote: new("private quote"),
-	}
-	data := routed(t, issueEvent("PUB", "comment.created", payload), contracts.LegacyAgentSubject(privOwner), "")
+	data := dispatchEventFrame(t, "PUB", "comment.created", json.RawMessage(
+		`{"id":"c-1","body":"public reply","reply_block":{"node":"comment/11111111-1111-4111-8111-111111111111#quoted","block_id":"quoted","text":"private quote","quote":"private quote"}}`), contracts.LegacyAgentSubject(privOwner), "")
 	if strings.Contains(string(data), "reply_block_projects") {
 		t.Fatal("the legacy reply unexpectedly names its quote's projects")
 	}
@@ -1089,7 +1085,7 @@ func TestAPublicRegistrationCannotReplaceABrokerEntryWithoutItsKnownRecord(t *te
 			counted := countsRefusals(rig.deps)
 			answer := rig.callShared(t, http.MethodPost, subscribeRoute, consumerRegistration(privOwner, "epoch-1", "notifications.team.authorization"))
 			requireStatus(t, answer, http.StatusForbidden, "replace a broker entry whose known record is missing or damaged")
-			counted(t, refusal.RegistrationContinuity, 1)
+			counted(t, refusal.RegistrationNotProven, 1)
 			if after := mailAuthorizationState(t, rig, privOwner); !reflect.DeepEqual(after, before) {
 				t.Errorf("the public registration changed the broker session: before %+v, after %+v", before, after)
 			}

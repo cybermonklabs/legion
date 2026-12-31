@@ -101,8 +101,12 @@ func raiseHolderEpochs(ctx context.Context, registry *store.Registry, out, stder
 		_, _ = fmt.Fprintf(stderr, "envoy-listener %s: %v\n", raiseHolderEpochsCommand, err)
 		return 1
 	}
-	if len(raise.Failures) > 0 {
-		_, _ = fmt.Fprintf(stderr, "envoy-listener %s: %v\n", raiseHolderEpochsCommand, errors.Join(raise.Failures...))
+	return writeEpochRaise(raise, out, stderr)
+}
+
+func writeEpochRaise(raise store.HolderEpochRaise, out, stderr io.Writer) int {
+	for _, failure := range raise.Failures {
+		_, _ = fmt.Fprintf(stderr, "envoy-listener %s: %v\n", raiseHolderEpochsCommand, failure)
 	}
 	if _, err := fmt.Fprintf(out, "raised %d; left %d that a write changed first; left %d unreadable; failed %d\n", raise.Raised, raise.Changed, raise.Unreadable, len(raise.Failures)); err != nil {
 		_, _ = fmt.Fprintf(stderr, "envoy-listener %s: write the result line: %v\n", raiseHolderEpochsCommand, err)

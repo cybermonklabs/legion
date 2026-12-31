@@ -314,8 +314,7 @@ func testRoundTripReads(t *testing.T, atCut bool, group roundTripGroup) {
 					})
 				case roundTripNoReplies:
 					t.Run(string(read.extra), func(t *testing.T) {
-						seed, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: rig.Database, Settle: time.Hour})
-						testRoundTripAsksWithoutReplies(t, rig, seed, n, when, table, counts)
+						testRoundTripAsksWithoutReplies(t, rig, n, when, table, counts)
 					})
 				case roundTripDeletedPosts:
 					t.Run(string(read.extra), func(t *testing.T) {
@@ -355,6 +354,8 @@ func testRoundTripLimitedMember(t *testing.T, rig testserver.ReadWireRig, corpus
 		owner := "seenAskStatement"
 		if row.pattern == apitest.IssueAsksRoute {
 			owner = "sightIssueStatement"
+		} else {
+			stages = append(slices.Clip(stages), apitest.SeenAgentsStage)
 		}
 		t.Run(row.label(), func(t *testing.T) {
 			runRoundTripRead(t, limited, table, row, row.label()+" (a limited member)", slices.Concat(apitest.SightGateStages, []apitest.ReadStage{{owner}}),
@@ -363,11 +364,13 @@ func testRoundTripLimitedMember(t *testing.T, rig testserver.ReadWireRig, corpus
 	}
 }
 
-func testRoundTripAsksWithoutReplies(t *testing.T, rig testserver.ReadWireRig, seed http.Handler, n int, when string, table *strings.Builder, counts map[string]readCounts) {
+func testRoundTripAsksWithoutReplies(t *testing.T, rig testserver.ReadWireRig, n int, when string, table *strings.Builder, counts map[string]readCounts) {
 	t.Helper()
+	seed, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: rig.Database, Settle: time.Hour})
 	question := func(i int) []string { return []string{fmt.Sprintf("Question %04d without a reply?", i)} }
 	issue := apitest.CreateInteractionIssue(t, seed, "RBARE", "Asks without replies", "Scale fixture.").Key
 	ask := apitest.CreateAnswerListAsk(t, seed, issue, question(0)[0])
+	testserver.AwaitBackgroundWrites(t, served)
 	copyRoundTripUnit(t, rig.Database, roundTripUnit{ids: []string{ask.ID}, tokens: question(0)}, 1, n, question)
 	cut := apitest.DatabaseCut(t, rig.Database)
 	names, descriptions := testserver.RoundTripStatementNames(t, cut)
