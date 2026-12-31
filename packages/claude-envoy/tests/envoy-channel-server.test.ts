@@ -14,6 +14,7 @@ import type { DispatchDelivery } from "@legion/envoy-client/delivery"
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config"
 import { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings"
+import { readInboundCard } from "@legion/envoy-client/inbound-card"
 import { sessionConfigFile, sessionDispatchSettings } from "@legion/envoy-client/session-settings"
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
@@ -84,6 +85,7 @@ import {
   openDelivery,
   optionsWithoutRecords,
   optionsWithRecords,
+  PATHS,
   recordingClient,
   sessionOptions,
   settledWithState,
@@ -2281,6 +2283,70 @@ test("a card the mod never answered is written again when Envoy resends it", asy
     expect(written).toHaveLength(2)
   } finally {
     for (const stop of holding.splice(0)) stop()
+    await session.shutdown()
+  }
+})
+
+const INBOX_SENDERS: [what: string, fields: Record<string, unknown>, from: string][] = [
+  ["a daemon stamp", { sender: { session_id: "legion-daemon:CORE" } }, "legion-daemon:CORE"],
+  [
+    "a titled daemon stamp",
+    { sender: { session_id: "legion-daemon:CORE", title: "Coordinator (primary)" } },
+    "legion-daemon:CORE (Coordinator (primary))",
+  ],
+  [
+    "a source session before a conflicting stamp",
+    {
+      source_session: "ses_sender",
+      sender: { session_id: "legion-daemon:CORE", title: "Coordinator" },
+    },
+    "ses_sender (Coordinator)",
+  ],
+  ["an agent without a sender", {}, "agent"],
+  ["an outside source without a sender", { source: "github" }, "github"],
+]
+
+it.each(
+  PATHS.flatMap(([path, optionsOn]) =>
+    INBOX_SENDERS.map(([what, fields, from]) => ({ path, what, optionsOn, fields, from })),
+  ),
+)("lists $what in the inbox as on its delivered card ($path)", async ({ optionsOn, fields, from }) => {
+  const nats = new FakeNats()
+  const notifier = new FakeNotifier(nats.order)
+  const session = await startChannelSession(
+    optionsOn(new SessionIdentity("ses_claude", "/tmp"), scratchState(), {
+      connection: nats,
+      notifier,
+    }),
+  )
+  try {
+    nats.emitRelay("ses_claude", {
+      subject: directSubject,
+      seq: 1,
+      raw: JSON.stringify({
+        event_id: "evt-sender",
+        source: "agent",
+        topic: directSubject,
+        issued_at: 1_760_000_000_000,
+        payload_summary: "The work is ready",
+        ...fields,
+      }),
+      reply: "_INBOX.1",
+    })
+    await waitFor(async () => nats.repliesOn("_INBOX.1").includes("done"), "the frame answered")
+
+    expect(session.delivery.inbox()).toEqual([
+      {
+        event_id: "evt-sender",
+        at: "2025-10-09T08:53:20Z",
+        from,
+        summary: "The work is ready",
+      },
+    ])
+    const content = notifier.notifications[0]?.content ?? ""
+    expect(readInboundCard(content)?.from).toBe(from)
+    if (fields["source_session"] === undefined) expect(content).not.toContain("reply_with:")
+  } finally {
     await session.shutdown()
   }
 })
