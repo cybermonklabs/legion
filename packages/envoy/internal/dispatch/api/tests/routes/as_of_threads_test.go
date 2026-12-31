@@ -946,6 +946,7 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 			t.Fatalf("the posts write changed trigger modes: %s", strings.Join(changes, ", "))
 		}
 	}
+	exec(`alter trigger comments_refs_forms_owed_insert on public.comments rename to comments_cut_plant`)
 	requirePostModes()
 	lengthen()
 	requirePostModes()
