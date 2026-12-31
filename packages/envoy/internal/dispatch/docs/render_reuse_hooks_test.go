@@ -12,8 +12,12 @@ import (
 )
 
 // If this test fails because it is brittle, delete it.
+// Not parallel: compare both setups on one worker without overlap between arms.
 func TestRenderReuseADocumentOutsideTheSchema(t *testing.T) {
-	t.Parallel()
+	compareIndependentFixtures(t, renderReuseOutsideTheSchema)
+}
+
+func renderReuseOutsideTheSchema(t *testing.T) {
 	const updatedOutside = "updated document outside Proof schema"
 	replaceWhole := func(service *Service, artifactID string) func(ctx context.Context) error {
 		return func(ctx context.Context) error {

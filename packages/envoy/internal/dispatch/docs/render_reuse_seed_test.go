@@ -61,7 +61,10 @@ var renderReuseSeeds struct {
 // has its own, so two tests that run at once never share a document's id, as two tests that each
 // seed their own document never do; the subtests of one test run one after another.
 func renderReuseSeedKey(t *testing.T) string {
-	name, _, _ := strings.Cut(t.Name(), "/")
+	name, suffix, _ := strings.Cut(t.Name(), "/")
+	if pair, _, _ := strings.Cut(suffix, "/"); strings.HasPrefix(pair, "pair_") {
+		name += "/" + pair
+	}
 	return "docs_render_reuse_seeded_" + name
 }
 
@@ -85,11 +88,34 @@ func renderReuseTestDeps(database *store.Store, logger *slog.Logger) Deps {
 	return deps
 }
 
-// newSeededWarmRenderReuseRoomTo is newWarmRenderReuseRoomTo on a clone of the seeded template.
 func newSeededWarmRenderReuseRoomTo(t *testing.T, logger *slog.Logger) (*Service, string, *renderShadow) {
 	t.Helper()
-	service, artifactID, sh := newSeededRenderReuseServiceTo(t, logger)
+	makeService, arm := newSeededRenderReuseServiceTo, "clone-replay"
+	if useIndependentFixtures.Load() {
+		makeService, arm = newRenderReuseServiceTo, "independent"
+	}
+
+	started := time.Now()
+	var fixtureElapsed, warmupElapsed time.Duration
+	phase := "fixture"
+	t.Cleanup(func() {
+		verdict := "pass"
+		switch {
+		case t.Failed():
+			verdict = "fail"
+		case t.Skipped():
+			verdict = "skip"
+		}
+		t.Logf("render reuse seed arm=%s verdict=%s phase=%s fixture=%s warmup=%s total=%s",
+			arm, verdict, phase, fixtureElapsed, warmupElapsed, time.Since(started))
+	})
+
+	service, artifactID, sh := makeService(t, logger)
+	fixtureElapsed = time.Since(started)
+	phase = "warmup"
 	warmRenderReuseRoom(t, service, artifactID, sh)
+	warmupElapsed = time.Since(started) - fixtureElapsed
+	phase = "workload-and-cleanup"
 	return service, artifactID, sh
 }
 

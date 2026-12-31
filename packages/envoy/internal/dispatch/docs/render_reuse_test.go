@@ -819,8 +819,12 @@ func serviceEdit(t *testing.T, service *Service, artifactID string, edit func(*p
 }
 
 // If this test fails because it is brittle, delete it.
+// Not parallel: compare both setups on one worker without overlap between arms.
 func TestRenderReuseAServiceCommitAfterTheForkReadIsRendered(t *testing.T) {
-	t.Parallel()
+	compareIndependentFixtures(t, renderReuseWithServiceCommit)
+}
+
+func renderReuseWithServiceCommit(t *testing.T) {
 	t.Run("service repair", func(t *testing.T) {
 		service, artifactID, sh := newSeededWarmRenderReuseRoomTo(t, nil)
 		edited := false
@@ -950,8 +954,12 @@ func TestRenderReuseAReloadedRoomNeverTakesTheWritesRendering(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
+// Not parallel: compare both setups on one worker without overlap between arms.
 func TestRenderReuseAForeignCommitBetweenOperations(t *testing.T) {
-	t.Parallel()
+	compareIndependentFixtures(t, renderReuseWithForeignCommit)
+}
+
+func renderReuseWithForeignCommit(t *testing.T) {
 	for _, consumedFirst := range []bool{true, false} {
 		name := "F consumed later"
 		if consumedFirst {

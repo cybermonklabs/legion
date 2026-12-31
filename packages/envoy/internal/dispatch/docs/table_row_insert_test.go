@@ -299,8 +299,12 @@ func (parses rowInsertParses) fresh(document string) (*pmdoc.Node, error) {
 	return tree, nil
 }
 
+// Not parallel: compare both setups on one worker without overlap between arms.
 func TestGeneratedRowInsertsReadBackAsTheLiveDocument(t *testing.T) {
-	t.Parallel()
+	compareIndependentFixtures(t, generatedRowInsertsWithSelectedFixture)
+}
+
+func generatedRowInsertsWithSelectedFixture(t *testing.T) {
 	const insertsPerHost, storedPerHost = 1200, 1000
 	seed := uint64(4345)
 	if given := os.Getenv("DOCS_ROW_INSERT_SEED"); given != "" {
@@ -314,6 +318,7 @@ func TestGeneratedRowInsertsReadBackAsTheLiveDocument(t *testing.T) {
 	random := rand.New(rand.NewPCG(seed, 0))
 	started := time.Now()
 	parses := rowInsertParses{}
+	documents := make(map[string]struct{})
 	misread, refused, refusedOtherwise, storedAll, inserts := 0, 0, 0, 0, 0
 	for _, host := range rowInsertHosts {
 		stored := 0
@@ -344,7 +349,14 @@ func TestGeneratedRowInsertsReadBackAsTheLiveDocument(t *testing.T) {
 				op.After = quote
 			}
 			document := host.write(rowInsertTable(delimiters, bodyRows))
-			tree, err := parses.fresh(document)
+			documents[document] = struct{}{}
+			var tree *pmdoc.Node
+			var err error
+			if useIndependentFixtures.Load() {
+				tree, err = parseInput(document)
+			} else {
+				tree, err = parses.fresh(document)
+			}
 			if err != nil {
 				t.Fatalf("seed %d: the document %q does not parse: %v", seed, document, err)
 			}
@@ -387,7 +399,7 @@ func TestGeneratedRowInsertsReadBackAsTheLiveDocument(t *testing.T) {
 		storedAll += stored
 	}
 	t.Logf("%d inserts into %d documents in %v: %d stored, %d of them reading back otherwise; %d refused by the read-back, %d by the rows' parse",
-		inserts, len(parses), time.Since(started).Round(time.Millisecond), storedAll, misread, refused, refusedOtherwise)
+		inserts, len(documents), time.Since(started).Round(time.Millisecond), storedAll, misread, refused, refusedOtherwise)
 	if misread > 0 {
 		t.Errorf("seed %d: %d of %d stored inserts read back otherwise, want none", seed, misread, storedAll)
 	}

@@ -18,8 +18,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// Not parallel: compare both setups on one worker without overlap between arms.
 func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
-	t.Parallel()
+	compareIndependentFixtures(t, readLiveBesideTypingPeers)
+}
+
+func readLiveBesideTypingPeers(t *testing.T) {
 	seeded := "# Heading\n\n" + rules(200) + "before\n\nafter\n"
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	reads := []struct {

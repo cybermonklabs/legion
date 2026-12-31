@@ -167,7 +167,19 @@ const peeredDocumentSlug = "document-peered"
 
 func newPeeredService(t *testing.T, markdown string) (*Service, string, string) {
 	t.Helper()
-	database := storetest.OpenFilled(t, peeredDocument)
+	if useIndependentFixtures.Load() {
+		service, artifactID := newTestService(t)
+		service.settle = time.Hour
+		seedServiceText(t, service, artifactID, markdown)
+		server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
+		testcleanup.Add(t, server.Close)
+		return service, artifactID, server.URL
+	}
+	filled := peeredDocument
+	_, suffix, _ := strings.Cut(t.Name(), "/")
+	pair, _, _ := strings.Cut(suffix, "/")
+	filled.Key += "/" + pair
+	database := storetest.OpenFilled(t, filled)
 	var artifactID string
 	if err := database.Pool.QueryRow(t.Context(), `select id::text from artifacts where slug = $1`, peeredDocumentSlug).Scan(&artifactID); err != nil {
 		t.Fatalf("read the template's document: %v", err)
@@ -463,4 +475,29 @@ func awaitPeerApplied(t *testing.T, service *Service, artifactID string, peer *d
 	dropped, readErr := peer.DroppedWithoutCloseFrame()
 	t.Errorf("the peer's connection ended at %s before the room applied its last update: %s; close frame %d, close code %d, dropped without a close frame %t, read error: %v",
 		peer.EndedAt().Format(time.RFC3339Nano), room, peer.CloseFrame(), peer.CloseCode(), dropped, readErr)
+}
+
+var useIndependentFixtures atomic.Bool
+
+func compareIndependentFixtures(t *testing.T, run func(*testing.T)) {
+	t.Helper()
+	t.Cleanup(func() { useIndependentFixtures.Store(false) })
+	for pair := range 3 {
+		arms := []bool{false, true}
+		if pair%2 != 0 {
+			arms[0], arms[1] = arms[1], arms[0]
+		}
+		for _, independent := range arms {
+			name := "reused"
+			if independent {
+				name = "independent"
+			}
+			useIndependentFixtures.Store(independent)
+			started := time.Now()
+			if !t.Run(fmt.Sprintf("pair_%d_%s", pair+1, name), run) {
+				t.FailNow()
+			}
+			t.Logf("fixture pair %d: %s %v", pair+1, name, time.Since(started))
+		}
+	}
 }
