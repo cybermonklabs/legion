@@ -75,6 +75,12 @@ func (d *DeviceFlow) discoverConfig(ctx context.Context, forRefresh bool) (*oaut
 		return nil, fmt.Errorf("%s names no token_endpoint", d.issuer())
 	}
 	if forRefresh {
+		var metadata map[string]json.RawMessage
+		var issuer *string
+		if provider.Claims(&metadata) != nil || json.Unmarshal(metadata["issuer"], &issuer) != nil ||
+			issuer == nil || *issuer != d.Issuer {
+			return nil, fmt.Errorf("read %s: its discovery document must name the configured issuer", d.issuer())
+		}
 		tokenURL, err := url.Parse(endpoint.TokenURL)
 		allowHTTP := strings.HasPrefix(d.Issuer, "http:")
 		if err != nil || tokenURL.Hostname() == "" || (tokenURL.Scheme != "https" && !(allowHTTP && tokenURL.Scheme == "http")) {
