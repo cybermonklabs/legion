@@ -285,7 +285,8 @@ At the bound, a P0 issue waits in delivery-rank order.
 The issue takes a slot at admission. Admission and task readiness are separate.
 A task waiting for an input does not serialize the issue's independent tasks.
 
-A started issue keeps its admitted slot through a wait: each slot reserves capacity for one issue, including during waits.
+A started issue keeps its admitted slot through a wait: each slot reserves capacity for one issue, including during
+waits ([INFRA-3570 R58](dispatch://INFRA-3570/spec@v196)).
 A started issue with an unfinished `blocked_by` dependency keeps the same slot, admitted at the same time, and starts
 no task that the link holds; `legion state` lists it under `admission.active` and not under `admission.blocked`.
 A task that the link holds becomes ready only when every planned merge of the issue it waits on has an outcome, either
@@ -298,8 +299,10 @@ It sees a blocker in another project close only at its periodic turn's re-read:
 the first turn comes about a minute after the daemon starts,
 then one every `controller_wake_interval_seconds`, an hour by default.
 
-A phase worker's declared wait does not give the issue's slot back.
-A task's start does not wait for another task's declared wait to end.
+On the task path, a phase worker's declared wait does not give the issue's slot back, and a task's start does not wait
+for another task's declared wait to end.
+Two daemon paths do not keep the R58 rule yet and give the slot back: outside the task path, a phase worker's declared
+wait or a wait on another issue; and a parent that an open child of its own holds in `awaiting_children`.
 
 Admission and task readiness read a `blocked_by` link differently: Dispatch's admission check counts a blocker as met
 once its status is `done`, however it closed.
@@ -312,7 +315,7 @@ A start into `accepting`, `retro` or `merging` for an issue without a live bindi
 An issue that holds no slot and is owed a start into a phase that requires one waits in line while the
 project stands at the cap. That includes a newly released child or an issue entering a slot-holding
 phase after an acceptance that held no slot.
-A wait stops nothing: every worker of a waiting issue stays live in the issue's pod and answers
+A wait ends no session: every worker of a waiting issue stays live in the issue's pod and answers
 questions until the issue closes.
 `legion state` lists an issue that keeps its slot through a `blocked_by` wait under `admission.active`.
 An issue a person parked is in none of `admission.active`, `admission.waiting` and `admission.blocked`.

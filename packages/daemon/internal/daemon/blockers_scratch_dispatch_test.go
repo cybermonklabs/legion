@@ -112,6 +112,20 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 			t.Fatalf("Dispatch close of %s = %+v (%v), want verified by request %+v", issue, current, err, closed)
 		}
 	}
+	verifiedCloseEvent := func(issue string) string {
+		t.Helper()
+		conn, err := pgx.Connect(t.Context(), board.database)
+		if err != nil {
+			t.Fatalf("open the scratch Dispatch's database: %v", err)
+		}
+		defer conn.Close(context.Background())
+		var event string
+		if err := conn.QueryRow(t.Context(), `select id::text from events where issue_key = $1 and type = 'issue.closed'
+			and payload #>> '{close,disposition}' = 'verified' order by seq desc limit 1`, issue).Scan(&event); err != nil {
+			t.Fatalf("read the verified close event of %s: %v", issue, err)
+		}
+		return event
+	}
 	// launches answers, in launch order, the role of each agent the daemon launched (spawned or resumed) on issue.
 	// The native task path launches its workers under task claims, so a test reads the issue and the role, not a
 	// claim token it builds itself.
@@ -276,6 +290,10 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		if got := slotWriter(); got != committedBy {
 			t.Fatalf("%s's slot row was written again %s by transaction %s, want the original grant %s", free, when, got, committedBy)
 		}
+		if waits, listed := blockedOn(s, free); listed {
+			t.Fatalf("Legion lists %s blocked by %v %s while it holds its slot; want it in admission.active alone\nstate %s",
+				free, waits, when, body)
+		}
 	}
 	startsNothingNew := func(when string, body string) {
 		t.Helper()
@@ -376,6 +394,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	startsNothingNew("after ordinary close of "+pending, body)
 	setDispatchStatus(t, baseURL, pending, "in_progress")
 	verifyClose(pending)
+	closeEvent := verifiedCloseEvent(pending)
 	state, body = settled(t, d, "take in Dispatch's answer that "+free+" waits on nothing once "+pending+" closed", func(s api.State) bool {
 		kept := keptBlockers(t, pool, cfg.Project)[free]
 		return kept.Revision > shown.Revision && len(kept.Keys) == 0
@@ -390,8 +409,17 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	if want := append(slices.Clone(startedBeforeLink), claim.RoleImplementer); !slices.Equal(workerLaunches(free), want) {
 		t.Fatalf("worker starts after release = %v, want exactly %v", workerLaunches(free), want)
 	}
-	if waits, ok := blockedOn(state, free); ok {
-		t.Fatalf("%s holds its slot and the state still lists it blocked by %v\nstate %s", free, waits, body)
+	view, err := client.WorkflowSnapshot(t.Context(), free)
+	if err != nil {
+		t.Fatalf("read %s's workflow once its implementer started: %v", free, err)
+	}
+	implementerAttempt := slices.IndexFunc(view.Attempts, func(a dispatch.WorkflowAttempt) bool { return a.Task == "implementer" && a.Current })
+	if implementerAttempt < 0 || !slices.ContainsFunc(view.Attempts[implementerAttempt].Definition.DependencyInputs,
+		func(input dispatch.WorkflowDependencyInput) bool {
+			return input.Issue == pending && input.Evidence == closeEvent
+		}) {
+		t.Fatalf("%s's implementer started with attempts %+v; want its current attempt granted on the verified close %s of %s",
+			free, view.Attempts, closeEvent, pending)
 	}
 
 	plannerStarted := func(issue string, s api.State) bool {
