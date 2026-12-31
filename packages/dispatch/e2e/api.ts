@@ -563,7 +563,7 @@ export function getInbox(options: ApiOptions = {}) {
 }
 
 export function search(query: string, options: ApiOptions = {}) {
-  return get("/api/v1/search", { query: { q: query } }, options);
+  return get("/api/v2/search-results", { query: { q: query } }, options);
 }
 
 export function listMyAnswers(

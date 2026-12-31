@@ -449,7 +449,7 @@ export function useRefPicker({
       ...rankPickerRows(
         [
           ...(searching
-            ? searchRows(search.data?.results ?? []).map((row) =>
+            ? searchRows(search.data?.items ?? []).map((row) =>
                 holdingSearchRows ? { ...row, held: true } : row
               )
             : []),

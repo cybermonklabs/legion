@@ -27,17 +27,17 @@ import { stubbed } from "./stub/stub-test";
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    request: "GET //stub/api/v1/search?q=conversation",
+    request: "GET //stub/api/v2/search-results?q=conversation",
     row: "each palette group is named by its owner row",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/search?q=zzqqxx",
+    request: "GET //stub/api/v2/search-results?q=zzqqxx",
     row: "no results and short queries are stated, not silent",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/search?q=astrolabe",
+    request: "GET //stub/api/v2/search-results?q=astrolabe",
     row: "the rail Search control opens the palette and Escape returns focus to it",
   }
 );

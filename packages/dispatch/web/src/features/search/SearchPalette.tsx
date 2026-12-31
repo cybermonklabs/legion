@@ -504,7 +504,7 @@ function PaletteDialog({
   } = useTieredSearch({ enabled: queryEnabled, request: narrowed, words: searchText });
   const projects = useQuery(projectsQuery());
   const narrowing = useSearchNarrowing({ filters, onFilters: setFilters, projects });
-  const results = search.data?.results ?? emptyResults;
+  const results = search.data?.items ?? emptyResults;
   const broadened = search.data?.query?.broadened === true;
   const operators = broadened ? [] : searchOperators(search.data?.query?.operators);
   const degraded = search.data?.degraded;

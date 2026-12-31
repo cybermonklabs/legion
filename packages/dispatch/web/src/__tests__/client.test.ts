@@ -1401,40 +1401,91 @@ test("API client encodes list filters and artifact version query parameters", as
   ]);
 });
 test("API client searches with the documented query parameters", async () => {
-  const stub = stubFetch(() => Response.json({ results: [], took_ms: 1 }));
+  const stub = stubFetch(() => Response.json({ items: [], took_ms: 1 }));
   const api = createApiClient(stub.fetch);
 
-  await api.search("astrolabe", { project: "LEGION", limit: 5 });
+  await api.search("astrolabe", { project: ["LEGION"], limit: 5 });
 
   expect(stub.requests.map(({ path }) => path)).toEqual([
-    "/api/v1/search?q=astrolabe&project=LEGION&limit=5",
+    "/api/v2/search-results?q=astrolabe&project=LEGION&limit=5",
   ]);
 });
-test("a search of the members every build reads goes to /api/v1/search", async () => {
-  const stub = stubFetch(() => Response.json({ results: [], took_ms: 1 }));
+
+test("every search goes to /api/v2/search-results, whatever narrows it", async () => {
+  const stub = stubFetch(() => Response.json({ items: [], took_ms: 1 }));
   const api = createApiClient(stub.fetch);
 
   await api.search("astrolabe");
-  await api.search("astrolabe", { project: "LEGION", limit: 5, offset: 10 });
-
-  expect(stub.requests.map(({ path }) => path)).toEqual([
-    "/api/v1/search?q=astrolabe",
-    "/api/v1/search?q=astrolabe&project=LEGION&limit=5&offset=10",
-  ]);
-});
-test("a search carrying a member everyBuildReadsSearch drops goes to /api/v1/search/results", async () => {
-  const stub = stubFetch(() => Response.json({ results: [], took_ms: 1 }));
-  const api = createApiClient(stub.fetch);
-
+  await api.search("astrolabe", { project: ["LEGION"], limit: 5, offset: 10 });
   await api.search("astrolabe", { status: "in_progress" });
   await api.search("astrolabe", { number_project: "INFRA", keywords_only: true });
-  await api.search("astrolabe", { author: "sami@example.com", updated_since: "2026-11-01" });
+  await api.search("astrolabe", { author: "sami@example.com", from: "2026-11-01T00:00:00Z" });
+  await api.search("astrolabe", { kind: ["issue", "document"] });
 
   expect(stub.requests.map(({ path }) => path)).toEqual([
-    "/api/v1/search/results?q=astrolabe&status=in_progress",
-    "/api/v1/search/results?q=astrolabe&number_project=INFRA&keywords_only=true",
-    "/api/v1/search/results?q=astrolabe&author=sami%40example.com&updated_since=2026-11-01",
+    "/api/v2/search-results?q=astrolabe",
+    "/api/v2/search-results?q=astrolabe&project=LEGION&limit=5&offset=10",
+    "/api/v2/search-results?q=astrolabe&status=in_progress",
+    "/api/v2/search-results?q=astrolabe&number_project=INFRA&keywords_only=true",
+    "/api/v2/search-results?q=astrolabe&author=sami%40example.com&from=2026-11-01T00%3A00%3A00Z",
+    "/api/v2/search-results?q=astrolabe&kind=issue&kind=document",
   ]);
+});
+
+test("a related-item check posts its title under no key and outside every write", async () => {
+  const stub = stubFetch(() => Response.json({ outcome: "none", related: [] }));
+  const api = createApiClient(stub.fetch);
+
+  expect(await api.relatedItems("CORE", "Broadcast send order")).toEqual({
+    outcome: "none",
+    related: [],
+  });
+
+  expect(
+    stub.requests.map(({ body, init, path }) => {
+      const headers = new Headers(init?.headers);
+      return {
+        body: JSON.parse(String(body)),
+        contentType: headers.get("Content-Type"),
+        key: headers.get("Idempotency-Key"),
+        login: headers.get("Dispatch-Login"),
+        method: init?.method,
+        path,
+      };
+    })
+  ).toEqual([
+    {
+      body: { title: "Broadcast send order" },
+      contentType: "application/json",
+      key: null,
+      login: null,
+      method: "POST",
+      path: "/api/v2/projects/CORE/related-searches",
+    },
+  ]);
+});
+
+test("a related-item check ends on its caller's abort, and at a read's deadline without one", async () => {
+  await onFakeClock(async () => {
+    const stub = heldFetch();
+    const api = createApiClient(stub.fetch);
+    const caller = new AbortController();
+
+    const superseded = outcome(
+      api.relatedItems("CORE", "Broadcast send", { signal: caller.signal })
+    );
+    const reason = new Error("the title changed");
+    caller.abort(reason);
+    expect(await superseded).toBe(reason);
+    expect(stub.requests[0]?.init?.signal?.aborted).toBe(true);
+
+    const unanswered = outcome(api.relatedItems("CORE", "Broadcast send order"));
+    await settle();
+    jest.advanceTimersByTime(REQUEST_DEADLINE_MS - 1);
+    expect(stub.requests[1]?.init?.signal?.aborted).toBe(false);
+    jest.advanceTimersByTime(1);
+    expect(await unanswered).toBeInstanceOf(RequestTimeoutError);
+  });
 });
 test("API client reaches project artifact and owner-scoped document endpoints", async () => {
   const stub = stubFetch((request) =>
@@ -1606,15 +1657,20 @@ test(
         )
       ).fetch
     );
+    const searchTimeoutMessage =
+      "the search did not finish within its 15s bound, so its result is unknown: this is not an empty result; a narrower query may finish inside the bound";
     const searchTimeout = createApiClient(
       stubFetch(() =>
         Response.json(
           {
-            error:
-              "the search did not finish within its 15s bound, so its result is unknown: this is not an empty result; a narrower query may finish inside the bound",
             code: "SEARCH_TIMEOUT",
+            detail: searchTimeoutMessage,
+            error: searchTimeoutMessage,
+            status: 503,
+            title: "Service Unavailable",
+            type: "about:blank",
           },
-          { status: 503 }
+          { headers: { "Content-Type": "application/problem+json" }, status: 503 }
         )
       ).fetch
     );
@@ -1905,7 +1961,7 @@ test("API client reaches every remaining documented endpoint", async () => {
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
     ["GET", "/api/v1/projects"],
     ["GET", "/api/v1/issues"],
-    ["GET", "/api/v1/search?q=astrolabe"],
+    ["GET", "/api/v2/search-results?q=astrolabe"],
     ["POST", "/api/v1/issues"],
     ["GET", "/api/v1/issues/CORE-1"],
     ["GET", "/api/v1/inbox"],

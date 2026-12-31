@@ -811,7 +811,7 @@ test("refetch and invalidation skip searches that timed out even if keyword fall
     await queryClient.fetchQuery({
       queryFn: async () => {
         asked.fallback += 1;
-        return { degraded: "meaning_timeout", results: [{ id: "ACME-1" }], total: 1 };
+        return { degraded: "meaning_timeout", items: [{ id: "ACME-1" }], total: 1 };
       },
       queryKey: ["search", "navigation"],
     });

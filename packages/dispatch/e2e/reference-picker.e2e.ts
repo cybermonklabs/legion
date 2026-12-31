@@ -1,6 +1,10 @@
 /** @stack real the picker's rows come from the server's search and its registry read, and the row
  *  that reaches another project's node is that search answering across projects */
-import { DISPATCH_WRITING_BOXES, type DispatchWritingBox } from "@legion/contracts";
+import {
+  DISPATCH_WRITING_BOXES,
+  type DispatchWritingBox,
+  type IssueStatus,
+} from "@legion/contracts";
 
 import { searchResponse } from "../web/src/__tests__/search-fixture";
 import type { Issue, SearchResult, SearchResultKind } from "../web/src/api/types";
@@ -73,7 +77,7 @@ function issueHit({ key, title, status }: Issue): SearchResult {
     href: `/issues/${key}`,
     id: key,
     kind: "issue",
-    owner: { key, kind: "issue", status, title },
+    owner: { key, kind: "issue", status: status as IssueStatus, title },
     rank: 1,
     snippet: title,
   };

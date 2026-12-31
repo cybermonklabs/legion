@@ -49,8 +49,8 @@ import type {
   ReferenceLink,
   ReferenceTarget,
   ReplyBlockWithTrees,
-  SearchResponse,
   SearchResult,
+  SearchResultsV2,
   Version,
 } from "./types";
 import { byViewer } from "./write-events";
@@ -146,7 +146,7 @@ const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
       ? markedPages(answer, (page) => markedReferencedByPage(page, post))
       : undefined,
   "references to": (answer, post) => markedGraphRead(answer as GraphReferences, post),
-  search: (answer, post) => markedSearch(answer as SearchResponse, post),
+  search: (answer, post) => markedSearch(answer as SearchResultsV2, post),
 };
 
 const THREADS_PAGE_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
@@ -921,11 +921,11 @@ function markedPersonNode(row: PersonNode, mark: PostMark): PersonNode {
   return { ...kept, ...deletionMarks(mark.deletion), title: "" };
 }
 
-function markedSearch(answer: SearchResponse, post: CorrectedPost): SearchResponse | undefined {
-  const results = markEach(answer.results, (hit) =>
+function markedSearch(answer: SearchResultsV2, post: CorrectedPost): SearchResultsV2 | undefined {
+  const items = markEach(answer.items, (hit) =>
     hit.kind === post.kind && hit.id === post.id ? markedHit(hit, post.mark) : undefined
   );
-  return results === undefined ? undefined : { ...answer, results };
+  return items === undefined ? undefined : { ...answer, items };
 }
 
 function markedHit(hit: SearchResult, mark: PostMark): SearchResult {

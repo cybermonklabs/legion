@@ -1,9 +1,10 @@
+import type { SearchOwner, WriteSuggestion } from "@legion/contracts";
 import { relatedCheckFormOf, relatedCheckSearchWords } from "@legion/contracts/related-forms";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useState } from "react";
 
 import { api } from "../../api/client";
-import type { SearchOwner, Suggestions, WriteSuggestion } from "../../api/types";
+import type { Suggestions } from "../../api/types";
 import { StatusWord } from "../../components/list/status";
 import { QueryError } from "../../components/QueryError";
 import { badgeLow } from "../../theme/classes";

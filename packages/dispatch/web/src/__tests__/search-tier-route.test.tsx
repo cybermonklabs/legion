@@ -14,13 +14,17 @@ import {
 import { onFakeClock, onRealTurns, tick } from "./fake-clock";
 import { answerRequests } from "./network";
 
-test("the keystroke tier asks for the results path, and an unnarrowed pause tier for /api/v1/search", async () => {
+test("the keystroke tier asks for the words alone, and an unnarrowed pause tier for the whole search", async () => {
+  const keystroke = "/api/v2/search-results?q=astrolabe&keywords_only=true";
+  const pause = "/api/v2/search-results?q=astrolabe";
   const asked: string[] = [];
-  const record = ({ request }: { request: Request }): Response => {
-    asked.push(new URL(request.url).pathname);
-    return Response.json({ results: [], took_ms: 1 });
-  };
-  answerRequests(http.get("/api/v1/search/results", record), http.get("/api/v1/search", record));
+  answerRequests(
+    http.get("/api/v2/search-results", ({ request }) => {
+      const { pathname, search } = new URL(request.url);
+      asked.push(`${pathname}${search}`);
+      return Response.json(searchAnswer([]));
+    })
+  );
 
   await onFakeClock(async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -34,10 +38,10 @@ test("the keystroke tier asks for the results path, and an unnarrowed pause tier
     try {
       await tick(KEYSTROKE_DEBOUNCE_MS);
       await onRealTurns(() => asked.length === 1, "the keystroke tier's request");
-      expect(asked).toEqual(["/api/v1/search/results"]);
+      expect(asked).toEqual([keystroke]);
       await tick(MEANING_PAUSE_MS - KEYSTROKE_DEBOUNCE_MS);
       await onRealTurns(() => asked.length === 2, "the pause tier's request");
-      expect(asked).toEqual(["/api/v1/search/results", "/api/v1/search"]);
+      expect(asked).toEqual([keystroke, pause]);
     } finally {
       hook.unmount();
       client.clear();

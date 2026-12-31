@@ -202,7 +202,7 @@ test("a field whose doors leave out issues opens nothing at #, and its [[ still 
     href: "/issues/CORE-2",
     id: "CORE-2",
     kind: "issue",
-    owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+    owner: { key: "CORE-2", kind: "issue", status: "todo", title: "Relay drops a reply" },
     rank: 0.1,
     snippet: "The relay drops a reply",
   };

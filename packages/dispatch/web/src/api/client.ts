@@ -13,7 +13,6 @@ import {
   AUTH_NO_IDENTITY,
   answerNotKept,
   DISPATCH_LOGIN_HEADER,
-  everyBuildReadsSearch,
   ID_AMBIGUOUS,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
   IDEMPOTENCY_KEY_COMMITTED,
@@ -1533,21 +1532,18 @@ export class DispatchApiClient {
   }
   search(
     query: string,
-    options: Omit<Query<"/api/v1/search/results", "get">, "q"> = {},
+    options: Omit<Query<"/api/v2/search-results", "get">, "q"> = {},
     init: { signal?: AbortSignal } = {}
   ) {
-    const request = { q: query, ...options };
-    return everyBuildReadsSearch(request)
-      ? this.read("/api/v1/search", {}, request, init)
-      : this.read("/api/v1/search/results", {}, request, init);
+    return this.read("/api/v2/search-results", {}, { q: query, ...options }, init);
   }
 
   reportOpenedHit(
     searchId: string,
-    input: Body<"/api/v1/search-records/{id}/opened-hits", "post">,
+    input: Body<"/api/v2/search-records/{id}/opened-hits", "post">,
     bounds: WriteBounds
   ) {
-    return this.post("/api/v1/search-records/{id}/opened-hits", { id: searchId }, input, bounds);
+    return this.post("/api/v2/search-records/{id}/opened-hits", { id: searchId }, input, bounds);
   }
 
   getGoingCapability() {
@@ -1563,11 +1559,17 @@ export class DispatchApiClient {
   }
 
   relatedItems(project: string, title: string, options: { signal?: AbortSignal } = {}) {
-    return this.read(
-      "/api/v1/projects/{key}/related",
-      { key: project },
-      { title },
-      { signal: options.signal }
+    const pattern = "/api/v2/projects/{key}/related-searches";
+    const body: Body<typeof pattern, "post"> = { title };
+    return this.json<Answer<Op<typeof pattern, "post">>>(
+      routeUrl(pattern, { key: project }),
+      {
+        body: JSON.stringify(body),
+        headers: { "Content-Type": "application/json" },
+        method: "POST",
+        signal: options.signal,
+      },
+      REQUEST_DEADLINE_MS
     );
   }
 

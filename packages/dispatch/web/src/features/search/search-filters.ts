@@ -17,11 +17,11 @@ export interface SearchFilterChip {
 }
 
 export interface SearchRequest {
-  readonly project?: string;
+  readonly project?: string[];
   readonly number_project?: string;
   readonly status?: string;
   readonly author?: string;
-  readonly updated_since?: string;
+  readonly from?: string;
   readonly keywords_only?: boolean;
   readonly kind?: SearchResultKind[];
   readonly limit?: number;
@@ -74,10 +74,10 @@ export function searchFilterChips(
 export function searchRequest(filters: SearchBarFilters, numberProject?: string): SearchRequest {
   const since = filters.updatedSince === undefined ? undefined : pickedDay(filters.updatedSince);
   return {
-    ...(filters.project === undefined ? {} : { project: filters.project }),
+    ...(filters.project === undefined ? {} : { project: [filters.project] }),
     ...(numberProject === undefined ? {} : { number_project: numberProject }),
     ...(filters.status === undefined ? {} : { status: filters.status }),
     ...(filters.author === undefined ? {} : { author: filters.author }),
-    ...(since === undefined ? {} : { updated_since: since.toISOString() }),
+    ...(since === undefined ? {} : { from: since.toISOString() }),
   };
 }
