@@ -808,6 +808,7 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 	leave := m.startBeside(life, command, own, settings)
 	go func() {
 		err := m.agentRunner()(life, settings, program, host, daemon)
+		ordered := life.Err() != nil
 		endRun()
 		active.login.Close()
 		m.mu.Lock()
@@ -818,6 +819,9 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 		m.mu.Unlock()
 		select {
 		case <-active.agentSpawned:
+			if !ordered {
+				m.logf("launcher: generation %d of role %s: the agent ended without an order: %v", command.Generation, m.role, err)
+			}
 			leave(besideLeaves)
 		default:
 			leave(0)

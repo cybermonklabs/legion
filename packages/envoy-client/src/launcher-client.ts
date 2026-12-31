@@ -12,6 +12,7 @@ import {
   LauncherConversationOpenSchema,
   type LauncherDeclareWaitAnswer,
   type LauncherEndedTurn,
+  LauncherEndingNotedSchema,
   type LauncherEndReason,
   type LauncherExistingMessage,
   type LauncherMayStart,
@@ -705,6 +706,25 @@ export function requestDeclareWait(
     });
 }
 
+const ENDING_TIMEOUT_MS = 1_000;
+
+export async function requestEnding(socket: LauncherSocket, reason: string): Promise<boolean> {
+  const id = randomUUID();
+  const timeout = Promise.withResolvers<false>();
+  const timer = setTimeout(() => timeout.resolve(false), ENDING_TIMEOUT_MS);
+  try {
+    const noted = socket
+      .send({ v: LAUNCHER_VERSION, id, kind: "ending", reason })
+      .then((line) => LauncherEndingNotedSchema.safeParse(line).success);
+    return await Promise.race([noted, timeout.promise]);
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+    socket.cancelPending(id);
+  }
+}
+
 export type LauncherDeliveryOutcome =
   | { readonly outcome: "confirmed"; readonly turn: string; readonly proof: LauncherProof }
   | { readonly outcome: "busy"; readonly turn: string }
@@ -735,6 +755,8 @@ export interface LauncherClient {
   agent(): Promise<LauncherAgentIdentity>;
   startTask(): Promise<StartTaskAnswer>;
   declareWait(key: string): Promise<DeclareWaitAnswer>;
+  /** Whether the launcher has written the reason. An older launcher gives no answer. */
+  ending(reason: string): Promise<boolean>;
   destroy(): void;
 }
 
@@ -850,6 +872,11 @@ export function createLauncherClient(options: LauncherClientOptions): LauncherCl
     declareWait(key: string): Promise<DeclareWaitAnswer> {
       if (destroyed) return Promise.reject(new Error("launcher client destroyed"));
       return requestDeclareWait(socket, key);
+    },
+
+    ending(reason: string): Promise<boolean> {
+      if (destroyed) return Promise.resolve(false);
+      return requestEnding(socket, reason);
     },
 
     destroy(): void {

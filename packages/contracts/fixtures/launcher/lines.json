@@ -188,6 +188,17 @@
       }
     },
     {
+      "name": "my tool server ends me, and why",
+      "reader": "Request",
+      "is": "EndingRequest",
+      "line": {
+        "v": 1,
+        "id": "r-11",
+        "kind": "ending",
+        "reason": "Envoy role legion-1-implementer is held by live session s-2"
+      }
+    },
+    {
       "name": "the launcher started a turn for the message",
       "reader": "TurnAnswer",
       "is": "TurnStarted",
@@ -459,6 +470,12 @@
       "reader": "DeclareWaitAnswer",
       "is": "WaitSaved",
       "line": { "id": "r-10", "state": "saved" }
+    },
+    {
+      "name": "the reason of the end is in the launcher's log",
+      "reader": "EndingAnswer",
+      "is": "EndingNoted",
+      "line": { "id": "r-11", "state": "noted" }
     },
     {
       "name": "a wait in a version that the launcher does not know",

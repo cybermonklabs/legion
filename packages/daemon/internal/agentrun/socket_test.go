@@ -127,6 +127,7 @@ var decoders = map[string]func([]byte) error{
 	"AgentRequest":        reads(launcherwire.DecodeAgentAnswer),
 	"StartTaskRequest":    reads(launcherwire.DecodeStartTaskAnswer),
 	"DeclareWaitRequest":  reads(launcherwire.DecodeDeclareWaitAnswer),
+	"EndingRequest":       reads(launcherwire.DecodeEndingAnswer),
 }
 
 func reads[A any](decode func([]byte) (A, error)) func([]byte) error {

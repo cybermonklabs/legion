@@ -28,6 +28,7 @@ import {
   type LauncherWireLine,
   requestAgent,
   requestDeclareWait,
+  requestEnding,
   requestStartTask,
   requestStop,
   TurnDelivery,
@@ -2102,6 +2103,46 @@ describe("requestDeclareWait", () => {
   });
 });
 
+describe("requestEnding", () => {
+  let env: ReturnType<typeof setup> | undefined;
+  afterEach(() => {
+    env?.cleanup();
+    env = undefined;
+  });
+
+  test.each([
+    { answer: { state: "noted" }, noted: true },
+    { answer: { state: "refused", code: "version", supported: [2] }, noted: false },
+  ])("$answer.state", async ({ answer, noted }) => {
+    env = setup();
+    const socket = new LauncherSocket(env.socketPath);
+    socket.connect();
+    const p = requestEnding(socket, "the role is held");
+    const req = await env.received();
+    expect(req).toMatchObject({ kind: "ending", reason: "the role is held" });
+    env.answerTo(req.id as string, answer);
+    expect(await p).toBe(noted);
+    socket.destroy();
+  });
+
+  test("a launcher that does not know the request does not hold the end up", async () => {
+    env = setup();
+    const socket = new LauncherSocket(env.socketPath);
+    socket.connect();
+    const p = requestEnding(socket, "the role is held");
+    await env.received();
+    expect(await p).toBe(false);
+    socket.destroy();
+  });
+
+  test("a destroyed client answers at once", async () => {
+    env = setup();
+    const c = createLauncherClient({ socketPath: env.socketPath });
+    c.destroy();
+    expect(await c.ending("the role is held")).toBe(false);
+  });
+});
+
 describe("unknown optional fields and mixed case", () => {
   let env: ReturnType<typeof setup> | undefined;
   afterEach(() => {
@@ -3115,6 +3156,8 @@ import {
   LauncherConversationOpenSchema,
   LauncherConversationRequestSchema,
   LauncherDeclareWaitRequestSchema,
+  LauncherEndingNotedSchema,
+  LauncherEndingRequestSchema,
   LauncherExistingMessageSchema,
   LauncherMayStartSchema,
   LauncherMustWaitSchema,
@@ -3154,6 +3197,8 @@ const validSchemaMap: Record<string, ZodTypeAny> = {
   DeclareWaitRequest: LauncherDeclareWaitRequestSchema,
   WaitAnswered: LauncherWaitAnsweredSchema,
   WaitSaved: LauncherWaitSavedSchema,
+  EndingRequest: LauncherEndingRequestSchema,
+  EndingNoted: LauncherEndingNotedSchema,
   WaitBody: LauncherWaitBodySchema,
   SavedReport: LauncherSavedReportSchema,
   SavedWait: LauncherSavedWaitSchema,
@@ -3174,7 +3219,7 @@ const refusedSchemaMap: Record<string, ZodTypeAny> = {
 
 describe("fixture validation (6725ace2 — v9/v10)", () => {
   test(`fixture counts: ${fixtureData.lines.length} valid, ${fixtureData.refused.length} refused`, () => {
-    expect(fixtureData.lines.length).toBe(52);
+    expect(fixtureData.lines.length).toBe(54);
     expect(fixtureData.refused.length).toBe(26);
   });
 

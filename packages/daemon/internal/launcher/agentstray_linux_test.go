@@ -916,6 +916,29 @@ func TestTheEndOfAnAdoptedRunSignalsNoGroupByItsNumber(t *testing.T) {
 	}
 }
 
+func TestTheLogNamesTheEndOfAnAgentThatNobodyOrdered(t *testing.T) {
+	t.Parallel()
+	a := newAgentLive(t)
+	a.start(t, "tester", 7)
+	a.conversation(t)
+	if err := syscall.Kill(a.conn.latest.Child.PID, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	a.conn.awaitExit(7)
+	a.start(t, "tester", 8)
+	a.conversation(t)
+	if result := a.stopResult(t, 8, time.Minute); !result.OK {
+		t.Fatalf("the stop of the second run was answered %q", result.Error)
+	}
+	log := a.log.String()
+	if !strings.Contains(log, "launcher: generation 7 of role tester: the agent ended without an order: ") {
+		t.Errorf("the log does not name the agent that was killed:\n%s", log)
+	}
+	if strings.Contains(log, "generation 8 of role tester: the agent ended without an order") {
+		t.Errorf("the log calls an ordered stop an end without an order:\n%s", log)
+	}
+}
+
 func TestALateStopOfAnOlderRunLeavesTheNewerAgentAlone(t *testing.T) {
 	t.Parallel()
 	a := newAgentLive(t)
