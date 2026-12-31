@@ -111,13 +111,17 @@ func TestAnUndoThatWaitsForItsRunHoldsOffNoDeploy(t *testing.T) {
 	t.Parallel()
 	rig := newUndoDeployRig(t, func() {})
 	rig.stop(t)
-	guard, err := core.ServerSerializeGoingWritesForTest(rig.Served.Server, t.Context(), rig.run.ID)
+	release, err := core.ServerSerializeGoingWritesForTest(rig.Served.Server, t.Context(), rig.run.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer guard.Rollback(context.Background())
+	defer release()
+	guards := testserver.AdvisoryKeyHolders(t, rig.Database, "going_plan_writes:"+rig.run.ID)
+	if len(guards) != 1 {
+		t.Fatalf("the backends %v hold the run's write lock, want the guard's one", guards)
+	}
 	answered, pid := rig.startUndo(t)
-	if response, early := storetest.WaitForQueuedBehind(t, guard, pid, answered); early {
+	if response, early := storetest.WaitForQueuedBehindBackend(t, rig.Database, guards[0], pid, answered); early {
 		t.Fatalf("the undo answered %d %s before it waited for its run", response.Code, response.Body)
 	}
 	if slices.Contains(testserver.AdvisoryKeyHolders(t, rig.Database, "deploy-program-set:"+apitest.CloseRepo, "deploy:"+apitest.CloseRepo+":"+testserver.CloseDeployProgram), pid) {
@@ -131,9 +135,7 @@ func TestAnUndoThatWaitsForItsRunHoldsOffNoDeploy(t *testing.T) {
 		t.Fatal(err)
 	}
 	rig.Record(t, rig.created, "live", "tester", "pass", apitest.AfterMergeC2)
-	if err := guard.Rollback(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	release()
 	rig.requireUndone(t, testwait.Receive(t, "the undo once its run is free", answered))
 }
 
