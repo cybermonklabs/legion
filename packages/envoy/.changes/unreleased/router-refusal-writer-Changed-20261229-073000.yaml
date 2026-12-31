@@ -1,0 +1,24 @@
+kind: Changed
+body: |-
+  Two sign-in answers give a fixed message in place of the sign-in issuer's text: a callback that
+  carries the issuer's error is refused `400 AUTH_PARAMS_INVALID` with "sign-in callback was refused
+  by the sign-in issuer", and a code exchange's `502 SIGNIN_FAILED` answer gives "sign-in failed:
+  the sign-in issuer's answer could not be used". The access-log lines for JSON refusals from the
+  router's sign-in, GitHub account link, CSP report, RUM forward and local sign-in handlers, and
+  for JSON caller-lookup refusals on the router or the document socket, now name the refusal's
+  code too. The sign-in's JSON refusals include the callback's state, parameter and exchange
+  refusals; its refused-sign-in HTML page records no code. The GitHub proxy's restricted-member
+  refusal and failed member read name their code too; the refusals that `githubapi` writes itself,
+  such as `METHOD_NOT_ALLOWED`, do not. The line `dispatch: sign-in refused` gives its `reason` as a
+  fixed word (`not-member`, `not-in-domain`, `email-not-verified`, `no-email`, `no-person` or
+  `refused`), and a sign-in pool's line names the person's address in an `email` field. The log
+  lines of failed sign-ins, GitHub account links, the retained asset store, caller lookups, the
+  GitHub proxy's member read, a commit's branch and merge answers, and a merge window's unread
+  readiness facts name the error's structured fields instead of its text. The lines of a sign-in the
+  issuer refused also name the refusal's code and operation, the issuer's error code, and its
+  description where the issuer gives no `error_uri`; a code exchange's line names neither where the
+  token endpoint's address holds a credential, which the issuer's words could repeat. No other
+  answer changes.
+time: 2026-12-29T07:30:00Z
+custom:
+    Issue: router-refusal-writer
