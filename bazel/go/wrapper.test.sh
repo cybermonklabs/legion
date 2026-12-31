@@ -215,7 +215,9 @@ out=$(bazel_shards=3 inner_all=1 unsharded_wrapper -test.skip '^TestFirst$') || 
 out=$(inner_all=1 test_filter='-^TestOther$' unsharded_wrapper) || { echo 'an unsharded run whose skip-only --test_filter left a test failed' >&2; exit 1; }
 [[ $out == shards=0 ]]
 inner_all=1 test_filter='-^TestFirst$' unsharded_fails '--test_filter -^TestFirst$ skipped every test'
-inner_all=1 test_filter='-^TestFirst$' unsharded_fails '--test_filter -^TestFirst$ and -test.skip ^TestFirst$ skipped every test' -test.skip '^TestFirst$'
+inner_all=1 test_filter='-^TestFirst$' unsharded_fails '-test.skip ^TestFirst$ skipped every test' -test.skip '^TestFirst$'
+inner_all=1 test_filter='-^TestFirst$' unsharded_fails '--test_filter -^TestFirst$ skipped every test' '-test.run='
 test_filter='-^TestFirst$' unsharded_fails 'no tests matched filter ^TestFirst$ and --test_filter -^TestFirst$' -test.run '^TestFirst$'
 out=$(bazel_shards=3 inner_all=1 test_filter='-^TestFirst$' unsharded_wrapper) || { echo 'a shard of shard_count whose tests a skip-only --test_filter skips failed' >&2; exit 1; }
 [[ $out == shards=3 ]]
+test_filter=',' unsharded_fails 'no tests matched filter ,'
