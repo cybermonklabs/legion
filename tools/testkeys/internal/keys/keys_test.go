@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -2119,6 +2121,51 @@ func TestACommentThatQuotesALinknameDirectiveLinksNothing(t *testing.T) {
 	}
 	if !slices.Equal(found.Links, []link{{"dep", "runtime.nanotime"}}) {
 		t.Fatalf("links = %v, want only the symbol of the directive itself", found.Links)
+	}
+}
+
+// What looks for a few bytes before it asks an expression finds what the expression alone would find.
+func TestTheQuickLooksFindWhatTheExpressionsFind(t *testing.T) {
+	t.Parallel()
+	types := regexp.MustCompile(`TypeByName|TypeByPackageName|discoverTypes|loadGoTypes|typelinks2`)
+	parts := []string{"//example.com/x/y.z", "a-b.c/d.e/f.g", "gopkg.in/x~1/y.Name", "/", ".", "..", "~", "-", "_", " ", "\n", "é", "(", "\"", "x", "7", "·", "·add(SB)", "runtime·memmove",
+		"example.com∕p·F", ".inc", ".incbin \"a\"", ".include", ".included", "TypeByName", "TypeBy", "typelinks", "typelinks2", "discoverTypes", "loadGoTypes", "TypeByPackageName"}
+	random, found := rand.New(rand.NewPCG(1, 2)), [4]int{}
+	strs := func(all [][]byte) (out []string) {
+		for _, one := range all {
+			out = append(out, string(one))
+		}
+		return out
+	}
+	for range 20000 {
+		var text strings.Builder
+		for range 1 + random.IntN(8) {
+			text.WriteString(parts[random.IntN(len(parts))])
+		}
+		src := []byte(text.String())
+		if got, want := listsTypes(src), types.Match(src); got != want {
+			t.Fatalf("%q: listsTypes says %t, want %t", src, got, want)
+		} else if want {
+			found[0]++
+		}
+		if got, want := readsFile(src), asmReadsFile.Match(src); got != want {
+			t.Fatalf("%q: readsFile says %t, want %t", src, got, want)
+		} else if want {
+			found[1]++
+		}
+		if got, want := strs(asmSymbols(src)), strs(asmSymbol.FindAll(src, -1)); !slices.Equal(got, want) {
+			t.Fatalf("%q: asmSymbols gives %q, want %q", src, got, want)
+		} else if len(want) > 0 {
+			found[2]++
+		}
+		if got, want := strs(dottedSymbols(src)), strs(dottedSymbol.FindAll(src, -1)); !slices.Equal(got, want) {
+			t.Fatalf("%q: dottedSymbols gives %q, want %q", src, got, want)
+		} else if len(want) > 0 {
+			found[3]++
+		}
+	}
+	if slices.Min(found[:]) < 100 {
+		t.Fatalf("the texts hold too few of what is looked for: %v", found)
 	}
 }
 

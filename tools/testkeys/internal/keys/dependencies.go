@@ -1,6 +1,7 @@
 package keys
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"go/scanner"
@@ -59,7 +60,38 @@ func linkPrefix(path string) string {
 	return b.String()
 }
 
-var listsTypes = regexp.MustCompile(`TypeByName|TypeByPackageName|discoverTypes|loadGoTypes|typelinks2`)
+var typeListers = [][]byte{[]byte("TypeByName"), []byte("TypeByPackageName"), []byte("discoverTypes"), []byte("loadGoTypes"), []byte("typelinks2")}
+
+// Each binary has thousands of files of its dependencies read here, and an expression that looks at each byte took half of an analysis. So
+// these find first whether the words are there at all.
+
+func listsTypes(src []byte) bool {
+	return slices.ContainsFunc(typeListers, func(word []byte) bool { return bytes.Contains(src, word) })
+}
+
+func readsFile(src []byte) bool {
+	return bytes.Contains(src, []byte(".inc")) && asmReadsFile.Match(src)
+}
+
+func asmSymbols(src []byte) [][]byte {
+	if !bytes.Contains(src, []byte("·")) {
+		return nil
+	}
+	return asmSymbol.FindAll(src, -1)
+}
+
+// dottedSymbols gives what dottedSymbol finds. A symbol of that kind has no byte but these, so it lies within one run of them.
+func dottedSymbols(src []byte) (out [][]byte) {
+	outside := func(c rune) bool {
+		return !(c == '-' || c == '.' || c == '/' || c == '~' || c == '_' || '0' <= c && c <= '9' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z')
+	}
+	for run := range bytes.FieldsFuncSeq(src, outside) {
+		if bytes.IndexByte(run, '/') >= 0 && bytes.IndexByte(run, '.') >= 0 {
+			out = append(out, dottedSymbol.FindAll(run, -1)...)
+		}
+	}
+	return out
+}
 
 func (r *run) dependencyReason(ctx context.Context) string {
 	const notFollowed = ", and testkeys does not follow the code of a module dependency"
@@ -101,7 +133,7 @@ func (r *run) dependencyReason(ctx context.Context) string {
 	users := slices.Clone(found.TypeListers)
 	for _, st := range r.states {
 		for _, f := range st.files {
-			if listsTypes.Match(f.Src) {
+			if listsTypes(f.Src) {
 				users = append(users, st.pkg.Path)
 			}
 		}
@@ -171,7 +203,7 @@ func (l *links) read(pkg *golist.Package, files []string) error {
 		for _, symbol := range linknames(name, src) {
 			l.Links = append(l.Links, link{pkg.Path, symbol})
 		}
-		if listsTypes.Match(src) {
+		if listsTypes(src) {
 			l.TypeListers = append(l.TypeListers, pkg.Path)
 		}
 		if filepath.Ext(name) == ".go" {
@@ -182,14 +214,14 @@ func (l *links) read(pkg *golist.Package, files []string) error {
 				return fmt.Errorf("%s: %w", filepath.Base(name), err)
 			}
 		} else {
-			for _, m := range asmSymbol.FindAll(src, -1) {
+			for _, m := range asmSymbols(src) {
 				l.Links = append(l.Links, link{pkg.Path, asmPath.Replace(string(m))})
 			}
 		}
-		if asmReadsFile.Match(src) {
+		if readsFile(src) {
 			l.ReadsOutside = append(l.ReadsOutside, pkg.Path)
 		}
-		for _, m := range dottedSymbol.FindAll(src, -1) {
+		for _, m := range dottedSymbols(src) {
 			l.Links = append(l.Links, link{pkg.Path, string(m)})
 		}
 	}
@@ -203,6 +235,9 @@ func (l *links) read(pkg *golist.Package, files []string) error {
 // name is taken wherever it stands.
 func linknames(name string, src []byte) []string {
 	var out []string
+	if !bytes.Contains(src, []byte("//go:linkname")) {
+		return nil
+	}
 	if filepath.Ext(name) != ".go" {
 		for _, m := range linkname.FindAllSubmatch(src, -1) {
 			out = append(out, string(m[1]))

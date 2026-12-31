@@ -239,7 +239,7 @@ func auditC(root string, start []string, base string) (audit, error) {
 				break
 			}
 			includes = append(includes, asmNames...)
-			for _, m := range asmSymbol.FindAll(src, -1) {
+			for _, m := range asmSymbols(src) {
 				symbols[asmPath.Replace(string(m))] = true
 			}
 		}
@@ -274,15 +274,13 @@ func auditC(root string, start []string, base string) (audit, error) {
 				}
 			}
 		}
-		if asmReadsFile.Match(code) {
+		if readsFile(code) {
 			found.Why = filepath.ToSlash(rel) + " reads a file through .incbin or .include"
 		}
-		if bytes.Contains(code, []byte("·")) {
-			for _, m := range asmSymbol.FindAll(code, -1) {
-				symbols[asmPath.Replace(string(m))] = true
-			}
+		for _, m := range asmSymbols(code) {
+			symbols[asmPath.Replace(string(m))] = true
 		}
-		for _, m := range dottedSymbol.FindAll(code, -1) {
+		for _, m := range dottedSymbols(code) {
 			symbols[string(m)] = true
 		}
 	}
