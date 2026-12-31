@@ -3263,6 +3263,16 @@ func unreadFunction(c, function, why string) string {
 		"\nrecord finding: FUNCTION " + function + " UNREAD FOR " + c
 }
 
+// unresolvedName is the refusal of a column whose name function writes without a table name in a
+// query inside one that reads the column's table, where a FROM item of a nearer query can have a
+// column of that name, which the check does not know; a record of that function and column can accept
+// it after an audit.
+func unresolvedName(c, function string) string {
+	table := c[:strings.LastIndex(c, ".")]
+	return probeColumnPath + ": adds " + c + ", a name that function " + function + " writes without a table name in a query inside one that reads " + table +
+		", where the rollback check cannot tell whether a nearer FROM item has a column of that name\nrecord finding: FUNCTION " + function + " UNRESOLVED FOR " + c
+}
+
 // TestANewColumnWhoseNameAFunctionWritesWithoutATableNameRefuses runs check on a previous release that
 // creates one function and a candidate that adds a column. Where the function writes the column's name
 // without a table name in a query that reads the column's table, PostgreSQL reads that name
@@ -3279,7 +3289,14 @@ func unreadFunction(c, function, why string) string {
 // argument types of the one function of that name there, leaves the function, and a RENAME, SET
 // SCHEMA or schema RENAME keeps its body under its new name, also when a new function takes the old
 // one. A replacement under another spelling of the argument types replaces the function, and a DROP
-// SCHEMA with CASCADE drops the functions in it.
+// SCHEMA with CASCADE drops the functions in it. A query reads the table where PostgreSQL can see its
+// columns from the name: through a chain of WITH queries or a TABLESAMPLE, and in a subquery without
+// FROM; a name in a query inside one that reads the table, below a nearer FROM item that can have a
+// column of that name, refuses with a finding a record can accept, unless it is a PL/pgSQL variable,
+// which such a column would already make ambiguous. A query passes where PostgreSQL cannot see the
+// table's columns from the name: a subquery's projection of another table's columns, a WITH query
+// named like the table, a subquery in FROM beside the table, a JOIN's ON clause that cannot see the
+// table, and a MERGE's INSERT arm, which cannot see its target.
 func TestANewColumnWhoseNameAFunctionWritesWithoutATableNameRefuses(t *testing.T) {
 	const issueKey = "alter table issues add column issue_key text;"
 	const plpgsqlMark = "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i where i.key = issue_key; end $$;"
@@ -3337,6 +3354,25 @@ func TestANewColumnWhoseNameAFunctionWritesWithoutATableNameRefuses(t *testing.T
 		{"control: a function of a schema dropped with CASCADE",
 			"create schema probe_other; create function probe_other.probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from public.issues i where i.key = issue_key; end $$; drop schema probe_other cascade;",
 			issueKey, ""},
+		{"a parameter in a query that reads the table through a chain of WITH queries", "create function probe_count(issue_key text) returns bigint language sql as $$ with a as (select * from issues), b as (select * from a) select count(*) from b where key = issue_key $$;",
+			issueKey, sameName("public.issues.issue_key", "probe_count(text)")},
+		{"a parameter in a query that reads the table by TABLESAMPLE", "create function probe_count(issue_key text) returns bigint language sql as $$ select count(*) from issues tablesample system (100) where key = issue_key $$;",
+			issueKey, sameName("public.issues.issue_key", "probe_count(text)")},
+		{"a name in a subquery without FROM inside a query that reads the table", "create function probe_open() returns bigint language sql as $$ select count(*) from issues i cross join claims c where (select state) = 'open' $$;",
+			"alter table issues add column state text;", sameName("public.issues.state", "probe_open()")},
+		{"a name in a subquery inside a query that reads the table, below a FROM item that can have the column", "create function probe_open() returns bigint language sql as $$ select count(*) from issues i where exists (select 1 from claims c where state = 'held') $$;",
+			"alter table issues add column state text;", unresolvedName("public.issues.state", "probe_open()")},
+		{"an SQL function's parameter in a subquery inside a query that reads the table, below a FROM item that can have the column", "create function probe_count(issue_key text) returns bigint language sql as $$ select count(*) from issues i where exists (select 1 from claims c where c.issue = issue_key) $$;",
+			issueKey, unresolvedName("public.issues.issue_key", "probe_count(text)")},
+		{"a PL/pgSQL parameter in a LATERAL subquery beside the table", "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i, lateral (select c.issue from claims c where c.issue = issue_key) s; end $$;",
+			issueKey, sameName("public.issues.issue_key", "probe_mark(text)")},
+		{"a parameter in the UPDATE arm of a MERGE into the table", "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin merge into issues i using claims c on c.issue = i.key when matched then update set title = issue_key; end $$;",
+			issueKey, sameName("public.issues.issue_key", "probe_mark(text)")},
+		{"control: a parameter in a query whose subquery selects another table's columns of a join with the table", "create function probe_count(issue_key text) returns bigint language sql as $$ select count(*) from (select c.* from claims c join issues i on i.key = c.issue) s where s.issue = issue_key $$;", issueKey, ""},
+		{"control: a parameter in a query that reads a WITH query named like the table", "create function probe_count(issue_key text) returns bigint language sql as $$ with issues as (select 1 as n) select count(*) from issues where n = length(issue_key) $$;", issueKey, ""},
+		{"control: a parameter in a subquery in FROM, which cannot see the table beside it", "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i, (select c.issue from claims c where c.issue = issue_key) s where s.issue = i.key; end $$;", issueKey, ""},
+		{"control: a parameter in a JOIN's ON clause, which cannot see the table before the join", "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i, claims c join locks l on l.claim = c.id and l.owner = issue_key; end $$;", issueKey, ""},
+		{"control: a parameter in the INSERT arm of a MERGE, which cannot see the target", "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin merge into issues i using claims c on c.issue = i.key when not matched then insert (key) values (issue_key); end $$;", issueKey, ""},
 		{"control: an SQL-standard body, which PostgreSQL resolves when it creates the function", "create function probe_count(issue_key text) returns bigint language sql begin atomic select count(*) from issues where key = issue_key; end;", issueKey, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
