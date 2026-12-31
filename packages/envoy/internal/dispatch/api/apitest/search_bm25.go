@@ -38,17 +38,6 @@ func MainAt4975Arguments(arguments []any, meaning bool) []any {
 	return slices.Concat(arguments[:opener], []any{"", ""}, arguments[opener:len(arguments)-1])
 }
 
-func RequireNoItemTwice(t *testing.T, what string, items []string) {
-	t.Helper()
-	seen := make(map[string]bool, len(items))
-	for _, item := range items {
-		if seen[item] {
-			t.Errorf("%s holds %s twice", what, item)
-		}
-		seen[item] = true
-	}
-}
-
 func SearchItemsReads(tree SearchPlanTree) []explaintest.Node {
 	return slices.DeleteFunc(slices.Clone(tree.Nodes), func(node explaintest.Node) bool { return node.Relation != "search_items" })
 }

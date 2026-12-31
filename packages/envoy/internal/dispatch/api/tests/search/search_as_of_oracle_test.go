@@ -6,9 +6,9 @@
 // stage after it, every routed page and each arm's reads to main's by the rules of the walk's
 // acceptance (search_as_of_walk_rules_test.go). Rule 6 holds the blocks each arm reads under the
 // head's statement at a cut to the blocks the same arm reads under main's statement of the same
-// search at the same cut, both measured in the same run, and the issue arm's walk to main's walk
-// (cutReadsCostProblems). It holds the fixtures each test adds, and the reads of each side's
-// statement those tests compare.
+// search at the same cut, both measured in the same run, and finds a row lookup in each window of an
+// arm's walk (cutReadsCostProblems). It holds the fixtures each test adds, and the reads of each
+// side's statement those tests compare.
 package search_test
 
 import (
@@ -189,8 +189,8 @@ func cutMainMessageUnchangedAfter(message, cut string) string {
 // oracle (cutMainMeaningQuery), on the same database by the six rules of the walk's acceptance:
 // rules 1 to 4 for each meaning arm's walk (cutWalkRules), rule 5 for every stage after it
 // (cutStageProblems) and rule 6 for each arm's reads, no more blocks under the head's statement
-// than under main's statement of the same search at the same cut, and no more for the issue arm's
-// walk than for main's (cutReadsCostProblems). Each
+// than under main's statement of the same search at the same cut, and no row lookup in each window
+// of its walk (cutReadsCostProblems). Each
 // rule has a control, which plants the rule's fault on a copy of what the head's side gave and
 // fails unless that rule's checker finds it (cutControl, cutControlReadsExtraScan); rule 6 has a
 // second, which runs main's statement on both sides and fails unless its checker finds nothing and
@@ -1818,12 +1818,12 @@ func cutReadsCostProblems(t *testing.T, head, main map[string]cutReadsArm, label
 				kind, headArm.blocks, ratio, mainArm.blocks)
 			t.Logf("%s: the %s arm under the head's statement at the cut, by scan:\n%s", label, kind, headArm.reads)
 			t.Logf("%s: the %s arm under main's statement at the cut, by scan:\n%s", label, kind, mainArm.reads)
-		} else if kind == "issue" && headArm.walk > mainArm.walk {
+		} else if extra := headArm.walk - mainArm.walk; extra >= headArm.checked {
 			// Main's statement reads more than the head's after its walk, so the total has room for a row
-			// lookup in each window of the head's walk. The post arms walk by another plan than main's,
-			// which can read a few blocks more, so the issue arm's walk alone is held.
-			problems[kind] = fmt.Sprintf("rule 6: the walk of the issue arm reads %.0f blocks under the head's statement at the cut, more than the %.0f under main's",
-				headArm.walk, mainArm.walk)
+			// lookup in each window of the head's walk. Such a lookup reads a block or more for each window. The
+			// head's walk itself reads up to three blocks more than main's, however many windows it checks.
+			problems[kind] = fmt.Sprintf("rule 6: the walk of the %s arm reads %.0f blocks under the head's statement at the cut and %.0f under main's, a block or more for each of the %.0f windows it checks",
+				kind, headArm.walk, mainArm.walk, headArm.checked)
 		}
 	}
 	return problems

@@ -5,7 +5,6 @@ package testserver
 import (
 	"context"
 	"encoding/json"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -80,55 +79,6 @@ func PresentQueueArguments(t testing.TB, ctx context.Context, served *api.Server
 		t.Fatalf("run the meaning queue of %q: %v", (*core.SearchParametersTextForTest(&parameters)), err)
 	}
 	return core.SearchMeaningUnreadBoundForTest(statement, core.MeaningPageBindingsForTest(arguments, queue))
-}
-
-func RequirePresentAnswer(t *testing.T, ctx context.Context, database *store.Store, parameters core.SearchParametersForTest, got, want apitest.StatementAnswer) {
-	t.Helper()
-	for _, item := range got.Items {
-		kind, _, _ := strings.Cut(item, "/")
-		at := slices.Index(core.SearchIndexedKindsForTest[:], kind)
-		if at < 0 || (*core.SearchParametersKindsForTest(&parameters))&(1<<at) != 0 {
-			t.Errorf("the page holds %s, of a kind the search leaves out (kinds %d)", item, (*core.SearchParametersKindsForTest(&parameters)))
-		}
-	}
-	apitest.RequireNoItemTwice(t, "the page", got.Items)
-	engine, err := core.ReadSearchEngineForTest(ctx, database.Pool, (*core.SearchParametersTextForTest(&parameters)))
-	if err != nil {
-		t.Fatalf("read the query: %v", err)
-	}
-	var unmatched []string
-	if err := database.Pool.QueryRow(ctx, `
-		with items as (select unnest($1::text[]) as item)
-		select coalesce(array_agg(i.item order by i.item), '{}')
-		  from items i
-		 where not exists (
-		       select from search_items s
-		        where s.kind || '/' || s.id = i.item
-		          and `+searchPresentMatches("s", "$2", "$3")+`)`,
-		got.Items, core.SearchEngineRankedForTest(&engine), core.SearchEngineConditionsForTest(&engine)).Scan(&unmatched); err != nil {
-		t.Fatalf("read which hits of the page match the query: %v", err)
-	}
-	if len(unmatched) > 0 {
-		t.Errorf("the page holds %v, which match no word of %q nor its conditions", unmatched, (*core.SearchParametersTextForTest(&parameters)))
-	}
-	switch {
-	case want.Total <= core.SearchTotalCapForTest && got.Total != want.Total:
-		t.Errorf("total = %d, want main's %d", got.Total, want.Total)
-	case want.Total > core.SearchTotalCapForTest && (got.Total < core.SearchTotalCapForTest || got.Total > want.Total):
-		t.Errorf("total = %d, want the cap of %d matches and at most main's %d", got.Total, core.SearchTotalCapForTest, want.Total)
-	}
-	end := int64((*core.SearchParametersOffsetForTest(&parameters)) + (*core.SearchParametersLimitForTest(&parameters)))
-	if got.Reachable <= end && want.Reachable <= end {
-		gotItems, wantItems := slices.Sorted(slices.Values(got.Items)), slices.Sorted(slices.Values(want.Items))
-		if !slices.Equal(gotItems, wantItems) {
-			t.Errorf("the page holds %v, want main's hits %v: both answers end on it", gotItems, wantItems)
-		}
-	}
-}
-
-func searchPresentMatches(alias, words, must string) string {
-	return `(numnode(plainto_tsquery('english', ` + words + `)) > 0 and ` + alias + `.search @@ ` + core.SearchBM25AnyWordForTest(words) + `
-          or numnode(plainto_tsquery('english', ` + words + `)) = 0 and ` + must + ` <> '') and (` + must + ` = '' or ` + alias + `.search @@ ` + must + `::tsquery)`
 }
 
 func Bm25ReadOf(t testing.TB, database *store.Store, parameters core.SearchParametersForTest) (string, core.SearchBM25PathForTest) {
