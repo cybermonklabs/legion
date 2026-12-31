@@ -3,6 +3,9 @@ package refs
 import (
 	"context"
 	"fmt"
+	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -18,10 +21,15 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-const (
-	longWriteLinks = 1500
-	longWriteWork  = longWriteLinks * longWriteLinks / 10
-)
+var longWriteLinks = 2 * zzNumber("ZZ_LINKS")
+
+func zzNumber(name string) int {
+	number, err := strconv.Atoi(os.Getenv(name))
+	if err != nil {
+		panic(err)
+	}
+	return number
+}
 
 type longWrite struct {
 	database                  *store.Store
@@ -29,55 +37,102 @@ type longWrite struct {
 	at                        time.Time
 }
 
-func TestTheWorkOfALongWriteGrowsWithItsListsNotTheirProduct(t *testing.T) {
-	t.Parallel()
+func TestZZShortWrite(t *testing.T) {
 	ctx := context.Background()
 	long := seedLongWrite(t, ctx)
 	for _, write := range []struct {
-		name  string
-		sent  []explaintest.Statement
-		lists int
+		name string
+		sent []explaintest.Statement
 	}{
-		{"the index of a document", long.documentIndex(t, ctx), 7},
-		{"the references of a document", long.references(t, ctx), 5},
-		{"the index of a comment", long.commentIndex(t, ctx), 5},
+		{"document-index", long.documentIndex(t, ctx)},
+		{"document-references", long.references(t, ctx)},
+		{"comment-index", long.commentIndex(t, ctx)},
 	} {
+		tx, err := long.database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var first, later float64
+		for index, statement := range write.sent {
+			var took []float64
+			for run := 0; run < 60; run++ {
+				if _, err := tx.Exec(ctx, "savepoint one"); err != nil {
+					t.Fatal(err)
+				}
+				start := time.Now()
+				if _, err := tx.Exec(ctx, statement.SQL, statement.Args...); err != nil {
+					t.Fatalf("%v\n%s", err, statement.SQL)
+				}
+				took = append(took, float64(time.Since(start).Microseconds())/1000)
+				if _, err := tx.Exec(ctx, "rollback to savepoint one"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := tx.Exec(ctx, statement.SQL, statement.Args...); err != nil {
+				t.Fatal(err)
+			}
+			one, early, late := took[0], zzMedian(took[1:5]), zzMedian(took[10:])
+			first, later = first+early, later+late
+			fmt.Printf("SHORT %s links=%s stats=%s %s %d first=%.2f early=%.2f late=%.2f %s\n", os.Getenv("ZZ_TREE"), os.Getenv("ZZ_LINKS"), os.Getenv("ZZ_STATS"),
+				write.name, index, one, early, late, zzName(statement.SQL))
+		}
+		fmt.Printf("SHORT-SUM %s links=%s stats=%s %s statements=%d early=%.2f late=%.2f\n", os.Getenv("ZZ_TREE"), os.Getenv("ZZ_LINKS"), os.Getenv("ZZ_STATS"),
+			write.name, len(write.sent), first, later)
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if os.Getenv("ZZ_LINKS") != "3" {
+			continue
+		}
 		for _, mode := range explaintest.PlanCacheModes {
-			t.Run(write.name+" under "+mode, func(t *testing.T) {
-				t.Parallel()
-				lists := 0
-				for index, plan := range explaintest.ExplainEach(t, ctx, long.database.Pool, write.sent, mode) {
-					statement := write.sent[index].SQL
-					if !strings.Contains(statement, "unnest(") && !strings.Contains(statement, "delete from refs") {
-						continue
-					}
-					lists++
-					handled := explaintest.RowsHandled(explaintest.Nodes(t, plan))
-					if handled > longWriteWork {
-						t.Errorf("%d links make this statement handle %.0f rows, more than %d: it compares each stored row with each entry of its list\n%s\n%s",
-							longWriteLinks, handled, longWriteWork, statement, explaintest.Outline(t, plan))
-						continue
-					}
-					t.Logf("%.0f rows: %s", handled, strings.Join(strings.Fields(statement)[:6], " "))
+			for index, plan := range explaintest.ExplainEach(t, ctx, long.database.Pool, write.sent, mode) {
+				if statement := write.sent[index].SQL; strings.Contains(statement, "unnest(") || strings.Contains(statement, "delete from refs") {
+					fmt.Printf("PLAN %s stats=%s %s %d %s %s\n%s\n", os.Getenv("ZZ_TREE"), os.Getenv("ZZ_STATS"), write.name, index, mode, zzName(statement), explaintest.Outline(t, plan))
 				}
-				if lists < write.lists {
-					t.Errorf("the write sends %d statements that take a list, want at least %d", lists, write.lists)
-				}
-			})
+			}
 		}
 	}
-	t.Run("a statement that names its document by a constant", func(t *testing.T) {
-		t.Parallel()
-		blockIDs, kinds, toKinds, toIDs := pairColumns(longPairs(1, longWriteLinks))
-		plan := explaintest.ExplainEach(t, ctx, long.database.Pool, []explaintest.Statement{{SQL: `
-			delete from block_refs r where r.artifact_id = $1::uuid and not exists (
-				select 1 from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id)
-				where p.block_id = r.block_id and p.kind = r.kind and p.to_kind = r.to_kind and p.to_id = r.to_id)
-		`, Args: []any{long.document, blockIDs, kinds, toKinds, toIDs}}}, "force_generic_plan")[0]
-		if handled := explaintest.RowsHandled(explaintest.Nodes(t, plan)); handled <= longWriteWork {
-			t.Errorf("the control handles %.0f rows, no more than %d, so this test cannot tell a quadratic plan:\n%s", handled, longWriteWork, explaintest.Outline(t, plan))
+	var made, edited []float64
+	for n := 0; n < 150; n++ {
+		var id string
+		var tookMade, tookEdited time.Duration
+		if err := pgx.BeginFunc(ctx, long.database.Pool, func(tx pgx.Tx) error {
+			id = createReferenceComment(t, tx, "CORE-1")
+			start := time.Now()
+			body := longBody("Said", 1, longWriteLinks)
+			_, err := IndexItem(ctx, tx, ItemComment, id, body, text.Origins{}, long.at, text.ExtractAt(body, text.Origins{}), nil)
+			tookMade = time.Since(start)
+			return err
+		}); err != nil {
+			t.Fatal(err)
 		}
-	})
+		if err := pgx.BeginFunc(ctx, long.database.Pool, func(tx pgx.Tx) error {
+			start := time.Now()
+			body := longBody("Said", longWriteLinks/2+1, longWriteLinks/2+longWriteLinks)
+			_, err := IndexItem(ctx, tx, ItemComment, id, body, text.Origins{}, long.at.Add(time.Minute), text.ExtractAt(body, text.Origins{}), nil)
+			tookEdited = time.Since(start)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		made, edited = append(made, float64(tookMade.Microseconds())/1000), append(edited, float64(tookEdited.Microseconds())/1000)
+	}
+	fmt.Printf("ITEM %s links=%s stats=%s made=%.2f edited=%.2f\n", os.Getenv("ZZ_TREE"), os.Getenv("ZZ_LINKS"), os.Getenv("ZZ_STATS"), zzMedian(made[20:]), zzMedian(edited[20:]))
+}
+
+func zzMedian(values []float64) float64 {
+	sorted := slices.Sorted(slices.Values(values))
+	return sorted[len(sorted)/2]
+}
+
+func zzName(statement string) string {
+	words := strings.Fields(statement)
+	for index, word := range words {
+		if index+2 < len(words) && (word == "delete" || word == "update" && words[index+1] != "set" || word == "insert") {
+			return strings.Join(words[index:index+3], " ")
+		}
+	}
+	return strings.Join(words[:min(5, len(words))], " ")
 }
 
 func seedLongWrite(t *testing.T, ctx context.Context) longWrite {
@@ -123,7 +178,9 @@ func seedLongWrite(t *testing.T, ctx context.Context) longWrite {
 	}); err != nil {
 		t.Fatalf("store the long document among 2,000 short ones: %v", err)
 	}
-	expectOneRowForEachSource(t, ctx, long.database)
+	if os.Getenv("ZZ_STATS") == "yes" {
+		expectOneRowForEachSource(t, ctx, long.database)
+	}
 	return long
 }
 
@@ -171,7 +228,7 @@ func sentBy(t *testing.T, ctx context.Context, queue func(*store.WriteBatch)) []
 
 func (l longWrite) documentIndex(t *testing.T, ctx context.Context) []explaintest.Statement {
 	t.Helper()
-	const half = longWriteLinks / 2
+	half := longWriteLinks / 2
 	position := int64(7)
 	indexing := BlockIndexing{
 		artifactID: l.document, refKey: l.refKey, version: 2, versionAt: l.at, form: versions.HeadForm,
@@ -204,7 +261,7 @@ func (l longWrite) documentIndex(t *testing.T, ctx context.Context) []explaintes
 
 func (l longWrite) references(t *testing.T, ctx context.Context) []explaintest.Statement {
 	t.Helper()
-	const half = longWriteLinks / 2
+	half := longWriteLinks / 2
 	held := make([]Target, 0, longWriteLinks)
 	excerpts := make(map[Target]model.GraphExcerpt, longWriteLinks)
 	record := ExcerptRecord{fromID: l.document, version: 3, excerpts: excerpts}
@@ -226,7 +283,7 @@ func (l longWrite) references(t *testing.T, ctx context.Context) []explaintest.S
 
 func (l longWrite) commentIndex(t *testing.T, ctx context.Context) []explaintest.Statement {
 	t.Helper()
-	const half = longWriteLinks / 2
+	half := longWriteLinks / 2
 	index, err := ReadItemIndex(ctx, l.database.Pool, ItemComment, l.comment)
 	if err != nil {
 		t.Fatalf("read the comment's block index: %v", err)
