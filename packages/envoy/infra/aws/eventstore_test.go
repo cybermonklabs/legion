@@ -46,10 +46,10 @@ func newStoreMocks() *pulumitest.Mocks {
 	m := newMocks()
 	computed := m.Computed
 	m.Computed = func(args pulumi.MockResourceArgs) (string, resource.PropertyMap) {
-		if args.Name == "example-store-seed-role" {
-			return "example-store-seed-role", resource.PropertyMap{
-				"arn":      resource.NewProperty("arn:aws:iam::000000000000:role/example-store-seed-role"),
-				"name":     resource.NewProperty("example-store-seed-role"),
+		if strings.HasSuffix(args.Name, "-seed-role") {
+			return args.Name, resource.PropertyMap{
+				"arn":      resource.NewProperty("arn:aws:iam::000000000000:role/" + args.Name),
+				"name":     resource.NewProperty(args.Name),
 				"uniqueId": resource.NewProperty("AROASEEDSCOPEFIXTURE1"),
 			}
 		}
@@ -65,7 +65,7 @@ func newStoreMocks() *pulumitest.Mocks {
 			return "", resource.PropertyMap{"result": resource.NewProperty(`{"snapshotId":"` + storeSnapshotID + `"}`)}
 		case randomPasswordType:
 			for login, password := range storePasswordFixtures {
-				if args.Name == "example-store-"+login+"-password-value" {
+				if strings.HasSuffix(args.Name, "-"+login+"-password-value") {
 					return "", resource.PropertyMap{"result": resource.NewProperty(password)}
 				}
 			}
@@ -92,7 +92,11 @@ func newStoreMocks() *pulumitest.Mocks {
 	m.CallResult = func(args pulumi.MockCallArgs) (resource.PropertyMap, error) {
 		switch args.Token {
 		case "aws:ebs/getDefaultKmsKey:getDefaultKmsKey":
-			return resource.PropertyMap{"keyArn": resource.NewProperty("arn:aws:kms:example-region-1:000000000000:key/seed-key")}, nil
+			return resource.PropertyMap{"keyArn": resource.NewProperty("alias/aws/ebs")}, nil
+		case "aws:kms/getKey:getKey":
+			if args.Args["keyId"].StringValue() == "alias/aws/ebs" {
+				return resource.PropertyMap{"arn": resource.NewProperty("arn:aws:kms:example-region-1:000000000000:key/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee")}, nil
+			}
 		case "aws:ec2/getSubnet:getSubnet":
 			return resource.PropertyMap{
 				"id": args.Args["id"], "vpcId": resource.NewProperty(subnetsVpc), "availabilityZone": resource.NewProperty(storeZone),
@@ -147,6 +151,11 @@ func runStore(t *testing.T, args *envoyaws.EventStoreArgs) (map[string]pulumites
 
 func runStoreOn(t *testing.T, m *pulumitest.Mocks, args *envoyaws.EventStoreArgs) (map[string]pulumitest.Registration, map[string]storeOutput, error) {
 	t.Helper()
+	return runStoreNamedOn(t, m, "example-store", args)
+}
+
+func runStoreNamedOn(t *testing.T, m *pulumitest.Mocks, name string, args *envoyaws.EventStoreArgs) (map[string]pulumitest.Registration, map[string]storeOutput, error) {
+	t.Helper()
 	outputs := map[string]storeOutput{}
 	err := m.Run(func(ctx *pulumi.Context) error {
 		prov, err := aws.NewProvider(ctx, "example-aws", &aws.ProviderArgs{Region: pulumi.String("example-region-1")})
@@ -157,7 +166,7 @@ func runStoreOn(t *testing.T, m *pulumitest.Mocks, args *envoyaws.EventStoreArgs
 		if err != nil {
 			return err
 		}
-		s, err := envoyaws.NewEventStore(ctx, "example-store", args, pulumi.Providers(prov, rnd))
+		s, err := envoyaws.NewEventStore(ctx, name, args, pulumi.Providers(prov, rnd))
 		if err != nil {
 			return err
 		}
@@ -361,6 +370,19 @@ func TestEventStoreCreatesItsDataVolumeFromPreparedMedia(t *testing.T) {
 	}
 }
 
+func TestEventStoreFitsSeedLambdaNamesForLongComponentNames(t *testing.T) {
+	name := "deployment-with-a-long-existing-event-store"
+	args := exampleStoreArgs()
+	args.NamePrefix = "trial-"
+	children, _, err := runStoreNamedOn(t, newStoreMocks(), name, args)
+	require.NoError(t, err)
+	start := children[name+"-data-seed-start-function"].Inputs["name"].StringValue()
+	upload := children[name+"-data-seed-function"].Inputs["name"].StringValue()
+	require.Regexp(t, `^[A-Za-z0-9_-]{1,64}$`, start)
+	require.Regexp(t, `^[A-Za-z0-9_-]{1,64}$`, upload)
+	require.NotEqual(t, start, upload)
+}
+
 func TestEventStoreRefusesAVolumeWithoutAVerifiedSeed(t *testing.T) {
 	args := exampleStoreArgs()
 	args.ReplicaSubnetIds = []pulumi.StringInput{pulumi.String("example-subnet-b"), pulumi.String("example-subnet-c")}
@@ -415,7 +437,7 @@ func TestEventStoreNamingItsPlacementOnlyReadsTheSeedEncryptionKey(t *testing.T)
 	}
 	children, _, err := runStoreOn(t, m, args)
 	require.NoError(t, err)
-	require.Equal(t, []string{"aws:ebs/getDefaultKmsKey:getDefaultKmsKey"}, reads)
+	require.Equal(t, []string{"aws:ebs/getDefaultKmsKey:getDefaultKmsKey", "aws:kms/getKey:getKey"}, reads)
 	require.Equal(t, "example-region-1b", inputsOf(t, children, "example-store-data")["availabilityZone"])
 }
 

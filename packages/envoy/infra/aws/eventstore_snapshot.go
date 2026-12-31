@@ -11,6 +11,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws/arn"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ebs"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/iam"
+	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/kms"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/lambda"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
@@ -30,7 +31,8 @@ var eventStoreSnapshotID = regexp.MustCompile(`^snap-(?:[0-9a-f]{8}|[0-9a-f]{17}
 func newEventStoreDataSnapshot(ctx *pulumi.Context, name string, args *EventStoreArgs, tags pulumi.StringMap,
 	child []pulumi.ResourceOption, invoke pulumi.InvokeOption,
 ) (pulumi.StringOutput, error) {
-	key := ebs.LookupDefaultKmsKeyOutput(ctx, ebs.LookupDefaultKmsKeyOutputArgs{}, invoke).KeyArn()
+	defaultKey := ebs.LookupDefaultKmsKeyOutput(ctx, ebs.LookupDefaultKmsKeyOutputArgs{}, invoke).KeyArn()
+	key := kms.LookupKeyOutput(ctx, kms.LookupKeyOutputArgs{KeyId: defaultKey}, invoke).Arn()
 	roleArgs := &iam.RoleArgs{
 		Path:                pulumi.String(cmp.Or(args.IamPath, "/")),
 		AssumeRolePolicy:    pulumi.String(trustPolicy("lambda.amazonaws.com")),
@@ -65,7 +67,9 @@ func newEventStoreDataSnapshot(ctx *pulumi.Context, name string, args *EventStor
 		"EVENTSTORE_SEED_KEY_ARN":      key,
 		"EVENTSTORE_SEED_MEDIA_SHA256": pulumi.String(eventStoreMediaSHA256),
 	}}
-	startFunction, err := lambda.NewFunction(ctx, name+"-data-seed-start-function", &lambda.FunctionArgs{
+	startFunctionName := name + "-data-seed-start-function"
+	startFunction, err := lambda.NewFunction(ctx, startFunctionName, &lambda.FunctionArgs{
+		Name: eventStoreSeedFunctionName(startFunctionName, role.UniqueId),
 		Code: archive, Handler: pulumi.String("index.begin"), Role: role.Arn,
 		Runtime: pulumi.String(lambda.RuntimePython3d12), MemorySize: pulumi.Int(512), Timeout: pulumi.Int(300),
 		Environment: environment, Tags: tags,
@@ -89,7 +93,9 @@ func newEventStoreDataSnapshot(ctx *pulumi.Context, name string, args *EventStor
 	if err != nil {
 		return pulumi.StringOutput{}, err
 	}
-	uploadFunction, err := lambda.NewFunction(ctx, name+"-data-seed-function", &lambda.FunctionArgs{
+	uploadFunctionName := name + "-data-seed-function"
+	uploadFunction, err := lambda.NewFunction(ctx, uploadFunctionName, &lambda.FunctionArgs{
+		Name: eventStoreSeedFunctionName(uploadFunctionName, role.UniqueId),
 		Code: archive, Handler: pulumi.String("index.upload"), Role: role.Arn,
 		Runtime: pulumi.String(lambda.RuntimePython3d12), MemorySize: pulumi.Int(512), Timeout: pulumi.Int(600),
 		Environment: environment, Tags: tags,
@@ -106,6 +112,18 @@ func newEventStoreDataSnapshot(ctx *pulumi.Context, name string, args *EventStor
 		return pulumi.StringOutput{}, err
 	}
 	return upload.Result.ApplyT(eventStoreSeedSnapshotID).(pulumi.StringOutput), nil
+}
+
+func eventStoreSeedFunctionName(logicalName string, roleID pulumi.StringOutput) pulumi.StringPtrInput {
+	// The AWS provider appends a hyphen and seven random characters to an automatic name.
+	if len(logicalName) <= 64-8 {
+		return nil
+	}
+	return roleID.ApplyT(func(id string) *string {
+		digest := sha256.Sum256([]byte(id + "\n" + logicalName))
+		name := fmt.Sprintf("envoy-event-store-%x", digest[:16])
+		return &name
+	}).(pulumi.StringPtrOutput)
 }
 
 func eventStoreSeedSnapshotID(result string) (string, error) {
