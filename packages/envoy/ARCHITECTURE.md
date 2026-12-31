@@ -49,6 +49,7 @@ The four share one module, which pins their dependency versions, and one image; 
     Of the engine's packages they alone import the NATS client.
 
   - `internal/roleservice/server` is the program: the endpoints, the two connections, and the hand-over to a listener.
+    While `bus.HubGate` refuses the server of one of its connections, it is not ready, answers `unavailable` once it has started, and runs no pass.
 
   A caller is one that the NATS auth callout proved, and it has one address for a role, whichever side serves it: the interface `server.Sender` decides that for each send.
   A request comes in on `envoy.roles.v1.send.<kind>.<identity>[.<context>]`, which the callout lets only that caller publish.
@@ -68,7 +69,6 @@ The four share one module, which pins their dependency versions, and one image; 
   Of such a send the service records nothing, because the stream already drops a repeat of the same id: where no answer comes, the caller repeats the send under that id, and a second record could only disagree with the stream.
   Any number of its processes serve side by side: they share nothing but the stores, where each write names the revision that it was decided on.
   It is ready once it has opened its stores and NATS has its subscriptions, with or without a listener, since the two can start in any order.
-  While `bus.HubGate` refuses the server of one of its connections, it is not ready, answers `unavailable` once it has started, and runs no pass.
   `cmd/role-service/README.md` holds its settings, the order of a move to it and back, its answers, metrics, logs and stop.
 
 - `eventline` holds the form and the writer of the traffic measurement's event lines: one structured line on standard error for each event that the measurement counts.
@@ -1691,9 +1691,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The role service serves no role on a connection that the hub never ends, or ends later than `natsgrant.MailLoginLife`.
   When a project turns private, an answer that was judged before can still wait in a replica that stands still, so everybody else waits until the last older login of each service that hands out mail has ended.
 
-- The stores of the role service ask a stream's leader four times in five seconds where nobody answers, and send a write once.
+- The stores of the role service ask a stream's leader again where nobody answers, and send a write once.
+  A read of the leases, the groups, the presences or the private projects (`internal/rolestore`) asks three times in five seconds.
+  A read of the mailbox (`internal/rolemailbox/jsstore`) asks five times, one second each, and its list of all mail asks twice, five seconds each.
   A leader that is lost never answers what it was asked, and a write whose answer is lost may have landed; deletes can make a stream stand still for two seconds, so a shorter wait would fail calls for nothing.
-  Each try is longer than the second for which a read asks again where a server answers that does not lead the stream (`bus.LeaderAsks`), so such a read ends after that second with that server's answer, and does not wait as if nobody had answered.
+  A server that does not lead the stream can answer too, and a read then asks again for a second (`bus.LeaderAsks`).
+  That JetStream itself has no leader, a server says only half a second after it was asked.
+  Each try of `internal/rolestore` has room for both, and the mailbox counts that second outside its tries, so such a read ends within about a second and a half with that server's answer, and does not wait as if nobody had answered.
 
 - An engine has its stores on one NATS connection that never connects again by itself, and every answer and every push leaves on another one.
   A bucket that was deleted and made again starts its revisions anew, so a write decided on the old one could land in the new one; and an answer that was judged before a project turned private may not go out on a later connection.

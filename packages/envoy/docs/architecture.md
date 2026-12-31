@@ -2146,7 +2146,7 @@ The measurement reads the lines with the query files of "The measurement's numbe
 ### The form of a line
 
 Every line goes through `internal/logging`'s `NewCloudHandler`: one JSON object a line, at INFO, in the form Cloud Logging reads, whatever handler the program writes its other logs with.
-The listener, the intake receiver and the daemon write their other logs with `level` and `msg`, so the lines do not go through the handlers of those logs.
+The listener, the intake receiver, the role service and the daemon write their other logs with `level` and `msg`, so the lines do not go through the handlers of those logs.
 Each kind of line has one event name and a fixed set of keys, held by one Go type whose constructors build only the states its keys allow, and a test pins each set.
 
 Every line, a mark among them, carries these keys:
@@ -2156,8 +2156,8 @@ Every line, a mark among them, carries these keys:
 | `time` | the time at which the program made the line, in RFC 3339 with nanoseconds, UTC |
 | `severity` | `INFO` |
 | `message`, `event` | the event name |
-| `program` | `listener`, `dispatch`, `intake-receiver` or `daemon` |
-| `replica` | the replica the program names itself by: the listener's instance (`listenerInstance`), Dispatch's and the receiver's host name, the daemon's project |
+| `program` | `listener`, `dispatch`, `intake-receiver`, `role-service` or `daemon` |
+| `replica` | the replica the program names itself by: the listener's instance (`listenerInstance`), the host name of Dispatch, the receiver and the role service, the daemon's project |
 | `lifetime_id` | the id of the process's lifetime, 32 lower-case hexadecimal digits, made when the program starts its `Log`, so a container restart that keeps the replica's name gives a new id |
 | `lifetime_start` | when that lifetime started, in RFC 3339, UTC, to the second |
 | `line` | the line's number in its lifetime's line sequence |
@@ -2182,7 +2182,7 @@ A stop that begins after such a signal waits for the signal's kill to be in the 
 A signal that arrives during a stop another cause began can only bring the deadline earlier, to half a second before its own kill, and never later, so a SIGTERM during a drain a failure began does not give that drain the signal's window; a stop a signal began keeps its window.
 Dispatch's server stops it through one exit (`exit`, and the deferred `StopLog` of `serveDispatch`): its kill after a signal is its 30-second stop budget (`stopGrace`) after the signal, taken as the signal arrives (`killAfter`); every cancel of its process context begins the window before it ends that context (`Begin`, then the cancel), so a stop that ends that context without a signal, a Serve failure, a refusal by the registry of live servers or a boot exit, ends the write 5 seconds after it began, and a signal that lands right after such a cancel only brings that end earlier; its subcommands stop it with `eventline.Stop`.
 The intake receiver stops it in `run`: its kill after a signal is Cloud Run's, 10 seconds after the signal, stamped as the signal arrives (`stopWindowOf`, `stopGrace`), so a signal during its settings read, its start or a drain that a failure began counts from its arrival, whether its drain ended in time or with `serviceboot.Run`'s deadline error, since writing the queue is no wait for the drain; each failure begins the window, so a later signal only shortens it.
-The role service stops it in `run`: its kill after a signal is the 15 seconds that `cmd/role-service/README.md` asks a deployment to give its stop (`stopGrace`), stamped as the signal arrives, and a run that fails ends the write 5 seconds after its failure.
+The role service stops it in `run`: its kill after a signal is the 15 seconds that `cmd/role-service/README.md` asks a deployment to give its stop (`stopGrace`), stamped as the signal arrives, and a failure ends the write 5 seconds after it came, however much of that time the drain behind it takes.
 The daemon stops it in `legiond start` (`internal/app`'s `start`, where `legion start` hands over): its kill after a SIGTERM is its pod's 30-second grace after the SIGTERM, stamped as the SIGTERM arrives, since `app.Main` watches its signal context before any command runs (`killAfterSIGTERM`, `stopGrace`); `daemon.Run` begins the window first as it halts (`Begin`), which a SIGTERM's kill then keeps, so its stop that no SIGTERM began, a SIGINT, a failed serve or another exit, ends the write 5 seconds after its stop starts.
 No program writes the queue past its runtime's kill.
 The listener stops it on its ordered shutdown (`shutdownListener`) with `eventline.StopBy` at the stop's own deadline, `stopBudget` after the stop began, so the drain takes only what the stop's steps leave of that budget; every exit without that ordered stop, a failed start among them, goes through `exitListener` (and `fatalListener`), which exits at once and writes nothing still queued, so those lines and records are lost, as for a killed process ("Process and stopping records", below).
@@ -2211,13 +2211,13 @@ The listener writes no mark and counts no delivery outcome before that warm-up r
 | `envoy.delivery`, one message | listener | `stream_seq`, `subject_family`, `recipient_kind` (`session` or `role`), `recipient` (the session id or the role's name), `outcome` (`sent`, `received`, `done`, `nak`, `redelivered`, `refused`, `expired`, `dead_letter` or `gap`), `delivery_count`; `reason` (`kept_hour`, `stream_removed` or `session_gone`) only where `outcome` is `expired` |
 | `envoy.delivery`, many messages | listener | `messages` in place of `stream_seq`; `recipient_kind` `session`, `recipient` the session id, `outcome`, and `reason` where `expired`; no `subject_family` and no `delivery_count` |
 | `envoy.durable_ack` | listener, Dispatch, daemon | `durable` (the durable's logical name), `stream_seq` (the sequence in the durable's own stream), `subject_family`, `outcome` (`ack`, `nak` or `give_up`), `delivery_count` |
-| `envoy.mark` | all four | `last_line`; the listener's also `roles_held` |
+| `envoy.mark` | all five | `last_line`; the listener's also `roles_held` |
 | `envoy.webhook` | listener, intake receiver | `route` (`github` or `slack`), `webhook_event`, `action`, `hook`, `result` (`stored`, `duplicate`, `refused` or `ignored`), `body_bytes`; `observation` (`new`, `change` or `redelivery`) only for a check run the listener records |
 | `envoy.deregistration` | listener | `result` (`deleted`, `kept_another_instance`, `kept_later_registration`, `kept_lost_race`, `refused` or `unavailable`), `caller` (`daemon_clean_stop` or `session`), `caller_gone` (`true` where the caller had gone before the answer) |
 | `envoy.session_start` | listener | `session`, `how` (`registered`) |
 | `envoy.session_end` | listener | `session`, `how` (`clean_stop`, `reaped` or `lapsed`) |
 | `envoy.role_send` | listener, Dispatch | `path` (`publish`, `send`, `core_lane`, `role_service` or `outbox`), `role`, `caller_class`, `caller`; for `outbox` also `event_id`, `role_route` and `actor` |
-| `envoy.jetstream_api_error` | all four | `family`, `code`, `caller` |
+| `envoy.jetstream_api_error` | all five | `family`, `code`, `caller` |
 
 ### Delivery outcomes
 
