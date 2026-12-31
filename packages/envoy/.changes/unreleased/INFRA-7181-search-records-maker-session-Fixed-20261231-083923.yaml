@@ -1,17 +1,17 @@
 kind: Fixed
 body: |-
   A search that a daemon sends for a session with a delegated token is that session's own in
-  `GET /api/v1/search-records` and `GET /api/v2/search-records`, not the daemon's. Before, the
-  record held the daemon's session, so while a project was private the daemon read the words that
-  the session searched for, and the session did not find its own search. A record that the release
-  before this one stored keeps the daemon's session. An opened hit
+  `GET /api/v1/search-records` and `GET /api/v2/search-records`, not the daemon's, so while a
+  project is private a daemon that may not see every project does not read the words that the
+  session searched for, and the session finds its own search. An opened hit
   (`POST /api/v1/search-records/{id}/opened-hits`, and the same route in `/api/v2`) of a search
-  record that the caller may not list gets `404 SEARCH_RECORD_NOT_FOUND`, with the same message as
-  an id that no record has. Before, another agent of the same person stored a hit on such a record,
-  and a wrong rank's `409` told it whether an item it may see was at that rank. A hit on a search
-  that named a project or an issue key that its own maker can no longer see gets the same `404`. A
-  restricted member's hit, at their own sign-in, on their own search that named no project, as from
-  the command bar, is still stored, though the list of search records leaves that search out.
+  record that the caller may not list, and did not make, gets `404 SEARCH_RECORD_NOT_FOUND`, with
+  the same message as an id that no record has. Before, another agent of the same person stored a
+  hit on such a record, and a wrong rank's `409` told it whether an item it may see was at that
+  rank. A hit on a search that named a project, or read an issue key directly, that its own maker
+  can no longer see gets the same `404`. A restricted member's hit, at their own sign-in, on their
+  own search that named no project, as from the command bar, is still stored, though the list of
+  search records leaves that search out.
 time: 2026-12-31T08:39:23Z
 custom:
   Issue: INFRA-7181

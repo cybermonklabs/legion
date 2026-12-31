@@ -37,6 +37,7 @@ import {
   hostRecordsFromEntry,
   isTargetedPost,
 } from "@legion/pi-shared/dispatch-user-turn";
+import { LoopSlice } from "@legion/pi-shared/loop-slice";
 import type { PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import { storedFacts, storedTag, stringField } from "@legion/pi-shared/read-once";
 import { confirmSessionSave } from "@legion/pi-shared/subagent-session";
@@ -235,6 +236,27 @@ function push<T>(index: Map<string, T[]>, key: string, value: T): void {
 
 const unavailable = (reason: string) => ({ kind: "unavailable" as const, reason });
 
+const CLOSED = "the session no longer writes the journal of these records";
+
+export interface RecordSlice {
+  readonly spent: boolean;
+  next(): Promise<void>;
+}
+
+export class RecordLoopSlice extends LoopSlice {}
+
+export interface RecordSlicing {
+  readonly slice: () => RecordSlice;
+  readonly yielded: () => void;
+  readonly stopped: () => boolean;
+}
+
+const PACED: RecordSlicing = {
+  slice: () => new RecordLoopSlice(),
+  yielded: () => undefined,
+  stopped: () => false,
+};
+
 export interface JournalSurvey {
   readonly entries: readonly unknown[];
   readonly cards: readonly StoredRow[];
@@ -257,6 +279,8 @@ export interface EntryRecords {
   took(identity: HandledIdentity): void;
   mayOwnLine(identity: HandledIdentity): Promise<HostRead<boolean>>;
   branchMoved(): void;
+  slice(): RecordSlice;
+  appendPart(records: readonly HostRecord[]): Promise<HostWrite>;
 }
 
 interface WrittenBatch {
@@ -264,7 +288,11 @@ interface WrittenBatch {
   row: RowReference | undefined;
 }
 
-export function createEntryRecords(host: RecordHost, manager: SessionManager): EntryRecords {
+export function createEntryRecords(
+  host: RecordHost,
+  manager: SessionManager,
+  slicing: RecordSlicing = PACED
+): EntryRecords {
   const sessionId = manager.getSessionId();
   const binding: Binding = { sessionId, journalId: sessionId };
   const header = manager.getHeader?.();
@@ -372,16 +400,37 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
 
   const isOpen = (): boolean => manager.getSessionId() === binding.sessionId;
 
+  let moves = 0;
   const listAgain = (): void => {
+    moves += 1;
     if (fold !== undefined) fold.leaf = undefined;
   };
 
+  const slice = (): RecordSlice => {
+    const loop = slicing.slice();
+    return {
+      get spent() {
+        return loop.spent;
+      },
+      async next() {
+        slicing.yielded();
+        await loop.next();
+        if (!isOpen() || slicing.stopped()) throw new Error(CLOSED);
+      },
+    };
+  };
+
+  let walking: Promise<void> | undefined;
   const walk = async (address: Binding): Promise<HostRead<Fold>> => {
+    let held: PromiseWithResolvers<void> | undefined;
     try {
-      if (!sameBinding(address, binding) || !isOpen()) {
-        return unavailable("the session no longer writes the journal of these records");
-      }
+      if (!sameBinding(address, binding) || !isOpen()) return unavailable(CLOSED);
       if (manager.isHistoryLoaded?.() === false) await manager.loadHistory?.();
+      while (walking !== undefined) {
+        await walking;
+        if (!isOpen()) return unavailable(CLOSED);
+      }
+      const movedAt = moves;
       const leaf = manager.getLeafId?.();
       if (fold !== undefined && typeof leaf === "string" && leaf === fold.leaf) {
         return fold.failure ?? { kind: "found", value: fold };
@@ -393,16 +442,31 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
         fold.length <= entries.length &&
         (fold.length === 0 || entries[fold.length - 1] === fold.tip);
       const next = grown && fold !== undefined ? fold : start();
+      const pace = slice();
       while (next.length < entries.length && next.failure === undefined) {
+        if (pace.spent) {
+          if (held === undefined) {
+            held = Promise.withResolvers<void>();
+            walking = held.promise;
+          }
+          next.tip = entries[next.length - 1];
+          next.leaf = undefined;
+          await pace.next();
+        }
         step(next, entries[next.length], next.length);
         next.length += 1;
       }
       next.tip = entries[next.length - 1];
-      next.leaf = leaf;
+      next.leaf = moves === movedAt ? leaf : undefined;
       fold = next;
       return next.failure ?? { kind: "found", value: next };
     } catch (error) {
       return unavailable(messageFor(error));
+    } finally {
+      if (held !== undefined) {
+        walking = undefined;
+        held.resolve();
+      }
     }
   };
 
@@ -506,7 +570,8 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
   let initialized = false;
   const prepare = async (
     address: Binding,
-    records: readonly HostRecord[]
+    records: readonly HostRecord[],
+    bare: boolean
   ): Promise<Exclude<HostRead<readonly HostRecord[]>, { kind: "absent" }>> => {
     const walked = await walk(address);
     if (walked.kind !== "found") return unavailable(reasonOf(walked));
@@ -515,17 +580,18 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
     initialized ||=
       view.value.initialization !== undefined ||
       records.some(({ kind }) => kind === "initialization");
-    const batch = initialized
-      ? records
-      : [
-          hostRecord(
-            binding,
-            "initialization",
-            { firstUpgradedAt: 0, checkpoint: { sources: [] } },
-            Date.now()
-          ),
-          ...records,
-        ];
+    const batch =
+      initialized || bare
+        ? records
+        : [
+            hostRecord(
+              binding,
+              "initialization",
+              { firstUpgradedAt: 0, checkpoint: { sources: [] } },
+              Date.now()
+            ),
+            ...records,
+          ];
     const valid = walked.value.projection.prepare(batch);
     return valid.kind === "found" ? { kind: "found", value: batch } : unavailable(reasonOf(valid));
   };
@@ -560,12 +626,14 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
   const write = async (
     address: Binding,
     key: string,
-    records: readonly HostRecord[]
+    records: readonly HostRecord[],
+    bare: boolean
   ): Promise<Exclude<HostRead<WrittenBatch>, { kind: "absent" }>> => {
     const earlier = written.get(key);
     if (earlier !== undefined) return { kind: "found", value: earlier };
-    const prepared = await prepare(address, records);
+    const prepared = await prepare(address, records, bare);
     if (prepared.kind !== "found") return prepared;
+    if (!isOpen() || slicing.stopped()) return unavailable(CLOSED);
     for (const { id } of prepared.value) saving.add(id);
     try {
       host.appendEntry(HOST_RECORD_ENTRY, { records: prepared.value });
@@ -573,7 +641,7 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
       for (const { id } of prepared.value) saving.delete(id);
       return unavailable(messageFor(error));
     }
-    initialized = true;
+    initialized ||= prepared.value.some(({ kind }) => kind === "initialization");
     const batch: WrittenBatch = { records: prepared.value, row: undefined };
     written.set(key, batch);
     return { kind: "found", value: batch };
@@ -661,6 +729,15 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
       ? projectRecords(binding, [...view.value.records.map(({ raw }) => raw), ...unsaved])
       : view;
   };
+  const append = async (
+    address: Binding,
+    records: readonly HostRecord[],
+    bare: boolean
+  ): Promise<HostWrite> => {
+    const key = batchKey(records);
+    const entered = await inTurn(() => write(address, key, records, bare));
+    return entered.kind === "found" ? await saveWritten(address, key, entered.value) : entered;
+  };
 
   const store: ConfirmedHostRecords = {
     ...reader,
@@ -669,18 +746,14 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
       const listed = await effectOf(address, row);
       return listed.kind === "found" ? await savedAs(address, () => listedEffect(row)) : listed;
     },
-    async append(address, records) {
-      const key = batchKey(records);
-      const entered = await inTurn(() => write(address, key, records));
-      return entered.kind === "found" ? await saveWritten(address, key, entered.value) : entered;
-    },
+    append: (address, records) => append(address, records, false),
     async appendIf(address, records, may) {
       const key = batchKey(records);
       const entered = await inTurn(async () => {
         const view = await readWithUnsaved(address);
         if (view.kind !== "found") return unavailable(reasonOf(view));
         if (!may(view.value)) return { kind: "refused" } as const;
-        return await write(address, key, records);
+        return await write(address, key, records, false);
       });
       return entered.kind === "found" ? await saveWritten(address, key, entered.value) : entered;
     },
@@ -697,7 +770,15 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
       const { cards, tagged, olderEntries, used, copiedThrough, olderCopiedThrough } = walked.value;
       return {
         kind: "found",
-        value: { entries, cards, tagged, olderEntries, used, copiedThrough, olderCopiedThrough },
+        value: {
+          entries,
+          cards: [...cards],
+          tagged: [...tagged],
+          olderEntries,
+          used,
+          copiedThrough,
+          olderCopiedThrough,
+        },
       };
     },
     effectOf: (row) => effectOf(binding, row),
@@ -725,6 +806,8 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
       };
     },
     branchMoved: listAgain,
+    slice,
+    appendPart: (records) => append(binding, records, true),
   };
 }
 

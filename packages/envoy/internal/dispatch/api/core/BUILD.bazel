@@ -151,6 +151,8 @@ go_library(
         "duplicates.go",
         "envelope_v2.go",
         "envoy_resolve.go",
+        "event_log_sight.go",
+        "event_names.go",
         "event_trees.go",
         "event_visibility.go",
         "events.go",
@@ -353,6 +355,7 @@ go_library(
         "results_rows.go",
         "results_settled_check.go",
         "results_supersession.go",
+        "results_visibility.go",
         "reviews.go",
         "reviews_mine.go",
         "rewrite_define.go",
@@ -603,6 +606,7 @@ go_library(
         "//packages/envoy/internal/dispatch/webcaps",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/fold",
+        "//packages/envoy/internal/frameprojects",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
@@ -632,6 +636,7 @@ go_test(
     name = "core_test",
     size = "small",  # keep
     srcs = [
+        "actor_origins_test.go",
         "dependency_locks_test.go",
         "event_trees_test.go",
         "going_plan_refusal_test.go",
@@ -649,6 +654,7 @@ go_test(
     embed = [":core"],
     deps = [
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/goingplan",
