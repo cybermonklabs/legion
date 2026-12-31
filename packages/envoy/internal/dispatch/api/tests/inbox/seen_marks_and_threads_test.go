@@ -472,7 +472,7 @@ func TestTheMarksListLeavesOutEveryKindOfMarkOnWhatItsCallerCannotRead(t *testin
 	rig.makePrivate(t)
 	require := func(rig seenRig, when string, projects ...string) {
 		t.Helper()
-		read := func(query string, want []string) {
+		list := func(query string) ([]string, int) {
 			t.Helper()
 			response := rig.send(t, http.MethodGet, "/api/v2/me/marks?"+query, nil)
 			if response.Code != http.StatusOK {
@@ -484,14 +484,29 @@ func TestTheMarksListLeavesOutEveryKindOfMarkOnWhatItsCallerCannotRead(t *testin
 				} `json:"items"`
 				Total int `json:"total"`
 			}](t, response)
-			got := []string{}
+			ids := []string{}
 			for _, item := range page.Items {
-				got = append(got, item.ID)
+				ids = append(ids, item.ID)
+			}
+			return ids, page.Total
+		}
+		read := func(query string, want []string) {
+			t.Helper()
+			got, total := list(query)
+			paged := []string{}
+			for offset := range len(want) + 1 {
+				one, of := list(query + "&limit=1&offset=" + strconv.Itoa(offset))
+				if paged = append(paged, one...); of != len(want) {
+					t.Errorf("%s, GET /api/v2/me/marks?%s counts %d in the page from %d on, want %d", when, query, of, offset, len(want))
+				}
+			}
+			if !slices.Equal(paged, got) {
+				t.Errorf("%s, GET /api/v2/me/marks?%s names %v in pages of one, and %v at once", when, query, paged, got)
 			}
 			slices.Sort(got)
 			want = slices.Sorted(slices.Values(want))
-			if !slices.Equal(got, want) || page.Total != len(want) {
-				t.Errorf("%s, GET /api/v2/me/marks?%s names %v, total %d, want %v", when, query, got, page.Total, want)
+			if !slices.Equal(got, want) || total != len(want) {
+				t.Errorf("%s, GET /api/v2/me/marks?%s names %v, total %d, want %v", when, query, got, total, want)
 			}
 		}
 		var all, everyID []string
