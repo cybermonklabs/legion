@@ -1067,6 +1067,7 @@ export class Model {
     const loud = failure && !this.#silent();
     const formed = this.#reader.end !== undefined;
     const end = formed && this.#reader.failure?.restart !== 0;
+    const ended = end && pages !== undefined && rows >= pages.rows.length;
     const details = this.setup.form === DETAILS;
     const control = details ? "the margin" : "the header's control";
     const pressing = this.#reader.press !== undefined && !this.#reader.press.gone;
@@ -1166,11 +1167,11 @@ export class Model {
       fail("header", `the header's Show more names ${observed.more.left}`);
     }
 
-    if (details && observed.open && pages !== undefined && !end && !loud) {
+    if (details && observed.open && pages !== undefined && !ended && !loud) {
       if (answered !== undefined && answered > rows) {
         if (observed.more?.left !== answered - rows) {
           fail(
-            formed || this.#reader.lifted ? "I10" : "I4",
+            (formed && !end) || this.#reader.lifted ? "I10" : "I4",
             `the answered count ${answered} less the ${rows} rows drawn is ${answered - rows}, and Show more ${observed.more === undefined ? "is not drawn" : `names ${observed.more.left ?? "no number"}`}`
           );
         }
@@ -1218,14 +1219,7 @@ export class Model {
         fail("I8", `the answered first-page read #${firstPage} is followed by no count read`);
     }
 
-    if (
-      details &&
-      observed.open &&
-      end &&
-      pages !== undefined &&
-      rows >= pages.rows.length &&
-      observed.more !== undefined
-    ) {
+    if (details && observed.open && ended && observed.more !== undefined) {
       fail(
         "I10",
         `after the read again ended the control, Show more stands again (${observed.more.left ?? "no number"}) with ${rows} rows drawn and no later answer that differs`
@@ -1247,7 +1241,7 @@ export class Model {
       }
     }
 
-    if (details && observed.open && pages !== undefined && !end && !loud) {
+    if (details && observed.open && pages !== undefined && !ended && !loud) {
       const follows = pages.rows.length > rows || pages.follows;
       const again = this.#mayMissARow(pages);
       const above = answered !== undefined && answered > rows;

@@ -290,7 +290,7 @@ function leftOf(
     pages !== undefined &&
     listed !== undefined &&
     listed > rows &&
-    !endHolds(state, pages, count)
+    (rows < heldRows(pages) || !endHolds(state, pages, count))
     ? listed - rows
     : undefined;
 }
