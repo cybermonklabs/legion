@@ -110,7 +110,10 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		return relayAttemptState{}, err
 	}
 
-	state := relayAttemptState{claim: AttemptClaim{attempt: attempt.Attempt, claimedAt: renewed}, firstTried: firstTried}
+	state := relayAttemptState{
+		claim: AttemptClaim{attempt: attempt.Attempt, claimedAt: renewed}, firstTried: firstTried,
+		foundNobody: attempt.ResolveError != nil && attempt.SessionID == nil && (routeRole(intent.Target) == "" || c.S.Deps.RoleSender == nil),
+	}
 	switch {
 	case commentDeleted:
 		state.refuseReason = deletedPostDeliveryError
@@ -119,7 +122,7 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	case documentGone:
 		state.refuseReason = undeliverableDocumentGone
 	case deliveredLater:
-		state.refuseReason = mentionSupersededText(state.firstTried == nil)
+		state.refuseReason = mentionSupersededText(state.nothingLeft(c.Intent))
 		c.superseded = true
 	}
 	return state, nil
