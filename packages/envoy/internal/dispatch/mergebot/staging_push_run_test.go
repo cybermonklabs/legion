@@ -106,6 +106,7 @@ func TestStagingPushRunACancelledJobCountsInACancelledRun(t *testing.T) {
 		r.g.jobs[run] = append(pushRedJobs(), mergebot.RunJob{Name: "stopped sibling", HeadSHA: "sha", Status: "completed", Conclusion: "cancelled"})
 		r.g.failures[run] = mergebot.RunFailures{Jobs: failureEntries(file), Cancelled: true}
 	}
+	r.step(t)
 	for i := 0; i < 8 && r.first(t).Verdict == ""; i++ {
 		r.step(t)
 	}
