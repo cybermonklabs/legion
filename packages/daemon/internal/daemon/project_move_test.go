@@ -933,8 +933,6 @@ func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 	},
 		idleRigSeed{name: "tree", roles: []claim.Role{claim.RoleImplementer, claim.RoleArchitect}},
 		idleRigSeed{name: "worker", roles: []claim.Role{claim.RoleImplementer}},
-		// A root architect whose issue's task its owner runs, as a plan gives a step to its owner: the move back must
-		// start it once and leave it that task.
 		idleRigSeed{name: "lead", roles: []claim.Role{claim.RoleArchitect}},
 	)
 	legion := buildLegion(t)
@@ -1118,8 +1116,6 @@ func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 	if !nativeReturned(now) {
 		t.Errorf("after boot 2, native launches = %+v, want new live bindings for the original claims and sessions: %+v", secondLaunchReads, initialLaunches)
 	}
-	// The root architect that owns its issue's task keeps the task's custody through the move back. The release closed
-	// and reopened the task, so the boot's roster took it again: a new attempt, linked to the first, on the architect.
 	dispatchAPI := dispatch.New(rig.cfg.DispatchURL, api.DaemonAPIVersion(), nil, dispatch.Logs(quietLogger()))
 	movedStarts := rig.agents.processStarts()[len(beforeMove):]
 	owners := 0
