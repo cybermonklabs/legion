@@ -3,7 +3,8 @@ import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, useLayoutEffect, useRef } from "react";
+import { MemoryRouter } from "react-router-dom";
 
 import { stubFailedCopy } from "../../__tests__/clipboard";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
@@ -20,6 +21,7 @@ import { answerSends } from "../../__tests__/send-answers";
 import { sentRequest } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, type WriteBounds, type WriteMethod } from "../../api/client";
+import { useFocusAfterPress } from "../../components/press-focus";
 import { composerSend, heldSends } from "../conversation/held-sends";
 import { saveCommentEdit } from "../conversation/send-request";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -311,11 +313,31 @@ function ShellPage({ elsewhere }: { readonly elsewhere: boolean }): ReactNode {
   );
 }
 
-function mountOnPage(): { dropElsewhere: () => void; unmount: () => void; writes: Writes } {
+function PressRule(): null {
+  const main = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    main.current = document.getElementById("main-content");
+  });
+  useFocusAfterPress(main);
+  return null;
+}
+
+function mountOnPage({ pressRule = false }: { readonly pressRule?: boolean } = {}): {
+  dropElsewhere: () => void;
+  unmount: () => void;
+  writes: Writes;
+} {
   const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    <QueryClientProvider client={client}>
+      {children}
+      {pressRule ? (
+        <MemoryRouter>
+          <PressRule />
+        </MemoryRouter>
+      ) : null}
+    </QueryClientProvider>
   );
   const view = render(<ShellPage elsewhere />, { wrapper });
   return {
@@ -641,49 +663,47 @@ for (const beside of [true, false]) {
   });
 }
 
-test("a Discard pressed by keyboard hands the focus on though a change clicked before it went by itself meanwhile", async () => {
-  const user = userEvent.setup();
-  const stopBlurring = emulateChromiumFocusFixup();
-  const { unmount, writes } = mountOnPage();
-  try {
-    act(() => {
-      void writes
-        .run({
-          detail: { text: "My title" },
-          kind: draftedWrite,
-          label: ONE,
-          method: "PATCH",
-          presentation: "indicator",
-          write: () =>
-            Promise.reject(
-              new ApiError(409, { code: "PRIORITY_CHANGED", error: "the title was written" })
-            ),
-        })
-        .catch(() => undefined);
-    });
-    indicatorWrite(writes, TWO, "PATCH", () => Promise.reject(verdict));
-    await settle();
-    const indicator = screen.getByTestId("pending-writes");
-    const line = within(indicator).getByText(new RegExp(`^Not saved: ${TWO}`));
-    const discard = within(line.closest("li") as HTMLElement).getByRole("button", {
-      name: "Discard",
-    });
-    await user.click(within(indicator).getByRole("button", { name: "Copy your text" }));
-    for (let tabs = 0; tabs < 3; tabs += 1) await user.tab();
-    expect(discard).toHaveFocus();
-    act(() => writes.discard(writes.rows().find(({ label }) => label === ONE)?.id ?? 0));
-    await settle();
-    expect(discard).toHaveFocus();
+for (const press of ["Retry", "Discard"] as const) {
+  test(`a ${press} pressed by keyboard hands the focus on after a clicked Stop trying of another change went with its answer`, async () => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const stopBlurring = emulateChromiumFocusFixup();
+    const { unmount, writes } = mountOnPage({ pressRule: true });
+    const late = Promise.withResolvers<never>();
+    const again = Promise.withResolvers<never>();
+    try {
+      let tries = 0;
+      indicatorWrite(writes, ONE, "PATCH", () => late.promise);
+      indicatorWrite(writes, TWO, "PATCH", () => {
+        tries += 1;
+        return tries === 1 ? Promise.reject(verdict) : again.promise;
+      });
+      await settle();
+      await jump(SEND_DEADLINE_MS);
+      const stop = screen.getByRole("button", { name: "Stop trying" });
+      const line = screen.getByText(new RegExp(`^Not saved: ${TWO}`));
+      const pressed = within(line.closest("li") as HTMLElement).getByRole("button", {
+        name: press,
+      });
+      await user.click(stop);
+      for (let tabs = press === "Retry" ? 1 : 2; tabs > 0; tabs -= 1) await user.tab();
+      late.reject(refusal);
+      await settle();
+      expect(stop).not.toBeInTheDocument();
+      expect(pressed).toHaveFocus();
 
-    await user.keyboard("{Enter}");
-    await settle();
-    expect(discard).not.toBeInTheDocument();
-    expect(document.getElementById("main-content")).toHaveFocus();
-  } finally {
-    unmount();
-    stopBlurring();
-  }
-});
+      await tick(1_000);
+      await user.keyboard("{Enter}");
+      await tick(1_000, 100);
+      expect(pressed).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus();
+    } finally {
+      unmount();
+      stopBlurring();
+      realClock();
+    }
+  });
+}
 
 async function onPageOnFakeClock(
   body: (user: UserEvent, writes: Writes) => Promise<void>
