@@ -283,6 +283,8 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   - A migration raises the store's `version` and moves no `creatable_since` or `issue_tree_creatable_since` to stage an element.
     A server of the release before serves those numbers at its own version, and it closes every open document connection where what it serves changes, so a moved number cuts off whoever types while `envoy-dispatch migrate` runs.
     `TestThisTreesMigrationsLeaveThePreviousReleasesDocumentConnectionsOpen` runs the previous release with an open document beside this build's migrations.
+    A migration that writes a block type also runs without announcing it to the servers that still run (`quietTypeMigrations` in `store/quiet_types.go`): the release in production can be older than the previous one, and one announcement makes its servers read what every migration since has written.
+    `TestTheMigrationsAfterTheReleaseBeforeAnnounceNoChangedType` is red for a new one that is not named there.
 
   - If the newest block-schema migration is `20261222142100`, its down file and deletion of its `schema_migrations` row run in one transaction to restore schema 21 without deleting nodes or tuples.
     Do not use that procedure after `20261224021908`: its `component` and `conclusion` remain at version 23, which the schema reader takes as the maximum.
@@ -290,6 +292,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   - This build serves and creates manifest version 26.
     A `plan_task`'s `fixes_defect` names the UUID of a defect report and is readable from version 24.
     Its `role`, `agent` and `model` are readable from version 25.
+    This build creates none of them, nor `attests`: `legion-envoy-v59.3.0` creates none, and its open pages would be read-only beside a server that does.
     Each field's `since` prevents an older build from issuing a writable document that would drop the field on an edit.
 
   - An image's `link` and `linkTitle` are read and created from version 26, with no version that only reads them, so every document editor is read-only while a process of 25 serves beside one of 26.

@@ -143,3 +143,59 @@ func encodeSchema(t *testing.T, value pmdoc.BlockSchema) []byte {
 	}
 	return text
 }
+
+// The store creates plan_task's role, agent, model, fixes_defect and attests from version 25, as
+// the migrations of legion-envoy-v62.8.0 left it. This build serves its own numbers and creates none
+// of them.
+//
+//nolint:paralleltest // it installs pmdoc's process-wide block schema.
+func TestThisBuildCreatesByItsOwnNumbersFromTheStoreOfAnEarlierBuild(t *testing.T) {
+	ctx := context.Background()
+	pool := storetest.Open(t).Pool
+	own := string(pmdoc.SchemaJSON())
+	pmdoctest.UseBlockSchema(t, decodeSchema(t, pmdoc.SchemaJSON()))
+	stored, err := Read(ctx, pool)
+	if err != nil {
+		t.Fatalf("read the store's schema: %v", err)
+	}
+	fields := []string{"role", "agent", "model", "fixes_defect", "attests"}
+	creations := func(schema pmdoc.BlockSchema) map[string]int {
+		held := map[string]int{}
+		for _, typ := range schema.Types {
+			if typ.Name != "plan_task" {
+				continue
+			}
+			for _, field := range fields {
+				held[field] = typ.Attributes.Get(field).CreatableSince
+			}
+		}
+		return held
+	}
+	for field, since := range creations(stored) {
+		if since != 25 {
+			t.Errorf("the store creates plan_task.%s from %d, want 25", field, since)
+		}
+	}
+	if err := InstallFromStore(ctx, pool); err != nil {
+		t.Fatalf("install the store's schema: %v", err)
+	}
+	for field, since := range creations(decodeSchema(t, pmdoc.SchemaJSON())) {
+		if since != 27 {
+			t.Errorf("this build serves plan_task.%s as created from %d, want 27", field, since)
+		}
+	}
+	served, err := json.Marshal(decodeSchema(t, pmdoc.SchemaJSON()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wanted, err := json.Marshal(decodeSchema(t, []byte(own)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(served) != string(wanted) {
+		t.Errorf("from the store this build serves\n%s\nwant its own manifest\n%s", served, wanted)
+	}
+	if version, creatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(); version != 26 || creatable != 26 {
+		t.Errorf("this build serves schema version %d and creates up to %d, want 26 and 26", version, creatable)
+	}
+}

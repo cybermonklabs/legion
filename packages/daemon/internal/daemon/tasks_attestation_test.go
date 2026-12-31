@@ -545,7 +545,7 @@ func newAttestationRig(t *testing.T) (*tasksRig, *dispatch.HTTPClient) {
 		}
 		routes.ServeHTTP(w, req)
 	}})
-	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: nats, github: r.githubURL})
+	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: nats, github: r.githubURL, env: createsStaged})
 	r.ownerStepsRig = seededOwnerStepsRig(t, proof, board, 1, config.Project{}, nil)
 	r.cfg.DispatchTokenBroker = true
 	r.cfg.DispatchTokenFile = ""
