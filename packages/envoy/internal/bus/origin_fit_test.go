@@ -53,7 +53,7 @@ func TestACopyLosesItsOriginOnlyWhereThatHeaderAloneIsTooLarge(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			header := nats.Header{nats.MsgIdHdr: {msgID}, native.HeaderOriginSubject: {row.origin}}
-			fitted, dropped, err := fitHeader(row.data, header, row.item, maxPayload)
+			fitted, dropped, err := fitHeader(row.data, header, row.item, maxPayload, false)
 			var refused *OriginTooLargeError
 			got := keeps
 			switch {
@@ -98,7 +98,7 @@ func TestKeptIdentityOverflowDoesNotHideAnOversizedBody(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			fitted, dropped, err := fitHeader(row.data, header, contracts.Envelope{}, limit)
+			fitted, dropped, err := fitHeader(row.data, header, contracts.Envelope{}, limit, false)
 			var metadata *KeptMetadataTooLargeError
 			if !errors.Is(err, ErrTooLarge) || errors.As(err, &metadata) != row.metadata || dropped {
 				t.Fatalf("copy refusal = %v, dropped %t; want metadata-only %t", err, dropped, row.metadata)
@@ -124,6 +124,33 @@ func TestRequiredKeptIdentityCountsThePhysicalHeaderBlockLimit(t *testing.T) {
 		}
 		if over == 1 && (!errors.Is(err, ErrTooLarge) || !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "65536")) {
 			t.Fatalf("header overflow lost typed refusal or actual byte count: %v", err)
+		}
+	}
+}
+
+func TestPublisherOriginSurvivesTheEnabledSourceRule(t *testing.T) {
+	t.Parallel()
+	const limit = 4096
+	const origin = "envoy.roles.v1.send.dispatch.caller"
+	header := nats.Header{nats.MsgIdHdr: {"source-rule-fit"}, native.HeaderOriginSubject: {origin}}
+	data := int64(limit - MessageBytes(&nats.Msg{Header: header}) + 1)
+	for _, on := range []bool{false, true} {
+		for _, source := range []string{"agent", "dispatch", "github", "envoy"} {
+			t.Run(source+map[bool]string{false: "-off", true: "-on"}[on], func(t *testing.T) {
+				t.Parallel()
+				item := contracts.Envelope{Topic: "notifications.role.fit", Source: source}
+				fitted, dropped, err := fitHeader(data, header, item, limit, on)
+				wantRefusal := on && source != "agent"
+				if got := errors.Is(err, ErrTooLarge); got != wantRefusal {
+					t.Fatalf("rule %t source %s: %v, want too-large refusal %t", on, source, err, wantRefusal)
+				}
+				if dropped == wantRefusal || fitted.Get(native.HeaderOriginSubject) == "" && wantRefusal {
+					t.Errorf("rule %t source %s dropped %t, origin %q", on, source, dropped, fitted.Get(native.HeaderOriginSubject))
+				}
+				if header.Get(native.HeaderOriginSubject) != origin {
+					t.Error("fitting changed the caller's header")
+				}
+			})
 		}
 	}
 }

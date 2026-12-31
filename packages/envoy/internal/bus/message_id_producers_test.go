@@ -216,7 +216,7 @@ func TestKeyedWritersEncodeCanonicalLookingLogicalIDsAndKeepExceptionsUnidentifi
 	ctx := testwait.Context(t)
 	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "body"}, "notifications.dispatch.independent", "dispatch-independent")
 	independent := storageIDPrefix + strings.Repeat("a", 64)
-	ack, err := client.publishStoredEnvelopeAs(ctx, item.Topic, item, physicalMessageID(independent), nil, nil)
+	ack, err := client.publishStoredEnvelopeAs(ctx, item.Topic, item, physicalMessageID(independent), nil, nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,11 +237,11 @@ func TestKeyedWritersEncodeCanonicalLookingLogicalIDsAndKeepExceptionsUnidentifi
 	if _, err := client.JS().UpdateStream(&info.Config, nats.Context(ctx)); err != nil {
 		t.Fatal(err)
 	}
-	one, err := client.PublishAckOn(ctx, item, true)
+	one, err := client.PublishAckOn(ctx, item, StoredMsgID(item), true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	two, err := client.PublishAckOn(ctx, item, true)
+	two, err := client.PublishAckOn(ctx, item, StoredMsgID(item), true)
 	if err != nil || two.Duplicate || one.Sequence == two.Sequence {
 		t.Fatalf("empty exception identity gained deduplication: %+v, %+v, %v", one, two, err)
 	}

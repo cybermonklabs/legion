@@ -55,6 +55,6 @@ func (c *Client) PublishOwnNotice(ctx context.Context, subject string, notice co
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
 		return subjectNotDeployed(subject)
 	}
-	_, err := c.publishStoredEnvelopeAs(ctx, subject, notice, physicalMessageID(msgID), nil, nil)
+	_, err := c.publishStoredEnvelopeAs(ctx, subject, notice, physicalMessageID(msgID), nil, nil, 0)
 	return err
 }
