@@ -73,9 +73,7 @@ test.each([
 test("a reply to several agents reads as the newest attempt at each that is not sent, and names the agent of a failed one", () => {
   const failed = { error: "no holder for role", state: "failed" } as const;
   const other = "role:planner";
-  expect(wordsOf(reply(failed, { target: other }))).toBe(
-    `${TARGET}: Failed: no holder for role`
-  );
+  expect(wordsOf(reply(failed, { target: other }))).toBe(`${TARGET}: Failed: no holder for role`);
   expect(wordsOf(reply(failed, { state: "pending", target: other }))).toBe(
     `${TARGET}: Failed: no holder for role · Sending to ${other} (Send)`
   );

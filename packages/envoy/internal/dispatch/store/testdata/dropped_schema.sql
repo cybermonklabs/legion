@@ -113,6 +113,7 @@ as $function$
   select a.id::text, a.project_key, a.created_by ->> 'kind'
     from owner o join public.artifacts a on a.id = o.artifact_id
    where p_kind = 'document_block' and a.kind = 'doc' and a.project_key is not null
+     and not exists (select 1 from public.artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
   union all
   select c.id::text, coalesce(i.project_key, a.project_key), c.author ->> 'kind'
     from owner o join public.comments c on c.id = o.item_id
@@ -120,6 +121,7 @@ as $function$
     left join public.artifacts a on a.id = c.artifact_id
    where p_kind = 'comment_block' and o.key = 'comment/' || c.id::text
      and coalesce(i.project_key, a.project_key) is not null and c.deleted_at is null
+     and (c.author ->> 'kind' = 'system' and c.author ->> 'id' = 'parent-status-rule') is not true
   union all
   select k.id::text, coalesce(i.project_key, a.project_key), k.author ->> 'kind'
     from owner o join public.asks k on k.id = o.item_id
@@ -132,6 +134,7 @@ $function$;
 create or replace function meaning_vectors_owner_changed()
  returns trigger
  language plpgsql
+ security definer set search_path = pg_catalog, public, pg_temp
 as $function$
 declare
   v_id text;
@@ -142,8 +145,11 @@ declare
   v_new_project text;
   r record;
 begin
+  if tg_op = 'DELETE' then
+    return null;
+  end if;
   if tg_table_name = 'issues' then
-    v_issue := case when tg_op = 'DELETE' then old.key else new.key end;
+    v_issue := new.key;
     if tg_op = 'INSERT' then
       perform public.meaning_vectors_queue_owner_if_source('issue', v_issue);
       return null;
@@ -157,14 +163,14 @@ begin
     end loop;
     return null;
   elsif tg_table_name = 'artifacts' then
-    v_artifact := case when tg_op = 'DELETE' then old.id else new.id end;
+    v_artifact := new.id;
     if tg_op = 'INSERT' then
       perform public.meaning_vectors_queue_owner_if_source('document_block', v_artifact::text);
       return null;
     else
       perform public.meaning_vectors_sync_owner('document_block', v_artifact::text);
     end if;
-    if tg_op = 'UPDATE' and old.project_key is not distinct from new.project_key then return null; end if;
+    if old.project_key is not distinct from new.project_key then return null; end if;
     for r in select c.id from public.comments c left join public.issues i on i.key = c.issue_key
               where c.artifact_id = v_artifact and i.project_key is null loop
       perform public.meaning_vectors_sync_owner('comment_block', 'comment/' || r.id::text);
@@ -176,11 +182,12 @@ begin
     end loop;
     return null;
   end if;
-  v_id := case when tg_op = 'DELETE' then old.id::text else new.id::text end;
+  v_id := new.id::text;
   case tg_table_name
     when 'comments' then
       v_kind := 'comment_block'; v_id := 'comment/' || v_id;
       if tg_op = 'UPDATE' then
+        if old.deleted_at is null and new.deleted_at is not null then return null; end if;
         select case when old.deleted_at is null then coalesce(
           (select i.project_key from public.issues i where i.key = old.issue_key),
           (select a.project_key from public.artifacts a where a.id = old.artifact_id)) end,
@@ -209,9 +216,46 @@ begin
 end;
 $function$;
 
+create or replace function meaning_vectors_owner_hidden()
+ returns trigger
+ language plpgsql
+ security definer set search_path = pg_catalog, public, pg_temp
+as $function$
+declare
+  v_project text;
+  v_found boolean;
+begin
+  case tg_table_name
+    when 'issues' then
+      if old.project_key is not null then
+        perform public.meaning_vectors_delete_copies(old.project_key, 'issue', array[old.key], array[old.key]);
+      end if;
+    when 'artifacts' then
+      if old.kind = 'doc' and old.project_key is not null then
+        perform public.meaning_vectors_delete_copies(old.project_key, 'document_block', array[old.id::text], array[old.id::text]);
+      end if;
+    when 'comments' then
+      select coalesce(i.project_key, a.project_key), i.key is not null or a.id is not null into v_project, v_found
+        from (select) s left join public.issues i on i.key = old.issue_key left join public.artifacts a on a.id = old.artifact_id;
+      if v_project is not null or not v_found then
+        perform public.meaning_vectors_delete_copies(v_project, 'comment_block', array[old.id::text], array['comment/' || old.id::text]);
+      end if;
+    when 'asks' then
+      select coalesce(i.project_key, a.project_key), i.key is not null or a.id is not null into v_project, v_found
+        from (select) s left join public.issues i on i.key = old.issue_key
+        left join public.artifacts a on a.id = coalesce(old.artifact_id, old.block_artifact_id);
+      if v_project is not null or not v_found then
+        perform public.meaning_vectors_delete_copies(v_project, 'ask_part', array[old.id::text], array['ask/' || old.id::text]);
+      end if;
+  end case;
+  return null;
+end;
+$function$;
+
 create or replace function item_blocks_owe()
  returns trigger
  language plpgsql
+ security definer set search_path = pg_catalog, public, pg_temp
 as $function$
 begin
   if tg_argv[0] = 'comment' then
@@ -230,6 +274,7 @@ $function$;
 create or replace function graph_nodes_question_revisions()
  returns trigger
  language plpgsql
+ security definer set search_path = pg_catalog, public, pg_temp
 as $function$
 declare
   kinds text[];
@@ -276,6 +321,7 @@ end $function$;
 create or replace function refs_decisions_forms_relay()
  returns trigger
  language plpgsql
+ security definer set search_path = pg_catalog, public, pg_temp
 as $function$
 begin
   insert into refs_decisions_forms_owed (kind, id)
@@ -295,6 +341,7 @@ $function$;
 create or replace function refs_result_forms_relay()
  returns trigger
  language plpgsql
+ security definer set search_path = pg_catalog, public, pg_temp
 as $function$
 begin
   insert into refs_result_forms_owed (kind, id)
@@ -314,6 +361,7 @@ $function$;
 create or replace function refs_store_forms_relay()
  returns trigger
  language plpgsql
+ security definer set search_path = pg_catalog, public, pg_temp
 as $function$
 begin
   insert into refs_store_forms_owed (kind, id)
@@ -333,6 +381,7 @@ $function$;
 create or replace function refs_one_source_relay()
  returns trigger
  language plpgsql
+ security definer set search_path = pg_catalog, public, pg_temp
 as $function$
 begin
   insert into refs_one_source_owed (kind, id)
@@ -352,6 +401,7 @@ $function$;
 create or replace function comment_list_mark_document(document uuid, spec_of text)
  returns void
  language plpgsql
+ security definer set search_path = pg_catalog, public, pg_temp
 as $function$
 begin
   perform public.comment_list_mark_scope(array(

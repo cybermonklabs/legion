@@ -109,7 +109,10 @@ export function useDraftsNotKept(): readonly NotKeptReason[] {
 }
 
 const RENAMED_BOXES = [
-  { from: `${ENTRY_PREFIX}unsent:["threads-message",`, to: `${ENTRY_PREFIX}unsent:["threads-reply",` },
+  {
+    from: `${ENTRY_PREFIX}unsent:["threads-message",`,
+    to: `${ENTRY_PREFIX}unsent:["threads-reply",`,
+  },
 ] as const;
 
 function renameOlderBoxes(storage: Storage): void {

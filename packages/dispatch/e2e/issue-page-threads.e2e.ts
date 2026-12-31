@@ -2535,10 +2535,9 @@ test("an opened record drawn again after the shell's fallback keeps the focus on
       await gotoIssue(page, address);
       await expectThreadsDrawn(page, address);
       await recordEntry(page, message).getByRole("button", { exact: true, name: REPLY }).focus();
-      expect(
-        await focusInside(recordEntry(page, message)),
-        "the entry's Reply took no focus"
-      ).toBe(true);
+      expect(await focusInside(recordEntry(page, message)), "the entry's Reply took no focus").toBe(
+        true
+      );
 
       await page
         .getByTestId("icon-rail")

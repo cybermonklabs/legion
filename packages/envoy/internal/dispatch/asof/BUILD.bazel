@@ -44,6 +44,7 @@ go_test(
         "decorator_test.go",
         "direct_posts_shadow_test.go",
         "events_shadow_test.go",
+        "import_test.go",
         "indexes_test.go",
         "issue_needs_test.go",
         "moved_posts_shadow_test.go",

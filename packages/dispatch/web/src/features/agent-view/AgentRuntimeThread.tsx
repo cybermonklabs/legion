@@ -54,6 +54,7 @@ import { queuedLineEnd, sendStatusMarks } from "./send-status";
 import { type SendTake, sendTakes } from "./send-takes";
 import { acceptWindowEnd } from "./send-window";
 import { shellCommandContent } from "./shell-output-part";
+import { RememberedSubagents } from "./subagent-memory";
 import type { LineHold } from "./use-live-follow";
 import {
   placeSendRows,
@@ -552,7 +553,7 @@ export function AgentRuntimeThread({
   streamStatus: AgentStreamStatus;
   viewer: string | undefined;
 }): ReactNode {
-  const { messages: streamedMessages, results } = conversation;
+  const { messages: streamedMessages, rememberedSubagents, results } = conversation;
   const storedRows = useMemo(() => (stored ?? []).flatMap(rowPosts), [stored]);
   const stream = useMemo(
     () => toThreadMessages({ messages: streamedMessages, results }),
@@ -723,39 +724,41 @@ export function AgentRuntimeThread({
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      <AgentThread
-        activity={conversation}
-        activityShown={activityShown}
-        commands={commands}
-        composer={runtime.thread.composer}
-        contentIds={contentIds}
-        earlierIds={earlierIds}
-        earlierTurns={history.control}
-        empty={empty}
-        firstScreenReady={firstScreenReady}
-        front={front}
-        gapControls={gapControls}
-        held={sendDisabled}
-        historyPages={history.pages + (revealed === undefined ? 0 : 1)}
-        initialPlace={initialPlace}
-        lineHold={lineHold}
-        modes={modes}
-        notice={notice}
-        onPickMode={onPickMode}
-        onPlace={onPlace}
-        ownSendCount={ownSendCount}
-        placeholder={placeholder}
-        replayCount={replayCount}
-        resetKey={resetKey}
-        sendAgain={sendAgain}
-        sends={sends}
-        pictureReports={pictureReports}
-        sessionId={sessionId}
-        showRest={showRest}
-        stop={stop}
-        storedPending={storedPending}
-        submittedAt={submittedAt}
-      />
+      <RememberedSubagents.Provider value={rememberedSubagents}>
+        <AgentThread
+          activity={conversation}
+          activityShown={activityShown}
+          commands={commands}
+          composer={runtime.thread.composer}
+          contentIds={contentIds}
+          earlierIds={earlierIds}
+          earlierTurns={history.control}
+          empty={empty}
+          firstScreenReady={firstScreenReady}
+          front={front}
+          gapControls={gapControls}
+          held={sendDisabled}
+          historyPages={history.pages + (revealed === undefined ? 0 : 1)}
+          initialPlace={initialPlace}
+          lineHold={lineHold}
+          modes={modes}
+          notice={notice}
+          onPickMode={onPickMode}
+          onPlace={onPlace}
+          ownSendCount={ownSendCount}
+          placeholder={placeholder}
+          replayCount={replayCount}
+          resetKey={resetKey}
+          sendAgain={sendAgain}
+          sends={sends}
+          pictureReports={pictureReports}
+          sessionId={sessionId}
+          showRest={showRest}
+          stop={stop}
+          storedPending={storedPending}
+          submittedAt={submittedAt}
+        />
+      </RememberedSubagents.Provider>
     </AssistantRuntimeProvider>
   );
 }

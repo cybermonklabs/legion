@@ -407,7 +407,7 @@ want_value G5 "every session a sent or queued attempt reached is a node ($taken_
 want_value G5 "a session no projected row names is no node of this writer's" 0 \
   "select count(*) from graph_nodes where kind = 'session' and id = '$loose_session'"
 
-request "person:$person" POST "/api/v1/me/agent-tokens" \
+request "person:$person" POST "/api/v2/me/agent-tokens" \
   "$(jq -cn --arg n "graph-store $stamp" '{name: $n}')"
 want_status 201 G6 "mint a personal token for $person"
 person_token="$(jq -er '.token' "$work/body")" || fail G6 "mint a personal token" "no token: $(body)"
@@ -427,7 +427,7 @@ want_status 200 G6 "read $person's page after the token's write"
 expect G6 "what that token wrote is on no person's page" "0" \
   --arg id "$claimed_comment" '[.rows[] | select(.id == $id)] | length'
 
-request "person:$twin" POST "/api/v1/me/agent-tokens" \
+request "person:$twin" POST "/api/v2/me/agent-tokens" \
   "$(jq -cn --arg n "graph-store twin $stamp" '{name: $n}')"
 want_status 201 G7 "mint a personal token for $twin"
 twin_token="$(jq -er '.token' "$work/body")" || fail G7 "mint a personal token" "no token: $(body)"

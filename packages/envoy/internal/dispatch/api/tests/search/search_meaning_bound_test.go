@@ -662,16 +662,23 @@ func requireTheFallbacksCallerReported(t *testing.T, hedgeAfter time.Duration) {
 		if record.Status != status || written != httpStatus {
 			t.Errorf("the search of %s records %s and the HTTP status %d, want %s and %d", words, record.Status, written, status, httpStatus)
 		}
+		fallbackParts := []string{"bm25_read", core.SearchStepCountForTest, core.SearchStepPageForTest}
 		var last []core.SearchStepForTest
-		for _, step := range record.Steps[max(0, len(record.Steps)-2):] {
-			last = append(last, core.SearchStepForTest{Name: step.Name, Outcome: step.Outcome})
+		for _, step := range slices.Backward(record.Steps) {
+			if len(last) == 1 && slices.Contains(fallbackParts, step.Name) {
+				continue
+			}
+			if last = append(last, core.SearchStepForTest{Name: step.Name, Outcome: step.Outcome}); len(last) == 2 {
+				break
+			}
 		}
+		slices.Reverse(last)
 		want := []core.SearchStepForTest{
 			{Name: core.SearchStepStatementForTest, Outcome: core.SearchOutcomeTimedOutForTest},
 			{Name: core.SearchStepKeywordFallbackForTest, Outcome: status},
 		}
 		if !slices.EqualFunc(last, want, func(a, b core.SearchStepForTest) bool { return a.Name == b.Name && a.Outcome == b.Outcome }) {
-			t.Errorf("the search of %s ends with the steps %+v, want %+v", words, last, want)
+			t.Errorf("the search of %s ends with the steps %+v beside the fallback's parts, want %+v; all steps: %+v", words, last, want, record.Steps)
 		}
 	}
 
@@ -1945,7 +1952,10 @@ func TestAHedgedSearchGivesItsKeywordStatementTheSecondsTheFallbackAfterTheBound
 //
 // A meaning statement its bound ends is followed by one keyword statement, which starts only once
 // the meaning statement has ended, under the 1 s of the fallback after the bound
-// (searchTimeoutFallbackBudget), and whose hits are answered marked meaning_timeout.
+// (searchTimeoutFallbackBudget), and whose hits are answered marked meaning_timeout. So is that of a
+// search on a hedged server that asks for the vector arms (meaningVectorArmsHeader), whose keyword
+// read runs beside its arms already: there the bound ends an item of the meaning queue, which the
+// search then rolls back to the item's savepoint.
 //
 // A meaning answer that is slow runs no second statement: the search's meaning answer is held
 // (statementTrace.holdRollbackAfter), and the same search on a hedged server, started after it with
@@ -1956,23 +1966,41 @@ func TestAHedgedSearchGivesItsKeywordStatementTheSecondsTheFallbackAfterTheBound
 func TestASearchWithNoHedgeFallsBackAfterTheBound(t *testing.T) {
 	t.Parallel()
 	meaning, keyword := hedgeStatements()
-	t.Run("a meaning statement its bound ends", func(t *testing.T) {
-		w := testserver.NewHedgeWorld(t, 0)
-		testserver.EndSearchStatementsAt(t, w.Served, time.Hour)
-		(*api.ServerSearchFallbackBudgetForTest(w.Served)) = apitest.PastTheRun
-		w.Trace.BoundStart(meaning, 2*time.Second)
-		release := apitest.HoldMeaningStatements(t, w.Database)
-		mark := len(w.Trace.Recorded())
-		answer := apitest.SearchBeforeTheBinaryDeadline(t, w.Handler, apitest.AliceSearch(t.Context(), "/api/v1/search", "q="+apitest.HedgeQuery))
-		release()
-		requireSearchAnswered(t, answer, contracts.SearchDegradedMeaningTimeout, w.Issue)
-		events := w.Trace.Recorded()[mark:]
-		meaningEnded, keywordStarted := statementTraceAt(events, meaning, true), statementTraceAt(events, keyword, false)
-		if meaningEnded < 0 || keywordStarted < meaningEnded {
-			t.Fatalf("the meaning statement ended at %d of the search's statements and the keyword statement started at %d, "+
-				"want the keyword statement started only after the meaning statement ended: %+v", meaningEnded, keywordStarted, events)
-		}
-	})
+	const bound = 2 * time.Second
+	for _, row := range []struct {
+		name, header, ended string
+		hedge               time.Duration
+	}{
+		{name: "a meaning statement its bound ends", ended: meaning},
+		{name: "one of a search that asks for the vector arms, on a hedged server", header: "on",
+			ended: "rollback to " + core.MeaningItemSavepointForTest, hedge: 100 * time.Millisecond},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			w := testserver.NewHedgeWorld(t, row.hedge)
+			testserver.EndSearchStatementsAt(t, w.Served, time.Hour)
+			(*api.ServerSearchFallbackBudgetForTest(w.Served)) = apitest.PastTheRun
+			if row.header == "" {
+				w.Trace.BoundStart(meaning, bound)
+				apitest.HoldMeaningStatements(t, w.Database)
+			} else {
+				w.Served.MeaningArmsInline = true
+				w.Served.BeforeMeaningItem = func(context.Context, core.MeaningItemSeenForTest) []string {
+					return []string{store.StatementTimeoutSetting(bound), "select pg_sleep(60)"}
+				}
+			}
+			mark := len(w.Trace.Recorded())
+			request := apitest.AliceSearch(t.Context(), "/api/v1/search", "q="+apitest.HedgeQuery)
+			request.Header.Set(core.MeaningVectorArmsHeader, row.header)
+			answer := apitest.SearchBeforeTheBinaryDeadline(t, w.Handler, request)
+			requireSearchAnswered(t, answer, contracts.SearchDegradedMeaningTimeout, w.Issue)
+			events := w.Trace.Recorded()[mark:]
+			meaningEnded, keywordStarted := statementTraceAt(events, row.ended, true), statementTraceAt(events, keyword, false)
+			if meaningEnded < 0 || keywordStarted < meaningEnded {
+				t.Fatalf("the meaning statement ended at %d of the search's statements and the keyword statement started at %d, "+
+					"want the keyword statement started only after the meaning statement ended: %+v", meaningEnded, keywordStarted, events)
+			}
+		})
+	}
 	t.Run("a slow meaning answer", func(t *testing.T) {
 		still, hedged := testserver.NewHedgeWorld(t, 0), testserver.NewHedgeWorld(t, 100*time.Millisecond)
 		testserver.EndSearchStatementsAt(t, still.Served, time.Hour)

@@ -1149,7 +1149,7 @@ async function whoMayStop(proof: Proof): Promise<void> {
     proof.interrupts.length === from + 1 && proof.interrupts[from]?.turn === turn.id,
     "the subscriber did not see exactly Bob's interrupt after the refusals"
   );
-  const mint = await fetch(`${proof.rig.dispatchUrl}/api/v1/me/agent-tokens`, {
+  const mint = await fetch(`${proof.rig.dispatchUrl}/api/v2/me/agent-tokens`, {
     body: JSON.stringify({ name: "Live Stop person fixture" }),
     headers: { ...alice, "Content-Type": "application/json" },
     method: "POST",

@@ -2205,19 +2205,24 @@ test("maps handoff writes and reads to the handoff routes, the body sent as its 
   const { fetchImpl, requests } = fakeFetch([
     jsonResponse(summary, 201),
     jsonResponse([summary]),
-    jsonResponse({ ...summary, body }),
+    jsonResponse({ items: [{ ...summary, body }], total: 2, limit: 1, offset: 0 }),
+    jsonResponse({ items: [], total: 0, limit: 1, offset: 0 }),
     jsonResponse({ ...summary, body }),
   ]);
   const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
 
   expect(await client.writeHandoff("DSP-1", "implement", { actor, body })).toEqual(summary);
   expect(await client.listHandoffs("DSP-1")).toEqual([summary]);
-  expect((await client.latestHandoff("DSP-1", "implement")).body).toBe(body);
+  expect(await client.latestHandoff("DSP-1", "implement")).toEqual({ ...summary, body });
+  expect(await client.latestHandoff("DSP-1", "plan")).toBeUndefined();
   expect((await client.handoff(summary.id)).body).toBe(body);
-  expect(requests.map((request) => [request.init.method, new URL(request.url).pathname])).toEqual([
+  expect(
+    requests.map(({ init, url }) => [init.method, url.slice("http://dispatch.test".length)])
+  ).toEqual([
     ["POST", "/api/v1/issues/DSP-1/handoffs/implement"],
     ["GET", "/api/v1/issues/DSP-1/handoffs"],
-    ["GET", "/api/v1/issues/DSP-1/handoffs/implement/latest"],
+    ["GET", "/api/v2/issues/DSP-1/handoffs?phase=implement&sort=-version&limit=1&include=body"],
+    ["GET", "/api/v2/issues/DSP-1/handoffs?phase=plan&sort=-version&limit=1&include=body"],
     ["GET", `/api/v1/handoffs/${summary.id}`],
   ]);
   expect(requestBody(requests[0] as RecordedRequest)).toEqual({ actor, body });
