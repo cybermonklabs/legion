@@ -540,6 +540,7 @@ The wait that a page names belongs to its mailbox and goes with that page: of th
 The last message that the host finished is kept for each log and outlives its mailbox, because a receipt names it to a session record that has lost its own.
 A receipt confirms a gap only where no page has named that gap since the receipt went out, or a loss that was noted anew would be confirmed unheard.
 A gap that is confirmed stays known, so a page that still brings it is confirmed once more and the host hears nothing of it.
+After an answer with a lower place that repeat waits with the place, and only a gap that no receipt of this program has named goes at once: a service that forgets both would else get a receipt for each of its pages.
 A gap is known by its `gap_id` alone, and a receipt names it by the session and that id.
 So the host hears of a new id however like an older gap it is, and the receipt of a gap that was joined with a later loss ends nothing of the joined one.
 A page with `gaps_full` has no room for a gap that belongs to it, so it can end below the number that its read named and still be the page of that read: it is taken in, another read stays owed, and it never counts as the page past the gaps.
@@ -660,6 +661,7 @@ An answer to a read from before the mailbox was left or the list was lost ends n
 A read from before the host put a message off is no such one: the next read asks the same.
 Where an older try ends without an answer while a newer one is out, the lane keeps both its running pause and the wait that the older try heard, so the newer try has its time.
 A new connection, an answer and the next regular heartbeat end a pause of the library's own, and never a wait that the service named.
+The session's own heartbeat goes once on each new connection at once, and only its next try waits out what the service named.
 A wait that the service named holds for the service.
 A wait that a page named is that page's mailbox's alone, also where the page itself was dropped: it ends early by a page of another mailbox, or by the answer to a heartbeat, a receipt or a refusal that went out after that page and names another one.
 No live copy ends it and no answer to an older call, since both can speak of a time before the page.

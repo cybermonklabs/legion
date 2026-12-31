@@ -100,7 +100,7 @@ export function heartbeatStep(
       open: { beat, at: now },
       presences: isEnd ? state.presences : [...state.presences, { beat, at: now }],
       tries,
-      againAt: now + (isEnd ? END_AGAIN_MS : wait(tries, random)),
+      againAt: isEnd ? now + END_AGAIN_MS : Math.max(now + wait(tries, random), state.notBefore),
       mailAt: undefined,
       since: state.since ?? now,
       nextAt: isRegular ? now + SESSION_HEARTBEAT_MS : state.nextAt,
@@ -142,7 +142,7 @@ function taken(
     case "beat-by":
       return state.ending === "no" ? { ...state, mailAt: event.at } : state;
     case "up":
-      return { ...state, up: true, open: undefined, againAt: now, notBefore: 0 };
+      return { ...state, up: true, open: undefined, againAt: now };
     case "down":
       return { ...state, up: false, open: undefined, since: state.since ?? now };
     case "no-rights":

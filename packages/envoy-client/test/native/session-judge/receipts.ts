@@ -1,6 +1,7 @@
 import { SESSION } from "./context";
 import { holding, UNNAMED } from "./dropped";
 import { type Facts, PUT_OFF_MS } from "./facts";
+import { gapName } from "./host";
 import { readingOf } from "./reading";
 
 import type { SessionRequest } from "./types";
@@ -22,8 +23,9 @@ export interface Receipts {
   readonly low: Low | undefined;
   /** @internal All lower answers in a row on this connection, also those to a receipt that named no place. */
   readonly lower: number;
-  /** @internal When the last of them came. */
+  /** @internal When the last of them came, and when its receipt went. */
   readonly lowerAt: number;
+  readonly lowerSince: number;
   /** @internal When the pauses began anew. An answer to a receipt from before that may lengthen them, and need not. */
   readonly anewAt: number;
 }
@@ -33,6 +35,7 @@ export const NO_RECEIPTS: Receipts = {
   low: undefined,
   lower: 0,
   lowerAt: 0,
+  lowerSince: 0,
   anewAt: 0,
 };
 
@@ -122,6 +125,13 @@ export function receiptDemands(facts: Facts, now: number): readonly string[] {
     : [];
 }
 
+/** @internal A gap that a receipt has named waits after a lower answer until the next try can go at the latest. */
+export const mayGapsWait = ({ receipts }: Facts, now: number): boolean => {
+  const { low, lower, lowerAt } = receipts;
+  const tries = Math.max(low?.most ?? 0, lower);
+  return tries > 0 && now < lowerAt + pauseOf({ tries }) * 1.25;
+};
+
 const isLeftOut = (facts: Facts, now: number, place = 0n): boolean => {
   const own = facts.pageThrough === undefined ? 0n : leastPlace(facts, now);
   return own > facts.confirmedPlace && own > place;
@@ -133,20 +143,27 @@ export function receiptSent(
   now: number
 ): { readonly receipts: Receipts; readonly faults: readonly string[] } {
   const { receipts } = facts;
-  const { sent, low } = receipts;
+  const { anewAt, sent, low, lower, lowerSince } = receipts;
   const place = places.get(SESSION)?.seq;
   if (mailbox_id !== facts.store) return { receipts, faults: [] };
   if (isLeftOut(facts, now, place))
     return { receipts, faults: ["receipts: a receipt leaves out a finished place"] };
-  if (place === undefined) return { receipts, faults: [] };
-  if (place > sent) return { receipts: { ...receipts, sent: place, low: undefined }, faults: [] };
-  const isEarly =
-    low !== undefined && handled === null && gaps.length === 0 && now < low.since + pauseOf(low);
+  if (place !== undefined && place > sent)
+    return { receipts: { ...receipts, sent: place, low: undefined }, faults: [] };
+  const isRepeat = handled === null && gaps.every((gap) => facts.namedGaps.has(gapName(gap)));
+  if (isRepeat && place !== undefined && low !== undefined && now < low.since + pauseOf(low))
+    return {
+      receipts,
+      faults: ["receipts: a place that an answer showed lower goes again before its pause"],
+    };
+  const isInFirstPause =
+    lower > 0 && lowerSince >= anewAt && now < lowerSince + pauseOf({ tries: 1 });
   return {
     receipts,
-    faults: isEarly
-      ? ["receipts: a place that an answer showed lower goes again before its pause"]
-      : [],
+    faults:
+      isRepeat && gaps.length > 0 && isInFirstPause
+        ? ["receipts: a gap that a receipt has named goes again before its pause"]
+        : [],
   };
 }
 
@@ -163,6 +180,7 @@ export function receiptAnswered(
     anewAt,
     lower: lower + 1,
     lowerAt: times.at,
+    lowerSince: times.since,
     low: isRepeated
       ? {
           ...times,
