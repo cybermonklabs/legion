@@ -104,7 +104,7 @@ function Section({
   return (
     <section aria-labelledby={id} className="space-y-3">
       <h2
-        className={`text-xs font-semibold uppercase ${textSecondaryOnSurface}`}
+        className={`text-xs font-semibold ${textSecondaryOnSurface}`}
         id={id}
         {...{ elementtiming: elementTiming }}
       >

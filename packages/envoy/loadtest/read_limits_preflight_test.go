@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions/filltest"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -80,7 +80,7 @@ func TestTheReadLimitsPreflightPassesOnARealDispatch(t *testing.T) {
 		}
 		mux.ServeHTTP(w, r)
 		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/asks") {
-			if err := textversions.FillToHorizonUnpaced(r.Context(), database, horizon, versions.HeadForm); err != nil {
+			if err := filltest.ToHorizonUnpaced(r.Context(), database, horizon, versions.HeadForm); err != nil {
 				t.Errorf("keyword fill after %s: %v", r.URL.Path, err)
 			}
 		}
