@@ -85,7 +85,8 @@ type LegacyTaskRun struct {
 	} `json:"declared_wait"`
 	// Uncounted marks a run that WithUncountedRuns opened: a step the earlier release left running
 	// with no counted start.
-	Uncounted bool `json:"uncounted,omitempty"`
+	Uncounted      bool `json:"uncounted,omitempty"`
+	endedAtHandoff bool
 }
 
 func (r LegacyTaskRun) ID(issue string) string {
@@ -225,7 +226,8 @@ type LegacyTaskSource struct {
 }
 
 // ArchivedPhaseReport matches a receipt to a run and its already-resolved launch.
-// An ended tester must also have the same terminal report in its step record.
+// An ended tester must also have the same terminal report in its step record, with
+// the commit its run kept itself, not the phase row's head that WithFinishedStepCommits gave it.
 func (s LegacyTaskSource) ArchivedPhaseReport(issue string, run LegacyTaskRun, launch LegacyTaskBinding) *LegacyTaskPhaseReport {
 	if run.Kind != "step" || run.Entry <= 0 || run.StartedAt == nil || run.StartedAt.IsZero() ||
 		launch.Run != run.ID(issue) || launch.Number == 0 || launch.Claim != run.Claim || launch.Session == "" || launch.Retired ||
@@ -234,7 +236,7 @@ func (s LegacyTaskSource) ArchivedPhaseReport(issue string, run LegacyTaskRun, l
 	}
 	ended := run.State == "ended"
 	if ended && (run.Role != "tester" || run.Record.Session != launch.Session || run.Record.Report == "" ||
-		run.Record.EndedAt == nil || run.Record.EndedAt.Before(*run.StartedAt) || run.EndCommit == "" ||
+		run.Record.EndedAt == nil || run.Record.EndedAt.Before(*run.StartedAt) || run.EndCommit == "" || run.endedAtHandoff ||
 		run.Record.EndCommit != "" && run.Record.EndCommit != run.EndCommit) {
 		return nil
 	}
@@ -942,7 +944,8 @@ func (s LegacyTaskSource) finishedPhase(task string, place int, role string) (Le
 // commit on a run (step_starts took start_commit and end_commit later), but its phase row kept that
 // head. The phases table keeps one row per role, task and place, so a run takes the row's head only
 // where the row is the one that run wrote (handoffRow). A step after it then starts at that head
-// (WithLeftRunStarts) and attests the pass. A run at the task's position keeps what it recorded.
+// (WithLeftRunStarts) and attests the pass. A run at the task's position keeps what it recorded. The
+// head is no record of the run's own, so ArchivedPhaseReport does not take it as one.
 func (s LegacyTaskSource) WithFinishedStepCommits(generation int64) LegacyTaskSource {
 	var runs []LegacyTaskRun
 	for _, task := range s.Tasks {
@@ -961,7 +964,7 @@ func (s LegacyTaskSource) WithFinishedStepCommits(generation int64) LegacyTaskSo
 			if runs == nil {
 				runs = slices.Clone(s.Runs)
 			}
-			runs[i].EndCommit = row.Commit
+			runs[i].EndCommit, runs[i].endedAtHandoff = row.Commit, true
 		}
 	}
 	if runs != nil {
