@@ -85,7 +85,9 @@ func (c *writeClock) armFor(conn *pgx.Conn) uint64 {
 }
 
 func (c *writeClock) armShared(conn *pgx.Conn) uint64 {
-	_ = c.owner.Load()
+	if part := c.owner.Load(); part != 0 && c.first.Load() < 0 {
+		return part
+	}
 	return c.armFor(conn)
 }
 
