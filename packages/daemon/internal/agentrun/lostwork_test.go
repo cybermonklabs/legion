@@ -110,6 +110,18 @@ func TestALostJobStartsNoSecondTurn(t *testing.T) {
 			after: func(r *rig) { r.turn("m2", "Go on.").next() },
 			want:  []string{"Start a job.", "Hold.", "Go on."},
 		},
+		"after a turn that a person stopped, and a compaction": {
+			before: func(r *rig) {
+				r.turn("m1", "Hold.").next()
+				r.stopTurn(r.running()).next()
+				pass(time.Second)
+				r.compact()
+				pass(time.Second)
+				r.losesItsJob()
+			},
+			after: func(r *rig) { r.turn("m2", "Go on.").next() },
+			want:  []string{"Start a job.", "Hold.", "/compact", "Go on."},
+		},
 		"when a person stops the turn that says it": {
 			before: func(r *rig) {
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
