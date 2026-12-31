@@ -12,7 +12,8 @@ import (
 // spelling of the repository is stored while a pass attributes the row under the setting's. A deploy
 // that ended earlier is recorded before the next pass. After that pass each row of the pull request
 // shows the deploy that the first one gave it, whatever GitHub answers and whichever row is left, and
-// a row that showed none before is in the change log.
+// a row that showed none before is in the change log. No pass looks for another deploy of either row,
+// also where the second one is stored after the pass has given out the stored deploys.
 func TestARowThatOverlapsTheAttributionShowsThePullRequestsDeploy(t *testing.T) {
 	t.Parallel()
 	merge := commitNumbered(101)
@@ -72,6 +73,13 @@ func TestARowThatOverlapsTheAttributionShowsThePullRequestsDeploy(t *testing.T) 
 			before, logged := rig.shownDeploys(t), rig.changesOf(t, "Acme/Widgets")
 			late := rig.deployed(t, "acme/widgets", "renderer", commitNumbered(3), merged.Add(time.Hour))
 			rig.compares.answer(commitNumbered(3), merge, tc.late)
+			listed, err := listUnattributedPullRequests(rig.ctx, rig.pool, attributionPassPullRequests)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, pr := range listed {
+				t.Errorf("LIST: the pass's list holds %s#%d, which has the deploy %d", pr.repo, pr.number, first)
+			}
 			rig.pass(t)
 
 			if got := rig.deployOf(t, "acme/widgets", 1); got != first {
