@@ -51,7 +51,7 @@ func startedAgainBoard(t *testing.T, project string, shown *shownApprovals, even
 			if err := json.NewEncoder(w).Encode([]any{}); err != nil {
 				t.Errorf("write Dispatch issues: %v", err)
 			}
-		case events != nil && r.Method == http.MethodGet && key != "" && r.URL.Path == "/api/v1/issues/"+key+"/events" && r.URL.Query().Has("ids"):
+		case events != nil && r.Method == http.MethodGet && key != "" && r.URL.Path == "/api/v2/issues/"+key+"/events" && r.URL.Query().Has("ids"):
 			w.Header().Set("Content-Type", "application/json")
 			events.readEvent(key, r, w)
 		default:
