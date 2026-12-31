@@ -118,7 +118,7 @@ var (
 // as hidden and leaves the refusal to the handler. There the handler answers the repeat too, in its own words for a
 // missing row. An answer to somebody who didn't see the row either goes back as it is, since the kept answer for a row
 // that doesn't exist does too, and any difference would tell the two apart. So does a kept 404 of a route whose target
-// that gate judges: it names the path's own id.
+// that gate judges, and of a result: it says only that the row of the path isn't there.
 func (s *server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.ApiRoute, route core.KeyedRoute, held core.HeldRequestKey) bool {
 	missing := (&apiaccess.Server{Server: s.Server}).MissingTargetAnswer(mounted)
 	if missing != nil && !held.AnsweredBeforeReadCheck && hidesPathTarget(r) {
@@ -130,12 +130,13 @@ func (s *server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 		return false
 	}
 	names, refused := keptAnswerOf(mounted), held.Status != nil && !held.Succeeded()
-	notThere := missing != nil && held.Status != nil && *held.Status == http.StatusNotFound
+	ofResult := names == keptCheck || names == keptDryRun
+	notThere := (missing != nil || ofResult) && held.Status != nil && *held.Status == http.StatusNotFound
 	var err error
 	switch {
 	case notThere, route.JudgesStoredSuccess(held):
-	case refused && (names == keptCheck || names == keptDryRun):
-		err = s.refuseResultOfHiddenCheck(r)
+	case refused && ofResult:
+		err = s.refuseRefusedResult(r)
 	case sightReadsPathRow(mounted.Sight) && (refused || names == keptUnstated || names == keptDryRun):
 	default:
 		err = s.refuseKept(r, names, held)
@@ -222,18 +223,12 @@ func (s *server) refuseKept(r *http.Request, names keptAnswer, held core.HeldReq
 	return nil
 }
 
-// The code of a refused result tells what kind of check the request named. Whoever doesn't see the issue on which that
-// check stands finds another one by the same name, or none.
-func (s *server) refuseResultOfHiddenCheck(r *http.Request) error {
-	if !core.ViewerHidesRows(r.Context()) {
-		return nil
-	}
-	if prepared := preparedKeyedRequestOf(r); prepared == nil || prepared.handler == nil {
+// The code of a refused result alone tells what kind of check its request named, and that check can stand on a parent
+// that the caller doesn't see.
+func (s *server) refuseRefusedResult(r *http.Request) error {
+	misses, err := core.CallerMissesProject(r.Context(), s.Deps.Store.Pool)
+	if misses {
 		return errKeptUnjudged
-	}
-	same, err := (&apiissues.Server{Server: s.Server}).FindsTheCheckThatStands(r)
-	if err == nil && !same {
-		err = errKeptUnjudged
 	}
 	return err
 }

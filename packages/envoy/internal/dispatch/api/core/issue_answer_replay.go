@@ -15,7 +15,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -149,72 +148,6 @@ func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, named string, st
 	return keptIssueSight{hides: hides, leavesOut: func(key string) bool {
 		return key != named && (hides(key) || below[key])
 	}, kept: kept}.project(body, refused)
-}
-
-// projectKeptRefusal takes the reason of a kept refusal, and every other member beside its code, from a caller who
-// doesn't see what they name. A 404 and UNKNOWN_CHECK keep their words: they name only what the request itself named.
-func (s *Server) projectKeptRefusal(r *http.Request, status int, body []byte) ([]byte, error) {
-	ctx := r.Context()
-	route, mounted := MountedRoute(ctx)
-	if !mounted || status < http.StatusBadRequest || status == http.StatusNotFound || !ViewerHidesRows(ctx) ||
-		route.Sight != SightPath && route.Sight != SightProjectSettings ||
-		answersIssue(route.Shape) || refusesOverIssues(route.Shape, status) {
-		return body, nil
-	}
-	var refusal struct {
-		Code  string `json:"code"`
-		Error string `json:"error"`
-	}
-	if err := json.Unmarshal(body, &refusal); err != nil {
-		return nil, fmt.Errorf("decode a kept refusal: %w", err)
-	}
-	if refusal.Code == apicode.UnknownCheck.Name() {
-		return body, nil
-	}
-	hidden, err := s.keptRefusalNamesHidden(r, body)
-	if err != nil {
-		slog.WarnContext(ctx, "dispatch: omit the reason of a kept refusal whose reader is unverified", "route", RouteName(ctx), "error", err)
-	} else if !hidden {
-		return body, nil
-	}
-	refusal.Error = keptRefusalText
-	return json.Marshal(refusal)
-}
-
-var (
-	projectKeyInText = regexp.MustCompile(`\b[A-Z][A-Z0-9]{1,9}\b`)
-	uuidInText       = regexp.MustCompile(`(?i)\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b`)
-)
-
-// keptRefusalNamesHidden is whether a kept refusal names an issue or a project that the request's caller doesn't see,
-// or an item by an id that isn't the path's own: its words don't say where that item stands.
-func (s *Server) keptRefusalNamesHidden(r *http.Request, body []byte) (bool, error) {
-	texts, err := textsIn(body, "code")
-	if err != nil {
-		return false, fmt.Errorf("decode the members of a kept refusal: %w", err)
-	}
-	ctx, q := r.Context(), s.Deps.Store.Pool
-	var issues, projects []string
-	for _, words := range texts {
-		for _, id := range uuidInText.FindAllString(words, -1) {
-			if !strings.EqualFold(id, r.PathValue("id")) {
-				return true, nil
-			}
-		}
-		issues = append(issues, issueKeyInText.FindAllString(words, -1)...)
-		projects = append(projects, projectKeyInText.FindAllString(words, -1)...)
-	}
-	hidden, err := HiddenIssueKeys(ctx, q, issues)
-	if err != nil || len(hidden) != 0 || len(projects) == 0 {
-		return len(hidden) != 0, err
-	}
-	viewer, _ := ViewerFrom(ctx)
-	var named bool
-	if err := q.QueryRow(ctx, `select exists (select from unnest($1::text[]) named (key) where `+
-		`not `+access.ProjectClause("named.key", "$2")+` and exists (select from projects p where p.key = named.key))`, projects, access.VisibilityArgument(viewer)).Scan(&named); err != nil {
-		return false, fmt.Errorf("read whether a kept refusal names a hidden project: %w", err)
-	}
-	return named, nil
 }
 
 var waitedIssueNotFound = regexp.MustCompile("^(?s:" +
@@ -450,21 +383,12 @@ func readKeptRefusalDetails(body []byte, kept apirefusal.Form) (keptRefusalDetai
 var issueKeyInText = regexp.MustCompile(text.IssueKeyShape)
 
 func issueKeysIn(body []byte, leftOut ...string) ([]string, error) {
-	texts, err := textsIn(body, leftOut...)
 	var keys []string
-	for _, words := range texts {
-		keys = append(keys, issueKeyInText.FindAllString(words, -1)...)
-	}
-	return keys, err
-}
-
-func textsIn(body []byte, leftOut ...string) ([]string, error) {
-	var texts []string
 	decoder := jsontext.NewDecoder(bytes.NewReader(body), jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
 	for {
 		token, err := decoder.ReadToken()
 		if errors.Is(err, io.EOF) {
-			return texts, nil
+			return keys, nil
 		}
 		if err != nil {
 			return nil, err
@@ -474,7 +398,7 @@ func textsIn(body []byte, leftOut ...string) ([]string, error) {
 		}
 		depth := decoder.StackDepth()
 		if within, read := decoder.StackIndex(depth); within != '{' || read%2 == 0 {
-			texts = append(texts, token.String())
+			keys = append(keys, issueKeyInText.FindAllString(token.String(), -1)...)
 		} else if depth == 1 && slices.Contains(leftOut, token.String()) {
 			if err := decoder.SkipValue(); err != nil {
 				return nil, err

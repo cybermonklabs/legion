@@ -113,28 +113,25 @@ func (s *Server) projectRecordedPlan(ctx context.Context, event *model.Event, vi
 func (s *Server) projectRecordedPlans(ctx context.Context, plans []recordedPlan, viewer model.Viewer) (bool, error) {
 	var tasks []*workflowstore.PlanTask
 	for _, plan := range plans {
-		for i := range plan.definitions {
-			tasks = append(tasks, &plan.definitions[i])
-		}
+		tasks = append(tasks, plan.references()...)
 	}
 	changed, err := RedactVisiblePlanReferences(WithHeldViewer(asof.WithoutCut(ctx), viewer), s.Deps.Store.Pool, tasks)
 	if err != nil || !changed {
 		return false, err
 	}
 	for _, plan := range plans {
-		if err := plan.writeBack(); err != nil {
+		projected, err := plan.projected()
+		if err != nil {
 			return false, err
 		}
+		plan.event.Payload = projected
 	}
 	return true, nil
 }
 
 type recordedPlan struct {
-	event               *model.Event
-	payload             json.RawMessage
-	record              map[string]json.RawMessage
-	tasks               []json.RawMessage
-	before, definitions []workflowstore.PlanTask
+	event *model.Event
+	storedPlan
 }
 
 func decodeRecordedPlan(event *model.Event) (recordedPlan, error) {
@@ -142,27 +139,52 @@ func decodeRecordedPlan(event *model.Event) (recordedPlan, error) {
 	if !ok {
 		return recordedPlan{}, fmt.Errorf("event %d has no JSON payload to project", event.ID)
 	}
-	plan := recordedPlan{event: event, payload: payload}
-	if err := json.Unmarshal(payload, &plan.record); err != nil {
+	plan, err := decodeStoredPlan(payload)
+	if err != nil {
 		return recordedPlan{}, fmt.Errorf("decode plan event %d: %w", event.ID, err)
+	}
+	return recordedPlan{event: event, storedPlan: plan}, nil
+}
+
+// storedPlan is a plan as an event or a kept answer holds it: projected leaves every member that it doesn't cut as it
+// was stored.
+type storedPlan struct {
+	payload             json.RawMessage
+	record              map[string]json.RawMessage
+	tasks               []json.RawMessage
+	before, definitions []workflowstore.PlanTask
+}
+
+func decodeStoredPlan(payload json.RawMessage) (storedPlan, error) {
+	plan := storedPlan{payload: payload}
+	if err := json.Unmarshal(payload, &plan.record); err != nil {
+		return storedPlan{}, err
 	}
 	if plan.record["tasks"] == nil {
 		return plan, nil
 	}
 	if err := json.Unmarshal(plan.record["tasks"], &plan.tasks); err != nil {
-		return recordedPlan{}, fmt.Errorf("decode tasks of plan event %d: %w", event.ID, err)
+		return storedPlan{}, fmt.Errorf("its tasks: %w", err)
 	}
 	plan.definitions = make([]workflowstore.PlanTask, len(plan.tasks))
 	for i, raw := range plan.tasks {
 		if err := json.Unmarshal(raw, &plan.definitions[i]); err != nil {
-			return recordedPlan{}, fmt.Errorf("decode a task of plan event %d: %w", event.ID, err)
+			return storedPlan{}, fmt.Errorf("one of its tasks: %w", err)
 		}
 	}
 	plan.before = slices.Clone(plan.definitions)
 	return plan, nil
 }
 
-func (plan recordedPlan) writeBack() error {
+func (plan storedPlan) references() []*workflowstore.PlanTask {
+	tasks := make([]*workflowstore.PlanTask, len(plan.definitions))
+	for i := range plan.definitions {
+		tasks[i] = &plan.definitions[i]
+	}
+	return tasks
+}
+
+func (plan storedPlan) projected() (json.RawMessage, error) {
 	changed := false
 	for i, task := range plan.definitions {
 		prior := plan.before[i]
@@ -177,11 +199,11 @@ func (plan recordedPlan) writeBack() error {
 		var fields map[string]json.RawMessage
 		err := json.Unmarshal(plan.tasks[i], &fields)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if changedNeeds {
 			if fields["needs"], err = contracts.RetainDispatchPlanList(fields["needs"], *task.Needs); err != nil {
-				return err
+				return nil, err
 			}
 		}
 		if changedChild {
@@ -189,31 +211,26 @@ func (plan recordedPlan) writeBack() error {
 		}
 		if changedQualified {
 			if err := retainPlanEventList(fields, "qualified_needs", task.QualifiedNeeds); err != nil {
-				return err
+				return nil, err
 			}
 		}
 		if changedInputs {
 			if err := retainPlanEventList(fields, "dependency_inputs", task.DependencyInputs); err != nil {
-				return err
+				return nil, err
 			}
 		}
 		if plan.tasks[i], err = contracts.EncodeInStoredOrder(plan.tasks[i], fields); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if !changed {
-		return nil
+		return plan.payload, nil
 	}
 	var err error
 	if plan.record["tasks"], err = json.Marshal(plan.tasks); err != nil {
-		return err
+		return nil, err
 	}
-	projected, err := contracts.EncodeInStoredOrder(plan.payload, plan.record)
-	if err != nil {
-		return err
-	}
-	plan.event.Payload = projected
-	return nil
+	return contracts.EncodeInStoredOrder(plan.payload, plan.record)
 }
 
 func retainPlanEventList[T comparable](fields map[string]json.RawMessage, key string, kept []T) error {

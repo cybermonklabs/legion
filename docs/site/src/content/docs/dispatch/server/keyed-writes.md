@@ -20,18 +20,19 @@ While any project is private, a repeat gets the kept answer only if its sender s
 A write whose path names an item answers as a new request does for an item that its sender doesn't see.
 A repeat of `POST /issues`, `POST /projects` or `POST /going-requests` answers `404` once its sender no longer sees the issue or the project that the first request made or named.
 An answer that names no project, such as a question asked of every project, a message or one's own marks, goes to the person at their own sign-in, and to an agent or a personal token only if it sent the first request itself.
-A repeated mark of a question answers `404` once its sender no longer sees the question.
 The same holds for a stored refusal of a write whose path names no item.
 Any other agent of the person gets the code `ANSWER_NOT_KEPT` with the first answer's status.
 Dispatch knows the first sender by its session or by its personal token.
+A repeated mark of a question answers `404` once its sender no longer sees the question.
 The repeat of a stopped command run reads the run anew.
 The kept refusal of a broadcast that reaches nobody names sessions by their titles, so nobody gets it back while any project is private.
 It answers `ANSWER_NOT_KEPT`, and the broadcast can be sent again under a new key.
-Any other kept refusal of a write whose path names an item comes back whole to a caller who sees each issue and project that it names.
+Any other kept refusal of a write whose path names an item comes back whole only to a caller who sees every project.
 Anyone else gets its status and its code, and in place of the reason the advice to send the request under a new key.
-A reason that names another item by its id alone goes too, because the id doesn't say in which project that item stands.
-A `404` and `UNKNOWN_CHECK` keep their reason, because it names only what the request itself named.
-A refused result answers `ANSWER_NOT_KEPT` where the check that it names stands on an issue that this caller does not see, because the code alone tells that there is such a check.
+The kept refusal of a result, a carry or a dry run of one gives them its status with the code `ANSWER_NOT_KEPT`, because its own code alone can tell that a hidden parent has such a check.
+A kept `404` keeps its words for everybody.
+A kept refusal of a change of an issue leaves out only the hidden issues that it names.
+A limited member never sees every project, so these rules hold for them while no project is private too.
 A repeat of a result answers `ANSWER_NOT_KEPT` too once its sender no longer sees the issue whose check it is, such as the parent.
 
 A 5xx other than `503 CHECK_STATES_UNSETTLED`, a 401, a 408, a 429, a `403 ISSUE_CREATE_SCOPE_REQUIRED`, or a 409 with the code `STALE_EPOCH`, `PARENT_CONTENDED` or `KEY_IN_FLIGHT` is not stored, and nor is the `403 THREAD_FORBIDDEN` described below, so the next attempt runs the request again.
@@ -128,6 +129,7 @@ They are in `invocation_steps` where the refusal is a problem (`application/prob
 Where the caller's credential ended after Dispatch admitted the request, the refusal is the one that the credential's next request gets, and it names no earlier steps.
 A new sign-in or token of the same person can read them with `GET /api/v2/me/invocations/{id}`.
 A key keeps at most 1 MiB of a refusal, its steps included, so that a repeat names the same steps as the first refusal.
+Where the repeat comes without the reason, it reads the steps again, so it can name a step that has landed since.
 Where the steps would take the refusal past that size, the key keeps the refusal without its steps, and a repeat reads them again: it also names a step that has landed since.
 A refusal that is larger than that by itself is not kept, and its repeat with `ANSWER_NOT_KEPT` reads the steps again too: it also names its own step where that step's write committed.
 Before a step changes something outside Dispatch's database, such as a revoke in the secrets broker or a stop of a session's turn, the server stores a recovery point for it.

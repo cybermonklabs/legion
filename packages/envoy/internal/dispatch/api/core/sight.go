@@ -223,6 +223,15 @@ func MissesProject(ctx context.Context, q store.Queryer, reader model.Viewer) (b
 	return !every, nil
 }
 
+// CallerMissesProject is MissesProject of the request's caller.
+func CallerMissesProject(ctx context.Context, q store.Queryer) (bool, error) {
+	if !ViewerHidesRows(ctx) {
+		return false, nil
+	}
+	viewer, _ := ViewerFrom(ctx)
+	return MissesProject(ctx, q, viewer)
+}
+
 func SpecFormAnswerFor(ctx context.Context, q store.Queryer, read string, root *string, findings []SpecFormFinding, list SpecFormList) (*string, []SpecFormFinding, SpecFormList, error) {
 	return specFormHeldFrom(ctx, q, read, root, findings, list, "you")
 }

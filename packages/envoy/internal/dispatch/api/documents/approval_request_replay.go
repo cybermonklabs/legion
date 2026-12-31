@@ -13,11 +13,10 @@ import (
 // v1 and its caller doesn't see every project. The member names the root of the document's tree and the documents that
 // Dispatch cannot read; GET /artifacts/{id}/spec-form tells each caller what they see of these.
 func (s *Server) ProjectKeptApprovalRequest(ctx context.Context, route core.ApiRoute, stored []byte) ([]byte, error) {
-	if _, requests := route.Shape.Response.(approvalRequestResponse); !requests || !core.ViewerHidesRows(ctx) {
+	if _, requests := route.Shape.Response.(approvalRequestResponse); !requests {
 		return stored, nil
 	}
-	viewer, _ := core.ViewerFrom(ctx)
-	if misses, err := core.MissesProject(ctx, s.Deps.Store.Pool, viewer); err != nil || !misses {
+	if misses, err := core.CallerMissesProject(ctx, s.Deps.Store.Pool); err != nil || !misses {
 		return stored, err
 	}
 	var members map[string]json.RawMessage
