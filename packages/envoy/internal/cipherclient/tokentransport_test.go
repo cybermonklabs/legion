@@ -236,7 +236,7 @@ func TestAnArmedTokenTransportStopsWaitingToDropWhenItsRequestEnds(t *testing.T)
 	presented := make(chan string, 2)
 	reader := NewTokenTransport(client, roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		presented <- r.Header.Get("Authorization")
-		return &http.Response{StatusCode: http.StatusUnauthorized, Header: make(http.Header), Request: r,
+		return &http.Response{StatusCode: http.StatusUnauthorized, Header: http.Header{"Content-Type": {"application/json"}}, Request: r,
 			Body: io.NopCloser(strings.NewReader(refusal))}, nil
 	}))
 	type answer struct {
@@ -358,7 +358,7 @@ func TestACanceledInvalidationSurvivesARetryableHeldTradeFailure(t *testing.T) {
 	reader := NewTokenTransport(client, roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		presented <- r.Header.Get("Authorization")
 		<-refuse
-		return &http.Response{StatusCode: http.StatusUnauthorized, Header: make(http.Header), Request: r,
+		return &http.Response{StatusCode: http.StatusUnauthorized, Header: http.Header{"Content-Type": {"application/json"}}, Request: r,
 			Body: io.NopCloser(strings.NewReader(refusal))}, nil
 	}))
 	parent, cancel := context.WithCancel(testwait.Context(t))
