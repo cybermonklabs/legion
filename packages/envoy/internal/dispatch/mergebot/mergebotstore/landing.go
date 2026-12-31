@@ -144,18 +144,11 @@ func (s *Store) RecordDirectMerge(ctx context.Context, id int64, commit string) 
 
 // MarkStackCall marks merge id as a stack's merge-async call, right before the bot sends it, or,
 // with call false, as a call that never reached GitHub. A marked row with no recorded request is a
-// call that GitHub may have taken. Only the pass that made the call knows that it was never sent,
-// so clearing the mark takes no fence.
+// call that GitHub may have taken. Both writes take the fence: a pass that lost its lease leaves
+// the mark, so the lease's holder reads what GitHub did with the call.
 func (s *Store) MarkStackCall(ctx context.Context, id int64, call bool) error {
-	const mark = `update merge_bot_merges set stack_call=$2
-		where id=$1 and action in ('merge','success_posted') and confirmed_at is null`
-	var tag pgconn.CommandTag
-	var err error
-	if call {
-		tag, err = duty.ExecFenced(ctx, s.pool, mark, id, call)
-	} else {
-		tag, err = s.pool.Exec(ctx, mark, id, call)
-	}
+	tag, err := duty.ExecFenced(ctx, s.pool, `update merge_bot_merges set stack_call=$2
+		where id=$1 and action in ('merge','success_posted') and confirmed_at is null`, id, call)
 	return oneRow(tag, err, fmt.Sprintf("merge %d is absent, confirmed, or failed", id))
 }
 
