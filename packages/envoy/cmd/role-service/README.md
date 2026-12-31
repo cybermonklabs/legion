@@ -173,6 +173,10 @@ Each group's record (`roles.Group`) names a side:
 
 A replica may use the answer for 10 seconds, and an act ends 30 seconds after that read.
 
+A message that nobody confirmed for 72 hours ends, and its sender is told, also where a listener serves its role: what this service keeps for a role stays here when the group of the role goes back.
+While a group moves, has no record or still has `started_at`, no message of its roles ends by its age, because a copy can lie on the other side too.
+It ends with the first pass after that.
+
 Two calls are about no single role.
 `successors` gets its answer whatever the records say.
 `holders` lists the roles of the groups that this service serves, and hears `unavailable` while one of the two records is missing.
@@ -381,7 +385,7 @@ The engine has these series, and each replica reports its own:
 | `envoy_role_service_pass_completed_timestamp_seconds` | When the last whole minute pass ended. It stands still while a pass fails, and the log says why. |
 | `envoy_role_service_oldest_unread_seconds` | The age of the oldest unread role message. |
 | `envoy_role_service_live_oldest_unread_seconds` | The age of the oldest one that a holder that runs may see. Above an hour, that agent's library is stuck, or the session does not know that it holds the role. |
-| `envoy_role_service_unreadable_copies` | Role messages that cannot be read, and those that another release stored where this one looks for none. Each keeps its place until an operator deletes it. The log names the role of one that lies in a mailbox. |
+| `envoy_role_service_unreadable_copies` | Role messages that cannot be read, whichever side serves the role, and those that another release stored where this one looks for none. While a group moves or has no record, those of its roles do not count. Each keeps its place until an operator deletes it. The log names the role of one that lies in a mailbox. |
 | `envoy_role_service_unreadable_records_total` | Reads of a lease, a link, an outcome or a group's record that the store cannot return, that has no good value left, or that this release cannot decode, and reads of [an older lease](#an-older-lease) or [an older record of a group](#an-older-record-of-a-group). Every act on that role hears `unavailable` until an operator deletes the key, which the log names. For an older one, follow its section: it can also come right by itself. |
 | `envoy_role_service_foreign_messages_total` | Messages that this service did not store: replaced by the last good value of a record, or deleted from a mailbox. Look in NATS for the client that has answers of the server sent to these subjects. |
 | `envoy_role_service_copies_passed_over_total` | How often a page left such a message out. |

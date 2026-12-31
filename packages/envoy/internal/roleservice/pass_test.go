@@ -361,6 +361,29 @@ func TestMailThatCannotBeReadIsCountedAndStopsNothing(t *testing.T) {
 	s.wants(unreadableSeries, 3)
 }
 
+func TestMailThatCannotBeReadIsCountedWhicheverSideServes(t *testing.T) {
+	for name, side := range map[string]roleservice.Side{"the service": roleservice.SideService, "a listener": roleservice.SideListener} {
+		t.Run(name, func(t *testing.T) {
+			s := newPassScene(t)
+			s.world.Serve(roleservice.Groups{Small: roleservice.Group{Side: side}, Rest: roleservice.Group{Side: side}})
+			s.world.Mail.Break(s.stores("reviewer", "broken"), true)
+			s.stores("reviewer", "m1")
+			for _, waiting := range []int{2, 1} {
+				s.log.Reset()
+				s.pass()
+				s.wants(unreadableSeries, 1)
+				if !strings.Contains(s.log.String(), "ACME.reviewer") {
+					t.Errorf("no error names the role:\n%s", &s.log)
+				}
+				if left := s.waiting("reviewer"); left != waiting {
+					t.Errorf("%d copies are left, want %d", left, waiting)
+				}
+				s.world.Pass(72 * time.Hour)
+			}
+		})
+	}
+}
+
 func TestAPassLeavesTheOperatorsBarrierAlone(t *testing.T) {
 	const stray = "notifications.agent.ses_1"
 	barrier := rolemailboxtest.Barrier(1)

@@ -121,14 +121,14 @@ func (r *rig) serve(t *testing.T, groups roleservice.Groups) {
 		return
 	}
 	record := func(group roleservice.Group) roles.Group {
-		said := roles.Group{LeasesLostAt: group.LeasesLostAt, RestoredAt: group.RestoredAt}
+		said := roles.Group{StartedAt: group.StartedAt, LeasesLostAt: group.LeasesLostAt, RestoredAt: group.RestoredAt}
 		switch group.Side {
 		case roleservice.SideListener:
 			said.Side = roles.GroupListener
 		case roleservice.SideService:
 			said.Side = roles.GroupService
 		default:
-			said.Side, said.From, said.StartedAt = roles.GroupMoving, roles.GroupListener, moved
+			said.Side, said.From = roles.GroupMoving, roles.GroupListener
 		}
 		return said
 	}
