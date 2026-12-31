@@ -486,13 +486,21 @@ func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it 
 		t.Logf("c29 negative control: the server delays %s by %v from now on", fixed, delay)
 	}
 
-	stop := make(chan struct{})
+	stop, fed := make(chan struct{}), make(chan struct{})
 	var feeding sync.WaitGroup
 	var planned int
 	var feedErr error
-	feeding.Go(func() { planned, feedErr = s.feed(ctx, 3, 0, stop) })
+	feeding.Go(func() {
+		defer close(fed)
+		planned, feedErr = s.feed(ctx, 3, 0, stop)
+	})
 	allWorking := func() {
 		testwait.Until(t, "every run place to work", func() (int, bool) {
+			select {
+			case <-fed:
+				t.Fatalf("the runs stopped before every run place worked, %d planned: %v\n%s", planned, feedErr, s.outputTail())
+			default:
+			}
 			states, err := s.states(ctx)
 			if err != nil {
 				t.Fatal(err)
