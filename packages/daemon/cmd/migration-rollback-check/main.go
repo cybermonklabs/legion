@@ -145,7 +145,7 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 	scan := len(targets) > 0
 	named, err := functionNameChanges(previous, filenames, sqls)
 	if err != nil {
-		problems = append(problems, err)
+		return err
 	}
 	for i, changes := range named {
 		loaded[i].changes = append(loaded[i].changes, changes...)
