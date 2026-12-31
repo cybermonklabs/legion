@@ -295,6 +295,23 @@ func TestARoleEnrolsWhereTheRootOfThePodLiesBehindASymlink(t *testing.T) {
 	}
 }
 
+func TestAnEnrolmentIsRefusedWhereTheKeyDirectoryOfTheRoleIsASymlink(t *testing.T) {
+	t.Parallel()
+	r := newLoginRig(t)
+	r.open(t)
+	moved := r.keyDir + "-moved"
+	if err := errors.Join(os.Rename(r.keyDir, moved), os.Symlink(moved, r.keyDir)); err != nil {
+		t.Fatal(err)
+	}
+	answer := r.login.Enroll(shimwire.AgentSecretsEnrollment{ID: "enr-1", EnrollmentID: "pod-7", Generation: 9})
+	if answer.OK || !strings.Contains(answer.Error, filepath.Base(r.keyDir)+" is a symlink") {
+		t.Errorf("the enrolment answered %+v, want a refusal that names the symlink", answer)
+	}
+	if _, err := os.Lstat(filepath.Join(moved, agentSecretsEnrollmentFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the enrolment file behind the symlink: %v, want none", err)
+	}
+}
+
 func TestTheRenewerStartsAgainUntilItIsRefusedForGood(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

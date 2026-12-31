@@ -658,9 +658,9 @@ var (
 	live         = []ClaimState{StateLaunching, StateShimConnected, StateRegistered, StateReady, StateWorking, StateIdle}
 	booting      = []ClaimState{StateLaunching, StateShimConnected}
 	prompted     = []ClaimState{StateReady, StateIdle}
-	processless  = []ClaimState{StateQueued, StateFailed}
+	processless  = []ClaimState{StateQueued, StateFailed, StateExhausted}
 	unready      = []ClaimState{StateQueued, StateLaunching, StateShimConnected, StateRegistered}
-	gone         = []ClaimState{StateFailed}
+	gone         = []ClaimState{StateFailed, StateExhausted}
 	runsNothing  = append([]ClaimState{StateQueued}, gone...)
 	unregistered = []ClaimState{StateQueued, StateLaunching, StateShimConnected}
 )
@@ -974,15 +974,22 @@ func (b *builder) put(k key, r rule) {
 }
 
 func (b *builder) row(kind eventKind, name string, act func(*Machine, context.Context, Event) error, to []ClaimState, states ...ClaimState) {
-	for _, state := range states {
-		b.put(key{state, kind}, rule{name: name, to: to, act: act})
+	for _, state := range withExhausted(states) {
+		b.put(key{state, kind}, rule{name: name, to: withExhausted(to), act: act})
 	}
 }
 
 func (b *builder) ignore(kind eventKind, reason string, states ...ClaimState) {
-	for _, state := range states {
+	for _, state := range withExhausted(states) {
 		b.put(key{state, kind}, rule{ignore: reason})
 	}
+}
+
+func withExhausted(states []ClaimState) []ClaimState {
+	if slices.Contains(states, StateFailed) && !slices.Contains(states, StateExhausted) {
+		return append(slices.Clone(states), StateExhausted)
+	}
+	return states
 }
 
 func observe(m *Machine, ctx context.Context, ev Event) error {

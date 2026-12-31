@@ -328,7 +328,7 @@ func render(ctx context.Context, in Inputs, rows stateRows, showIssue func(strin
 	for _, entry := range line {
 		if entry.Band != "" {
 			parts[bandPart{entry.Band, entry.Part}]++
-			if entry.Part == record.PartReturned && !entry.ReadyTaskWork {
+			if entry.Part == record.PartReturned && parts[bandPart{entry.Band, record.PartStarting}] == 0 {
 				returnsAhead[entry.Band]++
 			}
 		}
@@ -510,7 +510,11 @@ func tasksByIssue(tasks []record.PlanTask) map[string][]record.PlanTask {
 		for end < len(tasks) && tasks[end].Issue == key {
 			end++
 		}
-		split[key] = tasks[start:end:end]
+		group := tasks[start:end:end]
+		if earlier := split[key]; earlier != nil {
+			group = append(earlier, group...)
+		}
+		split[key] = group
 		start = end
 	}
 	return split

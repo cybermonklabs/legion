@@ -387,6 +387,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		st.PublishRoleHolders(workflow.wakeRoleHolders)
 		st.ReleaseLeftSessionClaims(workflow.wakeClaimRelease)
 		plan.providerErrorRunReached = workflow.providerErrorRunReached
+		plan.architectLaunchesFailing = workflow.architectLaunchesFailing
 		pauses, err := newProjectPause(cfg, st, workflow, plan.clock, log, plan.pauseFlag)
 		if err != nil {
 			abandonStart()
@@ -449,6 +450,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	}
 	if workflow != nil {
 		apps, pauses = workflow.apps, workflow.pauses
+		claimApps.OutsideTask = workflow.outsideTaskLease
 		if err := wireAgentReports(plan.agentRuns, workflow.dispatch, st, log); err != nil {
 			abandonStart()
 			return err
