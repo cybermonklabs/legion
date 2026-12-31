@@ -215,7 +215,7 @@ func TestTheCountsAreTheListsCounts(t *testing.T) {
 		select 'message', m.id::text, 'message', 'project', 'live', m.created_at, m.author, 0, array['person:' || $2::text, m.target]
 		from messages m where m.id = $1::uuid`, s.agentRoot, alice)
 	exec(t, s.db, `insert into session_owners (session_id, login) values ('s1', $1)`, alice)
-	exec(t, s.db, `insert into session_projects (session_id, project_key) values ('s1', 'CORE')`)
+	exec(t, s.db, `insert into session_projects (session_id, project_key) values ('s1', 'CORE'), ('s1', 'SECRET')`)
 	exec(t, s.db, `insert into session_projects_filled default values`)
 	for _, viewer := range []struct {
 		name       string
@@ -223,8 +223,8 @@ func TestTheCountsAreTheListsCounts(t *testing.T) {
 		want       inbox.Counts
 	}{
 		// Two asks of CORE wait on alice, and her CORE thread is unread. A viewer that sees SECRET has
-		// one ask and one thread more, and alice's conversation with her own session, which can hold
-		// what she reads in SECRET.
+		// one ask and one thread more, and alice's conversation with her own session, which worked in
+		// SECRET too.
 		{"a token that lists only CORE", aliceCredential(t, "CORE"),
 			inbox.Counts{AsksWaiting: 2, ThreadsUnread: 1, NeedsYou: 3, ByType: map[string]int{"question": 2, "thread": 1}}},
 		{"Alice's browser", credentialFor(t, model.BrowserActor(alice)),
