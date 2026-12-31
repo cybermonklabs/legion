@@ -3,25 +3,24 @@
 package routes_test
 
 import (
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"maps"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
 // The recorder sends nothing to a hook of sideBySideUnsettled, at /api/v1 or /api/v2, and names the
 // reason, and sends each other selected mount its world serves.
 func TestTheRecorderSendsNothingToAHookThatLeavesADocumentUnsettled(t *testing.T) {
 	t.Parallel()
-	mounts := callerMounts(t)
+	mounts := callerfixture.CallerMounts(t)
 	unsettled := []string{
 		"POST /api/v1/artifacts/{id}/_test/newer-content",
 		"POST /api/v1/artifacts/{id}/_test/outside-schema",
@@ -33,7 +32,7 @@ func TestTheRecorderSendsNothingToAHookThatLeavesADocumentUnsettled(t *testing.T
 		"POST /api/v2/_test/artifacts/{id}/emptied-task",
 		"GET /api/v1/artifacts/_test/rooms",
 	}, unsettled...)}
-	sent, unsent := sideBySideSends(selection, callerServer{hooks: true}, false, mounts)
+	sent, unsent := sideBySideSends(selection, callerfixture.CallerServer{Hooks: true}, false, mounts)
 	var names []string
 	for _, mount := range sent {
 		names = append(names, mount.Name())
@@ -44,7 +43,7 @@ func TestTheRecorderSendsNothingToAHookThatLeavesADocumentUnsettled(t *testing.T
 	if got := slices.Sorted(maps.Keys(unsent)); !slices.Equal(got, unsettled) || unsent[unsettled[0]] == "" || unsent[unsettled[3]] == "" {
 		t.Errorf("the mounts it sends nothing are %q (%v), want %q, each with its reason", got, unsent, unsettled)
 	}
-	if sent, unsent := sideBySideSends(selection, callerServer{}, false, mounts); len(sent) != 0 || len(unsent) != 0 {
+	if sent, unsent := sideBySideSends(selection, callerfixture.CallerServer{}, false, mounts); len(sent) != 0 || len(unsent) != 0 {
 		t.Errorf("the writes world without test hooks sends %v and refuses %v, want nothing of either", sent, unsent)
 	}
 }
