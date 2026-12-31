@@ -907,3 +907,29 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "red_typed",
+    size = "medium",
+    srcs = ["tests/mod-switch.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'keeps the words of its line'"],
+    env = {"LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "red_refused_line",
+    size = "medium",
+    srcs = ["tests/mod-switch.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'though another plugin refuses it'"],
+    env = {"LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
