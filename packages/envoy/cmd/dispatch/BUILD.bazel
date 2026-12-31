@@ -596,17 +596,28 @@ _DISPATCH_TEST_PARTS = [
     dict(
         args = ["-test.parallel=2"],
         cases = [
-            "TestAProcessStartedWhileNATSIsDownServesAndConnectsLater",
             "TestAServerWhoseBusHandshakeHangsServesAfterTheBound",
             "TestMigrateExitsNonZeroWhenARequiredPassFails",
         ],
         rule = dict(
             name = "dispatch_migrate_bounds_test",
-            size = "medium",
-            timeout = "moderate",
+            size = "small",
+            timeout = "short",
             of = "dispatch_test",
-            deadline = 120,
-            services = ["postgres"],
+            deadline = 60,
+            services = ["postgres_dispatch"],
+            shared = True,
+        ),
+    ),
+    dict(
+        cases = ["TestAProcessStartedWhileNATSIsDownServesAndConnectsLater"],
+        rule = dict(
+            name = "dispatch_nats_down_start_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = ["postgres_dispatch"],
             shared = True,
         ),
     ),
@@ -1363,6 +1374,7 @@ with_tools_test(
 _MEMORY_PARTS = {
     "dispatch_full_margin_memory_test": ["TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound"],
     "dispatch_memory_history_test": ["TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves"],
+    "dispatch_memory_write_limits_test": ["TestHeadingsBreaksListItemsAndTableRowsCannotGrowADocumentPastWhatOneUploadMayHold"],
 }
 
 # keep
@@ -1394,10 +1406,6 @@ _MEMORY_SMALL_PARTS = {
     "dispatch_memory_decode_cap_test": (
         "postgres_dispatch",
         ["TestVersionsPastTheDecodeCapRebuildTheDocument"],
-    ),
-    "dispatch_memory_write_limits_test": (
-        "postgres_dispatch",
-        ["TestHeadingsBreaksListItemsAndTableRowsCannotGrowADocumentPastWhatOneUploadMayHold"],
     ),
     "dispatch_memory_write_limits_text_test": (
         "postgres_dispatch",
