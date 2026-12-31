@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  Dispatch searches no longer wait for each other at the cache that `pg_textsearch` keeps of the rows
+  saved last. All searches of a keyword index share that cache. A search that found a new row which
+  the cache did not hold yet waited until every other search of that index had ended, so while people
+  saved, the searches ran one after the other. A search now reads those rows from the index itself:
+  it sets `pg_textsearch.memtable_cache_enabled` to `off` for its own transaction. The hits, their
+  order and their scores stay the same. A search at a past time does not read these indexes and stays
+  as it was. You have nothing to set. The value that the server or a role has for this setting no
+  longer changes a search of Dispatch, and it still holds for every other reader of the index. A
+  server without `pg_textsearch` accepts the setting and is not affected.
+time: 2026-12-30T09:57:00Z
+custom:
+  Issue: INFRA-7302

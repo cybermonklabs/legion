@@ -165,7 +165,7 @@ func appendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 				values ($1, $2, $3, $4, $5, $6)`, message.ID, issue, author, message.Body, target, createdAt)
 			index.For(message.ID, createdAt).Queue(batch)
 			payload := (core.MessageReplyThread{}).Payload(message, model.ReferenceChanges{})
-			if err := broker.QueueAppend(batch, core.MessageEvent(message, "message.created", actor, payload), func(event model.Event) {
+			if err := broker.QueueAppend(batch, core.MessageEvent(message, model.MessageCreated, actor, payload), func(event model.Event) {
 				emitted = append(emitted, event)
 			}); err != nil {
 				return err

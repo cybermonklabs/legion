@@ -68,8 +68,9 @@ body: |-
   `/metrics` now serves the histogram `envoy_dispatch_auth_duration_seconds{credential}` timing
   each request's and socket upgrade's credential resolution and access gates by credential kind,
   including a second introspection that a broker token's verification asks for, on the route
-  table, `GET /auth/whoami`, `POST /auth/logout`, the RUM forward and the GitHub proxy; a request
-  that resolves no credential and runs no gate is not observed.
+  table, `GET /auth/whoami`, `POST /auth/logout`, the start and completion of a GitHub account
+  link, the RUM forward and the GitHub proxy; a request that resolves no credential and runs no
+  gate is not observed.
 time: 2026-12-02T14:01:38Z
 custom:
   Issue: INFRA-7327

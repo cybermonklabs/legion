@@ -145,7 +145,11 @@ func TestProvisionRepairsACloneThatLacksACommitOfMain(t *testing.T) {
 
 func TestProvisionNamesBothFailuresWhenItsSecondUpdateStaleIsNoBetter(t *testing.T) {
 	t.Parallel()
-	const lacked = "Object 78cbc203fcf97a365733b4404838bb8e7a9d976c of type commit not found"
+	const (
+		lacked       = "Object 78cbc203fcf97a365733b4404838bb8e7a9d976c of type commit not found"
+		lackedSHA256 = "Object 9f2c4e6a8b0d1f3e5a7c9b1d3f5e7a9c0b2d4f6e8a1c3e5b7d9f0a2c4e6b8d0f of type commit not found"
+		lackedPrefix = "Object 78cbc203fcf9 of type commit not found"
+	)
 	for _, tc := range []struct {
 		name      string
 		answers   []string
@@ -166,6 +170,21 @@ func TestProvisionNamesBothFailuresWhenItsSecondUpdateStaleIsNoBetter(t *testing
 			want:      []string{lacked, "bringing the clone up to date for a second try failed", "fatal: Authentication failed"},
 			refetched: true,
 			outside:   true,
+		},
+		{
+			name:      "a SHA-256 clone lacks a commit",
+			answers:   []string{lackedSHA256},
+			fetch:     "fatal: Authentication failed for 'https://github.com/acme/widgets/'",
+			want:      []string{lackedSHA256, "bringing the clone up to date for a second try failed", "fatal: Authentication failed"},
+			refetched: true,
+			outside:   true,
+		},
+		{
+			name:    "control: the id is not whole",
+			answers: []string{lackedPrefix},
+			fetch:   "fatal: Authentication failed for 'https://github.com/acme/widgets/'",
+			want:    []string{lackedPrefix, "bringing the clone up to date for a second try failed", "fatal: Authentication failed"},
+			outside: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -91,6 +91,35 @@ async function deliver(page: Page, push: unknown) {
   }
 }
 
+async function deliverShown<Push extends { readonly notification: { readonly tag: string } }>(
+  page: Page,
+  worker: Worker,
+  push: Push
+): Promise<void> {
+  const { tag } = push.notification;
+  const key = `dispatchPushShown ${tag}`;
+  await worker.evaluate(
+    ({ key, tag }) => {
+      const { registration } = self as unknown as { registration: ServiceWorkerRegistration };
+      const show = registration.showNotification;
+      registration.showNotification = async (title, options) => {
+        await show.call(registration, title, options);
+        if (options?.tag !== tag) return;
+        registration.showNotification = show;
+        Reflect.set(self, key, true);
+      };
+    },
+    { key, tag }
+  );
+  await deliver(page, push);
+  await expect
+    .poll(() => worker.evaluate((key) => Reflect.get(self, key), key), {
+      message: `the worker shows ${tag}, which a read of the notifications before that would delete`,
+    })
+    .toBe(true);
+  await worker.evaluate((key) => Reflect.deleteProperty(self, key), key);
+}
+
 interface Shown {
   readonly title: string;
   readonly tag: string;
@@ -312,6 +341,7 @@ export {
   controlledPage,
   deliver,
   deliverRaw,
+  deliverShown,
   newSubscription,
   notifications,
   optInOnDevice,
