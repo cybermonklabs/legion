@@ -395,7 +395,8 @@ Set `LEGION_GITHUB_QUOTA_METRICS_LISTEN_ADDR` to a TCP `host:port` in the enviro
 `legion start`. An unset or empty value opens no quota port. The daemon refuses to start if it
 cannot bind the address or if it runs without its own workflow GitHub counting transport.
 The daemon reserves the port before booting the workflow and releases it if startup fails.
-Scrape `GET /metrics` on that separate listener. It serves quota metrics only, without
+Scrape `GET /metrics` on that separate listener. It serves the quota metrics and, on a
+Kubernetes project with `keep_volume`, the `legion_kept_volume_*` metrics, without
 authentication, so use an address reachable only from the scraper. Do not expose it through
 the daemon API, the worker stream, or a public service.
 

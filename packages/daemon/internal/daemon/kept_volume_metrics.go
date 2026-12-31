@@ -41,5 +41,5 @@ func writeKeptVolumeMetrics(w io.Writer, project string, kept sandbox.KeptVolume
 	if kept.Limit != nil {
 		family(keptVolumeLimitMetric, "gauge", "The project's runtime.kubernetes.sandbox.microvm.keep_volume_limit; absent while no limit is set", int64(*kept.Limit))
 	}
-	family(keptVolumeRefusalsMetric, "counter", "New issue Sandboxes made with a pod-owned disk because the project's kept volumes were at the limit, since the daemon process started", kept.Refusals)
+	family(keptVolumeRefusalsMetric, "counter", "Refusals of a kept volume at the project's limit that this daemon process told: an issue Sandbox made with a pod-owned disk, or a wait of a launch under codex_issues", kept.Refusals)
 }

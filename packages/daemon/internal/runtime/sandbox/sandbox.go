@@ -174,6 +174,9 @@ type Runtime struct {
 	guestBoots               guestBoots
 	keptTurn                 chan struct{}
 	keptRefusals             atomic.Int64
+	keptUnsettled            map[string]time.Time
+	keptWaits                map[string]bool
+	keptTold                 map[types.UID]bool
 }
 
 func New(ctx context.Context, rc *rest.Config, opts Options) (*Runtime, error) {

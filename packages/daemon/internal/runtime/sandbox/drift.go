@@ -127,7 +127,7 @@ func (r *Runtime) storedShapeKey(u *unstructured.Unstructured, pod *corev1.Pod) 
 	return podShapeKey{
 		kind: issuePod{}, sandbox: where, virtual: virtual,
 		scoped:  where == SandboxMicroVM && storedOwnsScopedVolume(u),
-		limited: where == SandboxMicroVM && !virtual && r.limitsKeptVolumes() && !storedOwnsKeptVolume(u),
+		limited: where == SandboxMicroVM && !virtual && r.limitsKeptVolumes() && storedRefusedKept(u),
 	}
 }
 
