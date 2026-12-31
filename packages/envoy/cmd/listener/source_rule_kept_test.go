@@ -106,6 +106,7 @@ func TestTheDrainAndTheJudgeOfADuplicateReadACopyAlike(t *testing.T) {
 	}{
 		{"a whole copy", lane, clearID, whole, nil, always, false},
 		{"a whole copy under a keyed id", lane, keyedID, whole, &identity, always, false},
+		{"a whole copy on the role's keep-time lane", bus.KeptRoleForSubject(2*time.Hour, role), clearID, whole, nil, always, false},
 		{"a copy under a keyed id without coordinates", lane, keyedID, whole, nil, never, false},
 		{"no envelope", lane, clearID, undecodableCopy(t, item), nil, never, false},
 		{"a copy on another subject", agent, clearID, whole, nil, never, false},
@@ -120,6 +121,9 @@ func TestTheDrainAndTheJudgeOfADuplicateReadACopyAlike(t *testing.T) {
 				t.Parallel()
 				cfg := newListenerDeliveryHarnessOn(t, sourceRuleClient(t, url, on)).config
 				stored := bus.StoredMessage{Subject: row.subject, Sequence: 9, MsgID: row.msgID, Data: row.data, Time: time.Now(), Keep: bus.Keep{Origin: item.Topic, Copy: row.copy}}
+				if _, keepFor, kept := bus.ParseKeptRoleSubject(row.subject); kept && keepFor > 0 {
+					stored.Keep.For, stored.Keep.Key = keepFor, item.DedupeKey
+				}
 				want := row.reaches == always || row.reaches == unchecked && !on
 				if _, reaches := readKeptCopy(cfg, stored, role); reaches != want {
 					t.Errorf("a writer that meets the copy as a duplicate lets it stand: %t, want %t", reaches, want)
