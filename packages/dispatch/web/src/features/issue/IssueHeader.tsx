@@ -579,7 +579,6 @@ export function IssueHeader({
             <IssueLabels
               disabled={isClosed && !removeLabelsOnly}
               externalLinks={issue.external_links ?? []}
-              key={removeLabelsOnly ? "remove-only" : "normal"}
               labels={issue.labels ?? []}
               onSave={(labels) => labelsMutation.mutateAsync(labels)}
               project={issue.project}
