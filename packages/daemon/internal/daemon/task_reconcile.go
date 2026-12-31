@@ -2304,6 +2304,9 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		return err
 	}
 	var failures []error
+	if facts.Runnable && facts.Admitted && keepsOwnerPlan(snapshot, local.group) {
+		failures = append(failures, w.tellOwnerPlanKept(ctx, snapshot))
+	}
 	closed := false
 	for _, action := range taskgraph.Decide(facts) {
 		var err error
@@ -2798,10 +2801,18 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
 }
 
 func passesOverOwnerPlan(snapshot dispatch.WorkflowSnapshot, group string) bool {
+	return ownerPlanOfDefaultIssue(snapshot, group) && len(snapshot.Attempts) == 0
+}
+
+func keepsOwnerPlan(snapshot dispatch.WorkflowSnapshot, group string) bool {
+	return ownerPlanOfDefaultIssue(snapshot, group) && len(snapshot.Attempts) != 0
+}
+
+func ownerPlanOfDefaultIssue(snapshot dispatch.WorkflowSnapshot, group string) bool {
 	held := snapshot.Plan
 	return group == string(config.PlanGroupDefault) && held != nil && held.Source == record.PlanSourceOwner &&
 		held.Group != string(config.PlanGroupDefault) && held.Group != string(config.PlanGroupOwnerAlone) &&
-		held.ArtifactID != nil && held.Version != nil && len(snapshot.Attempts) == 0
+		held.ArtifactID != nil && held.Version != nil
 }
 
 func taskIssueStopped(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts) bool {
@@ -3031,15 +3042,37 @@ func (w *workflowRuntime) selectDefaultTaskPlan(ctx context.Context, plans dispa
 }
 
 func (w *workflowRuntime) tellOwnerPlanNotTaken(ctx context.Context, issue string, passed dispatch.WorkflowPlan, group record.Assignment) error {
-	row, err := record.NewOutboxRow(issue, record.Notice{Kind: "plan-not-taken", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
-		"The first step of %s took no plan: version %d of document %s. %s", issue, *passed.Version, *passed.ArtifactID, intake.GroupClause(issue, group))},
-		w.clockNow())
+	return w.tellPlanChoiceOnce(ctx, issue, "task-plan-not-taken", passed, fmt.Sprintf(
+		"The first step of %s took no plan: version %d of document %s. %s", issue, *passed.Version, *passed.ArtifactID, intake.GroupClause(issue, group)))
+}
+
+func (w *workflowRuntime) tellOwnerPlanKept(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+	kept := *snapshot.Plan
+	var started []string
+	for _, attempt := range snapshot.Attempts {
+		if task := cmp.Or(attempt.Task, attempt.TaskKey); !slices.Contains(started, task) {
+			started = append(started, task)
+		}
+	}
+	slices.Sort(started)
+	which := "task " + started[0] + " has"
+	if len(started) > 1 {
+		which = "tasks " + strings.Join(started, ", ") + " have"
+	}
+	return w.tellPlanChoiceOnce(ctx, snapshot.Issue, "task-plan-kept", kept, fmt.Sprintf(
+		"Legion kept the owner plan instead of taking the experiment's default steps: version %d of document %s. "+
+			"Its %s a task attempt, and Legion passes over only an owner plan with no task attempt.",
+		*kept.Version, *kept.ArtifactID, which))
+}
+
+func (w *workflowRuntime) tellPlanChoiceOnce(ctx context.Context, issue, source string, held dispatch.WorkflowPlan, reason string) error {
+	row, err := record.NewOutboxRow(issue, record.Notice{Kind: "plan-not-taken", Role: claim.RoleArchitect, Reason: reason}, w.clockNow())
 	if err != nil {
 		return err
 	}
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `insert into processed_events (source, event_id) values ('task-plan-not-taken', $1) on conflict do nothing`,
-			fmt.Sprintf("%s/%s/%d", passed.ID, *passed.ArtifactID, *passed.Version))
+		tag, err := tx.Exec(ctx, `insert into processed_events (source, event_id) values ($1, $2) on conflict do nothing`,
+			source, fmt.Sprintf("%s/%s/%d", held.ID, *held.ArtifactID, *held.Version))
 		if err != nil || tag.RowsAffected() == 0 {
 			return err
 		}

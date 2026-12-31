@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -23,6 +25,8 @@ import (
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
@@ -166,6 +170,62 @@ func TestAChildsPlanGivenBeforeItStartsYieldsToItsGroup(t *testing.T) {
 			})
 			if got := len(told) == 1 && told[0].Role == claim.RoleArchitect; got != arm.told {
 				t.Fatalf("the plan-not-taken notices of %s = %+v; want one to the architect: %v", child.Key, told, arm.told)
+			}
+		})
+	}
+}
+
+func TestAStartedOwnerPlanOfADefaultIssueStandsAndItsArchitectIsTold(t *testing.T) {
+	t.Parallel()
+	for _, arm := range []struct {
+		group string
+		told  bool
+	}{
+		{group: string(config.PlanGroupDefault), told: true},
+		{group: string(config.PlanGroupOwner)},
+	} {
+		t.Run(arm.group, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			const issue = custodyTestIssue
+			st := taskCustodyTestStore(t)
+			for _, statement := range []string{
+				`insert into slots (issue, index, admitted_at) values ($1, 0, now())`,
+				`insert into experiment_assignments (issue_key, experiment, unit, variant, mode, drawn_at, plan)
+					values ($1, 'planning', 'issue', 'b', 'on', now(), '` + arm.group + `')`,
+			} {
+				if _, err := st.Pool().Exec(ctx, statement, issue); err != nil {
+					t.Fatal(err)
+				}
+			}
+			recordOutboxWrites(t, st.Pool())
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPut {
+					t.Errorf("the reconcile of a started owner plan wrote %s %s", r.Method, r.URL.Path)
+				}
+				http.Error(w, "the stand-in answers no call", http.StatusConflict)
+			}))
+			t.Cleanup(server.Close)
+			client := dispatch.New(server.URL, 1, server.Client().Transport)
+			records := record.NewStore()
+			engine := workflow.New(records, workflow.Config{Project: "LEGION"}, quietLogger(), workflowtest.Core)
+			work := &workflowRuntime{pool: st.Pool(), bootStore: st, records: records, engine: engine, dispatch: client, dispatchProject: "LEGION", projectID: "legion"}
+			document, version := "7c1f9e52-3b0d-4c8e-9a51-2d6f0b8e4a17", 2
+			snapshot := dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Open: true, Labeled: true, Status: "in_progress",
+				Plan: &dispatch.WorkflowPlan{ID: "0d2b6f3e-8c41-4a9e-b7d5-91e3c6a2f048", Generation: 1, Source: record.PlanSourceOwner,
+					Group: string(config.PlanGroupOwner), ArtifactID: &document, Version: &version,
+					Tasks: []dispatch.WorkflowTask{{ID: "build", Role: "implementer"}}},
+				Attempts: []dispatch.WorkflowAttempt{{ID: "5e8a1d47-2f6c-4b93-a0e8-c37d14b9f625", Task: "build", TaskKey: "build"}},
+			}
+			for range 2 {
+				_ = work.applyTaskSnapshot(ctx, snapshot, client, nil)
+			}
+			told := writtenNotices(t, st.Pool(), issue, "plan-not-taken")
+			want := "Legion kept the owner plan instead of taking the experiment's default steps: version 2 of document " + document +
+				". Its task build has a task attempt"
+			if got := len(told) == 1 && told[0].Role == claim.RoleArchitect && strings.HasPrefix(told[0].Reason, want); got != arm.told {
+				t.Fatalf("after two reconciles of %s in the group %s, whose owner plan has a task attempt, the plan-not-taken notices are %+v; want one to the architect that begins %q: %v",
+					issue, arm.group, told, want, arm.told)
 			}
 		})
 	}
