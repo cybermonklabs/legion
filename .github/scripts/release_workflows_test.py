@@ -3035,9 +3035,7 @@ esac
                 try:
                     env = dict(os.environ, PATH=f"{shims}:{os.environ['PATH']}")
                     result = subprocess.run(
-                        ["bash", str(SCRIPTS / "release-pack-decision.sh"),
-                         "--previous-tarball", str(tgz),
-                         str(pkg), "@test/hash-err"],
+                        ["bash", "-c", hash_script, "_", str(tgz)],
                         capture_output=True, text=True, env=env)
                     self.assertNotEqual(result.returncode, 0,
                                          f"{tool} failure not propagated: {result.stdout!r}")
@@ -3051,19 +3049,13 @@ esac
             shim = shims / "readlink-fail"
             shim.write_text('#!/usr/bin/env bash\nprintf "injected readlink failure\\n" >&2\nexit 1\n')
             shim.chmod(0o755)
-            wrapper = shims / "readlink-wrapper"
-            wrapper.write_text(
-                '#!/usr/bin/env bash\n'
+            readlink_script = (
                 f'readlink() {{ {shlex.quote(str(shim))} "$@"; }}\n'
-                'export -f readlink\n'
-                'exec bash "$@"\n')
-            wrapper.chmod(0o755)
+                + hash_script)
             try:
                 result = subprocess.run(
-                    [str(wrapper), str(SCRIPTS / "release-pack-decision.sh"),
-                     "--previous-tarball", str(tgz),
-                     str(pkg), "@test/hash-err"],
-                    capture_output=True, text=True, env=os.environ.copy())
+                    ["bash", "-c", readlink_script, "_", str(tgz)],
+                    capture_output=True, text=True)
                 self.assertNotEqual(result.returncode, 0,
                                      f"readlink failure not propagated: {result.stdout!r}")
                 self.assertIn("readlink failed", result.stderr,
@@ -3072,7 +3064,6 @@ esac
                                   f"digest leaked to stdout despite readlink failure: {result.stdout!r}")
             finally:
                 shim.unlink()
-                wrapper.unlink()
 
 
 class DispatchHostManifestTest(unittest.TestCase):
