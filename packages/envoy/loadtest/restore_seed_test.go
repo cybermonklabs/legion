@@ -3,10 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func writeRestoreTestSeed(t *testing.T) restoreTestSeed {
@@ -52,48 +49,26 @@ func carryRestoreTestSeed(t *testing.T, seed restoreTestSeed, dir string, parts 
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(dir, seedReadyFile), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
 }
 
-func restoreTestSeedOptions(seed restoreTestSeed, dir string, wait time.Duration, start time.Time) restoreSeedOptions {
-	return restoreSeedOptions{Manifest: seed.manifest, Issue: restoreTestSeedIssue, Dir: dir, Wait: wait, Poll: 20 * time.Millisecond, Start: start, Jobs: 2}
+func restoreTestSeedOptions(seed restoreTestSeed, dir string, start time.Time) restoreSeedOptions {
+	return restoreSeedOptions{Manifest: seed.manifest, Issue: restoreTestSeedIssue, Dir: dir, Start: start, Jobs: 2}
 }
 
-// The seed restore says it waits, waits for the parts the carrier brings into its directory until
-// the carrier's marker is there, then loads them: every table holds the source's rows, the database
+// The seed restore loads the parts of its directory: every table holds the source's rows, the database
 // records the seed as the copy's source (its dump's SHA-256, its manifest's name and its issue, the
 // restore's start as the copy's build's start and the end of the replay window as its snapshot),
 // and neither the parts nor the joined dump are left.
-func TestTheSeedRestoreWaitsForTheCarriedPartsThenLoadsThemAndRecordsTheSeed(t *testing.T) {
+func TestTheSeedRestoreLoadsItsPartsAndRecordsTheSeed(t *testing.T) {
 	t.Parallel()
 	seed := writeRestoreTestSeed(t)
 	target := restoreTestTarget(t)
-	dir := filepath.Join(t.TempDir(), "seed")
-	start := time.Now().UTC().Truncate(time.Microsecond)
-	type result struct {
-		src copySource
-		err error
-	}
-	done := make(chan result, 1)
-	go func() {
-		src, err := restoreSeed(context.Background(), target, restoreTestSeedOptions(seed, dir, time.Minute, start), newLogger("restore"))
-		done <- result{src, err}
-	}()
-	testwait.Until(t, "the restore to say it waits for its parts", func() (bool, bool) {
-		select {
-		case r := <-done:
-			t.Fatalf("the restore ended before it said it waits, with %+v", r)
-		default:
-		}
-		_, err := os.Stat(filepath.Join(dir, seedWaitingFile))
-		return true, err == nil
-	})
+	dir := t.TempDir()
 	carryRestoreTestSeed(t, seed, dir, seed.parts)
-	r := <-done
-	if r.err != nil {
-		t.Fatalf("restoreSeed: %v", r.err)
+	start := time.Now().UTC().Truncate(time.Microsecond)
+	src, err := restoreSeed(t.Context(), target, restoreTestSeedOptions(seed, dir, start), newLogger("restore"))
+	if err != nil {
+		t.Fatalf("restoreSeed: %v", err)
 	}
 	wantTables := restoreTestTableDigests(t, seed.srcDSN, false)
 	gotTables := restoreTestTableDigests(t, target, false)
@@ -125,19 +100,15 @@ func TestTheSeedRestoreWaitsForTheCarriedPartsThenLoadsThemAndRecordsTheSeed(t *
 		t.Errorf("the source record is %+v; want kind seed, the dump's SHA-256 %s, the manifest's name and SHA-256, the issue %s, the snapshot %s and the build's start %s",
 			recorded, sha256Hex(seed.dump), restoreTestSeedIssue, restoreTestSeedWindowTo, start)
 	}
-	if recorded.SeedDumpSHA256 != r.src.SeedDumpSHA256 || !recorded.BuildStartedAt.Equal(r.src.BuildStartedAt) {
-		t.Errorf("the recorded source %+v is not the one restoreSeed returned %+v", recorded, r.src)
+	if recorded.SeedDumpSHA256 != src.SeedDumpSHA256 || !recorded.BuildStartedAt.Equal(src.BuildStartedAt) {
+		t.Errorf("the recorded source %+v is not the one restoreSeed returned %+v", recorded, src)
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var left []string
-	for _, e := range entries {
-		left = append(left, e.Name())
-	}
-	if !slices.Equal(left, []string{seedReadyFile, seedWaitingFile}) {
-		t.Errorf("the restore left %v in its directory; want only the two markers, every part and the joined dump removed", left)
+	if len(entries) != 0 {
+		t.Errorf("the restore left %v in its directory; want every part and the joined dump removed", entries)
 	}
 }
 
@@ -146,7 +117,7 @@ func restoreSeedRefusal(t *testing.T, seed restoreTestSeed, parts [][]byte, want
 	target := restoreTestTarget(t)
 	dir := t.TempDir()
 	carryRestoreTestSeed(t, seed, dir, parts)
-	_, err := restoreSeed(context.Background(), target, restoreTestSeedOptions(seed, dir, time.Minute, time.Now().UTC()), newLogger("restore"))
+	_, err := restoreSeed(context.Background(), target, restoreTestSeedOptions(seed, dir, time.Now().UTC()), newLogger("restore"))
 	if err == nil {
 		t.Fatal("restoreSeed loaded the seed; want a refusal")
 	}
@@ -185,34 +156,4 @@ func TestTheSeedRestoreRefusesADumpThatIsNotTheManifestsSeed(t *testing.T) {
 		t.Fatal(err)
 	}
 	restoreSeedRefusal(t, seed, seed.parts, sha256Hex(seed.dump), other, "seed.dump_sha256")
-}
-
-// A restore to whose directory no carrier brings the marker within its -seed-wait ends with an error
-// naming the marker and the wait, having said it waits; its parts, all there but the marker, are
-// not read.
-func TestTheSeedRestoreEndsAtItsWaitWhenTheCarrierNeverFinishes(t *testing.T) {
-	t.Parallel()
-	seed := writeRestoreTestSeedParts(t, []byte("PGDMP a dump the restore never reaches"))
-	dir := t.TempDir()
-	for i, p := range seed.parts {
-		if err := os.WriteFile(filepath.Join(dir, seed.names[i]), p, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	started := time.Now()
-	_, err := restoreSeed(context.Background(), "postgres://unused.invalid/dispatch", restoreTestSeedOptions(seed, dir, 300*time.Millisecond, time.Now().UTC()), newLogger("restore"))
-	if err == nil || !strings.Contains(err.Error(), filepath.Join(dir, seedReadyFile)) || !strings.Contains(err.Error(), "-seed-wait 300ms") {
-		t.Errorf("a restore whose carrier never finished answered %v; want an error naming %s and -seed-wait 300ms", err, filepath.Join(dir, seedReadyFile))
-	}
-	if took := time.Since(started); took < 300*time.Millisecond {
-		t.Errorf("the restore gave up after %s, before its -seed-wait of 300ms", took)
-	}
-	if _, err := os.Stat(filepath.Join(dir, seedWaitingFile)); err != nil {
-		t.Errorf("the restore did not say it waits (%s): %v", seedWaitingFile, err)
-	}
-	for _, name := range seed.names {
-		if _, err := os.Stat(filepath.Join(dir, name)); errors.Is(err, os.ErrNotExist) {
-			t.Errorf("the restore that never saw the marker removed the part %s", name)
-		}
-	}
 }

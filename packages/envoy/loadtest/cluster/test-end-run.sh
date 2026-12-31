@@ -183,13 +183,25 @@ at=$(date -u -d "+5 hours" +%Y-%m-%dT%H:%M:%SZ)
 run_cluster run-job --name own7-end --namespace "$ns" --image "$image" --active-deadline-seconds 21600 --retries 5 -- end-run --namespace "$ns" --job own7 --at "$at"
 ((RC == 0)) || fail "run-job -- end-run exited $RC: $(cat "$tmp/out")"
 doc=$(PATH=$real_path python3 -c 'import sys,yaml,json; print(json.dumps(yaml.safe_load(open(sys.argv[1]))))' "$tmp/out") || fail "run-job did not print YAML: $(cat "$tmp/out")"
+local -a is_ready
+mapfile -t is_ready < <(jq -r '.items[] | select(.kind == "Job") | .spec.template.spec.containers[0].readinessProbe.exec.command[]' <<<"$doc")
+((${#is_ready[@]} > 0)) || fail "run-job gives the end-run Job's pod no check of its readiness: $(jq -c '.items[].spec.template.spec' <<<"$doc")"
+rm -f -- "${is_ready[-1]}"
+fill '[]'
+end_run "$end_run_store" --at 180
+! "${is_ready[@]}" || fail "an end-run pod that refused its time is ready"
+end_run "$end_run_store" --at "$(date -u -d "@$((clock_start + 60))" +%Y-%m-%dT%H:%M:%SZ)"
+"${is_ready[@]}" || fail "an end-run pod that holds its run and its time is not ready: exit $RC: $(cat "$tmp/out")"
+rm -f -- "${is_ready[-1]}"
 jq -e --arg at "$at" '.items[] | select(.kind == "Job") | .spec.backoffLimit == 5 and .spec.activeDeadlineSeconds == 21600 and (.spec.template.spec.containers[0].args | index("--at") as $i | .[$i + 1] == $at)' <<<"$doc" >/dev/null ||
   fail "run-job --retries 5 does not give the end-run Job its further pods and its fixed time: $(jq -c '.items[].spec' <<<"$doc")"
 run_cluster run-job --name own7-end --namespace "$ns" --image "$image" --active-deadline-seconds 18060 --retries 5 -- end-run --namespace "$ns" --job own7 --at "$at"
 { ((RC != 0)) && grep -qF 'ends the end-run Job before its --at' "$tmp/out"; } || fail "run-job took an end-run Job that ends before it can delete the run: exit $RC: $(cat "$tmp/out")"
 run_cluster run-job --name own7 --namespace "$ns" --image "$image" --active-deadline-seconds 21600 --retries 1 -- status --namespace "$ns"
 { ((RC != 0)) && grep -qF -- '--retries is for end-run alone' "$tmp/out"; } || fail "run-job took --retries for another command: exit $RC: $(cat "$tmp/out")"
-pass "run-job gives an end-run Job its further pods, refuses one that its deadline ends too soon, and refuses further pods to every other command"
+run_cluster run-job --name own7 --namespace "$ns" --image "$image" --active-deadline-seconds 21600 -- status --namespace "$ns"
+((RC == 0)) && ! grep -qF readinessProbe "$tmp/out" || fail "run-job gives another command's pod a check of its readiness: exit $RC: $(cat "$tmp/out")"
+pass "run-job gives an end-run Job its further pods and a pod that is ready once it holds its run and its time, refuses one that its deadline ends too soon, and refuses further pods to every other command"
 }
 
 end_run_created() {

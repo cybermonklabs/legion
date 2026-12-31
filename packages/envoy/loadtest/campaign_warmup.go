@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -11,13 +9,11 @@ import (
 )
 
 const (
-	campaignMeasuredStep  = "shape"
-	campaignMeasuredPath  = "/work/steps/" + campaignMeasuredStep
-	campaignWarmupEndFile = campaignMeasuredPath + "/warmup-done"
-	campaignMaxWarmup     = 2 * time.Hour
-	warmupSettled         = "settled"
-	warmupLimit           = "limit"
-	warmupByHand          = "by_hand"
+	campaignMeasuredStep = "shape"
+	campaignMaxWarmup    = 2 * time.Hour
+	warmupSettled        = "settled"
+	warmupLimit          = "limit"
+	warmupByHand         = "by_hand"
 )
 
 type warmupMinute struct {
@@ -175,7 +171,6 @@ type campaignWarmupLook struct {
 	Step      string
 	Instance  string
 	StartedAt time.Time
-	EndFile   bool
 	EndedAt   time.Time
 	EndedBy   string
 }
@@ -199,7 +194,7 @@ func (c *campaign) followWarmup(ctx context.Context, j *campaignJob) (unrecorded
 
 func (c *campaign) settleWarmup(ctx context.Context, j *campaignJob, look campaignWarmupLook) error {
 	now := c.now()
-	if look.EndFile || now.Before(look.StartedAt.Add(time.Duration(c.st.Config.Warmup))) {
+	if now.Before(look.StartedAt.Add(time.Duration(c.st.Config.Warmup))) {
 		return nil
 	}
 	if j.Warmup != nil && j.Warmup.SettledAt != nil {
@@ -264,77 +259,4 @@ func (c *campaign) readWarmup(ctx context.Context, look campaignWarmupLook, at t
 		to = limit
 	}
 	return readWarmupPoints(reads, cpu, look.StartedAt, to, time.Duration(c.st.Config.Warmup))
-}
-
-const campaignWarmupScript = `printf 'step %s\n' "$(cat /work/steps/current 2>/dev/null)"
-[ ! -e ` + campaignWarmupEndFile + ` ] || echo 'end file'
-grep -E ' loadgen run: (warm-up: |window .*: the warm-up ended )' ` + campaignMeasuredPath + `/run.log 2>/dev/null
-echo instance
-cat ` + campaignMeasuredPath + "/" + shapeInstanceFile + ` 2>/dev/null
-true`
-
-// Warmup reads the measured step's warm-up from its runner.
-func (k kubeCampaignCluster) Warmup(ctx context.Context, name string) (campaignWarmupLook, error) {
-	pod, err := k.runner(ctx, name)
-	if errors.Is(err, errCampaignNoRunner) {
-		return campaignWarmupLook{}, nil
-	}
-	if err != nil {
-		return campaignWarmupLook{}, err
-	}
-	out, err := k.kubectl(ctx, "exec", pod, "-c", "runner", "--", "sh", "-c", campaignWarmupScript)
-	if err != nil {
-		return campaignWarmupLook{}, err
-	}
-	look, err := parseWarmupLook(out)
-	if err != nil {
-		return campaignWarmupLook{}, fmt.Errorf("the run %s's warm-up, read in runner %s: %w", name, pod, err)
-	}
-	return look, nil
-}
-
-func parseWarmupLook(out string) (campaignWarmupLook, error) {
-	var look campaignWarmupLook
-	head, instance, _ := strings.Cut(out, "\ninstance")
-	for line := range strings.Lines(head) {
-		line = strings.TrimSpace(line)
-		if step, ok := strings.CutPrefix(line, "step"); ok {
-			look.Step = strings.TrimSpace(step)
-			continue
-		}
-		if line == "end file" {
-			look.EndFile = true
-			continue
-		}
-		stamp, said, _ := strings.Cut(line, " loadgen run: ")
-		var err error
-		if window, ok := strings.CutPrefix(said, "window "); ok {
-			opened, _, _ := strings.Cut(window, " ")
-			look.EndedBy = said[strings.LastIndex(said, " ")+1:]
-			look.EndedAt, err = time.Parse(time.RFC3339, opened)
-		} else {
-			look.StartedAt, err = time.Parse(logTimeLayout, stamp)
-		}
-		if err != nil {
-			return campaignWarmupLook{}, fmt.Errorf("the line %q of its run.log: %w", line, err)
-		}
-	}
-	if instance = strings.TrimSpace(instance); instance != "" {
-		var inst campaignInstance
-		if err := json.Unmarshal([]byte(instance), &inst); err != nil {
-			return campaignWarmupLook{}, fmt.Errorf("its %s: %w", shapeInstanceFile, err)
-		}
-		look.Instance = inst.Name
-	}
-	return look, nil
-}
-
-// EndWarmup preserves the end file's time, which both drivers use for their window.
-func (k kubeCampaignCluster) EndWarmup(ctx context.Context, name string) error {
-	pod, err := k.runner(ctx, name)
-	if err != nil {
-		return err
-	}
-	_, err = k.kubectl(ctx, "exec", pod, "-c", "runner", "--", "sh", "-c", "[ -e "+campaignWarmupEndFile+" ] || touch "+campaignWarmupEndFile)
-	return err
 }

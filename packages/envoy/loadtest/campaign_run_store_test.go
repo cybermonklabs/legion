@@ -73,6 +73,40 @@ func TestCampaignRunWaitsForRoomOnEveryLineOfTheQuota(t *testing.T) {
 	}
 }
 
+func TestCampaignCountsEachRunUnderWayOnceInTheQuota(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		before, now, free float64
+	}{
+		"none has taken anything yet":     {before: 500, now: 500, free: 300},
+		"one stands":                      {before: 500, now: 400, free: 300},
+		"both stand":                      {before: 500, now: 300, free: 300},
+		"both stand and others took more": {before: 500, now: 250, free: 250},
+		"others gave up more than both":   {before: 500, now: 700, free: 500},
+		"what was free before is unknown": {now: 400, free: 200},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := testStoreCampaign(t, testShapeTable())
+			for _, run := range []string{"r1", "r2"} {
+				c.st.Jobs = append(c.st.Jobs, &campaignJob{Name: run, Role: campaignRoleShape, Shape: "prod-32", Kind: shapeKindFirst, State: jobRunning,
+					Asks: campaignAsk{quotaCPU: 100}, Planned: &campaignPlannedRun{Shape: "prod-32", Kind: shapeKindFirst}})
+			}
+			if tc.before > 0 {
+				c.st.RoomBefore = campaignAsk{quotaCPU: tc.before}
+			}
+			room := campaignRoom{Lines: map[string]campaignRoomLine{quotaCPU: {Hard: 1000, Free: tc.now}}}
+			next := &campaignJob{Name: "r3", Role: campaignRoleShape, Shape: "prod-32", Kind: shapeKindFirst, State: jobQueued}
+			if short := c.shortOf(next, campaignAsk{quotaCPU: tc.free}, room); short != nil {
+				t.Errorf("a run of %g CPUs lacks room: %s", tc.free, short)
+			}
+			if short := c.shortOf(next, campaignAsk{quotaCPU: tc.free + 1}, room); short == nil || short.Free != tc.free {
+				t.Errorf("a run of %g CPUs has the shortage %+v, want %g CPUs free for it", tc.free+1, short, tc.free)
+			}
+		})
+	}
+}
+
 func TestCampaignStopsWithTheReasonWhenEveryShapeAndBothLaddersFail(t *testing.T) {
 	t.Parallel()
 	fail := []string{"fail"}

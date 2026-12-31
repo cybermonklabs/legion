@@ -8,12 +8,16 @@
 # its /work and runs loadgen restore there. For the copy's Postgres pod loadgen restore receives
 # the DSN on the exec's standard input. The pod reads the run's login Secret as secretKeyRef env
 # for SQL commands on either database mode.
-# Rendered with no dump (# @dump blocks left out, the namespace's default ServiceAccount), the same
-# pod runs the copy's readiness queries and prepare and shape's SQL commands.
-# Rendered with no dump as the restore identity, it restores a replay manifest's seed (prepare
-# --seed-manifest): its loadgen restore waits for the seed's parts, which the issue pod's carrier
-# (cluster.sh seed-carry) copies into /work/seed, and joins them in /work, which cluster.sh sizes
-# for the parts and their joined dump, as it sizes the pod's storage beside it.
+# Rendered with no dump (# @dump blocks left out, the namespace's default ServiceAccount and no
+# token of it), the same pod runs the copy's readiness queries and prepare and shape's SQL commands.
+# Rendered with a seed's claim besides (# @seedfiles), its init container seed-files alone mounts the
+# claim, read-only. It holds the claim's seed.dump to the SHA-256 it is given before it makes a part,
+# then cuts the dump into the manifest's parts in /inputs, on the pod's own disk, and the pod restores
+# the seed (prepare --seed-manifest). The label dispatch-loadtest/claim names the claim, by which its
+# owner finds each pod that holds it. cluster.sh sizes /inputs for the parts and their
+# joined dump, and the pod's storage beside it. Rendered with the campaign's SQL in its place
+# (# @campaignsql), it runs the mark, the guard and the SQL before the multiply of a seed's copy,
+# files of a ConfigMap mounted read-only at /sql.
 # A Job of one pod (backoffLimit 0, restartPolicy Never) that sleeps until its deadline and is
 # replaced where its node evicts it; cluster.sh
 # deletes it once its work ends, and down deletes it by the run label. cluster.sh fills every
@@ -42,6 +46,9 @@ spec:
         app.kubernetes.io/part-of: dispatch-loadtest
         dispatch-loadtest/run: __RUN_ID__
         dispatch-loadtest/role: restore
+        # @seedfiles
+        dispatch-loadtest/claim: __SEED_CLAIM__
+        # @end
         loadtest-billing-label: __OMP_SESSION__
       annotations:
         cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
@@ -51,9 +58,35 @@ spec:
         # @end
     spec:
       serviceAccountName: __RESTORE_SERVICE_ACCOUNT__
+      # @nodump
+      automountServiceAccountToken: false
+      # @end
       enableServiceLinks: false
       restartPolicy: Never
       terminationGracePeriodSeconds: 5
+      # @seedfiles
+      initContainers:
+        - name: seed-files
+          image: __PG_IMAGE__
+          command: [sh, -ec, 'got=$(sha256sum </seed/seed.dump); [ "${got%% *}" = "$1" ] || { echo "its seed.dump has SHA-256 ${got%% *}, not $1" >&2; exit 1; }; shift; mkdir -p /inputs/seed; while [ $# -gt 0 ]; do head -c "$2" >"/inputs/seed/$1"; shift 2; done </seed/seed.dump', sh]
+          args: __SEED_PARTS__
+          terminationMessagePolicy: FallbackToLogsOnError
+          resources:
+            requests:
+              cpu: "1"
+              memory: 1Gi
+              ephemeral-storage: __RESTORE_EPHEMERAL__
+            limits:
+              cpu: "1"
+              memory: 1Gi
+              ephemeral-storage: __RESTORE_EPHEMERAL__
+          volumeMounts:
+            - name: seed
+              mountPath: /seed
+              readOnly: true
+            - name: inputs
+              mountPath: /inputs
+      # @end
       containers:
         - name: restore
           image: __PG_IMAGE__
@@ -90,6 +123,15 @@ spec:
           volumeMounts:
             - name: work
               mountPath: /work
+            # @seedfiles
+            - name: inputs
+              mountPath: /inputs
+            # @end
+            # @campaignsql
+            - name: sql
+              mountPath: /sql
+              readOnly: true
+            # @end
             # @dump
             - name: dump
               mountPath: /dump
@@ -99,6 +141,20 @@ spec:
         - name: work
           emptyDir:
             sizeLimit: __RESTORE_WORK__
+        # @seedfiles
+        - name: seed
+          persistentVolumeClaim:
+            claimName: __SEED_CLAIM__
+            readOnly: true
+        - name: inputs
+          emptyDir:
+            sizeLimit: __SEED_INPUTS__
+        # @end
+        # @campaignsql
+        - name: sql
+          configMap:
+            name: __CAMPAIGN_SQL_CONFIGMAP__
+        # @end
         # @dump
         - name: dump
           csi:

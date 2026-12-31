@@ -554,7 +554,7 @@ func TestARestoreMakesTheRolesOfADumpsPolicy(t *testing.T) {
 			}
 			seed, dir := writeRestoreTestSeedParts(t, raw), t.TempDir()
 			carryRestoreTestSeed(t, seed, dir, seed.parts)
-			_, err = restoreSeed(t.Context(), target, restoreTestSeedOptions(seed, dir, time.Minute, time.Now().UTC()), newLogger("restore"))
+			_, err = restoreSeed(t.Context(), target, restoreTestSeedOptions(seed, dir, time.Now().UTC()), newLogger("restore"))
 			return err
 		}},
 	} {

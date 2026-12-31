@@ -165,7 +165,7 @@ func TestCampaignRunsTheSwapOnceUnlessItsArchitectAsksAgain(t *testing.T) {
 	}
 }
 
-// A started swap ends at its yield file once a run comes to wait for a place, as step 4 does, also
+// A started swap ends at the word yield once a run comes to wait for a place, as step 4 does, also
 // where the host's step 4 ended at its own yield before the swap started; a host whose step 4
 // yielded and that runs no swap frees a place and is told nothing more.
 func TestCampaignEndsAStartedSwapForARunWaitingForAPlace(t *testing.T) {

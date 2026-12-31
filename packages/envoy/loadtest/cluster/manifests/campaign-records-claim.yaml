@@ -8,6 +8,7 @@ metadata:
     dispatch-loadtest/role: campaign-records
   annotations:
     dispatch-loadtest/campaign: __CAMPAIGN_ID__
+    dispatch-loadtest/creator-pod: "__CREATOR_POD__"
     dispatch-loadtest/issue: __CAMPAIGN_ISSUE__
     dispatch-loadtest/state-dir: __STATE_DIR__
     dispatch-loadtest/image: __RECORDS_IMAGE__
