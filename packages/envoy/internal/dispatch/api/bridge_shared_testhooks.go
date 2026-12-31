@@ -529,6 +529,8 @@ func ServerRostersForTest(v *server) *core.RosterCache { return &v.Rosters }
 
 var ServerRouteHandlerForTest = (*server).routeHandler
 
+var ServerWithRequestValueForTest = (*server).withRequestValue
+
 func ServerRouteIndexForTest(v *server) []core.RouteIndexEntry { return v.RouteIndex }
 
 func ServerRouteIndexV2ForTest(v *server) []core.RouteIndexV2Entry { return v.RouteIndexV2 }

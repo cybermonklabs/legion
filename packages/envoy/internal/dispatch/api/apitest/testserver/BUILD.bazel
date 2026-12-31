@@ -208,6 +208,7 @@ go_library(
         "object_node_lock_steps.go",
         "openapi.go",
         "openapi_serve.go",
+        "operation_rig.go",
         "outside_task_grants.go",
         "own_dismiss.go",
         "owner_rule_guard.go",
@@ -422,7 +423,10 @@ go_library(
         "writing_rig.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver",
-    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
+    visibility = [
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
+        "//packages/envoy/internal/dispatch/apptest/callerfixture:__pkg__",
+    ],
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
@@ -550,6 +554,7 @@ go_library(
         "//packages/envoy/listenerwire",
         "//packages/envoy/poolguard",
         "//packages/envoy/testnatsstream",
+        "@com_github_danielgtaylor_huma_v2//:huma",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgerrcode//:pgerrcode",
