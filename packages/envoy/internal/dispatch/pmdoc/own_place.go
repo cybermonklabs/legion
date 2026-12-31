@@ -215,7 +215,7 @@ func (f *PlaceFinder) Find(row PlaceRow) (OwnPlace, bool, error) {
 	if row.Quote == "" && row.BlockID == "" && !f.inSeveralCells(parts) &&
 		!slices.ContainsFunc(runs[1:], func(run MarkFound) bool { return run.Quote != runs[0].Quote }) {
 		first := OwnPlace{Range: runs[0].Range, Quote: lineending.ToLF(runs[0].Quote), Attrs: runs[0].Attrs}
-		first.Torn = f.holdsUnread(first.Range)
+		first.Torn = f.HoldsUnread(first.Range)
 		return first, true, nil
 	}
 	quoted, err := f.quotedPlaces(row, runs, parts)
@@ -264,7 +264,7 @@ func (f *PlaceFinder) Find(row PlaceRow) (OwnPlace, bool, error) {
 			place.Stays = slices.ContainsFunc(renamed, func(other quotedPlace) bool { return other.exact && !withinOne(other.Range, placed) })
 		}
 	}
-	place.Torn = place.Torn || len(place.Beside) > 0 || f.holdsUnread(place.Range)
+	place.Torn = place.Torn || len(place.Beside) > 0 || f.HoldsUnread(place.Range)
 	return place, true, nil
 }
 
@@ -286,7 +286,9 @@ func withinOne(inner Range, joined []Range) bool {
 	return at < len(joined) && joined[at].From <= inner.From
 }
 
-func (f *PlaceFinder) holdsUnread(place Range) bool {
+// HoldsUnread says whether something stands in place that no quote shows: a picture, a footnote reference, HTML, a divider or
+// a typed block without text.
+func (f *PlaceFinder) HoldsUnread(place Range) bool {
 	for index := range f.unread {
 		node := &f.unread[index]
 		if !overlap(node.Range, place) {

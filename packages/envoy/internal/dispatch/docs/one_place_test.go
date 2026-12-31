@@ -856,6 +856,54 @@ func TestABlockWithoutTextBetweenTheSuggestedOnesIsKept(t *testing.T) {
 	}
 }
 
+func TestThePreviewOfASuggestionRefusesWhatItsAcceptRefuses(t *testing.T) {
+	t.Parallel()
+	service := newOnePlaceService(t)
+	bob := model.Actor{Kind: "user", ID: "bob"}
+	around := func(inline string) func(*testing.T) *onePlaceDocument {
+		return func(t *testing.T) *onePlaceDocument {
+			d := newOnePlaceDocument(t, service, "Intro.\n\nA blue sky.\n\n![a](https://example.com/a.png) and <kbd> and[^1] too.\n\n[^1]: Note.\n", "blue sky", onePlaceReplace)
+			d.peerEdits(t, putBetween(1, "blue", takeInline(inline)))
+			return d
+		}
+	}
+	over := func(between string, blocks ...int) func(*testing.T) *onePlaceDocument {
+		return func(t *testing.T) *onePlaceDocument {
+			return suggestOver(t, service, "Intro.\n\nblue"+between+"sky\n", onePlaceReplace, blocks...)
+		}
+	}
+	for _, row := range []struct {
+		name    string
+		open    func(*testing.T) *onePlaceDocument
+		refused bool
+	}{
+		{"a picture", around("image"), true},
+		{"HTML", around("html"), true},
+		{"a footnote reference", around("footnote_reference"), true},
+		{"a divider", over("\n\n***\n\n", 1, 2), true},
+		{"a paragraph's end", over("\n\n", 1, 2), false},
+		{"a space", over(" ", 1), false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			d := row.open(t)
+			_, after, _, err := service.PreviewSuggestion(t.Context(), d.artifactID, "blue sky", "green", nil)
+			if refused := IsProposalRefusal(err); refused != row.refused || (err != nil && !refused) {
+				t.Fatalf("the preview answered %v and\n%s\nwant a refusal %t", err, after, row.refused)
+			}
+			if row.refused {
+				d.requireRefusedAccept(t, bob)
+				return
+			}
+			if err := d.accept(bob); err != nil {
+				t.Fatalf("accept what the preview showed: %v", err)
+			}
+			if accepted, err := service.Text(t.Context(), d.artifactID); err != nil || accepted != after {
+				t.Errorf("the accept left (%v)\n%s\nwant the preview\n%s", err, accepted, after)
+			}
+		})
+	}
+}
+
 func TestAnAcceptRemovesNoBlockWrittenBetweenTheSuggestedOnes(t *testing.T) {
 	t.Parallel()
 	bob := model.Actor{Kind: "user", ID: "bob"}

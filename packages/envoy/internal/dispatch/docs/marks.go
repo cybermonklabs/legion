@@ -382,8 +382,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, commentID, id
 			return &ErrInvalidOp{Field: "anchor", Reason: "other text carries the mark of the suggestion too, " +
 				"and accepting it would replace only a part of that text; reject the suggestion, or make it again on the text to replace"}
 		case place.Torn:
-			return &ErrInvalidOp{Field: "anchor", Reason: "something that the suggestion does not show, such as other words or a picture, stands between its words, " +
-				"and accepting it would remove that; reject the suggestion, or make it again without it"}
+			return &ErrInvalidOp{Field: "anchor", Reason: refusedUnshown + "; reject the suggestion, or make it again without it"}
 		}
 		with := pmdoc.LineFeeds(replaceWith)
 		next, err := acceptedSuggestionTree(valid, place.Range, id, with)
@@ -402,6 +401,9 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, commentID, id
 	}
 	return kind, nil
 }
+
+const refusedUnshown = "something that the suggestion does not show, such as other words or a picture, stands between its words, " +
+	"and accepting it would remove that"
 
 func (s *Service) suggestionPlaceRow(ctx context.Context, commentID string, ref pmdoc.MarkRef) (pmdoc.PlaceRow, error) {
 	if commentID == "" {

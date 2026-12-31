@@ -3137,7 +3137,8 @@ func (s *Service) previewEdit(ctx context.Context, artifactID string, ops []mode
 }
 
 // PreviewSuggestion resolves the quote and uses Accept's splice on a read-only
-// tree. The mark and replacement are not written.
+// tree. The mark and replacement are not written. It refuses a quote around
+// something that no quote shows, as the accept does.
 func (s *Service) PreviewSuggestion(ctx context.Context, artifactID, quote, replacement string, occurrence *int) (before, after, token string, err error) {
 	return previewUnderOneSchema(ctx, func() (string, string, string, error) {
 		return s.previewSuggestion(ctx, artifactID, quote, replacement, occurrence)
@@ -3159,6 +3160,9 @@ func (s *Service) previewSuggestion(ctx context.Context, artifactID, quote, repl
 	match, err := pmdoc.FindQuote(tree, quote, occurrence, nil)
 	if err != nil {
 		return "", "", "", err
+	}
+	if pmdoc.NewPlaceFinder(valid.QuoteFinder(), nil).HoldsUnread(match) {
+		return "", "", "", &ErrInvalidOp{Field: "quote", Reason: refusedUnshown + "; quote text without it"}
 	}
 	next, err := acceptedSuggestionTree(valid, match, "", pmdoc.LineFeeds(replacement))
 	if err != nil {
