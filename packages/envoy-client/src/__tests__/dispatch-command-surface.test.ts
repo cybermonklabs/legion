@@ -325,7 +325,10 @@ function answerFor(
     if (segments[4] === "artifacts" && segments[6] === "premortem-convert") {
       return response(premortemReportBody());
     }
-    if (rest === "steps") return response(stepsBody());
+    if (rest === "step-tasks") {
+      const items = stepsBody().tasks;
+      return response({ items, limit: 200, offset: 0, total: items.length });
+    }
   }
   if (segments[2] === "artifacts" && segments.length >= 4) {
     if (segments[1] === "v2" && rest === "" && method === "GET")
