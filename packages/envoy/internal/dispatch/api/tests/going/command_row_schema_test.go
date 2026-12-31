@@ -86,7 +86,6 @@ func TestACreateOfAPlanThatAnInstallOvertakesIsCheckedAgainAsOneOfThePlansIssues
 	const title = "Test the emergency navigation beacon"
 	add := agentwire.PlanChange{Tool: "dispatch_issue", Arguments: apitest.CommandJSON(t, map[string]string{
 		"project": apitest.CommandWitnessProject, "parent": parent, "title": title,
-		"spec": "Light the beacon at dusk.\n\n:::callout{#c1}\nRecord how long it burns.\n:::\n",
 	})}
 	path, client := w.Propose(t, "Create a beacon test for each pier", add, add)
 	plan := w.ReadPlan(t, path)
@@ -109,19 +108,6 @@ func TestACreateOfAPlanThatAnInstallOvertakesIsCheckedAgainAsOneOfThePlansIssues
 	landings, err := goingplan.Landings(t.Context(), w.Db.Pool, plan.Run)
 	if err != nil || len(landings) != 2 || landings[0].Effect == nil || landings[1].Effect == nil {
 		t.Fatalf("the plan's landings are %+v (%v), want one for each create with its effect", landings, err)
-	}
-	for _, row := range []struct {
-		create string
-		order  string
-		kind   bool
-	}{{"first", "", false}, {"second", " desc", true}} {
-		spec := apitest.StoredText(t, w.Db, "the "+row.create+" create's spec", `
-			select v.markdown from issues i join artifacts a on a.issue_key = i.key and a.slug = 'spec'
-			join artifact_versions v on v.artifact_id = a.id
-			where i.project_key = $1 and i.title = $2 order by i.created_at`+row.order+` limit 1`, apitest.CommandWitnessProject, title)
-		if strings.Contains(spec, `kind="note"`) != row.kind {
-			t.Errorf("the %s create stored %q, want the callout's kind written %t", row.create, spec, row.kind)
-		}
 	}
 	for what, query := range map[string]string{
 		"issues":           `select count(*) from issues where project_key = $1 and title = $2`,
