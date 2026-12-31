@@ -1183,9 +1183,28 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 			return nil, err
 		}
 		events = append(events, notices...)
+		headless, err := s.noticeTestWithoutRevision(ctx, write.tx, write.Issue, taskReport, receipt, launch.Placement)
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, headless...)
 	}
 	write.events = events
 	return receipt, nil
+}
+
+func (s *server) noticeTestWithoutRevision(ctx context.Context, tx pgx.Tx, issue string, task *taskReportWrite, receipt report.Receipt, placement *report.Placement) ([]model.Event, error) {
+	if task.decision != report.TaskWaiting || !workflowstore.PlanTask(task.attempt.Definition).Testing() ||
+		workflowstore.TestedHead(placement, receipt.Commit) != "" {
+		return nil, nil
+	}
+	architect, err := core.CurrentTaskArchitect(ctx, tx, issue)
+	if err != nil || architect == "" {
+		return nil, err
+	}
+	body := fmt.Sprintf("Tester report `%s` for task `%s` names no tested revision, and neither does its launch, so no check can decide it. "+
+		"Dispatch keeps the task in testing.", receipt.ID, task.attempt.Task)
+	return appendTaskNotices(ctx, tx, s.Deps.Events, issue, []taskNoticeMessage{{session: architect, body: body, dedupeID: "task-tester-wait:" + receipt.ID}})
 }
 
 func (s *server) retainAssignedSideReview(write *runReportWrite, launch workflowstore.RunLaunch, input report.Submission, afterReceipt string, author model.Actor) (bool, any, error) {
