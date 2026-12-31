@@ -286,7 +286,7 @@ func requireDecidingWork(t *testing.T, r *verdictRig, statements *windowStatemen
 		default:
 			t.Fatalf("%s: the deciding pass sent a statement that is no known read or write: %s", what, sql)
 		}
-		plan := json.RawMessage(explaintest.ExplainBuffered(t, t.Context(), r.h.Store.Pool, statement, "force_custom_plan", "json"))
+		plan := json.RawMessage(explaintest.ExplainBufferedUntimed(t, t.Context(), r.h.Store.Pool, statement, "force_custom_plan", "json"))
 		nodes := explaintest.Nodes(t, plan)
 		handled := explaintest.RowsHandled(nodes)
 		touched := nodes[0].SharedHitBlocks + nodes[0].SharedReadBlocks
