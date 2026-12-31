@@ -72,7 +72,7 @@ func TestCancellingANamedCheckerKeepsTheIndependentPassAndApprovedChecksAtTheMer
 				if err != nil || !results.Read || !results.AcceptancePassed || !sameIDs(results.Failing, failing...) {
 					t.Fatalf("%s: the Dispatch check at %s = %+v, %v; want it read and failing exactly %q", stage, apitest.TaskWorkflowHead, results, err, failing)
 				}
-				readiness := cancelledCheckerReadiness(f.Issue.Key, results)
+				readiness := mergeBotReadiness(f.Issue.Key, apitest.TaskWorkflowHead, apitest.SettlementPull, results)
 				if want := len(failing) == 0; readiness.Ready != want || !want && readiness.Reason != mergebot.LeftOutIssueResultsNotPassed {
 					t.Fatalf("%s: the merge bot decided %+v on the Dispatch check failing %q; want ready=%t", stage, readiness, failing, want)
 				}
@@ -96,13 +96,11 @@ func TestCancellingANamedCheckerKeepsTheIndependentPassAndApprovedChecksAtTheMer
 	}
 }
 
-// cancelledCheckerReadiness is the merge bot's decision on the fixture's pull request at its head
-// with every fact but the issue's results passing.
-func cancelledCheckerReadiness(issue string, results mergebot.IssueResults) mergebot.Readiness {
-	head, number, priority := apitest.TaskWorkflowHead, apitest.SettlementPull, 1
+func mergeBotReadiness(issue, head string, number int, results mergebot.IssueResults) mergebot.Readiness {
+	priority := 1
 	project := core.LegionProjectOfForTest(issue)
 	own := deliveryrank.Base{Issue: issue, Project: project, Board: "a"}
-	pr := mergewindow.PullRequest{Number: number, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "b70", BaseRef: "main",
+	pr := mergewindow.PullRequest{Number: number, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "legion/" + issue, BaseRef: "main",
 		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: head}}, PassedChecks: []string{mergebot.CIOKCheck},
 		SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"}, Mergeable: mergewindow.MergeableYes,
 		Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: issue, Project: project, Priority: &priority, BoardRank: "a",

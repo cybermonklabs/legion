@@ -16,10 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -55,7 +53,6 @@ func TestAConvertedMergerLaunchesAgainAtItsPullRequestsPresentHead(t *testing.T)
 			apitest.WriteHead(t, rig.Database, repo, pull, apitest.HeadCommit, "open", issue)
 			apitest.VerifyFixturePullRepository(t, rig.Database, repo, pull)
 			team, attempt := uuid.NewString(), uuid.NewString()
-			importID, planID := uuid.NewString(), uuid.NewString()
 			var tasks, attempts []map[string]any
 			if tc.producer {
 				work, session := uuid.NewString(), rig.Worker(t, "session-converted-implementer").Token
@@ -80,11 +77,7 @@ func TestAConvertedMergerLaunchesAgainAtItsPullRequestsPresentHead(t *testing.T)
 				merger["legacy_place"] = tc.legacyPlace
 			}
 			attempts = append(attempts, merger)
-			apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{
-				"import_id": importID, "team_run": team,
-				"plan":     map[string]any{"id": planID, "source": "default", "generation": 1, "tasks": tasks},
-				"attempts": attempts,
-			}), importID, planID, 1)
+			importConvertedPlan(t, rig, team, tasks, attempts)
 			apitest.WantStatus(t, "the daemon ends the converted merger's launch 1 at a handoff", rig.Call(t, http.MethodDelete,
 				"/runs/"+attempt+"/launches/1", rig.Daemon, nil), http.StatusOK)
 
@@ -178,13 +171,13 @@ func TestAConvertedMergerLaunchesAgainOnlyAtAHeadThatHoldsItsProducersReport(t *
 				if err != nil {
 					t.Fatalf("%s: the gate's answer at %s: %v", stage, head, err)
 				}
-				readiness := convertedGateReadiness(issue, head, pull, results)
+				readiness := mergeBotReadiness(issue, head, pull, results)
 				t.Logf("%s: the gate at %s answers %+v; the merge bot reads %+v", stage, head, results, readiness)
 				return results, readiness
 			}
 
 			team, work, review, attempt := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
-			importID, planID, workReceipt := uuid.NewString(), uuid.NewString(), uuid.NewString()
+			workReceipt := uuid.NewString()
 			worktree := report.Placement{Workspace: "worktree", PlaceKey: "legion/" + issue + ".default", Repository: repo,
 				PullRequest: pull, Revision: approved}
 			passed := func(id, receiptID, task, session, agent string, output bool, inputs ...map[string]any) map[string]any {
@@ -202,22 +195,18 @@ func TestAConvertedMergerLaunchesAgainOnlyAtAHeadThatHoldsItsProducersReport(t *
 				}
 				return converted
 			}
-			apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{
-				"import_id": importID, "team_run": team,
-				"plan": map[string]any{"id": planID, "source": "default", "generation": 1, "tasks": []map[string]any{
-					{"id": producer, "role": "implementer", "merges": true},
-					{"id": reviewer, "role": "reviewer", "merges": false, "needs": []string{producer}, "attests": []string{producer}},
-					{"id": merger, "role": "merger", "merges": false, "repository": repo, "pull_request": pull},
-				}},
-				"attempts": []map[string]any{
-					passed(work, workReceipt, producer, rig.Worker(t, "session-converted-implementer").Token, "legion-converted-implementer", true),
-					passed(review, uuid.NewString(), reviewer, rig.Worker(t, "session-converted-reviewer").Token, "legion-converted-reviewer", false,
-						map[string]any{"attempt": work, "attests": true}),
-					{"id": attempt, "task": merger, "team_run": team, "current": true, "legacy_task": "default",
-						"launches": []map[string]any{{"number": 1, "session": rig.Worker(t, "session-converted-merger").Token,
-							"binding_id": uuid.NewString(), "agent_key": "legion-converted-merger", "placement": worktree}}},
-				},
-			}), importID, planID, 1)
+			importConvertedPlan(t, rig, team, []map[string]any{
+				{"id": producer, "role": "implementer", "merges": true},
+				{"id": reviewer, "role": "reviewer", "merges": false, "needs": []string{producer}, "attests": []string{producer}},
+				{"id": merger, "role": "merger", "merges": false, "repository": repo, "pull_request": pull},
+			}, []map[string]any{
+				passed(work, workReceipt, producer, rig.Worker(t, "session-converted-implementer").Token, "legion-converted-implementer", true),
+				passed(review, uuid.NewString(), reviewer, rig.Worker(t, "session-converted-reviewer").Token, "legion-converted-reviewer", false,
+					map[string]any{"attempt": work, "attests": true}),
+				{"id": attempt, "task": merger, "team_run": team, "current": true, "legacy_task": "default",
+					"launches": []map[string]any{{"number": 1, "session": rig.Worker(t, "session-converted-merger").Token,
+						"binding_id": uuid.NewString(), "agent_key": "legion-converted-merger", "placement": worktree}}},
+			})
 			if results, readiness := read("control, at the approved head", approved, base); !results.Read || !results.AcceptancePassed ||
 				len(results.Failing) != 0 || !readiness.Ready {
 				t.Fatalf("at the approved head %s the gate answers %+v and the bot reads %+v; want acceptance passed, no failure, and ready",
@@ -290,7 +279,7 @@ func TestAConvertedMergerLaunchesAgainOnlyAtAHeadThatHoldsItsProducersReport(t *
 	}
 }
 
-// TestAPlansMergerTakesANewPlaceAfterACheckoutMismatchAsOnMain sets a plan that was not imported,
+// TestAPlansMergerTakesANewPlaceAfterACheckoutMismatch sets a plan that was not imported,
 // with one task on acme/widgets#73: a merger, or a checker as the control, in the issue workspace
 // or in a worktree. No task of the plan reports on the pull request. Launch 1 is placed at
 // HeadCommit and ends with checkout_mismatch or at a handoff, and the head moves to
@@ -300,7 +289,7 @@ func TestAConvertedMergerLaunchesAgainOnlyAtAHeadThatHoldsItsProducersReport(t *
 // for a merger that the plan itself names converted-merge: the import names a converted task
 // converted- and a UUID. After a handoff, launch 2 keeps launch 1's place, so launch 2 at the
 // moved head is refused.
-func TestAPlansMergerTakesANewPlaceAfterACheckoutMismatchAsOnMain(t *testing.T) {
+func TestAPlansMergerTakesANewPlaceAfterACheckoutMismatch(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		id, role, end, workspace string
@@ -374,64 +363,84 @@ func TestAPlansMergerTakesANewPlaceAfterACheckoutMismatchAsOnMain(t *testing.T) 
 
 // TestAConvertedMergerWaitsWhileItsProducersPassIsStale imports a converted plan on
 // acme/widgets#73: an implementer whose pass at LifecycleNextHead binds the pull request, and a
-// converted merger with launch 1 at HeadCommit, which the daemon ends at a handoff. The head moves
-// to LifecycleNextHead, the commit that the implementer reported. While the implementer's pass
+// converted merger with launch 1, which the daemon ends at a handoff. Launch 1 was at HeadCommit,
+// and the head moved since to LifecycleNextHead, the commit that the implementer reported; or
+// launch 1 was at LifecycleNextHead, and the head did not move. While the implementer's pass
 // stands (the control), the merger's launch 2 there is placed. When that pass is stale, the
-// implementer's task is offered again, and the merger's launch 2 is refused, as on main: two
-// writers must not work on one branch (ConvertedMergerHeadApproved asks PassStands, as
-// MergeEvidence does). A later head pushed to the pull request writes the stale decision
-// (returnTaskHead); the row is the state after the head came back to the reported commit.
+// implementer's task is offered again, and the merger's launch 2 is refused, also at the head that
+// did not move: two writers must not work on one branch (ConvertedMergerMayLaunch asks PassStands
+// at each launch, as MergeEvidence does). That holds also when the daemon confirms launch 2 with no
+// session while the pass stands, and adds the session to that confirmed launch after the pass went
+// stale. A later head pushed to the pull request writes the stale decision (returnTaskHead); the
+// row is the state after the head came back to the reported commit.
 func TestAConvertedMergerWaitsWhileItsProducersPassIsStale(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		decision string
-		want     int
+		name, decision, launch1 string
+		sessionLater            bool
+		want                    int
 	}{
-		{decision: "pass", want: http.StatusOK},
-		{decision: "stale", want: http.StatusConflict},
+		{name: "moved/pass", decision: "pass", launch1: apitest.HeadCommit, want: http.StatusOK},
+		{name: "moved/stale", decision: "stale", launch1: apitest.HeadCommit, want: http.StatusConflict},
+		{name: "unchanged/pass", decision: "pass", launch1: apitest.LifecycleNextHead, want: http.StatusOK},
+		{name: "unchanged/stale", decision: "stale", launch1: apitest.LifecycleNextHead, want: http.StatusConflict},
+		{name: "session added/pass", decision: "pass", launch1: apitest.HeadCommit, sessionLater: true, want: http.StatusOK},
+		{name: "session added/stale", decision: "stale", launch1: apitest.HeadCommit, sessionLater: true, want: http.StatusConflict},
 	} {
-		t.Run(tc.decision, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewTaskWorkflowRig(t)
 			issue := rig.Issue.Key
 			const repo, pull = "acme/widgets", 73
 			rig.ServeRepositoryRead(repo)
 			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(issue), repo)
-			apitest.WriteHead(t, rig.Database, repo, pull, apitest.HeadCommit, "open", issue)
+			apitest.WriteHead(t, rig.Database, repo, pull, tc.launch1, "open", issue)
 			apitest.VerifyFixturePullRepository(t, rig.Database, repo, pull)
 			team, attempt, work, merger := uuid.NewString(), uuid.NewString(), uuid.NewString(), "converted-"+uuid.NewString()
-			importID, planID, session := uuid.NewString(), uuid.NewString(), rig.Worker(t, "session-stale-implementer").Token
-			apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{
-				"import_id": importID, "team_run": team,
-				"plan": map[string]any{"id": planID, "source": "default", "generation": 1, "tasks": []map[string]any{
-					{"id": "converted-work", "role": "implementer", "merges": true},
-					{"id": merger, "role": "merger", "merges": false, "repository": repo, "pull_request": pull}}},
-				"attempts": []map[string]any{
-					{"id": work, "task": "converted-work", "team_run": team, "current": true, "legacy_task": "default", "decision": "pass",
-						"launches": []map[string]any{{"number": 1, "session": session, "retired": true, "binding_id": uuid.NewString(),
-							"agent_key": "legion-stale-implementer", "placement": map[string]any{"workspace": "issue", "place_key": issue,
-								"repository": repo, "pull_request": pull, "revision": apitest.LifecycleNextHead}}},
-						"report": map[string]any{"id": uuid.NewString(), "issue": issue, "run": work, "launch": 1, "session": session,
-							"status": report.Applied, "summary": "Converted the work", "verdict": "pass", "commit": apitest.LifecycleNextHead,
-							"pull_request": map[string]any{"repository": repo, "number": pull}}},
-					{"id": attempt, "task": merger, "team_run": team, "current": true, "legacy_task": "default",
-						"launches": []map[string]any{{"number": 1, "session": rig.Worker(t, "session-stale-merger").Token,
-							"binding_id": uuid.NewString(), "agent_key": "legion-stale-merger", "placement": report.Placement{Workspace: "issue",
-								PlaceKey: issue, Repository: repo, PullRequest: pull, Revision: apitest.HeadCommit}}}}},
-			}), importID, planID, 1)
+			session := rig.Worker(t, "session-stale-implementer").Token
+			importConvertedPlan(t, rig, team, []map[string]any{
+				{"id": "converted-work", "role": "implementer", "merges": true},
+				{"id": merger, "role": "merger", "merges": false, "repository": repo, "pull_request": pull},
+			}, []map[string]any{
+				{"id": work, "task": "converted-work", "team_run": team, "current": true, "legacy_task": "default", "decision": "pass",
+					"launches": []map[string]any{{"number": 1, "session": session, "retired": true, "binding_id": uuid.NewString(),
+						"agent_key": "legion-stale-implementer", "placement": map[string]any{"workspace": "issue", "place_key": issue,
+							"repository": repo, "pull_request": pull, "revision": apitest.LifecycleNextHead}}},
+					"report": map[string]any{"id": uuid.NewString(), "issue": issue, "run": work, "launch": 1, "session": session,
+						"status": report.Applied, "summary": "Converted the work", "verdict": "pass", "commit": apitest.LifecycleNextHead,
+						"pull_request": map[string]any{"repository": repo, "number": pull}}},
+				{"id": attempt, "task": merger, "team_run": team, "current": true, "legacy_task": "default",
+					"launches": []map[string]any{{"number": 1, "session": rig.Worker(t, "session-stale-merger").Token,
+						"binding_id": uuid.NewString(), "agent_key": "legion-stale-merger", "placement": report.Placement{Workspace: "issue",
+							PlaceKey: issue, Repository: repo, PullRequest: pull, Revision: tc.launch1}}}},
+			})
 			apitest.WantStatus(t, "the daemon ends the converted merger's launch 1 at a handoff", rig.Call(t, http.MethodDelete,
 				"/runs/"+attempt+"/launches/1", rig.Daemon, nil), http.StatusOK)
-			apitest.SeedExec(t, rig.Database, "set the implementer's decision",
-				`update workflow_run_reports set task_decision = $2 where issue_key = $1 and task_decision = 'pass'`, issue, tc.decision)
+			decide := func() {
+				t.Helper()
+				apitest.SeedExec(t, rig.Database, "set the implementer's decision",
+					`update workflow_run_reports set task_decision = $2 where issue_key = $1 and task_decision = 'pass'`, issue, tc.decision)
+			}
+			if !tc.sessionLater {
+				decide()
+			}
 			apitest.WriteHead(t, rig.Database, repo, pull, apitest.LifecycleNextHead, "open", issue)
 			apitest.VerifyFixturePullRepository(t, rig.Database, repo, pull)
 
-			worker := rig.Worker(t, "session-stale-merger-2")
-			apitest.WantStatus(t, "the converted merger's launch 2 at the reported commit", rig.Call(t, http.MethodPut,
-				"/runs/"+attempt+"/launches/2"+apitest.DurableReportBind, rig.Daemon, report.Binding{
-					TeamRun: team, Session: worker.Token, AgentKey: worker.Token, BindingID: uuid.NewString(),
-					Repository: repo, PullRequest: pull, Revision: apitest.LifecycleNextHead, ReadinessRevision: rig.LaunchRevision(t, attempt),
-				}), tc.want)
+			worker, binding := rig.Worker(t, "session-stale-merger-2"), uuid.NewString()
+			confirm := func(stage, session string, want int) {
+				t.Helper()
+				apitest.WantStatus(t, stage, rig.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/2"+apitest.DurableReportBind, rig.Daemon,
+					report.Binding{
+						TeamRun: team, Session: session, AgentKey: worker.Token, BindingID: binding, Repository: repo, PullRequest: pull,
+						Revision: apitest.LifecycleNextHead, ReadinessRevision: rig.LaunchRevision(t, attempt),
+					}), want)
+			}
+			if tc.sessionLater {
+				confirm("the converted merger's launch 2 with no session, while the implementer's pass stands", "", http.StatusOK)
+				decide()
+			}
+			confirm("the converted merger's launch 2 at the reported commit", worker.Token, tc.want)
 			if tc.decision != "stale" {
 				return
 			}
@@ -443,19 +452,143 @@ func TestAConvertedMergerWaitsWhileItsProducersPassIsStale(t *testing.T) {
 	}
 }
 
-// convertedGateReadiness is the merge bot's readiness (mergebot.Ready) of pull request number at
-// head from the gate's results, where every GitHub fact of the pull request passes: an approval
-// at head, the required checks passed there, mergeable, a known rank and a free admission. Only
-// the issue's results can leave it out.
-func convertedGateReadiness(issue, head string, number int, results mergebot.IssueResults) mergebot.Readiness {
-	priority := 1
-	project := core.LegionProjectOfForTest(issue)
-	own := deliveryrank.Base{Issue: issue, Project: project, Board: "a"}
-	pr := mergewindow.PullRequest{Number: number, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "legion/" + issue + "-converted",
-		BaseRef: "main", Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: head}}, PassedChecks: []string{mergebot.CIOKCheck},
-		SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"}, Mergeable: mergewindow.MergeableYes,
-		Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: issue, Project: project, Priority: &priority, BoardRank: "a",
-			Ranked: deliveryrank.Ranked{Own: own, Effective: own}}}
-	return mergebot.Ready(pr, mergewindow.Admission{Number: number, Head: head, Kind: mergewindow.Free}, results, nil, nil, "main",
-		mergewindow.ApprovalCheck{})
+// TestALiveConvertedMergerHoldsItsProducersWork imports a converted plan on the settlement pull
+// request at TaskWorkflowHead: an implementer whose pass at that head binds the pull request, and
+// a converted merger with launch 1 there. The verification's required check "CI / Startup" then
+// fails at that head. While the merger's launch is live, the failure starts no separate fix of the
+// implementer's work, as for a generated merger (mergerHolds): the merger reads the failure, and
+// two workers must not write to one branch. When the daemon ends the merger's launch, the held
+// failure starts that fix (ReleaseMergerCI). The control is a merger whose launch the daemon ended
+// before the check failed: it holds nothing, and the failure starts the fix at once.
+func TestALiveConvertedMergerHoldsItsProducersWork(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		live bool
+	}{
+		{name: "the merger's launch is live", live: true},
+		{name: "the merger's launch ended before the failure", live: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := testserver.NewTaskSettlementFixture(t)
+			issue := f.Issue.Key
+			apitest.SeedExec(t, f.Database, "record the fixture pull's applicability and attribution", `
+				update pull_request_heads set attribution_complete = true, head_ref = 'checked'
+				where repo = $1 and number = $2 and issue_key = $3`, apitest.SettlementRepo, apitest.SettlementPull, issue)
+			apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
+			verification := testserver.CreateIssueDocument(t, f.Handler, issue, "verification.md",
+				apitest.CheckStatesBlock("startup", apitest.CiCheckOrdinary+` ci_check="CI / Startup" branches="checked"`, "Check the startup banner."))
+			work, merger := uuid.NewString(), uuid.NewString()
+			importConvertedSettlement(t, f, work, merger, uuid.NewString(), f.Worker(t, "session-held-implementer"), f.Worker(t, "session-held-merger"))
+			end := func() {
+				t.Helper()
+				apitest.WantStatus(t, "the daemon ends the converted merger's launch 1", f.Call(t, http.MethodDelete,
+					"/runs/"+merger+"/launches/1", f.Daemon, nil), http.StatusOK)
+			}
+			if !tc.live {
+				end()
+			}
+			set := *delivery.NewHeadStatesForTest(delivery.HeadStatesFieldsForTest{
+				Repo: apitest.SettlementRepo, Head: apitest.TaskWorkflowHead, VerificationVersion: 1,
+				PullRequests: []int{apitest.SettlementPull}, Checks: []string{"startup"},
+				States: []delivery.CheckStateAtForTest{*delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{
+					Check: "startup", Version: 1, State: "no", Reason: "fail", CiCase: "failure"})},
+				PullChecks: []workflowstore.PullCheckScope{{
+					Repository: apitest.SettlementRepo, Number: apitest.SettlementPull, Branch: "checked", Checks: []string{"startup"},
+				}},
+			})
+			if _, err := delivery.CheckStatesSettlerPublishForTest(f.Settler, t.Context(), issue, nil, 0,
+				*delivery.NewCheckStatesComputedForTest(delivery.CheckStatesComputedFieldsForTest{Artifact: &verification.ID,
+					PullScopeOwed: f.ScopeMarks(t), Heads: []delivery.HeadStatesForTest{set}})); err != nil {
+				t.Fatal(err)
+			}
+			if tc.live {
+				boundMergerFixture{TaskSettlementFixture: f, work: work}.requireHeldFailure(t)
+				end()
+			}
+			w := f.Workflow(t)
+			fix := apitest.TaskSlotIn(t, w, "work").Attempt
+			if returned := apitest.TaskAttemptIn(t, w, fix); fix == work || returned.Previous != work || returned.FixCheck != "startup" ||
+				len(w.CIFailures) != 1 || w.CIFailures[0].Source != work || w.CIFailures[0].Fix != fix || w.CIFailures[0].Check != "startup" ||
+				w.CIFailures[0].Head != apitest.TaskWorkflowHead {
+				t.Fatalf("the failed check returned the implementer's work as %+v with CI failures %+v; want one fix of startup at %s from %s",
+					returned, w.CIFailures, apitest.TaskWorkflowHead, work)
+			}
+		})
+	}
+}
+
+// TestAConvertedMergerReportsTheMergeCommitOfItsPullRequest imports a converted plan on the
+// settlement pull request at TaskWorkflowHead: an implementer whose pass at that head binds the
+// pull request, and a converted merger with live launch 1 there. GitHub merges the pull request on
+// its protected base. The merger reports the merge with the pull request's merge commit, as its
+// role prompt says, and Dispatch accepts the report as a generated merger's: the merger's pass
+// stands, and the implementer's work is delivered. The control is the same report with no merge
+// commit, which Dispatch accepts too.
+func TestAConvertedMergerReportsTheMergeCommitOfItsPullRequest(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		merge bool
+	}{
+		{name: "with the merge commit", merge: true},
+		{name: "with no merge commit", merge: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := testserver.NewTaskSettlementFixture(t)
+			apitest.SeedExec(t, f.Database, "the protected default branch", `insert into merge_window_repositories
+				(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, '{}', now())`,
+				apitest.SettlementRepo, strings.Repeat("b", 40))
+			work, merger, binding := uuid.NewString(), uuid.NewString(), uuid.NewString()
+			worker := f.Worker(t, "session-merged-merger")
+			importConvertedSettlement(t, f, work, merger, binding, f.Worker(t, "session-merged-implementer"), worker)
+			const merge = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+			mergeTaskPull(t, f, apitest.SettlementPull, apitest.TaskWorkflowHead, merge)
+			pull := &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull}
+			if tc.merge {
+				pull.MergeCommit = merge
+			}
+			receipt := f.ReportFor(t, merger, binding, worker, report.Facts{Summary: "GitHub merged the converted work.",
+				Commit: apitest.TaskWorkflowHead, PullRequest: pull})
+			w := f.Workflow(t)
+			if kept := apitest.TaskAttemptIn(t, w, merger); kept.Report == nil || kept.Report.ID != receipt.ID || !kept.PassStands ||
+				!apitest.TaskAttemptIn(t, w, work).Delivered {
+				t.Fatalf("the converted merger's report %s left the merger %+v and the implementer's work %+v; want the merger's pass "+
+					"standing and the work delivered", receipt.ID, kept, apitest.TaskAttemptIn(t, w, work))
+			}
+		})
+	}
+}
+
+func importConvertedPlan(t *testing.T, rig testserver.TaskWorkflowRig, team string, tasks, attempts []map[string]any) {
+	t.Helper()
+	importID, planID := uuid.NewString(), uuid.NewString()
+	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{
+		"import_id": importID, "team_run": team,
+		"plan":     map[string]any{"id": planID, "source": "default", "generation": 1, "tasks": tasks},
+		"attempts": attempts,
+	}), importID, planID, 1)
+}
+
+func importConvertedSettlement(t *testing.T, f testserver.TaskSettlementFixture, work, merger, binding string, implementer, worker testserver.TourCaller) {
+	t.Helper()
+	task := "converted-" + uuid.NewString()
+	placement := map[string]any{"workspace": "issue", "place_key": f.Issue.Key, "repository": apitest.SettlementRepo,
+		"pull_request": apitest.SettlementPull, "revision": apitest.TaskWorkflowHead}
+	importConvertedPlan(t, f.TaskWorkflowRig, f.Team, []map[string]any{
+		{"id": "work", "role": "implementer", "merges": true},
+		{"id": task, "role": "merger", "merges": false, "repository": apitest.SettlementRepo, "pull_request": apitest.SettlementPull},
+	}, []map[string]any{
+		{"id": work, "task": "work", "team_run": f.Team, "current": true, "legacy_task": "default", "decision": "pass",
+			"launches": []map[string]any{{"number": 1, "session": implementer.Token, "retired": true, "binding_id": uuid.NewString(),
+				"agent_key": "legion-converted-implementer", "placement": placement}},
+			"report": map[string]any{"id": uuid.NewString(), "issue": f.Issue.Key, "run": work, "launch": 1, "session": implementer.Token,
+				"status": report.Applied, "summary": "Converted the work", "verdict": "pass", "commit": apitest.TaskWorkflowHead,
+				"pull_request": map[string]any{"repository": apitest.SettlementRepo, "number": apitest.SettlementPull}}},
+		{"id": merger, "task": task, "team_run": f.Team, "current": true, "legacy_task": "default",
+			"launches": []map[string]any{{"number": 1, "session": worker.Token, "binding_id": binding,
+				"agent_key": "legion-converted-merger", "placement": placement}}},
+	})
 }
