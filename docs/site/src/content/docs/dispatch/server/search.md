@@ -324,7 +324,9 @@ An issue's text there is its key, its title and its specification, not its index
 A comment's text there is the text its reader may see, as in the snippet.
 An uploaded text file's text there is its name, its slug and its file text, as for a document, so the reranker's provider gets an opening and at most one later passage of the file's text.
 In a document's or an issue's text there, each plan task keeps its words and leaves out its attribute set (its id, its role and its `needs` and `issue` values), for every caller.
-The statement reads a document's, a file's, an issue's or a post's text up to its first 65,536 characters, the bound a block's rank reads, and takes out an ask that this cut leaves open, so no passage past the bound and no part of an ask is sent, and a long file costs no more to read than that.
+The statement converts only the first 65,536 characters of a document's, a file's, an issue's or a post's text, the bound a block's rank reads, so no passage past that bound is sent.
+In a document's, a file's or an issue's text the conversion takes out each ask from its opening to the next `:::`, and an ask whose closing line the cut left out from its opening line to the cut; an ask that is itself a hit sends its own text.
+The statement still reads each whole text to measure it and to make its snippet: the cut limits the conversion and the text that is sent, not that read.
 The step cuts each text at its blank lines into passages of at most 1,600 characters.
 It sends the first 600 characters and the later passage that best matches the query's words, or, when the first passage matches best or no passage matches, the longer of the first 600 characters and the first passage.
 The call ends at its timeout or 5 seconds before the search's own deadline, whichever comes first, so a slow search still has time to read its page's marks.

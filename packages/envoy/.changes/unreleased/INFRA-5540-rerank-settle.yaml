@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  A reranked search reads each hit's text up to its first 65,536 characters, as a block's rank does, and takes out an ask that this cut leaves open, so a long file costs no more to read and neither a passage past that bound nor any part of an ask goes to the reranker.
+  A reranked search converts each hit's text only up to its first 65,536 characters, as a block's rank does, and in a document's, a file's or an issue's text it also takes out an ask whose closing line this cut left out, so a long file costs less to convert and neither a passage past that bound nor the attributes and question of such an ask go to the reranker.
   The read that tests whether the caller can read the projects of the keys a reranked search names now counts in the request's access time.
 time: 2026-12-31T01:28:59Z
 custom:
